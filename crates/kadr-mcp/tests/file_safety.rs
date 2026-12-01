@@ -168,3 +168,68 @@ async fn a_project_changed_by_another_program_is_not_overwritten() {
     assert_eq!(reopened["settings"]["width_in_pixels"], 1280);
     server.call_ok("add_text", json!({ "text": "Safe" })).await;
 }
+
+/// Writes "turn a quarter turn clockwise to show" in the video track of an MP4
+/// file, as a phone held vertically does.
+fn write_phone_rotation(path: &std::path::Path) {
+    let mut bytes = fs::read(path).unwrap();
+    let one = 1_i32 << 16;
+    let matrix: Vec<u8> = [0, one, 0, -one, 0, 0, 0, 0, 1 << 30]
+        .into_iter()
+        .flat_map(i32::to_be_bytes)
+        .collect();
+    let headers: Vec<usize> = bytes
+        .windows(4)
+        .enumerate()
+        .filter(|(_, name)| *name == b"tkhd")
+        .map(|(position, _)| position + 4)
+        .collect();
+    for header in headers {
+        // The matrix of a version 0 header, then the width (0 for sound).
+        let (start, end) = (header + 40, header + 76);
+        if bytes[header] == 0 && bytes[end..end + 4] != [0; 4] {
+            bytes[start..end].copy_from_slice(&matrix);
+        }
+    }
+    fs::write(path, bytes).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn opening_an_old_project_only_reads_media_inside_the_allowed_folders() {
+    let server = TestServer::start().await;
+    // A project saved before rotations were applied: 320 x 240, lying on its side.
+    let video = write_beeping_video(server.allowed_folder.path(), "phone.mp4", 320, 240, 1);
+    let project_path = server.create_project(json!({})).await;
+    server.import(&video).await;
+    write_phone_rotation(&video);
+    let saved_project = fs::read_to_string(&project_path).unwrap();
+    let secret_video = server.outside_folder.path().join("phone.mp4");
+    fs::copy(&video, &secret_video).unwrap();
+    let as_json = |path: &std::path::Path| json!(path.display().to_string()).to_string();
+    assert!(saved_project.contains(&as_json(&video)));
+
+    for (file_name, media_path, expected_size) in [
+        ("inside.kadr", &video, (240, 320)),
+        ("outside.kadr", &secret_video, (320, 240)),
+    ] {
+        let project = server.allowed_path(file_name);
+        fs::write(
+            &project,
+            saved_project.replace(&as_json(&video), &as_json(media_path)),
+        )
+        .unwrap();
+        server
+            .call_ok("open_project", json!({ "file_path": project }))
+            .await;
+        let media = json_details(&server.call_ok("list_media", json!({})).await);
+        let described = &media[0];
+        assert_eq!(
+            (
+                described["width_in_pixels"].as_u64().unwrap(),
+                described["height_in_pixels"].as_u64().unwrap()
+            ),
+            expected_size,
+            "{file_name}: {media}"
+        );
+    }
+}

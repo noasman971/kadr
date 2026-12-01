@@ -9,7 +9,8 @@
 //! frame. The pictures are shrunk with swscale and stored as H.264 without
 //! B-frames, with a keyframe at least every few frames and libx264's
 //! `fastdecode` tuning, tagged with the colour space the source's pictures were
-//! read in. No sound: the preview's sound always comes from the source.
+//! read in. No sound: the preview's sound always comes from the source. The
+//! pictures are turned upright, so a proxy carries no rotation of its own.
 
 use std::ops::ControlFlow;
 use std::path::Path;
@@ -18,8 +19,10 @@ use ffmpeg_next as ffmpeg;
 use ffmpeg_next::Rational;
 use ffmpeg_next::format::Pixel;
 use kadr_core::media_asset::PictureSize;
+use kadr_core::picture_orientation::PictureOrientation;
 use kadr_core::time::Timestamp;
 
+use super::display_matrix::picture_orientation_of;
 use super::picture_conversion::{color_space_of, is_full_range_format};
 use super::probe::read_frame_rate;
 use super::time_conversion::timestamp_from_stream_units;
@@ -31,7 +34,8 @@ use crate::backend::{
     ChromaSubsampling, VideoProxyOutcome, VideoProxySettings, VideoStreamDetails,
 };
 use crate::error::MediaError;
-use crate::video_frame::{YuvColorSpace, YuvMatrix, YuvRange};
+use crate::picture_turning::{SourcePlane, turn_plane};
+use crate::video_frame::{YuvColorSpace, YuvMatrix, YuvPicture, YuvRange};
 
 /// Encoders tried in order: libx264 takes the `fastdecode` tuning; OpenH264 is
 /// there for FFmpeg builds without it.
@@ -66,12 +70,15 @@ pub(crate) fn describe_video_stream(file_path: &Path) -> Result<VideoStreamDetai
         .into_iter()
         .find(|&bit_rate| bit_rate > 0)
         .and_then(|bit_rate| u64::try_from(bit_rate).ok());
+    let stored_size = PictureSize {
+        width_in_pixels: decoder.width(),
+        height_in_pixels: decoder.height(),
+    };
+    let orientation = picture_orientation_of(&stream, stored_size);
     Ok(VideoStreamDetails {
         codec_name,
-        picture_size: PictureSize {
-            width_in_pixels: decoder.width(),
-            height_in_pixels: decoder.height(),
-        },
+        picture_size: orientation.turned_size(stored_size),
+        orientation,
         frame_rate: read_frame_rate(&stream),
         bits_per_sample,
         chroma_subsampling,
@@ -201,6 +208,8 @@ struct ProxySource {
     stream_time_base: Rational,
     stream_start_in_stream_units: i64,
     frame_rate: Option<Rational>,
+    /// How the decoded pictures must be turned to be upright.
+    orientation: PictureOrientation,
     decoder: ffmpeg::decoder::Video,
     end_of_file_reached: bool,
 }
@@ -215,7 +224,9 @@ impl ProxySource {
             stream_index,
             stream_time_base,
             stream_start_in_stream_units,
+            orientation,
             decoder,
+            ..
         } = open_picture_decoder(&input, file_path, DecoderThreading::Frames)?;
         Ok(Self {
             input,
@@ -224,6 +235,7 @@ impl ProxySource {
             stream_time_base,
             stream_start_in_stream_units,
             frame_rate,
+            orientation,
             decoder,
             end_of_file_reached: false,
         })
@@ -278,7 +290,10 @@ struct ProxyWriter {
     stream_time_base: Rational,
     /// One frame period in `encoder_time_base` units, for the last frame's duration.
     frame_duration_in_time_base_units: i64,
+    /// Size of the proxy's pictures, upright.
     picture_size: PictureSize,
+    /// How the source's pictures are turned, once shrunk.
+    orientation: PictureOrientation,
     shrinker: Option<PictureShrinker>,
 }
 
@@ -368,11 +383,13 @@ impl ProxyWriter {
                 source.frame_rate,
             ),
             picture_size: settings.picture_size,
+            orientation: source.orientation,
             shrinker: None,
         })
     }
 
-    /// `picture` at the proxy's size, as 8-bit YUV 4:2:0.
+    /// `picture` at the proxy's size, upright, as 8-bit YUV 4:2:0. It is shrunk
+    /// first: there is then less to turn.
     fn shrink(
         &mut self,
         picture: &ffmpeg::frame::Video,
@@ -383,13 +400,14 @@ impl ProxyWriter {
                 && shrinker.source_height == picture.height()
         });
         if !matches_picture {
+            let shrunk_size = self.orientation.turned_size(self.picture_size);
             let scaler = ffmpeg::software::scaling::Context::get(
                 picture.format(),
                 picture.width(),
                 picture.height(),
                 Pixel::YUV420P,
-                self.picture_size.width_in_pixels,
-                self.picture_size.height_in_pixels,
+                shrunk_size.width_in_pixels,
+                shrunk_size.height_in_pixels,
                 ffmpeg::software::scaling::Flags::BICUBIC,
             )
             .map_err(|error| {
@@ -414,7 +432,15 @@ impl ProxyWriter {
             .scaler
             .run(picture, &mut shrunk)
             .map_err(|error| encoding_failure(&self.output_path, "shrinking a picture", error))?;
-        Ok(shrunk)
+        if self.orientation.is_upright() {
+            Ok(shrunk)
+        } else {
+            Ok(turned_yuv420p_picture(
+                &shrunk,
+                self.orientation,
+                self.picture_size,
+            ))
+        }
     }
 
     /// Encodes one picture at its time, then writes the packets that are ready.
@@ -457,6 +483,48 @@ impl ProxyWriter {
             encoding_failure(&self.output_path, "writing the end of the file", error)
         })
     }
+}
+
+/// An 8-bit YUV 4:2:0 picture turned by `orientation`, of `turned_size`.
+fn turned_yuv420p_picture(
+    picture: &ffmpeg::frame::Video,
+    orientation: PictureOrientation,
+    turned_size: PictureSize,
+) -> ffmpeg::frame::Video {
+    let mut turned = ffmpeg::frame::Video::new(
+        Pixel::YUV420P,
+        turned_size.width_in_pixels,
+        turned_size.height_in_pixels,
+    );
+    turned.set_color_space(picture.color_space());
+    turned.set_color_range(picture.color_range());
+    let (width, height) = (picture.width(), picture.height());
+    let plane_sizes = [
+        (width, height),
+        (
+            YuvPicture::chroma_width(width),
+            YuvPicture::chroma_height(height),
+        ),
+        (
+            YuvPicture::chroma_width(width),
+            YuvPicture::chroma_height(height),
+        ),
+    ];
+    for (plane, (plane_width, plane_height)) in plane_sizes.into_iter().enumerate() {
+        let turned_stride = turned.stride(plane);
+        turn_plane::<1>(
+            SourcePlane {
+                bytes: picture.data(plane),
+                stride: picture.stride(plane),
+                width: plane_width as usize,
+                height: plane_height as usize,
+            },
+            orientation,
+            turned.data_mut(plane),
+            turned_stride,
+        );
+    }
+    turned
 }
 
 /// What an encoder is opened with.

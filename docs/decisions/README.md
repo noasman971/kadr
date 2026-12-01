@@ -26,6 +26,7 @@ rewritten: if a decision changes, a new record supersedes the old one.
 | [0052](0052-colour-luts-from-cube-files.md) | Colour LUTs: a path to a `.cube` file, read by the engine, applied after the colour adjustments | Accepted |
 | [0054](0054-keyframe-curves-and-editing.md) | Keyframe curves: named eases and a bounded cubic Bézier, edited at the playhead | Accepted |
 | [0055](0055-automatic-proxies-for-heavy-videos.md) | Automatic proxies for heavy videos: 1080p H.264 for quick jumps, in a cache outside projects, for the preview only | Accepted |
+| [0070](0070-pictures-are-upright-from-the-decoder-on.md) | Pictures are upright from the decoder on: a phone's rotation is applied by the media backend, old projects are corrected when opened | Accepted |
 
 ## Template
 

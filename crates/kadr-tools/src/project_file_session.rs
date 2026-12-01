@@ -21,7 +21,7 @@ use kadr_core::error::EditError;
 use kadr_core::history::{EditSession, Transaction};
 use kadr_core::project::Project;
 use kadr_core::project_file::save_project_to_json;
-use kadr_engine::project_files::{load_project_file, save_project_file};
+use kadr_engine::project_files::{PictureDescriber, open_project_file, save_project_file};
 
 use crate::output::ToolError;
 
@@ -58,14 +58,18 @@ impl ProjectFileSession {
         Ok(created)
     }
 
-    /// Opens the project saved in `file_path`.
+    /// Opens the project saved in `file_path`. `describe_pictures` only describes
+    /// media files the tools may read.
     ///
     /// # Errors
     ///
     /// Fails when the file cannot be read or is not a valid project.
-    pub fn open(file_path: PathBuf) -> Result<Self, ToolError> {
+    pub fn open(
+        file_path: PathBuf,
+        describe_pictures: &PictureDescriber<'_>,
+    ) -> Result<Self, ToolError> {
         let file_content = read_file_text(&file_path)?;
-        let project = load_project_file(&file_path)?;
+        let project = open_project_file(&file_path, describe_pictures)?;
         let session = EditSession::new(project)?.with_maximum_undo_steps(MAXIMUM_UNDO_STEPS);
         Ok(Self {
             session,
@@ -227,6 +231,8 @@ mod tests {
     use kadr_core::commands::{AddTrack, TrackPosition};
     use kadr_core::project::ProjectSettings;
     use kadr_core::timeline::TrackKind;
+
+    use kadr_engine::project_files::load_project_file;
 
     use super::*;
 

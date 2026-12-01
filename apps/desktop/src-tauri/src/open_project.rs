@@ -13,7 +13,7 @@ use kadr_core::error::EditError;
 use kadr_core::history::EditSession;
 use kadr_core::ids::ClipId;
 use kadr_core::project::{Project, ProjectSettings};
-use kadr_engine::project_files::{load_project_file, save_project_file};
+use kadr_engine::project_files::{PictureDescriber, open_project_file, save_project_file};
 use kadr_tools::{CLAUDE_UNDO_LABEL_PREFIX, EditableProject, ToolError, ToolSteps, run_tool_steps};
 
 use crate::command_error::{CommandError, CommandResult, ErrorCode};
@@ -73,13 +73,17 @@ impl OpenProject {
         Self::with_project(project, file_path, adopts_first_video_format)
     }
 
-    /// Opens the project saved in `file_path`.
+    /// Opens the project saved in `file_path`. `describe_pictures` describes its
+    /// media files, to correct a project saved before pictures were turned upright.
     ///
     /// # Errors
     ///
     /// Fails when the file cannot be read or is not a valid project.
-    pub fn open(file_path: PathBuf) -> CommandResult<Self> {
-        let project = load_project_file(&file_path).map_err(|error| {
+    pub fn open(
+        file_path: PathBuf,
+        describe_pictures: &PictureDescriber<'_>,
+    ) -> CommandResult<Self> {
+        let project = open_project_file(&file_path, describe_pictures).map_err(|error| {
             CommandError::new(ErrorCode::ProjectFileUnreadable, error).about_file(&file_path)
         })?;
         Self::with_project(project, file_path, false)
@@ -389,7 +393,7 @@ mod tests {
 
         assert_eq!(open_project.revision(), 2);
         assert_eq!(open_project.snapshot().timeline().tracks().len(), 1);
-        let reopened = OpenProject::open(file_path).unwrap();
+        let reopened = OpenProject::open(file_path, &|_| None).unwrap();
         assert_eq!(reopened.project(), open_project.project());
 
         open_project.undo().unwrap();
@@ -510,7 +514,8 @@ mod tests {
             Some("Claude: Add a track")
         );
         // Saved like any change.
-        let reopened = OpenProject::open(open_project.file_path().to_path_buf()).unwrap();
+        let reopened =
+            OpenProject::open(open_project.file_path().to_path_buf(), &|_| None).unwrap();
         assert_eq!(reopened.project().timeline().tracks().len(), 1);
 
         // The user's step on top: Claude may not undo it.

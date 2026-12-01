@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use kadr_core::clip::PlaybackSpeed;
 use kadr_core::media_asset::{MediaAssetDescription, PictureSize};
+use kadr_core::picture_orientation::PictureOrientation;
 use kadr_core::time::{FrameRate, Timestamp};
 
 use crate::audio_buffer::AudioBuffer;
@@ -17,6 +18,10 @@ use crate::error::MediaError;
 use crate::video_frame::VideoFrame;
 
 /// A media library able to read and write files.
+///
+/// Every picture, picture size and proxy a backend gives is **upright**: the
+/// rotation written in the file (a phone held vertically) is already applied
+/// (decision record 0070).
 pub trait MediaBackend: Send + Sync {
     /// Describes a file: kind, duration, picture size, frame rate, sound format.
     ///
@@ -31,6 +36,25 @@ pub trait MediaBackend: Send + Sync {
     ///
     /// Fails when the file cannot be opened or has no pictures.
     fn open_video_source(&self, file_path: &Path) -> Result<Box<dyn VideoFrameSource>, MediaError>;
+
+    /// Opens the pictures of a file for a project that describes them as
+    /// `described_size`. When that is the size of the pictures **lying on their
+    /// side**, as projects saved before rotations were applied describe them, the
+    /// pictures are given lying too: what the project holds (crops, blur regions)
+    /// always fits the pictures it gets, so a blur never misses the face it hides.
+    /// By default, the same as [`Self::open_video_source`].
+    ///
+    /// # Errors
+    ///
+    /// Fails when the file cannot be opened or has no pictures.
+    fn open_video_source_as_described(
+        &self,
+        file_path: &Path,
+        described_size: Option<PictureSize>,
+    ) -> Result<Box<dyn VideoFrameSource>, MediaError> {
+        let _ = described_size;
+        self.open_video_source(file_path)
+    }
 
     /// Opens the pictures of a proxy made by [`Self::make_video_proxy`], decoding
     /// so that each jump answers quickly (the preview jumps a lot while
@@ -111,8 +135,10 @@ pub struct VideoStreamDetails {
     /// The codec's short name, as FFmpeg writes it: `"h264"`, `"hevc"`, `"av1"`,
     /// `"vp9"`, `"prores"`…
     pub codec_name: String,
-    /// Size of the pictures.
+    /// Size of the upright pictures.
     pub picture_size: PictureSize,
+    /// How the stored pictures are turned to be upright.
+    pub orientation: PictureOrientation,
     /// Frames per second, when the file says.
     pub frame_rate: Option<FrameRate>,
     /// Bits per colour sample: 8 for most videos, 10 or 12 for HDR or log footage.
@@ -152,7 +178,7 @@ pub struct VideoProxySettings {
     pub source_path: PathBuf,
     /// The MP4 file to write (replaced if it exists).
     pub output_path: PathBuf,
-    /// Size of the proxy's pictures (even sides).
+    /// Size of the proxy's upright pictures (even sides).
     pub picture_size: PictureSize,
     /// One keyframe at least every this many frames: the most a jump must decode.
     pub frames_per_keyframe: u32,

@@ -65,7 +65,8 @@ pub const LARGEST_PROXY_SIZE: PictureSize = PictureSize {
 /// One keyframe at least every this many frames: a jump decodes at most this many.
 pub const PROXY_FRAMES_PER_KEYFRAME: u32 = 5;
 /// Changes whenever proxies are made differently: older ones are then remade.
-pub const PROXY_FORMAT_VERSION: u32 = 1;
+/// Version 2: pictures are turned upright (decision record 0070).
+pub const PROXY_FORMAT_VERSION: u32 = 2;
 /// How long the preview trusts that a source has not changed before looking again.
 const SOURCE_CHECK_INTERVAL: Duration = Duration::from_secs(2);
 
@@ -376,12 +377,14 @@ impl ProxyCache {
         mut on_progress: impl FnMut(ProxyProgress) -> ControlFlow<()>,
     ) -> Result<ProxyMakingOutcome, ProxyError> {
         let source_path = source.file_path.as_path();
-        let picture_size = source
-            .picture_size
-            .filter(|_| source.kind == MediaKind::Video)
-            .ok_or_else(|| MediaError::NoVideoStream {
+        if !source.has_picture() || source.kind != MediaKind::Video {
+            return Err(MediaError::NoVideoStream {
                 file_path: source_path.to_path_buf(),
-            })?;
+            }
+            .into());
+        }
+        // The file's own upright size: a project may still describe it lying.
+        let picture_size = backend.describe_video_stream(source_path)?.picture_size;
         let fingerprint = SourceFingerprint::of(source_path)
             .map_err(disk_error(format!("reading \"{}\"", source_path.display())))?;
         let key = fingerprint.cache_key();
@@ -766,6 +769,7 @@ pub fn hidden_region_for_picture_size(
 #[cfg(test)]
 mod tests {
     use kadr_core::effect::BlurShape;
+    use kadr_core::picture_orientation::PictureOrientation;
     use kadr_core::time::FrameRate;
     use kadr_media::ChromaSubsampling;
 
@@ -786,6 +790,7 @@ mod tests {
         VideoStreamDetails {
             codec_name: codec_name.to_string(),
             picture_size,
+            orientation: PictureOrientation::UPRIGHT,
             frame_rate: Some(FrameRate::new(frames_per_second, 1).unwrap()),
             bits_per_sample: 8,
             chroma_subsampling: ChromaSubsampling::Yuv420,

@@ -55,6 +55,7 @@ pub use export::{
 };
 pub use kadr_media::{
     EncodingSpeed, FfmpegBackend, MediaBackend, MediaError, VideoEncoderPreference,
+    VideoStreamDetails,
 };
 pub use kadr_render::RendererPreference;
 pub use region_tracking::{
