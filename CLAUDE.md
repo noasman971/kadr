@@ -202,6 +202,10 @@ Details: [docs/architecture.md](docs/architecture.md).
 - Clippy's `allow-unwrap-in-tests` only covers `#[test]` functions: integration test
   files with helper functions carry `#![allow(clippy::unwrap_used, clippy::expect_used)]`
   with a comment explaining why.
+- **CI's FFmpeg is a dated BtbN build** (`FFMPEG_BUILDS_URL` in `ci.yml`): their
+  `latest` dropped 9.0 for 9.1 on 2026-11-30 and every pull request failed at
+  "Install FFmpeg". Use the last build of a month (kept two years; 2026-10-31 goes
+  away around October 2028) and change both variables together.
 - **Phone videos** store lying pictures and a rotation (display matrix). The media
   backend applies it right after decoding (decision record 0070): every picture,
   size, crop and blur region above `kadr-media` is upright. Never use
