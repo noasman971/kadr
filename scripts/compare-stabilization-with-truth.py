@@ -16,6 +16,11 @@ Positions are complex numbers (x + iy, y down) relative to the frame's centre.
 A pose is (m, T): a point z of the shot's first frame is seen at m z + T.
 
 Usage: python scripts/compare-stabilization-with-truth.py path.csv
+       python scripts/compare-stabilization-with-truth.py --steadied export.csv
+
+The second form checks a steadied export instead (check 9): `export.csv` is the
+example's analysis of `kadr-cli stabilize`'s output, whose measured path should
+keep no shake.
 """
 
 import cmath
@@ -79,7 +84,13 @@ def percentile(values, fraction):
 
 
 def high_passed(positions):
-    """`positions` minus their own Gaussian average over time.
+    """`positions` minus a local quadratic fit over time, Gaussian-weighted.
+
+    A plain Gaussian average follows a slow pan's straight part but not its
+    curve: the benchmark's 200 px pan alone came out as 0.42 px RMS of "shake",
+    as much as everything a good stabilisation leaves. A quadratic fitted at
+    each frame follows the curve too (0.0005 px for the pan alone) and still
+    leaves out the shake, which changes direction within the window.
 
     Past the ends, the positions are continued by point reflection about the end
     one, so that a steady pan is not counted as shake there.
@@ -87,6 +98,13 @@ def high_passed(positions):
     sigma = HIGH_PASS_SIGMA_IN_SECONDS * FRAMES_PER_SECOND
     reach = int(3 * sigma)
     last = len(positions) - 1
+    offsets = range(-reach, reach + 1)
+    weights = [math.exp(-(offset ** 2) / (2 * sigma * sigma)) for offset in offsets]
+    # The weighted moments of the offsets, for the fit a + b k + c k^2 at k = 0
+    # (b, the odd term, does not change the value there).
+    moment_0 = sum(weights)
+    moment_2 = sum(weight * offset ** 2 for weight, offset in zip(weights, offsets))
+    moment_4 = sum(weight * offset ** 4 for weight, offset in zip(weights, offsets))
 
     def position_at(index):
         if index < 0:
@@ -97,12 +115,14 @@ def high_passed(positions):
 
     result = []
     for index, position in enumerate(positions):
-        total, weight_sum = 0j, 0.0
-        for offset in range(-reach, reach + 1):
-            weight = math.exp(-(offset ** 2) / (2 * sigma * sigma))
-            total += weight * position_at(index + offset)
-            weight_sum += weight
-        result.append(position - total / weight_sum)
+        sum_0, sum_2 = 0j, 0j
+        for weight, offset in zip(weights, offsets):
+            value = position_at(index + offset)
+            sum_0 += weight * value
+            sum_2 += weight * offset ** 2 * value
+        curve = (sum_2 * moment_0 - sum_0 * moment_2) / (moment_4 * moment_0 - moment_2 ** 2)
+        fitted = (sum_0 - curve * moment_2) / moment_0
+        result.append(position - fitted)
     return result
 
 
@@ -118,7 +138,7 @@ def frame_ranges(frame_indices):
 
 
 def main(csv_path):
-    with open(csv_path, encoding="utf-8") as csv_file:
+    with open(csv_path, encoding="utf-8-sig") as csv_file:
         rows = list(csv.DictReader(csv_file))
     frame_count = len(rows)
     measured = [measured_pose(row) for row in rows]
@@ -189,7 +209,40 @@ def main(csv_path):
     return 1 if failed else 0
 
 
+STEADIED_SHAKE_LIMIT_IN_PIXELS = 0.6
+
+
+def check_steadied_export(csv_path):
+    """Check 9: the shake measured in a steadied export, high-passed like the
+    shake left of check 4, at the centre and the corners, shot by shot."""
+    with open(csv_path, encoding="utf-8-sig") as csv_file:
+        rows = list(csv.DictReader(csv_file))
+    runs, start = [], 0
+    for index in range(1, len(rows) + 1):
+        if index == len(rows) or rows[index]["motion_was_measured"] != "1":
+            runs.append(range(start, index))
+            start = index
+    shake = []
+    for run in runs:
+        if len(run) < 2:
+            continue
+        for point in CHECK_POINTS:
+            positions = []
+            for index in run:
+                turn, shift = measured_pose(rows[index])
+                positions.append(turn * point + shift)
+            shake += [abs(value) for value in high_passed(positions)]
+    shake_rms = math.sqrt(sum(value * value for value in shake) / max(1, len(shake)))
+    passed = shake_rms <= STEADIED_SHAKE_LIMIT_IN_PIXELS
+    print(f"{len(rows)} frames in {len(runs)} runs")
+    print(f"{'ok  ' if passed else 'FAIL'} 9. shake measured in the steadied export, RMS (px): "
+          f"{shake_rms:.4g} (at most {STEADIED_SHAKE_LIMIT_IN_PIXELS})")
+    return 0 if passed else 1
+
+
 if __name__ == "__main__":
+    if len(sys.argv) == 3 and sys.argv[1] == "--steadied":
+        sys.exit(check_steadied_export(sys.argv[2]))
     if len(sys.argv) != 2:
         sys.exit(__doc__)
     sys.exit(main(sys.argv[1]))

@@ -29,8 +29,10 @@
 //!    smallest eigenvalue. That is Shi and Tomasi's score: it is small on a uniform
 //!    area and along a straight edge, whose motion is ambiguous, and large on
 //!    corners and textures. A cell keeps its point only when the score is at least
-//!    half a grey level² per window pixel and at least 1 % of the frame's best
-//!    cell, so flat cells (sky, a wall) give no point. One point per cell spreads
+//!    half a grey level² per window pixel and at least 0.1 % of the frame's best
+//!    cell, so flat cells (sky, a wall) give no point. The second limit is low on
+//!    purpose: a very contrasted object in the frame must not remove the
+//!    background's points, which tell the camera's motion. One point per cell spreads
 //!    the points over the whole picture, which makes the roll and the change of
 //!    size measurable.
 //! 2. **Following them.** Each point found in the previous frame is followed into
@@ -54,14 +56,17 @@
 //!    together at one side of the picture (a large object entering the frame),
 //!    which the tolerant test of step 3 lets through. It is fitted again on the
 //!    points it explains within 3 pixels, which leaves such a group out. Then the
-//!    points that this second similarity explains within 1 pixel are taken, and
-//!    the similarity is fitted a last time on them. When they are
+//!    points that this second similarity explains within 1 pixel are taken (they
+//!    decide whether enough points agree), the similarity is fitted on them, and
+//!    a last time on those it explains within half a pixel, when there are enough:
+//!    a point followed less precisely still lands within a pixel and bends the
+//!    roll. When they are
 //!    bunched together (their spread is under 15 % of the frame's diagonal), they
 //!    cannot tell a roll from a shift: only the median shift is kept, with no roll
 //!    and no change of size.
 //! 6. **Not measured.** The motion is reported as unknown when too few points were
 //!    followed (fewer than 8, or under a quarter of those tried), when too few agree
-//!    with the result (fewer than 8, or under 40 % of the followed ones: the
+//!    with the result (fewer than 8, or under a third of the followed ones: the
 //!    median shift of the followed points is then kept, without roll or change of
 //!    size, rather than nothing), when the
 //!    result is implausible for one frame (a roll over 5°, a change of size over
@@ -106,8 +111,9 @@ const SCORE_WINDOW_HALF_SIDE_IN_PIXELS: usize = 3;
 const SCORE_WINDOW_SIDE_IN_PIXELS: usize = 2 * SCORE_WINDOW_HALF_SIDE_IN_PIXELS + 1;
 
 /// A cell's point is dropped when its score is under this fraction of the
-/// frame's best cell.
-const MINIMUM_SCORE_FRACTION_OF_BEST: f32 = 0.01;
+/// frame's best cell. At 1 %, a test pattern crossing the stabilisation
+/// benchmark's picture removed most of the background's points.
+const MINIMUM_SCORE_FRACTION_OF_BEST: f32 = 0.001;
 
 /// Fewest followed points for the motion to be measured…
 const MINIMUM_FOLLOWED_POINTS: usize = 8;
@@ -129,6 +135,13 @@ const MEDIAN_TOLERANCES_PER_DISTANCE: [f32; 2] = [0.007, 0.02];
 /// A point agrees with a fitted similarity when it lands within this of it.
 const MODEL_TOLERANCE_IN_PIXELS: f32 = 1.0;
 
+/// The last fit uses only the agreeing points it explains within this, when there
+/// are enough of them. A point followed less precisely, or on something moving
+/// slowly on its own, still lands within a pixel and bends the roll: on the
+/// stabilisation benchmark, the roll's 95th percentile error went from 0.032° to
+/// 0.008° on the frames fitted this way.
+const FINE_MODEL_TOLERANCE_IN_PIXELS: f32 = 0.5;
+
 /// Points within this distance of the first fit are used for the second one. Wide
 /// enough to keep the background when the first fit is bent by an object moving
 /// at one side of the picture, narrow enough to leave that object out.
@@ -137,8 +150,11 @@ const ROUGH_MODEL_TOLERANCE_IN_PIXELS: f32 = 3.0;
 /// Fewest points agreeing with the result for the motion to be measured…
 const MINIMUM_AGREEING_POINTS: usize = 8;
 
-/// …and the smallest share of the followed points they must be.
-const MINIMUM_AGREEING_FRACTION: f32 = 0.4;
+/// …and the smallest share of the followed points they must be. A large object
+/// moving across the frame takes many points: on the stabilisation benchmark,
+/// 38 % of them agreed on the camera's motion while it crossed (at 40 %, those
+/// frames fell back to a shift and jumped by 4.5 px at the corners).
+const MINIMUM_AGREEING_FRACTION: f32 = 0.33;
 
 /// Points whose spread (root mean square distance to their centroid) is under
 /// this fraction of the frame's diagonal only give a shift.
@@ -336,11 +352,19 @@ fn fit_camera_motion(
         })
         .max_by_key(Vec::len)
         .filter(|agreeing| is_enough_of(agreeing.len(), followed.len()));
+    let is_spread = |points: &[(Point, Point)]| {
+        spread_of(points) >= SMALL_SPREAD_FRACTION_OF_DIAGONAL * diagonal_in_pixels
+    };
     let similarity = agreeing.and_then(|agreeing| {
-        if spread_of(&agreeing) < SMALL_SPREAD_FRACTION_OF_DIAGONAL * diagonal_in_pixels {
-            Some(shift_only(&agreeing, center))
+        if !is_spread(&agreeing) {
+            return Some(shift_only(&agreeing, center));
+        }
+        let fit = least_squares_similarity(&agreeing, center)?;
+        let closest = points_within(&agreeing, &fit, FINE_MODEL_TOLERANCE_IN_PIXELS);
+        if closest.len() >= MINIMUM_AGREEING_POINTS && is_spread(&closest) {
+            least_squares_similarity(&closest, center)
         } else {
-            least_squares_similarity(&agreeing, center)
+            Some(fit)
         }
     });
     if let Some(motion) = similarity {
