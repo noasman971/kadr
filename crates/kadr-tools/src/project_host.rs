@@ -143,6 +143,12 @@ impl FileProjectHost {
     pub fn file_path(&self) -> Option<&Path> {
         self.open.as_ref().map(ProjectFileSession::file_path)
     }
+
+    /// Closes the open project, if any (it is already saved): the tools then
+    /// ask for one to be opened.
+    pub fn close(&mut self) {
+        self.open = None;
+    }
 }
 
 impl ProjectHost for FileProjectHost {

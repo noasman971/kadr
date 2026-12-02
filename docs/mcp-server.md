@@ -64,7 +64,7 @@ Windows, a Unix socket only the user can open elsewhere; `kadr-app-link`):
 | The app… | The call |
 |---|---|
 | answers | runs in the app, on the project its window shows, in its undo history. The user sees each change at once, with *"Claude a modifié le projet : …"*, **Undo**, and the changed clips outlined |
-| is closed | runs here, on the project file. The first answer after the app closed says so, and the app's last project is reopened from its file |
+| is closed | runs here, on the project file. The first answer after the app closed says so, and the app's last project is reopened from its file. When it cannot be (outside the allowed folders, for example) or the app had none open, **no project** is open: the project opened here before the app never takes the call |
 | is there but the exchange fails | is **not** run again here (it may have been applied in the app): Claude is told to check with `get_timeline` |
 
 - The first answer after the app appears starts with *"Note: the Kadr app is open…"*.

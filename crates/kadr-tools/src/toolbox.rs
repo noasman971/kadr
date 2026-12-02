@@ -113,6 +113,14 @@ impl KadrToolbox {
         self.file_host.file_path()
     }
 
+    /// Closes the project open in file mode (it is already saved). `kadr-mcp`
+    /// does it when calls come back from the desktop app without the app's
+    /// project: tools must not go on with the project opened before the app,
+    /// which Claude stopped working on.
+    pub fn close_file_mode_project(&mut self) {
+        self.file_host.close();
+    }
+
     /// Runs the tool `tool_name` with `arguments` (a JSON object, or null for
     /// none) on the toolbox's own project file (file mode). Failures are
     /// returned as an output with `is_error` set and a message saying what to do.

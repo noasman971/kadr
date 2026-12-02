@@ -107,21 +107,31 @@ impl AppRelay {
     }
 
     /// The app is gone: reopens its last project from its file, and says so.
+    ///
+    /// Without it (the app had no project open, or its file cannot be opened
+    /// here), no project stays open: the project file mode had open before the
+    /// app is not the one Claude was working on, and must not take its calls.
     fn leave_app(&mut self, toolbox: &mut KadrToolbox) -> Option<String> {
         if !self.was_in_app {
             return None;
         }
         self.was_in_app = false;
         let Some(project_file) = self.last_app_project.take() else {
-            return Some(APP_CLOSED_NOTE.to_string());
+            toolbox.close_file_mode_project();
+            return Some(format!(
+                "{APP_CLOSED_NOTE} No project was open in it, so none is open now: call \
+                 open_project or create_project."
+            ));
         };
         let reopened = toolbox.call_tool(
             "open_project",
             serde_json::json!({ "file_path": project_file }),
         );
         Some(if reopened.is_error {
+            toolbox.close_file_mode_project();
             format!(
-                "{APP_CLOSED_NOTE} Its project \"{}\" could not be reopened: {}",
+                "{APP_CLOSED_NOTE} Its project \"{}\" could not be reopened, so no project is \
+                 open now: {}",
                 project_file.display(),
                 reopened.all_text()
             )
