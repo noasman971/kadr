@@ -138,6 +138,7 @@ fn get_project_info(toolbox: &mut ToolCall<'_>, _: NoParameters) -> Result<ToolO
             &view,
         ));
     };
+    project_session.ensure_not_out_of_date()?;
     let project = project_session.project();
     let labels = project_session.undo_history_labels();
     let recent_changes = labels[labels.len().saturating_sub(LISTED_HISTORY_STEPS)..].to_vec();

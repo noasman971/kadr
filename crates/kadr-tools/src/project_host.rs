@@ -79,7 +79,8 @@ pub trait EditableProject {
     ///
     /// # Errors
     ///
-    /// When the file cannot be written.
+    /// When the file cannot be written, or (file mode) another program changed
+    /// it meanwhile.
     fn save(&mut self) -> Result<(), ToolError>;
 
     /// Saves under `file_path`, which becomes its file.
@@ -88,6 +89,19 @@ pub trait EditableProject {
     ///
     /// When the file cannot be written; the project keeps its old file then.
     fn save_as(&mut self, file_path: PathBuf) -> Result<(), ToolError>;
+
+    /// Refuses when the project is out of date: in file mode, another program
+    /// (the desktop app) changed its file since the host last read or wrote
+    /// it. The tools ask before reading the project, so that nothing is shown,
+    /// exported or saved from an old copy. A host that owns its project (the
+    /// desktop app) is never out of date.
+    ///
+    /// # Errors
+    ///
+    /// Says what changed and how to load the new version.
+    fn ensure_not_out_of_date(&self) -> Result<(), ToolError> {
+        Ok(())
+    }
 }
 
 /// What holds the open project: the tools ask it to open or create one.
@@ -210,6 +224,10 @@ impl EditableProject for ProjectFileSession {
 
     fn save_as(&mut self, file_path: PathBuf) -> Result<(), ToolError> {
         ProjectFileSession::save_as(self, file_path)
+    }
+
+    fn ensure_not_out_of_date(&self) -> Result<(), ToolError> {
+        ProjectFileSession::ensure_not_out_of_date(self)
     }
 }
 

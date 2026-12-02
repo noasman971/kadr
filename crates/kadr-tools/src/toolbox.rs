@@ -268,9 +268,14 @@ impl ToolCall<'_> {
         self.host.open_project()
     }
 
-    /// The open project, or an error saying how to open one.
+    /// The open project, or an error saying how to open one. In file mode, an
+    /// error too when another program changed its file meanwhile
+    /// ([`EditableProject::ensure_not_out_of_date`]): nothing is read from an
+    /// old copy.
     pub(crate) fn require_project_session(&self) -> Result<&dyn EditableProject, ToolError> {
-        self.host.open_project().ok_or_else(no_project_open)
+        let project = self.host.open_project().ok_or_else(no_project_open)?;
+        project.ensure_not_out_of_date()?;
+        Ok(project)
     }
 
     /// Same as [`Self::require_project_session`], to change it.
