@@ -205,6 +205,12 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
 
 ### Fixed
 
+- Videos filmed with a phone held vertically were shown lying on their side: the
+  rotation written in the file is now applied as pictures are decoded, in the
+  preview, thumbnails, proxies, exports, blurs and Claude's pictures (decision record
+  0070). Projects saved before are corrected when they are opened (sizes, crops and
+  blur regions), and proxies are remade. A clip turned by hand to compensate must be
+  turned back.
 - Desktop inspector, *Blur* section: two quick changes (a wider margin, then the
   rectangle shape, before the first answer arrived) undid each other. Blur
   changes now name only the settings they change, like the other settings since

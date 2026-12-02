@@ -19,6 +19,9 @@
 //! limited / full range) and exports are always BT.709. Sound is [`AudioBuffer`]s
 //! (stereo, 32-bit float).
 //!
+//! Pictures and their sizes are always **upright**: the rotation a phone writes in
+//! its videos is applied as they are decoded (decision record 0070).
+//!
 //! ## Rules for this crate
 //!
 //! - Everything goes through the [`MediaBackend`] traits. The desktop backend is
@@ -35,6 +38,8 @@ pub mod backend;
 pub mod error;
 #[cfg(feature = "ffmpeg")]
 mod ffmpeg;
+#[cfg(feature = "ffmpeg")]
+mod picture_turning;
 pub mod test_patterns;
 pub mod video_frame;
 

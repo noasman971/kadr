@@ -104,7 +104,8 @@ fn write_debug_video(
     // Encoders need even sizes: an odd last column or row is dropped.
     let width = tracking.picture_size.width_in_pixels & !1;
     let height = tracking.picture_size.height_in_pixels & !1;
-    let mut source = backend.open_video_source(&tracking.video_path)?;
+    let mut source = backend
+        .open_video_source_as_described(&tracking.video_path, Some(tracking.picture_size))?;
     let mut sink = backend.create_export_sink(&ExportSinkSettings {
         output_path: temporary_path.to_path_buf(),
         width_in_pixels: width,
