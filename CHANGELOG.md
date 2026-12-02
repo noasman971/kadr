@@ -214,8 +214,9 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   textured scene with a known shaking camera.
 - `kadr-core`: the `Stabilization` effect stores the measured camera path (one
   sample per analysed frame, shared by splits and undo), the smoothing in seconds
-  and the fitted enlargement. At most one per clip. File format 6, with a migration from 5 that changes
-  nothing.
+  and the fitted enlargement. At most one per clip. File format 6, with a migration
+  from 5 that changes nothing. A project saved before phone videos were turned
+  upright has its stabilisations' camera paths turned with them when it is opened.
 - `kadr-render`: `SourceCorrection` moves the source picture inside its layer's
   window (shift, roll, size about the picture's centre), on the GPU and the CPU.
 - `kadr-engine`: `stabilization`: `analyse_camera_path` measures a clip's range plus
