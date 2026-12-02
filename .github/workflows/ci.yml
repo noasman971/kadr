@@ -96,7 +96,13 @@ jobs:
           if [ ! -f ggml-tiny-q5_1.bin ]; then
             curl --fail --location --silent --show-error --retry 3 "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny-q5_1.bin" --output ggml-tiny-q5_1.bin
           fi
-          echo "818710568da3ca15689e31a743197b520007872ff9576237bda97bd1b469c3d7 *ggml-tiny-q5_1.bin" | shasum --algorithm 256 --check
+          # Git Bash on Windows has sha256sum but no shasum; macOS may have only shasum.
+          checksum="818710568da3ca15689e31a743197b520007872ff9576237bda97bd1b469c3d7 *ggml-tiny-q5_1.bin"
+          if command -v sha256sum >/dev/null; then
+            echo "$checksum" | sha256sum --check
+          else
+            echo "$checksum" | shasum --algorithm 256 --check
+          fi
           echo "KADR_SPEECH_TEST_MODEL=$RUNNER_TEMP/speech-models/ggml-tiny-q5_1.bin" >> "$GITHUB_ENV"
           echo "KADR_REQUIRE_SPEECH_MODEL=1" >> "$GITHUB_ENV"
 
