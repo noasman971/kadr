@@ -14,6 +14,8 @@
     SILENCE_SETTING_LIMITS,
     clampedSetting,
     clipStretches,
+    removableCuts,
+    silenceSearchKey,
   } from "../../silences/silencePlan";
   import { describeError, isSupersededError } from "../../state/errors";
   import { editor } from "../../state/editor.svelte";
@@ -39,6 +41,8 @@
   let phase = $state<"searching" | "found" | "failed">("searching");
   let fractionSearched = $state(0);
   let plan = $state<SilencePlan | null>(null);
+  /** The `searchKey` of the search that found `plan`: its cuts only fit the clip as it was then. */
+  let plannedKey = $state<string | null>(null);
   let failure = $state("");
   let isRemoving = $state(false);
 
@@ -47,21 +51,12 @@
     editor.view?.tracks.flatMap((track) => track.clips).find((candidate) => candidate.id === clipId),
   );
   /** What the search depends on: the settings, and where the clip is and what it plays. */
-  const searchKey = $derived(
-    currentClip
-      ? JSON.stringify([
-          settings,
-          currentClip.startTicks,
-          currentClip.durationTicks,
-          currentClip.sourceStartTicks,
-          currentClip.speed,
-        ])
-      : null,
-  );
+  const searchKey = $derived(currentClip ? silenceSearchKey(settings, currentClip) : null);
   const stretches = $derived(
     plan && currentClip ? clipStretches(currentClip.startTicks, currentClip.durationTicks, plan.cuts) : [],
   );
-  const canRemove = $derived(phase === "found" && plan !== null && plan.cuts.length > 0 && !isRemoving);
+  // Not once the clip moved or the settings changed: the next search is coming.
+  const canRemove = $derived(phase === "found" && removableCuts(plan, plannedKey, searchKey) !== null && !isRemoving);
 
   let searchNumber = 0;
   let pendingSearch: number | undefined;
@@ -84,6 +79,7 @@
 
   async function search(): Promise<void> {
     const thisSearch = ++searchNumber;
+    const keySearched = searchKey;
     phase = "searching";
     fractionSearched = 0;
     try {
@@ -94,6 +90,7 @@
       });
       if (thisSearch === searchNumber) {
         plan = found;
+        plannedKey = keySearched;
         phase = "found";
       }
     } catch (error) {
@@ -113,10 +110,11 @@
   }
 
   async function removeSilences(): Promise<void> {
-    if (!plan || !currentClip) {
+    const cuts = removableCuts(plan, plannedKey, searchKey);
+    if (!plan || !cuts || !currentClip) {
       return;
     }
-    const { cuts, removedTicks } = plan;
+    const { removedTicks } = plan;
     const lengthBefore = currentClip.durationTicks;
     isRemoving = true;
     await editor.edit({ type: "removeSilences", clipId, cuts });

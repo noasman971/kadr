@@ -1,6 +1,49 @@
 import { describe, expect, it } from "vitest";
 
-import { DEFAULT_SILENCE_SEARCH_SETTINGS, clampedSetting, clipStretches } from "./silencePlan";
+import type { ClipView, SilencePlan } from "../api/types";
+import { TICKS_PER_SECOND } from "../time/ticks";
+import {
+  DEFAULT_SILENCE_SEARCH_SETTINGS,
+  clampedSetting,
+  clipStretches,
+  removableCuts,
+  silenceSearchKey,
+} from "./silencePlan";
+
+const SECOND = TICKS_PER_SECOND;
+
+/** A 20 s audio clip starting at `startSeconds` on the timeline. */
+function audioClip(startSeconds: number): ClipView {
+  const property = { value: 1, keyframes: [] };
+  return {
+    id: 4,
+    trackId: 1,
+    kind: "audio",
+    name: "interview",
+    startTicks: startSeconds * SECOND,
+    durationTicks: 20 * SECOND,
+    mediaId: 1,
+    sourceStartTicks: 0,
+    sourceEndTicks: 20 * SECOND,
+    sourceDurationTicks: 20 * SECOND,
+    speed: 1,
+    hasPicture: false,
+    hasSound: true,
+    volume: property,
+    opacity: property,
+    positionX: { value: 0, keyframes: [] },
+    positionY: { value: 0, keyframes: [] },
+    scale: property,
+    rotation: { value: 0, keyframes: [] },
+    crop: { left: 0, top: 0, right: 0, bottom: 0 },
+    text: null,
+    cueText: null,
+    colorAdjustment: null,
+    colorLut: null,
+    trackedBlurs: [],
+    effectCount: 0,
+  };
+}
 
 describe("the strip of a clip", () => {
   it("alternates kept and cut stretches that cover the whole clip", () => {
@@ -48,5 +91,38 @@ describe("settings", () => {
     expect(clampedSetting("minimumSilenceInSeconds", Number.NaN)).toBe(
       DEFAULT_SILENCE_SEARCH_SETTINGS.minimumSilenceInSeconds,
     );
+  });
+});
+
+describe("removing the silences found", () => {
+  // Found on the clip at 10 s: silences from 13 to 14 s and from 20 to 21 s.
+  const plan: SilencePlan = {
+    cuts: [
+      { startTicks: 13 * SECOND, endTicks: 14 * SECOND },
+      { startTicks: 20 * SECOND, endTicks: 21 * SECOND },
+    ],
+    removedTicks: 2 * SECOND,
+    wholeClipIsSilent: false,
+  };
+  const plannedKey = silenceSearchKey(DEFAULT_SILENCE_SEARCH_SETTINGS, audioClip(10));
+
+  it("sends the cuts while the clip is where it was searched", () => {
+    const currentKey = silenceSearchKey({ ...DEFAULT_SILENCE_SEARCH_SETTINGS }, audioClip(10));
+    expect(removableCuts(plan, plannedKey, currentKey)).toEqual(plan.cuts);
+  });
+
+  it("sends nothing once the clip moved, though the old cuts still fall inside it", () => {
+    // Claude closed a gap before it: the clip now starts at 8 s, and the cuts
+    // would land 2 s after each silence, in the middle of the words.
+    const movedKey = silenceSearchKey(DEFAULT_SILENCE_SEARCH_SETTINGS, audioClip(8));
+    expect(removableCuts(plan, plannedKey, movedKey)).toBeNull();
+  });
+
+  it("sends nothing for other settings, an empty plan or a clip that is gone", () => {
+    const otherSettings = { ...DEFAULT_SILENCE_SEARCH_SETTINGS, thresholdInDecibels: -30 };
+    expect(removableCuts(plan, plannedKey, silenceSearchKey(otherSettings, audioClip(10)))).toBeNull();
+    expect(removableCuts({ ...plan, cuts: [] }, plannedKey, plannedKey)).toBeNull();
+    expect(removableCuts(plan, plannedKey, null)).toBeNull();
+    expect(removableCuts(null, null, plannedKey)).toBeNull();
   });
 });
