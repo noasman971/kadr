@@ -1,7 +1,7 @@
 // The moments to check (docs/ux.md, "Check and correct"): the stretches where a
 // blur's tracker was unsure, across the edit, and the next one to look at.
 
-import type { ProjectView, UnsureRangeView } from "../api/types";
+import type { ClipView, ProjectView, UnsureRangeView } from "../api/types";
 
 export interface UnsureMoment {
   clipId: number;
@@ -14,24 +14,41 @@ export interface UnsureMoment {
   confidence: UnsureRangeView["confidence"];
 }
 
+/** A stretch where one of a clip's blurs was unsure. */
+export interface ClipUnsureRange {
+  /**
+   * Unique on the clip, for keyed lists: two blurs can be unsure from the same
+   * moment (both faces lost at a cut, or both ranges cut back to the start of a
+   * split clip), so the start alone does not tell their ranges apart.
+   */
+  key: string;
+  effectId: number;
+  range: UnsureRangeView;
+}
+
+/** The stretches to check on `clip`: the unsure ranges of its blurs that are on. */
+export function unsureRangesOfClip(clip: ClipView): ClipUnsureRange[] {
+  return clip.trackedBlurs
+    .filter((blur) => blur.isEnabled)
+    .flatMap((blur) =>
+      blur.unsureRanges.map((range, index) => ({ key: `${blur.effectId}:${index}`, effectId: blur.effectId, range })),
+    );
+}
+
 /** Every moment to check of the edit (of one clip when `clipId` is given), in time order. */
 export function unsureMoments(view: ProjectView, clipId?: number): UnsureMoment[] {
   return view.tracks
     .flatMap((track) => track.clips)
     .filter((clip) => clipId === undefined || clip.id === clipId)
     .flatMap((clip) =>
-      clip.trackedBlurs
-        .filter((blur) => blur.isEnabled)
-        .flatMap((blur) =>
-          blur.unsureRanges.map((range) => ({
-            clipId: clip.id,
-            effectId: blur.effectId,
-            startTicks: range.startTicks,
-            endTicks: range.endTicks,
-            middleTicks: Math.floor((range.startTicks + range.endTicks) / 2),
-            confidence: range.confidence,
-          })),
-        ),
+      unsureRangesOfClip(clip).map(({ effectId, range }) => ({
+        clipId: clip.id,
+        effectId,
+        startTicks: range.startTicks,
+        endTicks: range.endTicks,
+        middleTicks: Math.floor((range.startTicks + range.endTicks) / 2),
+        confidence: range.confidence,
+      })),
     )
     .sort((first, second) => first.startTicks - second.startTicks || first.clipId - second.clipId);
 }

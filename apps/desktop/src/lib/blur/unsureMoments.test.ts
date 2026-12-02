@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { ClipView, ProjectView, TrackedBlurView } from "../api/types";
-import { nextUnsureMoment, unsureMoments } from "./unsureMoments";
+import { nextUnsureMoment, unsureMoments, unsureRangesOfClip } from "./unsureMoments";
 
 const SECOND = 705_600_000;
 
@@ -93,5 +93,19 @@ describe("moments to check", () => {
     expect(nextUnsureMoment(view, 8.5 * SECOND)?.startTicks).toBe(2 * SECOND);
     expect(nextUnsureMoment(view, 0, 2)?.clipId).toBe(2);
     expect(nextUnsureMoment(project([clip(3, [])]), 0)).toBeNull();
+  });
+});
+
+describe("stretches to check on one clip", () => {
+  it("have a key of their own when two blurs are unsure from the same moment", () => {
+    // Both faces lost at the same cut; the third blur is off.
+    const blurs = [blur(10, [[0, 1], [4, 5]]), blur(11, [[0, 1]]), blur(12, [[0, 1]], false)];
+    const ranges = unsureRangesOfClip(clip(1, blurs));
+    expect(ranges.map((stretch) => [stretch.effectId, stretch.range.startTicks / SECOND])).toEqual([
+      [10, 0],
+      [10, 4],
+      [11, 0],
+    ]);
+    expect(new Set(ranges.map((stretch) => stretch.key)).size).toBe(ranges.length);
   });
 });

@@ -7,6 +7,7 @@
 -->
 <script lang="ts">
   import type { ClipValueName, ClipView, MediaView } from "../../api/types";
+  import { unsureRangesOfClip } from "../../blur/unsureMoments";
   import { t, translations } from "../../i18n/i18n.svelte";
   import { keyframeOffsetsOf } from "../../keyframes/keyframes";
   import { pixelsToTicks, ticksToPixels } from "../../timeline/timelineGeometry";
@@ -77,14 +78,12 @@
   );
   /** The stretches where a blur's tracker was unsure, in pixels from the clip's left edge. */
   const unsureBands = $derived(
-    clip.trackedBlurs
-      .filter((blur) => blur.isEnabled)
-      .flatMap((blur) => blur.unsureRanges)
-      .map((range) => ({
-        range,
-        left: ticksToPixels(range.startTicks - clip.startTicks, pixelsPerSecond),
-        width: Math.max(3, ticksToPixels(range.endTicks - range.startTicks, pixelsPerSecond)),
-      })),
+    unsureRangesOfClip(clip).map(({ key, range }) => ({
+      key,
+      range,
+      left: ticksToPixels(range.startTicks - clip.startTicks, pixelsPerSecond),
+      width: Math.max(3, ticksToPixels(range.endTicks - range.startTicks, pixelsPerSecond)),
+    })),
   );
 
   /** A click on a band puts the playhead in its middle, to look at it and correct it. */
@@ -256,7 +255,7 @@
       />
     </div>
   {/if}
-  {#each unsureBands as band (band.range.startTicks)}
+  {#each unsureBands as band (band.key)}
     {@const description = t(band.range.confidence === "lost" ? "blur.rangeLost" : "blur.rangeUncertain", {
       start: formatTimecode(band.range.startTicks, editor.frameRate),
       end: formatTimecode(band.range.endTicks, editor.frameRate),
