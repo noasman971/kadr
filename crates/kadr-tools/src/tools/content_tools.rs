@@ -881,7 +881,8 @@ fn refuse_second_color_lut(clip: &Clip) -> Result<(), ToolError> {
         .find(|effect| matches!(effect.kind, EffectKind::ColorLut(_)));
     match existing {
         Some(effect) => Err(ToolError::new(format!(
-            "clip {} already has colour LUT {}: give \"effect_id\": {} to change its file or              strength, or remove it with remove_effect first",
+            "clip {} already has colour LUT {}: give \"effect_id\": {} to change its file or \
+             strength, or remove it with remove_effect first",
             clip.id, effect.id, effect.id
         ))),
         None => Ok(()),
@@ -909,8 +910,8 @@ fn checked_color_lut_file(toolbox: &ToolCall<'_>, file_path: &Path) -> Result<Pa
 // ----- remove_effect -----
 
 const REMOVE_EFFECT_DESCRIPTION: &str = "\
-Removes one effect (colour adjustment, colour LUT or blur) from a clip. Find the effect_id with \
-get_clip. \
+Removes one effect (colour adjustment, colour LUT, blur or stabilisation) from a clip. Find the \
+effect_id with get_clip. \
 Example: {\"clip_id\": 3, \"effect_id\": 12}";
 
 /// Parameters of `remove_effect`.

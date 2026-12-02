@@ -440,6 +440,11 @@ pub(crate) struct EffectView {
     pub(crate) settings: serde_json::Value,
 }
 
+/// How much a stabilisation enlarges the picture, in percent, to the tenth.
+pub(crate) fn zoom_in_percent(zoom_factor: f32) -> f64 {
+    ((f64::from(zoom_factor) - 1.0) * 1000.0).round() / 10.0
+}
+
 impl EffectView {
     pub(crate) fn of(effect: &Effect) -> Self {
         let (effect_type, settings) = match &effect.kind {
@@ -482,8 +487,24 @@ impl EffectView {
                     }),
                 )
             }
-            // Its settings are not described to Claude yet.
-            EffectKind::Stabilization(_) => ("stabilization", serde_json::json!({})),
+            EffectKind::Stabilization(stabilization) => {
+                let (first_time, last_time) = stabilization.analysed_range();
+                (
+                    "stabilization",
+                    serde_json::json!({
+                        "smoothing_in_seconds": stabilization.smoothing_in_seconds,
+                        "zoom_in_percent": zoom_in_percent(stabilization.zoom_factor),
+                        "analysed_from_second_of_the_file": seconds_of(first_time),
+                        "analysed_to_second_of_the_file": seconds_of(last_time),
+                        "frames_not_followed": stabilization
+                            .camera_path
+                            .iter()
+                            .skip(1)
+                            .filter(|sample| !sample.motion_was_measured)
+                            .count(),
+                    }),
+                )
+            }
         };
         Self {
             effect_id: effect.id.raw(),

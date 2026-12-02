@@ -70,6 +70,10 @@ visible → blur_region with the rectangle around it, in the clip's source pixel
 get_blur_status until finished → look at each range to check with get_frame, and correct with \
 blur_region and the blur's effect_id where the face shows.
 
+To steady a shaky clip: stabilize_clip → get_stabilization_status until finished (it tells the \
+enlargement and the moments not followed) → check with get_frame without clip_id. A different \
+smoothing on a stabilised clip applies at once, with no new analysis.
+
 Colour: add_color_adjustment (exposure, contrast, saturation, temperature), or a look from a \
 .cube LUT file with add_color_lut (find LUTs with find_media_files and kind color_lut). Check \
 colours with get_frame without clip_id: a clip's own pictures are shown before colour.

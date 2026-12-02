@@ -78,8 +78,8 @@ Windows, a Unix socket only the user can open elsewhere; `kadr-app-link`):
 - Tools that only read run on a copy of the app's project (the window never waits for
   a contact sheet); tools that change it hold the project for the call, so a gesture
   and a call never interleave.
-- `blur_region` analyses run in the app, which adds them to its project as soon as
-  they end.
+- `blur_region` and `stabilize_clip` analyses run in the app, which adds them to its
+  project as soon as they end.
 - `KADR_APP_LINK_ADDRESS` names another pipe (tests, two apps while developing).
 
 ## Rules every tool follows
@@ -93,7 +93,7 @@ Windows, a Unix socket only the user can open elsewhere; `kadr-app-link`):
 | No silent overwrite | An existing file is only replaced with `"overwrite": true`. A project file changed by another program since Kadr read it is never overwritten: the call is refused and Claude reopens it. |
 | No deletion | No tool deletes a file. Removing clips, tracks or media only changes the project. |
 | Pictures for Claude | JPEG, longest side at most **1024 pixels**, with the original size and the factor to convert measured positions back to original pixels. |
-| Long tasks | `export` and `blur_region` answer at once with a task id (`export-1`, `blur-1`); `get_export_status` and `get_blur_status` follow them, `cancel_export` and `cancel_blur` stop them. |
+| Long tasks | `export`, `blur_region` and `stabilize_clip` answer at once with a task id (`export-1`, `blur-1`, `stabilize-1`); `get_export_status`, `get_blur_status` and `get_stabilization_status` follow them, `cancel_export`, `cancel_blur` and `cancel_stabilization` stop them. |
 | Snapping | A clip edge given within half a frame of another clip's edge on the same track snaps onto it, so a time copied with rounding (`1.999999`) does not overlap by a microsecond. |
 
 ## The tools
@@ -155,13 +155,13 @@ Windows, a Unix socket only the user can open elsewhere; `kadr-app-link`):
 | `remove_transitions` | Removes a clip's opacity and volume keyframes. |
 | `add_color_adjustment` | Exposure (stops), contrast, saturation, temperature; with `effect_id`, changes an existing one. |
 | `add_color_lut` | The look of a `.cube` file (`lut_file_path`), at a `strength` from 0 to 1, applied after the colour adjustments. The file must be inside the allowed folders and named `.cube`; it is read before the project changes, so a wrong file is reported with its line number. One per clip: with `effect_id`, changes the file or the strength. Answers the LUT's title and size. |
-| `remove_effect` | Removes one effect (colour adjustment, colour LUT or blur). |
+| `remove_effect` | Removes one effect (colour adjustment, colour LUT, blur or stabilisation). |
 
 ### Seeing the video
 
 | Tool | What it does |
 |---|---|
-| `get_frame` | Without ids: the **finished timeline picture** (what the export shows). With `clip_id`: the clip's **source picture** at a timeline time, tracked blurs applied, before placement — positions on it are source pixels, the coordinates of a blur rectangle. With `media_id`: a file's picture at a time into the file. |
+| `get_frame` | Without ids: the **finished timeline picture** (what the export shows). With `clip_id`: the clip's **source picture** at a timeline time, tracked blurs applied, not steadied, before placement — positions on it are source pixels, the coordinates of a blur rectangle. With `media_id`: a file's picture at a time into the file. |
 | `get_contact_sheet` | 2 to 48 thumbnails (default 12) evenly spread over a media file, a clip or the finished timeline, each labelled with its time, in one picture of at most 1024 pixels. |
 
 Single pictures are drawn with the CPU renderer: starting the GPU takes longer than
@@ -204,6 +204,21 @@ small (the sizes are given in the video's pixels), a clip that is not on screen 
 that time, a strength out of range, an unknown blur. An analysis that ends after its
 project was closed, or whose clip was removed meanwhile, fails with the reason and
 changes nothing.
+
+### Steadying a shaky clip
+
+| Tool | What it does |
+|---|---|
+| `stabilize_clip` | Steadies a video clip (`clip_id`): Kadr measures the camera's motion in the background (classic computer vision, decision record 0053), smooths it over `smoothing_in_seconds` (0.1 to 10, default 0.5) and moves each frame to follow the smooth motion, enlarging the picture just enough to hide the moving edges. Answers at once with a task id (`stabilize-1`). On a clip already stabilised, a new `smoothing_in_seconds` applies **at once**, with no new analysis; `analyse_again` measures the motion again (after the clip was made longer). |
+| `get_stabilization_status` | With `task_id`: running (percent, time left), finished (`effect_id`, `zoom_in_percent`, largest shift and rotation, frames only partly steadied, whether the analysis covers the whole clip, **moments not followed** in timeline seconds), failed or cancelled. With `clip_id`: that clip's stabilisation. Without either: everything. |
+| `cancel_stabilization` | Stops a running analysis; nothing is added. |
+
+The finished analysis is added to the project the same way as a tracked blur (one
+undo step, `Claude: Stabilise clip 4`, at the next call or within a second). Claude
+checks the result with `get_frame` **without** `clip_id`: the timeline's pictures are
+steadied, a clip's own source pictures are not (blur rectangles stay in source
+pixels). If the picture floats or is enlarged too much, a smaller smoothing; if shake
+is left, a larger one. `remove_effect` removes it.
 
 ### Sound
 
