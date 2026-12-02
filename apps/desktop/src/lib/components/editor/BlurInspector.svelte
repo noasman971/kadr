@@ -5,6 +5,8 @@
   is one undo step.
 -->
 <script lang="ts">
+  import { untrack } from "svelte";
+
   import type { BlurSettings, BlurStyleChoice, ClipView, TrackedBlurView } from "../../api/types";
   import { t } from "../../i18n/i18n.svelte";
   import { backend } from "../../api/backend";
@@ -23,6 +25,13 @@
 
   let { clip }: Props = $props();
 
+  // The inspector is keyed by clip id, so this section edits one clip for its
+  // whole life. Requests name it by the id it had when the section was created,
+  // never `clip.id`: a field sends its value as the inspector closes (WebView2
+  // blurs a typed number and reports an open colour picker while removing
+  // them), and by then `clip` is another clip, or none (see ClipInspector).
+  const clipId = untrack(() => clip.id);
+
   /** The strength a style starts with when the user switches to it. */
   const DEFAULT_STRENGTH: Record<BlurStyleChoice, number> = { blur: 30, pixels: 24, mask: 30 };
   const STYLES: Array<{ value: BlurStyleChoice; label: "blur.style.blur" | "blur.style.pixels" | "blur.style.mask" }> = [
@@ -39,7 +48,7 @@
   function change(blur: TrackedBlurView, changes: Partial<BlurSettings>): void {
     void editor.edit({
       type: "setBlurSettings",
-      clipId: clip.id,
+      clipId,
       effectId: blur.effectId,
       changes,
     });
@@ -57,7 +66,7 @@
     if (editor.playheadTicks < clip.startTicks || editor.playheadTicks >= end) {
       editor.seek(clip.startTicks);
     }
-    editor.selectedClipIds = [clip.id];
+    editor.selectedClipIds = [clipId];
     blurTool.start();
   }
 
@@ -68,7 +77,7 @@
   /** Puts the playhead in the middle of this clip's next moment to check. */
   function goToNextMoment(): void {
     const view = editor.view;
-    const moment = view ? nextUnsureMoment(view, editor.playheadTicks, clip.id) : null;
+    const moment = view ? nextUnsureMoment(view, editor.playheadTicks, clipId) : null;
     if (moment) {
       playback.seek(moment.middleTicks);
     }
@@ -81,10 +90,10 @@
   /** Starts correcting `blur` from its box under the playhead (the keyboard way to drag it). */
   async function correctHere(blur: TrackedBlurView): Promise<void> {
     playback.pause();
-    const overlay = await backend.getClipOverlay(clip.id, editor.playheadTicks).catch(() => null);
+    const overlay = await backend.getClipOverlay(clipId, editor.playheadTicks).catch(() => null);
     const box = overlay?.blurBoxes.find((candidate) => candidate.effectId === blur.effectId);
     if (overlay && box) {
-      blurTool.startCorrection(clip.id, blur.effectId, box.region, box.shape);
+      blurTool.startCorrection(clipId, blur.effectId, box.region, box.shape);
       blurTool.overlay = overlay;
     }
   }
@@ -111,14 +120,14 @@
           size="small"
           label={blur.isEnabled ? t("blur.turnOff") : t("blur.turnOn")}
           pressed={!blur.isEnabled}
-          onclick={() => void editor.edit({ type: "setBlurEnabled", clipId: clip.id, effectId: blur.effectId, isEnabled: !blur.isEnabled })}
+          onclick={() => void editor.edit({ type: "setBlurEnabled", clipId, effectId: blur.effectId, isEnabled: !blur.isEnabled })}
         >
           <Icon name={blur.isEnabled ? "eye" : "eyeOff"} size={14} />
         </IconButton>
         <IconButton
           size="small"
           label={t("blur.remove")}
-          onclick={() => void editor.edit({ type: "removeBlur", clipId: clip.id, effectId: blur.effectId })}
+          onclick={() => void editor.edit({ type: "removeBlur", clipId, effectId: blur.effectId })}
         >
           <Icon name="trash" size={14} />
         </IconButton>
