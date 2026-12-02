@@ -194,7 +194,7 @@
     );
   }
 
-  const speedBadge = $derived(clip.speed !== 1 ? `${translations.formatNumber(clip.speed, 2)}Ã—` : null);
+  const speedBadge = $derived(clip.speed !== 1 ? `${translations.formatNumber(clip.speed, 2)}×` : null);
   const volumeBadge = $derived(
     clip.hasSound && clip.volume.keyframes.length === 0 && Math.abs(clip.volume.value - 1) > 0.005
       ? `${Math.round(clip.volume.value * 100)} %`
