@@ -228,6 +228,15 @@ the reason and changes nothing. A project renamed or saved under another name
 meanwhile keeps the result: the toolbox recognises the project by its opening
 (`EditableProject::opening_identity`), not by its file.
 
+The result is also refused when the clip no longer shows what was analysed
+(`kadr_engine::ClipFootage`, recorded when the analysis starts): cut or trimmed
+meanwhile (`split_clip`, `remove_silences`, by Claude or in the app), more of it
+shown under a new transition, or its video described again. A blur added to the
+first piece only would leave the face visible in the others, which were cut before
+the blur existed and so hold no copy of it. The reason asks Claude to call
+`blur_region` again on the clip and on every piece cut from it. Moving the clip,
+or any change to other clips, keeps the result.
+
 ### Sound
 
 | Tool | What it does |

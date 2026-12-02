@@ -11,8 +11,10 @@
 //! belongs to whoever runs the tool calls. The toolbox does it as soon as it
 //! can: at the start of the next tool call, or when its host asks
 //! ([`crate::KadrToolbox::apply_finished_background_work`]). Only to the same
-//! opening of the project ([`AnalysedClip`]): a renamed project or a "save as"
-//! keeps the result, a project closed or opened again meanwhile does not.
+//! opening of the project, and only while the clip shows what was analysed
+//! ([`AnalysedClip`]): a renamed project, a "save as" or a moved clip keeps the
+//! result; a project closed or opened again, or a clip cut or trimmed
+//! meanwhile, does not (the pieces cut from it would show the face).
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -23,7 +25,7 @@ use std::time::{Duration, Instant};
 use kadr_core::effect::TrackedBlur;
 use kadr_core::ids::{ClipId, EffectId};
 use kadr_engine::{
-    MediaBackend, RegionTrackingError, RegionTrackingReport, RegionTrackingRequest,
+    ClipFootage, MediaBackend, RegionTrackingError, RegionTrackingReport, RegionTrackingRequest,
     TrackingCancellation, TrackingProgress, track_region,
 };
 
@@ -105,6 +107,9 @@ pub(crate) struct AnalysedClip {
     pub(crate) project_opening: u64,
     /// The project's file then, to name it.
     pub(crate) project_file: PathBuf,
+    /// What the clip showed of its video: the result is only added while it
+    /// still shows exactly that.
+    pub(crate) footage: ClipFootage,
 }
 
 /// A finished analysis to add to the project.

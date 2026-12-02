@@ -90,42 +90,19 @@ impl RegionTrackingRequest {
         timeline_time: Timestamp,
         selection: PixelRegion,
     ) -> Result<Self, RegionTrackingError> {
-        let (track, clip) = project.timeline().find_clip(clip_id).ok_or_else(|| {
-            RegionTrackingError::Edit(EditError::ClipNotFound {
-                clip_id,
-                existing_clip_ids: project.timeline().clip_ids(),
-            })
-        })?;
-        // A video placed on an audio track only gives its sound: it is never drawn.
-        let ClipContent::Media(segment) = &clip.content else {
-            return Err(RegionTrackingError::NotAVideoClip { clip_id });
-        };
-        if track.kind != TrackKind::Video {
-            return Err(RegionTrackingError::NotAVideoClip { clip_id });
-        }
-        let description = project
-            .media_asset(segment.media_asset_id)
-            .map(|asset| &asset.description)
-            .ok_or(RegionTrackingError::NotAVideoClip { clip_id })?;
-        let (Some(picture_size), Some(frame_rate)) =
-            (description.picture_size, description.frame_rate)
-        else {
-            return Err(RegionTrackingError::NotAVideoClip { clip_id });
-        };
+        let (clip, footage) = clip_and_its_footage(project, clip_id)?;
         let selection_time =
             clip.source_time_at(timeline_time)
                 .ok_or(RegionTrackingError::TimeOutsideClip {
                     clip_id,
                     timeline_time,
                 })?;
-        let (source_start, source_end) =
-            source_range_shown(track, clip, segment, description.duration);
         Ok(Self {
-            video_path: description.file_path.clone(),
-            frame_rate,
-            picture_size,
-            source_start,
-            source_end,
+            video_path: footage.video_path,
+            frame_rate: footage.frame_rate,
+            picture_size: footage.picture_size,
+            source_start: footage.shown_source_start,
+            source_end: footage.shown_source_end,
             selection_time,
             selection,
             selection_origin: RegionSampleOrigin::UserSelection,
@@ -146,6 +123,84 @@ impl RegionTrackingRequest {
             shrink_factor_for_tracking(self.picture_size.width_in_pixels as usize),
         )
     }
+}
+
+/// What a clip shows of its video, as an analysis of it sees it: the file, the
+/// size of its pictures, and the parts of it the clip shows.
+///
+/// An analysis's result fits the clip only while this stays the same: a clip
+/// cut in two (split, silences removed) shows less of the file, the pieces cut
+/// from it showing the rest; a transition added beside it shows more of it; a
+/// project opened again may have turned the file's pictures upright.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClipFootage {
+    /// The video file.
+    pub video_path: PathBuf,
+    /// Its frame rate.
+    pub frame_rate: FrameRate,
+    /// The size of its pictures.
+    pub picture_size: PictureSize,
+    /// The first moment of the file the clip itself shows, at its first cut.
+    pub clip_source_start: Timestamp,
+    /// The end (excluded) of the part of the file the clip itself shows.
+    pub clip_source_end: Timestamp,
+    /// The first moment of the file drawn for the clip: its own part, widened
+    /// by the handles the transitions of the clips touching it show. What
+    /// [`RegionTrackingRequest::for_clip`] analyses starts here.
+    pub shown_source_start: Timestamp,
+    /// The end (excluded) of the part of the file drawn for the clip.
+    pub shown_source_end: Timestamp,
+}
+
+impl ClipFootage {
+    /// What clip `clip_id` of `project` shows now.
+    ///
+    /// # Errors
+    ///
+    /// The clip does not exist, or does not show a video on a video track.
+    pub fn of_clip(project: &Project, clip_id: ClipId) -> Result<Self, RegionTrackingError> {
+        clip_and_its_footage(project, clip_id).map(|(_, footage)| footage)
+    }
+}
+
+/// Clip `clip_id` of `project`, and what it shows (see [`ClipFootage::of_clip`]).
+fn clip_and_its_footage(
+    project: &Project,
+    clip_id: ClipId,
+) -> Result<(&Clip, ClipFootage), RegionTrackingError> {
+    let (track, clip) = project.timeline().find_clip(clip_id).ok_or_else(|| {
+        RegionTrackingError::Edit(EditError::ClipNotFound {
+            clip_id,
+            existing_clip_ids: project.timeline().clip_ids(),
+        })
+    })?;
+    // A video placed on an audio track only gives its sound: it is never drawn.
+    let ClipContent::Media(segment) = &clip.content else {
+        return Err(RegionTrackingError::NotAVideoClip { clip_id });
+    };
+    if track.kind != TrackKind::Video {
+        return Err(RegionTrackingError::NotAVideoClip { clip_id });
+    }
+    let description = project
+        .media_asset(segment.media_asset_id)
+        .map(|asset| &asset.description)
+        .ok_or(RegionTrackingError::NotAVideoClip { clip_id })?;
+    let (Some(picture_size), Some(frame_rate)) = (description.picture_size, description.frame_rate)
+    else {
+        return Err(RegionTrackingError::NotAVideoClip { clip_id });
+    };
+    let (shown_source_start, shown_source_end) =
+        source_range_shown(track, clip, segment, description.duration);
+    let footage = ClipFootage {
+        video_path: description.file_path.clone(),
+        frame_rate,
+        picture_size,
+        clip_source_start: segment.source_start,
+        clip_source_end: segment.source_end,
+        shown_source_start,
+        shown_source_end,
+    };
+    Ok((clip, footage))
 }
 
 /// The part of the file `track` shows of `clip` (which shows `segment`), start
@@ -808,6 +863,70 @@ mod tests {
             source_range_of(third, 4_500),
             (ticks(7_500), ticks(10_000), ticks(9_000))
         );
+    }
+
+    #[test]
+    fn the_footage_changes_when_the_clip_is_cut_or_its_neighbours_show_more_of_it() {
+        use kadr_core::commands::{ClipEdge, SetClipTransition, SplitClip};
+        use kadr_core::history::EditSession;
+        use kadr_core::transition::{Transition, TransitionStyle};
+
+        let (project, [first, second, _, _]) = clips_with_transitions();
+        let milliseconds = Timestamp::from_milliseconds;
+        let footage = ClipFootage::of_clip(&project, first).unwrap();
+        assert_eq!(
+            (footage.clip_source_start, footage.clip_source_end),
+            (milliseconds(2_000), milliseconds(4_000))
+        );
+        // What the analysis of the clip covers, handles included.
+        let request = RegionTrackingRequest::for_clip(
+            &project,
+            first,
+            milliseconds(1_000),
+            rectangle(100.0, 100.0, 50.0, 50.0),
+        )
+        .unwrap();
+        assert_eq!(
+            (footage.shown_source_start, footage.shown_source_end),
+            (request.source_start, request.source_end)
+        );
+        assert_eq!(
+            (
+                &footage.video_path,
+                footage.picture_size,
+                footage.frame_rate
+            ),
+            (
+                &request.video_path,
+                request.picture_size,
+                request.frame_rate
+            )
+        );
+
+        // Cut in two: the clip shows less of the file.
+        let mut session = EditSession::new(project.clone()).unwrap();
+        session
+            .execute(SplitClip::new(first, milliseconds(1_000)))
+            .unwrap();
+        let cut = ClipFootage::of_clip(session.project(), first).unwrap();
+        assert_eq!(cut.clip_source_end, milliseconds(3_000));
+        assert_ne!(cut, footage);
+
+        // A longer fade into the second clip shows more of the first one.
+        let mut session = EditSession::new(project).unwrap();
+        session
+            .execute(SetClipTransition::new(
+                second,
+                ClipEdge::Start,
+                Some(Transition {
+                    style: TransitionStyle::Fade,
+                    duration: TimeSpan::from_whole_seconds(2),
+                }),
+            ))
+            .unwrap();
+        let widened = ClipFootage::of_clip(session.project(), first).unwrap();
+        assert_eq!(widened.clip_source_end, footage.clip_source_end);
+        assert!(widened.shown_source_end > footage.shown_source_end);
     }
 
     #[test]
