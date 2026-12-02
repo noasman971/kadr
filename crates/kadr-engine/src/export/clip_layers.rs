@@ -15,7 +15,8 @@ use kadr_core::time::{TimeSpan, Timestamp};
 use kadr_core::timeline::Track;
 use kadr_core::transition::EdgePhase;
 use kadr_render::{
-    LayerMotion, TextReveal, TransitionRole, text_animation_frame, transition_motion,
+    LayerMotion, LayerPlacement, TextReveal, TransitionRole, text_animation_frame,
+    transition_motion,
 };
 
 /// One clip picture to draw for a track.
@@ -30,6 +31,15 @@ pub(crate) struct PlannedClipLayer<'project> {
     pub(crate) motion: LayerMotion,
     /// How much of a text clip is visible.
     pub(crate) text_reveal: TextReveal,
+}
+
+impl PlannedClipLayer<'_> {
+    /// Where the layer is drawn on the canvas: the clip's keyframes at
+    /// `time_in_clip`, moved by `motion`. The renderer draws it there, and
+    /// interfaces drawing on top of the clip (a blur's box) use the same.
+    pub(crate) fn placement(&self) -> LayerPlacement {
+        LayerPlacement::of_clip_at(self.clip, self.time_in_clip).moved_by(self.motion)
+    }
 }
 
 /// The pictures `track` shows at `timeline_time`, from bottom to top.
@@ -63,8 +73,9 @@ pub(crate) fn plan_track_layers(
 
 /// A clip's own picture at `timeline_time`, which may be outside the clip (for
 /// a clip shown under its neighbour's transition), with its own transition or
-/// text animation.
-fn plan_clip_layer(
+/// text animation. Inside the clip, that is the layer [`plan_track_layers`]
+/// draws for it.
+pub(crate) fn plan_clip_layer(
     clip: &Clip,
     timeline_time: Timestamp,
     canvas_size: PictureSize,

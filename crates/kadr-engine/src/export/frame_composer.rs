@@ -182,11 +182,9 @@ impl FrameComposer {
                     planned_layer.text_reveal,
                 )?;
                 if let Some(picture) = picture {
-                    let placement = LayerPlacement::of_clip_at(clip, planned_layer.time_in_clip)
-                        .moved_by(planned_layer.motion);
                     prepared_layers.push(PreparedLayer {
                         picture,
-                        placement,
+                        placement: planned_layer.placement(),
                         color_adjustments: enabled_color_adjustments(clip),
                         color_lut: self.color_lut_of(clip),
                     });

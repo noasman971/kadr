@@ -3,8 +3,9 @@
 //! Interfaces draw on top of the preview (a blur's box) and turn a pointer
 //! position back into the source video's pixels, the coordinates a tracked blur
 //! is stored in. [`clip_source_placement`] gives them the renderer's own mapping
-//! for a clip at one moment, keyframe animations included, so what they draw sits
-//! exactly on what the export shows.
+//! for a clip at one moment, keyframe animations and the clip's own transition
+//! (a slide or a zoom moves the picture) included, so what they draw sits exactly
+//! on what the export shows.
 
 use kadr_core::clip::ClipContent;
 use kadr_core::error::EditError;
@@ -12,7 +13,8 @@ use kadr_core::ids::ClipId;
 use kadr_core::media_asset::PictureSize;
 use kadr_core::project::Project;
 use kadr_core::time::Timestamp;
-use kadr_render::LayerPlacement;
+
+use crate::export::clip_layers::plan_clip_layer;
 
 pub use kadr_render::SourceToCanvasMapping;
 
@@ -50,15 +52,14 @@ pub fn clip_source_placement(
     else {
         return Ok(None);
     };
-    let (Some(source_time), Some(time_offset)) = (
-        clip.source_time_at(timeline_time),
-        timeline_time.span_since(clip.timeline_start),
-    ) else {
+    let Some(source_time) = clip.source_time_at(timeline_time) else {
         return Ok(None);
     };
-    let placement = LayerPlacement::of_clip_at(clip, time_offset);
+    let canvas_size = project.settings().canvas_size;
+    // Inside the clip, the layer the renderer draws for it, transition included.
+    let placement = plan_clip_layer(clip, timeline_time, canvas_size).placement();
     Ok(placement
-        .source_to_canvas_mapping(project.settings().canvas_size, picture_size)
+        .source_to_canvas_mapping(canvas_size, picture_size)
         .map(|mapping| ClipSourcePlacement {
             picture_size,
             source_time,
@@ -70,17 +71,21 @@ pub fn clip_source_placement(
 mod tests {
     use std::path::PathBuf;
 
-    use kadr_core::commands::{AddClip, AddTrack, CreatedObjectsExt, ImportMedia, TrackPosition};
+    use kadr_core::commands::{
+        AddClip, AddTrack, ClipEdge, CreatedObjectsExt, ImportMedia, SetClipTransition,
+        TrackPosition,
+    };
     use kadr_core::history::EditSession;
     use kadr_core::media_asset::{MediaAssetDescription, MediaKind};
     use kadr_core::project::ProjectSettings;
     use kadr_core::time::{FrameRate, TimeSpan};
     use kadr_core::timeline::TrackKind;
+    use kadr_core::transition::{SlideDirection, Transition, TransitionStyle, ZoomDirection};
 
     use super::*;
 
-    #[test]
-    fn a_fitted_video_maps_its_corners_onto_the_canvas() {
+    /// A 1080p project showing a 4-second video of `picture_size` from 0 s.
+    fn project_with_a_video(picture_size: PictureSize) -> (EditSession, ClipId) {
         let mut session =
             EditSession::new(Project::new(ProjectSettings::landscape_1080p())).unwrap();
         let media_id = session
@@ -89,10 +94,7 @@ mod tests {
                 display_name: "small.mp4".to_string(),
                 kind: MediaKind::Video,
                 duration: Some(TimeSpan::from_whole_seconds(4)),
-                picture_size: Some(PictureSize {
-                    width_in_pixels: 960,
-                    height_in_pixels: 540,
-                }),
+                picture_size: Some(picture_size),
                 frame_rate: Some(FrameRate::FPS_30),
                 audio_format: None,
             }))
@@ -115,6 +117,53 @@ mod tests {
             .unwrap()
             .first_clip_id()
             .unwrap();
+        (session, clip_id)
+    }
+
+    /// The canvas position of the source picture's corners at 0.5 s, halfway
+    /// through a one-second entry transition in `style`.
+    fn corners_halfway_through_entry(style: TransitionStyle) -> [(f32, f32); 2] {
+        let canvas_sized = PictureSize {
+            width_in_pixels: 1920,
+            height_in_pixels: 1080,
+        };
+        let (mut session, clip_id) = project_with_a_video(canvas_sized);
+        session
+            .execute(SetClipTransition::new(
+                clip_id,
+                ClipEdge::Start,
+                Some(Transition {
+                    style,
+                    duration: TimeSpan::from_whole_seconds(1),
+                }),
+            ))
+            .unwrap();
+        let placement = clip_source_placement(
+            session.project(),
+            clip_id,
+            Timestamp::from_milliseconds(500),
+        )
+        .unwrap()
+        .unwrap();
+        [
+            placement.mapping.canvas_point_of(0.0, 0.0),
+            placement.mapping.canvas_point_of(1920.0, 1080.0),
+        ]
+    }
+
+    fn assert_close(found: (f32, f32), expected: (f32, f32)) {
+        assert!(
+            (found.0 - expected.0).abs() < 0.01 && (found.1 - expected.1).abs() < 0.01,
+            "{found:?} instead of {expected:?}"
+        );
+    }
+
+    #[test]
+    fn a_fitted_video_maps_its_corners_onto_the_canvas() {
+        let (session, clip_id) = project_with_a_video(PictureSize {
+            width_in_pixels: 960,
+            height_in_pixels: 540,
+        });
 
         let placement =
             clip_source_placement(session.project(), clip_id, Timestamp::from_whole_seconds(1))
@@ -131,5 +180,28 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[test]
+    fn a_sliding_video_maps_where_the_picture_is_drawn() {
+        let slide_left = TransitionStyle::Slide {
+            direction: SlideDirection::Left,
+        };
+        // Halfway through, the picture coming from the right is half a canvas
+        // to the right of its place.
+        let [top_left, bottom_right] = corners_halfway_through_entry(slide_left);
+        assert_close(top_left, (960.0, 0.0));
+        assert_close(bottom_right, (2880.0, 1080.0));
+    }
+
+    #[test]
+    fn a_zooming_video_maps_where_the_picture_is_drawn() {
+        let zoom_in = TransitionStyle::Zoom {
+            direction: ZoomDirection::In,
+        };
+        // Halfway from half size to full size: three quarters, around the centre.
+        let [top_left, bottom_right] = corners_halfway_through_entry(zoom_in);
+        assert_close(top_left, (240.0, 135.0));
+        assert_close(bottom_right, (1680.0, 945.0));
     }
 }
