@@ -164,6 +164,12 @@ impl KadrToolbox {
     pub fn has_finished_background_work(&self) -> bool {
         !self.services.blur_tasks.analysed_blurs().is_empty()
     }
+
+    /// The background tracking analyses, for tests to add finished ones.
+    #[cfg(test)]
+    pub(crate) fn blur_tasks_mut(&mut self) -> &mut BlurTasks {
+        &mut self.services.blur_tasks
+    }
 }
 
 impl ToolServices {

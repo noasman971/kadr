@@ -21,9 +21,12 @@ use kadr_engine::{RegionTrackingRequest, corrected_tracked_blur, find_tracked_bl
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::blur_tasks::{AnalysedBlur, BlurTaskPurpose, BlurTaskState, BlurTaskStatus};
+use crate::blur_tasks::{
+    AnalysedBlur, AnalysedClip, BlurTaskPurpose, BlurTaskState, BlurTaskStatus,
+};
 use crate::catalog::{ToolEffect, ToolEntry, declare_tool};
 use crate::output::{ToolError, ToolOutput};
+use crate::project_host::EditableProject;
 use crate::time_input::{seconds_in, seconds_of, timestamp_from_seconds};
 use crate::toolbox::ToolCall;
 use crate::tools::common::parse_color;
@@ -194,7 +197,7 @@ fn blur_region(
     request
         .check_selection()
         .map_err(|error| tracking_error_for_claude(&error.to_string()))?;
-    let project_file = toolbox.require_project_session()?.file_path().to_path_buf();
+    let analysed_clip = analysed_clip_now(toolbox.require_project_session()?, clip_id);
     let analysed_seconds = request
         .source_end
         .span_since(request.source_start)
@@ -203,7 +206,7 @@ fn blur_region(
     let task_id =
         toolbox
             .blur_tasks_mut()
-            .start(clip_id, project_file, purpose.clone(), request, backend)?;
+            .start(analysed_clip, purpose.clone(), request, backend)?;
     let what = match purpose {
         BlurTaskPurpose::NewBlur { .. } => format!("Tracking started on clip {clip_id}"),
         BlurTaskPurpose::Correction { effect_id, .. } => {
@@ -215,6 +218,15 @@ fn blur_region(
          get_blur_status with {{\"task_id\": \"{task_id}\"}} every few seconds until it is \
          finished; the blur is added to the project then."
     )))
+}
+
+/// Clip `clip_id` of `session`'s project as it is when its analysis starts.
+fn analysed_clip_now(session: &dyn EditableProject, clip_id: ClipId) -> AnalysedClip {
+    AnalysedClip {
+        clip_id,
+        project_opening: session.opening_identity(),
+        project_file: session.file_path().to_path_buf(),
+    }
 }
 
 /// Whether the call asks for another style, shape or margin.
@@ -701,7 +713,7 @@ pub(crate) fn add_analysed_blurs_to_project(toolbox: &mut ToolCall<'_>) -> Vec<S
                     },
                     format!(
                         "{} finished: tracked blur {effect_id} is on clip {} (see get_blur_status).",
-                        analysed_blur.task_id, analysed_blur.clip_id
+                        analysed_blur.task_id, analysed_blur.clip.clip_id
                     ),
                 ),
                 Err(error) => {
@@ -726,13 +738,16 @@ fn add_analysed_blur(
     analysed: &AnalysedBlur,
 ) -> Result<EffectId, ToolError> {
     let session = toolbox.require_project_session()?;
-    if session.file_path() != analysed.project_file {
+    // A renamed project, or one saved under another name, is the same project;
+    // one opened again may have changed meanwhile (its pictures turned upright).
+    if session.opening_identity() != analysed.clip.project_opening {
         return Err(ToolError::new(format!(
-            "the project \"{}\" was closed before the analysis ended",
-            analysed.project_file.display()
+            "the project \"{}\" was closed or opened again before the analysis ended. Call \
+             blur_region again on the project open now",
+            analysed.clip.project_file.display()
         )));
     }
-    let clip_id = analysed.clip_id;
+    let clip_id = analysed.clip.clip_id;
     match &analysed.purpose {
         BlurTaskPurpose::NewBlur { style } => {
             let kind = EffectKind::TrackedBlur(analysed.report.tracked_blur_like(style));
@@ -770,5 +785,255 @@ fn add_analysed_blur(
                 },
             )
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! What becomes of an analysis's result when the project changed while it
+    //! ran. The analyses are recorded as finished (`BlurTasks::add_analysed_task`)
+    //! rather than run on a real video.
+
+    use std::path::PathBuf;
+    use std::sync::Arc;
+
+    use kadr_core::commands::{AddClip, AddTrack, CreatedObjectsExt, ImportMedia, TrackPosition};
+    use kadr_core::effect::{RegionSample, RegionSampleOrigin};
+    use kadr_core::media_asset::{MediaAssetDescription, MediaKind, PictureSize};
+    use kadr_core::project::ProjectSettings;
+    use kadr_core::time::FrameRate;
+    use kadr_core::timeline::TrackKind;
+    use kadr_engine::project_files::save_project_file;
+    use kadr_engine::region_tracking::TrackedFrame;
+    use kadr_engine::{FfmpegBackend, RegionTrackingReport};
+    use serde_json::{Value, json};
+
+    use super::*;
+    use crate::{AllowedFolders, FileProjectHost, KadrToolbox, ProjectHost};
+
+    const FRAME_RATE: FrameRate = FrameRate::FPS_30;
+
+    /// Claude's toolbox in file mode, with a project open whose only clip shows
+    /// 0 to 10 s of a 1920 × 1080 video.
+    struct Fixture {
+        folder: tempfile::TempDir,
+        toolbox: KadrToolbox,
+        host: FileProjectHost,
+        clip_id: ClipId,
+    }
+
+    /// An analysis as `blur_region` starts it.
+    struct StartedAnalysis {
+        clip: AnalysedClip,
+        request: RegionTrackingRequest,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            let folder = tempfile::tempdir().unwrap();
+            let mut session =
+                EditSession::new(Project::new(ProjectSettings::landscape_1080p())).unwrap();
+            let video_id = session
+                .execute(ImportMedia::new(MediaAssetDescription {
+                    file_path: folder.path().join("interview.mp4"),
+                    display_name: "interview.mp4".to_string(),
+                    kind: MediaKind::Video,
+                    duration: Some(TimeSpan::from_whole_seconds(10)),
+                    picture_size: Some(PictureSize {
+                        width_in_pixels: 1920,
+                        height_in_pixels: 1080,
+                    }),
+                    frame_rate: Some(FRAME_RATE),
+                    audio_format: None,
+                }))
+                .unwrap()
+                .first_media_asset_id()
+                .unwrap();
+            let track_id = session
+                .execute(AddTrack::new(TrackKind::Video, TrackPosition::Top))
+                .unwrap()
+                .first_track_id()
+                .unwrap();
+            let clip_id = session
+                .execute(AddClip::media(
+                    track_id,
+                    video_id,
+                    Timestamp::ZERO,
+                    Timestamp::from_whole_seconds(10),
+                    Timestamp::ZERO,
+                ))
+                .unwrap()
+                .first_clip_id()
+                .unwrap();
+            let project_file = folder.path().join("edit.kadr");
+            save_project_file(session.project(), &project_file).unwrap();
+            let mut fixture = Self {
+                toolbox: KadrToolbox::new(
+                    AllowedFolders::new([folder.path().to_path_buf()]),
+                    Arc::new(FfmpegBackend::new().unwrap()),
+                ),
+                folder,
+                host: FileProjectHost::default(),
+                clip_id,
+            };
+            fixture.call(
+                "open_project",
+                json!({ "file_path": project_file.display().to_string() }),
+            );
+            fixture
+        }
+
+        fn path_in_folder(&self, file_name: &str) -> PathBuf {
+            self.folder.path().join(file_name)
+        }
+
+        /// Runs a tool that must succeed.
+        fn call(&mut self, tool_name: &str, arguments: Value) {
+            let output = self
+                .toolbox
+                .call_tool_on(&mut self.host, tool_name, arguments);
+            assert!(
+                !output.is_error,
+                "{tool_name} failed: {}",
+                output.all_text()
+            );
+        }
+
+        fn project(&self) -> &Project {
+            self.host.open_project().unwrap().project()
+        }
+
+        /// A new blur's analysis of the clip, starting now.
+        fn start_analysis(&self) -> StartedAnalysis {
+            let session = self.host.open_project().unwrap();
+            StartedAnalysis {
+                clip: analysed_clip_now(session, self.clip_id),
+                request: RegionTrackingRequest::for_clip(
+                    session.project(),
+                    self.clip_id,
+                    Timestamp::from_whole_seconds(2),
+                    PixelRegion {
+                        left_in_pixels: 800.0,
+                        top_in_pixels: 300.0,
+                        width_in_pixels: 200.0,
+                        height_in_pixels: 250.0,
+                    },
+                )
+                .unwrap(),
+            }
+        }
+
+        /// Ends `analysis` (the region found where it was selected, on every
+        /// frame) and lets the toolbox add it; returns the task's state then.
+        fn finish_analysis(&mut self, analysis: StartedAnalysis) -> BlurTaskState {
+            let report = steady_report(&analysis.request);
+            let task_id = self.toolbox.blur_tasks_mut().add_analysed_task(
+                analysis.clip,
+                BlurTaskPurpose::NewBlur {
+                    style: TrackedBlur::with_default_style(),
+                },
+                analysis.request,
+                report,
+            );
+            self.toolbox
+                .apply_finished_background_work_on(&mut self.host);
+            self.toolbox
+                .blur_tasks_mut()
+                .status(&task_id)
+                .unwrap()
+                .state
+        }
+
+        /// How many tracked blurs the clips of the project have, in all.
+        fn tracked_blur_count(&self) -> usize {
+            self.project()
+                .timeline()
+                .tracks()
+                .iter()
+                .flat_map(|track| track.clips())
+                .flat_map(blur_views_of_clip)
+                .count()
+        }
+    }
+
+    /// The region where it was selected, confidently, on every analysed frame.
+    fn steady_report(request: &RegionTrackingRequest) -> RegionTrackingReport {
+        let first_frame = FRAME_RATE.frame_index_at(request.source_start);
+        let end_frame = FRAME_RATE.frame_index_at(request.source_end);
+        let frames: Vec<TrackedFrame> = (first_frame..end_frame)
+            .map(|frame_index| TrackedFrame {
+                source_time: FRAME_RATE.timestamp_of_frame(frame_index),
+                region: request.selection,
+                confidence: TrackingConfidence::Confident,
+                origin: RegionSampleOrigin::Tracker,
+                peak_to_sidelobe_ratio: Some(20.0),
+            })
+            .collect();
+        let region_samples = frames
+            .iter()
+            .map(|frame| RegionSample {
+                source_time: frame.source_time,
+                region: frame.region,
+                confidence: frame.confidence,
+                origin: frame.origin,
+            })
+            .collect();
+        RegionTrackingReport {
+            frames,
+            region_samples,
+            unsure_ranges: Vec::new(),
+            shrink_factor: 3,
+        }
+    }
+
+    fn failure_reason(state: &BlurTaskState) -> &str {
+        match state {
+            BlurTaskState::Failed { reason } => reason,
+            other => panic!("expected a failure, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_blur_analysed_unchanged_is_added_to_its_clip() {
+        let mut fixture = Fixture::new();
+        let analysis = fixture.start_analysis();
+        let state = fixture.finish_analysis(analysis);
+        assert!(matches!(state, BlurTaskState::Applied { .. }), "{state:?}");
+        assert_eq!(fixture.tracked_blur_count(), 1);
+    }
+
+    #[test]
+    fn a_project_saved_under_another_name_meanwhile_still_gets_its_blur() {
+        let mut fixture = Fixture::new();
+        let analysis = fixture.start_analysis();
+        let renamed = fixture.path_in_folder("renamed.kadr");
+        fixture.call(
+            "save_project",
+            json!({ "file_path": renamed.display().to_string() }),
+        );
+
+        let state = fixture.finish_analysis(analysis);
+        assert!(matches!(state, BlurTaskState::Applied { .. }), "{state:?}");
+        assert_eq!(fixture.tracked_blur_count(), 1);
+        assert_eq!(
+            fixture.host.open_project().unwrap().file_path(),
+            renamed.as_path()
+        );
+    }
+
+    #[test]
+    fn a_project_opened_again_meanwhile_gets_no_blur() {
+        let mut fixture = Fixture::new();
+        let analysis = fixture.start_analysis();
+        // Opening the file again may correct the project (pictures turned upright).
+        let project_file = fixture.path_in_folder("edit.kadr");
+        fixture.call(
+            "open_project",
+            json!({ "file_path": project_file.display().to_string() }),
+        );
+
+        let state = fixture.finish_analysis(analysis);
+        assert!(failure_reason(&state).contains("opened again"), "{state:?}");
+        assert_eq!(fixture.tracked_blur_count(), 0);
     }
 }

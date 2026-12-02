@@ -244,6 +244,7 @@ struct SnapshotHost {
 struct SnapshotProject {
     project: Arc<Project>,
     file_path: PathBuf,
+    opening_identity: u64,
     undo_history_labels: Vec<String>,
     next_undo_label: Option<String>,
     next_redo_label: Option<String>,
@@ -254,6 +255,7 @@ impl SnapshotProject {
         Self {
             project: open.snapshot(),
             file_path: open.file_path().to_path_buf(),
+            opening_identity: open.identity(),
             undo_history_labels: EditableProject::undo_history_labels(open),
             next_undo_label: EditableProject::next_undo_label(open),
             next_redo_label: EditableProject::next_redo_label(open),
@@ -292,6 +294,10 @@ impl EditableProject for SnapshotProject {
 
     fn file_path(&self) -> &Path {
         &self.file_path
+    }
+
+    fn opening_identity(&self) -> u64 {
+        self.opening_identity
     }
 
     fn undo_history_labels(&self) -> Vec<String> {

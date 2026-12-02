@@ -280,6 +280,10 @@ impl EditableProject for OpenProject {
         &self.file_path
     }
 
+    fn opening_identity(&self) -> u64 {
+        self.identity
+    }
+
     fn undo_history_labels(&self) -> Vec<String> {
         self.session
             .undo_history_labels()

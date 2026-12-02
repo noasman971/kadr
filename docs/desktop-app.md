@@ -491,7 +491,8 @@ the user's view in [ux.md](ux.md#claude-in-the-app-phase-7).
   - other tools get the window's project (`AppProjectHost`) under its lock.
     `OpenProject` implements `kadr_tools::EditableProject`: Claude's steps go through
     `run_tool_steps` into the same `EditSession`, labelled `Claude: …`, and Claude may
-    only undo or redo its own steps;
+    only undo or redo its own steps. Its `opening_identity` is `OpenProject::identity`,
+    so Claude's blur analyses survive a rename or "save as", not a reopening;
   - `open_project` / `create_project` replace the window's project.
 - After a call (or when a blur analysis ends, checked every second), the back end
   emits `claude-changed-project` with the view, the step and the clips that changed

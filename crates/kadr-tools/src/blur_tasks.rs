@@ -10,7 +10,9 @@
 //! **added to the project by the toolbox**, not by the thread: the project
 //! belongs to whoever runs the tool calls. The toolbox does it as soon as it
 //! can: at the start of the next tool call, or when its host asks
-//! ([`crate::KadrToolbox::apply_finished_background_work`]).
+//! ([`crate::KadrToolbox::apply_finished_background_work`]). Only to the same
+//! opening of the project ([`AnalysedClip`]): a renamed project or a "save as"
+//! keeps the result, a project closed or opened again meanwhile does not.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -92,6 +94,19 @@ pub(crate) struct BlurTaskStatus {
     pub(crate) state: BlurTaskState,
 }
 
+/// The clip an analysis is about, as it was when the analysis started.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct AnalysedClip {
+    /// The clip.
+    pub(crate) clip_id: ClipId,
+    /// The opening of the project the clip belongs to
+    /// ([`crate::EditableProject::opening_identity`]): the result is only added
+    /// to that one.
+    pub(crate) project_opening: u64,
+    /// The project's file then, to name it.
+    pub(crate) project_file: PathBuf,
+}
+
 /// A finished analysis to add to the project.
 #[derive(Debug, Clone)]
 pub(crate) struct AnalysedBlur {
@@ -99,10 +114,8 @@ pub(crate) struct AnalysedBlur {
     pub(crate) task_number: u64,
     /// For example `"blur-1"`.
     pub(crate) task_id: String,
-    /// The project file the clip belongs to.
-    pub(crate) project_file: PathBuf,
-    /// The clip analysed.
-    pub(crate) clip_id: ClipId,
+    /// The clip analysed, and its project.
+    pub(crate) clip: AnalysedClip,
     /// New blur or correction.
     pub(crate) purpose: BlurTaskPurpose,
     /// What was analysed.
@@ -115,8 +128,7 @@ pub(crate) struct AnalysedBlur {
 
 #[derive(Debug)]
 struct BlurTask {
-    project_file: PathBuf,
-    clip_id: ClipId,
+    clip: AnalysedClip,
     purpose: BlurTaskPurpose,
     request: RegionTrackingRequest,
     started_at: Instant,
@@ -154,12 +166,12 @@ impl BlurTasks {
     /// cannot be started.
     pub(crate) fn start(
         &mut self,
-        clip_id: ClipId,
-        project_file: PathBuf,
+        clip: AnalysedClip,
         purpose: BlurTaskPurpose,
         request: RegionTrackingRequest,
         backend: Arc<dyn MediaBackend>,
     ) -> Result<String, ToolError> {
+        let clip_id = clip.clip_id;
         if let BlurTaskPurpose::Correction { effect_id, .. } = &purpose
             && let Some(running) = self.unfinished_task_correcting(clip_id, *effect_id)
         {
@@ -183,20 +195,45 @@ impl BlurTasks {
             cancellation.clone(),
             started_at,
         )?;
+        Ok(self.add_task(BlurTask {
+            clip,
+            purpose,
+            request,
+            started_at,
+            state,
+            cancellation,
+        }))
+    }
+
+    /// Records `task` under the next number, and returns its identifier.
+    fn add_task(&mut self, task: BlurTask) -> String {
         self.last_task_number += 1;
-        self.tasks.insert(
-            self.last_task_number,
-            BlurTask {
-                project_file,
-                clip_id,
-                purpose,
-                request,
-                started_at,
-                state,
-                cancellation,
-            },
-        );
-        Ok(task_identifier(self.last_task_number))
+        self.tasks.insert(self.last_task_number, task);
+        task_identifier(self.last_task_number)
+    }
+
+    /// Records an analysis of `request` that already ended with `report`, as if
+    /// a thread had run it, and returns its identifier: for the tests of what
+    /// is done with a result.
+    #[cfg(test)]
+    pub(crate) fn add_analysed_task(
+        &mut self,
+        clip: AnalysedClip,
+        purpose: BlurTaskPurpose,
+        request: RegionTrackingRequest,
+        report: RegionTrackingReport,
+    ) -> String {
+        self.add_task(BlurTask {
+            clip,
+            purpose,
+            request,
+            started_at: Instant::now(),
+            state: Arc::new(Mutex::new(BlurTaskState::Analysed {
+                report: Arc::new(report),
+                duration: Duration::ZERO,
+            })),
+            cancellation: TrackingCancellation::new(),
+        })
     }
 
     /// The status of one task.
@@ -244,8 +281,7 @@ impl BlurTasks {
                 BlurTaskState::Analysed { report, duration } => Some(AnalysedBlur {
                     task_number: *task_number,
                     task_id: task_identifier(*task_number),
-                    project_file: task.project_file.clone(),
-                    clip_id: task.clip_id,
+                    clip: task.clip.clone(),
                     purpose: task.purpose.clone(),
                     request: task.request.clone(),
                     report,
@@ -274,7 +310,7 @@ impl BlurTasks {
         };
         BlurTaskStatus {
             task_id: task_identifier(task_number),
-            clip_id: task.clip_id,
+            clip_id: task.clip.clip_id,
             purpose: task.purpose.clone(),
             elapsed,
             state,

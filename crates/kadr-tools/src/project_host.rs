@@ -34,6 +34,12 @@ pub trait EditableProject {
     /// Its `.kadr` file.
     fn file_path(&self) -> &Path;
 
+    /// A number naming this opening of the project, different for every project
+    /// the host opens or creates. Work started in the background (a blur
+    /// analysis) checks it before changing the project: renaming the file or
+    /// "save as" keeps it, closing the project or opening its file again does not.
+    fn opening_identity(&self) -> u64;
+
     /// The labels of the steps undo can revert, oldest first.
     fn undo_history_labels(&self) -> Vec<String>;
 
@@ -160,6 +166,10 @@ impl EditableProject for ProjectFileSession {
 
     fn file_path(&self) -> &Path {
         ProjectFileSession::file_path(self)
+    }
+
+    fn opening_identity(&self) -> u64 {
+        ProjectFileSession::opening_identity(self)
     }
 
     fn undo_history_labels(&self) -> Vec<String> {

@@ -223,8 +223,10 @@ How Claude uses them:
 Mistakes are refused before anything runs: a rectangle outside the picture or too
 small (the sizes are given in the video's pixels), a clip that is not on screen at
 that time, a strength out of range, an unknown blur. An analysis that ends after its
-project was closed, or whose clip was removed meanwhile, fails with the reason and
-changes nothing.
+project was closed or opened again, or whose clip was removed meanwhile, fails with
+the reason and changes nothing. A project renamed or saved under another name
+meanwhile keeps the result: the toolbox recognises the project by its opening
+(`EditableProject::opening_identity`), not by its file.
 
 ### Sound
 

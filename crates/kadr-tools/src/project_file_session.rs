@@ -16,6 +16,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use kadr_core::error::EditError;
 use kadr_core::history::{EditSession, Transaction};
@@ -32,10 +33,16 @@ pub const CLAUDE_UNDO_LABEL_PREFIX: &str = "Claude: ";
 /// The largest number of undo steps kept.
 const MAXIMUM_UNDO_STEPS: usize = 200;
 
+/// Numbers the projects opened or created since the program started (see
+/// [`ProjectFileSession::opening_identity`]).
+static LAST_OPENING_NUMBER: AtomicU64 = AtomicU64::new(0);
+
 /// A project open for editing, with its file.
 #[derive(Debug)]
 pub struct ProjectFileSession {
     session: EditSession,
+    /// Which opening this is, unchanged by "save as".
+    opening_identity: u64,
     file_path: PathBuf,
     /// The file content Kadr last read or wrote, to notice changes by others.
     last_known_file_content: String,
@@ -51,6 +58,7 @@ impl ProjectFileSession {
         let session = EditSession::new(project)?.with_maximum_undo_steps(MAXIMUM_UNDO_STEPS);
         let mut created = Self {
             session,
+            opening_identity: next_opening_identity(),
             file_path,
             last_known_file_content: String::new(),
         };
@@ -73,6 +81,7 @@ impl ProjectFileSession {
         let session = EditSession::new(project)?.with_maximum_undo_steps(MAXIMUM_UNDO_STEPS);
         Ok(Self {
             session,
+            opening_identity: next_opening_identity(),
             file_path,
             last_known_file_content: file_content,
         })
@@ -91,6 +100,13 @@ impl ProjectFileSession {
     /// The file the project is saved to.
     pub fn file_path(&self) -> &Path {
         &self.file_path
+    }
+
+    /// A number naming this opening of the project, different for every project
+    /// opened or created since the program started. "Save as" keeps it; opening
+    /// the file again does not.
+    pub fn opening_identity(&self) -> u64 {
+        self.opening_identity
     }
 
     /// Applies `steps` as **one** undo step labelled `"Claude: " + label`, then
@@ -217,6 +233,11 @@ impl ProjectFileSession {
     }
 }
 
+/// A number no project opened or created before has.
+fn next_opening_identity() -> u64 {
+    LAST_OPENING_NUMBER.fetch_add(1, Ordering::Relaxed) + 1
+}
+
 fn read_file_text(file_path: &Path) -> Result<String, ToolError> {
     fs::read_to_string(file_path).map_err(|error| {
         ToolError::new(format!(
@@ -276,6 +297,19 @@ mod tests {
                 .len(),
             1
         );
+    }
+
+    #[test]
+    fn save_as_keeps_the_opening_and_opening_again_starts_another() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut session = new_session(folder.path());
+        let opening = session.opening_identity();
+        session.save_as(folder.path().join("copy.kadr")).unwrap();
+        assert_eq!(session.opening_identity(), opening);
+
+        let reopened =
+            ProjectFileSession::open(session.file_path().to_path_buf(), &|_| None).unwrap();
+        assert_ne!(reopened.opening_identity(), opening);
     }
 
     #[test]
