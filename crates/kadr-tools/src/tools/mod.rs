@@ -11,13 +11,15 @@ mod media_tools;
 mod picture_tools;
 pub(crate) mod project_tools;
 mod sound_tools;
+pub(crate) mod speech_tools;
 mod subtitle_tools;
 mod timeline_tools;
 
 use crate::catalog::ToolEntry;
 
 /// Every tool, in the order they are listed to Claude: project, media, timeline,
-/// clip properties, keyframes, content, subtitles, pictures, blur, sound, export.
+/// clip properties, keyframes, content, subtitles, speech, pictures, blur, sound,
+/// export.
 pub(crate) fn all_tools() -> Vec<ToolEntry> {
     let mut tools = project_tools::project_tools();
     tools.extend(media_tools::media_tools());
@@ -26,6 +28,7 @@ pub(crate) fn all_tools() -> Vec<ToolEntry> {
     tools.extend(keyframe_tools::keyframe_tools());
     tools.extend(content_tools::content_tools());
     tools.extend(subtitle_tools::subtitle_tools());
+    tools.extend(speech_tools::speech_tools());
     tools.extend(picture_tools::picture_tools());
     tools.extend(blur_tools::blur_tools());
     tools.extend(sound_tools::sound_tools());

@@ -30,8 +30,12 @@ import type {
   RecentProject,
   SilencePlan,
   SilenceSearchSettings,
+  SpeechModelsView,
   SourceRegion,
   TrackingEvent,
+  Transcript,
+  TranscriptionProgress,
+  TranscriptionSettings,
 } from "./types";
 
 export const backend = {
@@ -116,6 +120,23 @@ export const backend = {
     return invoke<SilencePlan>("find_clip_silences", { clipId, settings, onProgress: channel });
   },
   stopSilenceSearch: () => invoke<void>("stop_silence_search"),
+
+  /** The speech models, their sizes and which ones are on this computer. */
+  listSpeechModels: () => invoke<SpeechModelsView>("list_speech_models"),
+  /**
+   * Transcribes the project as it is now (downloading the model first if
+   * allowed); changes nothing. A newer transcription, or `stopTranscription`,
+   * ends this one with a `superseded` error.
+   */
+  transcribeSpeech(
+    settings: TranscriptionSettings,
+    onProgress: (progress: TranscriptionProgress) => void,
+  ): Promise<Transcript> {
+    const channel = new Channel<TranscriptionProgress>();
+    channel.onmessage = onProgress;
+    return invoke<Transcript>("transcribe_speech", { settings, onProgress: channel });
+  },
+  stopTranscription: () => invoke<void>("stop_transcription"),
   revealExportedFile: (filePath: string) => invoke<void>("reveal_exported_file", { filePath }),
   openExportedFile: (filePath: string) => invoke<void>("open_exported_file", { filePath }),
 

@@ -77,6 +77,26 @@ jobs:
         # GPU tests run on Metal when the runner exposes it, and are skipped otherwise.
         run: brew install pkgconf ffmpeg
 
+      # --- Speech recognition test model (decision record 0057) ---
+      # The smallest whisper.cpp model (31 MB), checked against its SHA-256. The
+      # speech tests fail instead of skipping if it is missing.
+      - name: Cache the speech test model
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/speech-models
+          key: speech-test-model-ggml-tiny-q5_1
+      - name: Download the speech test model
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/speech-models"
+          cd "$RUNNER_TEMP/speech-models"
+          if [ ! -f ggml-tiny-q5_1.bin ]; then
+            curl --fail --location --silent --show-error --retry 3 "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny-q5_1.bin" --output ggml-tiny-q5_1.bin
+          fi
+          echo "818710568da3ca15689e31a743197b520007872ff9576237bda97bd1b469c3d7 *ggml-tiny-q5_1.bin" | shasum --algorithm 256 --check
+          echo "KADR_SPEECH_TEST_MODEL=$RUNNER_TEMP/speech-models/ggml-tiny-q5_1.bin" >> "$GITHUB_ENV"
+          echo "KADR_REQUIRE_SPEECH_MODEL=1" >> "$GITHUB_ENV"
+
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy

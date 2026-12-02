@@ -7,6 +7,7 @@
 *.mkv binary
 *.webm binary
 *.wav binary
+*.ogg binary
 *.png binary
 *.jpg binary
 *.ico binary

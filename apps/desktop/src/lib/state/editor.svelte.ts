@@ -269,6 +269,16 @@ class EditorState {
           details: notice.warnings.length > 0 ? notice.warnings.join("\n") : undefined,
           action: { label: t("toast.undo"), run: () => void this.undo() },
         });
+      } else if (notice.type === "subtitlesTranscribed") {
+        toasts.show(
+          notice.cueCount === 0
+            ? { tone: "info", message: t("toast.noSpeechFound") }
+            : {
+                tone: "success",
+                message: t("toast.subtitlesTranscribed", { count: notice.cueCount }),
+                action: { label: t("toast.undo"), run: () => void this.undo() },
+              },
+        );
       }
     }
   }

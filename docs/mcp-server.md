@@ -169,6 +169,9 @@ Decision record 0056; the model, the `.srt` reader and the drawing are in
 | `edit_subtitles` | A list of `changes`, applied in order as **one** undo step, all or nothing: `edit` (text, start, end), `add` (on `track_id`, the only subtitle track, or a new one), `remove`, `split` (at `time_in_seconds`, the words shared or given as `first_text` / `second_text`), `merge` (with `next_clip_id`). Edges within half a frame of a neighbour snap onto it. Answers the new cues' ids. |
 | `set_subtitle_style` | `style` changes for a subtitle track: `font_family`, `font_size_in_pixels`, `bold`, `text_color`, `backdrop` (`outline`, `box`, `none`), `backdrop_color`, `outline_width_in_pixels`, `position` (`bottom`, `top`), `margin_in_pixels`, `maximum_line_width_percent`. |
 | `export_subtitles` | Writes a subtitle track to an `.srt` file (`file_path`, `.srt` added if missing, `overwrite`). |
+| `transcribe_speech` | Starts recognising the speech of the timeline **on this computer** (decision record 0057) and answers at once with a task id (`speech-1`). The cues are added when it finishes, as one undo step, on a new subtitle track, or in place of `track_id`'s cues over the range. `language` (`fr`, `en`…, detected otherwise), `model` (`fast` 60 MB, `balanced` 190 MB, `accurate` 574 MB), `start_time_in_seconds` / `end_time_in_seconds`, `maximum_characters_per_cue` (10–200). Refused while another transcription runs. When the model is not on the computer, it refuses and names its size and source: Claude must ask the user, then call again with `allow_model_download: true`. |
+| `get_transcription_status` | Every transcription's stage (downloading the model, loading it, mixing the sound, recognising), its progress, then the track and cue count, the language and how long it took, or why it failed. |
+| `cancel_transcription` | Stops a transcription (`task_id`); nothing is added. |
 
 - `get_timeline` lists a subtitle track's cue count and time span instead of every cue
   (`subtitles`, with a pointer to `list_subtitles`).
@@ -177,6 +180,8 @@ Decision record 0056; the model, the `.srt` reader and the drawing are in
 - Cues follow the timeline. `remove_silences` and `remove_clip` with `close_gap` remove
   the same moments from the subtitle tracks, so subtitles stay on the voice.
 - `get_frame` shows the subtitles burned in, as the export does.
+- A finished transcription is added to the project before the next tool runs, and
+  told in a "Meanwhile, in the background" note, like blur analyses.
 
 ### Seeing the video
 

@@ -56,6 +56,24 @@ impl TimelineSoundMixer {
         sample_count: usize,
     ) -> Result<AudioBuffer, MediaError> {
         let sample_rate = project.settings().audio_sample_rate_in_hertz;
+        self.mix_range_at_sample_rate(project, backend, sample_rate, first_sample, sample_count)
+    }
+
+    /// Like [`Self::mix_range`], at `sample_rate` instead of the project's (16 kHz
+    /// for speech recognition): `first_sample` and `sample_count` count samples
+    /// at that rate. Each clip is decoded at that rate, as the export would.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the sound of a clip in the range cannot be decoded.
+    pub fn mix_range_at_sample_rate(
+        &mut self,
+        project: &Project,
+        backend: &dyn MediaBackend,
+        sample_rate: u32,
+        first_sample: usize,
+        sample_count: usize,
+    ) -> Result<AudioBuffer, MediaError> {
         let mut mix = AudioBuffer::silence(sample_rate, sample_count);
         let end_sample = first_sample + sample_count;
         let audible_tracks = project

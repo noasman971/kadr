@@ -25,6 +25,10 @@ use crate::project_host::{EditableProject, FileProjectHost, ProjectHost};
 use crate::tools::all_tools;
 use crate::tools::blur_tools::{BLUR_STATUS_TOOL_NAME, add_analysed_blurs_to_project};
 use crate::tools::project_tools::OPEN_PROJECT_TOOL_NAME;
+use crate::tools::speech_tools::{
+    TRANSCRIPTION_STATUS_TOOL_NAME, add_finished_transcriptions_to_project,
+};
+use crate::transcription_tasks::TranscriptionTasks;
 
 /// Every tool, built once.
 static TOOLS: LazyLock<Vec<ToolEntry>> = LazyLock::new(all_tools);
@@ -32,7 +36,7 @@ static TOOLS: LazyLock<Vec<ToolEntry>> = LazyLock::new(all_tools);
 /// Runs Kadr's tools.
 ///
 /// The toolbox owns the folders the user allowed, the media backend, the
-/// background exports and tracking analyses, and, for file mode, the open
+/// background exports, tracking analyses and transcriptions, and, for file mode, the open
 /// `.kadr` file. Calls are made one after the other (`&mut self`); exports and
 /// analyses run on their own threads.
 pub struct KadrToolbox {
@@ -46,6 +50,7 @@ struct ToolServices {
     backend: Arc<dyn MediaBackend>,
     export_tasks: ExportTasks,
     blur_tasks: BlurTasks,
+    transcription_tasks: TranscriptionTasks,
     /// What happened in the background since the last call, told with the next answer.
     background_notices: Vec<String>,
 }
@@ -70,6 +75,7 @@ impl KadrToolbox {
                 backend,
                 export_tasks: ExportTasks::default(),
                 blur_tasks: BlurTasks::default(),
+                transcription_tasks: TranscriptionTasks::default(),
                 background_notices: Vec::new(),
             },
             file_host: FileProjectHost::default(),
@@ -117,7 +123,7 @@ impl KadrToolbox {
     /// none) on the toolbox's own project file (file mode). Failures are
     /// returned as an output with `is_error` set and a message saying what to do.
     ///
-    /// Finished tracking analyses are added to the project first (each as its
+    /// Finished tracking analyses and transcriptions are added to the project first (each as its
     /// own undo step), and the answer ends with a note about them, except the
     /// answer of `get_blur_status`, which tells their state itself.
     pub fn call_tool(&mut self, tool_name: &str, arguments: Value) -> ToolOutput {
@@ -142,7 +148,7 @@ impl KadrToolbox {
         self.services.run_tool(host, tool_name, arguments)
     }
 
-    /// Adds the tracking analyses that finished to the toolbox's own project,
+    /// Adds the tracking analyses and transcriptions that finished to the toolbox's own project,
     /// each as one undo step, and saves it. [`Self::call_tool`] does it before
     /// every call; a host calls it regularly so that the project file is up to
     /// date even when Claude makes no further call.
@@ -163,6 +169,10 @@ impl KadrToolbox {
     /// Whether an analysis has finished and waits to be added to the project.
     pub fn has_finished_background_work(&self) -> bool {
         !self.services.blur_tasks.analysed_blurs().is_empty()
+            || self
+                .services
+                .transcription_tasks
+                .has_finished_transcriptions()
     }
 }
 
@@ -179,7 +189,9 @@ impl ToolServices {
         }
         .run(tool_name, arguments);
         let notices = std::mem::take(&mut self.background_notices);
-        if !notices.is_empty() && tool_name != BLUR_STATUS_TOOL_NAME {
+        let tells_its_tasks_itself =
+            tool_name == BLUR_STATUS_TOOL_NAME || tool_name == TRANSCRIPTION_STATUS_TOOL_NAME;
+        if !notices.is_empty() && !tells_its_tasks_itself {
             output.content.push(ToolContent::Text(format!(
                 "Meanwhile, in the background: {}",
                 notices.join(" ")
@@ -189,10 +201,12 @@ impl ToolServices {
     }
 
     fn apply_finished_background_work(&mut self, host: &mut dyn ProjectHost) -> Vec<String> {
-        let notices = add_analysed_blurs_to_project(&mut ToolCall {
+        let mut call = ToolCall {
             services: self,
             host,
-        });
+        };
+        let mut notices = add_analysed_blurs_to_project(&mut call);
+        notices.extend(add_finished_transcriptions_to_project(&mut call));
         self.background_notices.extend(notices.iter().cloned());
         notices
     }
@@ -250,6 +264,16 @@ impl ToolCall<'_> {
     /// The background tracking analyses, to start one.
     pub(crate) fn blur_tasks_mut(&mut self) -> &mut BlurTasks {
         &mut self.services.blur_tasks
+    }
+
+    /// The background transcriptions.
+    pub(crate) fn transcription_tasks(&self) -> &TranscriptionTasks {
+        &self.services.transcription_tasks
+    }
+
+    /// The background transcriptions, to start one.
+    pub(crate) fn transcription_tasks_mut(&mut self) -> &mut TranscriptionTasks {
+        &mut self.services.transcription_tasks
     }
 
     /// Where the project lives, to open or create one.

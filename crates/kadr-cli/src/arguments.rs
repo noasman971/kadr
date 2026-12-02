@@ -170,6 +170,25 @@ pub enum Command {
         #[arg(long, value_enum)]
         position: Option<SubtitlePositionChoice>,
     },
+    /// Make subtitles from the speech of a project, on this computer
+    /// (whisper.cpp), on a new subtitle track on top (the project file is
+    /// changed in place).
+    Transcribe {
+        /// The `.kadr` project file.
+        project: PathBuf,
+        /// The spoken language as a two-letter code ("fr", "en"…); detected when
+        /// omitted.
+        #[arg(long)]
+        language: Option<String>,
+        /// The recognition model: fast (60 MB), balanced (190 MB) or accurate
+        /// (574 MB).
+        #[arg(long, value_enum, default_value_t = SpeechModelChoice::Balanced)]
+        model: SpeechModelChoice,
+        /// Download the model if it is not on this computer yet (once, from
+        /// huggingface.co).
+        #[arg(long)]
+        download_model: bool,
+    },
     /// Write the subtitles of a project's subtitle track to an `.srt` file.
     ExportSubtitles {
         /// The `.kadr` project file.
@@ -180,6 +199,17 @@ pub enum Command {
         #[arg(long)]
         track: Option<u64>,
     },
+}
+
+/// The recognition model of `transcribe --model`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum SpeechModelChoice {
+    /// 60 MB, quickest, rough.
+    Fast,
+    /// 190 MB, good French and English.
+    Balanced,
+    /// 574 MB, best, about three times slower.
+    Accurate,
 }
 
 /// What `import-subtitles --backdrop` draws behind the letters.

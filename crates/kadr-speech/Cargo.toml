@@ -1,0 +1,23 @@
+[package]
+name = "kadr-speech"
+description = "Kadr speech recognition on the computer with whisper.cpp: the model catalogue, the model download on demand, and the recognition of 16 kHz mono sound."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+# kadr-speech knows nothing of projects: it turns sound samples into timed text.
+# kadr-engine turns a project's sound into those samples and the text into cues.
+[dependencies]
+sha2.workspace = true
+thiserror.workspace = true
+ureq.workspace = true
+whisper-rs.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

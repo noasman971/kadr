@@ -386,12 +386,78 @@ export type EditRequest =
   /** `trackId: null` uses the top subtitle track (made if there is none). */
   | { type: "addSubtitleCue"; startTicks: number; trackId: number | null; text: string }
   | { type: "mergeSubtitleWithNext"; clipId: number }
-  | { type: "setSubtitleStyle"; trackId: number; changes: SubtitleStyleChanges };
+  | { type: "setSubtitleStyle"; trackId: number; changes: SubtitleStyleChanges }
+  /**
+   * The cues a transcription found: on a new subtitle track (`trackId: null`),
+   * or replacing those of `trackId` over `range`.
+   */
+  | {
+      type: "addTranscribedSubtitles";
+      cues: TranscribedCue[];
+      language: string;
+      range: TickRange;
+      trackId: number | null;
+    };
 
 /** A stretch of the timeline, in ticks: `startTicks` included, `endTicks` excluded. */
 export interface TickRange {
   startTicks: number;
   endTicks: number;
+}
+
+export type SpeechModelName = "fast" | "balanced" | "accurate";
+
+/** A speech recognition model (`speech_jobs.rs`). */
+export interface SpeechModelView {
+  name: SpeechModelName;
+  sizeInMegabytes: number;
+  /** Whether it is on this computer already. */
+  isDownloaded: boolean;
+}
+
+/** What the automatic-subtitles dialog shows about models. */
+export interface SpeechModelsView {
+  /** Quickest first. */
+  models: SpeechModelView[];
+  defaultModel: SpeechModelName;
+  /** Where models are downloaded from, said before a download. */
+  source: string;
+  /** Where they are kept. */
+  folder: string;
+}
+
+/** What the automatic-subtitles dialog asks for. */
+export interface TranscriptionSettings {
+  model: SpeechModelName;
+  /** `"fr"`, `"en"`…, or `null` to detect the language. */
+  language: string | null;
+  /** The part of the timeline, or `null` for all of it. */
+  range: TickRange | null;
+  /** The user agreed to download the model if it is missing. */
+  allowModelDownload: boolean;
+}
+
+export type TranscriptionStage = "downloadingModel" | "loadingModel" | "mixingSound" | "recognisingSpeech";
+
+export interface TranscriptionProgress {
+  stage: TranscriptionStage;
+  /** How far that stage is, from 0 to 1. */
+  fraction: number;
+}
+
+/** One cue a transcription found, on the timeline. */
+export interface TranscribedCue {
+  startTicks: number;
+  endTicks: number;
+  text: string;
+}
+
+/** What a transcription found; nothing is added before the dialog sends it back as an edit. */
+export interface Transcript {
+  cues: TranscribedCue[];
+  /** The language spoken (asked for or detected). */
+  language: string;
+  range: TickRange;
 }
 
 /** What the silence dialog looks for (`silence_search.rs`). */
@@ -450,6 +516,12 @@ export type EditNotice =
       cueCount: number;
       /** What was changed to read the file, in English (from the engine). */
       warnings: string[];
+    }
+  | {
+      type: "subtitlesTranscribed";
+      /** None when no speech was found. */
+      cueCount: number;
+      language: string;
     };
 
 export interface EditOutcome {
@@ -483,6 +555,9 @@ export type ErrorCode =
   | "lutUnreadable"
   | "subtitlesUnreadable"
   | "subtitlesNotSaved"
+  | "speechModelMissing"
+  | "speechModelNotDownloaded"
+  | "transcriptionFailed"
   | "editRefused"
   | "nothingToUndo"
   | "nothingToRedo"

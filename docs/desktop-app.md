@@ -359,6 +359,29 @@ Decision record 0056; the model and the drawing are in [subtitles.md](subtitles.
 - Changing the project's format refits the subtitle style with the titles
   (`refit_clips_to_canvas`).
 
+### Automatic subtitles
+
+Decision record 0057. *Automatic subtitles…* in the Text tab opens
+`AutomaticSubtitlesDialog.svelte`:
+
+- **Settings:** the language spoken (detected, or one of the usual ones), the
+  accuracy (the three models with their sizes, *on this computer* when downloaded,
+  from `list_speech_models`), and where the cues go: a new track, or in place of a
+  subtitle track's cues.
+- **Downloading:** when the chosen model is missing, the dialog says its size and
+  source, and the start button reads *Download (190 MB) and start*. Only that click
+  sends `allowModelDownload`. The back end otherwise answers `speechModelMissing`.
+- **Running:** `transcribe_speech` runs in `spawn_blocking` on a snapshot of the
+  project (`speech_jobs.rs`), changes nothing, and sends its stage and fraction
+  through a `Channel`. *Stop* and closing the dialog call `stop_transcription`; a
+  newer transcription also ends an older one (`superseded`, ignored).
+- **Adding:** the dialog sends the cues back as the edit `addTranscribedSubtitles`
+  (undo label `transcribeSpeech`): a new *Transcription (fr)* track, or
+  `ReplaceSubtitleCues` over the transcribed range. The notice gives the count with
+  *Undo*, or says no speech was found. The first cue is selected.
+- **Errors:** `speechModelNotDownloaded` (network), `transcriptionFailed`, or
+  `editRefused` when the timeline has no time to transcribe.
+
 ## Removing silences
 
 *Remove silences…*, in the Sound section of the inspector, opens

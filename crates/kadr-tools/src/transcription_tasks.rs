@@ -1,0 +1,396 @@
+//! Speech transcriptions running in the background, followed by a task
+//! identifier (decision record 0057).
+//!
+//! Recognising a minute of speech takes 5 to 60 seconds depending on the model,
+//! and a model may have to be downloaded first. `transcribe_speech` starts one
+//! of these tasks and answers at once with its identifier (`"speech-1"`);
+//! `get_transcription_status` follows it and `cancel_transcription` stops it.
+//!
+//! The task works on its own copy of the project, taken when it starts. As with
+//! tracking analyses (`blur_tasks.rs`), its cues are **added to the project by
+//! the toolbox**, at the start of the next tool call or when its host asks.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use kadr_core::ids::TrackId;
+use kadr_core::project::Project;
+use kadr_engine::MediaBackend;
+use kadr_engine::automatic_subtitles::{
+    SpeechModel, SpeechModelStore, Transcript, TranscriptDestination, TranscriptionRequest,
+    TranscriptionStage, transcribe_timeline,
+};
+
+use crate::output::ToolError;
+
+/// What a task is doing while it runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TranscriptionTaskStage {
+    /// Downloading the model, once.
+    DownloadingModel,
+    /// One of the transcription's own stages.
+    Transcribing(TranscriptionStage),
+}
+
+/// Where a transcription stands.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum TranscriptionTaskState {
+    /// Still working.
+    Running {
+        /// What it is doing.
+        stage: TranscriptionTaskStage,
+        /// How far that stage is, from 0 to 1.
+        fraction: f64,
+    },
+    /// Transcribed; waiting to be added to the project by the toolbox.
+    Transcribed {
+        /// What was found.
+        transcript: Arc<Transcript>,
+        /// How long it took.
+        duration: Duration,
+    },
+    /// Added to the project (or nothing was said: no cue, nothing changed).
+    Applied {
+        /// The subtitle track holding the cues, if any were found.
+        track_id: Option<TrackId>,
+        /// How many cues were added.
+        cue_count: usize,
+        /// The language spoken.
+        language: String,
+        /// How long it took.
+        duration: Duration,
+    },
+    /// The transcription failed, or its cues could not be added; nothing changed.
+    Failed {
+        /// Why, in plain words.
+        reason: String,
+    },
+    /// Cancelled; nothing changed.
+    Cancelled,
+}
+
+/// One task, as seen by the tools.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct TranscriptionTaskStatus {
+    /// For example `"speech-1"`.
+    pub(crate) task_id: String,
+    /// The model used.
+    pub(crate) model: SpeechModel,
+    /// Time since the task started (its duration once finished).
+    pub(crate) elapsed: Duration,
+    /// Where it stands.
+    pub(crate) state: TranscriptionTaskState,
+}
+
+/// A finished transcription to add to the project.
+#[derive(Debug, Clone)]
+pub(crate) struct FinishedTranscription {
+    /// The task's number.
+    pub(crate) task_number: u64,
+    /// For example `"speech-1"`.
+    pub(crate) task_id: String,
+    /// The project file the transcription belongs to.
+    pub(crate) project_file: PathBuf,
+    /// Where the cues go.
+    pub(crate) destination: TranscriptDestination,
+    /// What was found.
+    pub(crate) transcript: Arc<Transcript>,
+    /// How long it took.
+    pub(crate) duration: Duration,
+}
+
+/// What a new task needs.
+pub(crate) struct TranscriptionTaskRequest {
+    /// The project as it is now.
+    pub(crate) project: Project,
+    /// Its file.
+    pub(crate) project_file: PathBuf,
+    /// Where models are kept.
+    pub(crate) model_store: SpeechModelStore,
+    /// The model to use (downloaded first if missing).
+    pub(crate) model: SpeechModel,
+    /// What to transcribe; its `model_path` is filled by the task.
+    pub(crate) transcription: TranscriptionRequest,
+    /// Where the cues go.
+    pub(crate) destination: TranscriptDestination,
+}
+
+#[derive(Debug)]
+struct TranscriptionTask {
+    project_file: PathBuf,
+    model: SpeechModel,
+    destination: TranscriptDestination,
+    started_at: Instant,
+    state: Arc<Mutex<TranscriptionTaskState>>,
+    stop_requested: Arc<AtomicBool>,
+}
+
+impl TranscriptionTask {
+    fn state(&self) -> TranscriptionTaskState {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    fn set_state(&self, new_state: TranscriptionTaskState) {
+        *self.state.lock().unwrap_or_else(PoisonError::into_inner) = new_state;
+    }
+}
+
+/// The transcriptions started since the toolbox was created, by number.
+#[derive(Debug, Default)]
+pub(crate) struct TranscriptionTasks {
+    tasks: BTreeMap<u64, TranscriptionTask>,
+    last_task_number: u64,
+}
+
+impl TranscriptionTasks {
+    /// Starts `request` on a background thread and returns the task identifier
+    /// at once.
+    ///
+    /// # Errors
+    ///
+    /// Fails when another transcription is still running (they would compete for
+    /// the processor), or the thread cannot be started.
+    pub(crate) fn start(
+        &mut self,
+        request: TranscriptionTaskRequest,
+        backend: Arc<dyn MediaBackend>,
+    ) -> Result<String, ToolError> {
+        if let Some(running) = self.unfinished_task() {
+            return Err(ToolError::new(format!(
+                "{running} is still transcribing: wait for it (get_transcription_status) or \
+                 cancel it (cancel_transcription) first"
+            )));
+        }
+        let state = Arc::new(Mutex::new(TranscriptionTaskState::Running {
+            stage: TranscriptionTaskStage::Transcribing(TranscriptionStage::LoadingModel),
+            fraction: 0.0,
+        }));
+        let stop_requested = Arc::new(AtomicBool::new(false));
+        let started_at = Instant::now();
+        let task = TranscriptionTask {
+            project_file: request.project_file.clone(),
+            model: request.model,
+            destination: request.destination.clone(),
+            started_at,
+            state: Arc::clone(&state),
+            stop_requested: Arc::clone(&stop_requested),
+        };
+        spawn_transcription_thread(request, backend, state, stop_requested, started_at)?;
+        self.last_task_number += 1;
+        self.tasks.insert(self.last_task_number, task);
+        Ok(task_identifier(self.last_task_number))
+    }
+
+    /// The status of one task.
+    ///
+    /// # Errors
+    ///
+    /// Fails when no task has this identifier; the message lists the existing ones.
+    pub(crate) fn status(&self, task_id: &str) -> Result<TranscriptionTaskStatus, ToolError> {
+        let task_number = self.require_task_number(task_id)?;
+        Ok(self.status_of(task_number))
+    }
+
+    /// The status of every task, oldest first.
+    pub(crate) fn all_statuses(&self) -> Vec<TranscriptionTaskStatus> {
+        self.tasks
+            .keys()
+            .map(|task_number| self.status_of(*task_number))
+            .collect()
+    }
+
+    /// Asks a running transcription to stop. A finished one is not undone.
+    ///
+    /// # Errors
+    ///
+    /// Fails when no task has this identifier.
+    pub(crate) fn cancel(&self, task_id: &str) -> Result<TranscriptionTaskStatus, ToolError> {
+        let task_number = self.require_task_number(task_id)?;
+        if let Some(task) = self.tasks.get(&task_number) {
+            task.stop_requested.store(true, Ordering::SeqCst);
+            match task.state() {
+                TranscriptionTaskState::Running { .. }
+                | TranscriptionTaskState::Transcribed { .. } => {
+                    task.set_state(TranscriptionTaskState::Cancelled);
+                }
+                _ => {}
+            }
+        }
+        Ok(self.status_of(task_number))
+    }
+
+    /// The finished transcriptions not yet added to the project, oldest first.
+    /// Each must then get its outcome with [`Self::record_outcome`].
+    pub(crate) fn finished_transcriptions(&self) -> Vec<FinishedTranscription> {
+        self.tasks
+            .iter()
+            .filter_map(|(task_number, task)| match task.state() {
+                TranscriptionTaskState::Transcribed {
+                    transcript,
+                    duration,
+                } => Some(FinishedTranscription {
+                    task_number: *task_number,
+                    task_id: task_identifier(*task_number),
+                    project_file: task.project_file.clone(),
+                    destination: task.destination.clone(),
+                    transcript,
+                    duration,
+                }),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Whether a transcription finished and waits to be added.
+    pub(crate) fn has_finished_transcriptions(&self) -> bool {
+        self.tasks
+            .values()
+            .any(|task| matches!(task.state(), TranscriptionTaskState::Transcribed { .. }))
+    }
+
+    /// Records what happened to a finished transcription: applied, or failed.
+    pub(crate) fn record_outcome(&self, task_number: u64, outcome: TranscriptionTaskState) {
+        if let Some(task) = self.tasks.get(&task_number) {
+            task.set_state(outcome);
+        }
+    }
+
+    fn status_of(&self, task_number: u64) -> TranscriptionTaskStatus {
+        let task = &self.tasks[&task_number];
+        let state = task.state();
+        let elapsed = match &state {
+            TranscriptionTaskState::Transcribed { duration, .. }
+            | TranscriptionTaskState::Applied { duration, .. } => *duration,
+            _ => task.started_at.elapsed(),
+        };
+        TranscriptionTaskStatus {
+            task_id: task_identifier(task_number),
+            model: task.model,
+            elapsed,
+            state,
+        }
+    }
+
+    fn unfinished_task(&self) -> Option<String> {
+        self.all_statuses()
+            .into_iter()
+            .find(|status| {
+                matches!(
+                    status.state,
+                    TranscriptionTaskState::Running { .. }
+                        | TranscriptionTaskState::Transcribed { .. }
+                )
+            })
+            .map(|status| status.task_id)
+    }
+
+    fn require_task_number(&self, task_id: &str) -> Result<u64, ToolError> {
+        let task_number = task_id
+            .trim()
+            .strip_prefix(TASK_IDENTIFIER_PREFIX)
+            .and_then(|number| number.parse::<u64>().ok())
+            .filter(|number| self.tasks.contains_key(number));
+        task_number.ok_or_else(|| {
+            let existing: Vec<String> = self
+                .tasks
+                .keys()
+                .map(|number| task_identifier(*number))
+                .collect();
+            let existing = if existing.is_empty() {
+                "none (transcribe_speech was not called since Kadr started)".to_string()
+            } else {
+                existing.join(", ")
+            };
+            ToolError::new(format!(
+                "there is no transcription task \"{task_id}\"; existing tasks: {existing}"
+            ))
+        })
+    }
+}
+
+const TASK_IDENTIFIER_PREFIX: &str = "speech-";
+
+fn task_identifier(task_number: u64) -> String {
+    format!("{TASK_IDENTIFIER_PREFIX}{task_number}")
+}
+
+/// Downloads the model if needed, then transcribes, on its own thread,
+/// recording progress and the outcome in `state`.
+fn spawn_transcription_thread(
+    request: TranscriptionTaskRequest,
+    backend: Arc<dyn MediaBackend>,
+    state: Arc<Mutex<TranscriptionTaskState>>,
+    stop_requested: Arc<AtomicBool>,
+    started_at: Instant,
+) -> Result<(), ToolError> {
+    thread::Builder::new()
+        .name("kadr-transcription".to_string())
+        .spawn(move || {
+            let record = |new_state: TranscriptionTaskState| {
+                let mut current = state.lock().unwrap_or_else(PoisonError::into_inner);
+                // A cancellation stays a cancellation.
+                if *current != TranscriptionTaskState::Cancelled {
+                    *current = new_state;
+                }
+            };
+            let keep_going = || !stop_requested.load(Ordering::SeqCst);
+            let outcome = run_transcription(request, backend.as_ref(), &record, &keep_going);
+            let final_state = match outcome {
+                Ok(Some(transcript)) => TranscriptionTaskState::Transcribed {
+                    transcript: Arc::new(transcript),
+                    duration: started_at.elapsed(),
+                },
+                Ok(None) => TranscriptionTaskState::Cancelled,
+                Err(reason) => TranscriptionTaskState::Failed { reason },
+            };
+            record(final_state);
+        })
+        .map(|_| ())
+        .map_err(|error| ToolError::new(format!("the transcription could not be started: {error}")))
+}
+
+fn run_transcription(
+    request: TranscriptionTaskRequest,
+    backend: &dyn MediaBackend,
+    record: &dyn Fn(TranscriptionTaskState),
+    keep_going: &dyn Fn() -> bool,
+) -> Result<Option<Transcript>, String> {
+    let model_path = match request.model_store.downloaded_path(request.model) {
+        Some(path) => path,
+        None => {
+            let downloaded = request
+                .model_store
+                .download(request.model, |progress| {
+                    record(TranscriptionTaskState::Running {
+                        stage: TranscriptionTaskStage::DownloadingModel,
+                        fraction: progress.fraction(),
+                    });
+                    keep_going()
+                })
+                .map_err(|error| error.to_string())?;
+            match downloaded {
+                Some(path) => path,
+                None => return Ok(None),
+            }
+        }
+    };
+    let transcription = TranscriptionRequest {
+        model_path,
+        ..request.transcription
+    };
+    transcribe_timeline(&request.project, backend, &transcription, |progress| {
+        record(TranscriptionTaskState::Running {
+            stage: TranscriptionTaskStage::Transcribing(progress.stage),
+            fraction: progress.fraction,
+        });
+        keep_going()
+    })
+    .map_err(|error| error.to_string())
+}

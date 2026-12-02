@@ -246,6 +246,38 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   [--position top]` and `kadr-cli export-subtitles edit.kadr corrected.srt`.
 - Decision record 0056.
 
+### Added (phase 8h: automatic subtitles)
+
+- Automatic subtitles: the timeline's speech is recognised **on the computer** with
+  whisper.cpp and becomes subtitle cues. Nothing is sent anywhere. The model is
+  downloaded once, only after the user agreed.
+- New crate `kadr-speech`:
+  - `SpeechRecognizer` runs whisper.cpp (through `whisper-rs`) with progress and
+    stopping;
+  - `SpeechModelStore` downloads the `fast` (60 MB), `balanced` (190 MB) and
+    `accurate` (574 MB) models and checks their size and SHA-256.
+- `kadr-engine::automatic_subtitles`:
+  - mixes the timeline at 16 kHz;
+  - skips silent ranges;
+  - cleans sound descriptions and orders the cues;
+  - adds them on a new track, or in place of a track's cues, as one undo step.
+
+  `TimelineSoundMixer::mix_range_at_sample_rate` mixes at any rate.
+- `kadr-core`: `ReplaceSubtitleCues` replaces a subtitle track's cues over a range in
+  one undo step.
+- Claude's tools `transcribe_speech` (a background task, `speech-1`),
+  `get_transcription_status` and `cancel_transcription`. A missing model is never
+  downloaded without `allow_model_download`, which Claude passes only after asking.
+- Desktop app: *Automatic subtitles…* in the Text tab, with:
+  - the language, the accuracy and where the cues go;
+  - a download button naming the model's size;
+  - progress with *Stop*.
+- `kadr-cli transcribe edit.kadr [--language fr] [--model fast] [--download-model]`.
+- Tests on 11 s of John F. Kennedy's 1961 inaugural address (public domain) with the
+  smallest model, which CI downloads and caches. `scripts/setup-windows.ps1` checks
+  CMake.
+- Decision record 0057.
+
 ### Fixed
 
 - Desktop inspector, *Blur* section: two quick changes (a wider margin, then the
