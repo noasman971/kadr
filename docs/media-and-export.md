@@ -118,6 +118,11 @@ export never reads it.
     variable frame rates included;
   - tagged with the colour matrix and range the source is read in (an untagged
     picture under 720 lines would otherwise be read as BT.601);
+  - RGB sources (screen recordings, PNG or QuickTime Animation videos), which are
+    read as RGBA with no matrix, are shrunk as RGBA and converted to BT.709 by
+    `YuvPicture::from_rgba`, the export's own conversion, then tagged BT.709:
+    swscale alone converts RGB with BT.601 coefficients, and the preview's colours
+    drifted from the export's (pure green showed as about (0, 216, 0));
   - no sound: sound always comes from the original.
 - **The cache** (`kadr_engine::proxies::ProxyCache`): `<key>.mp4` and `<key>.json` in
   a folder outside every project. The key hashes the proxy format's version and the

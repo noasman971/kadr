@@ -12,6 +12,12 @@
 //! read in. No sound: the preview's sound always comes from the source. The
 //! pictures are turned upright, so a proxy carries no rotation of its own.
 //!
+//! YUV pictures keep their values (swscale only resizes them). RGB pictures,
+//! which the reader gives as RGBA with no matrix at all, are shrunk as RGBA and
+//! turned into YUV by Kadr itself ([`YuvPicture::from_rgba`]) with BT.709, the
+//! very conversion the export applies to its canvas: the preview shows the
+//! colours the export writes. (swscale alone would use BT.601 coefficients.)
+//!
 //! Videos whose pictures may be transparent get no proxy: H.264 pictures are
 //! opaque, and the preview would draw what lies under the alpha.
 //! [`VideoStreamDetails::has_transparency`] says so before, and making one is
@@ -28,7 +34,9 @@ use kadr_core::picture_orientation::PictureOrientation;
 use kadr_core::time::Timestamp;
 
 use super::display_matrix::picture_orientation_of;
-use super::picture_conversion::{color_space_of, has_transparency, is_full_range_format};
+use super::picture_conversion::{
+    color_space_of, copy_rgba_plane, has_transparency, is_full_range_format, is_read_as_rgba,
+};
 use super::probe::read_frame_rate;
 use super::time_conversion::timestamp_from_stream_units;
 use super::{
@@ -58,6 +66,9 @@ const PROXY_SLICES_PER_FRAME: u32 = 4;
 const OPENH264_BITS_PER_PIXEL: f64 = 0.15;
 /// Frame rate assumed for the last frame's duration when the file gives none.
 const FALLBACK_FRAMES_PER_SECOND: i64 = 30;
+/// The colour space of proxies of RGB pictures: the export's, so that the same
+/// coefficients turn the source's RGB into YUV for the preview and the export.
+const RGB_SOURCE_PROXY_COLOR_SPACE: YuvColorSpace = YuvColorSpace::BT709_LIMITED;
 
 /// Describes the picture stream of `file_path`.
 pub(crate) fn describe_video_stream(file_path: &Path) -> Result<VideoStreamDetails, MediaError> {
@@ -403,11 +414,13 @@ impl ProxyWriter {
     }
 
     /// `picture` at the proxy's size, upright, as 8-bit YUV 4:2:0. It is shrunk
-    /// first: there is then less to turn.
+    /// first: there is then less to turn. RGB pictures are shrunk as RGBA, then
+    /// converted with [`RGB_SOURCE_PROXY_COLOR_SPACE`]'s coefficients.
     fn shrink(
         &mut self,
         picture: &ffmpeg::frame::Video,
     ) -> Result<ffmpeg::frame::Video, MediaError> {
+        let is_rgb = is_read_as_rgba(picture.format());
         let matches_picture = self.shrinker.as_ref().is_some_and(|shrinker| {
             shrinker.source_format == picture.format()
                 && shrinker.source_width == picture.width()
@@ -419,7 +432,7 @@ impl ProxyWriter {
                 picture.format(),
                 picture.width(),
                 picture.height(),
-                Pixel::YUV420P,
+                if is_rgb { Pixel::RGBA } else { Pixel::YUV420P },
                 shrunk_size.width_in_pixels,
                 shrunk_size.height_in_pixels,
                 ffmpeg::software::scaling::Flags::BICUBIC,
@@ -446,6 +459,9 @@ impl ProxyWriter {
             .scaler
             .run(picture, &mut shrunk)
             .map_err(|error| encoding_failure(&self.output_path, "shrinking a picture", error))?;
+        if is_rgb {
+            shrunk = yuv420p_picture_from_rgba(&shrunk, &self.output_path)?;
+        }
         if self.orientation.is_upright() {
             Ok(shrunk)
         } else {
@@ -497,6 +513,36 @@ impl ProxyWriter {
             encoding_failure(&self.output_path, "writing the end of the file", error)
         })
     }
+}
+
+/// An FFmpeg RGBA picture as 8-bit YUV 4:2:0 in [`RGB_SOURCE_PROXY_COLOR_SPACE`],
+/// converted by [`YuvPicture::from_rgba`] as the export converts its canvas.
+fn yuv420p_picture_from_rgba(
+    rgba_picture: &ffmpeg::frame::Video,
+    output_path: &Path,
+) -> Result<ffmpeg::frame::Video, MediaError> {
+    let image = copy_rgba_plane(rgba_picture, output_path)
+        .map_err(|error| encoding_failure(output_path, "converting a picture", error))?;
+    let converted = YuvPicture::from_rgba(&image, RGB_SOURCE_PROXY_COLOR_SPACE);
+    let (width, height) = (converted.width(), converted.height());
+    let mut picture = ffmpeg::frame::Video::new(Pixel::YUV420P, width, height);
+    let (matrix, range) = color_tags_of(RGB_SOURCE_PROXY_COLOR_SPACE);
+    picture.set_color_space(matrix);
+    picture.set_color_range(range);
+    let chroma_width = YuvPicture::chroma_width(width) as usize;
+    let planes = [
+        (converted.y_plane(), width as usize),
+        (converted.u_plane(), chroma_width),
+        (converted.v_plane(), chroma_width),
+    ];
+    for (plane_index, (plane, row_length)) in planes.into_iter().enumerate() {
+        let stride = picture.stride(plane_index);
+        let destination = picture.data_mut(plane_index);
+        for (row, values) in plane.chunks_exact(row_length).enumerate() {
+            destination[row * stride..row * stride + row_length].copy_from_slice(values);
+        }
+    }
+    Ok(picture)
 }
 
 /// An 8-bit YUV 4:2:0 picture turned by `orientation`, of `turned_size`.
@@ -599,10 +645,14 @@ fn open_proxy_encoder(
     encoder.open_with(options).ok()
 }
 
-/// The colour space the source's pictures are read in (`picture_conversion.rs`),
-/// which the proxy is tagged with. The scaler keeps the values as they are,
-/// except the old full-range `yuvj` formats, which it turns into limited range.
+/// The colour space a proxy of `picture`'s video is tagged with: for YUV
+/// pictures, the one they are read in (`picture_conversion.rs`), as the scaler
+/// keeps the values, except the old full-range `yuvj` formats, which it turns
+/// into limited range; for RGB pictures, the one they are converted to.
 fn proxy_color_space_of(picture: &ffmpeg::frame::Video) -> YuvColorSpace {
+    if is_read_as_rgba(picture.format()) {
+        return RGB_SOURCE_PROXY_COLOR_SPACE;
+    }
     let mut color_space = color_space_of(picture);
     if is_full_range_format(picture.format()) {
         color_space.range = YuvRange::Limited;

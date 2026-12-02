@@ -91,7 +91,12 @@ export from the originals. Questions to answer:
   - every source frame kept at its own time (variable frame rates included), with
     the times read exactly as the reader reads them, so `frame_at(t)` shows the same
     frame in the proxy and the original;
-  - tagged with the colour matrix and range the original is read in;
+  - tagged with the colour matrix and range the original is read in. RGB
+    originals have none (they are read as RGBA): their pictures are shrunk as
+    RGBA and converted to BT.709 by Kadr's own `YuvPicture::from_rgba`, as the
+    export converts its canvas, and tagged so (added 2026-12-02; swscale's own RGB
+    conversion uses BT.601 coefficients, and such proxies were tagged BT.709, which
+    shifted saturated colours in the preview). The proxy format version went to 3;
   - no sound: the preview's sound comes from the original.
 
   Proxies are opened with `open_video_proxy`, which decodes a frame's slices in

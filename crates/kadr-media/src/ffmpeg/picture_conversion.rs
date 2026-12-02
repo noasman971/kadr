@@ -43,6 +43,12 @@ fn conversion_target_for(format: Pixel) -> ConversionTarget {
     }
 }
 
+/// Whether pictures in `format` are read as RGBA: RGB pictures, and pictures
+/// that may be transparent. No YUV matrix is involved in reading them.
+pub(crate) fn is_read_as_rgba(format: Pixel) -> bool {
+    conversion_target_for(format) == ConversionTarget::ScaleToRgba
+}
+
 /// Parts of FFmpeg's pixel format names that mean pictures may be transparent:
 /// YUV or grey levels with alpha, RGB with alpha in any order, and palettes
 /// (whose colours may be transparent). All of them are read as RGBA, alpha kept.
@@ -233,7 +239,7 @@ fn copy_yuv420_planes(
 }
 
 /// Copies an FFmpeg RGBA picture into an image.
-fn copy_rgba_plane(
+pub(crate) fn copy_rgba_plane(
     picture: &ffmpeg::frame::Video,
     file_path: &Path,
 ) -> Result<RgbaImage, MediaError> {
@@ -317,6 +323,12 @@ mod tests {
             Pixel::RGB48LE,
         ] {
             assert!(!has_transparency(format), "{format:?}");
+        }
+        for format in [Pixel::RGB24, Pixel::BGRZ, Pixel::GBRP, Pixel::RGBA] {
+            assert!(is_read_as_rgba(format), "{format:?}");
+        }
+        for format in [Pixel::YUV420P, Pixel::YUV444P10LE, Pixel::GRAY8] {
+            assert!(!is_read_as_rgba(format), "{format:?}");
         }
     }
 

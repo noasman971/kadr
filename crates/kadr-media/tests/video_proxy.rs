@@ -1,7 +1,8 @@
 //! Proxies made by the FFmpeg backend (decision record 0055): a 4K video written
 //! by FFmpeg for the test, its description, and a proxy that shows the same
 //! frame at every time, in order and out of order, with the source's colours.
-//! Transparent videos (PNG pictures with alpha) are described so, and get none.
+//! Transparent videos (PNG pictures with alpha) are described so, and get none;
+//! proxies of RGB videos show the colours the export writes.
 
 // Test helpers panic with the error on failure, which is how a test should fail.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -17,6 +18,7 @@ use kadr_media::test_patterns::{frame_index_barcode_yuv, read_frame_index_barcod
 use kadr_media::{
     AudioBuffer, ChromaSubsampling, EncodingSpeed, ExportSinkSettings, FfmpegBackend, MediaBackend,
     VideoEncoderPreference, VideoFrame, VideoProxyOutcome, VideoProxySettings, YuvColorSpace,
+    YuvPicture,
 };
 
 const SAMPLE_RATE: u32 = 48_000;
@@ -325,6 +327,66 @@ fn transparent_videos_are_described_so_and_get_no_proxy() {
     );
     let error = refused.unwrap_err().to_string();
     assert!(error.contains("transparent"), "{error}");
+}
+
+/// Pure green, pure red, pure blue and a skin tone, one per quarter.
+const QUARTER_COLOURS: [[u8; 4]; 4] = [
+    [0, 255, 0, 255],
+    [255, 0, 0, 255],
+    [0, 0, 255, 255],
+    [224, 172, 140, 255],
+];
+
+#[test]
+fn proxies_of_rgb_videos_show_the_colours_the_export_writes() {
+    // A 720-line RGB screen recording. Its proxy was once converted to YUV with
+    // swscale's BT.601 coefficients but tagged BT.709: pure green showed as
+    // about (0, 216, 0) in the preview.
+    let folder = tempfile::tempdir().unwrap();
+    let backend = FfmpegBackend::new().unwrap();
+    let source = folder.path().join("screen_recording.mov");
+    write_png_video(&source, Pixel::RGB24, size(1280, 720), 3, |x, y| {
+        QUARTER_COLOURS[usize::from(x >= 640) + 2 * usize::from(y >= 360)]
+    });
+    assert!(
+        !backend
+            .describe_video_stream(&source)
+            .unwrap()
+            .has_transparency
+    );
+    let proxy = make_proxy(&backend, &source, size(640, 360));
+
+    let original = backend
+        .open_video_source(&source)
+        .unwrap()
+        .frame_at(Timestamp::ZERO)
+        .unwrap();
+    let VideoFrame::Rgba(original_image) = original.as_ref() else {
+        panic!("RGB pictures are read as RGBA");
+    };
+    // What the export writes: the canvas's RGB turned into BT.709 YUV.
+    let exported = YuvPicture::from_rgba(original_image, YuvColorSpace::BT709_LIMITED).to_rgba();
+    let shown = backend
+        .open_video_proxy(&proxy)
+        .unwrap()
+        .frame_at(Timestamp::ZERO)
+        .unwrap();
+    let VideoFrame::Yuv420(proxy_picture) = shown.as_ref() else {
+        panic!("a proxy's pictures are YUV 4:2:0");
+    };
+    assert_eq!(proxy_picture.color_space(), YuvColorSpace::BT709_LIMITED);
+    let shown_image = proxy_picture.to_rgba();
+    for (quarter, colour) in QUARTER_COLOURS.iter().enumerate() {
+        let (column, row) = (quarter as u32 % 2, quarter as u32 / 2);
+        let in_export = exported.get_pixel(320 + 640 * column, 180 + 360 * row).0;
+        let in_proxy = shown_image.get_pixel(160 + 320 * column, 90 + 180 * row).0;
+        for channel in 0..3 {
+            assert!(
+                in_export[channel].abs_diff(in_proxy[channel]) <= 6,
+                "{colour:?}: the export shows {in_export:?}, the proxy {in_proxy:?}"
+            );
+        }
+    }
 }
 
 #[test]

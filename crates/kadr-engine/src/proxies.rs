@@ -66,7 +66,8 @@ pub const LARGEST_PROXY_SIZE: PictureSize = PictureSize {
 pub const PROXY_FRAMES_PER_KEYFRAME: u32 = 5;
 /// Changes whenever proxies are made differently: older ones are then remade.
 /// Version 2: pictures are turned upright (decision record 0070). Version 3:
-/// videos that may be transparent get none (an older one would hide the alpha).
+/// videos that may be transparent get none (an older one would hide the alpha),
+/// and RGB pictures are converted with the export's BT.709 coefficients.
 pub const PROXY_FORMAT_VERSION: u32 = 3;
 /// How long the preview trusts that a source has not changed before looking again.
 const SOURCE_CHECK_INTERVAL: Duration = Duration::from_secs(2);
