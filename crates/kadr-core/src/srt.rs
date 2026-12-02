@@ -62,6 +62,10 @@ pub enum SrtError {
     NoCue,
 }
 
+/// Minutes per hour.
+const MINUTES_PER_HOUR: u64 = 60;
+/// Seconds per minute.
+const SECONDS_PER_MINUTE: u64 = 60;
 /// Milliseconds per second.
 const MILLISECONDS_PER_SECOND: u64 = 1_000;
 /// Ticks per millisecond (every millisecond is a whole number of ticks).
@@ -416,10 +420,16 @@ fn parse_time(text: &str) -> Result<Timestamp, String> {
             return Err("the milliseconds must be one to three digits after the comma".to_string());
         }
     };
-    let total_milliseconds =
-        ((hours * 60 + minutes) * 60 + seconds) * MILLISECONDS_PER_SECOND + milliseconds;
-    total_milliseconds
-        .checked_mul(TICKS_PER_MILLISECOND)
+    // Hours have no upper limit in the file: every step is checked, or a huge
+    // number of hours would wrap around (or panic in a debug build).
+    hours
+        .checked_mul(MINUTES_PER_HOUR)
+        .and_then(|total_minutes| total_minutes.checked_add(minutes))
+        .and_then(|total_minutes| total_minutes.checked_mul(SECONDS_PER_MINUTE))
+        .and_then(|total_seconds| total_seconds.checked_add(seconds))
+        .and_then(|total_seconds| total_seconds.checked_mul(MILLISECONDS_PER_SECOND))
+        .and_then(|total_milliseconds| total_milliseconds.checked_add(milliseconds))
+        .and_then(|total_milliseconds| total_milliseconds.checked_mul(TICKS_PER_MILLISECOND))
         .map(Timestamp::from_ticks)
         .ok_or_else(|| "this time is too large".to_string())
 }
@@ -488,8 +498,12 @@ pub fn write_srt(cues: &[TimedSubtitleCue]) -> String {
     written
 }
 
+/// `time` to the nearest millisecond (halves round up), without overflowing
+/// for the largest times.
 fn rounded_milliseconds(time: Timestamp) -> u64 {
-    (time.ticks() + TICKS_PER_MILLISECOND / 2) / TICKS_PER_MILLISECOND
+    let whole_milliseconds = time.ticks() / TICKS_PER_MILLISECOND;
+    let rounds_up = time.ticks() % TICKS_PER_MILLISECOND >= TICKS_PER_MILLISECOND / 2;
+    whole_milliseconds + u64::from(rounds_up)
 }
 
 /// `HH:MM:SS,mmm`.
@@ -637,6 +651,33 @@ mod tests {
             "line 2: this subtitle ends (00:00:02,000) before it starts (00:00:05,000)"
         );
         assert_eq!(parse_srt("\n \n").unwrap_err(), SrtError::NoCue);
+    }
+
+    #[test]
+    fn times_too_large_are_refused_without_overflowing() {
+        // 307445734561825861 hours overflow as soon as they become minutes: this
+        // panicked in debug builds and read as 00:44:00 in release builds.
+        let error =
+            parse_srt("1\n307445734561825861:00:00,000 --> 307445734561825861:00:01,000\nA\n")
+                .unwrap_err()
+                .to_string();
+        assert_eq!(
+            error,
+            "line 2: the start time cannot be read: this time is too large"
+        );
+        assert!(
+            parse_srt("1\n7262040:12:55,666 --> 7262040:12:55,667\nA\n")
+                .unwrap_err()
+                .to_string()
+                .ends_with("this time is too large")
+        );
+        // The largest time that fits is read, and written back in an error.
+        assert_eq!(
+            parse_srt("1\n7262040:12:55,665 --> 00:00:01,000\nA\n")
+                .unwrap_err()
+                .to_string(),
+            "line 2: this subtitle ends (00:00:01,000) before it starts (7262040:12:55,665)"
+        );
     }
 
     #[test]
