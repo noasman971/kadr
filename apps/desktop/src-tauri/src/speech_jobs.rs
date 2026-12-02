@@ -4,17 +4,20 @@
 //! The dialog asks for a transcription of the project as it is; the model is
 //! downloaded first if the user agreed. Only the latest transcription matters:
 //! starting another or stopping (the dialog closed) makes the running one stop.
-//! Nothing changes in the project until the dialog sends the cues back as an
-//! edit ([`crate::editing::EditRequest::AddTranscribedSubtitles`]).
+//! Nothing changes in the project until the dialog sends the cues back
+//! ([`TranscribedSubtitles`]), and they are added only if the sound heard has
+//! not moved on the timeline meanwhile ([`check_sound_layout`]).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use kadr_core::ids::TrackId;
 use kadr_core::project::Project;
 use kadr_core::time::{TimeRange, Timestamp};
 use kadr_engine::automatic_subtitles::{
-    MODEL_SOURCE_DESCRIPTION, SpeechModel, SpeechModelStore, TranscriptionError,
-    TranscriptionRequest, TranscriptionStage, transcribe_timeline,
+    MODEL_SOURCE_DESCRIPTION, SoundLayout, SpeechModel, SpeechModelStore,
+    TimelineChangedWhileTranscribing, TranscriptionError, TranscriptionRequest, TranscriptionStage,
+    transcribe_timeline,
 };
 use kadr_media::MediaBackend;
 use serde::{Deserialize, Serialize};
@@ -153,6 +156,42 @@ pub struct TranscriptView {
     pub language: String,
     /// The part of the timeline transcribed.
     pub range: TickRange,
+    /// Where the sound heard was on the timeline ([`SoundLayout::fingerprint`]):
+    /// the cues are added only if it is still there.
+    pub sound_layout: String,
+}
+
+/// The cues of a transcription, sent back by the dialog to be added.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TranscribedSubtitles {
+    /// The cues, on the timeline.
+    pub cues: Vec<TranscribedCue>,
+    /// The language spoken (`"fr"`…), for the new track's name.
+    pub language: String,
+    /// The part of the timeline transcribed.
+    pub range: TickRange,
+    /// The subtitle track whose cues are replaced, or `None` for a new track.
+    pub track_id: Option<TrackId>,
+    /// [`TranscriptView::sound_layout`], as received.
+    pub sound_layout: String,
+}
+
+/// Checks that `project`'s sound is where the transcription heard it.
+///
+/// # Errors
+///
+/// [`ErrorCode::TimelineChangedWhileTranscribing`] when clips with sound were
+/// moved, cut, added or removed since: the cues would be at the wrong times.
+pub fn check_sound_layout(project: &Project, sound_layout: &str) -> CommandResult<()> {
+    if SoundLayout::of(project).fingerprint() == sound_layout {
+        Ok(())
+    } else {
+        Err(CommandError::new(
+            ErrorCode::TimelineChangedWhileTranscribing,
+            TimelineChangedWhileTranscribing,
+        ))
+    }
 }
 
 /// Downloads the model if needed (and allowed), then transcribes `project`.
@@ -244,6 +283,7 @@ pub fn transcribe_project(
             .collect(),
         language: transcript.language,
         range: TickRange::from(transcript.range),
+        sound_layout: SoundLayout::of(project).fingerprint(),
     })
 }
 
@@ -287,6 +327,69 @@ mod tests {
         assert_eq!(names, vec!["fast", "balanced", "accurate"]);
         assert_eq!(view.default_model, "balanced");
         assert!(view.source.contains("huggingface.co"));
+    }
+
+    #[test]
+    fn cues_are_refused_once_the_sound_heard_has_moved() {
+        use kadr_core::clip::AnimatableProperty;
+        use kadr_core::commands::{
+            AddClip, AddTrack, CreatedObjectsExt, ImportMedia, MoveClip, SetClipPropertyValue,
+            TrackPosition,
+        };
+        use kadr_core::history::EditSession;
+        use kadr_core::timeline::TrackKind;
+
+        let backend = FfmpegBackend::new().unwrap();
+        let speech = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../tests/fixtures/speech/jfk.ogg");
+        let description = backend.probe(&speech).unwrap();
+        let source_end = Timestamp::ZERO + description.duration.unwrap();
+        let mut session =
+            EditSession::new(Project::new(ProjectSettings::landscape_1080p())).unwrap();
+        let media_id = session
+            .execute(ImportMedia::new(description))
+            .unwrap()
+            .first_media_asset_id()
+            .unwrap();
+        let track_id = session
+            .execute(AddTrack::new(TrackKind::Audio, TrackPosition::Top))
+            .unwrap()
+            .first_track_id()
+            .unwrap();
+        let clip_id = session
+            .execute(AddClip::media(
+                track_id,
+                media_id,
+                Timestamp::ZERO,
+                source_end,
+                Timestamp::from_whole_seconds(2),
+            ))
+            .unwrap()
+            .first_clip_id()
+            .unwrap();
+        let heard = SoundLayout::of(session.project()).fingerprint();
+        assert!(check_sound_layout(session.project(), &heard).is_ok());
+
+        // A quieter clip moves no word.
+        session
+            .execute(SetClipPropertyValue::new(
+                clip_id,
+                AnimatableProperty::Volume,
+                0.5,
+            ))
+            .unwrap();
+        assert!(check_sound_layout(session.project(), &heard).is_ok());
+
+        // Claude moves the speech while it is transcribed.
+        session
+            .execute(MoveClip::along_track(
+                clip_id,
+                Timestamp::from_whole_seconds(1),
+            ))
+            .unwrap();
+        let error = check_sound_layout(session.project(), &heard).unwrap_err();
+        assert_eq!(error.code, ErrorCode::TimelineChangedWhileTranscribing);
+        assert!(error.to_string().contains("transcribe again"), "{error}");
     }
 
     #[test]

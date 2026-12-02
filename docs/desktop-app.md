@@ -375,10 +375,15 @@ Decision record 0057. *Automatic subtitles…* in the Text tab opens
   project (`speech_jobs.rs`), changes nothing, and sends its stage and fraction
   through a `Channel`. *Stop* and closing the dialog call `stop_transcription`; a
   newer transcription also ends an older one (`superseded`, ignored).
-- **Adding:** the dialog sends the cues back as the edit `addTranscribedSubtitles`
-  (undo label `transcribeSpeech`): a new *Transcription (fr)* track, or
-  `ReplaceSubtitleCues` over the transcribed range. The notice gives the count with
-  *Undo*, or says no speech was found. The first cue is selected.
+- **Adding:** the dialog sends the cues back to `add_transcribed_subtitles`, after
+  the changes asked before (`editor.addTranscribedSubtitles`, undo label
+  `transcribeSpeech`): a new *Transcription (fr)* track, or `ReplaceSubtitleCues`
+  over the transcribed range. The notice gives the count with *Undo*, or says no
+  speech was found. The first cue is selected.
+- **The timeline changed meanwhile:** the transcript carries the fingerprint of the
+  copy's `SoundLayout` (`soundLayout`), sent back with the cues. If clips with
+  sound were moved, cut, added or removed since (by Claude, say), the command
+  answers `timelineChangedWhileTranscribing` and the dialog asks to start again.
 - **Errors:** `speechModelNotDownloaded` (network), `transcriptionFailed`, or
   `editRefused` when the timeline has no time to transcribe.
 

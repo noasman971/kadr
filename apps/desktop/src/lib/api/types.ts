@@ -386,18 +386,7 @@ export type EditRequest =
   /** `trackId: null` uses the top subtitle track (made if there is none). */
   | { type: "addSubtitleCue"; startTicks: number; trackId: number | null; text: string }
   | { type: "mergeSubtitleWithNext"; clipId: number }
-  | { type: "setSubtitleStyle"; trackId: number; changes: SubtitleStyleChanges }
-  /**
-   * The cues a transcription found: on a new subtitle track (`trackId: null`),
-   * or replacing those of `trackId` over `range`.
-   */
-  | {
-      type: "addTranscribedSubtitles";
-      cues: TranscribedCue[];
-      language: string;
-      range: TickRange;
-      trackId: number | null;
-    };
+  | { type: "setSubtitleStyle"; trackId: number; changes: SubtitleStyleChanges };
 
 /** A stretch of the timeline, in ticks: `startTicks` included, `endTicks` excluded. */
 export interface TickRange {
@@ -458,6 +447,21 @@ export interface Transcript {
   /** The language spoken (asked for or detected). */
   language: string;
   range: TickRange;
+  /** Where the sound heard was on the timeline; sent back with the cues. */
+  soundLayout: string;
+}
+
+/**
+ * The cues of a transcription to add (`speech_jobs.rs`): on a new subtitle
+ * track (`trackId: null`), or replacing those of `trackId` over `range`.
+ * Refused if the sound heard moved on the timeline since `soundLayout`.
+ */
+export interface TranscribedSubtitles {
+  cues: TranscribedCue[];
+  language: string;
+  range: TickRange;
+  trackId: number | null;
+  soundLayout: string;
 }
 
 /** What the silence dialog looks for (`silence_search.rs`). */
@@ -558,6 +562,7 @@ export type ErrorCode =
   | "speechModelMissing"
   | "speechModelNotDownloaded"
   | "transcriptionFailed"
+  | "timelineChangedWhileTranscribing"
   | "editRefused"
   | "nothingToUndo"
   | "nothingToRedo"

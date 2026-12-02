@@ -71,9 +71,9 @@ Six questions had to be answered:
   - Each is downloaded once, **only when the user asks** (the app's dialog says the
     size and the source; Claude must pass `allow_model_download` after asking),
     from `https://huggingface.co/ggerganov/whisper.cpp/resolve/main/<file>`.
-  - The download is written to a `.part` file, its length and **SHA-256** are checked
-    against the catalogue, then it is renamed: a cut download or a changed file is
-    never used. No other network access exists in Kadr.
+  - The download is written to a `.part` file of its own, its length and **SHA-256**
+    are checked against the catalogue, then it is renamed: a cut download or a
+    changed file is never used. No other network access exists in Kadr.
   - Models are kept per computer, outside projects and caches:
     `%LOCALAPPDATA%\Kadr\speech-models` on Windows,
     `~/Library/Application Support/Kadr/speech-models` on macOS,

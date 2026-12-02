@@ -9,13 +9,19 @@
 //!
 //! Models are downloaded only when an interface asks, after the user agreed: see
 //! [`SpeechModelStore::download`].
+//!
+//! A transcription runs on a copy of the project while the user (or Claude)
+//! may keep editing. Its cues are timeline times, so before they are added the
+//! interface checks with [`SoundLayout`] that the sound heard has not moved.
 
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
 
+use kadr_core::clip::{ClipContent, PlaybackSpeed};
 use kadr_core::commands::{CreatedObject, ReplaceSubtitleCues};
 use kadr_core::error::EditError;
 use kadr_core::history::Transaction;
-use kadr_core::ids::{ClipId, TrackId};
+use kadr_core::ids::{ClipId, MediaAssetId, TrackId};
 use kadr_core::project::Project;
 use kadr_core::subtitle::{SubtitleStyle, TimedSubtitleCue};
 use kadr_core::time::{TimeRange, TimeSpan, Timestamp};
@@ -130,6 +136,100 @@ pub enum TranscriptDestination {
     },
     /// This subtitle track, whose cues over the transcribed range are replaced.
     ReplaceOnTrack(TrackId),
+}
+
+/// Where the sound a transcription hears is on the timeline: every clip with
+/// sound on a track that is not muted, with its place and the part of its file
+/// it plays.
+///
+/// A transcription works on a copy of the project taken when it starts, and its
+/// cues are timeline times. If clips with sound were moved, cut, added or
+/// removed meanwhile (a ripple delete, a silence removal), those times point at
+/// other words. Take the layout of the copy, and compare it with the project's
+/// before adding the cues ([`Self::check_unchanged_in`]). Volumes, pictures,
+/// titles and subtitles do not count: changing them moves no word.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct SoundLayout {
+    /// The clips heard, by start time, then identifier.
+    heard_clips: Vec<HeardClip>,
+}
+
+/// One clip heard, as far as where its words are goes.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct HeardClip {
+    clip_id: ClipId,
+    timeline_start: Timestamp,
+    media_asset_id: MediaAssetId,
+    source_start: Timestamp,
+    source_end: Timestamp,
+    speed: PlaybackSpeed,
+}
+
+/// The sound heard moved while the speech was being transcribed: the cues
+/// would be at the wrong times, so none is added.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "the timeline changed while the speech was being transcribed (clips with sound were moved, \
+     cut, added or removed), so the cues would be at the wrong times; nothing was added, \
+     transcribe again"
+)]
+pub struct TimelineChangedWhileTranscribing;
+
+impl SoundLayout {
+    /// The layout of `project`'s sound now.
+    pub fn of(project: &Project) -> Self {
+        let mut heard_clips: Vec<HeardClip> = project
+            .timeline()
+            .tracks()
+            .iter()
+            .filter(|track| !track.is_muted)
+            .flat_map(|track| track.clips())
+            .filter_map(|clip| {
+                let ClipContent::Media(segment) = &clip.content else {
+                    return None;
+                };
+                let has_sound = project
+                    .media_asset(segment.media_asset_id)
+                    .is_some_and(|asset| asset.description.has_audio());
+                has_sound.then_some(HeardClip {
+                    clip_id: clip.id,
+                    timeline_start: clip.timeline_start,
+                    media_asset_id: segment.media_asset_id,
+                    source_start: segment.source_start,
+                    source_end: segment.source_end,
+                    speed: segment.speed,
+                })
+            })
+            .collect();
+        heard_clips.sort_by_key(|clip| (clip.timeline_start, clip.clip_id));
+        Self { heard_clips }
+    }
+
+    /// Checks that `project`'s sound is where it was when this layout was taken.
+    ///
+    /// # Errors
+    ///
+    /// When it moved.
+    pub fn check_unchanged_in(
+        &self,
+        project: &Project,
+    ) -> Result<(), TimelineChangedWhileTranscribing> {
+        if *self == Self::of(project) {
+            Ok(())
+        } else {
+            Err(TimelineChangedWhileTranscribing)
+        }
+    }
+
+    /// A short text, the same for equal layouts, for an interface whose
+    /// transcript goes through another program and back (the desktop app's
+    /// front end). Compare it only with fingerprints made by the same run of
+    /// Kadr: the hashing may change between builds.
+    pub fn fingerprint(&self) -> String {
+        let mut hasher = DefaultHasher::new();
+        self.hash(&mut hasher);
+        format!("{:016x}", hasher.finish())
+    }
 }
 
 /// The longest cue for a canvas, in characters (see
@@ -250,7 +350,11 @@ fn mixed_speech_samples(
     let end_sample = sample_index_at(range.end(), sample_rate);
     let total_sample_count = end_sample.saturating_sub(first_sample);
     let piece_sample_count = MIXED_PIECE_IN_SECONDS * sample_rate as usize;
-    let mut mixer = TimelineSoundMixer::new();
+    // Every clip is decoded whole once, kept while the pieces cross it, and
+    // forgotten once they are past its end. A size limit would make clips heard
+    // together (two long tracks) push each other out and be decoded again for
+    // every piece.
+    let mut mixer = TimelineSoundMixer::without_cache_limit();
     let mut samples = Vec::with_capacity(total_sample_count);
     while samples.len() < total_sample_count {
         let fraction = samples.len() as f64 / total_sample_count as f64;
@@ -266,6 +370,7 @@ fn mixed_speech_samples(
             piece_length,
         )?;
         samples.extend(piece.to_mono());
+        mixer.forget_sounds_ending_before(project, sample_rate, first_sample + samples.len());
     }
     if !keep_going(1.0) {
         return Ok(None);

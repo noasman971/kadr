@@ -255,14 +255,21 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   - `SpeechRecognizer` runs whisper.cpp (through `whisper-rs`) with progress and
     stopping;
   - `SpeechModelStore` downloads the `fast` (60 MB), `balanced` (190 MB) and
-    `accurate` (574 MB) models and checks their size and SHA-256.
+    `accurate` (574 MB) models and checks their size and SHA-256. Each download
+    writes its own `.part` file (the app may download for its dialog and for Claude
+    at once); one left by a Kadr that was killed is deleted by the next download.
 - `kadr-engine::automatic_subtitles`:
-  - mixes the timeline at 16 kHz;
+  - mixes the timeline at 16 kHz, decoding each clip once;
   - skips silent ranges;
   - cleans sound descriptions and orders the cues;
-  - adds them on a new track, or in place of a track's cues, as one undo step.
+  - adds them on a new track, or in place of a track's cues, as one undo step;
+  - `SoundLayout`: cues are added only if the clips heard have not been moved, cut,
+    added or removed while the speech was transcribed (otherwise they would be at
+    the wrong times); the user or Claude is asked to transcribe again.
 
-  `TimelineSoundMixer::mix_range_at_sample_rate` mixes at any rate.
+  `TimelineSoundMixer::mix_range_at_sample_rate` mixes at any rate;
+  `TimelineSoundMixer::without_cache_limit` and `forget_sounds_ending_before` serve
+  callers that mix a range once from start to end.
 - `kadr-core`: `ReplaceSubtitleCues` replaces a subtitle track's cues over a range in
   one undo step.
 - Claude's tools `transcribe_speech` (a background task, `speech-1`),

@@ -21,8 +21,6 @@ use kadr_core::timeline::TrackKind;
 use kadr_engine::export_presets::refit_clips_to_canvas;
 use serde::{Deserialize, Serialize};
 
-use crate::speech_jobs::TranscribedCue;
-
 mod arrangement;
 mod blur_settings;
 mod clip_settings;
@@ -42,7 +40,7 @@ pub use keyframes::KeyframeCurve;
 pub use silences::TickRange;
 pub use subtitles::{
     BackdropChoice, CueChanges, NEW_CUE_DURATION, PlacementChoice, SUBTITLES_TRACK_NAME,
-    SubtitleStyleChanges, import_subtitles,
+    SubtitleStyleChanges, add_transcribed_subtitles, import_subtitles,
 };
 pub use titles::{TITLE_DURATION, TITLES_TRACK_NAME, TitleStyle};
 
@@ -288,19 +286,6 @@ pub enum EditRequest {
         track_id: TrackId,
         /// The settings that change.
         changes: SubtitleStyleChanges,
-    },
-    /// Adds the cues the automatic-subtitles dialog found (decision record
-    /// 0057): on a new subtitle track, or replacing the cues of `track_id` over
-    /// the transcribed range.
-    AddTranscribedSubtitles {
-        /// The cues, on the timeline.
-        cues: Vec<TranscribedCue>,
-        /// The language spoken (`"fr"`…), for the new track's name.
-        language: String,
-        /// The part of the timeline transcribed.
-        range: TickRange,
-        /// The subtitle track whose cues are replaced, or `None` for a new track.
-        track_id: Option<TrackId>,
     },
     /// Cuts parts out of a clip and closes the gaps (the silences the silence
     /// dialog found), moving the later clips of its track earlier.
@@ -548,12 +533,6 @@ pub fn apply_edit_request(
         EditRequest::RemoveSilences { clip_id, cuts } => {
             silences::remove_silences(session, *clip_id, cuts)
         }
-        EditRequest::AddTranscribedSubtitles {
-            cues,
-            language,
-            range,
-            track_id,
-        } => subtitles::add_transcribed_subtitles(session, cues, language, *range, *track_id),
         EditRequest::SetSubtitleCue { clip_id, changes } => {
             subtitles::set_subtitle_cue(session, *clip_id, changes)
         }

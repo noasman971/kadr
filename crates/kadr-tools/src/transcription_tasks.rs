@@ -8,7 +8,9 @@
 //!
 //! The task works on its own copy of the project, taken when it starts. As with
 //! tracking analyses (`blur_tasks.rs`), its cues are **added to the project by
-//! the toolbox**, at the start of the next tool call or when its host asks.
+//! the toolbox**, at the start of the next tool call or when its host asks;
+//! only if the sound heard is still where it was ([`SoundLayout`]), since the
+//! cues are timeline times.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -21,8 +23,8 @@ use kadr_core::ids::TrackId;
 use kadr_core::project::Project;
 use kadr_engine::MediaBackend;
 use kadr_engine::automatic_subtitles::{
-    SpeechModel, SpeechModelStore, Transcript, TranscriptDestination, TranscriptionRequest,
-    TranscriptionStage, transcribe_timeline,
+    SoundLayout, SpeechModel, SpeechModelStore, Transcript, TranscriptDestination,
+    TranscriptionRequest, TranscriptionStage, transcribe_timeline,
 };
 
 use crate::output::ToolError;
@@ -97,6 +99,9 @@ pub(crate) struct FinishedTranscription {
     pub(crate) project_file: PathBuf,
     /// Where the cues go.
     pub(crate) destination: TranscriptDestination,
+    /// Where the sound heard was on the timeline: the cues fit only a project
+    /// whose sound is still there.
+    pub(crate) sound_layout: Arc<SoundLayout>,
     /// What was found.
     pub(crate) transcript: Arc<Transcript>,
     /// How long it took.
@@ -124,6 +129,7 @@ struct TranscriptionTask {
     project_file: PathBuf,
     model: SpeechModel,
     destination: TranscriptDestination,
+    sound_layout: Arc<SoundLayout>,
     started_at: Instant,
     state: Arc<Mutex<TranscriptionTaskState>>,
     stop_requested: Arc<AtomicBool>,
@@ -178,6 +184,7 @@ impl TranscriptionTasks {
             project_file: request.project_file.clone(),
             model: request.model,
             destination: request.destination.clone(),
+            sound_layout: Arc::new(SoundLayout::of(&request.project)),
             started_at,
             state: Arc::clone(&state),
             stop_requested: Arc::clone(&stop_requested),
@@ -240,6 +247,7 @@ impl TranscriptionTasks {
                     task_id: task_identifier(*task_number),
                     project_file: task.project_file.clone(),
                     destination: task.destination.clone(),
+                    sound_layout: Arc::clone(&task.sound_layout),
                     transcript,
                     duration,
                 }),
@@ -312,6 +320,38 @@ impl TranscriptionTasks {
                 "there is no transcription task \"{task_id}\"; existing tasks: {existing}"
             ))
         })
+    }
+}
+
+#[cfg(test)]
+impl TranscriptionTasks {
+    /// A transcription that has just finished, as if it had run on a copy of
+    /// `project_file` whose sound was laid out as `sound_layout`. Returns its
+    /// identifier.
+    pub(crate) fn add_transcribed_for_tests(
+        &mut self,
+        project_file: PathBuf,
+        sound_layout: SoundLayout,
+        transcript: Transcript,
+    ) -> String {
+        let task = TranscriptionTask {
+            project_file,
+            model: SpeechModel::Fast,
+            destination: TranscriptDestination::NewTrack {
+                track_name: None,
+                style: None,
+            },
+            sound_layout: Arc::new(sound_layout),
+            started_at: Instant::now(),
+            state: Arc::new(Mutex::new(TranscriptionTaskState::Transcribed {
+                transcript: Arc::new(transcript),
+                duration: Duration::ZERO,
+            })),
+            stop_requested: Arc::new(AtomicBool::new(false)),
+        };
+        self.last_task_number += 1;
+        self.tasks.insert(self.last_task_number, task);
+        task_identifier(self.last_task_number)
     }
 }
 

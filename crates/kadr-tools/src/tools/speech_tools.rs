@@ -534,6 +534,12 @@ fn add_finished_transcription(
     if transcript.cues.is_empty() {
         return Ok(None);
     }
+    // The cues are times of the copy transcribed: a ripple delete or a silence
+    // removal since then would put every cue after it on other words.
+    transcription
+        .sound_layout
+        .check_unchanged_in(toolbox.require_project()?)
+        .map_err(|error| ToolError::new(error.to_string()))?;
     let label = format!(
         "Add {} subtitle cue(s) transcribed from the speech",
         transcript.cues.len()
@@ -546,4 +552,113 @@ fn add_finished_transcription(
         )?)
     })?;
     Ok(added.map(|added| added.track_id))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+
+    use kadr_core::subtitle::TimedSubtitleCue;
+    use kadr_core::time::{TimeRange, Timestamp};
+    use kadr_engine::FfmpegBackend;
+    use kadr_engine::automatic_subtitles::{SoundLayout, Transcript};
+    use kadr_engine::project_files::load_project_file;
+    use serde_json::{Value, json};
+
+    use crate::{AllowedFolders, KadrToolbox, ToolOutput};
+
+    /// The JSON details of a successful answer.
+    fn details_of(output: &ToolOutput) -> Value {
+        let text = output.all_text();
+        assert!(!output.is_error, "{text}");
+        let (_, json_text) = text.split_once("\n\n").unwrap();
+        serde_json::from_str(json_text).unwrap()
+    }
+
+    /// A toolbox on a project file with 11 s of speech two seconds in, and that
+    /// clip's id.
+    fn toolbox_with_speech(folder: &Path) -> (KadrToolbox, PathBuf, u64) {
+        let speech = folder.join("jfk.ogg");
+        std::fs::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/speech/jfk.ogg"),
+            &speech,
+        )
+        .unwrap();
+        let mut toolbox = KadrToolbox::new(
+            AllowedFolders::new([folder.to_path_buf()]),
+            Arc::new(FfmpegBackend::new().unwrap()),
+        );
+        let project_file = folder.join("edit.kadr");
+        details_of(&toolbox.call_tool("create_project", json!({ "file_path": project_file })));
+        let imported = toolbox.call_tool("import_media", json!({ "file_paths": [speech] }));
+        let media_id = details_of(&imported)[0]["media_id"].as_u64().unwrap();
+        let added = toolbox.call_tool(
+            "add_clip",
+            json!({ "media_id": media_id, "start_time_in_seconds": 2.0 }),
+        );
+        let clip_id = details_of(&added)["clip_id"].as_u64().unwrap();
+        (toolbox, project_file, clip_id)
+    }
+
+    /// What a transcription of that project could find.
+    fn transcript() -> Transcript {
+        Transcript {
+            cues: vec![TimedSubtitleCue {
+                start: Timestamp::from_milliseconds(2_400),
+                end: Timestamp::from_milliseconds(4_000),
+                text: "And so, my fellow Americans".to_string(),
+            }],
+            language: "en".to_string(),
+            range: TimeRange::new(Timestamp::ZERO, Timestamp::from_whole_seconds(13)).unwrap(),
+        }
+    }
+
+    fn subtitle_track_count(project_file: &Path) -> usize {
+        load_project_file(project_file)
+            .unwrap()
+            .timeline()
+            .subtitle_tracks()
+            .count()
+    }
+
+    #[test]
+    fn cues_are_added_when_the_sound_did_not_move() {
+        let folder = tempfile::tempdir().unwrap();
+        let (mut toolbox, project_file, _) = toolbox_with_speech(folder.path());
+        let heard = SoundLayout::of(&load_project_file(&project_file).unwrap());
+        let task_id = toolbox
+            .transcription_tasks_for_tests()
+            .add_transcribed_for_tests(project_file.clone(), heard, transcript());
+
+        let status = toolbox.call_tool("get_transcription_status", json!({ "task_id": task_id }));
+        let status = details_of(&status);
+        assert_eq!(status["state"], "added", "{status}");
+        assert_eq!(status["cue_count"], 1);
+        assert_eq!(subtitle_track_count(&project_file), 1);
+    }
+
+    #[test]
+    fn cues_are_refused_when_the_speech_moved_during_the_transcription() {
+        let folder = tempfile::tempdir().unwrap();
+        let (mut toolbox, project_file, clip_id) = toolbox_with_speech(folder.path());
+        let heard = SoundLayout::of(&load_project_file(&project_file).unwrap());
+        // Claude moves the speech a second earlier while it is transcribed.
+        let moved = toolbox.call_tool(
+            "move_clip",
+            json!({ "clip_id": clip_id, "start_time_in_seconds": 1.0 }),
+        );
+        assert!(!moved.is_error, "{}", moved.all_text());
+        let task_id = toolbox
+            .transcription_tasks_for_tests()
+            .add_transcribed_for_tests(project_file.clone(), heard, transcript());
+
+        let status = toolbox.call_tool("get_transcription_status", json!({ "task_id": task_id }));
+        let status = details_of(&status);
+        assert_eq!(status["state"], "failed", "{status}");
+        let reason = status["reason"].as_str().unwrap();
+        assert!(reason.contains("timeline changed"), "{reason}");
+        assert!(reason.contains("transcribe again"), "{reason}");
+        assert_eq!(subtitle_track_count(&project_file), 0, "nothing was added");
+    }
 }

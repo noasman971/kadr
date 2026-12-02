@@ -517,6 +517,7 @@ export const englishMessages = {
   "error.speechModelMissing": "The speech recognition model is not on this computer yet.",
   "error.speechModelNotDownloaded": "The speech recognition model could not be downloaded. Check the internet connection, then try again.",
   "error.transcriptionFailed": "The speech could not be recognised. Nothing was changed.",
+  "error.timelineChangedWhileTranscribing": "The timeline changed while the speech was being recognised, so the subtitles would be at the wrong times. Nothing was added: start again.",
   "error.editRefused": "This change is not possible here.",
   "error.nothingToUndo": "There is nothing to undo.",
   "error.nothingToRedo": "There is nothing to redo.",

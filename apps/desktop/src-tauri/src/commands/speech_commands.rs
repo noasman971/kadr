@@ -1,6 +1,6 @@
 //! Commands of the automatic-subtitles dialog (decision record 0057): list the
-//! speech models, transcribe the project, or stop. Adding the cues found is an
-//! edit (`addTranscribedSubtitles`).
+//! speech models, transcribe the project, stop, and add the cues found (one
+//! undo step, refused if the sound heard moved on the timeline meanwhile).
 
 use std::sync::Arc;
 
@@ -9,9 +9,11 @@ use tauri::ipc::Channel;
 
 use crate::app_state::AppState;
 use crate::command_error::{CommandError, CommandResult};
+use crate::commands::editing_commands::EditResponse;
+use crate::editing::add_transcribed_subtitles as add_cues_to_session;
 use crate::speech_jobs::{
-    SpeechModelsView, TranscriptView, TranscriptionProgressView, TranscriptionSettings,
-    speech_models, transcribe_project,
+    SpeechModelsView, TranscribedSubtitles, TranscriptView, TranscriptionProgressView,
+    TranscriptionSettings, check_sound_layout, speech_models, transcribe_project,
 };
 
 /// The speech models, their sizes and which ones are on this computer.
@@ -43,6 +45,34 @@ pub async fn transcribe_speech(
     })
     .await
     .map_err(CommandError::internal)?
+}
+
+/// Adds the cues a transcription found (one undo step), on a new subtitle
+/// track or replacing those of a track over the transcribed range. Refused,
+/// changing nothing, when clips with sound were moved, cut, added or removed
+/// since the transcription started (by Claude, say): the cues would be at the
+/// wrong times.
+#[tauri::command]
+pub async fn add_transcribed_subtitles(
+    state: State<'_, AppState>,
+    subtitles: TranscribedSubtitles,
+) -> CommandResult<EditResponse> {
+    state.with_open_project(|open_project| {
+        check_sound_layout(open_project.project(), &subtitles.sound_layout)?;
+        let outcome = open_project.edit(|session, _| {
+            add_cues_to_session(
+                session,
+                &subtitles.cues,
+                &subtitles.language,
+                subtitles.range,
+                subtitles.track_id,
+            )
+        })?;
+        Ok(EditResponse {
+            view: open_project.view(),
+            outcome,
+        })
+    })
 }
 
 /// Stops transcribing (the dialog closed).

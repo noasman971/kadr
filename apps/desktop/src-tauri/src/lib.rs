@@ -132,6 +132,7 @@ pub fn run() -> Result<(), tauri::Error> {
             silence_commands::stop_silence_search,
             speech_commands::list_speech_models,
             speech_commands::transcribe_speech,
+            speech_commands::add_transcribed_subtitles,
             speech_commands::stop_transcription,
             claude_commands::get_claude_setup,
             claude_commands::add_claude_folder,

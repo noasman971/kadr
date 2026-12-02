@@ -517,6 +517,7 @@ export const frenchMessages: Messages = {
   "error.speechModelMissing": "Le modèle de reconnaissance de la parole n'est pas encore sur cet ordinateur.",
   "error.speechModelNotDownloaded": "Le modèle de reconnaissance de la parole n'a pas pu être téléchargé. Vérifiez la connexion à Internet, puis réessayez.",
   "error.transcriptionFailed": "La parole n'a pas pu être reconnue. Rien n'a été modifié.",
+  "error.timelineChangedWhileTranscribing": "La timeline a changé pendant la reconnaissance de la parole : les sous-titres tomberaient au mauvais moment. Rien n'a été ajouté, relancez.",
   "error.editRefused": "Cette modification n'est pas possible ici.",
   "error.nothingToUndo": "Il n'y a rien à annuler.",
   "error.nothingToRedo": "Il n'y a rien à rétablir.",

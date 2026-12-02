@@ -12,14 +12,18 @@
 
 use std::path::{Path, PathBuf};
 
-use kadr_core::commands::{AddClip, AddTrack, CreatedObjectsExt, ImportMedia, TrackPosition};
+use kadr_core::clip::AnimatableProperty;
+use kadr_core::commands::{
+    AddClip, AddTrack, CreatedObjectsExt, ImportMedia, MoveClip, SetClipPropertyValue,
+    SetTrackMuted, TrackPosition,
+};
 use kadr_core::history::EditSession;
 use kadr_core::project::{Project, ProjectSettings};
 use kadr_core::time::{TimeRange, TimeSpan, Timestamp};
 use kadr_core::timeline::TrackKind;
 use kadr_engine::automatic_subtitles::{
-    SpeechModelStore, TranscriptDestination, TranscriptionRequest, TranscriptionStage,
-    add_transcript_to_project, transcribe_timeline,
+    SoundLayout, SpeechModelStore, TimelineChangedWhileTranscribing, TranscriptDestination,
+    TranscriptionRequest, TranscriptionStage, add_transcript_to_project, transcribe_timeline,
 };
 use kadr_media::{FfmpegBackend, MediaBackend};
 
@@ -108,6 +112,69 @@ fn plain_words(text: &str) -> String {
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// Needs no model: what the check compares is the project, not the speech.
+#[test]
+fn cues_are_refused_once_the_sound_heard_has_moved() {
+    let backend = FfmpegBackend::new().unwrap();
+    let project = project_with_speech(&backend);
+    let heard = SoundLayout::of(&project);
+    let mut session = EditSession::new(project).unwrap();
+    let clip_id = session.project().timeline().clip_ids()[0];
+    let track_id = session.project().timeline().track_ids()[0];
+
+    // What moves no word: the clip's volume, a title, a subtitle track.
+    session
+        .execute(SetClipPropertyValue::new(
+            clip_id,
+            AnimatableProperty::Volume,
+            0.5,
+        ))
+        .unwrap();
+    let title_track = session
+        .execute(AddTrack::new(TrackKind::Video, TrackPosition::Top))
+        .unwrap()
+        .first_track_id()
+        .unwrap();
+    session
+        .execute(AddClip::text(
+            title_track,
+            "Title",
+            TimeSpan::from_whole_seconds(3),
+            Timestamp::ZERO,
+        ))
+        .unwrap();
+    session
+        .execute(AddTrack::new(TrackKind::Subtitle, TrackPosition::Top))
+        .unwrap();
+    assert_eq!(heard.check_unchanged_in(session.project()), Ok(()));
+    assert_eq!(
+        heard.fingerprint(),
+        SoundLayout::of(session.project()).fingerprint()
+    );
+
+    // The speech one second earlier: the cues would be a second late.
+    session
+        .execute(MoveClip::along_track(
+            clip_id,
+            Timestamp::from_whole_seconds(CLIP_START_IN_SECONDS - 1),
+        ))
+        .unwrap();
+    assert_eq!(
+        heard.check_unchanged_in(session.project()),
+        Err(TimelineChangedWhileTranscribing)
+    );
+    assert_ne!(
+        heard.fingerprint(),
+        SoundLayout::of(session.project()).fingerprint()
+    );
+    session.undo().unwrap();
+    assert_eq!(heard.check_unchanged_in(session.project()), Ok(()));
+
+    // A muted track is not heard any more.
+    session.execute(SetTrackMuted::new(track_id, true)).unwrap();
+    assert!(heard.check_unchanged_in(session.project()).is_err());
 }
 
 #[test]

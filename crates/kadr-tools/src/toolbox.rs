@@ -174,6 +174,12 @@ impl KadrToolbox {
                 .transcription_tasks
                 .has_finished_transcriptions()
     }
+
+    /// The background transcriptions, for tests that make one finish.
+    #[cfg(test)]
+    pub(crate) fn transcription_tasks_for_tests(&mut self) -> &mut TranscriptionTasks {
+        &mut self.services.transcription_tasks
+    }
 }
 
 impl ToolServices {

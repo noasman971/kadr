@@ -164,9 +164,13 @@ downloading a model once, after the user agreed.
 
 - All are multilingual, from `huggingface.co/ggerganov/whisper.cpp`, and never
   shipped with Kadr.
-- `SpeechModelStore` downloads a model to `<file>.<process>.part`, checks its size
-  and SHA-256 (written in `models.rs`), then renames it into place. A stopped or
-  broken download leaves nothing behind.
+- `SpeechModelStore` downloads a model to a `.part` file of its own
+  (`<file>.<process>-<counter>.part`: the app may download one model for its dialog
+  and for Claude at once), checks its size and SHA-256 (written in `models.rs`),
+  then renames it into place, or keeps the file another download put there first.
+  A stopped or broken download deletes its `.part` file. One killed with Kadr
+  leaves it; the next download of that model deletes `.part` files nothing wrote
+  to for ten minutes (on Windows a running download's file cannot be deleted).
 - Models are kept in:
   - `%LOCALAPPDATA%\Kadr\speech-models` on Windows;
   - `~/Library/Application Support/Kadr/speech-models` on macOS;
@@ -182,7 +186,10 @@ downloading a model once, after the user agreed.
 1. Loads the model (whisper.cpp on the processor, up to 8 threads).
 2. Mixes the timeline's sound over the range (the whole timeline by default) at
    16 kHz mono, with the same mixer as playback: volumes, mutes and speed changes
-   count, and the times found are timeline times.
+   count, and the times found are timeline times. The range is mixed in 30 s
+   pieces; each clip is decoded once, kept while the pieces cross it and forgotten
+   after its end (`TimelineSoundMixer::without_cache_limit`), so long clips heard
+   together are not decoded again for every piece.
 3. Stops there with no cue when the range is silent (quieter than −45 dB over every
    100 ms), because recognition invents words on silence.
 4. Recognises the speech in the language given, or detects it. whisper.cpp ends a
@@ -202,6 +209,16 @@ downloading a model once, after the user agreed.
 
 Every step reports its progress and can be stopped; a stopped transcription changes
 nothing.
+
+### The timeline may change meanwhile
+
+A transcription works on a copy of the project, while the user or Claude may keep
+editing, and its cues are timeline times. Interfaces keep the `SoundLayout` of the
+copy (every clip heard: its place, the part of its file and its speed, on tracks
+that are not muted) and add the cues only if the project's is still the same.
+Otherwise nothing is added and the user or Claude is told to transcribe again
+(`TimelineChangedWhileTranscribing`): after a ripple delete of the first 20 s,
+every cue would be 20 s late. Volumes, pictures, titles and subtitles do not count.
 
 ### Where to use it
 

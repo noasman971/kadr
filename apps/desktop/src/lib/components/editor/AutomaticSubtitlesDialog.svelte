@@ -101,12 +101,12 @@
       if (thisRun !== runNumber) {
         return;
       }
-      const createdClipIds = await editor.edit({
-        type: "addTranscribedSubtitles",
+      const createdClipIds = await editor.addTranscribedSubtitles({
         cues: transcript.cues,
         language: transcript.language,
         range: transcript.range,
         trackId: destination === NEW_TRACK ? null : Number(destination),
+        soundLayout: transcript.soundLayout,
       });
       if (createdClipIds.length > 0) {
         editor.selectedClipIds = createdClipIds;

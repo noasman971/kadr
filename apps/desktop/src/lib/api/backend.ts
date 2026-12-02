@@ -33,6 +33,7 @@ import type {
   SpeechModelsView,
   SourceRegion,
   TrackingEvent,
+  TranscribedSubtitles,
   Transcript,
   TranscriptionProgress,
   TranscriptionSettings,
@@ -137,6 +138,12 @@ export const backend = {
     return invoke<Transcript>("transcribe_speech", { settings, onProgress: channel });
   },
   stopTranscription: () => invoke<void>("stop_transcription"),
+  /**
+   * Adds the cues a transcription found (one undo step); refused with
+   * `timelineChangedWhileTranscribing` if the sound heard moved meanwhile.
+   */
+  addTranscribedSubtitles: (subtitles: TranscribedSubtitles) =>
+    invoke<EditResponse>("add_transcribed_subtitles", { subtitles }),
   revealExportedFile: (filePath: string) => invoke<void>("reveal_exported_file", { filePath }),
   openExportedFile: (filePath: string) => invoke<void>("open_exported_file", { filePath }),
 
