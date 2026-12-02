@@ -27,6 +27,7 @@ rewritten: if a decision changes, a new record supersedes the old one.
 | [0053](0053-stabilization-from-a-stored-camera-path.md) | Video stabilisation: the measured camera path is stored, smoothed when the clip is drawn, and corrected inside a fixed enlargement | Accepted |
 | [0054](0054-keyframe-curves-and-editing.md) | Keyframe curves: named eases and a bounded cubic Bézier, edited at the playhead | Accepted |
 | [0055](0055-automatic-proxies-for-heavy-videos.md) | Automatic proxies for heavy videos: 1080p H.264 for quick jumps, in a cache outside projects, for the preview only | Accepted |
+| [0056](0056-subtitle-tracks-following-the-timeline.md) | Subtitles: cues on subtitle tracks, styled by the track, following the timeline | Accepted |
 | [0070](0070-pictures-are-upright-from-the-decoder-on.md) | Pictures are upright from the decoder on: a phone's rotation is applied by the media backend, old projects are corrected when opened | Accepted |
 
 ## Template

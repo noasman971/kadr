@@ -261,7 +261,7 @@ fn covers_clip(clip: &Clip, stabilization: &Stabilization) -> bool {
         ClipContent::Media(segment) => {
             stabilization.covers(segment.source_start, segment.source_end)
         }
-        ClipContent::Text(_) => false,
+        ClipContent::Text(_) | ClipContent::Subtitle(_) => false,
     }
 }
 
