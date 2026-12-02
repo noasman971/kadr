@@ -40,12 +40,19 @@
 //!    starting from the previous frame's measured shift (a camera moving steadily
 //!    keeps moving the same way), then followed back. A point that does not come
 //!    back within a pixel of where it started was badly followed and is dropped.
-//! 3. **A first guess that ignores what moves on its own.** The median shift of the
-//!    points, on each axis, is the shift of the majority. The points moving like it
-//!    (within 1 pixel, plus a fraction of their distance to the centre, which is
-//!    what a roll or a change of size explains: 0.7 % and 2 % are both tried, and
-//!    the one whose result explains the most points is kept) are kept; a
-//!    person walking across the frame or a passing car is left out.
+//! 3. **First guesses that ignore what moves on its own.** The median shift of the
+//!    points, on each axis, is the shift of the majority; the previous frame's
+//!    motion is the camera's if it kept moving the same way. For each of these two
+//!    seeds, the points moving like it (within 1 pixel, plus a fraction of their
+//!    distance to the centre, which is what a roll or a change of size explains:
+//!    0.7 % and 2 % are both tried) are a first guess; a person walking across the
+//!    frame or a passing car is left out. Each guess is refined (steps 4 and 5)
+//!    into a group of points agreeing on one motion. The largest group wins,
+//!    unless another one with nearly as many points (80 %) is spread wider over
+//!    the picture: a camera's motion moves the whole picture, an object moving on
+//!    its own only a part of it. A large, very textured object crossing a steady
+//!    shot can hold as many points as the background; the previous frame's motion
+//!    then still finds the background, and its spread chooses it.
 //! 4. **The best similarity.** On those points, the least-squares similarity has a
 //!    closed form (Umeyama). With `p` the points in the previous frame and `q` in
 //!    the current one, `p̃` and `q̃` measured from their centroids:
@@ -66,7 +73,7 @@
 //!    and no change of size.
 //! 6. **Not measured.** The motion is reported as unknown when too few points were
 //!    followed (fewer than 8, or under a quarter of those tried), when too few agree
-//!    with the result (fewer than 8, or under a third of the followed ones: the
+//!    with the result (fewer than 8, or under a quarter of the followed ones: the
 //!    median shift of the followed points is then kept, without roll or change of
 //!    size, rather than nothing), when the
 //!    result is implausible for one frame (a roll over 5°, a change of size over
@@ -77,8 +84,9 @@
 //!    mistake (a huge correction around it), while an unmeasured frame only
 //!    restarts the smoothing.
 //!
-//! The camera's own motion is the majority's: a subject filling more than half the
-//! frame becomes the reference. Rolling-shutter wobble, parallax and motion blur
+//! The camera's own motion is the largest group's (or a nearly as large one spread
+//! wider): a subject holding most of the frame's textured points becomes the
+//! reference. Rolling-shutter wobble, parallax and motion blur
 //! are not modelled.
 
 use thiserror::Error;
@@ -151,10 +159,19 @@ const ROUGH_MODEL_TOLERANCE_IN_PIXELS: f32 = 3.0;
 const MINIMUM_AGREEING_POINTS: usize = 8;
 
 /// …and the smallest share of the followed points they must be. A large object
-/// moving across the frame takes many points: on the stabilisation benchmark,
-/// 38 % of them agreed on the camera's motion while it crossed (at 40 %, those
-/// frames fell back to a shift and jumped by 4.5 px at the corners).
-const MINIMUM_AGREEING_FRACTION: f32 = 0.33;
+/// moving across the frame takes many points, and others are lost on what
+/// changes inside it: on the stabilisation benchmark, 38 % of the points agreed on
+/// the camera's motion while it crossed, and 28 % once that video was steadied
+/// (at 40 %, those frames fell back to a shift and jumped by 4.5 px at the
+/// corners).
+const MINIMUM_AGREEING_FRACTION: f32 = 0.25;
+
+/// Groups with at least this fraction of the largest group's points are close
+/// enough in size for the widest to win: a camera's motion moves the whole
+/// picture, an object moving on its own only a part of it. On the stabilisation
+/// benchmark, the background of the steadied video had about 90 % of the points
+/// of a crossing object; a group bent by a wrong fit, wide too, won once at 70 %.
+const NEARLY_AS_MANY_FRACTION: f32 = 0.8;
 
 /// Points whose spread (root mean square distance to their centroid) is under
 /// this fraction of the frame's diagonal only give a shift.
@@ -323,17 +340,20 @@ fn measure_motion(
             y: height / 2.0,
         },
         width.hypot(height),
+        expected_motion,
     )
 }
 
 /// The similarity that best explains how most `followed` points moved, about
-/// `center`, out of `tried_point_count` points tried; `None` when the motion
-/// cannot be trusted (steps 3 to 6 of the module documentation).
+/// `center`, out of `tried_point_count` points tried, the previous frame's
+/// motion being `expected_shift`; `None` when the motion cannot be trusted
+/// (steps 3 to 6 of the module documentation).
 fn fit_camera_motion(
     followed: &[(Point, Point)],
     tried_point_count: usize,
     center: Point,
     diagonal_in_pixels: f32,
+    expected_shift: (f32, f32),
 ) -> Option<SimilarityTransform> {
     if followed.len() < MINIMUM_FOLLOWED_POINTS
         || (followed.len() as f32) < MINIMUM_FOLLOWED_FRACTION * tried_point_count as f32
@@ -341,17 +361,25 @@ fn fit_camera_motion(
         return None;
     }
     let median_shift = median_shift_of(followed);
-    // Two first guesses, a strict and a tolerant one, each refined the same way;
-    // the one that explains the most points wins.
-    let agreeing = MEDIAN_TOLERANCES_PER_DISTANCE
-        .iter()
-        .filter_map(|&tolerance_per_distance| {
-            let moving_like_the_median =
-                points_moving_like(followed, median_shift, center, tolerance_per_distance);
-            points_agreeing_on_a_similarity(followed, &moving_like_the_median, center)
+    // First guesses from two seeds (the median shift, and the previous frame's
+    // motion), each with a strict and a tolerant tolerance, each refined the same
+    // way. Of the groups agreeing with enough points, the one spread the most over
+    // the picture wins.
+    let agreeing = [median_shift, expected_shift]
+        .into_iter()
+        .flat_map(|seed| {
+            MEDIAN_TOLERANCES_PER_DISTANCE
+                .iter()
+                .map(move |&tolerance_per_distance| (seed, tolerance_per_distance))
         })
-        .max_by_key(Vec::len)
-        .filter(|agreeing| is_enough_of(agreeing.len(), followed.len()));
+        .filter_map(|(seed, tolerance_per_distance)| {
+            let moving_like_the_seed =
+                points_moving_like(followed, seed, center, tolerance_per_distance);
+            points_agreeing_on_a_similarity(followed, &moving_like_the_seed, center)
+        })
+        .filter(|agreeing| is_enough_of(agreeing.len(), followed.len()))
+        .collect::<Vec<_>>();
+    let agreeing = widest_of_the_largest(agreeing);
     let is_spread = |points: &[(Point, Point)]| {
         spread_of(points) >= SMALL_SPREAD_FRACTION_OF_DIAGONAL * diagonal_in_pixels
     };
@@ -520,6 +548,16 @@ fn least_squares_similarity(
         rotation_in_degrees: beta.atan2(alpha).to_degrees() as f32,
         scale_factor: alpha.hypot(beta) as f32,
     })
+}
+
+/// Of `groups` of points each agreeing on one motion, the one spread the widest
+/// among those with nearly as many points as the largest.
+fn widest_of_the_largest(groups: Vec<Vec<(Point, Point)>>) -> Option<Vec<(Point, Point)>> {
+    let largest = groups.iter().map(Vec::len).max()?;
+    groups
+        .into_iter()
+        .filter(|group| group.len() as f32 >= NEARLY_AS_MANY_FRACTION * largest as f32)
+        .max_by(|first, second| spread_of(first).total_cmp(&spread_of(second)))
 }
 
 /// Root mean square distance of the starting points to their centroid.
@@ -860,7 +898,7 @@ mod tests {
         let pairs = pairs_moved_by(&truth);
         let fitted = least_squares_similarity(&pairs, CENTER).unwrap();
         assert_close(&fitted, &truth);
-        let measured = fit_camera_motion(&pairs, pairs.len(), CENTER, 734.0).unwrap();
+        let measured = fit_camera_motion(&pairs, pairs.len(), CENTER, 734.0, (0.0, 0.0)).unwrap();
         assert_close(&measured, &truth);
         // The same motion about another centre.
         let elsewhere = Point { x: 100.0, y: 50.0 };
@@ -898,7 +936,7 @@ mod tests {
                 }
             })
             .collect();
-        let measured = fit_camera_motion(&pairs, pairs.len(), CENTER, 734.0).unwrap();
+        let measured = fit_camera_motion(&pairs, pairs.len(), CENTER, 734.0, (0.0, 0.0)).unwrap();
         assert_close(&measured, &truth);
     }
 
@@ -921,7 +959,7 @@ mod tests {
                 (from, truth.apply_to(from))
             })
             .collect();
-        let measured = fit_camera_motion(&pairs, pairs.len(), CENTER, 734.0).unwrap();
+        let measured = fit_camera_motion(&pairs, pairs.len(), CENTER, 734.0, (0.0, 0.0)).unwrap();
         assert_eq!(measured.rotation_in_degrees, 0.0);
         assert_eq!(measured.scale_factor, 1.0);
         let (expected_x, expected_y) = median_shift_of(&pairs);
@@ -932,19 +970,58 @@ mod tests {
     }
 
     #[test]
+    fn a_wide_group_beats_a_slightly_larger_compact_one() {
+        // A steady shot (the background drifts by -0.7 px) while a textured object,
+        // holding a few more points than the background, crosses it at 5.5 px.
+        let background = SimilarityTransform {
+            shift_x_in_pixels: -0.7,
+            ..SimilarityTransform::identity_about(CENTER)
+        };
+        // The background's points are on a ring around the object.
+        let ring_points = (0..30).map(|index| {
+            let angle = std::f32::consts::TAU * index as f32 / 30.0;
+            Point {
+                x: CENTER.x + 160.0 * angle.cos(),
+                y: CENTER.y + 160.0 * angle.sin(),
+            }
+        });
+        let mut pairs: Vec<(Point, Point)> = ring_points
+            .map(|from| (from, background.apply_to(from)))
+            .collect();
+        pairs.extend((0..36).map(|index| {
+            let from = Point {
+                x: 280.0 + 12.0 * (index % 6) as f32,
+                y: 140.0 + 12.0 * (index / 6) as f32,
+            };
+            (
+                from,
+                Point {
+                    x: from.x + 5.5,
+                    y: from.y,
+                },
+            )
+        }));
+        // The median follows the object; the previous frame's motion finds the
+        // background, nearly as large and much wider.
+        let measured = fit_camera_motion(&pairs, pairs.len(), CENTER, 734.0, (-0.7, 0.0)).unwrap();
+        assert_close(&measured, &background);
+    }
+
+    #[test]
     fn too_few_or_disagreeing_points_give_no_motion() {
         let truth = SimilarityTransform::identity_about(CENTER);
         let pairs = pairs_moved_by(&truth);
-        assert!(fit_camera_motion(&pairs[..7], 7, CENTER, 734.0).is_none());
+        assert!(fit_camera_motion(&pairs[..7], 7, CENTER, 734.0, (0.0, 0.0)).is_none());
         // Most points tried were lost.
-        assert!(fit_camera_motion(&pairs[..40], 200, CENTER, 734.0).is_none());
+        assert!(fit_camera_motion(&pairs[..40], 200, CENTER, 734.0, (0.0, 0.0)).is_none());
         // A roll of 8° in one frame is not a shake: no similarity is trusted, and
         // only the shift of the followed points is kept (none here).
         let rolled = SimilarityTransform {
             rotation_in_degrees: 8.0,
             ..truth
         };
-        let kept = fit_camera_motion(&pairs_moved_by(&rolled), 192, CENTER, 734.0).unwrap();
+        let kept =
+            fit_camera_motion(&pairs_moved_by(&rolled), 192, CENTER, 734.0, (0.0, 0.0)).unwrap();
         assert_eq!(kept.rotation_in_degrees, 0.0);
         assert_eq!(kept.scale_factor, 1.0);
         assert!(kept.shift_x_in_pixels.hypot(kept.shift_y_in_pixels) < 1.0);
