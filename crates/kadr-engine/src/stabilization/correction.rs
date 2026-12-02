@@ -132,6 +132,31 @@ pub fn stabilization_correction_at(
     }
 }
 
+/// Number of frames shown from `source_start` to `source_end` (excluded) whose
+/// shake is larger than the stored enlargement hides: they are only partly
+/// steadied.
+pub(crate) fn partly_corrected_frame_count_between(
+    stabilization: &Stabilization,
+    source_start: Timestamp,
+    source_end: Timestamp,
+) -> usize {
+    let first_index = stabilization.sample_index_at(source_start);
+    let end_index = stabilization
+        .camera_path
+        .partition_point(|sample| sample.source_time < source_end)
+        .max(first_index);
+    let (width, height) = analysed_size_of(stabilization);
+    let path = StoredPath(&stabilization.camera_path);
+    (first_index..end_index)
+        .filter(|&index| {
+            stabilizing_correction_at(&path, index, f64::from(stabilization.smoothing_in_seconds))
+                .fitted_inside_zoom(f64::from(stabilization.zoom_factor), width, height)
+                .fraction_applied
+                < 1.0
+        })
+        .count()
+}
+
 /// The stabilisation `clip` applies: its first enabled one (the project's rules
 /// allow one per clip).
 pub(crate) fn applied_stabilization_of(clip: &Clip) -> Option<&Stabilization> {

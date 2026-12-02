@@ -29,11 +29,11 @@ use kadr_vision::{Point, shrink_factor_for_tracking};
 use crate::frame_reading::{FrameReader, FrameReadingError};
 use crate::region_tracking::{TrackingCancellation, TrackingProgress};
 
-pub(crate) use correction::applied_stabilization_of;
 pub use correction::{
     FrameCorrection, StabilizationSummary, stabilization_correction_at, stabilization_summary,
     stabilization_with_smoothing,
 };
+pub(crate) use correction::{applied_stabilization_of, partly_corrected_frame_count_between};
 
 /// Stored shifts are rounded to this many pixels.
 const SHIFT_ROUNDING_IN_PIXELS: f64 = 0.01;
