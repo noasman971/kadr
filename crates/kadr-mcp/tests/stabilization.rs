@@ -117,8 +117,10 @@ async fn wait_for_analysis(server: &TestServer, task_id: &str) -> Value {
 async fn project_with_shaky_video(server: &TestServer, frame_count: u64) -> u64 {
     let video = write_shaky_video(server.allowed_folder.path(), frame_count);
     server
-        .create_project(json!({ "width_in_pixels": WIDTH, "height_in_pixels": HEIGHT,
-                                "frames_per_second": FRAMES_PER_SECOND }))
+        .create_project(
+            json!({ "width_in_pixels": WIDTH, "height_in_pixels": HEIGHT,
+                                "frames_per_second": FRAMES_PER_SECOND }),
+        )
         .await;
     let media_id = server.import(&video).await;
     let added = server
@@ -231,7 +233,10 @@ async fn mistakes_are_explained_before_anything_runs() {
     assert!(error.contains("999"), "{error}");
 
     let error = server
-        .call_error("get_stabilization_status", json!({ "task_id": "stabilize-7" }))
+        .call_error(
+            "get_stabilization_status",
+            json!({ "task_id": "stabilize-7" }),
+        )
         .await;
     assert!(error.contains("no stabilisation task"), "{error}");
 
