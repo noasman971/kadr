@@ -111,6 +111,9 @@ applies them as **one** step: fixing ten typos is one undo.
 - missing numbers, numbers with gaps or out of order (numbers are ignored);
 - blank lines inside a cue's text (the text goes on until the next number or timing
   line);
+- arrows in a cue's text (`Paris --> Lyon`, `10:30 -> late`): after a cue, a line
+  that looks like a timing line but cannot be read is text, unless it starts with a
+  time (`00:00:01,000 -> 00:00:02,000` is a timing line written wrong, and reported);
 - cues out of order (sorted), overlapping cues (the earlier one ends when the next
   starts), cues starting together (combined, one under the other);
 - empty cues and cues lasting no time (left out);
@@ -142,6 +145,11 @@ never less than one millisecond long), Windows line endings, UTF-8 without a mar
 Files are written atomically (a temporary file renamed over the target).
 
 Times are exact: a file imported then exported gives the same milliseconds back.
+
+Kadr reads back every file it writes, with the same words. A text line it would take
+for a timing line (`00:00:05,000 --> 00:00:06,000` typed as a subtitle), or a number
+just before an arrow line, is written after an empty `<b></b>`: players show nothing
+for it, and reading removes it.
 
 ## How cues are drawn
 
