@@ -68,6 +68,18 @@ export from the originals. Questions to answer:
     1080p60 H.264 do not;
   - or its bit rate is above 100 Mbit/s (`HighBitRate`).
 
+  But never when its pictures may be transparent (added 2026-12-02): an alpha
+  channel (ProRes 4444, QuickTime Animation, PNG in MOV…) or a palette
+  (`VideoStreamDetails::has_transparency`). The original is read as RGBA with its
+  alpha, and an H.264 proxy is opaque: the preview drew what lies under the alpha
+  over the tracks below. A proxy keeping the alpha would need another codec (FFV1,
+  ProRes 4444, VP9 with alpha) and a YUVA frame type through the preview, losing
+  what made H.264 the choice (small, fast to jump in, decodable on Android). Such
+  overlays are usually short and small, so the preview reads the original:
+  `proxy_need_of` says no, `ProxyCache::make_proxy` and the FFmpeg backend refuse,
+  and the proxy format version went to 3 so that proxies made before stop being
+  used.
+
   The desktop app applies it to every video noticed in a session (opened projects,
   imports, Claude's imports). The user can ask for a proxy anyway (*make again*).
 - **The format is option 2.3 at 1920 × 1080 (option 3)**, written by

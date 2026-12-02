@@ -65,8 +65,9 @@ pub const LARGEST_PROXY_SIZE: PictureSize = PictureSize {
 /// One keyframe at least every this many frames: a jump decodes at most this many.
 pub const PROXY_FRAMES_PER_KEYFRAME: u32 = 5;
 /// Changes whenever proxies are made differently: older ones are then remade.
-/// Version 2: pictures are turned upright (decision record 0070).
-pub const PROXY_FORMAT_VERSION: u32 = 2;
+/// Version 2: pictures are turned upright (decision record 0070). Version 3:
+/// videos that may be transparent get none (an older one would hide the alpha).
+pub const PROXY_FORMAT_VERSION: u32 = 3;
 /// How long the preview trusts that a source has not changed before looking again.
 const SOURCE_CHECK_INTERVAL: Duration = Duration::from_secs(2);
 
@@ -84,8 +85,12 @@ pub enum ProxyReason {
 }
 
 /// Whether a video with these details gets a proxy, and why; `None` when it
-/// decodes fast enough as it is.
+/// decodes fast enough as it is, or when its pictures may be transparent (an
+/// H.264 proxy would show them opaque).
 pub fn proxy_need_of(details: &VideoStreamDetails) -> Option<ProxyReason> {
+    if details.has_transparency {
+        return None;
+    }
     let PictureSize {
         width_in_pixels: width,
         height_in_pixels: height,
@@ -282,6 +287,16 @@ pub enum ProxyError {
         /// The source.
         file_path: PathBuf,
     },
+    /// The video's pictures may be transparent: an H.264 proxy would lose it,
+    /// so the preview always shows the original.
+    #[error(
+        "\"{}\" may be transparent, which a proxy would lose: the preview shows it from the original",
+        file_path.display()
+    )]
+    TransparentVideo {
+        /// The source.
+        file_path: PathBuf,
+    },
     /// The file written does not read back as expected.
     #[error("the proxy of \"{}\" does not read back as expected: {reason}", file_path.display())]
     UnreadableProxy {
@@ -383,8 +398,14 @@ impl ProxyCache {
             }
             .into());
         }
+        let details = backend.describe_video_stream(source_path)?;
+        if details.has_transparency {
+            return Err(ProxyError::TransparentVideo {
+                file_path: source_path.to_path_buf(),
+            });
+        }
         // The file's own upright size: a project may still describe it lying.
-        let picture_size = backend.describe_video_stream(source_path)?.picture_size;
+        let picture_size = details.picture_size;
         let fingerprint = SourceFingerprint::of(source_path)
             .map_err(disk_error(format!("reading \"{}\"", source_path.display())))?;
         let key = fingerprint.cache_key();
@@ -795,6 +816,7 @@ mod tests {
             bits_per_sample: 8,
             chroma_subsampling: ChromaSubsampling::Yuv420,
             bit_rate_in_bits_per_second: Some(20_000_000),
+            has_transparency: false,
         }
     }
 
@@ -852,6 +874,107 @@ mod tests {
             ..video("prores", size(1920, 1080), 30)
         };
         assert_eq!(proxy_need_of(&intermediate), Some(ProxyReason::HighBitRate));
+    }
+
+    #[test]
+    fn videos_that_may_be_transparent_get_no_proxy() {
+        let transparent = |details: VideoStreamDetails| VideoStreamDetails {
+            has_transparency: true,
+            chroma_subsampling: ChromaSubsampling::Other,
+            ..details
+        };
+        let prores_4444 = VideoStreamDetails {
+            bits_per_sample: 12,
+            bit_rate_in_bits_per_second: Some(275_000_000),
+            ..video("prores", size(1920, 1080), 25)
+        };
+        assert_eq!(proxy_need_of(&prores_4444), Some(ProxyReason::HighBitRate));
+        assert_eq!(proxy_need_of(&transparent(prores_4444)), None);
+        assert_eq!(
+            proxy_need_of(&transparent(video("qtrle", size(3840, 2160), 30))),
+            None
+        );
+    }
+
+    /// A backend whose only video is 4K and may be transparent.
+    struct TransparentVideoBackend;
+
+    impl MediaBackend for TransparentVideoBackend {
+        fn probe(&self, file_path: &Path) -> Result<MediaAssetDescription, MediaError> {
+            Err(MediaError::NoVideoStream {
+                file_path: file_path.to_path_buf(),
+            })
+        }
+
+        fn open_video_source(
+            &self,
+            file_path: &Path,
+        ) -> Result<Box<dyn kadr_media::VideoFrameSource>, MediaError> {
+            Err(MediaError::NoVideoStream {
+                file_path: file_path.to_path_buf(),
+            })
+        }
+
+        fn decode_audio_segment(
+            &self,
+            _request: &kadr_media::AudioSegmentRequest,
+        ) -> Result<kadr_media::AudioBuffer, MediaError> {
+            Err(MediaError::InvalidRequest {
+                reason: "no sound here".to_string(),
+            })
+        }
+
+        fn create_export_sink(
+            &self,
+            _settings: &kadr_media::ExportSinkSettings,
+        ) -> Result<Box<dyn kadr_media::ExportSink>, MediaError> {
+            Err(MediaError::InvalidRequest {
+                reason: "no export here".to_string(),
+            })
+        }
+
+        fn describe_video_stream(
+            &self,
+            _file_path: &Path,
+        ) -> Result<VideoStreamDetails, MediaError> {
+            Ok(VideoStreamDetails {
+                has_transparency: true,
+                ..video("prores", size(3840, 2160), 25)
+            })
+        }
+
+        fn make_video_proxy(
+            &self,
+            _settings: &VideoProxySettings,
+            _on_progress: &mut dyn FnMut(Timestamp) -> ControlFlow<()>,
+        ) -> Result<VideoProxyOutcome, MediaError> {
+            panic!("no proxy is made of a video that may be transparent");
+        }
+    }
+
+    #[test]
+    fn making_a_proxy_of_a_video_that_may_be_transparent_is_refused() {
+        let folder = tempfile::tempdir().unwrap();
+        let source = folder.path().join("overlay.mov");
+        fs::write(&source, b"pictures").unwrap();
+        let cache = ProxyCache::new(folder.path().join("proxies"));
+        let description = MediaAssetDescription {
+            file_path: source.clone(),
+            display_name: "overlay.mov".to_string(),
+            kind: MediaKind::Video,
+            duration: Some(TimeSpan::from_whole_seconds(2)),
+            picture_size: Some(size(3840, 2160)),
+            frame_rate: Some(FrameRate::new(25, 1).unwrap()),
+            audio_format: None,
+        };
+        let refused = cache.make_proxy(&TransparentVideoBackend, &description, |_| {
+            ControlFlow::Continue(())
+        });
+        assert!(
+            matches!(refused, Err(ProxyError::TransparentVideo { ref file_path }) if *file_path == source),
+            "{refused:?}"
+        );
+        assert!(!cache.folder().exists(), "nothing was written");
     }
 
     #[test]

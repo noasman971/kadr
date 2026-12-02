@@ -103,7 +103,7 @@ The project is saved automatically, from the first change, in
 - **Heavy videos get a proxy** (decision record
   [0055](decisions/0055-automatic-proxies-for-heavy-videos.md)): a video larger than
   1080p, or slow to decode (HEVC or 10-bit at 1080p60, 1080p120, above 100 Mbit/s),
-  gets a lighter copy in the background, which the preview and the thumbnails show
+  unless it is transparent (a copy would lose it), gets a lighter copy in the background, which the preview and the thumbnails show
   instead. The tile says where it stands, next to its kind:
   - *"Proxy…"* (waiting), then *"Proxy 42 %"* with a thin bar along the bottom of the
     thumbnail; × stops it (*"No proxy"*, ↻ makes it again);

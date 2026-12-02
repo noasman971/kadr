@@ -257,6 +257,7 @@ mod tests {
             bits_per_sample: 10,
             chroma_subsampling: ChromaSubsampling::Yuv420,
             bit_rate_in_bits_per_second: None,
+            has_transparency: false,
         })
     }
 

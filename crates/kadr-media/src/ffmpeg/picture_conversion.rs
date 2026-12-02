@@ -43,6 +43,22 @@ fn conversion_target_for(format: Pixel) -> ConversionTarget {
     }
 }
 
+/// Parts of FFmpeg's pixel format names that mean pictures may be transparent:
+/// YUV or grey levels with alpha, RGB with alpha in any order, and palettes
+/// (whose colours may be transparent). All of them are read as RGBA, alpha kept.
+const TRANSPARENT_FORMAT_MARKERS: [&str; 9] = [
+    "yuva", "ya8", "ya16", "rgba", "bgra", "argb", "abgr", "gbrap", "pal8",
+];
+
+/// Whether pictures in `format` may be transparent (they are read as RGBA,
+/// with their alpha).
+pub(crate) fn has_transparency(format: Pixel) -> bool {
+    let name = pixel_format_name(format);
+    TRANSPARENT_FORMAT_MARKERS
+        .iter()
+        .any(|marker| name.contains(marker))
+}
+
 /// Whether the pixel format itself says "full range" (the old `yuvj` formats).
 pub(crate) fn is_full_range_format(format: Pixel) -> bool {
     pixel_format_name(format).starts_with("yuvj")
@@ -267,6 +283,41 @@ mod tests {
             conversion_target_for(Pixel::YUVA420P),
             ConversionTarget::ScaleToRgba
         );
+    }
+
+    #[test]
+    fn formats_with_alpha_or_a_palette_may_be_transparent() {
+        for format in [
+            Pixel::YUVA420P,
+            Pixel::YUVA444P12LE,
+            Pixel::RGBA,
+            Pixel::ARGB,
+            Pixel::BGRA,
+            Pixel::ABGR,
+            Pixel::GBRAP,
+            Pixel::YA8,
+            Pixel::PAL8,
+        ] {
+            assert!(has_transparency(format), "{format:?}");
+            assert_eq!(
+                conversion_target_for(format),
+                ConversionTarget::ScaleToRgba,
+                "{format:?} keeps its alpha when read"
+            );
+        }
+        for format in [
+            Pixel::YUV420P,
+            Pixel::YUV444P10LE,
+            Pixel::NV12,
+            Pixel::GRAY8,
+            Pixel::RGB24,
+            Pixel::BGRZ,
+            Pixel::ZRGB,
+            Pixel::GBRP,
+            Pixel::RGB48LE,
+        ] {
+            assert!(!has_transparency(format), "{format:?}");
+        }
     }
 
     #[test]

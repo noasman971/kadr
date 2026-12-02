@@ -11,6 +11,11 @@
 //! `fastdecode` tuning, tagged with the colour space the source's pictures were
 //! read in. No sound: the preview's sound always comes from the source. The
 //! pictures are turned upright, so a proxy carries no rotation of its own.
+//!
+//! Videos whose pictures may be transparent get no proxy: H.264 pictures are
+//! opaque, and the preview would draw what lies under the alpha.
+//! [`VideoStreamDetails::has_transparency`] says so before, and making one is
+//! refused.
 
 use std::ops::ControlFlow;
 use std::path::Path;
@@ -23,7 +28,7 @@ use kadr_core::picture_orientation::PictureOrientation;
 use kadr_core::time::Timestamp;
 
 use super::display_matrix::picture_orientation_of;
-use super::picture_conversion::{color_space_of, is_full_range_format};
+use super::picture_conversion::{color_space_of, has_transparency, is_full_range_format};
 use super::probe::read_frame_rate;
 use super::time_conversion::timestamp_from_stream_units;
 use super::{
@@ -83,6 +88,7 @@ pub(crate) fn describe_video_stream(file_path: &Path) -> Result<VideoStreamDetai
         bits_per_sample,
         chroma_subsampling,
         bit_rate_in_bits_per_second,
+        has_transparency: has_transparency(decoder.format()),
     })
 }
 
@@ -134,6 +140,14 @@ pub(crate) fn make_video_proxy(
     // `video_source.rs`, where the last frame starting at a time is shown.
     let mut held_frame: Option<TimedPicture> = None;
     while let Some(decoded) = source.next_frame()? {
+        if has_transparency(decoded.picture.format()) {
+            return Err(MediaError::InvalidRequest {
+                reason: format!(
+                    "\"{}\" may be transparent, which a proxy would lose: the preview shows it from the original",
+                    settings.source_path.display()
+                ),
+            });
+        }
         let writer = match &mut writer {
             Some(writer) => writer,
             None => writer.insert(ProxyWriter::create(settings, &source, &decoded.picture)?),

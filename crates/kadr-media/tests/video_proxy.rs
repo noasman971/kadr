@@ -1,6 +1,7 @@
 //! Proxies made by the FFmpeg backend (decision record 0055): a 4K video written
 //! by FFmpeg for the test, its description, and a proxy that shows the same
 //! frame at every time, in order and out of order, with the source's colours.
+//! Transparent videos (PNG pictures with alpha) are described so, and get none.
 
 // Test helpers panic with the error on failure, which is how a test should fail.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -8,6 +9,8 @@
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 
+use ffmpeg_next::Rational;
+use ffmpeg_next::format::Pixel;
 use kadr_core::media_asset::{MediaKind, PictureSize};
 use kadr_core::time::{FrameRate, TimeSpan, Timestamp};
 use kadr_media::test_patterns::{frame_index_barcode_yuv, read_frame_index_barcode};
@@ -116,6 +119,7 @@ fn a_4k_video_is_described_and_its_proxy_shows_the_same_frame_at_every_time() {
     assert_eq!(details.chroma_subsampling, ChromaSubsampling::Yuv420);
     assert!(details.is_eight_bit_yuv420());
     assert!(details.bit_rate_in_bits_per_second.is_some());
+    assert!(!details.has_transparency);
 
     let proxy = make_proxy(&backend, &source, size(1920, 1080));
     let proxy_description = backend.probe(&proxy).unwrap();
@@ -197,6 +201,130 @@ fn small_proxies_keep_the_colour_matrix_of_their_source() {
         panic!("a proxy's pictures are YUV 4:2:0");
     };
     assert_eq!(picture.color_space(), YuvColorSpace::BT709_LIMITED);
+}
+
+/// Writes `frame_count` PNG pictures in `format` (RGB24 or RGBA) into a
+/// QuickTime file at 30 fps, each pixel given by `pixel_at(x, y)` as RGBA.
+fn write_png_video(
+    path: &Path,
+    format: Pixel,
+    picture_size: PictureSize,
+    frame_count: i64,
+    pixel_at: impl Fn(u32, u32) -> [u8; 4],
+) {
+    let bytes_per_pixel = match format {
+        Pixel::RGB24 => 3,
+        Pixel::RGBA => 4,
+        _ => panic!("PNG pictures here are RGB24 or RGBA"),
+    };
+    let (width, height) = (picture_size.width_in_pixels, picture_size.height_in_pixels);
+    let time_base = Rational::new(1, 30);
+    let codec = ffmpeg_next::encoder::find(ffmpeg_next::codec::Id::PNG).unwrap();
+    let mut output = ffmpeg_next::format::output_as(path, "mov").unwrap();
+    let mut encoder = ffmpeg_next::codec::context::Context::new_with_codec(codec)
+        .encoder()
+        .video()
+        .unwrap();
+    encoder.set_width(width);
+    encoder.set_height(height);
+    encoder.set_format(format);
+    encoder.set_time_base(time_base);
+    encoder.set_frame_rate(Some(Rational::new(30, 1)));
+    if output
+        .format()
+        .flags()
+        .contains(ffmpeg_next::format::Flags::GLOBAL_HEADER)
+    {
+        encoder.set_flags(ffmpeg_next::codec::Flags::GLOBAL_HEADER);
+    }
+    let mut encoder = encoder.open_with(ffmpeg_next::Dictionary::new()).unwrap();
+    let mut stream = output.add_stream(codec).unwrap();
+    stream.set_parameters(&encoder);
+    stream.set_time_base(time_base);
+    output.write_header().unwrap();
+    let stream_time_base = output.stream(0).unwrap().time_base();
+    let write_ready_packets =
+        |encoder: &mut ffmpeg_next::encoder::Video,
+         output: &mut ffmpeg_next::format::context::Output| {
+            let mut packet = ffmpeg_next::Packet::empty();
+            while encoder.receive_packet(&mut packet).is_ok() {
+                packet.set_stream(0);
+                packet.set_duration(1);
+                packet.rescale_ts(time_base, stream_time_base);
+                packet.write_interleaved(output).unwrap();
+            }
+        };
+    for frame_index in 0..frame_count {
+        let mut picture = ffmpeg_next::frame::Video::new(format, width, height);
+        let stride = picture.stride(0);
+        let data = picture.data_mut(0);
+        for y in 0..height {
+            for x in 0..width {
+                let start = y as usize * stride + x as usize * bytes_per_pixel;
+                data[start..start + bytes_per_pixel]
+                    .copy_from_slice(&pixel_at(x, y)[..bytes_per_pixel]);
+            }
+        }
+        picture.set_pts(Some(frame_index));
+        encoder.send_frame(&picture).unwrap();
+        write_ready_packets(&mut encoder, &mut output);
+    }
+    encoder.send_eof().unwrap();
+    write_ready_packets(&mut encoder, &mut output);
+    output.write_trailer().unwrap();
+}
+
+#[test]
+fn transparent_videos_are_described_so_and_get_no_proxy() {
+    let folder = tempfile::tempdir().unwrap();
+    let backend = FfmpegBackend::new().unwrap();
+    // A lower third: see-through on the left, opaque white on the right.
+    let transparent = folder.path().join("lower_third.mov");
+    write_png_video(&transparent, Pixel::RGBA, size(320, 180), 3, |x, _| {
+        [255, 255, 255, if x < 160 { 0 } else { 255 }]
+    });
+    let opaque = folder.path().join("screen.mov");
+    write_png_video(&opaque, Pixel::RGB24, size(320, 180), 3, |_, _| {
+        [0, 255, 0, 255]
+    });
+
+    let read = backend
+        .open_video_source(&transparent)
+        .unwrap()
+        .frame_at(Timestamp::ZERO)
+        .unwrap();
+    let VideoFrame::Rgba(image) = read.as_ref() else {
+        panic!("transparent pictures are read as RGBA");
+    };
+    assert_eq!(
+        image.get_pixel(10, 90).0[3],
+        0,
+        "read with its transparency"
+    );
+    assert!(
+        backend
+            .describe_video_stream(&transparent)
+            .unwrap()
+            .has_transparency
+    );
+    assert!(
+        !backend
+            .describe_video_stream(&opaque)
+            .unwrap()
+            .has_transparency
+    );
+
+    let refused = backend.make_video_proxy(
+        &VideoProxySettings {
+            source_path: transparent,
+            output_path: folder.path().join("proxy.mp4"),
+            picture_size: size(320, 180),
+            frames_per_keyframe: FRAMES_PER_KEYFRAME,
+        },
+        &mut |_| ControlFlow::Continue(()),
+    );
+    let error = refused.unwrap_err().to_string();
+    assert!(error.contains("transparent"), "{error}");
 }
 
 #[test]

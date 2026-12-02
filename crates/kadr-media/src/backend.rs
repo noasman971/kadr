@@ -112,8 +112,10 @@ pub trait MediaBackend: Send + Sync {
     ///
     /// # Errors
     ///
-    /// Fails when the source cannot be decoded or the proxy cannot be written, or
-    /// when the backend cannot make proxies (the default).
+    /// Fails when the source cannot be decoded or the proxy cannot be written,
+    /// when its pictures may be transparent (a proxy would lose it, see
+    /// [`VideoStreamDetails::has_transparency`]), or when the backend cannot make
+    /// proxies (the default).
     fn make_video_proxy(
         &self,
         settings: &VideoProxySettings,
@@ -148,6 +150,10 @@ pub struct VideoStreamDetails {
     /// The stream's average bit rate (the whole file's when the stream does not
     /// say), when known.
     pub bit_rate_in_bits_per_second: Option<u64>,
+    /// Whether the pictures may be transparent (an alpha channel, as in ProRes
+    /// 4444 or PNG videos, or a palette). They are read as RGBA with their
+    /// alpha; a proxy, being opaque H.264, would lose it, so they get none.
+    pub has_transparency: bool,
 }
 
 impl VideoStreamDetails {
