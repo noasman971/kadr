@@ -42,6 +42,8 @@ pub mod project_view;
 pub mod proxy_jobs;
 pub mod recent_projects;
 pub mod silence_search;
+pub mod stabilization_job;
+pub mod stabilization_results;
 pub mod tracking_job;
 
 use tauri::{Emitter, Manager};
@@ -49,7 +51,7 @@ use tauri::{Emitter, Manager};
 use crate::app_state::AppState;
 use crate::commands::{
     blur_commands, claude_commands, editing_commands, export_commands, picture_and_sound_commands,
-    project_commands, proxy_commands, silence_commands,
+    project_commands, proxy_commands, silence_commands, stabilization_commands,
 };
 
 /// Name of the folder, in the user's documents, where new projects are created.
@@ -118,6 +120,8 @@ pub fn run() -> Result<(), tauri::Error> {
             blur_commands::get_clip_overlay,
             blur_commands::start_region_tracking,
             blur_commands::cancel_region_tracking,
+            stabilization_commands::start_clip_stabilization,
+            stabilization_commands::cancel_clip_stabilization,
             proxy_commands::get_proxy_overview,
             proxy_commands::stop_proxy,
             proxy_commands::make_proxy_again,

@@ -32,6 +32,7 @@ function clip(id: number, kind: ClipView["kind"], startSeconds: number, duration
     colorAdjustment: null,
     colorLut: null,
     trackedBlurs: [],
+    stabilization: null,
     effectCount: 0,
   };
 }

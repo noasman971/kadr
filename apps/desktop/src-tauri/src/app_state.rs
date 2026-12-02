@@ -14,6 +14,7 @@ use crate::media_workers::{PreviewWorker, ThumbnailWorker};
 use crate::open_project::OpenProject;
 use crate::proxy_jobs::{ProxyJobs, ProxyStatusSender};
 use crate::silence_search::SilenceSearches;
+use crate::stabilization_job::StabilizationJobs;
 use crate::tracking_job::TrackingJobs;
 
 /// The app's state, managed by Tauri.
@@ -38,6 +39,8 @@ pub struct AppState {
     pub exports: ExportJobs,
     /// The region being followed for a blur, if any.
     pub tracking: TrackingJobs,
+    /// The clip whose camera motion is being measured, if any.
+    pub stabilization: StabilizationJobs,
     /// The silence dialog's searches, so a newer one stops an older one.
     pub silence_searches: SilenceSearches,
     /// Runs Claude's tool calls on the open project (decision record 0030).
@@ -82,6 +85,7 @@ impl AppState {
             projects_folder,
             exports: ExportJobs::default(),
             tracking: TrackingJobs::default(),
+            stabilization: StabilizationJobs::default(),
             silence_searches: SilenceSearches::default(),
             proxies,
         })

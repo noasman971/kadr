@@ -26,6 +26,7 @@ mod blur_settings;
 mod clip_settings;
 mod keyframes;
 mod silences;
+mod stabilization_settings;
 mod titles;
 
 pub use arrangement::TrimEdge;
@@ -37,6 +38,7 @@ pub use clip_settings::{
 };
 pub use keyframes::KeyframeCurve;
 pub use silences::TickRange;
+pub use stabilization_settings::StabilizationChanges;
 pub use titles::{TITLE_DURATION, TITLES_TRACK_NAME, TitleStyle};
 
 /// How long a still picture lasts when it is placed on the timeline.
@@ -294,6 +296,32 @@ pub enum EditRequest {
         /// The blur.
         effect_id: EffectId,
     },
+    /// Changes how strongly a stabilisation smooths the camera's motion (the
+    /// enlargement follows): only the settings named.
+    SetStabilizationSettings {
+        /// The clip.
+        clip_id: ClipId,
+        /// The stabilisation.
+        effect_id: EffectId,
+        /// The settings that change.
+        changes: StabilizationChanges,
+    },
+    /// Turns a stabilisation off (kept, not drawn) or back on.
+    SetStabilizationEnabled {
+        /// The clip.
+        clip_id: ClipId,
+        /// The stabilisation.
+        effect_id: EffectId,
+        /// `false` to turn it off.
+        is_enabled: bool,
+    },
+    /// Removes a stabilisation.
+    RemoveStabilization {
+        /// The clip.
+        clip_id: ClipId,
+        /// The stabilisation.
+        effect_id: EffectId,
+    },
 }
 
 /// Where a media file goes on the timeline.
@@ -499,6 +527,26 @@ pub fn apply_edit_request(
         } => blur_settings::set_blur_enabled(session, *clip_id, *effect_id, *is_enabled),
         EditRequest::RemoveBlur { clip_id, effect_id } => {
             blur_settings::remove_blur(session, *clip_id, *effect_id)
+        }
+        EditRequest::SetStabilizationSettings {
+            clip_id,
+            effect_id,
+            changes,
+        } => stabilization_settings::set_stabilization_settings(
+            session, *clip_id, *effect_id, changes,
+        ),
+        EditRequest::SetStabilizationEnabled {
+            clip_id,
+            effect_id,
+            is_enabled,
+        } => stabilization_settings::set_stabilization_enabled(
+            session,
+            *clip_id,
+            *effect_id,
+            *is_enabled,
+        ),
+        EditRequest::RemoveStabilization { clip_id, effect_id } => {
+            stabilization_settings::remove_stabilization(session, *clip_id, *effect_id)
         }
     }
 }

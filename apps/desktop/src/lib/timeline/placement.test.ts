@@ -33,6 +33,7 @@ function clip(id: number, startSeconds: number, durationSeconds: number, overrid
     colorAdjustment: null,
     colorLut: null,
     trackedBlurs: [],
+    stabilization: null,
     effectCount: 0,
     ...overrides,
   };
