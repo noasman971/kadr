@@ -27,7 +27,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use kadr_core::clip::ClipContent;
+use kadr_core::clip::{Clip, ClipContent, MediaSegment};
 use kadr_core::effect::{
     PixelRegion, RegionSample, RegionSampleOrigin, TrackedBlur, TrackingConfidence, UnsureRange,
 };
@@ -36,7 +36,7 @@ use kadr_core::ids::{ClipId, EffectId};
 use kadr_core::media_asset::PictureSize;
 use kadr_core::project::Project;
 use kadr_core::time::{FrameRate, TimeSpan, Timestamp};
-use kadr_core::timeline::TrackKind;
+use kadr_core::timeline::{Track, TrackKind};
 use kadr_media::{MediaBackend, MediaError};
 use kadr_vision::{
     GreyImage, MINIMUM_REGION_SIDE_IN_PIXELS, Region, RegionTracker, TrackedRegion, TrackingError,
@@ -46,6 +46,8 @@ use kadr_vision::{
 pub use correction::{corrected_tracked_blur, find_tracked_blur};
 pub use debug_video::{DebugVideoRequest, export_tracking_debug_video};
 use frame_reading::FrameReader;
+
+use crate::export::clip_layers::timeline_range_showing;
 
 /// Frames decoded at once when tracking backwards (about one second of video,
 /// 30 small grey images in memory).
@@ -74,7 +76,9 @@ pub struct RegionTrackingRequest {
 
 impl RegionTrackingRequest {
     /// The request for `selection`, drawn on clip `clip_id` as shown at
-    /// `timeline_time`. The whole part of the file the clip shows is analysed.
+    /// `timeline_time`. The whole part of the file the clip shows is analysed,
+    /// with the handles the transitions of the clips touching it show
+    /// underneath, past its cuts (as far as the file goes).
     ///
     /// # Errors
     ///
@@ -114,12 +118,14 @@ impl RegionTrackingRequest {
                     clip_id,
                     timeline_time,
                 })?;
+        let (source_start, source_end) =
+            source_range_shown(track, clip, segment, description.duration);
         Ok(Self {
             video_path: description.file_path.clone(),
             frame_rate,
             picture_size,
-            source_start: segment.source_start,
-            source_end: segment.source_end,
+            source_start,
+            source_end,
             selection_time,
             selection,
             selection_origin: RegionSampleOrigin::UserSelection,
@@ -140,6 +146,31 @@ impl RegionTrackingRequest {
             shrink_factor_for_tracking(self.picture_size.width_in_pixels as usize),
         )
     }
+}
+
+/// The part of the file `track` shows of `clip` (which shows `segment`), start
+/// included and end excluded: the clip's own range, widened by the handles the
+/// transitions of the clips touching it show (`timeline_range_showing` in
+/// `export/clip_layers.rs`), kept inside a file lasting `file_duration`. Without
+/// a known duration, nothing is added past the clip's end.
+fn source_range_shown(
+    track: &Track,
+    clip: &Clip,
+    segment: &MediaSegment,
+    file_duration: Option<TimeSpan>,
+) -> (Timestamp, Timestamp) {
+    let (shown_from, shown_until) = timeline_range_showing(track, clip);
+    let source_start = clip
+        .source_time_continued_at(shown_from)
+        .map_or(segment.source_start, |start| {
+            start.min(segment.source_start)
+        });
+    let file_end = file_duration.map_or(segment.source_end, |duration| Timestamp::ZERO + duration);
+    let source_end = clip
+        .source_time_continued_at(shown_until)
+        .map_or(segment.source_end, |end| end.min(file_end))
+        .max(segment.source_end);
+    (source_start, source_end)
 }
 
 /// The shortest side a selection may have in a video `picture_width` pixels
@@ -665,6 +696,118 @@ mod tests {
             width_in_pixels: width,
             height_in_pixels: height,
         }
+    }
+
+    /// Clips of a 10-second video, end to end from 0 s: source 2–4 s, 6–8 s,
+    /// 8.5–10 s and 0–1 s. The second and fourth clips enter with a 0.5 s and a
+    /// 1 s fade, the second leaves with a 1 s fade.
+    fn clips_with_transitions() -> (Project, [ClipId; 4]) {
+        use kadr_core::commands::{
+            AddClip, AddTrack, ClipEdge, CreatedObjectsExt, ImportMedia, SetClipTransition,
+            TrackPosition,
+        };
+        use kadr_core::history::EditSession;
+        use kadr_core::media_asset::{MediaAssetDescription, MediaKind};
+        use kadr_core::project::ProjectSettings;
+        use kadr_core::transition::{Transition, TransitionStyle};
+
+        let mut session =
+            EditSession::new(Project::new(ProjectSettings::landscape_1080p())).unwrap();
+        let video_id = session
+            .execute(ImportMedia::new(MediaAssetDescription {
+                file_path: PathBuf::from("video.mp4"),
+                display_name: "video.mp4".to_string(),
+                kind: MediaKind::Video,
+                duration: Some(TimeSpan::from_whole_seconds(10)),
+                picture_size: Some(PictureSize {
+                    width_in_pixels: 1920,
+                    height_in_pixels: 1080,
+                }),
+                frame_rate: Some(FrameRate::FPS_30),
+                audio_format: None,
+            }))
+            .unwrap()
+            .first_media_asset_id()
+            .unwrap();
+        let track_id = session
+            .execute(AddTrack::new(TrackKind::Video, TrackPosition::Top))
+            .unwrap()
+            .first_track_id()
+            .unwrap();
+        let mut timeline_end = Timestamp::ZERO;
+        let clip_ids = [(2_000, 4_000), (6_000, 8_000), (8_500, 10_000), (0, 1_000)].map(
+            |(source_start, source_end)| {
+                let clip_id = session
+                    .execute(AddClip::media(
+                        track_id,
+                        video_id,
+                        Timestamp::from_milliseconds(source_start),
+                        Timestamp::from_milliseconds(source_end),
+                        timeline_end,
+                    ))
+                    .unwrap()
+                    .first_clip_id()
+                    .unwrap();
+                timeline_end =
+                    timeline_end + TimeSpan::from_milliseconds(source_end - source_start);
+                clip_id
+            },
+        );
+        let fades = [
+            (clip_ids[1], ClipEdge::Start, 500),
+            (clip_ids[1], ClipEdge::End, 1_000),
+            (clip_ids[3], ClipEdge::Start, 1_000),
+        ];
+        for (clip_id, edge, milliseconds) in fades {
+            session
+                .execute(SetClipTransition::new(
+                    clip_id,
+                    edge,
+                    Some(Transition {
+                        style: TransitionStyle::Fade,
+                        duration: TimeSpan::from_milliseconds(milliseconds),
+                    }),
+                ))
+                .unwrap();
+        }
+        (session.project().clone(), clip_ids)
+    }
+
+    #[test]
+    fn the_analysis_covers_what_the_neighbours_transitions_show_past_the_cuts() {
+        let (project, [first, second, third, _]) = clips_with_transitions();
+        let source_range_of = |clip_id, timeline_millisecond| {
+            let request = RegionTrackingRequest::for_clip(
+                &project,
+                clip_id,
+                Timestamp::from_milliseconds(timeline_millisecond),
+                rectangle(100.0, 100.0, 50.0, 50.0),
+            )
+            .unwrap();
+            (
+                request.source_start.ticks(),
+                request.source_end.ticks(),
+                request.selection_time.ticks(),
+            )
+        };
+        let ticks = |milliseconds| Timestamp::from_milliseconds(milliseconds).ticks();
+
+        // The second clip's entry shows the first one for 0.5 s past its end.
+        assert_eq!(
+            source_range_of(first, 1_000),
+            (ticks(2_000), ticks(4_500), ticks(3_000))
+        );
+        // The second clip's own transitions show its neighbours, not itself.
+        assert_eq!(
+            source_range_of(second, 3_000),
+            (ticks(6_000), ticks(8_000), ticks(7_000))
+        );
+        // The second clip's exit shows the third one for 1 s before its start;
+        // the fourth one's entry would show it past the end of the file.
+        assert_eq!(
+            source_range_of(third, 4_500),
+            (ticks(7_500), ticks(10_000), ticks(9_000))
+        );
     }
 
     #[test]

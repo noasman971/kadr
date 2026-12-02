@@ -19,7 +19,10 @@ size is followed) and [decisions/0008](decisions/0008-anchor-tracking-to-the-sel
 
 1. The user selects a region on one frame of a clip.
 2. The analysis tracks the region **forwards** to the end of the clip and **backwards**
-   to its start, from that frame.
+   to its start, from that frame. Where the transition of a clip touching it shows
+   this clip underneath, past its cut, the analysis goes on into those moments of
+   the file (the "handles", see
+   [transitions-and-text-animations.md](transitions-and-text-animations.md)).
 3. Each frame gets a region and a confidence: **confident**, **uncertain** or **lost**.
 4. The track is smoothed so that the blur does not shake.
 5. The tracked regions are stored in the project (`TrackedBlur` samples, see
@@ -340,7 +343,8 @@ session.execute(AddEffect::new(clip_id, EffectKind::TrackedBlur(blur)))?;
 ```
 
 - `RegionTrackingRequest::for_clip` finds the clip's video file, the part of it the
-  clip shows, and the moment of the file shown at `timeline_time`. The selection is in
+  clip shows (with the handles its neighbours' transitions show, inside the file),
+  and the moment of the file shown at `timeline_time`. The selection is in
   the file's pixels, origin at the top-left corner. Errors say what is wrong, with the
   selection and the file's own sizes:
   - an unknown clip (the error lists the existing ones);
@@ -387,8 +391,8 @@ session.execute(ReplaceEffect::new(clip_id, effect_id, EffectKind::TrackedBlur(c
 - **Anchors.** The first selection (`UserSelection`) and every correction
   (`ManualCorrection`) are frames where someone said where the region is. A
   correction is analysed forwards and backwards only **up to the nearest anchor on
-  each side** (or the clip's ends): the rest of the track does not change, and an
-  earlier correction is never undone by a later one.
+  each side** (or the ends of what the clip shows): the rest of the track does not
+  change, and an earlier correction is never undone by a later one.
 - **Frame by frame, the surer answer wins.** Within that stretch, each frame keeps the
   old region unless the new analysis is surer there (confident beats uncertain, which
   beats lost). When both are as sure, the analysis started from the **nearer anchor**

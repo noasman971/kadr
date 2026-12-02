@@ -33,8 +33,9 @@ impl RegionTrackingRequest {
     /// as shown at `timeline_time`, in the file's pixels.
     ///
     /// Only the stretch between the nearest anchors around that moment (the
-    /// first selection, earlier corrections, or the ends of the clip) is
-    /// analysed again. Merge the report with [`corrected_tracked_blur`].
+    /// first selection, earlier corrections, or the ends of what the clip
+    /// shows, handles included) is analysed again. Merge the report with
+    /// [`corrected_tracked_blur`].
     ///
     /// # Errors
     ///
