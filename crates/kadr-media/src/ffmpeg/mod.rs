@@ -4,6 +4,7 @@
 //! (version 7 or newer). See README.md for how to install them.
 
 mod audio_segment;
+mod display_matrix;
 mod mp4_sink;
 mod picture_conversion;
 mod probe;
@@ -16,7 +17,8 @@ use std::path::Path;
 use std::sync::OnceLock;
 
 use ffmpeg_next as ffmpeg;
-use kadr_core::media_asset::MediaAssetDescription;
+use kadr_core::media_asset::{MediaAssetDescription, PictureSize};
+use kadr_core::picture_orientation::PictureOrientation;
 use kadr_core::time::Timestamp;
 
 use crate::audio_buffer::AudioBuffer;
@@ -66,9 +68,18 @@ impl MediaBackend for FfmpegBackend {
     }
 
     fn open_video_source(&self, file_path: &Path) -> Result<Box<dyn VideoFrameSource>, MediaError> {
+        self.open_video_source_as_described(file_path, None)
+    }
+
+    fn open_video_source_as_described(
+        &self,
+        file_path: &Path,
+        described_size: Option<PictureSize>,
+    ) -> Result<Box<dyn VideoFrameSource>, MediaError> {
         Ok(Box::new(video_source::FfmpegVideoFrameSource::open(
             file_path,
             DecoderThreading::Frames,
+            described_size,
         )?))
     }
 
@@ -76,6 +87,7 @@ impl MediaBackend for FfmpegBackend {
         Ok(Box::new(video_source::FfmpegVideoFrameSource::open(
             file_path,
             DecoderThreading::Slices,
+            None,
         )?))
     }
 
@@ -142,6 +154,10 @@ struct PictureDecoder {
     stream_time_base: ffmpeg::Rational,
     /// Frame times are measured from here (negative starts count as zero).
     stream_start_in_stream_units: i64,
+    /// Size of the pictures as they are stored.
+    stored_size: PictureSize,
+    /// How the decoded pictures must be turned to be upright.
+    orientation: PictureOrientation,
     decoder: ffmpeg::decoder::Video,
 }
 
@@ -180,10 +196,16 @@ fn open_picture_decoder(
         .video()
         .map_err(|error| decoding_failure(file_path, "opening the video decoder", error))?;
     decoder.set_packet_time_base(stream_time_base);
+    let stored_size = PictureSize {
+        width_in_pixels: decoder.width(),
+        height_in_pixels: decoder.height(),
+    };
     Ok(PictureDecoder {
         stream_index: stream.index(),
         stream_time_base,
         stream_start_in_stream_units: stream.start_time().max(0),
+        stored_size,
+        orientation: display_matrix::picture_orientation_of(&stream, stored_size),
         decoder,
     })
 }

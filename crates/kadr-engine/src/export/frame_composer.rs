@@ -36,7 +36,7 @@ use std::sync::Arc;
 use kadr_core::clip::{Clip, ClipContent, TextContent};
 use kadr_core::effect::{ColorAdjustment, EffectKind};
 use kadr_core::ids::ClipId;
-use kadr_core::media_asset::{MediaKind, PictureSize};
+use kadr_core::media_asset::{MediaAssetDescription, MediaKind, PictureSize};
 use kadr_core::project::Project;
 use kadr_core::time::{TimeSpan, Timestamp};
 use kadr_core::timeline::TrackKind;
@@ -56,6 +56,8 @@ use crate::stabilization::{applied_stabilization_of, stabilization_correction_at
 struct OpenVideoSource {
     /// Checked on reuse: after an undo, a clip number can come back for another file.
     file_path: PathBuf,
+    /// Checked on reuse too: it says whether the pictures come lying (decision record 0070).
+    described_size: Option<PictureSize>,
     source: Box<dyn VideoFrameSource>,
 }
 
@@ -276,9 +278,12 @@ impl FrameComposer {
                 None => return Ok(None),
             }
         };
-        let original_path = media_asset.description.file_path.as_path();
-        let (picture, is_from_proxy) =
-            self.picture_preferably_from_proxy(backend, clip.id, original_path, source_time)?;
+        let (picture, is_from_proxy) = self.picture_preferably_from_proxy(
+            backend,
+            clip.id,
+            &media_asset.description,
+            source_time,
+        )?;
         let shown_size = PictureSize {
             width_in_pixels: picture.width(),
             height_in_pixels: picture.height(),
@@ -305,23 +310,31 @@ impl FrameComposer {
         }))
     }
 
-    /// The picture of `original_path` at `source_time`, read from its proxy when
+    /// The picture of the described file at `source_time`, read from its proxy when
     /// one is listed (and `true`), or from the file itself. A proxy that cannot
-    /// be read is dropped from the list, and the original is read instead.
+    /// be read is dropped from the list, and the original is read instead. A proxy
+    /// is upright: it is not used for a project describing lying pictures, whose
+    /// blurs and crops would not fit it (decision record 0070).
     fn picture_preferably_from_proxy(
         &mut self,
         backend: &dyn MediaBackend,
         clip_id: ClipId,
-        original_path: &Path,
+        description: &MediaAssetDescription,
         source_time: Timestamp,
     ) -> Result<(Arc<VideoFrame>, bool), MediaError> {
+        let original_path = description.file_path.as_path();
         let proxy = self
             .proxies
             .as_ref()
-            .and_then(|proxies| proxies.proxy_for(original_path));
+            .and_then(|proxies| proxies.proxy_for(original_path))
+            .filter(|proxy| {
+                description
+                    .picture_size
+                    .is_none_or(|size| size.is_landscape() == proxy.picture_size.is_landscape())
+            });
         if let Some(proxy) = proxy {
             let from_proxy = self
-                .video_source_of(backend, clip_id, &proxy.proxy_path, true)
+                .video_source_of(backend, clip_id, &proxy.proxy_path, None, true)
                 .and_then(|source| source.frame_at(source_time));
             match from_proxy {
                 Ok(picture) => return Ok((picture, true)),
@@ -334,24 +347,31 @@ impl FrameComposer {
             }
         }
         let picture = self
-            .video_source_of(backend, clip_id, original_path, false)?
+            .video_source_of(
+                backend,
+                clip_id,
+                original_path,
+                description.picture_size,
+                false,
+            )?
             .frame_at(source_time)?;
         Ok((picture, false))
     }
 
     /// The decoder of `clip_id`, opened (or opened again) if it does not read
-    /// `file_path`; a proxy (`is_proxy`) is opened for quick jumps.
+    /// `file_path` as the project describes it; a proxy (`is_proxy`) is opened for
+    /// quick jumps.
     fn video_source_of(
         &mut self,
         backend: &dyn MediaBackend,
         clip_id: ClipId,
         file_path: &Path,
+        described_size: Option<PictureSize>,
         is_proxy: bool,
     ) -> Result<&mut Box<dyn VideoFrameSource>, MediaError> {
-        let has_matching_source = self
-            .open_sources
-            .get(&clip_id)
-            .is_some_and(|open_source| open_source.file_path == file_path);
+        let has_matching_source = self.open_sources.get(&clip_id).is_some_and(|open_source| {
+            open_source.file_path == file_path && open_source.described_size == described_size
+        });
         if !has_matching_source {
             self.open_sources.remove(&clip_id);
         }
@@ -359,10 +379,11 @@ impl FrameComposer {
             std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::hash_map::Entry::Vacant(entry) => entry.insert(OpenVideoSource {
                 file_path: file_path.to_path_buf(),
+                described_size,
                 source: if is_proxy {
                     backend.open_video_proxy(file_path)?
                 } else {
-                    backend.open_video_source(file_path)?
+                    backend.open_video_source_as_described(file_path, described_size)?
                 },
             }),
         };

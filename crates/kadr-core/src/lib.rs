@@ -6,6 +6,7 @@
 //! - [`time`]: exact time in integer ticks, frame rates;
 //! - [`project`]: the project settings, its media and its timeline;
 //! - [`media_asset`]: the imported video, audio and image files;
+//! - [`picture_orientation`]: how a file's stored pictures are turned upright;
 //! - [`timeline`]: tracks stacked from bottom to top;
 //! - [`clip`]: media or text placed on a track, with volume, opacity, position…;
 //! - [`animation`]: keyframes that animate clip properties;
@@ -37,6 +38,7 @@ pub mod error;
 pub mod history;
 pub mod ids;
 pub mod media_asset;
+pub mod picture_orientation;
 pub mod project;
 pub mod project_file;
 pub mod text_animation;

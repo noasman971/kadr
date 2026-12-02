@@ -415,6 +415,7 @@ pub fn track_region(
         backend,
         &request.video_path,
         request.frame_rate,
+        request.picture_size,
         shrink_factor,
     )?;
     let mut counter = ProgressCounter {

@@ -230,6 +230,7 @@ pub fn analyse_camera_path(
         backend,
         &request.video_path,
         request.frame_rate,
+        picture_size,
         shrink_factor,
     )?;
     let mut estimator = CameraMotionEstimator::new();

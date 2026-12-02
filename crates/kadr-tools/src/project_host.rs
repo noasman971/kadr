@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 use kadr_core::error::EditError;
 use kadr_core::history::{EditSession, Transaction};
 use kadr_core::project::Project;
+use kadr_engine::project_files::PictureDescriber;
 
 use crate::output::ToolError;
 use crate::project_file_session::{CLAUDE_UNDO_LABEL_PREFIX, ProjectFileSession};
@@ -99,11 +100,16 @@ pub trait ProjectHost {
     fn create_project(&mut self, project: Project, file_path: PathBuf) -> Result<(), ToolError>;
 
     /// Opens the project saved in `file_path` (already checked).
+    /// `describe_pictures` only describes media files the tools may read.
     ///
     /// # Errors
     ///
     /// When the file cannot be read or is not a valid project.
-    fn open_project_file(&mut self, file_path: PathBuf) -> Result<(), ToolError>;
+    fn open_project_file(
+        &mut self,
+        file_path: PathBuf,
+        describe_pictures: &PictureDescriber<'_>,
+    ) -> Result<(), ToolError>;
 }
 
 /// File mode: the project lives in a `.kadr` file the tools save after every change.
@@ -137,8 +143,12 @@ impl ProjectHost for FileProjectHost {
         Ok(())
     }
 
-    fn open_project_file(&mut self, file_path: PathBuf) -> Result<(), ToolError> {
-        self.open = Some(ProjectFileSession::open(file_path)?);
+    fn open_project_file(
+        &mut self,
+        file_path: PathBuf,
+        describe_pictures: &PictureDescriber<'_>,
+    ) -> Result<(), ToolError> {
+        self.open = Some(ProjectFileSession::open(file_path, describe_pictures)?);
         Ok(())
     }
 }

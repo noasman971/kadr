@@ -3,6 +3,7 @@
 
 use std::path::Path;
 
+use kadr_core::media_asset::PictureSize;
 use kadr_core::time::FrameRate;
 use kadr_media::{MediaBackend, MediaError, VideoFrame, VideoFrameSource};
 use kadr_vision::GreyImage;
@@ -29,16 +30,19 @@ pub(crate) struct FrameReader {
 }
 
 impl FrameReader {
-    /// Opens the video at `video_path`, whose frames follow `frame_rate`. It must
-    /// be called on the thread that reads the frames: a source is not `Send`.
+    /// Opens the video at `video_path`, whose frames follow `frame_rate` and
+    /// whose pictures the project describes as `picture_size` (see
+    /// [`MediaBackend::open_video_source_as_described`]). It must be called on the
+    /// thread that reads the frames: a source is not `Send`.
     pub(crate) fn open(
         backend: &dyn MediaBackend,
         video_path: &Path,
         frame_rate: FrameRate,
+        picture_size: PictureSize,
         shrink_factor: usize,
     ) -> Result<Self, MediaError> {
         Ok(Self {
-            source: backend.open_video_source(video_path)?,
+            source: backend.open_video_source_as_described(video_path, Some(picture_size))?,
             frame_rate,
             shrink_factor,
         })
