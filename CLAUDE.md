@@ -395,3 +395,13 @@ Details: [docs/architecture.md](docs/architecture.md).
   `ggml-tiny-q5_1.bin` in the model folder (`%LOCALAPPDATA%\Kadr\speech-models`).
   They skip without one; CI sets `KADR_REQUIRE_SPEECH_MODEL=1` so they fail there
   instead. Never download a model without asking the owner (name, source, size).
+- whisper.cpp is built with `-march=native` unless `GGML_NATIVE=OFF`: a build made
+  on one processor can crash another with SIGILL ("AMX is not ready to be used!"
+  just before). CI sets `GGML_NATIVE: "OFF"` and puts `GGML*` in rust-cache's key,
+  because cargo does not rebuild `whisper-rs-sys` when a `GGML_*` variable changes
+  (delete its build folder, or change the key). A Kadr built for other computers
+  needs `GGML_NATIVE=OFF` too.
+- Windows CI runners' temporary folder has a short name (`C:\Users\RUNNER~1\…`),
+  which project sessions store in its long form. Tests that compare a path with
+  the open project's take it from the session (`file_mode_project_file`), not from
+  `tempdir()`.

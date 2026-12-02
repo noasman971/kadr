@@ -589,8 +589,13 @@ mod tests {
             AllowedFolders::new([folder.to_path_buf()]),
             Arc::new(FfmpegBackend::new().unwrap()),
         );
-        let project_file = folder.join("edit.kadr");
-        details_of(&toolbox.call_tool("create_project", json!({ "file_path": project_file })));
+        details_of(&toolbox.call_tool(
+            "create_project",
+            json!({ "file_path": folder.join("edit.kadr") }),
+        ));
+        // The path as the session holds it: on CI the temporary folder has a
+        // short name (`RUNNER~1`), which the session stores in its long form.
+        let project_file = toolbox.file_mode_project_file().unwrap().to_path_buf();
         let imported = toolbox.call_tool("import_media", json!({ "file_paths": [speech] }));
         let media_id = details_of(&imported)[0]["media_id"].as_u64().unwrap();
         let added = toolbox.call_tool(

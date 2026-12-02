@@ -238,6 +238,9 @@ The recognition tests (`kadr-speech/tests/recognition_with_a_model.rs`,
   in the model folder.
 - Without a model they are skipped; `KADR_REQUIRE_SPEECH_MODEL=1` turns the skip into
   a failure. CI downloads and caches the tiny model, checking its SHA-256.
+- CI builds whisper.cpp with `GGML_NATIVE=OFF`, for any processor rather than the
+  runner's: its build cache moves between runners, and a native build crashed one
+  with an illegal instruction. The variable is part of the cache key.
 
 The spoken clip is `tests/fixtures/speech/jfk.ogg`: 11 s of John F. Kennedy's 1961
 inaugural address, public domain. The test checks:

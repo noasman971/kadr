@@ -21,6 +21,12 @@ env:
   # keeps the last build of each month for two years.
   FFMPEG_BUILDS_URL: https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-10-31-12-59
   FFMPEG_BUILD: n9.0.2-39-g7adfbe40dc
+  # whisper.cpp (kadr-speech) is built for the processor of the computer building
+  # it unless told otherwise. The build cache moves between runners with different
+  # processors, and such a build crashed another runner (SIGILL), so it is built
+  # for any processor of its kind. Cargo does not see this variable: the cache key
+  # includes it (rust-cache's env-vars).
+  GGML_NATIVE: "OFF"
 
 jobs:
   format:
@@ -110,6 +116,9 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          # How whisper.cpp is built (GGML_NATIVE above) is not seen by cargo.
+          env-vars: GGML
       - run: cargo build --workspace --all-targets
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
