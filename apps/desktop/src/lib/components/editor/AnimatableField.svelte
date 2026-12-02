@@ -23,6 +23,7 @@
     type BezierHandles,
     type CurveName,
   } from "../../keyframes/keyframes";
+  import { FocusedFieldMoment } from "../../keyframes/focusedFieldMoment";
   import { editor } from "../../state/editor.svelte";
   import { playback } from "../../state/playback.svelte";
   import Icon from "../../ui/Icon.svelte";
@@ -51,6 +52,9 @@
   // when they are sent: `clip` may already be another one while the field closes.
   const clipId = untrack(() => clip.id);
   const valueName = untrack(() => value);
+  // A value typed for the playhead is keyed there, even when the click that
+  // leaves the field moves the playhead first (the keyframe lane, the ruler).
+  const fieldMoment = new FocusedFieldMoment(() => editor.playheadTicks);
 
   const CURVE_CHOICES: CurveName[] = [...PRESET_CURVES, "bezier"];
   const CURVE_LABELS: Record<CurveName, string> = $derived({
@@ -118,7 +122,7 @@
         clipId,
         value: valueName,
         amount: fieldValue / fieldFactor,
-        timeTicks: editor.playheadTicks,
+        timeTicks: fieldMoment.timeTicks(),
       });
     }
   }
@@ -181,7 +185,7 @@
     >
       <Icon name="diamond" size={12} />
     </button>
-    <div class="field">
+    <div class="field" onfocusin={() => fieldMoment.noteFocus()} onfocusout={() => fieldMoment.noteFocusLost()}>
       <NumberField
         {label}
         {unit}
