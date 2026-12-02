@@ -23,7 +23,8 @@ use std::time::Duration;
 use kadr_app_link::{LinkRequest, LinkResponse};
 use kadr_core::ids::ClipId;
 use kadr_core::project::Project;
-use kadr_engine::project_files::save_project_file;
+use kadr_engine::MediaBackend;
+use kadr_engine::project_files::{PictureDescriber, save_project_file};
 use kadr_tools::{
     AllowedFolders, CLAUDE_ACCESS_FILE_NAME, CLAUDE_UNDO_LABEL_PREFIX, EditableProject,
     KadrToolbox, ProjectHost, ToolError, ToolSteps, combined_allowed_folders,
@@ -116,6 +117,7 @@ fn run_call(app: &AppHandle, request: LinkRequest) -> LinkResponse {
     let before = slot.as_ref().map(|open| (open.identity(), open.revision()));
     let mut host = AppProjectHost {
         slot: &mut slot,
+        backend: Arc::clone(&state.backend),
         has_opened_a_project: false,
     };
     let output = toolbox.call_tool_on(&mut host, &request.tool_name, request.arguments);
@@ -146,6 +148,7 @@ fn add_finished_background_work(app: &AppHandle) {
     let before = slot.as_ref().map(|open| (open.identity(), open.revision()));
     let mut host = AppProjectHost {
         slot: &mut slot,
+        backend: Arc::clone(&state.backend),
         has_opened_a_project: false,
     };
     toolbox.apply_finished_background_work_on(&mut host);
@@ -191,6 +194,8 @@ fn change_of(
 /// The window's project, for tools that change it.
 struct AppProjectHost<'slot> {
     slot: &'slot mut Option<OpenProject>,
+    /// Reads the media files of the projects opened in the window.
+    backend: Arc<dyn MediaBackend>,
     has_opened_a_project: bool,
 }
 
@@ -207,11 +212,21 @@ impl ProjectHost for AppProjectHost<'_> {
 
     fn create_project(&mut self, project: Project, file_path: PathBuf) -> Result<(), ToolError> {
         save_project_file(&project, &file_path)?;
-        self.open_project_file(file_path)
+        self.open_project_file(file_path, &|_| None)
     }
 
-    fn open_project_file(&mut self, file_path: PathBuf) -> Result<(), ToolError> {
-        let opened = OpenProject::open(file_path).map_err(|error| ToolError::new(error.details))?;
+    fn open_project_file(
+        &mut self,
+        file_path: PathBuf,
+        _: &PictureDescriber<'_>,
+    ) -> Result<(), ToolError> {
+        // The project becomes the user's, in the window, which shows and exports all
+        // its media whatever folders Claude may use: it is corrected with all of them
+        // too, or the user's blurs would be left behind.
+        let opened = OpenProject::open(file_path, &|media_path| {
+            self.backend.describe_video_stream(media_path).ok()
+        })
+        .map_err(|error| ToolError::new(error.details))?;
         if let Some(previous) = self.slot.as_mut() {
             previous.save();
         }
@@ -265,7 +280,7 @@ impl ProjectHost for SnapshotHost {
         Err(read_only())
     }
 
-    fn open_project_file(&mut self, _: PathBuf) -> Result<(), ToolError> {
+    fn open_project_file(&mut self, _: PathBuf, _: &PictureDescriber<'_>) -> Result<(), ToolError> {
         Err(read_only())
     }
 }

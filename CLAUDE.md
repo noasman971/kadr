@@ -57,7 +57,7 @@ It is the source of truth for scope, phases and rules.
 - Architecture decisions are recorded in [docs/decisions/](docs/decisions/). While
   phases run in parallel, record numbers are reserved to avoid clashes: phase 4 uses
   0007–0009, phase 5 0010–0019, phase 6 0020–0029, phase 7 0030–0039, phase 9
-  0040–0049, phase 8 0050–0059.
+  0040–0049, phase 8 0050–0059, phase 10 0060–0069, fixes outside a phase 0070–0079.
 
 ## Commands
 
@@ -203,6 +203,20 @@ Details: [docs/architecture.md](docs/architecture.md).
 - Clippy's `allow-unwrap-in-tests` only covers `#[test]` functions: integration test
   files with helper functions carry `#![allow(clippy::unwrap_used, clippy::expect_used)]`
   with a comment explaining why.
+- **CI's FFmpeg is a dated BtbN build** (`FFMPEG_BUILDS_URL` in `ci.yml`): their
+  `latest` dropped 9.0 for 9.1 on 2026-11-30 and every pull request failed at
+  "Install FFmpeg". Use the last build of a month (kept two years; 2026-10-31 goes
+  away around October 2028) and change both variables together.
+- **Phone videos** store lying pictures and a rotation (display matrix). The media
+  backend applies it right after decoding (decision record 0070): every picture,
+  size, crop and blur region above `kadr-media` is upright. Never use
+  `decoder.width()` / `height()` as a picture size without `picture_orientation_of`.
+  Open projects for an interface with `open_project_file`, not `load_project_file`,
+  and open pictures that a project's crops or blurs apply to with
+  `open_video_source_as_described`: an old project that could not be corrected gets
+  its pictures lying, or its blurs would leave the faces they hide. Test with a
+  rotated file: `phone_rotation.rs` (kadr-media, kadr-engine) writes the rotation
+  into an MP4 header.
 - **Disk:** each session's build folder (`C:/Users/noasman/kadr-build/<session>`)
   grows to 25–35 GB. Seven of them filled the desktop PC's 1 TB disk on 2026-11-27
   (link errors, then "no space left"). Delete the build folder of a finished

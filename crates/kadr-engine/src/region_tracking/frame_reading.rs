@@ -23,7 +23,8 @@ impl FrameReader {
         shrink_factor: usize,
     ) -> Result<Self, RegionTrackingError> {
         Ok(Self {
-            source: backend.open_video_source(&request.video_path)?,
+            source: backend
+                .open_video_source_as_described(&request.video_path, Some(request.picture_size))?,
             frame_rate: request.frame_rate,
             shrink_factor,
         })

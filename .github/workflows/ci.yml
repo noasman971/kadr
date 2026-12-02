@@ -16,8 +16,11 @@ env:
   # Any warning (compiler, clippy or rustdoc) fails the build.
   RUSTFLAGS: -D warnings
   RUSTDOCFLAGS: -D warnings
-  # Shared FFmpeg builds (headers + libraries) used on Windows and Linux.
-  FFMPEG_BUILDS_URL: https://github.com/BtbN/FFmpeg-Builds/releases/download/latest
+  # Shared FFmpeg builds (headers + libraries) used on Windows and Linux. A dated
+  # build, not "latest", which drops a version when the next one comes out. BtbN
+  # keeps the last build of each month for two years.
+  FFMPEG_BUILDS_URL: https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-10-31-12-59
+  FFMPEG_BUILD: n9.0.2-39-g7adfbe40dc
 
 jobs:
   format:
@@ -46,7 +49,7 @@ jobs:
         shell: pwsh
         run: |
           $archive = "$env:RUNNER_TEMP\ffmpeg.zip"
-          Invoke-WebRequest "$env:FFMPEG_BUILDS_URL/ffmpeg-n9.0-latest-win64-gpl-shared-9.0.zip" -OutFile $archive
+          Invoke-WebRequest "$env:FFMPEG_BUILDS_URL/ffmpeg-$env:FFMPEG_BUILD-win64-gpl-shared-9.0.zip" -OutFile $archive
           Expand-Archive $archive -DestinationPath "$env:RUNNER_TEMP\ffmpeg"
           $ffmpegDirectory = (Get-ChildItem "$env:RUNNER_TEMP\ffmpeg" -Directory | Select-Object -First 1).FullName
           "FFMPEG_DIR=$ffmpegDirectory" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
@@ -59,7 +62,7 @@ jobs:
       - name: Install FFmpeg (Linux)
         if: runner.os == 'Linux'
         run: |
-          curl --fail --location --silent --show-error "$FFMPEG_BUILDS_URL/ffmpeg-n9.0-latest-linux64-gpl-shared-9.0.tar.xz" --output "$RUNNER_TEMP/ffmpeg.tar.xz"
+          curl --fail --location --silent --show-error "$FFMPEG_BUILDS_URL/ffmpeg-$FFMPEG_BUILD-linux64-gpl-shared-9.0.tar.xz" --output "$RUNNER_TEMP/ffmpeg.tar.xz"
           mkdir -p "$RUNNER_TEMP/ffmpeg"
           tar --extract --file "$RUNNER_TEMP/ffmpeg.tar.xz" --directory "$RUNNER_TEMP/ffmpeg" --strip-components 1
           echo "FFMPEG_DIR=$RUNNER_TEMP/ffmpeg" >> "$GITHUB_ENV"

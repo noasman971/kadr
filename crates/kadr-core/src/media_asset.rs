@@ -32,6 +32,13 @@ pub struct PictureSize {
     pub height_in_pixels: u32,
 }
 
+impl PictureSize {
+    /// Whether the picture is wider than high.
+    pub const fn is_landscape(self) -> bool {
+        self.width_in_pixels > self.height_in_pixels
+    }
+}
+
 /// Format of the sound of a video or audio file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct AudioFormat {
@@ -55,7 +62,9 @@ pub struct MediaAssetDescription {
     pub kind: MediaKind,
     /// How long the file lasts. `None` for still images.
     pub duration: Option<TimeSpan>,
-    /// Picture size. `None` for audio files.
+    /// Size of the upright picture, as it is shown: a phone video filmed
+    /// vertically is 1080 × 1920 even if its file stores 1920 × 1080 pictures and
+    /// a rotation. `None` for audio files.
     pub picture_size: Option<PictureSize>,
     /// Frame rate. `None` for audio files and images.
     pub frame_rate: Option<FrameRate>,
