@@ -78,6 +78,16 @@ def step_between(previous, current):
     return turn, current[1] - turn * previous[1]
 
 
+def read_rows(csv_path):
+    """The example's rows. Windows PowerShell 5 writes a redirected output in
+    UTF-16, PowerShell 7 and other shells in UTF-8."""
+    with open(csv_path, "rb") as csv_file:
+        start = csv_file.read(2)
+    encoding = "utf-16" if start in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig"
+    with open(csv_path, encoding=encoding) as csv_file:
+        return list(csv.DictReader(csv_file))
+
+
 def percentile(values, fraction):
     ordered = sorted(values)
     return ordered[min(len(ordered) - 1, int(fraction * len(ordered)))]
@@ -138,8 +148,7 @@ def frame_ranges(frame_indices):
 
 
 def main(csv_path):
-    with open(csv_path, encoding="utf-8-sig") as csv_file:
-        rows = list(csv.DictReader(csv_file))
+    rows = read_rows(csv_path)
     frame_count = len(rows)
     measured = [measured_pose(row) for row in rows]
     truth = [true_pose(index) for index in range(frame_count)]
@@ -215,8 +224,7 @@ STEADIED_SHAKE_LIMIT_IN_PIXELS = 0.6
 def check_steadied_export(csv_path):
     """Check 9: the shake measured in a steadied export, high-passed like the
     shake left of check 4, at the centre and the corners, shot by shot."""
-    with open(csv_path, encoding="utf-8-sig") as csv_file:
-        rows = list(csv.DictReader(csv_file))
+    rows = read_rows(csv_path)
     runs, start = [], 0
     for index in range(1, len(rows) + 1):
         if index == len(rows) or rows[index]["motion_was_measured"] != "1":
