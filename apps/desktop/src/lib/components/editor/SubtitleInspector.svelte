@@ -23,7 +23,7 @@
   import Button from "../../ui/Button.svelte";
   import Icon from "../../ui/Icon.svelte";
   import NumberField from "../../ui/NumberField.svelte";
-  import { subtitleFileNameFor, withHexAlpha } from "../../subtitles/subtitleSettings";
+  import { pickedColorChange, subtitleFileNameFor, type SubtitleColorPart } from "../../subtitles/subtitleSettings";
 
   interface Props {
     clip: ClipView;
@@ -156,6 +156,18 @@
     }
   }
 
+  /**
+   * Sets a colour picked for the words or the backdrop, with the opacity the
+   * track has now: never from `style`, which reads `clip` and can already be
+   * another track's while the inspector closes (the picker reports then).
+   */
+  function setPickedColor(part: SubtitleColorPart, pickedColor: string): void {
+    const changes = pickedColorChange(currentTrack()?.subtitleStyle, part, pickedColor);
+    if (changes) {
+      void editor.edit({ type: "setSubtitleStyle", trackId, changes });
+    }
+  }
+
   async function exportTrack(): Promise<void> {
     const current = currentTrack();
     if (!current) {
@@ -229,7 +241,7 @@
       <input
         type="color"
         value={style.textColor.slice(0, 7)}
-        onchange={(event) => setStyle({ textColor: withHexAlpha(event.currentTarget.value, style.textColor) })}
+        onchange={(event) => setPickedColor("textColor", event.currentTarget.value)}
       />
     </label>
     <div class="row">
@@ -249,7 +261,7 @@
         <input
           type="color"
           value={backdropColor.slice(0, 7)}
-          onchange={(event) => setStyle({ backdropColor: withHexAlpha(event.currentTarget.value, backdropColor) })}
+          onchange={(event) => setPickedColor("backdropColor", event.currentTarget.value)}
         />
       </label>
     {/if}
