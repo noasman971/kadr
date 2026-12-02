@@ -83,8 +83,10 @@ pub(crate) struct AnalysedStabilization {
     pub(crate) project_file: PathBuf,
     /// The clip analysed.
     pub(crate) clip_id: ClipId,
-    /// The smoothing to give a new stabilisation (an existing one keeps its own).
-    pub(crate) smoothing_in_seconds: f32,
+    /// The smoothing Claude asked for. Without one, the clip's stabilisation
+    /// keeps the smoothing it has when the analysis ends (a change made while it
+    /// ran included), and a new one gets the default.
+    pub(crate) requested_smoothing_in_seconds: Option<f32>,
     /// The measured camera path.
     pub(crate) report: Arc<CameraPathReport>,
     /// How long the analysis took.
@@ -95,7 +97,7 @@ pub(crate) struct AnalysedStabilization {
 struct StabilizationTask {
     project_file: PathBuf,
     clip_id: ClipId,
-    smoothing_in_seconds: f32,
+    requested_smoothing_in_seconds: Option<f32>,
     started_at: Instant,
     state: Arc<Mutex<StabilizationTaskState>>,
     cancellation: TrackingCancellation,
@@ -140,7 +142,7 @@ impl StabilizationTasks {
         &mut self,
         clip_id: ClipId,
         project_file: PathBuf,
-        smoothing_in_seconds: f32,
+        requested_smoothing_in_seconds: Option<f32>,
         request: StabilizationRequest,
         backend: Arc<dyn MediaBackend>,
     ) -> Result<String, ToolError> {
@@ -176,7 +178,7 @@ impl StabilizationTasks {
             StabilizationTask {
                 project_file,
                 clip_id,
-                smoothing_in_seconds,
+                requested_smoothing_in_seconds,
                 started_at,
                 state,
                 cancellation,
@@ -233,7 +235,7 @@ impl StabilizationTasks {
                         task_id: task_identifier(*task_number),
                         project_file: task.project_file.clone(),
                         clip_id: task.clip_id,
-                        smoothing_in_seconds: task.smoothing_in_seconds,
+                        requested_smoothing_in_seconds: task.requested_smoothing_in_seconds,
                         report,
                         duration,
                     })

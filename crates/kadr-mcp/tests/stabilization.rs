@@ -259,6 +259,53 @@ async fn mistakes_are_explained_before_anything_runs() {
     assert!(error.contains("already stabilised"), "{error}");
 }
 
+/// A smoothing chosen while the clip is being analysed again stays once the
+/// new analysis is added: it is not put back to the one the clip had when the
+/// analysis started.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_smoothing_changed_during_a_new_analysis_is_kept() {
+    let server = TestServer::start().await;
+    let clip_id = project_with_shaky_video(&server, 600).await;
+    let started = server
+        .call_ok("stabilize_clip", json!({ "clip_id": clip_id }))
+        .await;
+    let status = wait_for_analysis(&server, &stabilization_task_id_in(&started)).await;
+    assert_eq!(status["state"], "finished", "{status}");
+
+    let started_again = server
+        .call_ok(
+            "stabilize_clip",
+            json!({ "clip_id": clip_id, "analyse_again": true }),
+        )
+        .await;
+    let task_id = stabilization_task_id_in(&started_again);
+    assert_eq!(task_id, "stabilize-2");
+    let changed = server
+        .call_ok(
+            "stabilize_clip",
+            json!({ "clip_id": clip_id, "smoothing_in_seconds": 2.0 }),
+        )
+        .await;
+    assert_eq!(json_details(&changed)["smoothing_in_seconds"], 2.0);
+    // The change was made while the new analysis ran.
+    let running = json_details(
+        &server
+            .call_ok("get_stabilization_status", json!({ "task_id": task_id }))
+            .await,
+    );
+    assert_eq!(running["state"], "running", "{running}");
+
+    let status = wait_for_analysis(&server, &task_id).await;
+    assert_eq!(status["state"], "finished", "{status}");
+    assert_eq!(status["stabilization"]["smoothing_in_seconds"], 2.0);
+    let by_clip = json_details(
+        &server
+            .call_ok("get_stabilization_status", json!({ "clip_id": clip_id }))
+            .await,
+    );
+    assert_eq!(by_clip["smoothing_in_seconds"], 2.0);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_cancelled_analysis_adds_nothing() {
     let server = TestServer::start().await;

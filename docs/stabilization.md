@@ -95,6 +95,15 @@ a subject holding most of the frame's textured points becomes the reference.
   is corrected only partly: the largest fraction of it that keeps the edges hidden.
 - **Proxies.** The shift is scaled by the decoded picture's width over the analysed
   one, so a proxy is steadied like the original.
+- **Phone videos.** The path is measured on upright pictures (decision record 0070).
+  A project saved before Kadr turned phone videos upright, and stabilised before it
+  could be corrected (its video unreadable when it was opened), holds a path measured
+  on lying pictures. Opening it with its video turns the path with the picture
+  (`PictureOrientation::upright_stabilization`): shifts turned like the picture,
+  turns reversed by a mirror. The enlargement stays: it is the same for a picture and
+  its motion turned together.
+- **Changing the smoothing during an analysis.** A new analysis of a stabilised clip
+  keeps the smoothing the clip has when it ends, unless Claude asked for one.
 
 ## Which frame is drawn
 

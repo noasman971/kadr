@@ -136,15 +136,8 @@ fn stabilize_clip(
                 ))),
             }
         }
-        (existing, _) => {
-            let smoothing_in_seconds = parameters.smoothing_in_seconds.unwrap_or_else(|| {
-                existing.map_or(
-                    Stabilization::DEFAULT_SMOOTHING_IN_SECONDS,
-                    |(_, current, _)| current.smoothing_in_seconds,
-                )
-            });
-            start_analysis(toolbox, clip_id, smoothing_in_seconds)
-        }
+        // The smoothing is settled when the analysis ends: it may change meanwhile.
+        _ => start_analysis(toolbox, clip_id, parameters.smoothing_in_seconds),
     }
 }
 
@@ -221,7 +214,7 @@ struct SmoothingChangeView {
 fn start_analysis(
     toolbox: &mut ToolCall<'_>,
     clip_id: ClipId,
-    smoothing_in_seconds: f32,
+    requested_smoothing_in_seconds: Option<f32>,
 ) -> Result<ToolOutput, ToolError> {
     let project = toolbox.require_project()?;
     let request = StabilizationRequest::for_clip(project, clip_id)
@@ -233,7 +226,7 @@ fn start_analysis(
     let task_id = toolbox.stabilization_tasks_mut().start(
         clip_id,
         project_file,
-        smoothing_in_seconds,
+        requested_smoothing_in_seconds,
         request,
         backend,
     )?;
@@ -645,11 +638,16 @@ fn add_analysed_stabilization(
     }
     let clip_id = analysed.clip_id;
     let (_, clip) = toolbox.require_project()?.require_clip(clip_id)?;
-    let existing_effect_id = stabilization_of(clip).map(|(effect_id, _)| effect_id);
-    // The smoothing asked for, or the one the clip had when the analysis started.
-    let stabilization = analysed
-        .report
-        .stabilization_with(analysed.smoothing_in_seconds);
+    let existing = stabilization_of(clip)
+        .map(|(effect_id, current)| (effect_id, current.smoothing_in_seconds));
+    let existing_effect_id = existing.map(|(effect_id, _)| effect_id);
+    // The smoothing asked for, or the one the clip has now: the user or Claude
+    // may have changed it while the analysis ran.
+    let smoothing_in_seconds = analysed
+        .requested_smoothing_in_seconds
+        .or(existing.map(|(_, smoothing_in_seconds)| smoothing_in_seconds))
+        .unwrap_or(Stabilization::DEFAULT_SMOOTHING_IN_SECONDS);
+    let stabilization = analysed.report.stabilization_with(smoothing_in_seconds);
     match existing_effect_id {
         Some(effect_id) => {
             let kind = EffectKind::Stabilization(stabilization.clone());
