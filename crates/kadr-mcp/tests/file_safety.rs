@@ -206,7 +206,15 @@ async fn opening_an_old_project_only_reads_media_inside_the_allowed_folders() {
     let secret_video = server.outside_folder.path().join("phone.mp4");
     fs::copy(&video, &secret_video).unwrap();
     let as_json = |path: &std::path::Path| json!(path.display().to_string()).to_string();
-    assert!(saved_project.contains(&as_json(&video)));
+    // The path as the project stores it: canonical, which may differ from the one
+    // given (`/private/var` on macOS, long names for short ones on Windows).
+    let stored: serde_json::Value = serde_json::from_str(&saved_project).unwrap();
+    let stored_path = stored["project"]["media_assets"][0]["file_path"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let stored_path_json = json!(stored_path).to_string();
+    assert!(saved_project.contains(&stored_path_json));
 
     for (file_name, media_path, expected_size) in [
         ("inside.kadr", &video, (240, 320)),
@@ -215,7 +223,7 @@ async fn opening_an_old_project_only_reads_media_inside_the_allowed_folders() {
         let project = server.allowed_path(file_name);
         fs::write(
             &project,
-            saved_project.replace(&as_json(&video), &as_json(media_path)),
+            saved_project.replace(&stored_path_json, &as_json(media_path)),
         )
         .unwrap();
         server
