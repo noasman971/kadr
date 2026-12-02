@@ -43,7 +43,10 @@ class BlurTool {
   /** The box, in the source video's pixels, over the frame under the playhead. */
   region = $state<SourceRegion | null>(null);
   shape = $state<BlurShapeChoice>("ellipse");
-  /** Where the clip's picture is under the playhead (fetched by the preview). */
+  /**
+   * Where the picture of the clip whose boxes the preview shows is, under the
+   * playhead (fetched by the preview): the tool's clip while the tool is on.
+   */
   overlay = $state<ClipOverlay | null>(null);
   progress = $state<TrackingProgressView>({ analysedFrameCount: 0, totalFrameCount: 0, elapsedSeconds: 0 });
 
@@ -96,7 +99,13 @@ class BlurTool {
     this.correctedEffectId = null;
     editor.selectedClipIds = [clip.id];
     this.region = null;
-    this.overlay = null;
+    // The preview fetches the overlay when the clip it shows boxes for changes.
+    // Starting on the selected clip whose blurs it already shows changes
+    // nothing there, so that clip's overlay is kept: dropping it would leave
+    // every box "too small" until the playhead moves.
+    if (this.overlay?.clipId !== clip.id) {
+      this.overlay = null;
+    }
     this.phase = "drawing";
   }
 

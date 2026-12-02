@@ -67,7 +67,9 @@
   });
 
   // The overlay of that clip under the playhead, fetched when anything changes.
-  // Not while playing: the boxes would lag behind the picture.
+  // Not while playing: the boxes would lag behind the picture. The tool gets it
+  // too, whatever its phase: starting it on the clip shown here changes nothing
+  // this effect reads, so it keeps the overlay it already has (`blurTool.start`).
   $effect(() => {
     const clipId = overlayClipId;
     const timeTicks = editor.playheadTicks;
@@ -83,9 +85,7 @@
       .then((fetched) => {
         if (isCurrent && revision === view.revision) {
           overlay = fetched;
-          if (blurTool.clipId === clipId) {
-            blurTool.overlay = fetched;
-          }
+          blurTool.overlay = fetched;
         }
       })
       .catch(() => {
