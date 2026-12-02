@@ -10,6 +10,7 @@
 //! kadr-cli render edit.kadr edit.mp4
 //! kadr-cli blur interview.mp4 --at 2.5 --rect 420,180,160,200 -o blurred.mp4 --debug
 //! kadr-cli remove-silences interview.mp4 -o shorter.mp4 --threshold -45
+//! kadr-cli stabilize shaky.mp4 -o steady.mp4 --smoothing 0.5
 //! ```
 
 mod arguments;
@@ -17,6 +18,7 @@ mod blur;
 mod finishing_touches;
 mod reports;
 mod silences;
+mod stabilize;
 
 use std::error::Error;
 use std::path::Path;
@@ -134,6 +136,26 @@ fn run(command: Command) -> Result<(), Box<dyn Error>> {
                 output,
                 style,
                 write_debug_video: debug,
+                project_output: save_project,
+                software_encoder,
+                fast,
+                cpu,
+            },
+        ),
+        Command::Stabilize {
+            video,
+            output,
+            smoothing_in_seconds,
+            save_project,
+            software_encoder,
+            fast,
+            cpu,
+        } => stabilize::stabilize(
+            &backend,
+            &stabilize::StabilizationCommand {
+                video,
+                output,
+                smoothing_in_seconds,
                 project_output: save_project,
                 software_encoder,
                 fast,

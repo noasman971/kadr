@@ -159,7 +159,8 @@ pub fn blur(backend: &FfmpegBackend, command: &BlurCommand) -> Result<(), Box<dy
         println!("Saved {}", project_path.display());
     }
 
-    let (video_encoder_preference, encoding_speed) = encoding_choices(command);
+    let (video_encoder_preference, encoding_speed) =
+        encoding_choices(command.software_encoder, command.fast);
     let export_request = ExportRequest {
         output_path: command.output.clone(),
         video_encoder_preference,
@@ -242,7 +243,7 @@ fn refuse_outputs_replacing_the_video(command: &BlurCommand) -> Result<(), Box<d
 
 /// Encoders need even sizes: an odd last column or row is cropped, so that the
 /// rest of the picture is not resampled to fit the even canvas.
-fn crop_odd_edges(
+pub(crate) fn crop_odd_edges(
     session: &mut EditSession,
     clip_id: ClipId,
     picture_size: PictureSize,
@@ -278,14 +279,18 @@ fn blur_style_for(style: HidingStyle) -> BlurStyle {
     }
 }
 
-fn encoding_choices(command: &BlurCommand) -> (VideoEncoderPreference, EncodingSpeed) {
+/// The encoder and the speed asked for by `--software-encoder` and `--fast`.
+pub(crate) fn encoding_choices(
+    software_encoder: bool,
+    fast: bool,
+) -> (VideoEncoderPreference, EncodingSpeed) {
     (
-        if command.software_encoder {
+        if software_encoder {
             VideoEncoderPreference::SoftwareOnly
         } else {
             VideoEncoderPreference::HardwareFirst
         },
-        if command.fast {
+        if fast {
             EncodingSpeed::Fast
         } else {
             EncodingSpeed::Balanced
