@@ -1,6 +1,8 @@
-//! Where the app listens: a name only the current user's programs use.
+//! Where the app listens (a name only the current user's programs use), and
+//! where the secret it proves itself with lives (decision record 0071).
 
-use std::path::PathBuf;
+use std::io;
+use std::path::{Path, PathBuf};
 
 /// Where the open app listens for `kadr-mcp`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -11,9 +13,27 @@ pub enum LinkAddress {
     UnixSocket(PathBuf),
 }
 
+/// Where the app listens, and the file holding the secret it proves itself
+/// with: `kadr-mcp` sends nothing to a program that cannot prove it knows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkEndpoint {
+    /// Where the app listens.
+    pub address: LinkAddress,
+    /// The file holding the link's key ([`link_key_file`]). The app creates it
+    /// if needed; `kadr-mcp` only reads it.
+    pub key_file: PathBuf,
+}
+
 /// The variable naming another address, for tests and for running two apps side
 /// by side while developing: a pipe name on Windows, a socket path elsewhere.
 pub const ADDRESS_OVERRIDE_VARIABLE: &str = "KADR_APP_LINK_ADDRESS";
+
+/// The folder of the desktop app's own data on this computer: the app's
+/// identifier, as its local data folder is named.
+const APP_DATA_FOLDER_NAME: &str = "org.kadr.desktop";
+
+/// The name of the file holding the link's key.
+const KEY_FILE_NAME: &str = "claude-link.key";
 
 /// The address of the current user's app.
 pub fn link_address() -> LinkAddress {
@@ -23,6 +43,39 @@ pub fn link_address() -> LinkAddress {
         return address_from_text(address.trim());
     }
     default_address(&user_name())
+}
+
+/// The file holding the key the current user's app proves itself with: in
+/// the app's folder of the user's local application data (on Windows
+/// `%LOCALAPPDATA%\org.kadr.desktop\claude-link.key`), which other users
+/// cannot read.
+///
+/// # Errors
+///
+/// When the user's data folder is unknown (no `LOCALAPPDATA`, `XDG_DATA_HOME`
+/// or home folder).
+pub fn link_key_file() -> io::Result<PathBuf> {
+    local_data_folder()
+        .map(|folder| folder.join(APP_DATA_FOLDER_NAME).join(KEY_FILE_NAME))
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                "the user's application data folder is unknown, so the Kadr app's link key \
+                 has no place",
+            )
+        })
+}
+
+/// The address and key file of the current user's app.
+///
+/// # Errors
+///
+/// When the key file has no place ([`link_key_file`]).
+pub fn link_endpoint() -> io::Result<LinkEndpoint> {
+    Ok(LinkEndpoint {
+        address: link_address(),
+        key_file: link_key_file()?,
+    })
 }
 
 fn address_from_text(address: &str) -> LinkAddress {
@@ -66,6 +119,30 @@ fn user_name() -> String {
         .unwrap_or_else(|| "user".to_string())
 }
 
+/// The user's folder for application data kept on this computer, where the
+/// desktop app keeps its own (`%LOCALAPPDATA%` on Windows,
+/// `~/Library/Application Support` on macOS, `$XDG_DATA_HOME` or
+/// `~/.local/share` elsewhere).
+fn local_data_folder() -> Option<PathBuf> {
+    let home_folder = || std::env::home_dir().filter(|home| home.is_absolute());
+    if cfg!(windows) {
+        absolute_folder_in("LOCALAPPDATA")
+            .or_else(|| home_folder().map(|home| home.join("AppData").join("Local")))
+    } else if cfg!(target_os = "macos") {
+        home_folder().map(|home| home.join("Library").join("Application Support"))
+    } else {
+        absolute_folder_in("XDG_DATA_HOME")
+            .or_else(|| home_folder().map(|home| home.join(".local").join("share")))
+    }
+}
+
+/// The folder named by the environment variable `variable`, if it is a full path.
+fn absolute_folder_in(variable: &str) -> Option<PathBuf> {
+    std::env::var_os(variable)
+        .map(PathBuf::from)
+        .filter(|folder| Path::is_absolute(folder))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -82,5 +159,16 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn the_key_lives_in_the_apps_own_data_folder() {
+        let key_file = link_key_file().unwrap();
+        assert!(key_file.is_absolute(), "{}", key_file.display());
+        assert!(
+            key_file.ends_with(Path::new(APP_DATA_FOLDER_NAME).join(KEY_FILE_NAME)),
+            "{}",
+            key_file.display()
+        );
     }
 }
