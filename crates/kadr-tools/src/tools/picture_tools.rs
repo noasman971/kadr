@@ -181,7 +181,7 @@ fn media_frame(
         )));
     }
     ensure_media_readable(toolbox, media_asset)?;
-    let picture = media_pictures_at(toolbox.backend(), &description.file_path, &[time])?
+    let picture = media_pictures_at(toolbox.backend(), description, &[time])?
         .into_iter()
         .next()
         .ok_or_else(no_picture)?;
@@ -447,7 +447,7 @@ fn media_thumbnails(
     };
     ensure_media_readable(toolbox, media_asset)?;
     let times = evenly_spaced_times(Timestamp::ZERO, duration, count);
-    let pictures = media_pictures_at(toolbox.backend(), &description.file_path, &times)?;
+    let pictures = media_pictures_at(toolbox.backend(), description, &times)?;
     Ok((
         pictures,
         times,

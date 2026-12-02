@@ -15,15 +15,13 @@
 //! Every picture is returned as 8-bit RGBA at its full size; scaling it down for
 //! display is left to the caller.
 
-use std::path::Path;
-
 use image::imageops::{self, FilterType};
 use image::{Rgba, RgbaImage};
 use kadr_core::clip::{ClipContent, TextAlignment, TextStyle};
 use kadr_core::color::Color;
 use kadr_core::error::EditError;
 use kadr_core::ids::{ClipId, MediaAssetId};
-use kadr_core::media_asset::MediaKind;
+use kadr_core::media_asset::{MediaAssetDescription, MediaKind};
 use kadr_core::project::Project;
 use kadr_core::subtitle::SubtitleStyle;
 use kadr_core::time::Timestamp;
@@ -92,18 +90,19 @@ impl From<ExportError> for StillFrameError {
 }
 
 /// The pictures a video or image file shows at each of `source_times`
-/// (measured from the start of the file). An image shows the same picture at
-/// every time.
+/// (measured from the start of the file), as `description` describes them. An image
+/// shows the same picture at every time.
 ///
 /// # Errors
 ///
 /// Fails when the file cannot be opened or decoded.
 pub fn media_pictures_at(
     backend: &dyn MediaBackend,
-    file_path: &Path,
+    description: &MediaAssetDescription,
     source_times: &[Timestamp],
 ) -> Result<Vec<RgbaImage>, StillFrameError> {
-    let mut source = backend.open_video_source(file_path)?;
+    let mut source =
+        backend.open_video_source_as_described(&description.file_path, description.picture_size)?;
     let mut pictures = Vec::with_capacity(source_times.len());
     for &source_time in source_times {
         pictures.push(source.frame_at(source_time)?.to_rgba().into_owned());
@@ -191,7 +190,10 @@ pub fn clip_pictures_at(
         return Err(StillFrameError::ClipHasNoPicture { clip_id });
     }
     let is_still_image = media_asset.description.kind == MediaKind::Image;
-    let mut source = backend.open_video_source(&media_asset.description.file_path)?;
+    let mut source = backend.open_video_source_as_described(
+        &media_asset.description.file_path,
+        media_asset.description.picture_size,
+    )?;
     let mut pictures = Vec::with_capacity(timeline_times.len());
     for &timeline_time in timeline_times {
         let source_time = match (is_still_image, clip.source_time_at(timeline_time)) {

@@ -33,7 +33,7 @@ use kadr_core::text_animation::TextAnimation;
 use kadr_core::time::TimeSpan;
 use kadr_core::transition::Transition;
 use kadr_engine::color_grading::{ColorTableSummary, load_color_lookup_table};
-use kadr_engine::project_files::{load_project_file, save_project_file};
+use kadr_engine::project_files::{open_project_file, save_project_file};
 use kadr_engine::quick_assembly::assemble_project_from_files;
 use kadr_engine::silence_analysis::SilenceDetectionSettings;
 use kadr_engine::silence_removal::SilenceRemovalSettings;
@@ -280,7 +280,9 @@ fn render(
     output_path: &Path,
     options: RenderOptions,
 ) -> Result<(), Box<dyn Error>> {
-    let project = load_project_file(project_path)?;
+    let project = open_project_file(project_path, &|media_path| {
+        backend.describe_video_stream(media_path).ok()
+    })?;
     let cancellation = ExportCancellation::new();
     let cancellation_for_ctrl_c = cancellation.clone();
     // Ctrl+C stops the export cleanly instead of leaving a half-written file.

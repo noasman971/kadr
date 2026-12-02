@@ -74,7 +74,9 @@ pub async fn open_project(
     state: State<'_, AppState>,
     file_path: String,
 ) -> CommandResult<ProjectView> {
-    let open_project = OpenProject::open(PathBuf::from(file_path))?;
+    let open_project = OpenProject::open(PathBuf::from(file_path), &|media_path| {
+        state.backend.describe_video_stream(media_path).ok()
+    })?;
     Ok(make_current(&state, open_project, None))
 }
 

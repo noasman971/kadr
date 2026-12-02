@@ -246,7 +246,15 @@ fn open_project(
     let file_path = toolbox
         .allowed_folders()
         .check_existing_file(&parameters.file_path)?;
-    toolbox.host_mut().open_project_file(file_path)?;
+    // Files outside the allowed folders are not read, not even to describe them.
+    let backend = toolbox.shared_backend();
+    let allowed_folders = toolbox.allowed_folders().clone();
+    toolbox
+        .host_mut()
+        .open_project_file(file_path, &|media_path| {
+            let media_path = allowed_folders.check_existing_file(media_path).ok()?;
+            backend.describe_video_stream(&media_path).ok()
+        })?;
     let unreadable_media = media_outside_allowed_folders(toolbox, toolbox.require_project()?);
     let unreadable_luts = color_luts_outside_allowed_folders(toolbox, toolbox.require_project()?);
     let mut output = get_project_info(toolbox, NoParameters {})?;

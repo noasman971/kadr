@@ -89,6 +89,10 @@ with the export's own code and only shrinks the result to the panel's size (see
 [desktop-app.md](desktop-app.md)). A large canvas is composed at a half or a quarter
 of its size when that still covers the panel.
 
+Pictures are **upright** above the media backend: the rotation a phone writes in its
+videos is applied as they are decoded (decision record 0070), so sizes, crops and blur
+regions never need to know about it.
+
 Heavy videos get a *proxy* (`kadr_engine::proxies`, decision record 0055): a 1080p
 copy that is quick to decode and to jump in, made in the background by
 `MediaBackend::make_video_proxy` into a cache outside every project. Only the
