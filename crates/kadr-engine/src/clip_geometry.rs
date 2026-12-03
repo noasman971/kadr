@@ -11,7 +11,9 @@
 //! touching it (its "handles", decision record 0050): [`clip_source_time_shown_at`]
 //! and [`timeline_range_showing_source`] turn timeline moments into moments of
 //! its video and back, handles included, so a blur can be checked and corrected
-//! there too.
+//! there too. Where a handle goes past the end of the file, the renderer holds
+//! its last frame (and its first frame before its beginning): the mapping holds
+//! it too.
 //!
 //! A stabilised clip's picture moves inside its layer: the mapping includes the
 //! correction of the frame shown, so boxes follow the steadied picture, and the
@@ -22,10 +24,11 @@ use kadr_core::error::EditError;
 use kadr_core::ids::ClipId;
 use kadr_core::media_asset::PictureSize;
 use kadr_core::project::Project;
-use kadr_core::time::{TimeSpan, Timestamp};
+use kadr_core::time::{FrameRate, TimeSpan, Timestamp};
 use kadr_core::timeline::Track;
 
 use crate::export::clip_layers::{plan_clip_layer, plan_track_layers, timeline_range_showing};
+use crate::export::frame_composer::held_inside_file;
 use crate::region_tracking::source_range_shown;
 use crate::stabilization::{applied_stabilization_of, stabilization_correction_at};
 
@@ -109,6 +112,8 @@ struct MediaClipOnTrack<'project> {
     segment: &'project MediaSegment,
     /// How long the file lasts, when known.
     file_duration: Option<TimeSpan>,
+    /// The file's frame rate, when known (not for a still image).
+    frame_rate: Option<FrameRate>,
 }
 
 impl<'project> MediaClipOnTrack<'project> {
@@ -118,20 +123,52 @@ impl<'project> MediaClipOnTrack<'project> {
         let ClipContent::Media(segment) = &clip.content else {
             return Ok(None);
         };
-        let file_duration = project
+        let description = project
             .media_asset(segment.media_asset_id)
-            .and_then(|asset| asset.description.duration);
+            .map(|asset| &asset.description);
         Ok(Some(Self {
             track,
             clip,
             segment,
-            file_duration,
+            file_duration: description.and_then(|description| description.duration),
+            frame_rate: description.and_then(|description| description.frame_rate),
         }))
     }
 
     /// The part of the file drawn for the clip, handles included.
     fn source_range_shown(&self) -> (Timestamp, Timestamp) {
         source_range_shown(self.track, self.clip, self.segment, self.file_duration)
+    }
+
+    /// Where the file's last frame starts, when the handle after the clip
+    /// (ending at `shown_until`) goes past the end of the file: the renderer
+    /// holds that frame there until the handle ends.
+    fn held_last_frame_start(&self, shown_until: Timestamp) -> Option<Timestamp> {
+        let file_end = Timestamp::ZERO + self.file_duration?;
+        let continued_end = self.clip.source_time_continued_at(shown_until)?;
+        if continued_end <= file_end {
+            return None;
+        }
+        let last_moment = held_inside_file(continued_end, self.file_duration);
+        Some(self.frame_rate.map_or(last_moment, |frame_rate| {
+            frame_rate.frame_start_at_or_before(last_moment)
+        }))
+    }
+
+    /// Whether the handle before the clip (starting at `shown_from`) goes back
+    /// past the beginning of the file: the renderer then holds the file's first
+    /// frame from `shown_from` on (`Clip::source_time_continued_at` stops at
+    /// the beginning).
+    fn holds_first_frame_from(&self, shown_from: Timestamp) -> bool {
+        self.timeline_time_continued_showing(Timestamp::ZERO) > shown_from
+    }
+
+    /// Whether `source_time` is a moment of the file's first frame.
+    fn is_in_first_frame(&self, source_time: Timestamp) -> bool {
+        self.frame_rate
+            .map_or(source_time == Timestamp::ZERO, |frame_rate| {
+                frame_rate.frame_index_at(source_time) == 0
+            })
     }
 
     /// The timeline moment that shows `source_time` if the clip went on past
@@ -160,7 +197,9 @@ impl<'project> MediaClipOnTrack<'project> {
 
 /// The moment of clip `clip_id`'s file its picture shows at `timeline_time`:
 /// inside the clip, and in its handles, where the transition of the clip
-/// touching it shows it underneath, past its cut (as far as the file goes).
+/// touching it shows it underneath, past its cut. Past the end of the file,
+/// the moment of its last frame the renderer holds there (before its
+/// beginning, the first one).
 ///
 /// `None` when the track does not draw the clip's file then, or for a title or
 /// a subtitle.
@@ -187,6 +226,7 @@ pub fn clip_source_time_shown_at(
     Ok(shown
         .clip
         .source_time_continued_at(timeline_time)
+        .map(|source_time| held_inside_file(source_time, shown.file_duration))
         .filter(|source_time| source_start <= *source_time && *source_time < source_end))
 }
 
@@ -197,6 +237,11 @@ pub fn clip_source_time_shown_at(
 /// none of them, or for a title or a subtitle. A sped-up clip may show a very
 /// short range in less than a tick: it is then reported as an empty range at
 /// its moment, rather than as nothing.
+///
+/// Where a handle goes past the end of the file, the renderer holds the file's
+/// last frame until the handle ends: a range reaching that frame (ending after
+/// its start) goes on to the end of the handle. The same for the file's first
+/// frame, held from the start of a handle going back past its beginning.
 ///
 /// # Errors
 ///
@@ -222,8 +267,16 @@ pub fn timeline_range_showing_source(
             .timeline_time_continued_showing(source_time)
             .clamp(shown_from, shown_until)
     };
-    let start = to_timeline(first);
-    Ok(Some((start, to_timeline(end).max(start))))
+    let start = if shown.holds_first_frame_from(shown_from) && shown.is_in_first_frame(first) {
+        shown_from
+    } else {
+        to_timeline(first)
+    };
+    let timeline_end = match shown.held_last_frame_start(shown_until) {
+        Some(last_frame_start) if end > last_frame_start => shown_until,
+        _ => to_timeline(end),
+    };
+    Ok(Some((start, timeline_end.max(start))))
 }
 
 #[cfg(test)]

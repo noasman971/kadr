@@ -941,11 +941,15 @@ mod tests {
         assert_eq!(shown_at(first, 1_000), Some(milliseconds(3_000)));
         assert_eq!(shown_at(first, 2_250), Some(milliseconds(4_250)));
         assert_eq!(shown_at(first, 2_500), None);
-        // Under the second clip's exit, 1 s before its start; the fourth
-        // clip's entry would show it past the end of the file.
+        // Under the second clip's exit, 1 s before its start; under the fourth
+        // clip's entry, past the end of the file, its last frame is held.
         assert_eq!(shown_at(third, 3_500), Some(milliseconds(8_000)));
         assert_eq!(shown_at(third, 2_500), None);
-        assert_eq!(shown_at(third, 5_700), None);
+        let last_moment_of_the_file = milliseconds(10_000)
+            .checked_sub(TimeSpan::from_ticks(1))
+            .unwrap();
+        assert_eq!(shown_at(third, 5_700), Some(last_moment_of_the_file));
+        assert_eq!(shown_at(third, 6_500), None);
         // The second clip's own transitions show its neighbours, not itself.
         assert_eq!(shown_at(second, 1_900), None);
 
@@ -990,6 +994,102 @@ mod tests {
             clip_source_placement(&project, third, milliseconds(2_500))
                 .unwrap()
                 .is_none()
+        );
+    }
+
+    #[test]
+    fn the_files_first_and_last_frames_are_held_where_a_handle_goes_past_them() {
+        use kadr_core::commands::{ClipEdge, SetClipTransition};
+        use kadr_core::history::EditSession;
+        use kadr_core::transition::{Transition, TransitionStyle};
+
+        use crate::clip_geometry::{
+            clip_source_placement, clip_source_time_shown_at, timeline_range_showing_source,
+        };
+
+        let (project, [_, _, third, fourth]) = clips_with_transitions();
+        // The third clip (8.5–10 s of the file, at 4–5.5 s) also fades out
+        // over 0.5 s: the fourth one (0–1 s, at 5.5–6.5 s) shows under it from
+        // 5 s, half a second before the beginning of the file.
+        let mut session = EditSession::new(project).unwrap();
+        session
+            .execute(SetClipTransition::new(
+                third,
+                ClipEdge::End,
+                Some(Transition {
+                    style: TransitionStyle::Fade,
+                    duration: TimeSpan::from_milliseconds(500),
+                }),
+            ))
+            .unwrap();
+        let project = session.project();
+        let milliseconds = Timestamp::from_milliseconds;
+        let frame_start = |frame_index| FrameRate::FPS_30.timestamp_of_frame(frame_index);
+        let showing = |clip_id, source_start, source_end| {
+            timeline_range_showing_source(project, clip_id, source_start, source_end).unwrap()
+        };
+
+        // The fourth clip's entry shows the third one past the end of the
+        // file, from 5.5 s to 6.5 s: its last frame (299, from 9.967 s) is
+        // held there, as the renderer draws it.
+        let last_moment_of_the_file = milliseconds(10_000)
+            .checked_sub(TimeSpan::from_ticks(1))
+            .unwrap();
+        let held = clip_source_time_shown_at(project, third, milliseconds(6_000)).unwrap();
+        assert_eq!(held, Some(last_moment_of_the_file));
+        let placement = clip_source_placement(project, third, milliseconds(6_000))
+            .unwrap()
+            .expect("the held frame is drawn");
+        assert_eq!(placement.source_time, last_moment_of_the_file);
+        // A face there is selected, or corrected, on the last frame.
+        let request = RegionTrackingRequest::for_clip(
+            project,
+            third,
+            milliseconds(6_000),
+            rectangle(100.0, 100.0, 50.0, 50.0),
+        )
+        .unwrap();
+        assert_eq!(FrameRange::of(&request).selected, 299);
+        // A range reaching the last frame shows until the transition ends,
+        // whether it covers the frame or only its start.
+        let last_frame_on_the_timeline =
+            milliseconds(4_000) + frame_start(299).span_since(milliseconds(8_500)).unwrap();
+        for range_end in [
+            milliseconds(10_000),
+            frame_start(299) + TimeSpan::from_ticks(1),
+        ] {
+            assert_eq!(
+                showing(third, frame_start(299), range_end),
+                Some((last_frame_on_the_timeline, milliseconds(6_500)))
+            );
+        }
+        assert_eq!(
+            showing(third, milliseconds(9_000), milliseconds(10_000)),
+            Some((milliseconds(4_500), milliseconds(6_500)))
+        );
+        // One ending before it is not held.
+        assert_eq!(
+            showing(third, milliseconds(9_000), frame_start(299)),
+            Some((milliseconds(4_500), last_frame_on_the_timeline))
+        );
+
+        // The third clip's exit shows the fourth one from 5 s: before 5.5 s,
+        // which shows the beginning of the file, its first frame is held.
+        assert_eq!(
+            clip_source_time_shown_at(project, fourth, milliseconds(5_200)).unwrap(),
+            Some(Timestamp::ZERO)
+        );
+        assert_eq!(
+            showing(fourth, Timestamp::ZERO, frame_start(1)),
+            Some((
+                milliseconds(5_000),
+                milliseconds(5_500) + TimeSpan::from_ticks(frame_start(1).ticks())
+            ))
+        );
+        // A later range is not.
+        assert_eq!(
+            showing(fourth, milliseconds(100), milliseconds(200)),
+            Some((milliseconds(5_600), milliseconds(5_700)))
         );
     }
 

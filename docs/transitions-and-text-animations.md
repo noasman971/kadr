@@ -58,8 +58,10 @@ During the transition, the touching clip is drawn as it looks at its own edge (i
 keyframes held there), but its **picture keeps playing**: after the end of a clip,
 the source file continues beyond the trimmed range; before the start of a clip, the
 file is read from a little earlier. Professional editors call this spare material
-"handles". Where the file has no more pictures, its last (or first) frame is held.
-Tracked blurs still apply there, using the source time, and their analysis covers
+"handles". Where the file has no more pictures, its last (or first) frame is held,
+and the mapping the interfaces use holds it too (`clip_geometry`): the preview's
+blur boxes, Claude's `get_frame` and `blur_region` with the clip's id, and the
+moments to check go on there. Tracked blurs still apply there, using the source time, and their analysis covers
 the handles the clip's neighbours show (`RegionTrackingRequest::for_clip`, from
 `timeline_range_showing` in `export/clip_layers.rs`), so the blur keeps following
 the face past the cut. A blur analysed before such a transition was set, or before

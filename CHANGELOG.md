@@ -479,6 +479,14 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   longer at its edges, or the clip moved next to one) refuses it now.
   `blur_region`'s description, which said only cutting the clip mattered, now says
   so too.
+- Blur under a transition past the end of a file: where the transition of the next
+  clip shows a clip past the end of its file, the renderer holds the file's last
+  frame (with its blur), but the blur's boxes vanished from the preview, Claude's
+  `get_frame` and `blur_region` with that clip's id were refused there, and an
+  unsure last frame was reported only up to the cut. These moments now map to the
+  held last frame (and before a file's beginning, to its held first frame), like the
+  renderer, so the boxes show, Claude can look and correct there, and the moments
+  to check go on under the transition.
 
 ### Security
 

@@ -560,8 +560,11 @@ impl CanvasScale {
 
 /// `source_time`, moved back inside a file lasting `file_duration` if it is past
 /// its end, so the last frame is held. Files without a duration (still images)
-/// are left alone.
-fn held_inside_file(source_time: Timestamp, file_duration: Option<TimeSpan>) -> Timestamp {
+/// are left alone. `clip_geometry` maps the timeline to the file the same way.
+pub(crate) fn held_inside_file(
+    source_time: Timestamp,
+    file_duration: Option<TimeSpan>,
+) -> Timestamp {
     let Some(file_duration) = file_duration else {
         return source_time;
     };
