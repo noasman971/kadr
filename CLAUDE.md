@@ -207,6 +207,9 @@ Details: [docs/architecture.md](docs/architecture.md).
   `latest` dropped 9.0 for 9.1 on 2026-11-30 and every pull request failed at
   "Install FFmpeg". Use the last build of a month (kept two years; 2026-10-31 goes
   away around October 2028) and change both variables together.
+  macOS installs Homebrew's FFmpeg, which changes without notice: the build cache
+  is keyed by its version, or a cached `ffmpeg-sys-next` links the old folder
+  (`library 'avutil' not found`).
 - **Phone videos** store lying pictures and a rotation (display matrix). The media
   backend applies it right after decoding (decision record 0070): every picture,
   size, crop and blur region above `kadr-media` is upright. Never use
