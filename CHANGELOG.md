@@ -339,6 +339,46 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
 - *Remove silences* dialog: when the clip moved while it was open (Claude's change,
   an undo), *Remove* could send the cuts found for its old place and cut speech.
 - Timeline: the speed badge read "2Ã—" instead of "2×".
+- Claude's link to the app: after the app restarted, or when calls moved from the
+  project file to the app, the app could not tell that Claude's previous calls had
+  worked on another project, and Claude's next change landed on the project the
+  window shows without a word. Each request now names the project of Claude's
+  previous calls, and the app refuses the first change on another one, naming it.
+- Claude's link to the app: a pipe that could not be opened (access denied, or busy
+  for longer than a short wait) made every call fail, the app closed or not. Nothing
+  was sent then, so the call now runs on the project file, and Claude is told.
+- Claude's link to the app: with no key file (an older app, or the file deleted while
+  the app runs), `kadr-mcp` took an open app for a closed one and wrote the project
+  file behind its back. A program listening without a key file now gets nothing, and
+  the call runs on the file with a note for Claude, as for a program that cannot
+  prove itself.
+- Claude's link to the app: a client that connected and sent nothing held the app's
+  listener forever, and one failed connection stopped the app listening for Claude
+  until it restarted. The challenge and the request now have a 5-second limit, and
+  the app keeps listening after a failed connection.
+- Claude's link to the app on Linux and macOS: connecting to the socket was outside
+  the time limit, so a stuck socket could hang Claude's call.
+- `kadr-mcp`, file mode: once a program had been seen listening where the app does,
+  a finished blur waited for Claude's next call even after that program was gone. The
+  address is now asked again every 15 seconds, and the blur is written once nothing
+  listens there.
+- Blur tool in the app: an analysis that ended after its clip was cut, trimmed or
+  given another transition (in the app or by Claude) blurred the first piece only,
+  and the face showed in the others. The result is now refused with a message asking
+  to draw the box again on each piece, as Claude's `blur_region` already did.
+- Blur: where the tracker was unsure under the transition of a neighbouring clip,
+  past the clip's cut, nothing was reported (Claude's ranges to check, the timeline's
+  stripes, the notice and the inspector's count), and neither `get_frame`,
+  `blur_region` nor the app's preview could reach those moments to correct them.
+  They are now reported where they show on the timeline (striped at the clip's edge
+  in the app), and can be looked at and corrected there.
+- Desktop app: a value committed by an inspector field as the inspector closed,
+  after Claude opened another project, was sent with the new project's identity and
+  changed the clip of the same id there. Inspectors, keyframe and clip drags now
+  name the project they were made on, which the back end checks.
+- Desktop app: choosing a LUT file was not tied to its project: a file picked while
+  Claude opened another project went to that project's clip of the same id. The
+  choice now names its project, checked before the file is read and before the edit.
 
 ### Security
 

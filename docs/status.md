@@ -118,7 +118,14 @@ in `v0.7.0`), quick inspector changes undoing each other (#18, after it).
   - Claude's blur results follow the project's opening (kept by a rename, not by a
     reopening) and are refused when their clip was cut meanwhile;
   - in file mode, `kadr-mcp` never saves over or reads an old copy of a file the app
-    changed, and stops its own analyses once calls go to the app.
+    changed, and stops its own analyses once calls go to the app;
+  - second review: each request names the project of Claude's previous calls (the
+    app refuses a change on another one, even after a restart); a pipe that cannot
+    be opened, or a listener without a key file, leaves the call on the file; the
+    app's listener has a time limit per client and survives failed connections;
+    the app's blur tool refuses a result whose clip was cut meanwhile; unsure
+    tracking under a neighbour's transition is reported and correctable; inspector
+    fields, drags and LUT choices name the project they were made on.
 - **Next step: the owner's end test**, once #36 is merged. Its steps, in French, are
   below. After it, the owner validates phase 7, and it is tagged `v0.8.0`.
 - **Not done yet (not blocking):** the installer does not ship `kadr-mcp` next to the
