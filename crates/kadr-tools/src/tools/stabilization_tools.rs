@@ -13,6 +13,7 @@ use kadr_core::effect::{EffectKind, Stabilization};
 use kadr_core::ids::{ClipId, EffectId};
 use kadr_core::project::Project;
 use kadr_core::time::TimeSpan;
+use kadr_engine::clip_geometry::timeline_range_showing_source;
 use kadr_engine::{
     ClipFootage, FootageChange, StabilizationRequest, stabilization_summary,
     stabilization_with_smoothing,
@@ -280,9 +281,10 @@ Follows a stabilize_clip analysis (task_id), or describes the stabilisation of o
 (clip_id), or lists every stabilisation task and stabilised clip (no parameter). Once finished: \
 how much the picture is enlarged, the largest correction, and the moments the camera's motion \
 could not be followed (a cut, a blurred or uniform picture), in timeline seconds, where the \
-smoothing starts again. Check two or three frames with get_frame WITHOUT clip_id: if the picture \
-floats or is enlarged too much, call stabilize_clip with a smaller smoothing_in_seconds; if shake \
-is left, a larger one.
+smoothing starts again. A moment may lie just outside the clip, where the transition of the clip \
+touching it shows it underneath. Check two or three frames with get_frame WITHOUT clip_id: if \
+the picture floats or is enlarged too much, call stabilize_clip with a smaller \
+smoothing_in_seconds; if shake is left, a larger one.
 
 Example: {\"task_id\": \"stabilize-1\"}";
 
@@ -313,7 +315,7 @@ fn get_stabilization_status(
             let project = toolbox.require_project()?;
             let clip_id = ClipId::from_raw(raw_clip_id);
             let (_, clip) = project.require_clip(clip_id)?;
-            match stabilization_view_of_clip(clip) {
+            match stabilization_view_of_clip(project, clip) {
                 Some(view) => Ok(ToolOutput::message_with_details(
                     format!(
                         "Clip {clip_id} is stabilised by effect {} (smoothing {} s, enlarged by \
@@ -342,7 +344,7 @@ fn get_stabilization_status(
                         .tracks()
                         .iter()
                         .flat_map(|track| track.clips())
-                        .filter_map(stabilization_view_of_clip)
+                        .filter_map(|clip| stabilization_view_of_clip(project, clip))
                         .collect()
                 })
                 .unwrap_or_default();
@@ -395,7 +397,9 @@ struct StabilizationView {
     frames_only_partly_steadied: usize,
     /// Whether every frame the clip shows was analysed (false after making it longer).
     covers_whole_clip: bool,
-    /// Where the camera's motion could not be followed, in timeline seconds.
+    /// Where the camera's motion could not be followed, in timeline seconds; a
+    /// moment may lie just outside the clip, under the transition of the clip
+    /// touching it.
     moments_not_followed: Vec<MomentView>,
 }
 
@@ -434,8 +438,10 @@ fn task_view(project: Option<&Project>, status: &StabilizationTaskStatus) -> Sta
         StabilizationTaskState::Applied { effect_id, .. } => {
             view.state = "finished";
             view.stabilization = project
-                .and_then(|project| project.require_clip(status.clip_id).ok())
-                .and_then(|(_, clip)| stabilization_view_of_clip(clip))
+                .and_then(|project| {
+                    let (_, clip) = project.require_clip(status.clip_id).ok()?;
+                    stabilization_view_of_clip(project, clip)
+                })
                 .filter(|stabilization| stabilization.effect_id == effect_id.raw());
             if view.stabilization.is_none() {
                 view.reason = Some(format!(
@@ -503,8 +509,8 @@ fn task_message(view: &StabilizationTaskView) -> String {
     }
 }
 
-/// The stabilisation of `clip`, as shown to Claude.
-fn stabilization_view_of_clip(clip: &Clip) -> Option<StabilizationView> {
+/// The stabilisation of `clip` (of `project`), as shown to Claude.
+fn stabilization_view_of_clip(project: &Project, clip: &Clip) -> Option<StabilizationView> {
     let effect = clip
         .effects
         .iter()
@@ -525,34 +531,39 @@ fn stabilization_view_of_clip(clip: &Clip) -> Option<StabilizationView> {
             / 100.0,
         frames_only_partly_steadied: summary.partly_corrected_frame_count,
         covers_whole_clip: covers_clip(clip, stabilization),
-        moments_not_followed: moments_not_followed(clip, stabilization),
+        moments_not_followed: moments_not_followed(project, clip, stabilization),
     })
 }
 
 /// The stretches the clip shows where the camera's motion could not be
-/// followed, in timeline seconds.
-fn moments_not_followed(clip: &Clip, stabilization: &Stabilization) -> Vec<MomentView> {
-    let ClipContent::Media(segment) = &clip.content else {
-        return Vec::new();
-    };
+/// followed, in timeline seconds, each from the start of its first frame to
+/// the start of its last one: inside the clip, and in its handles, under the
+/// transition of the clip touching it, where its steadied picture shows too.
+/// The app lists the same moments (`unsure_ranges_on_timeline` in its
+/// `project_view.rs`), as a blur's ranges to check are listed (`blur_tools.rs`).
+fn moments_not_followed(
+    project: &Project,
+    clip: &Clip,
+    stabilization: &Stabilization,
+) -> Vec<MomentView> {
     stabilization
         .unmeasured_ranges()
         .iter()
-        .filter(|range| {
-            range.last_source_time >= segment.source_start
-                && range.first_source_time < segment.source_end
-        })
         .filter_map(|range| {
-            let first = range.first_source_time.max(segment.source_start);
-            let last = range.last_source_time.min(
-                segment
-                    .source_end
-                    .checked_sub(TimeSpan::from_ticks(1))
-                    .unwrap_or(segment.source_start),
-            );
+            // The range's last frame is included: up to one tick past its start.
+            let (start, end_excluded) = timeline_range_showing_source(
+                project,
+                clip.id,
+                range.first_source_time,
+                range.last_source_time + TimeSpan::from_ticks(1),
+            )
+            .ok()??;
+            let end = end_excluded
+                .checked_sub(TimeSpan::from_ticks(1))
+                .map_or(start, |end| end.max(start));
             Some(MomentView {
-                from_second: seconds_of(clip.timeline_time_showing(first)?),
-                to_second: seconds_of(clip.timeline_time_showing(last)?),
+                from_second: seconds_of(start),
+                to_second: seconds_of(end),
             })
         })
         .collect()
@@ -1084,5 +1095,93 @@ mod tests {
             "{state:?}"
         );
         assert_eq!(fixture.stabilized_clip_count(), 1);
+    }
+
+    #[test]
+    fn moments_not_followed_include_what_a_transition_shows_past_the_cut() {
+        use kadr_core::commands::{ClipEdge, SetClipTransition};
+        use kadr_core::transition::{Transition, TransitionStyle};
+
+        // Two pieces of a video, the second fading in over 1 s: the first one
+        // shows under it, past its cut, from 4 s to 5 s.
+        let mut session =
+            EditSession::new(Project::new(ProjectSettings::landscape_1080p())).unwrap();
+        let picture_size = PictureSize {
+            width_in_pixels: 1920,
+            height_in_pixels: 1080,
+        };
+        let video_id = session
+            .execute(ImportMedia::new(MediaAssetDescription {
+                file_path: PathBuf::from("C:/videos/walk.mp4"),
+                display_name: "walk.mp4".to_string(),
+                kind: MediaKind::Video,
+                duration: Some(TimeSpan::from_whole_seconds(10)),
+                picture_size: Some(picture_size),
+                frame_rate: Some(FRAME_RATE),
+                audio_format: None,
+            }))
+            .unwrap()
+            .first_media_asset_id()
+            .unwrap();
+        let track_id = session
+            .execute(AddTrack::new(TrackKind::Video, TrackPosition::Top))
+            .unwrap()
+            .first_track_id()
+            .unwrap();
+        let seconds = Timestamp::from_whole_seconds;
+        let [first, second] = [(0, 4, 0), (6, 10, 4)].map(|(source_start, source_end, start)| {
+            session
+                .execute(AddClip::media(
+                    track_id,
+                    video_id,
+                    seconds(source_start),
+                    seconds(source_end),
+                    seconds(start),
+                ))
+                .unwrap()
+                .first_clip_id()
+                .unwrap()
+        });
+        session
+            .execute(SetClipTransition::new(
+                second,
+                ClipEdge::Start,
+                Some(Transition {
+                    style: TransitionStyle::Fade,
+                    duration: TimeSpan::from_whole_seconds(1),
+                }),
+            ))
+            .unwrap();
+        let project = session.project();
+        let (_, clip) = project.require_clip(first).unwrap();
+
+        // The first clip's analysis (0 to 6 s): the camera's motion was lost
+        // at 1 s, from 3.5 to 4.5 s (across the cut), from 4.6 to 4.8 s (under
+        // the transition) and from 5.5 to 5.8 s (past what it shows).
+        let lost_frames = [30..=30, 105..=135, 138..=144, 165..=174];
+        let camera_path: Vec<CameraPathSample> = (0..180)
+            .map(|frame_index| CameraPathSample {
+                source_time: FRAME_RATE.timestamp_of_frame(frame_index),
+                shift_x_in_pixels: 0.0,
+                shift_y_in_pixels: 0.0,
+                rotation_in_degrees: 0.0,
+                scale_factor: 1.0,
+                motion_was_measured: frame_index != 0
+                    && !lost_frames.iter().any(|lost| lost.contains(&frame_index)),
+            })
+            .collect();
+        let stabilization = CameraPathReport {
+            camera_path: camera_path.into(),
+            analysed_picture_size: picture_size,
+            unmeasured_frame_count: 0,
+            shrink_factor: 3,
+        }
+        .stabilization_with(Stabilization::DEFAULT_SMOOTHING_IN_SECONDS);
+
+        let moments: Vec<(f64, f64)> = moments_not_followed(project, clip, &stabilization)
+            .iter()
+            .map(|moment| (moment.from_second, moment.to_second))
+            .collect();
+        assert_eq!(moments, [(1.0, 1.0), (3.5, 4.5), (4.6, 4.8)]);
     }
 }

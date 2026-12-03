@@ -468,6 +468,10 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   clip and every piece cut from it again, and the tool's description says not to
   cut the clip while it is analysed. A transition changed beside the clip meanwhile
   still lets it through, as in the app.
+- Claude's `get_stabilization_status`: the moments where the camera's motion could
+  not be followed under the transition of a neighbouring clip, past the clip's cut,
+  were left out (and one across the cut was cut short), while the app listed them.
+  Claude now gets the same moments as the app.
 
 ### Security
 
