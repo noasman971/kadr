@@ -334,6 +334,10 @@ Details: [docs/architecture.md](docs/architecture.md).
   clips move. The clip touching the edge is drawn underneath by
   `kadr-engine/src/export/clip_layers.rs`; its source continues past its cut. Keep
   that file the only place deciding which clips a track shows.
+  A cut has **one** transition, the entry of the clip after it (decision 0058):
+  resolve an edge with `cuts::edge_holding_transition` and change many cuts with
+  `SetTransitionsAtCuts` / `RemoveTransitions` (one undo step), never a loop of
+  `SetClipTransition` or an exit set at a cut.
 - File format changes: bump `CURRENT_FORMAT_VERSION`, add a `Migration`, keep the
   previous snapshot as a fixture in `crates/kadr-core/tests/fixtures/` (format 1:
   `vertical_interview_format_1.kadr`) with a test that it still opens. A new enum

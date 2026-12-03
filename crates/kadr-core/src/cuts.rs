@@ -74,11 +74,9 @@ impl TransitionSelection {
             TransitionSelection::WholeTimeline | TransitionSelection::Tracks(_) => {
                 self.covers_whole_track(track) && clip_before.is_some()
             }
-            TransitionSelection::Clips(clip_ids) => {
-                clip_before.is_some_and(|before| {
-                    clip_ids.contains(&before.id) || clip_ids.contains(&clip_after.id)
-                })
-            }
+            TransitionSelection::Clips(clip_ids) => clip_before.is_some_and(|before| {
+                clip_ids.contains(&before.id) || clip_ids.contains(&clip_after.id)
+            }),
             TransitionSelection::ClipStarts(clip_ids) => clip_ids.contains(&clip_after.id),
         }
     }
@@ -95,7 +93,11 @@ impl fmt::Display for TransitionSelection {
                 write!(formatter, "clip(s) {}", IdentifierList(clip_ids))
             }
             TransitionSelection::ClipStarts(clip_ids) => {
-                write!(formatter, "the start of clip(s) {}", IdentifierList(clip_ids))
+                write!(
+                    formatter,
+                    "the start of clip(s) {}",
+                    IdentifierList(clip_ids)
+                )
             }
         }
     }
@@ -140,8 +142,12 @@ impl Cut {
             return TimeSpan::ZERO;
         };
         let (entry_duration, _) = fitted_edge_durations(
-            clip_after.entry_transition.map(|transition| transition.duration),
-            clip_after.exit_transition.map(|transition| transition.duration),
+            clip_after
+                .entry_transition
+                .map(|transition| transition.duration),
+            clip_after
+                .exit_transition
+                .map(|transition| transition.duration),
             clip_after.timeline_duration(),
         );
         entry_duration
@@ -158,7 +164,10 @@ impl Cut {
 ///
 /// [`EditError::TrackNotFound`] or [`EditError::ClipNotFound`] when the
 /// selection names something that does not exist.
-pub fn find_cuts(project: &Project, selection: &TransitionSelection) -> Result<Vec<Cut>, EditError> {
+pub fn find_cuts(
+    project: &Project,
+    selection: &TransitionSelection,
+) -> Result<Vec<Cut>, EditError> {
     selection.check_identifiers(project)?;
     let mut cuts = Vec::new();
     for track in video_tracks(project) {
@@ -322,8 +331,11 @@ mod tests {
     fn the_whole_timeline_has_a_cut_wherever_two_clips_touch() {
         let fixture = fixture();
         let [first, second, third, fourth, title] = fixture.clip_ids;
-        let cuts = find_cuts(fixture.session.project(), &TransitionSelection::WholeTimeline)
-            .unwrap();
+        let cuts = find_cuts(
+            fixture.session.project(),
+            &TransitionSelection::WholeTimeline,
+        )
+        .unwrap();
         assert_eq!(
             cut_places(&cuts),
             vec![
@@ -354,9 +366,11 @@ mod tests {
             cut_places(&around),
             vec![(Some(first), second), (Some(second), third)]
         );
-        let starts =
-            find_cuts(project, &TransitionSelection::ClipStarts(vec![first, third, fourth]))
-                .unwrap();
+        let starts = find_cuts(
+            project,
+            &TransitionSelection::ClipStarts(vec![first, third, fourth]),
+        )
+        .unwrap();
         assert_eq!(
             cut_places(&starts),
             vec![(None, first), (Some(second), third), (None, fourth)]
@@ -368,11 +382,17 @@ mod tests {
         let fixture = fixture();
         let project = fixture.session.project();
         assert!(matches!(
-            find_cuts(project, &TransitionSelection::Tracks(vec![TrackId::from_raw(99)])),
+            find_cuts(
+                project,
+                &TransitionSelection::Tracks(vec![TrackId::from_raw(99)])
+            ),
             Err(EditError::TrackNotFound { .. })
         ));
         assert!(matches!(
-            find_cuts(project, &TransitionSelection::Clips(vec![ClipId::from_raw(99)])),
+            find_cuts(
+                project,
+                &TransitionSelection::Clips(vec![ClipId::from_raw(99)])
+            ),
             Err(EditError::ClipNotFound { .. })
         ));
     }
@@ -396,8 +416,11 @@ mod tests {
                 .unwrap();
         }
         let project = fixture.session.project();
-        let cuts = find_cuts(project, &TransitionSelection::ClipStarts(vec![second, third]))
-            .unwrap();
+        let cuts = find_cuts(
+            project,
+            &TransitionSelection::ClipStarts(vec![second, third]),
+        )
+        .unwrap();
         // The first clip has 8 s of file left past its cut: nothing held.
         assert_eq!(cuts[0].clip_before_id, Some(first));
         assert_eq!(

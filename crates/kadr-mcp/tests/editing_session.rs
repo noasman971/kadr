@@ -107,7 +107,10 @@ async fn a_simple_edit_from_creation_to_undo() {
     );
     assert_eq!(faded["end_transition"]["style"], "fade");
     assert_eq!(faded["end_transition"]["duration_in_seconds"], 0.5);
-    assert_eq!(faded["opacity"], 1.0, "an edge transition leaves the opacity alone");
+    assert_eq!(
+        faded["opacity"], 1.0,
+        "an edge transition leaves the opacity alone"
+    );
 
     // The project file follows every change.
     let saved = load_project_from_json(&std::fs::read_to_string(&project_file).unwrap()).unwrap();

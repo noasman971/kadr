@@ -1,6 +1,6 @@
 <!--
   The settings of one selected clip (docs/ux.md, "Adjust a clip"): picture,
-  sound, speed, colour (with a colour LUT) and text, each shown only for the
+  sound, speed, colour (with a colour LUT), transitions and text, each shown only for the
   clips it applies to, each with a Reset. Position, scale, rotation, opacity and
   volume can be animated with keyframes (`AnimatableField`). Every finished
   change is one edit, so one undo step.
@@ -21,6 +21,7 @@
   import AnimatableField from "./AnimatableField.svelte";
   import BlurInspector from "./BlurInspector.svelte";
   import SilenceRemovalDialog from "./SilenceRemovalDialog.svelte";
+  import TransitionInspector from "./TransitionInspector.svelte";
 
   interface Props {
     clip: ClipView;
@@ -331,6 +332,10 @@
       <p class="hint">{t("inspector.lutHint")}</p>
     {/if}
   </section>
+{/if}
+
+{#if clip.transitions.canHaveTransitions}
+  <TransitionInspector {clip} />
 {/if}
 
 {#if clip.kind === "video"}

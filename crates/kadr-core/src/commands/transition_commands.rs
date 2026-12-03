@@ -156,7 +156,8 @@ impl EditCommand for SetTransitionsAtCuts {
 
     fn revert(&mut self, project: &mut Project) -> Result<(), EditError> {
         let label = self.label();
-        self.change_record.restore_previous_versions(project, &label)
+        self.change_record
+            .restore_previous_versions(project, &label)
     }
 }
 
@@ -190,7 +191,9 @@ impl EditCommand for RemoveTransitions {
         let cuts = find_cuts(project, &self.selection)?;
         let mut new_versions = NewClipVersions::default();
         for cut in &cuts {
-            new_versions.change(project, cut.clip_after_id, |clip| clip.entry_transition = None)?;
+            new_versions.change(project, cut.clip_after_id, |clip| {
+                clip.entry_transition = None
+            })?;
             if let Some(clip_before_id) = cut.clip_before_id {
                 new_versions.change(project, clip_before_id, |clip| clip.exit_transition = None)?;
             }
@@ -223,7 +226,8 @@ impl EditCommand for RemoveTransitions {
 
     fn revert(&mut self, project: &mut Project) -> Result<(), EditError> {
         let label = self.label();
-        self.change_record.restore_previous_versions(project, &label)
+        self.change_record
+            .restore_previous_versions(project, &label)
     }
 }
 
@@ -334,6 +338,7 @@ mod tests {
     use super::*;
     use crate::commands::test_support::{apply_and_check_revert, apply_expecting_error};
     use crate::commands::{AddClip, AddTrack, CreatedObjectsExt, ImportMedia, TrackPosition};
+    use crate::cuts::TransitionSelection;
     use crate::history::EditSession;
     use crate::media_asset::test_samples::ten_second_video;
     use crate::project::ProjectSettings;
@@ -341,7 +346,6 @@ mod tests {
     use crate::time::{TimeSpan, Timestamp};
     use crate::timeline::TrackKind;
     use crate::transition::{SlideDirection, TransitionStyle};
-    use crate::cuts::TransitionSelection;
 
     /// A project with a video clip (0–4 s) and a text clip (4–6 s) on one track.
     struct Fixture {
@@ -537,7 +541,11 @@ mod tests {
         // An exit slide on A, at the cut with B: the cut gets one transition.
         fixture
             .session
-            .execute(SetClipTransition::new(a, ClipEdge::End, Some(half_second_slide())))
+            .execute(SetClipTransition::new(
+                a,
+                ClipEdge::End,
+                Some(half_second_slide()),
+            ))
             .unwrap();
         let (project, created) = apply_and_check_revert(
             fixture.session.project(),
@@ -599,7 +607,8 @@ mod tests {
         };
         assert!(reason.contains("text animations"), "{reason}");
 
-        let mut session = EditSession::new(Project::new(ProjectSettings::landscape_1080p())).unwrap();
+        let mut session =
+            EditSession::new(Project::new(ProjectSettings::landscape_1080p())).unwrap();
         let error = session
             .execute(SetTransitionsAtCuts::new(
                 TransitionSelection::WholeTimeline,
@@ -650,12 +659,20 @@ mod tests {
         for clip_id in [a, d] {
             fixture
                 .session
-                .execute(SetClipTransition::new(clip_id, ClipEdge::Start, Some(half_second_fade())))
+                .execute(SetClipTransition::new(
+                    clip_id,
+                    ClipEdge::Start,
+                    Some(half_second_fade()),
+                ))
                 .unwrap();
         }
         fixture
             .session
-            .execute(SetClipTransition::new(c, ClipEdge::End, Some(half_second_slide())))
+            .execute(SetClipTransition::new(
+                c,
+                ClipEdge::End,
+                Some(half_second_slide()),
+            ))
             .unwrap();
         let project = fixture.session.project();
         let fade = Some(half_second_fade());

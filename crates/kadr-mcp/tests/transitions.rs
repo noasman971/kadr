@@ -87,7 +87,10 @@ async fn a_transition_goes_at_a_cut_then_at_every_cut_in_one_undo_step() {
 
     // One undo step brings the slide back and nothing else.
     server.call_ok("undo", json!({})).await;
-    assert_eq!(clip_view(&server, second).await["start_transition"]["style"], "slide");
+    assert_eq!(
+        clip_view(&server, second).await["start_transition"]["style"],
+        "slide"
+    );
     assert!(clip_view(&server, third).await["start_transition"].is_null());
 }
 
@@ -117,13 +120,22 @@ async fn transitions_are_removed_and_refusals_are_explained() {
     server
         .call_ok("add_transition", json!({ "clip_id": first }))
         .await;
-    assert_eq!(clip_view(&server, third).await["start_transition"]["style"], "fade");
+    assert_eq!(
+        clip_view(&server, third).await["start_transition"]["style"],
+        "fade"
+    );
 
     server
-        .call_ok("remove_transitions", json!({ "clip_id": second, "edge": "end" }))
+        .call_ok(
+            "remove_transitions",
+            json!({ "clip_id": second, "edge": "end" }),
+        )
         .await;
     assert!(clip_view(&server, third).await["start_transition"].is_null());
-    assert_eq!(clip_view(&server, first).await["start_transition"]["style"], "fade");
+    assert_eq!(
+        clip_view(&server, first).await["start_transition"]["style"],
+        "fade"
+    );
 
     server
         .call_ok("remove_transitions", json!({ "everywhere": true }))

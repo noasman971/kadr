@@ -234,7 +234,54 @@ export interface ClipView {
   colorLut: ColorLutView | null;
   trackedBlurs: TrackedBlurView[];
   effectCount: number;
+  /** The transitions at the clip's edges. */
+  transitions: ClipTransitionsView;
 }
+
+export type TransitionKind = "fade" | "slide" | "zoom";
+/** `left`, `right`, `up`, `down` for a slide; `in`, `out` for a zoom. */
+export type TransitionDirection = "left" | "right" | "up" | "down" | "in" | "out";
+export type ClipEdgeName = "start" | "end";
+
+/** A transition at one clip edge (`editing/transitions.rs`). */
+export interface TransitionView {
+  kind: TransitionKind;
+  /** `null` for a fade. */
+  direction: TransitionDirection | null;
+  durationTicks: number;
+}
+
+/**
+ * The transitions at a clip's edges. A transition at a cut is the entry of the
+ * clip after it: the end of a clip with a `nextClipId` shows that clip's entry.
+ */
+export interface ClipTransitionsView {
+  /** A video or an image: texts take animations, sounds nothing. */
+  canHaveTransitions: boolean;
+  entry: TransitionView | null;
+  exit: TransitionView | null;
+  /** The clip ending exactly where this one starts (same video track). */
+  previousClipId: number | null;
+  /** The clip starting exactly where this one ends, holding the transition at that cut. */
+  nextClipId: number | null;
+  /** How long the previous clip's last frame is held during the entry (its file ends). */
+  heldFrameTicks: number;
+}
+
+/**
+ * The transition an "everywhere" action puts at every cut: the one at a clip
+ * edge, read by the back end when it applies the request (so a change not
+ * answered yet is not undone), or one chosen in the project inspector.
+ */
+export type TransitionSource =
+  | { type: "edge"; clipId: number; edge: ClipEdgeName }
+  | { type: "chosen"; kind: TransitionKind; direction: TransitionDirection | null; durationTicks: number };
+
+/** Where an "everywhere" transition action applies. */
+export type TransitionScope =
+  | { type: "wholeTimeline" }
+  | { type: "track"; trackId: number }
+  | { type: "clips"; clipIds: number[] };
 
 export interface TrackView {
   id: number;
@@ -386,7 +433,21 @@ export type EditRequest =
   /** `trackId: null` uses the top subtitle track (made if there is none). */
   | { type: "addSubtitleCue"; startTicks: number; trackId: number | null; text: string }
   | { type: "mergeSubtitleWithNext"; clipId: number }
-  | { type: "setSubtitleStyle"; trackId: number; changes: SubtitleStyleChanges };
+  | { type: "setSubtitleStyle"; trackId: number; changes: SubtitleStyleChanges }
+  /**
+   * The transition at a clip edge (at a cut, the cut's own): only what changes;
+   * a new one starts as a half-second fade.
+   */
+  | {
+      type: "setEdgeTransition";
+      clipId: number;
+      edge: ClipEdgeName;
+      changes: Partial<TransitionView>;
+    }
+  | { type: "removeEdgeTransition"; clipId: number; edge: ClipEdgeName }
+  /** Puts a transition at every cut of `scope` (one undo step). */
+  | { type: "applyTransitionToCuts"; source: TransitionSource; scope: TransitionScope }
+  | { type: "removeTransitions"; scope: TransitionScope };
 
 /** A stretch of the timeline, in ticks: `startTicks` included, `endTicks` excluded. */
 export interface TickRange {
@@ -444,6 +505,12 @@ export type EditNotice =
       mediaName: string;
       width: number;
       height: number;
+    }
+  | {
+      type: "transitionsApplied";
+      cutCount: number;
+      /** Cuts where the clip before holds its last frame (its file ends). */
+      heldFrameCutCount: number;
     }
   | {
       type: "subtitlesImported";

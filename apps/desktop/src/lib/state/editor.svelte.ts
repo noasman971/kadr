@@ -262,6 +262,16 @@ class EditorState {
           }),
           action: { label: t("toast.undo"), run: () => void this.undo() },
         });
+      } else if (notice.type === "transitionsApplied") {
+        toasts.show({
+          tone: "success",
+          message: t("toast.transitionsApplied", { count: notice.cutCount }),
+          details:
+            notice.heldFrameCutCount > 0
+              ? t("toast.transitionsHeldFrames", { count: notice.heldFrameCutCount })
+              : undefined,
+          action: { label: t("toast.undo"), run: () => void this.undo() },
+        });
       } else if (notice.type === "subtitlesImported") {
         toasts.show({
           tone: "success",

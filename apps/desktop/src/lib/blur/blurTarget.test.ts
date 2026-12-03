@@ -34,6 +34,14 @@ function clip(id: number, kind: ClipView["kind"], startSeconds: number, duration
     colorLut: null,
     trackedBlurs: [],
     effectCount: 0,
+    transitions: {
+      canHaveTransitions: false,
+      entry: null,
+      exit: null,
+      previousClipId: null,
+      nextClipId: null,
+      heldFrameTicks: 0,
+    },
   };
 }
 

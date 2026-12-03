@@ -228,8 +228,8 @@ moment.
 
 Removing a setting's last keyframe keeps its value. Each gesture (a keyframe added,
 moved, changed or removed, a curve chosen, a handle released) is one undo step.
-Keyframes set by Claude (`set_keyframes`, the fades of `add_transition`) show and
-change the same way.
+Keyframes set by Claude (`set_keyframes`, and the fades `add_transition` made before
+phase 8i) show and change the same way.
 
 ### 7. Add a title
 

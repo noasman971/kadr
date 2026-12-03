@@ -699,9 +699,9 @@ fn find_reason_for_no_transition(clip: &Clip, clip_has_picture: bool) -> Option<
             "texts take text animations (fade, slide, pop, type-on…) instead of transitions"
                 .to_string(),
         ),
-        ClipContent::Subtitle(_) => Some(
-            "subtitle cues appear and disappear at once: they take no transition".to_string(),
-        ),
+        ClipContent::Subtitle(_) => {
+            Some("subtitle cues appear and disappear at once: they take no transition".to_string())
+        }
         ClipContent::Media(_) if !clip_has_picture => {
             Some("a transition needs a picture, and this clip only has sound".to_string())
         }

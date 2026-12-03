@@ -212,7 +212,8 @@ fn add_transition(
         parameters.duration_in_seconds,
     )?;
     let edge = parameters.edge.map_or(ClipEdge::Start, ClipEdge::from);
-    let (holder_id, holder_edge) = edge_holding_transition(toolbox.require_project()?, clip_id, edge)?;
+    let (holder_id, holder_edge) =
+        edge_holding_transition(toolbox.require_project()?, clip_id, edge)?;
     let label = format!(
         "Add a {} transition at the {} of clip {clip_id}",
         transition.style.display_name(),
@@ -371,12 +372,10 @@ fn selection_from(
     allow_whole_timeline_only_when_asked: bool,
 ) -> Result<TransitionSelection, ToolError> {
     match (track_ids, clip_ids) {
-        (Some(_), Some(_)) => Err(ToolError::new(
-            "give track_ids or clip_ids, not both",
+        (Some(_), Some(_)) => Err(ToolError::new("give track_ids or clip_ids, not both")),
+        (Some(track_ids), None) if track_ids.is_empty() => Err(ToolError::new(
+            "track_ids is empty: leave it out for every track",
         )),
-        (Some(track_ids), None) if track_ids.is_empty() => {
-            Err(ToolError::new("track_ids is empty: leave it out for every track"))
-        }
         (None, Some(clip_ids)) if clip_ids.is_empty() => {
             Err(ToolError::new("clip_ids is empty: name at least one clip"))
         }
@@ -404,7 +403,11 @@ fn list_cuts(cuts: &[&Cut]) -> String {
                 cut.clip_after_id,
                 seconds_of(cut.time)
             ),
-            None => format!("start of clip {} at {} s", cut.clip_after_id, seconds_of(cut.time)),
+            None => format!(
+                "start of clip {} at {} s",
+                cut.clip_after_id,
+                seconds_of(cut.time)
+            ),
         })
         .collect();
     if cuts.len() > MAXIMUM_CUTS_LISTED {
@@ -506,7 +509,11 @@ fn remove_transitions(
     if parameters.edge.is_some() && parameters.clip_id.is_none() {
         return Err(ToolError::new("edge goes with clip_id"));
     }
-    let clip_ids: Vec<ClipId> = parameters.clip_id.map(ClipId::from_raw).into_iter().collect();
+    let clip_ids: Vec<ClipId> = parameters
+        .clip_id
+        .map(ClipId::from_raw)
+        .into_iter()
+        .collect();
     let note = keyframe_fade_note(toolbox.require_project()?, &clip_ids);
     let removal = match (parameters.clip_id, parameters.edge) {
         (Some(raw_clip_id), Some(edge)) => {
@@ -516,9 +523,9 @@ fn remove_transitions(
                 edge.into(),
             )?;
             match holder_edge {
-                ClipEdge::Start => Removal::Selection(TransitionSelection::ClipStarts(vec![
-                    holder_id,
-                ])),
+                ClipEdge::Start => {
+                    Removal::Selection(TransitionSelection::ClipStarts(vec![holder_id]))
+                }
                 ClipEdge::End => {
                     let (_, clip) = toolbox.require_project()?.require_clip(holder_id)?;
                     if clip.exit_transition.is_none() {
@@ -533,9 +540,11 @@ fn remove_transitions(
                 }
             }
         }
-        (Some(raw_clip_id), None) => Removal::Selection(TransitionSelection::Clips(vec![
-            ClipId::from_raw(raw_clip_id),
-        ])),
+        (Some(raw_clip_id), None) => {
+            Removal::Selection(TransitionSelection::Clips(vec![ClipId::from_raw(
+                raw_clip_id,
+            )]))
+        }
         (None, _) if everywhere => Removal::Selection(TransitionSelection::WholeTimeline),
         (None, _) => Removal::Selection(selection_from(parameters.track_ids, None, true)?),
     };
