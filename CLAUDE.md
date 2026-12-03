@@ -408,3 +408,6 @@ Details: [docs/architecture.md](docs/architecture.md).
   which project sessions store in its long form. Tests that compare a path with
   the open project's take it from the session (`file_mode_project_file`), not from
   `tempdir()`.
+- CI checksums: Windows' Git Bash has `sha256sum` but no `shasum`, and macOS 26's
+  BSD `sha256sum` refuses `--check`. `ci.yml` runs `sha256sum FILE` (or
+  `shasum -a 256 FILE`) and compares the hash itself.
