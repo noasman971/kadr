@@ -46,9 +46,14 @@ export const backend = {
   saveProjectAs: (filePath: string) => invoke<ProjectView>("save_project_as", { filePath }),
   saveProject: () => invoke<ProjectView>("save_project"),
 
-  applyEdit: (request: EditRequest) => invoke<EditResponse>("apply_edit", { request }),
-  undo: () => invoke<ProjectView>("undo"),
-  redo: () => invoke<ProjectView>("redo"),
+  /**
+   * Changes the project of `openingIdentity` (the view's, when the gesture was
+   * made): a project opened since (by Claude) refuses them with `projectChanged`.
+   */
+  applyEdit: (request: EditRequest, openingIdentity: number | null) =>
+    invoke<EditResponse>("apply_edit", { request, openingIdentity }),
+  undo: (openingIdentity: number | null) => invoke<ProjectView>("undo", { openingIdentity }),
+  redo: (openingIdentity: number | null) => invoke<ProjectView>("redo", { openingIdentity }),
   importMedia: (filePaths: string[]) => invoke<ImportResponse>("import_media", { filePaths }),
   /** Reads a `.cube` file, then gives the clip its look (one undo step). */
   chooseClipLutFile: (clipId: number, filePath: string) =>

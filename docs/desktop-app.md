@@ -501,6 +501,11 @@ the user's view in [ux.md](ux.md#claude-in-the-app-phase-7).
     only undo or redo its own steps. Its `opening_identity` is `OpenProject::identity`,
     so Claude's blur analyses survive a rename or "save as", not a reopening;
   - `open_project` / `create_project` replace the window's project.
+  - When the user opened another project since Claude's last call, the ids Claude
+    read belong to the previous one (`claude_link/project_switch.rs`): a tool that
+    changes the project is refused once, naming the project now open, and a tool
+    that only reads runs with a note saying which project it read. The same file
+    opened again, or the same opening renamed, is the same project.
 - After a call (or when a blur analysis ends, checked every second), the back end
   emits `claude-changed-project` with the view, the step and the clips that changed
   (`OpenProject::take_clips_changed_by_claude`). `lib/state/claude.svelte.ts` shows it,
@@ -549,7 +554,11 @@ view in [ux.md](ux.md#connecting-claude-settings--claude).
 4. Call `editor.edit({ type: "…", … })` from the component. Edits, undo and redo
    go to the back end **one at a time, in the order they were made**
    (`editor.svelte.ts`, `inOrder`): Tauri runs commands on a pool of threads, so
-   two requests sent together could otherwise be applied in either order.
+   two requests sent together could otherwise be applied in either order. They
+   carry the `openingIdentity` of the view they were made on: when Claude opened
+   another project meanwhile, the back end refuses them (`projectChanged`) rather
+   than apply their clip ids to it, and `acceptView` ignores views of a project left
+   since (only `showProject` changes the project shown).
 
 An edit that must read a file first (importing media, choosing a LUT) gets its own
 command: it reads the file in `spawn_blocking`, then applies its `EditRequest`

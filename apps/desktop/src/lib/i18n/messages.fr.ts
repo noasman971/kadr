@@ -482,6 +482,7 @@ export const frenchMessages: Messages = {
   "error.projectFileUnreadable": "{name} n'a pas pu être ouvert : il est introuvable, abîmé ou ce n'est pas un projet Kadr.",
   "error.projectFileNotSaved": "Le projet n'a pas pu être enregistré. Vérifiez que le disque n'est pas plein et que le dossier est accessible en écriture.",
   "error.projectNameTaken": "Un projet nommé {name} existe déjà dans ce dossier. Choisissez un autre nom.",
+  "error.projectChanged": "Un autre projet a été ouvert avant que cette modification lui parvienne : rien n'a été modifié.",
   "error.mediaUnreadable": "{name} n'est pas une vidéo, une image ni un son que Kadr sait lire.",
   "error.lutUnreadable": "{name} n'est pas une LUT de couleur que Kadr sait lire. Choisissez un fichier .cube exporté par un logiciel d'étalonnage (DaVinci Resolve, Premiere…).",
   "error.subtitlesUnreadable": "{name} ne peut pas être lu comme des sous-titres. Choisissez un fichier .srt ; les détails indiquent la ligne à corriger.",

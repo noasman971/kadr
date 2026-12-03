@@ -65,9 +65,13 @@ class EditorState {
     this.projectLeftListeners.push(listener);
   }
 
-  /** Shows a view from the back end, ignoring answers older than the current one. */
+  /**
+   * Shows a view from the back end, ignoring answers older than the current one,
+   * and answers about a project left since (Claude opened another meanwhile):
+   * only `showProject` changes the project shown.
+   */
   acceptView(view: ProjectView): void {
-    if (this.view && view.filePath === this.view.filePath && view.revision < this.view.revision) {
+    if (this.view && (view.openingIdentity !== this.view.openingIdentity || view.revision < this.view.revision)) {
       return;
     }
     this.view = view;
@@ -108,9 +112,13 @@ class EditorState {
     await this.runRequest(() => backend.renameProject(newName));
   }
 
-  /** Applies one edit (one undo step); returns the created clips. */
+  /**
+   * Applies one edit (one undo step); returns the created clips. It goes to the
+   * project shown now: if Claude opens another before it is sent, it is refused.
+   */
   async edit(request: EditRequest): Promise<number[]> {
-    return this.applyChange(() => backend.applyEdit(request));
+    const openingIdentity = this.shownOpeningIdentity();
+    return this.applyChange(() => backend.applyEdit(request, openingIdentity));
   }
 
   /**
@@ -191,9 +199,10 @@ class EditorState {
 
   /** Undoes the last step, once the changes made before have been answered. */
   async undo(): Promise<void> {
+    const openingIdentity = this.shownOpeningIdentity();
     await this.inOrder(async () => {
       const step = this.view?.undoLabel;
-      if (step && (await this.runRequest(() => backend.undo()))) {
+      if (step && (await this.runRequest(() => backend.undo(openingIdentity)))) {
         toasts.show({ tone: "info", group: HISTORY_TOAST_GROUP, message: t("toast.undone", { step: undoStepDisplayName(step) }) });
       }
     });
@@ -201,9 +210,10 @@ class EditorState {
 
   /** Redoes the last undone step, once the changes made before have been answered. */
   async redo(): Promise<void> {
+    const openingIdentity = this.shownOpeningIdentity();
     await this.inOrder(async () => {
       const step = this.view?.redoLabel;
-      if (step && (await this.runRequest(() => backend.redo()))) {
+      if (step && (await this.runRequest(() => backend.redo(openingIdentity)))) {
         toasts.show({ tone: "info", group: HISTORY_TOAST_GROUP, message: t("toast.redone", { step: undoStepDisplayName(step) }) });
       }
     });
@@ -296,6 +306,11 @@ class EditorState {
     const result = this.lastChange.then(change);
     this.lastChange = result.catch(() => undefined);
     return result;
+  }
+
+  /** The opening of the project shown, which a gesture made now is meant for. */
+  private shownOpeningIdentity(): number | null {
+    return this.view?.openingIdentity ?? null;
   }
 
   /** Tells the listeners that the project shown so far is left. */

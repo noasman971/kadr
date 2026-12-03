@@ -43,6 +43,7 @@ function track(id: number, clips: ClipView[], overrides: Partial<TrackView> = {}
 
 function project(tracks: TrackView[]): ProjectView {
   return {
+    openingIdentity: 1,
     revision: 1,
     name: "p",
     filePath: "p.kadr",

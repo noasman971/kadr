@@ -55,13 +55,16 @@ pub struct ImportResponse {
     pub failures: Vec<ImportFailure>,
 }
 
-/// Applies one edit as one undo step.
+/// Applies one edit as one undo step. `opening_identity` is the one of the
+/// view the gesture was made on: another project open now refuses the edit.
 #[tauri::command]
 pub async fn apply_edit(
     state: State<'_, AppState>,
     request: EditRequest,
+    opening_identity: Option<u64>,
 ) -> CommandResult<EditResponse> {
     state.with_open_project(|open_project| {
+        open_project.check_shown_opening(opening_identity)?;
         let outcome = open_project
             .edit(|session, adopts_format| apply_edit_request(session, adopts_format, &request))?;
         Ok(EditResponse {
@@ -71,19 +74,28 @@ pub async fn apply_edit(
     })
 }
 
-/// Undoes the last step.
+/// Undoes the last step of the project of `opening_identity` (see [`apply_edit`]).
 #[tauri::command]
-pub async fn undo(state: State<'_, AppState>) -> CommandResult<ProjectView> {
+pub async fn undo(
+    state: State<'_, AppState>,
+    opening_identity: Option<u64>,
+) -> CommandResult<ProjectView> {
     state.with_open_project(|open_project| {
+        open_project.check_shown_opening(opening_identity)?;
         open_project.undo()?;
         Ok(open_project.view())
     })
 }
 
-/// Redoes the last undone step.
+/// Redoes the last undone step of the project of `opening_identity` (see
+/// [`apply_edit`]).
 #[tauri::command]
-pub async fn redo(state: State<'_, AppState>) -> CommandResult<ProjectView> {
+pub async fn redo(
+    state: State<'_, AppState>,
+    opening_identity: Option<u64>,
+) -> CommandResult<ProjectView> {
     state.with_open_project(|open_project| {
+        open_project.check_shown_opening(opening_identity)?;
         open_project.redo()?;
         Ok(open_project.view())
     })

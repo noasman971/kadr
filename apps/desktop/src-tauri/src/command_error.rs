@@ -18,6 +18,9 @@ pub enum ErrorCode {
     ProjectFileNotSaved,
     /// A project with this name already exists where it would be created.
     ProjectNameTaken,
+    /// A change was made on a project the window no longer shows (Claude
+    /// opened another one meanwhile): nothing was changed.
+    ProjectChanged,
     /// A media file is not a video, picture or sound Kadr can read.
     MediaUnreadable,
     /// A colour LUT file cannot be read, or is not a `.cube` table Kadr reads.

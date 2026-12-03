@@ -3,10 +3,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { EditRequest, EditResponse, ProjectView } from "../api/types";
 
 const backend = vi.hoisted(() => ({
-  applyEdit: vi.fn<(request: EditRequest) => Promise<EditResponse>>(),
+  applyEdit: vi.fn<(request: EditRequest, openingIdentity: number | null) => Promise<EditResponse>>(),
   chooseClipLutFile: vi.fn<(clipId: number, filePath: string) => Promise<EditResponse>>(),
-  undo: vi.fn<() => Promise<ProjectView>>(),
-  redo: vi.fn<() => Promise<ProjectView>>(),
+  undo: vi.fn<(openingIdentity: number | null) => Promise<ProjectView>>(),
+  redo: vi.fn<(openingIdentity: number | null) => Promise<ProjectView>>(),
 }));
 const toasts = vi.hoisted(() => ({ show: vi.fn() }));
 
@@ -26,8 +26,12 @@ function pendingAnswer<Answer>() {
   return { promise, resolve, reject };
 }
 
-function viewAt(revision: number, undoLabel: string | null = null): ProjectView {
+/** The opening of the project the tests show (Claude may open another). */
+const OPENING = 1;
+
+function viewAt(revision: number, undoLabel: string | null = null, openingIdentity = OPENING): ProjectView {
   return {
+    openingIdentity,
     revision,
     name: "Test",
     filePath: "C:/Test.kadr",
@@ -70,11 +74,14 @@ describe("editor changes", () => {
     const firstEdit = editor.edit(NEW_WORDS);
     const secondEdit = editor.edit(ALIGN_LEFT);
     await settle();
-    expect(backend.applyEdit.mock.calls).toEqual([[NEW_WORDS]]);
+    expect(backend.applyEdit.mock.calls).toEqual([[NEW_WORDS, OPENING]]);
 
     first.resolve(answer(viewAt(2)));
     await settle();
-    expect(backend.applyEdit.mock.calls).toEqual([[NEW_WORDS], [ALIGN_LEFT]]);
+    expect(backend.applyEdit.mock.calls).toEqual([
+      [NEW_WORDS, OPENING],
+      [ALIGN_LEFT, OPENING],
+    ]);
     expect(editor.view?.revision).toBe(2);
 
     second.resolve(answer(viewAt(3)));
@@ -90,7 +97,10 @@ describe("editor changes", () => {
     const created = await Promise.all([editor.edit(NEW_WORDS), editor.edit(ALIGN_LEFT)]);
 
     expect(created).toEqual([[], []]);
-    expect(backend.applyEdit.mock.calls).toEqual([[NEW_WORDS], [ALIGN_LEFT]]);
+    expect(backend.applyEdit.mock.calls).toEqual([
+      [NEW_WORDS, OPENING],
+      [ALIGN_LEFT, OPENING],
+    ]);
     expect(toasts.show).toHaveBeenCalledWith(expect.objectContaining({ tone: "error" }));
     expect(editor.view?.revision).toBe(2);
   });
@@ -125,7 +135,7 @@ describe("editor changes", () => {
     expect(toasts.show).toHaveBeenCalledWith(
       expect.objectContaining({ tone: "error", message: expect.stringContaining("broken.cube") }),
     );
-    expect(backend.applyEdit.mock.calls).toEqual([[ALIGN_LEFT]]);
+    expect(backend.applyEdit.mock.calls).toEqual([[ALIGN_LEFT, OPENING]]);
     expect(editor.view?.revision).toBe(2);
   });
 
@@ -144,5 +154,35 @@ describe("editor changes", () => {
     expect(backend.undo).toHaveBeenCalledOnce();
     expect(editor.view?.revision).toBe(3);
     expect(toasts.show).toHaveBeenCalledWith(expect.objectContaining({ tone: "info", group: "history" }));
+  });
+
+  it("sends gestures for the project they were made on, and keeps showing the one Claude opened", async () => {
+    const projectChanged = {
+      code: "projectChanged",
+      details: "the change was made on another project than the one now open",
+      fileName: null,
+    };
+    const edit = pendingAnswer<EditResponse>();
+    backend.applyEdit.mockReturnValueOnce(edit.promise).mockRejectedValueOnce(projectChanged);
+    backend.undo.mockRejectedValueOnce(projectChanged);
+
+    // Two gestures and an undo on the project shown; they wait for the first.
+    const editing = editor.edit(NEW_WORDS);
+    const queued = editor.edit(ALIGN_LEFT);
+    const undoing = editor.undo();
+    // Claude opens another project before the others are sent.
+    editor.showProject(viewAt(1, "Claude: Add text", 2));
+
+    // The first was applied to its project, whose answer comes late.
+    edit.resolve(answer(viewAt(2)));
+    await Promise.all([editing, queued, undoing]);
+    expect(backend.applyEdit.mock.calls).toEqual([
+      [NEW_WORDS, OPENING],
+      [ALIGN_LEFT, OPENING],
+    ]);
+    expect(backend.undo).toHaveBeenCalledWith(OPENING);
+    expect(toasts.show).toHaveBeenCalledWith(expect.objectContaining({ tone: "error" }));
+    expect(editor.view?.openingIdentity).toBe(2);
+    expect(editor.view?.revision).toBe(1);
   });
 });

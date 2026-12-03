@@ -69,6 +69,7 @@ function videoClip(id: number, startSeconds: number, trackedBlurs: TrackedBlurVi
 /** Clip 1 (0–10 s) already has a blur; clip 2 (10–20 s) has none. */
 function project(): ProjectView {
   return {
+    openingIdentity: 1,
     revision: 1,
     name: "p",
     filePath: "p.kadr",
@@ -171,7 +172,7 @@ describe("leaving the project during an analysis", () => {
     expect(blurTool.phase).toBe("tracking");
 
     // Another project opens (from home, or by Claude); its clip 2 is another clip.
-    editor.showProject({ ...project(), name: "other", filePath: "other.kadr" });
+    editor.showProject({ ...project(), openingIdentity: 2, name: "other", filePath: "other.kadr" });
     expect(blurTool.phase).toBe("off");
     expect(blurTool.clipId).toBeNull();
     expect(blurTool.region).toBeNull();

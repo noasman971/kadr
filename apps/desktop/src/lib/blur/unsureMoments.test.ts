@@ -49,6 +49,7 @@ function clip(id: number, trackedBlurs: TrackedBlurView[]): ClipView {
 
 function project(clips: ClipView[]): ProjectView {
   return {
+    openingIdentity: 1,
     revision: 1,
     name: "p",
     filePath: "p.kadr",

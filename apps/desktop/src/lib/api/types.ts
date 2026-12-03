@@ -284,6 +284,8 @@ export interface CueChanges {
 }
 
 export interface ProjectView {
+  /** Which opening of the project this is: kept by renaming, new for each project opened. */
+  openingIdentity: number;
   revision: number;
   name: string;
   filePath: string;
@@ -479,6 +481,7 @@ export type ErrorCode =
   | "projectFileUnreadable"
   | "projectFileNotSaved"
   | "projectNameTaken"
+  | "projectChanged"
   | "mediaUnreadable"
   | "lutUnreadable"
   | "subtitlesUnreadable"

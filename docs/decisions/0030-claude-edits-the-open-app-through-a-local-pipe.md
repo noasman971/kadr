@@ -85,7 +85,10 @@ adds them to its project as soon as they end (a one-second timer), with the same
 **Switching.** `kadr-mcp` tries the pipe before every call (a missing pipe fails at
 once). When the app appears, calls go to it and the first answer says so (*"The Kadr app
 is open: tools now work on the project open in it"*). When it goes away, `kadr-mcp`
-reopens the app's last project file in file mode and says so.
+reopens the app's last project file in file mode and says so. When the user opens
+another project in the app between two calls, the app tells Claude before its ids land
+on it: a tool that changes the project is refused once, naming the project now open,
+and a tool that only reads runs with a note (added 2026-12-03, review of phases 7–8).
 
 ## Consequences
 

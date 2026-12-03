@@ -29,6 +29,11 @@ use crate::editing::{BackdropChoice, BlurSettings, KeyframeCurve, PlacementChoic
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectView {
+    /// Which opening of the project this is (`OpenProject::identity`): kept by
+    /// renaming, new when a project (or the same file again) is opened. Requests
+    /// made on this view send it back, so that they never land on a project
+    /// opened meanwhile (by Claude).
+    pub opening_identity: u64,
     /// Goes up by one after every change, so the interface can drop stale answers.
     pub revision: u64,
     /// The project's name: its file name without `.kadr`.
@@ -394,6 +399,8 @@ pub struct ClipView {
 
 /// Everything needed to build a view besides the project itself.
 pub struct ViewContext<'context> {
+    /// Which opening of the project this is.
+    pub opening_identity: u64,
     /// The change counter.
     pub revision: u64,
     /// The `.kadr` file.
@@ -412,6 +419,7 @@ pub struct ViewContext<'context> {
 pub fn build_project_view(project: &Project, context: &ViewContext<'_>) -> ProjectView {
     let settings = project.settings();
     ProjectView {
+        opening_identity: context.opening_identity,
         revision: context.revision,
         name: project_name_of(context.file_path),
         file_path: context.file_path.display().to_string(),

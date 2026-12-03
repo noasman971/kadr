@@ -137,11 +137,31 @@ impl OpenProject {
         self.revision
     }
 
+    /// Checks that a request made on the view of opening `shown_opening` (its
+    /// `opening_identity`) applies to this opening. A gesture made on one
+    /// project's view and answered after Claude opened another must not change
+    /// that other project: its clip ids belong to the first. `None` checks
+    /// nothing.
+    ///
+    /// # Errors
+    ///
+    /// When `shown_opening` names another opening.
+    pub fn check_shown_opening(&self, shown_opening: Option<u64>) -> CommandResult<()> {
+        match shown_opening {
+            Some(shown_opening) if shown_opening != self.identity => Err(CommandError::new(
+                ErrorCode::ProjectChanged,
+                "the change was made on another project than the one now open",
+            )),
+            _ => Ok(()),
+        }
+    }
+
     /// The view the front end draws.
     pub fn view(&self) -> ProjectView {
         build_project_view(
             self.session.project(),
             &ViewContext {
+                opening_identity: self.identity,
                 revision: self.revision,
                 file_path: &self.file_path,
                 save_failure: self.save_failure.as_deref(),
@@ -459,6 +479,24 @@ mod tests {
         open_project.undo().unwrap();
         open_project.undo().unwrap();
         assert!(open_project.view().adopts_first_video_format);
+    }
+
+    #[test]
+    fn a_request_made_on_another_opening_is_refused() {
+        let directory = tempfile::tempdir().unwrap();
+        let file_path = directory.path().join("Holiday.kadr");
+        let first =
+            OpenProject::create(file_path.clone(), ProjectSettings::landscape_1080p(), false)
+                .unwrap();
+        let shown_opening = first.view().opening_identity;
+        assert_eq!(first.check_shown_opening(Some(shown_opening)), Ok(()));
+        assert_eq!(first.check_shown_opening(None), Ok(()));
+
+        // Another project is opened (here, the same file again) before the
+        // request arrives.
+        let second = OpenProject::open(file_path, &|_| None).unwrap();
+        let error = second.check_shown_opening(Some(shown_opening)).unwrap_err();
+        assert_eq!(error.code, ErrorCode::ProjectChanged);
     }
 
     #[test]

@@ -14,8 +14,11 @@
 //!   and a Claude call never interleave.
 //! - `open_project` and `create_project` open the project in the window.
 //! - Analyses started by `blur_region` are added as soon as they end (a timer).
+//! - When the user opened another project since Claude's last call, Claude is
+//!   told before its ids land on it (`project_switch.rs`).
 //!
-//! Locks are always taken in the same order: the toolbox, then the project.
+//! Locks are always taken in the same order: the toolbox, then the project, then
+//! the project of Claude's calls.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -29,7 +32,8 @@ use kadr_engine::MediaBackend;
 use kadr_engine::project_files::{PictureDescriber, save_project_file};
 use kadr_tools::{
     AllowedFolders, CLAUDE_ACCESS_FILE_NAME, CLAUDE_UNDO_LABEL_PREFIX, EditableProject,
-    KadrToolbox, ProjectHost, ToolError, ToolSteps, combined_allowed_folders,
+    KadrToolbox, ProjectHost, ToolContent, ToolError, ToolOutput, ToolSteps,
+    combined_allowed_folders,
 };
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
@@ -38,6 +42,10 @@ use crate::app_state::{AppState, lock_shared};
 use crate::open_project::OpenProject;
 use crate::project_view::ProjectView;
 use crate::recent_projects::remember_recent_project;
+
+mod project_switch;
+
+use project_switch::{ProjectOfClaudesCalls, ProjectSeenByClaude, ProjectSwitchNotice};
 
 /// The event telling the front end that Claude changed or opened the project.
 pub const CLAUDE_CHANGED_EVENT: &str = "claude-changed-project";
@@ -62,6 +70,8 @@ pub struct ClaudeChange {
 /// The toolbox running Claude's calls.
 pub struct ClaudeToolbox {
     toolbox: Mutex<KadrToolbox>,
+    /// The project Claude's last call worked on.
+    project_of_calls: Mutex<ProjectOfClaudesCalls>,
 }
 
 impl ClaudeToolbox {
@@ -70,7 +80,22 @@ impl ClaudeToolbox {
     pub fn new(backend: Arc<dyn kadr_media::MediaBackend>) -> Self {
         Self {
             toolbox: Mutex::new(KadrToolbox::new(AllowedFolders::default(), backend)),
+            project_of_calls: Mutex::new(ProjectOfClaudesCalls::default()),
         }
+    }
+
+    /// What Claude must be told before `tool_name` runs on `now_open`.
+    fn project_switch_notice(
+        &self,
+        tool_name: &str,
+        now_open: Option<&ProjectSeenByClaude>,
+    ) -> Option<ProjectSwitchNotice> {
+        lock_shared(&self.project_of_calls).notice_before(tool_name, now_open)
+    }
+
+    /// Remembers the project open after a call.
+    fn remember_project_of_call(&self, now_open: Option<ProjectSeenByClaude>) {
+        lock_shared(&self.project_of_calls).remember(now_open);
     }
 }
 
@@ -111,11 +136,25 @@ fn run_call(app: &AppHandle, request: LinkRequest) -> LinkResponse {
         let mut host = SnapshotHost {
             project: state.lock_open_project().as_ref().map(SnapshotProject::of),
         };
+        let seen = host.project.as_ref().map(SnapshotProject::seen_by_claude);
+        let notice = state
+            .claude
+            .project_switch_notice(&request.tool_name, seen.as_ref());
         let output = toolbox.call_tool_on(&mut host, &request.tool_name, request.arguments);
+        state.claude.remember_project_of_call(seen);
         let project_file = host.project.map(|project| project.file_path);
-        return LinkResponse::from_tool_output(&output, project_file);
+        return LinkResponse::from_tool_output(&with_notice(output, notice), project_file);
     }
     let mut slot = state.lock_open_project();
+    let seen = slot.as_ref().map(ProjectSeenByClaude::of);
+    let notice = state
+        .claude
+        .project_switch_notice(&request.tool_name, seen.as_ref());
+    if let Some(ProjectSwitchNotice::Refusal(error)) = notice {
+        state.claude.remember_project_of_call(seen);
+        let project_file = slot.as_ref().map(|open| open.file_path().to_path_buf());
+        return LinkResponse::from_tool_output(&ToolOutput::from_error(&error), project_file);
+    }
     let before = slot.as_ref().map(|open| (open.identity(), open.revision()));
     let mut host = AppProjectHost {
         slot: &mut slot,
@@ -127,6 +166,9 @@ fn run_call(app: &AppHandle, request: LinkRequest) -> LinkResponse {
     drop(toolbox);
     let change = change_of(&mut slot, before, has_opened_a_project);
     let project_file = slot.as_ref().map(|open| open.file_path().to_path_buf());
+    state
+        .claude
+        .remember_project_of_call(slot.as_ref().map(ProjectSeenByClaude::of));
     drop(slot);
     if let (Some(change), Some(project_file)) = (change, &project_file) {
         if change.opened_project {
@@ -138,7 +180,15 @@ fn run_call(app: &AppHandle, request: LinkRequest) -> LinkResponse {
         // Claude may have imported heavy videos, or opened another project.
         state.notice_media_of_open_project();
     }
-    LinkResponse::from_tool_output(&output, project_file)
+    LinkResponse::from_tool_output(&with_notice(output, notice), project_file)
+}
+
+/// `output` with the note of `notice` (if any) as its first text.
+fn with_notice(mut output: ToolOutput, notice: Option<ProjectSwitchNotice>) -> ToolOutput {
+    if let Some(ProjectSwitchNotice::Note(note)) = notice {
+        output.content.insert(0, ToolContent::Text(note));
+    }
+    output
 }
 
 /// Adds finished analyses to the open project, and tells the front end.
@@ -255,6 +305,13 @@ struct SnapshotProject {
 }
 
 impl SnapshotProject {
+    fn seen_by_claude(&self) -> ProjectSeenByClaude {
+        ProjectSeenByClaude {
+            opening_identity: self.opening_identity,
+            file_path: self.file_path.clone(),
+        }
+    }
+
     fn of(open: &OpenProject) -> Self {
         Self {
             project: open.snapshot(),
