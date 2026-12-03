@@ -166,6 +166,18 @@ impl ClipFootage {
         clip_and_its_footage(project, clip_id).map(|(_, footage)| footage)
     }
 
+    /// The indexes of the first and last frames drawn for the clip (its
+    /// handles included): the frames an analysis of the clip now follows.
+    pub fn frames_shown(&self) -> (u64, u64) {
+        let first = self.frame_rate.frame_index_at(self.shown_source_start);
+        let last = self
+            .frame_rate
+            .frame_count_covering(TimeSpan::from_ticks(self.shown_source_end.ticks()))
+            .saturating_sub(1)
+            .max(first);
+        (first, last)
+    }
+
     /// How the clip's footage changed since `before` (its footage when an
     /// analysis started) in a way the analysis does not fit; `None` when it
     /// still fits the clip. Every host adding an analysis to a project asks
@@ -292,20 +304,58 @@ pub fn tracked_blur_ranges_to_check(
     blur: &TrackedBlur,
 ) -> Vec<UnsureRange> {
     let mut ranges = blur.unsure_ranges();
+    let (Some(first_sample), Some(last_sample)) =
+        (blur.region_samples.first(), blur.region_samples.last())
+    else {
+        return ranges;
+    };
+    for never_analysed in tracked_blur_frames_never_analysed(project, clip_id, blur) {
+        if never_analysed.first_source_time < first_sample.source_time {
+            match ranges.first_mut() {
+                // One stretch with an unsure one starting at the first sample.
+                Some(range) if range.first_source_time == first_sample.source_time => {
+                    range.first_source_time = never_analysed.first_source_time;
+                    range.confidence = TrackingConfidence::Lost;
+                }
+                _ => ranges.insert(0, never_analysed),
+            }
+        } else {
+            match ranges.last_mut() {
+                // One stretch with an unsure one ending at the last sample.
+                Some(range) if range.last_source_time == last_sample.source_time => {
+                    range.last_source_time = never_analysed.last_source_time;
+                    range.confidence = TrackingConfidence::Lost;
+                }
+                _ => ranges.push(never_analysed),
+            }
+        }
+    }
+    ranges
+}
+
+/// The frames clip `clip_id` shows (its handles under its neighbours'
+/// transitions included) that `blur`, one of its tracked blurs, never
+/// analysed, as lost ranges in the file's time, in time order: those before
+/// the frame of its first sample, and those after the frame of its last one.
+/// The clip shows them since the blur was made (a transition set or made
+/// longer beside it, the clip made longer): the blur holds its first or last
+/// region there, whatever the face does, and the render treats them as lost
+/// frames ([`TrackedBlur::region_shown_at`]). Empty when the blur covers what
+/// the clip shows, has no samples, or the clip shows no video.
+pub fn tracked_blur_frames_never_analysed(
+    project: &Project,
+    clip_id: ClipId,
+    blur: &TrackedBlur,
+) -> Vec<UnsureRange> {
     let (Ok(footage), Some(first_sample), Some(last_sample)) = (
         ClipFootage::of_clip(project, clip_id),
         blur.region_samples.first(),
         blur.region_samples.last(),
     ) else {
-        return ranges;
+        return Vec::new();
     };
-    // The frames an analysis of the clip now would follow (as `FrameRange` does).
     let frame_rate = footage.frame_rate;
-    let first_shown = frame_rate.frame_index_at(footage.shown_source_start);
-    let last_shown = frame_rate
-        .frame_count_covering(TimeSpan::from_ticks(footage.shown_source_end.ticks()))
-        .saturating_sub(1)
-        .max(first_shown);
+    let (first_shown, last_shown) = footage.frames_shown();
     let first_sampled = frame_rate.frame_index_at(first_sample.source_time);
     let last_sampled = frame_rate.frame_index_at(last_sample.source_time);
     let not_analysed = |first_frame: u64, last_frame: u64| UnsureRange {
@@ -313,29 +363,78 @@ pub fn tracked_blur_ranges_to_check(
         last_source_time: frame_rate.timestamp_of_frame(last_frame),
         confidence: TrackingConfidence::Lost,
     };
+    let mut ranges = Vec::new();
     if first_shown < first_sampled {
-        let before = not_analysed(first_shown, (first_sampled - 1).min(last_shown));
-        match ranges.first_mut() {
-            // One stretch with an unsure one starting at the first sample.
-            Some(range) if range.first_source_time == first_sample.source_time => {
-                range.first_source_time = before.first_source_time;
-                range.confidence = TrackingConfidence::Lost;
-            }
-            _ => ranges.insert(0, before),
-        }
+        ranges.push(not_analysed(
+            first_shown,
+            (first_sampled - 1).min(last_shown),
+        ));
     }
     if last_sampled < last_shown {
-        let after = not_analysed((last_sampled + 1).max(first_shown), last_shown);
-        match ranges.last_mut() {
-            // One stretch with an unsure one ending at the last sample.
-            Some(range) if range.last_source_time == last_sample.source_time => {
-                range.last_source_time = after.last_source_time;
-                range.confidence = TrackingConfidence::Lost;
-            }
-            _ => ranges.push(after),
-        }
+        ranges.push(not_analysed(
+            (last_sampled + 1).max(first_shown),
+            last_shown,
+        ));
     }
     ranges
+}
+
+/// How many of the frames a clip shows (its handles included) a tracked blur
+/// analysed, and how many are in its ranges to check
+/// ([`tracked_blur_ranges_to_check`]), counted as the interfaces list them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TrackedBlurFrameCounts {
+    /// Frames shown that the blur analysed.
+    pub analysed: u64,
+    /// Frames shown in an uncertain range to check.
+    pub uncertain: u64,
+    /// Frames shown in a lost range to check: lost by the tracker, never
+    /// analysed, or unsure in one stretch with frames never analysed.
+    pub lost: u64,
+}
+
+/// The frame counts of `blur`, a tracked blur of clip `clip_id` (see
+/// [`TrackedBlurFrameCounts`]). All zero when the clip shows no video.
+pub fn tracked_blur_frame_counts(
+    project: &Project,
+    clip_id: ClipId,
+    blur: &TrackedBlur,
+) -> TrackedBlurFrameCounts {
+    let Ok(footage) = ClipFootage::of_clip(project, clip_id) else {
+        return TrackedBlurFrameCounts::default();
+    };
+    let frame_rate = footage.frame_rate;
+    let (first_shown, last_shown) = footage.frames_shown();
+    let frames_shown_in = |range: &UnsureRange| {
+        let first = frame_rate
+            .frame_index_at(range.first_source_time)
+            .max(first_shown);
+        let last = frame_rate
+            .frame_index_at(range.last_source_time)
+            .min(last_shown);
+        (last + 1).saturating_sub(first)
+    };
+    let never_analysed: u64 = tracked_blur_frames_never_analysed(project, clip_id, blur)
+        .iter()
+        .map(frames_shown_in)
+        .sum();
+    let mut counts = TrackedBlurFrameCounts {
+        analysed: if blur.region_samples.is_empty() {
+            0
+        } else {
+            (last_shown - first_shown + 1) - never_analysed
+        },
+        ..TrackedBlurFrameCounts::default()
+    };
+    for range in tracked_blur_ranges_to_check(project, clip_id, blur) {
+        match range.confidence {
+            TrackingConfidence::Lost => counts.lost += frames_shown_in(&range),
+            TrackingConfidence::Uncertain | TrackingConfidence::Confident => {
+                counts.uncertain += frames_shown_in(&range);
+            }
+        }
+    }
+    counts
 }
 
 /// The shortest side a selection may have in a video `picture_width` pixels
@@ -1236,6 +1335,42 @@ mod tests {
         assert!(
             tracked_blur_ranges_to_check(&project, third, &TrackedBlur::with_default_style())
                 .is_empty()
+        );
+
+        // The frames never analysed alone, and the frames shown counted as
+        // the ranges to check list them: the 15 frames never analysed are
+        // lost, and so are the unsure ones in one stretch with them.
+        assert_eq!(
+            tracked_blur_frames_never_analysed(&project, first, &unsure_at_its_end),
+            [range(120, 134, TrackingConfidence::Lost)]
+        );
+        assert_eq!(
+            tracked_blur_frame_counts(&project, first, &analysed_before_the_transition),
+            TrackedBlurFrameCounts {
+                analysed: 60,
+                uncertain: 0,
+                lost: 15,
+            }
+        );
+        assert_eq!(
+            tracked_blur_frame_counts(&project, first, &unsure_at_its_end),
+            TrackedBlurFrameCounts {
+                analysed: 60,
+                uncertain: 0,
+                lost: 25,
+            }
+        );
+        assert_eq!(
+            tracked_blur_frame_counts(&project, third, &analysed_on_its_own_frames),
+            TrackedBlurFrameCounts {
+                analysed: 45,
+                uncertain: 6,
+                lost: 30,
+            }
+        );
+        assert_eq!(
+            tracked_blur_frame_counts(&project, third, &TrackedBlur::with_default_style()),
+            TrackedBlurFrameCounts::default()
         );
     }
 

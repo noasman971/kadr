@@ -1450,8 +1450,22 @@ mod tests {
                 })
                 .collect()
         };
+        // The clip's view (get_clip, and the answers of its edits) counts the
+        // frames it shows as those ranges list them.
+        let frame_counts = |fixture: &Fixture| -> (Value, Value, Value) {
+            let view =
+                crate::tools::timeline_tools::clip_details(fixture.project(), fixture.clip_id)
+                    .unwrap();
+            let blur = &serde_json::to_value(view).unwrap()["effects"][0];
+            (
+                blur["tracked_frame_count"].clone(),
+                blur["uncertain_frame_count"].clone(),
+                blur["lost_frame_count"].clone(),
+            )
+        };
         // Confident on every frame it analysed: nothing to check.
         assert!(ranges_to_check(&fixture).is_empty());
+        assert_eq!(frame_counts(&fixture), (json!(120), json!(0), json!(0)));
 
         // A 1 s fade set afterwards shows the first piece from 4 s to 5 s:
         // frames the analysis never saw, where the blur holds its last box.
@@ -1465,5 +1479,7 @@ mod tests {
         assert_eq!((start, confidence), (4.0, "lost"));
         // Up to the start of the last frame shown (149, at 4.967 s).
         assert!(4.9 < end && end < 5.0, "{end}");
+        // Its 30 frames are lost in the clip's view too.
+        assert_eq!(frame_counts(&fixture), (json!(120), json!(0), json!(30)));
     }
 }

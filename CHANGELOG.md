@@ -578,6 +578,12 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   the normal margin. They are now drawn dashed with ⚠ and hidden with the wider
   margin, as every lost frame is. A time inside the last analysed frame is still
   that frame.
+- Claude's view of a clip (`get_clip`, and the answers of the tools that change a
+  clip) gave a tracked blur's `tracked_frame_count`, `uncertain_frame_count` and
+  `lost_frame_count` from its stored samples: a simplified stretch counted as a
+  sample or two, and frames the blur never analysed counted nowhere, so a blur that
+  `get_blur_status` listed with a lost range showed 0 lost frames. They now count
+  the frames the clip shows, as `get_blur_status` lists them.
 
 ### Security
 

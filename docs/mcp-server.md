@@ -271,6 +271,10 @@ How Claude uses them:
    clip shows that the blur never analysed (shown since by a transition added or
    made longer beside the clip, or by the clip made longer) are listed as *lost*
    too (`kadr_engine::tracked_blur_ranges_to_check`, the same list as the app's).
+   A clip's view (`get_clip`, and the answers of the tools that change a clip)
+   counts its blur's frames the same way, among those the clip shows:
+   `tracked_frame_count` (analysed), `uncertain_frame_count` and `lost_frame_count`
+   (`kadr_engine::tracked_blur_frame_counts`).
    Claude looks at them with `get_frame` (blurs are applied on its pictures). A
    range may lie just
    outside the clip, where the transition of the clip touching it shows it
