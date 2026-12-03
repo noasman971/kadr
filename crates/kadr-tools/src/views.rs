@@ -12,6 +12,7 @@ use kadr_core::media_asset::{MediaAsset, MediaAssetDescription, MediaKind, Pictu
 use kadr_core::project::{Project, ProjectSettings};
 use kadr_core::time::FrameRate;
 use kadr_core::timeline::{Track, TrackKind};
+use kadr_core::transition::{SlideDirection, Transition, TransitionStyle, ZoomDirection};
 use serde::Serialize;
 
 use crate::time_input::{seconds_in, seconds_of};
@@ -212,6 +213,46 @@ pub(crate) struct ClipSummaryView {
     pub(crate) speed: Option<f64>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) effects: Vec<&'static str>,
+    /// The transition over the clip's first moments (at a cut: from the clip before).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) start_transition: Option<TransitionView>,
+    /// The transition over the clip's last moments.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) end_transition: Option<TransitionView>,
+}
+
+/// A transition at one clip edge.
+#[derive(Debug, Serialize)]
+pub(crate) struct TransitionView {
+    /// "fade", "slide" or "zoom".
+    pub(crate) style: &'static str,
+    /// "left", "right", "up", "down" for slides; "in", "out" for zooms.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) direction: Option<&'static str>,
+    pub(crate) duration_in_seconds: f64,
+}
+
+impl TransitionView {
+    pub(crate) fn of(transition: Transition) -> Self {
+        let direction = match transition.style {
+            TransitionStyle::Fade => None,
+            TransitionStyle::Slide { direction } => Some(match direction {
+                SlideDirection::Left => "left",
+                SlideDirection::Right => "right",
+                SlideDirection::Up => "up",
+                SlideDirection::Down => "down",
+            }),
+            TransitionStyle::Zoom { direction } => Some(match direction {
+                ZoomDirection::In => "in",
+                ZoomDirection::Out => "out",
+            }),
+        };
+        Self {
+            style: transition.style.display_name(),
+            direction,
+            duration_in_seconds: seconds_in(transition.duration),
+        }
+    }
 }
 
 impl ClipSummaryView {
@@ -231,6 +272,8 @@ impl ClipSummaryView {
                 .iter()
                 .map(|effect| effect.kind.display_name())
                 .collect(),
+            start_transition: clip.entry_transition.map(TransitionView::of),
+            end_transition: clip.exit_transition.map(TransitionView::of),
         };
         match &clip.content {
             ClipContent::Media(segment) => {
@@ -478,6 +521,11 @@ pub(crate) struct EffectView {
     pub(crate) settings: serde_json::Value,
 }
 
+/// How much a stabilisation enlarges the picture, in percent, to the tenth.
+pub(crate) fn zoom_in_percent(zoom_factor: f32) -> f64 {
+    ((f64::from(zoom_factor) - 1.0) * 1000.0).round() / 10.0
+}
+
 impl EffectView {
     pub(crate) fn of(effect: &Effect) -> Self {
         let (effect_type, settings) = match &effect.kind {
@@ -517,6 +565,24 @@ impl EffectView {
                         "tracked_frame_count": tracked_blur.region_samples.len(),
                         "uncertain_frame_count": count_with(TrackingConfidence::Uncertain),
                         "lost_frame_count": count_with(TrackingConfidence::Lost),
+                    }),
+                )
+            }
+            EffectKind::Stabilization(stabilization) => {
+                let (first_time, last_time) = stabilization.analysed_range();
+                (
+                    "stabilization",
+                    serde_json::json!({
+                        "smoothing_in_seconds": stabilization.smoothing_in_seconds,
+                        "zoom_in_percent": zoom_in_percent(stabilization.zoom_factor),
+                        "analysed_from_second_of_the_file": seconds_of(first_time),
+                        "analysed_to_second_of_the_file": seconds_of(last_time),
+                        "frames_not_followed": stabilization
+                            .camera_path
+                            .iter()
+                            .skip(1)
+                            .filter(|sample| !sample.motion_was_measured)
+                            .count(),
                     }),
                 )
             }

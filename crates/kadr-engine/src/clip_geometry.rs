@@ -5,6 +5,10 @@
 //! is stored in. [`clip_source_placement`] gives them the renderer's own mapping
 //! for a clip at one moment, keyframe animations included, so what they draw sits
 //! exactly on what the export shows.
+//!
+//! A stabilised clip's picture moves inside its layer: the mapping includes the
+//! correction of the frame shown, so boxes follow the steadied picture, and the
+//! source time is the one the frame is decoded at (its camera path sample's).
 
 use kadr_core::clip::ClipContent;
 use kadr_core::error::EditError;
@@ -13,6 +17,8 @@ use kadr_core::media_asset::PictureSize;
 use kadr_core::project::Project;
 use kadr_core::time::Timestamp;
 use kadr_render::LayerPlacement;
+
+use crate::stabilization::{applied_stabilization_of, stabilization_correction_at};
 
 pub use kadr_render::SourceToCanvasMapping;
 
@@ -56,7 +62,17 @@ pub fn clip_source_placement(
     ) else {
         return Ok(None);
     };
-    let placement = LayerPlacement::of_clip_at(clip, time_offset);
+    let mut placement = LayerPlacement::of_clip_at(clip, time_offset);
+    let source_time = match applied_stabilization_of(clip) {
+        Some(stabilization) => {
+            let frame_time = stabilization.frame_time_for(source_time);
+            placement.source_correction =
+                stabilization_correction_at(stabilization, frame_time, picture_size)
+                    .source_correction;
+            frame_time
+        }
+        None => source_time,
+    };
     Ok(placement
         .source_to_canvas_mapping(project.settings().canvas_size, picture_size)
         .map(|mapping| ClipSourcePlacement {

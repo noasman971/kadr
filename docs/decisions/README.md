@@ -24,10 +24,12 @@ rewritten: if a decision changes, a new record supersedes the old one.
 | [0050](0050-transitions-at-clip-edges.md) | Transitions at clip edges, using the neighbouring clip's handles | Accepted |
 | [0051](0051-silence-removal.md) | Silences shortened to a pause, cut by one command on the clip's track | Accepted |
 | [0052](0052-colour-luts-from-cube-files.md) | Colour LUTs: a path to a `.cube` file, read by the engine, applied after the colour adjustments | Accepted |
+| [0053](0053-stabilization-from-a-stored-camera-path.md) | Video stabilisation: the measured camera path is stored, smoothed when the clip is drawn, and corrected inside a fixed enlargement | Accepted |
 | [0054](0054-keyframe-curves-and-editing.md) | Keyframe curves: named eases and a bounded cubic Bézier, edited at the playhead | Accepted |
 | [0055](0055-automatic-proxies-for-heavy-videos.md) | Automatic proxies for heavy videos: 1080p H.264 for quick jumps, in a cache outside projects, for the preview only | Accepted |
 | [0056](0056-subtitle-tracks-following-the-timeline.md) | Subtitles: cues on subtitle tracks, styled by the track, following the timeline | Accepted |
 | [0057](0057-automatic-subtitles-with-local-whisper.md) | Automatic subtitles: speech recognised on the computer with whisper.cpp, the model downloaded once after asking | Accepted |
+| [0058](0058-transitions-at-every-cut.md) | Transitions at every cut: one command, one transition per cut (the later clip's entry), the last frame held where the source ends | Accepted |
 | [0070](0070-pictures-are-upright-from-the-decoder-on.md) | Pictures are upright from the decoder on: a phone's rotation is applied by the media backend, old projects are corrected when opened | Accepted |
 
 ## Template

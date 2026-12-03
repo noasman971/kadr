@@ -18,7 +18,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use kadr_core::effect::EffectKind;
+use kadr_core::clip::{Clip, ClipContent};
+use kadr_core::effect::{EffectKind, Stabilization};
+use kadr_core::ids::EffectId;
 use kadr_core::project::Project;
 use kadr_core::time::TimeSpan;
 use kadr_media::audio_buffer::sample_index_at;
@@ -32,6 +34,8 @@ use kadr_render::{
 
 use audio_mixer::mix_timeline_sound;
 use frame_composer::FrameComposer;
+
+use crate::stabilization::partly_corrected_frame_count_between;
 
 /// What to export and how.
 #[derive(Debug, Clone, PartialEq)]
@@ -257,6 +261,45 @@ fn write_export(
     })
 }
 
+/// What a clip's stabilisation does not fully steady: frames shown outside
+/// the part of the file it analysed, and frames whose shake is larger than its
+/// enlargement hides.
+fn stabilization_warnings(
+    clip: &Clip,
+    effect_id: EffectId,
+    stabilization: &Stabilization,
+) -> Vec<String> {
+    let ClipContent::Media(segment) = &clip.content else {
+        return Vec::new();
+    };
+    let mut warnings = Vec::new();
+    if !stabilization.covers(segment.source_start, segment.source_end) {
+        let (first_time, last_time) = stabilization.analysed_range();
+        warnings.push(format!(
+            "clip {} shows frames outside the part its stabilisation (effect {effect_id}) \
+             analysed (from {:.2} s to {:.2} s in the file): they are not steadied; analyse \
+             the clip again",
+            clip.id,
+            first_time.as_seconds(),
+            last_time.as_seconds()
+        ));
+    }
+    let partly_corrected = partly_corrected_frame_count_between(
+        stabilization,
+        segment.source_start,
+        segment.source_end,
+    );
+    if partly_corrected > 0 {
+        warnings.push(format!(
+            "clip {}'s shake is larger than its stabilisation's {:.0} % enlargement hides at \
+             {partly_corrected} frames: they are only partly steadied",
+            clip.id,
+            (stabilization.zoom_factor - 1.0) * 100.0
+        ));
+    }
+    warnings
+}
+
 /// Writes samples `first_sample..end_sample` of the mixed sound.
 fn write_sound_range(
     sink: &mut dyn ExportSink,
@@ -303,6 +346,9 @@ fn describe_unrendered_parts(project: &Project, composer: &mut FrameComposer) ->
                             effect.id, clip.id
                         ));
                     }
+                }
+                EffectKind::Stabilization(stabilization) => {
+                    warnings.extend(stabilization_warnings(clip, effect.id, stabilization));
                 }
                 EffectKind::TrackedBlur(_) => {}
             }

@@ -1,11 +1,58 @@
 # Status, and how to resume
 
-Last updated: **2026-11-27**, on the laptop, after phase 7's last pull requests
-(7d, 7e, the blur inspector fix) and phases 8b and 8c were merged.
+Last updated: **2026-12-03**, on the desktop PC, with phase 8i (transitions in the
+app) in #38. Before that: 2026-11-27, after phase 7's last pull
+requests (7d, 7e, the blur inspector fix) and phases 8b and 8c were merged.
 
 This page says where every phase stands and how to pick the work up on another
 computer. Each open pull request starts with a **"Status for resuming"** section,
 which is more detailed and is the reference for its phase.
+
+## Work in progress on 2026-11-27 (read this first)
+
+Work stopped on the laptop when the owner's usage limit came near. Everything is
+pushed; nothing lives only on the laptop.
+
+| Work | Where | State |
+|---|---|---|
+| 8d, stabilisation | Merged (#30) | Done on 2026-12-02 on the desktop PC: analysis, the effect, the renderer, the export, `kadr-cli stabilize`, Claude's tools and the app's *Stabilise* section. Every benchmark check passes ([stabilization.md](stabilization.md#benchmark)). Waits for the owner's validation with the rest of phase 8 |
+| 8f, automatic proxies | Branch `claude/phase-8f-proxies-98d76d` and its pull request | Proxies are made, used by the preview and shown in the app. Docs and the end checks were left: see its "Status for resuming" |
+| 8g, SRT subtitles | Pull request #29 | Code and docs written. One CI job (Ubuntu) failed when work stopped: see its "Status for resuming" |
+| CI fix | Pull request #32 (auto-merge on) | The Linux CI job crashed now and then in the GPU tests (`gpu_matches_cpu`, software GPU), on `main` too since #28, which blocks the auto-merge of #29 and #31. #32 makes those tests render one at a time. Once it is merged, merge `origin/main` into the open pull requests |
+| Automatic subtitles | Not started | Approved by the owner, as the step after 8g (below) |
+
+**The owner's decisions of 2026-11-27 that are written nowhere else:**
+
+- **Work faster.** Keep the tests, the quality benchmarks, CI and the end-of-phase
+  checklist. Write the code directly rather than through large multi-agent
+  workflows, review once before the pull request, and move non-essential polish to
+  "Later steps".
+- **Automatic subtitles are approved**, as their own pull request after 8g: speech
+  recognition on the computer with whisper.cpp through a Rust binding, the model
+  downloaded on demand and never shipped, nothing sent anywhere. 8g was asked to keep
+  one function from (start, end, text) cues to the subtitle track and one command
+  that inserts a batch of cues. Building whisper.cpp needs CMake on the `PATH`:
+  `winget install Kitware.CMake` (Visual Studio Build Tools ship one, but not on the
+  `PATH`); add it to `scripts/setup-windows.ps1`. Use the next free decision record
+  number (0057).
+- **Phase 9 (Android) resumes only after all of phase 8**, automatic subtitles
+  included. It starts with a half-day trial: a minimal Tauri 2 Android app showing
+  the engine's preview frames, measured on the owner's phone. If it is not smooth,
+  the mobile interface moves to Flutter with `flutter_rust_bridge` (or Kotlin) on the
+  same engine.
+- **A friend of the owner with a Mac may contribute to phase 10 (iOS).** The owner
+  has the prompt to give them. Decision records 0060–0069 are reserved for phase 10.
+  The owner reviews and merges that contributor's pull requests; Claude never does.
+  Open question for the owner: Kadr is GPL, which is widely considered incompatible
+  with the App Store, so outside contributions may need a contributor agreement
+  first.
+- **Auto-merge is allowed on the repository** (`gh pr merge --auto --merge`), for
+  the pull requests Claude opened with the owner.
+
+**The laptop's disk is nearly full** (about 8 GB free on 2026-11-27). The build
+folders take about 150 GB: `target/` of the main checkout (68 GB) and of each
+worktree under `.claude/worktrees/`. Those of finished sessions (8e, then 8f and 8g
+once merged) can be deleted with the owner's OK; nothing builds until then.
 
 ## Resuming on another computer
 
@@ -61,7 +108,7 @@ which is more detailed and is the reference for its phase.
 | 5. MCP server | Done, tagged `v0.6.0` | `main` (#9) | — (owner's Claude Desktop test still to do) |
 | 6. Desktop app | Done, tagged `v0.7.0` | `main` (#6, #10, #14, #15, #16; fix #18 after the tag) | — (owner's edit-and-export test still to do) |
 | 7. Blur and Claude in the app | 7a–7e merged (#17, #19, #20, #21, #24), blur inspector fix merged (#25) | `main` | The owner's end test |
-| 8. Features | 8a, 8b, 8c, 8e and 8f merged (#11, #23, #27, #28, #31); 8g in #29; 8h (automatic subtitles) in its own PR | `main` | Owner: which feature next |
+| 8. Features | 8a–8g merged (#11, #23, #27, #30, #28, #31, #29); 8i (transitions in the app) in #38; 8h (automatic subtitles) in #34 | `main`, `claude/phase-8i-transitions-3c8fab` (#38), `feature/phase-8h-automatic-subtitles` (#34) | Owner: check 8i and 8h, then which feature next |
 | 9. Android | **Paused** by the owner. 9a done, 9b started (draft #12) | `feature/phase-9a-android-build`, [#12](https://github.com/noasman971/kadr/pull/12) | Owner: resume or not |
 | 10. iOS | Needs a Mac | — | — |
 
@@ -207,7 +254,25 @@ in `v0.7.0`), quick inspector changes undoing each other (#18, after it).
   1. In the app, Text tab → *Import subtitles (.srt)…* on a video's `.srt`.
   2. Fix a few cues in the inspector.
   3. Export the video, and *Export as .srt…*.
-- **8h, automatic subtitles** (branch `feature/phase-8h-automatic-subtitles`,
+- **8i, transitions in the app and at every cut at once** (issue #37, decision
+  record 0058, #38):
+  - `SetTransitionsAtCuts` and `RemoveTransitions`, one undo step each, over the
+    whole timeline, tracks, clips or clip starts (`kadr-core/src/cuts.rs`);
+  - a cut has one transition, the entry of the clip after it; where the clip before
+    has no picture left, its last frame is held and reported;
+  - Claude's `add_transition` sets real edge transitions, plus
+    `add_transitions_at_cuts` and `remove_transitions`;
+  - the app: the inspector's *Transitions* section, *Apply to every cut*, *Remove
+    all transitions*, the project inspector's form, marks and a **+** on the
+    timeline;
+  - no file format change.
+
+  Owner's check:
+  1. Put three clips end to end, select the second, choose *Slide* at its start.
+  2. Click the copy button: every cut gets the slide, in one undo step.
+  3. Play it, then *Remove all transitions* and undo it.
+  4. Ask Claude: "put a short dissolve between all the shots".
+- **8h, automatic subtitles** (#34, branch `feature/phase-8h-automatic-subtitles`,
   decision record 0057, [subtitles.md](subtitles.md#automatic-subtitles)):
   - the speech is recognised on the computer with whisper.cpp (new crate
     `kadr-speech`). The model (`fast` 60 MB, `balanced` 190 MB, `accurate` 574 MB)
@@ -228,12 +293,8 @@ in `v0.7.0`), quick inspector changes undoing each other (#18, after it).
      French.
   2. Accept the download of the *Balanced* model (190 MB, once).
   3. Read the cues, fix a few, export.
-- **Next step:** the owner chooses the next feature (8d stabilisation is being
-  built in parallel).
-- **Left, proposed in the specification's order:** stabilisation (`kadr-vision`'s
-  optical flow and smoothing). Also waiting:
-  Claude's `add_transition` still makes fades from opacity keyframes, and the
-  inspector has no transition controls yet.
+- **Next step:** the owner chooses the next feature (8d stabilisation was merged
+  in #30).
 - Decision records 0050–0059.
 - **Resume with:** *"Resume phase 8 of Kadr: read CLAUDE.md, docs/status.md and the
   'Status for resuming' section of the open phase 8 pull request, then continue with

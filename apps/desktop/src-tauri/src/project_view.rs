@@ -9,21 +9,28 @@
 //! Tracks come in **display order**: video tracks from the top layer down, then
 //! audio tracks.
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use kadr_core::animation::AnimatedValue;
 use kadr_core::clip::{Clip, ClipContent, TextAlignment};
-use kadr_core::effect::{EffectKind, RegionSampleOrigin, TrackedBlur, TrackingConfidence};
+use kadr_core::cuts::{Cut, TransitionSelection, find_cuts};
+use kadr_core::effect::{
+    EffectKind, RegionSampleOrigin, Stabilization, TrackingConfidence, UnsureRange,
+};
 use kadr_core::ids::{ClipId, EffectId, MediaAssetId, TrackId};
 use kadr_core::media_asset::{MediaAsset, MediaKind};
 use kadr_core::project::Project;
 use kadr_core::subtitle::{SubtitleBackdrop, SubtitlePlacement, SubtitleStyle};
 use kadr_core::time::{TimeSpan, Timestamp};
 use kadr_core::timeline::{Track, TrackKind};
+use kadr_core::validation::reason_clip_takes_no_transition;
 use serde::Serialize;
 
 use crate::blur_overlay::ConfidenceView;
-use crate::editing::{BackdropChoice, BlurSettings, KeyframeCurve, PlacementChoice};
+use crate::editing::{
+    BackdropChoice, BlurSettings, KeyframeCurve, PlacementChoice, TransitionView,
+};
 
 /// Everything the interface shows about the open project.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -333,6 +340,26 @@ pub struct UnsureRangeView {
     pub confidence: ConfidenceView,
 }
 
+/// A clip's stabilisation. The camera path itself never goes to the front end.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StabilizationView {
+    /// The effect holding it.
+    pub effect_id: EffectId,
+    /// Whether it is drawn.
+    pub is_enabled: bool,
+    /// How strongly the camera's motion is smoothed, in seconds.
+    pub smoothing_in_seconds: f32,
+    /// The enlargement hiding the moving edges (1 = none).
+    pub zoom_factor: f32,
+    /// Whether the analysis covers every frame the clip shows (false after the
+    /// clip was made longer).
+    pub covers_clip: bool,
+    /// Where the camera's motion could not be followed, on the timeline, in time
+    /// order.
+    pub unmeasured_ranges: Vec<UnsureRangeView>,
+}
+
 /// One clip.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -388,8 +415,73 @@ pub struct ClipView {
     pub color_lut: Option<ColorLutView>,
     /// The tracked blurs, in the order they are applied.
     pub tracked_blurs: Vec<TrackedBlurView>,
+    /// The stabilisation, if the clip has one.
+    pub stabilization: Option<StabilizationView>,
     /// Number of effects of any kind.
     pub effect_count: usize,
+    /// The transitions at the clip's edges.
+    pub transitions: ClipTransitionsView,
+}
+
+/// The transitions at a clip's edges (decision records 0050 and 0058).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipTransitionsView {
+    /// Whether the clip can take transitions (a video or an image).
+    pub can_have_transitions: bool,
+    /// The clip's entry transition, over its first moments: at a cut with
+    /// `previous_clip_id`, the transition from that clip.
+    pub entry: Option<TransitionView>,
+    /// The clip's own exit transition. At a cut with `next_clip_id`, the
+    /// transition at this edge is that clip's entry instead.
+    pub exit: Option<TransitionView>,
+    /// The clip ending exactly where this one starts on the same video track.
+    pub previous_clip_id: Option<ClipId>,
+    /// The clip starting exactly where this one ends, which holds the
+    /// transition at that cut (it can take one).
+    pub next_clip_id: Option<ClipId>,
+    /// How long the previous clip's last frame is held during the entry,
+    /// because its file has no more pictures past the cut.
+    pub held_frame_ticks: u64,
+}
+
+/// The cuts of the timeline, found once per view.
+struct CutIndex {
+    /// Each cut by the clip starting there.
+    by_clip_after: HashMap<ClipId, Cut>,
+    /// The clip after each cut that takes a transition, by the clip before.
+    next_clip_by_clip_before: HashMap<ClipId, ClipId>,
+}
+
+impl CutIndex {
+    fn of(project: &Project) -> Self {
+        let cuts = find_cuts(project, &TransitionSelection::WholeTimeline).unwrap_or_default();
+        let next_clip_by_clip_before = cuts
+            .iter()
+            .filter(|cut| cut.takes_transition())
+            .filter_map(|cut| Some((cut.clip_before_id?, cut.clip_after_id)))
+            .collect();
+        let by_clip_after = cuts
+            .into_iter()
+            .map(|cut| (cut.clip_after_id, cut))
+            .collect();
+        Self {
+            by_clip_after,
+            next_clip_by_clip_before,
+        }
+    }
+
+    fn transitions_of(&self, project: &Project, clip: &Clip) -> ClipTransitionsView {
+        let cut_before = self.by_clip_after.get(&clip.id);
+        ClipTransitionsView {
+            can_have_transitions: reason_clip_takes_no_transition(project, clip).is_none(),
+            entry: clip.entry_transition.map(TransitionView::of),
+            exit: clip.exit_transition.map(TransitionView::of),
+            previous_clip_id: cut_before.and_then(|cut| cut.clip_before_id),
+            next_clip_id: self.next_clip_by_clip_before.get(&clip.id).copied(),
+            held_frame_ticks: cut_before.map_or(0, |cut| cut.held_frame_duration(project).ticks()),
+        }
+    }
 }
 
 /// Everything needed to build a view besides the project itself.
@@ -431,10 +523,13 @@ pub fn build_project_view(project: &Project, context: &ViewContext<'_>) -> Proje
             .iter()
             .map(|media_asset| media_view_of(project, media_asset))
             .collect(),
-        tracks: tracks_in_display_order(project)
-            .into_iter()
-            .map(|track| track_view_of(project, track))
-            .collect(),
+        tracks: {
+            let cut_index = CutIndex::of(project);
+            tracks_in_display_order(project)
+                .into_iter()
+                .map(|track| track_view_of(project, track, &cut_index))
+                .collect()
+        },
         undo_label: context.undo_label.map(str::to_string),
         redo_label: context.redo_label.map(str::to_string),
     }
@@ -481,7 +576,7 @@ fn media_view_of(project: &Project, media_asset: &MediaAsset) -> MediaView {
     }
 }
 
-fn track_view_of(project: &Project, track: &Track) -> TrackView {
+fn track_view_of(project: &Project, track: &Track, cut_index: &CutIndex) -> TrackView {
     TrackView {
         id: track.id,
         kind: match track.kind {
@@ -496,7 +591,7 @@ fn track_view_of(project: &Project, track: &Track) -> TrackView {
         clips: track
             .clips()
             .iter()
-            .map(|clip| clip_view_of(project, track, clip))
+            .map(|clip| clip_view_of(project, track, clip, cut_index))
             .collect(),
     }
 }
@@ -516,7 +611,7 @@ fn property_view_of(value: &AnimatedValue) -> PropertyView {
     }
 }
 
-fn clip_view_of(project: &Project, track: &Track, clip: &Clip) -> ClipView {
+fn clip_view_of(project: &Project, track: &Track, clip: &Clip, cut_index: &CutIndex) -> ClipView {
     let cue_text = match &clip.content {
         ClipContent::Subtitle(cue) => Some(cue.text.clone()),
         ClipContent::Media(_) | ClipContent::Text(_) => None,
@@ -605,7 +700,9 @@ fn clip_view_of(project: &Project, track: &Track, clip: &Clip) -> ClipView {
         color_adjustment: first_color_adjustment_of(clip),
         color_lut: first_color_lut_of(clip),
         tracked_blurs: tracked_blurs_of(project, clip),
+        stabilization: stabilization_of(project, clip),
         effect_count: clip.effects.len(),
+        transitions: cut_index.transitions_of(project, clip),
     }
 }
 
@@ -647,19 +744,53 @@ fn tracked_blurs_of(project: &Project, clip: &Clip) -> Vec<TrackedBlurView> {
                     .iter()
                     .filter(|sample| sample.origin == RegionSampleOrigin::ManualCorrection)
                     .count(),
-                unsure_ranges: unsure_ranges_on_timeline(project, clip, blur),
+                unsure_ranges: unsure_ranges_on_timeline(project, clip, &blur.unsure_ranges()),
             }),
-            EffectKind::ColorAdjustment(_) | EffectKind::ColorLut(_) => None,
+            EffectKind::ColorAdjustment(_)
+            | EffectKind::ColorLut(_)
+            | EffectKind::Stabilization(_) => None,
         })
         .collect()
 }
 
-/// The blur's unsure stretches the clip shows, on the timeline. Each covers its
+fn stabilization_of(project: &Project, clip: &Clip) -> Option<StabilizationView> {
+    let (effect, stabilization) = clip.effects.iter().find_map(|effect| match &effect.kind {
+        EffectKind::Stabilization(stabilization) => Some((effect, stabilization)),
+        EffectKind::ColorAdjustment(_) | EffectKind::ColorLut(_) | EffectKind::TrackedBlur(_) => {
+            None
+        }
+    })?;
+    Some(StabilizationView {
+        effect_id: effect.id,
+        is_enabled: effect.is_enabled,
+        smoothing_in_seconds: stabilization.smoothing_in_seconds,
+        zoom_factor: stabilization.zoom_factor,
+        covers_clip: stabilization_covers_clip(clip, stabilization),
+        unmeasured_ranges: unsure_ranges_on_timeline(
+            project,
+            clip,
+            &stabilization.unmeasured_ranges(),
+        ),
+    })
+}
+
+/// Whether the analysis of `stabilization` covers every frame `clip` shows.
+pub fn stabilization_covers_clip(clip: &Clip, stabilization: &Stabilization) -> bool {
+    match &clip.content {
+        ClipContent::Media(segment) => {
+            stabilization.covers(segment.source_start, segment.source_end)
+        }
+        ClipContent::Text(_) | ClipContent::Subtitle(_) => false,
+    }
+}
+
+/// The stretches of `ranges` (a blur's unsure ones, or where a stabilisation
+/// could not follow the camera) the clip shows, on the timeline. Each covers its
 /// frames to the end of the last one.
 fn unsure_ranges_on_timeline(
     project: &Project,
     clip: &Clip,
-    blur: &TrackedBlur,
+    ranges: &[UnsureRange],
 ) -> Vec<UnsureRangeView> {
     let ClipContent::Media(segment) = &clip.content else {
         return Vec::new();
@@ -669,7 +800,7 @@ fn unsure_ranges_on_timeline(
         .and_then(|asset| asset.description.frame_rate)
         .and_then(|frame_rate| frame_rate.timestamp_of_frame(1).span_since(Timestamp::ZERO))
         .unwrap_or(TimeSpan::ZERO);
-    blur.unsure_ranges()
+    ranges
         .iter()
         .filter_map(|range| {
             let first = range.first_source_time.max(segment.source_start);
@@ -706,7 +837,7 @@ fn first_color_adjustment_of(clip: &Clip) -> Option<ColorAdjustmentView> {
             saturation: adjustment.saturation_multiplier,
             temperature: adjustment.temperature_shift,
         }),
-        EffectKind::ColorLut(_) | EffectKind::TrackedBlur(_) => None,
+        EffectKind::ColorLut(_) | EffectKind::TrackedBlur(_) | EffectKind::Stabilization(_) => None,
     })
 }
 
@@ -723,6 +854,8 @@ fn first_color_lut_of(clip: &Clip) -> Option<ColorLutView> {
             strength: color_lut.strength_fraction,
             is_missing: !color_lut.file_path.is_file(),
         }),
-        EffectKind::ColorAdjustment(_) | EffectKind::TrackedBlur(_) => None,
+        EffectKind::ColorAdjustment(_)
+        | EffectKind::TrackedBlur(_)
+        | EffectKind::Stabilization(_) => None,
     })
 }

@@ -32,6 +32,7 @@ import type {
   SilenceSearchSettings,
   SpeechModelsView,
   SourceRegion,
+  StabilizationEvent,
   TrackingEvent,
   TranscribedSubtitles,
   Transcript,
@@ -175,6 +176,17 @@ export const backend = {
     });
   },
   cancelRegionTracking: () => invoke<void>("cancel_region_tracking"),
+
+  /**
+   * Measures the camera's motion through clip `clipId` to steady it; `onEvent`
+   * receives the progress, then the result (the stabilisation is then in the project).
+   */
+  startClipStabilization(clipId: number, onEvent: (event: StabilizationEvent) => void): Promise<void> {
+    const channel = new Channel<StabilizationEvent>();
+    channel.onmessage = onEvent;
+    return invoke<void>("start_clip_stabilization", { clipId, onEvent: channel });
+  },
+  cancelClipStabilization: () => invoke<void>("cancel_clip_stabilization"),
 
   getClaudeSetup: (configPath: string | null) => invoke<ClaudeSetupView>("get_claude_setup", { configPath }),
   addClaudeFolder: (folder: string, configPath: string | null) =>

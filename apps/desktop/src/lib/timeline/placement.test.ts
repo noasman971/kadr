@@ -34,7 +34,16 @@ function clip(id: number, startSeconds: number, durationSeconds: number, overrid
     colorAdjustment: null,
     colorLut: null,
     trackedBlurs: [],
+    stabilization: null,
     effectCount: 0,
+    transitions: {
+      canHaveTransitions: false,
+      entry: null,
+      exit: null,
+      previousClipId: null,
+      nextClipId: null,
+      heldFrameTicks: 0,
+    },
     ...overrides,
   };
 }

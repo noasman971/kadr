@@ -184,6 +184,7 @@ value typed) is one undo step.
 | **Speed** | 0.5×, 1×, 1.5×, 2×, or a custom value. Voices keep their pitch; the clip's length changes, later clips do not move (a longer clip that would overlap is refused with a message) | Videos and sounds |
 | **Colour** | Exposure, contrast, saturation, temperature; off until first touched. Then a **LUT**: *Choose a .cube file…* (DaVinci Resolve, Premiere…), its strength (0–100 %, field and slider), *Choose another LUT*, *Remove the LUT*. The LUT applies after the four settings. *Reset* removes both | Videos and pictures |
 | **Text** | Words, font, size, colour, alignment, duration | Titles |
+| **Stabilise** | *Stabilise* measures the camera's motion; then the smoothing, the enlargement, on / off, delete, *Analyse again* (see [Steadying a shaky clip](#steadying-a-shaky-clip-phase-8d)) | Videos |
 | **Blur** | Each tracked blur: style, strength, shape, margin, on / off, delete; *Add* starts the blur tool (see [Blurring a face](#blurring-a-face-phase-7)) | Videos |
 
 Number fields accept typing, arrow keys (Shift for bigger steps) and dragging
@@ -228,8 +229,8 @@ moment.
 
 Removing a setting's last keyframe keeps its value. Each gesture (a keyframe added,
 moved, changed or removed, a curve chosen, a handle released) is one undo step.
-Keyframes set by Claude (`set_keyframes`, the fades of `add_transition`) show and
-change the same way.
+Keyframes set by Claude (`set_keyframes`, and the fades `add_transition` made before
+phase 8i) show and change the same way.
 
 ### 7. Add a title
 
@@ -331,6 +332,36 @@ dashed with a ⚠ where it was not. The outline never shows in the export.
   are enough for a typical correction: go to the stretch, drag, Enter.
 - When nothing is left to check, the *Blur* section says *"Followed with confidence on
   every frame"*.
+
+## Steadying a shaky clip (phase 8d)
+
+What the person wants: a clip filmed by hand or while walking that no longer
+shakes, without choosing anything technical.
+
+1. **Stabilise** in the inspector's *Stabilise* section (videos only). The hint says
+   what it does and about how long the analysis takes.
+2. The camera's motion is measured in the background: *"Measuring the camera's
+   motion… 42 % · about 8 s left"* with **Stop**. Editing goes on meanwhile, and the
+   progress stays when another clip is selected. One clip is analysed at a time (a
+   blur can be followed at the same time).
+3. When it ends, the clip is steadied in the preview at once, as one undo step, and a
+   notification says *"Clip stabilised · enlarged by 6 %"* with **Undo**. The picture
+   is enlarged just enough to hide the moving edges.
+4. The section then shows:
+
+| Setting | What it does |
+|---|---|
+| **Smoothing** | 0.1 to 10 s, default 0.5 s. Larger values steady more but enlarge more and can make the picture float; smaller ones follow the camera more closely. Instant: no new analysis |
+| *Enlarged by N %* | Read only: what the smoothing needs |
+| On / off, Delete | The eye shows the shaky original without deleting the stabilisation; delete is undoable |
+| **Analyse again** | Measures again, keeping the smoothing: after making the clip longer |
+
+Hints say when the clip was made longer than its analysis (*"its new part is not
+steadied"*) and how many moments the camera could not be followed (a cut, a blurred
+or uniform picture): the smoothing starts again there.
+
+Splitting, trimming or changing the speed of a stabilised clip keeps every frame's
+correction: both parts of a split stay steadied the same way.
 
 ## Subtitles (phase 8g)
 

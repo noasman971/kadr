@@ -277,6 +277,22 @@ pub enum EditError {
         clip_id: ClipId,
     },
 
+    /// No place in the selection can take the transition asked for.
+    #[error("no transition can go in {selection}: {reason}")]
+    NoPlaceForTransition {
+        /// The selection, described (for example `"track(s) 2"`).
+        selection: String,
+        /// Why, for example that a text takes text animations instead.
+        reason: String,
+    },
+
+    /// There is no transition to remove in the selection.
+    #[error("there is no transition to remove in {selection}")]
+    NoTransitionToRemove {
+        /// The selection, described (for example `"the whole timeline"`).
+        selection: String,
+    },
+
     /// The change was applied, but the resulting project would be invalid, so it
     /// was undone.
     #[error("the change was refused: {0}")]

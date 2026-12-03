@@ -4,12 +4,15 @@ use std::io::Write;
 use std::path::Path;
 use std::time::Duration;
 
-use kadr_core::effect::{ColorLut, TrackingConfidence};
+use kadr_core::effect::{ColorLut, Stabilization, TrackingConfidence};
 use kadr_core::media_asset::{MediaAssetDescription, MediaKind};
 use kadr_core::project::Project;
 use kadr_core::time::{FrameRate, TICKS_PER_SECOND, Timestamp};
 use kadr_engine::color_grading::ColorTableSummary;
-use kadr_engine::{ExportProgress, ExportReport, RegionTrackingReport, TrackingProgress};
+use kadr_engine::{
+    CameraPathReport, ExportProgress, ExportReport, RegionTrackingReport, StabilizationSummary,
+    TrackingProgress,
+};
 
 /// Describes a probed media file, one property per line.
 pub fn describe_media(description: &MediaAssetDescription) -> String {
@@ -136,6 +139,59 @@ pub fn describe_tracking(
             seconds_rounded_up(end)
         )
     }));
+    lines.join("\n")
+}
+
+/// The summary printed after measuring a video's camera path.
+pub fn describe_stabilization(
+    report: &CameraPathReport,
+    stabilization: &Stabilization,
+    summary: &StabilizationSummary,
+    elapsed: Duration,
+    frame_rate: FrameRate,
+) -> String {
+    let frame_count = report.camera_path.len();
+    let seconds = elapsed.as_secs_f64().max(0.001);
+    let video_seconds = frame_count as f64 / frame_rate.as_frames_per_second();
+    let mut lines = vec![
+        format!(
+            "Measured the camera's motion through {frame_count} frames in {seconds:.1} s \
+             ({:.0} frames/s, {:.1}× real time): {} not followed",
+            frame_count as f64 / seconds,
+            video_seconds / seconds,
+            report.unmeasured_frame_count
+        ),
+        format!(
+            "Smoothing {} s: the picture is enlarged by {:.1} % to hide its moving edges; \
+             largest correction {:.1} px and {:.2}°",
+            stabilization.smoothing_in_seconds,
+            (summary.zoom_factor - 1.0) * 100.0,
+            summary.largest_shift_in_pixels,
+            summary.largest_rotation_in_degrees
+        ),
+    ];
+    lines.extend(stabilization.unmeasured_ranges().iter().map(|range| {
+        let first_frame = frame_rate.frame_index_at(range.first_source_time);
+        let last_frame = frame_rate.frame_index_at(range.last_source_time);
+        let frames = if first_frame == last_frame {
+            format!("frame {first_frame}")
+        } else {
+            format!("frames {first_frame} to {last_frame}")
+        };
+        format!(
+            "  note: {frames} ({}) could not be followed (a cut, or a blurred or uniform \
+             picture): the smoothing starts again there",
+            seconds_rounded_up(range.first_source_time)
+        )
+    }));
+    if summary.partly_corrected_frame_count > 0 {
+        lines.push(format!(
+            "  note: at {} frames the shake is larger than a {:.0} % enlargement hides: they \
+             are only partly steadied (a smaller --smoothing helps)",
+            summary.partly_corrected_frame_count,
+            (Stabilization::MAXIMUM_ZOOM_FACTOR - 1.0) * 100.0
+        ));
+    }
     lines.join("\n")
 }
 

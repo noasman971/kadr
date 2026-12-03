@@ -122,8 +122,10 @@ pub struct ClipPicture {
 /// The source pictures clip `clip_id` shows at each of `timeline_times`.
 ///
 /// Media clips give their source picture (tracked blurs applied; crop, position,
-/// colour adjustments and colour LUT not applied: the timeline's pictures,
-/// [`timeline_pictures_at`], show them); text clips give their rasterised text.
+/// stabilisation, colour adjustments and colour LUT not applied: the timeline's
+/// pictures, [`timeline_pictures_at`], show them); text clips give their
+/// rasterised text. These pictures are in the source file's pixels, the ones
+/// tracked blur regions are given in, which is why they are not steadied.
 ///
 /// # Errors
 ///

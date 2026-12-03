@@ -143,7 +143,7 @@ export interface BlurSettings {
   marginInPercent: number;
 }
 
-/** A stretch where a blur's tracker was not sure, on the timeline. */
+/** A stretch where a blur's tracker was not sure (or a stabilisation could not follow the camera), on the timeline. */
 export interface UnsureRangeView {
   startTicks: number;
   /** Excluded. */
@@ -206,6 +206,37 @@ export type TrackingEvent =
   | { type: "failed"; code: ErrorCode; details: string }
   | { type: "cancelled" };
 
+/** A clip's stabilisation (`project_view.rs`); the camera path itself stays in the back end. */
+export interface StabilizationView {
+  effectId: number;
+  isEnabled: boolean;
+  smoothingInSeconds: number;
+  /** The enlargement hiding the moving edges (1 = none). */
+  zoomFactor: number;
+  /** False when the clip shows frames the analysis did not cover (made longer since). */
+  coversClip: boolean;
+  /** Where the camera's motion could not be followed. */
+  unmeasuredRanges: UnsureRangeView[];
+}
+
+/** The smoothing range of a stabilisation, in seconds (`Stabilization` in kadr-core). */
+export const STABILIZATION_SMOOTHING_RANGE = { minimum: 0.1, maximum: 10, default: 0.5 } as const;
+
+/** What a running stabilisation analysis reports (`stabilization_job.rs`). */
+export type StabilizationEvent =
+  | { type: "progress"; analysedFrameCount: number; totalFrameCount: number; elapsedSeconds: number }
+  | {
+      type: "finished";
+      view: ProjectView;
+      clipId: number;
+      effectId: number;
+      isNew: boolean;
+      zoomFactor: number;
+      unmeasuredFrameCount: number;
+    }
+  | { type: "failed"; code: ErrorCode; details: string }
+  | { type: "cancelled" };
+
 export interface ClipView {
   id: number;
   trackId: number;
@@ -233,8 +264,56 @@ export interface ClipView {
   colorAdjustment: ColorAdjustmentView | null;
   colorLut: ColorLutView | null;
   trackedBlurs: TrackedBlurView[];
+  stabilization: StabilizationView | null;
   effectCount: number;
+  /** The transitions at the clip's edges. */
+  transitions: ClipTransitionsView;
 }
+
+export type TransitionKind = "fade" | "slide" | "zoom";
+/** `left`, `right`, `up`, `down` for a slide; `in`, `out` for a zoom. */
+export type TransitionDirection = "left" | "right" | "up" | "down" | "in" | "out";
+export type ClipEdgeName = "start" | "end";
+
+/** A transition at one clip edge (`editing/transitions.rs`). */
+export interface TransitionView {
+  kind: TransitionKind;
+  /** `null` for a fade. */
+  direction: TransitionDirection | null;
+  durationTicks: number;
+}
+
+/**
+ * The transitions at a clip's edges. A transition at a cut is the entry of the
+ * clip after it: the end of a clip with a `nextClipId` shows that clip's entry.
+ */
+export interface ClipTransitionsView {
+  /** A video or an image: texts take animations, sounds nothing. */
+  canHaveTransitions: boolean;
+  entry: TransitionView | null;
+  exit: TransitionView | null;
+  /** The clip ending exactly where this one starts (same video track). */
+  previousClipId: number | null;
+  /** The clip starting exactly where this one ends, holding the transition at that cut. */
+  nextClipId: number | null;
+  /** How long the previous clip's last frame is held during the entry (its file ends). */
+  heldFrameTicks: number;
+}
+
+/**
+ * The transition an "everywhere" action puts at every cut: the one at a clip
+ * edge, read by the back end when it applies the request (so a change not
+ * answered yet is not undone), or one chosen in the project inspector.
+ */
+export type TransitionSource =
+  | { type: "edge"; clipId: number; edge: ClipEdgeName }
+  | { type: "chosen"; kind: TransitionKind; direction: TransitionDirection | null; durationTicks: number };
+
+/** Where an "everywhere" transition action applies. */
+export type TransitionScope =
+  | { type: "wholeTimeline" }
+  | { type: "track"; trackId: number }
+  | { type: "clips"; clipIds: number[] };
 
 export interface TrackView {
   id: number;
@@ -379,6 +458,14 @@ export type EditRequest =
   | { type: "setBlurSettings"; clipId: number; effectId: number; changes: Partial<BlurSettings> }
   | { type: "setBlurEnabled"; clipId: number; effectId: number; isEnabled: boolean }
   | { type: "removeBlur"; clipId: number; effectId: number }
+  | {
+      type: "setStabilizationSettings";
+      clipId: number;
+      effectId: number;
+      changes: { smoothingInSeconds?: number };
+    }
+  | { type: "setStabilizationEnabled"; clipId: number; effectId: number; isEnabled: boolean }
+  | { type: "removeStabilization"; clipId: number; effectId: number }
   /** Cuts the parts the silence dialog found and closes the gaps on the clip's track (and the subtitle tracks). */
   | { type: "removeSilences"; clipId: number; cuts: TickRange[] }
   /** Subtitle cues and styles name only what changes, like titles. */
@@ -386,7 +473,21 @@ export type EditRequest =
   /** `trackId: null` uses the top subtitle track (made if there is none). */
   | { type: "addSubtitleCue"; startTicks: number; trackId: number | null; text: string }
   | { type: "mergeSubtitleWithNext"; clipId: number }
-  | { type: "setSubtitleStyle"; trackId: number; changes: SubtitleStyleChanges };
+  | { type: "setSubtitleStyle"; trackId: number; changes: SubtitleStyleChanges }
+  /**
+   * The transition at a clip edge (at a cut, the cut's own): only what changes;
+   * a new one starts as a half-second fade.
+   */
+  | {
+      type: "setEdgeTransition";
+      clipId: number;
+      edge: ClipEdgeName;
+      changes: Partial<TransitionView>;
+    }
+  | { type: "removeEdgeTransition"; clipId: number; edge: ClipEdgeName }
+  /** Puts a transition at every cut of `scope` (one undo step). */
+  | { type: "applyTransitionToCuts"; source: TransitionSource; scope: TransitionScope }
+  | { type: "removeTransitions"; scope: TransitionScope };
 
 /** A stretch of the timeline, in ticks: `startTicks` included, `endTicks` excluded. */
 export interface TickRange {
@@ -516,6 +617,12 @@ export type EditNotice =
       height: number;
     }
   | {
+      type: "transitionsApplied";
+      cutCount: number;
+      /** Cuts where the clip before holds its last frame (its file ends). */
+      heldFrameCutCount: number;
+    }
+  | {
       type: "subtitlesImported";
       cueCount: number;
       /** What was changed to read the file, in English (from the engine). */
@@ -580,6 +687,10 @@ export type ErrorCode =
   | "trackingAlreadyRunning"
   | "trackingFailed"
   | "trackingProjectClosed"
+  | "stabilizationClipUnsuitable"
+  | "stabilizationAlreadyRunning"
+  | "stabilizationFailed"
+  | "stabilizationProjectClosed"
   | "claudeFolderUnusable"
   | "claudeSettingsNotSaved"
   | "kadrMcpMissing"

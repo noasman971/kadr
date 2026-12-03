@@ -169,8 +169,9 @@ impl Project {
 
     /// Corrects a project saved by a version of Kadr that showed the pictures of
     /// `media_asset_id` as they are stored, without turning them upright: the
-    /// file's picture size, and the crops and blur regions of the clips showing
-    /// it, become those of the upright picture.
+    /// file's picture size, and the crops, blur regions and stabilisations
+    /// (camera paths measured on the stored pictures) of the clips showing it,
+    /// become those of the upright picture.
     ///
     /// For a project **just read from its file** only, before any editing: this is
     /// not a command and cannot be undone. Positions, scales and rotations are
@@ -206,10 +207,20 @@ impl Project {
             };
             clip.transform.crop = orientation.upright_crop(clip.transform.crop);
             for effect in &mut clip.effects {
-                if let EffectKind::TrackedBlur(blur) = &mut effect.kind {
-                    for sample in &mut blur.region_samples {
-                        sample.region = orientation.upright_region(sample.region, upright_size);
+                match &mut effect.kind {
+                    EffectKind::TrackedBlur(blur) => {
+                        for sample in &mut blur.region_samples {
+                            sample.region = orientation.upright_region(sample.region, upright_size);
+                        }
                     }
+                    // The analysis read the pictures as the project described
+                    // them: lying, like the file's size.
+                    EffectKind::Stabilization(stabilization)
+                        if stabilization.analysed_picture_size == stored_size =>
+                    {
+                        *stabilization = orientation.upright_stabilization(stabilization);
+                    }
+                    _ => {}
                 }
             }
             track.replace_clip(clip);

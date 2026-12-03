@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 
 use clap::{Parser, Subcommand, ValueEnum};
+use kadr_core::effect::Stabilization;
 use kadr_core::text_animation::TextAnimationStyle;
 use kadr_core::transition::{SlideDirection, TransitionStyle, ZoomDirection};
 use kadr_engine::silence_analysis::{
@@ -109,6 +110,31 @@ pub enum Command {
         #[arg(long)]
         debug: bool,
         /// Also save the project, with the tracked blur, to this `.kadr` file.
+        #[arg(long)]
+        save_project: Option<PathBuf>,
+        /// Never use a hardware encoder.
+        #[arg(long)]
+        software_encoder: bool,
+        /// Encode faster, with larger files (for previews).
+        #[arg(long)]
+        fast: bool,
+        /// Render on the CPU even if a GPU is available.
+        #[arg(long)]
+        cpu: bool,
+    },
+    /// Steady a shaky video: the camera's motion is measured (no AI), smoothed,
+    /// and each frame is moved to follow the smoothed motion.
+    Stabilize {
+        /// The video file.
+        video: PathBuf,
+        /// The MP4 file to create.
+        #[arg(long, short)]
+        output: PathBuf,
+        /// How strongly the camera's motion is smoothed, in seconds (0.1 to 10):
+        /// larger values steady the picture more but enlarge it more.
+        #[arg(long = "smoothing", default_value_t = Stabilization::DEFAULT_SMOOTHING_IN_SECONDS)]
+        smoothing_in_seconds: f32,
+        /// Also save the project, with the stabilisation, to this `.kadr` file.
         #[arg(long)]
         save_project: Option<PathBuf>,
         /// Never use a hardware encoder.
@@ -389,6 +415,60 @@ mod tests {
         assert_eq!(project, PathBuf::from("edit.kadr"));
         assert_eq!(output, PathBuf::from("out.mp4"));
         assert!(fast && !software_encoder && !cpu);
+    }
+
+    #[test]
+    fn stabilize_parses_its_options() {
+        let parsed = CommandLine::try_parse_from([
+            "kadr-cli",
+            "stabilize",
+            "shaky.mp4",
+            "-o",
+            "steady.mp4",
+            "--smoothing",
+            "1.5",
+            "--save-project",
+            "steady.kadr",
+            "--cpu",
+        ])
+        .unwrap();
+        let Command::Stabilize {
+            video,
+            output,
+            smoothing_in_seconds,
+            save_project,
+            software_encoder,
+            fast,
+            cpu,
+        } = parsed.command
+        else {
+            panic!("expected the stabilize command");
+        };
+        assert_eq!(video, PathBuf::from("shaky.mp4"));
+        assert_eq!(output, PathBuf::from("steady.mp4"));
+        assert_eq!(smoothing_in_seconds, 1.5);
+        assert_eq!(save_project, Some(PathBuf::from("steady.kadr")));
+        assert!(cpu && !fast && !software_encoder);
+    }
+
+    #[test]
+    fn stabilize_uses_the_default_smoothing() {
+        let parsed =
+            CommandLine::try_parse_from(["kadr-cli", "stabilize", "shaky.mp4", "-o", "steady.mp4"])
+                .unwrap();
+        let Command::Stabilize {
+            smoothing_in_seconds,
+            save_project,
+            ..
+        } = parsed.command
+        else {
+            panic!("expected the stabilize command");
+        };
+        assert_eq!(
+            smoothing_in_seconds,
+            Stabilization::DEFAULT_SMOOTHING_IN_SECONDS
+        );
+        assert_eq!(save_project, None);
     }
 
     #[test]

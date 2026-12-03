@@ -323,6 +323,48 @@ styles sized from the canvas height. The inspector then focuses their words.
 
 ![Titles from the Text tab](screenshots/desktop-titles.jpg)
 
+## Transitions
+
+Phase 8i, decision records 0050 and 0058; the model is in
+[transitions-and-text-animations.md](transitions-and-text-animations.md). Back end:
+`editing/transitions.rs`; front end: `TransitionInspector.svelte`,
+`ProjectTransitions.svelte`, `src/lib/transitions/transitions.ts`.
+
+- **A cut has one transition**, the entry of the clip after it. The inspector of a
+  video or an image shows its **Start** and **End**: at a cut, *End* shows and
+  changes the next clip's start (`transitionAtEdge`), so both clips of a cut show
+  the same transition. Each edge says what it plays over ("Cut from “A”",
+  "Appears over what is below"…).
+- Each edge has a kind (*None*, *Fade*, *Slide*, *Zoom*), a direction for slides
+  (left, right, up, down) and zooms (in, out), and a duration (0.04 to 60 s).
+  Choosing a kind sends `setEdgeTransition` with `changes: { kind }` only; the back
+  end reads the direction and duration from the project as it is then, keeps them
+  when they fit, and otherwise uses the kind's default (a fade of 0.5 s for a new
+  transition). *None* sends `removeEdgeTransition`. At a cut, the back end turns the
+  end of a clip into the start of the next one (`edge_holding_transition`).
+- Where the clip before a cut has no picture left past it, its last frame is
+  held: the view carries `heldFrameTicks` (from `Cut::held_frame_duration`) and the
+  inspector shows a warning under the start.
+- **Every cut at once**, one undo step each (`SetTransitionsAtCuts`,
+  `RemoveTransitions`):
+  - From a clip: the copy button of an edge sends `applyTransitionToCuts` with
+    `source: { type: "edge", clipId, edge }`. The back end reads that edge's
+    transition from the project when it applies the request, never from the view.
+    The scope is the whole timeline or this clip's track. *Remove all transitions*
+    sends `removeTransitions` with the same scope.
+  - From the project inspector (nothing, or several clips, selected):
+    `ProjectTransitions.svelte` has its own kind, direction, duration and scope
+    (the whole timeline, the selected clips, or one video track), sent whole as
+    `source: { type: "chosen", … }`: those values are the user's, not a copy of the
+    project.
+  - The answer's notice `transitionsApplied` counts the cuts and the cuts with a
+    held frame; the toast says both and offers *Undo*.
+- **On the timeline** (`TimelineClip.svelte`), a clip's entry and exit are ramps
+  over its edges, as wide as they play (shortened in proportion like the engine,
+  `fittedEdgeTicks`). At a cut without a transition, the clip after it shows a
+  **+** while the pointer is over it or it is selected: a click selects the clip
+  and adds a 0.5 s fade at that cut (`setEdgeTransition` with empty `changes`).
+
 ## Subtitles
 
 Decision record 0056; the model and the drawing are in [subtitles.md](subtitles.md).
@@ -506,6 +548,34 @@ sequenceDiagram
 | ![The inspector's Blur section next to a lost box](screenshots/desktop-blur-inspector.jpg) | ![The same in the light theme](screenshots/desktop-blur-light.jpg) |
 | **Correcting: the box dragged onto the target, the lost stretch striped on the clip** | **Corrected: the stretch is now only where the target was hidden** |
 | ![Correcting a lost box](screenshots/desktop-blur-correct.jpg) | ![After the correction](screenshots/desktop-blur-corrected.jpg) |
+
+## Steadying a shaky clip
+
+The flow is in [ux.md](ux.md#steadying-a-shaky-clip-phase-8d); the algorithm in
+[stabilization.md](stabilization.md).
+
+- **The analysis** (`stabilization_job.rs`) has its own slot, next to the blur's:
+  `start_clip_stabilization(clip, channel)` measures the clip's source range plus a
+  second on each side (`StabilizationRequest::for_clip`) on its own thread, sending
+  progress at most every 150 ms. When it ends, `stabilization_results.rs` locks the
+  open project, checks it is still the same opening, adds the stabilisation (undo
+  step `stabilizeClip`) or replaces the clip's existing one keeping its smoothing
+  (`analyseStabilizationAgain`), and sends the new view.
+  `cancel_clip_stabilization` stops it; nothing is added.
+- **Settings** are edit requests naming the effect (`setStabilizationSettings` with
+  `changes.smoothingInSeconds`, `setStabilizationEnabled`, `removeStabilization`,
+  `editing/stabilization_settings.rs`). A new smoothing refits the enlargement from
+  the stored path (`stabilization_with_smoothing`): instant.
+- **The project view** gives each clip's `stabilization` (smoothing, enlargement,
+  whether the analysis covers the clip, the unmeasured moments in timeline ticks),
+  never the camera path itself.
+- **The front end**: a global store (`lib/state/stabilization.svelte.ts`) keeps the
+  running analysis, so its progress survives a change of selection;
+  `StabilizationInspector.svelte` keeps its clip's id from its creation and reads the
+  stabilisation from `editor.view` in its handlers.
+- The blur overlay draws boxes on the steadied picture: `clip_geometry` applies the
+  correction of the frame shown.
+
 
 ## Claude in the app
 
