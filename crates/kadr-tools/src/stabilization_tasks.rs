@@ -148,8 +148,10 @@ impl StabilizationTasks {
     ///
     /// # Errors
     ///
-    /// Fails when an analysis of the same clip is still running, or the thread
-    /// cannot be started.
+    /// Fails when an analysis of the same clip, in the same opening of its
+    /// project, is still running, or the thread cannot be started. The same id
+    /// in another project, or in the same file opened again, names another
+    /// clip: the earlier analysis cannot be added there anyway.
     pub(crate) fn start(
         &mut self,
         clip: AnalysedClip,
@@ -158,11 +160,11 @@ impl StabilizationTasks {
         backend: Arc<dyn MediaBackend>,
     ) -> Result<String, ToolError> {
         let clip_id = clip.clip_id;
-        if let Some((task_number, _)) = self
-            .tasks
-            .iter()
-            .find(|(_, task)| task.clip.clip_id == clip_id && task.is_unfinished())
-        {
+        if let Some((task_number, _)) = self.tasks.iter().find(|(_, task)| {
+            task.clip.clip_id == clip_id
+                && task.clip.project_opening == clip.project_opening
+                && task.is_unfinished()
+        }) {
             return Err(ToolError::new(format!(
                 "{} is still stabilising clip {clip_id}: wait for it (get_stabilization_status) \
                  or cancel it (cancel_stabilization) first",
@@ -198,6 +200,24 @@ impl StabilizationTasks {
         self.last_task_number += 1;
         self.tasks.insert(self.last_task_number, task);
         task_identifier(self.last_task_number)
+    }
+
+    /// Records an analysis of `clip` still running, as if a thread ran it, and
+    /// returns its identifier: for the tests of what is refused meanwhile.
+    #[cfg(test)]
+    pub(crate) fn add_running_task(&mut self, clip: AnalysedClip) -> String {
+        self.add_task(StabilizationTask {
+            clip,
+            requested_smoothing_in_seconds: None,
+            started_at: Instant::now(),
+            state: Arc::new(Mutex::new(StabilizationTaskState::Running {
+                progress: TrackingProgress {
+                    analysed_frame_count: 0,
+                    total_frame_count: 1,
+                },
+            })),
+            cancellation: TrackingCancellation::new(),
+        })
     }
 
     /// Records an analysis of `clip` that already ended with `report`, as if

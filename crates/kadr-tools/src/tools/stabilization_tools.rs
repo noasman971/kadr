@@ -1029,6 +1029,47 @@ mod tests {
     }
 
     #[test]
+    fn the_same_clip_id_in_a_project_opened_again_is_not_refused_as_being_stabilised() {
+        let mut fixture = Fixture::new();
+        let backend: Arc<dyn kadr_engine::MediaBackend> = Arc::new(FfmpegBackend::new().unwrap());
+        // stabilize-1 still analyses the first clip of this opening.
+        let running = fixture.start_analysis().clip;
+        let running_task = fixture
+            .toolbox
+            .stabilization_tasks_mut()
+            .add_running_task(running);
+
+        // The same clip of the same opening is refused meanwhile.
+        let again = fixture.start_analysis();
+        let error = fixture
+            .toolbox
+            .stabilization_tasks_mut()
+            .start(again.clip, None, again.request, Arc::clone(&backend))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains(&format!("{running_task} is still stabilising")),
+            "{error}"
+        );
+
+        // The file opened again: its clip of the same id belongs to another
+        // opening, where stabilize-1 can never be added.
+        let project_file = fixture.path_in_folder("trip.kadr");
+        fixture.call(
+            "open_project",
+            json!({ "file_path": project_file.display().to_string() }),
+        );
+        let reopened = fixture.start_analysis();
+        assert_eq!(reopened.clip.clip_id, fixture.clip_id);
+        let task_id = fixture
+            .toolbox
+            .stabilization_tasks_mut()
+            .start(reopened.clip, None, reopened.request, backend)
+            .unwrap();
+        assert_ne!(task_id, running_task);
+    }
+
+    #[test]
     fn a_clip_cut_meanwhile_gets_no_stabilisation_rather_than_one_on_its_first_piece() {
         let mut fixture = Fixture::new();
         let analysis = fixture.start_analysis();
