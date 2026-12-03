@@ -365,8 +365,16 @@ async fn each_request_names_the_project_of_the_previous_calls() {
         .iter()
         .map(|request| request.expected_project_file.clone())
         .collect();
-    // First the project worked on here, then the one the app answered with.
-    assert_eq!(expected, vec![Some(trip), Some(interview)]);
+    assert_eq!(expected.len(), 2, "{expected:?}");
+    // First the project worked on here, written as the tools resolved it (the
+    // temporary folder can be a link, or a short name on Windows: the app
+    // compares files, not their spelling), then the one the app answered with.
+    let worked_on_here = expected[0].as_deref().expect("a project file");
+    assert_eq!(
+        fs::canonicalize(worked_on_here).unwrap(),
+        fs::canonicalize(&trip).unwrap()
+    );
+    assert_eq!(expected[1], Some(interview));
 }
 
 /// Longer than a one-second clip's analysis takes, and its result's addition.
