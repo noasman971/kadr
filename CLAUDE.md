@@ -321,6 +321,12 @@ Details: [docs/architecture.md](docs/architecture.md).
   path, which a rename changes) and what the clip shows (`kadr_engine::ClipFootage`,
   which a cut changes). Otherwise the result lands on a clip cut meanwhile or a
   reopened project.
+- The app's own background analyses (blur, stabilisation) each have a slot in
+  `AppState`: a new one must be stopped in `AppState::stop_analyses_of_open_project`
+  (closing or replacing the project, by the user or by Claude), and its front-end
+  store must forget its clip on `editor.onProjectLeft` and number its analyses to
+  ignore what a stopped one still sends. Stabilisation had neither, and showed the
+  old project's progress on the new project's clip of the same id.
 - Desktop edits, undo and redo carry the view's `openingIdentity`, refused
   (`projectChanged`) when Claude opened another project meanwhile; a new edit-like
   command must carry it too. Claude's changes after the user switched project are

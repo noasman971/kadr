@@ -50,6 +50,18 @@ class Stabilization {
     return ((totalFrameCount - analysedFrameCount) * elapsedSeconds) / analysedFrameCount;
   });
 
+  /**
+   * Numbers the analyses started here. When the window leaves the project, the
+   * back end stops its analysis: what that analysis still sends is ignored, or
+   * its progress and Stop button would show on the next project's clip of the
+   * same id, and its end would be announced over that project.
+   */
+  private analysisNumber = 0;
+
+  constructor() {
+    editor.onProjectLeft(() => this.leaveProject());
+  }
+
   /** Starts measuring the camera's motion through clip `clipId` (again, if it is stabilised). */
   async start(clipId: number): Promise<void> {
     if (this.clipId !== null) {
@@ -57,11 +69,20 @@ class Stabilization {
     }
     this.clipId = clipId;
     this.progress = { analysedFrameCount: 0, totalFrameCount: 0, elapsedSeconds: 0 };
+    this.analysisNumber += 1;
+    const analysisNumber = this.analysisNumber;
+    const isCurrent = () => analysisNumber === this.analysisNumber;
     try {
-      await backend.startClipStabilization(clipId, (event) => this.handleEvent(event));
+      await backend.startClipStabilization(clipId, (event) => {
+        if (isCurrent()) {
+          this.handleEvent(event);
+        }
+      });
     } catch (error) {
-      this.clipId = null;
-      editor.showError(error);
+      if (isCurrent()) {
+        this.clipId = null;
+        editor.showError(error);
+      }
     }
   }
 
@@ -108,6 +129,13 @@ class Stabilization {
         toasts.show({ tone: "info", group: STABILIZATION_TOAST_GROUP, message: t("stabilize.cancelled") });
         return;
     }
+  }
+
+  /** The window leaves the project (the back end stops its analysis): no clip is analysed any more. */
+  private leaveProject(): void {
+    this.analysisNumber += 1;
+    this.clipId = null;
+    this.progress = { analysedFrameCount: 0, totalFrameCount: 0, elapsedSeconds: 0 };
   }
 }
 

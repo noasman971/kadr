@@ -91,6 +91,16 @@ impl AppState {
         })
     }
 
+    /// Stops the background analyses of the open project (the blur's and the
+    /// stabilisation's), which is being closed or replaced, by the user or by
+    /// Claude: their results could not be added to it any more, and the next
+    /// project's clip of the same id is another clip. A new kind of analysis
+    /// running on the open project is stopped here too.
+    pub fn stop_analyses_of_open_project(&self) {
+        self.tracking.cancel();
+        self.stabilization.cancel();
+    }
+
     /// Looks for videos of the open project that need a proxy (after opening a
     /// project or importing media, by the user or by Claude).
     pub fn notice_media_of_open_project(&self) {

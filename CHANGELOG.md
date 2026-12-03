@@ -442,6 +442,11 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
 - Desktop app: choosing a LUT file was not tied to its project: a file picked while
   Claude opened another project went to that project's clip of the same id. The
   choice now names its project, checked before the file is read and before the edit.
+- Stabilisation in the app: going home or opening another project (by hand or by
+  Claude) left the analysis running. The next project's clip of the same id showed
+  its progress with *Stop*, the other clips' *Stabilise* stayed disabled, and its end
+  showed an error over that project. The analysis now stops, like the blur's, and is
+  forgotten.
 
 ### Security
 

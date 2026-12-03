@@ -542,7 +542,11 @@ The flow is in [ux.md](ux.md#steadying-a-shaky-clip-phase-8d); the algorithm in
   open project, checks it is still the same opening, adds the stabilisation (undo
   step `stabilizeClip`) or replaces the clip's existing one keeping its smoothing
   (`analyseStabilizationAgain`), and sends the new view.
-  `cancel_clip_stabilization` stops it; nothing is added.
+  `cancel_clip_stabilization` stops it; nothing is added. Closing the project or
+  opening another (by the user or by Claude) stops it too, with the blur's
+  (`AppState::stop_analyses_of_open_project`); the front-end store then forgets its
+  clip (`editor.onProjectLeft`) and ignores what that analysis still sends, or the
+  next project's clip of the same id would show its progress and its end.
 - **Settings** are edit requests naming the effect (`setStabilizationSettings` with
   `changes.smoothingInSeconds`, `setStabilizationEnabled`, `removeStabilization`,
   `editing/stabilization_settings.rs`). A new smoothing refits the enlargement from
