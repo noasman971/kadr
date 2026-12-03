@@ -318,14 +318,23 @@ undo step, `Claude: Stabilise clip 4`, at the next call or within a second), to 
 same opening of the project only (`EditableProject::opening_identity`, recorded
 when the analysis starts): a project renamed or saved under another name meanwhile
 keeps the result, one closed or opened again fails with the reason. The clip's
-footage is checked too (`ClipFootage::change_since`): a clip cut or trimmed meanwhile
-(`split_clip`, `remove_silences`, by Claude or in the app), or whose video was
-described again, gets nothing, since the stabilisation would steady its first piece
-only and the others, cut before it existed, would stay shaky; the reason asks
-Claude to call `stabilize_clip` again on the clip and on every piece cut from it.
-Unlike a blur, a clip given other transitions meanwhile keeps the result: the
-camera's path is stored by source time and the clip shows the same part of its
-file. The app's own stabilisation makes the same checks. Claude
+footage is checked too (`ClipFootage::change_since`), and each refusal gives its own
+reason. A clip cut meanwhile (`split_clip`, `remove_silences`, by Claude or in the
+app) gets nothing, since the stabilisation would steady its first piece only and
+the others, cut before it existed, would stay shaky; a clip only trimmed
+(`trim_clip`) is refused too, as `ClipFootage` cannot tell a trim from a cut. The
+reason asks Claude to call `stabilize_clip` again on the clip and on every piece cut
+from it, with `analyse_again` when the clip already had a stabilisation (the pieces
+keep that one). A clip whose video was described again gets nothing either, as the
+motion was measured in other pixels; one moved to an audio track meanwhile is
+refused in `stabilize_clip`'s own words. Changed transitions beside the clip keep
+the result, even one showing more of it than was analysed, which a blur refuses:
+the camera's path is stored by source time and the clip shows the same part of its
+file, so the result is the one a transition changed just after the analysis would
+give, and frames shown past what was analysed make `covers_whole_clip` false. The
+app's own stabilisation makes the same checks. While an analysis runs, a second one
+of the same clip is refused, but not one of the clip of the same id in another
+project or in the same file opened again. Claude
 checks the result with `get_frame` **without** `clip_id`: the timeline's pictures are
 steadied, a clip's own source pictures are not (blur rectangles stay in source
 pixels). If the picture floats or is enlarged too much, a smaller smoothing; if shake

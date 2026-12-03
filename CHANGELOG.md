@@ -501,12 +501,15 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   false "was closed" reason, while the same file closed and opened again got it,
   even if the reopened project differed. The result now goes to the same opening of
   the project, as a blur's does.
-- Claude's `stabilize_clip`: an analysis that ended after its clip was split, trimmed
-  or had its silences removed steadied the first piece only, while Claude was told
-  the clip was stabilised. The result is now refused, asking Claude to stabilise the
-  clip and every piece cut from it again, and the tool's description says not to
-  cut the clip while it is analysed. A transition changed beside the clip meanwhile
-  still lets it through, as in the app.
+- Claude's `stabilize_clip`: an analysis that ended after its clip was split or had
+  its silences removed steadied the first piece only, while Claude was told the clip
+  was stabilised. The result is now refused, asking Claude to stabilise the clip and
+  every piece cut from it again (with `analyse_again` when the clip already had a
+  stabilisation, which the pieces keep), and the tool's description says not to cut
+  or trim the clip while it is analysed. A clip only trimmed meanwhile is refused
+  too, as a trim cannot be told from a cut. A video described again, or a clip moved
+  to an audio track, is refused with its own reason. A transition changed beside the
+  clip meanwhile still lets it through, as in the app.
 - Claude's `get_stabilization_status`: the moments where the camera's motion could
   not be followed under the transition of a neighbouring clip, past the clip's cut,
   were left out (and one across the cut was cut short), while the app listed them.
