@@ -20,6 +20,7 @@ use kadr_core::time::TimeSpan;
 use kadr_engine::clip_geometry::timeline_range_showing_source;
 use kadr_engine::{
     ClipFootage, FootageChange, RegionTrackingRequest, corrected_tracked_blur, find_tracked_blur,
+    tracked_blur_ranges_to_check,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -92,7 +93,8 @@ analysed, and the result would be refused. Removing a transition is fine.
 ranges where the tracker was unsure. Look at each with get_frame (clip_id, a time inside it). \
 If the face shows, call blur_region again with effect_id (the blur to correct), a time in that \
 range and the face's rectangle there: tracking restarts from that frame and only replaces what \
-it does better.
+it does better. A transition added or lengthened at the clip's edges later shows frames the \
+blur never analysed: get_blur_status lists them as lost, to correct the same way.
 
 Coordinates: pixels of the clip's source video, as on get_frame with clip_id (not canvas \
 pixels), origin at the top-left corner, x to the right, y down. One blur_region per face. With \
@@ -345,9 +347,11 @@ failed or cancelled: why). With clip_id: every tracked blur of that clip and its
 check. With neither: every analysis and every tracked blur of the project.
 
 A range to check is \"uncertain\" (the tracker probably followed the region; the hidden area was \
-widened) or \"lost\" (the region was hidden or left the picture; the blur stays where it was last \
-seen). Times are seconds on the timeline; a range may lie just outside the clip, where the \
-transition of the clip touching it shows it underneath. Look at look_at_time_in_seconds with \
+widened) or \"lost\" (the region was hidden or left the picture, or the frames were never \
+analysed: shown since the blur was made, by a transition added or lengthened beside the clip or \
+the clip made longer; the blur stays where it was last seen). Times are seconds on the timeline; \
+a range may lie just outside the clip, where the transition of the clip touching it shows it \
+underneath. Look at look_at_time_in_seconds with \
 get_frame and the clip_id: if the face shows, correct it with blur_region, the clip_id and the \
 blur's effect_id, even at such a time.
 
@@ -480,7 +484,7 @@ struct RangeToCheckView {
     end_time_in_seconds: f64,
     /// A good time to look at with get_frame (the middle of the range).
     look_at_time_in_seconds: f64,
-    /// "uncertain" or "lost".
+    /// "uncertain" or "lost" (lost also for frames the blur never analysed).
     confidence: &'static str,
 }
 
@@ -626,8 +630,7 @@ fn blur_views_of_clip(project: &Project, clip: &Clip) -> Vec<TrackedBlurView> {
                         sample.origin == kadr_core::effect::RegionSampleOrigin::ManualCorrection
                     })
                     .count(),
-                ranges_to_check: blur
-                    .unsure_ranges()
+                ranges_to_check: tracked_blur_ranges_to_check(project, clip.id, blur)
                     .iter()
                     .filter_map(|range| range_on_timeline(project, clip, range))
                     .collect(),
@@ -1391,5 +1394,47 @@ mod tests {
         );
         // Past what the transition shows: nothing to check.
         assert!(range_on_timeline(project, clip, &unsure_from(5_200, 5_600)).is_none());
+    }
+
+    #[test]
+    fn frames_a_transition_set_later_shows_are_lost_ranges_to_check() {
+        let mut fixture = Fixture::new();
+        let clip_id = fixture.clip_id.raw();
+        fixture.call(
+            "split_clip",
+            json!({ "clip_id": clip_id, "time_in_seconds": 4.0 }),
+        );
+        let analysis = fixture.start_analysis();
+        let state = fixture.finish_analysis(analysis);
+        assert!(matches!(state, BlurTaskState::Applied { .. }), "{state:?}");
+        let ranges_to_check = |fixture: &Fixture| -> Vec<(f64, f64, &'static str)> {
+            let (_, clip) = fixture.project().require_clip(fixture.clip_id).unwrap();
+            blur_views_of_clip(fixture.project(), clip)
+                .into_iter()
+                .flat_map(|blur| blur.ranges_to_check)
+                .map(|range| {
+                    (
+                        range.start_time_in_seconds,
+                        range.end_time_in_seconds,
+                        range.confidence,
+                    )
+                })
+                .collect()
+        };
+        // Confident on every frame it analysed: nothing to check.
+        assert!(ranges_to_check(&fixture).is_empty());
+
+        // A 1 s fade set afterwards shows the first piece from 4 s to 5 s:
+        // frames the analysis never saw, where the blur holds its last box.
+        fixture.call(
+            "add_transition",
+            json!({ "clip_id": clip_id, "edge": "end", "duration_in_seconds": 1.0 }),
+        );
+        let ranges = ranges_to_check(&fixture);
+        assert_eq!(ranges.len(), 1, "{ranges:?}");
+        let (start, end, confidence) = ranges[0];
+        assert_eq!((start, confidence), (4.0, "lost"));
+        // Up to the start of the last frame shown (149, at 4.967 s).
+        assert!(4.9 < end && end < 5.0, "{end}");
     }
 }

@@ -327,7 +327,9 @@ dashed with a ⚠ where it was not. The outline never shows in the export.
   was unsure from 0:12.4 to 0:13.1"*. A stretch under the transition of the clip
   touching it, past the clip's cut, is drawn at the clip's edge; a click there puts
   the playhead in the stretch itself, with the clip selected, so its box shows on the
-  preview and can be corrected there.
+  preview and can be corrected there. Frames the blur never analysed (shown since by
+  a transition set or made longer beside the clip, or the clip made longer) are a
+  red, lost stretch too: the box stays put there whatever the face does.
 - **Next moment to check** (in the *Blur* section, and **Shift+B**) puts the playhead
   in the middle of the next stretch and selects the clip.
 - To correct, the person drags the box (or its handles) where the face really is on

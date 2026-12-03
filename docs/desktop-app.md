@@ -512,7 +512,11 @@ sequenceDiagram
 
 - The project view gives each blur's **unsure ranges in timeline ticks**
   (`project_view.rs`: source times mapped through the clip's range and speed, each
-  range to the end of its last frame). The timeline draws them as striped bands
+  range to the end of its last frame). They come from
+  `kadr_engine::tracked_blur_ranges_to_check`, the list Claude gets too: where the
+  tracker was unsure, and, as lost, the frames the clip shows that the blur never
+  analysed (a transition set or made longer beside it afterwards, the clip made
+  longer). The timeline draws them as striped bands
   under the clip's name, amber (uncertain) or red (lost), with ⚠ and a tooltip;
   clicking one puts the playhead in its middle. **Shift+B** and the inspector's
   *Next* go to the next moment to check (`lib/blur/unsureMoments.ts`, round the

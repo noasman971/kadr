@@ -65,9 +65,11 @@ moments to check go on there. Tracked blurs still apply there, using the source 
 the handles the clip's neighbours show (`RegionTrackingRequest::for_clip`, from
 `timeline_range_showing` in `export/clip_layers.rs`), so the blur keeps following
 the face past the cut. A blur analysed before such a transition was set, or before
-the clips were put end to end, holds its region from the clip's edge there: correct
-it on one of the clip's last (or first) frames, and that analysis runs on into the
-handles. The timeline and Claude only list unsure stretches inside the clip itself.
+the clips were put end to end, holds its region from its first or last sample there,
+whatever the face does: the timeline and Claude list those frames as **lost**
+moments to check (`kadr_engine::tracked_blur_ranges_to_check`, computed when asked,
+nothing stored). Correcting the blur on one of them analyses them: the correction
+runs on to the end of the handles, and there it always takes the new analysis.
 
 ### Durations
 

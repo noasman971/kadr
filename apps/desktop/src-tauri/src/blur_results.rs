@@ -465,4 +465,97 @@ pub(crate) mod tests {
             }]
         );
     }
+
+    #[test]
+    fn frames_a_transition_shows_past_the_blurs_analysis_are_moments_to_check() {
+        use kadr_core::commands::{ClipEdge, SetClipTransition};
+        use kadr_core::transition::{Transition, TransitionStyle};
+
+        use crate::blur_overlay::ConfidenceView;
+        use crate::project_view::UnsureRangeView;
+
+        let folder = tempfile::tempdir().unwrap();
+        let (mut open_project, first) = project_with_a_video(folder.path());
+        // Cut at 2 s; the first piece is blurred, confidently on every frame.
+        let second = open_project
+            .edit(|session, adopts| {
+                apply_edit_request(
+                    session,
+                    adopts,
+                    &EditRequest::SplitClips {
+                        clip_ids: vec![first],
+                        time_ticks: Timestamp::from_whole_seconds(2).ticks(),
+                    },
+                )
+            })
+            .unwrap()
+            .created_clip_ids[0];
+        let request = RegionTrackingRequest::for_clip(
+            open_project.project(),
+            first,
+            Timestamp::from_whole_seconds(1),
+            region_at_left(300.0),
+        )
+        .unwrap();
+        let report = report_of(&request, |_| TrackingConfidence::Confident);
+        let purpose = TrackingPurpose::NewBlur {
+            style: TrackedBlur::with_default_style(),
+        };
+        let TrackingEvent::Finished {
+            effect_id,
+            lost_range_count,
+            ..
+        } = add_analysis_to_project(&mut open_project, first, &purpose, &request, &report).unwrap()
+        else {
+            panic!("expected a finished event");
+        };
+        assert_eq!(lost_range_count, 0);
+
+        // A half-second fade into the second piece, set afterwards, shows the
+        // first one from 2 s to 2.5 s, where the blur holds its last region:
+        // a moment to check, until a correction there analyses it.
+        open_project
+            .edit(|session, _| {
+                session.execute(SetClipTransition::new(
+                    second,
+                    ClipEdge::Start,
+                    Some(Transition {
+                        style: TransitionStyle::Fade,
+                        duration: TimeSpan::from_milliseconds(500),
+                    }),
+                ))
+            })
+            .unwrap();
+        assert_eq!(
+            unsure_ranges_shown(&open_project.view(), first, effect_id),
+            vec![UnsureRangeView {
+                start_ticks: Timestamp::from_whole_seconds(2).ticks(),
+                end_ticks: Timestamp::from_milliseconds(2_500).ticks(),
+                confidence: ConfidenceView::Lost,
+            }]
+        );
+
+        let correction = RegionTrackingRequest::for_correction(
+            open_project.project(),
+            first,
+            effect_id,
+            Timestamp::from_milliseconds(2_250),
+            region_at_left(320.0),
+        )
+        .unwrap();
+        let report = report_of(&correction, |_| TrackingConfidence::Confident);
+        let purpose = TrackingPurpose::Correction { effect_id };
+        let TrackingEvent::Finished {
+            view,
+            lost_range_count,
+            uncertain_range_count,
+            ..
+        } = add_analysis_to_project(&mut open_project, first, &purpose, &correction, &report)
+            .unwrap()
+        else {
+            panic!("expected a finished event");
+        };
+        assert_eq!((lost_range_count, uncertain_range_count), (0, 0));
+        assert!(unsure_ranges_shown(&view, first, effect_id).is_empty());
+    }
 }

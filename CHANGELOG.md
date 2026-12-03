@@ -502,6 +502,13 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   last sample's confidence. A new analysis less sure than that was thrown away and
   the box stayed where the face had been. Frames before a blur's first sample or
   after its last one now take the new analysis.
+- Blur frames never analysed: a transition set or made longer beside a blurred clip
+  afterwards (or the clip made longer) shows frames the blur never analysed, where
+  it holds its first or last box whatever the face does, yet the timeline, the
+  tracking card and Claude's `ranges_to_check` only listed the tracker's own unsure
+  stretches, so those frames looked checked. They are now listed as lost moments to
+  check, in the app and for Claude, until a correction there analyses them. The
+  file format is unchanged: the list is computed when shown.
 
 ### Security
 

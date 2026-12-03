@@ -68,7 +68,7 @@ pub use kadr_render::{RendererPreference, SourceCorrection};
 pub use region_tracking::{
     ClipFootage, FootageChange, RegionTrackingError, RegionTrackingReport, RegionTrackingRequest,
     TrackingCancellation, TrackingProgress, corrected_tracked_blur, find_tracked_blur,
-    track_region,
+    track_region, tracked_blur_ranges_to_check,
 };
 pub use stabilization::{
     CameraPathReport, FrameCorrection, StabilizationError, StabilizationRequest,

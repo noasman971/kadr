@@ -260,6 +260,11 @@ Details: [docs/architecture.md](docs/architecture.md).
 - Tracked blur corrections: `TrackedBlur::region_at` at a sample's exact time takes
   the less sure of that sample and the next one. Code that needs a frame's own
   confidence (the correction merge) reads the sample itself.
+- A tracked blur holds its first or last sample's region on frames its clip shows
+  past them (a transition set later beside the clip): those were never analysed.
+  Show users and Claude `kadr_engine::tracked_blur_ranges_to_check` (lists them as
+  lost), never `TrackedBlur::unsure_ranges` alone, and never treat `region_at`
+  outside the samples as an answer (the correction merge does not).
 - Tool answers end with a "Meanwhile, in the background" text block when an analysis
   finished; tests that parse a tool's JSON details must not expect it (it is left out
   of `get_blur_status` answers).

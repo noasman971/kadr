@@ -368,8 +368,12 @@ session.execute(AddEffect::new(clip_id, EffectKind::TrackedBlur(blur)))?;
   confidence changes, and the user's selection, are always kept. A steady motion
   needs only a few samples; the report keeps every frame too (`frames`).
 - `report.unsure_ranges` (and `TrackedBlur::unsure_ranges` on a saved project) lists
-  the stretches where the tracker was uncertain or lost: what the timeline will
-  highlight and what Claude checks through MCP.
+  the stretches where the tracker was uncertain or lost. What the timeline
+  highlights and what Claude checks through MCP is
+  `kadr_engine::tracked_blur_ranges_to_check`: those stretches, and, as lost, the
+  frames the clip shows before the blur's first sample or after its last one (shown
+  since the analysis, by a transition set or made longer beside the clip or the
+  clip made longer), where the blur holds that sample's region.
 - `export_tracking_debug_video` writes the analysed part of the video with the tracked
   box drawn on every frame, blue for the selection, green, amber or red by
   confidence, with its state and PSR. It writes to a temporary file and only
@@ -401,7 +405,9 @@ session.execute(ReplaceEffect::new(clip_id, effect_id, EffectKind::TrackedBlur(c
   old region unless the new analysis is surer there (confident beats uncertain, which
   beats lost). When both are as sure, the analysis started from the **nearer anchor**
   wins: near the correction the new one, near the selection the old one. A correction
-  can only make the blur surer.
+  can only make the blur surer. Frames the old blur never analysed (before its first
+  sample or after its last one, shown since by a transition beside the clip) have no
+  old answer: they take the new analysis, however sure it is.
 - The merged frames are simplified into samples like a first analysis; anchors are
   always kept as samples. The style, shape and margin stay unless the correction
   changes them.

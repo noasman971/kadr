@@ -24,7 +24,7 @@ use kadr_core::time::{TimeSpan, Timestamp};
 use kadr_core::timeline::{Track, TrackKind};
 use kadr_core::validation::reason_clip_takes_no_transition;
 use kadr_engine::clip_geometry::timeline_range_showing_source;
-use kadr_engine::stabilization_covers_clip;
+use kadr_engine::{stabilization_covers_clip, tracked_blur_ranges_to_check};
 use serde::Serialize;
 
 use crate::blur_overlay::ConfidenceView;
@@ -329,7 +329,9 @@ pub struct TrackedBlurView {
     pub settings: BlurSettings,
     /// How many times the box was corrected by hand.
     pub correction_count: usize,
-    /// Where the tracker was not sure, on the timeline, in time order.
+    /// Where the tracker was not sure, on the timeline, in time order; lost
+    /// too where the clip shows frames the blur never analysed
+    /// (`kadr_engine::tracked_blur_ranges_to_check`).
     pub unsure_ranges: Vec<UnsureRangeView>,
 }
 
@@ -753,7 +755,11 @@ fn tracked_blurs_of(project: &Project, clip: &Clip) -> Vec<TrackedBlurView> {
                     .iter()
                     .filter(|sample| sample.origin == RegionSampleOrigin::ManualCorrection)
                     .count(),
-                unsure_ranges: unsure_ranges_on_timeline(project, clip, &blur.unsure_ranges()),
+                unsure_ranges: unsure_ranges_on_timeline(
+                    project,
+                    clip,
+                    &tracked_blur_ranges_to_check(project, clip.id, blur),
+                ),
             }),
             EffectKind::ColorAdjustment(_)
             | EffectKind::ColorLut(_)

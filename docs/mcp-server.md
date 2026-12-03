@@ -262,8 +262,12 @@ How Claude uses them:
 4. The status lists the **ranges to check**: stretches where the tracker was
    *uncertain* (it probably followed the region; the hidden area was widened) or
    *lost* (hidden, out of the picture; the blur stays where the region was last
-   seen), in timeline seconds, each with a `look_at_time_in_seconds`. Claude looks at
-   them with `get_frame` (blurs are applied on its pictures). A range may lie just
+   seen), in timeline seconds, each with a `look_at_time_in_seconds`. Frames the
+   clip shows that the blur never analysed (shown since by a transition added or
+   made longer beside the clip, or by the clip made longer) are listed as *lost*
+   too (`kadr_engine::tracked_blur_ranges_to_check`, the same list as the app's).
+   Claude looks at them with `get_frame` (blurs are applied on its pictures). A
+   range may lie just
    outside the clip, where the transition of the clip touching it shows it
    underneath, past its cut (its handles): `get_frame` and `blur_region` with that
    clip's id accept those times too.
