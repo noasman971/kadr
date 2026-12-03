@@ -29,6 +29,7 @@ mod silences;
 mod stabilization_settings;
 mod subtitles;
 mod titles;
+mod transitions;
 
 pub use arrangement::TrimEdge;
 pub use blur_settings::{
@@ -45,6 +46,10 @@ pub use subtitles::{
     SubtitleStyleChanges, import_subtitles,
 };
 pub use titles::{TITLE_DURATION, TITLES_TRACK_NAME, TitleStyle};
+pub use transitions::{
+    EdgeChoice, NEW_TRANSITION_DURATION, TransitionChanges, TransitionDirectionChoice,
+    TransitionKindChoice, TransitionScope, TransitionSource, TransitionView,
+};
 
 /// How long a still picture lasts when it is placed on the timeline.
 pub const STILL_IMAGE_DURATION: TimeSpan = TimeSpan::from_whole_seconds(5);
@@ -331,6 +336,39 @@ pub enum EditRequest {
         /// The blur.
         effect_id: EffectId,
     },
+    /// Sets or changes the transition at one edge of a clip (at a cut, the
+    /// cut's own): the settings given change, the others keep the value they
+    /// have in the project when the request is applied (a half-second fade when
+    /// there is none).
+    SetEdgeTransition {
+        /// The clip.
+        clip_id: ClipId,
+        /// Its start or its end.
+        edge: EdgeChoice,
+        /// The settings that change.
+        changes: TransitionChanges,
+    },
+    /// Removes the transition at one edge of a clip (at a cut, the cut's).
+    RemoveEdgeTransition {
+        /// The clip.
+        clip_id: ClipId,
+        /// Its start or its end.
+        edge: EdgeChoice,
+    },
+    /// Puts a transition at every cut of `scope`: one chosen in the interface,
+    /// or the one at a clip edge as the project has it when the request is
+    /// applied.
+    ApplyTransitionToCuts {
+        /// The transition.
+        source: TransitionSource,
+        /// Where it goes.
+        scope: TransitionScope,
+    },
+    /// Removes every transition of `scope`.
+    RemoveTransitions {
+        /// The timeline, a track or clips.
+        scope: TransitionScope,
+    },
     /// Changes how strongly a stabilisation smooths the camera's motion (the
     /// enlargement follows): only the settings named.
     SetStabilizationSettings {
@@ -387,6 +425,14 @@ pub enum EditNotice {
         width: u32,
         /// New canvas height.
         height: u32,
+    },
+    /// A transition was put at every cut of a selection.
+    TransitionsApplied {
+        /// How many cuts got it.
+        cut_count: usize,
+        /// At how many of them the clip before holds its last frame, having no
+        /// pictures left past the cut.
+        held_frame_cut_count: usize,
     },
     /// An `.srt` file was imported.
     SubtitlesImported {
@@ -589,6 +635,18 @@ pub fn apply_edit_request(
         EditRequest::RemoveBlur { clip_id, effect_id } => {
             blur_settings::remove_blur(session, *clip_id, *effect_id)
         }
+        EditRequest::SetEdgeTransition {
+            clip_id,
+            edge,
+            changes,
+        } => transitions::set_edge_transition(session, *clip_id, *edge, *changes),
+        EditRequest::RemoveEdgeTransition { clip_id, edge } => {
+            transitions::remove_edge_transition(session, *clip_id, *edge)
+        }
+        EditRequest::ApplyTransitionToCuts { source, scope } => {
+            transitions::apply_transition_to_cuts(session, *source, scope)
+        }
+        EditRequest::RemoveTransitions { scope } => transitions::remove_transitions(session, scope),
         EditRequest::SetStabilizationSettings {
             clip_id,
             effect_id,

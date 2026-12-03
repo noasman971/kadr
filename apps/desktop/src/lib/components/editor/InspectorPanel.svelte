@@ -8,6 +8,7 @@
   import { formatTimecode } from "../../time/ticks";
   import { editor } from "../../state/editor.svelte";
   import ClipInspector from "./ClipInspector.svelte";
+  import ProjectTransitions from "./ProjectTransitions.svelte";
   import SubtitleInspector from "./SubtitleInspector.svelte";
   import { aspectRatioName, formatFrameRate } from "./projectFormat";
 
@@ -18,6 +19,9 @@
   let { view }: Props = $props();
 
   const clipCount = $derived(view.tracks.reduce((count, track) => count + track.clips.length, 0));
+  const hasVideoClips = $derived(
+    view.tracks.some((track) => track.kind === "video" && track.clips.some((clip) => clip.transitions.canHaveTransitions)),
+  );
   const selectedClip = $derived(
     editor.selectedClipIds.length === 1
       ? view.tracks.flatMap((track) => track.clips).find((clip) => clip.id === editor.selectedClipIds[0])
@@ -63,6 +67,9 @@
         <dd class="tabular">{clipCount}</dd>
       </dl>
     </section>
+    {#if hasVideoClips}
+      <ProjectTransitions {view} />
+    {/if}
     {/if}
   </div>
 </aside>

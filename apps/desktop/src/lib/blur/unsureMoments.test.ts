@@ -45,6 +45,14 @@ function clip(id: number, trackedBlurs: TrackedBlurView[]): ClipView {
     trackedBlurs,
     stabilization: null,
     effectCount: trackedBlurs.length,
+    transitions: {
+      canHaveTransitions: false,
+      entry: null,
+      exit: null,
+      previousClipId: null,
+      nextClipId: null,
+      heldFrameTicks: 0,
+    },
   };
 }
 

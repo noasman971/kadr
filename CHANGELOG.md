@@ -282,6 +282,33 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   [--position top]` and `kadr-cli export-subtitles edit.kadr corrected.srt`.
 - Decision record 0056.
 
+### Added (phase 8i: transitions in the app, and at every cut at once)
+
+- `kadr-core`: `cuts::find_cuts` lists the cuts of the timeline, of tracks or around
+  clips, and how much picture the clip before each cut has left past it.
+  `SetTransitionsAtCuts` puts the same transition at every one of them and
+  `RemoveTransitions` removes them, each in one undo step. A cut has one
+  transition, the entry of the clip after it. Where the clip before has no picture
+  left, its last frame is held and `Cut::held_frame_duration` says for how long
+  (decision record 0058). No file format change.
+- Claude's `add_transition` now sets real edge transitions (fade, slide left,
+  right, up or down, zoom in or out) at one cut or edge, instead of opacity
+  keyframes; `add_transitions_at_cuts` puts one at every cut of the timeline, of
+  tracks or around clips; `remove_transitions` removes those of a clip, of tracks
+  or of the whole timeline. Answers name the cuts whose last frame is held.
+  `get_timeline` shows each clip's transitions. Fades made before stay keyframes
+  and still play; `remove_transitions` points them out.
+- Desktop app:
+  - the inspector's *Transitions* section sets, changes or removes the transition
+    at a video's or image's start and end (kind, direction, duration); at a cut,
+    both clips show the same one, and a warning says when a frame is held;
+  - *Apply to every cut* (copy an edge's transition to the whole timeline or its
+    track) and *Remove all transitions*; from the project inspector, a transition
+    of your choice at every cut of the timeline, a track or the selected clips;
+  - transitions drawn as ramps over clip edges on the timeline, and a **+** at a
+    cut without one adds a 0.5 s fade.
+- `kadr-cli assemble --transition` sets its transitions in one undo step.
+
 ### Fixed
 
 - Videos filmed with a phone held vertically were shown lying on their side: the

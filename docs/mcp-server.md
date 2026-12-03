@@ -151,11 +151,27 @@ Windows, a Unix socket only the user can open elsewhere; `kadr-app-link`):
 |---|---|
 | `add_text` | A text from `start_time_in_seconds` for `duration_in_seconds`, on a "Texts" track above the videos; size (default canvas height ÷ 16), colour, font, alignment, centre position. |
 | `edit_text` | Words and style of a text clip. |
-| `add_transition` | `fade_in`, `fade_out` or `dip_to_black` (this clip out, the next clip of the track in), as opacity keyframes — and volume keyframes with `include_sound`. A fade out ends one frame early so its last frame is fully faded. Cross-dissolves come with phase 8. |
-| `remove_transitions` | Removes a clip's opacity and volume keyframes. |
 | `add_color_adjustment` | Exposure (stops), contrast, saturation, temperature; with `effect_id`, changes an existing one. |
 | `add_color_lut` | The look of a `.cube` file (`lut_file_path`), at a `strength` from 0 to 1, applied after the colour adjustments. The file must be inside the allowed folders and named `.cube`; it is read before the project changes, so a wrong file is reported with its line number. One per clip: with `effect_id`, changes the file or the strength. Answers the LUT's title and size. |
 | `remove_effect` | Removes one effect (colour adjustment, colour LUT, blur or stabilisation). |
+
+### Transitions
+
+Edge transitions (decision records 0050 and 0058, model in
+[transitions-and-text-animations.md](transitions-and-text-animations.md)): `style`
+`fade` (default), `slide` with `direction` `left` (default), `right`, `up` or
+`down`, or `zoom` with `in` (default) or `out`; `duration_in_seconds` 0.5 by
+default, at most 60. A cut has one transition, the start of the clip after it.
+
+| Tool | What it does |
+|---|---|
+| `add_transition` | One transition at `edge` `start` (default) or `end` of a video or image `clip_id`. At a cut, the clip before keeps showing underneath (a fade is a dissolve, a slide pushes it out); `end` at a cut sets the next clip's start. With nothing touching, the clip appears from (or goes into) what is below it. A direction that does not fit the style (a fade with a direction) is refused. |
+| `add_transitions_at_cuts` | The same transition at every cut of the timeline, of `track_ids`, or at both edges of `clip_ids`, one undo step (`SetTransitionsAtCuts`). Cuts into a text are skipped. The answer counts the cuts and names those where the clip before has no video left, whose last frame is held, and for how long. |
+| `remove_transitions` | The transitions of one `clip_id` (both edges, or `edge`; at a cut also the neighbour's touching edge), of `track_ids`, or of the whole timeline (`everywhere: true`), one undo step. Fades made by the old `add_transition` (before phase 8i) are opacity keyframes: the answer points them out, to remove with `set_keyframes`. |
+
+`get_timeline` shows each clip's `start_transition` and `end_transition` (style,
+direction, duration). Transitions change the picture only: Claude fades the sound
+with volume keyframes (`set_keyframes`).
 
 ### Subtitles
 
@@ -281,7 +297,13 @@ export. Changing the shape silently would export something Claude never looked a
 > **User:** Cut the part from 1:12 to 1:20 and fade out the end.
 >
 > **Claude:** `get_timeline` → `split_clip` at 72 → `split_clip` at 80 →
-> `remove_clip` (close_gap) → `add_transition` (fade_out).
+> `remove_clip` (close_gap) → `add_transition` (edge "end", fade) on the last clip,
+> plus `set_keyframes` on its volume to fade the sound.
+
+> **User:** Put a short dissolve between all the shots.
+>
+> **Claude:** `add_transitions_at_cuts` (fade, 0.4 s) → reads which cuts hold a
+> frame → `get_frame` inside one transition to check.
 
 > **User:** Cut the silences of the interview.
 >

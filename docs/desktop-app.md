@@ -323,6 +323,48 @@ styles sized from the canvas height. The inspector then focuses their words.
 
 ![Titles from the Text tab](screenshots/desktop-titles.jpg)
 
+## Transitions
+
+Phase 8i, decision records 0050 and 0058; the model is in
+[transitions-and-text-animations.md](transitions-and-text-animations.md). Back end:
+`editing/transitions.rs`; front end: `TransitionInspector.svelte`,
+`ProjectTransitions.svelte`, `src/lib/transitions/transitions.ts`.
+
+- **A cut has one transition**, the entry of the clip after it. The inspector of a
+  video or an image shows its **Start** and **End**: at a cut, *End* shows and
+  changes the next clip's start (`transitionAtEdge`), so both clips of a cut show
+  the same transition. Each edge says what it plays over ("Cut from “A”",
+  "Appears over what is below"…).
+- Each edge has a kind (*None*, *Fade*, *Slide*, *Zoom*), a direction for slides
+  (left, right, up, down) and zooms (in, out), and a duration (0.04 to 60 s).
+  Choosing a kind sends `setEdgeTransition` with `changes: { kind }` only; the back
+  end reads the direction and duration from the project as it is then, keeps them
+  when they fit, and otherwise uses the kind's default (a fade of 0.5 s for a new
+  transition). *None* sends `removeEdgeTransition`. At a cut, the back end turns the
+  end of a clip into the start of the next one (`edge_holding_transition`).
+- Where the clip before a cut has no picture left past it, its last frame is
+  held: the view carries `heldFrameTicks` (from `Cut::held_frame_duration`) and the
+  inspector shows a warning under the start.
+- **Every cut at once**, one undo step each (`SetTransitionsAtCuts`,
+  `RemoveTransitions`):
+  - From a clip: the copy button of an edge sends `applyTransitionToCuts` with
+    `source: { type: "edge", clipId, edge }`. The back end reads that edge's
+    transition from the project when it applies the request, never from the view.
+    The scope is the whole timeline or this clip's track. *Remove all transitions*
+    sends `removeTransitions` with the same scope.
+  - From the project inspector (nothing, or several clips, selected):
+    `ProjectTransitions.svelte` has its own kind, direction, duration and scope
+    (the whole timeline, the selected clips, or one video track), sent whole as
+    `source: { type: "chosen", … }`: those values are the user's, not a copy of the
+    project.
+  - The answer's notice `transitionsApplied` counts the cuts and the cuts with a
+    held frame; the toast says both and offers *Undo*.
+- **On the timeline** (`TimelineClip.svelte`), a clip's entry and exit are ramps
+  over its edges, as wide as they play (shortened in proportion like the engine,
+  `fittedEdgeTicks`). At a cut without a transition, the clip after it shows a
+  **+** while the pointer is over it or it is selected: a click selects the clip
+  and adds a 0.5 s fade at that cut (`setEdgeTransition` with empty `changes`).
+
 ## Subtitles
 
 Decision record 0056; the model and the drawing are in [subtitles.md](subtitles.md).

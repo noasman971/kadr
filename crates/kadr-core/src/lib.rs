@@ -35,6 +35,7 @@ pub mod animation;
 pub mod clip;
 pub mod color;
 pub mod commands;
+pub mod cuts;
 pub mod effect;
 pub mod error;
 pub mod history;
