@@ -230,13 +230,8 @@ fn analysed_clip_now(
     session: &dyn EditableProject,
     clip_id: ClipId,
 ) -> Result<AnalysedClip, ToolError> {
-    Ok(AnalysedClip {
-        clip_id,
-        project_opening: session.opening_identity(),
-        project_file: session.file_path().to_path_buf(),
-        footage: ClipFootage::of_clip(session.project(), clip_id)
-            .map_err(|error| tracking_error_for_claude(&error.to_string()))?,
-    })
+    AnalysedClip::now(session, clip_id)
+        .map_err(|error| tracking_error_for_claude(&error.to_string()))
 }
 
 /// Whether the call asks for another style, shape or margin.

@@ -457,6 +457,11 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   project's clip of the same id (a fade-in appeared there, or its smoothing
   changed). These sections now name the project they were made on, like the other
   inspector sections.
+- Claude's `stabilize_clip`: an analysis was matched to its project by file path. A
+  project renamed or saved under another name meanwhile lost the result, with a
+  false "was closed" reason, while the same file closed and opened again got it,
+  even if the reopened project differed. The result now goes to the same opening of
+  the project, as a blur's does.
 
 ### Security
 

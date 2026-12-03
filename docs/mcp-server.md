@@ -300,7 +300,10 @@ same check when its analysis ends (`ClipFootage::change_since`).
 | `cancel_stabilization` | Stops a running analysis; nothing is added. |
 
 The finished analysis is added to the project the same way as a tracked blur (one
-undo step, `Claude: Stabilise clip 4`, at the next call or within a second). Claude
+undo step, `Claude: Stabilise clip 4`, at the next call or within a second), to the
+same opening of the project only (`EditableProject::opening_identity`, recorded
+when the analysis starts): a project renamed or saved under another name meanwhile
+keeps the result, one closed or opened again fails with the reason. Claude
 checks the result with `get_frame` **without** `clip_id`: the timeline's pictures are
 steadied, a clip's own source pictures are not (blur rectangles stay in source
 pixels). If the picture floats or is enlarged too much, a smaller smoothing; if shake

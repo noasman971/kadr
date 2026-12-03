@@ -17,8 +17,10 @@ use kadr_engine::{StabilizationRequest, stabilization_summary, stabilization_wit
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::blur_tasks::AnalysedClip;
 use crate::catalog::{ToolEffect, ToolEntry, declare_tool};
 use crate::output::{ToolError, ToolOutput};
+use crate::project_host::EditableProject;
 use crate::stabilization_tasks::{
     AnalysedStabilization, StabilizationTaskState, StabilizationTaskStatus, StabilizationTasks,
 };
@@ -220,12 +222,11 @@ fn start_analysis(
     let request = StabilizationRequest::for_clip(project, clip_id)
         .map_err(|error| ToolError::new(error.to_string()))?;
     ensure_project_media_readable(toolbox, project)?;
-    let project_file = toolbox.require_project_session()?.file_path().to_path_buf();
+    let analysed_clip = analysed_clip_now(toolbox.require_project_session()?, clip_id)?;
     let frame_count = request.frame_count();
     let backend = toolbox.shared_backend();
     let task_id = toolbox.stabilization_tasks_mut().start(
-        clip_id,
-        project_file,
+        analysed_clip,
         requested_smoothing_in_seconds,
         request,
         backend,
@@ -238,6 +239,16 @@ fn start_analysis(
          {{\"task_id\": \"{task_id}\"}} every few seconds until it is finished; the \
          stabilisation is added to the project then."
     )))
+}
+
+/// Clip `clip_id` of `session`'s project as it is when its analysis starts. It
+/// accepts the clips [`StabilizationRequest::for_clip`] accepts (a video with a
+/// frame rate, on a video track).
+fn analysed_clip_now(
+    session: &dyn EditableProject,
+    clip_id: ClipId,
+) -> Result<AnalysedClip, ToolError> {
+    AnalysedClip::now(session, clip_id).map_err(|error| ToolError::new(error.to_string()))
 }
 
 /// The stabilisation of `clip` (the rules allow one), enabled or not.
@@ -621,7 +632,7 @@ pub(crate) fn add_analysed_stabilizations_to_project(toolbox: &mut ToolCall<'_>)
                     format!(
                         "{} finished: stabilisation {effect_id} steadies clip {} (see \
                          get_stabilization_status).",
-                        analysed.task_id, analysed.clip_id
+                        analysed.task_id, analysed.clip.clip_id
                     ),
                 ),
                 Err(error) => {
@@ -648,13 +659,16 @@ fn add_analysed_stabilization(
     analysed: &AnalysedStabilization,
 ) -> Result<(EffectId, Stabilization), ToolError> {
     let session = toolbox.require_project_session()?;
-    if session.file_path() != analysed.project_file {
+    // A renamed project, or one saved under another name, is the same project;
+    // one opened again may have changed meanwhile (its pictures turned upright).
+    if session.opening_identity() != analysed.clip.project_opening {
         return Err(ToolError::new(format!(
-            "the project \"{}\" was closed before the analysis ended",
-            analysed.project_file.display()
+            "the project \"{}\" was closed or opened again before the analysis ended. Call \
+             stabilize_clip again on the project open now",
+            analysed.clip.project_file.display()
         )));
     }
-    let clip_id = analysed.clip_id;
+    let clip_id = analysed.clip.clip_id;
     let (_, clip) = toolbox.require_project()?.require_clip(clip_id)?;
     let existing = stabilization_of(clip)
         .map(|(effect_id, current)| (effect_id, current.smoothing_in_seconds));
@@ -689,5 +703,279 @@ fn add_analysed_stabilization(
                 })?;
             Ok((effect_id, stabilization))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! What becomes of an analysis's result when the project changed while it
+    //! ran. The analyses are recorded as finished
+    //! (`StabilizationTasks::add_analysed_task`) rather than run on a real
+    //! video.
+
+    use std::path::PathBuf;
+    use std::sync::Arc;
+
+    use kadr_core::commands::{AddClip, AddTrack, ImportMedia, TrackPosition};
+    use kadr_core::effect::CameraPathSample;
+    use kadr_core::history::EditSession;
+    use kadr_core::media_asset::{MediaAssetDescription, MediaKind, PictureSize};
+    use kadr_core::project::ProjectSettings;
+    use kadr_core::time::{FrameRate, Timestamp};
+    use kadr_core::timeline::TrackKind;
+    use kadr_engine::project_files::save_project_file;
+    use kadr_engine::{CameraPathReport, FfmpegBackend};
+    use serde_json::{Value, json};
+
+    use super::*;
+    use crate::{AllowedFolders, FileProjectHost, KadrToolbox, ProjectHost};
+
+    const FRAME_RATE: FrameRate = FrameRate::FPS_30;
+
+    /// Claude's toolbox in file mode, with a project open whose two clips show
+    /// 2 to 6 s and 10 to 14 s of a 20 s video, end to end.
+    struct Fixture {
+        folder: tempfile::TempDir,
+        toolbox: KadrToolbox,
+        host: FileProjectHost,
+        /// The first clip: the one analysed.
+        clip_id: ClipId,
+    }
+
+    /// An analysis as `stabilize_clip` starts it.
+    struct StartedAnalysis {
+        clip: AnalysedClip,
+        request: StabilizationRequest,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            let folder = tempfile::tempdir().unwrap();
+            let mut session =
+                EditSession::new(Project::new(ProjectSettings::landscape_1080p())).unwrap();
+            let video_id = session
+                .execute(ImportMedia::new(MediaAssetDescription {
+                    file_path: folder.path().join("shaky.mp4"),
+                    display_name: "shaky.mp4".to_string(),
+                    kind: MediaKind::Video,
+                    duration: Some(TimeSpan::from_whole_seconds(20)),
+                    picture_size: Some(PictureSize {
+                        width_in_pixels: 1920,
+                        height_in_pixels: 1080,
+                    }),
+                    frame_rate: Some(FRAME_RATE),
+                    audio_format: None,
+                }))
+                .unwrap()
+                .first_media_asset_id()
+                .unwrap();
+            let track_id = session
+                .execute(AddTrack::new(TrackKind::Video, TrackPosition::Top))
+                .unwrap()
+                .first_track_id()
+                .unwrap();
+            let seconds = Timestamp::from_whole_seconds;
+            let [clip_id, _] = [(2, 6, 0), (10, 14, 4)].map(|(source_start, source_end, start)| {
+                session
+                    .execute(AddClip::media(
+                        track_id,
+                        video_id,
+                        seconds(source_start),
+                        seconds(source_end),
+                        seconds(start),
+                    ))
+                    .unwrap()
+                    .first_clip_id()
+                    .unwrap()
+            });
+            let project_file = folder.path().join("trip.kadr");
+            save_project_file(session.project(), &project_file).unwrap();
+            let mut fixture = Self {
+                toolbox: KadrToolbox::new(
+                    AllowedFolders::new([folder.path().to_path_buf()]),
+                    Arc::new(FfmpegBackend::new().unwrap()),
+                ),
+                folder,
+                host: FileProjectHost::default(),
+                clip_id,
+            };
+            fixture.call(
+                "open_project",
+                json!({ "file_path": project_file.display().to_string() }),
+            );
+            fixture
+        }
+
+        /// `file_name` in the test's folder, written as the tools resolve it
+        /// (the tools name projects by their canonical path).
+        fn path_in_folder(&self, file_name: &str) -> PathBuf {
+            dunce::canonicalize(self.folder.path())
+                .unwrap()
+                .join(file_name)
+        }
+
+        /// Runs a tool that must succeed.
+        fn call(&mut self, tool_name: &str, arguments: Value) {
+            let output = self
+                .toolbox
+                .call_tool_on(&mut self.host, tool_name, arguments);
+            assert!(
+                !output.is_error,
+                "{tool_name} failed: {}",
+                output.all_text()
+            );
+        }
+
+        fn project(&self) -> &Project {
+            self.host.open_project().unwrap().project()
+        }
+
+        /// The analysis of the first clip, starting now.
+        fn start_analysis(&self) -> StartedAnalysis {
+            let session = self.host.open_project().unwrap();
+            StartedAnalysis {
+                clip: analysed_clip_now(session, self.clip_id).unwrap(),
+                request: StabilizationRequest::for_clip(session.project(), self.clip_id).unwrap(),
+            }
+        }
+
+        /// Records `analysis` as finished, without letting the toolbox add it
+        /// yet; returns its task identifier.
+        fn end_analysis(&mut self, analysis: StartedAnalysis) -> String {
+            let report = shaky_report(&analysis.request);
+            self.toolbox
+                .stabilization_tasks_mut()
+                .add_analysed_task(analysis.clip, None, report)
+        }
+
+        /// Ends `analysis` and lets the toolbox add it; returns the task's
+        /// state then.
+        fn finish_analysis(&mut self, analysis: StartedAnalysis) -> StabilizationTaskState {
+            let task_id = self.end_analysis(analysis);
+            self.toolbox
+                .apply_finished_background_work_on(&mut self.host);
+            self.toolbox
+                .stabilization_tasks_mut()
+                .status(&task_id)
+                .unwrap()
+                .state
+        }
+
+        /// How many clips of the project are stabilised.
+        fn stabilized_clip_count(&self) -> usize {
+            self.project()
+                .timeline()
+                .tracks()
+                .iter()
+                .flat_map(|track| track.clips())
+                .filter(|clip| stabilization_of(clip).is_some())
+                .count()
+        }
+    }
+
+    /// A shaking camera, measured on every frame `request` analyses.
+    fn shaky_report(request: &StabilizationRequest) -> CameraPathReport {
+        let first_frame = FRAME_RATE.frame_index_at(request.source_start);
+        let end_frame = FRAME_RATE.frame_index_at(request.source_end);
+        let camera_path: Vec<CameraPathSample> = (first_frame..end_frame)
+            .map(|frame_index| {
+                let frame = frame_index as f32;
+                CameraPathSample {
+                    source_time: FRAME_RATE.timestamp_of_frame(frame_index),
+                    shift_x_in_pixels: 12.0 * (0.9 * frame).sin(),
+                    shift_y_in_pixels: 8.0 * (1.3 * frame).sin(),
+                    rotation_in_degrees: 0.0,
+                    scale_factor: 1.0,
+                    motion_was_measured: frame_index != first_frame,
+                }
+            })
+            .collect();
+        CameraPathReport {
+            camera_path: camera_path.into(),
+            analysed_picture_size: request.picture_size,
+            unmeasured_frame_count: 0,
+            shrink_factor: 3,
+        }
+    }
+
+    fn failure_reason(state: &StabilizationTaskState) -> &str {
+        match state {
+            StabilizationTaskState::Failed { reason } => reason,
+            other => panic!("expected a failure, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_stabilisation_analysed_unchanged_is_added_to_its_clip() {
+        let mut fixture = Fixture::new();
+        let analysis = fixture.start_analysis();
+        let state = fixture.finish_analysis(analysis);
+        assert!(
+            matches!(state, StabilizationTaskState::Applied { .. }),
+            "{state:?}"
+        );
+        assert_eq!(fixture.stabilized_clip_count(), 1);
+    }
+
+    #[test]
+    fn an_analysis_stopped_when_calls_go_to_the_app_is_named_and_never_added() {
+        let mut fixture = Fixture::new();
+        let analysis = fixture.start_analysis();
+        let task_id = fixture.end_analysis(analysis);
+        assert!(fixture.toolbox.has_finished_background_work());
+
+        let stopped = fixture.toolbox.stop_unfinished_analyses();
+        assert_eq!(
+            stopped,
+            [format!(
+                "{task_id} (a stabilisation of clip {} of \"{}\")",
+                fixture.clip_id,
+                fixture.path_in_folder("trip.kadr").display()
+            )]
+        );
+        fixture
+            .toolbox
+            .apply_finished_background_work_on(&mut fixture.host);
+        assert_eq!(fixture.stabilized_clip_count(), 0);
+    }
+
+    #[test]
+    fn a_project_saved_under_another_name_meanwhile_still_gets_its_stabilisation() {
+        let mut fixture = Fixture::new();
+        let analysis = fixture.start_analysis();
+        let renamed = fixture.path_in_folder("renamed.kadr");
+        fixture.call(
+            "save_project",
+            json!({ "file_path": renamed.display().to_string() }),
+        );
+
+        let state = fixture.finish_analysis(analysis);
+        assert!(
+            matches!(state, StabilizationTaskState::Applied { .. }),
+            "{state:?}"
+        );
+        assert_eq!(fixture.stabilized_clip_count(), 1);
+        assert_eq!(
+            fixture.host.open_project().unwrap().file_path(),
+            renamed.as_path()
+        );
+    }
+
+    #[test]
+    fn a_project_opened_again_meanwhile_gets_no_stabilisation() {
+        let mut fixture = Fixture::new();
+        let analysis = fixture.start_analysis();
+        // Opening the file again may correct the project (pictures turned upright).
+        let project_file = fixture.path_in_folder("trip.kadr");
+        fixture.call(
+            "open_project",
+            json!({ "file_path": project_file.display().to_string() }),
+        );
+
+        let state = fixture.finish_analysis(analysis);
+        let reason = failure_reason(&state);
+        assert!(reason.contains("opened again"), "{reason}");
+        assert!(reason.contains("stabilize_clip again"), "{reason}");
+        assert_eq!(fixture.stabilized_clip_count(), 0);
     }
 }

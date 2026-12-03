@@ -10,7 +10,10 @@
 //! As for blurs (`blur_tasks.rs`), the analysis runs on its own thread, on its
 //! own copy of what it needs, and its result is **added to the project by the
 //! toolbox**, at the start of the next tool call or when its host asks
-//! ([`crate::KadrToolbox::apply_finished_background_work`]).
+//! ([`crate::KadrToolbox::apply_finished_background_work`]). Only to the same
+//! opening of the project, recorded with the clip when the analysis starts
+//! ([`AnalysedClip`]): a renamed project, or one saved under another name,
+//! keeps the result; a project closed or opened again does not.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -24,6 +27,7 @@ use kadr_engine::{
     TrackingCancellation, TrackingProgress, analyse_camera_path,
 };
 
+use crate::blur_tasks::AnalysedClip;
 use crate::output::ToolError;
 
 /// Where an analysis stands.
@@ -79,10 +83,8 @@ pub(crate) struct AnalysedStabilization {
     pub(crate) task_number: u64,
     /// For example `"stabilize-1"`.
     pub(crate) task_id: String,
-    /// The project file the clip belongs to.
-    pub(crate) project_file: PathBuf,
-    /// The clip analysed.
-    pub(crate) clip_id: ClipId,
+    /// The clip analysed, and its project, as they were when it started.
+    pub(crate) clip: AnalysedClip,
     /// The smoothing Claude asked for. Without one, the clip's stabilisation
     /// keeps the smoothing it has when the analysis ends (a change made while it
     /// ran included), and a new one gets the default.
@@ -106,8 +108,7 @@ pub(crate) struct StoppedStabilization {
 
 #[derive(Debug)]
 struct StabilizationTask {
-    project_file: PathBuf,
-    clip_id: ClipId,
+    clip: AnalysedClip,
     requested_smoothing_in_seconds: Option<f32>,
     started_at: Instant,
     state: Arc<Mutex<StabilizationTaskState>>,
@@ -142,8 +143,8 @@ pub(crate) struct StabilizationTasks {
 }
 
 impl StabilizationTasks {
-    /// Starts analysing `request` on a background thread and returns the task
-    /// identifier at once.
+    /// Starts analysing `request` (of `clip`, as it is now) on a background
+    /// thread and returns the task identifier at once.
     ///
     /// # Errors
     ///
@@ -151,16 +152,16 @@ impl StabilizationTasks {
     /// cannot be started.
     pub(crate) fn start(
         &mut self,
-        clip_id: ClipId,
-        project_file: PathBuf,
+        clip: AnalysedClip,
         requested_smoothing_in_seconds: Option<f32>,
         request: StabilizationRequest,
         backend: Arc<dyn MediaBackend>,
     ) -> Result<String, ToolError> {
+        let clip_id = clip.clip_id;
         if let Some((task_number, _)) = self
             .tasks
             .iter()
-            .find(|(_, task)| task.clip_id == clip_id && task.is_unfinished())
+            .find(|(_, task)| task.clip.clip_id == clip_id && task.is_unfinished())
         {
             return Err(ToolError::new(format!(
                 "{} is still stabilising clip {clip_id}: wait for it (get_stabilization_status) \
@@ -183,19 +184,42 @@ impl StabilizationTasks {
             cancellation.clone(),
             started_at,
         )?;
+        Ok(self.add_task(StabilizationTask {
+            clip,
+            requested_smoothing_in_seconds,
+            started_at,
+            state,
+            cancellation,
+        }))
+    }
+
+    /// Records `task` under the next number, and returns its identifier.
+    fn add_task(&mut self, task: StabilizationTask) -> String {
         self.last_task_number += 1;
-        self.tasks.insert(
-            self.last_task_number,
-            StabilizationTask {
-                project_file,
-                clip_id,
-                requested_smoothing_in_seconds,
-                started_at,
-                state,
-                cancellation,
-            },
-        );
-        Ok(task_identifier(self.last_task_number))
+        self.tasks.insert(self.last_task_number, task);
+        task_identifier(self.last_task_number)
+    }
+
+    /// Records an analysis of `clip` that already ended with `report`, as if
+    /// a thread had run it, and returns its identifier: for the tests of what
+    /// is done with a result.
+    #[cfg(test)]
+    pub(crate) fn add_analysed_task(
+        &mut self,
+        clip: AnalysedClip,
+        requested_smoothing_in_seconds: Option<f32>,
+        report: CameraPathReport,
+    ) -> String {
+        self.add_task(StabilizationTask {
+            clip,
+            requested_smoothing_in_seconds,
+            started_at: Instant::now(),
+            state: Arc::new(Mutex::new(StabilizationTaskState::Analysed {
+                report: Arc::new(report),
+                duration: Duration::ZERO,
+            })),
+            cancellation: TrackingCancellation::new(),
+        })
     }
 
     /// The status of one task.
@@ -248,8 +272,8 @@ impl StabilizationTasks {
                 task.set_state(StabilizationTaskState::Cancelled);
                 StoppedStabilization {
                     task_id: task_identifier(*task_number),
-                    clip_id: task.clip_id,
-                    project_file: task.project_file.clone(),
+                    clip_id: task.clip.clip_id,
+                    project_file: task.clip.project_file.clone(),
                 }
             })
             .collect()
@@ -265,8 +289,7 @@ impl StabilizationTasks {
                     Some(AnalysedStabilization {
                         task_number: *task_number,
                         task_id: task_identifier(*task_number),
-                        project_file: task.project_file.clone(),
-                        clip_id: task.clip_id,
+                        clip: task.clip.clone(),
                         requested_smoothing_in_seconds: task.requested_smoothing_in_seconds,
                         report,
                         duration,
@@ -294,7 +317,7 @@ impl StabilizationTasks {
         };
         StabilizationTaskStatus {
             task_id: task_identifier(task_number),
-            clip_id: task.clip_id,
+            clip_id: task.clip.clip_id,
             elapsed,
             state,
         }

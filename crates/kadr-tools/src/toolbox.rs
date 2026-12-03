@@ -218,6 +218,12 @@ impl KadrToolbox {
     pub(crate) fn blur_tasks_mut(&mut self) -> &mut BlurTasks {
         &mut self.services.blur_tasks
     }
+
+    /// The background stabilisation analyses, for tests to add finished ones.
+    #[cfg(test)]
+    pub(crate) fn stabilization_tasks_mut(&mut self) -> &mut StabilizationTasks {
+        &mut self.services.stabilization_tasks
+    }
 }
 
 impl ToolServices {

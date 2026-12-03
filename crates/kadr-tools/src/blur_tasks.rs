@@ -30,6 +30,7 @@ use kadr_engine::{
 };
 
 use crate::output::ToolError;
+use crate::project_host::EditableProject;
 
 /// What the analysis is for.
 #[derive(Debug, Clone, PartialEq)]
@@ -112,6 +113,26 @@ pub(crate) struct AnalysedClip {
     /// What the clip showed of its video: the result is only added while it
     /// still shows exactly that.
     pub(crate) footage: ClipFootage,
+}
+
+impl AnalysedClip {
+    /// Clip `clip_id` of `session`'s project as an analysis starting now sees
+    /// it. A stabilisation records it too (`stabilization_tasks.rs`).
+    ///
+    /// # Errors
+    ///
+    /// The clip does not exist, or does not show a video on a video track.
+    pub(crate) fn now(
+        session: &dyn EditableProject,
+        clip_id: ClipId,
+    ) -> Result<Self, RegionTrackingError> {
+        Ok(Self {
+            clip_id,
+            project_opening: session.opening_identity(),
+            project_file: session.file_path().to_path_buf(),
+            footage: ClipFootage::of_clip(session.project(), clip_id)?,
+        })
+    }
 }
 
 /// A finished analysis to add to the project.
