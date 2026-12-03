@@ -164,7 +164,8 @@ export const backend = {
 
   /**
    * Follows `region` (source pixels) through the clip, for a new blur, or to correct
-   * blur `effectId`; `onEvent` receives the progress, then the result.
+   * blur `effectId`; `onEvent` receives the progress, then the result. Like
+   * `applyEdit`, only in the project of `openingIdentity` (`projectChanged` otherwise).
    */
   startRegionTracking(
     clipId: number,
@@ -172,6 +173,7 @@ export const backend = {
     region: SourceRegion,
     shape: BlurShapeChoice,
     effectId: number | null,
+    openingIdentity: number | null,
     onEvent: (event: TrackingEvent) => void,
   ): Promise<{ clipId: number }> {
     const channel = new Channel<TrackingEvent>();
@@ -182,6 +184,7 @@ export const backend = {
       region,
       shape,
       effectId,
+      openingIdentity,
       onEvent: channel,
     });
   },
@@ -190,11 +193,16 @@ export const backend = {
   /**
    * Measures the camera's motion through clip `clipId` to steady it; `onEvent`
    * receives the progress, then the result (the stabilisation is then in the project).
+   * Like `applyEdit`, only in the project of `openingIdentity` (`projectChanged` otherwise).
    */
-  startClipStabilization(clipId: number, onEvent: (event: StabilizationEvent) => void): Promise<void> {
+  startClipStabilization(
+    clipId: number,
+    openingIdentity: number | null,
+    onEvent: (event: StabilizationEvent) => void,
+  ): Promise<void> {
     const channel = new Channel<StabilizationEvent>();
     channel.onmessage = onEvent;
-    return invoke<void>("start_clip_stabilization", { clipId, onEvent: channel });
+    return invoke<void>("start_clip_stabilization", { clipId, openingIdentity, onEvent: channel });
   },
   cancelClipStabilization: () => invoke<void>("cancel_clip_stabilization"),
 

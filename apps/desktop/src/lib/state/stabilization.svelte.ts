@@ -63,18 +63,24 @@ class Stabilization {
     editor.onProjectLeft(() => this.leaveProject());
   }
 
-  /** Starts measuring the camera's motion through clip `clipId` (again, if it is stabilised). */
+  /**
+   * Starts measuring the camera's motion through clip `clipId` (again, if it is
+   * stabilised), of the project shown. The request names that project: one
+   * Claude opened while it waited is refused, its clip of the same id being
+   * another clip.
+   */
   async start(clipId: number): Promise<void> {
     if (this.clipId !== null) {
       return;
     }
+    const openingIdentity = editor.shownOpeningIdentity();
     this.clipId = clipId;
     this.progress = { analysedFrameCount: 0, totalFrameCount: 0, elapsedSeconds: 0 };
     this.analysisNumber += 1;
     const analysisNumber = this.analysisNumber;
     const isCurrent = () => analysisNumber === this.analysisNumber;
     try {
-      await backend.startClipStabilization(clipId, (event) => {
+      await backend.startClipStabilization(clipId, openingIdentity, (event) => {
         if (isCurrent()) {
           this.handleEvent(event);
         }

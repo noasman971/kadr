@@ -156,6 +156,24 @@ impl OpenProject {
         }
     }
 
+    /// The project as it is now, and this opening, for background work asked
+    /// on the view of opening `shown_opening` (a Stabilise click, "Blur and
+    /// follow"): the work checks the opening again when it lands. Like an edit,
+    /// it is refused when another project is open now. Its request may have
+    /// waited for the project while Claude opened another one, whose clip of
+    /// the same id is another clip.
+    ///
+    /// # Errors
+    ///
+    /// When `shown_opening` names another opening ([`Self::check_shown_opening`]).
+    pub fn snapshot_of_shown_opening(
+        &self,
+        shown_opening: Option<u64>,
+    ) -> CommandResult<(Arc<Project>, u64)> {
+        self.check_shown_opening(shown_opening)?;
+        Ok((self.snapshot(), self.identity))
+    }
+
     /// Checks that the last step is still the one on top at `shown_revision`
     /// (the revision of the view announcing it: Claude's notice offers to undo
     /// Claude's step, not a step made after it). `None` checks nothing.
@@ -518,6 +536,32 @@ mod tests {
         let second = OpenProject::open(file_path, &|_| None).unwrap();
         let error = second.check_shown_opening(Some(shown_opening)).unwrap_err();
         assert_eq!(error.code, ErrorCode::ProjectChanged);
+    }
+
+    #[test]
+    fn background_work_asked_on_another_opening_is_refused() {
+        let directory = tempfile::tempdir().unwrap();
+        let file_path = directory.path().join("Holiday.kadr");
+        let first =
+            OpenProject::create(file_path.clone(), ProjectSettings::landscape_1080p(), false)
+                .unwrap();
+        let shown_opening = first.view().opening_identity;
+        let (snapshot, opening) = first
+            .snapshot_of_shown_opening(Some(shown_opening))
+            .unwrap();
+        assert_eq!(opening, shown_opening);
+        assert!(Arc::ptr_eq(&snapshot, &first.snapshot()));
+
+        // A Stabilise click waits for the project while Claude opens another
+        // one (here, the same file again): it must not start on that one's
+        // clip of the same id.
+        let second = OpenProject::open(file_path, &|_| None).unwrap();
+        let error = second
+            .snapshot_of_shown_opening(Some(shown_opening))
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::ProjectChanged);
+        let (_, opening) = second.snapshot_of_shown_opening(None).unwrap();
+        assert_eq!(opening, second.identity());
     }
 
     #[test]

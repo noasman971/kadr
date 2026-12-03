@@ -493,7 +493,7 @@ sequenceDiagram
     Front->>Back: get_clip_overlay(clip, playhead)
     Back-->>Front: source → canvas mapping, boxes of existing blurs
     User->>Front: Blur and follow (Enter)
-    Front->>Back: start_region_tracking(clip, time, box in source pixels, shape)
+    Front->>Back: start_region_tracking(clip, time, box in source pixels, shape, opening)
     Back->>Thread: track_region (forwards, then backwards)
     Thread-->>Front: progress (channel)
     Thread->>Back: add the tracked blur (one undo step)
@@ -512,7 +512,11 @@ sequenceDiagram
   in source pixels over the new frame; the analysis starts from the frame under the
   playhead.
 - **The analysis** (`tracking_job.rs`) runs on its own thread with copies of what it
-  needs, one at a time. When it ends, it locks the open project, checks it is still
+  needs, one at a time. Like an edit, `start_region_tracking` names the opening of
+  the view the box was drawn on and is refused (`projectChanged`) when another
+  project is open by then (`OpenProject::snapshot_of_shown_opening`): Claude may
+  open one while the request waits for the project, and its clip of the same id is
+  another clip. When it ends, it locks the open project, checks it is still
   the same opening (`OpenProject::identity`, kept by renaming) and that the clip
   still shows what was analysed (`kadr_engine::ClipFootage`, recorded when it
   started, compared as Claude's `blur_region` does), adds the effect as the undo step
@@ -571,10 +575,12 @@ The flow is in [ux.md](ux.md#steadying-a-shaky-clip-phase-8d); the algorithm in
 [stabilization.md](stabilization.md).
 
 - **The analysis** (`stabilization_job.rs`) has its own slot, next to the blur's:
-  `start_clip_stabilization(clip, channel)` measures what the clip shows (its
-  source range and the handles its neighbours' transitions show past its cuts) plus
-  a second on each side (`StabilizationRequest::for_clip`) on its own thread, sending
-  progress at most every 150 ms. When it ends, `stabilization_commands.rs` locks the
+  `start_clip_stabilization(clip, openingIdentity, channel)` measures what the clip
+  shows (its source range and the handles its neighbours' transitions show past its
+  cuts) plus a second on each side (`StabilizationRequest::for_clip`) on its own
+  thread, sending progress at most every 150 ms. Like an edit, it starts only on the
+  project of the view the click was made on, refused (`projectChanged`) when Claude
+  opened another one while the request waited. When it ends, `stabilization_commands.rs` locks the
   open project and checks it is still the same opening and that the clip still
   shows the same part of the same video (`kadr_engine::ClipFootage`, recorded when
   it started, as the blur does); `stabilization_results.rs` then adds the

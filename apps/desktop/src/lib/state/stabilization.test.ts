@@ -3,7 +3,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { EditRequest, EditResponse, ProjectView, StabilizationEvent, StabilizationView } from "../api/types";
 
 const backend = vi.hoisted(() => ({
-  startClipStabilization: vi.fn<(clipId: number, onEvent: (event: StabilizationEvent) => void) => Promise<void>>(),
+  startClipStabilization:
+    vi.fn<
+      (clipId: number, openingIdentity: number | null, onEvent: (event: StabilizationEvent) => void) => Promise<void>
+    >(),
   cancelClipStabilization: vi.fn<() => Promise<void>>(),
   closeProject: vi.fn(() => Promise.resolve()),
   applyEdit: vi.fn<(request: EditRequest, openingIdentity: number | null) => Promise<EditResponse>>(),
@@ -40,7 +43,7 @@ describe("leaving the project during a stabilisation analysis", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     editor.showProject(projectView(1, "first"));
-    backend.startClipStabilization.mockImplementation((_clipId, onEvent) => {
+    backend.startClipStabilization.mockImplementation((_clipId, _openingIdentity, onEvent) => {
       sendEvent = onEvent;
       return Promise.resolve();
     });
@@ -72,6 +75,24 @@ describe("leaving the project during a stabilisation analysis", () => {
     sendEvent({ type: "cancelled" });
     expect(stabilization.clipId).toBeNull();
     expect(toasts.show).toHaveBeenCalledTimes(1);
+  });
+
+  it("names the project shown, for the back end to refuse it once Claude opened another", async () => {
+    await stabilization.start(3);
+    expect(backend.startClipStabilization).toHaveBeenCalledWith(3, 1, expect.any(Function));
+
+    // Refused (projectChanged) before the window heard of the other project:
+    // the clip is free again, and the refusal says why.
+    sendEvent({ type: "cancelled" });
+    backend.startClipStabilization.mockRejectedValueOnce({
+      code: "projectChanged",
+      details: "the change was made on another project than the one now open",
+      fileName: null,
+    });
+    await stabilization.start(3);
+    expect(backend.startClipStabilization).toHaveBeenLastCalledWith(3, 1, expect.any(Function));
+    expect(stabilization.clipId).toBeNull();
+    expect(toasts.show).toHaveBeenLastCalledWith(expect.objectContaining({ tone: "error" }));
   });
 
   it("also forgets it when the project is closed", async () => {

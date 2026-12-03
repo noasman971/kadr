@@ -34,7 +34,9 @@ pub async fn get_clip_overlay(
 /// source video's pixels) through the clip. Without `effect_id`, a new tracked
 /// blur of `shape` is added when it ends; with it, that blur is corrected from
 /// the redrawn box (only up to its neighbouring anchors). Either is one undo
-/// step; progress and the result come through `on_event`.
+/// step; progress and the result come through `on_event`. Like an edit, it
+/// starts only on the project of `opening_identity`, the view the box was
+/// drawn on: Claude may have opened another project while the request waited.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)] // The arguments are the front end's, by name.
 pub async fn start_region_tracking(
@@ -45,10 +47,12 @@ pub async fn start_region_tracking(
     region: SourceRegion,
     shape: BlurShapeChoice,
     effect_id: Option<EffectId>,
+    opening_identity: Option<u64>,
     on_event: Channel<TrackingEvent>,
 ) -> CommandResult<TrackingStarted> {
-    let (project, project_identity) = state
-        .with_open_project(|open_project| Ok((open_project.snapshot(), open_project.identity())))?;
+    let (project, project_identity) = state.with_open_project(|open_project| {
+        open_project.snapshot_of_shown_opening(opening_identity)
+    })?;
     let time = Timestamp::from_ticks(time_ticks);
     let (request, purpose) = match effect_id {
         None => (

@@ -548,6 +548,12 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   stretches, so those frames looked checked. They are now listed as lost moments to
   check, in the app and for Claude, until a correction there analyses them. The
   file format is unchanged: the list is computed when shown.
+- Desktop app, *Stabilise* and *Blur and follow*: the request did not name its
+  project. A click that waited while Claude opened another project started the
+  analysis on that project's clip of the same id; the window, now on the new project,
+  ignored its progress, and the stabilisation or blur landed there unannounced. Both
+  now name the project they were made on, and are refused when another one is open,
+  as edits are.
 
 ### Security
 

@@ -158,12 +158,18 @@ class BlurTool {
     }
   }
 
-  /** Blur and follow: starts the analysis of the box. */
+  /**
+   * Blur and follow: starts the analysis of the box, in the project shown (the
+   * tool closes when the window leaves it). The request names that project:
+   * one Claude opened while it waited is refused, its clip of the same id
+   * being another clip.
+   */
   async confirm(): Promise<void> {
     const { clipId, region } = this;
     if (this.phase !== "adjusting" || clipId === null || region === null || !this.isRegionLargeEnough) {
       return;
     }
+    const openingIdentity = editor.shownOpeningIdentity();
     const timeTicks = snapToFrame(editor.playheadTicks, editor.frameRate);
     this.progress = { analysedFrameCount: 0, totalFrameCount: 0, elapsedSeconds: 0 };
     this.phase = "tracking";
@@ -171,11 +177,19 @@ class BlurTool {
     const analysisNumber = this.analysisNumber;
     const isCurrent = () => analysisNumber === this.analysisNumber;
     try {
-      await backend.startRegionTracking(clipId, timeTicks, region, this.shape, this.correctedEffectId, (event) => {
-        if (isCurrent()) {
-          this.handleEvent(event);
-        }
-      });
+      await backend.startRegionTracking(
+        clipId,
+        timeTicks,
+        region,
+        this.shape,
+        this.correctedEffectId,
+        openingIdentity,
+        (event) => {
+          if (isCurrent()) {
+            this.handleEvent(event);
+          }
+        },
+      );
     } catch (error) {
       if (isCurrent()) {
         // Refused before anything ran (box too small, outside the picture…): fix the box.

@@ -11,6 +11,7 @@ const backend = vi.hoisted(() => ({
         region: unknown,
         shape: unknown,
         effectId: number | null,
+        openingIdentity: number | null,
         onEvent: (event: TrackingEvent) => void,
       ) => Promise<{ clipId: number }>
     >(),
@@ -169,7 +170,7 @@ describe("leaving the project during an analysis", () => {
 
   it("closes the tool and ignores what the stopped analysis still sends", async () => {
     let sendEvent: (event: TrackingEvent) => void = () => undefined;
-    backend.startRegionTracking.mockImplementation((clipId, _time, _region, _shape, _effect, onEvent) => {
+    backend.startRegionTracking.mockImplementation((clipId, _time, _region, _shape, _effect, _opening, onEvent) => {
       sendEvent = onEvent;
       return Promise.resolve({ clipId });
     });
@@ -192,5 +193,23 @@ describe("leaving the project during an analysis", () => {
     expect(blurTool.clipId).toBeNull();
     expect(toasts.show).not.toHaveBeenCalled();
     expect(editor.view?.name).toBe("other");
+  });
+
+  it("names the project the box was drawn on, for the back end to refuse it once Claude opened another", async () => {
+    backend.startRegionTracking.mockImplementation((clipId) => Promise.resolve({ clipId }));
+    editor.seek(15 * SECOND);
+    blurTool.start();
+    blurTool.overlay = overlayOf(2);
+    blurTool.setRegion(FACE);
+    await blurTool.confirm();
+    expect(backend.startRegionTracking).toHaveBeenCalledWith(
+      2,
+      15 * SECOND,
+      FACE,
+      expect.anything(),
+      null,
+      1,
+      expect.any(Function),
+    );
   });
 });

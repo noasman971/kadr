@@ -22,16 +22,20 @@ use crate::stabilization_results::add_analysis_to_project;
 /// Starts measuring the camera's motion through clip `clip_id` (plus a second
 /// on each side, when the file has it). When it ends, the stabilisation is
 /// added to the clip, or the clip's existing one is replaced, as one undo step;
-/// progress and the result come through `on_event`.
+/// progress and the result come through `on_event`. Like an edit, it starts
+/// only on the project of `opening_identity`, the view the click was made on:
+/// Claude may have opened another project while the request waited.
 #[tauri::command]
 pub async fn start_clip_stabilization(
     app: AppHandle,
     state: State<'_, AppState>,
     clip_id: ClipId,
+    opening_identity: Option<u64>,
     on_event: Channel<StabilizationEvent>,
 ) -> CommandResult<()> {
-    let (project, project_identity) = state
-        .with_open_project(|open_project| Ok((open_project.snapshot(), open_project.identity())))?;
+    let (project, project_identity) = state.with_open_project(|open_project| {
+        open_project.snapshot_of_shown_opening(opening_identity)
+    })?;
     let request = StabilizationRequest::for_clip(&project, clip_id)?;
     let analysed = AnalysedClip {
         project_identity,
