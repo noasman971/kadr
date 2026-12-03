@@ -261,6 +261,74 @@ async fn a_program_that_cannot_prove_it_is_the_app_gets_no_call() {
     );
 }
 
+/// An older Kadr app, which writes no key file, or another program on the
+/// address while the user's key file is gone: nothing is sent to it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_program_listening_without_the_users_key_file_gets_no_call() {
+    let allowed_folder = tempfile::tempdir().unwrap();
+    let its_key_folder = tempfile::tempdir().unwrap();
+    let older_app = unique_endpoint("older-app", its_key_folder.path());
+    let calls = Arc::new(AtomicUsize::new(0));
+    let _older_app = open_counting_fake_app(&older_app, None, Arc::clone(&calls)).await;
+    let users_key_folder = tempfile::tempdir().unwrap();
+    let users_endpoint = LinkEndpoint {
+        address: older_app.address.clone(),
+        key_file: users_key_folder.path().join("claude-link.key"),
+    };
+    let client = connect_to_server(toolbox_allowed_in(allowed_folder.path()), users_endpoint).await;
+
+    let trip = allowed_folder.path().join("trip.kadr");
+    let (created, failed) = call(&client, "create_project", json!({ "file_path": trip })).await;
+    assert!(!failed, "{created}");
+    assert!(created.contains("there is no link key file"), "{created}");
+    assert!(created.contains("nothing was sent to it"), "{created}");
+    assert!(trip.exists());
+    assert_eq!(calls.load(Ordering::SeqCst), 0, "a call reached it");
+}
+
+/// Another program holds the only instance of the app's pipe (or the app runs
+/// as administrator, and opening its pipe is refused): nothing was sent, so
+/// the call runs on the file instead of failing with "it may have been
+/// applied".
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pipe_that_cannot_be_opened_leaves_the_calls_on_the_file() {
+    use tokio::net::windows::named_pipe::{ClientOptions, ServerOptions};
+
+    let allowed_folder = tempfile::tempdir().unwrap();
+    let key_folder = tempfile::tempdir().unwrap();
+    let endpoint = unique_endpoint("taken-pipe", key_folder.path());
+    LinkKey::read_or_create(&endpoint.key_file).unwrap();
+    let LinkAddress::NamedPipe(name) = &endpoint.address else {
+        panic!("a pipe on Windows");
+    };
+    let only_instance = ServerOptions::new()
+        .first_pipe_instance(true)
+        .max_instances(1)
+        .create(name)
+        .unwrap();
+    let _holder = ClientOptions::new().open(name).unwrap();
+    only_instance.connect().await.unwrap();
+    let client = connect_to_server(toolbox_allowed_in(allowed_folder.path()), endpoint).await;
+
+    let trip = allowed_folder.path().join("trip.kadr");
+    let (created, failed) = call(&client, "create_project", json!({ "file_path": trip })).await;
+    assert!(!failed, "{created}");
+    assert!(
+        created.contains("the Kadr app's address could not be opened"),
+        "{created}"
+    );
+    assert!(
+        created.contains("The call ran on the project file instead"),
+        "{created}"
+    );
+    assert!(
+        !created.contains("may or may not have been applied"),
+        "{created}"
+    );
+    assert!(trip.exists());
+}
+
 /// Every request names the project Claude's calls worked on, in file mode or
 /// in the app, so that an app opened (or started again) on another project
 /// can refuse ids read on that one.

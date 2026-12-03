@@ -66,7 +66,7 @@ Windows, a Unix socket only the user can open elsewhere; `kadr-app-link`):
 | answers | runs in the app, on the project its window shows, in its undo history. The user sees each change at once, with *"Claude a modifié le projet : …"*, **Undo**, and the changed clips outlined |
 | is closed | runs here, on the project file. The first answer after the app closed says so, and the app's last project is reopened from its file. When it cannot be (outside the allowed folders, for example) or the app had none open, **no project** is open: the project opened here before the app never takes the call |
 | is there but the exchange fails | is **not** run again here (it may have been applied in the app): Claude is told to check with `get_timeline` |
-| does not prove it is the Kadr app | **nothing is sent to it**; the call runs here, on the project file, and the answer starts with a note saying so (see below) |
+| does not prove it is the Kadr app, or cannot be opened | **nothing is sent to it**; the call runs here, on the project file, and the answer starts with a note saying so (see below) |
 
 - The first answer after the app appears starts with *"Note: the Kadr app is open…"*.
 - `open_project` and `create_project` open the project **in the app's window**.
@@ -97,10 +97,15 @@ sends a random challenge, and the app answers with it signed (HMAC-SHA-256) with
 key only the user can read: `claude-link.key` in the app's local data folder
 (`%LOCALAPPDATA%\org.kadr.desktop\` on Windows), written by the app when it starts.
 
-- No key file (the app never ran): nothing is tried, file mode.
-- A wrong proof, no proof within 5 seconds, or a damaged key file: nothing is sent,
-  the call runs on the project file, and the answer starts with *"Note: a program
-  listens where the Kadr app listens but did not prove it is the Kadr app…"*.
+- Nothing listening (the app is closed, or never ran): file mode.
+- A wrong proof, no proof within 5 seconds (opening the address included), a damaged
+  key file, or a program listening while there is no key file (an older Kadr app):
+  nothing is sent, the call runs on the project file, and the answer starts with
+  *"Note: a program listens where the Kadr app listens but did not prove it is the
+  Kadr app…"*.
+- An address that cannot be opened (another account's pipe, an app run as
+  administrator) or stays busy: nothing is sent either, and the call runs on the
+  file with *"Note: the Kadr app's address could not be opened…"*.
 - An older `kadr-mcp` with a newer app (or the reverse): the call runs on the file
   with a note asking to update both.
 - Nothing to configure: the app and `kadr-mcp` find the key file themselves.
@@ -358,9 +363,11 @@ client over an in-memory pipe), as Claude Desktop would:
   export, cancellation;
 - `app_relay.rs`: a fake app on its own pipe (and with its own key file) takes the
   calls, then disappears: the next call says so and reopens the project from its
-  file; a program on the pipe that does not know the key gets no call; a blur
-  started on the file is not written to it once the app has it open, and the app's
-  first answer says it was stopped;
+  file; a program on the pipe that does not know the key (or listens while there is
+  no key file) gets no call, and a pipe that cannot be opened leaves the calls on
+  the file; each request names the project of the previous calls; a blur started on
+  the file is not written to it once the app has it open, and the app's first answer
+  says it was stopped;
 - `blur.rs`: a blur on a synthetic scene with an obstacle (known true position):
   the analysis, the range to check, a correction with another style, undo, mistakes
   refused before anything runs, cancellation;

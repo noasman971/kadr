@@ -4,7 +4,10 @@
 //!
 //! Before sending anything, the client checks that the program listening knows
 //! the link's key (decision record 0071): another program that took the app's
-//! address first gets a random challenge and nothing else.
+//! address first gets a random challenge and nothing else. Opening the address
+//! and waiting for the proof together have a time limit, and a program that
+//! refuses the connection or keeps it busy gets nothing either: the call can
+//! then run on the project file without ever being applied twice.
 
 use std::io;
 use std::path::PathBuf;
@@ -19,8 +22,9 @@ use crate::endpoint::{LinkAddress, LinkEndpoint, link_endpoint};
 use crate::key::{LinkKey, random_secret};
 use crate::protocol::{LinkChallenge, LinkProof, LinkRequest, LinkResponse, PROTOCOL_VERSION};
 
-/// How long the app has to prove itself. It answers at once: the signature
-/// takes microseconds and needs nothing the app's work could be holding.
+/// How long the app has to let the connection in, and then to prove itself.
+/// It answers at once: the signature takes microseconds and needs nothing the
+/// app's work could be holding.
 pub const PROOF_TIME_LIMIT: Duration = Duration::from_secs(5);
 
 /// How many times a busy pipe is tried again before giving up.
@@ -60,20 +64,34 @@ pub enum LinkError {
         /// Why it cannot be used.
         source: io::Error,
     },
+    /// Something holds the app's address but could not be reached: opening it
+    /// was refused (another account's pipe, or an app run as administrator),
+    /// it stayed busy, or it did not let the connection in within
+    /// [`PROOF_TIME_LIMIT`]. Nothing was sent.
+    #[error("the Kadr app's address could not be opened ({0}): nothing was sent to it")]
+    Unreachable(io::Error),
 }
 
 impl LinkError {
     /// Whether nothing reached the program at the app's address, so the call
     /// can run elsewhere without being applied twice.
     pub fn nothing_was_sent(&self) -> bool {
-        matches!(self, Self::NotProven(_) | Self::UnusableKey { .. })
+        matches!(
+            self,
+            Self::NotProven(_) | Self::UnusableKey { .. } | Self::Unreachable(_)
+        )
     }
 }
 
+/// What a program listening without a key file is: the app writes its key
+/// when it starts listening.
+const NO_KEY_FILE: &str = "there is no link key file: an older Kadr app, or the key file was \
+deleted while the app runs";
+
 /// Sends `request` to the current user's open app and waits for its answer.
 ///
-/// `Ok(None)` when no app is listening (it is closed), or when the app never
-/// ran (no key file, or no data folder to keep one in): the caller works on
+/// `Ok(None)` when no app is listening (it is closed), or when there is no
+/// data folder to keep a key in (so no app can listen): the caller works on
 /// the project file itself.
 ///
 /// # Errors
@@ -104,12 +122,12 @@ pub fn send_to_app_at(
 fn send_with_proof_time_limit(
     endpoint: &LinkEndpoint,
     request: &LinkRequest,
-    proof_time_limit: Duration,
+    time_limit: Duration,
 ) -> Result<Option<LinkResponse>, LinkError> {
     let key = match LinkKey::read_from(&endpoint.key_file) {
-        Ok(key) => key,
-        // The app never ran, so it cannot be listening: nothing is tried.
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Ok(key) => Some(key),
+        // The app never ran, unless an older one (or another program) listens.
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
         Err(source) => {
             return Err(LinkError::UnusableKey {
                 path: endpoint.key_file.clone(),
@@ -119,12 +137,17 @@ fn send_with_proof_time_limit(
     };
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
-        .build()?;
+        .build()
+        .map_err(LinkError::Unreachable)?;
     runtime.block_on(async {
-        let Some(connection) = connect(&endpoint.address).await? else {
+        let Some(connection) = connect_within(&endpoint.address, time_limit).await? else {
             return Ok(None);
         };
-        exchange(connection, &key, request, proof_time_limit)
+        // Opened and closed: nothing was written to it.
+        let Some(key) = key else {
+            return Err(LinkError::NotProven(NO_KEY_FILE));
+        };
+        exchange(connection, &key, request, time_limit)
             .await
             .map(Some)
     })
@@ -132,8 +155,8 @@ fn send_with_proof_time_limit(
 
 /// Whether a program listens at `address`, sending it nothing: the app, most
 /// likely. `kadr-mcp` asks before changing a project file in the background,
-/// which the app may have open. When it cannot tell (the pipe stays busy), the
-/// answer is yes.
+/// which the app may have open. When it cannot tell (the address refuses the
+/// connection, stays busy or does not answer in time), the answer is yes.
 pub fn something_listens_at(address: &LinkAddress) -> bool {
     let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -141,7 +164,7 @@ pub fn something_listens_at(address: &LinkAddress) -> bool {
     else {
         return true;
     };
-    runtime.block_on(async { !matches!(connect(address).await, Ok(None)) })
+    runtime.block_on(async { !matches!(connect_within(address, PROOF_TIME_LIMIT).await, Ok(None)) })
 }
 
 /// A connection to the app, readable and writable.
@@ -223,21 +246,38 @@ where
     Ok(())
 }
 
+/// Opens the app's address within `time_limit`; `None` when nothing listens
+/// there. Nothing is written to it.
+///
+/// # Errors
+///
+/// [`LinkError::Unreachable`] when something holds the address but cannot be
+/// opened: the connection is refused, stays busy, or is not let in in time.
+async fn connect_within(
+    address: &LinkAddress,
+    time_limit: Duration,
+) -> Result<Option<Box<dyn Connection>>, LinkError> {
+    tokio::time::timeout(time_limit, connect(address))
+        .await
+        .unwrap_or_else(|_| {
+            Err(LinkError::Unreachable(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "the connection was not let in in time",
+            )))
+        })
+}
+
 /// Opens the app's address; `None` when nothing listens there.
 async fn connect(address: &LinkAddress) -> Result<Option<Box<dyn Connection>>, LinkError> {
     for _ in 0..BUSY_RETRIES {
-        match open(address) {
+        match open(address).await {
             Ok(connection) => return Ok(Some(connection)),
             Err(error) if is_absent(&error) => return Ok(None),
-            Err(error) if error.raw_os_error() == Some(ERROR_PIPE_BUSY) => {
-                tokio::time::sleep(BUSY_RETRY_PAUSE).await;
-            }
-            Err(error) => return Err(error.into()),
+            Err(error) if is_busy(&error) => tokio::time::sleep(BUSY_RETRY_PAUSE).await,
+            Err(error) => return Err(LinkError::Unreachable(error)),
         }
     }
-    Err(LinkError::Io(io::Error::other(
-        "the Kadr app's pipe stayed busy",
-    )))
+    Err(LinkError::Unreachable(io::Error::other("it stayed busy")))
 }
 
 /// Whether the error means that no app is listening.
@@ -248,10 +288,17 @@ fn is_absent(error: &io::Error) -> bool {
     )
 }
 
-fn open(address: &LinkAddress) -> io::Result<Box<dyn Connection>> {
+/// Whether the error means that the address is taken for now: every instance
+/// of the pipe is in use, or the socket's queue is full.
+fn is_busy(error: &io::Error) -> bool {
+    error.raw_os_error() == Some(ERROR_PIPE_BUSY)
+        || (cfg!(unix) && error.kind() == io::ErrorKind::WouldBlock)
+}
+
+async fn open(address: &LinkAddress) -> io::Result<Box<dyn Connection>> {
     match address {
         LinkAddress::NamedPipe(name) => open_named_pipe(name),
-        LinkAddress::UnixSocket(path) => open_unix_socket(path),
+        LinkAddress::UnixSocket(path) => open_unix_socket(path).await,
     }
 }
 
@@ -267,22 +314,22 @@ fn open_named_pipe(_name: &str) -> io::Result<Box<dyn Connection>> {
     Err(io::Error::from(io::ErrorKind::NotFound))
 }
 
+/// Never blocks: a program that never accepts the connection is left behind
+/// at the time limit ([`connect_within`]).
 #[cfg(unix)]
-fn open_unix_socket(path: &std::path::Path) -> io::Result<Box<dyn Connection>> {
-    let stream = std::os::unix::net::UnixStream::connect(path)?;
-    stream.set_nonblocking(true)?;
-    Ok(Box::new(tokio::net::UnixStream::from_std(stream)?))
+async fn open_unix_socket(path: &std::path::Path) -> io::Result<Box<dyn Connection>> {
+    Ok(Box::new(tokio::net::UnixStream::connect(path).await?))
 }
 
 #[cfg(not(unix))]
-fn open_unix_socket(_path: &std::path::Path) -> io::Result<Box<dyn Connection>> {
+async fn open_unix_socket(_path: &std::path::Path) -> io::Result<Box<dyn Connection>> {
     Err(io::Error::from(io::ErrorKind::NotFound))
 }
 
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
 
@@ -311,9 +358,9 @@ mod tests {
     }
 
     /// A program at `address` that reads what comes and never answers; it
-    /// records whether anything came after the challenge.
+    /// counts the lines it gets in `lines_received`.
     #[cfg(windows)]
-    async fn listen_silently(address: &LinkAddress, got_more: Arc<AtomicBool>) {
+    async fn listen_silently(address: &LinkAddress, lines_received: Arc<AtomicUsize>) {
         let LinkAddress::NamedPipe(name) = address else {
             panic!("a pipe on Windows");
         };
@@ -323,12 +370,12 @@ mod tests {
             .unwrap();
         tokio::spawn(async move {
             pipe.connect().await.unwrap();
-            read_lines_without_answering(pipe, got_more).await;
+            read_lines_without_answering(pipe, lines_received).await;
         });
     }
 
     #[cfg(unix)]
-    async fn listen_silently(address: &LinkAddress, got_more: Arc<AtomicBool>) {
+    async fn listen_silently(address: &LinkAddress, lines_received: Arc<AtomicUsize>) {
         let LinkAddress::UnixSocket(path) = address else {
             panic!("a socket on Unix");
         };
@@ -336,21 +383,17 @@ mod tests {
         let listener = tokio::net::UnixListener::bind(path).unwrap();
         tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
-            read_lines_without_answering(stream, got_more).await;
+            read_lines_without_answering(stream, lines_received).await;
         });
     }
 
     async fn read_lines_without_answering(
         stream: impl AsyncRead + AsyncWrite + Unpin,
-        got_more: Arc<AtomicBool>,
+        lines_received: Arc<AtomicUsize>,
     ) {
         let mut lines = BufReader::new(stream).lines();
-        let mut count = 0;
         while let Ok(Some(_)) = lines.next_line().await {
-            count += 1;
-            if count > 1 {
-                got_more.store(true, Ordering::SeqCst);
-            }
+            lines_received.fetch_add(1, Ordering::SeqCst);
         }
     }
 
@@ -359,8 +402,8 @@ mod tests {
         let key_folder = tempfile::tempdir().unwrap();
         let endpoint = test_endpoint("silent", key_folder.path());
         LinkKey::read_or_create(&endpoint.key_file).unwrap();
-        let got_more = Arc::new(AtomicBool::new(false));
-        listen_silently(&endpoint.address, Arc::clone(&got_more)).await;
+        let lines_received = Arc::new(AtomicUsize::new(0));
+        listen_silently(&endpoint.address, Arc::clone(&lines_received)).await;
 
         let started = std::time::Instant::now();
         let answer = tokio::task::spawn_blocking(move || {
@@ -376,14 +419,83 @@ mod tests {
         assert!(error.nothing_was_sent());
         assert!(started.elapsed() < Duration::from_secs(5));
         tokio::time::sleep(Duration::from_millis(100)).await;
-        assert!(!got_more.load(Ordering::SeqCst), "the request was sent");
+        // The challenge only.
+        assert_eq!(
+            lines_received.load(Ordering::SeqCst),
+            1,
+            "the request was sent"
+        );
     }
 
     #[test]
-    fn without_a_key_file_nothing_is_tried() {
+    fn without_a_key_file_or_a_program_listening_the_call_runs_on_the_file() {
         let key_folder = tempfile::tempdir().unwrap();
         let endpoint = test_endpoint("no-key", key_folder.path());
         assert!(send_to_app_at(&endpoint, &request()).unwrap().is_none());
+    }
+
+    /// An older Kadr app, which writes no key file, or a program that took the
+    /// address: told apart from a closed app, and sent nothing at all.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_program_listening_without_a_key_file_gets_nothing() {
+        let key_folder = tempfile::tempdir().unwrap();
+        let endpoint = test_endpoint("no-key-listening", key_folder.path());
+        let lines_received = Arc::new(AtomicUsize::new(0));
+        listen_silently(&endpoint.address, Arc::clone(&lines_received)).await;
+
+        let answer = tokio::task::spawn_blocking(move || send_to_app_at(&endpoint, &request()))
+            .await
+            .unwrap();
+        let error = answer.unwrap_err();
+        assert!(
+            matches!(error, LinkError::NotProven(NO_KEY_FILE)),
+            "{error}"
+        );
+        assert!(error.nothing_was_sent());
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(
+            lines_received.load(Ordering::SeqCst),
+            0,
+            "something was sent"
+        );
+    }
+
+    /// Another program holds the pipe's only instance (or the app was started
+    /// as administrator, and opening its pipe is refused): the call is not
+    /// lost in "it may have been applied", since nothing was sent.
+    #[cfg(windows)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_pipe_that_cannot_be_opened_gets_nothing() {
+        use tokio::net::windows::named_pipe::{ClientOptions, ServerOptions};
+
+        let key_folder = tempfile::tempdir().unwrap();
+        let endpoint = test_endpoint("taken", key_folder.path());
+        LinkKey::read_or_create(&endpoint.key_file).unwrap();
+        let LinkAddress::NamedPipe(name) = &endpoint.address else {
+            panic!("a pipe on Windows");
+        };
+        let only_instance = ServerOptions::new()
+            .first_pipe_instance(true)
+            .max_instances(1)
+            .create(name)
+            .unwrap();
+        let holder = ClientOptions::new().open(name).unwrap();
+        only_instance.connect().await.unwrap();
+
+        let address = endpoint.address.clone();
+        let answer = tokio::task::spawn_blocking(move || send_to_app_at(&endpoint, &request()))
+            .await
+            .unwrap();
+        let error = answer.unwrap_err();
+        assert!(matches!(error, LinkError::Unreachable(_)), "{error}");
+        assert!(error.nothing_was_sent());
+        // Background work cannot tell whether the app is there: it waits.
+        assert!(
+            tokio::task::spawn_blocking(move || something_listens_at(&address))
+                .await
+                .unwrap()
+        );
+        drop(holder);
     }
 
     #[test]

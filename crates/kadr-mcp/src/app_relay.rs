@@ -5,10 +5,12 @@
 //! - the app answers: the call ran on the project open in its window, live;
 //! - nothing listens (the app is closed): the call runs here, on the project
 //!   file (file mode);
-//! - a program listens but does not prove it is the app (decision record
-//!   0071): nothing was sent to it, so the call runs here, and Claude is told;
-//! - the app is there but the exchange fails: the call is **not** run again
-//!   here (it may have been applied in the app); Claude is told to check.
+//! - a program listens but does not prove it is the app, or cannot be opened
+//!   (decision record 0071): nothing was sent to it, so the call runs here,
+//!   and Claude is told;
+//! - the app is there but the exchange fails after the request went: the call
+//!   is **not** run again here (it may have been applied in the app); Claude
+//!   is told to check.
 //!
 //! The first answer after a switch says so, and when the app goes away its last
 //! project is reopened from its file.

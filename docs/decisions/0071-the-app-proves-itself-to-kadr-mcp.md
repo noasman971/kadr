@@ -73,24 +73,27 @@ Option 2.
   3. `kadr-mcp` compares in constant time, then sends the request as before, and the
      app answers as before.
 
-  The app has **5 seconds** (`PROOF_TIME_LIMIT`) to prove itself; it answers in
-  microseconds, without waiting for any of its work. HMAC is written out in
+  The app has **5 seconds** (`PROOF_TIME_LIMIT`) to let the connection in and prove
+  itself; it answers in microseconds, without waiting for any of its work. Opening
+  the address never blocks (a Unix socket whose queue is full included): it is
+  inside the same limit. HMAC is written out in
   `key.rs` over `sha2` (a dozen lines, checked against RFC 4231's examples) rather
   than adding a crate.
 - **What `kadr-mcp` does.**
 
   | Situation | Outcome |
   |---|---|
-  | No key file (the app never ran) | Nothing is tried: file mode, as when no app listens |
-  | No program at the address | File mode, as before |
+  | No program at the address (with or without a key file: the app is closed, or never ran) | File mode, as before |
   | The program proves itself | The call goes to the app, as before |
-  | Wrong proof, no proof in time, something else answered, or the key file is damaged | **Nothing is sent**; the call runs on the project file, and the answer starts with a note saying a program did not prove it is the Kadr app and what the user can do |
+  | Wrong proof, no proof in time, something else answered, the key file is damaged, or a program listens but there is no key file | **Nothing is sent**; the call runs on the project file, and the answer starts with a note saying a program did not prove it is the Kadr app and what the user can do |
+  | The address cannot be opened: refused (another account's pipe, or an app run as administrator, whose pipe the user's programs may not open), busy for 2 seconds, or not let in within the time limit | **Nothing is sent**; the call runs on the project file, with a note saying the app's address could not be opened |
 
   The reason in the note is `kadr-mcp`'s own words, never the other program's text.
 - **Old versions.** An older `kadr-mcp` sends its request first; the app answers
   that it speaks protocol 2 and both must be updated, and the older `kadr-mcp` runs
-  the call on the file with that note. A newer `kadr-mcp` with an older app gets a
-  line that is not a proof: file mode, with the note.
+  the call on the file with that note. A newer `kadr-mcp` with an older app finds no
+  key file (or, if a newer app ran before, gets a line that is not a proof): file
+  mode, with the note.
 - **What stays.** The pipe name, `first_pipe_instance`, the refusal of remote
   clients and the Unix socket's mode `0600` stay: they keep other users from
   writing to the app's pipe. The app does not authenticate `kadr-mcp`: as 0030 says,
@@ -101,11 +104,12 @@ Option 2.
 - A program of another account that takes the app's address gets a random
   challenge and nothing else: no tool call, no path, no text, no allowed folder. It
   cannot hold a call for more than 5 seconds, and it cannot put text in Claude's
-  conversation.
+  conversation. A program that keeps the address busy or refuses the connection
+  does not turn the tools off either: the calls run on the project file.
 - Nothing changes for the user: the configuration Claude Desktop uses is the same,
   the app writes its key the first time it starts, and `kadr-mcp` finds it.
-- If the key file is deleted while the app runs, calls go to the project file until
-  the app is started again.
+- If the key file is deleted while the app runs, calls go to the project file, with
+  the note, until the app is started again.
 - One more file in the user's data folder, never shown and never synced (the local
   data folder is not roamed).
 - The app still cannot listen when another program holds its address, and still
