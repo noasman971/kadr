@@ -266,7 +266,9 @@ Details: [docs/architecture.md](docs/architecture.md).
 - `cargo doc` runs with `-D warnings` in CI: public docs must not link to private
   modules (`[crate::optical_flow]`); name the file in backticks instead.
 - Long Python patch scripts in a Bash heredoc can fail with "unexpected EOF": write
-  the script to the scratchpad and run it from there.
+  the script to the scratchpad and run it from there. The Bash tool also turns `\\`
+  into `\` anywhere in a command, quoted heredocs included, so a patch script with
+  escapes silently did nothing: write scripts with the Write tool.
 - Since the desktop crate joined the workspace, its procedural macros enable more of
   `syn`, and a debug `bindgen` overflowed the 1 MB stack of Windows build scripts
   (`ffmpeg-sys-next`, `STATUS_STACK_OVERFLOW`). Build scripts are now compiled with
@@ -299,8 +301,29 @@ Details: [docs/architecture.md](docs/architecture.md).
   through `svg.surface` (the blur overlay) or `section.preview`.
 - Claude's link to the app: tests must never reach a real Kadr open on the
   computer. `KadrMcpServer::new` is file mode only; the relay test and the stdio test
-  use their own pipe (`KADR_APP_LINK_ADDRESS`). Git Bash rewrites environment values
-  like `\\.\pipe\…`: set that variable from PowerShell.
+  use their own pipe (`KADR_APP_LINK_ADDRESS`), and link tests a `LinkEndpoint` whose
+  key file is in a temporary folder, never `link_endpoint()` (the user's real key).
+  Git Bash rewrites environment values like `\\.\pipe\…`: set that variable from
+  PowerShell.
+- The link is authenticated (decision 0071, link `PROTOCOL_VERSION` 2): `kadr-mcp`
+  sends nothing until the app answers its challenge with the key in
+  `%LOCALAPPDATA%\org.kadr.desktop\claude-link.key`. A `kadr-mcp` of another version
+  than the app (an old build in Claude Desktop's configuration) runs every call on
+  the file, with only an "update both" note: rebuild both together. Any change to
+  the link's messages bumps `PROTOCOL_VERSION`.
+- `cargo test -p kadr-app-link` silently skips `tests/round_trip.rs`, which needs the
+  `server` feature: add `--all-features` (the workspace run gets it via `kadr-desktop`).
+- A background analysis (Claude's blur, and any new one: stabilisation,
+  transcription) records what it analysed when it starts and checks it when it
+  lands: the project's opening (`EditableProject::opening_identity`, never the file
+  path, which a rename changes) and what the clip shows (`kadr_engine::ClipFootage`,
+  which a cut changes). Otherwise the result lands on a clip cut meanwhile or a
+  reopened project.
+- Desktop edits, undo and redo carry the view's `openingIdentity`, refused
+  (`projectChanged`) when Claude opened another project meanwhile; a new edit-like
+  command must carry it too. Claude's changes after the user switched project are
+  refused once (`claude_link/project_switch.rs`), since its clip ids are the old
+  project's.
 - `open_project` only reads files but changes which project is open: hosts must not
   run it on a read-only snapshot (`KadrToolbox::only_reads_the_open_project`).
   Computer use may be refused; the script route needs no permission.
@@ -310,8 +333,16 @@ Details: [docs/architecture.md](docs/architecture.md).
   that commit on blur or change must not read props: `ClipInspector` keeps the clip's
   id from its creation (`untrack`) and reads the clip's settings from `editor.view`;
   `NumberField` compares the typed text with the value it had on focus, not with
-  `value`. Reproduce such bugs by dispatching the event from a patched
-  `Element.prototype.remove` in the page (DevTools port).
+  `value`. Every inspector section must do the same (the Blur and Subtitle sections
+  did not, and lost values). Reproduce such bugs by dispatching the event from a
+  patched `Element.prototype.remove` in the page (DevTools port).
+- A focused field's `blur` comes after the `pointerdown` of the click that moves the
+  focus, and the ruler and keyframe lanes seek on `pointerdown`: a value committed on
+  blur uses the moment the field took the focus (`FocusedFieldMoment`), not the
+  playhead.
+- Svelte `{#each}` keys must be unique in every case: a duplicate throws
+  `each_key_duplicate`, in production too, and the update is lost (two blurs unsure
+  from the same tick did). Key by owner and index, not by a time.
 - Editable number text must read back as the same number: `Intl` grouping turns 1200
   into "1,200" in English, which parses as 1.2. Use `formatEditableNumber` /
   `parseEditableNumber` (`src/lib/ui/numberText.ts`) for anything typed back.
@@ -333,7 +364,10 @@ Details: [docs/architecture.md](docs/architecture.md).
   `exit_transition`), never as separate objects: no command has to update them when
   clips move. The clip touching the edge is drawn underneath by
   `kadr-engine/src/export/clip_layers.rs`; its source continues past its cut. Keep
-  that file the only place deciding which clips a track shows.
+  that file the only place deciding which clips a track shows. Code placing or
+  analysing a clip's picture (blur overlay, tracking) asks it too
+  (`PlannedClipLayer::placement`, `timeline_range_showing`), not the clip's keyframes
+  or own range alone.
 - File format changes: bump `CURRENT_FORMAT_VERSION`, add a `Migration`, keep the
   previous snapshot as a fixture in `crates/kadr-core/tests/fixtures/` (format 1:
   `vertical_interview_format_1.kadr`) with a test that it still opens. A new enum
@@ -351,6 +385,10 @@ Details: [docs/architecture.md](docs/architecture.md).
   maker read them (`ReadyProxies`); never give proxies to the export, Claude's
   pictures or the blur analysis. Blur regions stay in the original's pixels and are
   scaled to the proxy where it is drawn. Nothing about proxies goes in `.kadr` files.
+  Proxies are opaque: a video that may be transparent
+  (`VideoStreamDetails::has_transparency`) gets none. swscale turns RGB into YUV
+  with BT.601 whatever the tag says: RGB pictures go through
+  `YuvPicture::from_rgba` (BT.709, as the export does).
 - FFmpeg's frame-threaded decoders hold back the first frame after a jump until one
   frame per thread (up to 16) has been decoded: a 1080p proxy with a keyframe every
   10 frames still took ~50 ms per jump. Proxies are written in 4 slices and read with

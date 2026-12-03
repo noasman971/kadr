@@ -269,6 +269,87 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   end up left), and an undo pressed right after a change could be ignored.
 - Desktop inspector: words being typed in a title were replaced by the saved words
   when the answer to an earlier change (a font size, say) arrived.
+- Blur tool: on a clip that already had a blur, every box drawn for a second face
+  was "too small to follow" and *Blur and follow* stayed disabled until the
+  playhead moved.
+- Timeline: two blurs of one clip unsure from the same moment (both faces lost at a
+  cut, or both cut back to the start of a split clip) made the timeline miss its
+  update.
+- Desktop inspector, *Blur* section: a strength or margin being typed, or a mask
+  colour being picked, when the inspector closed was lost or sent to another clip.
+- Blur notice: after a correction, it counted moments to check in parts of the video
+  the clip's cut leaves out, which the timeline, the inspector and **Shift+B** could
+  not find.
+- Blur tool: going home or opening another project left the analysis running. The
+  next project showed *Following…* with its blur buttons busy, then the tool came
+  back with the old project's clip and box. The analysis now stops and the tool
+  closes.
+- Blur, export: under a neighbour's transition, where the clip is drawn past its
+  cut, the blur stayed frozen on the clip's last (or first) frame, and a moving face
+  could show. The analysis now follows the clip through what those transitions show.
+- Blur, preview: during a slide or zoom transition, boxes were drawn away from the
+  face, and a box drawn there was stored at other pixels, so tracking started on the
+  wrong spot.
+- Claude's `blur_region`: an analysis that ended after its clip was split or had its
+  silences removed blurred the first piece only, while the status said finished.
+  The result is now refused, and Claude is asked to analyse the clip and its pieces
+  again.
+- Claude's `blur_region`: renaming the project or saving it under another name during
+  an analysis threw the result away, with a false "the project was closed".
+- Claude's `blur_region`: opening the same project file again during an analysis let
+  the result through in the old pictures' pixels, although the reopening may have
+  turned a phone video upright. The result now follows the project's opening (kept
+  by a rename, new on a reopening), not its file.
+- Claude's `blur_region` in file mode: an analysis started before the app opened the
+  project kept being written to the file behind the app's back, and the app's next
+  save erased it. `kadr-mcp` now stops it when calls go to the app, and the answer
+  asks Claude to start it again there.
+- Desktop app: after the user opened another project, Claude's next calls, made with
+  clip ids read on the first one, changed the new project without Claude knowing.
+  A change is now refused once, naming the project now open. The window's own edits,
+  undo and redo made on a project Claude has just replaced are refused too.
+- Desktop app: the *Undo* of Claude's notice undid whatever step was last, such as
+  the user's own edit made after the notice. It now undoes only Claude's step, and
+  hides once another step is on top.
+- `kadr-mcp`: when the app closed and its project could not be reopened from its file
+  (outside the allowed folders, for example), Claude's next call changed an older
+  project `kadr-mcp` still had open. No project is open then, and Claude is told why.
+- `kadr-mcp`, file mode: `save_project` wrote an old copy over a project file the app
+  had saved meanwhile, and `export`, `get_frame` and the other reading tools used
+  that old copy. They now refuse, and Claude is asked to reopen the file.
+- Subtitles: an `.srt` dropped on the home screen with a vertical phone video kept
+  the landscape style, so a vertical export put every cue where the buttons of
+  TikTok, Reels and Shorts cover it.
+- Desktop inspector, subtitles: a colour picked as the inspector closed was lost, or
+  copied another track's opacity (a 70 % box became opaque).
+- `.srt` import: a cue whose words contain an arrow (*Paris --> Lyon*) failed the whole
+  import, including `.srt` files Kadr had exported itself. Every `.srt` Kadr writes
+  now reads back with the same words.
+- `.srt` import: a huge hours field crashed debug builds and gave a wrong time in
+  release builds; it is now refused ("this time is too large").
+- Proxies: a heavy video with transparency (ProRes 4444, QuickTime Animation, PNG in
+  MOV) got an opaque proxy, and the preview hid the tracks under it. Such videos now
+  get no proxy, and older proxies are made again.
+- Proxies: RGB videos (screen recordings, PNG or QuickTime Animation) showed shifted
+  colours in the preview (pure green as about (0, 216, 0)). Their proxies now use the
+  export's BT.709 conversion.
+- Desktop inspector, keyframes: a value typed for an animated setting was keyed
+  where the next click went (the keyframe lane or the ruler), not at the moment it
+  was typed for.
+- *Remove silences* dialog: when the clip moved while it was open (Claude's change,
+  an undo), *Remove* could send the cuts found for its old place and cut speech.
+- Timeline: the speed badge read "2Ã—" instead of "2×".
+
+### Security
+
+- Claude's link to the app: while the app was closed, a program of another account
+  on the same computer could take the app's pipe name and receive Claude's calls
+  (file paths, texts, allowed folders), answer them, or hold them. `kadr-mcp` now
+  sends nothing until the app proves itself with a key only the user can read
+  (`claude-link.key` in the app's local data folder, an HMAC-SHA-256 challenge), and
+  otherwise works on the project file with a note for Claude. Nothing to configure,
+  but `kadr-mcp` and the app must be updated together (link protocol 2). Decision
+  record 0071.
 
 ## [0.7.0] — Phase 6: desktop app
 

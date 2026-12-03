@@ -60,8 +60,8 @@ which is more detailed and is the reference for its phase.
 | 4. Tracking and blur | Done, tagged `v0.5.0` | `main` (#7, #8) | — (owner's real-video test still to do) |
 | 5. MCP server | Done, tagged `v0.6.0` | `main` (#9) | — (owner's Claude Desktop test still to do) |
 | 6. Desktop app | Done, tagged `v0.7.0` | `main` (#6, #10, #14, #15, #16; fix #18 after the tag) | — (owner's edit-and-export test still to do) |
-| 7. Blur and Claude in the app | 7a–7e merged (#17, #19, #20, #21, #24), blur inspector fix merged (#25) | `main` | The owner's end test |
-| 8. Features | 8a, 8b, 8c, 8e and 8f merged (#11, #23, #27, #28, #31); 8g in #29 | `main` | Owner: which feature next |
+| 7. Blur and Claude in the app | 7a–7e merged (#17, #19, #20, #21, #24), blur inspector fix merged (#25); review fixes of phases 7 and 8 in #36 | `main`, `fix/phase-7-8-review` | The owner's end test, once #36 is merged |
+| 8. Features | 8a, 8b, 8c, 8e and 8f merged (#11, #23, #27, #28, #31); 8g in #29; review fixes in #36 | `main` | Owner: which feature next |
 | 9. Android | **Paused** by the owner. 9a done, 9b started (draft #12) | `feature/phase-9a-android-build`, [#12](https://github.com/noasman971/kadr/pull/12) | Owner: resume or not |
 | 10. iOS | Needs a Mac | — | — |
 
@@ -107,8 +107,20 @@ in `v0.7.0`), quick inspector changes undoing each other (#18, after it).
 - **Fix merged:** #25: the inspector's Blur section had the race #18 fixed for the
   other settings (two quick changes, the second undoing the first). Blur requests now
   name only what changes.
-- **Next step: the owner's end test.** Its steps, in French, are below. After it, the
-  owner validates phase 7, and it is tagged `v0.8.0`.
+- **Review fixes** (#36, branch `fix/phase-7-8-review`, one commit per finding; the
+  list is in the CHANGELOG's *Fixed* and *Security*). What changes for phase 7:
+  - `kadr-mcp` sends Claude's calls only to an app that proves itself with the key
+    it keeps in `claude-link.key` (decision record 0071, link protocol 2):
+    `kadr-mcp` and the app must come from the same version, as the end test below
+    builds them;
+  - after the user opens another project, a tool that changes the project is
+    refused once, naming the project now open;
+  - Claude's blur results follow the project's opening (kept by a rename, not by a
+    reopening) and are refused when their clip was cut meanwhile;
+  - in file mode, `kadr-mcp` never saves over or reads an old copy of a file the app
+    changed, and stops its own analyses once calls go to the app.
+- **Next step: the owner's end test**, once #36 is merged. Its steps, in French, are
+  below. After it, the owner validates phase 7, and it is tagged `v0.8.0`.
 - **Not done yet (not blocking):** the installer does not ship `kadr-mcp` next to the
   app (Tauri `externalBin`); the Connect screen's native pickers were not clicked by
   a person; macOS / Linux configuration paths are untested.
@@ -180,7 +192,9 @@ in `v0.7.0`), quick inspector changes undoing each other (#18, after it).
 - **8f, automatic proxies for heavy videos** (#31, decision record 0055):
   - the rule, the proxy format (1080p H.264 `fastdecode`, a keyframe every 5
     frames, 4 slices, same frame times, no sound) and the cache outside projects,
-    in `kadr-media` and `kadr-engine::proxies`;
+    in `kadr-media` and `kadr-engine::proxies`. Since the review fixes (#36, proxy
+    format 3), videos that may be transparent get no proxy (it would be opaque),
+    and RGB sources are converted with the export's BT.709 matrix;
   - the preview and thumbnails read proxies; the export, Claude's pictures and the
     blur analysis never do; nothing goes into `.kadr` files;
   - the preview composes large canvases at a half or a quarter of their size;
@@ -219,6 +233,11 @@ in `v0.7.0`), quick inspector changes undoing each other (#18, after it).
   1. In the app, Text tab → *Import subtitles (.srt)…* on a video's `.srt`.
   2. Fix a few cues in the inspector.
   3. Export the video, and *Export as .srt…*.
+- **Review fixes** (#36, with phase 7's): besides proxies, `.srt` files whose words
+  hold an arrow now import, and every `.srt` Kadr writes reads back; subtitles
+  dropped with a phone video take the vertical style; the *Remove silences* dialog
+  and the animated fields no longer act on a clip or a moment that changed under
+  them.
 - **Next step:** the owner chooses the next feature (8d stabilisation is being
   built in parallel).
 - **Left, proposed in the specification's order:** stabilisation (`kadr-vision`'s
