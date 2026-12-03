@@ -101,15 +101,17 @@ fn add_result(
 /// started on and the clip still shows the same part of the same video: a clip
 /// cut in two meanwhile (in the app or by Claude) would get the stabilisation
 /// on its first piece only, and the others, cut before it existed, would stay
-/// shaky without a word.
+/// shaky without a word. A trim is refused too: it cannot be told from a cut.
 ///
-/// Other transitions beside the clip are accepted, unlike for a blur. The
+/// Changed transitions beside the clip are accepted, even one showing more of
+/// the clip than was analysed, which a blur refuses (`blur_commands.rs`). The
 /// camera's path is stored by source time and stays right wherever it was
 /// measured, and the clip itself shows the same part of its file, so the result
-/// is the one a transition changed just after the analysis would give, which
-/// needs no new analysis either (decision record 0053, whose margin is there
-/// for transitions). A blur is refused there because a face drawn unblurred
-/// under the new transition would not be reported anywhere.
+/// is the one a transition changed just after the analysis would give. Within
+/// the second analysed past what the clip showed (decision record 0053), that
+/// needs nothing more; frames a longer transition shows past it are not
+/// steadied, and the clip's view says so (`coversClip` false), for the
+/// inspector to ask for a new analysis.
 fn add_result_to(
     open_project: &mut OpenProject,
     analysed: &AnalysedClip,

@@ -590,12 +590,15 @@ The flow is in [ux.md](ux.md#steadying-a-shaky-clip-phase-8d); the algorithm in
   (`stabilizationClipChanged`): on the first piece only, the others would stay
   shaky. A clip only trimmed is refused too, on purpose: `ClipFootage` cannot tell
   a trim from a cut, and the message says so. So is a clip whose video was
-  described again (the motion was measured in other pixels), with its own details. Other transitions beside it are accepted, unlike for a
-  blur: the path is stored by source time and the clip shows the same part of its
-  file, so the result is the one a transition changed just after the analysis
-  would give. The view's `coversClip` (`kadr_engine::stabilization_covers_clip`)
-  looks at what the clip shows, handles included: a transition set or made longer
-  past the analysed part turns it false, and the inspector asks to analyse again.
+  described again (the motion was measured in other pixels), with its own details.
+  Changed transitions beside it are accepted, even one showing more of the clip
+  than was analysed, which the blur refuses: the path is stored by source time and
+  the clip shows the same part of its file, so the result is the one a transition
+  changed just after the analysis would give. Frames a transition shows past what
+  was analysed (more than the second analysed past the clip's handles) are not
+  steadied: the view's `coversClip` (`kadr_engine::stabilization_covers_clip`),
+  which looks at what the clip shows, handles included, turns false, and the
+  inspector asks to analyse again.
   `cancel_clip_stabilization` stops it; nothing is added. Closing the project or
   opening another (by the user or by Claude) stops it too, with the blur's
   (`AppState::stop_analyses_of_open_project`); the front-end store then forgets its
