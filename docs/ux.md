@@ -362,11 +362,12 @@ shakes, without choosing anything technical.
 | **Smoothing** | 0.1 to 10 s, default 0.5 s. Larger values steady more but enlarge more and can make the picture float; smaller ones follow the camera more closely. Instant: no new analysis |
 | *Enlarged by N %* | Read only: what the smoothing needs |
 | On / off, Delete | The eye shows the shaky original without deleting the stabilisation; delete is undoable |
-| **Analyse again** | Measures again, keeping the smoothing: after making the clip longer |
+| **Analyse again** | Measures again, keeping the smoothing: after making the clip, or a transition beside it, longer |
 
-Hints say when the clip was made longer than its analysis (*"its new part is not
-steadied"*) and how many moments the camera could not be followed (a cut, a blurred
-or uniform picture): the smoothing starts again there.
+Hints say when the clip, or a transition beside it (which shows the clip past its
+cut), was made longer than its analysis (*"that part is not steadied"*), and how
+many moments the camera could not be followed (a cut, a blurred or uniform
+picture): the smoothing starts again there.
 
 Splitting, trimming or changing the speed of a stabilised clip keeps every frame's
 correction: both parts of a split stay steadied the same way.

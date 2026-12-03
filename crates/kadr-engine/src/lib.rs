@@ -72,6 +72,6 @@ pub use region_tracking::{
 };
 pub use stabilization::{
     CameraPathReport, FrameCorrection, StabilizationError, StabilizationRequest,
-    StabilizationSummary, analyse_camera_path, stabilization_correction_at, stabilization_summary,
-    stabilization_with_smoothing,
+    StabilizationSummary, analyse_camera_path, stabilization_correction_at,
+    stabilization_covers_clip, stabilization_summary, stabilization_with_smoothing,
 };

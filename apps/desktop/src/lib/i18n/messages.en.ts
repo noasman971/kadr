@@ -208,7 +208,7 @@ export const englishMessages = {
   "stabilize.busy": "Another clip is being analysed",
   "stabilize.smoothing": "Smoothing",
   "stabilize.enlarged": "Enlarged by {percent} % to hide the edges",
-  "stabilize.notCovered": "The clip was made longer: its new part is not steadied. Analyse again.",
+  "stabilize.notCovered": "The clip shows more than was analysed (made longer, or a longer transition beside it): that part is not steadied. Analyse again.",
   "stabilize.unmeasured": "Moments where the camera could not be followed: {count}",
   "stabilize.analyseAgain": "Analyse again",
   "stabilize.analyseAgainHint": "Measure the camera's motion again, keeping the smoothing",

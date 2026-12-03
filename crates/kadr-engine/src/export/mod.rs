@@ -35,7 +35,7 @@ use kadr_render::{
 use audio_mixer::mix_timeline_sound;
 use frame_composer::FrameComposer;
 
-use crate::stabilization::partly_corrected_frame_count_between;
+use crate::stabilization::{partly_corrected_frame_count_between, stabilization_covers_clip};
 
 /// What to export and how.
 #[derive(Debug, Clone, PartialEq)]
@@ -262,9 +262,11 @@ fn write_export(
 }
 
 /// What a clip's stabilisation does not fully steady: frames shown outside
-/// the part of the file it analysed, and frames whose shake is larger than its
+/// the part of the file it analysed (handles under the transitions of the
+/// clips touching it included), and frames whose shake is larger than its
 /// enlargement hides.
 fn stabilization_warnings(
+    project: &Project,
     clip: &Clip,
     effect_id: EffectId,
     stabilization: &Stabilization,
@@ -273,7 +275,7 @@ fn stabilization_warnings(
         return Vec::new();
     };
     let mut warnings = Vec::new();
-    if !stabilization.covers(segment.source_start, segment.source_end) {
+    if !stabilization_covers_clip(project, clip.id, stabilization) {
         let (first_time, last_time) = stabilization.analysed_range();
         warnings.push(format!(
             "clip {} shows frames outside the part its stabilisation (effect {effect_id}) \
@@ -348,7 +350,12 @@ fn describe_unrendered_parts(project: &Project, composer: &mut FrameComposer) ->
                     }
                 }
                 EffectKind::Stabilization(stabilization) => {
-                    warnings.extend(stabilization_warnings(clip, effect.id, stabilization));
+                    warnings.extend(stabilization_warnings(
+                        project,
+                        clip,
+                        effect.id,
+                        stabilization,
+                    ));
                 }
                 EffectKind::TrackedBlur(_) => {}
             }

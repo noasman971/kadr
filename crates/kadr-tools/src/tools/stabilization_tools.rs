@@ -7,7 +7,7 @@
 //! `stabilization_tasks.rs`). Changing the smoothing of a clip already
 //! stabilised needs no new analysis: it is instant.
 
-use kadr_core::clip::{Clip, ClipContent};
+use kadr_core::clip::Clip;
 use kadr_core::commands::{AddEffect, CreatedObjectsExt, ReplaceEffect};
 use kadr_core::effect::{EffectKind, Stabilization};
 use kadr_core::ids::{ClipId, EffectId};
@@ -15,8 +15,8 @@ use kadr_core::project::Project;
 use kadr_core::time::TimeSpan;
 use kadr_engine::clip_geometry::timeline_range_showing_source;
 use kadr_engine::{
-    ClipFootage, FootageChange, StabilizationRequest, stabilization_summary,
-    stabilization_with_smoothing,
+    ClipFootage, FootageChange, StabilizationRequest, stabilization_covers_clip,
+    stabilization_summary, stabilization_with_smoothing,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -86,8 +86,9 @@ with get_frame WITHOUT clip_id: the timeline's pictures are steadied, a clip's o
 is instant, no new analysis. Larger values (1 to 3) steady more but enlarge the picture more and \
 can make it float; smaller ones (0.2 to 0.3) follow the camera more closely.
 
-A clip made longer after its analysis is not steadied on the new part: call it with \
-analyse_again true. Remove a stabilisation with remove_effect.
+A clip made longer after its analysis, or shown longer past its cut by a transition set or made \
+longer beside it (more than a second), is not steadied on the new part: covers_whole_clip is then \
+false; call it with analyse_again true. Remove a stabilisation with remove_effect.
 
 Example: {\"clip_id\": 4} or {\"clip_id\": 4, \"smoothing_in_seconds\": 1.0}";
 
@@ -100,8 +101,8 @@ struct StabilizeClipParameters {
     /// How strongly the camera's motion is smoothed, in seconds (0.1 to 10). New stabilisations
     /// default to 0.5. On a clip already stabilised, changes it instantly, with no new analysis.
     smoothing_in_seconds: Option<f32>,
-    /// true to measure the camera's motion again (after the clip was made longer); the smoothing
-    /// is kept unless smoothing_in_seconds is given.
+    /// true to measure the camera's motion again (after the clip, or a transition beside it, was
+    /// made longer); the smoothing is kept unless smoothing_in_seconds is given.
     analyse_again: Option<bool>,
 }
 
@@ -119,7 +120,7 @@ fn stabilize_clip(
         (
             effect_id,
             stabilization.clone(),
-            covers_clip(clip, stabilization),
+            stabilization_covers_clip(project, clip_id, stabilization),
         )
     });
     match (existing, parameters.analyse_again.unwrap_or(false)) {
@@ -264,16 +265,6 @@ fn stabilization_of(clip: &Clip) -> Option<(EffectId, &Stabilization)> {
     })
 }
 
-/// Whether the analysis covers every frame the clip shows.
-fn covers_clip(clip: &Clip, stabilization: &Stabilization) -> bool {
-    match &clip.content {
-        ClipContent::Media(segment) => {
-            stabilization.covers(segment.source_start, segment.source_end)
-        }
-        ClipContent::Text(_) | ClipContent::Subtitle(_) => false,
-    }
-}
-
 // ----- get_stabilization_status -----
 
 const GET_STABILIZATION_STATUS_DESCRIPTION: &str = "\
@@ -395,7 +386,8 @@ struct StabilizationView {
     largest_rotation_in_degrees: f64,
     /// Frames whose shake is larger than the enlargement hides: only partly steadied.
     frames_only_partly_steadied: usize,
-    /// Whether every frame the clip shows was analysed (false after making it longer).
+    /// Whether every frame the clip shows was analysed, those its neighbours' transitions show
+    /// past its cuts included (false after making it, or a transition beside it, longer).
     covers_whole_clip: bool,
     /// Where the camera's motion could not be followed, in timeline seconds; a
     /// moment may lie just outside the clip, under the transition of the clip
@@ -530,7 +522,7 @@ fn stabilization_view_of_clip(project: &Project, clip: &Clip) -> Option<Stabiliz
             .round()
             / 100.0,
         frames_only_partly_steadied: summary.partly_corrected_frame_count,
-        covers_whole_clip: covers_clip(clip, stabilization),
+        covers_whole_clip: stabilization_covers_clip(project, clip.id, stabilization),
         moments_not_followed: moments_not_followed(project, clip, stabilization),
     })
 }
@@ -1095,6 +1087,34 @@ mod tests {
             "{state:?}"
         );
         assert_eq!(fixture.stabilized_clip_count(), 1);
+    }
+
+    #[test]
+    fn a_transition_showing_the_clip_past_its_analysis_leaves_it_not_covered() {
+        let mut fixture = Fixture::new();
+        let analysis = fixture.start_analysis();
+        let state = fixture.finish_analysis(analysis);
+        assert!(
+            matches!(state, StabilizationTaskState::Applied { .. }),
+            "{state:?}"
+        );
+        let covers_whole_clip = |fixture: &Fixture| {
+            let (_, clip) = fixture.project().require_clip(fixture.clip_id).unwrap();
+            stabilization_view_of_clip(fixture.project(), clip)
+                .unwrap()
+                .covers_whole_clip
+        };
+        // Analysed from 1 s to 7 s of the file, for a clip showing 2 to 6 s.
+        assert!(covers_whole_clip(&fixture));
+
+        // A 2 s fade into the next clip shows this one, steadied, past its cut
+        // up to 8 s of the file: past what was analysed.
+        let clip_id = fixture.clip_id.raw();
+        fixture.call(
+            "add_transition",
+            json!({ "clip_id": clip_id, "edge": "end", "duration_in_seconds": 2.0 }),
+        );
+        assert!(!covers_whole_clip(&fixture));
     }
 
     #[test]

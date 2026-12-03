@@ -279,6 +279,22 @@ pub fn timeline_range_showing_source(
     Ok(Some((start, timeline_end.max(start))))
 }
 
+/// The part of clip `clip_id`'s file its picture shows (start included, end
+/// excluded): its own part, widened by the handles the transitions of the
+/// clips touching it show past its cuts, kept inside the file. What an
+/// analysis of the clip's picture must cover. `None` for a title or a
+/// subtitle.
+///
+/// # Errors
+///
+/// When the clip does not exist (the error lists the existing ones).
+pub fn clip_source_range_shown(
+    project: &Project,
+    clip_id: ClipId,
+) -> Result<Option<(Timestamp, Timestamp)>, EditError> {
+    Ok(MediaClipOnTrack::find(project, clip_id)?.map(|shown| shown.source_range_shown()))
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;

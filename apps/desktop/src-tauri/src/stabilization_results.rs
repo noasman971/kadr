@@ -282,4 +282,55 @@ pub(crate) mod tests {
         let view = stabilization_view(&open_project, clip_id).unwrap();
         assert!(!view.covers_clip);
     }
+
+    #[test]
+    fn a_transition_showing_the_clip_past_its_analysis_leaves_it_not_covered() {
+        use kadr_core::commands::{ClipEdge, SetClipTransition};
+        use kadr_core::time::Timestamp;
+        use kadr_core::transition::{Transition, TransitionStyle};
+
+        let folder = tempfile::tempdir().unwrap();
+        let (mut open_project, first) = project_with_a_video(folder.path());
+        // Cut at 1 s: the first piece shows 0 to 1 s of the 4 s file, and its
+        // analysis covers 0 to 2 s (a second after it).
+        let second = open_project
+            .edit(|session, adopts| {
+                apply_edit_request(
+                    session,
+                    adopts,
+                    &EditRequest::SplitClips {
+                        clip_ids: vec![first],
+                        time_ticks: Timestamp::from_whole_seconds(1).ticks(),
+                    },
+                )
+            })
+            .unwrap()
+            .created_clip_ids[0];
+        add_analysis_to_project(&mut open_project, first, &shaky_report(60)).unwrap();
+        assert!(
+            stabilization_view(&open_project, first)
+                .unwrap()
+                .covers_clip
+        );
+
+        // A 1.5 s fade into the second piece shows the first one, steadied,
+        // up to 2.5 s of the file: past what was analysed.
+        open_project
+            .edit(|session, _| {
+                session.execute(SetClipTransition::new(
+                    second,
+                    ClipEdge::Start,
+                    Some(Transition {
+                        style: TransitionStyle::Fade,
+                        duration: TimeSpan::from_milliseconds(1_500),
+                    }),
+                ))
+            })
+            .unwrap();
+        assert!(
+            !stabilization_view(&open_project, first)
+                .unwrap()
+                .covers_clip
+        );
+    }
 }

@@ -11,7 +11,7 @@ outside the frame. The choices are recorded in
 
 ```mermaid
 flowchart LR
-    clip[Clip's source range<br/>plus 1 s each side] -->|decode, shrink to ~640 px| motion[camera_motion:<br/>motion between frames]
+    clip[What the clip shows,<br/>handles included,<br/>plus 1 s each side] -->|decode, shrink to ~640 px| motion[camera_motion:<br/>motion between frames]
     motion -->|compose| path[Camera path<br/>one sample per frame]
     path -->|stored in the effect| project[Project]
     project -->|each drawn frame| smooth[camera_path:<br/>smoothed path, correction]
@@ -19,8 +19,9 @@ flowchart LR
 ```
 
 1. **Analysis** (`kadr_engine::stabilization::analyse_camera_path`, in the
-   background). The clip's source range plus a second on each side (clamped to the
-   file) is decoded once, in order, each frame shrunk to about 640 pixels wide as the
+   background). The part of the file the clip shows, with the handles the
+   transitions of the clips touching it show past its cuts (steadied like the clip),
+   plus a second on each side (clamped to the file), is decoded once, in order, each frame shrunk to about 640 pixels wide as the
    blur's tracker does. `kadr_vision::camera_motion::CameraMotionEstimator` measures
    the motion from each frame to the next as a similarity (shift, roll, change of
    size about the picture's centre). The motions are composed into the camera's
@@ -111,9 +112,12 @@ A stabilised clip's frame is decoded at its **path sample's own time**
 (`Stabilization::frame_time_for`), not at the moment the timeline maps to. The
 analysis and the render then ask the decoder for the same time and get the same frame,
 even in a phone's variable-frame-rate video, where a frame measured at one moment and
-drawn from another would show a frame of shake. Outside the analysed range (a clip
-made longer since), frames are drawn as they are, with the enlargement only, and the
-export warns.
+drawn from another would show a frame of shake. Outside the analysed range (a clip,
+or a transition beside it, made longer since by more than the margin), frames are
+drawn as they are, with the correction of the nearest analysed frame:
+`kadr_engine::stabilization_covers_clip` (which looks at what the clip shows,
+handles included) is then false, the inspector and Claude say so, and the export
+warns.
 
 ## Using it
 

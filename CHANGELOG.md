@@ -487,6 +487,15 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   held last frame (and before a file's beginning, to its held first frame), like the
   renderer, so the boxes show, Claude can look and correct there, and the moments
   to check go on under the transition.
+- Stabilisation under transitions: the analysis measured the clip's own part of its
+  file plus a second, and the coverage checks looked at that part only, while the
+  renderer also steadies the frames the transitions of the neighbouring clips show
+  past its cuts. A transition longer than a second (or a shorter one on a sped-up
+  clip) showed shaky frames there, each given the last analysed frame's
+  correction, while the inspector, the export and Claude's `covers_whole_clip` said
+  the clip was covered. The analysis now measures what the clip shows, those frames
+  included, plus a second, and a transition set or made longer past it afterwards
+  makes the clip "not covered", in the app and for Claude, so it is analysed again.
 
 ### Security
 

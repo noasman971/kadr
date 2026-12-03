@@ -15,9 +15,7 @@ use std::path::Path;
 use kadr_core::animation::AnimatedValue;
 use kadr_core::clip::{Clip, ClipContent, TextAlignment};
 use kadr_core::cuts::{Cut, TransitionSelection, find_cuts};
-use kadr_core::effect::{
-    EffectKind, RegionSampleOrigin, Stabilization, TrackingConfidence, UnsureRange,
-};
+use kadr_core::effect::{EffectKind, RegionSampleOrigin, TrackingConfidence, UnsureRange};
 use kadr_core::ids::{ClipId, EffectId, MediaAssetId, TrackId};
 use kadr_core::media_asset::{MediaAsset, MediaKind};
 use kadr_core::project::Project;
@@ -26,6 +24,7 @@ use kadr_core::time::{TimeSpan, Timestamp};
 use kadr_core::timeline::{Track, TrackKind};
 use kadr_core::validation::reason_clip_takes_no_transition;
 use kadr_engine::clip_geometry::timeline_range_showing_source;
+use kadr_engine::stabilization_covers_clip;
 use serde::Serialize;
 
 use crate::blur_overlay::ConfidenceView;
@@ -358,8 +357,9 @@ pub struct StabilizationView {
     pub smoothing_in_seconds: f32,
     /// The enlargement hiding the moving edges (1 = none).
     pub zoom_factor: f32,
-    /// Whether the analysis covers every frame the clip shows (false after the
-    /// clip was made longer).
+    /// Whether the analysis covers every frame the clip shows, the handles
+    /// under its neighbours' transitions included (false after the clip, or a
+    /// transition beside it, was made longer than the analysis).
     pub covers_clip: bool,
     /// Where the camera's motion could not be followed, on the timeline, in time
     /// order.
@@ -774,23 +774,13 @@ fn stabilization_of(project: &Project, clip: &Clip) -> Option<StabilizationView>
         is_enabled: effect.is_enabled,
         smoothing_in_seconds: stabilization.smoothing_in_seconds,
         zoom_factor: stabilization.zoom_factor,
-        covers_clip: stabilization_covers_clip(clip, stabilization),
+        covers_clip: stabilization_covers_clip(project, clip.id, stabilization),
         unmeasured_ranges: unsure_ranges_on_timeline(
             project,
             clip,
             &stabilization.unmeasured_ranges(),
         ),
     })
-}
-
-/// Whether the analysis of `stabilization` covers every frame `clip` shows.
-pub fn stabilization_covers_clip(clip: &Clip, stabilization: &Stabilization) -> bool {
-    match &clip.content {
-        ClipContent::Media(segment) => {
-            stabilization.covers(segment.source_start, segment.source_end)
-        }
-        ClipContent::Text(_) | ClipContent::Subtitle(_) => false,
-    }
 }
 
 /// The stretches of `ranges` (a blur's unsure ones, or where a stabilisation

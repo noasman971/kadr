@@ -208,7 +208,7 @@ export const frenchMessages: Messages = {
   "stabilize.busy": "Un autre clip est en cours d'analyse",
   "stabilize.smoothing": "Lissage",
   "stabilize.enlarged": "Agrandi de {percent} % pour cacher les bords",
-  "stabilize.notCovered": "Le clip a été allongé : sa nouvelle partie n'est pas stabilisée. Analysez à nouveau.",
+  "stabilize.notCovered": "Le clip montre plus que ce qui a été analysé (allongé, ou une transition plus longue à côté) : cette partie n'est pas stabilisée. Analysez à nouveau.",
   "stabilize.unmeasured": "Moments où la caméra n'a pas pu être suivie : {count}",
   "stabilize.analyseAgain": "Analyser à nouveau",
   "stabilize.analyseAgainHint": "Mesurer à nouveau le mouvement de la caméra, en gardant le lissage",
