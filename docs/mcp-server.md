@@ -66,6 +66,7 @@ Windows, a Unix socket only the user can open elsewhere; `kadr-app-link`):
 | answers | runs in the app, on the project its window shows, in its undo history. The user sees each change at once, with *"Claude a modifié le projet : …"*, **Undo**, and the changed clips outlined |
 | is closed | runs here, on the project file. The first answer after the app closed says so, and the app's last project is reopened from its file. When it cannot be (outside the allowed folders, for example) or the app had none open, **no project** is open: the project opened here before the app never takes the call |
 | is there but the exchange fails | is **not** run again here (it may have been applied in the app): Claude is told to check with `get_timeline` |
+| does not prove it is the Kadr app | **nothing is sent to it**; the call runs here, on the project file, and the answer starts with a note saying so (see below) |
 
 - The first answer after the app appears starts with *"Note: the Kadr app is open…"*.
 - `open_project` and `create_project` open the project **in the app's window**.
@@ -81,6 +82,22 @@ Windows, a Unix socket only the user can open elsewhere; `kadr-app-link`):
 - `blur_region` analyses run in the app, which adds them to its project as soon as
   they end.
 - `KADR_APP_LINK_ADDRESS` names another pipe (tests, two apps while developing).
+
+**The app proves itself first**
+([decision 0071](decisions/0071-the-app-proves-itself-to-kadr-mcp.md)). Pipe names are
+shared by every account of a Windows computer, so another account's program could
+create the app's pipe while the app is closed. Before sending anything, `kadr-mcp`
+sends a random challenge, and the app answers with it signed (HMAC-SHA-256) with a
+key only the user can read: `claude-link.key` in the app's local data folder
+(`%LOCALAPPDATA%\org.kadr.desktop\` on Windows), written by the app when it starts.
+
+- No key file (the app never ran): nothing is tried, file mode.
+- A wrong proof, no proof within 5 seconds, or a damaged key file: nothing is sent,
+  the call runs on the project file, and the answer starts with *"Note: a program
+  listens where the Kadr app listens but did not prove it is the Kadr app…"*.
+- An older `kadr-mcp` with a newer app (or the reverse): the call runs on the file
+  with a note asking to update both.
+- Nothing to configure: the app and `kadr-mcp` find the key file themselves.
 
 ## Rules every tool follows
 
@@ -331,8 +348,9 @@ client over an in-memory pipe), as Claude Desktop would:
   `overwrite`, no deletion, a project changed by another program;
 - `export_task.rs`: export in the background, status until finished, scaled
   export, cancellation;
-- `app_relay.rs`: a fake app on its own pipe takes the calls, then disappears: the
-  next call says so and reopens the project from its file;
+- `app_relay.rs`: a fake app on its own pipe (and with its own key file) takes the
+  calls, then disappears: the next call says so and reopens the project from its
+  file; a program on the pipe that does not know the key gets no call;
 - `blur.rs`: a blur on a synthetic scene with an obstacle (known true position):
   the analysis, the range to check, a correction with another style, undo, mistakes
   refused before anything runs, cancellation;

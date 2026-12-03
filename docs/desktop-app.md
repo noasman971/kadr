@@ -485,7 +485,10 @@ Decision record [0030](decisions/0030-claude-edits-the-open-app-through-a-local-
 the user's view in [ux.md](ux.md#claude-in-the-app-phase-7).
 
 - `claude_link.rs` serves `kadr-mcp`'s pipe (`kadr-app-link`, started in `lib.rs`'s
-  setup on desktop only) and runs each call with the app's own `KadrToolbox`:
+  setup on desktop only; it writes the link's key, `claude-link.key`, in the app's
+  local data folder and answers `kadr-mcp`'s challenge with it, decision
+  [0071](decisions/0071-the-app-proves-itself-to-kadr-mcp.md)) and runs each call
+  with the app's own `KadrToolbox`:
   - tools that only read get a **snapshot** host (`SnapshotHost`): no lock held while
     a contact sheet is drawn;
   - other tools get the window's project (`AppProjectHost`) under its lock.

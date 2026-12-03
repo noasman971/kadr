@@ -1,4 +1,5 @@
-//! The messages on the link: one request, one answer, each a single line of JSON.
+//! The messages on the link, each a single line of JSON: `kadr-mcp`'s challenge
+//! and the app's proof (decision record 0071), then one request and one answer.
 
 use std::path::PathBuf;
 
@@ -9,8 +10,29 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// Version of the messages below. Both sides refuse another version, and
-/// `kadr-mcp` then works on the project file itself.
-pub const PROTOCOL_VERSION: u32 = 1;
+/// `kadr-mcp` then works on the project file itself. Version 2 added the
+/// challenge and the proof.
+pub const PROTOCOL_VERSION: u32 = 2;
+
+/// `kadr-mcp`'s first message: a random challenge that only a program knowing
+/// the link's key can answer ([`crate::key`]).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LinkChallenge {
+    /// [`PROTOCOL_VERSION`] of the sender.
+    pub protocol_version: u32,
+    /// The challenge's random bytes, in base64.
+    pub challenge_base64: String,
+}
+
+/// The app's answer to the challenge: the challenge signed with the link's
+/// key. `kadr-mcp` sends its request only after checking it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LinkProof {
+    /// [`PROTOCOL_VERSION`] of the app.
+    pub protocol_version: u32,
+    /// The signature ([`crate::key::LinkKey::proof_for`]), in base64.
+    pub proof_base64: String,
+}
 
 /// What `kadr-mcp` asks the app.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -40,7 +62,8 @@ pub enum LinkResponse {
         /// The project open in the app after the call, if any.
         project_file: Option<PathBuf>,
     },
-    /// The app could not take the request (another protocol version).
+    /// The app could not take the request (another protocol version, or a
+    /// request without a challenge first).
     Refused {
         /// Why, in English.
         reason: String,

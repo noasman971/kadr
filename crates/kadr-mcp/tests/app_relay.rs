@@ -1,6 +1,8 @@
 //! Calls going to the open app, then to the project file when the app closes
-//! (decision record 0030). The app is played by a fake listening on a pipe of
-//! its own, so a real Kadr open on this computer is never reached.
+//! (decision record 0030), and never to a program that cannot prove it is the
+//! app (decision record 0071). The app is played by a fake listening on a pipe
+//! of its own, with a key file of its own, so a real Kadr open on this
+//! computer is never reached.
 
 // Test helpers panic with the error on failure, which is how a test should fail.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -10,10 +12,11 @@ mod support;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use kadr_app_link::server::serve_at;
-use kadr_app_link::{LinkAddress, LinkRequest, LinkResponse};
+use kadr_app_link::{LinkAddress, LinkEndpoint, LinkKey, LinkRequest, LinkResponse};
 use kadr_engine::FfmpegBackend;
 use kadr_mcp::KadrMcpServer;
 use kadr_tools::{AllowedFolders, KadrToolbox, ToolOutput};
@@ -23,13 +26,17 @@ use rmcp::service::{RoleClient, RunningService};
 use serde_json::{Value, json};
 use support::text_of;
 
-/// A pipe (or socket) of the test's own.
-fn unique_address(test_name: &str) -> LinkAddress {
+/// A pipe (or socket) of the test's own, with a key file in `key_folder`.
+fn unique_endpoint(test_name: &str, key_folder: &Path) -> LinkEndpoint {
     let unique = format!("kadr-app-test-relay-{test_name}-{}", std::process::id());
-    if cfg!(windows) {
+    let address = if cfg!(windows) {
         LinkAddress::NamedPipe(format!(r"\\.\pipe\{unique}"))
     } else {
         LinkAddress::UnixSocket(std::env::temp_dir().join(format!("{unique}.sock")))
+    };
+    LinkEndpoint {
+        address,
+        key_file: key_folder.join("claude-link.key"),
     }
 }
 
@@ -40,15 +47,25 @@ fn toolbox_allowed_in(folder: &Path) -> KadrToolbox {
     )
 }
 
-/// A fake app at `address`: it answers every call itself and reports
+/// A fake app at `endpoint`: it answers every call itself and reports
 /// `project_file` as the project it has open. Aborting the task closes it.
 async fn open_fake_app(
-    address: &LinkAddress,
+    endpoint: &LinkEndpoint,
     project_file: Option<PathBuf>,
 ) -> tokio::task::JoinHandle<std::io::Result<()>> {
+    open_counting_fake_app(endpoint, project_file, Arc::default()).await
+}
+
+/// Same as [`open_fake_app`], counting the calls it takes in `calls`.
+async fn open_counting_fake_app(
+    endpoint: &LinkEndpoint,
+    project_file: Option<PathBuf>,
+    calls: Arc<AtomicUsize>,
+) -> tokio::task::JoinHandle<std::io::Result<()>> {
     let app = tokio::spawn(serve_at(
-        address.clone(),
+        endpoint.clone(),
         Arc::new(move |request: LinkRequest| {
+            calls.fetch_add(1, Ordering::SeqCst);
             let answer = ToolOutput::text(format!(
                 "the app ran {} with {} allowed folder(s)",
                 request.tool_name,
@@ -67,15 +84,15 @@ async fn close_fake_app(app: tokio::task::JoinHandle<std::io::Result<()>>) {
     tokio::time::sleep(Duration::from_millis(300)).await;
 }
 
-/// A server passing calls to the app at `address`, and a client talking to it
+/// A server passing calls to the app at `endpoint`, and a client talking to it
 /// as Claude Desktop would.
 async fn connect_to_server(
     toolbox: KadrToolbox,
-    address: LinkAddress,
+    endpoint: LinkEndpoint,
 ) -> RunningService<RoleClient, ()> {
     let (client_end, server_end) = tokio::io::duplex(1 << 20);
     tokio::spawn(async move {
-        let running = KadrMcpServer::with_app_link(toolbox, address)
+        let running = KadrMcpServer::with_app_link(toolbox, endpoint)
             .serve(server_end)
             .await
             .unwrap();
@@ -111,9 +128,10 @@ async fn calls_go_to_the_open_app_then_to_the_file_when_it_closes() {
         .call_tool("create_project", json!({ "file_path": project_file }));
     assert!(!created.is_error, "{}", created.all_text());
 
-    let address = unique_address("reopen");
-    let app = open_fake_app(&address, Some(project_file.clone())).await;
-    let client = connect_to_server(toolbox_allowed_in(allowed_folder.path()), address).await;
+    let key_folder = tempfile::tempdir().unwrap();
+    let endpoint = unique_endpoint("reopen", key_folder.path());
+    let app = open_fake_app(&endpoint, Some(project_file.clone())).await;
+    let client = connect_to_server(toolbox_allowed_in(allowed_folder.path()), endpoint).await;
 
     // The app is open: the call runs there, and the first answer says so.
     let (first, _) = call(&client, "get_timeline", json!({})).await;
@@ -142,9 +160,10 @@ async fn check_the_project_opened_before_the_app_is_left_alone(
     expected_note: &str,
 ) {
     let allowed_folder = tempfile::tempdir().unwrap();
-    let address = unique_address(test_name);
+    let key_folder = tempfile::tempdir().unwrap();
+    let endpoint = unique_endpoint(test_name, key_folder.path());
     let client =
-        connect_to_server(toolbox_allowed_in(allowed_folder.path()), address.clone()).await;
+        connect_to_server(toolbox_allowed_in(allowed_folder.path()), endpoint.clone()).await;
 
     // The app is closed: the project opens here, in file mode.
     let trip = allowed_folder.path().join("trip.kadr");
@@ -152,7 +171,7 @@ async fn check_the_project_opened_before_the_app_is_left_alone(
     assert!(!failed && !created.contains("Note:"), "{created}");
     let trip_content = fs::read_to_string(&trip).unwrap();
 
-    let app = open_fake_app(&address, app_project).await;
+    let app = open_fake_app(&endpoint, app_project).await;
     let (in_app, _) = call(&client, "add_text", json!({ "text": "In the app" })).await;
     assert!(in_app.contains("the Kadr app is open"), "{in_app}");
     close_fake_app(app).await;
@@ -192,4 +211,40 @@ async fn when_the_app_had_no_project_no_older_project_takes_the_calls() {
         "No project was open in it",
     )
     .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_program_that_cannot_prove_it_is_the_app_gets_no_call() {
+    let allowed_folder = tempfile::tempdir().unwrap();
+    // Another program took the app's pipe: it has a key, but not the user's.
+    let its_key_folder = tempfile::tempdir().unwrap();
+    let squatter = unique_endpoint("squatter", its_key_folder.path());
+    let calls = Arc::new(AtomicUsize::new(0));
+    let _squatter = open_counting_fake_app(&squatter, None, Arc::clone(&calls)).await;
+    let users_key_folder = tempfile::tempdir().unwrap();
+    let users_endpoint = LinkEndpoint {
+        address: squatter.address.clone(),
+        key_file: users_key_folder.path().join("claude-link.key"),
+    };
+    LinkKey::read_or_create(&users_endpoint.key_file).unwrap();
+    let client = connect_to_server(toolbox_allowed_in(allowed_folder.path()), users_endpoint).await;
+
+    // The call runs here, on the project file, and Claude is told why.
+    let trip = allowed_folder.path().join("trip.kadr");
+    let (created, failed) = call(&client, "create_project", json!({ "file_path": trip })).await;
+    assert!(!failed, "{created}");
+    assert!(
+        created.contains("did not prove it is the Kadr app"),
+        "{created}"
+    );
+    assert!(created.contains("nothing was sent to it"), "{created}");
+    assert!(!created.contains("the app ran"), "{created}");
+    assert!(trip.exists());
+    let (added, failed) = call(&client, "add_text", json!({ "text": "Private" })).await;
+    assert!(!failed, "{added}");
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        0,
+        "a call reached the program"
+    );
 }

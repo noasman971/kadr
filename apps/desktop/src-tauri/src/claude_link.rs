@@ -1,7 +1,9 @@
 //! Claude's calls, run on the project the window shows (decision record 0030).
 //!
 //! `kadr-mcp`, started by Claude Desktop, passes each tool call through a local
-//! pipe (`kadr-app-link`). The app runs it with its own [`KadrToolbox`] on its
+//! pipe (`kadr-app-link`), once the app has proved itself with the link's key
+//! (decision record 0071: the app creates the key file in the user's own data
+//! folder when it starts listening). The app runs it with its own [`KadrToolbox`] on its
 //! open project, then tells the front end what changed (the event
 //! [`CLAUDE_CHANGED_EVENT`]), so Claude's work shows live, in the same undo
 //! history.

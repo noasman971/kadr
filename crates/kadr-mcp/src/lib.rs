@@ -35,7 +35,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 pub use app_relay::AppRelay;
-use kadr_app_link::LinkAddress;
+use kadr_app_link::LinkEndpoint;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -120,10 +120,11 @@ impl KadrMcpServer {
         Self::with_relay(toolbox, AppRelay::file_mode_only())
     }
 
-    /// A server passing calls to the app listening at `address` when it is
-    /// open, and running them with `toolbox` on the project file otherwise.
-    pub fn with_app_link(toolbox: KadrToolbox, address: LinkAddress) -> Self {
-        Self::with_relay(toolbox, AppRelay::to_app_at(address))
+    /// A server passing calls to the app listening at `endpoint` when it is
+    /// open and proves it knows the link's key (decision record 0071), and
+    /// running them with `toolbox` on the project file otherwise.
+    pub fn with_app_link(toolbox: KadrToolbox, endpoint: LinkEndpoint) -> Self {
+        Self::with_relay(toolbox, AppRelay::to_app_at(endpoint))
     }
 
     fn with_relay(toolbox: KadrToolbox, relay: AppRelay) -> Self {

@@ -5,6 +5,8 @@
 //! - the app answers: the call ran on the project open in its window, live;
 //! - nothing listens (the app is closed): the call runs here, on the project
 //!   file (file mode);
+//! - a program listens but does not prove it is the app (decision record
+//!   0071): nothing was sent to it, so the call runs here, and Claude is told;
 //! - the app is there but the exchange fails: the call is **not** run again
 //!   here (it may have been applied in the app); Claude is told to check.
 //!
@@ -14,7 +16,7 @@
 use std::path::PathBuf;
 
 use kadr_app_link::{
-    LinkAddress, LinkRequest, LinkResponse, PROTOCOL_VERSION, client::send_to_app_at,
+    LinkEndpoint, LinkRequest, LinkResponse, PROTOCOL_VERSION, client::send_to_app_at,
     tool_output_from,
 };
 use kadr_tools::{KadrToolbox, ToolContent, ToolError, ToolOutput};
@@ -23,8 +25,8 @@ use serde_json::Value;
 /// Where calls go, and what `kadr-mcp` remembers of the app between calls.
 #[derive(Debug)]
 pub struct AppRelay {
-    /// Where the app listens; `None` for file mode only (tests).
-    address: Option<LinkAddress>,
+    /// Where the app listens, and its key; `None` for file mode only (tests).
+    endpoint: Option<LinkEndpoint>,
     /// Whether the previous call ran in the app.
     was_in_app: bool,
     /// The project the app had open after the last call.
@@ -32,10 +34,11 @@ pub struct AppRelay {
 }
 
 impl AppRelay {
-    /// Calls go to the app listening at `address` when it is open.
-    pub fn to_app_at(address: LinkAddress) -> Self {
+    /// Calls go to the app listening at `endpoint` when it is open and proves
+    /// it knows the key in the endpoint's key file.
+    pub fn to_app_at(endpoint: LinkEndpoint) -> Self {
         Self {
-            address: Some(address),
+            endpoint: Some(endpoint),
             was_in_app: false,
             last_app_project: None,
         }
@@ -44,7 +47,7 @@ impl AppRelay {
     /// Calls always run here, on the project file.
     pub fn file_mode_only() -> Self {
         Self {
-            address: None,
+            endpoint: None,
             was_in_app: false,
             last_app_project: None,
         }
@@ -58,7 +61,7 @@ impl AppRelay {
         tool_name: &str,
         arguments: Value,
     ) -> ToolOutput {
-        let Some(address) = self.address.clone() else {
+        let Some(endpoint) = self.endpoint.clone() else {
             return toolbox.call_tool(tool_name, arguments);
         };
         let request = LinkRequest {
@@ -68,7 +71,7 @@ impl AppRelay {
             arguments: arguments.clone(),
             allowed_folders: toolbox.allowed_folders().folders().to_vec(),
         };
-        match send_to_app_at(&address, &request) {
+        match send_to_app_at(&endpoint, &request) {
             Ok(Some(LinkResponse::ToolOutput {
                 content,
                 is_error,
@@ -95,6 +98,19 @@ impl AppRelay {
             Ok(None) => {
                 let note = self.leave_app(toolbox);
                 with_note(toolbox.call_tool(tool_name, arguments), note)
+            }
+            Err(error) if error.nothing_was_sent() => {
+                tracing::warn!("{error}");
+                let left_app_note = self.leave_app(toolbox);
+                let output = with_note(
+                    toolbox.call_tool(tool_name, arguments),
+                    Some(format!(
+                        "Note: {error}. The call ran on the project file instead. If the Kadr app \
+                         is open, the user can restart it, and update it and Kadr's MCP server to \
+                         the same version, so that the tools work in it again."
+                    )),
+                );
+                with_note(output, left_app_note)
             }
             Err(error) => {
                 tracing::error!("the link with the Kadr app failed: {error}");

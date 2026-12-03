@@ -82,10 +82,15 @@ fn serve_until_disconnected(arguments: ServerArguments) -> Result<(), String> {
     }
     let backend =
         FfmpegBackend::new().map_err(|error| format!("FFmpeg could not be started: {error}"))?;
-    let mut server = KadrMcpServer::with_app_link(
-        KadrToolbox::new(allowed_folders, Arc::new(backend)),
-        kadr_app_link::link_address(),
-    );
+    let toolbox = KadrToolbox::new(allowed_folders, Arc::new(backend));
+    let mut server = match kadr_app_link::link_endpoint() {
+        Ok(endpoint) => KadrMcpServer::with_app_link(toolbox, endpoint),
+        Err(error) => {
+            // The app keeps its link key there too: it cannot be reached.
+            tracing::warn!("calls cannot go to the Kadr app ({error}): they run on project files");
+            KadrMcpServer::new(toolbox)
+        }
+    };
     if let Some(settings_file) = arguments.kadr_settings {
         tracing::info!("Kadr settings file: {}", settings_file.display());
         server = server.with_settings_file(arguments.allowed_folders, settings_file);
