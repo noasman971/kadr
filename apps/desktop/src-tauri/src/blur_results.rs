@@ -462,6 +462,8 @@ pub(crate) mod tests {
                 start_ticks: Timestamp::from_milliseconds(1_500).ticks(),
                 end_ticks: Timestamp::from_whole_seconds(2).ticks(),
                 confidence: ConfidenceView::Lost,
+                // Analysed, and lost by the tracker.
+                has_frames_never_analysed: false,
             }]
         );
     }
@@ -532,6 +534,8 @@ pub(crate) mod tests {
                 start_ticks: Timestamp::from_whole_seconds(2).ticks(),
                 end_ticks: Timestamp::from_milliseconds(2_500).ticks(),
                 confidence: ConfidenceView::Lost,
+                // Its tooltip says the blur never analysed it.
+                has_frames_never_analysed: true,
             }]
         );
         // The preview draws the box there as lost, hidden with the wider margin

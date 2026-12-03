@@ -8,7 +8,7 @@
 -->
 <script lang="ts">
   import type { ClipValueName, ClipView, MediaView, TransitionKind } from "../../api/types";
-  import { rangeOnClipBox, unsureRangesOfClip } from "../../blur/unsureMoments";
+  import { rangeOnClipBox, unsureRangeDescriptionKey, unsureRangesOfClip } from "../../blur/unsureMoments";
   import { t, translations } from "../../i18n/i18n.svelte";
   import type { MessageKey } from "../../i18n/messages.en";
   import { transitionMarksOf } from "../../transitions/transitions";
@@ -290,7 +290,7 @@
     </div>
   {/if}
   {#each unsureBands as band (band.key)}
-    {@const description = t(band.range.confidence === "lost" ? "blur.rangeLost" : "blur.rangeUncertain", {
+    {@const description = t(unsureRangeDescriptionKey(band.range), {
       start: formatTimecode(band.range.startTicks, editor.frameRate),
       end: formatTimecode(band.range.endTicks, editor.frameRate),
     })}

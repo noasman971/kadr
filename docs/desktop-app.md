@@ -554,7 +554,10 @@ sequenceDiagram
   `kadr_engine::tracked_blur_ranges_to_check`, the list Claude gets too: where the
   tracker was unsure, and, as lost, the frames the clip shows that the blur never
   analysed (a transition set or made longer beside it afterwards, the clip made
-  longer). The timeline draws them as striped bands
+  longer); `hasFramesNeverAnalysed` marks a range holding such frames
+  (`kadr_engine::tracked_blur_frames_never_analysed`), whose tooltip says the blur
+  never analysed them rather than that the tracker lost the region
+  (`unsureRangeDescriptionKey`). The timeline draws them as striped bands
   under the clip's name, amber (uncertain) or red (lost), with ⚠ and a tooltip;
   clicking one puts the playhead in its middle. **Shift+B** and the inspector's
   *Next* go to the next moment to check (`lib/blur/unsureMoments.ts`, round the

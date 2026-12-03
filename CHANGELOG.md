@@ -584,6 +584,11 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   sample or two, and frames the blur never analysed counted nowhere, so a blur that
   `get_blur_status` listed with a lost range showed 0 lost frames. They now count
   the frames the clip shows, as `get_blur_status` lists them.
+- Desktop app, the tooltip of a red band on a blurred clip said "the tracker lost
+  the region" (in French "zone perdue") for frames the blur never analysed, which
+  the tracker never looked at. Those bands now say that the blur covers frames it
+  never analysed, shown since by a transition or a longer clip, where its box
+  stays put.
 
 ### Security
 

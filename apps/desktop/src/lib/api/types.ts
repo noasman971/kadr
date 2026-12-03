@@ -149,6 +149,12 @@ export interface UnsureRangeView {
   /** Excluded. */
   endTicks: number;
   confidence: Exclude<Confidence, "confident">;
+  /**
+   * Whether it holds frames a blur never analysed (shown since by a transition
+   * or a longer clip): lost whatever the tracker said. Always false for a
+   * stabilisation's stretches.
+   */
+  hasFramesNeverAnalysed: boolean;
 }
 
 export interface TrackedBlurView {

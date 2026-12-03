@@ -24,7 +24,9 @@ use kadr_core::time::{TimeSpan, Timestamp};
 use kadr_core::timeline::{Track, TrackKind};
 use kadr_core::validation::reason_clip_takes_no_transition;
 use kadr_engine::clip_geometry::timeline_range_showing_source;
-use kadr_engine::{stabilization_covers_clip, tracked_blur_ranges_to_check};
+use kadr_engine::{
+    stabilization_covers_clip, tracked_blur_frames_never_analysed, tracked_blur_ranges_to_check,
+};
 use serde::Serialize;
 
 use crate::blur_overlay::ConfidenceView;
@@ -345,6 +347,11 @@ pub struct UnsureRangeView {
     pub end_ticks: u64,
     /// Uncertain or lost.
     pub confidence: ConfidenceView,
+    /// Whether the stretch holds frames a blur never analysed (shown since it
+    /// was made, by a transition or a longer clip), lost whatever the tracker
+    /// said: the tooltip says so rather than "the tracker lost the region".
+    /// Always false for a stabilisation's stretches.
+    pub has_frames_never_analysed: bool,
 }
 
 /// A clip's stabilisation. The camera path itself never goes to the front end.
@@ -759,6 +766,7 @@ fn tracked_blurs_of(project: &Project, clip: &Clip) -> Vec<TrackedBlurView> {
                     project,
                     clip,
                     &tracked_blur_ranges_to_check(project, clip.id, blur),
+                    &tracked_blur_frames_never_analysed(project, clip.id, blur),
                 ),
             }),
             EffectKind::ColorAdjustment(_)
@@ -785,6 +793,7 @@ fn stabilization_of(project: &Project, clip: &Clip) -> Option<StabilizationView>
             project,
             clip,
             &stabilization.unmeasured_ranges(),
+            &[],
         ),
     })
 }
@@ -793,11 +802,13 @@ fn stabilization_of(project: &Project, clip: &Clip) -> Option<StabilizationView>
 /// could not follow the camera) the clip shows, on the timeline: inside the
 /// clip, and in its handles, under the transition of the clip touching it,
 /// where its picture shows too. Each covers its frames to the end of the last
-/// one.
+/// one, and says whether it overlaps `never_analysed` (a blur's frames it
+/// never analysed).
 fn unsure_ranges_on_timeline(
     project: &Project,
     clip: &Clip,
     ranges: &[UnsureRange],
+    never_analysed: &[UnsureRange],
 ) -> Vec<UnsureRangeView> {
     let ClipContent::Media(segment) = &clip.content else {
         return Vec::new();
@@ -826,6 +837,10 @@ fn unsure_ranges_on_timeline(
                         ConfidenceView::Uncertain
                     }
                 },
+                has_frames_never_analysed: never_analysed.iter().any(|frames| {
+                    frames.first_source_time <= range.last_source_time
+                        && range.first_source_time <= frames.last_source_time
+                }),
             })
         })
         .collect()

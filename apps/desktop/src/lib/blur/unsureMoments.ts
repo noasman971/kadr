@@ -46,6 +46,19 @@ export function isInUnsureRangeOf(clip: ClipView, timeTicks: number): boolean {
 }
 
 /**
+ * The tooltip of a stretch to check: frames the blur never analysed (a
+ * transition or a longer clip shows them since), or the tracker's own doubt.
+ */
+export function unsureRangeDescriptionKey(
+  range: UnsureRangeView,
+): "blur.rangeNeverAnalysed" | "blur.rangeLost" | "blur.rangeUncertain" {
+  if (range.hasFramesNeverAnalysed) {
+    return "blur.rangeNeverAnalysed";
+  }
+  return range.confidence === "lost" ? "blur.rangeLost" : "blur.rangeUncertain";
+}
+
+/**
  * Where `range` is drawn on `clip`'s box on the timeline, in ticks: the part
  * inside the clip, or, for a stretch wholly in its handles, the clip's nearest
  * edge (an empty range there, drawn as a sliver).

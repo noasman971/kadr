@@ -1,7 +1,14 @@
 import { describe, expect, it } from "vitest";
 
 import type { ClipView, ProjectView, TrackedBlurView } from "../api/types";
-import { isInUnsureRangeOf, nextUnsureMoment, rangeOnClipBox, unsureMoments, unsureRangesOfClip } from "./unsureMoments";
+import {
+  isInUnsureRangeOf,
+  nextUnsureMoment,
+  rangeOnClipBox,
+  unsureMoments,
+  unsureRangeDescriptionKey,
+  unsureRangesOfClip,
+} from "./unsureMoments";
 
 const SECOND = 705_600_000;
 
@@ -11,7 +18,12 @@ function blur(effectId: number, ranges: Array<[number, number]>, isEnabled = tru
     isEnabled,
     settings: { style: "blur", strength: 30, maskColor: "#000000", shape: "ellipse", marginInPercent: 20 },
     correctionCount: 0,
-    unsureRanges: ranges.map(([start, end]) => ({ startTicks: start * SECOND, endTicks: end * SECOND, confidence: "lost" })),
+    unsureRanges: ranges.map(([start, end]) => ({
+      startTicks: start * SECOND,
+      endTicks: end * SECOND,
+      confidence: "lost",
+      hasFramesNeverAnalysed: false,
+    })),
   };
 }
 
@@ -135,5 +147,18 @@ describe("stretches in a clip's handles", () => {
     const [across, past] = unsureRangesOfClip(shown).map(({ range }) => rangeOnClipBox(shown, range));
     expect(across).toEqual({ startTicks: 19.5 * SECOND, endTicks: 20 * SECOND });
     expect(past).toEqual({ startTicks: 20 * SECOND, endTicks: 20 * SECOND });
+  });
+});
+
+describe("the tooltip of a stretch to check", () => {
+  const range = { startTicks: 0, endTicks: SECOND, hasFramesNeverAnalysed: false };
+
+  it("says what the tracker found, or that the blur never analysed those frames", () => {
+    expect(unsureRangeDescriptionKey({ ...range, confidence: "uncertain" })).toBe("blur.rangeUncertain");
+    expect(unsureRangeDescriptionKey({ ...range, confidence: "lost" })).toBe("blur.rangeLost");
+    // Shown since by a transition set later: never looked at, not lost by the tracker.
+    expect(unsureRangeDescriptionKey({ ...range, confidence: "lost", hasFramesNeverAnalysed: true })).toBe(
+      "blur.rangeNeverAnalysed",
+    );
   });
 });
