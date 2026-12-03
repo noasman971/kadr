@@ -1,20 +1,19 @@
-//! Content tools: texts, fades, colour adjustments, colour LUTs, removing effects.
+//! Content tools: texts, colour adjustments, colour LUTs, removing effects.
 
 use std::path::{Path, PathBuf};
 
-use kadr_core::animation::{Interpolation, Keyframe};
 use kadr_core::clip::{
     AnimatableProperty, Clip, ClipContent, TextAlignment, TextContent, TextStyle,
 };
 use kadr_core::commands::{
-    AddClip, AddEffect, CreatedObjectsExt, RemoveEffect, RemoveKeyframe, ReplaceEffect,
-    SetClipPropertyValue, SetClipText, SetKeyframe,
+    AddClip, AddEffect, CreatedObjectsExt, RemoveEffect, ReplaceEffect, SetClipPropertyValue,
+    SetClipText,
 };
 use kadr_core::effect::{ColorAdjustment, ColorLut, Effect, EffectKind};
 use kadr_core::history::Transaction;
 use kadr_core::ids::{ClipId, EffectId, TrackId};
 use kadr_core::project::Project;
-use kadr_core::time::{TimeSpan, Timestamp};
+use kadr_core::time::Timestamp;
 use kadr_core::timeline::{Track, TrackKind};
 use kadr_engine::color_grading::{ColorTableSummary, load_color_lookup_table};
 use schemars::JsonSchema;
@@ -22,9 +21,7 @@ use serde::Deserialize;
 
 use crate::catalog::{ToolEffect, ToolEntry, declare_tool};
 use crate::output::{ToolError, ToolOutput};
-use crate::time_input::{
-    half_frame, positive_span_from_seconds, seconds_in, timestamp_from_seconds,
-};
+use crate::time_input::{positive_span_from_seconds, timestamp_from_seconds};
 use crate::toolbox::ToolCall;
 use crate::tools::common::parse_color;
 use crate::tools::timeline_tools::{clip_details, is_free, missing_created_object};
@@ -45,20 +42,6 @@ pub(crate) fn content_tools() -> Vec<ToolEntry> {
             EDIT_TEXT_DESCRIPTION,
             ToolEffect::ChangesProject,
             edit_text,
-        ),
-        declare_tool(
-            "add_transition",
-            "Add a fade",
-            ADD_TRANSITION_DESCRIPTION,
-            ToolEffect::ChangesProject,
-            add_transition,
-        ),
-        declare_tool(
-            "remove_transitions",
-            "Remove a clip's fades",
-            REMOVE_TRANSITIONS_DESCRIPTION,
-            ToolEffect::ChangesProject,
-            remove_transitions,
         ),
         declare_tool(
             "add_color_adjustment",
@@ -373,277 +356,6 @@ fn edit_text(
     ))
 }
 
-// ----- add_transition -----
-
-const ADD_TRANSITION_DESCRIPTION: &str = "\
-Adds a fade to a clip, with an animation of its opacity (and of its volume when \
-include_sound is true): \"fade_in\" appears from the background colour (black by default) at \
-the clip's start, \"fade_out\" disappears into it at the clip's end, \"dip_to_black\" fades this \
-clip out and the next clip of the same track in. duration_in_seconds is the length of each \
-fade, at most the clip's length. Cross-dissolves between overlapping clips arrive in a later \
-version. Remove fades with remove_transitions. \
-Example: {\"clip_id\": 4, \"kind\": \"fade_out\", \"duration_in_seconds\": 1.0}";
-
-/// The kinds of transition.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-enum TransitionKind {
-    /// The clip appears progressively at its start.
-    FadeIn,
-    /// The clip disappears progressively at its end.
-    FadeOut,
-    /// This clip fades out, then the next clip of the same track fades in.
-    DipToBlack,
-}
-
-impl TransitionKind {
-    /// The name used in history labels.
-    fn label_name(self) -> &'static str {
-        match self {
-            Self::FadeIn => "fade in",
-            Self::FadeOut => "fade out",
-            Self::DipToBlack => "dip to black",
-        }
-    }
-}
-
-/// Parameters of `add_transition`.
-#[derive(Debug, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct AddTransitionParameters {
-    /// The clip, from get_timeline. Example: 4.
-    clip_id: u64,
-    /// "fade_in", "fade_out" or "dip_to_black".
-    kind: TransitionKind,
-    /// Length of each fade, in seconds. Default 0.5.
-    duration_in_seconds: Option<f64>,
-    /// Also fade the sound. Default true.
-    #[serde(default = "default_true")]
-    include_sound: bool,
-}
-
-fn default_true() -> bool {
-    true
-}
-
-const DEFAULT_FADE_LENGTH_IN_SECONDS: f64 = 0.5;
-
-/// Which end of a clip a fade is at.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum FadeEnd {
-    Start,
-    End,
-}
-
-fn add_transition(
-    toolbox: &mut ToolCall<'_>,
-    parameters: AddTransitionParameters,
-) -> Result<ToolOutput, ToolError> {
-    let clip_id = ClipId::from_raw(parameters.clip_id);
-    let fade_length = positive_span_from_seconds(
-        "duration_in_seconds",
-        parameters
-            .duration_in_seconds
-            .unwrap_or(DEFAULT_FADE_LENGTH_IN_SECONDS),
-    )?;
-    let project = toolbox.require_project()?;
-    let (track, clip) = project.require_clip(clip_id)?;
-    let mut fades: Vec<(Clip, FadeEnd)> = Vec::new();
-    match parameters.kind {
-        TransitionKind::FadeIn => fades.push((clip.clone(), FadeEnd::Start)),
-        TransitionKind::FadeOut => fades.push((clip.clone(), FadeEnd::End)),
-        TransitionKind::DipToBlack => {
-            let next_clip = next_clip_on_track(project, track, clip).ok_or_else(|| {
-                ToolError::new(format!(
-                    "clip {clip_id} has no clip after it on track {}: use fade_out instead",
-                    track.id
-                ))
-            })?;
-            fades.push((clip.clone(), FadeEnd::End));
-            fades.push((next_clip.clone(), FadeEnd::Start));
-        }
-    }
-    let one_frame = TimeSpan::from_ticks(half_frame(project.settings().frame_rate).ticks() * 2);
-    let plans: Vec<FadePlan> = fades
-        .iter()
-        .map(|(faded_clip, end)| {
-            FadePlan::new(
-                project,
-                faded_clip,
-                *end,
-                fade_length,
-                one_frame,
-                parameters.include_sound,
-            )
-        })
-        .collect::<Result<_, _>>()?;
-    let label = format!("Add a {} to clip {clip_id}", parameters.kind.label_name());
-    toolbox.change_project(&label, |transaction| {
-        for plan in &plans {
-            plan.apply(transaction)?;
-        }
-        Ok(())
-    })?;
-    let faded_ids: Vec<String> = plans.iter().map(|plan| plan.clip_id.to_string()).collect();
-    Ok(ToolOutput::text(format!(
-        "Added {} s fade(s) on clip(s) {}. Check with get_frame near the clip edges.",
-        seconds_in(fade_length),
-        faded_ids.join(" and ")
-    )))
-}
-
-/// The clip right after `clip` on its track.
-fn next_clip_on_track<'project>(
-    project: &Project,
-    track: &'project Track,
-    clip: &Clip,
-) -> Option<&'project Clip> {
-    let tolerance = half_frame(project.settings().frame_rate);
-    track.clips().iter().find(|other| {
-        other.id != clip.id && other.timeline_start + tolerance >= clip.timeline_end()
-    })
-}
-
-/// The keyframes of one fade, computed before changing anything.
-struct FadePlan {
-    clip_id: ClipId,
-    /// For each property: (keyframe at the transparent end, keyframe at the full end).
-    keyframes: Vec<(AnimatableProperty, [Keyframe; 2])>,
-}
-
-impl FadePlan {
-    fn new(
-        project: &Project,
-        clip: &Clip,
-        end: FadeEnd,
-        fade_length: TimeSpan,
-        one_frame: TimeSpan,
-        include_sound: bool,
-    ) -> Result<Self, ToolError> {
-        let clip_length = clip.timeline_duration();
-        if fade_length > clip_length {
-            return Err(ToolError::new(format!(
-                "the fade ({} s) is longer than clip {} ({} s)",
-                seconds_in(fade_length),
-                clip.id,
-                seconds_in(clip_length)
-            )));
-        }
-        // A fade out ends one frame before the clip's end, so its last frame is
-        // fully faded; a fade in starts fully faded on the clip's first frame.
-        let (faded_offset, full_offset) = match end {
-            FadeEnd::Start => (TimeSpan::ZERO, fade_length),
-            FadeEnd::End => {
-                let faded_offset = if fade_length > one_frame {
-                    clip_length.checked_sub(one_frame).unwrap_or(clip_length)
-                } else {
-                    clip_length
-                };
-                (
-                    faded_offset,
-                    clip_length
-                        .checked_sub(fade_length)
-                        .unwrap_or(TimeSpan::ZERO),
-                )
-            }
-        };
-        let mut properties = vec![AnimatableProperty::Opacity];
-        if include_sound && clip_has_sound(project, clip) {
-            properties.push(AnimatableProperty::Volume);
-        }
-        let keyframes = properties
-            .into_iter()
-            .map(|property| {
-                let full_value = clip.animated_property(property).value_at(full_offset);
-                let keyframe = |time_offset, value| Keyframe {
-                    time_offset,
-                    value,
-                    interpolation_to_next: Interpolation::Linear,
-                };
-                (
-                    property,
-                    [
-                        keyframe(faded_offset, 0.0),
-                        keyframe(full_offset, full_value),
-                    ],
-                )
-            })
-            .collect();
-        Ok(Self {
-            clip_id: clip.id,
-            keyframes,
-        })
-    }
-
-    fn apply(&self, transaction: &mut Transaction<'_>) -> Result<(), ToolError> {
-        for (property, keyframes) in &self.keyframes {
-            for keyframe in keyframes {
-                transaction.execute(SetKeyframe::new(self.clip_id, *property, *keyframe))?;
-            }
-        }
-        Ok(())
-    }
-}
-
-/// Whether the clip plays sound.
-fn clip_has_sound(project: &Project, clip: &Clip) -> bool {
-    match &clip.content {
-        ClipContent::Media(segment) => project
-            .media_asset(segment.media_asset_id)
-            .is_some_and(|asset| asset.description.has_audio()),
-        ClipContent::Text(_) | ClipContent::Subtitle(_) => false,
-    }
-}
-
-// ----- remove_transitions -----
-
-const REMOVE_TRANSITIONS_DESCRIPTION: &str = "\
-Removes every fade of a clip (all the keyframes of its opacity and volume), giving back its \
-steady opacity and volume. Example: {\"clip_id\": 4}";
-
-/// Parameters of `remove_transitions`.
-#[derive(Debug, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct RemoveTransitionsParameters {
-    /// The clip, from get_timeline. Example: 4.
-    clip_id: u64,
-}
-
-fn remove_transitions(
-    toolbox: &mut ToolCall<'_>,
-    parameters: RemoveTransitionsParameters,
-) -> Result<ToolOutput, ToolError> {
-    let clip_id = ClipId::from_raw(parameters.clip_id);
-    let (_, clip) = toolbox.require_project()?.require_clip(clip_id)?;
-    let removals: Vec<(AnimatableProperty, TimeSpan)> =
-        [AnimatableProperty::Opacity, AnimatableProperty::Volume]
-            .into_iter()
-            .flat_map(|property| {
-                clip.animated_property(property)
-                    .keyframes()
-                    .iter()
-                    .map(move |keyframe| (property, keyframe.time_offset))
-            })
-            .collect();
-    if removals.is_empty() {
-        return Ok(ToolOutput::text(format!("Clip {clip_id} has no fade.")));
-    }
-    toolbox.change_project(
-        &format!("Remove the fades of clip {clip_id}"),
-        |transaction| {
-            for (property, time_offset) in removals {
-                transaction.execute(RemoveKeyframe::new(clip_id, property, time_offset))?;
-            }
-            Ok(())
-        },
-    )?;
-    let view = clip_details(toolbox.require_project()?, clip_id)?;
-    Ok(ToolOutput::message_with_details(
-        format!("Removed the fades of clip {clip_id}."),
-        &view,
-    ))
-}
-
 // ----- add_color_adjustment -----
 
 const ADD_COLOR_ADJUSTMENT_DESCRIPTION: &str = "\
@@ -752,7 +464,7 @@ fn existing_color_adjustment(
     let effect = existing_effect(clip, effect_id)?;
     match &effect.kind {
         EffectKind::ColorAdjustment(adjustment) => Ok((effect_id, *adjustment)),
-        EffectKind::ColorLut(_) | EffectKind::TrackedBlur(_) => {
+        EffectKind::ColorLut(_) | EffectKind::TrackedBlur(_) | EffectKind::Stabilization(_) => {
             Err(not_an_effect_of_kind(clip, effect, "colour adjustment"))
         }
     }
@@ -867,9 +579,9 @@ fn existing_color_lut(clip: &Clip, effect_id: EffectId) -> Result<(EffectId, Col
     let effect = existing_effect(clip, effect_id)?;
     match &effect.kind {
         EffectKind::ColorLut(color_lut) => Ok((effect_id, color_lut.clone())),
-        EffectKind::ColorAdjustment(_) | EffectKind::TrackedBlur(_) => {
-            Err(not_an_effect_of_kind(clip, effect, "colour LUT"))
-        }
+        EffectKind::ColorAdjustment(_)
+        | EffectKind::TrackedBlur(_)
+        | EffectKind::Stabilization(_) => Err(not_an_effect_of_kind(clip, effect, "colour LUT")),
     }
 }
 
@@ -881,7 +593,8 @@ fn refuse_second_color_lut(clip: &Clip) -> Result<(), ToolError> {
         .find(|effect| matches!(effect.kind, EffectKind::ColorLut(_)));
     match existing {
         Some(effect) => Err(ToolError::new(format!(
-            "clip {} already has colour LUT {}: give \"effect_id\": {} to change its file or              strength, or remove it with remove_effect first",
+            "clip {} already has colour LUT {}: give \"effect_id\": {} to change its file or \
+             strength, or remove it with remove_effect first",
             clip.id, effect.id, effect.id
         ))),
         None => Ok(()),
@@ -909,8 +622,8 @@ fn checked_color_lut_file(toolbox: &ToolCall<'_>, file_path: &Path) -> Result<Pa
 // ----- remove_effect -----
 
 const REMOVE_EFFECT_DESCRIPTION: &str = "\
-Removes one effect (colour adjustment, colour LUT or blur) from a clip. Find the effect_id with \
-get_clip. \
+Removes one effect (colour adjustment, colour LUT, blur or stabilisation) from a clip. Find the \
+effect_id with get_clip. \
 Example: {\"clip_id\": 3, \"effect_id\": 12}";
 
 /// Parameters of `remove_effect`.

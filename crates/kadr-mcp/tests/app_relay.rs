@@ -381,14 +381,15 @@ async fn each_request_names_the_project_of_the_previous_calls() {
 const ANALYSIS_AND_ADDITION_TIME: Duration = Duration::from_secs(6);
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_blur_started_on_the_file_is_not_written_behind_the_apps_back() {
+async fn analyses_started_on_the_file_are_not_written_behind_the_apps_back() {
     let allowed_folder = tempfile::tempdir().unwrap();
     let key_folder = tempfile::tempdir().unwrap();
     let endpoint = unique_endpoint("analysis", key_folder.path());
     let client =
         connect_to_server(toolbox_allowed_in(allowed_folder.path()), endpoint.clone()).await;
 
-    // The app is closed: Claude starts a blur on the project file.
+    // The app is closed: Claude starts a blur and a stabilisation on the
+    // project file.
     let trip = allowed_folder.path().join("trip.kadr");
     let video = write_beeping_video(allowed_folder.path(), "trip.mp4", 320, 240, 1);
     let (created, failed) = call(
@@ -410,33 +411,51 @@ async fn a_blur_started_on_the_file_is_not_written_behind_the_apps_back() {
     )
     .await;
     assert!(!failed && started.contains("blur-1"), "{started}");
+    let (started, failed) = call(&client, "stabilize_clip", json!({ "clip_id": clip_id })).await;
+    assert!(!failed && started.contains("stabilize-1"), "{started}");
     let before_the_app = fs::read_to_string(&trip).unwrap();
 
-    // The user opens the project in the app; the analysis ends meanwhile, and
+    // The user opens the project in the app; the analyses end meanwhile, and
     // must not be written to the file the app has open.
     let app = open_fake_app(&endpoint, Some(trip.clone())).await;
     tokio::time::sleep(ANALYSIS_AND_ADDITION_TIME).await;
     assert_eq!(
         fs::read_to_string(&trip).unwrap(),
         before_the_app,
-        "the blur was written behind the app's back"
+        "an analysis was written behind the app's back"
     );
 
-    // Claude's next call goes to the app, and says what became of blur-1.
+    // Claude's next call goes to the app, and says what became of both.
     let (in_app, _) = call(&client, "get_blur_status", json!({ "task_id": "blur-1" })).await;
     assert!(in_app.contains("the Kadr app is open"), "{in_app}");
     assert!(
         in_app.contains(&format!("blur-1 (a new blur on clip {clip_id} of")),
         "{in_app}"
     );
-    assert!(in_app.contains("Call blur_region again"), "{in_app}");
+    assert!(
+        in_app.contains(&format!(
+            "stabilize-1 (a stabilisation of clip {clip_id} of"
+        )),
+        "{in_app}"
+    );
+    assert!(
+        in_app.contains("Call blur_region or stabilize_clip again"),
+        "{in_app}"
+    );
     let (later, _) = call(&client, "get_timeline", json!({})).await;
     assert!(!later.contains("blur-1"), "told once: {later}");
 
-    // Back on the file, the analysis is known as stopped, and never added.
+    // Back on the file, the analyses are known as stopped, and never added.
     close_fake_app(app).await;
     tokio::time::sleep(Duration::from_millis(1500)).await;
     let (status, _) = call(&client, "get_blur_status", json!({ "task_id": "blur-1" })).await;
+    assert!(status.contains("cancelled"), "{status}");
+    let (status, _) = call(
+        &client,
+        "get_stabilization_status",
+        json!({ "task_id": "stabilize-1" }),
+    )
+    .await;
     assert!(status.contains("cancelled"), "{status}");
     assert_eq!(fs::read_to_string(&trip).unwrap(), before_the_app);
 }

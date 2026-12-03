@@ -68,6 +68,14 @@ pub enum ErrorCode {
     /// The clip was cut, trimmed or given other transitions while the region
     /// was being followed: nothing was added.
     TrackingClipChanged,
+    /// The clip cannot be stabilised: not a video on a video track.
+    StabilizationClipUnsuitable,
+    /// A clip is already being analysed for stabilisation.
+    StabilizationAlreadyRunning,
+    /// Measuring the camera's motion failed.
+    StabilizationFailed,
+    /// The project was closed while the camera's motion was being measured.
+    StabilizationProjectClosed,
     /// A folder chosen for Claude is not a folder.
     ClaudeFolderUnusable,
     /// The folders allowed to Claude could not be saved.
@@ -154,6 +162,20 @@ impl From<kadr_engine::RegionTrackingError> for CommandError {
             | RegionTrackingError::NotATrackedBlur { .. }
             | RegionTrackingError::TimeOutsideClip { .. } => ErrorCode::BlurClipNotShown,
             _ => ErrorCode::TrackingFailed,
+        };
+        Self::new(code, error)
+    }
+}
+
+impl From<kadr_engine::StabilizationError> for CommandError {
+    fn from(error: kadr_engine::StabilizationError) -> Self {
+        use kadr_engine::StabilizationError;
+        let code = match &error {
+            StabilizationError::Edit(edit_error) => {
+                return Self::from(edit_error.clone());
+            }
+            StabilizationError::NotAVideoClip { .. } => ErrorCode::StabilizationClipUnsuitable,
+            _ => ErrorCode::StabilizationFailed,
         };
         Self::new(code, error)
     }

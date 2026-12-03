@@ -79,14 +79,15 @@ Windows, a Unix socket only the user can open elsewhere; `kadr-app-link`):
 - Tools that only read run on a copy of the app's project (the window never waits for
   a contact sheet); tools that change it hold the project for the call, so a gesture
   and a call never interleave.
-- `blur_region` analyses run in the app, which adds them to its project as soon as
-  they end.
-- An analysis started on the project file before the app answered is **stopped**
-  when calls go to the app: the app may have the same project open, and its next save
-  would erase a blur written to the file behind its back; its task ids are its own,
-  too. The first answer from the app names each one stopped (*"blur-1 (a new blur on
-  clip 3 of …)"*) and asks Claude to call `blur_region` again, and passes on what
-  happened in the background that Claude was not told yet.
+- `blur_region` and `stabilize_clip` analyses run in the app, which adds them to its
+  project as soon as they end.
+- An analysis (a blur or a stabilisation) started on the project file before the app
+  answered is **stopped** when calls go to the app: the app may have the same project
+  open, and its next save would erase an effect written to the file behind its back;
+  its task ids are its own, too. The first answer from the app names each one stopped
+  (*"blur-1 (a new blur on clip 3 of …)"*, *"stabilize-1 (a stabilisation of clip 3
+  of …)"*) and asks Claude to call `blur_region` or `stabilize_clip` again, and passes
+  on what happened in the background that Claude was not told yet.
 - `KADR_APP_LINK_ADDRESS` names another pipe (tests, two apps while developing).
 
 **The app proves itself first**
@@ -121,7 +122,7 @@ key only the user can read: `claude-link.key` in the app's local data folder
 | No silent overwrite | An existing file is only replaced with `"overwrite": true`. A project file changed by another program since Kadr read it is never overwritten, saved over or read from the old copy (pictures, export): the call is refused and Claude reopens it. |
 | No deletion | No tool deletes a file. Removing clips, tracks or media only changes the project. |
 | Pictures for Claude | JPEG, longest side at most **1024 pixels**, with the original size and the factor to convert measured positions back to original pixels. |
-| Long tasks | `export` and `blur_region` answer at once with a task id (`export-1`, `blur-1`); `get_export_status` and `get_blur_status` follow them, `cancel_export` and `cancel_blur` stop them. |
+| Long tasks | `export`, `blur_region` and `stabilize_clip` answer at once with a task id (`export-1`, `blur-1`, `stabilize-1`); `get_export_status`, `get_blur_status` and `get_stabilization_status` follow them, `cancel_export`, `cancel_blur` and `cancel_stabilization` stop them. |
 | Snapping | A clip edge given within half a frame of another clip's edge on the same track snaps onto it, so a time copied with rounding (`1.999999`) does not overlap by a microsecond. |
 
 ## The tools
@@ -179,11 +180,27 @@ key only the user can read: `claude-link.key` in the app's local data folder
 |---|---|
 | `add_text` | A text from `start_time_in_seconds` for `duration_in_seconds`, on a "Texts" track above the videos; size (default canvas height ÷ 16), colour, font, alignment, centre position. |
 | `edit_text` | Words and style of a text clip. |
-| `add_transition` | `fade_in`, `fade_out` or `dip_to_black` (this clip out, the next clip of the track in), as opacity keyframes — and volume keyframes with `include_sound`. A fade out ends one frame early so its last frame is fully faded. Cross-dissolves come with phase 8. |
-| `remove_transitions` | Removes a clip's opacity and volume keyframes. |
 | `add_color_adjustment` | Exposure (stops), contrast, saturation, temperature; with `effect_id`, changes an existing one. |
 | `add_color_lut` | The look of a `.cube` file (`lut_file_path`), at a `strength` from 0 to 1, applied after the colour adjustments. The file must be inside the allowed folders and named `.cube`; it is read before the project changes, so a wrong file is reported with its line number. One per clip: with `effect_id`, changes the file or the strength. Answers the LUT's title and size. |
-| `remove_effect` | Removes one effect (colour adjustment, colour LUT or blur). |
+| `remove_effect` | Removes one effect (colour adjustment, colour LUT, blur or stabilisation). |
+
+### Transitions
+
+Edge transitions (decision records 0050 and 0058, model in
+[transitions-and-text-animations.md](transitions-and-text-animations.md)): `style`
+`fade` (default), `slide` with `direction` `left` (default), `right`, `up` or
+`down`, or `zoom` with `in` (default) or `out`; `duration_in_seconds` 0.5 by
+default, at most 60. A cut has one transition, the start of the clip after it.
+
+| Tool | What it does |
+|---|---|
+| `add_transition` | One transition at `edge` `start` (default) or `end` of a video or image `clip_id`. At a cut, the clip before keeps showing underneath (a fade is a dissolve, a slide pushes it out); `end` at a cut sets the next clip's start. With nothing touching, the clip appears from (or goes into) what is below it. A direction that does not fit the style (a fade with a direction) is refused. |
+| `add_transitions_at_cuts` | The same transition at every cut of the timeline, of `track_ids`, or at both edges of `clip_ids`, one undo step (`SetTransitionsAtCuts`). Cuts into a text are skipped. The answer counts the cuts and names those where the clip before has no video left, whose last frame is held, and for how long. |
+| `remove_transitions` | The transitions of one `clip_id` (both edges, or `edge`; at a cut also the neighbour's touching edge), of `track_ids`, or of the whole timeline (`everywhere: true`), one undo step. Fades made by the old `add_transition` (before phase 8i) are opacity keyframes: the answer points them out, to remove with `set_keyframes`. |
+
+`get_timeline` shows each clip's `start_transition` and `end_transition` (style,
+direction, duration). Transitions change the picture only: Claude fades the sound
+with volume keyframes (`set_keyframes`).
 
 ### Subtitles
 
@@ -210,7 +227,7 @@ Decision record 0056; the model, the `.srt` reader and the drawing are in
 
 | Tool | What it does |
 |---|---|
-| `get_frame` | Without ids: the **finished timeline picture** (what the export shows). With `clip_id`: the clip's **source picture** at a timeline time, tracked blurs applied, before placement — positions on it are source pixels, the coordinates of a blur rectangle. With `media_id`: a file's picture at a time into the file. |
+| `get_frame` | Without ids: the **finished timeline picture** (what the export shows). With `clip_id`: the clip's **source picture** at a timeline time, tracked blurs applied, not steadied, before placement — positions on it are source pixels, the coordinates of a blur rectangle. With `media_id`: a file's picture at a time into the file. |
 | `get_contact_sheet` | 2 to 48 thumbnails (default 12) evenly spread over a media file, a clip or the finished timeline, each labelled with its time, in one picture of at most 1024 pixels. |
 
 Single pictures are drawn with the CPU renderer: starting the GPU takes longer than
@@ -274,6 +291,21 @@ the blur existed and so hold no copy of it. The reason asks Claude to call
 or any change to other clips, keeps the result. The app's own blur tool makes the
 same check when its analysis ends (`ClipFootage::change_since`).
 
+### Steadying a shaky clip
+
+| Tool | What it does |
+|---|---|
+| `stabilize_clip` | Steadies a video clip (`clip_id`): Kadr measures the camera's motion in the background (classic computer vision, decision record 0053), smooths it over `smoothing_in_seconds` (0.1 to 10, default 0.5) and moves each frame to follow the smooth motion, enlarging the picture just enough to hide the moving edges. Answers at once with a task id (`stabilize-1`). On a clip already stabilised, a new `smoothing_in_seconds` applies **at once**, with no new analysis; `analyse_again` measures the motion again (after the clip was made longer), keeping the smoothing the clip has when it ends unless `smoothing_in_seconds` is given. |
+| `get_stabilization_status` | With `task_id`: running (percent, time left), finished (`effect_id`, `zoom_in_percent`, largest shift and rotation, frames only partly steadied, whether the analysis covers the whole clip, **moments not followed** in timeline seconds), failed or cancelled. With `clip_id`: that clip's stabilisation. Without either: everything. |
+| `cancel_stabilization` | Stops a running analysis; nothing is added. |
+
+The finished analysis is added to the project the same way as a tracked blur (one
+undo step, `Claude: Stabilise clip 4`, at the next call or within a second). Claude
+checks the result with `get_frame` **without** `clip_id`: the timeline's pictures are
+steadied, a clip's own source pictures are not (blur rectangles stay in source
+pixels). If the picture floats or is enlarged too much, a smaller smoothing; if shake
+is left, a larger one. `remove_effect` removes it.
+
 ### Sound
 
 | Tool | What it does |
@@ -314,7 +346,13 @@ export. Changing the shape silently would export something Claude never looked a
 > **User:** Cut the part from 1:12 to 1:20 and fade out the end.
 >
 > **Claude:** `get_timeline` → `split_clip` at 72 → `split_clip` at 80 →
-> `remove_clip` (close_gap) → `add_transition` (fade_out).
+> `remove_clip` (close_gap) → `add_transition` (edge "end", fade) on the last clip,
+> plus `set_keyframes` on its volume to fade the sound.
+
+> **User:** Put a short dissolve between all the shots.
+>
+> **Claude:** `add_transitions_at_cuts` (fade, 0.4 s) → reads which cuts hold a
+> frame → `get_frame` inside one transition to check.
 
 > **User:** Cut the silences of the interview.
 >

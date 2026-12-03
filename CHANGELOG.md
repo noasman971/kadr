@@ -203,6 +203,42 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   preview frame times with and without a proxy.
 - Decision record 0055.
 
+### Added (phase 8d: video stabilisation)
+
+- `kadr-vision`: `camera_motion` measures how the camera moved from one frame to the
+  next (Shi–Tomasi points per cell of a 16 × 9 grid, pyramidal Lucas-Kanade both
+  ways, a median seed, least-squares similarity refitted on the points it explains,
+  a cut check on brightness histograms); `camera_path` smooths the path with a
+  Gaussian run by run, works out each frame's correction and fits the enlargement
+  that hides the moving edges. `synthetic_scenes::ShakenCameraFrame` films a
+  textured scene with a known shaking camera.
+- `kadr-core`: the `Stabilization` effect stores the measured camera path (one
+  sample per analysed frame, shared by splits and undo), the smoothing in seconds
+  and the fitted enlargement. At most one per clip. File format 6, with a migration
+  from 5 that changes nothing. A project saved before phone videos were turned
+  upright has its stabilisations' camera paths turned with them when it is opened.
+- `kadr-render`: `SourceCorrection` moves the source picture inside its layer's
+  window (shift, roll, size about the picture's centre), on the GPU and the CPU.
+- `kadr-engine`: `stabilization`: `analyse_camera_path` measures a clip's range plus
+  a second on each side; the correction of each frame is computed when it is drawn,
+  from the stored path, so a new smoothing is instant
+  (`stabilization_with_smoothing`). A stabilised clip's frames are decoded at their
+  sample's time, so the analysis and the render see the same frame (variable frame
+  rate included). The export warns about frames outside the analysed part, or only
+  partly steadied.
+- `kadr-cli stabilize shaky.mp4 -o steady.mp4 [--smoothing 0.5]`.
+- MCP tools `stabilize_clip` (background analysis, task `stabilize-1`; a new
+  smoothing on a stabilised clip applies at once), `get_stabilization_status` and
+  `cancel_stabilization`.
+- Desktop app: the inspector's *Stabilise* section for videos: *Stabilise* with its
+  progress and *Stop*, then the smoothing, the enlargement, on / off, delete and
+  *Analyse again*.
+- `scripts/generate-stabilization-benchmark.ps1`, the `stabilize_video` example and
+  `scripts/compare-stabilization-with-truth.py` measure the stabilisation on a video
+  with a known shake: 0.1 px of its 11.4 px is left, corners included, and the
+  steadied export measured again keeps 0.1 px (`--steadied`).
+- Decision record 0053; [docs/stabilization.md](docs/stabilization.md).
+
 ### Added (phase 8g: subtitles, SRT import and editing)
 
 - `kadr-core`: subtitle tracks (`TrackKind::Subtitle`) whose cues
@@ -245,6 +281,33 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
 - `kadr-cli import-subtitles edit.kadr film.srt [--offset 2] [--backdrop box]
   [--position top]` and `kadr-cli export-subtitles edit.kadr corrected.srt`.
 - Decision record 0056.
+
+### Added (phase 8i: transitions in the app, and at every cut at once)
+
+- `kadr-core`: `cuts::find_cuts` lists the cuts of the timeline, of tracks or around
+  clips, and how much picture the clip before each cut has left past it.
+  `SetTransitionsAtCuts` puts the same transition at every one of them and
+  `RemoveTransitions` removes them, each in one undo step. A cut has one
+  transition, the entry of the clip after it. Where the clip before has no picture
+  left, its last frame is held and `Cut::held_frame_duration` says for how long
+  (decision record 0058). No file format change.
+- Claude's `add_transition` now sets real edge transitions (fade, slide left,
+  right, up or down, zoom in or out) at one cut or edge, instead of opacity
+  keyframes; `add_transitions_at_cuts` puts one at every cut of the timeline, of
+  tracks or around clips; `remove_transitions` removes those of a clip, of tracks
+  or of the whole timeline. Answers name the cuts whose last frame is held.
+  `get_timeline` shows each clip's transitions. Fades made before stay keyframes
+  and still play; `remove_transitions` points them out.
+- Desktop app:
+  - the inspector's *Transitions* section sets, changes or removes the transition
+    at a video's or image's start and end (kind, direction, duration); at a cut,
+    both clips show the same one, and a warning says when a frame is held;
+  - *Apply to every cut* (copy an edge's transition to the whole timeline or its
+    track) and *Remove all transitions*; from the project inspector, a transition
+    of your choice at every cut of the timeline, a track or the selected clips;
+  - transitions drawn as ramps over clip edges on the timeline, and a **+** at a
+    cut without one adds a 0.5 s fade.
+- `kadr-cli assemble --transition` sets its transitions in one undo step.
 
 ### Fixed
 
@@ -300,10 +363,10 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   the result through in the old pictures' pixels, although the reopening may have
   turned a phone video upright. The result now follows the project's opening (kept
   by a rename, new on a reopening), not its file.
-- Claude's `blur_region` in file mode: an analysis started before the app opened the
-  project kept being written to the file behind the app's back, and the app's next
-  save erased it. `kadr-mcp` now stops it when calls go to the app, and the answer
-  asks Claude to start it again there.
+- Claude's `blur_region` and `stabilize_clip` in file mode: an analysis started
+  before the app opened the project kept being written to the file behind the app's
+  back, and the app's next save erased it. `kadr-mcp` now stops it when calls go to
+  the app, and the answer asks Claude to start it again there.
 - Desktop app: after the user opened another project, Claude's next calls, made with
   clip ids read on the first one, changed the new project without Claude knowing.
   A change is now refused once, naming the project now open. The window's own edits,

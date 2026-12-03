@@ -10,7 +10,7 @@
 //! - [`timeline`]: tracks stacked from bottom to top;
 //! - [`clip`]: media or text placed on a track, with volume, opacity, position…;
 //! - [`animation`]: keyframes that animate clip properties;
-//! - [`effect`]: colour adjustment, colour LUT and tracked blur;
+//! - [`effect`]: colour adjustment, colour LUT, tracked blur and stabilisation;
 //! - [`transition`]: how videos and images enter and leave the picture;
 //! - [`text_animation`]: how texts appear and disappear;
 //! - [`subtitle`]: subtitle cues and the style a subtitle track gives them;
@@ -35,6 +35,7 @@ pub mod animation;
 pub mod clip;
 pub mod color;
 pub mod commands;
+pub mod cuts;
 pub mod effect;
 pub mod error;
 pub mod history;

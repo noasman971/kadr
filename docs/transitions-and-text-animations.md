@@ -2,9 +2,11 @@
 
 How videos and images enter and leave the picture, and how texts appear and
 disappear. Code: `kadr-core` (`transition.rs`, `text_animation.rs`, the
-`SetClipTransition` and `SetTextAnimation` commands), `kadr-render`
-(`transitions.rs`, `text.rs`), `kadr-engine` (`export/clip_layers.rs`). Why it works
-this way: [decision record 0050](decisions/0050-transitions-at-clip-edges.md).
+`cuts.rs`, the `SetClipTransition`, `SetTransitionsAtCuts`, `RemoveTransitions` and
+`SetTextAnimation` commands), `kadr-render` (`transitions.rs`, `text.rs`),
+`kadr-engine` (`export/clip_layers.rs`). Why it works this way: decision records
+[0050](decisions/0050-transitions-at-clip-edges.md) and
+[0058](decisions/0058-transitions-at-every-cut.md) (every cut at once).
 
 ## Transitions belong to clip edges
 
@@ -20,8 +22,22 @@ What a transition does depends on what touches that edge **on the same track**:
 | Nothing | The clip appears over what is below it (lower tracks or the background colour): a fade from black, a slide in… | The clip disappears the same way |
 | Another clip | That clip keeps showing **underneath** while this one comes in: a fade becomes a dissolve, a slide pushes it out | The next clip shows underneath while this one leaves |
 
-So "a dissolve from clip 4 to clip 7" is an entry fade on clip 7 (or an exit fade on
-clip 4).
+So "a dissolve from clip 4 to clip 7" is an entry fade on clip 7. The renderer would
+also play an exit fade on clip 4, but the app, Claude's tools and the commands
+below keep **one transition per cut**, the entry of the clip after it: setting a
+transition at a cut clears the exit of the clip before (decision record 0058).
+
+### Cuts
+
+A **cut** is where a clip ends and another one starts, at the same moment, on the
+same video track (`cuts::find_cuts`). A cut takes a transition when the clip after
+it is a video or an image; a cut into a text (which takes an animation) or a
+sound-only clip is skipped.
+
+When the clip before a cut has no picture left past it (it already runs to the end
+of its file, or it is an image), its **last frame is held** for the rest of the
+transition. Nothing is refused or shortened; `Cut::held_frame_duration` says how
+long, and Claude's answers and the app's inspector and toast report it.
 
 ### The styles
 
@@ -84,9 +100,11 @@ Line breaks start a new word.
 | Command | Does |
 |---|---|
 | `SetClipTransition::new(clip_id, ClipEdge::Start or ClipEdge::End, Some(transition))` | Sets or replaces a transition (`None` removes it) |
+| `SetTransitionsAtCuts::new(selection, transition)` | Sets the same transition at every cut of a `TransitionSelection`, clearing the exit of each clip before: `WholeTimeline`, `Tracks`, `Clips` (both edges of each) or `ClipStarts` (the cut before each clip, or its own start when nothing touches it). Refused when no cut there takes a transition |
+| `RemoveTransitions::new(selection)` | Removes every transition of the selection (for `Clips`, also the touching edges of their neighbours). Refused when there is none |
 | `SetTextAnimation::new(clip_id, ClipEdge::Start or ClipEdge::End, Some(animation))` | Sets or replaces a text animation (`None` removes it) |
 
-Both are undoable like every command. Validation refuses transitions on text clips
+All are undoable like every command, one step each. Validation refuses transitions on text clips
 (use a text animation) and on sound-only clips, and durations of zero or over 60 s.
 
 ## In the file
@@ -135,7 +153,7 @@ the same frame composer, so they show transitions and text animations the same w
 ```
 
 `--transition` puts the same entry transition on every video and image of the bottom
-track (`fade`, `slide-left`, `slide-right`, `slide-up`, `slide-down`, `zoom-in`,
+track, in one `SetTransitionsAtCuts` over their starts (`fade`, `slide-left`, `slide-right`, `slide-up`, `slide-down`, `zoom-in`,
 `zoom-out`; `--transition-seconds`, 0.5 by default). `--title` adds a title on a new
 top track (`--title-seconds`, 3 by default) that appears and disappears with
 `--title-animation` (`fade`, `slide-up`, `pop`, `type-on`, `word-by-word`;
@@ -149,6 +167,6 @@ top track (`--title-seconds`, 3 by default) that appears and disappears with
 - Custom curves inside transitions are future work. A clip's own keyframes, which
   transitions combine with, have curves and an editor in the app since phase 8e
   (decision record 0054).
-- Claude's `add_transition` tool still makes fades from opacity keyframes, and the
-  desktop app's inspector has no transition controls yet: for now, transitions are
-  set from the command line or the `kadr-core` commands.
+- Fades that Claude's `add_transition` made before phase 8i are opacity keyframes.
+  They still play and stay keyframes; `remove_transitions` points them out, and
+  `set_keyframes` with an empty list removes them.

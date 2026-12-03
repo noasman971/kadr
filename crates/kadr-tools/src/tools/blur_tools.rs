@@ -635,7 +635,9 @@ fn blur_views_of_clip(project: &Project, clip: &Clip) -> Vec<TrackedBlurView> {
                     .filter_map(|range| range_on_timeline(project, clip, range))
                     .collect(),
             }),
-            EffectKind::ColorAdjustment(_) | EffectKind::ColorLut(_) => None,
+            EffectKind::ColorAdjustment(_)
+            | EffectKind::ColorLut(_)
+            | EffectKind::Stabilization(_) => None,
         })
         .collect()
 }
@@ -753,7 +755,7 @@ pub(crate) fn add_analysed_blurs_to_project(toolbox: &mut ToolCall<'_>) -> Vec<S
 /// Stops the analyses whose result was not added yet, and names each, as
 /// `blur-1 (a new blur on clip 3 of "trip.kadr")`
 /// ([`crate::KadrToolbox::stop_unfinished_analyses`]).
-pub(crate) fn stop_unfinished_analyses(tasks: &BlurTasks) -> Vec<String> {
+pub(crate) fn stop_unfinished_blurs(tasks: &BlurTasks) -> Vec<String> {
     tasks
         .stop_unfinished()
         .into_iter()

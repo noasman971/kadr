@@ -94,12 +94,13 @@ pub fn open_project_file(
 
 /// Corrects the media files a project describes lying on their side, because it
 /// was saved before Kadr applied the rotation phones write in their videos: their
-/// picture size, and the crops and blur regions of the clips showing them. Returns
-/// how many files were corrected.
+/// picture size, and the crops, blur regions and stabilisations of the clips showing
+/// them. Returns how many files were corrected.
 ///
 /// Only a file whose size is exactly the stored one, before its quarter turn, is
 /// corrected: a project already corrected, or whose file changed, is left alone. A
-/// file that cannot be described is left lying, pictures, crops and blurs together
+/// file that cannot be described is left lying, pictures, crops, blurs and
+/// stabilisations together
 /// ([`MediaBackend::open_video_source_as_described`](kadr_media::MediaBackend::open_video_source_as_described)),
 /// until the project is opened when it can be.
 pub fn turn_sideways_media_upright(
@@ -161,7 +162,8 @@ mod tests {
         AddClip, AddEffect, AddTrack, CreatedObjectsExt, ImportMedia, SetClipCrop, TrackPosition,
     };
     use kadr_core::effect::{
-        EffectKind, PixelRegion, RegionSample, RegionSampleOrigin, TrackedBlur, TrackingConfidence,
+        CameraPathSample, EffectKind, PixelRegion, RegionSample, RegionSampleOrigin, Stabilization,
+        TrackedBlur, TrackingConfidence,
     };
     use kadr_core::history::EditSession;
     use kadr_core::media_asset::{MediaAssetDescription, MediaKind, PictureSize};
@@ -180,8 +182,33 @@ mod tests {
         height_in_pixels: 1920,
     };
 
-    /// A project whose one video is described as `described_size`, with a crop and
-    /// a blur on its clip.
+    /// A shaky camera path measured on pictures of `analysed_size`: two seconds
+    /// at 30 fps, shifting and turning.
+    fn shaky_stabilization(analysed_size: PictureSize) -> Stabilization {
+        let camera_path: Vec<CameraPathSample> = (0..60_u32)
+            .map(|frame_index| {
+                let phase = frame_index as f32 * 0.7;
+                CameraPathSample {
+                    source_time: FrameRate::FPS_30.timestamp_of_frame(u64::from(frame_index)),
+                    shift_x_in_pixels: 0.5 * frame_index as f32 + 6.0 * phase.sin(),
+                    shift_y_in_pixels: 2.0 * (1.3 * phase).cos(),
+                    rotation_in_degrees: 0.4 * (0.9 * phase).sin(),
+                    scale_factor: 1.0 + 0.002 * phase.cos(),
+                    motion_was_measured: frame_index > 0,
+                }
+            })
+            .collect();
+        let unfitted = Stabilization {
+            smoothing_in_seconds: Stabilization::DEFAULT_SMOOTHING_IN_SECONDS,
+            zoom_factor: Stabilization::MINIMUM_ZOOM_FACTOR,
+            analysed_picture_size: analysed_size,
+            camera_path: camera_path.into(),
+        };
+        crate::stabilization_with_smoothing(&unfitted, unfitted.smoothing_in_seconds)
+    }
+
+    /// A project whose one video is described as `described_size`, with a crop, a
+    /// blur and a stabilisation measured at that size on its clip.
     fn project_with_video(described_size: PictureSize) -> Project {
         let mut session =
             EditSession::new(Project::new(ProjectSettings::vertical_1080x1920())).unwrap();
@@ -242,7 +269,24 @@ mod tests {
                 }),
             ))
             .unwrap();
+        session
+            .execute(AddEffect::new(
+                clip_id,
+                EffectKind::Stabilization(shaky_stabilization(described_size)),
+            ))
+            .unwrap();
         session.project().clone()
+    }
+
+    fn stabilization_of(project: &Project) -> &Stabilization {
+        let (_, clip) = project.timeline().all_clips().next().unwrap();
+        clip.effects
+            .iter()
+            .find_map(|effect| match &effect.kind {
+                EffectKind::Stabilization(stabilization) => Some(stabilization),
+                _ => None,
+            })
+            .unwrap()
     }
 
     fn described(
@@ -298,6 +342,51 @@ mod tests {
         // Saved, then opened again: nothing more to turn.
         save_project_file(&opened, &file_path).unwrap();
         assert_eq!(open_project_file(&file_path, &phone).unwrap(), opened);
+    }
+
+    /// A stabilisation measured on the lying pictures (a project that could not
+    /// be corrected when it was opened, stabilised before it was) steadies the
+    /// upright ones the same way: every frame's correction is the lying one
+    /// turned a quarter turn clockwise, and its enlargement still fits.
+    #[test]
+    fn a_stabilization_measured_sideways_turns_upright_with_its_video() {
+        let lying_project = project_with_video(LYING);
+        let mut project = lying_project.clone();
+        let phone = |_: &Path| described(UPRIGHT, PictureOrientation::QUARTER_TURN_CLOCKWISE);
+
+        assert_eq!(turn_sideways_media_upright(&mut project, &phone), 1);
+
+        let lying = stabilization_of(&lying_project);
+        let upright = stabilization_of(&project);
+        assert_eq!(upright.analysed_picture_size, UPRIGHT);
+        assert_eq!(upright.smoothing_in_seconds, lying.smoothing_in_seconds);
+        let refitted = crate::stabilization_with_smoothing(upright, upright.smoothing_in_seconds);
+        assert_eq!(upright.zoom_factor, refitted.zoom_factor);
+        for sample in lying.camera_path.iter() {
+            let lying_correction =
+                crate::stabilization_correction_at(lying, sample.source_time, LYING);
+            let upright_correction =
+                crate::stabilization_correction_at(upright, sample.source_time, UPRIGHT);
+            let (expected, found) = (
+                lying_correction.source_correction,
+                upright_correction.source_correction,
+            );
+            // The lying picture's right is the upright one's bottom, its bottom the
+            // left; a turn stays a turn.
+            let close = |a: f32, b: f32| (a - b).abs() < 1e-3;
+            assert!(
+                close(found.shift_x_in_pixels, -expected.shift_y_in_pixels)
+                    && close(found.shift_y_in_pixels, expected.shift_x_in_pixels)
+                    && close(found.rotation_in_degrees, expected.rotation_in_degrees)
+                    && close(found.scale_factor, expected.scale_factor)
+                    && close(
+                        upright_correction.fraction_applied,
+                        lying_correction.fraction_applied
+                    ),
+                "{:?}: {lying_correction:?} turned is not {upright_correction:?}",
+                sample.source_time
+            );
+        }
     }
 
     #[test]

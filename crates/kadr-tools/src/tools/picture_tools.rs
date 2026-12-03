@@ -53,10 +53,10 @@ Returns a picture so you can see the video. Three uses:
 - without clip_id and media_id: the finished picture of the timeline at time_in_seconds, \
 exactly as the export will look (texts, placement, effects). Use it to check an edit.
 - with clip_id: the source picture that clip shows at time_in_seconds ON THE TIMELINE, before it \
-is placed on the canvas (tracked blurs applied). Positions on it are pixels of the source video, \
-origin at the top-left corner, x to the right, y down: the coordinates a blur rectangle uses. \
-Times just outside the clip work too where the transition of the clip touching it shows it \
-underneath, past its cut.
+is placed on the canvas (tracked blurs applied; not steadied by a stabilisation, not coloured). \
+Positions on it are pixels of the source video, origin at the top-left corner, x to the right, y \
+down: the coordinates a blur rectangle uses. Times just outside the clip work too where the \
+transition of the clip touching it shows it underneath, past its cut.
 - with media_id: the picture of an imported file at time_in_seconds INTO THE FILE.
 Pictures larger than 1024 pixels are scaled down; the answer gives the original size and the \
 factor to convert what you measure back to original pixels.
@@ -254,7 +254,9 @@ pub(crate) fn enabled_color_luts(
         .filter(|(_, effect)| effect.is_enabled)
         .filter_map(|(clip_id, effect)| match &effect.kind {
             EffectKind::ColorLut(color_lut) => Some((clip_id, effect.id, color_lut)),
-            EffectKind::ColorAdjustment(_) | EffectKind::TrackedBlur(_) => None,
+            EffectKind::ColorAdjustment(_)
+            | EffectKind::TrackedBlur(_)
+            | EffectKind::Stabilization(_) => None,
         })
 }
 

@@ -45,6 +45,7 @@ mod output;
 mod pictures_for_claude;
 mod project_file_session;
 mod project_host;
+mod stabilization_tasks;
 mod time_input;
 mod toolbox;
 mod tools;

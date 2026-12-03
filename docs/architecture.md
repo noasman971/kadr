@@ -12,7 +12,7 @@ app.
 | `kadr-core` | Data model: project, timeline, tracks, clips, effects, keyframes, undoable commands, project file | 1 |
 | `kadr-media` | Probing, decoding, encoding; thumbnails and waveforms. FFmpeg on desktop, MediaCodec on Android, behind the same traits | 2 |
 | `kadr-render` | Compositing the image of the timeline at a given time, on the GPU (`wgpu`) | 2 (CPU), 3 (GPU) |
-| `kadr-vision` | Classic computer vision, no AI: region tracking for face blur, optical flow, silence detection | 4 |
+| `kadr-vision` | Classic computer vision, no AI: region tracking for face blur, optical flow, the camera's motion and its smoothing for stabilisation, silence detection | 4, 8 |
 | `kadr-engine` | The single API for interfaces: projects, commands, preview, background tasks with progress and cancellation | 2 → |
 | `kadr-tools` | Editing tools Claude can call: name, description, JSON schema, execution | 5 |
 | `kadr-mcp` | Local MCP server (stdio) exposing `kadr-tools` to Claude Desktop / Claude Code | 5, 7 |
@@ -72,7 +72,7 @@ flowchart LR
     file[Source file] -->|decode| media[kadr-media]
     media -->|decoded frame| render[kadr-render]
     project[Project in kadr-core] -->|clips, transforms, effects at time t| render
-    vision[kadr-vision] -->|tracked blur regions| project
+    vision[kadr-vision] -->|tracked blur regions, camera paths| project
     render -->|composited frame| preview[Preview in the app]
     render -->|composited frame| encoder[kadr-media encoder]
     encoder --> export[Exported MP4]
@@ -99,6 +99,12 @@ copy that is quick to decode and to jump in, made in the background by
 preview's composer and the thumbnail maker read proxies; the export, Claude's pictures
 and the blur analysis always read the originals, and the project file never names a
 proxy.
+
+A stabilisation (`kadr_engine::stabilization`, decision record 0053) stores the
+camera's measured path in the project; each frame's correction is computed from it
+when the frame is drawn, and handed to the renderer as the layer's
+`SourceCorrection`. Analyses run in the background like the blur's
+([stabilization.md](stabilization.md)).
 
 ## How Claude edits a project (from phase 5)
 

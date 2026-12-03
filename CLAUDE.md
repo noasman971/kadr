@@ -266,9 +266,11 @@ Details: [docs/architecture.md](docs/architecture.md).
 - `cargo doc` runs with `-D warnings` in CI: public docs must not link to private
   modules (`[crate::optical_flow]`); name the file in backticks instead.
 - Long Python patch scripts in a Bash heredoc can fail with "unexpected EOF": write
-  the script to the scratchpad and run it from there. The Bash tool also turns `\\`
-  into `\` anywhere in a command, quoted heredocs included, so a patch script with
-  escapes silently did nothing: write scripts with the Write tool.
+  the script to the scratchpad and run it from there. A heredoc also loses a
+  backslash at the end of a line, which breaks Rust's `\` string continuations,
+  and the Bash tool turns `\\` into `\` anywhere in a command, quoted heredocs
+  included (a Python `b"\\xff"` became a raw byte, and a patch script with escapes
+  silently did nothing): write such text and scripts with the Write or Edit tool.
 - Since the desktop crate joined the workspace, its procedural macros enable more of
   `syn`, and a debug `bindgen` overflowed the 1 MB stack of Windows build scripts
   (`ffmpeg-sys-next`, `STATUS_STACK_OVERFLOW`). Build scripts are now compiled with
@@ -368,6 +370,10 @@ Details: [docs/architecture.md](docs/architecture.md).
   analysing a clip's picture (blur overlay, tracking) asks it too
   (`PlannedClipLayer::placement`, `timeline_range_showing`), not the clip's keyframes
   or own range alone.
+  A cut has **one** transition, the entry of the clip after it (decision 0058):
+  resolve an edge with `cuts::edge_holding_transition` and change many cuts with
+  `SetTransitionsAtCuts` / `RemoveTransitions` (one undo step), never a loop of
+  `SetClipTransition` or an exit set at a cut.
 - File format changes: bump `CURRENT_FORMAT_VERSION`, add a `Migration`, keep the
   previous snapshot as a fixture in `crates/kadr-core/tests/fixtures/` (format 1:
   `vertical_interview_format_1.kadr`) with a test that it still opens. A new enum
@@ -381,6 +387,24 @@ Details: [docs/architecture.md](docs/architecture.md).
   pool, so two requests sent together can be applied in either order. To reproduce
   such races, wrap `window.fetch` in the page and hold back `apply_edit` requests or
   answers (DevTools port).
+- **Stabilisation** (decision 0053): a stabilised clip's frame is decoded at its
+  camera path sample's time (`Stabilization::frame_time_for`), never at the time the
+  timeline maps to, or a variable-frame-rate video shows a frame of shake. Code that
+  draws or locates a stabilised clip's picture (the composer, `clip_geometry`) goes
+  through `applied_stabilization_of` and `stabilization_correction_at`.
+- A `SourceCorrection` makes `maps_pixels_one_to_one` false: shortcuts that copy
+  pictures must keep asking it (like `VisualLayer::changes_colors` for colours).
+- Never simplify or interpolate a camera path: the small motions a tolerance would
+  drop are the shake itself.
+- A stabilisation's `zoom_factor` is derived from its path and smoothing: change the
+  smoothing with `stabilization_with_smoothing` (or build the effect with
+  `CameraPathReport::stabilization_with`), never by setting the field alone.
+- Stabilisation accuracy: measure changes to `camera_motion.rs` on the benchmark
+  (`docs/stabilization.md`, "Benchmark"), not only on synthetic scenes. Its roll
+  came from the points agreeing within a pixel (a half-pixel last fit fixed it), and
+  a Gaussian high-pass counted the slow pan's curve as 0.42 px of shake (the script
+  fits a local quadratic now). In Windows PowerShell 5, `>` writes UTF-16: the
+  comparison script reads both, other Python scripts need `encoding="utf-16"`.
 - **Proxies** (decision 0055): only the preview's frame composer and the thumbnail
   maker read them (`ReadyProxies`); never give proxies to the export, Claude's
   pictures or the blur analysis. Blur regions stay in the original's pixels and are

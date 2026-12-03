@@ -407,10 +407,15 @@ fn spawn_analysis_thread(
         .name("kadr-tracking".to_string())
         .spawn(move || {
             let progress_state = Arc::clone(&state);
+            let progress_cancellation = cancellation.clone();
             let mut record_progress = move |progress: TrackingProgress| {
-                *progress_state
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner) = BlurTaskState::Running { progress };
+                // A stopped analysis stays cancelled until its thread ends.
+                if !progress_cancellation.is_cancelled() {
+                    *progress_state
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner) =
+                        BlurTaskState::Running { progress };
+                }
             };
             let result = track_region(
                 backend.as_ref(),

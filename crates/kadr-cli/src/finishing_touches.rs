@@ -8,9 +8,10 @@
 
 use kadr_core::clip::ClipContent;
 use kadr_core::commands::{
-    AddClip, AddEffect, AddTrack, ClipEdge, CreatedObjectsExt, SetClipTransition, SetTextAnimation,
-    TrackPosition,
+    AddClip, AddEffect, AddTrack, ClipEdge, CreatedObjectsExt, SetTextAnimation,
+    SetTransitionsAtCuts, TrackPosition,
 };
+use kadr_core::cuts::TransitionSelection;
 use kadr_core::effect::{ColorLut, EffectKind};
 use kadr_core::error::EditError;
 use kadr_core::history::EditSession;
@@ -61,7 +62,8 @@ pub fn add_color_lut_to_every_picture_clip(
 
 /// Gives every video and image clip of the bottom video track an entry
 /// `transition`: the first one appears from the background, each following one
-/// from the clip before it.
+/// from the clip before it. One command, so one undo step
+/// (`docs/decisions/0058-transitions-at-every-cut.md`).
 ///
 /// # Errors
 ///
@@ -86,16 +88,13 @@ pub fn add_transitions_at_every_cut(
                 .collect()
         })
         .unwrap_or_default();
-    session.transaction("Add transitions", |transaction| {
-        for clip_id in picture_clip_ids {
-            transaction.execute(SetClipTransition::new(
-                clip_id,
-                ClipEdge::Start,
-                Some(transition),
-            ))?;
-        }
-        Ok(())
-    })?;
+    if picture_clip_ids.is_empty() {
+        return Ok(session.into_project());
+    }
+    session.execute(SetTransitionsAtCuts::new(
+        TransitionSelection::ClipStarts(picture_clip_ids),
+        transition,
+    ))?;
     Ok(session.into_project())
 }
 
@@ -194,6 +193,18 @@ mod tests {
         let clips = project.timeline().tracks()[0].clips();
         assert_eq!(clips.len(), 2);
         assert!(clips.iter().all(|clip| clip.entry_transition == Some(fade)));
+        assert!(clips.iter().all(|clip| clip.exit_transition.is_none()));
+    }
+
+    #[test]
+    fn a_project_without_pictures_is_left_as_it_is() {
+        let fade = Transition {
+            style: TransitionStyle::Fade,
+            duration: TimeSpan::from_milliseconds(500),
+        };
+        let empty = Project::new(ProjectSettings::landscape_1080p());
+        let project = add_transitions_at_every_cut(empty.clone(), fade).unwrap();
+        assert_eq!(project, empty);
     }
 
     #[test]

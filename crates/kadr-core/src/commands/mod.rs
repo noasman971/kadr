@@ -40,7 +40,9 @@ pub use subtitle_commands::{
     SetSubtitleCueTiming, SetSubtitleStyle,
 };
 pub use track_commands::{AddTrack, RemoveTrack, SetTrackHidden, SetTrackMuted, TrackPosition};
-pub use transition_commands::{SetClipTransition, SetTextAnimation};
+pub use transition_commands::{
+    RemoveTransitions, SetClipTransition, SetTextAnimation, SetTransitionsAtCuts,
+};
 
 use crate::clip::Clip;
 use crate::error::EditError;
@@ -191,6 +193,60 @@ impl ClipChangeRecord {
             .ok_or_else(|| object_vanished(format!("clip {clip_id}")))?;
         Ok(())
     }
+}
+
+/// Undo support for commands that replace several clips by new versions of
+/// themselves, each on its own track.
+#[derive(Debug, Default)]
+struct ClipsChangeRecord {
+    previous_versions: Option<Vec<Clip>>,
+}
+
+impl ClipsChangeRecord {
+    /// Puts each of `new_versions` in place of the clip with the same
+    /// identifier, remembering the current ones for undo. The caller has checked
+    /// that every clip exists.
+    fn replace_clips(
+        &mut self,
+        project: &mut Project,
+        new_versions: Vec<Clip>,
+    ) -> Result<(), EditError> {
+        let previous_versions = new_versions
+            .into_iter()
+            .map(|new_version| replace_clip_on_its_track(project, new_version))
+            .collect::<Result<Vec<_>, _>>()?;
+        self.previous_versions = Some(previous_versions);
+        Ok(())
+    }
+
+    /// Puts the remembered versions back.
+    fn restore_previous_versions(
+        &mut self,
+        project: &mut Project,
+        command_label: &str,
+    ) -> Result<(), EditError> {
+        let previous_versions = self
+            .previous_versions
+            .take()
+            .ok_or_else(|| revert_without_apply(command_label))?;
+        for previous_version in previous_versions {
+            replace_clip_on_its_track(project, previous_version)?;
+        }
+        Ok(())
+    }
+}
+
+/// Puts `new_version` in place of the clip with the same identifier and returns
+/// that clip.
+fn replace_clip_on_its_track(project: &mut Project, new_version: Clip) -> Result<Clip, EditError> {
+    let clip_id = new_version.id;
+    let track = project
+        .timeline_mut()
+        .track_holding_clip_mut(clip_id)
+        .ok_or_else(|| object_vanished(format!("the track of clip {clip_id}")))?;
+    track
+        .replace_clip(new_version)
+        .ok_or_else(|| object_vanished(format!("clip {clip_id}")))
 }
 
 /// Undo support for commands that hand out new identifiers.

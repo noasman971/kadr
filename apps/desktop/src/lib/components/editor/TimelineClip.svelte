@@ -2,13 +2,16 @@
   One clip on the timeline: its kind's colour and icon, its name, badges for a
   changed speed or volume, thumbnails along pictures, a waveform along sound, its
   keyframes as diamonds along the bottom (click: go there; drag: move every
-  keyframe at that moment), and trim handles on its edges when it is selected.
+  keyframe at that moment), its transitions as ramps over its edges (a "+" at a
+  cut adds one), and trim handles on its edges when it is selected.
   Never colour alone: every clip has an icon and a name (docs/ux.md).
 -->
 <script lang="ts">
-  import type { ClipValueName, ClipView, MediaView } from "../../api/types";
+  import type { ClipValueName, ClipView, MediaView, TransitionKind } from "../../api/types";
   import { rangeOnClipBox, unsureRangesOfClip } from "../../blur/unsureMoments";
   import { t, translations } from "../../i18n/i18n.svelte";
+  import type { MessageKey } from "../../i18n/messages.en";
+  import { transitionMarksOf } from "../../transitions/transitions";
   import { keyframeOffsetsOf } from "../../keyframes/keyframes";
   import { pixelsToTicks, ticksToPixels } from "../../timeline/timelineGeometry";
   import { pointerOffsetX } from "../../ui/pointer";
@@ -17,7 +20,7 @@
   import { claudeActivity } from "../../state/claude.svelte";
   import { editor } from "../../state/editor.svelte";
   import { playback } from "../../state/playback.svelte";
-  import { formatTimecode, snapToFrame, ticksPerFrame } from "../../time/ticks";
+  import { TICKS_PER_SECOND, formatTimecode, snapToFrame, ticksPerFrame } from "../../time/ticks";
   import ClipFilmstrip from "./ClipFilmstrip.svelte";
   import ClipWaveform from "./ClipWaveform.svelte";
 
@@ -54,6 +57,11 @@
     image: "image",
     text: "type",
     subtitle: "captions",
+  };
+  const TRANSITION_NAMES: Record<TransitionKind, MessageKey> = {
+    fade: "transitions.kind.fade",
+    slide: "transitions.kind.slide",
+    zoom: "transitions.kind.zoom",
   };
   /** Height of the label row and of the waveform under pictures. */
   const LABEL_HEIGHT_IN_PIXELS = 18;
@@ -200,6 +208,25 @@
     );
   }
 
+  const transitionMarks = $derived(isGhost ? [] : transitionMarksOf(clip, pixelsPerSecond / TICKS_PER_SECOND));
+  /** Narrower clips keep their few pixels for selecting and trimming. */
+  const SMALLEST_WIDTH_FOR_CUT_BUTTON = 36;
+  /** A cut without a transition yet, at this clip's start. */
+  const offersTransitionAtCut = $derived(
+    !isGhost &&
+      clip.transitions.canHaveTransitions &&
+      clip.transitions.previousClipId !== null &&
+      clip.transitions.entry === null,
+  );
+
+  /** Adds a half-second fade at the cut before this clip, and selects it to adjust it. */
+  function addTransitionAtCut(event: MouseEvent): void {
+    event.stopPropagation();
+    const clipId = clip.id;
+    editor.selectedClipIds = [clipId];
+    void editor.edit({ type: "setEdgeTransition", clipId, edge: "start", changes: {} });
+  }
+
   const speedBadge = $derived(clip.speed !== 1 ? `${translations.formatNumber(clip.speed, 2)}×` : null);
   const volumeBadge = $derived(
     clip.hasSound && clip.volume.keyframes.length === 0 && Math.abs(clip.volume.value - 1) > 0.005
@@ -279,6 +306,31 @@
       {#if band.width >= 16}<Icon name="alert" size={10} />{/if}
     </button>
   {/each}
+  {#each transitionMarks as mark (mark.edge)}
+    <span
+      class="transition-mark {mark.edge}"
+      style:left="{mark.left}px"
+      style:width="{mark.width}px"
+      data-transition={t("transitions.timelineMark", {
+        kind: t(TRANSITION_NAMES[mark.transition.kind]),
+        seconds: translations.formatNumber(mark.transition.durationTicks / TICKS_PER_SECOND, 2),
+      })}
+      aria-hidden="true"
+    ></span>
+  {/each}
+  {#if offersTransitionAtCut && isOnScreen && width >= SMALLEST_WIDTH_FOR_CUT_BUTTON}
+    <button
+      type="button"
+      class="cut-button"
+      title={t("transitions.addAtCut")}
+      aria-label={t("transitions.addAtCut")}
+      tabindex="-1"
+      onpointerdown={(event) => event.stopPropagation()}
+      onclick={addTransitionAtCut}
+    >
+      <Icon name="plus" size={10} />
+    </button>
+  {/if}
   {#if !isGhost}
     {#each keyframeMarks as mark (mark.offsetTicks)}
       {@const isDragged = draggedMark?.fromOffsetTicks === mark.offsetTicks}
@@ -443,6 +495,46 @@
     filter: drop-shadow(0 0 1px var(--color-over-video-shadow));
   }
   /* Keyframes: diamonds along the bottom edge, above the pictures. */
+  /* A transition: a ramp over the edge it plays at, under the keyframes. */
+  .transition-mark {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    pointer-events: none;
+    z-index: 1;
+    border: 1px solid var(--color-over-video);
+  }
+  .transition-mark.start {
+    border-left: 0;
+    background: linear-gradient(to top right, rgba(255, 255, 255, 0.5) 0 50%, rgba(255, 255, 255, 0.1) 50%);
+  }
+  .transition-mark.end {
+    border-right: 0;
+    background: linear-gradient(to top left, rgba(255, 255, 255, 0.5) 0 50%, rgba(255, 255, 255, 0.1) 50%);
+  }
+  /* At a cut without a transition: shown while the pointer is over the clip. */
+  .cut-button {
+    position: absolute;
+    top: 50%;
+    left: 10px;
+    width: 18px;
+    height: 18px;
+    margin-top: -9px;
+    padding: 0;
+    border: 1.5px solid var(--color-over-video);
+    border-radius: 50%;
+    background: var(--color-accent);
+    color: var(--color-over-video);
+    box-shadow: 0 0 2px var(--color-over-video-shadow);
+    display: none;
+    place-items: center;
+    cursor: pointer;
+    z-index: 3;
+  }
+  .clip:hover .cut-button,
+  .clip.selected .cut-button {
+    display: grid;
+  }
   .keyframe-mark {
     position: absolute;
     bottom: 3px;

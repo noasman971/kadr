@@ -22,11 +22,20 @@ use crate::export_tasks::ExportTasks;
 use crate::file_access::AllowedFolders;
 use crate::output::{ToolContent, ToolError, ToolOutput};
 use crate::project_host::{EditableProject, FileProjectHost, ProjectHost};
+use crate::stabilization_tasks::StabilizationTasks;
 use crate::tools::all_tools;
 use crate::tools::blur_tools::{
-    BLUR_STATUS_TOOL_NAME, add_analysed_blurs_to_project, stop_unfinished_analyses,
+    BLUR_STATUS_TOOL_NAME, add_analysed_blurs_to_project, stop_unfinished_blurs,
 };
 use crate::tools::project_tools::OPEN_PROJECT_TOOL_NAME;
+use crate::tools::stabilization_tools::{
+    STABILIZATION_STATUS_TOOL_NAME, add_analysed_stabilizations_to_project,
+    stop_unfinished_stabilizations,
+};
+
+/// The status tools: their answers tell the state of the background analyses
+/// themselves, so they need no "Meanwhile" notice.
+const STATUS_TOOL_NAMES: [&str; 2] = [BLUR_STATUS_TOOL_NAME, STABILIZATION_STATUS_TOOL_NAME];
 
 /// Every tool, built once.
 static TOOLS: LazyLock<Vec<ToolEntry>> = LazyLock::new(all_tools);
@@ -48,6 +57,7 @@ struct ToolServices {
     backend: Arc<dyn MediaBackend>,
     export_tasks: ExportTasks,
     blur_tasks: BlurTasks,
+    stabilization_tasks: StabilizationTasks,
     /// What happened in the background since the last call, told with the next answer.
     background_notices: Vec<String>,
 }
@@ -72,6 +82,7 @@ impl KadrToolbox {
                 backend,
                 export_tasks: ExportTasks::default(),
                 blur_tasks: BlurTasks::default(),
+                stabilization_tasks: StabilizationTasks::default(),
                 background_notices: Vec::new(),
             },
             file_host: FileProjectHost::default(),
@@ -127,9 +138,10 @@ impl KadrToolbox {
     /// none) on the toolbox's own project file (file mode). Failures are
     /// returned as an output with `is_error` set and a message saying what to do.
     ///
-    /// Finished tracking analyses are added to the project first (each as its
-    /// own undo step), and the answer ends with a note about them, except the
-    /// answer of `get_blur_status`, which tells their state itself.
+    /// Finished analyses (blurs, stabilisations) are added to the project first
+    /// (each as its own undo step), and the answer ends with a note about them,
+    /// except the answers of `get_blur_status` and `get_stabilization_status`,
+    /// which tell their state themselves.
     pub fn call_tool(&mut self, tool_name: &str, arguments: Value) -> ToolOutput {
         self.apply_finished_background_work();
         let Self {
@@ -152,7 +164,7 @@ impl KadrToolbox {
         self.services.run_tool(host, tool_name, arguments)
     }
 
-    /// Adds the tracking analyses that finished to the toolbox's own project,
+    /// Adds the analyses that finished to the toolbox's own project,
     /// each as one undo step, and saves it. [`Self::call_tool`] does it before
     /// every call; a host calls it regularly so that the project file is up to
     /// date even when Claude makes no further call.
@@ -173,16 +185,26 @@ impl KadrToolbox {
     /// Whether an analysis has finished and waits to be added to the project.
     pub fn has_finished_background_work(&self) -> bool {
         !self.services.blur_tasks.analysed_blurs().is_empty()
+            || !self
+                .services
+                .stabilization_tasks
+                .analysed_stabilizations()
+                .is_empty()
     }
 
-    /// Stops the tracking analyses whose result was not added to the project
-    /// yet (still running, or finished and waiting), so that none is added any
-    /// more, and names each for Claude (`blur-1 (a new blur on clip 3 of
-    /// "trip.kadr")`). `kadr-mcp` does it when calls go to the desktop app:
-    /// the app may have the same project open, would erase at its next save a
-    /// blur written to the file behind its back, and does not know these tasks.
+    /// Stops the blur and stabilisation analyses whose result was not added
+    /// to the project yet (still running, or finished and waiting), so that
+    /// none is added any more, and names each for Claude (`blur-1 (a new blur
+    /// on clip 3 of "trip.kadr")`). `kadr-mcp` does it when calls go to the
+    /// desktop app: the app may have the same project open, would erase at its
+    /// next save an effect written to the file behind its back, and does not
+    /// know these tasks.
     pub fn stop_unfinished_analyses(&mut self) -> Vec<String> {
-        stop_unfinished_analyses(&self.services.blur_tasks)
+        let mut stopped = stop_unfinished_blurs(&self.services.blur_tasks);
+        stopped.extend(stop_unfinished_stabilizations(
+            &self.services.stabilization_tasks,
+        ));
+        stopped
     }
 
     /// Takes what happened in the background that Claude was not told yet:
@@ -211,7 +233,7 @@ impl ToolServices {
         }
         .run(tool_name, arguments);
         let notices = std::mem::take(&mut self.background_notices);
-        if !notices.is_empty() && tool_name != BLUR_STATUS_TOOL_NAME {
+        if !notices.is_empty() && !STATUS_TOOL_NAMES.contains(&tool_name) {
             output.content.push(ToolContent::Text(format!(
                 "Meanwhile, in the background: {}",
                 notices.join(" ")
@@ -221,10 +243,12 @@ impl ToolServices {
     }
 
     fn apply_finished_background_work(&mut self, host: &mut dyn ProjectHost) -> Vec<String> {
-        let notices = add_analysed_blurs_to_project(&mut ToolCall {
+        let mut call = ToolCall {
             services: self,
             host,
-        });
+        };
+        let mut notices = add_analysed_blurs_to_project(&mut call);
+        notices.extend(add_analysed_stabilizations_to_project(&mut call));
         self.background_notices.extend(notices.iter().cloned());
         notices
     }
@@ -282,6 +306,16 @@ impl ToolCall<'_> {
     /// The background tracking analyses, to start one.
     pub(crate) fn blur_tasks_mut(&mut self) -> &mut BlurTasks {
         &mut self.services.blur_tasks
+    }
+
+    /// The background stabilisation analyses.
+    pub(crate) fn stabilization_tasks(&self) -> &StabilizationTasks {
+        &self.services.stabilization_tasks
+    }
+
+    /// The background stabilisation analyses, to start one.
+    pub(crate) fn stabilization_tasks_mut(&mut self) -> &mut StabilizationTasks {
+        &mut self.services.stabilization_tasks
     }
 
     /// Where the project lives, to open or create one.

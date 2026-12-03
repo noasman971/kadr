@@ -264,8 +264,8 @@ fn work_left_on_the_file(toolbox: &mut KadrToolbox) -> Option<String> {
         notes.push(format!(
             "Note: these analyses were started on the project file before calls went to the \
              Kadr app, and were stopped without adding their result, so that nothing changes \
-             that file behind the app's back: {}. Call blur_region again for each: it now runs \
-             in the app.",
+             that file behind the app's back: {}. Call blur_region or stabilize_clip again for \
+             each, as before: it now runs in the app.",
             stopped.join(", ")
         ));
     }
