@@ -322,7 +322,9 @@ Shown for videos. One block per blur of the clip (several faces, several blurs):
 
 While the clip is selected and the playhead is inside it, the preview draws each
 blur's **box** at that moment: a thin outline, solid where the tracker was sure,
-dashed with a ⚠ where it was not. The outline never shows in the export.
+dashed with a ⚠ where it was not, and where the blur never analysed the frame (see
+below). The outline never shows in the export; the hidden area is widened, there as
+in the export, wherever the box is dashed.
 
 ### 4. Check and correct (7c)
 
@@ -334,7 +336,8 @@ dashed with a ⚠ where it was not. The outline never shows in the export.
   the playhead in the stretch itself, with the clip selected, so its box shows on the
   preview and can be corrected there. Frames the blur never analysed (shown since by
   a transition set or made longer beside the clip, or the clip made longer) are a
-  red, lost stretch too: the box stays put there whatever the face does.
+  red, lost stretch too: the box stays put there whatever the face does, so it is
+  drawn dashed with a ⚠ and hides the wider area of a lost frame.
 - **Next moment to check** (in the *Blur* section, and **Shift+B**) puts the playhead
   in the middle of the next stretch and selects the clip.
 - To correct, the person drags the box (or its handles) where the face really is on

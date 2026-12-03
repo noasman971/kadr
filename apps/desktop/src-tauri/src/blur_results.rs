@@ -534,6 +534,24 @@ pub(crate) mod tests {
                 confidence: ConfidenceView::Lost,
             }]
         );
+        // The preview draws the box there as lost, hidden with the wider margin
+        // as the render does; the clip's own last frame, analysed, stays sure
+        // up to its end.
+        let box_at = |milliseconds| {
+            crate::blur_overlay::clip_overlay_at(
+                open_project.project(),
+                first,
+                Timestamp::from_milliseconds(milliseconds),
+            )
+            .unwrap()
+            .unwrap()
+            .blur_boxes[0]
+                .clone()
+        };
+        let held = box_at(2_250);
+        assert_eq!(held.confidence, ConfidenceView::Lost);
+        assert!(held.hidden_area.width > box_at(1_000).hidden_area.width);
+        assert_eq!(box_at(1_990).confidence, ConfidenceView::Confident);
 
         let correction = RegionTrackingRequest::for_correction(
             open_project.project(),

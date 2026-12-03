@@ -572,6 +572,12 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   project, or in the same file opened again, was refused as "still stabilising".
   That analysis could only fail there ("closed or opened again"), so Claude had to
   cancel it first. Only the same clip of the same opening is refused now.
+- Blur frames never analysed, in the picture: the timeline and Claude listed them
+  as lost, but the preview drew the box there solid, as sure as the blur's last
+  analysed frame, and the render (export, preview, Claude's pictures) hid them with
+  the normal margin. They are now drawn dashed with ⚠ and hidden with the wider
+  margin, as every lost frame is. A time inside the last analysed frame is still
+  that frame.
 
 ### Security
 

@@ -374,6 +374,12 @@ session.execute(AddEffect::new(clip_id, EffectKind::TrackedBlur(blur)))?;
   frames the clip shows before the blur's first sample or after its last one (shown
   since the analysis, by a transition set or made longer beside the clip or the
   clip made longer), where the blur holds that sample's region.
+- What a frame shows is `TrackedBlur::region_shown_at` (and `hidden_area_at`), given
+  the video's frame rate: `region_at` on the frames the samples span (the last
+  sample's frame up to its end), and on a frame before the first sample's or after
+  the last one's, the nearest sample's region, **lost**. The preview draws that box
+  dashed with ⚠, and the render (export, preview, Claude's pictures) hides it with
+  the wider margin of lost frames, like a frame the tracker lost.
 - `export_tracking_debug_video` writes the analysed part of the video with the tracked
   box drawn on every frame, blue for the selection, green, amber or red by
   confidence, with its state and PSR. It writes to a temporary file and only

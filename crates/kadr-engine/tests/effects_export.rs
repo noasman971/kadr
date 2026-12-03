@@ -1,4 +1,5 @@
-//! Effects in exports: tracked blurs hide the right area at the right time, colour
+//! Effects in exports: tracked blurs hide the right area at the right time
+//! (with the wider margin of lost frames on frames they never analysed), colour
 //! adjustments and colour LUTs change the colours (in that order), and a blur
 //! without tracked regions or a LUT that cannot be read is reported.
 
@@ -22,6 +23,7 @@ use kadr_core::project::{Project, ProjectSettings};
 use kadr_core::time::{FrameRate, TimeSpan, Timestamp};
 use kadr_core::timeline::TrackKind;
 use kadr_engine::preview::PreviewRenderer;
+use kadr_engine::still_frames::{clip_pictures_at, timeline_pictures_at};
 use kadr_engine::{
     ExportCancellation, ExportReport, ExportRequest, RendererPreference, export_project,
 };
@@ -223,6 +225,69 @@ fn a_tracked_area_is_hidden_where_the_samples_put_it() {
             "{}: bars left of the box",
             report.renderer_description
         );
+    }
+}
+
+/// A white rectangle 40 pixels wide at x = 240, analysed (confidently) on the
+/// video's first second only, with a 100 % margin: hidden 80 pixels wide
+/// (x = 220 to 300) on the frames analysed, 100 (x = 210 to 310) on the others.
+fn white_box_analysed_on_the_first_second() -> EffectKind {
+    let sample_at = |second| RegionSample {
+        region: PixelRegion {
+            left_in_pixels: 240.0,
+            top_in_pixels: 60.0,
+            width_in_pixels: 40.0,
+            height_in_pixels: 120.0,
+        },
+        ..region_sample(second, 240.0)
+    };
+    EffectKind::TrackedBlur(TrackedBlur {
+        style: BlurStyle::SolidFill {
+            color: Color::WHITE,
+        },
+        shape: BlurShape::Rectangle,
+        margin_in_percent: 100.0,
+        edge_softness_in_pixels: 0.0,
+        region_samples: vec![sample_at(0), sample_at(1)],
+    })
+}
+
+#[test]
+fn frames_a_blur_never_analysed_are_hidden_with_the_margin_of_lost_frames() {
+    let directory = tempfile::tempdir().unwrap();
+    let project = project_with_effects(
+        &barcode_video(directory.path()),
+        2,
+        vec![white_box_analysed_on_the_first_second()],
+    );
+    let clip_id = project.timeline().clip_ids()[0];
+    let backend = FfmpegBackend::new().unwrap();
+    // 0.5 s was analysed, and so was 1.02 s, inside the last sample's frame
+    // (30); 1.5 s was not (what a transition set later, or a longer clip, shows).
+    let times = [500, 1_020, 1_500].map(Timestamp::from_milliseconds);
+    // Between the two margins, where the barcode is black on every frame.
+    let is_hidden_by_the_wider_margin_only = |picture: &RgbaImage| {
+        (212..218).all(|x| (70..170).all(|y| picture.get_pixel(x, y).0[0] > 200))
+    };
+    let source_pictures = clip_pictures_at(&project, &backend, clip_id, &times).unwrap();
+    let timeline_pictures =
+        timeline_pictures_at(&project, &backend, RendererPreference::CpuOnly, &times).unwrap();
+    let pictures_seen = [
+        (
+            "Claude's clip pictures",
+            source_pictures
+                .iter()
+                .map(|picture| &picture.picture)
+                .collect::<Vec<_>>(),
+        ),
+        ("the timeline", timeline_pictures.iter().collect()),
+    ];
+    for (where_seen, pictures) in pictures_seen {
+        let hidden: Vec<bool> = pictures
+            .into_iter()
+            .map(is_hidden_by_the_wider_margin_only)
+            .collect();
+        assert_eq!(hidden, [false, false, true], "{where_seen}");
     }
 }
 

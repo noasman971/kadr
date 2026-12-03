@@ -265,7 +265,9 @@ Details: [docs/architecture.md](docs/architecture.md).
   past them (a transition set later beside the clip): those were never analysed.
   Show users and Claude `kadr_engine::tracked_blur_ranges_to_check` (lists them as
   lost), never `TrackedBlur::unsure_ranges` alone, and never treat `region_at`
-  outside the samples as an answer (the correction merge does not).
+  outside the samples as an answer (the correction merge does not). Draw and hide
+  a frame with `TrackedBlur::region_shown_at` / `hidden_area_at` and the video's
+  frame rate: lost outside the samples' frames, as the render does.
 - Tool answers end with a "Meanwhile, in the background" text block when an analysis
   finished; tests that parse a tool's JSON details must not expect it (it is left out
   of `get_blur_status` answers).

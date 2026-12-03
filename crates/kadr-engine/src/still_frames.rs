@@ -211,7 +211,8 @@ pub fn clip_pictures_at(
             (false, Some(source_time)) => source_time,
         };
         let frame = source.frame_at(source_time)?;
-        let hidden_regions = hidden_regions_of(clip, source_time);
+        let hidden_regions =
+            hidden_regions_of(clip, media_asset.description.frame_rate, source_time);
         let picture = if hidden_regions.is_empty() {
             frame.to_rgba().into_owned()
         } else {

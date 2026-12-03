@@ -44,7 +44,7 @@ use kadr_core::ids::ClipId;
 use kadr_core::media_asset::{MediaAssetDescription, MediaKind, PictureSize};
 use kadr_core::project::Project;
 use kadr_core::subtitle::SubtitleStyle;
-use kadr_core::time::{TimeSpan, Timestamp};
+use kadr_core::time::{FrameRate, TimeSpan, Timestamp};
 use kadr_core::timeline::{Track, TrackKind};
 use kadr_media::{MediaBackend, MediaError, VideoFrame, VideoFrameSource};
 use kadr_render::{
@@ -364,7 +364,8 @@ impl FrameComposer {
         let source_correction = stabilization.map_or(SourceCorrection::IDENTITY, |stabilization| {
             stabilization_correction_at(stabilization, source_time, shown_size).source_correction
         });
-        let mut hidden_regions = hidden_regions_of(clip, source_time);
+        let mut hidden_regions =
+            hidden_regions_of(clip, media_asset.description.frame_rate, source_time);
         if hidden_regions.is_empty() {
             return Ok(Some(SourcePicture {
                 picture,
@@ -588,22 +589,26 @@ fn enabled_color_adjustments(clip: &Clip) -> Vec<ColorAdjustment> {
         .collect()
 }
 
-/// The areas the clip's enabled tracked blurs hide at `source_time`.
-pub(crate) fn hidden_regions_of(clip: &Clip, source_time: Timestamp) -> Vec<HiddenRegion> {
+/// The areas the clip's enabled tracked blurs hide on the frame of its video
+/// (at `frame_rate`, when known) that shows `source_time`. Frames a blur never
+/// analysed get the wider margin of lost frames (`TrackedBlur::hidden_area_at`).
+pub(crate) fn hidden_regions_of(
+    clip: &Clip,
+    frame_rate: Option<FrameRate>,
+    source_time: Timestamp,
+) -> Vec<HiddenRegion> {
     clip.effects
         .iter()
         .filter(|effect| effect.is_enabled)
         .filter_map(|effect| match &effect.kind {
-            EffectKind::TrackedBlur(tracked_blur) => {
-                tracked_blur
-                    .hidden_area_at(source_time)
-                    .map(|area| HiddenRegion {
-                        area,
-                        style: tracked_blur.style,
-                        shape: tracked_blur.shape,
-                        edge_softness_in_pixels: tracked_blur.edge_softness_in_pixels,
-                    })
-            }
+            EffectKind::TrackedBlur(tracked_blur) => tracked_blur
+                .hidden_area_at(source_time, frame_rate)
+                .map(|area| HiddenRegion {
+                    area,
+                    style: tracked_blur.style,
+                    shape: tracked_blur.shape,
+                    edge_softness_in_pixels: tracked_blur.edge_softness_in_pixels,
+                }),
             EffectKind::ColorAdjustment(_)
             | EffectKind::ColorLut(_)
             | EffectKind::Stabilization(_) => None,

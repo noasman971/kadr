@@ -541,8 +541,10 @@ sequenceDiagram
   `removeBlur`, `editing/blur_settings.rs`); they never touch the samples.
 - The preview draws the boxes of the selected clip's blurs at the playhead, when not
   playing (they would lag behind the picture): solid when the tracker was sure,
-  dashed and marked ⚠ when not. Boxes follow clip transforms, not the motion of
-  phase 8's transitions.
+  dashed and marked ⚠ when not, and on a frame the blur never analysed
+  (`TrackedBlur::region_shown_at`, with the video's frame rate: lost there, as the
+  render hides it). Boxes follow clip transforms, not the motion of phase 8's
+  transitions.
 
 ### Checking and correcting
 
