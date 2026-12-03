@@ -976,8 +976,13 @@ mod tests {
             fixture
         }
 
+        /// `file_name` in the test's folder, written as the tools resolve it:
+        /// the temporary folder can be a link (macOS) or a short name
+        /// (Windows), and the tools name projects by their canonical path.
         fn path_in_folder(&self, file_name: &str) -> PathBuf {
-            self.folder.path().join(file_name)
+            dunce::canonicalize(self.folder.path())
+                .unwrap()
+                .join(file_name)
         }
 
         /// Runs a tool that must succeed.
