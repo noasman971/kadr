@@ -18,7 +18,7 @@ const SOURCE_FILES = import.meta.glob<string>(["/src/**/*.{ts,svelte,css,html}"]
  * replacement character too: bytes that were not UTF-8 at all.
  */
 const MOJIBAKE =
-  /[ÂÃâ][\u0080-¿ŒœŠšŸŽžƒˆ˜–—‘-‚“-„†-•…‰‹›€™]|�/u;
+  /[ÂÃâ][\u0080-¿ŒœŠšŸŽžƒˆ˜–—‘-‚“-„†-•…‰‹›€™]|\uFFFD/u;
 
 /** The lines of `text` with mojibake, as `line number: line`. */
 function linesWithMojibake(text: string): string[] {
@@ -41,10 +41,10 @@ describe("source files", () => {
 
   it("recognise mojibake, but not accented French", () => {
     // "2×", "été", "déjà" and "a — b", each mis-encoded once.
-    expect(linesWithMojibake("2Ã—")).toHaveLength(1);
-    expect(linesWithMojibake("Ã©tÃ©")).toHaveLength(1);
-    expect(linesWithMojibake("dÃ©jÃ ")).toHaveLength(1);
-    expect(linesWithMojibake("a â€” b")).toHaveLength(1);
+    expect(linesWithMojibake("2\u00C3\u2014")).toHaveLength(1);
+    expect(linesWithMojibake("\u00C3\u00A9t\u00C3\u00A9")).toHaveLength(1);
+    expect(linesWithMojibake("d\u00C3\u00A9j\u00C3\u00A0")).toHaveLength(1);
+    expect(linesWithMojibake("a \u00E2\u20AC\u201D b")).toHaveLength(1);
     expect(linesWithMojibake("2× · « Déjà vu » — l’été, à côté, bâton, À, Ça, …")).toEqual([]);
   });
 });
