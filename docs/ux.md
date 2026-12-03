@@ -353,8 +353,9 @@ shakes, without choosing anything technical.
    motion… 42 % · about 8 s left"* with **Stop**. Editing goes on meanwhile, and the
    progress stays when another clip is selected. One clip is analysed at a time (a
    blur can be followed at the same time). A clip cut or trimmed meanwhile gets
-   nothing (*"…nothing was added, or the pieces cut from it would stay shaky.
-   Stabilise each piece again."*); a transition changed beside it does not matter.
+   nothing, a trim included, as it cannot be told from a cut (*"…so nothing was
+   added: the pieces cut from it would stay shaky, and a trim cannot be told from a
+   cut. Stabilise the clip again, and each piece cut from it."*); a transition changed beside it does not matter.
    Going home or opening another project stops the analysis.
 3. When it ends, the clip is steadied in the preview at once, as one undo step, and a
    notification says *"Clip stabilised · enlarged by 6 %"* with **Undo**, which

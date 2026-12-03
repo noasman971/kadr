@@ -586,9 +586,11 @@ The flow is in [ux.md](ux.md#steadying-a-shaky-clip-phase-8d); the algorithm in
   it started, as the blur does); `stabilization_results.rs` then adds the
   stabilisation (undo step `stabilizeClip`) or replaces the clip's existing one
   keeping its smoothing (`analyseStabilizationAgain`), and sends the new view. A
-  clip cut, trimmed or whose video was described again meanwhile (in the app or by
-  Claude) gets nothing (`stabilizationClipChanged`): on the first piece only, the
-  others would stay shaky. Other transitions beside it are accepted, unlike for a
+  clip cut meanwhile (in the app or by Claude) gets nothing
+  (`stabilizationClipChanged`): on the first piece only, the others would stay
+  shaky. A clip only trimmed is refused too, on purpose: `ClipFootage` cannot tell
+  a trim from a cut, and the message says so. So is a clip whose video was
+  described again (the motion was measured in other pixels), with its own details. Other transitions beside it are accepted, unlike for a
   blur: the path is stored by source time and the clip shows the same part of its
   file, so the result is the one a transition changed just after the analysis
   would give. The view's `coversClip` (`kadr_engine::stabilization_covers_clip`)

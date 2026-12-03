@@ -122,7 +122,8 @@ fn add_result_to(
     let footage = footage_of(open_project.project(), clip_id)?;
     match footage.change_since(&analysed.footage) {
         None | Some(FootageChange::TransitionsChanged) => {}
-        Some(change) => return Err(clip_changed(clip_id, change)),
+        Some(FootageChange::CutOrTrimmed) => return Err(clip_cut_or_trimmed(clip_id)),
+        Some(FootageChange::VideoDescribedAgain) => return Err(video_described_again(clip_id)),
     }
     add_analysis_to_project(open_project, clip_id, report)
 }
@@ -134,17 +135,26 @@ fn project_closed() -> CommandError {
     )
 }
 
-fn clip_changed(clip_id: ClipId, change: FootageChange) -> CommandError {
-    let what = match change {
-        FootageChange::CutOrTrimmed => "was cut or trimmed",
-        FootageChange::TransitionsChanged => "got other transitions beside it",
-        FootageChange::VideoDescribedAgain => "had its video described again",
-    };
+/// A clip cut (or trimmed: `ClipFootage` cannot tell a trim from a cut) while
+/// it was analysed.
+fn clip_cut_or_trimmed(clip_id: ClipId) -> CommandError {
     CommandError::new(
         ErrorCode::StabilizationClipChanged,
         format!(
-            "clip {clip_id} {what} while it was analysed, so the stabilisation was not added: \
-             the pieces cut from it would stay shaky"
+            "clip {clip_id} was cut or trimmed while it was analysed, so the stabilisation was \
+             not added: the pieces cut from it would stay shaky, and a trim is refused too, as \
+             it cannot be told from a cut"
+        ),
+    )
+}
+
+/// A clip whose video was described again while it was analysed.
+fn video_described_again(clip_id: ClipId) -> CommandError {
+    CommandError::new(
+        ErrorCode::StabilizationClipChanged,
+        format!(
+            "the video of clip {clip_id} was described again while it was analysed, so the \
+             stabilisation was not added: the camera's motion was measured in other pixels"
         ),
     )
 }
@@ -216,6 +226,33 @@ mod tests {
     }
 
     #[test]
+    fn a_clip_only_trimmed_during_the_analysis_is_refused_too_and_says_why() {
+        let folder = tempfile::tempdir().unwrap();
+        let (mut open_project, clip_id) = project_with_a_video(folder.path());
+        let analysed = analysed_now(&open_project, clip_id);
+
+        // Its end trimmed to 3 s: no piece, but a trim cannot be told from a
+        // cut (`ClipFootage`), so it is refused on purpose, and says so.
+        edit(
+            &mut open_project,
+            &EditRequest::TrimClip {
+                clip_id,
+                edge: TrimEdge::End,
+                time_ticks: Timestamp::from_whole_seconds(3).ticks(),
+            },
+        );
+        let error = add_result_to(&mut open_project, &analysed, &shaky_report(120)).unwrap_err();
+        assert_eq!(error.code, ErrorCode::StabilizationClipChanged);
+        assert!(
+            error
+                .to_string()
+                .contains("a trim is refused too, as it cannot be told from a cut"),
+            "{error}"
+        );
+        assert!(!is_stabilized(&open_project));
+    }
+
+    #[test]
     fn a_video_described_again_during_the_analysis_gets_no_stabilisation() {
         let folder = tempfile::tempdir().unwrap();
         let (mut open_project, clip_id) = project_with_a_video(folder.path());
@@ -229,6 +266,8 @@ mod tests {
         let error = add_result_to(&mut open_project, &analysed, &shaky_report(120)).unwrap_err();
         assert_eq!(error.code, ErrorCode::StabilizationClipChanged);
         assert!(error.to_string().contains("described again"), "{error}");
+        // Nothing was cut: no piece would stay shaky.
+        assert!(!error.to_string().contains("piece"), "{error}");
         assert!(!is_stabilized(&open_project));
     }
 

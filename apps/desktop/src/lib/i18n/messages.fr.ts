@@ -607,7 +607,7 @@ export const frenchMessages: Messages = {
   "error.stabilizationAlreadyRunning": "Un autre clip est en cours d'analyse. Attendez la fin, ou arrêtez-la.",
   "error.stabilizationFailed": "Le mouvement de la caméra n'a pas pu être mesuré jusqu'au bout. Rien n'a été modifié.",
   "error.stabilizationProjectClosed": "Le projet a été fermé avant la fin de l'analyse : rien n'a été ajouté.",
-  "error.stabilizationClipChanged": "Le clip a été coupé ou raccourci pendant l'analyse : rien n'a été ajouté, sinon les morceaux coupés resteraient tremblants. Stabilisez de nouveau chaque morceau.",
+  "error.stabilizationClipChanged": "Le clip a été coupé, raccourci ou allongé pendant l'analyse, donc rien n'a été ajouté : les morceaux coupés resteraient tremblants, et un clip raccourci ou allongé ne se distingue pas d'un clip coupé. Stabilisez de nouveau le clip, et chaque morceau coupé.",
   "error.claudeFolderUnusable": "Ce n'est pas un dossier que Kadr peut utiliser.",
   "error.claudeSettingsNotSaved": "Les dossiers n'ont pas pu être enregistrés. Vérifiez que le disque n'est pas plein.",
   "error.kadrMcpMissing": "kadr-mcp est introuvable à côté de l'app Kadr : Claude Desktop n'a pas pu être connecté.",

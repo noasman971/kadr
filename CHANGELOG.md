@@ -486,11 +486,13 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   its progress with *Stop*, the other clips' *Stabilise* stayed disabled, and its end
   showed an error over that project. The analysis now stops, like the blur's, and is
   forgotten.
-- Stabilisation in the app: an analysis that ended after its clip was split, trimmed
-  or had its silences removed (in the app or by Claude) steadied the first piece
-  only, while the notice said the clip was stabilised. The result is now refused
-  with a message asking to stabilise each piece again, as the blur tool does. A
-  transition changed beside the clip meanwhile still lets it through.
+- Stabilisation in the app: an analysis that ended after its clip was split or had
+  its silences removed (in the app or by Claude) steadied the first piece only,
+  while the notice said the clip was stabilised. The result is now refused with a
+  message asking to stabilise the clip and each piece again, as the blur tool does.
+  A clip only trimmed meanwhile is refused too, as a trim cannot be told from a cut,
+  and the message says so. A transition changed beside the clip meanwhile still
+  lets it through.
 - Desktop inspector, *Transitions* and *Stabilise* sections: a transition duration or
   a smoothing being typed when Claude opened another project was sent to that
   project's clip of the same id (a fade-in appeared there, or its smoothing
