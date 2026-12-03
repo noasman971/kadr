@@ -616,6 +616,7 @@ export type ErrorCode =
   | "stabilizationAlreadyRunning"
   | "stabilizationFailed"
   | "stabilizationProjectClosed"
+  | "stabilizationClipChanged"
   | "claudeFolderUnusable"
   | "claudeSettingsNotSaved"
   | "kadrMcpMissing"

@@ -348,7 +348,10 @@ shakes, without choosing anything technical.
 2. The camera's motion is measured in the background: *"Measuring the camera's
    motion… 42 % · about 8 s left"* with **Stop**. Editing goes on meanwhile, and the
    progress stays when another clip is selected. One clip is analysed at a time (a
-   blur can be followed at the same time).
+   blur can be followed at the same time). A clip cut or trimmed meanwhile gets
+   nothing (*"…nothing was added, or the pieces cut from it would stay shaky.
+   Stabilise each piece again."*); a transition changed beside it does not matter.
+   Going home or opening another project stops the analysis.
 3. When it ends, the clip is steadied in the preview at once, as one undo step, and a
    notification says *"Clip stabilised · enlarged by 6 %"* with **Undo**. The picture
    is enlarged just enough to hide the moving edges.

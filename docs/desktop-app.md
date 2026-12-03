@@ -538,10 +538,18 @@ The flow is in [ux.md](ux.md#steadying-a-shaky-clip-phase-8d); the algorithm in
 - **The analysis** (`stabilization_job.rs`) has its own slot, next to the blur's:
   `start_clip_stabilization(clip, channel)` measures the clip's source range plus a
   second on each side (`StabilizationRequest::for_clip`) on its own thread, sending
-  progress at most every 150 ms. When it ends, `stabilization_results.rs` locks the
-  open project, checks it is still the same opening, adds the stabilisation (undo
-  step `stabilizeClip`) or replaces the clip's existing one keeping its smoothing
-  (`analyseStabilizationAgain`), and sends the new view.
+  progress at most every 150 ms. When it ends, `stabilization_commands.rs` locks the
+  open project and checks it is still the same opening and that the clip still
+  shows the same part of the same video (`kadr_engine::ClipFootage`, recorded when
+  it started, as the blur does); `stabilization_results.rs` then adds the
+  stabilisation (undo step `stabilizeClip`) or replaces the clip's existing one
+  keeping its smoothing (`analyseStabilizationAgain`), and sends the new view. A
+  clip cut, trimmed or whose video was described again meanwhile (in the app or by
+  Claude) gets nothing (`stabilizationClipChanged`): on the first piece only, the
+  others would stay shaky. Other transitions beside it are accepted, unlike for a
+  blur: the path is stored by source time and the clip shows the same part of its
+  file, so the result is the one a transition changed just after the analysis
+  would give.
   `cancel_clip_stabilization` stops it; nothing is added. Closing the project or
   opening another (by the user or by Claude) stops it too, with the blur's
   (`AppState::stop_analyses_of_open_project`); the front-end store then forgets its

@@ -84,8 +84,9 @@ pub fn stabilization_of(clip: &Clip) -> Option<(EffectId, &Stabilization)> {
     })
 }
 
+/// Helpers shared with the stabilisation commands' tests.
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::path::PathBuf;
 
     use kadr_core::effect::CameraPathSample;
@@ -105,7 +106,7 @@ mod tests {
         height_in_pixels: 1080,
     };
 
-    fn project_with_a_video(folder: &std::path::Path) -> (OpenProject, ClipId) {
+    pub(crate) fn project_with_a_video(folder: &std::path::Path) -> (OpenProject, ClipId) {
         let mut open_project = OpenProject::create(
             folder.join("Steady.kadr"),
             ProjectSettings::landscape_1080p(),
@@ -140,7 +141,7 @@ mod tests {
 
     /// An analysis of the first `frame_count` frames of the file: a shaking
     /// camera, its motion lost at frame 60.
-    fn shaky_report(frame_count: u64) -> CameraPathReport {
+    pub(crate) fn shaky_report(frame_count: u64) -> CameraPathReport {
         let camera_path: Vec<CameraPathSample> = (0..frame_count)
             .map(|frame_index| {
                 let frame = frame_index as f32;

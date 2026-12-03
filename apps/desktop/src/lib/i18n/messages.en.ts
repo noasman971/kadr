@@ -577,6 +577,7 @@ export const englishMessages = {
   "error.stabilizationAlreadyRunning": "Another clip is being analysed. Wait for it to end, or stop it.",
   "error.stabilizationFailed": "The camera's motion could not be measured to the end. Nothing was changed.",
   "error.stabilizationProjectClosed": "The project was closed before the end of the analysis: nothing was added.",
+  "error.stabilizationClipChanged": "The clip was cut or trimmed during the analysis: nothing was added, or the pieces cut from it would stay shaky. Stabilise each piece again.",
   "error.claudeFolderUnusable": "This is not a folder Kadr can use.",
   "error.claudeSettingsNotSaved": "The folders could not be saved. Check that the disk is not full.",
   "error.kadrMcpMissing": "kadr-mcp is missing next to the Kadr app, so Claude Desktop could not be connected.",

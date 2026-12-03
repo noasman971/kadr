@@ -76,6 +76,9 @@ pub enum ErrorCode {
     StabilizationFailed,
     /// The project was closed while the camera's motion was being measured.
     StabilizationProjectClosed,
+    /// The clip was cut or trimmed, or its video described again, while the
+    /// camera's motion was being measured: nothing was added.
+    StabilizationClipChanged,
     /// A folder chosen for Claude is not a folder.
     ClaudeFolderUnusable,
     /// The folders allowed to Claude could not be saved.

@@ -5,12 +5,17 @@
 use std::sync::Arc;
 
 use kadr_core::ids::ClipId;
-use kadr_engine::{CameraPathReport, StabilizationRequest};
+use kadr_core::project::Project;
+use kadr_engine::{
+    CameraPathReport, ClipFootage, FootageChange, RegionTrackingError, StabilizationError,
+    StabilizationRequest,
+};
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, State};
 
 use crate::app_state::AppState;
 use crate::command_error::{CommandError, CommandResult, ErrorCode};
+use crate::open_project::OpenProject;
 use crate::stabilization_job::StabilizationEvent;
 use crate::stabilization_results::add_analysis_to_project;
 
@@ -28,6 +33,11 @@ pub async fn start_clip_stabilization(
     let (project, project_identity) = state
         .with_open_project(|open_project| Ok((open_project.snapshot(), open_project.identity())))?;
     let request = StabilizationRequest::for_clip(&project, clip_id)?;
+    let analysed = AnalysedClip {
+        project_identity,
+        clip_id,
+        footage: footage_of(&project, clip_id)?,
+    };
     let backend = Arc::clone(&state.backend);
     state.stabilization.start(
         backend,
@@ -37,7 +47,7 @@ pub async fn start_clip_stabilization(
             let _ = on_event.send(event);
         },
         move |report| {
-            add_result(&app.state::<AppState>(), project_identity, clip_id, &report)
+            add_result(&app.state::<AppState>(), &analysed, &report)
                 .unwrap_or_else(StabilizationEvent::failed)
         },
     )
@@ -50,24 +60,67 @@ pub async fn cancel_clip_stabilization(state: State<'_, AppState>) -> CommandRes
     Ok(())
 }
 
+/// The clip an analysis started on, as it was then.
+struct AnalysedClip {
+    /// The opening of its project ([`OpenProject::identity`]).
+    project_identity: u64,
+    clip_id: ClipId,
+    /// What the clip showed of its video.
+    footage: ClipFootage,
+}
+
+/// What clip `clip_id` of `project` shows of its video, refused with the
+/// stabilisation's errors: it accepts the clips [`StabilizationRequest::for_clip`]
+/// accepts (a video with a frame rate, on a video track).
+fn footage_of(project: &Project, clip_id: ClipId) -> CommandResult<ClipFootage> {
+    ClipFootage::of_clip(project, clip_id).map_err(|error| match error {
+        RegionTrackingError::Edit(edit_error) => CommandError::from(edit_error),
+        _ => CommandError::from(StabilizationError::NotAVideoClip { clip_id }),
+    })
+}
+
 /// Adds the analysis to the project, if it is still the one it started on.
 fn add_result(
     state: &AppState,
-    project_identity: u64,
-    clip_id: ClipId,
+    analysed: &AnalysedClip,
     report: &CameraPathReport,
 ) -> CommandResult<StabilizationEvent> {
     state
-        .with_open_project(|open_project| {
-            if open_project.identity() != project_identity {
-                return Err(project_closed());
-            }
-            add_analysis_to_project(open_project, clip_id, report)
-        })
+        .with_open_project(|open_project| add_result_to(open_project, analysed, report))
         .map_err(|error| match error.code {
             ErrorCode::NoProjectOpen => project_closed(),
             _ => error,
         })
+}
+
+/// Adds the analysis to `open_project`, if it is the project the analysis
+/// started on and the clip still shows the same part of the same video: a clip
+/// cut in two meanwhile (in the app or by Claude) would get the stabilisation
+/// on its first piece only, and the others, cut before it existed, would stay
+/// shaky without a word.
+///
+/// Other transitions beside the clip are accepted, unlike for a blur. The
+/// camera's path is stored by source time and stays right wherever it was
+/// measured, and the clip itself shows the same part of its file, so the result
+/// is the one a transition changed just after the analysis would give, which
+/// needs no new analysis either (decision record 0053, whose margin is there
+/// for transitions). A blur is refused there because a face drawn unblurred
+/// under the new transition would not be reported anywhere.
+fn add_result_to(
+    open_project: &mut OpenProject,
+    analysed: &AnalysedClip,
+    report: &CameraPathReport,
+) -> CommandResult<StabilizationEvent> {
+    if open_project.identity() != analysed.project_identity {
+        return Err(project_closed());
+    }
+    let clip_id = analysed.clip_id;
+    let footage = footage_of(open_project.project(), clip_id)?;
+    match footage.change_since(&analysed.footage) {
+        None | Some(FootageChange::TransitionsChanged) => {}
+        Some(change) => return Err(clip_changed(clip_id, change)),
+    }
+    add_analysis_to_project(open_project, clip_id, report)
 }
 
 fn project_closed() -> CommandError {
@@ -75,4 +128,145 @@ fn project_closed() -> CommandError {
         ErrorCode::StabilizationProjectClosed,
         "the project was closed before the camera's motion was measured to the end",
     )
+}
+
+fn clip_changed(clip_id: ClipId, change: FootageChange) -> CommandError {
+    let what = match change {
+        FootageChange::CutOrTrimmed => "was cut or trimmed",
+        FootageChange::TransitionsChanged => "got other transitions beside it",
+        FootageChange::VideoDescribedAgain => "had its video described again",
+    };
+    CommandError::new(
+        ErrorCode::StabilizationClipChanged,
+        format!(
+            "clip {clip_id} {what} while it was analysed, so the stabilisation was not added: \
+             the pieces cut from it would stay shaky"
+        ),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use kadr_core::media_asset::PictureSize;
+    use kadr_core::time::Timestamp;
+
+    use super::*;
+    use crate::editing::{
+        EdgeChoice, EditRequest, TransitionChanges, TrimEdge, apply_edit_request,
+    };
+    use crate::stabilization_results::tests::{project_with_a_video, shaky_report};
+
+    fn is_stabilized(open_project: &OpenProject) -> bool {
+        open_project
+            .project()
+            .timeline()
+            .all_clips()
+            .any(|(_, clip)| !clip.effects.is_empty())
+    }
+
+    /// Clip `clip_id` as an analysis starting now records it.
+    fn analysed_now(open_project: &OpenProject, clip_id: ClipId) -> AnalysedClip {
+        AnalysedClip {
+            project_identity: open_project.identity(),
+            clip_id,
+            footage: footage_of(open_project.project(), clip_id).unwrap(),
+        }
+    }
+
+    fn edit(open_project: &mut OpenProject, request: &EditRequest) -> Vec<ClipId> {
+        open_project
+            .edit(|session, adopts| apply_edit_request(session, adopts, request))
+            .unwrap()
+            .created_clip_ids
+    }
+
+    #[test]
+    fn a_clip_cut_during_the_analysis_gets_no_stabilisation() {
+        let folder = tempfile::tempdir().unwrap();
+        let (mut open_project, clip_id) = project_with_a_video(folder.path());
+        let analysed = analysed_now(&open_project, clip_id);
+        let report = shaky_report(120);
+
+        // Cut in two at 2 s while the analysis ran: the second piece, cut
+        // before the stabilisation existed, would stay shaky.
+        edit(
+            &mut open_project,
+            &EditRequest::SplitClips {
+                clip_ids: vec![clip_id],
+                time_ticks: Timestamp::from_whole_seconds(2).ticks(),
+            },
+        );
+        let error = add_result_to(&mut open_project, &analysed, &report).unwrap_err();
+        assert_eq!(error.code, ErrorCode::StabilizationClipChanged);
+        assert!(error.to_string().contains("was cut or trimmed"), "{error}");
+        assert!(!is_stabilized(&open_project));
+
+        // The cut undone, the clip shows what was analysed again.
+        open_project.undo().unwrap();
+        let StabilizationEvent::Finished { .. } =
+            add_result_to(&mut open_project, &analysed, &report).unwrap()
+        else {
+            panic!("expected a finished event");
+        };
+        assert!(is_stabilized(&open_project));
+    }
+
+    #[test]
+    fn a_video_described_again_during_the_analysis_gets_no_stabilisation() {
+        let folder = tempfile::tempdir().unwrap();
+        let (mut open_project, clip_id) = project_with_a_video(folder.path());
+        // Analysed while the video was described lying (a phone video before
+        // its rotation was applied): the measured shifts are in other pixels.
+        let mut analysed = analysed_now(&open_project, clip_id);
+        analysed.footage.picture_size = PictureSize {
+            width_in_pixels: 1080,
+            height_in_pixels: 1920,
+        };
+        let error = add_result_to(&mut open_project, &analysed, &shaky_report(120)).unwrap_err();
+        assert_eq!(error.code, ErrorCode::StabilizationClipChanged);
+        assert!(error.to_string().contains("described again"), "{error}");
+        assert!(!is_stabilized(&open_project));
+    }
+
+    #[test]
+    fn a_clip_given_another_transition_during_the_analysis_is_stabilised() {
+        let folder = tempfile::tempdir().unwrap();
+        let (mut open_project, first) = project_with_a_video(folder.path());
+        // The first clip shows 0 to 3 s of the 4 s file; a second clip follows it.
+        edit(
+            &mut open_project,
+            &EditRequest::TrimClip {
+                clip_id: first,
+                edge: TrimEdge::End,
+                time_ticks: Timestamp::from_whole_seconds(3).ticks(),
+            },
+        );
+        let media_id = open_project.project().media_assets()[0].id;
+        let second = edit(&mut open_project, &EditRequest::AddMediaAtEnd { media_id })[0];
+        let analysed = analysed_now(&open_project, first);
+
+        // A fade at the cut while the analysis ran: the first clip is drawn
+        // past its cut under it, and shows more of its file.
+        edit(
+            &mut open_project,
+            &EditRequest::SetEdgeTransition {
+                clip_id: second,
+                edge: EdgeChoice::Start,
+                changes: TransitionChanges::default(),
+            },
+        );
+        let footage = footage_of(open_project.project(), first).unwrap();
+        assert_eq!(
+            footage.change_since(&analysed.footage),
+            Some(FootageChange::TransitionsChanged)
+        );
+        let StabilizationEvent::Finished {
+            clip_id: steadied, ..
+        } = add_result_to(&mut open_project, &analysed, &shaky_report(120)).unwrap()
+        else {
+            panic!("expected a finished event");
+        };
+        assert_eq!(steadied, first);
+        assert!(is_stabilized(&open_project));
+    }
 }
