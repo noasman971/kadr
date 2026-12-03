@@ -519,10 +519,12 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
 - Blur (Claude's `blur_region` and the app's blur tool): an analysis was refused
   when the transitions beside its clip changed in any way meanwhile, a transition
   removed or shortened included, although the analysis still covered everything
-  the clip showed. Only a transition that shows more of the clip (added or made
-  longer at its edges, or the clip moved next to one) refuses it now.
-  `blur_region`'s description, which said only cutting the clip mattered, now says
-  so too.
+  the clip showed. Only a change that makes the clip show more of its video under
+  the transitions beside it than was analysed refuses it now: a transition at its
+  edges added or made longer, the clip sped up or moved next to one, or a neighbour
+  shorter than its two transitions drawing the one at this clip longer.
+  `blur_region`'s description, which said only cutting the clip mattered, now lists
+  these changes, and the app's message says the same.
 - Blur under a transition past the end of a file: where the transition of the next
   clip shows a clip past the end of its file, the renderer holds the file's last
   frame (with its blur), but the blur's boxes vanished from the preview, Claude's

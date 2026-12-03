@@ -200,9 +200,11 @@ pub enum FootageChange {
     /// Cut (split, silences removed) or trimmed: the clip shows another part
     /// of its video, and the pieces cut from it show the rest.
     CutOrTrimmed,
-    /// The transitions beside it changed and show moments of its video that
-    /// were not analysed: a transition added or made longer beside it, or the
-    /// clip moved next to one.
+    /// Its handles under the transitions beside it show moments of its video
+    /// that were not analysed: a transition at its edges added or made longer,
+    /// the clip sped up or moved next to one, or a neighbour shorter than its
+    /// two transitions (drawn shortened in proportion) changed so that the one
+    /// at this clip is drawn longer.
     TransitionsChanged,
     /// Its video was described again (another file, size or frame rate).
     VideoDescribedAgain,

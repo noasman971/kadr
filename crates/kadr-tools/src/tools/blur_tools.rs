@@ -85,10 +85,14 @@ convert it to the video's original pixels with the factor get_frame gives. Pass 
 clip_id and time_in_seconds here. A margin is added around it automatically.
 2. The analysis runs in the background: this tool answers at once with a task_id (\"blur-1\"). \
 Call get_blur_status with it every few seconds (a minute of 1080p takes about 10 s). Until it is \
-finished, do not cut or trim this clip (split_clip, remove_silences): pieces cut from a blurred \
-clip keep its blur. Do not add or lengthen a transition at its edges either (add_transition, \
-add_transitions_at_cuts), or move it next to one: more of its video would show under it, not \
-analysed, and the result would be refused. Removing a transition is fine.
+finished, do not cut or trim this clip (split_clip, trim_clip, remove_silences): pieces cut from \
+a blurred clip keep its blur. Nor make it show more of its video under a transition: those frames \
+were not analysed, and the result would be refused. That happens when a transition at its edges \
+is added or made longer (add_transition, add_transitions_at_cuts), when the clip is sped up next \
+to one (set_clip_speed), when a clip with a transition comes next to it (move_clip, remove_clip \
+with close_gap), or when a neighbour shorter than its two transitions changes so that the one at \
+this clip is drawn longer (its other transition removed or shortened, or the neighbour made \
+longer). Removing or shortening a transition at the clip's own edges is fine.
 3. When finished, the blur is in the project (one undo step) and get_blur_status lists the \
 ranges where the tracker was unsure. Look at each with get_frame (clip_id, a time inside it). \
 If the face shows, call blur_region again with effect_id (the blur to correct), a time in that \
@@ -835,8 +839,12 @@ fn add_analysed_blur(
 /// Refuses to add an analysis to a clip that no longer shows what was analysed:
 /// cut or trimmed meanwhile (the pieces cut from it would show the face, and
 /// they hold no blur yet to copy), its video described again, or more of it
-/// shown under a transition. Less of it shown under a transition (one removed
-/// or shortened, the clip moved away from it) is fine: the analysis covers it.
+/// shown under the transitions beside it than was analysed. The rule is on what
+/// shows, not on what changed: a transition at its edges added or made longer,
+/// the clip sped up next to one, or a neighbour shorter than its two
+/// transitions drawing the one at this clip longer all show more of it. A
+/// change that shows no more of it (a transition at its edges removed or
+/// shortened, the clip moved away from one) is fine: the analysis covers it.
 fn ensure_clip_shows_what_was_analysed(
     project: &Project,
     analysed: &AnalysedClip,
@@ -858,9 +866,10 @@ fn ensure_clip_shows_what_was_analysed(
             seconds_of(before.clip_source_end)
         ),
         FootageChange::TransitionsChanged => format!(
-            "the transitions beside clip {clip_id} changed while it was analysed and show more \
-             of its video, not analysed (with them it shows {} s to {} s of its video now, {} s \
-             to {} s when the analysis started)",
+            "the transitions beside clip {clip_id} show more of its video than was analysed \
+             (with them it shows {} s to {} s of its video now, {} s to {} s when the analysis \
+             started): a transition at its edges was added or made longer, the clip sped up, or \
+             a neighbour changed meanwhile",
             seconds_of(footage.shown_source_start),
             seconds_of(footage.shown_source_end),
             seconds_of(before.shown_source_start),
@@ -1272,6 +1281,26 @@ mod tests {
         fixture.call(
             "add_transition",
             json!({ "clip_id": clip_id, "edge": "end", "duration_in_seconds": 2.0 }),
+        );
+
+        let state = fixture.finish_analysis(analysis);
+        let reason = failure_reason(&state);
+        assert!(reason.contains("show more of its video"), "{reason}");
+        assert!(reason.contains("0 s to 6 s"), "{reason}");
+        assert_eq!(fixture.tracked_blur_count(), 0);
+    }
+
+    #[test]
+    fn a_clip_sped_up_next_to_a_transition_meanwhile_is_refused() {
+        let mut fixture = Fixture::new();
+        cut_with_a_fade(&mut fixture);
+        let analysis = fixture.start_analysis();
+        // No transition changed, but at twice the speed the 1 s fade shows 4 to
+        // 6 s of its video: not analysed (blur_region's description says so).
+        let clip_id = fixture.clip_id.raw();
+        fixture.call(
+            "set_clip_speed",
+            json!({ "clip_id": clip_id, "speed": 2.0, "shift_later_clips": true }),
         );
 
         let state = fixture.finish_analysis(analysis);

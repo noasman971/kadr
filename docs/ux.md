@@ -299,8 +299,11 @@ scaling or cropping the clip later keeps the blur on the face.
   project is open;
 - an analysis that fails says why (*"The box has no detail to follow: draw it around
   the whole face, hair included"*), with nothing changed; so does one whose clip was
-  cut, trimmed or given another transition meanwhile (*"…nothing was added, or the
-  face would show in the pieces. Draw the box again on each piece."*).
+  cut or trimmed meanwhile, or now shows more of its video under a transition than
+  was analysed, as when a transition beside it is added or made longer (*"…nothing
+  was added, or the face could show where it was not followed. Draw the box again on
+  the clip, and on each piece cut from it."*). A transition at the clip's own edges
+  removed or shortened is fine: the analysis covers what still shows.
 
 Only one analysis runs at a time; **Blur a region** is disabled meanwhile, its tooltip
 says why.

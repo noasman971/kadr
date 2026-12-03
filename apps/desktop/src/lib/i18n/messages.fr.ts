@@ -602,7 +602,7 @@ export const frenchMessages: Messages = {
   "error.trackingAlreadyRunning": "Une zone est déjà en cours de suivi. Attendez la fin ou arrêtez-la.",
   "error.trackingFailed": "La zone n'a pas pu être suivie jusqu'au bout. Rien n'a changé.",
   "error.trackingProjectClosed": "Le projet a été fermé avant la fin de l'analyse : rien n'a été ajouté.",
-  "error.trackingClipChanged": "Le clip a été coupé, raccourci ou a reçu une autre transition pendant l'analyse : rien n'a été ajouté, sinon le visage serait visible dans les morceaux. Dessinez de nouveau le cadre sur chaque morceau.",
+  "error.trackingClipChanged": "Le clip a été coupé, raccourci ou allongé pendant l'analyse, ou montre maintenant plus de sa vidéo sous une transition que ce qui a été analysé : rien n'a été ajouté, sinon le visage pourrait être visible là où il n'a pas été suivi. Dessinez de nouveau le cadre sur le clip, et sur chaque morceau coupé.",
   "error.stabilizationClipUnsuitable": "Seule une vidéo sur une piste vidéo peut être stabilisée.",
   "error.stabilizationAlreadyRunning": "Un autre clip est en cours d'analyse. Attendez la fin, ou arrêtez-la.",
   "error.stabilizationFailed": "Le mouvement de la caméra n'a pas pu être mesuré jusqu'au bout. Rien n'a été modifié.",

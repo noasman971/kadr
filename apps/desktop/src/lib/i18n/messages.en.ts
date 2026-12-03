@@ -604,7 +604,7 @@ export const englishMessages = {
   "error.trackingAlreadyRunning": "A region is already being followed. Wait for it to end, or stop it.",
   "error.trackingFailed": "The region could not be followed to the end. Nothing was changed.",
   "error.trackingProjectClosed": "The project was closed before the end of the analysis: nothing was added.",
-  "error.trackingClipChanged": "The clip was cut, trimmed or given another transition during the analysis: nothing was added, or the face would show in the pieces. Draw the box again on each piece.",
+  "error.trackingClipChanged": "The clip was cut or trimmed during the analysis, or now shows more of its video under a transition than was analysed: nothing was added, or the face could show where it was not followed. Draw the box again on the clip, and on each piece cut from it.",
   "error.stabilizationClipUnsuitable": "Only a video on a video track can be stabilised.",
   "error.stabilizationAlreadyRunning": "Another clip is being analysed. Wait for it to end, or stop it.",
   "error.stabilizationFailed": "The camera's motion could not be measured to the end. Nothing was changed.",

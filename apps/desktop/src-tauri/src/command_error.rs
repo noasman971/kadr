@@ -75,8 +75,10 @@ pub enum ErrorCode {
     TrackingFailed,
     /// The project was closed while the region was being followed.
     TrackingProjectClosed,
-    /// The clip was cut, trimmed or given other transitions while the region
-    /// was being followed: nothing was added.
+    /// While the region was being followed, the clip was cut or trimmed, its
+    /// video described again, or it came to show more of its video under the
+    /// transitions beside it than was analysed: nothing was added. A
+    /// transition removed or shortened at its edges shows less and is accepted.
     TrackingClipChanged,
     /// The clip cannot be stabilised: not a video on a video track.
     StabilizationClipUnsuitable,
