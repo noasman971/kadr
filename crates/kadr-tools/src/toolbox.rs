@@ -213,6 +213,15 @@ impl KadrToolbox {
         &mut self.services.transcription_tasks
     }
 
+    /// In file mode, the opening of the open project, for tests of what
+    /// background work started on it becomes.
+    #[cfg(test)]
+    pub(crate) fn file_mode_opening_identity(&self) -> Option<u64> {
+        self.file_host
+            .open_project()
+            .map(|project| project.opening_identity())
+    }
+
     /// Stops the blur and stabilisation analyses whose result was not added
     /// to the project yet (still running, or finished and waiting), so that
     /// none is added any more, and names each for Claude (`blur-1 (a new blur

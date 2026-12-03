@@ -228,6 +228,12 @@ Otherwise nothing is added and the user or Claude is told to transcribe again
 (`TimelineChangedWhileTranscribing`): after a ripple delete of the first 20 s,
 every cue would be 20 s late. Volumes, pictures, titles and subtitles do not count.
 
+The cues also go only to the opening of the project that was transcribed
+(`EditableProject::opening_identity` for Claude's `transcribe_speech`, recorded
+when it starts): a project renamed or saved under another name meanwhile keeps
+them, one closed or opened again does not, even when its sound is laid out the
+same (its track ids are another project's).
+
 ### Where to use it
 
 - **The app:** *Automatic subtitles…* in the Text tab. Choose the language, the

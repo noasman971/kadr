@@ -9,8 +9,10 @@
 //! The task works on its own copy of the project, taken when it starts. As with
 //! tracking analyses (`blur_tasks.rs`), its cues are **added to the project by
 //! the toolbox**, at the start of the next tool call or when its host asks;
-//! only if the sound heard is still where it was ([`SoundLayout`]), since the
-//! cues are timeline times.
+//! only to the same opening of the project, recorded when the task starts
+//! (a renamed project, or one saved under another name, keeps the cues; a
+//! project closed or opened again does not), and only if the sound heard is
+//! still where it was ([`SoundLayout`]), since the cues are timeline times.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -95,7 +97,11 @@ pub(crate) struct FinishedTranscription {
     pub(crate) task_number: u64,
     /// For example `"speech-1"`.
     pub(crate) task_id: String,
-    /// The project file the transcription belongs to.
+    /// The opening of the project transcribed
+    /// ([`crate::EditableProject::opening_identity`]): the cues are only added
+    /// to that one.
+    pub(crate) project_opening: u64,
+    /// The project's file when the transcription started, to name it.
     pub(crate) project_file: PathBuf,
     /// Where the cues go.
     pub(crate) destination: TranscriptDestination,
@@ -112,6 +118,8 @@ pub(crate) struct FinishedTranscription {
 pub(crate) struct TranscriptionTaskRequest {
     /// The project as it is now.
     pub(crate) project: Project,
+    /// Its opening ([`crate::EditableProject::opening_identity`]).
+    pub(crate) project_opening: u64,
     /// Its file.
     pub(crate) project_file: PathBuf,
     /// Where models are kept.
@@ -126,6 +134,7 @@ pub(crate) struct TranscriptionTaskRequest {
 
 #[derive(Debug)]
 struct TranscriptionTask {
+    project_opening: u64,
     project_file: PathBuf,
     model: SpeechModel,
     destination: TranscriptDestination,
@@ -181,6 +190,7 @@ impl TranscriptionTasks {
         let stop_requested = Arc::new(AtomicBool::new(false));
         let started_at = Instant::now();
         let task = TranscriptionTask {
+            project_opening: request.project_opening,
             project_file: request.project_file.clone(),
             model: request.model,
             destination: request.destination.clone(),
@@ -245,6 +255,7 @@ impl TranscriptionTasks {
                 } => Some(FinishedTranscription {
                     task_number: *task_number,
                     task_id: task_identifier(*task_number),
+                    project_opening: task.project_opening,
                     project_file: task.project_file.clone(),
                     destination: task.destination.clone(),
                     sound_layout: Arc::clone(&task.sound_layout),
@@ -326,15 +337,17 @@ impl TranscriptionTasks {
 #[cfg(test)]
 impl TranscriptionTasks {
     /// A transcription that has just finished, as if it had run on a copy of
-    /// `project_file` whose sound was laid out as `sound_layout`. Returns its
-    /// identifier.
+    /// opening `project_opening` of `project_file`, whose sound was laid out as
+    /// `sound_layout`. Returns its identifier.
     pub(crate) fn add_transcribed_for_tests(
         &mut self,
+        project_opening: u64,
         project_file: PathBuf,
         sound_layout: SoundLayout,
         transcript: Transcript,
     ) -> String {
         let task = TranscriptionTask {
+            project_opening,
             project_file,
             model: SpeechModel::Fast,
             destination: TranscriptDestination::NewTrack {

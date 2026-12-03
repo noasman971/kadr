@@ -606,6 +606,11 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   its box held still over those frames, while a stabilisation in the same case was
   reported. The export's warnings, shown by the app and Claude, now name the clip
   and blur and where those frames are on the timeline.
+- Claude's `transcribe_speech`: a transcription was matched to its project by file
+  path. A project renamed or saved under another name meanwhile lost its cues, with
+  a false "was closed" reason, while the same file closed and opened again got them,
+  in place of the cues of a track of that other opening. The cues now go to the
+  same opening of the project, as a blur's and a stabilisation's results do.
 
 ### Security
 
