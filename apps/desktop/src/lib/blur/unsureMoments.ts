@@ -1,7 +1,7 @@
 // The moments to check (docs/ux.md, "Check and correct"): the stretches where a
 // blur's tracker was unsure, across the edit, and the next one to look at.
 
-import type { ClipView, ProjectView, UnsureRangeView } from "../api/types";
+import type { BlurOfClip, ClipView, ProjectView, UnsureRangeView } from "../api/types";
 
 export interface UnsureMoment {
   clipId: number;
@@ -56,6 +56,23 @@ export function unsureRangeDescriptionKey(
     return "blur.rangeNeverAnalysed";
   }
   return range.confidence === "lost" ? "blur.rangeLost" : "blur.rangeUncertain";
+}
+
+/** A blur as a notice names it: its clip's name and its number on the clip. */
+export interface BlurName {
+  clipName: string;
+  /** From 1, as the *Blur* section numbers the clip's blurs. */
+  blurNumber: number;
+}
+
+/** How to name `blurs` in `view`; a blur no longer there is left out. */
+export function namesOfBlurs(view: ProjectView, blurs: BlurOfClip[]): BlurName[] {
+  const clips = view.tracks.flatMap((track) => track.clips);
+  return blurs.flatMap(({ clipId, effectId }) => {
+    const clip = clips.find((candidate) => candidate.id === clipId);
+    const index = clip ? clip.trackedBlurs.findIndex((blur) => blur.effectId === effectId) : -1;
+    return clip && index >= 0 ? [{ clipName: clip.name, blurNumber: index + 1 }] : [];
+  });
 }
 
 /**

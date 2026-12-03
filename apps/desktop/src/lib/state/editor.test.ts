@@ -15,6 +15,7 @@ vi.mock("../api/backend", () => ({ backend }));
 vi.mock("./toasts.svelte", () => ({ toasts }));
 
 const { editor } = await import("./editor.svelte");
+const { translations } = await import("../i18n/i18n.svelte");
 
 /** A promise the test settles by hand, standing for an answer still on its way. */
 function pendingAnswer<Answer>() {
@@ -157,6 +158,36 @@ describe("editor changes", () => {
     backend.applyEdit.mockResolvedValueOnce(answer(viewAt(2, null, OPENING + 1)));
     await editor.edit(NEW_WORDS);
     expect(backend.applyEdit.mock.calls[1]).toEqual([NEW_WORDS, OPENING + 1]);
+  });
+
+  it("names the blurs a transition made show frames they never analysed", async () => {
+    const view = viewAt(2);
+    view.tracks = [
+      { clips: [{ id: 7, name: "interview.mp4", trackedBlurs: [{ effectId: 3 }, { effectId: 4 }] }] },
+    ] as unknown as ProjectView["tracks"];
+    backend.applyEdit.mockResolvedValueOnce({
+      view,
+      outcome: {
+        createdClipIds: [],
+        notices: [{ type: "blurFramesNeverAnalysedShown", blurs: [{ clipId: 7, effectId: 4 }] }],
+      },
+    });
+
+    const language = translations.language;
+    translations.language = "en";
+    try {
+      await editor.edit({ type: "setEdgeTransition", clipId: 7, edge: "end", changes: {} });
+    } finally {
+      translations.language = language;
+    }
+
+    // As the Blur section numbers them, and pointed to the red stretches.
+    expect(toasts.show).toHaveBeenCalledWith(
+      expect.objectContaining({
+        tone: "info",
+        message: expect.stringMatching(/Blur 2 of “interview\.mp4”.*never analysed.*Shift\+B/),
+      }),
+    );
   });
 
   it("finds a clip only in the opening it was asked for", () => {

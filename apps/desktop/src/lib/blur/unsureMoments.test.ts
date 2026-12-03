@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { ClipView, ProjectView, TrackedBlurView } from "../api/types";
 import {
   isInUnsureRangeOf,
+  namesOfBlurs,
   nextUnsureMoment,
   rangeOnClipBox,
   unsureMoments,
@@ -160,5 +161,30 @@ describe("the tooltip of a stretch to check", () => {
     expect(unsureRangeDescriptionKey({ ...range, confidence: "lost", hasFramesNeverAnalysed: true })).toBe(
       "blur.rangeNeverAnalysed",
     );
+  });
+});
+
+describe("the blurs a notice names", () => {
+  const view = project([clip(1, [blur(10, []), blur(11, [])]), clip(2, [blur(20, [])])]);
+
+  it("are named by their clip and numbered as the Blur section numbers them", () => {
+    expect(
+      namesOfBlurs(view, [
+        { clipId: 1, effectId: 11 },
+        { clipId: 2, effectId: 20 },
+      ]),
+    ).toEqual([
+      { clipName: "clip 1", blurNumber: 2 },
+      { clipName: "clip 2", blurNumber: 1 },
+    ]);
+  });
+
+  it("leave out a blur or a clip no longer there", () => {
+    expect(
+      namesOfBlurs(view, [
+        { clipId: 1, effectId: 20 },
+        { clipId: 3, effectId: 30 },
+      ]),
+    ).toEqual([]);
   });
 });

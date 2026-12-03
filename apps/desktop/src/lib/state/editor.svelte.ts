@@ -17,6 +17,7 @@ import type {
   TitleStyle,
   TranscribedSubtitles,
 } from "../api/types";
+import { namesOfBlurs } from "../blur/unsureMoments";
 import { quoted, t, undoStepDisplayName } from "../i18n/i18n.svelte";
 import { snapToFrame, type FrameRate } from "../time/ticks";
 import { describeError } from "./errors";
@@ -172,7 +173,7 @@ class EditorState {
     return this.inOrder(async () => {
       const response = await backend.addTranscribedSubtitles(subtitles);
       this.acceptView(response.view);
-      this.announceNotices(response.outcome.notices);
+      this.announceNotices(response.outcome.notices, response.view);
       return response.outcome.createdClipIds;
     });
   }
@@ -213,7 +214,7 @@ class EditorState {
       try {
         const response = await send();
         this.acceptView(response.view);
-        this.announceNotices(response.outcome.notices);
+        this.announceNotices(response.outcome.notices, response.view);
         return response.outcome.createdClipIds;
       } catch (error) {
         this.showError(error);
@@ -337,7 +338,8 @@ class EditorState {
     toasts.show({ tone: "error", message: described.message, details: described.details });
   }
 
-  private announceNotices(notices: EditNotice[]): void {
+  /** Tells the user what an edit's answer notes; `view` is that answer's project. */
+  private announceNotices(notices: EditNotice[], view: ProjectView): void {
     for (const notice of notices) {
       if (notice.type === "formatAdopted") {
         toasts.show({
@@ -367,6 +369,19 @@ class EditorState {
               : undefined,
           action: { label: t("toast.undo"), run: () => void this.undo() },
         });
+      } else if (notice.type === "blurFramesNeverAnalysedShown") {
+        // Named as the *Blur* section shows them, and pointed to the red
+        // stretches: nothing else says the box now stays put on a face.
+        const names = namesOfBlurs(view, notice.blurs).map(({ clipName, blurNumber }) =>
+          t("toast.blurOfClip", { blur: t("blur.name", { number: blurNumber }), name: quoted(clipName) }),
+        );
+        if (names.length > 0) {
+          toasts.show({
+            tone: "info",
+            message: t("toast.blurFramesNeverAnalysed", { blurs: names.join(", ") }),
+            details: t("toast.blurFramesNeverAnalysedDetails"),
+          });
+        }
       } else if (notice.type === "subtitlesImported") {
         toasts.show({
           tone: "success",

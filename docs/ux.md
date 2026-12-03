@@ -340,6 +340,8 @@ in the export, wherever the box is dashed.
   drawn dashed with a ⚠ and hides the wider area of a lost frame. Its tooltip says
   so (*"…the blur covers frames it never analysed (shown since by a transition or a
   longer clip): its box stays put there"*), not that the tracker lost the region.
+  A transition change that shows more of them says so at once in a notification
+  naming the blurs (see [Notifications](#notifications)).
 - **Next moment to check** (in the *Blur* section, and **Shift+B**) puts the playhead
   in the middle of the next stretch and selects the clip.
 - To correct, the person drags the box (or its handles) where the face really is on
@@ -493,6 +495,10 @@ action), never stacking more than three:
   by the first video, format changed for an export preset;
 - background work finished: export done (with *Show in folder*), a face blurred
   through a clip (with *Undo*, and how many moments to check);
+- a transition change that makes blurred clips show frames their blur never
+  analysed: *"To check: Blur 1 of “interview.mp4” now cover(s) frames never
+  analysed, where the box stays put (red stretches, Shift+B)"*, with the details
+  of how to correct it;
 - errors that are not tied to a dialog (an unreadable imported file).
 
 ## Keyboard shortcuts

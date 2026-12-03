@@ -572,6 +572,9 @@ export const frenchMessages: Messages = {
   "toast.transitionsApplied": "Transition mise à {count} coupe(s)",
   "toast.transitionsAppliedWithHeldFrames": "Transition mise à {count} coupe(s) ; une dernière image reste figée à {heldCount} d'entre elles",
   "toast.transitionsHeldFrames": "À {count} coupe(s), le clip précédent n'a plus d'images : sa dernière image reste figée pendant la transition.",
+  "toast.blurOfClip": "{blur} de {name}",
+  "toast.blurFramesNeverAnalysed": "À vérifier : {blurs} couvre(nt) désormais des images jamais analysées, où le cadre reste immobile (passages rouges, Maj+B)",
+  "toast.blurFramesNeverAnalysedDetails": "Une transition montre un clip au-delà de sa coupe : le flou y couvre des images qu'il n'a jamais analysées, donc son cadre reste où il était quoi que fasse le visage, et cache une zone plus large. Ces passages sont rouges sur le clip dans la timeline, et Maj+B mène à chacun : placez le cadre sur le visage, puis Corriger à partir d'ici.",
   "toast.subtitlesExported": "{count} sous-titres écrits dans {name}",
 
   "error.noProjectOpen": "Aucun projet n'est ouvert.",

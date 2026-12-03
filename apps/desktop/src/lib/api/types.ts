@@ -617,6 +617,12 @@ export interface TextSettings {
 
 export type TitleStyle = "title" | "subtitle" | "bigWord";
 
+/** One tracked blur of a clip, named in a notice. */
+export interface BlurOfClip {
+  clipId: number;
+  effectId: number;
+}
+
 export type EditNotice =
   | {
       type: "formatAdopted";
@@ -629,6 +635,14 @@ export type EditNotice =
       cutCount: number;
       /** Cuts where the clip before holds its last frame (its file ends). */
       heldFrameCutCount: number;
+    }
+  | {
+      /**
+       * A transition change made tracked blurs show frames they never analysed
+       * (`editing/transitions.rs`): their box stays put there, a red stretch to check.
+       */
+      type: "blurFramesNeverAnalysedShown";
+      blurs: BlurOfClip[];
     }
   | {
       type: "subtitlesImported";

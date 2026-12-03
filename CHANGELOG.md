@@ -596,6 +596,11 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   The answer now names each such blur and clip, with where those frames are on the
   timeline, and says to look there with `get_frame` and correct the blur with
   `blur_region`.
+- Desktop app, transitions: a transition set or made longer beside a blurred clip
+  made its blur show frames it never analysed, with only "Transition put at 1
+  cut(s)" to say so, or nothing for a single edge. The red stretch appeared on the
+  clip unannounced. A notification now names each such blur ("Blur 2 of
+  “interview.mp4”") and points to the red stretches and Shift+B.
 
 ### Security
 

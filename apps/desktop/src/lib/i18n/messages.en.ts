@@ -572,6 +572,9 @@ export const englishMessages = {
   "toast.transitionsApplied": "Transition put at {count} cut(s)",
   "toast.transitionsAppliedWithHeldFrames": "Transition put at {count} cut(s); a last frame is held at {heldCount} of them",
   "toast.transitionsHeldFrames": "At {count} cut(s) the clip before has no pictures left: its last frame is held during the transition.",
+  "toast.blurOfClip": "{blur} of {name}",
+  "toast.blurFramesNeverAnalysed": "To check: {blurs} now cover(s) frames never analysed, where the box stays put (red stretches, Shift+B)",
+  "toast.blurFramesNeverAnalysedDetails": "A transition shows a clip past its cut: there, the blur covers frames it never analysed, so its box stays where it last was whatever the face does, and hides a wider area. These stretches are red on the clip in the timeline, and Shift+B goes to each: drag the box onto the face, then Correct from here.",
   "toast.subtitlesExported": "{count} subtitles written to {name}",
 
   "error.noProjectOpen": "No project is open.",

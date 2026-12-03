@@ -434,6 +434,13 @@ pub enum EditNotice {
         /// pictures left past the cut.
         held_frame_cut_count: usize,
     },
+    /// Tracked blurs that a transition change (one set, made longer, or a
+    /// neighbour removed) made show frames they never analysed: their box
+    /// stays put there whatever the face does, a red stretch to check.
+    BlurFramesNeverAnalysedShown {
+        /// The blurs, each with its clip.
+        blurs: Vec<BlurOfClip>,
+    },
     /// An `.srt` file was imported.
     SubtitlesImported {
         /// How many cues it gave.
@@ -448,6 +455,16 @@ pub enum EditNotice {
         /// The language spoken.
         language: String,
     },
+}
+
+/// One tracked blur of a clip, named in a notice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BlurOfClip {
+    /// The clip.
+    pub clip_id: ClipId,
+    /// The blur.
+    pub effect_id: EffectId,
 }
 
 /// What an edit produced, besides the new project.

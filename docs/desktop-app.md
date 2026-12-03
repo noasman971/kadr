@@ -360,6 +360,14 @@ Phase 8i, decision records 0050 and 0058; the model is in
     project.
   - The answer's notice `transitionsApplied` counts the cuts and the cuts with a
     held frame; the toast says both and offers *Undo*.
+- A transition shows the clip touching it past its cut: a blurred clip may then
+  show frames its blur never analysed, where the box stays put. Every transition
+  change (`setEdgeTransition`, `removeEdgeTransition`, `applyTransitionToCuts`,
+  `removeTransitions`) compares `kadr_engine::FramesNeverAnalysedByBlur` before and
+  after, and answers the notice `blurFramesNeverAnalysedShown` with the blurs that
+  show more of them. The toast names each as the *Blur* section does ("Blur 2 of
+  “interview.mp4”", `namesOfBlurs`) and points to the red stretches and Shift+B;
+  Claude's transition tools say the same in their answers.
 - **On the timeline** (`TimelineClip.svelte`), a clip's entry and exit are ramps
   over its edges, as wide as they play (shortened in proportion like the engine,
   `fittedEdgeTicks`). At a cut without a transition, the clip after it shows a
