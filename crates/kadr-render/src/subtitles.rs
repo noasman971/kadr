@@ -25,7 +25,7 @@ use kadr_core::color::Color;
 use kadr_core::media_asset::PictureSize;
 use kadr_core::subtitle::{SubtitleBackdrop, SubtitlePlacement, SubtitleStyle, parse_cue_markup};
 
-use crate::layers::{LayerPlacement, LayerSizing};
+use crate::layers::{LayerPlacement, LayerSizing, SourceCorrection};
 use crate::text::{
     LINE_HEIGHT_RATIO, MARGIN_RATIO, TextRasterizer, blend_glyph_pixel, font_file_family_for,
     measure,
@@ -222,6 +222,7 @@ fn subtitle_placement(
         rotation_in_degrees: 0.0,
         crop: CropInsets::default(),
         opacity: 1.0,
+        source_correction: SourceCorrection::IDENTITY,
     }
 }
 

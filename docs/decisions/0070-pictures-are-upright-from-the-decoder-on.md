@@ -48,15 +48,16 @@ regions mean, and what happens to projects and proxies made before.
 - Proxies are written upright, without a rotation; `PROXY_FORMAT_VERSION` is 2, so
   older ones are remade.
 - **Option 2.2.** `kadr_engine::project_files::open_project_file` corrects media files
-  whose project size is exactly the stored, lying one: their size, and the crops and
-  blur regions of their clips. The file format does not change. Positions, scales and
+  whose project size is exactly the stored, lying one: their size, and the crops,
+  blur regions and stabilisations (camera paths measured on the lying pictures, since
+  phase 8d) of their clips. The file format does not change. Positions, scales and
   rotations are the user's, relative to the canvas, and are kept.
 - Opening a project in file mode only describes files Claude may read. In the app, the
   window's project is corrected with the app's own access, which shows and exports all
   its media anyway.
 - **Pictures always have the shape the project describes.** A file that cannot be read
   at opening (unplugged drive, folder not allowed) keeps its lying size. Everything
-  that uses a project's crops and blurs opens pictures with
+  that uses a project's crops, blurs and stabilisations opens pictures with
   `open_video_source_as_described`, which then gives them lying too, and the composer
   skips its (upright) proxy. Nothing is half turned; the project is corrected the next
   time it is opened with the file. A proxy's size is the file's, not the project's.

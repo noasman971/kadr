@@ -77,7 +77,12 @@ flowchart LR
   - a tracked blur without any region;
   - colour adjustments beyond the four a layer takes;
   - a colour LUT whose file cannot be read (the clip is drawn without its look);
-  - a second LUT on a clip.
+  - a second LUT on a clip;
+  - a stabilised clip with frames outside the analysed part of its file (drawn
+    unsteadied, with the enlargement only), or frames only partly steadied
+    ([stabilization.md](stabilization.md)).
+- A stabilised clip's frames are decoded at the time of its camera path's samples,
+  not at the time the timeline maps to (decision 0053).
 
 ## Encoders
 

@@ -33,7 +33,8 @@ use crate::validation::{ValidationError, validate_project};
 /// | 3 | Colour LUT effects on clips (phase 8c) |
 /// | 4 | Keyframe curves: ease in, ease out and cubic Bézier (phase 8e) |
 /// | 5 | Subtitle tracks, with their style, and subtitle cues (phase 8g) |
-pub const CURRENT_FORMAT_VERSION: u32 = 5;
+/// | 6 | Stabilisation effects on clips (phase 8d) |
+pub const CURRENT_FORMAT_VERSION: u32 = 6;
 
 /// The recommended file extension, without the dot.
 pub const PROJECT_FILE_EXTENSION: &str = "kadr";
@@ -113,6 +114,10 @@ pub const MIGRATIONS: &[Migration] = &[
         from_version: 4,
         upgrade_document: add_subtitle_styles_to_tracks,
     },
+    Migration {
+        from_version: 5,
+        upgrade_document: allow_stabilization,
+    },
 ];
 
 /// Version 1 → 2: every clip gets `entry_transition` and `exit_transition`, and
@@ -173,6 +178,14 @@ fn add_subtitle_styles_to_tracks(document: &mut Value) -> Result<(), String> {
             .ok_or("a track is not an object")?
             .insert("subtitle_style".to_string(), Value::Null);
     }
+    Ok(())
+}
+
+/// Version 5 → 6: a new effect, the stabilisation. A version 5 file has none, so
+/// nothing changes; the version goes up so that an older Kadr opening a file
+/// with a stabilisation says "please update Kadr" instead of "the file is
+/// damaged".
+fn allow_stabilization(_document: &mut Value) -> Result<(), String> {
     Ok(())
 }
 
@@ -266,7 +279,7 @@ mod tests {
     fn an_empty_project_round_trips() {
         let project = Project::new(ProjectSettings::vertical_1080x1920());
         let json_text = save_project_to_json(&project).unwrap();
-        assert!(json_text.contains("\"format_version\": 5"));
+        assert!(json_text.contains("\"format_version\": 6"));
         assert_eq!(load_project_from_json(&json_text).unwrap(), project);
     }
 
@@ -319,7 +332,7 @@ mod tests {
         });
         assert!(!has_a_lut);
         let saved_again = save_project_to_json(&project).unwrap();
-        assert!(saved_again.contains("\"format_version\": 5"));
+        assert!(saved_again.contains("\"format_version\": 6"));
         assert_eq!(load_project_from_json(&saved_again).unwrap(), project);
     }
 
@@ -340,7 +353,7 @@ mod tests {
             .collect();
         assert_eq!(curves, [Interpolation::EaseInOut, Interpolation::EaseInOut]);
         let saved_again = save_project_to_json(&project).unwrap();
-        assert!(saved_again.contains("\"format_version\": 5"));
+        assert!(saved_again.contains("\"format_version\": 6"));
         assert_eq!(load_project_from_json(&saved_again).unwrap(), project);
     }
 
@@ -361,6 +374,28 @@ mod tests {
         assert_eq!(project.timeline().subtitle_tracks().count(), 0);
         let saved_again = save_project_to_json(&project).unwrap();
         assert!(saved_again.contains("\"subtitle_style\": null"));
+        assert_eq!(load_project_from_json(&saved_again).unwrap(), project);
+    }
+
+    /// A version 5 file (phase 8g), kept from the editing scenario's snapshot
+    /// before stabilisation changed the format.
+    const VERSION_5_FILE: &str = include_str!("../tests/fixtures/vertical_interview_format_5.kadr");
+
+    #[test]
+    fn version_5_files_are_upgraded_without_stabilization() {
+        let project = load_project_from_json(VERSION_5_FILE).unwrap();
+        let effect_kinds: Vec<&str> = project
+            .timeline()
+            .all_clips()
+            .flat_map(|(_, clip)| clip.effects.iter())
+            .map(|effect| effect.kind.display_name())
+            .collect();
+        assert_eq!(
+            effect_kinds,
+            ["tracked blur", "colour adjustment", "colour LUT"]
+        );
+        let saved_again = save_project_to_json(&project).unwrap();
+        assert!(saved_again.contains("\"format_version\": 6"));
         assert_eq!(load_project_from_json(&saved_again).unwrap(), project);
     }
 

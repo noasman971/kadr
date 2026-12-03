@@ -7,7 +7,7 @@
 //! projects saved before that rule hold.
 
 use crate::clip::CropInsets;
-use crate::effect::PixelRegion;
+use crate::effect::{CameraPathSample, PixelRegion, Stabilization};
 use crate::media_asset::PictureSize;
 
 /// How to turn a stored picture upright: first exchange its rows and columns if
@@ -88,6 +88,60 @@ impl PictureOrientation {
                 - region.height_in_pixels;
         }
         region
+    }
+
+    /// Whether turning the picture upright also mirrors it: a transposition and
+    /// each flip exchange the picture's sides, so an odd number of them mirrors
+    /// it, and a clockwise turn of the stored picture is counterclockwise on the
+    /// upright one.
+    pub fn mirrors(self) -> bool {
+        self.is_transposed ^ self.is_flipped_horizontally ^ self.is_flipped_vertically
+    }
+
+    /// The same motion of the camera seen on the upright picture: the content's
+    /// shift is turned like the picture (rows and columns exchanged, then each
+    /// flipped axis reversed), its turn is reversed if the picture is mirrored,
+    /// and its size change stays.
+    pub fn upright_camera_sample(self, stored: CameraPathSample) -> CameraPathSample {
+        let (mut shift_x, mut shift_y) = (stored.shift_x_in_pixels, stored.shift_y_in_pixels);
+        if self.is_transposed {
+            std::mem::swap(&mut shift_x, &mut shift_y);
+        }
+        if self.is_flipped_horizontally {
+            shift_x = -shift_x;
+        }
+        if self.is_flipped_vertically {
+            shift_y = -shift_y;
+        }
+        CameraPathSample {
+            shift_x_in_pixels: shift_x,
+            shift_y_in_pixels: shift_y,
+            rotation_in_degrees: if self.mirrors() {
+                -stored.rotation_in_degrees
+            } else {
+                stored.rotation_in_degrees
+            },
+            ..stored
+        }
+    }
+
+    /// A stabilisation measured on the stored pictures, for the upright ones: its
+    /// analysed size and every sample of its camera path turned.
+    ///
+    /// The smoothing and the enlargement stay: the enlargement that hides the
+    /// moving edges of a picture is the same once the picture and its motion are
+    /// turned together.
+    pub fn upright_stabilization(self, stored: &Stabilization) -> Stabilization {
+        Stabilization {
+            smoothing_in_seconds: stored.smoothing_in_seconds,
+            zoom_factor: stored.zoom_factor,
+            analysed_picture_size: self.turned_size(stored.analysed_picture_size),
+            camera_path: stored
+                .camera_path
+                .iter()
+                .map(|&sample| self.upright_camera_sample(sample))
+                .collect(),
+        }
     }
 
     /// The edges of the upright picture that a crop of the stored one removes.
@@ -197,5 +251,88 @@ mod tests {
                 bottom_fraction: 0.1,
             }
         );
+    }
+
+    fn camera_sample(shift: (f32, f32), rotation_in_degrees: f32) -> CameraPathSample {
+        CameraPathSample {
+            source_time: crate::time::Timestamp::from_milliseconds(500),
+            shift_x_in_pixels: shift.0,
+            shift_y_in_pixels: shift.1,
+            rotation_in_degrees,
+            scale_factor: 1.01,
+            motion_was_measured: true,
+        }
+    }
+
+    #[test]
+    fn camera_motions_turn_with_the_picture() {
+        let stored = camera_sample((3.0, 1.0), 0.5);
+        // Turned clockwise, the stored picture's right is the upright one's
+        // bottom, and its bottom is the left. A turn stays a turn.
+        assert_eq!(
+            PictureOrientation::QUARTER_TURN_CLOCKWISE.upright_camera_sample(stored),
+            camera_sample((-1.0, 3.0), 0.5)
+        );
+        assert_eq!(
+            PictureOrientation::QUARTER_TURN_COUNTERCLOCKWISE.upright_camera_sample(stored),
+            camera_sample((1.0, -3.0), 0.5)
+        );
+        assert_eq!(
+            PictureOrientation::HALF_TURN.upright_camera_sample(stored),
+            camera_sample((-3.0, -1.0), 0.5)
+        );
+        assert_eq!(
+            PictureOrientation::UPRIGHT.upright_camera_sample(stored),
+            stored
+        );
+    }
+
+    /// Every orientation, mirrors included: the content's point `u` of the
+    /// path's first frame, at `C + scale · R(rotation) · (u − C) + shift` in a
+    /// later frame, is there on the upright pictures too, with the turned motion.
+    #[test]
+    fn camera_motions_move_the_same_content_on_the_upright_picture() {
+        let stored_size = PictureSize {
+            width_in_pixels: 1920,
+            height_in_pixels: 1080,
+        };
+        let stored = camera_sample((7.0, -4.0), 2.0);
+        let moved = |sample: CameraPathSample, size: PictureSize, (x, y): (f32, f32)| {
+            let (center_x, center_y) = (
+                size.width_in_pixels as f32 / 2.0,
+                size.height_in_pixels as f32 / 2.0,
+            );
+            let (sine, cosine) = sample.rotation_in_degrees.to_radians().sin_cos();
+            let (from_x, from_y) = (x - center_x, y - center_y);
+            (
+                center_x
+                    + sample.scale_factor * (cosine * from_x - sine * from_y)
+                    + sample.shift_x_in_pixels,
+                center_y
+                    + sample.scale_factor * (sine * from_x + cosine * from_y)
+                    + sample.shift_y_in_pixels,
+            )
+        };
+        for bits in 0..8 {
+            let orientation = PictureOrientation {
+                is_transposed: bits & 1 != 0,
+                is_flipped_horizontally: bits & 2 != 0,
+                is_flipped_vertically: bits & 4 != 0,
+            };
+            let upright_size = orientation.turned_size(stored_size);
+            let upright_point = |(x, y): (f32, f32)| {
+                let point = orientation.upright_region(region(x, y, 0.0, 0.0), upright_size);
+                (point.left_in_pixels, point.top_in_pixels)
+            };
+            let upright_sample = orientation.upright_camera_sample(stored);
+            for content_point in [(100.0, 200.0), (1500.0, 900.0), (960.0, 540.0)] {
+                let expected = upright_point(moved(stored, stored_size, content_point));
+                let found = moved(upright_sample, upright_size, upright_point(content_point));
+                assert!(
+                    (expected.0 - found.0).abs() < 1e-2 && (expected.1 - found.1).abs() < 1e-2,
+                    "{orientation:?}: {expected:?} != {found:?}"
+                );
+            }
+        }
     }
 }
