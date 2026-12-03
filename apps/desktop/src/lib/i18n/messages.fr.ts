@@ -515,6 +515,7 @@ export const frenchMessages: Messages = {
   "toast.silencesRemoved": "Silences réduits : {count} · {seconds} s retirées",
   "toast.subtitlesImported": "{count} sous-titres importés",
   "toast.transitionsApplied": "Transition mise à {count} coupe(s)",
+  "toast.transitionsAppliedWithHeldFrames": "Transition mise à {count} coupe(s) ; une dernière image reste figée à {heldCount} d'entre elles",
   "toast.transitionsHeldFrames": "À {count} coupe(s), le clip précédent n'a plus d'images : sa dernière image reste figée pendant la transition.",
   "toast.subtitlesExported": "{count} sous-titres écrits dans {name}",
 

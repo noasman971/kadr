@@ -265,7 +265,15 @@ class EditorState {
       } else if (notice.type === "transitionsApplied") {
         toasts.show({
           tone: "success",
-          message: t("toast.transitionsApplied", { count: notice.cutCount }),
+          // A held frame is a freeze in the video: said in the message, not
+          // only in the tooltip, as nothing else shows it from the project inspector.
+          message:
+            notice.heldFrameCutCount > 0
+              ? t("toast.transitionsAppliedWithHeldFrames", {
+                  count: notice.cutCount,
+                  heldCount: notice.heldFrameCutCount,
+                })
+              : t("toast.transitionsApplied", { count: notice.cutCount }),
           details:
             notice.heldFrameCutCount > 0
               ? t("toast.transitionsHeldFrames", { count: notice.heldFrameCutCount })

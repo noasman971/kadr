@@ -515,6 +515,7 @@ export const englishMessages = {
   "toast.silencesRemoved": "Silences shortened: {count} · {seconds} s removed",
   "toast.subtitlesImported": "{count} subtitles imported",
   "toast.transitionsApplied": "Transition put at {count} cut(s)",
+  "toast.transitionsAppliedWithHeldFrames": "Transition put at {count} cut(s); a last frame is held at {heldCount} of them",
   "toast.transitionsHeldFrames": "At {count} cut(s) the clip before has no pictures left: its last frame is held during the transition.",
   "toast.subtitlesExported": "{count} subtitles written to {name}",
 
