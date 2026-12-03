@@ -3,10 +3,11 @@
 //!
 //! The dialog asks for a transcription of the project as it is; the model is
 //! downloaded first if the user agreed. Only the latest transcription matters:
-//! starting another or stopping (the dialog closed) makes the running one stop.
-//! Nothing changes in the project until the dialog sends the cues back
-//! ([`TranscribedSubtitles`]), and they are added only if the sound heard has
-//! not moved on the timeline meanwhile ([`check_sound_layout`]).
+//! starting another or stopping (the dialog closed, the project closed or
+//! replaced) makes the running one stop. Nothing changes in the project until
+//! the dialog sends the cues back ([`TranscribedSubtitles`]), and they are
+//! added only to the opening transcribed, and only if the sound heard has not
+//! moved on the timeline meanwhile ([`add_transcribed_subtitles_to`]).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -23,7 +24,8 @@ use kadr_media::MediaBackend;
 use serde::{Deserialize, Serialize};
 
 use crate::command_error::{CommandError, CommandResult, ErrorCode};
-use crate::editing::TickRange;
+use crate::editing::{EditOutcome, TickRange, add_transcribed_subtitles};
+use crate::open_project::OpenProject;
 
 /// The transcriptions started, so that a newer one stops an older one.
 #[derive(Debug, Default)]
@@ -159,6 +161,9 @@ pub struct TranscriptView {
     /// Where the sound heard was on the timeline ([`SoundLayout::fingerprint`]):
     /// the cues are added only if it is still there.
     pub sound_layout: String,
+    /// The opening of the project transcribed ([`OpenProject::identity`]): the
+    /// cues are added only to it, not to a project opened since.
+    pub opening_identity: u64,
 }
 
 /// The cues of a transcription, sent back by the dialog to be added.
@@ -175,6 +180,35 @@ pub struct TranscribedSubtitles {
     pub track_id: Option<TrackId>,
     /// [`TranscriptView::sound_layout`], as received.
     pub sound_layout: String,
+    /// [`TranscriptView::opening_identity`], as received.
+    pub opening_identity: u64,
+}
+
+/// Adds the cues of `subtitles` to `open_project`, as one undo step, on a new
+/// subtitle track or in place of a track's cues over the transcribed range.
+///
+/// # Errors
+///
+/// [`ErrorCode::ProjectChanged`] when `open_project` is not the opening that
+/// was transcribed (Claude opened another project, or the same file again,
+/// meanwhile: its track of the same id is another track), checked first;
+/// [`ErrorCode::TimelineChangedWhileTranscribing`] when its sound moved
+/// ([`check_sound_layout`]); or the edit's refusal. Nothing changes then.
+pub fn add_transcribed_subtitles_to(
+    open_project: &mut OpenProject,
+    subtitles: &TranscribedSubtitles,
+) -> CommandResult<EditOutcome> {
+    open_project.check_shown_opening(Some(subtitles.opening_identity))?;
+    check_sound_layout(open_project.project(), &subtitles.sound_layout)?;
+    open_project.edit(|session, _| {
+        add_transcribed_subtitles(
+            session,
+            &subtitles.cues,
+            &subtitles.language,
+            subtitles.range,
+            subtitles.track_id,
+        )
+    })
 }
 
 /// Checks that `project`'s sound is where the transcription heard it.
@@ -194,7 +228,8 @@ pub fn check_sound_layout(project: &Project, sound_layout: &str) -> CommandResul
     }
 }
 
-/// Downloads the model if needed (and allowed), then transcribes `project`.
+/// Downloads the model if needed (and allowed), then transcribes `project`, a
+/// snapshot of opening `opening_identity` (sent back with the cues).
 /// `on_progress` receives what it is doing.
 ///
 /// # Errors
@@ -205,6 +240,7 @@ pub fn check_sound_layout(project: &Project, sound_layout: &str) -> CommandResul
 /// ([`ErrorCode::Superseded`]).
 pub fn transcribe_project(
     project: &Project,
+    opening_identity: u64,
     backend: &dyn MediaBackend,
     settings: &TranscriptionSettings,
     ticket: &TranscriptionTicket,
@@ -284,6 +320,7 @@ pub fn transcribe_project(
         language: transcript.language,
         range: TickRange::from(transcript.range),
         sound_layout: SoundLayout::of(project).fingerprint(),
+        opening_identity,
     })
 }
 
@@ -403,7 +440,8 @@ mod tests {
             range: None,
             allow_model_download: false,
         };
-        let error = transcribe_project(&project, &backend, &settings, &ticket, |_| {}).unwrap_err();
+        let error =
+            transcribe_project(&project, 1, &backend, &settings, &ticket, |_| {}).unwrap_err();
         assert_eq!(error.code, ErrorCode::EditRefused);
         let backwards = TranscriptionSettings {
             model: "fast".to_string(),
@@ -414,7 +452,81 @@ mod tests {
             ..settings
         };
         let error =
-            transcribe_project(&project, &backend, &backwards, &ticket, |_| {}).unwrap_err();
+            transcribe_project(&project, 1, &backend, &backwards, &ticket, |_| {}).unwrap_err();
         assert_eq!(error.code, ErrorCode::EditRefused);
+    }
+
+    /// A project opened in the window, its speech on a track.
+    fn project_with_speech(folder: &std::path::Path) -> OpenProject {
+        use crate::editing::{EditRequest, apply_edit_request, import_media_files};
+
+        let backend = FfmpegBackend::new().unwrap();
+        let speech = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../tests/fixtures/speech/jfk.ogg");
+        let mut open_project = OpenProject::create(
+            folder.join("Interview.kadr"),
+            ProjectSettings::landscape_1080p(),
+            false,
+        )
+        .unwrap();
+        let media_ids = open_project
+            .edit(|session, _| import_media_files(session, vec![backend.probe(&speech).unwrap()]))
+            .unwrap();
+        open_project
+            .edit(|session, adopts| {
+                apply_edit_request(
+                    session,
+                    adopts,
+                    &EditRequest::AddMediaAtEnd {
+                        media_id: media_ids[0],
+                    },
+                )
+            })
+            .unwrap();
+        open_project
+    }
+
+    /// What the dialog sends back after a transcription of `open_project`:
+    /// one cue, on a new track.
+    fn cues_found_in(open_project: &OpenProject) -> TranscribedSubtitles {
+        TranscribedSubtitles {
+            cues: vec![TranscribedCue {
+                start_ticks: Timestamp::from_milliseconds(400).ticks(),
+                end_ticks: Timestamp::from_milliseconds(2_000).ticks(),
+                text: "And so, my fellow Americans".to_string(),
+            }],
+            language: "en".to_string(),
+            range: TickRange {
+                start_ticks: 0,
+                end_ticks: Timestamp::from_whole_seconds(10).ticks(),
+            },
+            track_id: None,
+            sound_layout: SoundLayout::of(open_project.project()).fingerprint(),
+            opening_identity: open_project.identity(),
+        }
+    }
+
+    fn subtitle_track_count(open_project: &OpenProject) -> usize {
+        open_project.project().timeline().subtitle_tracks().count()
+    }
+
+    #[test]
+    fn cues_go_only_to_the_opening_transcribed() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut first = project_with_speech(folder.path());
+        let subtitles = cues_found_in(&first);
+
+        // Claude opens the same file again while it is transcribed: the same
+        // sound, but another opening, whose track of the same id is another.
+        let mut reopened = OpenProject::open(first.file_path().to_path_buf(), &|_| None).unwrap();
+        let error = add_transcribed_subtitles_to(&mut reopened, &subtitles).unwrap_err();
+        assert_eq!(error.code, ErrorCode::ProjectChanged);
+        assert_eq!(subtitle_track_count(&reopened), 0);
+
+        // A rename keeps the opening, and the cues.
+        first.rename("Interview edited").unwrap();
+        let outcome = add_transcribed_subtitles_to(&mut first, &subtitles).unwrap();
+        assert_eq!(outcome.created_clip_ids.len(), 1);
+        assert_eq!(subtitle_track_count(&first), 1);
     }
 }

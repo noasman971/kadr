@@ -137,20 +137,24 @@ export const backend = {
   listSpeechModels: () => invoke<SpeechModelsView>("list_speech_models"),
   /**
    * Transcribes the project as it is now (downloading the model first if
-   * allowed); changes nothing. A newer transcription, or `stopTranscription`,
-   * ends this one with a `superseded` error.
+   * allowed); changes nothing. A newer transcription, `stopTranscription`, or
+   * the project closed or replaced, ends this one with a `superseded` error.
+   * Like `applyEdit`, only in the project of `openingIdentity`
+   * (`projectChanged` otherwise); the transcript names it.
    */
   transcribeSpeech(
     settings: TranscriptionSettings,
+    openingIdentity: number | null,
     onProgress: (progress: TranscriptionProgress) => void,
   ): Promise<Transcript> {
     const channel = new Channel<TranscriptionProgress>();
     channel.onmessage = onProgress;
-    return invoke<Transcript>("transcribe_speech", { settings, onProgress: channel });
+    return invoke<Transcript>("transcribe_speech", { settings, openingIdentity, onProgress: channel });
   },
   stopTranscription: () => invoke<void>("stop_transcription"),
   /**
-   * Adds the cues a transcription found (one undo step); refused with
+   * Adds the cues a transcription found (one undo step), to the opening it
+   * transcribed only (`projectChanged` otherwise); refused with
    * `timelineChangedWhileTranscribing` if the sound heard moved meanwhile.
    */
   addTranscribedSubtitles: (subtitles: TranscribedSubtitles) =>

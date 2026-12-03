@@ -425,7 +425,9 @@ Decision record 0057. *Automatic subtitles…* in the Text tab opens
   sends `allowModelDownload`. The back end otherwise answers `speechModelMissing`.
 - **Running:** `transcribe_speech` runs in `spawn_blocking` on a snapshot of the
   project (`speech_jobs.rs`), changes nothing, and sends its stage and fraction
-  through a `Channel`. *Stop* and closing the dialog call `stop_transcription`; a
+  through a `Channel`. Like an edit, it carries the view's `openingIdentity` and is
+  refused (`projectChanged`) when another project is open, as a request waiting
+  while Claude opened one would be; the transcript names that opening. *Stop* and closing the dialog call `stop_transcription`; a
   newer transcription also ends an older one (`superseded`, ignored). The dialog
   belongs to the project shown: closing the project or opening another (by the user
   or by Claude) stops the transcription with the other analyses
@@ -442,6 +444,10 @@ Decision record 0057. *Automatic subtitles…* in the Text tab opens
   copy's `SoundLayout` (`soundLayout`), sent back with the cues. If clips with
   sound were moved, cut, added or removed since (by Claude, say), the command
   answers `timelineChangedWhileTranscribing` and the dialog asks to start again.
+  It checks the transcript's `openingIdentity` first (`add_transcribed_subtitles_to`):
+  another opening, even of the same file with the same sound, is refused with
+  `projectChanged`, since its track of the same id is another track; a rename keeps
+  the opening.
 - **Errors:** `speechModelNotDownloaded` (network), `transcriptionFailed`, or
   `editRefused` when the timeline has no time to transcribe.
 

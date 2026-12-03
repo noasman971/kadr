@@ -37,15 +37,17 @@ export class TranscriptionRun {
   /**
    * Transcribes the project shown with `settings`, then adds the cues on a new
    * track (`trackId` `null`) or in place of those of `trackId` over the range.
-   * Resolves to `true` once they are added; a failure is shown, a stop or a
-   * newer transcription is not.
+   * Both requests name that project's opening: the back end refuses them
+   * (`projectChanged`) once another project is open, even before the window
+   * hears of it. Resolves to `true` once the cues are added; a failure is
+   * shown, a stop or a newer transcription is not.
    */
   async transcribe(settings: TranscriptionSettings, trackId: number | null): Promise<boolean> {
     const thisRun = ++this.runNumber;
     this.phase = "running";
     this.progress = null;
     try {
-      const transcript = await backend.transcribeSpeech(settings, (update) => {
+      const transcript = await backend.transcribeSpeech(settings, editor.shownOpeningIdentity(), (update) => {
         if (thisRun === this.runNumber) {
           this.progress = update;
         }
@@ -59,6 +61,7 @@ export class TranscriptionRun {
         range: transcript.range,
         trackId,
         soundLayout: transcript.soundLayout,
+        openingIdentity: transcript.openingIdentity,
       });
       if (createdClipIds.length > 0) {
         editor.selectedClipIds = createdClipIds;

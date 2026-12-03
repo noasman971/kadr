@@ -626,6 +626,13 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   id if a track's cues were to be replaced. The transcription now stops with the
   blur and the stabilisation when the project is closed or replaced, and the dialog
   closes.
+- Desktop app, *Automatic subtitles…*: the transcription and the adding of its cues
+  named no project. A start that waited while Claude opened another project
+  transcribed that one, and cues that reached the back end after Claude opened
+  another project (before the window heard of it) went there when its sound was
+  laid out the same. Both now carry the project's opening, like edits, and are
+  refused with "Another project was opened before this change reached it" once
+  another project is open.
 
 ### Security
 

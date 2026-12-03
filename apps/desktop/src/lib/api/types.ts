@@ -558,12 +558,15 @@ export interface Transcript {
   range: TickRange;
   /** Where the sound heard was on the timeline; sent back with the cues. */
   soundLayout: string;
+  /** The opening of the project transcribed; sent back with the cues. */
+  openingIdentity: number;
 }
 
 /**
  * The cues of a transcription to add (`speech_jobs.rs`): on a new subtitle
  * track (`trackId: null`), or replacing those of `trackId` over `range`.
- * Refused if the sound heard moved on the timeline since `soundLayout`.
+ * Refused if another project than `openingIdentity` is open, or if the sound
+ * heard moved on the timeline since `soundLayout`.
  */
 export interface TranscribedSubtitles {
   cues: TranscribedCue[];
@@ -571,6 +574,7 @@ export interface TranscribedSubtitles {
   range: TickRange;
   trackId: number | null;
   soundLayout: string;
+  openingIdentity: number;
 }
 
 /** What the silence dialog looks for (`silence_search.rs`). */

@@ -228,11 +228,12 @@ Otherwise nothing is added and the user or Claude is told to transcribe again
 (`TimelineChangedWhileTranscribing`): after a ripple delete of the first 20 s,
 every cue would be 20 s late. Volumes, pictures, titles and subtitles do not count.
 
-The cues also go only to the opening of the project that was transcribed
-(`EditableProject::opening_identity` for Claude's `transcribe_speech`, recorded
-when it starts): a project renamed or saved under another name meanwhile keeps
-them, one closed or opened again does not, even when its sound is laid out the
-same (its track ids are another project's).
+The cues also go only to the opening of the project that was transcribed,
+recorded when it starts (`EditableProject::opening_identity` for Claude's
+`transcribe_speech`, the view's `openingIdentity` in the app): a project renamed or
+saved under another name meanwhile keeps them, one closed or opened again does not,
+even when its sound is laid out the same (its track ids are another project's).
+The app also stops its transcription when the project is closed or replaced.
 
 ### Where to use it
 

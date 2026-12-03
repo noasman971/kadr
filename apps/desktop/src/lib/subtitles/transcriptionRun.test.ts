@@ -11,7 +11,13 @@ import type {
 
 const backend = vi.hoisted(() => ({
   transcribeSpeech:
-    vi.fn<(settings: TranscriptionSettings, onProgress: (progress: TranscriptionProgress) => void) => Promise<Transcript>>(),
+    vi.fn<
+      (
+        settings: TranscriptionSettings,
+        openingIdentity: number | null,
+        onProgress: (progress: TranscriptionProgress) => void,
+      ) => Promise<Transcript>
+    >(),
   stopTranscription: vi.fn(() => Promise.resolve()),
   addTranscribedSubtitles: vi.fn<(subtitles: TranscribedSubtitles) => Promise<EditResponse>>(),
   closeProject: vi.fn(() => Promise.resolve()),
@@ -44,13 +50,14 @@ function projectView(openingIdentity: number, name: string): ProjectView {
 
 const SETTINGS: TranscriptionSettings = { model: "fast", language: "fr", range: null, allowModelDownload: false };
 
-/** What a transcription of the project shown found. */
+/** What a transcription of the first project found. */
 function transcript(): Transcript {
   return {
     cues: [{ startTicks: 0, endTicks: 1_000, text: "Bonjour" }],
     language: "fr",
     range: { startTicks: 0, endTicks: 10_000 },
     soundLayout: "0123456789abcdef",
+    openingIdentity: 1,
   };
 }
 
@@ -60,7 +67,7 @@ describe("the automatic-subtitles dialog's transcription", () => {
     editor.showProject(projectView(1, "interview"));
   });
 
-  it("adds the cues found to the project shown", async () => {
+  it("transcribes the project shown, and adds the cues to that opening", async () => {
     backend.transcribeSpeech.mockResolvedValueOnce(transcript());
     backend.addTranscribedSubtitles.mockResolvedValueOnce({
       view: { ...projectView(1, "interview"), revision: 2 },
@@ -69,10 +76,27 @@ describe("the automatic-subtitles dialog's transcription", () => {
     const run = new TranscriptionRun(() => undefined);
 
     expect(await run.transcribe(SETTINGS, null)).toBe(true);
+    expect(backend.transcribeSpeech).toHaveBeenCalledWith(SETTINGS, 1, expect.any(Function));
     expect(backend.addTranscribedSubtitles).toHaveBeenCalledWith(
-      expect.objectContaining({ trackId: null, soundLayout: "0123456789abcdef" }),
+      expect.objectContaining({ trackId: null, soundLayout: "0123456789abcdef", openingIdentity: 1 }),
     );
     expect(editor.selectedClipIds).toEqual([7]);
+    run.dispose();
+  });
+
+  it("says so when another project was opened before the window heard of it", async () => {
+    // The back end refuses the cues: Claude's project is open there already.
+    backend.transcribeSpeech.mockResolvedValueOnce(transcript());
+    backend.addTranscribedSubtitles.mockRejectedValueOnce({
+      code: "projectChanged",
+      details: "the change was made on another project than the one now open",
+      fileName: null,
+    });
+    const run = new TranscriptionRun(() => undefined);
+
+    expect(await run.transcribe(SETTINGS, 4)).toBe(false);
+    expect(run.phase).toBe("failed");
+    expect(run.failureDetails).toContain("another project");
     run.dispose();
   });
 
