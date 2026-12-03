@@ -10,11 +10,14 @@ const backend = vi.hoisted(() => ({
   cancelClipStabilization: vi.fn<() => Promise<void>>(),
   closeProject: vi.fn(() => Promise.resolve()),
   applyEdit: vi.fn<(request: EditRequest, openingIdentity: number | null) => Promise<EditResponse>>(),
+  undo: vi.fn<(openingIdentity: number | null, revision: number | null) => Promise<ProjectView>>(),
 }));
 const toasts = vi.hoisted(() => ({ show: vi.fn() }));
 
 vi.mock("../api/backend", () => ({ backend }));
 vi.mock("./toasts.svelte", () => ({ toasts }));
+
+import type { ToastAction } from "./toasts.svelte";
 
 const { editor } = await import("./editor.svelte");
 const { ClipStabilizationEdits, stabilization } = await import("./stabilization.svelte");
@@ -117,6 +120,69 @@ describe("leaving the project during a stabilisation analysis", () => {
     await starting;
     expect(stabilization.clipId).toBeNull();
     expect(toasts.show).not.toHaveBeenCalled();
+  });
+});
+
+/** Lets every promise callback already due run. */
+async function settle(): Promise<void> {
+  for (let turn = 0; turn < 10; turn += 1) {
+    await Promise.resolve();
+  }
+}
+
+describe("the Undo of the 'Clip stabilised' notice", () => {
+  let sendEvent: (event: StabilizationEvent) => void = () => undefined;
+
+  /** The first project once clip 3 is stabilised: that step is on top at revision 2. */
+  function steadiedView(): ProjectView {
+    return { ...projectView(1, "first"), revision: 2, undoLabel: "stabilizeClip" };
+  }
+
+  /** Stabilises clip 3, and answers the notice's Undo. */
+  async function stabiliseClip3(): Promise<ToastAction | undefined> {
+    await stabilization.start(3);
+    sendEvent({
+      type: "finished",
+      view: steadiedView(),
+      clipId: 3,
+      effectId: 8,
+      isNew: true,
+      zoomFactor: 1.06,
+      unmeasuredFrameCount: 0,
+    });
+    return toasts.show.mock.calls.at(-1)?.[0].action;
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    editor.showProject(projectView(1, "first"));
+    backend.startClipStabilization.mockImplementation((_clipId, _openingIdentity, onEvent) => {
+      sendEvent = onEvent;
+      return Promise.resolve();
+    });
+  });
+
+  it("undoes the stabilisation, naming its step to the back end, while it is the last one", async () => {
+    const action = await stabiliseClip3();
+    expect(action?.isAvailable?.()).toBe(true);
+
+    backend.undo.mockResolvedValueOnce({ ...projectView(1, "first"), revision: 3 });
+    action?.run();
+    await settle();
+    expect(backend.undo).toHaveBeenCalledWith(1, 2);
+  });
+
+  it("hides once another step is on top, rather than undo that one", async () => {
+    const action = await stabiliseClip3();
+    // Claude (or the person) changes the project within the notice's 8 s.
+    editor.acceptView({ ...steadiedView(), revision: 3, undoLabel: "Claude: Split clip 4" });
+    expect(action?.isAvailable?.()).toBe(false);
+  });
+
+  it("hides once another project is shown, rather than undo its last step", async () => {
+    const action = await stabiliseClip3();
+    editor.showProject({ ...projectView(2, "other"), revision: 2, undoLabel: "Claude: Split clip 4" });
+    expect(action?.isAvailable?.()).toBe(false);
   });
 });
 

@@ -62,14 +62,7 @@ class ClaudeActivity {
  */
 export function undoActionFor(change: ClaudeChange): ToastAction | undefined {
   const isUndoable = change.stepLabel !== null && change.view.undoLabel?.startsWith("Claude: ");
-  if (!isUndoable) {
-    return undefined;
-  }
-  return {
-    label: t("toast.undo"),
-    run: () => void editor.undoLastStepOf(change.view),
-    isAvailable: () => editor.isLastStepOf(change.view),
-  };
+  return isUndoable ? editor.undoActionFor(change.view) : undefined;
 }
 
 export const claudeActivity = new ClaudeActivity();

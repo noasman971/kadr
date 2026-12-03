@@ -294,7 +294,9 @@ scaling or cropping the clip later keeps the blur on the face.
   undo step);
 - when it ends, the blur appears on the clip, in the preview at once, and a
   notification says *"Face blurred through the clip"*, or *"Face blurred · 2 moments
-  to check"* with **Check** when the tracker was unsure somewhere;
+  to check"* with **Check** when the tracker was unsure somewhere; its **Undo**
+  removes that blur only, and disappears once another step comes on top or another
+  project is open;
 - an analysis that fails says why (*"The box has no detail to follow: draw it around
   the whole face, hair included"*), with nothing changed; so does one whose clip was
   cut, trimmed or given another transition meanwhile (*"…nothing was added, or the
@@ -355,8 +357,10 @@ shakes, without choosing anything technical.
    Stabilise each piece again."*); a transition changed beside it does not matter.
    Going home or opening another project stops the analysis.
 3. When it ends, the clip is steadied in the preview at once, as one undo step, and a
-   notification says *"Clip stabilised · enlarged by 6 %"* with **Undo**. The picture
-   is enlarged just enough to hide the moving edges.
+   notification says *"Clip stabilised · enlarged by 6 %"* with **Undo**, which
+   undoes the stabilisation only: it disappears once another step comes on top or
+   another project is open. The picture is enlarged just enough to hide the moving
+   edges.
 4. The section then shows:
 
 | Setting | What it does |

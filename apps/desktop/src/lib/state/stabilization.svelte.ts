@@ -116,7 +116,7 @@ class Stabilization {
           tone: "success",
           group: STABILIZATION_TOAST_GROUP,
           message,
-          action: { label: t("toast.undo"), run: () => void editor.undo() },
+          action: editor.undoActionFor(event.view),
         });
         return;
       }

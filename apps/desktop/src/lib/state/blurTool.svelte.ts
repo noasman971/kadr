@@ -227,7 +227,7 @@ class BlurTool {
           tone: "success",
           group: TRACKING_TOAST_GROUP,
           message,
-          action: { label: t("toast.undo"), run: () => void editor.undo() },
+          action: editor.undoActionFor(event.view),
         });
         return;
       }

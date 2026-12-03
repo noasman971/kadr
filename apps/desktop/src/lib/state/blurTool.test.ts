@@ -15,12 +15,15 @@ const backend = vi.hoisted(() => ({
         onEvent: (event: TrackingEvent) => void,
       ) => Promise<{ clipId: number }>
     >(),
+  undo: vi.fn<(openingIdentity: number | null, revision: number | null) => Promise<ProjectView>>(),
 }));
 const toasts = vi.hoisted(() => ({ show: vi.fn() }));
 
 vi.mock("../api/backend", () => ({ backend }));
 vi.mock("./toasts.svelte", () => ({ toasts }));
 vi.mock("./playback.svelte", () => ({ playback: { pause: vi.fn() } }));
+
+import type { ToastAction } from "./toasts.svelte";
 
 const { editor } = await import("./editor.svelte");
 const { blurTool } = await import("./blurTool.svelte");
@@ -211,5 +214,69 @@ describe("leaving the project during an analysis", () => {
       1,
       expect.any(Function),
     );
+  });
+});
+
+/** Lets every promise callback already due run. */
+async function settle(): Promise<void> {
+  for (let turn = 0; turn < 10; turn += 1) {
+    await Promise.resolve();
+  }
+}
+
+describe("the Undo of the 'Face blurred' notice", () => {
+  /** The project once clip 2 is blurred: that step is on top at revision 2. */
+  function blurredView(): ProjectView {
+    return { ...project(), revision: 2, undoLabel: "blurRegion" };
+  }
+
+  /** Blurs a face on clip 2, and answers the notice's Undo. */
+  async function blurClip2(): Promise<ToastAction | undefined> {
+    let sendEvent: (event: TrackingEvent) => void = () => undefined;
+    backend.startRegionTracking.mockImplementation((clipId, _time, _region, _shape, _effect, _opening, onEvent) => {
+      sendEvent = onEvent;
+      return Promise.resolve({ clipId });
+    });
+    editor.seek(15 * SECOND);
+    blurTool.start();
+    blurTool.overlay = overlayOf(2);
+    blurTool.setRegion(FACE);
+    await blurTool.confirm();
+    sendEvent({
+      type: "finished",
+      view: blurredView(),
+      clipId: 2,
+      effectId: 9,
+      isCorrection: false,
+      uncertainRangeCount: 0,
+      lostRangeCount: 0,
+    });
+    return toasts.show.mock.calls.at(-1)?.[0].action;
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    blurTool.cancel();
+    editor.showProject(project());
+  });
+
+  it("undoes the blur, naming its step to the back end, while it is the last one", async () => {
+    const action = await blurClip2();
+    expect(action?.isAvailable?.()).toBe(true);
+
+    backend.undo.mockResolvedValueOnce({ ...project(), revision: 3 });
+    action?.run();
+    await settle();
+    expect(backend.undo).toHaveBeenCalledWith(1, 2);
+  });
+
+  it("hides once another step is on top, or another project is shown", async () => {
+    const action = await blurClip2();
+    // Claude changes the project within the notice's 8 s.
+    editor.acceptView({ ...blurredView(), revision: 3, undoLabel: "Claude: Split clip 1" });
+    expect(action?.isAvailable?.()).toBe(false);
+
+    editor.showProject({ ...blurredView(), openingIdentity: 2, name: "other", filePath: "other.kadr" });
+    expect(action?.isAvailable?.()).toBe(false);
   });
 });

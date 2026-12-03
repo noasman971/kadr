@@ -646,9 +646,11 @@ the user's view in [ux.md](ux.md#claude-in-the-app-phase-7).
   emits `claude-changed-project` with the view, the step and the clips that changed
   (`OpenProject::take_clips_changed_by_claude`). `lib/state/claude.svelte.ts` shows it,
   outlines the clips (`TimelineClip`, class `changed-by-claude`) and offers Undo.
-  That Undo (`undoActionFor`) hides once the view's revision moved on, and sends the
-  notice's revision with `undo`: the back end refuses (`undoStepNotLast`) when a step
-  came on top meanwhile, so it never undoes the person's own edit.
+  That Undo (`editor.undoActionFor`) hides once the view's revision moved on, and
+  sends the notice's revision with `undo`: the back end refuses (`undoStepNotLast`)
+  when a step came on top meanwhile, so it never undoes the person's own edit. The
+  notices of a stabilisation or a blur added when its analysis ends offer the same
+  Undo, as other steps may come on top, or another project open, within their 8 s.
 - Locks are always taken toolbox first, then project.
 
 ![Claude split a clip through kadr-mcp: the notice with Undo, the two parts outlined](screenshots/desktop-claude-changed.jpg)

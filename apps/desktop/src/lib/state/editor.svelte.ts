@@ -20,7 +20,7 @@ import type {
 import { quoted, t, undoStepDisplayName } from "../i18n/i18n.svelte";
 import { snapToFrame, type FrameRate } from "../time/ticks";
 import { describeError } from "./errors";
-import { toasts } from "./toasts.svelte";
+import { type ToastAction, toasts } from "./toasts.svelte";
 
 /** A file shown as "Reading…" in the library while it is probed. */
 export interface PendingImport {
@@ -249,6 +249,21 @@ class EditorState {
   /** Whether the step on top of `shown` is still the last one of the project shown. */
   isLastStepOf(shown: ProjectView): boolean {
     return this.view?.openingIdentity === shown.openingIdentity && this.view.revision === shown.revision;
+  }
+
+  /**
+   * The Undo of a notice announcing the step on top of `shown` (Claude's change,
+   * a stabilisation or a blur added when its analysis ended): it undoes that
+   * step only, in its project, and hides once another step is on top or
+   * another project is shown. A plain `undo` would undo whatever step is last
+   * when it is clicked, in whatever project is shown then.
+   */
+  undoActionFor(shown: ProjectView): ToastAction {
+    return {
+      label: t("toast.undo"),
+      run: () => void this.undoLastStepOf(shown),
+      isAvailable: () => this.isLastStepOf(shown),
+    };
   }
 
   private async undoStep(openingIdentity: number | null, revision: number | null): Promise<void> {

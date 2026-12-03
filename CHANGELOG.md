@@ -554,6 +554,13 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   ignored its progress, and the stabilisation or blur landed there unannounced. Both
   now name the project they were made on, and are refused when another one is open,
   as edits are.
+- Desktop app, the *Undo* of the "Clip stabilised" and "Face blurred" notices: it
+  undid whatever step was last when it was clicked, in whatever project was shown.
+  Within the notice's 8 s, an edit made after the stabilisation or blur (by the
+  person or by Claude) was undone instead and the stabilisation or blur stayed, and
+  after Claude opened another project, that project's last step was undone. The
+  button now undoes that step only, and disappears once another step is on top or
+  another project is open, like the Undo of Claude's notices.
 
 ### Security
 
