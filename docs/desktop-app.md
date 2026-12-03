@@ -426,7 +426,13 @@ Decision record 0057. *Automatic subtitles…* in the Text tab opens
 - **Running:** `transcribe_speech` runs in `spawn_blocking` on a snapshot of the
   project (`speech_jobs.rs`), changes nothing, and sends its stage and fraction
   through a `Channel`. *Stop* and closing the dialog call `stop_transcription`; a
-  newer transcription also ends an older one (`superseded`, ignored).
+  newer transcription also ends an older one (`superseded`, ignored). The dialog
+  belongs to the project shown: closing the project or opening another (by the user
+  or by Claude) stops the transcription with the other analyses
+  (`AppState::stop_analyses_of_open_project`), and the dialog closes
+  (`TranscriptionRun`, on `editor.onProjectLeft`), ignoring what it still answers,
+  or the cues would land on the next project, in place of the cues of its track of
+  the same id.
 - **Adding:** the dialog sends the cues back to `add_transcribed_subtitles`, after
   the changes asked before (`editor.addTranscribedSubtitles`, undo label
   `transcribeSpeech`): a new *Transcription (fr)* track, or `ReplaceSubtitleCues`

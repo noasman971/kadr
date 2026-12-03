@@ -618,6 +618,14 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   exist. Once the app closed, its cues could still land in the file. `kadr-mcp` now
   stops it too, names it in the first answer from the app, and asks Claude to call
   `transcribe_speech` again there.
+- Desktop app, *Automatic subtitles…*: when Claude opened another project during a
+  transcription, the dialog stayed open and the transcription went on. Its cues were
+  then refused with a false "the timeline changed", or, when the sound of the
+  project now shown was laid out the same (the same file opened again, a copy saved
+  under another name), added to it, in place of the cues of its track of the same
+  id if a track's cues were to be replaced. The transcription now stops with the
+  blur and the stabilisation when the project is closed or replaced, and the dialog
+  closes.
 
 ### Security
 

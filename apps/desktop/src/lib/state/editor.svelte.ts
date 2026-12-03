@@ -63,9 +63,15 @@ class EditorState {
     this.viewListeners.push(listener);
   }
 
-  /** `listener` runs when the window leaves its project, for another one or for home. */
-  onProjectLeft(listener: () => void): void {
+  /**
+   * `listener` runs when the window leaves its project, for another one or for
+   * home. Returns how to stop listening (a dialog that closes).
+   */
+  onProjectLeft(listener: () => void): () => void {
     this.projectLeftListeners.push(listener);
+    return () => {
+      this.projectLeftListeners = this.projectLeftListeners.filter((candidate) => candidate !== listener);
+    };
   }
 
   /**
@@ -428,7 +434,8 @@ class EditorState {
 
   /** Tells the listeners that the project shown so far is left. */
   private leaveProject(): void {
-    for (const listener of this.projectLeftListeners) {
+    // A copy: a listener may stop listening meanwhile.
+    for (const listener of [...this.projectLeftListeners]) {
       listener();
     }
   }
