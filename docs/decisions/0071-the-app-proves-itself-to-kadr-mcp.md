@@ -98,6 +98,14 @@ Option 2.
   clients and the Unix socket's mode `0600` stay: they keep other users from
   writing to the app's pipe. The app does not authenticate `kadr-mcp`: as 0030 says,
   any program of the user can already read the user's files, the key included.
+- **The app keeps listening.** Other accounts may still open the pipe to read it
+  (Windows' default access list for a pipe). The app lets any client go that sends
+  no line within 5 seconds (`server::CLIENT_TIME_LIMIT`), and a connection that
+  fails before it is let in only costs that connection: the next instance of the
+  pipe is always created before the previous one is dropped, so the name is never
+  free for another program while the app runs. An access list for the user alone
+  would need the Windows security API, so `unsafe` code, which the constraints
+  above rule out.
 
 ## Consequences
 
