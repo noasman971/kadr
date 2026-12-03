@@ -203,6 +203,42 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   preview frame times with and without a proxy.
 - Decision record 0055.
 
+### Added (phase 8d: video stabilisation)
+
+- `kadr-vision`: `camera_motion` measures how the camera moved from one frame to the
+  next (Shi–Tomasi points per cell of a 16 × 9 grid, pyramidal Lucas-Kanade both
+  ways, a median seed, least-squares similarity refitted on the points it explains,
+  a cut check on brightness histograms); `camera_path` smooths the path with a
+  Gaussian run by run, works out each frame's correction and fits the enlargement
+  that hides the moving edges. `synthetic_scenes::ShakenCameraFrame` films a
+  textured scene with a known shaking camera.
+- `kadr-core`: the `Stabilization` effect stores the measured camera path (one
+  sample per analysed frame, shared by splits and undo), the smoothing in seconds
+  and the fitted enlargement. At most one per clip. File format 6, with a migration
+  from 5 that changes nothing. A project saved before phone videos were turned
+  upright has its stabilisations' camera paths turned with them when it is opened.
+- `kadr-render`: `SourceCorrection` moves the source picture inside its layer's
+  window (shift, roll, size about the picture's centre), on the GPU and the CPU.
+- `kadr-engine`: `stabilization`: `analyse_camera_path` measures a clip's range plus
+  a second on each side; the correction of each frame is computed when it is drawn,
+  from the stored path, so a new smoothing is instant
+  (`stabilization_with_smoothing`). A stabilised clip's frames are decoded at their
+  sample's time, so the analysis and the render see the same frame (variable frame
+  rate included). The export warns about frames outside the analysed part, or only
+  partly steadied.
+- `kadr-cli stabilize shaky.mp4 -o steady.mp4 [--smoothing 0.5]`.
+- MCP tools `stabilize_clip` (background analysis, task `stabilize-1`; a new
+  smoothing on a stabilised clip applies at once), `get_stabilization_status` and
+  `cancel_stabilization`.
+- Desktop app: the inspector's *Stabilise* section for videos: *Stabilise* with its
+  progress and *Stop*, then the smoothing, the enlargement, on / off, delete and
+  *Analyse again*.
+- `scripts/generate-stabilization-benchmark.ps1`, the `stabilize_video` example and
+  `scripts/compare-stabilization-with-truth.py` measure the stabilisation on a video
+  with a known shake: 0.1 px of its 11.4 px is left, corners included, and the
+  steadied export measured again keeps 0.1 px (`--steadied`).
+- Decision record 0053; [docs/stabilization.md](docs/stabilization.md).
+
 ### Added (phase 8g: subtitles, SRT import and editing)
 
 - `kadr-core`: subtitle tracks (`TrackKind::Subtitle`) whose cues

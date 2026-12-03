@@ -143,7 +143,7 @@ export interface BlurSettings {
   marginInPercent: number;
 }
 
-/** A stretch where a blur's tracker was not sure, on the timeline. */
+/** A stretch where a blur's tracker was not sure (or a stabilisation could not follow the camera), on the timeline. */
 export interface UnsureRangeView {
   startTicks: number;
   /** Excluded. */
@@ -206,6 +206,37 @@ export type TrackingEvent =
   | { type: "failed"; code: ErrorCode; details: string }
   | { type: "cancelled" };
 
+/** A clip's stabilisation (`project_view.rs`); the camera path itself stays in the back end. */
+export interface StabilizationView {
+  effectId: number;
+  isEnabled: boolean;
+  smoothingInSeconds: number;
+  /** The enlargement hiding the moving edges (1 = none). */
+  zoomFactor: number;
+  /** False when the clip shows frames the analysis did not cover (made longer since). */
+  coversClip: boolean;
+  /** Where the camera's motion could not be followed. */
+  unmeasuredRanges: UnsureRangeView[];
+}
+
+/** The smoothing range of a stabilisation, in seconds (`Stabilization` in kadr-core). */
+export const STABILIZATION_SMOOTHING_RANGE = { minimum: 0.1, maximum: 10, default: 0.5 } as const;
+
+/** What a running stabilisation analysis reports (`stabilization_job.rs`). */
+export type StabilizationEvent =
+  | { type: "progress"; analysedFrameCount: number; totalFrameCount: number; elapsedSeconds: number }
+  | {
+      type: "finished";
+      view: ProjectView;
+      clipId: number;
+      effectId: number;
+      isNew: boolean;
+      zoomFactor: number;
+      unmeasuredFrameCount: number;
+    }
+  | { type: "failed"; code: ErrorCode; details: string }
+  | { type: "cancelled" };
+
 export interface ClipView {
   id: number;
   trackId: number;
@@ -233,6 +264,7 @@ export interface ClipView {
   colorAdjustment: ColorAdjustmentView | null;
   colorLut: ColorLutView | null;
   trackedBlurs: TrackedBlurView[];
+  stabilization: StabilizationView | null;
   effectCount: number;
   /** The transitions at the clip's edges. */
   transitions: ClipTransitionsView;
@@ -426,6 +458,14 @@ export type EditRequest =
   | { type: "setBlurSettings"; clipId: number; effectId: number; changes: Partial<BlurSettings> }
   | { type: "setBlurEnabled"; clipId: number; effectId: number; isEnabled: boolean }
   | { type: "removeBlur"; clipId: number; effectId: number }
+  | {
+      type: "setStabilizationSettings";
+      clipId: number;
+      effectId: number;
+      changes: { smoothingInSeconds?: number };
+    }
+  | { type: "setStabilizationEnabled"; clipId: number; effectId: number; isEnabled: boolean }
+  | { type: "removeStabilization"; clipId: number; effectId: number }
   /** Cuts the parts the silence dialog found and closes the gaps on the clip's track (and the subtitle tracks). */
   | { type: "removeSilences"; clipId: number; cuts: TickRange[] }
   /** Subtitle cues and styles name only what changes, like titles. */
@@ -567,6 +607,10 @@ export type ErrorCode =
   | "trackingAlreadyRunning"
   | "trackingFailed"
   | "trackingProjectClosed"
+  | "stabilizationClipUnsuitable"
+  | "stabilizationAlreadyRunning"
+  | "stabilizationFailed"
+  | "stabilizationProjectClosed"
   | "claudeFolderUnusable"
   | "claudeSettingsNotSaved"
   | "kadrMcpMissing"

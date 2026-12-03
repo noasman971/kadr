@@ -49,13 +49,14 @@ use kadr_core::timeline::{Track, TrackKind};
 use kadr_media::{MediaBackend, MediaError, VideoFrame, VideoFrameSource};
 use kadr_render::{
     CanvasDescription, ColorLookupTable, FrameRenderer, HiddenRegion, LayerColorLut,
-    LayerPlacement, LayerSizing, RenderError, TextRasterizer, TextReveal, VisualLayer,
-    hide_regions, is_drawn_as_it_is,
+    LayerPlacement, LayerSizing, RenderError, SourceCorrection, TextRasterizer, TextReveal,
+    VisualLayer, hide_regions, is_drawn_as_it_is,
 };
 
 use super::clip_layers::{clip_under_playhead, plan_track_layers};
 use crate::color_grading::{ColorTableError, ColorTableLibrary, applied_color_lut_of};
 use crate::proxies::{ReadyProxies, hidden_region_for_picture_size};
+use crate::stabilization::{applied_stabilization_of, stabilization_correction_at};
 
 /// The decoder of one clip, with the file it reads.
 struct OpenVideoSource {
@@ -181,9 +182,15 @@ impl FrameComposer {
                     timeline_time,
                     planned_layer.text_reveal,
                 )?;
-                if let Some(picture) = picture {
-                    let placement = LayerPlacement::of_clip_at(clip, planned_layer.time_in_clip)
-                        .moved_by(planned_layer.motion);
+                if let Some(SourcePicture {
+                    picture,
+                    source_correction,
+                }) = picture
+                {
+                    let mut placement =
+                        LayerPlacement::of_clip_at(clip, planned_layer.time_in_clip)
+                            .moved_by(planned_layer.motion);
+                    placement.source_correction = source_correction;
                     prepared_layers.push(PreparedLayer {
                         picture,
                         placement,
@@ -297,6 +304,12 @@ impl FrameComposer {
     /// The source picture a clip shows at `timeline_time`, or `None` if the clip
     /// shows no picture (sound only). Outside the clip (under a transition of
     /// the clip touching it), the source continues past the clip's cut.
+    ///
+    /// A stabilised clip's frame is decoded at the time of its camera path
+    /// sample, the same time the analysis decoded it at: the picture and its
+    /// correction then always belong together, whatever the file's real frame
+    /// times are. Tracked blurs are applied at that time too, on the raw
+    /// picture, so they stay on what they hide.
     fn source_picture_of(
         &mut self,
         project: &Project,
@@ -304,15 +317,15 @@ impl FrameComposer {
         clip: &Clip,
         timeline_time: Timestamp,
         text_reveal: TextReveal,
-    ) -> Result<Option<Arc<VideoFrame>>, MediaError> {
+    ) -> Result<Option<SourcePicture>, MediaError> {
         let segment = match &clip.content {
             ClipContent::Media(segment) => segment,
             ClipContent::Text(text_content) => {
-                return Ok(Some(self.text_picture_of(
+                return Ok(Some(SourcePicture::as_it_is(self.text_picture_of(
                     clip.id,
                     text_content,
                     text_reveal,
-                )));
+                ))));
             }
             // Drawn by `subtitle_layer_of`, with their track's style.
             ClipContent::Subtitle(_) => return Ok(None),
@@ -323,12 +336,18 @@ impl FrameComposer {
         if !media_asset.description.has_picture() {
             return Ok(None);
         }
-        let source_time = if media_asset.description.kind == MediaKind::Image {
+        let is_still_image = media_asset.description.kind == MediaKind::Image;
+        let stabilization = applied_stabilization_of(clip).filter(|_| !is_still_image);
+        let source_time = if is_still_image {
             Timestamp::ZERO
         } else {
             match clip.source_time_continued_at(timeline_time) {
                 Some(source_time) => {
-                    held_inside_file(source_time, media_asset.description.duration)
+                    let source_time =
+                        held_inside_file(source_time, media_asset.description.duration);
+                    stabilization.map_or(source_time, |stabilization| {
+                        stabilization.frame_time_for(source_time)
+                    })
                 }
                 None => return Ok(None),
             }
@@ -339,20 +358,30 @@ impl FrameComposer {
             &media_asset.description,
             source_time,
         )?;
+        let shown_size = PictureSize {
+            width_in_pixels: picture.width(),
+            height_in_pixels: picture.height(),
+        };
+        // The correction's shift is scaled to the picture decoded, original or proxy.
+        let source_correction = stabilization.map_or(SourceCorrection::IDENTITY, |stabilization| {
+            stabilization_correction_at(stabilization, source_time, shown_size).source_correction
+        });
         let mut hidden_regions = hidden_regions_of(clip, source_time);
         if hidden_regions.is_empty() {
-            return Ok(Some(picture));
+            return Ok(Some(SourcePicture {
+                picture,
+                source_correction,
+            }));
         }
         if is_from_proxy && let Some(original_size) = media_asset.description.picture_size {
-            let shown_size = PictureSize {
-                width_in_pixels: picture.width(),
-                height_in_pixels: picture.height(),
-            };
             for region in &mut hidden_regions {
                 *region = hidden_region_for_picture_size(region, original_size, shown_size);
             }
         }
-        Ok(Some(Arc::new(hide_regions(&picture, &hidden_regions))))
+        Ok(Some(SourcePicture {
+            picture: Arc::new(hide_regions(&picture, &hidden_regions)),
+            source_correction,
+        }))
     }
 
     /// The picture of the described file at `source_time`, read from its proxy when
@@ -463,6 +492,22 @@ impl FrameComposer {
     }
 }
 
+/// The picture a clip shows, and how stabilisation moves it inside its layer.
+struct SourcePicture {
+    picture: Arc<VideoFrame>,
+    source_correction: SourceCorrection,
+}
+
+impl SourcePicture {
+    /// A picture no stabilisation moves.
+    fn as_it_is(picture: Arc<VideoFrame>) -> Self {
+        Self {
+            picture,
+            source_correction: SourceCorrection::IDENTITY,
+        }
+    }
+}
+
 /// What a subtitle picture was drawn from.
 #[derive(Debug, Clone, PartialEq)]
 struct SubtitleDrawing {
@@ -535,7 +580,9 @@ fn enabled_color_adjustments(clip: &Clip) -> Vec<ColorAdjustment> {
         .filter(|effect| effect.is_enabled)
         .filter_map(|effect| match &effect.kind {
             EffectKind::ColorAdjustment(adjustment) => Some(*adjustment),
-            EffectKind::ColorLut(_) | EffectKind::TrackedBlur(_) => None,
+            EffectKind::ColorLut(_) | EffectKind::TrackedBlur(_) | EffectKind::Stabilization(_) => {
+                None
+            }
         })
         .collect()
 }
@@ -556,7 +603,9 @@ pub(crate) fn hidden_regions_of(clip: &Clip, source_time: Timestamp) -> Vec<Hidd
                         edge_softness_in_pixels: tracked_blur.edge_softness_in_pixels,
                     })
             }
-            EffectKind::ColorAdjustment(_) | EffectKind::ColorLut(_) => None,
+            EffectKind::ColorAdjustment(_)
+            | EffectKind::ColorLut(_)
+            | EffectKind::Stabilization(_) => None,
         })
         .collect()
 }

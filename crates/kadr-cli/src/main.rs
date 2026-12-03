@@ -12,6 +12,7 @@
 //! kadr-cli remove-silences interview.mp4 -o shorter.mp4 --threshold -45
 //! kadr-cli import-subtitles edit.kadr interview.srt --backdrop box
 //! kadr-cli export-subtitles edit.kadr corrected.srt
+//! kadr-cli stabilize shaky.mp4 -o steady.mp4 --smoothing 0.5
 //! ```
 
 mod arguments;
@@ -19,6 +20,7 @@ mod blur;
 mod finishing_touches;
 mod reports;
 mod silences;
+mod stabilize;
 mod subtitles;
 
 use std::error::Error;
@@ -137,6 +139,26 @@ fn run(command: Command) -> Result<(), Box<dyn Error>> {
                 output,
                 style,
                 write_debug_video: debug,
+                project_output: save_project,
+                software_encoder,
+                fast,
+                cpu,
+            },
+        ),
+        Command::Stabilize {
+            video,
+            output,
+            smoothing_in_seconds,
+            save_project,
+            software_encoder,
+            fast,
+            cpu,
+        } => stabilize::stabilize(
+            &backend,
+            &stabilize::StabilizationCommand {
+                video,
+                output,
+                smoothing_in_seconds,
                 project_output: save_project,
                 software_encoder,
                 fast,

@@ -521,6 +521,34 @@ sequenceDiagram
 | **Correcting: the box dragged onto the target, the lost stretch striped on the clip** | **Corrected: the stretch is now only where the target was hidden** |
 | ![Correcting a lost box](screenshots/desktop-blur-correct.jpg) | ![After the correction](screenshots/desktop-blur-corrected.jpg) |
 
+## Steadying a shaky clip
+
+The flow is in [ux.md](ux.md#steadying-a-shaky-clip-phase-8d); the algorithm in
+[stabilization.md](stabilization.md).
+
+- **The analysis** (`stabilization_job.rs`) has its own slot, next to the blur's:
+  `start_clip_stabilization(clip, channel)` measures the clip's source range plus a
+  second on each side (`StabilizationRequest::for_clip`) on its own thread, sending
+  progress at most every 150 ms. When it ends, `stabilization_results.rs` locks the
+  open project, checks it is still the same opening, adds the stabilisation (undo
+  step `stabilizeClip`) or replaces the clip's existing one keeping its smoothing
+  (`analyseStabilizationAgain`), and sends the new view.
+  `cancel_clip_stabilization` stops it; nothing is added.
+- **Settings** are edit requests naming the effect (`setStabilizationSettings` with
+  `changes.smoothingInSeconds`, `setStabilizationEnabled`, `removeStabilization`,
+  `editing/stabilization_settings.rs`). A new smoothing refits the enlargement from
+  the stored path (`stabilization_with_smoothing`): instant.
+- **The project view** gives each clip's `stabilization` (smoothing, enlargement,
+  whether the analysis covers the clip, the unmeasured moments in timeline ticks),
+  never the camera path itself.
+- **The front end**: a global store (`lib/state/stabilization.svelte.ts`) keeps the
+  running analysis, so its progress survives a change of selection;
+  `StabilizationInspector.svelte` keeps its clip's id from its creation and reads the
+  stabilisation from `editor.view` in its handlers.
+- The blur overlay draws boxes on the steadied picture: `clip_geometry` applies the
+  correction of the frame shown.
+
+
 ## Claude in the app
 
 Decision record [0030](decisions/0030-claude-edits-the-open-app-through-a-local-pipe.md);

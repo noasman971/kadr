@@ -20,6 +20,7 @@
   import NumberField from "../../ui/NumberField.svelte";
   import AnimatableField from "./AnimatableField.svelte";
   import BlurInspector from "./BlurInspector.svelte";
+  import StabilizationInspector from "./StabilizationInspector.svelte";
   import SilenceRemovalDialog from "./SilenceRemovalDialog.svelte";
   import TransitionInspector from "./TransitionInspector.svelte";
 
@@ -339,6 +340,7 @@
 {/if}
 
 {#if clip.kind === "video"}
+  <StabilizationInspector {clip} />
   <BlurInspector {clip} />
 {/if}
 
