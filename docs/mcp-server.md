@@ -303,7 +303,15 @@ The finished analysis is added to the project the same way as a tracked blur (on
 undo step, `Claude: Stabilise clip 4`, at the next call or within a second), to the
 same opening of the project only (`EditableProject::opening_identity`, recorded
 when the analysis starts): a project renamed or saved under another name meanwhile
-keeps the result, one closed or opened again fails with the reason. Claude
+keeps the result, one closed or opened again fails with the reason. The clip's
+footage is checked too (`ClipFootage::change_since`): a clip cut or trimmed meanwhile
+(`split_clip`, `remove_silences`, by Claude or in the app), or whose video was
+described again, gets nothing, since the stabilisation would steady its first piece
+only and the others, cut before it existed, would stay shaky; the reason asks
+Claude to call `stabilize_clip` again on the clip and on every piece cut from it.
+Unlike a blur, a clip given other transitions meanwhile keeps the result: the
+camera's path is stored by source time and the clip shows the same part of its
+file. The app's own stabilisation makes the same checks. Claude
 checks the result with `get_frame` **without** `clip_id`: the timeline's pictures are
 steadied, a clip's own source pictures are not (blur rectangles stay in source
 pixels). If the picture floats or is enlarged too much, a smaller smoothing; if shake

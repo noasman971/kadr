@@ -462,6 +462,12 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   false "was closed" reason, while the same file closed and opened again got it,
   even if the reopened project differed. The result now goes to the same opening of
   the project, as a blur's does.
+- Claude's `stabilize_clip`: an analysis that ended after its clip was split, trimmed
+  or had its silences removed steadied the first piece only, while Claude was told
+  the clip was stabilised. The result is now refused, asking Claude to stabilise the
+  clip and every piece cut from it again, and the tool's description says not to
+  cut the clip while it is analysed. A transition changed beside the clip meanwhile
+  still lets it through, as in the app.
 
 ### Security
 

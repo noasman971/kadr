@@ -13,7 +13,10 @@ use kadr_core::effect::{EffectKind, Stabilization};
 use kadr_core::ids::{ClipId, EffectId};
 use kadr_core::project::Project;
 use kadr_core::time::TimeSpan;
-use kadr_engine::{StabilizationRequest, stabilization_summary, stabilization_with_smoothing};
+use kadr_engine::{
+    ClipFootage, FootageChange, StabilizationRequest, stabilization_summary,
+    stabilization_with_smoothing,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -73,7 +76,8 @@ motion, enlarging the picture slightly so its moving edges stay hidden.
 
 1. Call it with the clip_id: the analysis runs in the background and this tool answers at once \
 with a task_id (\"stabilize-1\"). Call get_stabilization_status with it every few seconds (a \
-minute of 1080p takes about 25 s).
+minute of 1080p takes about 25 s). Do not cut or trim this clip (split_clip, remove_silences) \
+until it is finished: pieces cut from a stabilised clip keep its stabilisation.
 2. When finished, the stabilisation is in the project (one undo step). Check two or three frames \
 with get_frame WITHOUT clip_id: the timeline's pictures are steadied, a clip's own pictures \
 (get_frame with clip_id) are not.
@@ -668,6 +672,7 @@ fn add_analysed_stabilization(
             analysed.clip.project_file.display()
         )));
     }
+    ensure_clip_shows_what_was_analysed(session.project(), &analysed.clip)?;
     let clip_id = analysed.clip.clip_id;
     let (_, clip) = toolbox.require_project()?.require_clip(clip_id)?;
     let existing = stabilization_of(clip)
@@ -704,6 +709,47 @@ fn add_analysed_stabilization(
             Ok((effect_id, stabilization))
         }
     }
+}
+
+/// Refuses to add an analysis to a clip that no longer shows the part of its
+/// video that was analysed: cut or trimmed meanwhile (the stabilisation would
+/// land on its first piece only, and the others, cut before it existed, would
+/// stay shaky), or its video described again (the path was measured in other
+/// pixels).
+///
+/// Other transitions beside the clip are accepted, unlike for a blur: the
+/// camera's path is stored by source time and stays right wherever it was
+/// measured, and the clip itself shows the same part of its file, so the
+/// result is the one a transition changed just after the analysis would give
+/// (decision record 0053). The app's own stabilisation does the same.
+fn ensure_clip_shows_what_was_analysed(
+    project: &Project,
+    analysed: &AnalysedClip,
+) -> Result<(), ToolError> {
+    let clip_id = analysed.clip_id;
+    let footage = ClipFootage::of_clip(project, clip_id)
+        .map_err(|error| ToolError::new(error.to_string()))?;
+    let before = &analysed.footage;
+    let change = match footage.change_since(before) {
+        None | Some(FootageChange::TransitionsChanged) => return Ok(()),
+        Some(FootageChange::CutOrTrimmed) => format!(
+            "clip {clip_id} was cut or trimmed while it was analysed (it shows {} s to {} s of \
+             its video now, {} s to {} s when the analysis started)",
+            seconds_of(footage.clip_source_start),
+            seconds_of(footage.clip_source_end),
+            seconds_of(before.clip_source_start),
+            seconds_of(before.clip_source_end)
+        ),
+        Some(FootageChange::VideoDescribedAgain) => {
+            format!("the video of clip {clip_id} was described again while it was analysed")
+        }
+    };
+    Err(ToolError::new(format!(
+        "{change}, so the stabilisation was not added: on this clip alone, the pieces cut from \
+         it would stay shaky. Call get_timeline, then stabilize_clip again on clip {clip_id} and \
+         on every piece cut from it. Cutting a clip that already has its stabilisation is fine: \
+         the pieces keep it"
+    )))
 }
 
 #[cfg(test)]
@@ -977,5 +1023,66 @@ mod tests {
         assert!(reason.contains("opened again"), "{reason}");
         assert!(reason.contains("stabilize_clip again"), "{reason}");
         assert_eq!(fixture.stabilized_clip_count(), 0);
+    }
+
+    #[test]
+    fn a_clip_cut_meanwhile_gets_no_stabilisation_rather_than_one_on_its_first_piece() {
+        let mut fixture = Fixture::new();
+        let analysis = fixture.start_analysis();
+        // The second piece gets a copy of the clip's effects: no stabilisation yet.
+        let clip_id = fixture.clip_id.raw();
+        fixture.call(
+            "split_clip",
+            json!({ "clip_id": clip_id, "time_in_seconds": 2.0 }),
+        );
+
+        let state = fixture.finish_analysis(analysis);
+        let reason = failure_reason(&state);
+        assert!(reason.contains("was cut or trimmed"), "{reason}");
+        assert!(reason.contains("every piece cut from it"), "{reason}");
+        assert_eq!(fixture.stabilized_clip_count(), 0);
+    }
+
+    #[test]
+    fn a_video_described_again_meanwhile_gets_no_stabilisation() {
+        let mut fixture = Fixture::new();
+        // Analysed while the video was described lying (a phone video before
+        // its rotation was applied): the measured shifts are in other pixels.
+        let mut analysis = fixture.start_analysis();
+        analysis.clip.footage.picture_size = PictureSize {
+            width_in_pixels: 1080,
+            height_in_pixels: 1920,
+        };
+
+        let state = fixture.finish_analysis(analysis);
+        assert!(
+            failure_reason(&state).contains("described again"),
+            "{state:?}"
+        );
+        assert_eq!(fixture.stabilized_clip_count(), 0);
+    }
+
+    #[test]
+    fn a_clip_given_another_transition_meanwhile_is_still_stabilised() {
+        let mut fixture = Fixture::new();
+        let analysis = fixture.start_analysis();
+        // A fade into the next clip: the first one shows past its cut under it.
+        let clip_id = fixture.clip_id.raw();
+        fixture.call(
+            "add_transition",
+            json!({ "clip_id": clip_id, "edge": "end", "duration_in_seconds": 1.0 }),
+        );
+        let footage = ClipFootage::of_clip(fixture.project(), fixture.clip_id).unwrap();
+        assert_eq!(
+            footage.change_since(&analysis.clip.footage),
+            Some(FootageChange::TransitionsChanged)
+        );
+
+        let state = fixture.finish_analysis(analysis);
+        assert!(
+            matches!(state, StabilizationTaskState::Applied { .. }),
+            "{state:?}"
+        );
+        assert_eq!(fixture.stabilized_clip_count(), 1);
     }
 }
