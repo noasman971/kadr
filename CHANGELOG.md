@@ -496,6 +496,12 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   the clip was covered. The analysis now measures what the clip shows, those frames
   included, plus a second, and a transition set or made longer past it afterwards
   makes the clip "not covered", in the app and for Claude, so it is analysed again.
+- Correcting a blur past its analysis: a correction runs on to the end of what the
+  clip shows, but where the blur had never been analysed (frames a transition set
+  afterwards shows), its held last box counted as the old track's answer, with the
+  last sample's confidence. A new analysis less sure than that was thrown away and
+  the box stayed where the face had been. Frames before a blur's first sample or
+  after its last one now take the new analysis.
 
 ### Security
 

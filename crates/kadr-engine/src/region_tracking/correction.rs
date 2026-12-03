@@ -191,10 +191,17 @@ fn merged_frame(
 /// The old track at `source_time`: the sample there if there is one (its own
 /// confidence, where [`TrackedBlur::region_at`] would take the less sure of it
 /// and the next one), otherwise the interpolation between the samples around.
+/// `None` before the first sample or after the last one: the old track never
+/// analysed those frames (shown since, by a transition set beside the clip),
+/// and the region `region_at` holds there, with its confidence, is no answer.
 fn old_answer_at(
     blur: &TrackedBlur,
     source_time: Timestamp,
 ) -> Option<(PixelRegion, TrackingConfidence)> {
+    let (first, last) = (blur.region_samples.first()?, blur.region_samples.last()?);
+    if source_time < first.source_time || last.source_time < source_time {
+        return None;
+    }
     blur.region_samples
         .iter()
         .find(|sample| sample.source_time == source_time)
@@ -422,6 +429,41 @@ mod tests {
             .region_at(FRAME_RATE.timestamp_of_frame(80))
             .unwrap();
         assert_eq!(confidence, TrackingConfidence::Uncertain);
+    }
+
+    #[test]
+    fn a_correction_past_the_old_samples_replaces_the_region_they_held() {
+        // Analysed up to frame 40 only: a transition set later shows the clip
+        // on to frame 90, where the blur holds frame 40's region, "confident".
+        let mut blur = blur_lost_after_frame_40();
+        blur.region_samples.truncate(3);
+        let request = correction_request(10, 60, 91);
+        // The new analysis is only uncertain past frame 40, yet it is the
+        // only one that looked at those frames.
+        let report = report_of(&request, |frame| {
+            if frame <= 40 {
+                TrackingConfidence::Confident
+            } else {
+                TrackingConfidence::Uncertain
+            }
+        });
+        let corrected = corrected_tracked_blur(&blur, &request, &report);
+
+        for frame in [41, 70, 90] {
+            let (region, confidence) = corrected
+                .region_at(FRAME_RATE.timestamp_of_frame(frame))
+                .unwrap();
+            assert_eq!(
+                (region.left_in_pixels, confidence),
+                (300.0, TrackingConfidence::Uncertain),
+                "frame {frame}"
+            );
+        }
+        // Within the old samples, the surer old answer stays.
+        let (region, _) = corrected
+            .region_at(FRAME_RATE.timestamp_of_frame(20))
+            .unwrap();
+        assert_eq!(region.left_in_pixels, 120.0);
     }
 
     #[test]
