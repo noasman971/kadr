@@ -12,6 +12,7 @@ use kadr_core::media_asset::{MediaAsset, MediaAssetDescription, MediaKind, Pictu
 use kadr_core::project::{Project, ProjectSettings};
 use kadr_core::time::FrameRate;
 use kadr_core::timeline::{Track, TrackKind};
+use kadr_core::transition::{SlideDirection, Transition, TransitionStyle, ZoomDirection};
 use serde::Serialize;
 
 use crate::time_input::{seconds_in, seconds_of};
@@ -212,6 +213,46 @@ pub(crate) struct ClipSummaryView {
     pub(crate) speed: Option<f64>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) effects: Vec<&'static str>,
+    /// The transition over the clip's first moments (at a cut: from the clip before).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) start_transition: Option<TransitionView>,
+    /// The transition over the clip's last moments.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) end_transition: Option<TransitionView>,
+}
+
+/// A transition at one clip edge.
+#[derive(Debug, Serialize)]
+pub(crate) struct TransitionView {
+    /// "fade", "slide" or "zoom".
+    pub(crate) style: &'static str,
+    /// "left", "right", "up", "down" for slides; "in", "out" for zooms.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) direction: Option<&'static str>,
+    pub(crate) duration_in_seconds: f64,
+}
+
+impl TransitionView {
+    pub(crate) fn of(transition: Transition) -> Self {
+        let direction = match transition.style {
+            TransitionStyle::Fade => None,
+            TransitionStyle::Slide { direction } => Some(match direction {
+                SlideDirection::Left => "left",
+                SlideDirection::Right => "right",
+                SlideDirection::Up => "up",
+                SlideDirection::Down => "down",
+            }),
+            TransitionStyle::Zoom { direction } => Some(match direction {
+                ZoomDirection::In => "in",
+                ZoomDirection::Out => "out",
+            }),
+        };
+        Self {
+            style: transition.style.display_name(),
+            direction,
+            duration_in_seconds: seconds_in(transition.duration),
+        }
+    }
 }
 
 impl ClipSummaryView {
@@ -231,6 +272,8 @@ impl ClipSummaryView {
                 .iter()
                 .map(|effect| effect.kind.display_name())
                 .collect(),
+            start_transition: clip.entry_transition.map(TransitionView::of),
+            end_transition: clip.exit_transition.map(TransitionView::of),
         };
         match &clip.content {
             ClipContent::Media(segment) => {

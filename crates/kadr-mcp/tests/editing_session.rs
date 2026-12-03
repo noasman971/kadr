@@ -97,7 +97,7 @@ async fn a_simple_edit_from_creation_to_undo() {
     server
         .call_ok(
             "add_transition",
-            json!({ "clip_id": last_clip, "kind": "fade_out", "duration_in_seconds": 0.5 }),
+            json!({ "clip_id": last_clip, "edge": "end", "duration_in_seconds": 0.5 }),
         )
         .await;
     let faded = json_details(
@@ -105,14 +105,9 @@ async fn a_simple_edit_from_creation_to_undo() {
             .call_ok("get_clip", json!({ "clip_id": last_clip }))
             .await,
     );
-    assert!(faded["opacity"].is_null(), "the opacity is animated now");
-    let animated: Vec<&str> = faded["animations"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|animation| animation["property"].as_str().unwrap())
-        .collect();
-    assert_eq!(animated, vec!["volume", "opacity"]);
+    assert_eq!(faded["end_transition"]["style"], "fade");
+    assert_eq!(faded["end_transition"]["duration_in_seconds"], 0.5);
+    assert_eq!(faded["opacity"], 1.0, "an edge transition leaves the opacity alone");
 
     // The project file follows every change.
     let saved = load_project_from_json(&std::fs::read_to_string(&project_file).unwrap()).unwrap();
@@ -197,11 +192,14 @@ async fn clip_properties_change_and_are_shown_in_canvas_coordinates() {
     );
     assert_eq!(slowed["timeline_end_in_seconds"], 4.0);
 
-    // A fade in, then a volume change keeps the fade's shape.
+    // A sound fade in, then a volume change keeps the fade's shape.
     server
         .call_ok(
-            "add_transition",
-            json!({ "clip_id": clip, "kind": "fade_in", "duration_in_seconds": 1 }),
+            "set_keyframes",
+            json!({ "clip_id": clip, "property": "volume", "keyframes": [
+                { "time_in_clip_in_seconds": 0, "value": 0 },
+                { "time_in_clip_in_seconds": 1, "value": 1 }
+            ] }),
         )
         .await;
     let quieter = json_details(
@@ -213,7 +211,10 @@ async fn clip_properties_change_and_are_shown_in_canvas_coordinates() {
     assert_eq!(volume_keyframes[0]["value"], 0.0);
     assert_eq!(volume_keyframes[1]["value"], 0.5);
     server
-        .call_ok("remove_transitions", json!({ "clip_id": clip }))
+        .call_ok(
+            "set_keyframes",
+            json!({ "clip_id": clip, "property": "volume", "keyframes": [] }),
+        )
         .await;
 
     // Colour adjustment, changed, then removed.

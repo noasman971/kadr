@@ -37,6 +37,8 @@ const REQUIRED_TOOLS: &[&str] = &[
     "add_text",
     "edit_text",
     "add_transition",
+    "add_transitions_at_cuts",
+    "remove_transitions",
     "add_color_adjustment",
     "add_color_lut",
     "blur_region",

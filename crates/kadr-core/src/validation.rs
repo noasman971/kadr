@@ -672,19 +672,8 @@ fn validate_transitions(clip: &Clip, clip_has_picture: bool) -> Result<(), Valid
         let Some(Transition { duration, .. }) = transition else {
             continue;
         };
-        let problem = match &clip.content {
-            ClipContent::Text(_) => Some(
-                "texts take text animations (fade, slide, pop, type-on…) instead of transitions"
-                    .to_string(),
-            ),
-            ClipContent::Subtitle(_) => Some(
-                "subtitle cues appear and disappear at once: they take no transition".to_string(),
-            ),
-            ClipContent::Media(_) if !clip_has_picture => {
-                Some("a transition needs a picture, and this clip only has sound".to_string())
-            }
-            ClipContent::Media(_) => find_edge_duration_problem(duration),
-        };
+        let problem = find_reason_for_no_transition(clip, clip_has_picture)
+            .or_else(|| find_edge_duration_problem(duration));
         if let Some(reason) = problem {
             return Err(ValidationError::InvalidTransition {
                 clip_id: clip.id,
@@ -694,6 +683,30 @@ fn validate_transitions(clip: &Clip, clip_has_picture: bool) -> Result<(), Valid
         }
     }
     Ok(())
+}
+
+/// Why `clip` can take no transition at all, or `None` when it can (a video or a
+/// still image). Commands that pick the clips to give a transition, such as
+/// [`SetTransitionsAtCuts`](crate::commands::SetTransitionsAtCuts), ask this
+/// rather than repeating it.
+pub fn reason_clip_takes_no_transition(project: &Project, clip: &Clip) -> Option<String> {
+    find_reason_for_no_transition(clip, clip_shows_picture(project, clip))
+}
+
+fn find_reason_for_no_transition(clip: &Clip, clip_has_picture: bool) -> Option<String> {
+    match &clip.content {
+        ClipContent::Text(_) => Some(
+            "texts take text animations (fade, slide, pop, type-on…) instead of transitions"
+                .to_string(),
+        ),
+        ClipContent::Subtitle(_) => Some(
+            "subtitle cues appear and disappear at once: they take no transition".to_string(),
+        ),
+        ClipContent::Media(_) if !clip_has_picture => {
+            Some("a transition needs a picture, and this clip only has sound".to_string())
+        }
+        ClipContent::Media(_) => None,
+    }
 }
 
 /// Describes what is wrong with the duration of a transition or text animation.
