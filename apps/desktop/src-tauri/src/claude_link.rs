@@ -14,8 +14,9 @@
 //!   and a Claude call never interleave.
 //! - `open_project` and `create_project` open the project in the window.
 //! - Analyses started by `blur_region` are added as soon as they end (a timer).
-//! - When the user opened another project since Claude's last call, Claude is
-//!   told before its ids land on it (`project_switch.rs`).
+//! - When the user opened another project since Claude's last call (in this
+//!   app, or before it was started, while calls ran on the project file), Claude
+//!   is told before its ids land on it (`project_switch.rs`).
 //!
 //! Locks are always taken in the same order: the toolbox, then the project, then
 //! the project of Claude's calls.
@@ -84,13 +85,15 @@ impl ClaudeToolbox {
         }
     }
 
-    /// What Claude must be told before `tool_name` runs on `now_open`.
+    /// What Claude must be told before `tool_name` runs on `now_open`, when
+    /// the request says Claude's previous calls worked on `expected_by_caller`.
     fn project_switch_notice(
         &self,
         tool_name: &str,
         now_open: Option<&ProjectSeenByClaude>,
+        expected_by_caller: Option<&Path>,
     ) -> Option<ProjectSwitchNotice> {
-        lock_shared(&self.project_of_calls).notice_before(tool_name, now_open)
+        lock_shared(&self.project_of_calls).notice_before(tool_name, now_open, expected_by_caller)
     }
 
     /// Remembers the project open after a call.
@@ -137,9 +140,11 @@ fn run_call(app: &AppHandle, request: LinkRequest) -> LinkResponse {
             project: state.lock_open_project().as_ref().map(SnapshotProject::of),
         };
         let seen = host.project.as_ref().map(SnapshotProject::seen_by_claude);
-        let notice = state
-            .claude
-            .project_switch_notice(&request.tool_name, seen.as_ref());
+        let notice = state.claude.project_switch_notice(
+            &request.tool_name,
+            seen.as_ref(),
+            request.expected_project_file.as_deref(),
+        );
         let output = toolbox.call_tool_on(&mut host, &request.tool_name, request.arguments);
         state.claude.remember_project_of_call(seen);
         let project_file = host.project.map(|project| project.file_path);
@@ -147,9 +152,11 @@ fn run_call(app: &AppHandle, request: LinkRequest) -> LinkResponse {
     }
     let mut slot = state.lock_open_project();
     let seen = slot.as_ref().map(ProjectSeenByClaude::of);
-    let notice = state
-        .claude
-        .project_switch_notice(&request.tool_name, seen.as_ref());
+    let notice = state.claude.project_switch_notice(
+        &request.tool_name,
+        seen.as_ref(),
+        request.expected_project_file.as_deref(),
+    );
     if let Some(ProjectSwitchNotice::Refusal(error)) = notice {
         state.claude.remember_project_of_call(seen);
         let project_file = slot.as_ref().map(|open| open.file_path().to_path_buf());

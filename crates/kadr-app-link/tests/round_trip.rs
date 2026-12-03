@@ -43,6 +43,7 @@ fn request(tool_name: &str, protocol_version: u32) -> LinkRequest {
         tool_name: tool_name.to_string(),
         arguments: serde_json::json!({ "clip_id": 4 }),
         allowed_folders: vec![PathBuf::from("C:/Videos")],
+        expected_project_file: None,
     }
 }
 

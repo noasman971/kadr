@@ -11,8 +11,8 @@ mod support;
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use kadr_app_link::server::serve_at;
@@ -62,10 +62,21 @@ async fn open_counting_fake_app(
     project_file: Option<PathBuf>,
     calls: Arc<AtomicUsize>,
 ) -> tokio::task::JoinHandle<std::io::Result<()>> {
+    open_recording_fake_app(endpoint, project_file, calls, Arc::default()).await
+}
+
+/// Same as [`open_counting_fake_app`], keeping every request in `requests`.
+async fn open_recording_fake_app(
+    endpoint: &LinkEndpoint,
+    project_file: Option<PathBuf>,
+    calls: Arc<AtomicUsize>,
+    requests: Arc<Mutex<Vec<LinkRequest>>>,
+) -> tokio::task::JoinHandle<std::io::Result<()>> {
     let app = tokio::spawn(serve_at(
         endpoint.clone(),
         Arc::new(move |request: LinkRequest| {
             calls.fetch_add(1, Ordering::SeqCst);
+            requests.lock().unwrap().push(request.clone());
             let answer = ToolOutput::text(format!(
                 "the app ran {} with {} allowed folder(s)",
                 request.tool_name,
@@ -248,6 +259,46 @@ async fn a_program_that_cannot_prove_it_is_the_app_gets_no_call() {
         0,
         "a call reached the program"
     );
+}
+
+/// Every request names the project Claude's calls worked on, in file mode or
+/// in the app, so that an app opened (or started again) on another project
+/// can refuse ids read on that one.
+#[tokio::test(flavor = "multi_thread")]
+async fn each_request_names_the_project_of_the_previous_calls() {
+    let allowed_folder = tempfile::tempdir().unwrap();
+    let key_folder = tempfile::tempdir().unwrap();
+    let endpoint = unique_endpoint("expected-project", key_folder.path());
+    let client =
+        connect_to_server(toolbox_allowed_in(allowed_folder.path()), endpoint.clone()).await;
+
+    // The app is closed: Claude works on trip.kadr here.
+    let trip = allowed_folder.path().join("trip.kadr");
+    let (created, failed) = call(&client, "create_project", json!({ "file_path": trip })).await;
+    assert!(!failed, "{created}");
+
+    // The user opens the app on another project.
+    let interview = allowed_folder.path().join("interview.kadr");
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let app = open_recording_fake_app(
+        &endpoint,
+        Some(interview.clone()),
+        Arc::default(),
+        Arc::clone(&requests),
+    )
+    .await;
+    call(&client, "remove_clip", json!({ "clip_id": 5 })).await;
+    call(&client, "get_timeline", json!({})).await;
+    close_fake_app(app).await;
+
+    let expected: Vec<Option<PathBuf>> = requests
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|request| request.expected_project_file.clone())
+        .collect();
+    // First the project worked on here, then the one the app answered with.
+    assert_eq!(expected, vec![Some(trip), Some(interview)]);
 }
 
 /// Longer than a one-second clip's analysis takes, and its result's addition.

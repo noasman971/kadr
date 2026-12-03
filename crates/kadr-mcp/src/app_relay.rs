@@ -13,6 +13,10 @@
 //! The first answer after a switch says so, and when the app goes away its last
 //! project is reopened from its file.
 //!
+//! Every request names the project Claude's previous calls worked on, in the
+//! app or here: the app refuses to apply Claude's ids to another project it has
+//! open, even one it was started again on, or opened while calls ran here.
+//!
 //! Work started here in file mode stays here: when calls go to the app, the
 //! analyses not added to the project yet are stopped and Claude is told to
 //! start them again (the app may have the same project open, and would erase
@@ -36,6 +40,9 @@ pub struct AppRelay {
     was_in_app: bool,
     /// The project the app had open after the last call.
     last_app_project: Option<PathBuf>,
+    /// The project Claude's last calls worked on, in the app or here (calls
+    /// made while no project was open change nothing to it).
+    project_of_previous_calls: Option<PathBuf>,
     /// A program listened where the app does when finished work was to be
     /// added to the project file: it waits for the next call.
     background_work_waits_for_a_call: bool,
@@ -47,9 +54,7 @@ impl AppRelay {
     pub fn to_app_at(endpoint: LinkEndpoint) -> Self {
         Self {
             endpoint: Some(endpoint),
-            was_in_app: false,
-            last_app_project: None,
-            background_work_waits_for_a_call: false,
+            ..Self::file_mode_only()
         }
     }
 
@@ -59,6 +64,7 @@ impl AppRelay {
             endpoint: None,
             was_in_app: false,
             last_app_project: None,
+            project_of_previous_calls: None,
             background_work_waits_for_a_call: false,
         }
     }
@@ -83,6 +89,7 @@ impl AppRelay {
             tool_name: tool_name.to_string(),
             arguments: arguments.clone(),
             allowed_folders: toolbox.allowed_folders().folders().to_vec(),
+            expected_project_file: self.project_of_previous_calls.clone(),
         };
         match send_to_app_at(&endpoint, &request) {
             Ok(Some(LinkResponse::ToolOutput {
@@ -97,12 +104,13 @@ impl AppRelay {
                     .chain(work_left_on_the_file(toolbox))
                     .collect();
                 self.was_in_app = true;
+                self.remember_project_of_call(project_file.clone());
                 self.last_app_project = project_file;
                 with_note(output, (!notes.is_empty()).then(|| notes.join(" ")))
             }
             Ok(Some(LinkResponse::Refused { reason, .. })) => {
                 tracing::warn!("the Kadr app refused the call: {reason}");
-                let output = toolbox.call_tool(tool_name, arguments);
+                let output = self.run_here(toolbox, tool_name, arguments);
                 with_note(
                     output,
                     Some(format!(
@@ -114,13 +122,13 @@ impl AppRelay {
             }
             Ok(None) => {
                 let note = self.leave_app(toolbox);
-                with_note(toolbox.call_tool(tool_name, arguments), note)
+                with_note(self.run_here(toolbox, tool_name, arguments), note)
             }
             Err(error) if error.nothing_was_sent() => {
                 tracing::warn!("{error}");
                 let left_app_note = self.leave_app(toolbox);
                 let output = with_note(
-                    toolbox.call_tool(tool_name, arguments),
+                    self.run_here(toolbox, tool_name, arguments),
                     Some(format!(
                         "Note: {error}. The call ran on the project file instead. If the Kadr app \
                          is open, the user can restart it, and update it and Kadr's MCP server to \
@@ -136,6 +144,27 @@ impl AppRelay {
                      get_timeline or get_project_info before trying again"
                 )))
             }
+        }
+    }
+
+    /// Runs the call here, on the project file, and remembers its project.
+    fn run_here(
+        &mut self,
+        toolbox: &mut KadrToolbox,
+        tool_name: &str,
+        arguments: Value,
+    ) -> ToolOutput {
+        let output = toolbox.call_tool(tool_name, arguments);
+        self.remember_project_of_call(toolbox.file_mode_project_file().map(PathBuf::from));
+        output
+    }
+
+    /// Remembers the project open after a call; a call made while none was
+    /// open changes nothing (the ids of the last project would still be wrong
+    /// in the next one).
+    fn remember_project_of_call(&mut self, project_file: Option<PathBuf>) {
+        if project_file.is_some() {
+            self.project_of_previous_calls = project_file;
         }
     }
 

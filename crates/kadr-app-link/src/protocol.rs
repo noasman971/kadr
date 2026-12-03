@@ -47,6 +47,13 @@ pub struct LinkRequest {
     pub arguments: Value,
     /// The folders the user allowed `kadr-mcp` to use.
     pub allowed_folders: Vec<PathBuf>,
+    /// The project file Claude's previous calls worked on, in the app or on the
+    /// file itself, when `kadr-mcp` knows one. The app compares it with the
+    /// project it has open: ids Claude read on one project must not land on
+    /// another, even when the app was started again in between (the app
+    /// remembers nothing from before) or the previous calls ran on the file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_project_file: Option<PathBuf>,
 }
 
 /// What the app answers.
@@ -159,8 +166,21 @@ mod tests {
             tool_name: "split_clip".to_string(),
             arguments: serde_json::json!({ "clip_id": 4, "time_in_seconds": 2.5 }),
             allowed_folders: vec![PathBuf::from("C:/Videos")],
+            expected_project_file: Some(PathBuf::from("C:/Videos/trip.kadr")),
         };
         let line = serde_json::to_string(&request).unwrap();
         assert_eq!(serde_json::from_str::<LinkRequest>(&line).unwrap(), request);
+
+        // Without a project known, the field is left out, and reads back.
+        let without_project = LinkRequest {
+            expected_project_file: None,
+            ..request
+        };
+        let line = serde_json::to_string(&without_project).unwrap();
+        assert!(!line.contains("expected_project_file"), "{line}");
+        assert_eq!(
+            serde_json::from_str::<LinkRequest>(&line).unwrap(),
+            without_project
+        );
     }
 }

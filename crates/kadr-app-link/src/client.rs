@@ -306,6 +306,7 @@ mod tests {
             tool_name: "get_timeline".to_string(),
             arguments: serde_json::json!({}),
             allowed_folders: vec![PathBuf::from("C:/Videos")],
+            expected_project_file: None,
         }
     }
 
