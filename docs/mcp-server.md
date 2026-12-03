@@ -236,7 +236,10 @@ How Claude uses them:
    next tool call, and `kadr-mcp` also does it every second between calls, so the file
    is saved even if the conversation stops there, unless a program listens where the
    Kadr app does: the app may have the file open, so the result waits for the next
-   call (see [When the app is open](#when-the-app-is-open)). The answer of the next
+   call, or for that program to be gone (the address is asked again every 15 seconds,
+   `LISTENER_CHECK_INTERVAL`; a file the app changed meanwhile is never saved over:
+   the blur then fails with the reason). See
+   [When the app is open](#when-the-app-is-open). The answer of the next
    call (other than `get_blur_status`) ends with *"Meanwhile, in the background:
    blur-1 finished…"*.
 4. The status lists the **ranges to check**: stretches where the tracker was

@@ -23,15 +23,22 @@
 //! analyses not added to the project yet are stopped and Claude is told to
 //! start them again (the app may have the same project open, and would erase
 //! at its next save a blur written to its file behind its back). While a
-//! program listens where the app does, finished work waits for the next call
-//! rather than changing the file ([`AppRelay::may_change_the_file_in_the_background`]).
+//! program listens where the app does, finished work waits for the next call,
+//! or for that program to be gone, rather than changing the file
+//! ([`AppRelay::may_change_the_file_in_the_background`]).
 
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use kadr_app_link::client::{send_to_app_at, something_listens_at};
 use kadr_app_link::{LinkEndpoint, LinkRequest, LinkResponse, PROTOCOL_VERSION, tool_output_from};
 use kadr_tools::{KadrToolbox, ToolContent, ToolError, ToolOutput};
 use serde_json::Value;
+
+/// How long finished background work waits, once a program was found
+/// listening where the app does, before the address is asked again: the work
+/// is added to the project file once that program is gone.
+pub const LISTENER_CHECK_INTERVAL: Duration = Duration::from_secs(15);
 
 /// Where calls go, and what `kadr-mcp` remembers of the app between calls.
 #[derive(Debug)]
@@ -45,9 +52,11 @@ pub struct AppRelay {
     /// The project Claude's last calls worked on, in the app or here (calls
     /// made while no project was open change nothing to it).
     project_of_previous_calls: Option<PathBuf>,
-    /// A program listened where the app does when finished work was to be
-    /// added to the project file: it waits for the next call.
-    background_work_waits_for_a_call: bool,
+    /// When a program was last found listening where the app does, while
+    /// finished work waited to be added to the project file.
+    listener_seen_at: Option<Instant>,
+    /// How long finished work waits before the address is asked again.
+    listener_check_interval: Duration,
 }
 
 impl AppRelay {
@@ -67,7 +76,8 @@ impl AppRelay {
             was_in_app: false,
             last_app_project: None,
             project_of_previous_calls: None,
-            background_work_waits_for_a_call: false,
+            listener_seen_at: None,
+            listener_check_interval: LISTENER_CHECK_INTERVAL,
         }
     }
 
@@ -84,7 +94,7 @@ impl AppRelay {
         };
         // This call decides: it goes to the app, which takes over, or runs
         // here, adding the finished work first.
-        self.background_work_waits_for_a_call = false;
+        self.listener_seen_at = None;
         let request = LinkRequest {
             protocol_version: PROTOCOL_VERSION,
             client: format!("kadr-mcp {}", env!("CARGO_PKG_VERSION")),
@@ -175,16 +185,27 @@ impl AppRelay {
     /// app does: the app may have the project open, and would erase at its next
     /// save what was written to its file behind its back. The work then waits
     /// for Claude's next call, which goes to the app (that stops it and tells
-    /// Claude) or runs here (that adds it first); the address is not asked
-    /// again until then.
+    /// Claude) or runs here (that adds it first), or until that program is
+    /// gone: the address is asked again every [`LISTENER_CHECK_INTERVAL`], so
+    /// the work reaches the file even if Claude makes no further call. A file
+    /// the app changed meanwhile is never saved over (the work then fails, and
+    /// Claude is told).
     pub fn may_change_the_file_in_the_background(&mut self) -> bool {
         let Some(endpoint) = &self.endpoint else {
             return true;
         };
-        if !self.background_work_waits_for_a_call && something_listens_at(&endpoint.address) {
-            self.background_work_waits_for_a_call = true;
+        if self
+            .listener_seen_at
+            .is_some_and(|seen_at| seen_at.elapsed() < self.listener_check_interval)
+        {
+            return false;
         }
-        !self.background_work_waits_for_a_call
+        if something_listens_at(&endpoint.address) {
+            self.listener_seen_at = Some(Instant::now());
+            return false;
+        }
+        self.listener_seen_at = None;
+        true
     }
 
     /// The app is gone: reopens its last project from its file, and says so.
@@ -263,4 +284,70 @@ fn with_note(mut output: ToolOutput, note: Option<String>) -> ToolOutput {
         output.content.insert(0, ToolContent::Text(note));
     }
     output
+}
+
+#[cfg(test)]
+mod tests {
+    // Test helpers panic with the error on failure, which is how a test should fail.
+    #![allow(clippy::unwrap_used)]
+
+    use std::sync::Arc;
+
+    use kadr_app_link::server::serve_at;
+    use kadr_app_link::{LinkAddress, LinkRequest};
+    use kadr_tools::ToolOutput;
+
+    use super::*;
+
+    fn unique_endpoint(test_name: &str, key_folder: &std::path::Path) -> LinkEndpoint {
+        let unique = format!(
+            "kadr-app-test-relay-unit-{test_name}-{}",
+            std::process::id()
+        );
+        let address = if cfg!(windows) {
+            LinkAddress::NamedPipe(format!(r"\\.\pipe\{unique}"))
+        } else {
+            LinkAddress::UnixSocket(std::env::temp_dir().join(format!("{unique}.sock")))
+        };
+        LinkEndpoint {
+            address,
+            key_file: key_folder.join("claude-link.key"),
+        }
+    }
+
+    /// The app opens briefly while an analysis made on the file finishes, then
+    /// closes: the result is added to the file without waiting for a call that
+    /// may never come.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn finished_work_waits_while_the_app_listens_and_not_after() {
+        let key_folder = tempfile::tempdir().unwrap();
+        let endpoint = unique_endpoint("recheck", key_folder.path());
+        let mut relay = AppRelay::to_app_at(endpoint.clone());
+        relay.listener_check_interval = Duration::from_millis(300);
+        let app = tokio::spawn(serve_at(
+            endpoint,
+            Arc::new(|_: LinkRequest| {
+                LinkResponse::from_tool_output(&ToolOutput::text("ok"), None)
+            }),
+        ));
+        tokio::time::sleep(Duration::from_millis(200)).await;
+
+        let (relay, may_change) = tokio::task::spawn_blocking(move || {
+            let may_change = relay.may_change_the_file_in_the_background();
+            (relay, may_change)
+        })
+        .await
+        .unwrap();
+        assert!(!may_change, "written while the app listens");
+
+        app.abort();
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        let may_change = tokio::task::spawn_blocking(move || {
+            let mut relay = relay;
+            relay.may_change_the_file_in_the_background()
+        })
+        .await
+        .unwrap();
+        assert!(may_change, "still waiting after the app closed");
+    }
 }

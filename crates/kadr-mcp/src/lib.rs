@@ -34,7 +34,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-pub use app_relay::AppRelay;
+pub use app_relay::{AppRelay, LISTENER_CHECK_INTERVAL};
 use kadr_app_link::LinkEndpoint;
 
 use base64::Engine as _;
@@ -158,7 +158,8 @@ impl KadrMcpServer {
     /// Adds the background work that finished (tracking analyses) to the
     /// project every [`BACKGROUND_WORK_INTERVAL`], so that the project file is
     /// up to date even if Claude makes no further call. While a program listens
-    /// where the Kadr app does, the work waits for Claude's next call instead
+    /// where the Kadr app does, the work waits for Claude's next call, or for
+    /// that program to be gone, instead
     /// ([`AppRelay::may_change_the_file_in_the_background`]). Runs until the
     /// returned task is aborted.
     pub fn apply_finished_background_work_regularly(&self) -> tokio::task::JoinHandle<()> {
