@@ -89,6 +89,9 @@ reopens the app's last project file in file mode and says so. When the user open
 another project in the app between two calls, the app tells Claude before its ids land
 on it: a tool that changes the project is refused once, naming the project now open,
 and a tool that only reads runs with a note (added 2026-12-03, review of phases 7–8).
+Each request names the project of Claude's previous calls, in the app or on the file,
+so this holds too after the app is started again, and when Claude worked on the file
+before the app opened.
 
 ## Consequences
 

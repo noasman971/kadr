@@ -505,7 +505,11 @@ the user's view in [ux.md](ux.md#claude-in-the-app-phase-7).
     read belong to the previous one (`claude_link/project_switch.rs`): a tool that
     changes the project is refused once, naming the project now open, and a tool
     that only reads runs with a note saying which project it read. The same file
-    opened again, or the same opening renamed, is the same project.
+    opened again, or the same opening renamed, is the same project. Each request
+    names the project of Claude's previous calls (`expected_project_file`), so the
+    check also holds after the app was started again on another project, and when
+    the previous calls ran on the project file while the app was closed; the app's
+    own memory serves requests that name none.
 - After a call (or when a blur analysis ends, checked every second), the back end
   emits `claude-changed-project` with the view, the step and the clips that changed
   (`OpenProject::take_clips_changed_by_claude`). `lib/state/claude.svelte.ts` shows it,
