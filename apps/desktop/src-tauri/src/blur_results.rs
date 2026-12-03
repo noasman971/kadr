@@ -15,6 +15,7 @@ use kadr_engine::{RegionTrackingReport, RegionTrackingRequest, corrected_tracked
 use crate::command_error::CommandResult;
 use crate::editing::tracked_blur_of;
 use crate::open_project::OpenProject;
+use crate::project_view::{ProjectView, UnsureRangeView};
 use crate::tracking_job::TrackingEvent;
 
 /// Undo label of a blur added by following a box.
@@ -50,11 +51,10 @@ pub fn add_analysis_to_project(
     request: &RegionTrackingRequest,
     report: &RegionTrackingReport,
 ) -> CommandResult<TrackingEvent> {
-    let (effect_id, blur) = match purpose {
+    let effect_id = match purpose {
         TrackingPurpose::NewBlur { style } => {
-            let blur = report.tracked_blur_like(style);
-            let kind = EffectKind::TrackedBlur(blur.clone());
-            let effect_id = open_project.edit(|session, _| {
+            let kind = EffectKind::TrackedBlur(report.tracked_blur_like(style));
+            open_project.edit(|session, _| {
                 session.transaction(BLUR_REGION_UNDO_LABEL, |transaction| {
                     transaction
                         .execute(AddEffect::new(clip_id, kind))?
@@ -63,29 +63,48 @@ pub fn add_analysis_to_project(
                             details: "the blur created was not reported".to_string(),
                         })
                 })
-            })?;
-            (effect_id, blur)
+            })?
         }
         TrackingPurpose::Correction { effect_id } => {
             let current = tracked_blur_of(open_project.project(), clip_id, *effect_id)?;
-            let corrected = corrected_tracked_blur(current, request, report);
-            let kind = EffectKind::TrackedBlur(corrected.clone());
+            let kind = EffectKind::TrackedBlur(corrected_tracked_blur(current, request, report));
             open_project.edit(|session, _| {
                 session.transaction(CORRECT_BLUR_UNDO_LABEL, |transaction| {
                     transaction.execute(ReplaceEffect::new(clip_id, *effect_id, kind))?;
                     Ok(())
                 })
             })?;
-            (*effect_id, corrected)
+            *effect_id
         }
     };
+    let view = open_project.view();
+    let unsure_ranges = unsure_ranges_shown(&view, clip_id, effect_id);
     Ok(TrackingEvent::finished(
-        open_project.view(),
+        view,
         clip_id,
         effect_id,
         matches!(purpose, TrackingPurpose::Correction { .. }),
-        &blur.unsure_ranges(),
+        &unsure_ranges,
     ))
+}
+
+/// The unsure stretches of blur `effect_id` that clip `clip_id` shows, as the
+/// timeline's bands and the inspector count them. A blur keeps the samples of
+/// what its clip's cut leaves out (a trim, the other part of a split): their
+/// stretches are not moments to check.
+fn unsure_ranges_shown(
+    view: &ProjectView,
+    clip_id: ClipId,
+    effect_id: EffectId,
+) -> Vec<UnsureRangeView> {
+    view.tracks
+        .iter()
+        .flat_map(|track| &track.clips)
+        .filter(|clip| clip.id == clip_id)
+        .flat_map(|clip| &clip.tracked_blurs)
+        .find(|blur| blur.effect_id == effect_id)
+        .map(|blur| blur.unsure_ranges.clone())
+        .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -99,7 +118,7 @@ mod tests {
     use kadr_engine::region_tracking::TrackedFrame;
 
     use super::*;
-    use crate::editing::{EditRequest, apply_edit_request, import_media_files};
+    use crate::editing::{EditRequest, TrimEdge, apply_edit_request, import_media_files};
 
     const FRAME_RATE: FrameRate = FrameRate::FPS_30;
 
@@ -289,5 +308,82 @@ mod tests {
             blur.region_at(FRAME_RATE.timestamp_of_frame(75)).unwrap().1,
             TrackingConfidence::Lost
         );
+    }
+
+    #[test]
+    fn a_correction_counts_only_the_unsure_moments_its_clip_still_shows() {
+        let folder = tempfile::tempdir().unwrap();
+        let (mut open_project, clip_id) = project_with_a_video(folder.path());
+
+        // Selected at 2 s, lost during the first second.
+        let request = RegionTrackingRequest::for_clip(
+            open_project.project(),
+            clip_id,
+            Timestamp::from_whole_seconds(2),
+            region_at_left(300.0),
+        )
+        .unwrap();
+        let report = report_of(&request, |frame| {
+            if frame < 30 {
+                TrackingConfidence::Lost
+            } else {
+                TrackingConfidence::Confident
+            }
+        });
+        let purpose = TrackingPurpose::NewBlur {
+            style: TrackedBlur::with_default_style(),
+        };
+        let TrackingEvent::Finished {
+            effect_id,
+            lost_range_count,
+            ..
+        } = add_analysis_to_project(&mut open_project, clip_id, &purpose, &request, &report)
+            .unwrap()
+        else {
+            panic!("expected a finished event");
+        };
+        assert_eq!(lost_range_count, 1);
+
+        // The lost second is trimmed off: the clip starts at 1.5 s of its video.
+        open_project
+            .edit(|session, adopts| {
+                apply_edit_request(
+                    session,
+                    adopts,
+                    &EditRequest::TrimClip {
+                        clip_id,
+                        edge: TrimEdge::Start,
+                        time_ticks: Timestamp::from_milliseconds(1_500).ticks(),
+                    },
+                )
+            })
+            .unwrap();
+
+        // A correction at 3 s, confident: nothing the clip shows is left to check,
+        // though the blur keeps the lost samples of the trimmed second.
+        let correction = RegionTrackingRequest::for_correction(
+            open_project.project(),
+            clip_id,
+            effect_id,
+            Timestamp::from_whole_seconds(3),
+            region_at_left(900.0),
+        )
+        .unwrap();
+        let report = report_of(&correction, |_| TrackingConfidence::Confident);
+        let purpose = TrackingPurpose::Correction { effect_id };
+        let TrackingEvent::Finished {
+            view,
+            lost_range_count,
+            uncertain_range_count,
+            ..
+        } = add_analysis_to_project(&mut open_project, clip_id, &purpose, &correction, &report)
+            .unwrap()
+        else {
+            panic!("expected a finished event");
+        };
+        let blur = tracked_blur_of(open_project.project(), clip_id, effect_id).unwrap();
+        assert_eq!(blur.unsure_ranges().len(), 1);
+        assert_eq!((lost_range_count, uncertain_range_count), (0, 0));
+        assert!(unsure_ranges_shown(&view, clip_id, effect_id).is_empty());
     }
 }

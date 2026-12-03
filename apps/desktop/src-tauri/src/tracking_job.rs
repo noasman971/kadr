@@ -10,7 +10,6 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use kadr_core::effect::{TrackingConfidence, UnsureRange};
 use kadr_core::ids::{ClipId, EffectId};
 use kadr_engine::{
     MediaBackend, RegionTrackingError, RegionTrackingReport, RegionTrackingRequest,
@@ -19,8 +18,9 @@ use kadr_engine::{
 use serde::Serialize;
 
 use crate::app_state::lock_shared;
+use crate::blur_overlay::ConfidenceView;
 use crate::command_error::{CommandError, CommandResult, ErrorCode};
-use crate::project_view::ProjectView;
+use crate::project_view::{ProjectView, UnsureRangeView};
 
 /// Progress is sent at most this often.
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(150);
@@ -70,13 +70,13 @@ pub enum TrackingEvent {
 
 impl TrackingEvent {
     /// The event of a result that was added to the project; `unsure_ranges`
-    /// are the blur's, after it.
+    /// are the blur's after it, as its clip shows them.
     pub fn finished(
         view: ProjectView,
         clip_id: ClipId,
         effect_id: EffectId,
         is_correction: bool,
-        unsure_ranges: &[UnsureRange],
+        unsure_ranges: &[UnsureRangeView],
     ) -> Self {
         let count_of = |confidence| {
             unsure_ranges
@@ -89,8 +89,8 @@ impl TrackingEvent {
             clip_id,
             effect_id,
             is_correction,
-            uncertain_range_count: count_of(TrackingConfidence::Uncertain),
-            lost_range_count: count_of(TrackingConfidence::Lost),
+            uncertain_range_count: count_of(ConfidenceView::Uncertain),
+            lost_range_count: count_of(ConfidenceView::Lost),
         }
     }
 
