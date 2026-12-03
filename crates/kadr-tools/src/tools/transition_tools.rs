@@ -13,6 +13,7 @@ use kadr_core::ids::{ClipId, TrackId};
 use kadr_core::project::Project;
 use kadr_core::time::{TimeSpan, Timestamp};
 use kadr_core::transition::{SlideDirection, Transition, TransitionStyle, ZoomDirection};
+use kadr_engine::FramesNeverAnalysedByBlur;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -20,6 +21,7 @@ use crate::catalog::{ToolEffect, ToolEntry, declare_tool};
 use crate::output::{ToolError, ToolOutput};
 use crate::time_input::{positive_span_from_seconds, seconds_in, seconds_of};
 use crate::toolbox::ToolCall;
+use crate::tools::blur_tools::frames_never_analysed_note;
 use crate::tools::timeline_tools::clip_details;
 
 /// The transition tools.
@@ -179,8 +181,10 @@ cross-dissolve, a \"slide\" pushes the other clip out, a \"zoom\" grows (in) or 
 out of it. A cut has one transition, played at the start of the clip after it, so \"end\" at a \
 cut sets the next clip's start. With nothing touching, the clip appears from (or disappears \
 into) what is below it, black by default. The answer says where the clip before a cut has no \
-video left past it: its last frame is then held during the transition. Transitions change \
-the picture only: animate the volume with set_keyframes to fade the sound. For every cut at \
+video left past it: its last frame is then held during the transition, and which tracked \
+blurs now show frames they never analysed (to check and correct with blur_region). \
+Transitions change the picture only: animate the volume with set_keyframes to fade the sound. \
+For every cut at \
 once use add_transitions_at_cuts. Check with get_frame inside the transition. \
 Example: {\"clip_id\": 5, \"style\": \"slide\", \"direction\": \"left\", \"duration_in_seconds\": 0.5}";
 
@@ -219,6 +223,7 @@ fn add_transition(
         transition.style.display_name(),
         edge.display_name()
     );
+    let never_analysed_before = FramesNeverAnalysedByBlur::of(toolbox.require_project()?);
     toolbox.change_project(&label, |transaction| {
         match holder_edge {
             ClipEdge::Start => transaction.execute(SetTransitionsAtCuts::new(
@@ -267,6 +272,10 @@ fn add_transition(
             message
         }
     };
+    if let Some(note) = frames_never_analysed_note(&never_analysed_before, project) {
+        message.push(' ');
+        message.push_str(&note);
+    }
     if let Some(note) = keyframe_fade_note(project, &[clip_id]) {
         message.push(' ');
         message.push_str(&note);
@@ -302,8 +311,9 @@ same video track), as one undo step: on the whole timeline, or only on track_ids
 the start and end of clip_ids. Each cut gets it at the start of the clip after it, replacing \
 any transition there; cuts into a text are left alone (texts take animations). The start of \
 the timeline and the end of the last clip are not cuts: use add_transition with edge \"start\" \
-or \"end\" for a fade from or to black there. The answer lists the cuts, and those where the \
-clip before has no video left past the cut (its last frame is held). \
+or \"end\" for a fade from or to black there. The answer lists the cuts, those where the \
+clip before has no video left past the cut (its last frame is held), and the tracked blurs \
+that now show frames they never analysed (to check and correct with blur_region). \
 Example: {\"style\": \"fade\", \"duration_in_seconds\": 0.4}";
 
 /// Parameters of `add_transitions_at_cuts`.
@@ -335,6 +345,7 @@ fn add_transitions_at_cuts(
     let selection = selection_from(parameters.track_ids, parameters.clip_ids, false)?;
     let command = SetTransitionsAtCuts::new(selection.clone(), transition);
     let label = kadr_core::commands::EditCommand::label(&command);
+    let never_analysed_before = FramesNeverAnalysedByBlur::of(toolbox.require_project()?);
     toolbox.change_project(&label, |transaction| {
         transaction.execute(command)?;
         Ok(())
@@ -357,6 +368,10 @@ fn add_transitions_at_cuts(
     }
     let changed_cuts: Vec<Cut> = changed.into_iter().cloned().collect();
     if let Some(note) = held_frames_note(project, &changed_cuts) {
+        message.push(' ');
+        message.push_str(&note);
+    }
+    if let Some(note) = frames_never_analysed_note(&never_analysed_before, project) {
         message.push(' ');
         message.push_str(&note);
     }
@@ -515,6 +530,9 @@ fn remove_transitions(
         .into_iter()
         .collect();
     let note = keyframe_fade_note(toolbox.require_project()?, &clip_ids);
+    // A clip shorter than its two transitions draws them shortened: removing
+    // one can draw the other longer, over frames a blur never analysed.
+    let never_analysed_before = FramesNeverAnalysedByBlur::of(toolbox.require_project()?);
     let removal = match (parameters.clip_id, parameters.edge) {
         (Some(raw_clip_id), Some(edge)) => {
             let (holder_id, holder_edge) = edge_holding_transition(
@@ -565,7 +583,16 @@ fn remove_transitions(
         None => message,
     };
     match result {
-        Ok(()) => Ok(ToolOutput::text(with_note(removal.done_message()))),
+        Ok(()) => {
+            let mut message = removal.done_message();
+            if let Some(blur_note) =
+                frames_never_analysed_note(&never_analysed_before, toolbox.require_project()?)
+            {
+                message.push(' ');
+                message.push_str(&blur_note);
+            }
+            Ok(ToolOutput::text(with_note(message)))
+        }
         Err(error) => Err(ToolError::new(with_note(error.to_string()))),
     }
 }

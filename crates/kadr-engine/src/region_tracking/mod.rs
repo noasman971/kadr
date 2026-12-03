@@ -22,13 +22,15 @@ mod correction;
 mod debug_video;
 mod track_samples;
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use kadr_core::clip::{Clip, ClipContent, MediaSegment};
 use kadr_core::effect::{
-    PixelRegion, RegionSample, RegionSampleOrigin, TrackedBlur, TrackingConfidence, UnsureRange,
+    EffectKind, PixelRegion, RegionSample, RegionSampleOrigin, TrackedBlur, TrackingConfidence,
+    UnsureRange,
 };
 use kadr_core::error::EditError;
 use kadr_core::ids::{ClipId, EffectId};
@@ -386,6 +388,8 @@ pub fn tracked_blur_frames_never_analysed(
 pub struct TrackedBlurFrameCounts {
     /// Frames shown that the blur analysed.
     pub analysed: u64,
+    /// Frames shown that the blur never analysed (all of them lost).
+    pub never_analysed: u64,
     /// Frames shown in an uncertain range to check.
     pub uncertain: u64,
     /// Frames shown in a lost range to check: lost by the tracker, never
@@ -424,6 +428,7 @@ pub fn tracked_blur_frame_counts(
         } else {
             (last_shown - first_shown + 1) - never_analysed
         },
+        never_analysed,
         ..TrackedBlurFrameCounts::default()
     };
     for range in tracked_blur_ranges_to_check(project, clip_id, blur) {
@@ -435,6 +440,51 @@ pub fn tracked_blur_frame_counts(
         }
     }
     counts
+}
+
+/// How many frames each enabled tracked blur of a project shows that it never
+/// analysed ([`tracked_blur_frames_never_analysed`]). Taken before an edit, it
+/// tells which blurs the edit made show more of them (a transition added or
+/// made longer beside their clip), so the answer or notice can say so at once.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FramesNeverAnalysedByBlur {
+    /// By clip and blur; blurs that show none are left out.
+    frame_counts: BTreeMap<(ClipId, EffectId), u64>,
+}
+
+impl FramesNeverAnalysedByBlur {
+    /// Those of `project`.
+    pub fn of(project: &Project) -> Self {
+        let mut frame_counts = BTreeMap::new();
+        for (_, clip) in project.timeline().all_clips() {
+            for effect in clip.effects.iter().filter(|effect| effect.is_enabled) {
+                let EffectKind::TrackedBlur(blur) = &effect.kind else {
+                    continue;
+                };
+                let never_analysed =
+                    tracked_blur_frame_counts(project, clip.id, blur).never_analysed;
+                if never_analysed > 0 {
+                    frame_counts.insert((clip.id, effect.id), never_analysed);
+                }
+            }
+        }
+        Self { frame_counts }
+    }
+
+    /// The enabled tracked blurs of `project` (the same project after an edit)
+    /// that show more frames they never analysed than here, by clip and blur.
+    pub fn blurs_showing_more_in(&self, project: &Project) -> Vec<(ClipId, EffectId)> {
+        Self::of(project)
+            .frame_counts
+            .into_iter()
+            .filter(|(blur, count)| {
+                self.frame_counts
+                    .get(blur)
+                    .is_none_or(|count_before| count > count_before)
+            })
+            .map(|(blur, _)| blur)
+            .collect()
+    }
 }
 
 /// The shortest side a selection may have in a video `picture_width` pixels
@@ -1348,6 +1398,7 @@ mod tests {
             tracked_blur_frame_counts(&project, first, &analysed_before_the_transition),
             TrackedBlurFrameCounts {
                 analysed: 60,
+                never_analysed: 15,
                 uncertain: 0,
                 lost: 15,
             }
@@ -1356,6 +1407,7 @@ mod tests {
             tracked_blur_frame_counts(&project, first, &unsure_at_its_end),
             TrackedBlurFrameCounts {
                 analysed: 60,
+                never_analysed: 15,
                 uncertain: 0,
                 lost: 25,
             }
@@ -1364,6 +1416,7 @@ mod tests {
             tracked_blur_frame_counts(&project, third, &analysed_on_its_own_frames),
             TrackedBlurFrameCounts {
                 analysed: 45,
+                never_analysed: 30,
                 uncertain: 6,
                 lost: 30,
             }

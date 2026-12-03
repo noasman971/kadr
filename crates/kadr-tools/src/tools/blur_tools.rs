@@ -19,7 +19,8 @@ use kadr_core::project::Project;
 use kadr_core::time::TimeSpan;
 use kadr_engine::clip_geometry::timeline_range_showing_source;
 use kadr_engine::{
-    ClipFootage, FootageChange, RegionTrackingRequest, corrected_tracked_blur, find_tracked_blur,
+    ClipFootage, FootageChange, FramesNeverAnalysedByBlur, RegionTrackingRequest,
+    corrected_tracked_blur, find_tracked_blur, tracked_blur_frames_never_analysed,
     tracked_blur_ranges_to_check,
 };
 use schemars::JsonSchema;
@@ -678,6 +679,53 @@ fn range_on_timeline(
     })
 }
 
+/// The note an edit's answer ends with when the edit made tracked blurs show
+/// frames they never analysed (a transition added or made longer beside their
+/// clip), `before` being the project's frames never analysed before the edit:
+/// each blur, where those frames are on the timeline, and how to correct it.
+/// `None` when the edit made no blur show more of them.
+pub(crate) fn frames_never_analysed_note(
+    before: &FramesNeverAnalysedByBlur,
+    project: &Project,
+) -> Option<String> {
+    let blurs: Vec<String> = before
+        .blurs_showing_more_in(project)
+        .into_iter()
+        .filter_map(|(clip_id, effect_id)| {
+            let (_, clip) = project.require_clip(clip_id).ok()?;
+            let blur = find_tracked_blur(project, clip_id, effect_id).ok()?;
+            let places: Vec<String> = tracked_blur_frames_never_analysed(project, clip_id, blur)
+                .iter()
+                .filter_map(|range| range_on_timeline(project, clip, range))
+                .map(|range| {
+                    format!(
+                        "{} s to {} s",
+                        range.start_time_in_seconds, range.end_time_in_seconds
+                    )
+                })
+                .collect();
+            Some(if places.is_empty() {
+                format!("blur {effect_id} of clip {clip_id}")
+            } else {
+                format!(
+                    "blur {effect_id} of clip {clip_id} ({})",
+                    places.join(" and ")
+                )
+            })
+        })
+        .collect();
+    (!blurs.is_empty()).then(|| {
+        format!(
+            "Tracked blur(s) now show frames they never analysed, where each holds its first \
+             or last box whatever the face does: {}. Look there with get_frame (the clip_id, a \
+             time in the range); where the face shows, correct the blur with blur_region (the \
+             clip_id, the blur's effect_id, that time and the face's rectangle). \
+             get_blur_status lists these frames as lost.",
+            blurs.join(", ")
+        )
+    })
+}
+
 fn rounded_to_tenths(value: f64) -> f64 {
     (value * 10.0).round() / 10.0
 }
@@ -1002,6 +1050,11 @@ mod tests {
 
         /// Runs a tool that must succeed.
         fn call(&mut self, tool_name: &str, arguments: Value) {
+            self.answer_of(tool_name, arguments);
+        }
+
+        /// Runs a tool that must succeed, and returns its answer's text.
+        fn answer_of(&mut self, tool_name: &str, arguments: Value) -> String {
             let output = self
                 .toolbox
                 .call_tool_on(&mut self.host, tool_name, arguments);
@@ -1010,6 +1063,7 @@ mod tests {
                 "{tool_name} failed: {}",
                 output.all_text()
             );
+            output.all_text()
         }
 
         fn project(&self) -> &Project {
@@ -1481,5 +1535,48 @@ mod tests {
         assert!(4.9 < end && end < 5.0, "{end}");
         // Its 30 frames are lost in the clip's view too.
         assert_eq!(frame_counts(&fixture), (json!(120), json!(0), json!(30)));
+    }
+
+    #[test]
+    fn a_transition_showing_frames_a_blur_never_analysed_says_so() {
+        let mut fixture = Fixture::new();
+        let clip_id = fixture.clip_id.raw();
+        fixture.call(
+            "split_clip",
+            json!({ "clip_id": clip_id, "time_in_seconds": 4.0 }),
+        );
+        let analysis = fixture.start_analysis();
+        let BlurTaskState::Applied { effect_id, .. } = fixture.finish_analysis(analysis) else {
+            panic!("the blur was not added");
+        };
+        let note_on_the_blur =
+            |end: &str| format!("blur {effect_id} of clip {clip_id} (4 s to {end} s)");
+
+        // A half-second fade at the cut shows the blurred piece from 4 s to
+        // 4.5 s, frames its blur never analysed (the last one starts at 4.467 s).
+        let answer = fixture.answer_of(
+            "add_transition",
+            json!({ "clip_id": clip_id, "edge": "end" }),
+        );
+        assert!(answer.contains(&note_on_the_blur("4.466667")), "{answer}");
+        assert!(
+            answer.contains("correct the blur with blur_region"),
+            "{answer}"
+        );
+        // The same fade again shows no more of them: nothing to say.
+        let answer = fixture.answer_of(
+            "add_transition",
+            json!({ "clip_id": clip_id, "edge": "end" }),
+        );
+        assert!(!answer.contains("never analysed"), "{answer}");
+        // A longer one at every cut shows more of them.
+        let answer = fixture.answer_of(
+            "add_transitions_at_cuts",
+            json!({ "duration_in_seconds": 1.0 }),
+        );
+        assert!(answer.contains(&note_on_the_blur("4.966667")), "{answer}");
+        // Removed, it shows none.
+        let answer = fixture.answer_of("remove_transitions", json!({ "everywhere": true }));
+        assert!(!answer.contains("never analysed"), "{answer}");
     }
 }

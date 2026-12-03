@@ -195,7 +195,7 @@ default, at most 60. A cut has one transition, the start of the clip after it.
 | Tool | What it does |
 |---|---|
 | `add_transition` | One transition at `edge` `start` (default) or `end` of a video or image `clip_id`. At a cut, the clip before keeps showing underneath (a fade is a dissolve, a slide pushes it out); `end` at a cut sets the next clip's start. With nothing touching, the clip appears from (or goes into) what is below it. A direction that does not fit the style (a fade with a direction) is refused. |
-| `add_transitions_at_cuts` | The same transition at every cut of the timeline, of `track_ids`, or at both edges of `clip_ids`, one undo step (`SetTransitionsAtCuts`). Cuts into a text are skipped. The answer counts the cuts and names those where the clip before has no video left, whose last frame is held, and for how long. |
+| `add_transitions_at_cuts` | The same transition at every cut of the timeline, of `track_ids`, or at both edges of `clip_ids`, one undo step (`SetTransitionsAtCuts`). Cuts into a text are skipped. The answer counts the cuts and names those where the clip before has no video left, whose last frame is held, and for how long. Like those of `add_transition` and `remove_transitions`, it also names the tracked blurs the change made show frames they never analysed, to check and correct with `blur_region` (see [Blurring a face](#blurring-a-face)). |
 | `remove_transitions` | The transitions of one `clip_id` (both edges, or `edge`; at a cut also the neighbour's touching edge), of `track_ids`, or of the whole timeline (`everywhere: true`), one undo step. Fades made by the old `add_transition` (before phase 8i) are opacity keyframes: the answer points them out, to remove with `set_keyframes`. |
 
 `get_timeline` shows each clip's `start_transition` and `end_transition` (style,
@@ -274,7 +274,11 @@ How Claude uses them:
    A clip's view (`get_clip`, and the answers of the tools that change a clip)
    counts its blur's frames the same way, among those the clip shows:
    `tracked_frame_count` (analysed), `uncertain_frame_count` and `lost_frame_count`
-   (`kadr_engine::tracked_blur_frame_counts`).
+   (`kadr_engine::tracked_blur_frame_counts`). The answers of `add_transition`,
+   `add_transitions_at_cuts` and `remove_transitions` say at once which tracked
+   blurs the change made show more frames they never analysed, by clip and blur
+   with their times on the timeline, and point to `blur_region`'s correction
+   (`kadr_engine::FramesNeverAnalysedByBlur`, taken before the change).
    Claude looks at them with `get_frame` (blurs are applied on its pictures). A
    range may lie just
    outside the clip, where the transition of the clip touching it shows it

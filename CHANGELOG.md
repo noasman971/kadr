@@ -589,6 +589,13 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   the tracker never looked at. Those bands now say that the blur covers frames it
   never analysed, shown since by a transition or a longer clip, where its box
   stays put.
+- Claude's `add_transition`, `add_transitions_at_cuts` and `remove_transitions`:
+  a transition set or made longer beside a blurred clip made the blur show frames
+  it never analysed, where its box stays put whatever the face does, but the answer
+  only spoke of the transition. Claude learnt it only by asking `get_blur_status`.
+  The answer now names each such blur and clip, with where those frames are on the
+  timeline, and says to look there with `get_frame` and correct the blur with
+  `blur_region`.
 
 ### Security
 
