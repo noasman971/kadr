@@ -8,7 +8,7 @@
 //! Claude can look at them with `get_frame` and correct them with `blur_region`
 //! and an `effect_id`.
 
-use kadr_core::clip::{Clip, ClipContent};
+use kadr_core::clip::Clip;
 use kadr_core::commands::{AddEffect, CreatedObjectsExt, ReplaceEffect};
 use kadr_core::effect::{
     BlurShape, BlurStyle, EffectKind, PixelRegion, TrackedBlur, TrackingConfidence, UnsureRange,
@@ -16,7 +16,8 @@ use kadr_core::effect::{
 use kadr_core::history::EditSession;
 use kadr_core::ids::{ClipId, EffectId};
 use kadr_core::project::Project;
-use kadr_core::time::{TimeSpan, Timestamp};
+use kadr_core::time::TimeSpan;
+use kadr_engine::clip_geometry::timeline_range_showing_source;
 use kadr_engine::{
     ClipFootage, FootageChange, RegionTrackingRequest, corrected_tracked_blur, find_tracked_blur,
 };
@@ -348,8 +349,10 @@ check. With neither: every analysis and every tracked blur of the project.
 
 A range to check is \"uncertain\" (the tracker probably followed the region; the hidden area was \
 widened) or \"lost\" (the region was hidden or left the picture; the blur stays where it was last \
-seen). Times are seconds on the timeline. Look at look_at_time_in_seconds with get_frame and the \
-clip_id: if the face shows, correct it with blur_region and the blur's effect_id.
+seen). Times are seconds on the timeline; a range may lie just outside the clip, where the \
+transition of the clip touching it shows it underneath. Look at look_at_time_in_seconds with \
+get_frame and the clip_id: if the face shows, correct it with blur_region, the clip_id and the \
+blur's effect_id, even at such a time.
 
 Example: {\"task_id\": \"blur-1\"}";
 
@@ -380,7 +383,7 @@ fn get_blur_status(
             let project = toolbox.require_project()?;
             let clip_id = ClipId::from_raw(raw_clip_id);
             let (_, clip) = project.require_clip(clip_id)?;
-            let blurs = blur_views_of_clip(clip);
+            let blurs = blur_views_of_clip(project, clip);
             let message = match blurs.len() {
                 0 => format!("Clip {clip_id} has no tracked blur. Add one with blur_region."),
                 count => format!(
@@ -408,7 +411,7 @@ fn get_blur_status(
                         .tracks()
                         .iter()
                         .flat_map(|track| track.clips())
-                        .flat_map(blur_views_of_clip)
+                        .flat_map(|clip| blur_views_of_clip(project, clip))
                         .collect()
                 })
                 .unwrap_or_default();
@@ -526,13 +529,12 @@ fn task_view(project: Option<&Project>, status: &BlurTaskStatus) -> BlurTaskView
                 uncertain: *uncertain,
                 lost: *lost,
             });
-            view.tracked_blur = project
-                .and_then(|project| project.require_clip(status.clip_id).ok())
-                .and_then(|(_, clip)| {
-                    blur_views_of_clip(clip)
-                        .into_iter()
-                        .find(|blur| blur.effect_id == effect_id.raw())
-                });
+            view.tracked_blur = project.and_then(|project| {
+                let (_, clip) = project.require_clip(status.clip_id).ok()?;
+                blur_views_of_clip(project, clip)
+                    .into_iter()
+                    .find(|blur| blur.effect_id == effect_id.raw())
+            });
         }
         BlurTaskState::Failed { reason } => {
             view.state = "failed";
@@ -594,8 +596,8 @@ fn task_message(view: &BlurTaskView) -> String {
     }
 }
 
-/// The tracked blurs of `clip`, with their ranges to check.
-fn blur_views_of_clip(clip: &Clip) -> Vec<TrackedBlurView> {
+/// The tracked blurs of `clip` (of `project`), with their ranges to check.
+fn blur_views_of_clip(project: &Project, clip: &Clip) -> Vec<TrackedBlurView> {
     clip.effects
         .iter()
         .filter_map(|effect| match &effect.kind {
@@ -630,7 +632,7 @@ fn blur_views_of_clip(clip: &Clip) -> Vec<TrackedBlurView> {
                 ranges_to_check: blur
                     .unsure_ranges()
                     .iter()
-                    .filter_map(|range| range_on_timeline(clip, range))
+                    .filter_map(|range| range_on_timeline(project, clip, range))
                     .collect(),
             }),
             EffectKind::ColorAdjustment(_) | EffectKind::ColorLut(_) => None,
@@ -638,20 +640,26 @@ fn blur_views_of_clip(clip: &Clip) -> Vec<TrackedBlurView> {
         .collect()
 }
 
-/// The part of `range` the clip shows, in timeline seconds; `None` when the
-/// clip does not show it (trimmed away).
-fn range_on_timeline(clip: &Clip, range: &UnsureRange) -> Option<RangeToCheckView> {
-    let ClipContent::Media(segment) = &clip.content else {
-        return None;
-    };
-    let last_shown_source_time = Timestamp::from_ticks(segment.source_end.ticks().checked_sub(1)?);
-    let first = range.first_source_time.max(segment.source_start);
-    let last = range.last_source_time.min(last_shown_source_time);
-    if first > last {
-        return None;
-    }
-    let start = clip.timeline_time_showing(first)?;
-    let end = clip.timeline_time_showing(last)?;
+/// The part of `range` the clip shows, in timeline seconds: inside the clip,
+/// and in its handles, under the transition of the clip touching it (Claude
+/// looks there with get_frame and corrects there with blur_region, both with
+/// this clip's id). `None` when the clip does not show it (trimmed away).
+fn range_on_timeline(
+    project: &Project,
+    clip: &Clip,
+    range: &UnsureRange,
+) -> Option<RangeToCheckView> {
+    // The range's last frame is included: up to one tick past its start.
+    let (start, end_excluded) = timeline_range_showing_source(
+        project,
+        clip.id,
+        range.first_source_time,
+        range.last_source_time + TimeSpan::from_ticks(1),
+    )
+    .ok()??;
+    let end = end_excluded
+        .checked_sub(TimeSpan::from_ticks(1))
+        .map_or(start, |end| end.max(start));
     let middle = start + TimeSpan::from_ticks(end.span_since(start)?.ticks() / 2);
     Some(RangeToCheckView {
         start_time_in_seconds: seconds_of(start),
@@ -875,7 +883,7 @@ mod tests {
     use kadr_core::effect::{RegionSample, RegionSampleOrigin};
     use kadr_core::media_asset::{MediaAssetDescription, MediaKind, PictureSize};
     use kadr_core::project::ProjectSettings;
-    use kadr_core::time::FrameRate;
+    use kadr_core::time::{FrameRate, Timestamp};
     use kadr_core::timeline::TrackKind;
     use kadr_engine::project_files::save_project_file;
     use kadr_engine::region_tracking::TrackedFrame;
@@ -1050,7 +1058,7 @@ mod tests {
                 .tracks()
                 .iter()
                 .flat_map(|track| track.clips())
-                .flat_map(blur_views_of_clip)
+                .flat_map(|clip| blur_views_of_clip(self.project(), clip))
                 .count()
         }
     }
@@ -1240,5 +1248,87 @@ mod tests {
             blur_of_first_piece(&project_before)
         );
         assert_eq!(fixture.tracked_blur_count(), 2);
+    }
+
+    #[test]
+    fn ranges_to_check_include_what_a_transition_shows_past_the_cut() {
+        use kadr_core::commands::{ClipEdge, SetClipTransition};
+        use kadr_core::transition::{Transition, TransitionStyle};
+
+        // Two pieces of a video, the second fading in over 1 s: the first one
+        // shows under it, past its cut, from 4 s to 5 s.
+        let mut session =
+            EditSession::new(Project::new(ProjectSettings::landscape_1080p())).unwrap();
+        let video_id = session
+            .execute(ImportMedia::new(MediaAssetDescription {
+                file_path: PathBuf::from("C:/videos/interview.mp4"),
+                display_name: "interview.mp4".to_string(),
+                kind: MediaKind::Video,
+                duration: Some(TimeSpan::from_whole_seconds(10)),
+                picture_size: Some(PictureSize {
+                    width_in_pixels: 1920,
+                    height_in_pixels: 1080,
+                }),
+                frame_rate: Some(FRAME_RATE),
+                audio_format: None,
+            }))
+            .unwrap()
+            .first_media_asset_id()
+            .unwrap();
+        let track_id = session
+            .execute(AddTrack::new(TrackKind::Video, TrackPosition::Top))
+            .unwrap()
+            .first_track_id()
+            .unwrap();
+        let seconds = Timestamp::from_whole_seconds;
+        let [first, second] = [(0, 4, 0), (6, 10, 4)].map(|(source_start, source_end, start)| {
+            session
+                .execute(AddClip::media(
+                    track_id,
+                    video_id,
+                    seconds(source_start),
+                    seconds(source_end),
+                    seconds(start),
+                ))
+                .unwrap()
+                .first_clip_id()
+                .unwrap()
+        });
+        session
+            .execute(SetClipTransition::new(
+                second,
+                ClipEdge::Start,
+                Some(Transition {
+                    style: TransitionStyle::Fade,
+                    duration: TimeSpan::from_whole_seconds(1),
+                }),
+            ))
+            .unwrap();
+        let project = session.project();
+        let (_, clip) = project.require_clip(first).unwrap();
+        let unsure_from = |first_millisecond, last_millisecond| UnsureRange {
+            first_source_time: Timestamp::from_milliseconds(first_millisecond),
+            last_source_time: Timestamp::from_milliseconds(last_millisecond),
+            confidence: TrackingConfidence::Lost,
+        };
+
+        let under_the_transition = range_on_timeline(project, clip, &unsure_from(4_200, 4_600))
+            .expect("the transition shows it");
+        assert_eq!(
+            (
+                under_the_transition.start_time_in_seconds,
+                under_the_transition.end_time_in_seconds,
+                under_the_transition.look_at_time_in_seconds,
+            ),
+            (4.2, 4.6, 4.4)
+        );
+        // Across the cut, as one range.
+        let across = range_on_timeline(project, clip, &unsure_from(3_500, 4_500)).unwrap();
+        assert_eq!(
+            (across.start_time_in_seconds, across.end_time_in_seconds),
+            (3.5, 4.5)
+        );
+        // Past what the transition shows: nothing to check.
+        assert!(range_on_timeline(project, clip, &unsure_from(5_200, 5_600)).is_none());
     }
 }

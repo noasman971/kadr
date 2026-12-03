@@ -35,6 +35,28 @@ export function unsureRangesOfClip(clip: ClipView): ClipUnsureRange[] {
     );
 }
 
+/**
+ * Whether `timeTicks` is in one of `clip`'s stretches to check. They may lie
+ * in its handles, past its cuts, where the transition of the clip touching it
+ * shows it underneath: its blurs are checked and corrected there too, the
+ * clip selected and the playhead over its neighbour.
+ */
+export function isInUnsureRangeOf(clip: ClipView, timeTicks: number): boolean {
+  return unsureRangesOfClip(clip).some(({ range }) => range.startTicks <= timeTicks && timeTicks < range.endTicks);
+}
+
+/**
+ * Where `range` is drawn on `clip`'s box on the timeline, in ticks: the part
+ * inside the clip, or, for a stretch wholly in its handles, the clip's nearest
+ * edge (an empty range there, drawn as a sliver).
+ */
+export function rangeOnClipBox(clip: ClipView, range: UnsureRangeView): { startTicks: number; endTicks: number } {
+  const clipEnd = clip.startTicks + clip.durationTicks;
+  const startTicks = Math.min(Math.max(range.startTicks, clip.startTicks), clipEnd);
+  const endTicks = Math.max(Math.min(range.endTicks, clipEnd), startTicks);
+  return { startTicks, endTicks };
+}
+
 /** Every moment to check of the edit (of one clip when `clipId` is given), in time order. */
 export function unsureMoments(view: ProjectView, clipId?: number): UnsureMoment[] {
   return view.tracks

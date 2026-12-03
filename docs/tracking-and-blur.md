@@ -344,7 +344,11 @@ session.execute(AddEffect::new(clip_id, EffectKind::TrackedBlur(blur)))?;
 
 - `RegionTrackingRequest::for_clip` finds the clip's video file, the part of it the
   clip shows (with the handles its neighbours' transitions show, inside the file),
-  and the moment of the file shown at `timeline_time`. The selection is in
+  and the moment of the file shown at `timeline_time`, which may lie in a handle
+  (`clip_geometry::clip_source_time_shown_at`): a face there is selected or
+  corrected where it shows. Unsure stretches in the handles are reported where they
+  show on the timeline (`clip_geometry::timeline_range_showing_source`), to Claude
+  and in the app. The selection is in
   the file's pixels, origin at the top-left corner. Errors say what is wrong, with the
   selection and the file's own sizes:
   - an unknown clip (the error lists the existing ones);

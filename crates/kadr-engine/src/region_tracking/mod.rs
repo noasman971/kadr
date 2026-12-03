@@ -47,6 +47,7 @@ pub use correction::{corrected_tracked_blur, find_tracked_blur};
 pub use debug_video::{DebugVideoRequest, export_tracking_debug_video};
 use frame_reading::FrameReader;
 
+use crate::clip_geometry::clip_source_time_shown_at;
 use crate::export::clip_layers::timeline_range_showing;
 
 /// Frames decoded at once when tracking backwards (about one second of video,
@@ -90,13 +91,15 @@ impl RegionTrackingRequest {
         timeline_time: Timestamp,
         selection: PixelRegion,
     ) -> Result<Self, RegionTrackingError> {
-        let (clip, footage) = clip_and_its_footage(project, clip_id)?;
-        let selection_time =
-            clip.source_time_at(timeline_time)
-                .ok_or(RegionTrackingError::TimeOutsideClip {
-                    clip_id,
-                    timeline_time,
-                })?;
+        let (_, footage) = clip_and_its_footage(project, clip_id)?;
+        // In its handles too: a face under a neighbour's transition is
+        // selected (or corrected) where it shows.
+        let selection_time = clip_source_time_shown_at(project, clip_id, timeline_time)?.ok_or(
+            RegionTrackingError::TimeOutsideClip {
+                clip_id,
+                timeline_time,
+            },
+        )?;
         Ok(Self {
             video_path: footage.video_path,
             frame_rate: footage.frame_rate,
@@ -242,7 +245,7 @@ fn clip_and_its_footage(
 /// transitions of the clips touching it show (`timeline_range_showing` in
 /// `export/clip_layers.rs`), kept inside a file lasting `file_duration`. Without
 /// a known duration, nothing is added past the clip's end.
-fn source_range_shown(
+pub(crate) fn source_range_shown(
     track: &Track,
     clip: &Clip,
     segment: &MediaSegment,
@@ -896,6 +899,74 @@ mod tests {
         assert_eq!(
             source_range_of(third, 4_500),
             (ticks(7_500), ticks(10_000), ticks(9_000))
+        );
+    }
+
+    #[test]
+    fn a_clip_is_found_in_its_handles_and_only_there() {
+        use crate::clip_geometry::{
+            clip_source_placement, clip_source_time_shown_at, timeline_range_showing_source,
+        };
+
+        let (project, [first, second, third, _]) = clips_with_transitions();
+        let milliseconds = Timestamp::from_milliseconds;
+        let shown_at = |clip_id, timeline_millisecond| {
+            clip_source_time_shown_at(&project, clip_id, milliseconds(timeline_millisecond))
+                .unwrap()
+        };
+        // Inside the clip, and under the second clip's entry, 0.5 s past its end.
+        assert_eq!(shown_at(first, 1_000), Some(milliseconds(3_000)));
+        assert_eq!(shown_at(first, 2_250), Some(milliseconds(4_250)));
+        assert_eq!(shown_at(first, 2_500), None);
+        // Under the second clip's exit, 1 s before its start; the fourth
+        // clip's entry would show it past the end of the file.
+        assert_eq!(shown_at(third, 3_500), Some(milliseconds(8_000)));
+        assert_eq!(shown_at(third, 2_500), None);
+        assert_eq!(shown_at(third, 5_700), None);
+        // The second clip's own transitions show its neighbours, not itself.
+        assert_eq!(shown_at(second, 1_900), None);
+
+        // Back to the timeline, cut to what is drawn.
+        let showing = |clip_id, from_millisecond, to_millisecond| {
+            timeline_range_showing_source(
+                &project,
+                clip_id,
+                milliseconds(from_millisecond),
+                milliseconds(to_millisecond),
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            showing(first, 3_500, 4_250),
+            Some((milliseconds(1_500), milliseconds(2_250)))
+        );
+        assert_eq!(
+            showing(first, 4_000, 6_000),
+            Some((milliseconds(2_000), milliseconds(2_500)))
+        );
+        assert_eq!(
+            showing(third, 7_000, 8_000),
+            Some((milliseconds(3_000), milliseconds(3_500)))
+        );
+        assert_eq!(showing(first, 5_000, 6_000), None);
+
+        // A face there is selected, or corrected, where it shows.
+        let request = RegionTrackingRequest::for_clip(
+            &project,
+            third,
+            milliseconds(3_500),
+            rectangle(100.0, 100.0, 50.0, 50.0),
+        )
+        .unwrap();
+        assert_eq!(request.selection_time, milliseconds(8_000));
+        let placement = clip_source_placement(&project, third, milliseconds(3_500))
+            .unwrap()
+            .unwrap();
+        assert_eq!(placement.source_time, milliseconds(8_000));
+        assert!(
+            clip_source_placement(&project, third, milliseconds(2_500))
+                .unwrap()
+                .is_none()
         );
     }
 

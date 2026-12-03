@@ -20,6 +20,7 @@ use kadr_core::project::Project;
 use kadr_core::subtitle::{SubtitleBackdrop, SubtitlePlacement, SubtitleStyle};
 use kadr_core::time::{TimeSpan, Timestamp};
 use kadr_core::timeline::{Track, TrackKind};
+use kadr_engine::clip_geometry::timeline_range_showing_source;
 use serde::Serialize;
 
 use crate::blur_overlay::ConfidenceView;
@@ -662,8 +663,9 @@ fn tracked_blurs_of(project: &Project, clip: &Clip) -> Vec<TrackedBlurView> {
         .collect()
 }
 
-/// The blur's unsure stretches the clip shows, on the timeline. Each covers its
-/// frames to the end of the last one.
+/// The blur's unsure stretches the clip shows, on the timeline: inside the clip,
+/// and in its handles, under the transition of the clip touching it, where the
+/// face shows too. Each covers its frames to the end of the last one.
 fn unsure_ranges_on_timeline(
     project: &Project,
     clip: &Clip,
@@ -680,19 +682,16 @@ fn unsure_ranges_on_timeline(
     blur.unsure_ranges()
         .iter()
         .filter_map(|range| {
-            let first = range.first_source_time.max(segment.source_start);
-            let end = (range.last_source_time + one_source_frame).min(segment.source_end);
-            if first >= end {
-                return None;
-            }
-            let to_timeline = |source_time: Timestamp| {
-                source_time.span_since(segment.source_start).map(|elapsed| {
-                    clip.timeline_start + segment.speed.timeline_span_for_source_span(elapsed)
-                })
-            };
+            let (start, end) = timeline_range_showing_source(
+                project,
+                clip.id,
+                range.first_source_time,
+                range.last_source_time + one_source_frame,
+            )
+            .ok()??;
             Some(UnsureRangeView {
-                start_ticks: to_timeline(first)?.ticks(),
-                end_ticks: to_timeline(end)?.ticks(),
+                start_ticks: start.ticks(),
+                end_ticks: end.ticks(),
                 confidence: match range.confidence {
                     TrackingConfidence::Lost => ConfidenceView::Lost,
                     TrackingConfidence::Uncertain | TrackingConfidence::Confident => {

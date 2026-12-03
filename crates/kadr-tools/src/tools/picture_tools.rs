@@ -54,7 +54,9 @@ Returns a picture so you can see the video. Three uses:
 exactly as the export will look (texts, placement, effects). Use it to check an edit.
 - with clip_id: the source picture that clip shows at time_in_seconds ON THE TIMELINE, before it \
 is placed on the canvas (tracked blurs applied). Positions on it are pixels of the source video, \
-origin at the top-left corner, x to the right, y down: the coordinates a blur rectangle uses.
+origin at the top-left corner, x to the right, y down: the coordinates a blur rectangle uses. \
+Times just outside the clip work too where the transition of the clip touching it shows it \
+underneath, past its cut.
 - with media_id: the picture of an imported file at time_in_seconds INTO THE FILE.
 Pictures larger than 1024 pixels are scaled down; the answer gives the original size and the \
 factor to convert what you measure back to original pixels.

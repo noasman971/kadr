@@ -246,7 +246,10 @@ How Claude uses them:
    *uncertain* (it probably followed the region; the hidden area was widened) or
    *lost* (hidden, out of the picture; the blur stays where the region was last
    seen), in timeline seconds, each with a `look_at_time_in_seconds`. Claude looks at
-   them with `get_frame` (blurs are applied on its pictures).
+   them with `get_frame` (blurs are applied on its pictures). A range may lie just
+   outside the clip, where the transition of the clip touching it shows it
+   underneath, past its cut (its handles): `get_frame` and `blur_region` with that
+   clip's id accept those times too.
 5. Where the face shows, `blur_region` with the blur's `effect_id`, a time in the range
    and the rectangle there: the analysis runs again from that frame up to the
    neighbouring anchors, and only replaces what it does better (see

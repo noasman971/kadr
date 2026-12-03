@@ -6,15 +6,23 @@
 //! for a clip at one moment, keyframe animations and the clip's own transition
 //! (a slide or a zoom moves the picture) included, so what they draw sits exactly
 //! on what the export shows.
+//!
+//! A clip's picture also shows past its cuts, under the transition of the clip
+//! touching it (its "handles", decision record 0050): [`clip_source_time_shown_at`]
+//! and [`timeline_range_showing_source`] turn timeline moments into moments of
+//! its video and back, handles included, so a blur can be checked and corrected
+//! there too.
 
-use kadr_core::clip::ClipContent;
+use kadr_core::clip::{Clip, ClipContent, MediaSegment};
 use kadr_core::error::EditError;
 use kadr_core::ids::ClipId;
 use kadr_core::media_asset::PictureSize;
 use kadr_core::project::Project;
-use kadr_core::time::Timestamp;
+use kadr_core::time::{TimeSpan, Timestamp};
+use kadr_core::timeline::Track;
 
-use crate::export::clip_layers::plan_clip_layer;
+use crate::export::clip_layers::{plan_clip_layer, plan_track_layers, timeline_range_showing};
+use crate::region_tracking::source_range_shown;
 
 pub use kadr_render::SourceToCanvasMapping;
 
@@ -52,12 +60,24 @@ pub fn clip_source_placement(
     else {
         return Ok(None);
     };
-    let Some(source_time) = clip.source_time_at(timeline_time) else {
+    let Some(source_time) = clip_source_time_shown_at(project, clip_id, timeline_time)? else {
         return Ok(None);
     };
     let canvas_size = project.settings().canvas_size;
-    // Inside the clip, the layer the renderer draws for it, transition included.
-    let placement = plan_clip_layer(clip, timeline_time, canvas_size).placement();
+    // The layer the renderer draws for it, transition included: inside the
+    // clip its own, in its handles the one under the touching clip.
+    let placement = if clip.contains_timeline_time(timeline_time) {
+        plan_clip_layer(clip, timeline_time, canvas_size).placement()
+    } else {
+        let (track, _) = project.require_clip(clip_id)?;
+        let Some(layer) = plan_track_layers(track, timeline_time, canvas_size)
+            .into_iter()
+            .find(|layer| layer.clip.id == clip_id)
+        else {
+            return Ok(None);
+        };
+        layer.placement()
+    };
     Ok(placement
         .source_to_canvas_mapping(canvas_size, picture_size)
         .map(|mapping| ClipSourcePlacement {
@@ -65,6 +85,130 @@ pub fn clip_source_placement(
             source_time,
             mapping,
         }))
+}
+
+/// A clip showing a media file, on its track.
+struct MediaClipOnTrack<'project> {
+    track: &'project Track,
+    clip: &'project Clip,
+    segment: &'project MediaSegment,
+    /// How long the file lasts, when known.
+    file_duration: Option<TimeSpan>,
+}
+
+impl<'project> MediaClipOnTrack<'project> {
+    /// Clip `clip_id` of `project`; `None` for a title or a subtitle.
+    fn find(project: &'project Project, clip_id: ClipId) -> Result<Option<Self>, EditError> {
+        let (track, clip) = project.require_clip(clip_id)?;
+        let ClipContent::Media(segment) = &clip.content else {
+            return Ok(None);
+        };
+        let file_duration = project
+            .media_asset(segment.media_asset_id)
+            .and_then(|asset| asset.description.duration);
+        Ok(Some(Self {
+            track,
+            clip,
+            segment,
+            file_duration,
+        }))
+    }
+
+    /// The part of the file drawn for the clip, handles included.
+    fn source_range_shown(&self) -> (Timestamp, Timestamp) {
+        source_range_shown(self.track, self.clip, self.segment, self.file_duration)
+    }
+
+    /// The timeline moment that shows `source_time` if the clip went on past
+    /// its edges at the same speed (the reverse of
+    /// `Clip::source_time_continued_at`).
+    fn timeline_time_continued_showing(&self, source_time: Timestamp) -> Timestamp {
+        let speed = self.segment.speed;
+        match source_time.span_since(self.segment.source_start) {
+            Some(elapsed) => {
+                self.clip.timeline_start + speed.timeline_span_for_source_span(elapsed)
+            }
+            None => {
+                let ahead = self
+                    .segment
+                    .source_start
+                    .span_since(source_time)
+                    .unwrap_or(TimeSpan::ZERO);
+                self.clip
+                    .timeline_start
+                    .checked_sub(speed.timeline_span_for_source_span(ahead))
+                    .unwrap_or(Timestamp::ZERO)
+            }
+        }
+    }
+}
+
+/// The moment of clip `clip_id`'s file its picture shows at `timeline_time`:
+/// inside the clip, and in its handles, where the transition of the clip
+/// touching it shows it underneath, past its cut (as far as the file goes).
+///
+/// `None` when the track does not draw the clip's file then, or for a title or
+/// a subtitle.
+///
+/// # Errors
+///
+/// When the clip does not exist (the error lists the existing ones).
+pub fn clip_source_time_shown_at(
+    project: &Project,
+    clip_id: ClipId,
+    timeline_time: Timestamp,
+) -> Result<Option<Timestamp>, EditError> {
+    let Some(shown) = MediaClipOnTrack::find(project, clip_id)? else {
+        return Ok(None);
+    };
+    if shown.clip.contains_timeline_time(timeline_time) {
+        return Ok(shown.clip.source_time_at(timeline_time));
+    }
+    let (shown_from, shown_until) = timeline_range_showing(shown.track, shown.clip);
+    if timeline_time < shown_from || shown_until <= timeline_time {
+        return Ok(None);
+    }
+    let (source_start, source_end) = shown.source_range_shown();
+    Ok(shown
+        .clip
+        .source_time_continued_at(timeline_time)
+        .filter(|source_time| source_start <= *source_time && *source_time < source_end))
+}
+
+/// When clip `clip_id` shows the moments of its file from `source_start` to
+/// `source_end` (excluded), on the timeline (start included, end excluded):
+/// inside the clip, and in its handles under the transitions of the clips
+/// touching it. The moments it does not draw are left out; `None` when it draws
+/// none of them, or for a title or a subtitle. A sped-up clip may show a very
+/// short range in less than a tick: it is then reported as an empty range at
+/// its moment, rather than as nothing.
+///
+/// # Errors
+///
+/// When the clip does not exist (the error lists the existing ones).
+pub fn timeline_range_showing_source(
+    project: &Project,
+    clip_id: ClipId,
+    source_start: Timestamp,
+    source_end: Timestamp,
+) -> Result<Option<(Timestamp, Timestamp)>, EditError> {
+    let Some(shown) = MediaClipOnTrack::find(project, clip_id)? else {
+        return Ok(None);
+    };
+    let (shown_source_start, shown_source_end) = shown.source_range_shown();
+    let first = source_start.max(shown_source_start);
+    let end = source_end.min(shown_source_end);
+    if first >= end {
+        return Ok(None);
+    }
+    let (shown_from, shown_until) = timeline_range_showing(shown.track, shown.clip);
+    let to_timeline = |source_time: Timestamp| {
+        shown
+            .timeline_time_continued_showing(source_time)
+            .clamp(shown_from, shown_until)
+    };
+    let start = to_timeline(first);
+    Ok(Some((start, to_timeline(end).max(start))))
 }
 
 #[cfg(test)]

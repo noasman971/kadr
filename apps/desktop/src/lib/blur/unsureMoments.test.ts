@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { ClipView, ProjectView, TrackedBlurView } from "../api/types";
-import { nextUnsureMoment, unsureMoments, unsureRangesOfClip } from "./unsureMoments";
+import { isInUnsureRangeOf, nextUnsureMoment, rangeOnClipBox, unsureMoments, unsureRangesOfClip } from "./unsureMoments";
 
 const SECOND = 705_600_000;
 
@@ -108,5 +108,23 @@ describe("stretches to check on one clip", () => {
       [11, 0],
     ]);
     expect(new Set(ranges.map((stretch) => stretch.key)).size).toBe(ranges.length);
+  });
+});
+
+describe("stretches in a clip's handles", () => {
+  // The clip runs from 0 s to 20 s; the next clip's entry shows it for 1 s
+  // past its end, where its blur was unsure too.
+  const shown = clip(1, [blur(10, [[19.5, 20.5], [20.2, 20.8]])]);
+
+  it("are moments to check where they show, past the cut", () => {
+    expect(isInUnsureRangeOf(shown, 20.5 * SECOND)).toBe(true);
+    expect(isInUnsureRangeOf(shown, 20.9 * SECOND)).toBe(false);
+    expect(nextUnsureMoment(project([shown]), 20 * SECOND)?.middleTicks).toBe(20.5 * SECOND);
+  });
+
+  it("are drawn on the clip's box, at its edge when wholly past it", () => {
+    const [across, past] = unsureRangesOfClip(shown).map(({ range }) => rangeOnClipBox(shown, range));
+    expect(across).toEqual({ startTicks: 19.5 * SECOND, endTicks: 20 * SECOND });
+    expect(past).toEqual({ startTicks: 20 * SECOND, endTicks: 20 * SECOND });
   });
 });

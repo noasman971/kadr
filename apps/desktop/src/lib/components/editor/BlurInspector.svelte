@@ -10,7 +10,7 @@
   import type { BlurSettings, BlurStyleChoice, ClipView, TrackedBlurView } from "../../api/types";
   import { t } from "../../i18n/i18n.svelte";
   import { backend } from "../../api/backend";
-  import { nextUnsureMoment } from "../../blur/unsureMoments";
+  import { isInUnsureRangeOf, nextUnsureMoment } from "../../blur/unsureMoments";
   import { blurTool } from "../../state/blurTool.svelte";
   import { playback } from "../../state/playback.svelte";
   import { editor } from "../../state/editor.svelte";
@@ -83,8 +83,11 @@
     }
   }
 
+  // In a stretch to check too: it may lie under a neighbour's transition,
+  // past the clip's cut, where the face shows as well.
   const isPlayheadInClip = $derived(
-    editor.playheadTicks >= clip.startTicks && editor.playheadTicks < clip.startTicks + clip.durationTicks,
+    (editor.playheadTicks >= clip.startTicks && editor.playheadTicks < clip.startTicks + clip.durationTicks) ||
+      isInUnsureRangeOf(clip, editor.playheadTicks),
   );
 
   /** Starts correcting `blur` from its box under the playhead (the keyboard way to drag it). */
