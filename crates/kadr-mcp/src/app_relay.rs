@@ -12,13 +12,18 @@
 //!
 //! The first answer after a switch says so, and when the app goes away its last
 //! project is reopened from its file.
+//!
+//! Work started here in file mode stays here: when calls go to the app, the
+//! analyses not added to the project yet are stopped and Claude is told to
+//! start them again (the app may have the same project open, and would erase
+//! at its next save a blur written to its file behind its back). While a
+//! program listens where the app does, finished work waits for the next call
+//! rather than changing the file ([`AppRelay::may_change_the_file_in_the_background`]).
 
 use std::path::PathBuf;
 
-use kadr_app_link::{
-    LinkEndpoint, LinkRequest, LinkResponse, PROTOCOL_VERSION, client::send_to_app_at,
-    tool_output_from,
-};
+use kadr_app_link::client::{send_to_app_at, something_listens_at};
+use kadr_app_link::{LinkEndpoint, LinkRequest, LinkResponse, PROTOCOL_VERSION, tool_output_from};
 use kadr_tools::{KadrToolbox, ToolContent, ToolError, ToolOutput};
 use serde_json::Value;
 
@@ -31,6 +36,9 @@ pub struct AppRelay {
     was_in_app: bool,
     /// The project the app had open after the last call.
     last_app_project: Option<PathBuf>,
+    /// A program listened where the app does when finished work was to be
+    /// added to the project file: it waits for the next call.
+    background_work_waits_for_a_call: bool,
 }
 
 impl AppRelay {
@@ -41,6 +49,7 @@ impl AppRelay {
             endpoint: Some(endpoint),
             was_in_app: false,
             last_app_project: None,
+            background_work_waits_for_a_call: false,
         }
     }
 
@@ -50,6 +59,7 @@ impl AppRelay {
             endpoint: None,
             was_in_app: false,
             last_app_project: None,
+            background_work_waits_for_a_call: false,
         }
     }
 
@@ -64,6 +74,9 @@ impl AppRelay {
         let Some(endpoint) = self.endpoint.clone() else {
             return toolbox.call_tool(tool_name, arguments);
         };
+        // This call decides: it goes to the app, which takes over, or runs
+        // here, adding the finished work first.
+        self.background_work_waits_for_a_call = false;
         let request = LinkRequest {
             protocol_version: PROTOCOL_VERSION,
             client: format!("kadr-mcp {}", env!("CARGO_PKG_VERSION")),
@@ -78,10 +91,14 @@ impl AppRelay {
                 project_file,
             })) => {
                 let output = tool_output_from(&content, is_error);
-                let note = (!self.was_in_app).then(|| APP_OPEN_NOTE.to_string());
+                let notes: Vec<String> = (!self.was_in_app)
+                    .then(|| APP_OPEN_NOTE.to_string())
+                    .into_iter()
+                    .chain(work_left_on_the_file(toolbox))
+                    .collect();
                 self.was_in_app = true;
                 self.last_app_project = project_file;
-                with_note(output, note)
+                with_note(output, (!notes.is_empty()).then(|| notes.join(" ")))
             }
             Ok(Some(LinkResponse::Refused { reason, .. })) => {
                 tracing::warn!("the Kadr app refused the call: {reason}");
@@ -120,6 +137,23 @@ impl AppRelay {
                 )))
             }
         }
+    }
+
+    /// Whether finished background work may be added to the project file now
+    /// (`kadr-mcp` adds it every second). Not while a program listens where the
+    /// app does: the app may have the project open, and would erase at its next
+    /// save what was written to its file behind its back. The work then waits
+    /// for Claude's next call, which goes to the app (that stops it and tells
+    /// Claude) or runs here (that adds it first); the address is not asked
+    /// again until then.
+    pub fn may_change_the_file_in_the_background(&mut self) -> bool {
+        let Some(endpoint) = &self.endpoint else {
+            return true;
+        };
+        if !self.background_work_waits_for_a_call && something_listens_at(&endpoint.address) {
+            self.background_work_waits_for_a_call = true;
+        }
+        !self.background_work_waits_for_a_call
     }
 
     /// The app is gone: reopens its last project from its file, and says so.
@@ -165,6 +199,32 @@ in it, live: the user sees each change, and undo only undoes your own changes.";
 
 const APP_CLOSED_NOTE: &str = "Note: the Kadr app was closed, so the tools now work directly on the \
 project file (saved after every change).";
+
+/// What `kadr-mcp`'s own toolbox leaves behind when a call went to the app:
+/// its analyses not added to the project yet are stopped, since the app knows
+/// nothing of them and may have their project open, and Claude is told, with
+/// what happened in the background that it was not told yet.
+fn work_left_on_the_file(toolbox: &mut KadrToolbox) -> Option<String> {
+    let stopped = toolbox.stop_unfinished_analyses();
+    let notices = toolbox.take_background_notices();
+    let mut notes = Vec::new();
+    if !stopped.is_empty() {
+        notes.push(format!(
+            "Note: these analyses were started on the project file before calls went to the \
+             Kadr app, and were stopped without adding their result, so that nothing changes \
+             that file behind the app's back: {}. Call blur_region again for each: it now runs \
+             in the app.",
+            stopped.join(", ")
+        ));
+    }
+    if !notices.is_empty() {
+        notes.push(format!(
+            "Meanwhile, in the background, on the project file: {}",
+            notices.join(" ")
+        ));
+    }
+    (!notes.is_empty()).then(|| notes.join(" "))
+}
 
 /// `output` with `note` as its first text.
 fn with_note(mut output: ToolOutput, note: Option<String>) -> ToolOutput {

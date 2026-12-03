@@ -23,7 +23,9 @@ use crate::file_access::AllowedFolders;
 use crate::output::{ToolContent, ToolError, ToolOutput};
 use crate::project_host::{EditableProject, FileProjectHost, ProjectHost};
 use crate::tools::all_tools;
-use crate::tools::blur_tools::{BLUR_STATUS_TOOL_NAME, add_analysed_blurs_to_project};
+use crate::tools::blur_tools::{
+    BLUR_STATUS_TOOL_NAME, add_analysed_blurs_to_project, stop_unfinished_analyses,
+};
 use crate::tools::project_tools::OPEN_PROJECT_TOOL_NAME;
 
 /// Every tool, built once.
@@ -171,6 +173,22 @@ impl KadrToolbox {
     /// Whether an analysis has finished and waits to be added to the project.
     pub fn has_finished_background_work(&self) -> bool {
         !self.services.blur_tasks.analysed_blurs().is_empty()
+    }
+
+    /// Stops the tracking analyses whose result was not added to the project
+    /// yet (still running, or finished and waiting), so that none is added any
+    /// more, and names each for Claude (`blur-1 (a new blur on clip 3 of
+    /// "trip.kadr")`). `kadr-mcp` does it when calls go to the desktop app:
+    /// the app may have the same project open, would erase at its next save a
+    /// blur written to the file behind its back, and does not know these tasks.
+    pub fn stop_unfinished_analyses(&mut self) -> Vec<String> {
+        stop_unfinished_analyses(&self.services.blur_tasks)
+    }
+
+    /// Takes what happened in the background that Claude was not told yet:
+    /// the notes [`Self::call_tool`] would add to its next answer.
+    pub fn take_background_notices(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.services.background_notices)
     }
 
     /// The background tracking analyses, for tests to add finished ones.

@@ -88,6 +88,8 @@ pub(crate) struct BlurTaskStatus {
     pub(crate) task_id: String,
     /// The clip being analysed.
     pub(crate) clip_id: ClipId,
+    /// The project's file when the analysis started.
+    pub(crate) project_file: PathBuf,
     /// New blur or correction.
     pub(crate) purpose: BlurTaskPurpose,
     /// Time since the analysis started (its duration once finished).
@@ -277,6 +279,29 @@ impl BlurTasks {
         Ok(self.status_of(task_number))
     }
 
+    /// Stops every analysis whose result was not added to the project yet
+    /// (still running, or finished and waiting): none of them is added any
+    /// more. Returns their statuses from before, oldest first.
+    pub(crate) fn stop_unfinished(&self) -> Vec<BlurTaskStatus> {
+        self.tasks
+            .iter()
+            .filter(|(_, task)| {
+                matches!(
+                    task.state(),
+                    BlurTaskState::Running { .. } | BlurTaskState::Analysed { .. }
+                )
+            })
+            .map(|(task_number, task)| {
+                let status = self.status_of(*task_number);
+                // The thread checks the cancellation after its last frame, so
+                // it ends as cancelled too.
+                task.cancellation.cancel();
+                task.set_state(BlurTaskState::Cancelled);
+                status
+            })
+            .collect()
+    }
+
     /// The finished analyses not yet added to the project, oldest first. Each
     /// must then get its outcome with [`Self::record_outcome`].
     pub(crate) fn analysed_blurs(&self) -> Vec<AnalysedBlur> {
@@ -316,6 +341,7 @@ impl BlurTasks {
         BlurTaskStatus {
             task_id: task_identifier(task_number),
             clip_id: task.clip.clip_id,
+            project_file: task.clip.project_file.clone(),
             purpose: task.purpose.clone(),
             elapsed,
             state,

@@ -81,6 +81,12 @@ Windows, a Unix socket only the user can open elsewhere; `kadr-app-link`):
   and a call never interleave.
 - `blur_region` analyses run in the app, which adds them to its project as soon as
   they end.
+- An analysis started on the project file before the app answered is **stopped**
+  when calls go to the app: the app may have the same project open, and its next save
+  would erase a blur written to the file behind its back; its task ids are its own,
+  too. The first answer from the app names each one stopped (*"blur-1 (a new blur on
+  clip 3 of …)"*) and asks Claude to call `blur_region` again, and passes on what
+  happened in the background that Claude was not told yet.
 - `KADR_APP_LINK_ADDRESS` names another pipe (tests, two apps while developing).
 
 **The app proves itself first**
@@ -223,9 +229,11 @@ How Claude uses them:
 3. When the analysis ends, **the toolbox adds the tracked blur to the project** as one
    undo step labelled `Claude: Blur a region on clip 4`. It does so at the start of the
    next tool call, and `kadr-mcp` also does it every second between calls, so the file
-   is saved even if the conversation stops there. The answer of the next call (other
-   than `get_blur_status`) ends with *"Meanwhile, in the background: blur-1
-   finished…"*.
+   is saved even if the conversation stops there, unless a program listens where the
+   Kadr app does: the app may have the file open, so the result waits for the next
+   call (see [When the app is open](#when-the-app-is-open)). The answer of the next
+   call (other than `get_blur_status`) ends with *"Meanwhile, in the background:
+   blur-1 finished…"*.
 4. The status lists the **ranges to check**: stretches where the tracker was
    *uncertain* (it probably followed the region; the hidden area was widened) or
    *lost* (hidden, out of the picture; the blur stays where the region was last
@@ -350,7 +358,9 @@ client over an in-memory pipe), as Claude Desktop would:
   export, cancellation;
 - `app_relay.rs`: a fake app on its own pipe (and with its own key file) takes the
   calls, then disappears: the next call says so and reopens the project from its
-  file; a program on the pipe that does not know the key gets no call;
+  file; a program on the pipe that does not know the key gets no call; a blur
+  started on the file is not written to it once the app has it open, and the app's
+  first answer says it was stopped;
 - `blur.rs`: a blur on a synthetic scene with an obstacle (known true position):
   the analysis, the range to check, a correction with another style, undo, mistakes
   refused before anything runs, cancellation;

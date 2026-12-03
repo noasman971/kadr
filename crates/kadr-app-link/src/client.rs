@@ -130,6 +130,20 @@ fn send_with_proof_time_limit(
     })
 }
 
+/// Whether a program listens at `address`, sending it nothing: the app, most
+/// likely. `kadr-mcp` asks before changing a project file in the background,
+/// which the app may have open. When it cannot tell (the pipe stays busy), the
+/// answer is yes.
+pub fn something_listens_at(address: &LinkAddress) -> bool {
+    let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    else {
+        return true;
+    };
+    runtime.block_on(async { !matches!(connect(address).await, Ok(None)) })
+}
+
 /// A connection to the app, readable and writable.
 trait Connection: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<Stream: AsyncRead + AsyncWrite + Unpin + Send> Connection for Stream {}

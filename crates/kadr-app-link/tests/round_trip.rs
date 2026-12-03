@@ -14,7 +14,7 @@ use std::time::Duration;
 use kadr_app_link::server::serve_at;
 use kadr_app_link::{
     LinkAddress, LinkEndpoint, LinkError, LinkKey, LinkRequest, LinkResponse, PROTOCOL_VERSION,
-    client::send_to_app_at, tool_output_from,
+    client::send_to_app_at, client::something_listens_at, tool_output_from,
 };
 use kadr_tools::ToolOutput;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -81,6 +81,13 @@ async fn a_tool_call_goes_to_the_app_and_back() {
     open_app(&endpoint, Arc::clone(&calls)).await;
     // The app made its key when it started.
     LinkKey::read_from(&endpoint.key_file).unwrap();
+    // Asking whether it is there sends it nothing, and does not stop it.
+    let address = endpoint.address.clone();
+    assert!(
+        tokio::task::spawn_blocking(move || something_listens_at(&address))
+            .await
+            .unwrap()
+    );
 
     // Several calls in a row, each on its own connection.
     for _ in 0..3 {
@@ -166,6 +173,7 @@ fn no_app_listening_is_not_an_error() {
     LinkKey::read_or_create(&endpoint.key_file).unwrap();
     let answer = send_to_app_at(&endpoint, &request("undo", PROTOCOL_VERSION));
     assert!(answer.unwrap().is_none());
+    assert!(!something_listens_at(&endpoint.address));
 }
 
 /// Sends `line` on a plain connection to `address` and returns the answer line.

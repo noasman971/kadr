@@ -22,7 +22,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::blur_tasks::{
-    AnalysedBlur, AnalysedClip, BlurTaskPurpose, BlurTaskState, BlurTaskStatus,
+    AnalysedBlur, AnalysedClip, BlurTaskPurpose, BlurTaskState, BlurTaskStatus, BlurTasks,
 };
 use crate::catalog::{ToolEffect, ToolEntry, declare_tool};
 use crate::output::{ToolError, ToolOutput};
@@ -740,6 +740,30 @@ pub(crate) fn add_analysed_blurs_to_project(toolbox: &mut ToolCall<'_>) -> Vec<S
         .collect()
 }
 
+/// Stops the analyses whose result was not added yet, and names each, as
+/// `blur-1 (a new blur on clip 3 of "trip.kadr")`
+/// ([`crate::KadrToolbox::stop_unfinished_analyses`]).
+pub(crate) fn stop_unfinished_analyses(tasks: &BlurTasks) -> Vec<String> {
+    tasks
+        .stop_unfinished()
+        .into_iter()
+        .map(|status| {
+            let clip_id = status.clip_id;
+            let what = match status.purpose {
+                BlurTaskPurpose::NewBlur { .. } => format!("a new blur on clip {clip_id}"),
+                BlurTaskPurpose::Correction { effect_id, .. } => {
+                    format!("a correction of blur {effect_id} on clip {clip_id}")
+                }
+            };
+            format!(
+                "{} ({what} of \"{}\")",
+                status.task_id,
+                status.project_file.display()
+            )
+        })
+        .collect()
+}
+
 fn add_analysed_blur(
     toolbox: &mut ToolCall<'_>,
     analysed: &AnalysedBlur,
@@ -1077,6 +1101,46 @@ mod tests {
         let state = fixture.finish_analysis(analysis);
         assert!(matches!(state, BlurTaskState::Applied { .. }), "{state:?}");
         assert_eq!(fixture.tracked_blur_count(), 1);
+    }
+
+    #[test]
+    fn an_analysis_stopped_when_calls_go_to_the_app_is_never_added() {
+        let mut fixture = Fixture::new();
+        let analysis = fixture.start_analysis();
+        let report = steady_report(&analysis.request);
+        let task_id = fixture.toolbox.blur_tasks_mut().add_analysed_task(
+            analysis.clip,
+            analysis.purpose,
+            analysis.request,
+            report,
+        );
+        assert!(fixture.toolbox.has_finished_background_work());
+
+        let stopped = fixture.toolbox.stop_unfinished_analyses();
+        let project_file = fixture.path_in_folder("edit.kadr");
+        assert_eq!(
+            stopped,
+            [format!(
+                "{task_id} (a new blur on clip {} of \"{}\")",
+                fixture.clip_id,
+                project_file.display()
+            )]
+        );
+        assert!(!fixture.toolbox.has_finished_background_work());
+        fixture
+            .toolbox
+            .apply_finished_background_work_on(&mut fixture.host);
+        assert_eq!(fixture.tracked_blur_count(), 0);
+        let state = fixture
+            .toolbox
+            .blur_tasks_mut()
+            .status(&task_id)
+            .unwrap()
+            .state;
+        assert_eq!(state, BlurTaskState::Cancelled);
+        // Nothing is left to stop, or to tell.
+        assert!(fixture.toolbox.stop_unfinished_analyses().is_empty());
+        assert!(fixture.toolbox.take_background_notices().is_empty());
     }
 
     #[test]

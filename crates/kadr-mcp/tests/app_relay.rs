@@ -24,7 +24,7 @@ use rmcp::ServiceExt;
 use rmcp::model::CallToolRequestParams;
 use rmcp::service::{RoleClient, RunningService};
 use serde_json::{Value, json};
-use support::text_of;
+use support::{json_details, text_of, write_beeping_video};
 
 /// A pipe (or socket) of the test's own, with a key file in `key_folder`.
 fn unique_endpoint(test_name: &str, key_folder: &Path) -> LinkEndpoint {
@@ -84,19 +84,20 @@ async fn close_fake_app(app: tokio::task::JoinHandle<std::io::Result<()>>) {
     tokio::time::sleep(Duration::from_millis(300)).await;
 }
 
-/// A server passing calls to the app at `endpoint`, and a client talking to it
-/// as Claude Desktop would.
+/// A server passing calls to the app at `endpoint`, and adding finished
+/// analyses every second as the `kadr-mcp` program does, and a client talking
+/// to it as Claude Desktop would.
 async fn connect_to_server(
     toolbox: KadrToolbox,
     endpoint: LinkEndpoint,
 ) -> RunningService<RoleClient, ()> {
     let (client_end, server_end) = tokio::io::duplex(1 << 20);
     tokio::spawn(async move {
-        let running = KadrMcpServer::with_app_link(toolbox, endpoint)
-            .serve(server_end)
-            .await
-            .unwrap();
+        let server = KadrMcpServer::with_app_link(toolbox, endpoint);
+        let background_work = server.apply_finished_background_work_regularly();
+        let running = server.serve(server_end).await.unwrap();
         let _ = running.waiting().await;
+        background_work.abort();
     });
     ().serve(client_end).await.unwrap()
 }
@@ -247,4 +248,68 @@ async fn a_program_that_cannot_prove_it_is_the_app_gets_no_call() {
         0,
         "a call reached the program"
     );
+}
+
+/// Longer than a one-second clip's analysis takes, and its result's addition.
+const ANALYSIS_AND_ADDITION_TIME: Duration = Duration::from_secs(6);
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_blur_started_on_the_file_is_not_written_behind_the_apps_back() {
+    let allowed_folder = tempfile::tempdir().unwrap();
+    let key_folder = tempfile::tempdir().unwrap();
+    let endpoint = unique_endpoint("analysis", key_folder.path());
+    let client =
+        connect_to_server(toolbox_allowed_in(allowed_folder.path()), endpoint.clone()).await;
+
+    // The app is closed: Claude starts a blur on the project file.
+    let trip = allowed_folder.path().join("trip.kadr");
+    let video = write_beeping_video(allowed_folder.path(), "trip.mp4", 320, 240, 1);
+    let (created, failed) = call(
+        &client,
+        "create_project",
+        json!({ "file_path": trip, "width_in_pixels": 320, "height_in_pixels": 240 }),
+    )
+    .await;
+    assert!(!failed, "{created}");
+    let (imported, _) = call(&client, "import_media", json!({ "file_paths": [video] })).await;
+    let media_id = json_details(&imported)[0]["media_id"].as_u64().unwrap();
+    let (added, _) = call(&client, "add_clip", json!({ "media_id": media_id })).await;
+    let clip_id = json_details(&added)["clip_id"].as_u64().unwrap();
+    let (started, failed) = call(
+        &client,
+        "blur_region",
+        json!({ "clip_id": clip_id, "time_in_seconds": 0.5, "left_in_pixels": 100,
+                "top_in_pixels": 60, "width_in_pixels": 120, "height_in_pixels": 120 }),
+    )
+    .await;
+    assert!(!failed && started.contains("blur-1"), "{started}");
+    let before_the_app = fs::read_to_string(&trip).unwrap();
+
+    // The user opens the project in the app; the analysis ends meanwhile, and
+    // must not be written to the file the app has open.
+    let app = open_fake_app(&endpoint, Some(trip.clone())).await;
+    tokio::time::sleep(ANALYSIS_AND_ADDITION_TIME).await;
+    assert_eq!(
+        fs::read_to_string(&trip).unwrap(),
+        before_the_app,
+        "the blur was written behind the app's back"
+    );
+
+    // Claude's next call goes to the app, and says what became of blur-1.
+    let (in_app, _) = call(&client, "get_blur_status", json!({ "task_id": "blur-1" })).await;
+    assert!(in_app.contains("the Kadr app is open"), "{in_app}");
+    assert!(
+        in_app.contains(&format!("blur-1 (a new blur on clip {clip_id} of")),
+        "{in_app}"
+    );
+    assert!(in_app.contains("Call blur_region again"), "{in_app}");
+    let (later, _) = call(&client, "get_timeline", json!({})).await;
+    assert!(!later.contains("blur-1"), "told once: {later}");
+
+    // Back on the file, the analysis is known as stopped, and never added.
+    close_fake_app(app).await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let (status, _) = call(&client, "get_blur_status", json!({ "task_id": "blur-1" })).await;
+    assert!(status.contains("cancelled"), "{status}");
+    assert_eq!(fs::read_to_string(&trip).unwrap(), before_the_app);
 }

@@ -157,20 +157,32 @@ impl KadrMcpServer {
 
     /// Adds the background work that finished (tracking analyses) to the
     /// project every [`BACKGROUND_WORK_INTERVAL`], so that the project file is
-    /// up to date even if Claude makes no further call. Runs until the
+    /// up to date even if Claude makes no further call. While a program listens
+    /// where the Kadr app does, the work waits for Claude's next call instead
+    /// ([`AppRelay::may_change_the_file_in_the_background`]). Runs until the
     /// returned task is aborted.
     pub fn apply_finished_background_work_regularly(&self) -> tokio::task::JoinHandle<()> {
         let toolbox = Arc::clone(&self.toolbox);
+        let relay = Arc::clone(&self.relay);
         tokio::spawn(async move {
             let mut interval = tokio::time::interval(BACKGROUND_WORK_INTERVAL);
             loop {
                 interval.tick().await;
                 let toolbox = Arc::clone(&toolbox);
+                let relay = Arc::clone(&relay);
                 let applied = tokio::task::spawn_blocking(move || {
-                    toolbox
+                    // The same order as calls: the toolbox, then the relay.
+                    let mut toolbox = toolbox.lock().unwrap_or_else(PoisonError::into_inner);
+                    if !toolbox.has_finished_background_work() {
+                        return;
+                    }
+                    let may_change_the_file = relay
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner)
-                        .apply_finished_background_work();
+                        .may_change_the_file_in_the_background();
+                    if may_change_the_file {
+                        toolbox.apply_finished_background_work();
+                    }
                 })
                 .await;
                 if let Err(join_error) = applied {
