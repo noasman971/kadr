@@ -161,6 +161,40 @@ impl ClipFootage {
     pub fn of_clip(project: &Project, clip_id: ClipId) -> Result<Self, RegionTrackingError> {
         clip_and_its_footage(project, clip_id).map(|(_, footage)| footage)
     }
+
+    /// How the clip's footage changed since `before` (its footage when an
+    /// analysis started); `None` when it is the same, so the analysis fits
+    /// the clip. Every host adding an analysis to a project asks first: a blur
+    /// added to the first piece of a clip cut meanwhile would leave the face
+    /// visible in the other pieces, which hold no copy of it.
+    pub fn change_since(&self, before: &Self) -> Option<FootageChange> {
+        if self == before {
+            None
+        } else if (self.clip_source_start, self.clip_source_end)
+            != (before.clip_source_start, before.clip_source_end)
+        {
+            Some(FootageChange::CutOrTrimmed)
+        } else if (self.shown_source_start, self.shown_source_end)
+            != (before.shown_source_start, before.shown_source_end)
+        {
+            Some(FootageChange::TransitionsChanged)
+        } else {
+            Some(FootageChange::VideoDescribedAgain)
+        }
+    }
+}
+
+/// How a clip's footage changed while it was analysed ([`ClipFootage::change_since`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FootageChange {
+    /// Cut (split, silences removed) or trimmed: the clip shows another part
+    /// of its video, and the pieces cut from it show the rest.
+    CutOrTrimmed,
+    /// The transitions beside it changed: other moments of its video are
+    /// drawn under them.
+    TransitionsChanged,
+    /// Its video was described again (another file, size or frame rate).
+    VideoDescribedAgain,
 }
 
 /// Clip `clip_id` of `project`, and what it shows (see [`ClipFootage::of_clip`]).
@@ -910,7 +944,11 @@ mod tests {
             .unwrap();
         let cut = ClipFootage::of_clip(session.project(), first).unwrap();
         assert_eq!(cut.clip_source_end, milliseconds(3_000));
-        assert_ne!(cut, footage);
+        assert_eq!(
+            cut.change_since(&footage),
+            Some(FootageChange::CutOrTrimmed)
+        );
+        assert_eq!(footage.change_since(&footage), None);
 
         // A longer fade into the second clip shows more of the first one.
         let mut session = EditSession::new(project).unwrap();
@@ -927,6 +965,23 @@ mod tests {
         let widened = ClipFootage::of_clip(session.project(), first).unwrap();
         assert_eq!(widened.clip_source_end, footage.clip_source_end);
         assert!(widened.shown_source_end > footage.shown_source_end);
+        assert_eq!(
+            widened.change_since(&footage),
+            Some(FootageChange::TransitionsChanged)
+        );
+
+        // Its picture described again: another size.
+        let described_again = ClipFootage {
+            picture_size: PictureSize {
+                width_in_pixels: 1080,
+                height_in_pixels: 1920,
+            },
+            ..footage.clone()
+        };
+        assert_eq!(
+            described_again.change_since(&footage),
+            Some(FootageChange::VideoDescribedAgain)
+        );
     }
 
     #[test]

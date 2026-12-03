@@ -504,6 +504,7 @@ export type ErrorCode =
   | "trackingAlreadyRunning"
   | "trackingFailed"
   | "trackingProjectClosed"
+  | "trackingClipChanged"
   | "claudeFolderUnusable"
   | "claudeSettingsNotSaved"
   | "kadrMcpMissing"

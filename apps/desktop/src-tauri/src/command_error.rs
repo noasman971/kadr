@@ -65,6 +65,9 @@ pub enum ErrorCode {
     TrackingFailed,
     /// The project was closed while the region was being followed.
     TrackingProjectClosed,
+    /// The clip was cut, trimmed or given other transitions while the region
+    /// was being followed: nothing was added.
+    TrackingClipChanged,
     /// A folder chosen for Claude is not a folder.
     ClaudeFolderUnusable,
     /// The folders allowed to Claude could not be saved.

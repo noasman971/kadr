@@ -505,6 +505,7 @@ export const englishMessages = {
   "error.trackingAlreadyRunning": "A region is already being followed. Wait for it to end, or stop it.",
   "error.trackingFailed": "The region could not be followed to the end. Nothing was changed.",
   "error.trackingProjectClosed": "The project was closed before the end of the analysis: nothing was added.",
+  "error.trackingClipChanged": "The clip was cut, trimmed or given another transition during the analysis: nothing was added, or the face would show in the pieces. Draw the box again on each piece.",
   "error.claudeFolderUnusable": "This is not a folder Kadr can use.",
   "error.claudeSettingsNotSaved": "The folders could not be saved. Check that the disk is not full.",
   "error.kadrMcpMissing": "kadr-mcp is missing next to the Kadr app, so Claude Desktop could not be connected.",

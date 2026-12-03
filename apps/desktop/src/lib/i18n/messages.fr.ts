@@ -503,6 +503,7 @@ export const frenchMessages: Messages = {
   "error.trackingAlreadyRunning": "Une zone est déjà en cours de suivi. Attendez la fin ou arrêtez-la.",
   "error.trackingFailed": "La zone n'a pas pu être suivie jusqu'au bout. Rien n'a changé.",
   "error.trackingProjectClosed": "Le projet a été fermé avant la fin de l'analyse : rien n'a été ajouté.",
+  "error.trackingClipChanged": "Le clip a été coupé, raccourci ou a reçu une autre transition pendant l'analyse : rien n'a été ajouté, sinon le visage serait visible dans les morceaux. Dessinez de nouveau le cadre sur chaque morceau.",
   "error.claudeFolderUnusable": "Ce n'est pas un dossier que Kadr peut utiliser.",
   "error.claudeSettingsNotSaved": "Les dossiers n'ont pas pu être enregistrés. Vérifiez que le disque n'est pas plein.",
   "error.kadrMcpMissing": "kadr-mcp est introuvable à côté de l'app Kadr : Claude Desktop n'a pas pu être connecté.",

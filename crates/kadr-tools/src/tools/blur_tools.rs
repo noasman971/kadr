@@ -17,7 +17,9 @@ use kadr_core::history::EditSession;
 use kadr_core::ids::{ClipId, EffectId};
 use kadr_core::project::Project;
 use kadr_core::time::{TimeSpan, Timestamp};
-use kadr_engine::{ClipFootage, RegionTrackingRequest, corrected_tracked_blur, find_tracked_blur};
+use kadr_engine::{
+    ClipFootage, FootageChange, RegionTrackingRequest, corrected_tracked_blur, find_tracked_blur,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -832,29 +834,25 @@ fn ensure_clip_shows_what_was_analysed(
     let footage = ClipFootage::of_clip(project, clip_id)
         .map_err(|error| ToolError::new(error.to_string()))?;
     let before = &analysed.footage;
-    if footage == *before {
+    let Some(change) = footage.change_since(before) else {
         return Ok(());
-    }
-    let change = if (footage.clip_source_start, footage.clip_source_end)
-        != (before.clip_source_start, before.clip_source_end)
-    {
-        format!(
+    };
+    let change = match change {
+        FootageChange::CutOrTrimmed => format!(
             "clip {clip_id} was cut or trimmed while it was analysed (it shows {} s to {} s of \
              its video now, {} s to {} s when the analysis started)",
             seconds_of(footage.clip_source_start),
             seconds_of(footage.clip_source_end),
             seconds_of(before.clip_source_start),
             seconds_of(before.clip_source_end)
-        )
-    } else if footage.shown_source_start != before.shown_source_start
-        || footage.shown_source_end != before.shown_source_end
-    {
-        format!(
+        ),
+        FootageChange::TransitionsChanged => format!(
             "the transitions beside clip {clip_id} changed while it was analysed: they show \
              other moments of its video"
-        )
-    } else {
-        format!("the video of clip {clip_id} was described again while it was analysed")
+        ),
+        FootageChange::VideoDescribedAgain => {
+            format!("the video of clip {clip_id} was described again while it was analysed")
+        }
     };
     Err(ToolError::new(format!(
         "{change}, so the blur was not added: it would not hide the face everywhere the clip \

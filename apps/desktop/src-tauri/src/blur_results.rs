@@ -107,8 +107,9 @@ fn unsure_ranges_shown(
         .unwrap_or_default()
 }
 
+/// Helpers shared with the blur commands' tests.
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::path::PathBuf;
 
     use kadr_core::effect::{PixelRegion, RegionSampleOrigin, TrackingConfidence};
@@ -122,7 +123,7 @@ mod tests {
 
     const FRAME_RATE: FrameRate = FrameRate::FPS_30;
 
-    fn project_with_a_video(folder: &std::path::Path) -> (OpenProject, ClipId) {
+    pub(crate) fn project_with_a_video(folder: &std::path::Path) -> (OpenProject, ClipId) {
         let mut open_project = OpenProject::create(
             folder.join("Blur.kadr"),
             ProjectSettings::landscape_1080p(),
@@ -158,7 +159,7 @@ mod tests {
         (open_project, outcome.created_clip_ids[0])
     }
 
-    fn region_at_left(left: f32) -> PixelRegion {
+    pub(crate) fn region_at_left(left: f32) -> PixelRegion {
         PixelRegion {
             left_in_pixels: left,
             top_in_pixels: 200.0,
@@ -169,7 +170,7 @@ mod tests {
 
     /// An analysis of `request`'s frames: left 300 everywhere, `confidence_at`
     /// each frame, the selection kept at its frame.
-    fn report_of(
+    pub(crate) fn report_of(
         request: &RegionTrackingRequest,
         confidence_at: impl Fn(u64) -> TrackingConfidence,
     ) -> RegionTrackingReport {

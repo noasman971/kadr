@@ -295,7 +295,9 @@ scaling or cropping the clip later keeps the blur on the face.
   notification says *"Face blurred through the clip"*, or *"Face blurred · 2 moments
   to check"* with **Check** when the tracker was unsure somewhere;
 - an analysis that fails says why (*"The box has no detail to follow: draw it around
-  the whole face, hair included"*), with nothing changed.
+  the whole face, hair included"*), with nothing changed; so does one whose clip was
+  cut, trimmed or given another transition meanwhile (*"…nothing was added, or the
+  face would show in the pieces. Draw the box again on each piece."*).
 
 Only one analysis runs at a time; **Blur a region** is disabled meanwhile, its tooltip
 says why.

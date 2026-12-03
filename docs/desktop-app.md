@@ -442,8 +442,13 @@ sequenceDiagram
   playhead.
 - **The analysis** (`tracking_job.rs`) runs on its own thread with copies of what it
   needs, one at a time. When it ends, it locks the open project, checks it is still
-  the same opening (`OpenProject::identity`, kept by renaming), adds the effect as the
-  undo step `blurRegion`, and sends the new view. Editing goes on meanwhile.
+  the same opening (`OpenProject::identity`, kept by renaming) and that the clip
+  still shows what was analysed (`kadr_engine::ClipFootage`, recorded when it
+  started, compared as Claude's `blur_region` does), adds the effect as the undo step
+  `blurRegion`, and sends the new view. Editing goes on meanwhile, but a clip cut,
+  trimmed or given another transition meanwhile (in the app or by Claude) gets
+  nothing (`trackingClipChanged`): a blur on its first piece only would leave the face
+  visible in the others.
   Closing the project or opening another (by the user or by Claude) stops it; the
   front end closes the blur tool then (`editor.onProjectLeft`) and ignores what that
   analysis still sends, or its clip id and box would land on the next project.

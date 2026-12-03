@@ -268,7 +268,8 @@ shown under a new transition, or its video described again. A blur added to the
 first piece only would leave the face visible in the others, which were cut before
 the blur existed and so hold no copy of it. The reason asks Claude to call
 `blur_region` again on the clip and on every piece cut from it. Moving the clip,
-or any change to other clips, keeps the result.
+or any change to other clips, keeps the result. The app's own blur tool makes the
+same check when its analysis ends (`ClipFootage::change_since`).
 
 ### Sound
 
