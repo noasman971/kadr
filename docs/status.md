@@ -108,7 +108,7 @@ once merged) can be deleted with the owner's OK; nothing builds until then.
 | 5. MCP server | Done, tagged `v0.6.0` | `main` (#9) | — (owner's Claude Desktop test still to do) |
 | 6. Desktop app | Done, tagged `v0.7.0` | `main` (#6, #10, #14, #15, #16; fix #18 after the tag) | — (owner's edit-and-export test still to do) |
 | 7. Blur and Claude in the app | 7a–7e merged (#17, #19, #20, #21, #24), blur inspector fix merged (#25); review fixes of phases 7 and 8 in #36 | `main`, `fix/phase-7-8-review` (#36) | The owner's end test, once #36 is merged |
-| 8. Features | 8a–8g and 8i merged (#11, #23, #27, #30, #28, #31, #29, #38); 8h (automatic subtitles) in #34; review fixes in #36 | `main`, `feature/phase-8h-automatic-subtitles` (#34), `fix/phase-7-8-review` (#36) | Owner: check 8i, then which feature next |
+| 8. Features | 8a–8i merged (#11, #23, #27, #30, #28, #31, #29, #34, #38); review fixes of phases 7 and 8 in #36 | `main`, `fix/phase-7-8-review` (#36) | Owner: check 8h and 8i, then validate phase 8 once #36 is merged |
 | 9. Android | **Paused** by the owner. 9a done, 9b started (draft #12) | `feature/phase-9a-android-build`, [#12](https://github.com/noasman971/kadr/pull/12) | Owner: resume or not |
 | 10. iOS | Needs a Mac | — | — |
 
@@ -271,18 +271,6 @@ in `v0.7.0`), quick inspector changes undoing each other (#18, after it).
     *Export as .srt…*;
   - `kadr-cli import-subtitles` / `export-subtitles`.
 
-  **Next subtitle step: automatic subtitles with local Whisper (owner approved,
-  after 8g).** whisper.cpp through a Rust binding, the model downloaded on demand,
-  running fully offline (nothing sent anywhere). The hooks are ready:
-  - a transcription produces `TimedSubtitleCue`s (start, end, text, several lines
-    allowed);
-  - `kadr_engine::subtitle_files::add_subtitle_track_with_cues` turns them into a
-    subtitle track, as the `.srt` import does;
-  - `AddSubtitleCues` inserts a whole batch as one undo step.
-
-  Still to add then: a `ReplaceSubtitleCues` command (one undo step) to transcribe
-  again over an existing track. Per-word timings are not stored.
-
   Owner's check:
   1. In the app, Text tab → *Import subtitles (.srt)…* on a video's `.srt`.
   2. Fix a few cues in the inspector.
@@ -310,6 +298,27 @@ in `v0.7.0`), quick inspector changes undoing each other (#18, after it).
   2. Click the copy button: every cut gets the slide, in one undo step.
   3. Play it, then *Remove all transitions* and undo it.
   4. Ask Claude: "put a short dissolve between all the shots".
+- **8h, automatic subtitles** (#34, branch `feature/phase-8h-automatic-subtitles`,
+  decision record 0057, [subtitles.md](subtitles.md#automatic-subtitles)):
+  - the speech is recognised on the computer with whisper.cpp (new crate
+    `kadr-speech`). The model (`fast` 60 MB, `balanced` 190 MB, `accurate` 574 MB)
+    is downloaded once, only after the user agreed, and checked by SHA-256;
+  - cues on a new track, or in place of a track's cues over the range
+    (`ReplaceSubtitleCues`), as one undo step;
+  - Claude's `transcribe_speech`, `get_transcription_status`,
+    `cancel_transcription`;
+  - the app's *Automatic subtitles…*;
+  - `kadr-cli transcribe`.
+
+  Building needs CMake: on the owner's computers, the user variable `CMAKE` names
+  Visual Studio's (`scripts/setup-windows.ps1` prints the command). The tests use
+  the tiny model (31 MB) through `KADR_SPEECH_TEST_MODEL`, or from the model folder.
+
+  Owner's check:
+  1. In the app, Text tab → *Automatic subtitles…* on a video where someone speaks
+     French.
+  2. Accept the download of the *Balanced* model (190 MB, once).
+  3. Read the cues, fix a few, export.
 - **Next step:** the owner chooses the next feature (8d stabilisation was merged
   in #30).
 - Decision records 0050–0059.

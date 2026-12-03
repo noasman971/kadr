@@ -96,7 +96,8 @@ call (`KadrToolbox::call_tool`, no MCP dependency); `kadr-mcp` serves them over 
 with `rmcp`. Read [docs/mcp-server.md](docs/mcp-server.md) before changing a tool.
 `kadr-app-link` is the local pipe through which `kadr-mcp` passes Claude's calls
 to the open desktop app, which runs them on its own project (decision 0030).
-`kadr-cli` is for testing. The desktop app `apps/desktop` (Tauri 2) has a Svelte front
+`kadr-speech` recognises speech on the computer with whisper.cpp for automatic
+subtitles (decision 0057). `kadr-cli` is for testing. The desktop app `apps/desktop` (Tauri 2) has a Svelte front
 end and a Rust back end, the crate `kadr-desktop`, which owns the project and answers
 with project views, frames and sound ([docs/desktop-app.md](docs/desktop-app.md)).
 Details: [docs/architecture.md](docs/architecture.md).
@@ -461,3 +462,31 @@ Details: [docs/architecture.md](docs/architecture.md).
   line endings, or every touched file shows as rewritten.
 - `serde`'s `flatten` does not work with `deny_unknown_fields`: tool parameters that
   share a group of settings take them as a nested object (`"style": { … }`).
+- **CMake** builds whisper.cpp (`whisper-rs-sys`). On the owner's computers it is
+  Visual Studio's own CMake, named by the **user variable `CMAKE`** (not on the
+  `PATH`). Sessions opened before it was set need
+  `$env:CMAKE = [Environment]::GetEnvironmentVariable('CMAKE','User')` too. A
+  `.cargo/config.toml` `[env]` value must use forward slashes or doubled
+  backslashes (TOML escapes).
+- `whisper-rs` 0.16: `set_abort_callback_safe` calls the closure as the generic type
+  it was given but stores it boxed as `Box<dyn FnMut>`: always pass a
+  `Box<dyn FnMut() -> bool>`, or the stop request reads garbage. Its progress and
+  abort callbacks must be `'static`: `recognition.rs` runs whisper on a scoped
+  thread and talks to it through atomics.
+- Speech recognition tests need a model: `KADR_SPEECH_TEST_MODEL`, or
+  `ggml-tiny-q5_1.bin` in the model folder (`%LOCALAPPDATA%\Kadr\speech-models`).
+  They skip without one; CI sets `KADR_REQUIRE_SPEECH_MODEL=1` so they fail there
+  instead. Never download a model without asking the owner (name, source, size).
+- whisper.cpp is built with `-march=native` unless `GGML_NATIVE=OFF`: a build made
+  on one processor can crash another with SIGILL ("AMX is not ready to be used!"
+  just before). CI sets `GGML_NATIVE: "OFF"` and puts `GGML*` in rust-cache's key,
+  because cargo does not rebuild `whisper-rs-sys` when a `GGML_*` variable changes
+  (delete its build folder, or change the key). A Kadr built for other computers
+  needs `GGML_NATIVE=OFF` too.
+- Windows CI runners' temporary folder has a short name (`C:\Users\RUNNER~1\…`),
+  which project sessions store in its long form. Tests that compare a path with
+  the open project's take it from the session (`file_mode_project_file`), not from
+  `tempdir()`.
+- CI checksums: Windows' Git Bash has `sha256sum` but no `shasum`, and macOS 26's
+  BSD `sha256sum` refuses `--check`. `ci.yml` runs `sha256sum FILE` (or
+  `shasum -a 256 FILE`) and compares the hash itself.

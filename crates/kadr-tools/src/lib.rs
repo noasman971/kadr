@@ -49,6 +49,7 @@ mod stabilization_tasks;
 mod time_input;
 mod toolbox;
 mod tools;
+mod transcription_tasks;
 mod views;
 
 pub use catalog::{ToolDefinition, ToolEffect};

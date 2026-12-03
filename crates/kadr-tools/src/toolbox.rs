@@ -28,14 +28,22 @@ use crate::tools::blur_tools::{
     BLUR_STATUS_TOOL_NAME, add_analysed_blurs_to_project, stop_unfinished_blurs,
 };
 use crate::tools::project_tools::OPEN_PROJECT_TOOL_NAME;
+use crate::tools::speech_tools::{
+    TRANSCRIPTION_STATUS_TOOL_NAME, add_finished_transcriptions_to_project,
+};
 use crate::tools::stabilization_tools::{
     STABILIZATION_STATUS_TOOL_NAME, add_analysed_stabilizations_to_project,
     stop_unfinished_stabilizations,
 };
+use crate::transcription_tasks::TranscriptionTasks;
 
-/// The status tools: their answers tell the state of the background analyses
+/// The status tools: their answers tell the state of the background tasks
 /// themselves, so they need no "Meanwhile" notice.
-const STATUS_TOOL_NAMES: [&str; 2] = [BLUR_STATUS_TOOL_NAME, STABILIZATION_STATUS_TOOL_NAME];
+const STATUS_TOOL_NAMES: [&str; 3] = [
+    BLUR_STATUS_TOOL_NAME,
+    STABILIZATION_STATUS_TOOL_NAME,
+    TRANSCRIPTION_STATUS_TOOL_NAME,
+];
 
 /// Every tool, built once.
 static TOOLS: LazyLock<Vec<ToolEntry>> = LazyLock::new(all_tools);
@@ -43,7 +51,7 @@ static TOOLS: LazyLock<Vec<ToolEntry>> = LazyLock::new(all_tools);
 /// Runs Kadr's tools.
 ///
 /// The toolbox owns the folders the user allowed, the media backend, the
-/// background exports and tracking analyses, and, for file mode, the open
+/// background exports, tracking analyses and transcriptions, and, for file mode, the open
 /// `.kadr` file. Calls are made one after the other (`&mut self`); exports and
 /// analyses run on their own threads.
 pub struct KadrToolbox {
@@ -58,6 +66,7 @@ struct ToolServices {
     export_tasks: ExportTasks,
     blur_tasks: BlurTasks,
     stabilization_tasks: StabilizationTasks,
+    transcription_tasks: TranscriptionTasks,
     /// What happened in the background since the last call, told with the next answer.
     background_notices: Vec<String>,
 }
@@ -83,6 +92,7 @@ impl KadrToolbox {
                 export_tasks: ExportTasks::default(),
                 blur_tasks: BlurTasks::default(),
                 stabilization_tasks: StabilizationTasks::default(),
+                transcription_tasks: TranscriptionTasks::default(),
                 background_notices: Vec::new(),
             },
             file_host: FileProjectHost::default(),
@@ -138,10 +148,11 @@ impl KadrToolbox {
     /// none) on the toolbox's own project file (file mode). Failures are
     /// returned as an output with `is_error` set and a message saying what to do.
     ///
-    /// Finished analyses (blurs, stabilisations) are added to the project first
-    /// (each as its own undo step), and the answer ends with a note about them,
-    /// except the answers of `get_blur_status` and `get_stabilization_status`,
-    /// which tell their state themselves.
+    /// Finished analyses (blurs, stabilisations) and transcriptions are added to
+    /// the project first (each as its own undo step), and the answer ends with a
+    /// note about them, except the answers of the status tools
+    /// (`get_blur_status`, `get_stabilization_status` and
+    /// `get_transcription_status`), which tell their state themselves.
     pub fn call_tool(&mut self, tool_name: &str, arguments: Value) -> ToolOutput {
         self.apply_finished_background_work();
         let Self {
@@ -164,7 +175,7 @@ impl KadrToolbox {
         self.services.run_tool(host, tool_name, arguments)
     }
 
-    /// Adds the analyses that finished to the toolbox's own project,
+    /// Adds the analyses and transcriptions that finished to the toolbox's own project,
     /// each as one undo step, and saves it. [`Self::call_tool`] does it before
     /// every call; a host calls it regularly so that the project file is up to
     /// date even when Claude makes no further call.
@@ -190,6 +201,16 @@ impl KadrToolbox {
                 .stabilization_tasks
                 .analysed_stabilizations()
                 .is_empty()
+            || self
+                .services
+                .transcription_tasks
+                .has_finished_transcriptions()
+    }
+
+    /// The background transcriptions, for tests that make one finish.
+    #[cfg(test)]
+    pub(crate) fn transcription_tasks_for_tests(&mut self) -> &mut TranscriptionTasks {
+        &mut self.services.transcription_tasks
     }
 
     /// Stops the blur and stabilisation analyses whose result was not added
@@ -255,6 +276,7 @@ impl ToolServices {
         };
         let mut notices = add_analysed_blurs_to_project(&mut call);
         notices.extend(add_analysed_stabilizations_to_project(&mut call));
+        notices.extend(add_finished_transcriptions_to_project(&mut call));
         self.background_notices.extend(notices.iter().cloned());
         notices
     }
@@ -322,6 +344,16 @@ impl ToolCall<'_> {
     /// The background stabilisation analyses, to start one.
     pub(crate) fn stabilization_tasks_mut(&mut self) -> &mut StabilizationTasks {
         &mut self.services.stabilization_tasks
+    }
+
+    /// The background transcriptions.
+    pub(crate) fn transcription_tasks(&self) -> &TranscriptionTasks {
+        &self.services.transcription_tasks
+    }
+
+    /// The background transcriptions, to start one.
+    pub(crate) fn transcription_tasks_mut(&mut self) -> &mut TranscriptionTasks {
+        &mut self.services.transcription_tasks
     }
 
     /// Where the project lives, to open or create one.

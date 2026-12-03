@@ -15,6 +15,8 @@
 //! - [`media_workers`]: the threads owning decoders (preview, thumbnails);
 //! - [`proxy_jobs`]: proxies of heavy videos, made in the background for the
 //!   preview (decision record 0055);
+//! - [`speech_jobs`]: automatic subtitles, made on this computer by speech
+//!   recognition for the *Automatic subtitles* dialog (decision record 0057);
 //! - [`binary_messages`]: the byte layouts of pictures and sound;
 //! - [`recent_projects`]: the home screen's list;
 //! - [`claude_link`]: Claude's tool calls, passed by `kadr-mcp` through a local
@@ -42,6 +44,7 @@ pub mod project_view;
 pub mod proxy_jobs;
 pub mod recent_projects;
 pub mod silence_search;
+pub mod speech_jobs;
 pub mod stabilization_job;
 pub mod stabilization_results;
 pub mod tracking_job;
@@ -51,7 +54,7 @@ use tauri::{Emitter, Manager};
 use crate::app_state::AppState;
 use crate::commands::{
     blur_commands, claude_commands, editing_commands, export_commands, picture_and_sound_commands,
-    project_commands, proxy_commands, silence_commands, stabilization_commands,
+    project_commands, proxy_commands, silence_commands, speech_commands, stabilization_commands,
 };
 
 /// Name of the folder, in the user's documents, where new projects are created.
@@ -131,6 +134,10 @@ pub fn run() -> Result<(), tauri::Error> {
             proxy_commands::clear_proxy_cache,
             silence_commands::find_clip_silences,
             silence_commands::stop_silence_search,
+            speech_commands::list_speech_models,
+            speech_commands::transcribe_speech,
+            speech_commands::add_transcribed_subtitles,
+            speech_commands::stop_transcription,
             claude_commands::get_claude_setup,
             claude_commands::add_claude_folder,
             claude_commands::remove_claude_folder,

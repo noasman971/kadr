@@ -1,20 +1,24 @@
 # Subtitles
 
-How subtitles are imported from `.srt` files, edited, drawn into the video and
-written back. Code:
+How subtitles are imported from `.srt` files or made from the speech, edited, drawn
+into the video and written back. Code:
 
 - `kadr-core`: `subtitle.rs` (cues, style, `<i>`/`<b>` markup), `srt.rs` (the file
   format), `commands/subtitle_commands.rs`;
 - `kadr-render`: `subtitles.rs` (drawing a cue);
 - `kadr-engine`: `subtitle_files.rs` (files on disk, an import as one undo step) and
   `export/frame_composer.rs`;
-- `kadr-tools`: `tools/subtitle_tools.rs` (Claude);
-- the desktop app: `editing/subtitles.rs` and `SubtitleInspector.svelte`;
-- `kadr-cli`: `subtitles.rs`.
+- `kadr-speech`: speech recognition with whisper.cpp and the model files;
+- `kadr-engine`: `automatic_subtitles.rs` (the timeline's speech turned into cues);
+- `kadr-tools`: `tools/subtitle_tools.rs` and `tools/speech_tools.rs` (Claude);
+- the desktop app: `editing/subtitles.rs`, `speech_jobs.rs`,
+  `SubtitleInspector.svelte` and `AutomaticSubtitlesDialog.svelte`;
+- `kadr-cli`: `subtitles.rs` and `transcription.rs`.
 
-Why it works this way: [decision record 0056](decisions/0056-subtitle-tracks-following-the-timeline.md).
-Automatic transcription is not part of Kadr: it needs AI. Subtitles come from an `.srt`
-file (a transcription service, YouTube, a translator) or are typed.
+Why it works this way: [decision record 0056](decisions/0056-subtitle-tracks-following-the-timeline.md)
+for subtitle tracks, [0057](decisions/0057-automatic-subtitles-with-local-whisper.md)
+for automatic subtitles. Subtitles come from an `.srt` file, from the speech
+(recognised on the computer), or are typed.
 
 ## Subtitle tracks and cues
 
@@ -151,6 +155,108 @@ for a timing line (`00:00:05,000 --> 00:00:06,000` typed as a subtitle), or a nu
 just before an arrow line, is written after an empty `<b></b>`: players show nothing
 for it, and reading removes it.
 
+## Automatic subtitles
+
+Decision record 0057. The speech of the timeline is recognised **on the computer**
+by [whisper.cpp](https://github.com/ggml-org/whisper.cpp) (through the `whisper-rs`
+binding) and becomes cues. Nothing is sent anywhere; the only network access is
+downloading a model once, after the user agreed.
+
+### Models
+
+| Name | File | Size | For |
+|---|---|---|---|
+| `fast` | `ggml-base-q5_1.bin` | 60 MB | a quick draft |
+| `balanced` (default) | `ggml-small-q5_1.bin` | 190 MB | most videos |
+| `accurate` | `ggml-large-v3-turbo-q5_0.bin` | 574 MB | difficult sound, rarer languages |
+
+- All are multilingual, from `huggingface.co/ggerganov/whisper.cpp`, and never
+  shipped with Kadr.
+- `SpeechModelStore` downloads a model to a `.part` file of its own
+  (`<file>.<process>-<counter>.part`: the app may download one model for its dialog
+  and for Claude at once), checks its size and SHA-256 (written in `models.rs`),
+  then renames it into place, or keeps the file another download put there first.
+  A stopped or broken download deletes its `.part` file. One killed with Kadr
+  leaves it; the next download of that model deletes `.part` files nothing wrote
+  to for ten minutes (on Windows a running download's file cannot be deleted).
+- Models are kept in:
+  - `%LOCALAPPDATA%\Kadr\speech-models` on Windows;
+  - `~/Library/Application Support/Kadr/speech-models` on macOS;
+  - `$XDG_DATA_HOME/kadr/speech-models` (or `~/.local/share/kadr/speech-models`)
+    elsewhere.
+
+  `KADR_SPEECH_MODELS_FOLDER` overrides the folder.
+
+### From speech to cues
+
+`kadr_engine::automatic_subtitles::transcribe_timeline`:
+
+1. Loads the model (whisper.cpp on the processor, up to 8 threads).
+2. Mixes the timeline's sound over the range (the whole timeline by default) at
+   16 kHz mono, with the same mixer as playback: volumes, mutes and speed changes
+   count, and the times found are timeline times. The range is mixed in 30 s
+   pieces; each clip is decoded once, kept while the pieces cross it and forgotten
+   after its end (`TimelineSoundMixer::without_cache_limit`), so long clips heard
+   together are not decoded again for every piece.
+3. Stops there with no cue when the range is silent (quieter than −45 dB over every
+   100 ms), because recognition invents words on silence.
+4. Recognises the speech in the language given, or detects it. whisper.cpp ends a
+   segment at a word boundary once it reaches the longest cue: 84 characters on a
+   landscape canvas, 42 on a vertical one (about two lines).
+5. Turns segments into cues: sound descriptions (`[Music]`, `(applause)`, `♪`) are
+   removed, cues are put in order without overlaps, made at least half a second
+   long when there is room, and kept inside the range.
+
+`add_transcript_to_project` then adds the cues in **one undo step**, either:
+
+- on a new subtitle track named *Transcription (fr)*, in the canvas's default
+  style;
+- or in place of an existing track's cues over the transcribed range
+  (`ReplaceSubtitleCues`), so transcribing again replaces the earlier attempt
+  instead of piling up.
+
+Every step reports its progress and can be stopped; a stopped transcription changes
+nothing.
+
+### The timeline may change meanwhile
+
+A transcription works on a copy of the project, while the user or Claude may keep
+editing, and its cues are timeline times. Interfaces keep the `SoundLayout` of the
+copy (every clip heard: its place, the part of its file and its speed, on tracks
+that are not muted) and add the cues only if the project's is still the same.
+Otherwise nothing is added and the user or Claude is told to transcribe again
+(`TimelineChangedWhileTranscribing`): after a ripple delete of the first 20 s,
+every cue would be 20 s late. Volumes, pictures, titles and subtitles do not count.
+
+### Where to use it
+
+- **The app:** *Automatic subtitles…* in the Text tab. Choose the language, the
+  accuracy and where the cues go. A missing model is named with its size and source
+  on the start button (*Download (190 MB) and start*): nothing is downloaded before
+  that click.
+- **Claude:** `transcribe_speech` (see below).
+- **Command line:** `kadr-cli transcribe` (see below).
+
+### Tests
+
+The recognition tests (`kadr-speech/tests/recognition_with_a_model.rs`,
+`kadr-engine/tests/automatic_subtitles.rs`) need a model:
+
+- `KADR_SPEECH_TEST_MODEL` names one; otherwise they use `ggml-tiny-q5_1.bin` (31 MB)
+  in the model folder.
+- Without a model they are skipped; `KADR_REQUIRE_SPEECH_MODEL=1` turns the skip into
+  a failure. CI downloads and caches the tiny model, checking its SHA-256.
+- CI builds whisper.cpp with `GGML_NATIVE=OFF`, for any processor rather than the
+  runner's: its build cache moves between runners, and a native build crashed one
+  with an illegal instruction. The variable is part of the cache key.
+
+The spoken clip is `tests/fixtures/speech/jfk.ogg`: 11 s of John F. Kennedy's 1961
+inaugural address, public domain. The test checks:
+
+- the language is detected (`en`);
+- the words *ask not what your country can do for you* are found;
+- the cues start where the clip is on the timeline, two seconds in.
+
 ## How cues are drawn
 
 1. For each subtitle track, the frame composer finds the cue under the playhead.
@@ -176,7 +282,8 @@ Tools, in [mcp-server.md](mcp-server.md#subtitles):
 - `list_subtitles`;
 - `edit_subtitles`;
 - `set_subtitle_style`;
-- `export_subtitles`.
+- `export_subtitles`;
+- `transcribe_speech`, `get_transcription_status`, `cancel_transcription`.
 
 > **User:** Add the subtitles in my Videos folder to the interview, fix the typos, put
 > them in a box, and give me the corrected file.
@@ -184,6 +291,14 @@ Tools, in [mcp-server.md](mcp-server.md#subtitles):
 > **Claude:** `find_media_files` (`kind` `subtitles`) → `import_subtitles` → `list_subtitles` → `edit_subtitles` (all the fixes in
 > one call) → `set_subtitle_style` (`backdrop` `box`) → `get_frame` at a cue's time to
 > check → `export_subtitles` → `export` for the video with the subtitles burned in.
+
+> **User:** Subtitle my interview in French.
+>
+> **Claude:** `transcribe_speech` (`language` `fr`) → the `balanced` model is not
+> downloaded: Claude asks *"Kadr needs to download its speech model once (190 MB, from
+> huggingface.co). OK?"* → on yes, `transcribe_speech` with `allow_model_download`
+> → `get_transcription_status` until it is done → `list_subtitles` to read the cues
+> and fix names → `edit_subtitles`.
 
 ## Command line
 
@@ -199,6 +314,10 @@ Tools, in [mcp-server.md](mcp-server.md#subtitles):
 .\target\release\kadr-cli export-subtitles edit.kadr interview.corrected.srt
 ```
 
+```powershell
+.\target\release\kadr-cli transcribe edit.kadr --language fr --download-model
+```
+
 `import-subtitles` changes the project file in place; options:
 
 - `--offset <seconds>` moves every cue later;
@@ -206,6 +325,16 @@ Tools, in [mcp-server.md](mcp-server.md#subtitles):
 - `--position bottom|top`.
 
 `export-subtitles` takes `--track <id>` when the project has several subtitle tracks.
+
+`transcribe` adds a subtitle track made from the speech and changes the project file
+in place:
+
+- `--language <code>` (`fr`, `en`…), detected otherwise;
+- `--model fast|balanced|accurate`;
+- `--download-model` agrees to download the model if it is missing (its size and
+  source are printed).
+
+Progress goes to the error stream.
 
 ## Known limits
 
@@ -218,3 +347,9 @@ Tools, in [mcp-server.md](mcp-server.md#subtitles):
 - Cues do not follow a video moved by hand.
 - Subtitles are always burned in: an MP4 subtitle stream (soft subtitles) is not
   written. For platforms that show subtitles themselves, export the `.srt` file.
+- Automatic subtitles:
+  - recognition runs on the processor only: a minute of speech takes roughly 10 to
+    20 s with `balanced` on a recent laptop;
+  - per-word times are not kept, so there is no word-by-word highlighting;
+  - two people speaking at once come out as one cue;
+  - names and rare words need checking.

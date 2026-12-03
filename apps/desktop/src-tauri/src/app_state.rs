@@ -14,6 +14,7 @@ use crate::media_workers::{PreviewWorker, ThumbnailWorker};
 use crate::open_project::OpenProject;
 use crate::proxy_jobs::{ProxyJobs, ProxyStatusSender};
 use crate::silence_search::SilenceSearches;
+use crate::speech_jobs::Transcriptions;
 use crate::stabilization_job::StabilizationJobs;
 use crate::tracking_job::TrackingJobs;
 
@@ -43,6 +44,9 @@ pub struct AppState {
     pub stabilization: StabilizationJobs,
     /// The silence dialog's searches, so a newer one stops an older one.
     pub silence_searches: SilenceSearches,
+    /// The automatic-subtitles dialog's transcriptions, so a newer one stops
+    /// an older one.
+    pub transcriptions: Transcriptions,
     /// Runs Claude's tool calls on the open project (decision record 0030).
     pub claude: ClaudeToolbox,
     /// Proxies of heavy videos, made in the background (decision record 0055).
@@ -87,6 +91,7 @@ impl AppState {
             tracking: TrackingJobs::default(),
             stabilization: StabilizationJobs::default(),
             silence_searches: SilenceSearches::default(),
+            transcriptions: Transcriptions::default(),
             proxies,
         })
     }

@@ -138,6 +138,107 @@ impl EditCommand for AddSubtitleCues {
     }
 }
 
+/// Replaces the cues of a subtitle track, over a range or everywhere, by new
+/// ones: one step, so transcribing a part again is one undo.
+#[derive(Debug)]
+pub struct ReplaceSubtitleCues {
+    track_id: TrackId,
+    range: Option<TimeRange>,
+    cues: Vec<TimedSubtitleCue>,
+    id_allocator_record: IdAllocatorRecord,
+    previous_clips: Option<Vec<Clip>>,
+    created_clip_ids: Vec<ClipId>,
+}
+
+impl ReplaceSubtitleCues {
+    /// Prepares removing the cues of `track_id` that overlap `range` (every cue
+    /// when `None`, partly covered ones included) and adding `cues` (in any
+    /// order; they must not overlap each other nor the cues kept).
+    pub fn new(track_id: TrackId, range: Option<TimeRange>, cues: Vec<TimedSubtitleCue>) -> Self {
+        Self {
+            track_id,
+            range,
+            cues,
+            id_allocator_record: IdAllocatorRecord::default(),
+            previous_clips: None,
+            created_clip_ids: Vec::new(),
+        }
+    }
+}
+
+impl EditCommand for ReplaceSubtitleCues {
+    fn label(&self) -> String {
+        match self.range {
+            Some(range) => format!(
+                "Replace the subtitle cues of track {} from {range} with {} cue(s)",
+                self.track_id,
+                self.cues.len()
+            ),
+            None => format!(
+                "Replace every subtitle cue of track {} with {} cue(s)",
+                self.track_id,
+                self.cues.len()
+            ),
+        }
+    }
+
+    fn apply(&mut self, project: &mut Project) -> Result<Vec<CreatedObject>, EditError> {
+        let track = require_subtitle_track(project, self.track_id)?;
+        let durations = self
+            .cues
+            .iter()
+            .map(|cue| cue_duration(cue.start, cue.end))
+            .collect::<Result<Vec<_>, _>>()?;
+        let range = self.range;
+        let is_replaced = |clip: &Clip| {
+            range.is_none_or(|range| {
+                clip.timeline_start < range.end() && clip.timeline_end() > range.start()
+            })
+        };
+        let mut new_clips: Vec<Clip> = track
+            .clips()
+            .iter()
+            .filter(|clip| !is_replaced(clip))
+            .cloned()
+            .collect();
+
+        self.id_allocator_record.remember(project);
+        let mut created_clip_ids = Vec::with_capacity(self.cues.len());
+        for (cue, duration) in self.cues.iter().zip(durations) {
+            let clip_id = ClipId::from_raw(project.id_allocator_mut().allocate_raw_id());
+            let content = ClipContent::Subtitle(SubtitleCue::new(cue.text.clone(), duration));
+            new_clips.push(Clip::new(clip_id, content, cue.start));
+            created_clip_ids.push(clip_id);
+        }
+        let track = project
+            .timeline_mut()
+            .track_mut(self.track_id)
+            .ok_or_else(|| object_vanished(format!("track {}", self.track_id)))?;
+        self.previous_clips = Some(track.replace_all_clips(new_clips));
+        self.created_clip_ids = created_clip_ids;
+        Ok(self
+            .created_clip_ids
+            .iter()
+            .map(|clip_id| CreatedObject::Clip(*clip_id))
+            .collect())
+    }
+
+    fn revert(&mut self, project: &mut Project) -> Result<(), EditError> {
+        let label = self.label();
+        let previous_clips = self
+            .previous_clips
+            .take()
+            .ok_or_else(|| revert_without_apply(&label))?;
+        project
+            .timeline_mut()
+            .track_mut(self.track_id)
+            .ok_or_else(|| object_vanished(format!("track {}", self.track_id)))?
+            .replace_all_clips(previous_clips);
+        self.created_clip_ids.clear();
+        self.id_allocator_record.restore(project, &label)
+    }
+}
+
 /// Changes the style every cue of a subtitle track is drawn with.
 #[derive(Debug)]
 pub struct SetSubtitleStyle {
@@ -817,5 +918,112 @@ mod tests {
             RemoveTimeFromSubtitleTracks::new(vec![range(8_000, 9_000)]),
         );
         assert_eq!(unchanged, fixture.project);
+    }
+    #[test]
+    fn replacing_cues_over_a_range_keeps_the_others_in_one_step() {
+        let fixture = fixture();
+        let range = TimeRange::new(milliseconds(1_800), milliseconds(4_200)).unwrap();
+        let (project, created) = apply_and_check_revert(
+            &fixture.project,
+            ReplaceSubtitleCues::new(
+                fixture.subtitle_track_id,
+                Some(range),
+                vec![
+                    timed(3_000, 4_200, "Second half"),
+                    timed(1_800, 2_900, "First half"),
+                ],
+            ),
+        );
+        assert_eq!(created.len(), 2);
+        assert_eq!(
+            cue_spans(&project, fixture.subtitle_track_id),
+            vec![
+                (500, 1_500, "First cue".to_string()),
+                (1_800, 2_900, "First half".to_string()),
+                (3_000, 4_200, "Second half".to_string()),
+                (4_500, 5_500, "<i>Third</i> cue".to_string()),
+            ]
+        );
+        // Kept cues keep their identifiers.
+        let kept_ids: Vec<ClipId> = project
+            .timeline()
+            .track(fixture.subtitle_track_id)
+            .unwrap()
+            .clips()
+            .iter()
+            .map(|clip| clip.id)
+            .filter(|clip_id| fixture.cue_ids.contains(clip_id))
+            .collect();
+        assert_eq!(kept_ids, vec![fixture.cue_ids[0], fixture.cue_ids[2]]);
+    }
+
+    #[test]
+    fn replacing_every_cue_removes_partly_covered_ones_too() {
+        let fixture = fixture();
+        let (project, _) = apply_and_check_revert(
+            &fixture.project,
+            ReplaceSubtitleCues::new(
+                fixture.subtitle_track_id,
+                None,
+                vec![timed(0, 1_000, "Only one")],
+            ),
+        );
+        assert_eq!(
+            cue_spans(&project, fixture.subtitle_track_id),
+            vec![(0, 1_000, "Only one".to_string())]
+        );
+        // A range touching the first cue's end removes it whole.
+        let range = TimeRange::new(milliseconds(1_000), milliseconds(1_900)).unwrap();
+        let (project, _) = apply_and_check_revert(
+            &fixture.project,
+            ReplaceSubtitleCues::new(fixture.subtitle_track_id, Some(range), Vec::new()),
+        );
+        assert_eq!(
+            cue_spans(&project, fixture.subtitle_track_id)
+                .into_iter()
+                .map(|(_, _, text)| text)
+                .collect::<Vec<_>>(),
+            vec!["Second cue".to_string(), "<i>Third</i> cue".to_string()]
+        );
+    }
+
+    #[test]
+    fn replacing_cues_refuses_bad_cues_and_other_tracks_before_changing_anything() {
+        let fixture = fixture();
+        let video_track_id = fixture
+            .project
+            .timeline()
+            .find_clip(fixture.video_clip_id)
+            .unwrap()
+            .0
+            .id;
+        let error = apply_expecting_error(
+            &fixture.project,
+            ReplaceSubtitleCues::new(video_track_id, None, vec![timed(0, 1_000, "Hi")]),
+        );
+        assert!(matches!(error, EditError::NotASubtitleTrack { .. }));
+        let error = apply_expecting_error(
+            &fixture.project,
+            ReplaceSubtitleCues::new(
+                fixture.subtitle_track_id,
+                None,
+                vec![timed(2_000, 2_000, "Empty")],
+            ),
+        );
+        assert!(matches!(error, EditError::CueEndsBeforeItStarts { .. }));
+    }
+
+    #[test]
+    fn replaced_cues_that_would_overlap_kept_ones_are_refused_by_the_session() {
+        let fixture = fixture();
+        let mut session = crate::history::EditSession::new(fixture.project.clone()).unwrap();
+        let range = TimeRange::new(milliseconds(2_000), milliseconds(4_000)).unwrap();
+        let result = session.execute(ReplaceSubtitleCues::new(
+            fixture.subtitle_track_id,
+            Some(range),
+            vec![timed(1_000, 3_000, "Overlaps the first cue")],
+        ));
+        assert!(result.is_err());
+        assert_eq!(session.project(), &fixture.project);
     }
 }

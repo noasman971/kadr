@@ -86,6 +86,34 @@ function Find-MsvcBuildTools {
     return $installationName
 }
 
+# CMake builds whisper.cpp, the speech recognition library (decision record 0057).
+# Cargo finds it on the PATH, or through the CMAKE variable.
+function Find-CMake {
+    if ($env:CMAKE -and (Test-Path $env:CMAKE)) {
+        return "CMAKE = $env:CMAKE"
+    }
+    $command = Get-Command 'cmake' -ErrorAction SilentlyContinue
+    if ($command) {
+        return $command.Source
+    }
+    return $null
+}
+
+# The CMake that comes with Visual Studio's C++ tools, not on the PATH.
+function Find-VisualStudioCMake {
+    $vswherePath = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+    if (-not (Test-Path $vswherePath)) {
+        return $null
+    }
+    foreach ($installationPath in (& $vswherePath -products '*' -property installationPath)) {
+        $cmakePath = Join-Path $installationPath 'Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe'
+        if (Test-Path $cmakePath) {
+            return $cmakePath
+        }
+    }
+    return $null
+}
+
 Write-Host ''
 Write-Host 'Kadr - checking the Windows development environment' -ForegroundColor Cyan
 Write-Host ''
@@ -127,6 +155,12 @@ $hasFfmpegDevelopmentFiles = Test-FfmpegDevelopmentFiles
 Write-CheckResult -ToolName 'FFmpeg headers + libs' -IsPresent $hasFfmpegDevelopmentFiles `
     -Details $(if ($hasFfmpegDevelopmentFiles) { "FFMPEG_DIR = $env:FFMPEG_DIR" } else { 'FFMPEG_DIR must point to a "shared" FFmpeg 7+ build containing include\ and lib\' }) `
     -HowToInstall 'winget install BtbN.FFmpeg.GPL.Shared.9.0, then set FFMPEG_DIR (see README.md, "FFmpeg development files")'
+
+$cmakeLocation = Find-CMake
+$visualStudioCMake = if ($cmakeLocation) { $null } else { Find-VisualStudioCMake }
+Write-CheckResult -ToolName 'CMake' -IsPresent ([bool] $cmakeLocation) `
+    -Details $(if ($cmakeLocation) { $cmakeLocation } elseif ($visualStudioCMake) { "Visual Studio's CMake is not on the PATH: point the CMAKE variable at it" } else { 'builds whisper.cpp (automatic subtitles)' }) `
+    -HowToInstall $(if ($visualStudioCMake) { "[Environment]::SetEnvironmentVariable('CMAKE', '$visualStudioCMake', 'User')   (then open a new terminal)" } else { 'winget install Kitware.CMake   (then open a new terminal)' })
 
 # --- Needed in later phases -----------------------------------------------------
 

@@ -6,10 +6,11 @@
 // Test helpers panic with the error on failure, which is how a test should fail.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use std::cell::RefCell;
 use std::fs;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use kadr_core::color::Color;
 use kadr_core::commands::{
@@ -36,6 +37,26 @@ use kadr_media::test_patterns::{
 use kadr_media::{FfmpegBackend, MediaBackend, VideoFrame, YuvPicture};
 
 const FRAME_COUNT: u64 = 24;
+
+/// Makes the tests of this file render one at a time: the calling test waits for
+/// its turn, and keeps it until its thread ends.
+///
+/// Software GPUs (WARP on Windows, lavapipe on Linux) crash now and then when
+/// several tests render at once: this file's preview and export tests crashed
+/// CI's Linux with a segmentation fault. Same helper as in `gpu_matches_cpu.rs`.
+fn wait_for_a_turn_on_the_gpu() {
+    static TURN: Mutex<()> = Mutex::new(());
+    thread_local! {
+        static HELD_TURN: RefCell<Option<MutexGuard<'static, ()>>> = const { RefCell::new(None) };
+    }
+    HELD_TURN.with(|held_turn| {
+        let mut held_turn = held_turn.borrow_mut();
+        if held_turn.is_none() {
+            // A test that failed while holding the turn must not fail the others.
+            *held_turn = Some(TURN.lock().unwrap_or_else(PoisonError::into_inner));
+        }
+    });
+}
 const PREVIEW_SIZE: PictureSize = PictureSize {
     width_in_pixels: 960,
     height_in_pixels: 540,
@@ -116,6 +137,7 @@ fn make_proxy(cache: &ProxyCache, video: &Path) -> ReadyProxy {
 }
 
 fn preview_renderer(proxies: Option<&Arc<ReadyProxies>>) -> PreviewRenderer {
+    wait_for_a_turn_on_the_gpu();
     let mut renderer = PreviewRenderer::new(RendererPreference::GpuIfAvailable).unwrap();
     if let Some(proxies) = proxies {
         renderer.use_proxies(Arc::clone(proxies));
@@ -131,6 +153,7 @@ fn preview_at(renderer: &mut PreviewRenderer, project: &Project, frame_index: u6
 }
 
 fn exported_bytes(project: &Project, output_path: &Path) -> Vec<u8> {
+    wait_for_a_turn_on_the_gpu();
     export_project(
         project,
         &FfmpegBackend::new().unwrap(),

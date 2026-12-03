@@ -12,6 +12,7 @@
 //! kadr-cli remove-silences interview.mp4 -o shorter.mp4 --threshold -45
 //! kadr-cli import-subtitles edit.kadr interview.srt --backdrop box
 //! kadr-cli export-subtitles edit.kadr corrected.srt
+//! kadr-cli transcribe edit.kadr --language fr --download-model
 //! kadr-cli stabilize shaky.mp4 -o steady.mp4 --smoothing 0.5
 //! ```
 
@@ -22,6 +23,7 @@ mod reports;
 mod silences;
 mod stabilize;
 mod subtitles;
+mod transcription;
 
 use std::error::Error;
 use std::path::Path;
@@ -42,7 +44,10 @@ use kadr_engine::silence_removal::SilenceRemovalSettings;
 use kadr_engine::{ExportCancellation, ExportRequest, RendererPreference, export_project};
 use kadr_media::{EncodingSpeed, FfmpegBackend, MediaBackend, VideoEncoderPreference};
 
-use arguments::{CanvasFormat, Command, CommandLine, TitleAnimationChoice, TransitionChoice};
+use arguments::{
+    CanvasFormat, Command, CommandLine, SpeechModelChoice, TitleAnimationChoice, TransitionChoice,
+};
+use kadr_engine::automatic_subtitles::SpeechModel;
 
 fn main() -> ExitCode {
     let command_line = CommandLine::parse();
@@ -211,6 +216,24 @@ fn run(command: Command) -> Result<(), Box<dyn Error>> {
             output,
             track,
         } => subtitles::export_subtitles(&project, &output, track),
+        Command::Transcribe {
+            project,
+            language,
+            model,
+            download_model,
+        } => transcription::transcribe(
+            &backend,
+            &transcription::TranscribeCommand {
+                project,
+                language,
+                model: match model {
+                    SpeechModelChoice::Fast => SpeechModel::Fast,
+                    SpeechModelChoice::Balanced => SpeechModel::Balanced,
+                    SpeechModelChoice::Accurate => SpeechModel::Accurate,
+                },
+                download_model,
+            },
+        ),
     }
 }
 

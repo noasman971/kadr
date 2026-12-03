@@ -36,8 +36,8 @@ pub use keyframe_commands::{MoveKeyframe, RemoveKeyframe, SetKeyframe};
 pub use media_commands::{ImportMedia, RemoveMedia};
 pub use project_commands::ChangeProjectSettings;
 pub use subtitle_commands::{
-    AddSubtitleCues, MergeSubtitleCues, RemoveTimeFromSubtitleTracks, SetSubtitleCueText,
-    SetSubtitleCueTiming, SetSubtitleStyle,
+    AddSubtitleCues, MergeSubtitleCues, RemoveTimeFromSubtitleTracks, ReplaceSubtitleCues,
+    SetSubtitleCueText, SetSubtitleCueTiming, SetSubtitleStyle,
 };
 pub use track_commands::{AddTrack, RemoveTrack, SetTrackHidden, SetTrackMuted, TrackPosition};
 pub use transition_commands::{

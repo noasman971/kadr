@@ -26,7 +26,9 @@
 //! - [`silence_removal`]: the silences of a clip shortened to short pauses, in
 //!   one undoable change;
 //! - [`subtitle_files`]: `.srt` files read into a subtitle track, and subtitle
-//!   tracks written back.
+//!   tracks written back;
+//! - [`automatic_subtitles`]: subtitles made from the speech in the timeline's
+//!   sound, on the computer (whisper.cpp, the model downloaded on demand).
 //!
 //! ## Rules for this crate
 //!
@@ -38,6 +40,7 @@
 //!
 //! See `docs/architecture.md`.
 
+pub mod automatic_subtitles;
 pub mod clip_geometry;
 pub mod color_grading;
 pub mod export;

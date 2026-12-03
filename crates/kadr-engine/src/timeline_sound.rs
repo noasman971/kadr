@@ -29,16 +29,63 @@ struct CachedClipSound {
 }
 
 /// Mixes ranges of a project's sound, keeping recently decoded clips.
-#[derive(Default)]
 pub struct TimelineSoundMixer {
     /// Most recently used last.
     clip_sounds: Vec<CachedClipSound>,
+    /// The most samples per channel kept, or `None` for no limit.
+    maximum_cached_samples_per_channel: Option<usize>,
+}
+
+impl Default for TimelineSoundMixer {
+    fn default() -> Self {
+        Self {
+            clip_sounds: Vec::new(),
+            maximum_cached_samples_per_channel: Some(MAXIMUM_CACHED_SAMPLES_PER_CHANNEL),
+        }
+    }
 }
 
 impl TimelineSoundMixer {
-    /// A mixer with nothing decoded yet.
+    /// A mixer with nothing decoded yet, keeping about ten minutes of sound.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A mixer that keeps every clip it decodes until
+    /// [`Self::forget_sounds_ending_before`] lets it go, for a caller that mixes
+    /// a range once from start to end (speech recognition). With a size limit,
+    /// long clips heard together push each other out and are decoded again for
+    /// every range.
+    pub fn without_cache_limit() -> Self {
+        Self {
+            clip_sounds: Vec::new(),
+            maximum_cached_samples_per_channel: None,
+        }
+    }
+
+    /// Forgets the decoded sound of every clip of `project` that ends at or
+    /// before `sample` (at `sample_rate`, from the start of the timeline): a
+    /// caller moving forward will not hear them again.
+    pub fn forget_sounds_ending_before(
+        &mut self,
+        project: &Project,
+        sample_rate: u32,
+        sample: usize,
+    ) {
+        let still_heard: Vec<AudioSegmentRequest> = project
+            .timeline()
+            .tracks()
+            .iter()
+            .flat_map(|track| track.clips())
+            .filter_map(|clip| {
+                let request = sound_request_for(project, clip, sample_rate)?;
+                let clip_end_sample = sample_index_at(clip.timeline_start, sample_rate)
+                    + request.output_samples_per_channel;
+                (clip_end_sample > sample).then_some(request)
+            })
+            .collect();
+        self.clip_sounds
+            .retain(|cached| still_heard.contains(&cached.request));
     }
 
     /// The sound of `project`'s timeline from sample `first_sample` (at the
@@ -56,6 +103,24 @@ impl TimelineSoundMixer {
         sample_count: usize,
     ) -> Result<AudioBuffer, MediaError> {
         let sample_rate = project.settings().audio_sample_rate_in_hertz;
+        self.mix_range_at_sample_rate(project, backend, sample_rate, first_sample, sample_count)
+    }
+
+    /// Like [`Self::mix_range`], at `sample_rate` instead of the project's (16 kHz
+    /// for speech recognition): `first_sample` and `sample_count` count samples
+    /// at that rate. Each clip is decoded at that rate, as the export would.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the sound of a clip in the range cannot be decoded.
+    pub fn mix_range_at_sample_rate(
+        &mut self,
+        project: &Project,
+        backend: &dyn MediaBackend,
+        sample_rate: u32,
+        first_sample: usize,
+        sample_count: usize,
+    ) -> Result<AudioBuffer, MediaError> {
         let mut mix = AudioBuffer::silence(sample_rate, sample_count);
         let end_sample = first_sample + sample_count;
         let audible_tracks = project
@@ -122,13 +187,15 @@ impl TimelineSoundMixer {
     /// Drops the least recently used sounds until the cache fits its limit
     /// (the sound just decoded is always kept).
     fn forget_oldest_sounds_beyond_the_limit(&mut self) {
+        let Some(maximum_sample_count) = self.maximum_cached_samples_per_channel else {
+            return;
+        };
         let mut cached_sample_count: usize = self
             .clip_sounds
             .iter()
             .map(|cached| cached.sound.samples_per_channel())
             .sum();
-        while cached_sample_count > MAXIMUM_CACHED_SAMPLES_PER_CHANNEL && self.clip_sounds.len() > 1
-        {
+        while cached_sample_count > maximum_sample_count && self.clip_sounds.len() > 1 {
             let forgotten = self.clip_sounds.remove(0);
             cached_sample_count -= forgotten.sound.samples_per_channel();
         }
@@ -228,6 +295,104 @@ mod tests {
         assert_eq!(playback_samples, export_mix.interleaved_samples());
         // Every clip was decoded once and kept.
         assert_eq!(mixer.clip_sounds.len(), 2);
+    }
+
+    /// A backend that counts the sounds it decodes.
+    struct CountingBackend {
+        inner: FfmpegBackend,
+        decoded_sounds: std::sync::atomic::AtomicUsize,
+    }
+
+    impl MediaBackend for CountingBackend {
+        fn probe(
+            &self,
+            file_path: &std::path::Path,
+        ) -> Result<kadr_core::media_asset::MediaAssetDescription, MediaError> {
+            self.inner.probe(file_path)
+        }
+
+        fn open_video_source(
+            &self,
+            file_path: &std::path::Path,
+        ) -> Result<Box<dyn kadr_media::VideoFrameSource>, MediaError> {
+            self.inner.open_video_source(file_path)
+        }
+
+        fn decode_audio_segment(
+            &self,
+            request: &AudioSegmentRequest,
+        ) -> Result<AudioBuffer, MediaError> {
+            self.decoded_sounds
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.inner.decode_audio_segment(request)
+        }
+
+        fn create_export_sink(
+            &self,
+            settings: &kadr_media::ExportSinkSettings,
+        ) -> Result<Box<dyn kadr_media::ExportSink>, MediaError> {
+            self.inner.create_export_sink(settings)
+        }
+    }
+
+    #[test]
+    fn a_mixer_without_limit_decodes_each_clip_once_and_forgets_it_after_its_end() {
+        let directory = tempfile::tempdir().unwrap();
+        let backend = CountingBackend {
+            inner: FfmpegBackend::new().unwrap(),
+            decoded_sounds: std::sync::atomic::AtomicUsize::new(0),
+        };
+        let project = two_clip_project(&backend.inner, directory.path());
+        let sample_rate = 16_000;
+        let piece_length = 8_000;
+        // The first clip lasts 2 s; the second, at 1.5×, 1.333 s after it.
+        let total_length = 16_000 * 2 + 21_334;
+
+        let mut limited = TimelineSoundMixer::new();
+        let mut unlimited = TimelineSoundMixer::without_cache_limit();
+        let mut first_sample = 0;
+        while first_sample < total_length {
+            let expected = limited
+                .mix_range_at_sample_rate(
+                    &project,
+                    &backend.inner,
+                    sample_rate,
+                    first_sample,
+                    piece_length,
+                )
+                .unwrap();
+            let piece = unlimited
+                .mix_range_at_sample_rate(
+                    &project,
+                    &backend,
+                    sample_rate,
+                    first_sample,
+                    piece_length,
+                )
+                .unwrap();
+            assert_eq!(piece.interleaved_samples(), expected.interleaved_samples());
+            first_sample += piece_length;
+            unlimited.forget_sounds_ending_before(&project, sample_rate, first_sample);
+            // One clip is kept while the pieces cross it; none at the first
+            // clip's end (the second is not heard yet) or past the last one.
+            let expected_kept = if first_sample == 32_000 || first_sample >= total_length {
+                0
+            } else {
+                1
+            };
+            assert_eq!(
+                unlimited.clip_sounds.len(),
+                expected_kept,
+                "after sample {first_sample}"
+            );
+        }
+        assert_eq!(
+            backend
+                .decoded_sounds
+                .load(std::sync::atomic::Ordering::SeqCst),
+            2,
+            "each clip is decoded once"
+        );
     }
 
     #[test]

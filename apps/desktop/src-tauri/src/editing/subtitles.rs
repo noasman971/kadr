@@ -15,12 +15,19 @@ use kadr_core::history::{EditSession, Transaction};
 use kadr_core::ids::{ClipId, TrackId};
 use kadr_core::project::Project;
 use kadr_core::subtitle::{SubtitleBackdrop, SubtitlePlacement, SubtitleStyle, TimedSubtitleCue};
-use kadr_core::time::{TimeSpan, Timestamp};
+use kadr_core::time::{TimeRange, TimeSpan, Timestamp};
 use kadr_core::timeline::TrackKind;
+use kadr_engine::automatic_subtitles::{
+    Transcript, TranscriptDestination, add_transcript_to_project,
+};
 use kadr_engine::subtitle_files::add_subtitle_track_with_cues;
 use serde::{Deserialize, Serialize};
 
-use super::{EditNotice, EditOutcome, missing_created_object};
+use super::{EditNotice, EditOutcome, TickRange, missing_created_object};
+use crate::speech_jobs::TranscribedCue;
+
+/// Undo label of the step that adds transcribed subtitles.
+const TRANSCRIBE_UNDO_LABEL: &str = "transcribeSpeech";
 
 /// The name of the track cues added by hand go on when there is none (the front
 /// end translates it).
@@ -375,6 +382,66 @@ pub fn import_subtitles(
     })
 }
 
+/// Adds the cues a transcription found (decision record 0057): on a new
+/// subtitle track named after `language`, or replacing the cues of `track_id`
+/// over `range`. One undo step; nothing changes when there is no cue.
+///
+/// # Errors
+///
+/// When `range` is empty, a cue is, or `track_id` is not a subtitle track.
+pub fn add_transcribed_subtitles(
+    session: &mut EditSession,
+    cues: &[TranscribedCue],
+    language: &str,
+    range: TickRange,
+    track_id: Option<TrackId>,
+) -> Result<EditOutcome, EditError> {
+    let transcribed_range = TimeRange::new(
+        Timestamp::from_ticks(range.start_ticks),
+        Timestamp::from_ticks(range.end_ticks),
+    )
+    .ok_or_else(|| EditError::InternalInconsistency {
+        details: format!(
+            "the transcribed range does not end after it starts ({} to {} ticks)",
+            range.start_ticks, range.end_ticks
+        ),
+    })?;
+    let transcript = Transcript {
+        cues: cues
+            .iter()
+            .map(|cue| TimedSubtitleCue {
+                start: Timestamp::from_ticks(cue.start_ticks),
+                end: Timestamp::from_ticks(cue.end_ticks),
+                text: cue.text.clone(),
+            })
+            .collect(),
+        language: language.to_string(),
+        range: transcribed_range,
+    };
+    let destination = match track_id {
+        Some(track_id) => TranscriptDestination::ReplaceOnTrack(track_id),
+        None => TranscriptDestination::NewTrack {
+            track_name: None,
+            style: None,
+        },
+    };
+    let added = if transcript.cues.is_empty() {
+        None
+    } else {
+        session.transaction(TRANSCRIBE_UNDO_LABEL, |transaction| {
+            add_transcript_to_project(transaction, &transcript, &destination)
+        })?
+    };
+    let cue_ids = added.map(|added| added.cue_ids).unwrap_or_default();
+    Ok(EditOutcome {
+        created_clip_ids: cue_ids.first().copied().into_iter().collect(),
+        notices: vec![EditNotice::SubtitlesTranscribed {
+            cue_count: cue_ids.len(),
+            language: language.to_string(),
+        }],
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -538,5 +605,112 @@ mod tests {
             },
         );
         assert!(refused.is_err());
+    }
+
+    fn transcribed(start_milliseconds: u64, end_milliseconds: u64, text: &str) -> TranscribedCue {
+        TranscribedCue {
+            start_ticks: Timestamp::from_milliseconds(start_milliseconds).ticks(),
+            end_ticks: Timestamp::from_milliseconds(end_milliseconds).ticks(),
+            text: text.to_string(),
+        }
+    }
+
+    fn milliseconds_range(start: u64, end: u64) -> TickRange {
+        TickRange {
+            start_ticks: Timestamp::from_milliseconds(start).ticks(),
+            end_ticks: Timestamp::from_milliseconds(end).ticks(),
+        }
+    }
+
+    #[test]
+    fn transcribed_cues_go_on_a_new_track_named_after_the_language() {
+        let (mut session, _) = session_with_cues();
+        let outcome = add_transcribed_subtitles(
+            &mut session,
+            &[
+                transcribed(500, 1_500, "Bonjour"),
+                transcribed(1_500, 3_000, "à tous"),
+            ],
+            "fr",
+            milliseconds_range(0, 10_000),
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            outcome.notices,
+            vec![EditNotice::SubtitlesTranscribed {
+                cue_count: 2,
+                language: "fr".to_string()
+            }]
+        );
+        assert_eq!(outcome.created_clip_ids.len(), 1);
+        assert_eq!(cue_text(&session, outcome.created_clip_ids[0]), "Bonjour");
+        let names: Vec<String> = session
+            .project()
+            .timeline()
+            .subtitle_tracks()
+            .map(|track| track.name.clone())
+            .collect();
+        assert!(
+            names.contains(&"Transcription (fr)".to_string()),
+            "{names:?}"
+        );
+        assert_eq!(session.next_undo_label(), Some(TRANSCRIBE_UNDO_LABEL));
+    }
+
+    #[test]
+    fn transcribed_cues_replace_those_of_a_track_over_the_range_only() {
+        let (mut session, cue_ids) = session_with_cues();
+        let track_id = session
+            .project()
+            .timeline()
+            .find_clip(cue_ids[0])
+            .unwrap()
+            .0
+            .id;
+        let outcome = add_transcribed_subtitles(
+            &mut session,
+            &[transcribed(200, 900, "New one")],
+            "en",
+            milliseconds_range(0, 3_000),
+            Some(track_id),
+        )
+        .unwrap();
+        let texts: Vec<String> = session
+            .project()
+            .timeline()
+            .subtitle_tracks()
+            .flat_map(|track| track.clips().iter().map(|clip| clip.id))
+            .map(|clip_id| cue_text(&session, clip_id))
+            .collect();
+        assert_eq!(texts, vec!["New one", "Three"]);
+        assert_eq!(outcome.created_clip_ids.len(), 1);
+        session.undo().unwrap();
+        assert_eq!(cue_text(&session, cue_ids[1]), "Two");
+    }
+
+    #[test]
+    fn no_speech_found_changes_nothing() {
+        let (mut session, _) = session_with_cues();
+        let undo_steps = session.undo_history_labels().len();
+        let outcome =
+            add_transcribed_subtitles(&mut session, &[], "en", milliseconds_range(0, 3_000), None)
+                .unwrap();
+        assert_eq!(
+            outcome.notices,
+            vec![EditNotice::SubtitlesTranscribed {
+                cue_count: 0,
+                language: "en".to_string()
+            }]
+        );
+        assert_eq!(session.undo_history_labels().len(), undo_steps);
+        let backwards = add_transcribed_subtitles(
+            &mut session,
+            &[transcribed(0, 500, "x")],
+            "en",
+            milliseconds_range(3_000, 1_000),
+            None,
+        );
+        assert!(backwards.is_err());
     }
 }
