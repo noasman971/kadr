@@ -1,9 +1,24 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { ClipOverlay, ClipView, ProjectView, TrackedBlurView } from "../api/types";
+import type { ClipOverlay, ClipView, ProjectView, TrackedBlurView, TrackingEvent } from "../api/types";
 
-vi.mock("../api/backend", () => ({ backend: {} }));
-vi.mock("./toasts.svelte", () => ({ toasts: { show: vi.fn() } }));
+const backend = vi.hoisted(() => ({
+  startRegionTracking:
+    vi.fn<
+      (
+        clipId: number,
+        timeTicks: number,
+        region: unknown,
+        shape: unknown,
+        effectId: number | null,
+        onEvent: (event: TrackingEvent) => void,
+      ) => Promise<{ clipId: number }>
+    >(),
+}));
+const toasts = vi.hoisted(() => ({ show: vi.fn() }));
+
+vi.mock("../api/backend", () => ({ backend }));
+vi.mock("./toasts.svelte", () => ({ toasts }));
 vi.mock("./playback.svelte", () => ({ playback: { pause: vi.fn() } }));
 
 const { editor } = await import("./editor.svelte");
@@ -132,5 +147,40 @@ describe("starting the blur tool", () => {
     blurTool.start();
     expect(blurTool.clipId).toBe(2);
     expect(blurTool.overlay).toBeNull();
+  });
+});
+
+describe("leaving the project during an analysis", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    blurTool.cancel();
+    editor.showProject(project());
+  });
+
+  it("closes the tool and ignores what the stopped analysis still sends", async () => {
+    let sendEvent: (event: TrackingEvent) => void = () => undefined;
+    backend.startRegionTracking.mockImplementation((clipId, _time, _region, _shape, _effect, onEvent) => {
+      sendEvent = onEvent;
+      return Promise.resolve({ clipId });
+    });
+    editor.seek(15 * SECOND);
+    blurTool.start();
+    blurTool.overlay = overlayOf(2);
+    blurTool.setRegion(FACE);
+    await blurTool.confirm();
+    expect(blurTool.phase).toBe("tracking");
+
+    // Another project opens (from home, or by Claude); its clip 2 is another clip.
+    editor.showProject({ ...project(), name: "other", filePath: "other.kadr" });
+    expect(blurTool.phase).toBe("off");
+    expect(blurTool.clipId).toBeNull();
+    expect(blurTool.region).toBeNull();
+
+    // The back end stopped the analysis, which may still end in a failure.
+    sendEvent({ type: "failed", code: "trackingProjectClosed", details: "the project was closed" });
+    expect(blurTool.phase).toBe("off");
+    expect(blurTool.clipId).toBeNull();
+    expect(toasts.show).not.toHaveBeenCalled();
+    expect(editor.view?.name).toBe("other");
   });
 });

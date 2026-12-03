@@ -50,11 +50,19 @@ class EditorState {
   /** Listeners told about every new view (playback restarts its sound). */
   private viewListeners: Array<(view: ProjectView) => void> = [];
 
+  /** Listeners told when the window leaves its project (the blur tool closes). */
+  private projectLeftListeners: Array<() => void> = [];
+
   /** The last change (edit, undo or redo) sent or waiting to be sent. */
   private lastChange: Promise<unknown> = Promise.resolve();
 
   onViewChanged(listener: (view: ProjectView) => void): void {
     this.viewListeners.push(listener);
+  }
+
+  /** `listener` runs when the window leaves its project, for another one or for home. */
+  onProjectLeft(listener: () => void): void {
+    this.projectLeftListeners.push(listener);
   }
 
   /** Shows a view from the back end, ignoring answers older than the current one. */
@@ -73,6 +81,7 @@ class EditorState {
 
   /** Opens a project view (after creating or opening a project). */
   showProject(view: ProjectView): void {
+    this.leaveProject();
     this.view = null;
     this.playheadTicks = 0;
     this.selectedClipIds = [];
@@ -90,6 +99,7 @@ class EditorState {
   }
 
   async closeProject(): Promise<void> {
+    this.leaveProject();
     await backend.closeProject().catch(() => undefined);
     this.view = null;
   }
@@ -286,6 +296,13 @@ class EditorState {
     const result = this.lastChange.then(change);
     this.lastChange = result.catch(() => undefined);
     return result;
+  }
+
+  /** Tells the listeners that the project shown so far is left. */
+  private leaveProject(): void {
+    for (const listener of this.projectLeftListeners) {
+      listener();
+    }
   }
 
   private async runAndShowProject(request: () => Promise<ProjectView>): Promise<boolean> {

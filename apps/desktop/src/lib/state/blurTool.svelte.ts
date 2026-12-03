@@ -52,6 +52,17 @@ class BlurTool {
 
   readonly isActive = $derived(this.phase === "drawing" || this.phase === "adjusting");
 
+  /**
+   * Numbers the analyses started here. When the window leaves the project, the
+   * back end stops its analysis: what that analysis still sends is ignored, or
+   * its clip id, box and result would land on the next project.
+   */
+  private analysisNumber = 0;
+
+  constructor() {
+    editor.onProjectLeft(() => this.leaveProject());
+  }
+
   readonly isRegionLargeEnough = $derived(
     this.region !== null && this.overlay !== null && isLargeEnough(this.region, this.overlay.minimumRegionSide),
   );
@@ -156,14 +167,21 @@ class BlurTool {
     const timeTicks = snapToFrame(editor.playheadTicks, editor.frameRate);
     this.progress = { analysedFrameCount: 0, totalFrameCount: 0, elapsedSeconds: 0 };
     this.phase = "tracking";
+    this.analysisNumber += 1;
+    const analysisNumber = this.analysisNumber;
+    const isCurrent = () => analysisNumber === this.analysisNumber;
     try {
-      await backend.startRegionTracking(clipId, timeTicks, region, this.shape, this.correctedEffectId, (event) =>
-        this.handleEvent(event),
-      );
+      await backend.startRegionTracking(clipId, timeTicks, region, this.shape, this.correctedEffectId, (event) => {
+        if (isCurrent()) {
+          this.handleEvent(event);
+        }
+      });
     } catch (error) {
-      // Refused before anything ran (box too small, outside the picture…): fix the box.
-      this.phase = "adjusting";
-      editor.showError(error);
+      if (isCurrent()) {
+        // Refused before anything ran (box too small, outside the picture…): fix the box.
+        this.phase = "adjusting";
+        editor.showError(error);
+      }
     }
   }
 
@@ -217,6 +235,14 @@ class BlurTool {
     this.phase = "off";
     this.region = null;
     this.correctedEffectId = null;
+  }
+
+  /** The window leaves the project (the back end stops its analysis): the tool closes. */
+  private leaveProject(): void {
+    this.analysisNumber += 1;
+    this.finish();
+    this.clipId = null;
+    this.overlay = null;
   }
 }
 

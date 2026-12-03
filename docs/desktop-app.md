@@ -444,6 +444,9 @@ sequenceDiagram
   needs, one at a time. When it ends, it locks the open project, checks it is still
   the same opening (`OpenProject::identity`, kept by renaming), adds the effect as the
   undo step `blurRegion`, and sends the new view. Editing goes on meanwhile.
+  Closing the project or opening another (by the user or by Claude) stops it; the
+  front end closes the blur tool then (`editor.onProjectLeft`) and ignores what that
+  analysis still sends, or its clip id and box would land on the next project.
 - **Errors** before the analysis (box too small or outside the picture, clip not on
   screen) come back from `start_region_tracking`, and the box stays to be fixed;
   errors found while analysing (no detail to follow) come as a `failed` event, with

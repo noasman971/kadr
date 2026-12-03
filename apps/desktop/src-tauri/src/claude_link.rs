@@ -130,6 +130,8 @@ fn run_call(app: &AppHandle, request: LinkRequest) -> LinkResponse {
     drop(slot);
     if let (Some(change), Some(project_file)) = (change, &project_file) {
         if change.opened_project {
+            // The previous project's analysis could not be added to it any more.
+            state.tracking.cancel();
             let _ = remember_recent_project(&state.configuration_folder, project_file, None);
         }
         let _ = app.emit(CLAUDE_CHANGED_EVENT, change);

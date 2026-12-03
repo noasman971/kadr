@@ -86,9 +86,10 @@ pub async fn get_project_view(state: State<'_, AppState>) -> CommandResult<Optio
     Ok(state.lock_open_project().as_ref().map(OpenProject::view))
 }
 
-/// Closes the open project (it is already saved).
+/// Closes the open project (it is already saved), stopping its analysis.
 #[tauri::command]
 pub async fn close_project(state: State<'_, AppState>) -> CommandResult<()> {
+    state.tracking.cancel();
     let closed = state.lock_open_project().take();
     if let Some(mut closed) = closed {
         closed.save();
@@ -147,6 +148,8 @@ pub async fn save_project(state: State<'_, AppState>) -> CommandResult<ProjectVi
 }
 
 /// Makes `open_project` the current project and adds it to the recent list.
+/// The previous project's analysis stops: its result could not be added to it
+/// any more.
 fn make_current(
     state: &AppState,
     open_project: OpenProject,
@@ -158,6 +161,7 @@ fn make_current(
         previous_path,
     );
     let view = open_project.view();
+    state.tracking.cancel();
     *state.lock_open_project() = Some(open_project);
     state.notice_media_of_open_project();
     view
