@@ -439,7 +439,7 @@ async fn analyses_started_on_the_file_are_not_written_behind_the_apps_back() {
         "{in_app}"
     );
     assert!(
-        in_app.contains("Call blur_region or stabilize_clip again"),
+        in_app.contains("Call blur_region, stabilize_clip or transcribe_speech again"),
         "{in_app}"
     );
     let (later, _) = call(&client, "get_timeline", json!({})).await;

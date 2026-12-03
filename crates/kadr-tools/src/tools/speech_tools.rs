@@ -24,7 +24,7 @@ use crate::toolbox::ToolCall;
 use crate::tools::picture_tools::ensure_project_media_readable;
 use crate::transcription_tasks::{
     FinishedTranscription, TranscriptionTaskRequest, TranscriptionTaskStage,
-    TranscriptionTaskState, TranscriptionTaskStatus,
+    TranscriptionTaskState, TranscriptionTaskStatus, TranscriptionTasks,
 };
 
 /// The speech tools.
@@ -474,6 +474,23 @@ fn cancel_transcription(
 
 // ----- Adding finished transcriptions to the project -----
 
+/// Stops the transcriptions whose cues were not added yet, and names each, as
+/// `speech-1 (a transcription of "trip.kadr")`
+/// ([`crate::KadrToolbox::stop_unfinished_analyses`]).
+pub(crate) fn stop_unfinished_transcriptions(tasks: &TranscriptionTasks) -> Vec<String> {
+    tasks
+        .stop_unfinished()
+        .into_iter()
+        .map(|stopped| {
+            format!(
+                "{} (a transcription of \"{}\")",
+                stopped.task_id,
+                stopped.project_file.display()
+            )
+        })
+        .collect()
+}
+
 /// Adds every finished transcription to the open project, each as one undo
 /// step, and returns a sentence about each for Claude.
 pub(crate) fn add_finished_transcriptions_to_project(toolbox: &mut ToolCall<'_>) -> Vec<String> {
@@ -736,5 +753,42 @@ mod tests {
         assert!(reason.contains("opened again"), "{reason}");
         assert!(reason.contains("transcribe_speech again"), "{reason}");
         assert_eq!(subtitle_track_count(&project_file), 0, "nothing was added");
+    }
+
+    #[test]
+    fn transcriptions_stopped_when_calls_go_to_the_app_are_named_and_never_added() {
+        let folder = tempfile::tempdir().unwrap();
+        let (mut toolbox, project_file, _) = toolbox_with_speech(folder.path());
+        // speech-1 has ended and waits to be added; speech-2 still recognises.
+        let finished = StartedTranscription::of_the_open_project(&toolbox).end(&mut toolbox);
+        let started = StartedTranscription::of_the_open_project(&toolbox);
+        let (running, stop_requested) = toolbox
+            .transcription_tasks_for_tests()
+            .add_running_for_tests(started.opening, started.project_file, started.heard);
+        assert!(toolbox.has_finished_background_work());
+
+        // Calls go to the app, which may have this project open.
+        let stopped = toolbox.stop_unfinished_analyses();
+        let named = |task_id: &str| {
+            format!(
+                "{task_id} (a transcription of \"{}\")",
+                project_file.display()
+            )
+        };
+        assert_eq!(stopped, [named(&finished), named(&running)]);
+        assert!(
+            stop_requested.load(std::sync::atomic::Ordering::SeqCst),
+            "the running one goes on recognising"
+        );
+        assert!(!toolbox.has_finished_background_work());
+        toolbox.apply_finished_background_work();
+        assert_eq!(subtitle_track_count(&project_file), 0, "cues were added");
+        for task_id in [finished, running] {
+            let status =
+                toolbox.call_tool("get_transcription_status", json!({ "task_id": task_id }));
+            assert_eq!(details_of(&status)["state"], "cancelled");
+        }
+        // Nothing is left to stop.
+        assert!(toolbox.stop_unfinished_analyses().is_empty());
     }
 }

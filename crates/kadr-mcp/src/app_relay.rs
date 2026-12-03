@@ -20,10 +20,10 @@
 //! open, even one it was started again on, or opened while calls ran here.
 //!
 //! Work started here in file mode stays here: when calls go to the app, the
-//! analyses not added to the project yet are stopped and Claude is told to
-//! start them again (the app may have the same project open, and would erase
-//! at its next save a blur written to its file behind its back). While a
-//! program listens where the app does, finished work waits for the next call,
+//! analyses and transcriptions not added to the project yet are stopped and
+//! Claude is told to start them again (the app may have the same project open,
+//! and would erase at its next save a blur or cues written to its file behind
+//! its back). While a program listens where the app does, finished work waits for the next call,
 //! or for that program to be gone, rather than changing the file
 //! ([`AppRelay::may_change_the_file_in_the_background`]).
 
@@ -253,9 +253,10 @@ const APP_CLOSED_NOTE: &str = "Note: the Kadr app was closed, so the tools now w
 project file (saved after every change).";
 
 /// What `kadr-mcp`'s own toolbox leaves behind when a call went to the app:
-/// its analyses not added to the project yet are stopped, since the app knows
-/// nothing of them and may have their project open, and Claude is told, with
-/// what happened in the background that it was not told yet.
+/// its analyses and transcriptions not added to the project yet are stopped,
+/// since the app knows nothing of them and may have their project open, and
+/// Claude is told, with what happened in the background that it was not told
+/// yet.
 fn work_left_on_the_file(toolbox: &mut KadrToolbox) -> Option<String> {
     let stopped = toolbox.stop_unfinished_analyses();
     let notices = toolbox.take_background_notices();
@@ -264,8 +265,8 @@ fn work_left_on_the_file(toolbox: &mut KadrToolbox) -> Option<String> {
         notes.push(format!(
             "Note: these analyses were started on the project file before calls went to the \
              Kadr app, and were stopped without adding their result, so that nothing changes \
-             that file behind the app's back: {}. Call blur_region or stabilize_clip again for \
-             each, as before: it now runs in the app.",
+             that file behind the app's back: {}. Call blur_region, stabilize_clip or \
+             transcribe_speech again for each, as before: it now runs in the app.",
             stopped.join(", ")
         ));
     }

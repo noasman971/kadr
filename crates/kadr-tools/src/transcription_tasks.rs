@@ -155,6 +155,31 @@ impl TranscriptionTask {
     fn set_state(&self, new_state: TranscriptionTaskState) {
         *self.state.lock().unwrap_or_else(PoisonError::into_inner) = new_state;
     }
+
+    /// Stops the task if its cues were not added yet (still running, or
+    /// finished and waiting), and returns whether it did. The thread keeps a
+    /// cancellation as its outcome.
+    fn stop_if_unfinished(&self) -> bool {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let is_unfinished = matches!(
+            *state,
+            TranscriptionTaskState::Running { .. } | TranscriptionTaskState::Transcribed { .. }
+        );
+        if is_unfinished {
+            self.stop_requested.store(true, Ordering::SeqCst);
+            *state = TranscriptionTaskState::Cancelled;
+        }
+        is_unfinished
+    }
+}
+
+/// A transcription stopped before its cues were added to the project.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct StoppedTranscription {
+    /// For example `"speech-1"`.
+    pub(crate) task_id: String,
+    /// The project file it transcribed.
+    pub(crate) project_file: PathBuf,
 }
 
 /// The transcriptions started since the toolbox was created, by number.
@@ -241,6 +266,21 @@ impl TranscriptionTasks {
             }
         }
         Ok(self.status_of(task_number))
+    }
+
+    /// Stops every transcription whose cues were not added to the project yet
+    /// (still running, or finished and waiting): none of them is added any
+    /// more. Returns them, oldest first.
+    pub(crate) fn stop_unfinished(&self) -> Vec<StoppedTranscription> {
+        self.tasks
+            .iter()
+            .filter_map(|(task_number, task)| {
+                task.stop_if_unfinished().then(|| StoppedTranscription {
+                    task_id: task_identifier(*task_number),
+                    project_file: task.project_file.clone(),
+                })
+            })
+            .collect()
     }
 
     /// The finished transcriptions not yet added to the project, oldest first.
@@ -365,6 +405,37 @@ impl TranscriptionTasks {
         self.last_task_number += 1;
         self.tasks.insert(self.last_task_number, task);
         task_identifier(self.last_task_number)
+    }
+
+    /// A transcription of opening `project_opening` of `project_file` still
+    /// recognising speech, as if a thread ran it. Returns its identifier, and
+    /// the flag its thread would read to know it must stop.
+    pub(crate) fn add_running_for_tests(
+        &mut self,
+        project_opening: u64,
+        project_file: PathBuf,
+        sound_layout: SoundLayout,
+    ) -> (String, Arc<AtomicBool>) {
+        let stop_requested = Arc::new(AtomicBool::new(false));
+        let task = TranscriptionTask {
+            project_opening,
+            project_file,
+            model: SpeechModel::Fast,
+            destination: TranscriptDestination::NewTrack {
+                track_name: None,
+                style: None,
+            },
+            sound_layout: Arc::new(sound_layout),
+            started_at: Instant::now(),
+            state: Arc::new(Mutex::new(TranscriptionTaskState::Running {
+                stage: TranscriptionTaskStage::Transcribing(TranscriptionStage::RecognisingSpeech),
+                fraction: 0.5,
+            })),
+            stop_requested: Arc::clone(&stop_requested),
+        };
+        self.last_task_number += 1;
+        self.tasks.insert(self.last_task_number, task);
+        (task_identifier(self.last_task_number), stop_requested)
     }
 }
 

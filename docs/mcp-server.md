@@ -81,13 +81,15 @@ Windows, a Unix socket only the user can open elsewhere; `kadr-app-link`):
   and a call never interleave.
 - `blur_region` and `stabilize_clip` analyses run in the app, which adds them to its
   project as soon as they end.
-- An analysis (a blur or a stabilisation) started on the project file before the app
-  answered is **stopped** when calls go to the app: the app may have the same project
-  open, and its next save would erase an effect written to the file behind its back;
-  its task ids are its own, too. The first answer from the app names each one stopped
-  (*"blur-1 (a new blur on clip 3 of …)"*, *"stabilize-1 (a stabilisation of clip 3
-  of …)"*) and asks Claude to call `blur_region` or `stabilize_clip` again, and passes
-  on what happened in the background that Claude was not told yet.
+- An analysis (a blur or a stabilisation) or a transcription started on the project
+  file before the app answered is **stopped** when calls go to the app: the app may
+  have the same project open, and its next save would erase an effect or cues written
+  to the file behind its back; its task ids are its own, too. The first answer from
+  the app names each one stopped (*"blur-1 (a new blur on clip 3 of …)"*,
+  *"stabilize-1 (a stabilisation of clip 3 of …)"*, *"speech-1 (a transcription of
+  …)"*) and asks Claude to call `blur_region`, `stabilize_clip` or
+  `transcribe_speech` again, and passes on what happened in the background that
+  Claude was not told yet.
 - `KADR_APP_LINK_ADDRESS` names another pipe (tests, two apps while developing).
 
 **The app proves itself first**

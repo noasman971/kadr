@@ -30,6 +30,7 @@ use crate::tools::blur_tools::{
 use crate::tools::project_tools::OPEN_PROJECT_TOOL_NAME;
 use crate::tools::speech_tools::{
     TRANSCRIPTION_STATUS_TOOL_NAME, add_finished_transcriptions_to_project,
+    stop_unfinished_transcriptions,
 };
 use crate::tools::stabilization_tools::{
     STABILIZATION_STATUS_TOOL_NAME, add_analysed_stabilizations_to_project,
@@ -222,17 +223,20 @@ impl KadrToolbox {
             .map(|project| project.opening_identity())
     }
 
-    /// Stops the blur and stabilisation analyses whose result was not added
-    /// to the project yet (still running, or finished and waiting), so that
-    /// none is added any more, and names each for Claude (`blur-1 (a new blur
-    /// on clip 3 of "trip.kadr")`). `kadr-mcp` does it when calls go to the
-    /// desktop app: the app may have the same project open, would erase at its
-    /// next save an effect written to the file behind its back, and does not
-    /// know these tasks.
+    /// Stops the blur and stabilisation analyses and the transcriptions whose
+    /// result was not added to the project yet (still running, or finished and
+    /// waiting), so that none is added any more, and names each for Claude
+    /// (`blur-1 (a new blur on clip 3 of "trip.kadr")`). `kadr-mcp` does it
+    /// when calls go to the desktop app: the app may have the same project
+    /// open, would erase at its next save an effect or cues written to the file
+    /// behind its back, and does not know these tasks.
     pub fn stop_unfinished_analyses(&mut self) -> Vec<String> {
         let mut stopped = stop_unfinished_blurs(&self.services.blur_tasks);
         stopped.extend(stop_unfinished_stabilizations(
             &self.services.stabilization_tasks,
+        ));
+        stopped.extend(stop_unfinished_transcriptions(
+            &self.services.transcription_tasks,
         ));
         stopped
     }

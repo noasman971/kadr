@@ -611,6 +611,13 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   a false "was closed" reason, while the same file closed and opened again got them,
   in place of the cues of a track of that other opening. The cues now go to the
   same opening of the project, as a blur's and a stabilisation's results do.
+- Claude's `transcribe_speech` in file mode: a transcription started before calls
+  went to the app was not stopped with the blurs and stabilisations. It kept
+  recognising for minutes, competing with any transcription Claude started in the
+  app, Claude was told nothing of it, and the app answered that `speech-1` did not
+  exist. Once the app closed, its cues could still land in the file. `kadr-mcp` now
+  stops it too, names it in the first answer from the app, and asks Claude to call
+  `transcribe_speech` again there.
 
 ### Security
 
