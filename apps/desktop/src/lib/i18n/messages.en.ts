@@ -483,6 +483,7 @@ export const englishMessages = {
   "error.projectFileNotSaved": "The project could not be saved. Check that the disk is not full and the folder can be written to.",
   "error.projectNameTaken": "A project called {name} already exists in this folder. Pick another name.",
   "error.projectChanged": "Another project was opened before this change reached it: nothing was changed.",
+  "error.undoStepNotLast": "Another change was made after this one, so nothing was undone. Ctrl+Z undoes the changes one by one.",
   "error.mediaUnreadable": "{name} is not a video, a picture or a sound Kadr can read.",
   "error.lutUnreadable": "{name} is not a colour LUT Kadr can read. Choose a .cube file exported by a grading tool (DaVinci Resolve, Premiere…).",
   "error.subtitlesUnreadable": "{name} could not be read as subtitles. Choose an .srt file; the details say which line to fix.",

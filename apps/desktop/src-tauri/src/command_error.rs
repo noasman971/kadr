@@ -33,6 +33,8 @@ pub enum ErrorCode {
     EditRefused,
     /// There is nothing to undo.
     NothingToUndo,
+    /// The step to undo (Claude's, from its notice) is no longer the last one.
+    UndoStepNotLast,
     /// There is nothing to redo.
     NothingToRedo,
     /// A preview frame, thumbnail or sound could not be produced.

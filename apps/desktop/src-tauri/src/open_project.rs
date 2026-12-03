@@ -156,6 +156,27 @@ impl OpenProject {
         }
     }
 
+    /// Checks that the last step is still the one on top at `shown_revision`
+    /// (the revision of the view announcing it: Claude's notice offers to undo
+    /// Claude's step, not a step made after it). `None` checks nothing.
+    ///
+    /// # Errors
+    ///
+    /// When the project changed since `shown_revision`.
+    pub fn check_last_step_shown_at(&self, shown_revision: Option<u64>) -> CommandResult<()> {
+        match shown_revision {
+            Some(shown_revision) if shown_revision != self.revision => Err(CommandError::new(
+                ErrorCode::UndoStepNotLast,
+                format!(
+                    "the project changed after the step to undo (revision {shown_revision}, now \
+                     {})",
+                    self.revision
+                ),
+            )),
+            _ => Ok(()),
+        }
+    }
+
     /// The view the front end draws.
     pub fn view(&self) -> ProjectView {
         build_project_view(
@@ -497,6 +518,38 @@ mod tests {
         let second = OpenProject::open(file_path, &|_| None).unwrap();
         let error = second.check_shown_opening(Some(shown_opening)).unwrap_err();
         assert_eq!(error.code, ErrorCode::ProjectChanged);
+    }
+
+    #[test]
+    fn a_step_is_undone_by_revision_only_while_it_is_the_last() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut open_project = OpenProject::create(
+            directory.path().join("p.kadr"),
+            ProjectSettings::landscape_1080p(),
+            false,
+        )
+        .unwrap();
+        let add_track = |open_project: &mut OpenProject| {
+            open_project
+                .edit(|session, _| {
+                    session.execute(AddTrack::new(TrackKind::Video, TrackPosition::Top))
+                })
+                .unwrap();
+        };
+        add_track(&mut open_project);
+        let shown_revision = open_project.revision();
+        assert_eq!(
+            open_project.check_last_step_shown_at(Some(shown_revision)),
+            Ok(())
+        );
+
+        // Another step comes on top.
+        add_track(&mut open_project);
+        let error = open_project
+            .check_last_step_shown_at(Some(shown_revision))
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::UndoStepNotLast);
+        assert_eq!(open_project.check_last_step_shown_at(None), Ok(()));
     }
 
     #[test]

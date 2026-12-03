@@ -488,6 +488,7 @@ export type ErrorCode =
   | "subtitlesNotSaved"
   | "editRefused"
   | "nothingToUndo"
+  | "undoStepNotLast"
   | "nothingToRedo"
   | "previewFailed"
   | "superseded"

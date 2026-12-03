@@ -52,7 +52,9 @@ export const backend = {
    */
   applyEdit: (request: EditRequest, openingIdentity: number | null) =>
     invoke<EditResponse>("apply_edit", { request, openingIdentity }),
-  undo: (openingIdentity: number | null) => invoke<ProjectView>("undo", { openingIdentity }),
+  /** With `revision`, undoes only the step on top at that revision (`undoStepNotLast` otherwise). */
+  undo: (openingIdentity: number | null, revision: number | null = null) =>
+    invoke<ProjectView>("undo", { openingIdentity, revision }),
   redo: (openingIdentity: number | null) => invoke<ProjectView>("redo", { openingIdentity }),
   importMedia: (filePaths: string[]) => invoke<ImportResponse>("import_media", { filePaths }),
   /** Reads a `.cube` file, then gives the clip its look (one undo step). */

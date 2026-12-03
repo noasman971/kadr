@@ -199,10 +199,26 @@ class EditorState {
 
   /** Undoes the last step, once the changes made before have been answered. */
   async undo(): Promise<void> {
-    const openingIdentity = this.shownOpeningIdentity();
+    await this.undoStep(this.shownOpeningIdentity(), null);
+  }
+
+  /**
+   * Undoes the step on top of `shown` (the view a notice announced it with),
+   * only while it is still the last one: never a step made after it.
+   */
+  async undoLastStepOf(shown: ProjectView): Promise<void> {
+    await this.undoStep(shown.openingIdentity, shown.revision);
+  }
+
+  /** Whether the step on top of `shown` is still the last one of the project shown. */
+  isLastStepOf(shown: ProjectView): boolean {
+    return this.view?.openingIdentity === shown.openingIdentity && this.view.revision === shown.revision;
+  }
+
+  private async undoStep(openingIdentity: number | null, revision: number | null): Promise<void> {
     await this.inOrder(async () => {
       const step = this.view?.undoLabel;
-      if (step && (await this.runRequest(() => backend.undo(openingIdentity)))) {
+      if (step && (await this.runRequest(() => backend.undo(openingIdentity, revision)))) {
         toasts.show({ tone: "info", group: HISTORY_TOAST_GROUP, message: t("toast.undone", { step: undoStepDisplayName(step) }) });
       }
     });

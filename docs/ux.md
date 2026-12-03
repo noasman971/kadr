@@ -366,7 +366,8 @@ see what Claude does, as it does it.
 - Every change Claude makes shows **at once**: the preview, the timeline and the
   inspector follow, a notification says *"Claude a modifié le projet : Split clip 3 at
   0.5 s"* with **Undo**, and the clips Claude touched are outlined for a moment (a
-  steady outline when animations are reduced).
+  steady outline when animations are reduced). That Undo undoes Claude's step only:
+  it disappears as soon as another step comes on top (the person's own edit, say).
 - Claude's steps are in the **same history**: Ctrl+Z undoes them like any other, and
   the undo button's tooltip reads *"Annuler : Claude : …"*. Claude itself can only
   undo its own steps.

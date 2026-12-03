@@ -5,7 +5,7 @@ import type { EditRequest, EditResponse, ProjectView } from "../api/types";
 const backend = vi.hoisted(() => ({
   applyEdit: vi.fn<(request: EditRequest, openingIdentity: number | null) => Promise<EditResponse>>(),
   chooseClipLutFile: vi.fn<(clipId: number, filePath: string) => Promise<EditResponse>>(),
-  undo: vi.fn<(openingIdentity: number | null) => Promise<ProjectView>>(),
+  undo: vi.fn<(openingIdentity: number | null, revision: number | null) => Promise<ProjectView>>(),
   redo: vi.fn<(openingIdentity: number | null) => Promise<ProjectView>>(),
 }));
 const toasts = vi.hoisted(() => ({ show: vi.fn() }));
@@ -180,7 +180,7 @@ describe("editor changes", () => {
       [NEW_WORDS, OPENING],
       [ALIGN_LEFT, OPENING],
     ]);
-    expect(backend.undo).toHaveBeenCalledWith(OPENING);
+    expect(backend.undo).toHaveBeenCalledWith(OPENING, null);
     expect(toasts.show).toHaveBeenCalledWith(expect.objectContaining({ tone: "error" }));
     expect(editor.view?.openingIdentity).toBe(2);
     expect(editor.view?.revision).toBe(1);

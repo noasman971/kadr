@@ -75,13 +75,17 @@ pub async fn apply_edit(
 }
 
 /// Undoes the last step of the project of `opening_identity` (see [`apply_edit`]).
+/// With `revision`, only the step on top at that revision is undone: a step
+/// made since refuses the undo (Claude's notice undoes only Claude's step).
 #[tauri::command]
 pub async fn undo(
     state: State<'_, AppState>,
     opening_identity: Option<u64>,
+    revision: Option<u64>,
 ) -> CommandResult<ProjectView> {
     state.with_open_project(|open_project| {
         open_project.check_shown_opening(opening_identity)?;
+        open_project.check_last_step_shown_at(revision)?;
         open_project.undo()?;
         Ok(open_project.view())
     })
