@@ -1,7 +1,7 @@
 # Status, and how to resume
 
 Last updated: **2026-12-03**, on the desktop PC, with phase 8i (transitions in the
-app) in its pull request. Before that: 2026-11-27, after phase 7's last pull
+app) in #38. Before that: 2026-11-27, after phase 7's last pull
 requests (7d, 7e, the blur inspector fix) and phases 8b and 8c were merged.
 
 This page says where every phase stands and how to pick the work up on another
@@ -62,7 +62,7 @@ which is more detailed and is the reference for its phase.
 | 5. MCP server | Done, tagged `v0.6.0` | `main` (#9) | — (owner's Claude Desktop test still to do) |
 | 6. Desktop app | Done, tagged `v0.7.0` | `main` (#6, #10, #14, #15, #16; fix #18 after the tag) | — (owner's edit-and-export test still to do) |
 | 7. Blur and Claude in the app | 7a–7e merged (#17, #19, #20, #21, #24), blur inspector fix merged (#25) | `main` | The owner's end test |
-| 8. Features | 8a, 8b, 8c, 8e, 8f and 8g merged (#11, #23, #27, #28, #31, #29); 8i (transitions in the app) in its own pull request | `main`, `claude/phase-8i-transitions-3c8fab` | Owner: check 8i, then which feature next |
+| 8. Features | 8a, 8b, 8c, 8e, 8f and 8g merged (#11, #23, #27, #28, #31, #29); 8i (transitions in the app) in #38 | `main`, `claude/phase-8i-transitions-3c8fab` (#38) | Owner: check 8i, then which feature next |
 | 9. Android | **Paused** by the owner. 9a done, 9b started (draft #12) | `feature/phase-9a-android-build`, [#12](https://github.com/noasman971/kadr/pull/12) | Owner: resume or not |
 | 10. iOS | Needs a Mac | — | — |
 
@@ -221,7 +221,7 @@ in `v0.7.0`), quick inspector changes undoing each other (#18, after it).
   2. Fix a few cues in the inspector.
   3. Export the video, and *Export as .srt…*.
 - **8i, transitions in the app and at every cut at once** (issue #37, decision
-  record 0058, branch `claude/phase-8i-transitions-3c8fab`):
+  record 0058, #38):
   - `SetTransitionsAtCuts` and `RemoveTransitions`, one undo step each, over the
     whole timeline, tracks, clips or clip starts (`kadr-core/src/cuts.rs`);
   - a cut has one transition, the entry of the clip after it; where the clip before
