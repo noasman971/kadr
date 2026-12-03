@@ -31,6 +31,9 @@
   // blurs a typed number and reports an open colour picker while removing
   // them), and by then `clip` is another clip, or none (see ClipInspector).
   const clipId = untrack(() => clip.id);
+  // Its project too: Claude may open another one, where the same id names
+  // another clip, before a request is sent (see ClipInspector).
+  const openingIdentity = untrack(() => editor.view?.openingIdentity ?? null);
 
   /** The strength a style starts with when the user switches to it. */
   const DEFAULT_STRENGTH: Record<BlurStyleChoice, number> = { blur: 30, pixels: 24, mask: 30 };
@@ -46,12 +49,7 @@
   // Only what changes: the view may be behind (an earlier change not answered
   // yet, or Claude's change), and the back end keeps every other setting.
   function change(blur: TrackedBlurView, changes: Partial<BlurSettings>): void {
-    void editor.edit({
-      type: "setBlurSettings",
-      clipId,
-      effectId: blur.effectId,
-      changes,
-    });
+    void editor.edit({ type: "setBlurSettings", clipId, effectId: blur.effectId, changes }, openingIdentity);
   }
 
   function changeStyle(blur: TrackedBlurView, style: BlurStyleChoice): void {
@@ -123,14 +121,14 @@
           size="small"
           label={blur.isEnabled ? t("blur.turnOff") : t("blur.turnOn")}
           pressed={!blur.isEnabled}
-          onclick={() => void editor.edit({ type: "setBlurEnabled", clipId, effectId: blur.effectId, isEnabled: !blur.isEnabled })}
+          onclick={() => void editor.edit({ type: "setBlurEnabled", clipId, effectId: blur.effectId, isEnabled: !blur.isEnabled }, openingIdentity)}
         >
           <Icon name={blur.isEnabled ? "eye" : "eyeOff"} size={14} />
         </IconButton>
         <IconButton
           size="small"
           label={t("blur.remove")}
-          onclick={() => void editor.edit({ type: "removeBlur", clipId, effectId: blur.effectId })}
+          onclick={() => void editor.edit({ type: "removeBlur", clipId, effectId: blur.effectId }, openingIdentity)}
         >
           <Icon name="trash" size={14} />
         </IconButton>

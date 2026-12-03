@@ -7,6 +7,7 @@
 
 import { backend } from "../api/backend";
 import type {
+  ClipView,
   EditNotice,
   EditRequest,
   EditResponse,
@@ -114,19 +115,39 @@ class EditorState {
 
   /**
    * Applies one edit (one undo step); returns the created clips. It goes to the
-   * project shown now: if Claude opens another before it is sent, it is refused.
+   * project of `openingIdentity`: the one shown now by default, or the one a
+   * component editing a clip was made on (its fields send their value as it
+   * closes, maybe after Claude opened another project). If another project is
+   * open when it arrives, it is refused.
    */
-  async edit(request: EditRequest): Promise<number[]> {
-    const openingIdentity = this.shownOpeningIdentity();
+  async edit(request: EditRequest, openingIdentity: number | null = this.shownOpeningIdentity()): Promise<number[]> {
     return this.applyChange(() => backend.applyEdit(request, openingIdentity));
   }
 
   /**
    * Gives a clip the look of a `.cube` file (one undo step). The back end reads
-   * the file first; an unreadable one is explained and changes nothing.
+   * the file first; an unreadable one is explained and changes nothing. Like
+   * `edit`, it goes to the project of `openingIdentity` only: the file dialog
+   * stays open while Claude may open another project.
    */
-  async chooseLutFile(clipId: number, filePath: string): Promise<void> {
-    await this.applyChange(() => backend.chooseClipLutFile(clipId, filePath));
+  async chooseLutFile(
+    clipId: number,
+    filePath: string,
+    openingIdentity: number | null = this.shownOpeningIdentity(),
+  ): Promise<void> {
+    await this.applyChange(() => backend.chooseClipLutFile(clipId, filePath, openingIdentity));
+  }
+
+  /**
+   * Clip `clipId` of the project shown, if that is still the opening
+   * `openingIdentity`: the same id in a project opened since is another clip.
+   */
+  clipOfOpening(openingIdentity: number | null, clipId: number): ClipView | undefined {
+    const view = this.view;
+    if (!view || view.openingIdentity !== openingIdentity) {
+      return undefined;
+    }
+    return view.tracks.flatMap((track) => track.clips).find((clip) => clip.id === clipId);
   }
 
   /**
@@ -324,8 +345,11 @@ class EditorState {
     return result;
   }
 
-  /** The opening of the project shown, which a gesture made now is meant for. */
-  private shownOpeningIdentity(): number | null {
+  /**
+   * The opening of the project shown, which a gesture made now is meant for.
+   * A component editing one clip keeps the one it was made on, for its requests.
+   */
+  shownOpeningIdentity(): number | null {
     return this.view?.openingIdentity ?? null;
   }
 

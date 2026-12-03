@@ -57,9 +57,12 @@ export const backend = {
     invoke<ProjectView>("undo", { openingIdentity, revision }),
   redo: (openingIdentity: number | null) => invoke<ProjectView>("redo", { openingIdentity }),
   importMedia: (filePaths: string[]) => invoke<ImportResponse>("import_media", { filePaths }),
-  /** Reads a `.cube` file, then gives the clip its look (one undo step). */
-  chooseClipLutFile: (clipId: number, filePath: string) =>
-    invoke<EditResponse>("choose_clip_lut_file", { clipId, filePath }),
+  /**
+   * Reads a `.cube` file, then gives the clip its look (one undo step), in the
+   * project of `openingIdentity` only (see `applyEdit`).
+   */
+  chooseClipLutFile: (clipId: number, filePath: string, openingIdentity: number | null) =>
+    invoke<EditResponse>("choose_clip_lut_file", { clipId, filePath, openingIdentity }),
   /** Reads an `.srt` file, then adds its cues on a new subtitle track (one undo step). */
   importSubtitleFile: (filePath: string) => invoke<EditResponse>("import_subtitle_file", { filePath }),
   /** Writes a subtitle track's cues to an `.srt` file; answers how many. */

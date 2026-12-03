@@ -111,8 +111,11 @@
     refusal: string | null;
   }
 
+  // A gesture names the project it was made on: Claude may open another one
+  // before the pointer is released, where the same clip id is another clip.
   interface MoveGesture {
     type: "move";
+    openingIdentity: number | null;
     clip: ClipView;
     grabOffsetTicks: number;
     pressX: number;
@@ -123,6 +126,7 @@
 
   interface TrimGesture {
     type: "trim";
+    openingIdentity: number | null;
     clip: ClipView;
     edge: "start" | "end";
     edgeTicks: number;
@@ -224,6 +228,7 @@
     const pointerTicks = pixelsToTicks(contentX(event.clientX), pixelsPerSecond);
     gesture = {
       type: "move",
+      openingIdentity: editor.shownOpeningIdentity(),
       clip,
       grabOffsetTicks: pointerTicks - clip.startTicks,
       pressX: event.clientX,
@@ -241,6 +246,7 @@
     }
     gesture = {
       type: "trim",
+      openingIdentity: editor.shownOpeningIdentity(),
       clip,
       edge,
       edgeTicks: edge === "start" ? clip.startTicks : clip.startTicks + clip.durationTicks,
@@ -309,19 +315,25 @@
       }
       const isUnchanged = preview.trackId === finished.clip.trackId && preview.startTicks === finished.clip.startTicks;
       if (!isUnchanged) {
-        void editor.edit({
-          type: "moveClip",
-          clipId: finished.clip.id,
-          trackId: preview.trackId,
-          startTicks: preview.startTicks,
-        });
+        void editor.edit(
+          {
+            type: "moveClip",
+            clipId: finished.clip.id,
+            trackId: preview.trackId,
+            startTicks: preview.startTicks,
+          },
+          finished.openingIdentity,
+        );
       }
       return;
     }
     const currentEdge =
       finished.edge === "start" ? finished.clip.startTicks : finished.clip.startTicks + finished.clip.durationTicks;
     if (finished.edgeTicks !== currentEdge) {
-      void editor.edit({ type: "trimClip", clipId: finished.clip.id, edge: finished.edge, timeTicks: finished.edgeTicks });
+      void editor.edit(
+        { type: "trimClip", clipId: finished.clip.id, edge: finished.edge, timeTicks: finished.edgeTicks },
+        finished.openingIdentity,
+      );
     }
   }
 

@@ -107,16 +107,17 @@ pub async fn redo(
 
 /// Reads a `.cube` file (in the background), then gives the clip its look as one
 /// undo step: the clip's LUT takes this file and keeps its strength, or a LUT is
-/// added at full strength.
+/// added at full strength. Like [`apply_edit`], only in the project of
+/// `opening_identity`: the file was chosen on its view, and Claude may have
+/// opened another project while the dialog was open or the file was read.
 #[tauri::command]
 pub async fn choose_clip_lut_file(
     state: State<'_, AppState>,
     clip_id: ClipId,
     file_path: String,
+    opening_identity: Option<u64>,
 ) -> CommandResult<EditResponse> {
-    if state.lock_open_project().is_none() {
-        return Err(CommandError::no_project_open());
-    }
+    state.with_open_project(|open_project| open_project.check_shown_opening(opening_identity))?;
     let file_path = PathBuf::from(file_path);
     let path_to_read = file_path.clone();
     tauri::async_runtime::spawn_blocking(move || load_color_lookup_table(&path_to_read))
@@ -133,6 +134,7 @@ pub async fn choose_clip_lut_file(
         },
     };
     state.with_open_project(|open_project| {
+        open_project.check_shown_opening(opening_identity)?;
         let outcome = open_project
             .edit(|session, adopts_format| apply_edit_request(session, adopts_format, &request))?;
         Ok(EditResponse {

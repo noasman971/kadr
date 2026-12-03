@@ -162,6 +162,8 @@
     const target = event.currentTarget as HTMLElement;
     target.setPointerCapture(event.pointerId);
     const clipId = clip.id;
+    // The drag's project: Claude may open another before the pointer is released.
+    const openingIdentity = editor.shownOpeningIdentity();
     const startX = event.clientX;
     let hasMoved = false;
     const move = (moveEvent: PointerEvent) => {
@@ -182,7 +184,7 @@
       } else if (landing && !landing.isRefused && landing.toOffsetTicks !== fromOffsetTicks) {
         const toOffsetTicks = landing.toOffsetTicks;
         void editor
-          .edit({ type: "moveKeyframe", clipId, values: [], fromOffsetTicks, toOffsetTicks })
+          .edit({ type: "moveKeyframe", clipId, values: [], fromOffsetTicks, toOffsetTicks }, openingIdentity)
           .then(() => playback.seek(clip.startTicks + toOffsetTicks));
       }
     };

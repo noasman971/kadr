@@ -52,6 +52,9 @@
   // when they are sent: `clip` may already be another one while the field closes.
   const clipId = untrack(() => clip.id);
   const valueName = untrack(() => value);
+  // Its project too: Claude may open another one, where the same id names
+  // another clip, before a request is sent (see ClipInspector).
+  const openingIdentity = untrack(() => editor.view?.openingIdentity ?? null);
   // A value typed for the playhead is keyed there, even when the click that
   // leaves the field moves the playhead first (the keyframe lane, the ruler).
   const fieldMoment = new FocusedFieldMoment(() => editor.playheadTicks);
@@ -72,7 +75,7 @@
 
   /** This clip as the project has it now, or `undefined` once it is gone. */
   function currentClip(): ClipView | undefined {
-    return editor.view?.tracks.flatMap((track) => track.clips).find((candidate) => candidate.id === clipId);
+    return editor.clipOfOpening(openingIdentity, clipId);
   }
 
   const property = $derived(propertyOf(clip));
@@ -109,21 +112,24 @@
       return;
     }
     if (keyframeAt(propertyOf(now.clip), now.offsetTicks)) {
-      void editor.edit({ type: "removeKeyframe", clipId, values: [valueName], offsetTicks: now.offsetTicks });
+      void editor.edit({ type: "removeKeyframe", clipId, values: [valueName], offsetTicks: now.offsetTicks }, openingIdentity);
     } else {
-      void editor.edit({ type: "addKeyframe", clipId, value: valueName, timeTicks: editor.playheadTicks });
+      void editor.edit({ type: "addKeyframe", clipId, value: valueName, timeTicks: editor.playheadTicks }, openingIdentity);
     }
   }
 
   function commitValue(fieldValue: number): void {
     if (currentClip()) {
-      void editor.edit({
-        type: "setClipValue",
-        clipId,
-        value: valueName,
-        amount: fieldValue / fieldFactor,
-        timeTicks: fieldMoment.timeTicks(),
-      });
+      void editor.edit(
+        {
+          type: "setClipValue",
+          clipId,
+          value: valueName,
+          amount: fieldValue / fieldFactor,
+          timeTicks: fieldMoment.timeTicks(),
+        },
+        openingIdentity,
+      );
     }
   }
 
@@ -136,19 +142,19 @@
 
   function moveKeyframe(fromOffsetTicks: number, toOffsetTicks: number): void {
     void editor
-      .edit({ type: "moveKeyframe", clipId, values: [valueName], fromOffsetTicks, toOffsetTicks })
+      .edit({ type: "moveKeyframe", clipId, values: [valueName], fromOffsetTicks, toOffsetTicks }, openingIdentity)
       .then(() => seekToOffset(toOffsetTicks));
   }
 
   function removeKeyframe(offsetTicks: number): void {
-    void editor.edit({ type: "removeKeyframe", clipId, values: [valueName], offsetTicks });
+    void editor.edit({ type: "removeKeyframe", clipId, values: [valueName], offsetTicks }, openingIdentity);
   }
 
   function setCurve(curve: KeyframeCurve): void {
     const now = playheadOffsetNow();
     const start = now ? stretchStartAt(propertyOf(now.clip), now.offsetTicks) : undefined;
     if (start) {
-      void editor.edit({ type: "setKeyframeCurve", clipId, value: valueName, offsetTicks: start.offsetTicks, curve });
+      void editor.edit({ type: "setKeyframeCurve", clipId, value: valueName, offsetTicks: start.offsetTicks, curve }, openingIdentity);
     }
   }
 

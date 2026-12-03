@@ -4,7 +4,8 @@ import type { EditRequest, EditResponse, ProjectView } from "../api/types";
 
 const backend = vi.hoisted(() => ({
   applyEdit: vi.fn<(request: EditRequest, openingIdentity: number | null) => Promise<EditResponse>>(),
-  chooseClipLutFile: vi.fn<(clipId: number, filePath: string) => Promise<EditResponse>>(),
+  chooseClipLutFile:
+    vi.fn<(clipId: number, filePath: string, openingIdentity: number | null) => Promise<EditResponse>>(),
   undo: vi.fn<(openingIdentity: number | null, revision: number | null) => Promise<ProjectView>>(),
   redo: vi.fn<(openingIdentity: number | null) => Promise<ProjectView>>(),
 }));
@@ -118,7 +119,7 @@ describe("editor changes", () => {
 
     strength.resolve(answer(viewAt(2)));
     await Promise.all([changing, choosing]);
-    expect(backend.chooseClipLutFile).toHaveBeenCalledWith(7, "C:/Looks/teal.cube");
+    expect(backend.chooseClipLutFile).toHaveBeenCalledWith(7, "C:/Looks/teal.cube", OPENING);
     expect(editor.view?.revision).toBe(3);
   });
 
@@ -137,6 +138,34 @@ describe("editor changes", () => {
     );
     expect(backend.applyEdit.mock.calls).toEqual([[ALIGN_LEFT, OPENING]]);
     expect(editor.view?.revision).toBe(2);
+  });
+
+  it("sends a request to the project it was made on, after Claude opened another", async () => {
+    // An inspector made on this project; Claude opens another one, and a
+    // field sends its value as the inspector closes, or a chosen LUT arrives.
+    const madeOn = editor.shownOpeningIdentity();
+    editor.showProject(viewAt(1, null, OPENING + 1));
+    backend.applyEdit.mockRejectedValueOnce({ code: "projectChanged", details: "another project", fileName: null });
+    backend.chooseClipLutFile.mockRejectedValueOnce({ code: "projectChanged", details: "another project", fileName: null });
+
+    await editor.edit(ALIGN_LEFT, madeOn);
+    await editor.chooseLutFile(7, "C:/Looks/teal.cube", madeOn);
+
+    expect(backend.applyEdit.mock.calls).toEqual([[ALIGN_LEFT, OPENING]]);
+    expect(backend.chooseClipLutFile).toHaveBeenCalledWith(7, "C:/Looks/teal.cube", OPENING);
+    // Gestures made now go to the project shown.
+    backend.applyEdit.mockResolvedValueOnce(answer(viewAt(2, null, OPENING + 1)));
+    await editor.edit(NEW_WORDS);
+    expect(backend.applyEdit.mock.calls[1]).toEqual([NEW_WORDS, OPENING + 1]);
+  });
+
+  it("finds a clip only in the opening it was asked for", () => {
+    const view = viewAt(1);
+    view.tracks = [{ clips: [{ id: 7 }] }] as unknown as ProjectView["tracks"];
+    editor.showProject(view);
+    expect(editor.clipOfOpening(OPENING, 7)?.id).toBe(7);
+    expect(editor.clipOfOpening(OPENING + 1, 7)).toBeUndefined();
+    expect(editor.clipOfOpening(OPENING, 8)).toBeUndefined();
   });
 
   it("undoes only after the edit made before it is answered, and names that edit", async () => {

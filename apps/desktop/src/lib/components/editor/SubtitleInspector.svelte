@@ -36,6 +36,9 @@
   // closes (see ClipInspector).
   const clipId = untrack(() => clip.id);
   const trackId = untrack(() => clip.trackId);
+  // Its project too: Claude may open another one, where the same id names
+  // another clip, before a request is sent (see ClipInspector).
+  const openingIdentity = untrack(() => editor.view?.openingIdentity ?? null);
 
   const FONT_FAMILIES = ["Inter", "Arial", "Verdana", "Segoe UI", "Georgia", "Impact", "Courier New"];
   const BACKDROPS: Array<{ value: SubtitleBackdrop; label: MessageKey }> = [
@@ -49,7 +52,8 @@
   ];
 
   function currentTrack(): TrackView | undefined {
-    return editor.view?.tracks.find((candidate) => candidate.id === trackId);
+    const view = editor.view;
+    return view?.openingIdentity === openingIdentity ? view.tracks.find((candidate) => candidate.id === trackId) : undefined;
   }
 
   function currentCue(): ClipView | undefined {
@@ -105,7 +109,7 @@
     const savedText = current.cueText ?? "";
     const isChanged = draftText !== typedOver && draftText !== savedText;
     if (draftText.trim() !== "" && isChanged) {
-      void editor.edit({ type: "setSubtitleCue", clipId, changes: { text: draftText } });
+      void editor.edit({ type: "setSubtitleCue", clipId, changes: { text: draftText } }, openingIdentity);
     } else {
       draftText = savedText;
     }
@@ -127,32 +131,32 @@
 
   function setStart(seconds: number): void {
     if (currentCue()) {
-      void editor.edit({ type: "setSubtitleCue", clipId, changes: { startTicks: secondsToTicks(seconds) } });
+      void editor.edit({ type: "setSubtitleCue", clipId, changes: { startTicks: secondsToTicks(seconds) } }, openingIdentity);
     }
   }
 
   function setEnd(seconds: number): void {
     if (currentCue()) {
-      void editor.edit({ type: "setSubtitleCue", clipId, changes: { endTicks: secondsToTicks(seconds) } });
+      void editor.edit({ type: "setSubtitleCue", clipId, changes: { endTicks: secondsToTicks(seconds) } }, openingIdentity);
     }
   }
 
   function splitAtPlayhead(): void {
     const timeTicks = snapToFrame(editor.playheadTicks, editor.frameRate);
-    void editor.edit({ type: "splitClips", clipIds: [clipId], timeTicks });
+    void editor.edit({ type: "splitClips", clipIds: [clipId], timeTicks }, openingIdentity);
   }
 
   function mergeWithNext(): void {
-    void editor.edit({ type: "mergeSubtitleWithNext", clipId });
+    void editor.edit({ type: "mergeSubtitleWithNext", clipId }, openingIdentity);
   }
 
   function deleteCue(): void {
-    void editor.edit({ type: "removeClips", clipIds: [clipId] });
+    void editor.edit({ type: "removeClips", clipIds: [clipId] }, openingIdentity);
   }
 
   function setStyle(changes: SubtitleStyleChanges): void {
     if (currentTrack()?.subtitleStyle) {
-      void editor.edit({ type: "setSubtitleStyle", trackId, changes });
+      void editor.edit({ type: "setSubtitleStyle", trackId, changes }, openingIdentity);
     }
   }
 
@@ -164,7 +168,7 @@
   function setPickedColor(part: SubtitleColorPart, pickedColor: string): void {
     const changes = pickedColorChange(currentTrack()?.subtitleStyle, part, pickedColor);
     if (changes) {
-      void editor.edit({ type: "setSubtitleStyle", trackId, changes });
+      void editor.edit({ type: "setSubtitleStyle", trackId, changes }, openingIdentity);
     }
   }
 

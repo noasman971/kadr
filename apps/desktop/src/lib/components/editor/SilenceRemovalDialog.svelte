@@ -37,6 +37,9 @@
   const SEARCH_DELAY_IN_MILLISECONDS = 250;
 
   const clipId = untrack(() => clip.id);
+  // Its project too: Claude may open another one, where the same id names
+  // another clip, before a request is sent (see ClipInspector).
+  const openingIdentity = untrack(() => editor.view?.openingIdentity ?? null);
   let settings = $state<SilenceSearchSettings>({ ...DEFAULT_SILENCE_SEARCH_SETTINGS });
   let phase = $state<"searching" | "found" | "failed">("searching");
   let fractionSearched = $state(0);
@@ -47,9 +50,7 @@
   let isRemoving = $state(false);
 
   /** The clip as the project has it now (Claude or an undo may change it meanwhile). */
-  const currentClip = $derived(
-    editor.view?.tracks.flatMap((track) => track.clips).find((candidate) => candidate.id === clipId),
-  );
+  const currentClip = $derived(editor.clipOfOpening(openingIdentity, clipId));
   /** What the search depends on: the settings, and where the clip is and what it plays. */
   const searchKey = $derived(currentClip ? silenceSearchKey(settings, currentClip) : null);
   const stretches = $derived(
@@ -117,7 +118,7 @@
     const { removedTicks } = plan;
     const lengthBefore = currentClip.durationTicks;
     isRemoving = true;
-    await editor.edit({ type: "removeSilences", clipId, cuts });
+    await editor.edit({ type: "removeSilences", clipId, cuts }, openingIdentity);
     isRemoving = false;
     const lengthAfter = currentClip?.durationTicks ?? lengthBefore;
     if (lengthAfter < lengthBefore) {

@@ -570,12 +570,21 @@ view in [ux.md](ux.md#connecting-claude-settings--claude).
    carry the `openingIdentity` of the view they were made on: when Claude opened
    another project meanwhile, the back end refuses them (`projectChanged`) rather
    than apply their clip ids to it, and `acceptView` ignores views of a project left
-   since (only `showProject` changes the project shown).
+   since (only `showProject` changes the project shown). "Made on" is when the
+   gesture started, not when it was sent: an inspector (and each of its fields, the
+   blur and subtitle sections, the silence dialog) keeps the `openingIdentity` it
+   was created with and passes it to `editor.edit(request, openingIdentity)`, and
+   finds its clip with `editor.clipOfOpening`; a timeline drag keeps the one of its
+   press. A field committing as the inspector closes after Claude opened another
+   project is then refused, rather than sent with the new project's identity.
 
 An edit that must read a file first (importing media, choosing a LUT) gets its own
 command: it reads the file in `spawn_blocking`, then applies its `EditRequest`
 through `open_project.edit`. The front end sends it through the same queue
-(`editor.chooseLutFile` uses `applyChange`, like `edit`). The file's path is filled
+(`editor.chooseLutFile` uses `applyChange`, like `edit`), with the opening the
+inspector was made on: `choose_clip_lut_file` checks it before reading the file
+and again before the edit, as Claude may open another project while the file dialog
+is open. The file's path is filled
 by the back end after reading it (`#[serde(skip_deserializing)]`), never taken from
 the front end's JSON.
 
