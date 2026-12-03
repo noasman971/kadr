@@ -472,6 +472,13 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   not be followed under the transition of a neighbouring clip, past the clip's cut,
   were left out (and one across the cut was cut short), while the app listed them.
   Claude now gets the same moments as the app.
+- Blur (Claude's `blur_region` and the app's blur tool): an analysis was refused
+  when the transitions beside its clip changed in any way meanwhile, a transition
+  removed or shortened included, although the analysis still covered everything
+  the clip showed. Only a transition that shows more of the clip (added or made
+  longer at its edges, or the clip moved next to one) refuses it now.
+  `blur_region`'s description, which said only cutting the clip mattered, now says
+  so too.
 
 ### Security
 

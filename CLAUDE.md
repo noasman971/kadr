@@ -320,7 +320,10 @@ Details: [docs/architecture.md](docs/architecture.md).
   lands: the project's opening (`EditableProject::opening_identity`, never the file
   path, which a rename changes) and what the clip shows (`kadr_engine::ClipFootage`,
   which a cut changes). Otherwise the result lands on a clip cut meanwhile or a
-  reopened project.
+  reopened project. `ClipFootage::change_since` reports only what the analysis
+  does not cover: handles that got shorter (a transition removed) are no change.
+  A stabilisation also accepts `TransitionsChanged` (its path is by source time);
+  a blur refuses it, or unanalysed handle frames would show the face.
 - The app's own background analyses (blur, stabilisation) each have a slot in
   `AppState`: a new one must be stopped in `AppState::stop_analyses_of_open_project`
   (closing or replacing the project, by the user or by Claude), and its front-end

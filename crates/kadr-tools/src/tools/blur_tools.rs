@@ -83,9 +83,11 @@ Measure the rectangle around the whole face (forehead to chin, ear to ear) on th
 convert it to the video's original pixels with the factor get_frame gives. Pass the same \
 clip_id and time_in_seconds here. A margin is added around it automatically.
 2. The analysis runs in the background: this tool answers at once with a task_id (\"blur-1\"). \
-Call get_blur_status with it every few seconds (a minute of 1080p takes about 10 s). Do not cut \
-or trim this clip (split_clip, remove_silences) until it is finished: pieces cut from a blurred \
-clip keep its blur.
+Call get_blur_status with it every few seconds (a minute of 1080p takes about 10 s). Until it is \
+finished, do not cut or trim this clip (split_clip, remove_silences): pieces cut from a blurred \
+clip keep its blur. Do not add or lengthen a transition at its edges either (add_transition, \
+add_transitions_at_cuts), or move it next to one: more of its video would show under it, not \
+analysed, and the result would be refused. Removing a transition is fine.
 3. When finished, the blur is in the project (one undo step) and get_blur_status lists the \
 ranges where the tracker was unsure. Look at each with get_frame (clip_id, a time inside it). \
 If the face shows, call blur_region again with effect_id (the blur to correct), a time in that \
@@ -830,7 +832,8 @@ fn add_analysed_blur(
 /// Refuses to add an analysis to a clip that no longer shows what was analysed:
 /// cut or trimmed meanwhile (the pieces cut from it would show the face, and
 /// they hold no blur yet to copy), its video described again, or more of it
-/// shown under a transition.
+/// shown under a transition. Less of it shown under a transition (one removed
+/// or shortened, the clip moved away from it) is fine: the analysis covers it.
 fn ensure_clip_shows_what_was_analysed(
     project: &Project,
     analysed: &AnalysedClip,
@@ -852,8 +855,13 @@ fn ensure_clip_shows_what_was_analysed(
             seconds_of(before.clip_source_end)
         ),
         FootageChange::TransitionsChanged => format!(
-            "the transitions beside clip {clip_id} changed while it was analysed: they show \
-             other moments of its video"
+            "the transitions beside clip {clip_id} changed while it was analysed and show more \
+             of its video, not analysed (with them it shows {} s to {} s of its video now, {} s \
+             to {} s when the analysis started)",
+            seconds_of(footage.shown_source_start),
+            seconds_of(footage.shown_source_end),
+            seconds_of(before.shown_source_start),
+            seconds_of(before.shown_source_end)
         ),
         FootageChange::VideoDescribedAgain => {
             format!("the video of clip {clip_id} was described again while it was analysed")
@@ -1217,6 +1225,57 @@ mod tests {
         let state = fixture.finish_analysis(analysis);
         assert!(matches!(state, BlurTaskState::Applied { .. }), "{state:?}");
         assert_eq!(fixture.tracked_blur_count(), 1);
+    }
+
+    /// Cuts the clip at 4 s, and fades the second piece in over 1 s: the
+    /// first piece (the fixture's clip) shows 0 to 4 s of the video, and 4 to
+    /// 5 s under the fade.
+    fn cut_with_a_fade(fixture: &mut Fixture) {
+        let clip_id = fixture.clip_id.raw();
+        fixture.call(
+            "split_clip",
+            json!({ "clip_id": clip_id, "time_in_seconds": 4.0 }),
+        );
+        fixture.call(
+            "add_transition",
+            json!({ "clip_id": clip_id, "edge": "end", "duration_in_seconds": 1.0 }),
+        );
+    }
+
+    #[test]
+    fn a_transition_removed_beside_the_clip_meanwhile_keeps_its_blur() {
+        let mut fixture = Fixture::new();
+        cut_with_a_fade(&mut fixture);
+        let analysis = fixture.start_analysis();
+        // The clip shows less of what was analysed: all of it is still covered.
+        let clip_id = fixture.clip_id.raw();
+        fixture.call(
+            "remove_transitions",
+            json!({ "clip_id": clip_id, "edge": "end" }),
+        );
+
+        let state = fixture.finish_analysis(analysis);
+        assert!(matches!(state, BlurTaskState::Applied { .. }), "{state:?}");
+        assert_eq!(fixture.tracked_blur_count(), 1);
+    }
+
+    #[test]
+    fn a_transition_made_longer_beside_the_clip_meanwhile_is_refused() {
+        let mut fixture = Fixture::new();
+        cut_with_a_fade(&mut fixture);
+        let analysis = fixture.start_analysis();
+        // Under a 2 s fade, the clip shows 4 to 6 s of its video: not analysed.
+        let clip_id = fixture.clip_id.raw();
+        fixture.call(
+            "add_transition",
+            json!({ "clip_id": clip_id, "edge": "end", "duration_in_seconds": 2.0 }),
+        );
+
+        let state = fixture.finish_analysis(analysis);
+        let reason = failure_reason(&state);
+        assert!(reason.contains("show more of its video"), "{reason}");
+        assert!(reason.contains("0 s to 6 s"), "{reason}");
+        assert_eq!(fixture.tracked_blur_count(), 0);
     }
 
     #[test]

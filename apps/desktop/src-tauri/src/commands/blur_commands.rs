@@ -166,7 +166,7 @@ fn project_closed() -> CommandError {
 fn clip_changed(clip_id: ClipId, change: FootageChange) -> CommandError {
     let what = match change {
         FootageChange::CutOrTrimmed => "was cut or trimmed",
-        FootageChange::TransitionsChanged => "got other transitions beside it",
+        FootageChange::TransitionsChanged => "showed more of its video under a transition",
         FootageChange::VideoDescribedAgain => "had its video described again",
     };
     CommandError::new(

@@ -284,12 +284,17 @@ meanwhile keeps the result: the toolbox recognises the project by its opening
 The result is also refused when the clip no longer shows what was analysed
 (`kadr_engine::ClipFootage`, recorded when the analysis starts): cut or trimmed
 meanwhile (`split_clip`, `remove_silences`, by Claude or in the app), more of it
-shown under a new transition, or its video described again. A blur added to the
+shown under a transition, or its video described again. A blur added to the
 first piece only would leave the face visible in the others, which were cut before
 the blur existed and so hold no copy of it. The reason asks Claude to call
-`blur_region` again on the clip and on every piece cut from it. Moving the clip,
-or any change to other clips, keeps the result. The app's own blur tool makes the
-same check when its analysis ends (`ClipFootage::change_since`).
+`blur_region` again on the clip and on every piece cut from it. More of the clip
+shows under a transition when one is added or made longer at its edges
+(`add_transition`, `add_transitions_at_cuts`, or the user in the app), or when the
+clip is moved next to one: those frames were not analysed, and `blur_region`'s
+description asks Claude not to do it while the analysis runs. Removing or
+shortening a transition, moving the clip elsewhere, or any other change to other
+clips keeps the result: what the clip shows was all analysed. The app's own blur
+tool makes the same check when its analysis ends (`ClipFootage::change_since`).
 
 ### Steadying a shaky clip
 

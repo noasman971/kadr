@@ -130,10 +130,12 @@ impl RegionTrackingRequest {
 /// What a clip shows of its video, as an analysis of it sees it: the file, the
 /// size of its pictures, and the parts of it the clip shows.
 ///
-/// An analysis's result fits the clip only while this stays the same: a clip
-/// cut in two (split, silences removed) shows less of the file, the pieces cut
-/// from it showing the rest; a transition added beside it shows more of it; a
-/// project opened again may have turned the file's pictures upright.
+/// An analysis's result fits the clip only while it shows the same part of the
+/// same file, with handles no longer than this ([`ClipFootage::change_since`]):
+/// a clip cut in two (split, silences removed) shows less of the file, the
+/// pieces cut from it showing the rest; a transition added beside it shows more
+/// of it (one removed shows less, which the analysis still covers); a project
+/// opened again may have turned the file's pictures upright.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ClipFootage {
     /// The video file.
@@ -165,23 +167,29 @@ impl ClipFootage {
     }
 
     /// How the clip's footage changed since `before` (its footage when an
-    /// analysis started); `None` when it is the same, so the analysis fits
-    /// the clip. Every host adding an analysis to a project asks first: a blur
-    /// added to the first piece of a clip cut meanwhile would leave the face
-    /// visible in the other pieces, which hold no copy of it.
+    /// analysis started) in a way the analysis does not fit; `None` when it
+    /// still fits the clip. Every host adding an analysis to a project asks
+    /// first: a blur added to the first piece of a clip cut meanwhile would
+    /// leave the face visible in the other pieces, which hold no copy of it.
+    ///
+    /// Handles that only got shorter (a transition beside the clip removed or
+    /// shortened, the clip moved away from one) are no change: they show less
+    /// of what was analysed, which still covers everything drawn.
     pub fn change_since(&self, before: &Self) -> Option<FootageChange> {
-        if self == before {
-            None
-        } else if (self.clip_source_start, self.clip_source_end)
+        let same_video = (&self.video_path, self.frame_rate, self.picture_size)
+            == (&before.video_path, before.frame_rate, before.picture_size);
+        if (self.clip_source_start, self.clip_source_end)
             != (before.clip_source_start, before.clip_source_end)
         {
             Some(FootageChange::CutOrTrimmed)
-        } else if (self.shown_source_start, self.shown_source_end)
-            != (before.shown_source_start, before.shown_source_end)
+        } else if !same_video {
+            Some(FootageChange::VideoDescribedAgain)
+        } else if self.shown_source_start < before.shown_source_start
+            || self.shown_source_end > before.shown_source_end
         {
             Some(FootageChange::TransitionsChanged)
         } else {
-            Some(FootageChange::VideoDescribedAgain)
+            None
         }
     }
 }
@@ -192,8 +200,9 @@ pub enum FootageChange {
     /// Cut (split, silences removed) or trimmed: the clip shows another part
     /// of its video, and the pieces cut from it show the rest.
     CutOrTrimmed,
-    /// The transitions beside it changed: other moments of its video are
-    /// drawn under them.
+    /// The transitions beside it changed and show moments of its video that
+    /// were not analysed: a transition added or made longer beside it, or the
+    /// clip moved next to one.
     TransitionsChanged,
     /// Its video was described again (another file, size or frame rate).
     VideoDescribedAgain,
@@ -1036,18 +1045,21 @@ mod tests {
         assert_eq!(footage.change_since(&footage), None);
 
         // A longer fade into the second clip shows more of the first one.
-        let mut session = EditSession::new(project).unwrap();
-        session
-            .execute(SetClipTransition::new(
-                second,
-                ClipEdge::Start,
-                Some(Transition {
-                    style: TransitionStyle::Fade,
-                    duration: TimeSpan::from_whole_seconds(2),
-                }),
-            ))
-            .unwrap();
-        let widened = ClipFootage::of_clip(session.project(), first).unwrap();
+        let fade_into_the_second_clip = |milliseconds| {
+            let mut session = EditSession::new(project.clone()).unwrap();
+            session
+                .execute(SetClipTransition::new(
+                    second,
+                    ClipEdge::Start,
+                    (milliseconds > 0).then_some(Transition {
+                        style: TransitionStyle::Fade,
+                        duration: TimeSpan::from_milliseconds(milliseconds),
+                    }),
+                ))
+                .unwrap();
+            ClipFootage::of_clip(session.project(), first).unwrap()
+        };
+        let widened = fade_into_the_second_clip(2_000);
         assert_eq!(widened.clip_source_end, footage.clip_source_end);
         assert!(widened.shown_source_end > footage.shown_source_end);
         assert_eq!(
@@ -1055,7 +1067,20 @@ mod tests {
             Some(FootageChange::TransitionsChanged)
         );
 
-        // Its picture described again: another size.
+        // A shorter fade, or none, shows less of what was analysed: the
+        // analysis still covers everything drawn.
+        for milliseconds in [250, 0] {
+            let narrowed = fade_into_the_second_clip(milliseconds);
+            assert!(narrowed.shown_source_end < footage.shown_source_end);
+            assert_eq!(narrowed.change_since(&footage), None);
+            // The other way round, it shows more.
+            assert_eq!(
+                footage.change_since(&narrowed),
+                Some(FootageChange::TransitionsChanged)
+            );
+        }
+
+        // Its picture described again: another size, with less shown or not.
         let described_again = ClipFootage {
             picture_size: PictureSize {
                 width_in_pixels: 1080,
@@ -1063,10 +1088,18 @@ mod tests {
             },
             ..footage.clone()
         };
-        assert_eq!(
-            described_again.change_since(&footage),
-            Some(FootageChange::VideoDescribedAgain)
-        );
+        for described_again in [
+            described_again.clone(),
+            ClipFootage {
+                shown_source_end: footage.clip_source_end,
+                ..described_again
+            },
+        ] {
+            assert_eq!(
+                described_again.change_since(&footage),
+                Some(FootageChange::VideoDescribedAgain)
+            );
+        }
     }
 
     #[test]

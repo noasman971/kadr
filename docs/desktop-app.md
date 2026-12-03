@@ -489,9 +489,11 @@ sequenceDiagram
   still shows what was analysed (`kadr_engine::ClipFootage`, recorded when it
   started, compared as Claude's `blur_region` does), adds the effect as the undo step
   `blurRegion`, and sends the new view. Editing goes on meanwhile, but a clip cut,
-  trimmed or given another transition meanwhile (in the app or by Claude) gets
-  nothing (`trackingClipChanged`): a blur on its first piece only would leave the face
-  visible in the others.
+  trimmed, or showing more of its video under a transition meanwhile (one added or
+  made longer at its edges, in the app or by Claude) gets nothing
+  (`trackingClipChanged`): a blur on its first piece only would leave the face
+  visible in the others, and the frames under the transition were not analysed. A
+  transition removed or shortened keeps the result: the analysis covers what shows.
   Closing the project or opening another (by the user or by Claude) stops it; the
   front end closes the blur tool then (`editor.onProjectLeft`) and ignores what that
   analysis still sends, or its clip id and box would land on the next project.
