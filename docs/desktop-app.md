@@ -357,7 +357,8 @@ Decision record 0056; the model and the drawing are in [subtitles.md](subtitles.
   `export_subtitle_file`, which writes the track's cues in `spawn_blocking`; an error
   is `subtitlesNotSaved`.
 - Changing the project's format refits the subtitle style with the titles
-  (`refit_clips_to_canvas`).
+  (`refit_clips_to_canvas`), and so does the format an "Automatic" project takes
+  from its first video: an `.srt` dropped with a phone video is imported first.
 
 ## Removing silences
 

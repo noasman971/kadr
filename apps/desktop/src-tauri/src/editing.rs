@@ -598,7 +598,8 @@ pub fn import_media_files(
 }
 
 /// Places a media file on the timeline as one undo step; the first video of an
-/// "Automatic" project also sets the project format.
+/// "Automatic" project also sets the project format and refits what the
+/// timeline already holds (titles, subtitle styles) to it.
 fn add_media(
     session: &mut EditSession,
     adopts_first_video_format: &mut bool,
@@ -617,7 +618,11 @@ fn add_media(
         if should_adopt_format
             && let Some(settings) = settings_adopted_from(transaction.project(), &description)
         {
+            let old_size = transaction.project().settings().canvas_size;
             transaction.execute(ChangeProjectSettings::new(settings))?;
+            // Like any change of format: titles keep their place, and subtitles
+            // imported before the video move clear of a vertical app's buttons.
+            refit_clips_to_canvas(transaction, old_size, settings.canvas_size)?;
             notices.push(EditNotice::FormatAdopted {
                 media_name: description.display_name.clone(),
                 width: settings.canvas_size.width_in_pixels,
@@ -968,6 +973,47 @@ mod tests {
             session.project().settings(),
             &ProjectSettings::landscape_1080p()
         );
+    }
+
+    #[test]
+    fn subtitles_imported_before_the_first_video_follow_the_format_it_sets() {
+        use kadr_core::subtitle::{SubtitleStyle, TimedSubtitleCue};
+
+        let (mut session, ids) = session_with(vec![video("phone.mp4", 2160, 3840, 4)]);
+        let mut adopts = true;
+        let cue = TimedSubtitleCue {
+            start: Timestamp::ZERO,
+            end: Timestamp::from_whole_seconds(1),
+            text: "Hello".to_string(),
+        };
+        import_subtitles(&mut session, "interview", &[cue], Vec::new()).unwrap();
+        let subtitle_style = |session: &EditSession| {
+            session
+                .project()
+                .timeline()
+                .subtitle_tracks()
+                .next()
+                .and_then(|track| track.subtitle_style.clone())
+                .unwrap()
+        };
+        let landscape_style = subtitle_style(&session);
+        assert_eq!(landscape_style.margin_in_pixels, 86.0);
+
+        add_at_end(&mut session, &mut adopts, ids[0]);
+
+        let vertical_default = SubtitleStyle::for_canvas(PictureSize {
+            width_in_pixels: 2160,
+            height_in_pixels: 3840,
+        });
+        let refitted = subtitle_style(&session);
+        assert_eq!(refitted.margin_in_pixels, vertical_default.margin_in_pixels);
+        assert_eq!(
+            refitted.font_size_in_pixels,
+            vertical_default.font_size_in_pixels
+        );
+        // The same undo step gives the landscape style back.
+        session.undo().unwrap();
+        assert_eq!(subtitle_style(&session), landscape_style);
     }
 
     #[test]
