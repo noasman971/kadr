@@ -4,10 +4,11 @@
 // (one undo step) and sends the new view.
 //
 // Changing the smoothing, hiding or removing a stabilisation are ordinary edit
-// requests (`editor.edit`), instant: they need no new analysis.
+// requests (`editor.edit`, through `ClipStabilizationEdits`), instant: they need
+// no new analysis.
 
 import { backend } from "../api/backend";
-import type { StabilizationEvent } from "../api/types";
+import type { StabilizationEvent, StabilizationView } from "../api/types";
 import { t } from "../i18n/i18n.svelte";
 import { editor } from "./editor.svelte";
 import { describeError } from "./errors";
@@ -140,3 +141,51 @@ class Stabilization {
 }
 
 export const stabilization = new Stabilization();
+
+/**
+ * The settings edits of one clip's stabilisation, from the inspector's
+ * Stabilise section. Like every inspector section, they go to the clip the
+ * section was created on, in the project it was created on: the smoothing
+ * field sends its value as the inspector closes (WebView2 blurs a typed number
+ * while removing it), maybe after Claude opened another project where the same
+ * id names another clip. That clip is not this one, so nothing is sent then.
+ */
+export class ClipStabilizationEdits {
+  /** The edits of clip `clipId` of the project opened as `openingIdentity`. */
+  constructor(
+    private readonly openingIdentity: number | null,
+    private readonly clipId: number,
+  ) {}
+
+  /** The clip's stabilisation as its project has it now; `null` once the clip, or its project, is gone. */
+  current(): StabilizationView | null {
+    return editor.clipOfOpening(this.openingIdentity, this.clipId)?.stabilization ?? null;
+  }
+
+  async setSmoothing(smoothingInSeconds: number): Promise<void> {
+    const current = this.current();
+    if (current && smoothingInSeconds !== current.smoothingInSeconds) {
+      await editor.edit(
+        { type: "setStabilizationSettings", clipId: this.clipId, effectId: current.effectId, changes: { smoothingInSeconds } },
+        this.openingIdentity,
+      );
+    }
+  }
+
+  async toggleEnabled(): Promise<void> {
+    const current = this.current();
+    if (current) {
+      await editor.edit(
+        { type: "setStabilizationEnabled", clipId: this.clipId, effectId: current.effectId, isEnabled: !current.isEnabled },
+        this.openingIdentity,
+      );
+    }
+  }
+
+  async remove(): Promise<void> {
+    const current = this.current();
+    if (current) {
+      await editor.edit({ type: "removeStabilization", clipId: this.clipId, effectId: current.effectId }, this.openingIdentity);
+    }
+  }
+}

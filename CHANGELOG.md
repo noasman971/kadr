@@ -452,6 +452,11 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   only, while the notice said the clip was stabilised. The result is now refused
   with a message asking to stabilise each piece again, as the blur tool does. A
   transition changed beside the clip meanwhile still lets it through.
+- Desktop inspector, *Transitions* and *Stabilise* sections: a transition duration or
+  a smoothing being typed when Claude opened another project was sent to that
+  project's clip of the same id (a fade-in appeared there, or its smoothing
+  changed). These sections now name the project they were made on, like the other
+  inspector sections.
 
 ### Security
 

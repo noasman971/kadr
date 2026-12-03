@@ -327,8 +327,9 @@ styles sized from the canvas height. The inspector then focuses their words.
 
 Phase 8i, decision records 0050 and 0058; the model is in
 [transitions-and-text-animations.md](transitions-and-text-animations.md). Back end:
-`editing/transitions.rs`; front end: `TransitionInspector.svelte`,
-`ProjectTransitions.svelte`, `src/lib/transitions/transitions.ts`.
+`editing/transitions.rs`; front end: `TransitionInspector.svelte` (its edits in
+`src/lib/state/transitionEdits.ts`), `ProjectTransitions.svelte`,
+`src/lib/transitions/transitions.ts`.
 
 - **A cut has one transition**, the entry of the clip after it. The inspector of a
   video or an image shows its **Start** and **End**: at a cut, *End* shows and
@@ -564,8 +565,9 @@ The flow is in [ux.md](ux.md#steadying-a-shaky-clip-phase-8d); the algorithm in
   never the camera path itself.
 - **The front end**: a global store (`lib/state/stabilization.svelte.ts`) keeps the
   running analysis, so its progress survives a change of selection;
-  `StabilizationInspector.svelte` keeps its clip's id from its creation and reads the
-  stabilisation from `editor.view` in its handlers.
+  `StabilizationInspector.svelte` keeps its clip's id and its project's opening from
+  its creation, and its edits (`ClipStabilizationEdits`) read the stabilisation from
+  that project when they are sent.
 - The blur overlay draws boxes on the steadied picture: `clip_geometry` applies the
   correction of the frame shown.
 
@@ -654,11 +656,14 @@ view in [ux.md](ux.md#connecting-claude-settings--claude).
    than apply their clip ids to it, and `acceptView` ignores views of a project left
    since (only `showProject` changes the project shown). "Made on" is when the
    gesture started, not when it was sent: an inspector (and each of its fields, the
-   blur and subtitle sections, the silence dialog) keeps the `openingIdentity` it
-   was created with and passes it to `editor.edit(request, openingIdentity)`, and
-   finds its clip with `editor.clipOfOpening`; a timeline drag keeps the one of its
-   press. A field committing as the inspector closes after Claude opened another
-   project is then refused, rather than sent with the new project's identity.
+   blur, subtitle, transition and stabilisation sections, the silence dialog) keeps
+   the `openingIdentity` it was created with and passes it to
+   `editor.edit(request, openingIdentity)`, and finds its clip with
+   `editor.clipOfOpening`; a timeline drag keeps the one of its press. A field
+   committing as the inspector closes after Claude opened another project is then
+   refused, rather than sent with the new project's identity. A single click (the
+   timeline's **+** at a cut, the project inspector's transition buttons) is sent at
+   once, to the project shown, which it was made on.
 
 An edit that must read a file first (importing media, choosing a LUT) gets its own
 command: it reads the file in `spawn_blocking`, then applies its `EditRequest`

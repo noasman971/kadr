@@ -1,11 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { ProjectView, StabilizationEvent } from "../api/types";
+import type { EditRequest, EditResponse, ProjectView, StabilizationEvent, StabilizationView } from "../api/types";
 
 const backend = vi.hoisted(() => ({
   startClipStabilization: vi.fn<(clipId: number, onEvent: (event: StabilizationEvent) => void) => Promise<void>>(),
   cancelClipStabilization: vi.fn<() => Promise<void>>(),
   closeProject: vi.fn(() => Promise.resolve()),
+  applyEdit: vi.fn<(request: EditRequest, openingIdentity: number | null) => Promise<EditResponse>>(),
 }));
 const toasts = vi.hoisted(() => ({ show: vi.fn() }));
 
@@ -13,7 +14,7 @@ vi.mock("../api/backend", () => ({ backend }));
 vi.mock("./toasts.svelte", () => ({ toasts }));
 
 const { editor } = await import("./editor.svelte");
-const { stabilization } = await import("./stabilization.svelte");
+const { ClipStabilizationEdits, stabilization } = await import("./stabilization.svelte");
 
 /** A project's view; the clips do not matter to the store. */
 function projectView(openingIdentity: number, name: string): ProjectView {
@@ -95,5 +96,52 @@ describe("leaving the project during a stabilisation analysis", () => {
     await starting;
     expect(stabilization.clipId).toBeNull();
     expect(toasts.show).not.toHaveBeenCalled();
+  });
+});
+
+/** A stabilisation of `smoothingInSeconds`, effect `effectId`. */
+function steadied(effectId: number, smoothingInSeconds: number): StabilizationView {
+  return { effectId, isEnabled: true, smoothingInSeconds, zoomFactor: 1.06, coversClip: true, unmeasuredRanges: [] };
+}
+
+/** A project whose clip 4 is stabilised as `stabilization`. */
+function projectWithClip4(openingIdentity: number, stabilization: StabilizationView): ProjectView {
+  const view = projectView(openingIdentity, `project ${openingIdentity}`);
+  view.tracks = [{ id: 1, clips: [{ id: 4, trackId: 1, stabilization }] }] as unknown as ProjectView["tracks"];
+  return view;
+}
+
+describe("the stabilisation edits of an inspector", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    editor.showProject(projectWithClip4(1, steadied(8, 0.5)));
+    backend.applyEdit.mockImplementation(() =>
+      Promise.resolve({ view: projectWithClip4(1, steadied(8, 3)), outcome: { createdClipIds: [], notices: [] } }),
+    );
+  });
+
+  it("go to the clip of the project the inspector was made on", async () => {
+    const edits = new ClipStabilizationEdits(1, 4);
+    await edits.setSmoothing(3);
+    await edits.toggleEnabled();
+    await edits.remove();
+    expect(backend.applyEdit.mock.calls).toEqual([
+      [{ type: "setStabilizationSettings", clipId: 4, effectId: 8, changes: { smoothingInSeconds: 3 } }, 1],
+      [{ type: "setStabilizationEnabled", clipId: 4, effectId: 8, isEnabled: false }, 1],
+      [{ type: "removeStabilization", clipId: 4, effectId: 8 }, 1],
+    ]);
+  });
+
+  it("send nothing once Claude opened another project whose clip of the same id is stabilised", async () => {
+    // A smoothing is typed on clip 4; Claude opens another project, and the
+    // field sends its value as the inspector closes.
+    const edits = new ClipStabilizationEdits(1, 4);
+    editor.showProject(projectWithClip4(2, steadied(12, 1)));
+
+    await edits.setSmoothing(3);
+    await edits.toggleEnabled();
+    await edits.remove();
+    expect(edits.current()).toBeNull();
+    expect(backend.applyEdit).not.toHaveBeenCalled();
   });
 });

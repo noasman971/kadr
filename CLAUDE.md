@@ -339,10 +339,13 @@ Details: [docs/architecture.md](docs/architecture.md).
   `change`, for an open colour picker) on the field **while it is being removed**, and
   by then the component's props may already be `undefined` or another item's. Handlers
   that commit on blur or change must not read props: `ClipInspector` keeps the clip's
-  id from its creation (`untrack`) and reads the clip's settings from `editor.view`;
+  id and the project's `openingIdentity` from its creation (`untrack`), reads the
+  clip's settings with `editor.clipOfOpening` and passes the opening to `editor.edit`
+  (Claude may have opened another project, where the same id is another clip);
   `NumberField` compares the typed text with the value it had on focus, not with
   `value`. Every inspector section must do the same (the Blur and Subtitle sections
-  did not, and lost values). Reproduce such bugs by dispatching the event from a
+  did not, and lost values; the Transitions and Stabilise sections sent them to the
+  other project's clip). Reproduce such bugs by dispatching the event from a
   patched `Element.prototype.remove` in the page (DevTools port).
 - A focused field's `blur` comes after the `pointerdown` of the click that moves the
   focus, and the ruler and keyframe lanes seek on `pointerdown`: a value committed on
