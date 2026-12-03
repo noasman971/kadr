@@ -379,7 +379,11 @@ session.execute(AddEffect::new(clip_id, EffectKind::TrackedBlur(blur)))?;
   sample's frame up to its end), and on a frame before the first sample's or after
   the last one's, the nearest sample's region, **lost**. The preview draws that box
   dashed with ⚠, and the render (export, preview, Claude's pictures) hides it with
-  the wider margin of lost frames, like a frame the tracker lost.
+  the wider margin of lost frames, like a frame the tracker lost. An export warns
+  about each blur that shows such frames, with where they are on the timeline; a
+  transition change that shows more of them says so at once (Claude's transition
+  tools, and the app's notification), from `kadr_engine::FramesNeverAnalysedByBlur`
+  taken before and after it.
 - `export_tracking_debug_video` writes the analysed part of the video with the tracked
   box drawn on every frame, blue for the selection, green, amber or red by
   confidence, with its state and PSR. It writes to a temporary file and only

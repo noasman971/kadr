@@ -75,6 +75,10 @@ flowchart LR
 - Progress is reported after each frame; cancellation is checked before each frame.
 - The report's warnings list what was not rendered as asked:
   - a tracked blur without any region;
+  - a tracked blur on a clip showing frames it never analysed (a transition set
+    or made longer beside it afterwards, or the clip made longer), with where they
+    are on the timeline: the blur holds its first or last box there, with the wider
+    margin of a lost frame ([tracking-and-blur.md](tracking-and-blur.md));
   - colour adjustments beyond the four a layer takes;
   - a colour LUT whose file cannot be read (the clip is drawn without its look);
   - a second LUT on a clip;

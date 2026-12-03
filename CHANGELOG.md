@@ -601,6 +601,11 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   cut(s)" to say so, or nothing for a single edge. The red stretch appeared on the
   clip unannounced. A notification now names each such blur ("Blur 2 of
   “interview.mp4”") and points to the red stretches and Shift+B.
+- Export: a tracked blur showing frames it never analysed (after a transition set
+  or made longer beside its clip, or a longer clip) was exported without a word,
+  its box held still over those frames, while a stabilisation in the same case was
+  reported. The export's warnings, shown by the app and Claude, now name the clip
+  and blur and where those frames are on the timeline.
 
 ### Security
 

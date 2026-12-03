@@ -292,6 +292,27 @@ fn frames_a_blur_never_analysed_are_hidden_with_the_margin_of_lost_frames() {
 }
 
 #[test]
+fn frames_a_blur_never_analysed_are_reported() {
+    let directory = tempfile::tempdir().unwrap();
+    // Analysed on the first second of a two-second clip.
+    let project = project_with_effects(
+        &barcode_video(directory.path()),
+        2,
+        vec![white_box_analysed_on_the_first_second()],
+    );
+    let clip_id = project.timeline().clip_ids()[0];
+    let (_, report) = export(&project, directory.path(), RendererPreference::CpuOnly);
+    assert_eq!(report.warnings.len(), 1, "{:?}", report.warnings);
+    // From frame 31 (past the last sample's frame) to the clip's last, 59.
+    let warning = &report.warnings[0];
+    assert!(
+        warning.contains(&format!("clip {clip_id} shows frames its tracked blur"))
+            && warning.contains("from 1.03 s to 1.97 s on the timeline"),
+        "{warning}"
+    );
+}
+
+#[test]
 fn zero_saturation_removes_the_colour() {
     let directory = tempfile::tempdir().unwrap();
     let red = red_video(directory.path());
