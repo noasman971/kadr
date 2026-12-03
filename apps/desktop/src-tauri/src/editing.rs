@@ -43,7 +43,7 @@ pub use silences::TickRange;
 pub use stabilization_settings::StabilizationChanges;
 pub use subtitles::{
     BackdropChoice, CueChanges, NEW_CUE_DURATION, PlacementChoice, SUBTITLES_TRACK_NAME,
-    SubtitleStyleChanges, import_subtitles,
+    SubtitleStyleChanges, add_transcribed_subtitles, import_subtitles,
 };
 pub use titles::{TITLE_DURATION, TITLES_TRACK_NAME, TitleStyle};
 pub use transitions::{
@@ -440,6 +440,13 @@ pub enum EditNotice {
         cue_count: usize,
         /// What was changed to read it (in English, from the engine).
         warnings: Vec<String>,
+    },
+    /// Subtitles were made from the speech.
+    SubtitlesTranscribed {
+        /// How many cues were added (none when no speech was found).
+        cue_count: usize,
+        /// The language spoken.
+        language: String,
     },
 }
 

@@ -26,6 +26,16 @@ pub enum ErrorCode {
     SubtitlesUnreadable,
     /// A subtitle file could not be written.
     SubtitlesNotSaved,
+    /// The speech recognition model is not on this computer, and the user has
+    /// not agreed to download it.
+    SpeechModelMissing,
+    /// The speech recognition model could not be downloaded.
+    SpeechModelNotDownloaded,
+    /// The speech could not be recognised.
+    TranscriptionFailed,
+    /// Clips with sound were moved, cut, added or removed while the speech was
+    /// being recognised: the cues found would be at the wrong times.
+    TimelineChangedWhileTranscribing,
     /// The engine refused an edit (overlap, out of range…).
     EditRefused,
     /// There is nothing to undo.

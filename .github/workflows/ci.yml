@@ -21,6 +21,12 @@ env:
   # keeps the last build of each month for two years.
   FFMPEG_BUILDS_URL: https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-10-31-12-59
   FFMPEG_BUILD: n9.0.2-39-g7adfbe40dc
+  # whisper.cpp (kadr-speech) is built for the processor of the computer building
+  # it unless told otherwise. The build cache moves between runners with different
+  # processors, and such a build crashed another runner (SIGILL), so it is built
+  # for any processor of its kind. Cargo does not see this variable: the cache key
+  # includes it (rust-cache's env-vars).
+  GGML_NATIVE: "OFF"
 
 jobs:
   format:
@@ -85,6 +91,39 @@ jobs:
           brew install pkgconf ffmpeg
           echo "HOMEBREW_FFMPEG=$(brew list --versions ffmpeg | tr ' ' '-')" >> "$GITHUB_ENV"
 
+      # --- Speech recognition test model (decision record 0057) ---
+      # The smallest whisper.cpp model (31 MB), checked against its SHA-256. The
+      # speech tests fail instead of skipping if it is missing.
+      - name: Cache the speech test model
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/speech-models
+          key: speech-test-model-ggml-tiny-q5_1
+      - name: Download the speech test model
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/speech-models"
+          cd "$RUNNER_TEMP/speech-models"
+          if [ ! -f ggml-tiny-q5_1.bin ]; then
+            curl --fail --location --silent --show-error --retry 3 --retry-all-errors "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny-q5_1.bin" --output ggml-tiny-q5_1.bin
+          fi
+          # Git Bash on Windows has sha256sum but no shasum, older macOS only shasum,
+          # and macOS 26's BSD sha256sum refuses --check: compare the hash by hand.
+          expected="818710568da3ca15689e31a743197b520007872ff9576237bda97bd1b469c3d7"
+          if command -v sha256sum >/dev/null; then
+            actual=$(sha256sum ggml-tiny-q5_1.bin)
+          else
+            actual=$(shasum -a 256 ggml-tiny-q5_1.bin)
+          fi
+          actual=${actual%% *}
+          if [ "$actual" != "$expected" ]; then
+            echo "::error::ggml-tiny-q5_1.bin has SHA-256 $actual, expected $expected"
+            rm -f ggml-tiny-q5_1.bin
+            exit 1
+          fi
+          echo "KADR_SPEECH_TEST_MODEL=$RUNNER_TEMP/speech-models/ggml-tiny-q5_1.bin" >> "$GITHUB_ENV"
+          echo "KADR_REQUIRE_SPEECH_MODEL=1" >> "$GITHUB_ENV"
+
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
@@ -92,6 +131,8 @@ jobs:
         with:
           # A build cache made against another FFmpeg must not be reused.
           key: ${{ runner.os == 'macOS' && env.HOMEBREW_FFMPEG || env.FFMPEG_BUILD }}
+          # How whisper.cpp is built (GGML_NATIVE above) is not seen by cargo.
+          env-vars: GGML
       - run: cargo build --workspace --all-targets
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace

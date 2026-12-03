@@ -14,6 +14,7 @@ import type {
   ProjectFormatChoice,
   ProjectView,
   TitleStyle,
+  TranscribedSubtitles,
 } from "../api/types";
 import { quoted, t, undoStepDisplayName } from "../i18n/i18n.svelte";
 import { snapToFrame, type FrameRate } from "../time/ticks";
@@ -121,6 +122,20 @@ class EditorState {
     if (createdClipIds.length > 0) {
       this.selectedClipIds = createdClipIds;
     }
+  }
+
+  /**
+   * Adds the cues a transcription found (one undo step), after the changes
+   * asked before it. Unlike other changes, a refusal is thrown, not shown: the
+   * dialog explains it (the timeline changed meanwhile: start again).
+   */
+  async addTranscribedSubtitles(subtitles: TranscribedSubtitles): Promise<number[]> {
+    return this.inOrder(async () => {
+      const response = await backend.addTranscribedSubtitles(subtitles);
+      this.acceptView(response.view);
+      this.announceNotices(response.outcome.notices);
+      return response.outcome.createdClipIds;
+    });
   }
 
   /** Writes a subtitle track to an `.srt` file, after the changes asked before it. */
@@ -287,6 +302,16 @@ class EditorState {
           details: notice.warnings.length > 0 ? notice.warnings.join("\n") : undefined,
           action: { label: t("toast.undo"), run: () => void this.undo() },
         });
+      } else if (notice.type === "subtitlesTranscribed") {
+        toasts.show(
+          notice.cueCount === 0
+            ? { tone: "info", message: t("toast.noSpeechFound") }
+            : {
+                tone: "success",
+                message: t("toast.subtitlesTranscribed", { count: notice.cueCount }),
+                action: { label: t("toast.undo"), run: () => void this.undo() },
+              },
+        );
       }
     }
   }

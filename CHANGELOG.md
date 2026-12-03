@@ -309,6 +309,45 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
     cut without one adds a 0.5 s fade.
 - `kadr-cli assemble --transition` sets its transitions in one undo step.
 
+### Added (phase 8h: automatic subtitles)
+
+- Automatic subtitles: the timeline's speech is recognised **on the computer** with
+  whisper.cpp and becomes subtitle cues. Nothing is sent anywhere. The model is
+  downloaded once, only after the user agreed.
+- New crate `kadr-speech`:
+  - `SpeechRecognizer` runs whisper.cpp (through `whisper-rs`) with progress and
+    stopping;
+  - `SpeechModelStore` downloads the `fast` (60 MB), `balanced` (190 MB) and
+    `accurate` (574 MB) models and checks their size and SHA-256. Each download
+    writes its own `.part` file (the app may download for its dialog and for Claude
+    at once); one left by a Kadr that was killed is deleted by the next download.
+- `kadr-engine::automatic_subtitles`:
+  - mixes the timeline at 16 kHz, decoding each clip once;
+  - skips silent ranges;
+  - cleans sound descriptions and orders the cues;
+  - adds them on a new track, or in place of a track's cues, as one undo step;
+  - `SoundLayout`: cues are added only if the clips heard have not been moved, cut,
+    added or removed while the speech was transcribed (otherwise they would be at
+    the wrong times); the user or Claude is asked to transcribe again.
+
+  `TimelineSoundMixer::mix_range_at_sample_rate` mixes at any rate;
+  `TimelineSoundMixer::without_cache_limit` and `forget_sounds_ending_before` serve
+  callers that mix a range once from start to end.
+- `kadr-core`: `ReplaceSubtitleCues` replaces a subtitle track's cues over a range in
+  one undo step.
+- Claude's tools `transcribe_speech` (a background task, `speech-1`),
+  `get_transcription_status` and `cancel_transcription`. A missing model is never
+  downloaded without `allow_model_download`, which Claude passes only after asking.
+- Desktop app: *Automatic subtitles…* in the Text tab, with:
+  - the language, the accuracy and where the cues go;
+  - a download button naming the model's size;
+  - progress with *Stop*.
+- `kadr-cli transcribe edit.kadr [--language fr] [--model fast] [--download-model]`.
+- Tests on 11 s of John F. Kennedy's 1961 inaugural address (public domain) with the
+  smallest model, which CI downloads and caches. `scripts/setup-windows.ps1` checks
+  CMake.
+- Decision record 0057.
+
 ### Fixed
 
 - Videos filmed with a phone held vertically were shown lying on their side: the

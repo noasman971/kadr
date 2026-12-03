@@ -18,3 +18,14 @@ They are written to `tests/fixtures/generated/` (ignored by Git).
 
 To add a fixture, add a `New-TestFixture` call to the script and a line to this table.
 Keep fixtures small (a few seconds) so CI stays fast.
+
+## Committed recordings
+
+Speech cannot be generated, so one short recording is committed:
+
+| File | Content | Used to test |
+|---|---|---|
+| `speech/jfk.ogg` | 11 s, mono Opus at 32 kbit/s, 44 KB: John F. Kennedy's inaugural address, 20 January 1961 ("ask not what your country can do for you…"). A work of the United States government, in the **public domain**. Re-encoded from `samples/jfk.wav` of [whisper.cpp](https://github.com/ggml-org/whisper.cpp) | Automatic subtitles (`kadr-engine/tests/automatic_subtitles.rs`) |
+
+The speech tests also need a recognition model, which is never committed: see
+[docs/subtitles.md](../../docs/subtitles.md), "Automatic subtitles".

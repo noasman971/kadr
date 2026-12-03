@@ -13,6 +13,7 @@
   import Icon from "../../ui/Icon.svelte";
   import IconButton from "../../ui/IconButton.svelte";
   import KeyCap from "../../ui/KeyCap.svelte";
+  import AutomaticSubtitlesDialog from "./AutomaticSubtitlesDialog.svelte";
   import MediaTile from "./MediaTile.svelte";
   import { SUBTITLE_FILE_EXTENSIONS } from "../../subtitles/subtitleSettings";
 
@@ -25,6 +26,7 @@
   let { view, onImport, onMediaPointerDown }: Props = $props();
 
   let activeTab = $state<"media" | "text">("media");
+  let isTranscriptionDialogOpen = $state(false);
 
   const TITLE_STYLES: Array<{ style: TitleStyle; label: MessageKey; sample: MessageKey }> = [
     { style: "title", label: "title.style.title", sample: "title.titleText" },
@@ -94,6 +96,9 @@
       <div class="subtitle-actions">
         <Button onclick={() => void importSubtitles()}><Icon name="filePlus" />{t("subtitles.import")}</Button>
         <Button onclick={() => void editor.addSubtitleCue(null)}><Icon name="plus" />{t("subtitles.addCue")}</Button>
+        <Button onclick={() => (isTranscriptionDialogOpen = true)}>
+          <Icon name="captions" />{t("subtitles.transcribe")}
+        </Button>
       </div>
     {:else if isEmpty}
       <div class="dropzone">
@@ -144,6 +149,10 @@
     {/if}
   </div>
 </aside>
+
+{#if isTranscriptionDialogOpen}
+  <AutomaticSubtitlesDialog onClose={() => (isTranscriptionDialogOpen = false)} />
+{/if}
 
 <style>
   .library {
