@@ -8,15 +8,15 @@
 //! | Job | How |
 //! |---|---|
 //! | Probing | `MediaExtractor` track formats; the frame rate is measured from the first frames (`frame_rate`); pictures by the `image` crate (`still_image`) |
-//! | Pictures | hardware decoder in byte-buffer mode, frames copied out in their codec layout (`picture_layout`), seeking as on desktop (`media_time`) |
+//! | Pictures | hardware decoder in byte-buffer mode, frames copied out in their codec layout (`picture_layout`), turned upright (`rotation`), seeking as on desktop (`media_time`) |
 //! | Sound | decoder → stereo floats (`pcm`) → pitch-keeping speed change (`time_stretch`, WSOLA) → sample-rate conversion (`resampler`, windowed sinc) |
-//! | Export | H.264 and AAC encoders, `MediaMuxer` |
+//! | Export | H.264 and AAC encoders, `MediaMuxer`; sound frames stamped with the encoder's delay (`aac_timing`) |
 //!
-//! The modules that do arithmetic only (`frame_rate`, `media_time`, `pcm`,
-//! `picture_layout`, `resampler`, `still_image`, `time_stretch`) are compiled on
-//! the development machine too, so their tests run without a phone. The others
-//! call Android and only exist when building for it. Only `extractor` and
-//! `muxer` contain `unsafe` code (decision record 0042).
+//! The modules that do arithmetic only (`aac_timing`, `frame_rate`, `media_time`,
+//! `pcm`, `picture_layout`, `resampler`, `rotation`, `still_image`, `time_stretch`) are
+//! compiled on the development machine too, so their tests run without a phone.
+//! The others call Android and only exist when building for it. Only `extractor`
+//! and `muxer` contain `unsafe` code (decision record 0042).
 //!
 //! See `docs/android.md`.
 
@@ -24,6 +24,8 @@
 // only, and the Android code that calls the rest of them is absent.
 #![cfg_attr(not(target_os = "android"), allow(dead_code))]
 
+#[cfg(any(target_os = "android", test))]
+mod aac_timing;
 #[cfg(any(target_os = "android", test))]
 mod frame_rate;
 #[cfg(any(target_os = "android", test))]
@@ -34,6 +36,8 @@ mod pcm;
 mod picture_layout;
 #[cfg(any(target_os = "android", test))]
 mod resampler;
+#[cfg(any(target_os = "android", test))]
+mod rotation;
 #[cfg(any(target_os = "android", test))]
 mod still_image;
 #[cfg(any(target_os = "android", test))]
@@ -70,7 +74,7 @@ fn display_name_of(file_path: &std::path::Path) -> String {
 mod android_backend {
     use std::path::Path;
 
-    use kadr_core::media_asset::MediaAssetDescription;
+    use kadr_core::media_asset::{MediaAssetDescription, PictureSize};
 
     use super::{audio_segment, mp4_sink, probe, still_image, video_source};
     use crate::audio_buffer::AudioBuffer;
@@ -104,11 +108,20 @@ mod android_backend {
             &self,
             file_path: &Path,
         ) -> Result<Box<dyn VideoFrameSource>, MediaError> {
+            self.open_video_source_as_described(file_path, None)
+        }
+
+        fn open_video_source_as_described(
+            &self,
+            file_path: &Path,
+            described_size: Option<PictureSize>,
+        ) -> Result<Box<dyn VideoFrameSource>, MediaError> {
             if still_image::picture_format_of(file_path).is_some() {
                 return Ok(Box::new(still_image::StillPictureSource::open(file_path)?));
             }
             Ok(Box::new(video_source::MediaCodecVideoFrameSource::open(
                 file_path,
+                described_size,
             )?))
         }
 

@@ -7,29 +7,34 @@
 //!
 //! Decoded pictures sit in the decoder's own buffers, which must be handed back
 //! quickly. Each one is copied as raw bytes (a plain memory copy, reusing two
-//! buffers) and only rearranged into a [`YuvPicture`](crate::YuvPicture) when it
-//! is actually shown: after a jump, the frames decoded on the way are never
-//! converted.
+//! buffers) and only rearranged into a [`YuvPicture`](crate::YuvPicture), and
+//! turned upright (decision record 0070), when it is actually shown: after a
+//! jump, the frames decoded on the way are never converted.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use kadr_core::media_asset::PictureSize;
+use kadr_core::picture_orientation::PictureOrientation;
 use kadr_core::time::Timestamp;
 use ndk::media::media_codec::MediaCodec;
 
 use super::codec_support::{
-    BUFFER_FLAG_END_OF_STREAM, CODEC_POLL_TIMEOUT, CodecOutput, FeedOutcome, StallWatch,
-    color_space_of, crop_of, feed_decoder, next_output, picture_layout_of, start_decoder,
+    BUFFER_FLAG_END_OF_STREAM, CODEC_POLL_TIMEOUT, CodecOutput, FeedOutcome, KEY_COLOR_FORMAT,
+    StallWatch, color_space_of, crop_of, feed_decoder, next_output, picture_layout_of,
+    start_decoder,
 };
 use super::extractor::MediaExtractor;
 use super::media_time::{
     FRAME_START_TOLERANCE, frame_is_on_screen_at, microseconds_from_timestamp,
     needs_jump_to_keyframe, timestamp_from_microseconds,
 };
-use super::picture_layout::{CropRectangle, PictureBufferLayout};
-use super::probe::{TrackKind, find_track};
+use super::picture_layout::{COLOR_FORMAT_YUV420_FLEXIBLE, CropRectangle, PictureBufferLayout};
+use super::probe::{TrackKind, find_track, picture_orientation_of, read_stored_picture_size};
+use super::rotation::orientation_for_described_size;
 use crate::backend::VideoFrameSource;
 use crate::error::MediaError;
+use crate::picture_turning::turned_upright;
 use crate::video_frame::{VideoFrame, YuvColorSpace};
 
 /// How the decoder currently lays out its pictures (it may change mid-stream).
@@ -56,6 +61,8 @@ pub(crate) struct MediaCodecVideoFrameSource {
     /// Presentation time of the first frame, subtracted from every frame's time
     /// so that source time 0 is the first frame (like FFmpeg's stream start).
     stream_start_in_microseconds: i64,
+    /// How the decoded pictures are turned before they are given.
+    orientation: PictureOrientation,
     picture_format: Option<DecodedPictureFormat>,
     input_ended: bool,
     output_ended: bool,
@@ -66,8 +73,13 @@ pub(crate) struct MediaCodecVideoFrameSource {
 }
 
 impl MediaCodecVideoFrameSource {
-    /// Opens the pictures of `file_path` and starts a decoder.
-    pub(crate) fn open(file_path: &Path) -> Result<Self, MediaError> {
+    /// Opens the pictures of `file_path` and starts a decoder. They are turned
+    /// upright, unless `described_size` is their size lying on their side (see
+    /// [`MediaBackend::open_video_source_as_described`](crate::MediaBackend::open_video_source_as_described)).
+    pub(crate) fn open(
+        file_path: &Path,
+        described_size: Option<PictureSize>,
+    ) -> Result<Self, MediaError> {
         let mut extractor = MediaExtractor::open(file_path)?;
         let (track_index, mut track_format) =
             find_track(&extractor, TrackKind::Video).ok_or_else(|| MediaError::NoVideoStream {
@@ -78,6 +90,15 @@ impl MediaCodecVideoFrameSource {
             .map_err(|reason| decoding_failure(file_path, reason))?;
         let stream_start_in_microseconds =
             extractor.sample_time_in_microseconds().unwrap_or(0).max(0);
+        let stored_size = read_stored_picture_size(&track_format);
+        let orientation = orientation_for_described_size(
+            picture_orientation_of(&track_format, stored_size),
+            stored_size,
+            described_size,
+        );
+        // Every Android decoder can give "flexible" YUV 4:2:0, described exactly by
+        // its `image-data` entry; without asking, some give vendor layouts.
+        track_format.set_i32(KEY_COLOR_FORMAT, COLOR_FORMAT_YUV420_FLEXIBLE);
         let decoder = start_decoder(&mut track_format)
             .map_err(|reason| decoding_failure(file_path, reason))?;
         Ok(Self {
@@ -85,6 +106,7 @@ impl MediaCodecVideoFrameSource {
             extractor,
             decoder,
             stream_start_in_microseconds,
+            orientation,
             picture_format: None,
             input_ended: false,
             output_ended: false,
@@ -261,7 +283,10 @@ impl MediaCodecVideoFrameSource {
         let picture = layout
             .read_picture(&current_frame.raw_bytes, crop, color_space)
             .map_err(|error| decoding_failure(&file_path, error.to_string()))?;
-        let converted_picture = Arc::new(VideoFrame::Yuv420(picture));
+        let converted_picture = Arc::new(turned_upright(
+            VideoFrame::Yuv420(picture),
+            self.orientation,
+        ));
         current_frame.converted_picture = Some(Arc::clone(&converted_picture));
         Ok(converted_picture)
     }

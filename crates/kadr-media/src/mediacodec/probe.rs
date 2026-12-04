@@ -1,19 +1,24 @@
 //! Describing a media file on Android: kind, duration, picture size, frame
 //! rate, sound format.
+//!
+//! The picture size is the upright one: a phone's video filmed vertically is
+//! described as it is shown, not as it is stored (decision record 0070).
 
 use std::path::Path;
 
 use kadr_core::media_asset::{AudioFormat, MediaAssetDescription, MediaKind, PictureSize};
+use kadr_core::picture_orientation::PictureOrientation;
 use kadr_core::time::{FrameRate, Timestamp};
 use ndk::media::media_format::MediaFormat;
 
 use super::codec_support::{
-    KEY_CHANNEL_COUNT, KEY_DURATION, KEY_FRAME_RATE, KEY_HEIGHT, KEY_SAMPLE_RATE, KEY_WIDTH,
-    mime_type_of,
+    KEY_CHANNEL_COUNT, KEY_DURATION, KEY_ENCODER_DELAY, KEY_FRAME_RATE, KEY_HEIGHT, KEY_ROTATION,
+    KEY_SAMPLE_RATE, KEY_WIDTH, mime_type_of,
 };
 use super::extractor::MediaExtractor;
 use super::frame_rate::{FRAMES_MEASURED_FOR_FRAME_RATE, measure_frame_rate};
 use super::media_time::timestamp_from_microseconds;
+use super::rotation::picture_orientation_for;
 use super::{display_name_of, still_image};
 use crate::error::MediaError;
 
@@ -61,9 +66,10 @@ pub(crate) fn probe_media_file(file_path: &Path) -> Result<MediaAssetDescription
         }
     };
 
-    let picture_size = video_track
-        .as_ref()
-        .map(|(_, format)| read_picture_size(format));
+    let picture_size = video_track.as_ref().map(|(_, format)| {
+        let stored_size = read_stored_picture_size(format);
+        picture_orientation_of(format, stored_size).turned_size(stored_size)
+    });
     let frame_rate = match &video_track {
         Some((track_index, format)) => read_frame_rate(file_path, *track_index, format)?,
         None => None,
@@ -71,10 +77,15 @@ pub(crate) fn probe_media_file(file_path: &Path) -> Result<MediaAssetDescription
     let audio_format = audio_track
         .as_ref()
         .map(|(_, format)| read_audio_format(format));
-    let duration = [&video_track, &audio_track]
+    let video_end = video_track
+        .as_ref()
+        .and_then(|(_, format)| format.i64(KEY_DURATION));
+    let audio_end = audio_track
+        .as_ref()
+        .and_then(|(track_index, format)| read_sound_end(file_path, *track_index, format));
+    let duration = video_end
         .into_iter()
-        .flatten()
-        .filter_map(|(_, format)| format.i64(KEY_DURATION))
+        .chain(audio_end)
         .max()
         .map(timestamp_from_microseconds)
         .and_then(|end| end.span_since(Timestamp::ZERO))
@@ -95,8 +106,9 @@ pub(crate) fn probe_media_file(file_path: &Path) -> Result<MediaAssetDescription
     })
 }
 
-/// The picture size the file announces (the displayed size, without padding).
-fn read_picture_size(format: &MediaFormat) -> PictureSize {
+/// The size of the pictures as the file stores them (without the codec's
+/// padding, but before any rotation).
+pub(crate) fn read_stored_picture_size(format: &MediaFormat) -> PictureSize {
     let dimension = |key: &str| {
         format
             .i32(key)
@@ -107,6 +119,14 @@ fn read_picture_size(format: &MediaFormat) -> PictureSize {
         width_in_pixels: dimension(KEY_WIDTH),
         height_in_pixels: dimension(KEY_HEIGHT),
     }
+}
+
+/// How a video track's pictures, of `stored_size`, must be turned to be upright.
+pub(crate) fn picture_orientation_of(
+    format: &MediaFormat,
+    stored_size: PictureSize,
+) -> PictureOrientation {
+    picture_orientation_for(format.i32(KEY_ROTATION), stored_size)
 }
 
 /// The frame rate, measured from the first frames' times (Android only announces
@@ -139,6 +159,41 @@ fn read_frame_rate(
     }
     Ok(measure_frame_rate(&frame_starts, announced))
 }
+
+/// When the sound ends, in microseconds.
+///
+/// Android's MP4 writer counts an AAC encoder's priming in the track's duration
+/// (43 ms at 48 kHz) even though the edit list it writes skips it, and the
+/// extractor reports that duration. When the sound has such a delay, its end is
+/// read from its last samples instead: the last one's start plus the gap before
+/// it, never more than the reported duration (FFmpeg's files report the right
+/// one, and their last frame is shorter).
+fn read_sound_end(file_path: &Path, track_index: usize, format: &MediaFormat) -> Option<i64> {
+    let reported_end = format.i64(KEY_DURATION)?;
+    if format.i32(KEY_ENCODER_DELAY).unwrap_or(0) <= 0 {
+        return Some(reported_end);
+    }
+    let last_sample_end = || -> Option<i64> {
+        let mut extractor = MediaExtractor::open(file_path).ok()?;
+        extractor.select_track(track_index).ok()?;
+        extractor
+            .seek_to_keyframe_before(reported_end - SOUND_END_SEARCH_IN_MICROSECONDS)
+            .ok()?;
+        let (mut previous_start, mut last_start) = (None, None);
+        while let Some(sample_start) = extractor.sample_time_in_microseconds() {
+            (previous_start, last_start) = (last_start, Some(sample_start));
+            if !extractor.advance() {
+                break;
+            }
+        }
+        let (previous_start, last_start) = (previous_start?, last_start?);
+        Some(last_start + (last_start - previous_start))
+    };
+    Some(last_sample_end().map_or(reported_end, |end| end.min(reported_end)))
+}
+
+/// How far before the reported end the last sound samples are looked for.
+const SOUND_END_SEARCH_IN_MICROSECONDS: i64 = 200_000;
 
 /// The sound's sample rate and channel count.
 fn read_audio_format(format: &MediaFormat) -> AudioFormat {

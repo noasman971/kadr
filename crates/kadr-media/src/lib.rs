@@ -41,7 +41,7 @@ pub mod error;
 mod ffmpeg;
 #[cfg(feature = "mediacodec")]
 mod mediacodec;
-#[cfg(feature = "ffmpeg")]
+#[cfg(any(feature = "ffmpeg", all(feature = "mediacodec", target_os = "android")))]
 mod picture_turning;
 pub mod test_patterns;
 pub mod video_frame;
