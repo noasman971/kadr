@@ -23,6 +23,7 @@ use kadr_engine::automatic_subtitles::{
 use kadr_media::MediaBackend;
 use serde::{Deserialize, Serialize};
 
+use crate::app_state::AppState;
 use crate::command_error::{CommandError, CommandResult, ErrorCode};
 use crate::editing::{EditOutcome, TickRange, add_transcribed_subtitles};
 use crate::open_project::OpenProject;
@@ -61,6 +62,55 @@ impl TranscriptionTicket {
     pub fn is_still_wanted(&self) -> bool {
         self.latest_number.load(Ordering::SeqCst) == self.number
     }
+}
+
+/// A transcription the dialog asked for, ready to run off the project.
+#[derive(Debug)]
+pub struct StartedTranscription {
+    /// The project as it was when the transcription started.
+    pub project: Arc<Project>,
+    /// Its opening ([`OpenProject::identity`]), for the cues to go back to it.
+    pub opening_identity: u64,
+    /// Wanted until a newer transcription starts or the project is left.
+    pub ticket: TranscriptionTicket,
+}
+
+/// Starts a transcription of the open project, asked on the view of opening
+/// `shown_opening` (the dialog's): takes a snapshot of the project and a
+/// ticket, both with the project held. Claude's tool calls replace the project
+/// with it held too, and then stop the analyses of the project left
+/// (`claude_link.rs`, [`AppState::stop_analyses_of_open_project`]): that stop
+/// ends this ticket. A ticket taken once the project was let go could come
+/// after the stop, and transcribe the project left for nothing.
+///
+/// # Errors
+///
+/// When no project is open, or another opening is open now
+/// ([`ErrorCode::ProjectChanged`]: the request may have waited for the
+/// project while Claude opened another one, whose track of the same id is
+/// another). No ticket is taken then: the transcription running goes on.
+pub fn start_transcription(
+    state: &AppState,
+    shown_opening: Option<u64>,
+) -> CommandResult<StartedTranscription> {
+    start_transcription_taking_ticket(state, shown_opening, || state.transcriptions.start_new())
+}
+
+/// [`start_transcription`], where `take_ticket` takes the ticket: tests check
+/// that it runs with the project held.
+fn start_transcription_taking_ticket(
+    state: &AppState,
+    shown_opening: Option<u64>,
+    take_ticket: impl FnOnce() -> TranscriptionTicket,
+) -> CommandResult<StartedTranscription> {
+    state.with_open_project(|open_project| {
+        let (project, opening_identity) = open_project.snapshot_of_shown_opening(shown_opening)?;
+        Ok(StartedTranscription {
+            project,
+            opening_identity,
+            ticket: take_ticket(),
+        })
+    })
 }
 
 /// A model, as the dialog lists it.
@@ -557,5 +607,92 @@ mod tests {
         let outcome = add_transcribed_subtitles_to(&mut first, &subtitles).unwrap();
         assert_eq!(outcome.created_clip_ids.len(), 1);
         assert_eq!(subtitle_track_count(&first), 1);
+    }
+
+    /// The app's state, with a new project, `Interview.kadr`, open.
+    fn app_state_with_a_project(folder: &std::path::Path) -> AppState {
+        let state = AppState::new(
+            folder.join("configuration"),
+            folder.join("projects"),
+            folder.join("proxies"),
+            Box::new(|_| {}),
+        )
+        .unwrap();
+        *state.lock_open_project() = Some(new_project(folder, "Interview.kadr"));
+        state
+    }
+
+    fn new_project(folder: &std::path::Path, file_name: &str) -> OpenProject {
+        OpenProject::create(
+            folder.join(file_name),
+            ProjectSettings::landscape_1080p(),
+            false,
+        )
+        .unwrap()
+    }
+
+    fn shown_opening(state: &AppState) -> u64 {
+        state.lock_open_project().as_ref().unwrap().identity()
+    }
+
+    #[test]
+    fn a_start_asked_on_another_opening_is_refused_and_stops_nothing() {
+        let folder = tempfile::tempdir().unwrap();
+        let state = app_state_with_a_project(folder.path());
+        let interview = shown_opening(&state);
+
+        // The user clicks Start on the interview while Claude's open_project
+        // holds the project: the start waits, then finds Claude's project.
+        let waited_start = std::thread::scope(|scope| {
+            let mut slot = state.lock_open_project();
+            let start = scope.spawn(|| start_transcription(&state, Some(interview)));
+            *slot = Some(new_project(folder.path(), "Trip.kadr"));
+            drop(slot);
+            state.stop_analyses_of_open_project();
+            start.join().unwrap()
+        });
+        assert_eq!(waited_start.unwrap_err().code, ErrorCode::ProjectChanged);
+
+        // The dialog opened on the trip transcribes it. A start still asked on
+        // the interview is refused, and stops nothing.
+        let trip = shown_opening(&state);
+        let running = start_transcription(&state, Some(trip)).unwrap();
+        assert_eq!(running.opening_identity, trip);
+        let late_start = start_transcription(&state, Some(interview)).unwrap_err();
+        assert_eq!(late_start.code, ErrorCode::ProjectChanged);
+        assert!(
+            running.ticket.is_still_wanted(),
+            "a refused start stopped the transcription running"
+        );
+    }
+
+    #[test]
+    fn a_start_takes_its_ticket_with_the_project_held() {
+        let folder = tempfile::tempdir().unwrap();
+        let state = app_state_with_a_project(folder.path());
+        let interview = shown_opening(&state);
+        let mut ticket_taken = false;
+        let started = start_transcription_taking_ticket(&state, Some(interview), || {
+            // Claude's open_project waits for the project until the ticket is
+            // taken, so the stop that follows it ends this transcription.
+            assert!(
+                matches!(
+                    state.open_project.try_lock(),
+                    Err(std::sync::TryLockError::WouldBlock)
+                ),
+                "the ticket is taken with the project let go"
+            );
+            ticket_taken = true;
+            state.transcriptions.start_new()
+        })
+        .unwrap();
+        assert!(ticket_taken);
+        assert_eq!(started.opening_identity, interview);
+        assert!(started.ticket.is_still_wanted());
+
+        // Claude opens another project, then stops the analyses of this one.
+        *state.lock_open_project() = Some(new_project(folder.path(), "Trip.kadr"));
+        state.stop_analyses_of_open_project();
+        assert!(!started.ticket.is_still_wanted());
     }
 }

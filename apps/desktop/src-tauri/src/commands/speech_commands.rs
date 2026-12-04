@@ -12,8 +12,9 @@ use crate::app_state::AppState;
 use crate::command_error::{CommandError, CommandResult};
 use crate::commands::editing_commands::EditResponse;
 use crate::speech_jobs::{
-    SpeechModelsView, TranscribedSubtitles, TranscriptView, TranscriptionProgressView,
-    TranscriptionSettings, add_transcribed_subtitles_to, speech_models, transcribe_project,
+    SpeechModelsView, StartedTranscription, TranscribedSubtitles, TranscriptView,
+    TranscriptionProgressView, TranscriptionSettings, add_transcribed_subtitles_to, speech_models,
+    start_transcription, transcribe_project,
 };
 
 /// The speech models, their sizes and which ones are on this computer.
@@ -38,18 +39,17 @@ pub async fn transcribe_speech(
     opening_identity: Option<u64>,
     on_progress: Channel<TranscriptionProgressView>,
 ) -> CommandResult<TranscriptView> {
-    // The ticket is taken with the project held: a project opened next stops
-    // it (`AppState::stop_analyses_of_open_project`).
-    let (project, project_identity, ticket) = state.with_open_project(|open_project| {
-        let (project, project_identity) =
-            open_project.snapshot_of_shown_opening(opening_identity)?;
-        Ok((project, project_identity, state.transcriptions.start_new()))
-    })?;
+    // Refused on another opening; the ticket is taken with the project held.
+    let StartedTranscription {
+        project,
+        opening_identity: transcribed_opening,
+        ticket,
+    } = start_transcription(&state, opening_identity)?;
     let backend = Arc::clone(&state.backend);
     tauri::async_runtime::spawn_blocking(move || {
         transcribe_project(
             &project,
-            project_identity,
+            transcribed_opening,
             backend.as_ref(),
             &settings,
             &ticket,

@@ -427,7 +427,10 @@ Decision record 0057. *Automatic subtitles…* in the Text tab opens
   project (`speech_jobs.rs`), changes nothing, and sends its stage and fraction
   through a `Channel`. Like an edit, it carries the view's `openingIdentity` and is
   refused (`projectChanged`) when another project is open, as a request waiting
-  while Claude opened one would be; the transcript names that opening. *Stop* and
+  while Claude opened one would be; the transcript names that opening.
+  `start_transcription` takes the snapshot and the transcription's ticket with the
+  project held, so the stop that follows Claude's opening of another project ends
+  it (both tested in `speech_jobs.rs`). *Stop* and
   closing the dialog call `stop_transcription`; a newer transcription also ends an
   older one (`superseded`, ignored). The dialog
   belongs to the project shown: closing the project or opening another (by the user
