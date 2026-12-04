@@ -529,7 +529,9 @@ Details: [docs/architecture.md](docs/architecture.md).
   crashed the emulator itself during `kadr-render`'s GPU tests, in the default and
   `swiftshader_indirect` modes. Its OpenGL ES 3.0 has no compute shaders, so the GPU
   renderer refuses it and the GPU tests skip; allowing it there (WebGL 2 limits)
-  drew wrong pictures, see docs/android.md before trying again.
+  drew wrong pictures, see docs/android.md before trying again. The script needs
+  FFmpeg set up for the desktop build (it writes a desktop-made video for
+  `kadr-media`) and stops without it; `-WithoutDesktopMadeVideo` skips that check.
 - `cargo ndk` swallows cargo's JSON messages (no test program paths): the script
   asks cargo again inside `cargo ndk-env --json`'s environment. `powershell -File`
   passes `-Packages a,b` as one string: the script splits on commas and spaces.

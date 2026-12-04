@@ -772,6 +772,10 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
 - MediaCodec probing: a video with B-frames measured 29.016 fps instead of 30, and a
   MediaCodec export's duration was 64 ms too long.
 - Text layers on Android were all drawn in Inter: the system fonts were not loaded.
+- Device tests: the check of a desktop-made video (B-frames, FFmpeg's edit list)
+  passed as skipped when `scripts/run-android-tests.ps1` could not write the video.
+  The script now stops then (unless `-WithoutDesktopMadeVideo`), and sets
+  `KADR_REQUIRE_DESKTOP_MADE_VIDEO` so the test fails if the video is missing.
 
 ## [0.7.0] — Phase 6: desktop app
 

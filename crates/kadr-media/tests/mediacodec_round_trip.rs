@@ -3,9 +3,11 @@
 //! decode its sound, checking exact frame numbers and beep times. The same checks
 //! as `ffmpeg_round_trip.rs` on desktop.
 //!
-//! Run with `scripts/run-android-tests.ps1` (see docs/android.md). When the
-//! script also copies a video made on the desktop with FFmpeg (B-frames, AAC with
-//! encoder delay), its path is in `KADR_DESKTOP_MADE_VIDEO` and it is checked too.
+//! Run with `scripts/run-android-tests.ps1` (see docs/android.md). The script
+//! also copies a video made on the desktop with FFmpeg (B-frames, AAC with
+//! encoder delay): its path is in `KADR_DESKTOP_MADE_VIDEO` and it is checked
+//! too. The script sets `KADR_REQUIRE_DESKTOP_MADE_VIDEO`, so that check fails
+//! rather than being skipped when the video is missing.
 //!
 //! On the development machine this file compiles to an empty test program.
 
@@ -38,6 +40,9 @@ const STRETCHED_BEEP_TOLERANCE: TimeSpan = TimeSpan::from_milliseconds(20);
 /// Environment variable naming a video made on the desktop by
 /// `cargo run -p kadr-media --example write_test_video`.
 const DESKTOP_MADE_VIDEO_VARIABLE: &str = "KADR_DESKTOP_MADE_VIDEO";
+/// Set by `scripts/run-android-tests.ps1`: the desktop-made video test then
+/// fails instead of being skipped when there is no such video.
+const REQUIRE_DESKTOP_MADE_VIDEO_VARIABLE: &str = "KADR_REQUIRE_DESKTOP_MADE_VIDEO";
 
 /// A barcode video with a beep at every whole second.
 fn write_barcode_video(directory: &Path, frame_rate: FrameRate, seconds: u64) -> PathBuf {
@@ -611,6 +616,11 @@ fn decoding_speed_at_1080p() {
 #[test]
 fn a_video_made_on_the_desktop_is_read_exactly() {
     let Some(video_path) = std::env::var_os(DESKTOP_MADE_VIDEO_VARIABLE).map(PathBuf::from) else {
+        assert!(
+            std::env::var_os(REQUIRE_DESKTOP_MADE_VIDEO_VARIABLE).is_none(),
+            "{REQUIRE_DESKTOP_MADE_VIDEO_VARIABLE} is set but {DESKTOP_MADE_VIDEO_VARIABLE} \
+             is not: no desktop-made video to check"
+        );
         println!("{DESKTOP_MADE_VIDEO_VARIABLE} is not set: skipped");
         return;
     };

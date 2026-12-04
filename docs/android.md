@@ -122,9 +122,12 @@ Rust test programs are ordinary command-line programs: built for Android, they r
 in `adb shell` with the device's real codecs and GPU drivers.
 `scripts/run-android-tests.ps1` builds the test programs of `kadr-core`,
 `kadr-vision`, `kadr-render` and `kadr-media` (MediaCodec backend), copies them to
-`/data/local/tmp/kadr-tests`, runs them one at a time and deletes them. When FFmpeg is
-set up on the computer, it also writes a video with the desktop backend (B-frames,
-AAC encoder delay) and checks that the phone reads it exactly.
+`/data/local/tmp/kadr-tests`, runs them one at a time and deletes them. With
+`kadr-media`, it also writes a video with the desktop backend (B-frames, AAC encoder
+delay) and checks that the phone reads it exactly: this needs FFmpeg set up for the
+desktop build. Without it the script stops; `-WithoutDesktopMadeVideo` runs the
+other tests and skips that one. The script sets `KADR_REQUIRE_DESKTOP_MADE_VIDEO` on
+the device, so the test fails rather than skipping if the video does not reach it.
 
 1. **A device.** Either a phone with USB debugging, or the emulator: create a virtual
    device in Android Studio's *Device Manager* (an x86_64 system image), then start it

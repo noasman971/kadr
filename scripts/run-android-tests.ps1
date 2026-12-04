@@ -10,8 +10,10 @@
 
     1. Builds the test programs of kadr-core, kadr-vision, kadr-render and kadr-media
        (MediaCodec backend, without FFmpeg) for the chosen ABI, with cargo-ndk.
-    2. If FFmpeg is set up on this machine, writes a video with the desktop backend
-       (B-frames, AAC encoder delay) so the phone checks it reads such files exactly.
+    2. When kadr-media is tested, writes a video with the desktop backend (B-frames,
+       AAC encoder delay) so the phone checks it reads such files exactly. This needs
+       FFmpeg set up for the desktop build: without it the script stops, unless
+       -WithoutDesktopMadeVideo is given.
     3. Copies everything to /data/local/tmp/kadr-tests on the device, runs each test
        program, then deletes the folder.
 
@@ -38,6 +40,11 @@
 .PARAMETER Release
     Builds the test programs optimised, as the app is: for measurements.
 
+.PARAMETER WithoutDesktopMadeVideo
+    Runs the tests without the desktop-made video, on a computer where FFmpeg is not
+    set up: its test is then skipped. Without this switch, the script stops when it
+    cannot write that video, and the test fails if the video does not reach it.
+
 .EXAMPLE
     ./scripts/run-android-tests.ps1
 
@@ -60,7 +67,8 @@ param(
     [string] $Serial = '',
     [string[]] $Packages = @('kadr-core', 'kadr-vision', 'kadr-render', 'kadr-media'),
     [string[]] $TestArguments = @(),
-    [switch] $Release
+    [switch] $Release,
+    [switch] $WithoutDesktopMadeVideo
 )
 
 $ErrorActionPreference = 'Stop'
@@ -147,11 +155,9 @@ function Build-TestPrograms {
 function New-DesktopMadeVideo([string] $path) {
     Write-Host 'Writing a video with the desktop FFmpeg backend...'
     & cargo run --quiet -p kadr-media --example write_test_video -- $path
-    if ($LASTEXITCODE -ne 0) {
-        Write-Warning 'FFmpeg is not set up on this machine: the desktop-made video test is skipped.'
-        return $false
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path $path)) {
+        throw 'Writing the desktop-made video failed (see above): FFmpeg must be set up for the desktop build (CLAUDE.md, docs/android.md). Pass -WithoutDesktopMadeVideo to run the tests without it.'
     }
-    return $true
 }
 
 Push-Location $repositoryRoot
@@ -165,16 +171,20 @@ try {
     $temporaryDirectory = Join-Path ([System.IO.Path]::GetTempPath()) "kadr-android-tests-$PID"
     New-Item -ItemType Directory -Force $temporaryDirectory | Out-Null
     $desktopVideo = Join-Path $temporaryDirectory 'desktop_made.mp4'
-    $hasDesktopVideo = New-DesktopMadeVideo $desktopVideo
+    $usesDesktopVideo = ($Packages -contains 'kadr-media') -and -not $WithoutDesktopMadeVideo
+    if ($usesDesktopVideo) { New-DesktopMadeVideo $desktopVideo }
+    elseif ($WithoutDesktopMadeVideo) { Write-Warning 'The desktop-made video test is skipped (-WithoutDesktopMadeVideo).' }
 
     & $adb shell "rm -rf $deviceDirectory && mkdir -p $deviceDirectory" | Out-Null
     foreach ($program in $programs) {
         & $adb push $program "$deviceDirectory/" | Out-Null
     }
     $environment = ''
-    if ($hasDesktopVideo) {
+    if ($usesDesktopVideo) {
         & $adb push $desktopVideo "$deviceDirectory/desktop_made.mp4" | Out-Null
-        $environment = "KADR_DESKTOP_MADE_VIDEO=$deviceDirectory/desktop_made.mp4 "
+        if ($LASTEXITCODE -ne 0) { throw 'Copying the desktop-made video to the device failed.' }
+        # The test fails, rather than skipping, if the video does not reach it.
+        $environment = "KADR_DESKTOP_MADE_VIDEO=$deviceDirectory/desktop_made.mp4 KADR_REQUIRE_DESKTOP_MADE_VIDEO=1 "
     }
 
     $failedPrograms = @()
