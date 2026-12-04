@@ -12,10 +12,13 @@ publish.workspace = true
 # docs/decisions/0040-media-backend-features.md):
 # - desktop (Windows, macOS, Linux): `ffmpeg`, on by default;
 # - Android: `--no-default-features --features mediacodec`.
+# `speech` (on by default) is the automatic subtitles, with whisper.cpp: Android
+# builds leave it out for now (decision 0043).
 [features]
-default = ["ffmpeg"]
+default = ["ffmpeg", "speech"]
 ffmpeg = ["kadr-media/ffmpeg"]
 mediacodec = ["kadr-media/mediacodec"]
+speech = ["dep:kadr-speech"]
 
 [dependencies]
 dunce.workspace = true
@@ -23,7 +26,7 @@ image.workspace = true
 kadr-core.workspace = true
 kadr-media.workspace = true
 kadr-render.workspace = true
-kadr-speech.workspace = true
+kadr-speech = { workspace = true, optional = true }
 kadr-vision.workspace = true
 rayon.workspace = true
 serde.workspace = true
@@ -36,6 +39,11 @@ thiserror.workspace = true
 # check the library alone (`--lib`).
 kadr-media = { workspace = true, features = ["ffmpeg"] }
 tempfile.workspace = true
+
+# Transcribes speech with whisper.cpp.
+[[test]]
+name = "automatic_subtitles"
+required-features = ["speech"]
 
 [lints]
 workspace = true

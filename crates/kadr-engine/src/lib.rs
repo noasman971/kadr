@@ -29,8 +29,9 @@
 //!   one undoable change;
 //! - [`subtitle_files`]: `.srt` files read into a subtitle track, and subtitle
 //!   tracks written back;
-//! - [`automatic_subtitles`]: subtitles made from the speech in the timeline's
-//!   sound, on the computer (whisper.cpp, the model downloaded on demand).
+//! - `automatic_subtitles` (feature `speech`, on by default): subtitles made
+//!   from the speech in the timeline's sound, on the computer (whisper.cpp, the
+//!   model downloaded on demand).
 //!
 //! ## Rules for this crate
 //!
@@ -40,10 +41,13 @@
 //!   through FFmpeg, so the Android backend can replace it. The backend is chosen
 //!   by Cargo features: `ffmpeg` (on by default) for desktop; Android builds use
 //!   `--no-default-features`.
+//! - Speech recognition (whisper.cpp, built with CMake) is the `speech` feature,
+//!   on by default: Android builds leave it out for now (decision record 0043).
 //! - Long tasks report progress and can be cancelled from another thread.
 //!
 //! See `docs/architecture.md`.
 
+#[cfg(feature = "speech")]
 pub mod automatic_subtitles;
 pub mod clip_geometry;
 pub mod color_grading;
