@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { EditNotice, EditRequest, EditResponse, ProjectView, TranscribedSubtitles } from "../api/types";
+import { secondsToTicks } from "../time/ticks";
 
 const backend = vi.hoisted(() => ({
   applyEdit: vi.fn<(request: EditRequest, openingIdentity: number | null) => Promise<EditResponse>>(),
@@ -192,6 +193,36 @@ describe("editor changes", () => {
         message: expect.stringMatching(/Blur 2 of “interview\.mp4”.*never analysed.*Shift\+B/),
       }),
     );
+  });
+
+  it("replaces the last 'frames never analysed' notice rather than stack another", async () => {
+    // Each arrow key in the transition's length field is one edit, and each
+    // makes the blur show a few more frames it never analysed.
+    for (const { revision, seconds } of [
+      { revision: 2, seconds: 0.6 },
+      { revision: 3, seconds: 0.7 },
+      { revision: 4, seconds: 0.8 },
+    ]) {
+      const view = viewAt(revision);
+      view.tracks = [
+        { clips: [{ id: 7, name: "interview.mp4", trackedBlurs: [{ effectId: 3 }] }] },
+      ] as unknown as ProjectView["tracks"];
+      backend.applyEdit.mockResolvedValueOnce({
+        view,
+        outcome: {
+          createdClipIds: [],
+          notices: [{ type: "blurFramesNeverAnalysedShown", blurs: [{ clipId: 7, effectId: 3 }] }],
+        },
+      });
+      const durationTicks = secondsToTicks(seconds);
+      await editor.edit({ type: "setEdgeTransition", clipId: 7, edge: "start", changes: { durationTicks } });
+    }
+
+    // Notices of one group replace each other (toasts.svelte.ts).
+    const groups = toasts.show.mock.calls.map(([toast]) => (toast as { group?: string }).group);
+    expect(groups).toHaveLength(3);
+    expect(groups[0]).toEqual(expect.any(String));
+    expect(new Set(groups).size).toBe(1);
   });
 
   it("finds a clip only in the opening it was asked for", () => {

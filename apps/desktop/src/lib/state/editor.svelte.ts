@@ -33,6 +33,12 @@ export interface PendingImport {
 /** Undo and redo notices replace each other instead of piling up. */
 const HISTORY_TOAST_GROUP = "history";
 
+/**
+ * "Frames never analysed" notices replace each other: each step of a
+ * transition's length (an arrow key in its field) can bring one.
+ */
+const BLUR_FRAMES_NEVER_ANALYSED_TOAST_GROUP = "blurFramesNeverAnalysed";
+
 function fileNameOf(filePath: string): string {
   return filePath.split(/[\\/]/).pop() ?? filePath;
 }
@@ -446,6 +452,7 @@ class EditorState {
         if (names.length > 0) {
           toasts.show({
             tone: "info",
+            group: BLUR_FRAMES_NEVER_ANALYSED_TOAST_GROUP,
             message: t("toast.blurFramesNeverAnalysed", { blurs: names.join(", ") }),
             details: t("toast.blurFramesNeverAnalysedDetails"),
           });

@@ -498,7 +498,8 @@ action), never stacking more than three:
 - a transition change that makes blurred clips show frames their blur never
   analysed: *"To check: Blur 1 of “interview.mp4” now cover(s) frames never
   analysed, where the box stays put (red stretches, Shift+B)"*, with the details
-  of how to correct it;
+  of how to correct it; the next one replaces it (each arrow key in a transition's
+  length can bring one);
 - errors that are not tied to a dialog (an unreadable imported file).
 
 The **Undo** of a notification undoes the step it announces only, in its project: it
