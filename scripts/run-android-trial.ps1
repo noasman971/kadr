@@ -1,0 +1,497 @@
+<#
+.SYNOPSIS
+    Builds the Tauri Android trial app (apps/mobile), installs it on a phone or an
+    emulator, copies test videos to it, runs the preview measurement and prints the
+    report.
+
+.DESCRIPTION
+    Phase 9's trial (docs/android.md, "Tauri app (trial)"): is Tauri's web view
+    smooth enough to show the engine's preview frames on a phone?
+
+    1. Builds the APK with optimised Rust (`tauri android build`, release) for the
+       chosen ABI, with the `web-inspector` feature so Chrome DevTools can reach
+       the web view.
+    2. Signs it with the Android debug key (~/.android/debug.keystore, created
+       with keytool if missing). That is fine for a trial APK, never for one
+       published: a real release needs its own key.
+    3. Installs it, starts it once (which creates its folder), and copies the
+       videos into the app's trial folder,
+       /sdcard/Android/data/org.kadr.mobile/files/Movies. `adb push` reaches it on
+       any phone, with release builds too.
+    4. For each video, writes measure-request.json into that folder and restarts
+       the app, which runs the measurement and saves
+       measurements/<name>.json there; the script waits for it, copies it to
+       -ReportFolder and prints its summary.
+
+    Without -Video, the script makes two test videos with the FFmpeg command line
+    (once, kept in -ReportFolder\videos): 20 s of 1080p at 30 fps (H.264 with
+    B-frames, AAC sound, detailed moving pictures) and a vertical 1080x1920 one
+    stored lying with a rotation, as phones record.
+
+    Needs: a device in `adb devices` with its screen on and unlocked (the app only
+    draws while it is shown), Node.js and the apps/mobile packages (`npm ci`, run
+    here if missing), the Android SDK and NDK (ANDROID_HOME, NDK_HOME or
+    ANDROID_NDK_HOME), JAVA_HOME, the Rust target of the ABI, and FFmpeg's
+    command line when no -Video is given. See docs/android.md.
+
+.PARAMETER Serial
+    The device, as `adb devices` names it (for example `emulator-5560`). Needed
+    when several devices are connected.
+
+.PARAMETER Abi
+    `x86_64` for the emulator on a PC (default), `arm64-v8a` for a phone.
+
+.PARAMETER Video
+    The videos to measure (paths on this computer). Default: the two test videos.
+
+.PARAMETER PlaybackFrames
+    Frames played at each preview size (default 150: 5 s at 30 fps).
+
+.PARAMETER ScrubJumps
+    Jumps to scattered times at each preview size (default 30).
+
+.PARAMETER FramesAhead
+    Frame requests waiting at the back end during playback (default 2).
+
+.PARAMETER Label
+    Words saved in the report to say where it ran. Default: the device's model and
+    Android version.
+
+.PARAMETER ReportFolder
+    Where reports (and the generated test videos) go on this computer. Default:
+    kadr-android-trial in the temporary folder.
+
+.PARAMETER SkipBuild
+    Installs the APK built last time instead of building it again.
+
+.PARAMETER SkipInstall
+    Measures with the app already installed (implies -SkipBuild).
+
+.PARAMETER BuildOnly
+    Builds and signs the APK, then stops: no device needed.
+
+.PARAMETER TimeoutSeconds
+    How long to wait for each report (default 900).
+
+.EXAMPLE
+    ./scripts/run-android-trial.ps1 -Serial emulator-5560
+
+.EXAMPLE
+    ./scripts/run-android-trial.ps1 -Abi arm64-v8a
+
+.EXAMPLE
+    ./scripts/run-android-trial.ps1 -Serial emulator-5560 -SkipInstall -Video C:\videos\phone.mp4
+
+.EXAMPLE
+    ./scripts/run-android-trial.ps1 -Abi arm64-v8a -BuildOnly
+#>
+
+param(
+    [string] $Serial = '',
+    [ValidateSet('x86_64', 'arm64-v8a')]
+    [string] $Abi = 'x86_64',
+    [string[]] $Video = @(),
+    [ValidateRange(1, 10000)]
+    [int] $PlaybackFrames = 150,
+    [ValidateRange(1, 1000)]
+    [int] $ScrubJumps = 30,
+    [ValidateRange(1, 8)]
+    [int] $FramesAhead = 2,
+    [string] $Label = '',
+    [string] $ReportFolder = (Join-Path ([System.IO.Path]::GetTempPath()) 'kadr-android-trial'),
+    [switch] $SkipBuild,
+    [switch] $SkipInstall,
+    [switch] $BuildOnly,
+    [int] $TimeoutSeconds = 900
+)
+
+$ErrorActionPreference = 'Stop'
+
+$packageName = 'org.kadr.mobile'
+$activity = "$packageName/.MainActivity"
+# The app's trial folder: what `getExternalFilesDir(DIRECTORY_MOVIES)` gives
+# (apps/mobile/src-tauri/src/trial_folder.rs).
+$deviceFolder = "/sdcard/Android/data/$packageName/files/Movies"
+$repositoryRoot = Split-Path -Parent $PSScriptRoot
+$mobileApp = Join-Path $repositoryRoot 'apps/mobile'
+$androidProject = Join-Path $mobileApp 'src-tauri/gen/android'
+$tauriTargets = @{ 'x86_64' = 'x86_64'; 'arm64-v8a' = 'aarch64' }
+
+# `powershell -File` passes an array as one string: accept "a,b" too.
+$Video = @($Video | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+if ($SkipInstall) { $SkipBuild = $true }
+
+function Find-SdkRoot {
+    foreach ($candidate in @($env:ANDROID_HOME, $env:ANDROID_SDK_ROOT, (Join-Path $env:LOCALAPPDATA 'Android\Sdk'))) {
+        if ($candidate -and (Test-Path $candidate)) { return $candidate }
+    }
+    throw 'The Android SDK was not found: set ANDROID_HOME (see docs/android.md).'
+}
+
+function Find-Adb([string] $sdkRoot) {
+    $adb = Get-Command 'adb' -ErrorAction SilentlyContinue
+    if ($adb) { return $adb.Source }
+    foreach ($name in @('adb.exe', 'adb')) {
+        $candidate = Join-Path $sdkRoot "platform-tools/$name"
+        if (Test-Path $candidate) { return $candidate }
+    }
+    throw 'adb was not found: install the Android SDK platform tools (see docs/android.md).'
+}
+
+function Select-Device([string] $adb) {
+    $devices = @(& $adb devices | Select-Object -Skip 1 | Where-Object { $_ -match '\tdevice$' } |
+        ForEach-Object { ($_ -split '\t')[0] })
+    if ($Serial) {
+        if ($devices -notcontains $Serial) {
+            throw "The device $Serial is not connected (connected: $($devices -join ', '))."
+        }
+        $selected = $Serial
+    }
+    elseif ($devices.Count -eq 1) {
+        $selected = $devices[0]
+    }
+    else {
+        throw "Found $($devices.Count) Android devices: start the emulator or plug in a phone with USB debugging, or name one with -Serial ($($devices -join ', '))."
+    }
+    # adb talks to this device only, whatever else is connected.
+    $env:ANDROID_SERIAL = $selected
+    return $selected
+}
+
+# Windows PowerShell 5 turns a native program's error output, once redirected,
+# into errors that 'Stop' would make fatal: the functions that read adb's error
+# output lower the preference for themselves (adb writes progress there too).
+function Invoke-Adb([string] $adb, [string[]] $arguments) {
+    $ErrorActionPreference = 'Continue'
+    $output = & $adb @arguments 2>&1
+    if ($LASTEXITCODE -ne 0) { throw "adb $($arguments -join ' ') failed: $output" }
+    return $output
+}
+
+function Get-DeviceDescription([string] $adb) {
+    $model = (& $adb shell getprop ro.product.model | Out-String).Trim()
+    $release = (& $adb shell getprop ro.build.version.release | Out-String).Trim()
+    $apiLevel = (& $adb shell getprop ro.build.version.sdk | Out-String).Trim()
+    return "$model, Android $release (API $apiLevel), $Abi"
+}
+
+function New-TestVideos([string] $folder) {
+    $ffmpeg = Get-Command 'ffmpeg' -ErrorAction SilentlyContinue
+    if (-not $ffmpeg) {
+        throw 'FFmpeg''s command line was not found: install it (README.md) or give videos with -Video.'
+    }
+    New-Item -ItemType Directory -Force $folder | Out-Null
+    $landscape = Join-Path $folder 'trial-1080p30.mp4'
+    $vertical = Join-Path $folder 'trial-vertical-1080x1920.mp4'
+    $encoding = @('-c:v', 'libx264', '-preset', 'veryfast', '-profile:v', 'high', '-bf', '3', '-g', '60',
+        '-crf', '20', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '128k')
+    if (-not (Test-Path $landscape)) {
+        Write-Host 'Making a 20 s 1080p 30 fps test video (Mandelbrot zoom, 440 Hz tone)...'
+        & $ffmpeg.Source -hide_banner -loglevel error -y -f lavfi -i 'mandelbrot=size=1920x1080:rate=30' `
+            -f lavfi -i 'sine=frequency=440:sample_rate=48000' -t 20 @encoding -movflags +faststart $landscape | Out-Host
+        if ($LASTEXITCODE -ne 0) { throw 'FFmpeg could not make the 1080p test video.' }
+    }
+    if (-not (Test-Path $vertical)) {
+        Write-Host 'Making a 20 s vertical test video, stored lying with a rotation like a phone''s...'
+        $lying = Join-Path $folder 'lying.mp4'
+        # Upright 1080x1920 pictures, stored turned a quarter clockwise (1920x1080)...
+        & $ffmpeg.Source -hide_banner -loglevel error -y -f lavfi -i 'testsrc2=size=1080x1920:rate=30' `
+            -f lavfi -i 'sine=frequency=660:sample_rate=48000' -t 20 -vf 'transpose=clock' @encoding $lying | Out-Host
+        if ($LASTEXITCODE -ne 0) { throw 'FFmpeg could not make the vertical test video.' }
+        # ...with a display matrix turning them back a quarter anticlockwise.
+        & $ffmpeg.Source -hide_banner -loglevel error -y -display_rotation 90 -i $lying -c copy -movflags +faststart $vertical | Out-Host
+        if ($LASTEXITCODE -ne 0) { throw 'FFmpeg could not write the rotation of the vertical test video.' }
+        Remove-Item $lying
+    }
+    return @($landscape, $vertical)
+}
+
+function Test-CanCreateSymbolicLinks {
+    $folder = Join-Path ([System.IO.Path]::GetTempPath()) "kadr-symbolic-link-test-$PID"
+    New-Item -ItemType Directory -Force $folder | Out-Null
+    try {
+        $target = Join-Path $folder 'target.txt'
+        Set-Content -Path $target -Value 'link test'
+        New-Item -ItemType SymbolicLink -Path (Join-Path $folder 'link.txt') -Target $target -ErrorAction Stop | Out-Null
+        return $true
+    }
+    catch {
+        return $false
+    }
+    finally {
+        Remove-Item -Recurse -Force $folder -ErrorAction SilentlyContinue
+    }
+}
+
+# Tauri's CLI puts the Rust library into the Android project with a symbolic link,
+# which Windows refuses without Developer Mode (or administrator rights): the CLI
+# then stops after building the library, before Gradle. Here the script copies
+# the library where the CLI wanted to link it, writes the configuration the CLI
+# would have put in the app's assets, and runs the CLI's Gradle build itself,
+# without the Gradle task that would build and link the library again.
+function Build-ApkWithoutSymbolicLinks([string] $tauriBuild) {
+    Write-Host 'This account cannot create symbolic links (Windows without Developer Mode): the script copies the Rust library into the Android project instead.'
+    & cmd /c "$tauriBuild 2>&1" | Tee-Object -Variable lines | Out-Host
+    $text = ($lines | Out-String)
+    if ($LASTEXITCODE -eq 0) { return }
+    $link = [regex]::Match($text, 'symbolic link from "(?<library>[^"]+)" to file "(?<copy>[^"]+)"')
+    if (-not $link.Success) { throw 'tauri android build failed (see above).' }
+    $library = $link.Groups['library'].Value -replace '\\\\', '\'
+    $copy = $link.Groups['copy'].Value -replace '\\\\', '\'
+    if (-not (Test-Path $library)) { throw "tauri android build did not leave the Rust library at $library." }
+    Write-Host 'That symbolic link error was expected: copying the library and running Gradle instead.'
+    New-Item -ItemType Directory -Force (Split-Path $copy) | Out-Null
+    Copy-Item $library $copy -Force
+
+    # What `inject_resources` of Tauri's CLI writes: the app's configuration, read by
+    # Tauri's Android plugins.
+    $configuration = Get-Content -Raw (Join-Path $mobileApp 'src-tauri/tauri.conf.json') | ConvertFrom-Json
+    if (-not $configuration.PSObject.Properties['plugins']) {
+        $configuration | Add-Member -NotePropertyName 'plugins' -NotePropertyValue ([pscustomobject]@{})
+    }
+    $assets = Join-Path $androidProject 'app/src/main/assets'
+    New-Item -ItemType Directory -Force $assets | Out-Null
+    [System.IO.File]::WriteAllText((Join-Path $assets 'tauri.conf.json'), ($configuration | ConvertTo-Json -Depth 32 -Compress),
+        (New-Object System.Text.UTF8Encoding $false))
+
+    $gradleArchitectures = @{ 'x86_64' = 'x86_64'; 'arm64-v8a' = 'arm64' }
+    # `.\` because cmd may be told not to look for programs in the current folder
+    # (NoDefaultCurrentDirectoryInExePath).
+    $gradle = ".\gradlew.bat assembleUniversalRelease -PtargetList=$($tauriTargets[$Abi]) -PabiList=$Abi " +
+        "-ParchList=$($gradleArchitectures[$Abi]) -x rustBuildUniversalRelease --console=plain"
+    Write-Host "Running Gradle: $gradle"
+    & cmd /c "cd /d `"$androidProject`" && $gradle" | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw 'Gradle failed to build the APK (see above).' }
+}
+
+function Build-SignedApk([string] $sdkRoot) {
+    Push-Location $mobileApp
+    try {
+        if (-not (Test-Path 'node_modules')) {
+            Write-Host 'Installing the front end''s packages (npm ci)...'
+            & npm ci --no-audit --no-fund | Out-Host
+            if ($LASTEXITCODE -ne 0) { throw 'npm ci failed in apps/mobile.' }
+        }
+        if (-not $env:NDK_HOME -and $env:ANDROID_NDK_HOME) { $env:NDK_HOME = $env:ANDROID_NDK_HOME }
+        if (-not $env:ANDROID_HOME) { $env:ANDROID_HOME = $sdkRoot }
+        Write-Host "Building the APK for $Abi with optimised Rust (tauri android build, release)..."
+        # `web-inspector` lets Chrome DevTools reach the web view (docs/android.md).
+        $tauriBuild = "npx tauri android build --apk --target $($tauriTargets[$Abi]) --features web-inspector --ci"
+        if (Test-CanCreateSymbolicLinks) {
+            & cmd /c $tauriBuild | Out-Host
+            if ($LASTEXITCODE -ne 0) { throw 'tauri android build failed (see above).' }
+        }
+        else {
+            Build-ApkWithoutSymbolicLinks $tauriBuild
+        }
+    }
+    finally {
+        Pop-Location
+    }
+    return Get-SignedApk $sdkRoot
+}
+
+function Get-SignedApk([string] $sdkRoot) {
+    $outputs = Join-Path $androidProject 'app/build/outputs/apk'
+    $unsigned = Get-ChildItem -Recurse -Path $outputs -Filter '*-release-unsigned.apk' -ErrorAction SilentlyContinue |
+        Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    if (-not $unsigned) { throw "No release APK in ${outputs}: build it first (run without -SkipBuild)." }
+    # Every ABI's build writes the same file: make sure the last one was for this ABI.
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $archive = [System.IO.Compression.ZipFile]::OpenRead($unsigned.FullName)
+    try {
+        $abis = @($archive.Entries | Where-Object { $_.FullName -like 'lib/*/*.so' } |
+            ForEach-Object { ($_.FullName -split '/')[1] } | Select-Object -Unique)
+    }
+    finally {
+        $archive.Dispose()
+    }
+    if ($abis -notcontains $Abi) {
+        throw "The last APK built is for $($abis -join ', '), not ${Abi}: build it again (run without -SkipBuild)."
+    }
+    $buildTools = Get-ChildItem (Join-Path $sdkRoot 'build-tools') -Directory |
+        Sort-Object { [version]($_.Name -replace '[^0-9.].*$', '') } -Descending | Select-Object -First 1
+    if (-not $buildTools) { throw 'No Android build-tools found in the SDK.' }
+    $zipalign = Join-Path $buildTools.FullName 'zipalign.exe'
+    $apksigner = Join-Path $buildTools.FullName 'apksigner.bat'
+    if (-not (Test-Path $zipalign)) { $zipalign = Join-Path $buildTools.FullName 'zipalign' }
+    if (-not (Test-Path $apksigner)) { $apksigner = Join-Path $buildTools.FullName 'apksigner' }
+
+    # The Android debug key, as Android Studio makes it: a trial APK only.
+    $keystore = Join-Path $HOME '.android/debug.keystore'
+    if (-not (Test-Path $keystore)) {
+        Write-Host "Creating the Android debug key in $keystore..."
+        $keytool = if ($env:JAVA_HOME) { Join-Path $env:JAVA_HOME 'bin/keytool' } else { 'keytool' }
+        New-Item -ItemType Directory -Force (Split-Path $keystore) | Out-Null
+        & $keytool -genkeypair -keystore $keystore -storepass android -alias androiddebugkey -keypass android `
+            -keyalg RSA -keysize 2048 -validity 10000 -dname 'CN=Android Debug,O=Android,C=US' | Out-Host
+        if ($LASTEXITCODE -ne 0) { throw 'keytool could not create the debug key: set JAVA_HOME.' }
+    }
+    $aligned = Join-Path $unsigned.DirectoryName 'kadr-trial-aligned.apk'
+    $signed = Join-Path $unsigned.DirectoryName "kadr-trial-$Abi-debug-signed.apk"
+    & $zipalign -f -p 4 $unsigned.FullName $aligned | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw 'zipalign failed.' }
+    & $apksigner sign --ks $keystore --ks-pass pass:android --key-pass pass:android --ks-key-alias androiddebugkey `
+        --out $signed $aligned | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw 'apksigner failed.' }
+    Remove-Item $aligned
+    return $signed
+}
+
+function Install-Apk([string] $adb, [string] $apk) {
+    if (-not (Test-Path -PathType Leaf $apk)) { throw "No APK at $apk." }
+    Write-Host "Installing $apk..."
+    $ErrorActionPreference = 'Continue'
+    $output = & $adb install -r $apk 2>&1 | Out-String
+    if ($output -match 'INSTALL_FAILED_UPDATE_INCOMPATIBLE|signatures do not match') {
+        Write-Warning 'An app signed with another key is installed: uninstalling it first (its trial folder goes with it).'
+        Invoke-Adb $adb @('uninstall', $packageName) | Out-Null
+        $output = & $adb install $apk 2>&1 | Out-String
+    }
+    # A line that says only `Success` (not, say, Gradle's BUILD SUCCESSFUL).
+    if ($output -notmatch '(?m)^Success\s*$') { throw "Installing the APK failed: $output" }
+}
+
+function Start-App([string] $adb) {
+    # The app draws (and measures) only while it is shown: wake the screen.
+    $ErrorActionPreference = 'Continue'
+    & $adb shell input keyevent KEYCODE_WAKEUP | Out-Null
+    & $adb shell wm dismiss-keyguard 2>&1 | Out-Null
+    & $adb shell am force-stop $packageName | Out-Null
+    Invoke-Adb $adb @('shell', 'am', 'start', '-n', $activity) | Out-Null
+}
+
+function Wait-ForDeviceFile([string] $adb, [string] $path, [int] $seconds) {
+    $deadline = (Get-Date).AddSeconds($seconds)
+    while ((Get-Date) -lt $deadline) {
+        $answer = (& $adb shell "ls '$path' 2>/dev/null && echo KADR_FOUND" | Out-String)
+        if ($answer -match 'KADR_FOUND') { return $true }
+        Start-Sleep -Seconds 2
+    }
+    return $false
+}
+
+function Copy-VideosToDevice([string] $adb, [string[]] $videos) {
+    $names = @()
+    foreach ($path in $videos) {
+        if (-not (Test-Path $path)) { throw "No video at $path." }
+        $item = Get-Item $path
+        # Names travel through `adb shell`: keep them simple.
+        $name = $item.Name -replace '[^A-Za-z0-9._-]', '-'
+        $remote = "$deviceFolder/$name"
+        $remoteSize = (& $adb shell "stat -c %s '$remote' 2>/dev/null" | Out-String).Trim()
+        if ($remoteSize -ne "$($item.Length)") {
+            Write-Host "Copying $($item.Name) ($([math]::Round($item.Length / 1MB, 1)) MB) to the device..."
+            Invoke-Adb $adb @('push', $item.FullName, $remote) | Out-Null
+        }
+        $names += $name
+    }
+    return $names
+}
+
+function Format-Distribution($distribution) {
+    if (-not $distribution) { return '-' }
+    return "$($distribution.p50) / $($distribution.p95) / $($distribution.max)"
+}
+
+function Show-Report($report) {
+    $video = $report.video
+    Write-Host ''
+    Write-Host "$($video.name): $($video.widthInPixels)x$($video.heightInPixels) at $($video.framesPerSecond) fps, renderer $($video.renderer), decoding with $($video.mediaBackend)"
+    Write-Host "Preview area: $([math]::Round($report.previewArea.cssWidth))x$([math]::Round($report.previewArea.cssHeight)) CSS px at $($report.previewArea.devicePixelRatio) device px per CSS px"
+    $rows = foreach ($run in $report.runs) {
+        $summary = $run.summary
+        $size = "$($run.requestedSize.width)x$($run.requestedSize.height)"
+        if ($run.kind -eq 'playback') {
+            [pscustomobject]@{
+                Run                      = "play $size"
+                'fps (got/target)'       = "$($summary.achievedFramesPerSecond)/$($summary.targetFramesPerSecond)"
+                Dropped                  = "$($summary.droppedFrames)/$($summary.plannedFrames)"
+                'Engine ms p50/p95/max'  = Format-Distribution $summary.engineRenderingMilliseconds
+                'Round trip ms'          = Format-Distribution $summary.roundTripMilliseconds
+                'Transfer ms'            = Format-Distribution $summary.transferMilliseconds
+                'Draw ms'                = Format-Distribution $summary.drawMilliseconds
+                'Interval ms'            = Format-Distribution $summary.intervalMilliseconds
+            }
+        }
+        else {
+            [pscustomobject]@{
+                Run                      = "scrub $size"
+                'fps (got/target)'       = ''
+                Dropped                  = "$($summary.failedJumps) failed"
+                'Engine ms p50/p95/max'  = Format-Distribution $summary.engineRenderingMilliseconds
+                'Round trip ms'          = Format-Distribution $summary.roundTripMilliseconds
+                'Transfer ms'            = Format-Distribution $summary.transferMilliseconds
+                'Draw ms'                = Format-Distribution $summary.drawMilliseconds
+                'Interval ms'            = "latency $(Format-Distribution $summary.latencyMilliseconds)"
+            }
+        }
+    }
+    $rows | Format-Table -AutoSize | Out-String -Width 240 | Write-Host
+}
+
+Push-Location $repositoryRoot
+$previousSerial = $env:ANDROID_SERIAL
+try {
+    $sdkRoot = Find-SdkRoot
+    if ($BuildOnly) {
+        $apk = Build-SignedApk $sdkRoot
+        Write-Host "APK for ${Abi}: $apk"
+        return
+    }
+    $adb = Find-Adb $sdkRoot
+    $device = Select-Device $adb
+    $deviceDescription = Get-DeviceDescription $adb
+    Write-Host "Device: $device ($deviceDescription)"
+    if (-not $Label) { $Label = $deviceDescription }
+    New-Item -ItemType Directory -Force $ReportFolder | Out-Null
+    if ($Video.Count -eq 0) { $Video = New-TestVideos (Join-Path $ReportFolder 'videos') }
+
+    if (-not $SkipInstall) {
+        $apk = if ($SkipBuild) { Get-SignedApk $sdkRoot } else { Build-SignedApk $sdkRoot }
+        Install-Apk $adb $apk
+    }
+    # The first start creates the trial folder, with the app as its owner.
+    Start-App $adb
+    if (-not (Wait-ForDeviceFile $adb $deviceFolder 60)) {
+        throw "The app did not create $deviceFolder within a minute: is it installed and its screen shown?"
+    }
+    $names = Copy-VideosToDevice $adb $Video
+
+    $temporaryFolder = Join-Path ([System.IO.Path]::GetTempPath()) "kadr-trial-request-$PID"
+    New-Item -ItemType Directory -Force $temporaryFolder | Out-Null
+    $reports = @()
+    foreach ($name in $names) {
+        $reportName = "trial-$(Get-Date -Format 'yyyy-MM-ddTHH-mm-ss')-$([System.IO.Path]::GetFileNameWithoutExtension($name))"
+        $request = [ordered]@{
+            video          = $name
+            playbackFrames = $PlaybackFrames
+            scrubJumps     = $ScrubJumps
+            framesAhead    = $FramesAhead
+            label          = $Label
+            reportName     = $reportName
+        }
+        $requestFile = Join-Path $temporaryFolder 'measure-request.json'
+        # UTF-8 without a byte order mark: Windows PowerShell 5's `Set-Content` would add one.
+        [System.IO.File]::WriteAllText($requestFile, ($request | ConvertTo-Json), (New-Object System.Text.UTF8Encoding $false))
+        Invoke-Adb $adb @('push', $requestFile, "$deviceFolder/measure-request.json") | Out-Null
+        Write-Host "Measuring $name ($PlaybackFrames frames of playback and $ScrubJumps jumps at two sizes)..."
+        Start-App $adb
+        $remoteReport = "$deviceFolder/measurements/$reportName.json"
+        if (-not (Wait-ForDeviceFile $adb $remoteReport $TimeoutSeconds)) {
+            throw "No report after $TimeoutSeconds s ($remoteReport). Is the screen on? See 'adb logcat -s Kadr'."
+        }
+        $localReport = Join-Path $ReportFolder "$reportName.json"
+        Invoke-Adb $adb @('pull', $remoteReport, $localReport) | Out-Null
+        Show-Report (Get-Content -Raw -Encoding UTF8 $localReport | ConvertFrom-Json)
+        Write-Host "Report: $localReport"
+        $reports += $localReport
+    }
+    Remove-Item -Recurse -Force $temporaryFolder
+    Write-Host ''
+    Write-Host "Done: $($reports.Count) report(s) in $ReportFolder."
+}
+finally {
+    $env:ANDROID_SERIAL = $previousSerial
+    Pop-Location
+}
