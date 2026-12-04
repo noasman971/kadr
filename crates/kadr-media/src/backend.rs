@@ -1,8 +1,10 @@
 //! The interface between Kadr and a media library.
 //!
 //! The engine never calls FFmpeg directly: it talks to a [`MediaBackend`]. On
-//! desktop the backend is [`FfmpegBackend`](crate::FfmpegBackend); on Android it
+//! desktop the backend is `FfmpegBackend` (feature `ffmpeg`); on Android it
 //! will use the system's `MediaCodec` (phase 9). Tests can also provide their own.
+//! The backends' names are not links: each exists only with its feature, and
+//! `cargo doc` must pass with either.
 
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
