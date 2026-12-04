@@ -149,6 +149,8 @@ jobs:
           cargo test -p kadr-engine --no-default-features --lib
           cargo doc -p kadr-engine -p kadr-media --no-deps --no-default-features
 
+  # Also checks the mobile app's front end (apps/mobile), which shares code with
+  # the desktop's. The job keeps its name: it is a required check of `main`.
   desktop-front-end:
     name: Desktop front end (types, tests, build)
     runs-on: ubuntu-latest
@@ -161,11 +163,20 @@ jobs:
         with:
           node-version: 22
           cache: npm
-          cache-dependency-path: apps/desktop/package-lock.json
+          cache-dependency-path: |
+            apps/desktop/package-lock.json
+            apps/mobile/package-lock.json
       - run: npm ci
       - run: npm run check
       - run: npm test
       - run: npm run build
+      - name: Mobile front end (types, tests, build)
+        working-directory: apps/mobile
+        run: |
+          npm ci
+          npm run check
+          npm test
+          npm run build
 
   # The engine crates must build for Android phones (see docs/android.md). This job is
   # not a required check of `main` while the Android port is in progress; making it
