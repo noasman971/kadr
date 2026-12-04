@@ -20,14 +20,16 @@
 //! One download of a model at a time writes its `.part` file: it holds a lock
 //! on `<file>.lock`, which the system releases if Kadr is killed. The desktop
 //! app may download a model for its dialog and for Claude, and `kadr-mcp` in
-//! another process. A download that finds the lock taken waits a few seconds
-//! (a stopped download may still be waiting for its next piece), then answers
-//! [`SpeechModelError::BeingDownloaded`]. The lock file stays: deleting it
-//! could let two downloads hold two different locks.
+//! another process. A download stopped while it waits for the server's answer
+//! lets go of it at once, one stopped while it receives the file once its
+//! next piece arrives. A download that finds the lock taken waits a few
+//! seconds, then answers [`SpeechModelError::BeingDownloaded`]. The lock file
+//! stays: deleting it could let two downloads hold two different locks.
 
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -49,11 +51,16 @@ const RESPONSE_TIMEOUT: Duration = Duration::from_secs(60);
 const DOWNLOAD_CHUNK_IN_BYTES: usize = 256 * 1024;
 
 /// How long a download waits for another download of the same model to let
-/// go of its file: a stopped one lets go once its next piece arrives.
+/// go of its file: a stopped one lets go at once while it waits for the
+/// server's answer, and once its next piece arrives while it receives the file.
 const DOWNLOAD_LOCK_WAIT: Duration = Duration::from_secs(5);
 
 /// How often a waiting download tries the lock again.
 const DOWNLOAD_LOCK_RETRY_INTERVAL: Duration = Duration::from_millis(50);
+
+/// How often a download waiting for the server's answer asks whether it is
+/// still wanted.
+const STOP_CHECK_INTERVAL: Duration = Duration::from_millis(100);
 
 /// A `.part` file of the kind Kadr wrote before downloads could be continued,
 /// one per download (`<file>.<process>-<counter>.part`), that nothing has
@@ -96,9 +103,10 @@ pub enum SpeechModelError {
         message: String,
     },
     /// Another download of the same model is writing its file, in this
-    /// program or another Kadr program.
+    /// program or another Kadr program, or one stopped a moment ago has not
+    /// let go of it yet (its connection is waiting for the next piece).
     #[error(
-        "the speech model \"{file_name}\" is already being downloaded (for Claude, in the app, or by another Kadr program): try again once that download has finished"
+        "the speech model \"{file_name}\" is already being downloaded (for Claude, in the app, or by another Kadr program), or a download stopped a moment ago has not let go of it yet: try again in a moment, or once that download has finished"
     )]
     BeingDownloaded {
         /// The model's file.
@@ -270,7 +278,7 @@ impl SpeechModelStore {
         self.save_checked(
             expected,
             DOWNLOAD_LOCK_WAIT,
-            |from_byte| request_file_from(url, from_byte),
+            |from_byte, still_wanted| request_file_while_wanted(url, from_byte, still_wanted),
             keep_going,
         )
     }
@@ -279,12 +287,17 @@ impl SpeechModelStore {
     /// another download to let go of it), continues its `.part` file with what
     /// `request_from` gives from the first byte missing on, checking it
     /// against `expected`, then renames it to its final name (or keeps the file
-    /// another download put there first).
+    /// another download put there first). While it waits for the server,
+    /// `request_from` asks its second argument whether the download is still
+    /// wanted (`keep_going`), and answers `None` once it is not.
     fn save_checked<Body: Read>(
         &self,
         expected: ExpectedFile<'_>,
         lock_wait: Duration,
-        request_from: impl FnOnce(u64) -> Result<ReceivedFile<Body>, SpeechModelError>,
+        request_from: impl FnOnce(
+            u64,
+            &mut dyn FnMut() -> bool,
+        ) -> Result<Option<ReceivedFile<Body>>, SpeechModelError>,
         mut keep_going: impl FnMut(DownloadProgress) -> bool,
     ) -> Result<Option<PathBuf>, SpeechModelError> {
         fs::create_dir_all(&self.folder).map_err(file_error(&self.folder))?;
@@ -302,10 +315,17 @@ impl SpeechModelStore {
         let mut partial = PartialDownload::open(&partial_path, expected.size_in_bytes)
             .map_err(file_error(&partial_path))?;
         if partial.received_bytes < expected.size_in_bytes {
-            if !keep_going(partial.progress(expected.size_in_bytes)) {
+            let progress = partial.progress(expected.size_in_bytes);
+            if !keep_going(progress) {
                 return Ok(None);
             }
-            let received = request_from(partial.received_bytes)?;
+            // Stopped while the server is slow to answer, the download lets go
+            // of the model at once: the user may start it again.
+            let Some(received) =
+                request_from(partial.received_bytes, &mut || keep_going(progress))?
+            else {
+                return Ok(None);
+            };
             match partial.receive(expected, received, &mut keep_going) {
                 Ok(true) => {}
                 Ok(false) => return Ok(None),
@@ -420,6 +440,45 @@ impl SpeechModelStore {
 fn untouched_for(metadata: &fs::Metadata) -> Option<Duration> {
     let modified = metadata.modified().ok()?;
     SystemTime::now().duration_since(modified).ok()
+}
+
+/// [`request_file_from`] on a thread of its own, asking `still_wanted` every
+/// [`STOP_CHECK_INTERVAL`] while the server is slow to answer (connecting may
+/// take up to [`CONNECTION_TIMEOUT`], then the answer up to
+/// [`RESPONSE_TIMEOUT`]): a download stopped meanwhile answers `None` at once,
+/// and so lets go of its model for the next download, rather than holding it
+/// until the server answers. The request then ends on its own, its answer
+/// dropped.
+fn request_file_while_wanted(
+    url: &str,
+    from_byte: u64,
+    still_wanted: &mut dyn FnMut() -> bool,
+) -> Result<Option<ReceivedFile<ureq::BodyReader<'static>>>, SpeechModelError> {
+    let download_error = |message: String| SpeechModelError::Download {
+        url: url.to_string(),
+        message,
+    };
+    let (sender, receiver) = mpsc::channel();
+    let requested_url = url.to_string();
+    thread::Builder::new()
+        .name("speech model request".to_string())
+        .spawn(move || {
+            // Once the download has stopped, nobody receives the answer.
+            let _ = sender.send(request_file_from(&requested_url, from_byte));
+        })
+        .map_err(|error| download_error(format!("the request could not start: {error}")))?;
+    loop {
+        match receiver.recv_timeout(STOP_CHECK_INTERVAL) {
+            Ok(answer) => return answer.map(Some),
+            Err(RecvTimeoutError::Timeout) if still_wanted() => {}
+            Err(RecvTimeoutError::Timeout) => return Ok(None),
+            Err(RecvTimeoutError::Disconnected) => {
+                return Err(download_error(
+                    "the request stopped without an answer".into(),
+                ));
+            }
+        }
+    }
 }
 
 /// Asks `url` for its file from `from_byte` on: a `Range` request, unless
@@ -737,34 +796,37 @@ mod tests {
         names
     }
 
+    /// What a request gives a download that receives `Body`.
+    type Answer<Body> = Result<Option<ReceivedFile<Body>>, SpeechModelError>;
+
+    /// A server answering at once, sending `body` from `starts_at_byte` on.
+    fn answer<Body>(starts_at_byte: u64, body: Body) -> Answer<Body> {
+        Ok(Some(ReceivedFile {
+            starts_at_byte,
+            body,
+        }))
+    }
+
     /// A server that ignores ranges: it sends all of `content`.
     fn whole_file<'a>(
         content: &'a [u8],
-    ) -> impl FnOnce(u64) -> Result<ReceivedFile<&'a [u8]>, SpeechModelError> {
-        move |_| {
-            Ok(ReceivedFile {
-                starts_at_byte: 0,
-                body: content,
-            })
-        }
+    ) -> impl FnOnce(u64, &mut dyn FnMut() -> bool) -> Answer<&'a [u8]> {
+        move |_, _| answer(0, content)
     }
 
     /// A server that honours ranges, recording the first byte asked for.
     fn rest_of_file<'a>(
         content: &'a [u8],
         asked_from: &'a mut Option<u64>,
-    ) -> impl FnOnce(u64) -> Result<ReceivedFile<&'a [u8]>, SpeechModelError> {
-        move |from_byte| {
+    ) -> impl FnOnce(u64, &mut dyn FnMut() -> bool) -> Answer<&'a [u8]> {
+        move |from_byte, _| {
             *asked_from = Some(from_byte);
-            Ok(ReceivedFile {
-                starts_at_byte: from_byte,
-                body: &content[from_byte as usize..],
-            })
+            answer(from_byte, &content[from_byte as usize..])
         }
     }
 
     /// A request that must not be made.
-    fn no_request(_: u64) -> Result<ReceivedFile<&'static [u8]>, SpeechModelError> {
+    fn no_request(_: u64, _: &mut dyn FnMut() -> bool) -> Answer<&'static [u8]> {
         panic!("nothing should have been asked of the server");
     }
 
@@ -876,14 +938,14 @@ mod tests {
             .save_checked(
                 expected(CONTENT_SHA256, size),
                 TEST_LOCK_WAIT,
-                |_| {
-                    Ok(ReceivedFile {
-                        starts_at_byte: 0,
-                        body: SlowReader {
+                |_, _| {
+                    answer(
+                        0,
+                        SlowReader {
                             content: CONTENT,
                             bytes_per_read: 5,
                         },
-                    })
+                    )
                 },
                 |progress| progress.received_bytes < 5,
             )
@@ -932,12 +994,7 @@ mod tests {
             .save_checked(
                 expected(CONTENT_SHA256, CONTENT.len() as u64),
                 TEST_LOCK_WAIT,
-                |_| {
-                    Ok(ReceivedFile {
-                        starts_at_byte: 0,
-                        body: CutReader(false),
-                    })
-                },
+                |_, _| answer(0, CutReader(false)),
                 |_| true,
             )
             .unwrap_err();
@@ -1052,12 +1109,7 @@ mod tests {
             .save_checked(
                 expected(CONTENT_SHA256, size),
                 TEST_LOCK_WAIT,
-                |_| {
-                    Ok(ReceivedFile {
-                        starts_at_byte: 0,
-                        body: first_source,
-                    })
-                },
+                |_, _| answer(0, first_source),
                 |_| true,
             )
             .unwrap()
@@ -1230,6 +1282,32 @@ mod tests {
             ranges[1].is_some(),
             "the second download asked for the rest"
         );
+    }
+
+    #[test]
+    fn a_download_stopped_while_the_server_is_slow_lets_go_of_the_model_at_once() {
+        // A server that takes the connection and never answers (a slow
+        // hotspot: the bar stays at 0 %).
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/model.bin", listener.local_addr().unwrap());
+        let folder = tempfile::tempdir().unwrap();
+        let store = SpeechModelStore::new(folder.path());
+
+        // The user clicks Stop after a moment.
+        let started_at = Instant::now();
+        let stopped = download_from_server(&store, &url, CONTENT, |_| {
+            started_at.elapsed() < Duration::from_millis(300)
+        })
+        .unwrap();
+        assert_eq!(stopped, None);
+        assert!(
+            started_at.elapsed() < CONNECTION_TIMEOUT / 3,
+            "the stopped download waited {:?} for the server",
+            started_at.elapsed()
+        );
+        // Then Start again: the model is free.
+        assert!(store.lock_download_of("model.bin", Duration::ZERO).is_ok());
+        drop(listener);
     }
 
     #[test]

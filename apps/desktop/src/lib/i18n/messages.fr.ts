@@ -590,7 +590,7 @@ export const frenchMessages: Messages = {
   "error.subtitlesNotSaved": "{name} n'a pas pu être écrit. Vérifiez que le dossier est accessible en écriture.",
   "error.speechModelMissing": "Le modèle de reconnaissance de la parole n'est pas encore sur cet ordinateur.",
   "error.speechModelNotDownloaded": "Le modèle de reconnaissance de la parole n'a pas pu être téléchargé. Vérifiez la connexion à Internet, puis réessayez.",
-  "error.speechModelBeingDownloaded": "Ce modèle de reconnaissance de la parole est déjà en cours de téléchargement, pour Claude ou par un autre programme Kadr. Réessayez une fois ce téléchargement terminé.",
+  "error.speechModelBeingDownloaded": "Ce modèle de reconnaissance de la parole est déjà en cours de téléchargement, pour Claude ou par un autre programme Kadr, ou un téléchargement arrêté à l'instant ne l'a pas encore libéré. Réessayez dans un instant, ou une fois ce téléchargement terminé.",
   "error.transcriptionFailed": "La parole n'a pas pu être reconnue. Rien n'a été modifié.",
   "error.timelineChangedWhileTranscribing": "La timeline a changé pendant la reconnaissance de la parole : les sous-titres tomberaient au mauvais moment. Rien n'a été ajouté, relancez.",
   "error.editRefused": "Cette modification n'est pas possible ici.",

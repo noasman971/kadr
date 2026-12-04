@@ -188,11 +188,15 @@ downloading a model once, after the user agreed.
 - One download of a model at a time writes its `.part` file: it holds a lock on
   `<file>.lock` (released by the system if Kadr is killed; the file stays). The app
   may download a model for its dialog and for Claude, and `kadr-mcp` in another
-  process: a download that finds the lock taken waits five seconds (a stopped one
-  lets go once its next piece arrives), then fails with "already being
-  downloaded" (`speechModelBeingDownloaded` in the app). `.part` files of earlier
-  builds (`<file>.<process>-<counter>.part`, one per download) are deleted once
-  nothing wrote to them for ten minutes.
+  process: a download that finds the lock taken waits five seconds, then fails
+  with "already being downloaded" (`speechModelBeingDownloaded` in the app). A
+  stopped download lets go at once while it waits for the server's answer (the
+  request runs on a thread of its own, asked every 0.1 s whether it is still
+  wanted; connecting may take 30 s, the answer 60 s more), and once its next piece
+  arrives while it receives the file: *Stop* then *Download and start* again works
+  on a slow connection. `.part` files of earlier builds
+  (`<file>.<process>-<counter>.part`, one per download) are deleted once nothing
+  wrote to them for ten minutes.
 - Models are kept in:
   - `%LOCALAPPDATA%\Kadr\speech-models` on Windows;
   - `~/Library/Application Support/Kadr/speech-models` on macOS;

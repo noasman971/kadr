@@ -665,7 +665,10 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   another model). Two downloads of the same model, in the app for its dialog and
   for Claude, or in the app and `kadr-mcp`, never write it together: the second
   waits a few seconds, then says the model is already being downloaded (in the
-  app, a message of its own rather than "check the internet connection").
+  app, a message of its own rather than "check the internet connection"). A
+  download stopped while the server is slow to answer lets go of the model at
+  once, so *Stop* then *Download and start* again on a slow connection starts the
+  download again rather than failing.
 - Claude's `transcribe_speech`: its description named only some of the changes
   that make a transcription add no cue (moving, cutting, adding or removing clips
   with sound, and `open_project`). Claude could trim a clip or change its speed
