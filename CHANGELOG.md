@@ -654,6 +654,14 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   together: the second waits a few seconds, then says the model is already being
   downloaded (in the app, a message of its own rather than "check the internet
   connection").
+- Claude's `transcribe_speech`: its description named only some of the changes
+  that make a transcription add no cue (moving, cutting, adding or removing clips
+  with sound, and `open_project`). Claude could trim a clip or change its speed
+  meanwhile, or call `create_project`, and lose minutes of transcription. It now
+  names them all, as the check compares them: clips with sound moved, cut,
+  trimmed, added, removed or given another speed, a track holding some muted or
+  unmuted (also by the user in the app), undo and redo of such changes, and
+  `open_project` or `create_project`. The failure names trims, speeds and mutes too.
 
 ### Security
 

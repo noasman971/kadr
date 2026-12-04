@@ -40,8 +40,9 @@ pub enum ErrorCode {
     SpeechModelBeingDownloaded,
     /// The speech could not be recognised.
     TranscriptionFailed,
-    /// Clips with sound were moved, cut, added or removed while the speech was
-    /// being recognised: the cues found would be at the wrong times.
+    /// Clips with sound were moved, cut, trimmed, added, removed or given
+    /// another speed, or a track holding some was muted or unmuted, while the
+    /// speech was being recognised: the cues found would be at the wrong times.
     TimelineChangedWhileTranscribing,
     /// The engine refused an edit (overlap, out of range…).
     EditRefused,

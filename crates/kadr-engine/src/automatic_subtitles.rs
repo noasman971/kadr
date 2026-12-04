@@ -175,8 +175,8 @@ struct HeardClip {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error(
     "the timeline changed while the speech was being transcribed (clips with sound were moved, \
-     cut, added or removed), so the cues would be at the wrong times; nothing was added, \
-     transcribe again"
+     cut, trimmed, added, removed or given another speed, or a track holding some was muted or \
+     unmuted), so the cues would be at the wrong times; nothing was added, transcribe again"
 )]
 pub struct TimelineChangedWhileTranscribing;
 

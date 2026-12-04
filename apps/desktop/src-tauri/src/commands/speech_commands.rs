@@ -66,9 +66,10 @@ pub async fn transcribe_speech(
 /// Adds the cues a transcription found (one undo step), on a new subtitle
 /// track or replacing those of a track over the transcribed range. Refused,
 /// changing nothing, when another project is open now (`projectChanged`), or
-/// when clips with sound were moved, cut, added or removed since the
-/// transcription started (by Claude, say): the cues would be at the wrong
-/// times.
+/// when the sound heard moved since the transcription started (clips with
+/// sound moved, cut, trimmed, added, removed or given another speed, or a
+/// track holding some muted or unmuted, by Claude, say): the cues would be at
+/// the wrong times.
 #[tauri::command]
 pub async fn add_transcribed_subtitles(
     state: State<'_, AppState>,

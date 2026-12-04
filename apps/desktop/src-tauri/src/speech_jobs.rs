@@ -216,7 +216,9 @@ pub fn add_transcribed_subtitles_to(
 /// # Errors
 ///
 /// [`ErrorCode::TimelineChangedWhileTranscribing`] when clips with sound were
-/// moved, cut, added or removed since: the cues would be at the wrong times.
+/// moved, cut, trimmed, added, removed or given another speed since, or a
+/// track holding some was muted or unmuted ([`SoundLayout`]): the cues would be
+/// at the wrong times.
 pub fn check_sound_layout(project: &Project, sound_layout: &str) -> CommandResult<()> {
     if SoundLayout::of(project).fingerprint() == sound_layout {
         Ok(())

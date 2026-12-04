@@ -443,7 +443,8 @@ Decision record 0057. *Automatic subtitles…* in the Text tab opens
   speech was found. The first cue is selected.
 - **The timeline changed meanwhile:** the transcript carries the fingerprint of the
   copy's `SoundLayout` (`soundLayout`), sent back with the cues. If clips with
-  sound were moved, cut, added or removed since (by Claude, say), the command
+  sound were moved, cut, trimmed, added, removed or given another speed since, or
+  a track holding some was muted or unmuted (by Claude, say), the command
   answers `timelineChangedWhileTranscribing` and the dialog asks to start again.
   It checks the transcript's `openingIdentity` first (`add_transcribed_subtitles_to`):
   another opening, even of the same file with the same sound, is refused with

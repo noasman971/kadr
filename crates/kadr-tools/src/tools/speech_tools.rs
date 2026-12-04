@@ -76,8 +76,15 @@ get_transcription_status with it every 10 s or so; a minute of speech takes abou
 15 s (balanced) or 45 s (accurate). When it ends, the cues are added to the project in one undo \
 step: on a new subtitle track (default), or replacing the cues of track_id over the range. Then \
 check them with list_subtitles, fix words with edit_subtitles and the look with \
-set_subtitle_style. Until it ends, do not move, cut, add or remove clips with sound, and do not \
-open another project (open_project, or the same one again): no cue would be added.
+set_subtitle_style.
+
+Until it ends, leave the sound where it is, or no cue is added and the task fails. Do not move, \
+cut, trim, add or remove a clip with sound (a sound file, or a video with sound) on a track that \
+is not muted, nor change its speed: move_clip, split_clip, trim_clip, set_clip_speed, add_clip, \
+remove_clip, remove_track, remove_silences, and undo or redo of such changes. The user's changes \
+in the app count too, and so does muting or unmuting a track that holds such clips. Do not open \
+or create a project either (open_project, even of the same file, or create_project). Volumes, \
+pictures, effects, titles and subtitles may change meanwhile.
 
 Give language when it is known (\"fr\", \"en\"…): it is surer than detecting it.
 
