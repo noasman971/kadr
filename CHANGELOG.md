@@ -662,6 +662,15 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   trimmed, added, removed or given another speed, a track holding some muted or
   unmuted (also by the user in the app), undo and redo of such changes, and
   `open_project` or `create_project`. The failure names trims, speeds and mutes too.
+- Desktop app, the *Undo* of the notices announcing the user's own edits ("Clips
+  deleted", "Silences shortened", the project format set by the first video,
+  "Transition put at N cut(s)", subtitles imported or made from the speech): it
+  undid whatever step was last when it was clicked, in whatever project was shown.
+  Within the notice's 8 s, a change Claude made meanwhile was undone instead and
+  the edit stayed, and after Claude opened another project, that project's last
+  step was undone. The button now undoes that edit only, and disappears once
+  another step is on top or another project is open, like the Undo of Claude's
+  notices.
 
 ### Security
 

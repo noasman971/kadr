@@ -693,6 +693,10 @@ the user's view in [ux.md](ux.md#claude-in-the-app-phase-7).
   when a step came on top meanwhile, so it never undoes the person's own edit. The
   notices of a stabilisation or a blur added when its analysis ends offer the same
   Undo, as other steps may come on top, or another project open, within their 8 s.
+  So does every notice announcing the person's own edit (clips deleted, silences
+  removed, format adopted, transitions put at cuts, subtitles imported or
+  transcribed), with the view its answer brought (`EditResponse.view`), never the
+  view shown when it is clicked: Claude's change may come on top meanwhile.
 - Locks are always taken toolbox first, then project.
 
 ![Claude split a clip through kadr-mcp: the notice with Undo, the two parts outlined](screenshots/desktop-claude-changed.jpg)

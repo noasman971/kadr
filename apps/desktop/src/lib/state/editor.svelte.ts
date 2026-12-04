@@ -14,12 +14,13 @@ import type {
   ImportFailure,
   ProjectFormatChoice,
   ProjectView,
+  TickRange,
   TitleStyle,
   TranscribedSubtitles,
 } from "../api/types";
 import { namesOfBlurs } from "../blur/unsureMoments";
-import { quoted, t, undoStepDisplayName } from "../i18n/i18n.svelte";
-import { snapToFrame, type FrameRate } from "../time/ticks";
+import { quoted, t, translations, undoStepDisplayName } from "../i18n/i18n.svelte";
+import { snapToFrame, ticksToSeconds, type FrameRate } from "../time/ticks";
 import { describeError } from "./errors";
 import { type ToastAction, toasts } from "./toasts.svelte";
 
@@ -129,7 +130,60 @@ class EditorState {
    * open when it arrives, it is refused.
    */
   async edit(request: EditRequest, openingIdentity: number | null = this.shownOpeningIdentity()): Promise<number[]> {
-    return this.applyChange(() => backend.applyEdit(request, openingIdentity));
+    const response = await this.applyChange(() => backend.applyEdit(request, openingIdentity));
+    return response?.outcome.createdClipIds ?? [];
+  }
+
+  /**
+   * Removes clips and leaves their gaps (Delete), as one undo step. Once they
+   * are gone, a notice offers to undo that step only (`undoActionFor`).
+   */
+  async deleteClips(clipIds: number[]): Promise<void> {
+    if (clipIds.length === 0) {
+      return;
+    }
+    const openingIdentity = this.shownOpeningIdentity();
+    const response = await this.applyChange(() => backend.applyEdit({ type: "removeClips", clipIds }, openingIdentity));
+    if (!response) {
+      return;
+    }
+    const remainingClipIds = new Set(response.view.tracks.flatMap((track) => track.clips.map((clip) => clip.id)));
+    if (clipIds.every((clipId) => !remainingClipIds.has(clipId))) {
+      toasts.show({
+        tone: "info",
+        message: t("toast.clipsDeleted", { count: clipIds.length }),
+        action: this.undoActionFor(response.view),
+      });
+    }
+  }
+
+  /**
+   * Cuts the silences found out of clip `clipId` (one undo step), in the
+   * project of `openingIdentity` (the dialog's: Claude may open another one
+   * meanwhile). Returns whether they were cut; a notice then offers to undo
+   * that step only (`undoActionFor`).
+   */
+  async removeSilences(
+    clipId: number,
+    cuts: TickRange[],
+    removedTicks: number,
+    openingIdentity: number | null,
+  ): Promise<boolean> {
+    const response = await this.applyChange(() =>
+      backend.applyEdit({ type: "removeSilences", clipId, cuts }, openingIdentity),
+    );
+    if (!response) {
+      return false;
+    }
+    toasts.show({
+      tone: "success",
+      message: t("toast.silencesRemoved", {
+        count: cuts.length,
+        seconds: translations.formatNumber(ticksToSeconds(removedTicks), 1),
+      }),
+      action: this.undoActionFor(response.view),
+    });
+    return true;
   }
 
   /**
@@ -164,8 +218,8 @@ class EditorState {
    * nothing. The first cue is selected.
    */
   async importSubtitleFile(filePath: string): Promise<void> {
-    const createdClipIds = await this.applyChange(() => backend.importSubtitleFile(filePath));
-    if (createdClipIds.length > 0) {
+    const createdClipIds = (await this.applyChange(() => backend.importSubtitleFile(filePath)))?.outcome.createdClipIds;
+    if (createdClipIds && createdClipIds.length > 0) {
       this.selectedClipIds = createdClipIds;
     }
   }
@@ -214,17 +268,21 @@ class EditorState {
     }
   }
 
-  /** Sends a change once the ones before it are answered, and shows its result. */
-  private applyChange(send: () => Promise<EditResponse>): Promise<number[]> {
+  /**
+   * Sends a change once the ones before it are answered, and shows its result.
+   * Returns the answer, whose view has the change's step on top, or null when
+   * the change was refused (explained to the user).
+   */
+  private applyChange(send: () => Promise<EditResponse>): Promise<EditResponse | null> {
     return this.inOrder(async () => {
       try {
         const response = await send();
         this.acceptView(response.view);
         this.announceNotices(response.outcome.notices, response.view);
-        return response.outcome.createdClipIds;
+        return response;
       } catch (error) {
         this.showError(error);
-        return [];
+        return null;
       }
     });
   }
@@ -259,11 +317,12 @@ class EditorState {
   }
 
   /**
-   * The Undo of a notice announcing the step on top of `shown` (Claude's change,
-   * a stabilisation or a blur added when its analysis ended): it undoes that
-   * step only, in its project, and hides once another step is on top or
-   * another project is shown. A plain `undo` would undo whatever step is last
-   * when it is clicked, in whatever project is shown then.
+   * The Undo of a notice announcing the step on top of `shown` (an edit's
+   * answer, Claude's change, a stabilisation or a blur added when its analysis
+   * ended): it undoes that step only, in its project, and hides once another
+   * step is on top or another project is shown. A plain `undo` would undo
+   * whatever step is last when it is clicked, in whatever project is shown
+   * then: every notice offering Undo uses this one.
    */
   undoActionFor(shown: ProjectView): ToastAction {
     return {
@@ -344,7 +403,10 @@ class EditorState {
     toasts.show({ tone: "error", message: described.message, details: described.details });
   }
 
-  /** Tells the user what an edit's answer notes; `view` is that answer's project. */
+  /**
+   * Tells the user what an edit's answer notes; `view` is that answer's
+   * project, with the edit's step on top, which an Undo offered undoes only.
+   */
   private announceNotices(notices: EditNotice[], view: ProjectView): void {
     for (const notice of notices) {
       if (notice.type === "formatAdopted") {
@@ -355,7 +417,7 @@ class EditorState {
             height: notice.height,
             name: quoted(notice.mediaName),
           }),
-          action: { label: t("toast.undo"), run: () => void this.undo() },
+          action: this.undoActionFor(view),
         });
       } else if (notice.type === "transitionsApplied") {
         toasts.show({
@@ -373,7 +435,7 @@ class EditorState {
             notice.heldFrameCutCount > 0
               ? t("toast.transitionsHeldFrames", { count: notice.heldFrameCutCount })
               : undefined,
-          action: { label: t("toast.undo"), run: () => void this.undo() },
+          action: this.undoActionFor(view),
         });
       } else if (notice.type === "blurFramesNeverAnalysedShown") {
         // Named as the *Blur* section shows them, and pointed to the red
@@ -393,7 +455,7 @@ class EditorState {
           tone: "success",
           message: t("toast.subtitlesImported", { count: notice.cueCount }),
           details: notice.warnings.length > 0 ? notice.warnings.join("\n") : undefined,
-          action: { label: t("toast.undo"), run: () => void this.undo() },
+          action: this.undoActionFor(view),
         });
       } else if (notice.type === "subtitlesTranscribed") {
         toasts.show(
@@ -402,7 +464,7 @@ class EditorState {
             : {
                 tone: "success",
                 message: t("toast.subtitlesTranscribed", { count: notice.cueCount }),
-                action: { label: t("toast.undo"), run: () => void this.undo() },
+                action: this.undoActionFor(view),
               },
         );
       }

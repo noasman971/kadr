@@ -501,6 +501,10 @@ action), never stacking more than three:
   of how to correct it;
 - errors that are not tied to a dialog (an unreadable imported file).
 
+The **Undo** of a notification undoes the step it announces only, in its project: it
+disappears once another step comes on top (Claude's change, say) or another project
+is open, so it never undoes something else.
+
 ## Keyboard shortcuts
 
 The full list is also in the app (`?`). Shortcuts do not fire while typing in a field.

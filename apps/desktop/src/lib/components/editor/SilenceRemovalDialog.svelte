@@ -19,7 +19,6 @@
   } from "../../silences/silencePlan";
   import { describeError, isSupersededError } from "../../state/errors";
   import { editor } from "../../state/editor.svelte";
-  import { toasts } from "../../state/toasts.svelte";
   import { formatShortDuration, ticksToSeconds } from "../../time/ticks";
   import Button from "../../ui/Button.svelte";
   import Dialog from "../../ui/Dialog.svelte";
@@ -115,18 +114,10 @@
     if (!plan || !cuts || !currentClip) {
       return;
     }
-    const { removedTicks } = plan;
-    const lengthBefore = currentClip.durationTicks;
     isRemoving = true;
-    await editor.edit({ type: "removeSilences", clipId, cuts }, openingIdentity);
+    const isRemoved = await editor.removeSilences(clipId, cuts, plan.removedTicks, openingIdentity);
     isRemoving = false;
-    const lengthAfter = currentClip?.durationTicks ?? lengthBefore;
-    if (lengthAfter < lengthBefore) {
-      toasts.show({
-        tone: "success",
-        message: t("toast.silencesRemoved", { count: cuts.length, seconds: seconds(removedTicks) }),
-        action: { label: t("toast.undo"), run: () => void editor.undo() },
-      });
+    if (isRemoved) {
       onClose();
     }
   }

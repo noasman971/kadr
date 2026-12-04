@@ -1,11 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { EditRequest, EditResponse, ProjectView } from "../api/types";
+import type { EditNotice, EditRequest, EditResponse, ProjectView, TranscribedSubtitles } from "../api/types";
 
 const backend = vi.hoisted(() => ({
   applyEdit: vi.fn<(request: EditRequest, openingIdentity: number | null) => Promise<EditResponse>>(),
   chooseClipLutFile:
     vi.fn<(clipId: number, filePath: string, openingIdentity: number | null) => Promise<EditResponse>>(),
+  importSubtitleFile: vi.fn<(filePath: string) => Promise<EditResponse>>(),
+  addTranscribedSubtitles: vi.fn<(subtitles: TranscribedSubtitles) => Promise<EditResponse>>(),
   undo: vi.fn<(openingIdentity: number | null, revision: number | null) => Promise<ProjectView>>(),
   redo: vi.fn<(openingIdentity: number | null) => Promise<ProjectView>>(),
 }));
@@ -13,6 +15,8 @@ const toasts = vi.hoisted(() => ({ show: vi.fn() }));
 
 vi.mock("../api/backend", () => ({ backend }));
 vi.mock("./toasts.svelte", () => ({ toasts }));
+
+import type { ToastAction } from "./toasts.svelte";
 
 const { editor } = await import("./editor.svelte");
 const { translations } = await import("../i18n/i18n.svelte");
@@ -244,5 +248,124 @@ describe("editor changes", () => {
     expect(toasts.show).toHaveBeenCalledWith(expect.objectContaining({ tone: "error" }));
     expect(editor.view?.openingIdentity).toBe(2);
     expect(editor.view?.revision).toBe(1);
+  });
+});
+
+describe("the Undo of a notice announcing the user's own step", () => {
+  /** `view` with clip 7 on its only track. */
+  function withClip7(view: ProjectView): ProjectView {
+    view.tracks = [{ id: 1, clips: [{ id: 7, name: "interview.mp4" }] }] as unknown as ProjectView["tracks"];
+    return view;
+  }
+
+  /** The Undo of the last notice shown. */
+  function lastNoticeUndo(): ToastAction | undefined {
+    return toasts.show.mock.calls.at(-1)?.[0].action;
+  }
+
+  /**
+   * Checks that `action` undoes only the step on top at revision 2 of the
+   * opening shown: it hides once another step is on top or another project is
+   * shown, and a click already on its way names that step to the back end, which
+   * then refuses to undo the other one.
+   */
+  async function expectToUndoOnlyTheStepAtRevision2(action: ToastAction | undefined): Promise<void> {
+    expect(action?.isAvailable?.()).toBe(true);
+
+    // Claude changes the project within the notice's 8 s.
+    editor.acceptView(withClip7(viewAt(3, "Claude: Split clip 7")));
+    expect(action?.isAvailable?.()).toBe(false);
+    backend.undo.mockRejectedValueOnce({ code: "undoStepNotLast", details: "revision 2, now 3", fileName: null });
+    action?.run();
+    await settle();
+    expect(backend.undo).toHaveBeenCalledWith(OPENING, 2);
+
+    // Claude opens another project, whose step on top has the same revision.
+    editor.showProject(viewAt(2, "Claude: Add text", OPENING + 1));
+    expect(action?.isAvailable?.()).toBe(false);
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    editor.showProject(withClip7(viewAt(1)));
+  });
+
+  it("'Clips deleted' undoes the deletion only", async () => {
+    backend.applyEdit.mockResolvedValueOnce(answer(viewAt(2, "removeClips")));
+
+    await editor.deleteClips([7]);
+
+    expect(backend.applyEdit).toHaveBeenCalledWith({ type: "removeClips", clipIds: [7] }, OPENING);
+    await expectToUndoOnlyTheStepAtRevision2(lastNoticeUndo());
+  });
+
+  it("'Silences shortened' undoes the silence removal only", async () => {
+    backend.applyEdit.mockResolvedValueOnce(answer(withClip7(viewAt(2, "removeSilences"))));
+    const cuts = [{ startTicks: 30_000, endTicks: 60_000 }];
+
+    expect(await editor.removeSilences(7, cuts, 30_000, OPENING)).toBe(true);
+
+    expect(backend.applyEdit).toHaveBeenCalledWith({ type: "removeSilences", clipId: 7, cuts }, OPENING);
+    await expectToUndoOnlyTheStepAtRevision2(lastNoticeUndo());
+  });
+
+  it("offers no Undo when the deletion or the silence removal was refused", async () => {
+    const refused = { code: "editRefused", details: "clip 7 does not exist", fileName: null };
+    backend.applyEdit.mockRejectedValueOnce(refused).mockRejectedValueOnce(refused);
+
+    await editor.deleteClips([7]);
+    expect(await editor.removeSilences(7, [{ startTicks: 0, endTicks: 30_000 }], 30_000, OPENING)).toBe(false);
+
+    expect(toasts.show).toHaveBeenCalledTimes(2);
+    expect(toasts.show).not.toHaveBeenCalledWith(expect.objectContaining({ action: expect.anything() }));
+  });
+
+  /** Each notice an edit's answer brings with Undo, and how the edit is sent, answered `response`. */
+  const NOTICES_WITH_UNDO: Array<{ notice: EditNotice; send: (response: EditResponse) => Promise<unknown> }> = [
+    {
+      notice: { type: "formatAdopted", mediaName: "interview.mp4", width: 1080, height: 1920 },
+      send: (response) => {
+        backend.applyEdit.mockResolvedValueOnce(response);
+        return editor.edit({ type: "addMediaAtEnd", mediaId: 1 });
+      },
+    },
+    {
+      notice: { type: "transitionsApplied", cutCount: 3, heldFrameCutCount: 0 },
+      send: (response) => {
+        backend.applyEdit.mockResolvedValueOnce(response);
+        return editor.edit({
+          type: "applyTransitionToCuts",
+          source: { type: "edge", clipId: 7, edge: "end" },
+          scope: { type: "wholeTimeline" },
+        });
+      },
+    },
+    {
+      notice: { type: "subtitlesImported", cueCount: 12, warnings: [] },
+      send: (response) => {
+        backend.importSubtitleFile.mockResolvedValueOnce(response);
+        return editor.importSubtitleFile("C:/Talk.srt");
+      },
+    },
+    {
+      notice: { type: "subtitlesTranscribed", cueCount: 12, language: "en" },
+      send: (response) => {
+        backend.addTranscribedSubtitles.mockResolvedValueOnce(response);
+        return editor.addTranscribedSubtitles({
+          cues: [],
+          language: "en",
+          range: { startTicks: 0, endTicks: 300_000 },
+          trackId: null,
+          soundLayout: "",
+          openingIdentity: OPENING,
+        });
+      },
+    },
+  ];
+
+  it.each(NOTICES_WITH_UNDO)("$notice.type undoes its edit only", async ({ notice, send }) => {
+    await send({ view: withClip7(viewAt(2, "someStep")), outcome: { createdClipIds: [], notices: [notice] } });
+
+    await expectToUndoOnlyTheStepAtRevision2(lastNoticeUndo());
   });
 });
