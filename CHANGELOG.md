@@ -327,7 +327,8 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   - cleans sound descriptions and orders the cues;
   - adds them on a new track, or in place of a track's cues, as one undo step;
   - `SoundLayout`: cues are added only if the clips heard have not been moved, cut,
-    added or removed while the speech was transcribed (otherwise they would be at
+    trimmed, added, removed or given another speed, and no track holding them was
+    muted or unmuted, while the speech was transcribed (otherwise they would be at
     the wrong times); the user or Claude is asked to transcribe again.
 
   `TimelineSoundMixer::mix_range_at_sample_rate` mixes at any rate;
