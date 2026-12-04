@@ -6,7 +6,9 @@
 // Test helpers panic with the error on failure, which is how a test should fail.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use image::{Rgba, RgbaImage};
 use kadr_core::color::Color;
@@ -35,6 +37,26 @@ use kadr_media::{
 
 const WIDTH: u32 = 320;
 const HEIGHT: u32 = 240;
+
+/// Makes the tests of this file render one at a time: the calling test waits for
+/// its turn, and keeps it until its thread ends.
+///
+/// Software GPUs (WARP on Windows, lavapipe on Linux) crash now and then when
+/// several tests render at once: `effects_export.rs` crashed CI's Linux with a
+/// segmentation fault. Same helper as in `proxies.rs` and `gpu_matches_cpu.rs`.
+fn wait_for_a_turn_on_the_gpu() {
+    static TURN: Mutex<()> = Mutex::new(());
+    thread_local! {
+        static HELD_TURN: RefCell<Option<MutexGuard<'static, ()>>> = const { RefCell::new(None) };
+    }
+    HELD_TURN.with(|held_turn| {
+        let mut held_turn = held_turn.borrow_mut();
+        if held_turn.is_none() {
+            // A test that failed while holding the turn must not fail the others.
+            *held_turn = Some(TURN.lock().unwrap_or_else(PoisonError::into_inner));
+        }
+    });
+}
 
 fn small_settings() -> ProjectSettings {
     ProjectSettings {
@@ -125,6 +147,7 @@ fn export(
     directory: &Path,
     renderer_preference: RendererPreference,
 ) -> (PathBuf, ExportReport) {
+    wait_for_a_turn_on_the_gpu();
     let output_path = directory.join(format!("export-{renderer_preference:?}.mp4"));
     let report = export_project(
         project,
@@ -549,6 +572,7 @@ fn the_preview_follows_a_lut_file_written_again() {
     let look = write_cube(directory.path(), "look.cube", INVERTING_CUBE);
     let project = project_with_effects(&red, 1, vec![color_lut(&look, 1.0)]);
     let canvas = small_settings().canvas_size;
+    wait_for_a_turn_on_the_gpu();
     let mut renderer = PreviewRenderer::new(RendererPreference::GpuIfAvailable).unwrap();
     let mut preview_chroma = || {
         let picture = renderer

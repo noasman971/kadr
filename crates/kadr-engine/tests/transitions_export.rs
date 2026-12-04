@@ -5,7 +5,9 @@
 // Test helpers panic with the error on failure, which is how a test should fail.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use image::{Rgba, RgbaImage};
 use kadr_core::commands::{
@@ -34,6 +36,26 @@ const BLUE: [u8; 3] = [0, 0, 255];
 const COLOUR_TOLERANCE: u8 = 40;
 
 /// A one-second video entirely of one colour.
+/// Makes the tests of this file render one at a time: the calling test waits for
+/// its turn, and keeps it until its thread ends.
+///
+/// Software GPUs (WARP on Windows, lavapipe on Linux) crash now and then when
+/// several tests render at once: `effects_export.rs` crashed CI's Linux with a
+/// segmentation fault. Same helper as in `proxies.rs` and `gpu_matches_cpu.rs`.
+fn wait_for_a_turn_on_the_gpu() {
+    static TURN: Mutex<()> = Mutex::new(());
+    thread_local! {
+        static HELD_TURN: RefCell<Option<MutexGuard<'static, ()>>> = const { RefCell::new(None) };
+    }
+    HELD_TURN.with(|held_turn| {
+        let mut held_turn = held_turn.borrow_mut();
+        if held_turn.is_none() {
+            // A test that failed while holding the turn must not fail the others.
+            *held_turn = Some(TURN.lock().unwrap_or_else(PoisonError::into_inner));
+        }
+    });
+}
+
 fn solid_colour_video(directory: &Path, name: &str, color: [u8; 3]) -> PathBuf {
     let path = directory.join(name);
     let backend = FfmpegBackend::new().unwrap();
@@ -152,6 +174,7 @@ impl EditedProject {
 }
 
 fn export(project: &Project, directory: &Path, renderer_preference: RendererPreference) -> PathBuf {
+    wait_for_a_turn_on_the_gpu();
     let output_path = directory.join(format!("export-{renderer_preference:?}.mp4"));
     export_project(
         project,
