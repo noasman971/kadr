@@ -58,11 +58,19 @@ impl std::fmt::Debug for TextRasterizer {
     }
 }
 
+/// Where Android keeps the fonts every app may use.
+#[cfg(target_os = "android")]
+const ANDROID_SYSTEM_FONT_FOLDER: &str = "/system/fonts";
+
 impl TextRasterizer {
     /// Loads the system fonts and the bundled Inter font.
     pub fn new() -> Self {
         let mut font_system = FontSystem::new();
         let font_database = font_system.db_mut();
+        // fontdb looks for no system fonts on Android: read the system's folder,
+        // or every family would be drawn in Inter.
+        #[cfg(target_os = "android")]
+        font_database.load_fonts_dir(ANDROID_SYSTEM_FONT_FOLDER);
         font_database.load_font_data(BUNDLED_FONT_DATA.to_vec());
         // Generic "sans-serif" requests also get Inter.
         font_database.set_sans_serif_family(BUNDLED_FONT_FILE_FAMILY);

@@ -10,6 +10,8 @@
 //!   interfaces drawing on top of the preview;
 //! - [`export_presets`]: the export sizes, and a project scaled to another size;
 //! - [`quick_assembly`]: build a simple project from a list of files;
+//! - [`platform_media`]: the media backend this build was made with (FFmpeg on
+//!   desktop, MediaCodec on Android);
 //! - [`region_tracking`]: follow a selected region through a clip, forwards and
 //!   backwards, to fill a tracked blur (the face blur);
 //! - [`stabilization`]: measure a clip's camera path, and the correction that
@@ -27,19 +29,25 @@
 //!   one undoable change;
 //! - [`subtitle_files`]: `.srt` files read into a subtitle track, and subtitle
 //!   tracks written back;
-//! - [`automatic_subtitles`]: subtitles made from the speech in the timeline's
-//!   sound, on the computer (whisper.cpp, the model downloaded on demand).
+//! - `automatic_subtitles` (feature `speech`, on by default): subtitles made
+//!   from the speech in the timeline's sound, on the computer (whisper.cpp, the
+//!   model downloaded on demand).
 //!
 //! ## Rules for this crate
 //!
 //! - No user interface code and no dependency on Tauri: the engine is shared
 //!   between desktop and mobile.
 //! - Media access goes through a [`kadr_media::MediaBackend`], never directly
-//!   through FFmpeg, so the Android backend can replace it.
+//!   through FFmpeg, so the Android backend can replace it. The backend is chosen
+//!   by Cargo features: `ffmpeg` (on by default) for desktop; Android builds use
+//!   `--no-default-features`.
+//! - Speech recognition (whisper.cpp, built with CMake) is the `speech` feature,
+//!   on by default: Android builds leave it out for now (decision record 0043).
 //! - Long tasks report progress and can be cancelled from another thread.
 //!
 //! See `docs/architecture.md`.
 
+#[cfg(feature = "speech")]
 pub mod automatic_subtitles;
 pub mod clip_geometry;
 pub mod color_grading;
@@ -48,6 +56,7 @@ pub mod export_presets;
 mod frame_reading;
 pub mod media_overview;
 pub mod picture_scaling;
+pub mod platform_media;
 pub mod preview;
 pub mod project_files;
 pub mod proxies;
@@ -63,11 +72,13 @@ pub mod timeline_sound;
 pub use export::{
     ExportCancellation, ExportError, ExportProgress, ExportReport, ExportRequest, export_project,
 };
+#[cfg(feature = "ffmpeg")]
+pub use kadr_media::FfmpegBackend;
 pub use kadr_media::{
-    EncodingSpeed, FfmpegBackend, MediaBackend, MediaError, VideoEncoderPreference,
-    VideoStreamDetails,
+    EncodingSpeed, MediaBackend, MediaError, VideoEncoderPreference, VideoStreamDetails,
 };
 pub use kadr_render::{RendererPreference, SourceCorrection};
+pub use platform_media::create_platform_media_backend;
 pub use region_tracking::{
     ClipFootage, FootageChange, FramesNeverAnalysedByBlur, RegionTrackingError,
     RegionTrackingReport, RegionTrackingRequest, TrackedBlurFrameCounts, TrackingCancellation,

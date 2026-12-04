@@ -13,7 +13,8 @@ dunce.workspace = true
 # JPEG encoding of the pictures returned to Claude.
 image = { workspace = true, features = ["jpeg"] }
 kadr-core.workspace = true
-kadr-engine.workspace = true
+# Claude's automatic subtitles tools need speech recognition (decision 0043).
+kadr-engine = { workspace = true, features = ["speech"] }
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true

@@ -516,6 +516,9 @@ fn a_project_survives_saving_and_loading() {
     let reloaded_project = load_project_from_json(&json_text).unwrap();
 
     assert_eq!(&reloaded_project, session.project());
+    // insta reads the snapshot from the source folder, which a phone running the
+    // test program does not have: the file's text is checked on desktop only.
+    #[cfg(not(target_os = "android"))]
     insta::assert_snapshot!("vertical_interview_project_file", json_text);
 }
 

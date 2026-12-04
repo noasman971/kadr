@@ -709,6 +709,74 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   but `kadr-mcp` and the app must be updated together (link protocol 2). Decision
   record 0071.
 
+### Added (phase 9a: Android build)
+
+- `kadr-engine`: the media backend is chosen with Cargo features. `ffmpeg` (desktop)
+  stays on by default; Android builds use `--no-default-features`, without FFmpeg.
+  Desktop builds are unchanged.
+- `kadr_engine::create_platform_media_backend()`: the media backend the build was made
+  with, so interfaces never name one.
+- `kadr-core`, `kadr-vision`, `kadr-render` and `kadr-engine` build for Android
+  phones (`aarch64-linux-android`, Android 9 / API 28 and later) with `cargo ndk`; a
+  CI job checks it (not a required check).
+- `kadr-engine`: speech recognition (the automatic subtitles, whisper.cpp) is the
+  `speech` feature, on by default. Android builds leave it out for now, since
+  whisper.cpp does not build for Android as is; `kadr-tools`, `kadr-cli` and the
+  desktop app ask for it by name. Desktop builds are unchanged.
+- CI's Linux "Build, lint, test and docs" job also lints, documents and unit-tests
+  the engine without its default features, as Android builds it.
+- `docs/android.md`: toolchain set-up, build commands, what works and what is left,
+  and what speech recognition on Android would need.
+- Decision records 0040 (media backend features), 0041 (minimum Android version) and
+  0043 (speech recognition as an engine feature).
+
+### Fixed (phase 9a: Android build)
+
+- `cargo doc` without FFmpeg failed on a link to `FfmpegBackend` in `kadr-media`.
+
+### Added (phase 9b: MediaCodec on Android)
+
+- `kadr-media`'s MediaCodec backend runs on Android and passes its device tests on
+  the Android 16 emulator: probing, every frame read back exactly in order and out of
+  order (B-frames included), sound at the exact length and at 2× with beeps in
+  place, H.264 and AAC export, NTSC frame rates, still pictures, and files written by
+  the desktop backend.
+- Phone videos are turned upright right after decoding on Android too (decision
+  record 0070), from the file's `rotation-degrees`.
+- `kadr_engine::create_platform_media_backend()` gives the MediaCodec backend in
+  Android builds with the `mediacodec` feature.
+- `scripts/run-android-tests.ps1` picks the device (`-Serial`), the crates
+  (`-Packages`) and test arguments (`-TestArguments`), and builds optimised test
+  programs for measurements (`-Release`). 1080p on the emulator: 106 frames per
+  second encoded, 153 decoded and converted.
+- CI's Android job builds, lints, documents and links the MediaCodec backend and its
+  device tests, and runs its arithmetic's tests on the host. It runs no emulator.
+- `docs/android.md`: running the tests on the emulator or a phone; decision record
+  0042: what the first runs taught.
+
+### Fixed (phase 9b: MediaCodec on Android)
+
+- MediaCodec export: every H.264 encoder was refused on Android 10 and later (Codec 2
+  names its input layout in `android._color-format`, not in `image-data`).
+- MediaCodec export: the sound played 43 ms late (the AAC encoder's unreported
+  2048-sample delay); the priming is now written as an MP4 edit list on Android 11
+  and later. Android 9 and 10's MP4 writer would stop the app on such samples
+  before zero: there the priming frames are left out instead, and a negative time
+  is refused with an error rather than reaching the writer.
+- MediaCodec decoding: a sound whose first samples an edit list moves before zero
+  (every FFmpeg-made AAC file) was silent when read from its start.
+- MediaCodec decoding: a range of a low-rate AAC sound (16 kHz from Android's
+  encoder, 8 kHz from FFmpeg's) lost up to 28 ms of its start to silence, since the
+  decoder drops the encoder's delay (128 ms there) again after a jump. Reading now
+  starts that much earlier.
+- MediaCodec probing: a video with B-frames measured 29.016 fps instead of 30, and a
+  MediaCodec export's duration was 64 ms too long.
+- Text layers on Android were all drawn in Inter: the system fonts were not loaded.
+- Device tests: the check of a desktop-made video (B-frames, FFmpeg's edit list)
+  passed as skipped when `scripts/run-android-tests.ps1` could not write the video.
+  The script now stops then (unless `-WithoutDesktopMadeVideo`), and sets
+  `KADR_REQUIRE_DESKTOP_MADE_VIDEO` so the test fails if the video is missing.
+
 ## [0.7.0] — Phase 6: desktop app
 
 ### Added (phase 6a: desktop app design)

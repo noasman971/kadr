@@ -137,6 +137,17 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
       - run: cargo doc --workspace --no-deps
+      # Android builds leave out the engine's default features: FFmpeg and speech
+      # recognition (decision records 0040 and 0043). The Android job only builds
+      # the library; here its tests and docs must build without them too, and its
+      # unit tests run (the answer of a build without media backend is tested only
+      # there). Once, on Linux: the features are the same on every system.
+      - name: Engine without its default features (as Android builds it)
+        if: runner.os == 'Linux'
+        run: |
+          cargo clippy -p kadr-engine --no-default-features --all-targets -- -D warnings
+          cargo test -p kadr-engine --no-default-features --lib
+          cargo doc -p kadr-engine -p kadr-media --no-deps --no-default-features
 
   desktop-front-end:
     name: Desktop front end (types, tests, build)
@@ -155,6 +166,53 @@ jobs:
       - run: npm run check
       - run: npm test
       - run: npm run build
+
+  # The engine crates must build for Android phones (see docs/android.md). This job is
+  # not a required check of `main` while the Android port is in progress; making it
+  # one is the owner's decision (CLAUDE.md, "main is protected").
+  # The test programs are built and linked here, not run: they run on a phone or the
+  # emulator with scripts/run-android-tests.ps1. An emulator in CI would take minutes
+  # to boot on each run and test Google's software codecs, not a phone's.
+  android:
+    name: Android build (aarch64-linux-android)
+    runs-on: ubuntu-latest
+    env:
+      # Oldest Android version Kadr supports: API 28, Android 9 (decision record 0041).
+      ANDROID_API_LEVEL: 28
+      # The crates the Android app will use, with the MediaCodec backend (decision
+      # record 0042). FFmpeg and speech recognition are left out.
+      ANDROID_CRATES: -p kadr-core -p kadr-vision -p kadr-render -p kadr-media -p kadr-engine
+      ANDROID_FEATURES: --no-default-features --features kadr-engine/mediacodec
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+          targets: aarch64-linux-android
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo install cargo-ndk --locked
+      # The runner image ships the Android NDK; cargo-ndk finds it through ANDROID_NDK_HOME.
+      - name: Use the runner's latest Android NDK
+        run: echo "ANDROID_NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
+      # The MediaCodec backend's arithmetic (picture layouts, resampling, time
+      # stretch, frame rates, rotations) also compiles on the development machine:
+      # its tests run here, without a phone.
+      - name: Test the MediaCodec arithmetic on the host
+        run: cargo test -p kadr-media --no-default-features --features mediacodec --lib
+      - name: Build for Android
+        run: cargo ndk --target arm64-v8a --platform "$ANDROID_API_LEVEL" build $ANDROID_CRATES $ANDROID_FEATURES --lib
+      - name: Lint for Android
+        run: cargo ndk --target arm64-v8a --platform "$ANDROID_API_LEVEL" clippy $ANDROID_CRATES $ANDROID_FEATURES --lib -- -D warnings
+      # kadr-media's device tests too (the engine's own tests use FFmpeg and stay on
+      # desktop).
+      - name: Lint the device tests for Android
+        run: cargo ndk --target arm64-v8a --platform "$ANDROID_API_LEVEL" clippy -p kadr-media --no-default-features --features mediacodec --all-targets -- -D warnings
+      # Linking the test programs checks that every system library the code needs
+      # exists on Android. The same programs as scripts/run-android-tests.ps1.
+      - name: Link the test programs for Android
+        run: cargo ndk --target arm64-v8a --platform "$ANDROID_API_LEVEL" test --no-run -p kadr-core -p kadr-vision -p kadr-render -p kadr-media --no-default-features --features kadr-media/mediacodec
+      - name: Document for Android
+        run: cargo ndk --target arm64-v8a --platform "$ANDROID_API_LEVEL" doc -p kadr-media -p kadr-engine $ANDROID_FEATURES --no-deps
 
   test-fixtures:
     name: Test video fixtures can be generated

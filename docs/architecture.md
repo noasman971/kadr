@@ -32,7 +32,8 @@ since phase 5); since phase 5, `kadr-mcp → kadr-tools → kadr-engine / kadr-c
 too (`kadr-mcp` also uses `kadr-engine` directly, for the FFmpeg backend the engine
 re-exports). Since phase 7, `kadr-mcp` and the desktop app both use `kadr-app-link`
 (`kadr-mcp` passes calls through it, the app answers them with its own `kadr-tools`
-toolbox). The others arrive with their phase.
+toolbox). Since phase 8, `kadr-engine → kadr-speech`, behind the engine's `speech`
+feature (decision 0043). The others arrive with their phase.
 
 ```mermaid
 flowchart TD
@@ -50,6 +51,7 @@ flowchart TD
     engine --> media[kadr-media]
     engine --> render[kadr-render]
     engine --> vision[kadr-vision]
+    engine -. speech feature .-> speech[kadr-speech]
     media --> core
     render --> core
 ```
@@ -63,6 +65,17 @@ audio buffers, so each one can be tested alone on synthetic data.
   depend on Tauri, on a UI library or on a Windows-only API.
 - Platform-specific media code (FFmpeg, MediaCodec) lives behind traits in `kadr-media`.
 - GPU code uses `wgpu`, which runs on Vulkan, DirectX 12, Metal and OpenGL ES.
+- The media backend is a Cargo feature: `kadr-engine`'s `ffmpeg` feature is on by
+  default for desktop, and Android builds turn it off and turn `mediacodec` on
+  ([decisions 0040](decisions/0040-media-backend-features.md) and
+  [0042](decisions/0042-mediacodec-through-the-ndk.md)). A CI job builds the engine
+  crates for Android, and `scripts/run-android-tests.ps1` runs their tests on a
+  phone or the emulator; see [android.md](android.md).
+- Speech recognition is a Cargo feature too: `kadr-engine`'s `speech` feature (on by
+  default) brings `kadr-speech` and whisper.cpp, which do not build for Android yet,
+  and the `automatic_subtitles` module
+  ([decision 0043](decisions/0043-speech-recognition-is-an-engine-feature.md)).
+  Crates that use automatic subtitles ask for it by name.
 
 ## How a frame travels (phase 2: CPU; phase 3: GPU)
 

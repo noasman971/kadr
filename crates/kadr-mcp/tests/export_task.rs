@@ -6,6 +6,8 @@
 
 mod support;
 
+use std::cell::RefCell;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use kadr_engine::{FfmpegBackend, MediaBackend};
@@ -14,6 +16,28 @@ use support::{TestServer, json_details, write_beeping_video};
 
 /// Longest wait for a test export.
 const EXPORT_TIMEOUT: Duration = Duration::from_secs(600);
+
+/// Makes the tests of this file that export run one at a time: the calling test
+/// waits for its turn, and keeps it until its thread ends (the export itself
+/// runs on the server's threads, while the test waits for it).
+///
+/// Software GPUs (WARP on Windows, lavapipe on Linux) crash now and then when
+/// several exports render at once: this file's two exports crashed CI's Linux
+/// with a segmentation fault. Same helper as in `kadr-engine`'s
+/// `effects_export.rs` and `kadr-render`'s `gpu_matches_cpu.rs`.
+fn wait_for_a_turn_on_the_gpu() {
+    static TURN: Mutex<()> = Mutex::new(());
+    thread_local! {
+        static HELD_TURN: RefCell<Option<MutexGuard<'static, ()>>> = const { RefCell::new(None) };
+    }
+    HELD_TURN.with(|held_turn| {
+        let mut held_turn = held_turn.borrow_mut();
+        if held_turn.is_none() {
+            // A test that failed while holding the turn must not fail the others.
+            *held_turn = Some(TURN.lock().unwrap_or_else(PoisonError::into_inner));
+        }
+    });
+}
 
 /// Polls get_export_status until the task is no longer running.
 async fn wait_for_export(server: &TestServer, task_id: &str) -> Value {
@@ -46,6 +70,7 @@ fn task_id_in(text: &str) -> String {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_export_runs_in_the_background_and_produces_the_video() {
+    wait_for_a_turn_on_the_gpu();
     let server = TestServer::start().await;
     let video = write_beeping_video(server.allowed_folder.path(), "source.mp4", 320, 240, 2);
     server
@@ -119,6 +144,7 @@ async fn exports_of_another_shape_are_refused_with_the_way_forward() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_cancelled_export_leaves_no_file() {
+    wait_for_a_turn_on_the_gpu();
     let server = TestServer::start().await;
     let video = write_beeping_video(server.allowed_folder.path(), "long.mp4", 320, 240, 10);
     server.create_project(json!({})).await;

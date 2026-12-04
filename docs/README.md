@@ -12,6 +12,7 @@
 | [tracking-and-blur.md](tracking-and-blur.md) | The region tracker behind the face blur, step by step: settings, accuracy, speed, limits |
 | [ux.md](ux.md) | The desktop app's screens and flows, shortcuts, states, languages, accessibility ([mockups](mockups/index.html)) |
 | [design-system.md](design-system.md) | Interface tokens (colours, spacing, type, motion) and components |
+| [android.md](android.md) | Building the engine for Android phones: toolchain, commands, testing on a phone or emulator, what works and what is left |
 | [desktop-app.md](desktop-app.md) | How the desktop app is built: back end, front end, preview, playback, adding an edit |
 | [mcp-server.md](mcp-server.md) | The MCP server: how Claude drives Kadr, the rules every tool follows, every tool, how it is tested |
 | [transitions-and-text-animations.md](transitions-and-text-animations.md) | Fade, slide and zoom transitions between clips, text animations (type-on…), how they are drawn |

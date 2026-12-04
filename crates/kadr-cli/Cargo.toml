@@ -16,7 +16,8 @@ path = "src/main.rs"
 clap.workspace = true
 ctrlc.workspace = true
 kadr-core.workspace = true
-kadr-engine.workspace = true
+# The `transcribe` command needs speech recognition (decision 0043).
+kadr-engine = { workspace = true, features = ["speech"] }
 kadr-media = { workspace = true, features = ["ffmpeg"] }
 serde_json.workspace = true
 

@@ -25,8 +25,10 @@ It is the source of truth for scope, phases and rules.
 - **Phases 4 (face blur by tracking), 5 (MCP server) and 6 (desktop app): done**,
   tagged `v0.5.0`, `v0.6.0` and `v0.7.0` at the owner's request on 2026-11-27.
 - **Phases 7 (blur and Claude in the app) and 8 (features) are in progress**, each in
-  small PRs whose description starts with "Status for resuming". Phase 9 (Android) is
-  paused by the owner; phase 10 (iOS) needs a Mac.
+  small PRs whose description starts with "Status for resuming". **Phase 9 (Android)
+  resumed at the owner's request on 2026-12-04**, in draft PR #12: 9a (the engine
+  without FFmpeg, and since the phase 8 merge without speech recognition, decision
+  0043) and 9b (the MediaCodec backend). Phase 10 (iOS) needs a Mac.
 - **[docs/status.md](docs/status.md) says where each phase stands, how to resume on
   another computer, and the prompt to start each session with: read it first.**
   Versions are tagged in phase order (`v0.8.0` = phase 7, `v0.9.0` = phase 8, …),
@@ -69,6 +71,10 @@ cargo fmt --all --check
 cargo doc --workspace --no-deps
 powershell -ExecutionPolicy Bypass -File scripts/setup-windows.ps1
 powershell -ExecutionPolicy Bypass -File scripts/generate-test-fixtures.ps1
+# Android (docs/android.md): ANDROID_NDK_HOME set, cargo-ndk installed
+cargo ndk --target arm64-v8a --platform 28 build -p kadr-core -p kadr-vision -p kadr-render -p kadr-media -p kadr-engine --no-default-features --features kadr-engine/mediacodec --lib
+cargo test -p kadr-media --no-default-features --features mediacodec --lib
+powershell -ExecutionPolicy Bypass -File scripts/run-android-tests.ps1 -Serial emulator-5560
 ```
 
 Desktop app, from `apps/desktop/` (Node.js 20.19+):
@@ -167,7 +173,10 @@ Details: [docs/architecture.md](docs/architecture.md).
   `SIGSEGV`), on `main` too, and blocked every pull request. A new test file that
   renders on the GPU in several tests needs the same turn-taking: on 2026-12-04
   `effects_export.rs` crashed CI's Linux the same way, and it,
-  `transitions_export.rs` and `subtitles_export.rs` take turns now.
+  `transitions_export.rs` and `subtitles_export.rs` take turns now. So does
+  `kadr-mcp`'s `export_task.rs` (it crashed the same way later that day): its
+  exports run on the server's threads, and the test thread holds the turn while
+  it waits for them.
 - Comparing with `main` by building an extracted copy with the same
   `CARGO_TARGET_DIR` overwrites the branch's artifacts (same package hash), and the
   branch's older source files then look up to date: cargo runs `main`'s test binary
@@ -498,3 +507,53 @@ Details: [docs/architecture.md](docs/architecture.md).
 - CI checksums: Windows' Git Bash has `sha256sum` but no `shasum`, and macOS 26's
   BSD `sha256sum` refuses `--check`. `ci.yml` runs `sha256sum FILE` (or
   `shasum -a 256 FILE`) and compares the hash itself.
+- **FFmpeg and speech recognition are default features of `kadr-engine`** (`ffmpeg`
+  and `speech`, decisions 0040 and 0043): Android builds use `--no-default-features`.
+  Anything in `kadr-engine/src` that names `FfmpegBackend` must be
+  `#[cfg(feature = "ffmpeg")]`, and anything that names `kadr_speech` or
+  `automatic_subtitles` `#[cfg(feature = "speech")]`, or the Android CI job fails.
+  Engine tests always have FFmpeg (dev-dependency), but a test file that transcribes
+  needs `required-features = ["speech"]` (CI's Linux job lints the engine's tests
+  without default features). Crates using the automatic subtitles depend on the
+  engine with `features = ["speech"]`. whisper.cpp does not build for Android as is
+  (no NDK toolchain for CMake, MSVC's `/utf-8` on a Windows computer): decision 0043.
+- Rustdoc links to an item that exists only with a feature (`crate::FfmpegBackend`)
+  break `cargo doc --no-default-features`: name it in backticks instead.
+- Android toolchain: SDK in `%LOCALAPPDATA%\Android\Sdk`, with NDK r30
+  (`ndk\30.0.16248370`) on the laptop and 27.1 (`ndk\27.1.12297006`, from Android
+  Studio) on the desktop PC; Git Bash sessions need `ANDROID_NDK_HOME` exported.
+  Since command-line tools 23, `sdkmanager` is a deprecated wrapper whose installs fail
+  ("Failed to connect to remote repository"): use
+  `cmdline-tools\latest\bin\android.exe sdk install ndk/<version>`. PowerShell's
+  `Expand-Archive` unpacked 100 files of a 150 MB zip in 30 minutes: use `unzip` from
+  Git Bash.
+- **Device tests** (`scripts/run-android-tests.ps1`, docs/android.md): start your
+  own emulator headless on its own port (`-port 5560`) and stop only that one
+  (`adb -s emulator-5560 emu kill`); another session's emulator may be running
+  (`emulator-5554`). Start it with `-feature -Vulkan`: the emulator's Vulkan
+  crashed the emulator itself during `kadr-render`'s GPU tests, in the default and
+  `swiftshader_indirect` modes. Its OpenGL ES 3.0 has no compute shaders, so the GPU
+  renderer refuses it and the GPU tests skip; allowing it there (WebGL 2 limits)
+  drew wrong pictures, see docs/android.md before trying again. The script needs
+  FFmpeg set up for the desktop build (it writes a desktop-made video for
+  `kadr-media`) and stops without it; `-WithoutDesktopMadeVideo` skips that check.
+- `cargo ndk` swallows cargo's JSON messages (no test program paths): the script
+  asks cargo again inside `cargo ndk-env --json`'s environment. `powershell -File`
+  passes `-Packages a,b` as one string: the script splits on commas and spaces.
+- `insta` snapshots live in the source folder, absent on the device: snapshot
+  assertions are `#[cfg(not(target_os = "android"))]`.
+- MediaCodec (decision 0042, "Lessons"): Codec 2 names a flexible-YUV encoder's
+  input layout in `android._color-format`, not `image-data`; Android's AAC encoder
+  hides a 2048-sample delay, so the sink stamps AAC frames itself
+  (`aac_timing.rs`) and the priming gets negative times (an edit list), on
+  Android 11 (API 30) and later only: Android 9 and 10's MP4 writer aborts the
+  whole app on a negative time (`CHECK_GE`, no error returned), so the priming is
+  left out there. Never give `Mp4Muxer` a negative time without asking
+  `takes_times_before_zero()`. Extractor
+  times can be negative: tell the end of a track with `getSampleTrackIndex`, never
+  with a negative time. Android's MP4 writer counts the priming in the track
+  duration. Measure frame rates from one-frame gaps (B-frames). Exported sound with
+  negative times is checked on API 36 only. A new AAC decoder drops the track's
+  `encoder-delay` wherever it starts (128 ms at 16 kHz): start reading that much
+  before the margin (`decoding_start_in_microseconds`).
+- fontdb loads no system fonts on Android: `TextRasterizer` reads `/system/fonts`.
