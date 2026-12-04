@@ -9,32 +9,65 @@
     codecs (MediaCodec) and GPU drivers (Vulkan or OpenGL ES).
 
     1. Builds the test programs of kadr-core, kadr-vision, kadr-render and kadr-media
-       (MediaCodec backend, without FFmpeg) for the chosen ABI.
+       (MediaCodec backend, without FFmpeg) for the chosen ABI, with cargo-ndk.
     2. If FFmpeg is set up on this machine, writes a video with the desktop backend
        (B-frames, AAC encoder delay) so the phone checks it reads such files exactly.
     3. Copies everything to /data/local/tmp/kadr-tests on the device, runs each test
        program, then deletes the folder.
 
-    Needs: one device in `adb devices` (a phone with USB debugging, or a running
+    Needs: a device in `adb devices` (a phone with USB debugging, or a running
     emulator), ANDROID_NDK_HOME (or ANDROID_HOME with an NDK), cargo-ndk, and the
     Rust target of the ABI. See docs/android.md.
 
 .PARAMETER Abi
     `x86_64` for the emulator on a PC (default), `arm64-v8a` for a phone.
 
+.PARAMETER Serial
+    The device to use, as `adb devices` names it (for example `emulator-5554`).
+    Needed only when several devices are connected.
+
+.PARAMETER Packages
+    The crates whose tests run (default: kadr-core, kadr-vision, kadr-render and
+    kadr-media), for example `kadr-media` alone, or "kadr-render kadr-vision".
+
+.PARAMETER TestArguments
+    More arguments for every test program, for example a test name to run only the
+    tests whose name contains it, or `--ignored --nocapture` to run the measurements
+    (the 1080p decoding speed).
+
+.PARAMETER Release
+    Builds the test programs optimised, as the app is: for measurements.
+
 .EXAMPLE
     ./scripts/run-android-tests.ps1
 
 .EXAMPLE
     ./scripts/run-android-tests.ps1 -Abi arm64-v8a
+
+.EXAMPLE
+    ./scripts/run-android-tests.ps1 -Serial emulator-5556
+
+.EXAMPLE
+    ./scripts/run-android-tests.ps1 -Packages kadr-media
+
+.EXAMPLE
+    ./scripts/run-android-tests.ps1 -Release -TestArguments "decoding_speed --ignored --nocapture"
 #>
 
 param(
     [ValidateSet('x86_64', 'arm64-v8a')]
-    [string] $Abi = 'x86_64'
+    [string] $Abi = 'x86_64',
+    [string] $Serial = '',
+    [string[]] $Packages = @('kadr-core', 'kadr-vision', 'kadr-render', 'kadr-media'),
+    [string[]] $TestArguments = @(),
+    [switch] $Release
 )
 
 $ErrorActionPreference = 'Stop'
+
+# `powershell -File` passes an array as one string: accept "a,b" and "a b" too.
+$Packages = @($Packages | ForEach-Object { $_ -split '[,\s]+' } | Where-Object { $_ })
+$TestArguments = @($TestArguments | ForEach-Object { $_ -split '\s+' } | Where-Object { $_ })
 
 # Oldest supported Android: API 28, Android 9 (decision record 0041).
 $minimumApiLevel = 28
@@ -51,23 +84,56 @@ function Find-Adb {
     throw 'adb was not found: install the Android SDK platform tools (see docs/android.md).'
 }
 
-function Assert-OneDevice([string] $adb) {
-    $devices = & $adb devices | Select-Object -Skip 1 | Where-Object { $_ -match '\tdevice$' }
-    if (@($devices).Count -ne 1) {
-        throw "Exactly one Android device must be connected (found $(@($devices).Count)). Start the emulator or plug in a phone with USB debugging."
+function Select-Device([string] $adb) {
+    $devices = @(& $adb devices | Select-Object -Skip 1 | Where-Object { $_ -match '\tdevice$' } |
+        ForEach-Object { ($_ -split '\t')[0] })
+    if ($Serial) {
+        if ($devices -notcontains $Serial) {
+            throw "The device $Serial is not connected (connected: $($devices -join ', '))."
+        }
+        $selected = $Serial
     }
+    elseif ($devices.Count -eq 1) {
+        $selected = $devices[0]
+    }
+    else {
+        throw "Found $($devices.Count) Android devices: start the emulator or plug in a phone with USB debugging, or name one with -Serial ($($devices -join ', '))."
+    }
+    # adb talks to this device only, whatever else is connected.
+    $env:ANDROID_SERIAL = $selected
+    Write-Host "Device: $selected"
 }
 
 function Build-TestPrograms {
     Write-Host "Building the test programs for $Abi (API $minimumApiLevel)..."
-    $arguments = @(
-        'ndk', '--target', $Abi, '--platform', $minimumApiLevel,
-        'test', '--no-run', '--message-format=json',
-        '-p', 'kadr-core', '-p', 'kadr-vision', '-p', 'kadr-render', '-p', 'kadr-media',
-        '--no-default-features', '--features', 'kadr-media/mediacodec'
-    )
-    $messages = & cargo @arguments
+    $ndkArguments = @('--target', $Abi, '--platform', $minimumApiLevel)
+    $testArguments = @('test', '--no-run')
+    foreach ($package in $Packages) { $testArguments += @('-p', $package) }
+    # kadr-media's MediaCodec backend, without FFmpeg (decision records 0040, 0042).
+    $testArguments += @('--no-default-features')
+    if ($Packages -contains 'kadr-media') { $testArguments += @('--features', 'kadr-media/mediacodec') }
+    if ($Release) { $testArguments += '--release' }
+    & cargo ndk @ndkArguments @testArguments
     if ($LASTEXITCODE -ne 0) { throw 'Building the test programs failed (see above).' }
+
+    # cargo-ndk reads cargo's messages itself and prints no program paths. Ask cargo
+    # again, in cargo-ndk's environment: everything is built, so it only answers.
+    $ndkEnvironment = (& cargo ndk-env @ndkArguments --json) -join "`n" | ConvertFrom-Json
+    $savedEnvironment = @{}
+    foreach ($variable in $ndkEnvironment.PSObject.Properties) {
+        $savedEnvironment[$variable.Name] = [Environment]::GetEnvironmentVariable($variable.Name)
+        [Environment]::SetEnvironmentVariable($variable.Name, $variable.Value)
+    }
+    try {
+        $rustTarget = @{ 'x86_64' = 'x86_64-linux-android'; 'arm64-v8a' = 'aarch64-linux-android' }[$Abi]
+        $messages = & cargo @testArguments --target $rustTarget --message-format=json
+        if ($LASTEXITCODE -ne 0) { throw 'Listing the test programs failed (see above).' }
+    }
+    finally {
+        foreach ($name in $savedEnvironment.Keys) {
+            [Environment]::SetEnvironmentVariable($name, $savedEnvironment[$name])
+        }
+    }
     $programs = foreach ($line in $messages) {
         if (-not $line.StartsWith('{')) { continue }
         $message = $line | ConvertFrom-Json
@@ -89,9 +155,10 @@ function New-DesktopMadeVideo([string] $path) {
 }
 
 Push-Location $repositoryRoot
+$previousSerial = $env:ANDROID_SERIAL
 try {
     $adb = Find-Adb
-    Assert-OneDevice $adb
+    Select-Device $adb
     $programs = Build-TestPrograms
     if ($programs.Count -eq 0) { throw 'No test program was built.' }
 
@@ -115,7 +182,8 @@ try {
         $name = Split-Path -Leaf $program
         Write-Host "`n=== $name"
         # Tests share the device: one at a time keeps codec and GPU use predictable.
-        & $adb shell "cd $deviceDirectory && chmod +x ./$name && ${environment}TMPDIR=$deviceDirectory ./$name --test-threads=1; echo KADR_EXIT_CODE=`$?" |
+        $extraArguments = $TestArguments -join ' '
+        & $adb shell "cd $deviceDirectory && chmod +x ./$name && ${environment}TMPDIR=$deviceDirectory ./$name --test-threads=1 $extraArguments; echo KADR_EXIT_CODE=`$?" |
             Tee-Object -Variable output | Write-Host
         if (-not ($output -match 'KADR_EXIT_CODE=0')) { $failedPrograms += $name }
     }
@@ -128,5 +196,6 @@ try {
     Write-Host "`nAll $($programs.Count) test programs passed on the device."
 }
 finally {
+    $env:ANDROID_SERIAL = $previousSerial
     Pop-Location
 }
