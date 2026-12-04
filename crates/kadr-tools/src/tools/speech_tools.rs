@@ -791,4 +791,37 @@ mod tests {
         // Nothing is left to stop.
         assert!(toolbox.stop_unfinished_analyses().is_empty());
     }
+
+    #[test]
+    fn a_transcription_of_a_project_opened_again_is_to_be_cancelled_rather_than_waited_for() {
+        let folder = tempfile::tempdir().unwrap();
+        let (mut toolbox, project_file, _) = toolbox_with_speech(folder.path());
+        let started = StartedTranscription::of_the_open_project(&toolbox);
+        let (running, _) = toolbox
+            .transcription_tasks_for_tests()
+            .add_running_for_tests(started.opening, started.project_file, started.heard);
+        // Refused before any model is looked for or downloaded.
+        let again = json!({ "model": "fast", "allow_model_download": true });
+
+        // On the same opening, it is worth waiting for.
+        let refused = toolbox.call_tool("transcribe_speech", again.clone());
+        assert!(refused.is_error);
+        let reason = refused.all_text();
+        assert!(
+            reason.contains(&format!("{running} is still transcribing")),
+            "{reason}"
+        );
+        assert!(reason.contains("wait for it"), "{reason}");
+
+        // Opened again, its cues can never be added: cancel it.
+        let reopened = toolbox.call_tool("open_project", json!({ "file_path": project_file }));
+        assert!(!reopened.is_error, "{}", reopened.all_text());
+        let refused = toolbox.call_tool("transcribe_speech", again);
+        assert!(refused.is_error);
+        let reason = refused.all_text();
+        assert!(reason.contains("closed or opened again"), "{reason}");
+        assert!(reason.contains("never be added"), "{reason}");
+        assert!(reason.contains("cancel it"), "{reason}");
+        assert!(!reason.contains("wait for it"), "{reason}");
+    }
 }

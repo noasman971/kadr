@@ -638,6 +638,10 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   undo of the clip and its import during a transcription, another take put in the
   same place, with the same length, got the same ids back, and received the first
   take's words. The check now compares each clip's file too.
+- Claude's `transcribe_speech`: a transcription still running on a project closed or
+  opened again since (in the app, or with `open_project`) refused every new one with
+  "wait for it", although its cues could never be added: Claude waited minutes for
+  it to fail. The refusal now says so, and to cancel it with `cancel_transcription`.
 
 ### Security
 

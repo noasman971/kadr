@@ -196,17 +196,30 @@ impl TranscriptionTasks {
     /// # Errors
     ///
     /// Fails when another transcription is still running (they would compete for
-    /// the processor), or the thread cannot be started.
+    /// the processor), or the thread cannot be started. One running on another
+    /// opening of a project can never be added: the refusal says to cancel it
+    /// rather than wait for it.
     pub(crate) fn start(
         &mut self,
         request: TranscriptionTaskRequest,
         backend: Arc<dyn MediaBackend>,
     ) -> Result<String, ToolError> {
-        if let Some(running) = self.unfinished_task() {
-            return Err(ToolError::new(format!(
-                "{running} is still transcribing: wait for it (get_transcription_status) or \
-                 cancel it (cancel_transcription) first"
-            )));
+        if let Some((running, task)) = self.unfinished_task() {
+            return Err(ToolError::new(
+                if task.project_opening == request.project_opening {
+                    format!(
+                        "{running} is still transcribing: wait for it (get_transcription_status) \
+                         or cancel it (cancel_transcription) first"
+                    )
+                } else {
+                    format!(
+                        "{running} is still transcribing \"{}\", which was closed or opened again \
+                         since, so its cues will never be added: cancel it (cancel_transcription), \
+                         then call transcribe_speech again",
+                        task.project_file.display()
+                    )
+                },
+            ));
         }
         let state = Arc::new(Mutex::new(TranscriptionTaskState::Running {
             stage: TranscriptionTaskStage::Transcribing(TranscriptionStage::LoadingModel),
@@ -337,17 +350,18 @@ impl TranscriptionTasks {
         }
     }
 
-    fn unfinished_task(&self) -> Option<String> {
-        self.all_statuses()
-            .into_iter()
-            .find(|status| {
+    /// The first task whose cues were not added yet, with its identifier.
+    fn unfinished_task(&self) -> Option<(String, &TranscriptionTask)> {
+        self.tasks
+            .iter()
+            .find(|(_, task)| {
                 matches!(
-                    status.state,
+                    task.state(),
                     TranscriptionTaskState::Running { .. }
                         | TranscriptionTaskState::Transcribed { .. }
                 )
             })
-            .map(|status| status.task_id)
+            .map(|(task_number, task)| (task_identifier(*task_number), task))
     }
 
     fn require_task_number(&self, task_id: &str) -> Result<u64, ToolError> {
