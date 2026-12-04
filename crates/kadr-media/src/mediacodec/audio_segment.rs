@@ -10,7 +10,9 @@
 //! ```
 //!
 //! The margin gives the resampler and the time stretch real sound on both sides
-//! of the range, so its first and last milliseconds are not faded.
+//! of the range, so its first and last milliseconds are not faded. A new
+//! decoder drops the track's `encoder-delay` samples wherever it starts, so
+//! reading starts that much earlier again (`decoding_start_in_microseconds`).
 
 use std::path::Path;
 
@@ -20,10 +22,13 @@ use ndk::media::media_format::MediaFormat;
 
 use super::codec_support::{
     BUFFER_FLAG_END_OF_STREAM, CODEC_POLL_TIMEOUT, CodecOutput, FeedOutcome, KEY_CHANNEL_COUNT,
-    KEY_PCM_ENCODING, KEY_SAMPLE_RATE, StallWatch, feed_decoder, next_output, start_decoder,
+    KEY_ENCODER_DELAY, KEY_PCM_ENCODING, KEY_SAMPLE_RATE, StallWatch, feed_decoder, next_output,
+    start_decoder,
 };
 use super::extractor::MediaExtractor;
-use super::media_time::{microseconds_from_timestamp, sample_start_in_microseconds};
+use super::media_time::{
+    decoding_start_in_microseconds, microseconds_from_timestamp, sample_start_in_microseconds,
+};
 use super::pcm::{PCM_ENCODING_SIGNED_16_BIT, PcmEncoding, decode_to_stereo};
 use super::probe::{TrackKind, find_track};
 use super::resampler::StereoResampler;
@@ -112,11 +117,15 @@ fn decode_source_range(
         .select_track(track_index)
         .map_err(|reason| decoding_failure(file_path, reason))?;
     let stream_start_in_microseconds = extractor.sample_time_in_microseconds().unwrap_or(0).max(0);
-    if decode_from > Timestamp::ZERO {
+    // The new decoder drops the encoder's delay again, real sound this time.
+    let read_from = decoding_start_in_microseconds(
+        microseconds_from_timestamp(decode_from),
+        non_negative_value_of(&track_format, KEY_ENCODER_DELAY),
+        non_negative_value_of(&track_format, KEY_SAMPLE_RATE),
+    );
+    if read_from > 0 {
         extractor
-            .seek_to_keyframe_before(
-                stream_start_in_microseconds + microseconds_from_timestamp(decode_from),
-            )
+            .seek_to_keyframe_before(stream_start_in_microseconds + read_from)
             .map_err(|reason| decoding_failure(file_path, reason))?;
     }
     let decoder =
@@ -297,6 +306,14 @@ fn fit_to_request(decoded: DecodedSound, request: &AudioSegmentRequest) -> Audio
         AudioBuffer::from_interleaved_stereo(output_rate, resampled[start..end].to_vec());
     result.resize(request.output_samples_per_channel);
     result
+}
+
+/// A whole-number entry of a track format, or 0 when it is missing or negative.
+fn non_negative_value_of(format: &MediaFormat, key: &str) -> u32 {
+    format
+        .i32(key)
+        .and_then(|value| u32::try_from(value).ok())
+        .unwrap_or(0)
 }
 
 /// Builds the "could not decode" error for a sound.

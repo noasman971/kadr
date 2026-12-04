@@ -546,5 +546,7 @@ Details: [docs/architecture.md](docs/architecture.md).
   times can be negative: tell the end of a track with `getSampleTrackIndex`, never
   with a negative time. Android's MP4 writer counts the priming in the track
   duration. Measure frame rates from one-frame gaps (B-frames). Exported sound with
-  negative times is checked on API 36 only.
+  negative times is checked on API 36 only. A new AAC decoder drops the track's
+  `encoder-delay` wherever it starts (128 ms at 16 kHz): start reading that much
+  before the margin (`decoding_start_in_microseconds`).
 - fontdb loads no system fonts on Android: `TextRasterizer` reads `/system/fonts`.

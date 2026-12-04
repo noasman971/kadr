@@ -52,6 +52,25 @@ pub(crate) fn sample_start_in_microseconds(sample_index: u64, sample_rate_in_her
     i64::try_from(microseconds).unwrap_or(i64::MAX)
 }
 
+/// Where a new sound decoder must start reading, in microseconds, for its
+/// sound to begin by `wanted_start_in_microseconds`.
+///
+/// A decoder given a track's `encoder-delay` drops that many samples from the
+/// first frames it decodes, wherever it starts: after a jump, they are real
+/// sound. Starting that much earlier (rounded up) makes up for them. The
+/// delay lasts 43 ms at 48 kHz, but 128 ms for a 16 kHz AAC file from
+/// Android's encoder, and 128 ms for an 8 kHz file from FFmpeg's.
+pub(crate) fn decoding_start_in_microseconds(
+    wanted_start_in_microseconds: i64,
+    encoder_delay_in_samples: u32,
+    sample_rate_in_hertz: u32,
+) -> i64 {
+    let delay_in_microseconds = (u128::from(encoder_delay_in_samples) * MICROSECONDS_PER_SECOND)
+        .div_ceil(u128::from(sample_rate_in_hertz.max(1)));
+    wanted_start_in_microseconds
+        .saturating_sub(i64::try_from(delay_in_microseconds).unwrap_or(i64::MAX))
+}
+
 /// Whether a frame starting at `frame_start` is the one on screen at
 /// `requested_time`, knowing when the next frame starts (`None`: not decoded yet,
 /// or there is none when `is_last_frame`).
@@ -121,6 +140,32 @@ mod tests {
     fn sample_starts_are_in_microseconds() {
         assert_eq!(sample_start_in_microseconds(48_000, 48_000), 1_000_000);
         assert_eq!(sample_start_in_microseconds(1_024, 44_100), 23_219);
+    }
+
+    #[test]
+    fn decoding_starts_earlier_by_the_encoder_delay_rounded_up() {
+        // Android's AAC encoder: 2 048 samples, 42 666.7 µs at 48 kHz.
+        assert_eq!(
+            decoding_start_in_microseconds(900_000, 2_048, 48_000),
+            857_333
+        );
+        // The same encoder at 16 kHz: 128 ms, more than the 100 ms margin
+        // decoded around every sound range.
+        assert_eq!(
+            decoding_start_in_microseconds(900_000, 2_048, 16_000),
+            772_000
+        );
+        // FFmpeg's encoder at 8 kHz: 1 024 samples, 128 ms too.
+        assert_eq!(
+            decoding_start_in_microseconds(900_000, 1_024, 8_000),
+            772_000
+        );
+        // No delay: no change; near the start, before zero (the file's start).
+        assert_eq!(decoding_start_in_microseconds(900_000, 0, 48_000), 900_000);
+        assert_eq!(
+            decoding_start_in_microseconds(20_000, 2_048, 48_000),
+            -22_667
+        );
     }
 
     #[test]

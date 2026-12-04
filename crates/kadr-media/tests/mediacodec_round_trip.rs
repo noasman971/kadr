@@ -41,6 +41,17 @@ const DESKTOP_MADE_VIDEO_VARIABLE: &str = "KADR_DESKTOP_MADE_VIDEO";
 
 /// A barcode video with a beep at every whole second.
 fn write_barcode_video(directory: &Path, frame_rate: FrameRate, seconds: u64) -> PathBuf {
+    write_barcode_video_with_sound_at(directory, frame_rate, seconds, SAMPLE_RATE)
+}
+
+/// A barcode video with a beep at every whole second, its sound at
+/// `sample_rate_in_hertz`.
+fn write_barcode_video_with_sound_at(
+    directory: &Path,
+    frame_rate: FrameRate,
+    seconds: u64,
+    sample_rate_in_hertz: u32,
+) -> PathBuf {
     let output_path = directory.join("barcode.mp4");
     let duration = TimeSpan::from_whole_seconds(seconds);
     write_test_video(
@@ -51,7 +62,7 @@ fn write_barcode_video(directory: &Path, frame_rate: FrameRate, seconds: u64) ->
             height_in_pixels: 240,
             frame_rate,
             duration,
-            audio_sample_rate_in_hertz: SAMPLE_RATE,
+            audio_sample_rate_in_hertz: sample_rate_in_hertz,
             sound: BeepPattern::every_second(
                 BEEP_FREQUENCY,
                 0.5,
@@ -194,6 +205,39 @@ fn a_sound_range_is_decoded_at_its_exact_length_with_beeps_in_place() {
     let video_path = write_barcode_video(directory.path(), FrameRate::FPS_30, 4);
 
     check_sound_range(&video_path);
+}
+
+#[test]
+fn a_sound_range_keeps_its_start_when_the_encoder_delay_outlasts_the_margin() {
+    // At 16 kHz, the AAC encoder's delay (2 048 samples) lasts 128 ms: longer
+    // than the 100 ms decoded before every range, and a new decoder drops it
+    // wherever it starts.
+    let directory = tempfile::tempdir().unwrap();
+    let video_path =
+        write_barcode_video_with_sound_at(directory.path(), FrameRate::FPS_30, 4, 16_000);
+
+    let sound = MediaCodecBackend::new()
+        .decode_audio_segment(&AudioSegmentRequest {
+            file_path: video_path.clone(),
+            source_start: Timestamp::from_whole_seconds(1),
+            source_end: Timestamp::from_whole_seconds(3),
+            speed: PlaybackSpeed::NORMAL,
+            output_sample_rate_in_hertz: SAMPLE_RATE,
+            output_samples_per_channel: 96_000, // 2 s
+        })
+        .unwrap();
+
+    // The range starts with a beep, which must not lose its first milliseconds.
+    let beep_starts = find_beep_starts(&sound, BEEP_FREQUENCY);
+    assert_eq!(beep_starts.len(), 2, "{beep_starts:?}");
+    for (found, expected_in_milliseconds) in beep_starts.iter().zip([0, 1_000]) {
+        assert_close(
+            *found,
+            Timestamp::from_milliseconds(expected_in_milliseconds),
+            BEEP_TOLERANCE,
+            "beep in a 16 kHz sound",
+        );
+    }
 }
 
 #[test]

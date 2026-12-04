@@ -765,6 +765,10 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   is refused with an error rather than reaching the writer.
 - MediaCodec decoding: a sound whose first samples an edit list moves before zero
   (every FFmpeg-made AAC file) was silent when read from its start.
+- MediaCodec decoding: a range of a low-rate AAC sound (16 kHz from Android's
+  encoder, 8 kHz from FFmpeg's) lost up to 28 ms of its start to silence, since the
+  decoder drops the encoder's delay (128 ms there) again after a jump. Reading now
+  starts that much earlier.
 - MediaCodec probing: a video with B-frames measured 29.016 fps instead of 30, and a
   MediaCodec export's duration was 64 ms too long.
 - Text layers on Android were all drawn in Inter: the system fonts were not loaded.

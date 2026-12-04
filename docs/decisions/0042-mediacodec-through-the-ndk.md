@@ -111,7 +111,11 @@ taught, kept here because each point is easy to undo by mistake:
   are not a run of consecutive shown frames: the rate is measured from the gaps
   of about one frame only (a desktop-made 30 fps file measured 29.016 fps before).
 - **After a jump, the AAC decoder drops `encoder-delay` samples again** (real sound
-  this time): the 100 ms margin decoded around every range covers it.
+  this time). The 100 ms margin decoded around every range covers it at 44.1 and
+  48 kHz only: Android's encoder delay lasts 128 ms at 16 kHz, FFmpeg's 128 ms at
+  8 kHz, and a 16 kHz range starting on a beep lost its first 25 ms to silence.
+  Reading now starts the track's delay earlier than the margin
+  (`media_time::decoding_start_in_microseconds`), whatever the rate.
 - Rotation (`rotation-degrees`, decision 0070): 90 is a quarter turn clockwise to
   show the picture upright, 270 counter-clockwise; half turns and square pictures
   are left as stored, like the FFmpeg backend.
