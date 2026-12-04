@@ -500,6 +500,10 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   its progress with *Stop*, the other clips' *Stabilise* stayed disabled, and its end
   showed an error over that project. The analysis now stops, like the blur's, and is
   forgotten.
+- In the app, opening or closing a project stopped its analyses before replacing
+  it. A blur, stabilisation or transcription started in that instant still saw the
+  old project, so it ran to its end for nothing. The project is now replaced
+  first, then its analyses are stopped, as Claude's changes already did.
 - Stabilisation in the app: an analysis that ended after its clip was split or had
   its silences removed (in the app or by Claude) steadied the first piece only,
   while the notice said the clip was stabilised. The result is now refused with a

@@ -339,7 +339,9 @@ Details: [docs/architecture.md](docs/architecture.md).
   on `editor.onProjectLeft` and number its analyses to ignore what a stopped one
   still sends. Stabilisation had neither, and showed the old project's progress on
   the new project's clip of the same id. A dialog listening to `onProjectLeft`
-  stops listening when it closes (the function it returns).
+  stops listening when it closes (the function it returns). Replace or close the
+  project first, then call the stop: a start that takes the project in between
+  would otherwise see the old opening and run on.
 - Desktop edits, undo and redo carry the view's `openingIdentity`, refused
   (`projectChanged`) when Claude opened another project meanwhile; a new edit-like
   command must carry it too. Claude's changes after the user switched project are
