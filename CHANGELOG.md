@@ -597,7 +597,8 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   never analysed, shown since by a transition or a longer clip, where its box
   stays put. A band joining such frames to a stretch where the tracker was unsure
   at the end (or start) of what it analysed names both, rather than say the blur
-  never analysed any of it.
+  never analysed any of it; one whose clip, trimmed since, shows only the frames
+  never analysed says so alone.
 - Claude's `add_transition`, `add_transitions_at_cuts` and `remove_transitions`:
   a transition set or made longer at the cut after a blurred clip made the blur
   show frames it never analysed, where its box stays put whatever the face does,

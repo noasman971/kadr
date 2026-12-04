@@ -25,7 +25,8 @@ use kadr_core::timeline::{Track, TrackKind};
 use kadr_core::validation::reason_clip_takes_no_transition;
 use kadr_engine::clip_geometry::timeline_range_showing_source;
 use kadr_engine::{
-    stabilization_covers_clip, tracked_blur_frames_never_analysed, tracked_blur_ranges_to_check,
+    ClipFootage, stabilization_covers_clip, tracked_blur_frames_never_analysed,
+    tracked_blur_ranges_to_check,
 };
 use serde::Serialize;
 
@@ -374,7 +375,10 @@ pub enum FramesNeverAnalysedView {
 impl FramesNeverAnalysedView {
     /// Which frames of `range` are in `never_analysed` (a blur's frames it
     /// never analysed, as `kadr_engine::tracked_blur_frames_never_analysed`
-    /// lists them: one stretch at most on each side of its samples).
+    /// lists them: one stretch at most on each side of its samples). `range`
+    /// is the part of a stretch the clip shows, as its band is drawn: a
+    /// stretch joining unsure frames to frames never analysed may hold only
+    /// the latter there, the clip trimmed off the former.
     fn in_range(range: &UnsureRange, never_analysed: &[UnsureRange]) -> Self {
         let holds_all_of_range = |frames: &UnsureRange| {
             frames.first_source_time <= range.first_source_time
@@ -858,6 +862,27 @@ fn unsure_ranges_on_timeline(
         .and_then(|asset| asset.description.frame_rate)
         .and_then(|frame_rate| frame_rate.timestamp_of_frame(1).span_since(Timestamp::ZERO))
         .unwrap_or(TimeSpan::ZERO);
+    // The first and last frames the clip shows, handles included, as
+    // `tracked_blur_frames_never_analysed` counts them.
+    let frames_shown = ClipFootage::of_clip(project, clip.id).ok().map(|footage| {
+        let (first, last) = footage.frames_shown();
+        (
+            footage.frame_rate.timestamp_of_frame(first),
+            footage.frame_rate.timestamp_of_frame(last),
+        )
+    });
+    let part_shown = |range: &UnsureRange| match frames_shown {
+        Some((first_shown, last_shown))
+            if range.first_source_time <= last_shown && first_shown <= range.last_source_time =>
+        {
+            UnsureRange {
+                first_source_time: range.first_source_time.max(first_shown),
+                last_source_time: range.last_source_time.min(last_shown),
+                ..*range
+            }
+        }
+        _ => *range,
+    };
     ranges
         .iter()
         .filter_map(|range| {
@@ -877,7 +902,10 @@ fn unsure_ranges_on_timeline(
                         ConfidenceView::Uncertain
                     }
                 },
-                frames_never_analysed: FramesNeverAnalysedView::in_range(range, never_analysed),
+                frames_never_analysed: FramesNeverAnalysedView::in_range(
+                    &part_shown(range),
+                    never_analysed,
+                ),
             })
         })
         .collect()

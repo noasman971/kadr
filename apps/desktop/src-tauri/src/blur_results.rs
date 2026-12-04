@@ -665,4 +665,71 @@ pub(crate) mod tests {
             }]
         );
     }
+
+    #[test]
+    fn a_clip_trimmed_to_frames_past_an_unsure_end_says_they_were_never_analysed() {
+        use crate::blur_overlay::ConfidenceView;
+        use crate::project_view::{FramesNeverAnalysedView, UnsureRangeView};
+
+        let folder = tempfile::tempdir().unwrap();
+        let (mut open_project, clip_id) = project_with_a_video(folder.path());
+        let trim = |open_project: &mut OpenProject, edge: TrimEdge, seconds: u64| {
+            open_project
+                .edit(|session, adopts| {
+                    apply_edit_request(
+                        session,
+                        adopts,
+                        &EditRequest::TrimClip {
+                            clip_id,
+                            edge,
+                            time_ticks: Timestamp::from_whole_seconds(seconds).ticks(),
+                        },
+                    )
+                })
+                .unwrap();
+        };
+        // The clip shows the first 2 s of its video; the tracker is unsure on
+        // its last 10 frames (from 1.667 s).
+        trim(&mut open_project, TrimEdge::End, 2);
+        let request = RegionTrackingRequest::for_clip(
+            open_project.project(),
+            clip_id,
+            Timestamp::from_whole_seconds(1),
+            region_at_left(300.0),
+        )
+        .unwrap();
+        let report = report_of(&request, |frame| {
+            if frame >= 50 {
+                TrackingConfidence::Uncertain
+            } else {
+                TrackingConfidence::Confident
+            }
+        });
+        let purpose = TrackingPurpose::NewBlur {
+            style: TrackedBlur::with_default_style(),
+        };
+        let TrackingEvent::Finished { effect_id, .. } =
+            add_analysis_to_project(&mut open_project, clip_id, &purpose, &request, &report)
+                .unwrap()
+        else {
+            panic!("expected a finished event");
+        };
+
+        // Made longer, then trimmed at its start: it shows 3 s to 4 s of its
+        // video, from 3 s on the timeline, none of which the blur analysed.
+        // The engine lists the unsure end and those frames as one stretch,
+        // but the band covers only the latter: its tooltip must not speak of
+        // frames the tracker analysed.
+        trim(&mut open_project, TrimEdge::End, 4);
+        trim(&mut open_project, TrimEdge::Start, 3);
+        assert_eq!(
+            unsure_ranges_shown(&open_project.view(), clip_id, effect_id),
+            vec![UnsureRangeView {
+                start_ticks: Timestamp::from_whole_seconds(3).ticks(),
+                end_ticks: Timestamp::from_whole_seconds(4).ticks(),
+                confidence: ConfidenceView::Lost,
+                frames_never_analysed: FramesNeverAnalysedView::All,
+            }]
+        );
+    }
 }

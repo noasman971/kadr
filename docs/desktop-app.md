@@ -593,6 +593,8 @@ sequenceDiagram
   `part`, for a stretch of the tracker's ending at the blur's last sample (or
   starting at its first) that the engine lists with the frames never analysed past
   it as one lost range, and its tooltip says both (`unsureRangeDescriptionKey`).
+  It is judged on the part of the range the clip shows, as the band is drawn: a
+  clip trimmed since to show only the frames never analysed gets `all`.
   The timeline draws them as striped bands under the clip's name, amber
   (uncertain) or red (lost), with ⚠ and a tooltip; clicking one puts the playhead
   in its middle. **Shift+B** and the inspector's *Next* go to the next moment to
