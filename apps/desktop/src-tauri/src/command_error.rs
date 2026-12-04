@@ -84,8 +84,9 @@ pub enum ErrorCode {
     /// video described again, or it came to show more of its video under the
     /// transitions of the clips touching it than was analysed (the transition
     /// at the cut after it added or made longer, say): nothing was added. A
-    /// transition removed or shortened shows less and is accepted, and so is
-    /// one at the clip's own start, which shows the clip before it.
+    /// transition removed or shortened at its edges shows less and is accepted,
+    /// and so is one added at the clip's own start, which shows the clip before
+    /// it.
     TrackingClipChanged,
     /// The clip cannot be stabilised: not a video on a video track.
     StabilizationClipUnsuitable,

@@ -476,10 +476,10 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   touching it: the transition at the cut after it (held by the next clip's start)
   added or made longer, the clip sped up or moved next to one, or the next clip,
   shorter than its two transitions, changed so that the one at this cut is drawn
-  longer. Any transition removed or shortened, and the one at the clip's own start,
-  which shows the clip before it, keep the result. `blur_region`'s description,
-  which said only cutting the clip mattered, now lists the changes to avoid, and the
-  app's message says the same.
+  longer. A transition at its edges removed or shortened, and one added at its own
+  start, which shows the clip before it, keep the result. `blur_region`'s
+  description, which said only cutting the clip mattered, now lists the changes to
+  avoid, and the app's message says the same.
 - Blur: where the tracker was unsure under the transition of a neighbouring clip,
   past the clip's cut, nothing was reported (Claude's ranges to check, the timeline's
   stripes, the notice and the inspector's count), and neither `get_frame`,

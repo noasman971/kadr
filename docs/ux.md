@@ -303,9 +303,9 @@ scaling or cropping the clip later keeps the blur on the face.
   was analysed, as when the transition at its end, where the next clip starts and
   the clip goes on underneath, is added or made longer (*"…nothing was added, or the
   face could show where it was not followed. Draw the box again on the clip, and on
-  each piece cut from it."*). Any transition removed or shortened is fine, and so is
-  one at the clip's own start, which shows the clip before it: the analysis covers
-  what still shows.
+  each piece cut from it."*). A transition at the clip's edges removed or shortened
+  is fine, and so is one added at its start, which shows the clip before it: the
+  analysis covers what still shows.
 
 Only one analysis runs at a time; **Blur a region** is disabled meanwhile, its tooltip
 says why.

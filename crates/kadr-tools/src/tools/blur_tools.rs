@@ -97,7 +97,7 @@ after it or one ending with a transition right before it (move_clip, remove_clip
 close_gap), or when the next clip, shorter than its two transitions, changes so that the one at \
 this cut is drawn longer (its other transition removed or shortened, or it made longer). The \
 transition at this clip's own start shows the clip before it, not this one: adding or changing \
-it is fine, as is removing or shortening any transition.
+it is fine, as is removing or shortening a transition at either of its edges.
 3. When finished, the blur is in the project (one undo step) and get_blur_status lists the \
 ranges where the tracker was unsure. Look at each with get_frame (clip_id, a time inside it). \
 If the face shows, call blur_region again with effect_id (the blur to correct), a time in that \
@@ -898,8 +898,9 @@ fn add_analysed_blur(
 /// longer, the clip sped up or moved next to one, or the next clip, shorter
 /// than its two transitions, drawing the one at this cut longer all show more
 /// of it. A change that shows no more of it is fine, as the analysis covers
-/// it: any transition removed or shortened, the clip moved away from one, or
-/// the transition at its own start, which shows the clip before it.
+/// it: a transition at its edges removed or shortened, the clip moved away
+/// from one, or the transition at its own start added or changed, which shows
+/// the clip before it.
 fn ensure_clip_shows_what_was_analysed(
     project: &Project,
     analysed: &AnalysedClip,

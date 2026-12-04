@@ -323,9 +323,9 @@ in proportion, changes so that the one at this cut is drawn longer (its other
 transition removed or shortened, or it made longer). Those frames were not
 analysed, and `blur_region`'s description lists these changes for Claude to avoid
 while the analysis runs. A change that shows no more of the clip keeps the result:
-any transition removed or shortened, the clip moved away from one, or the
-transition at the clip's own start added or changed, which shows the clip before
-it. The app's own blur tool makes the same check when its analysis ends
+a transition at its edges removed or shortened, the clip moved away from one, or
+the transition at the clip's own start added or changed, which shows the clip
+before it. The app's own blur tool makes the same check when its analysis ends
 (`ClipFootage::change_since`).
 
 ### Steadying a shaky clip

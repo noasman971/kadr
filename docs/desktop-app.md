@@ -559,9 +559,9 @@ sequenceDiagram
   Claude), gets nothing (`trackingClipChanged`): a blur on its first piece only
   would leave the face visible in the others, and the frames newly shown were not
   analysed. A change that shows no more of the clip keeps the result, as the
-  analysis covers what shows: any transition removed or shortened, or the one at
-  the clip's own start, its entry, which shows the clip before it
-  (`edge_holding_transition`).
+  analysis covers what shows: a transition at its edges removed or shortened, or
+  the one at the clip's own start, its entry, added or changed, which shows the
+  clip before it (`edge_holding_transition`).
   Closing the project or opening another (by the user or by Claude) stops it; the
   front end closes the blur tool then (`editor.onProjectLeft`) and ignores what that
   analysis still sends, or its clip id and box would land on the next project.
