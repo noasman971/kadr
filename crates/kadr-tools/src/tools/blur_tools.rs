@@ -1398,6 +1398,59 @@ mod tests {
     }
 
     #[test]
+    fn the_same_blur_in_a_project_opened_again_is_not_refused_as_being_corrected() {
+        let mut fixture = Fixture::new();
+        let analysis = fixture.start_analysis();
+        let BlurTaskState::Applied { effect_id, .. } = fixture.finish_analysis(analysis) else {
+            panic!("the first analysis should be added");
+        };
+        let backend: Arc<dyn kadr_engine::MediaBackend> = Arc::new(FfmpegBackend::new().unwrap());
+        // A correction of that blur of this opening is still running.
+        let running = fixture.start_correction(effect_id);
+        let running_task = fixture.toolbox.blur_tasks_mut().add_running_task(
+            running.clip,
+            running.purpose,
+            running.request,
+        );
+
+        // Correcting the same blur of the same opening is refused meanwhile.
+        let again = fixture.start_correction(effect_id);
+        let error = fixture
+            .toolbox
+            .blur_tasks_mut()
+            .start(
+                again.clip,
+                again.purpose,
+                again.request,
+                Arc::clone(&backend),
+            )
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains(&format!(
+                "{running_task} is still correcting blur {effect_id}"
+            )),
+            "{error}"
+        );
+
+        // The file opened again: its blur of the same ids belongs to another
+        // opening, where the running correction can never be added.
+        let project_file = fixture.path_in_folder("edit.kadr");
+        fixture.call(
+            "open_project",
+            json!({ "file_path": project_file.display().to_string() }),
+        );
+        let reopened = fixture.start_correction(effect_id);
+        assert_eq!(reopened.clip.clip_id, fixture.clip_id);
+        let task_id = fixture
+            .toolbox
+            .blur_tasks_mut()
+            .start(reopened.clip, reopened.purpose, reopened.request, backend)
+            .unwrap();
+        assert_ne!(task_id, running_task);
+    }
+
+    #[test]
     fn ranges_to_check_include_what_a_transition_shows_past_the_cut() {
         use kadr_core::commands::{ClipEdge, SetClipTransition};
         use kadr_core::transition::{Transition, TransitionStyle};

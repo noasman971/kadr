@@ -190,8 +190,10 @@ impl BlurTasks {
     ///
     /// # Errors
     ///
-    /// Fails when a correction of the same blur is still running, or the thread
-    /// cannot be started.
+    /// Fails when a correction of the same blur, in the same opening of its
+    /// project, is still running, or the thread cannot be started. The same ids
+    /// in another project, or in the same file opened again, name another blur:
+    /// the earlier correction cannot be added there anyway.
     pub(crate) fn start(
         &mut self,
         clip: AnalysedClip,
@@ -201,7 +203,7 @@ impl BlurTasks {
     ) -> Result<String, ToolError> {
         let clip_id = clip.clip_id;
         if let BlurTaskPurpose::Correction { effect_id, .. } = &purpose
-            && let Some(running) = self.unfinished_task_correcting(clip_id, *effect_id)
+            && let Some(running) = self.unfinished_task_correcting(&clip, *effect_id)
         {
             return Err(ToolError::new(format!(
                 "{running} is still correcting blur {effect_id} of clip {clip_id}: wait for it \
@@ -238,6 +240,30 @@ impl BlurTasks {
         self.last_task_number += 1;
         self.tasks.insert(self.last_task_number, task);
         task_identifier(self.last_task_number)
+    }
+
+    /// Records an analysis of `request` still running, as if a thread ran it,
+    /// and returns its identifier: for the tests of what is refused meanwhile.
+    #[cfg(test)]
+    pub(crate) fn add_running_task(
+        &mut self,
+        clip: AnalysedClip,
+        purpose: BlurTaskPurpose,
+        request: RegionTrackingRequest,
+    ) -> String {
+        self.add_task(BlurTask {
+            clip,
+            purpose,
+            request,
+            started_at: Instant::now(),
+            state: Arc::new(Mutex::new(BlurTaskState::Running {
+                progress: TrackingProgress {
+                    analysed_frame_count: 0,
+                    total_frame_count: 1,
+                },
+            })),
+            cancellation: TrackingCancellation::new(),
+        })
     }
 
     /// Records an analysis of `request` that already ended with `report`, as if
@@ -369,21 +395,28 @@ impl BlurTasks {
         }
     }
 
-    fn unfinished_task_correcting(&self, clip_id: ClipId, effect_id: EffectId) -> Option<String> {
-        self.all_statuses()
-            .into_iter()
-            .find(|status| {
-                status.clip_id == clip_id
+    /// The unfinished task correcting blur `effect_id` of `clip`, in the same
+    /// opening of its project, if any.
+    fn unfinished_task_correcting(
+        &self,
+        clip: &AnalysedClip,
+        effect_id: EffectId,
+    ) -> Option<String> {
+        self.tasks
+            .iter()
+            .find(|(_, task)| {
+                task.clip.clip_id == clip.clip_id
+                    && task.clip.project_opening == clip.project_opening
                     && matches!(
-                        status.purpose,
+                        task.purpose,
                         BlurTaskPurpose::Correction { effect_id: corrected, .. } if corrected == effect_id
                     )
                     && matches!(
-                        status.state,
+                        task.state(),
                         BlurTaskState::Running { .. } | BlurTaskState::Analysed { .. }
                     )
             })
-            .map(|status| status.task_id)
+            .map(|(task_number, _)| task_identifier(*task_number))
     }
 
     fn require_task_number(&self, task_id: &str) -> Result<u64, ToolError> {

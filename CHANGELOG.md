@@ -568,10 +568,12 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   after Claude opened another project, that project's last step was undone. The
   button now undoes that step only, and disappears once another step is on top or
   another project is open, like the Undo of Claude's notices.
-- Claude's `stabilize_clip`: while an analysis ran, a clip of the same id in another
-  project, or in the same file opened again, was refused as "still stabilising".
-  That analysis could only fail there ("closed or opened again"), so Claude had to
-  cancel it first. Only the same clip of the same opening is refused now.
+- Claude's `stabilize_clip`, and `blur_region` correcting a blur: while an analysis
+  ran, a clip of the same id in another project, or in the same file opened again,
+  was refused as "still stabilising" (or its blur of the same id as "still
+  correcting"). That analysis could only fail there ("closed or opened again"), so
+  Claude had to cancel it first. Only the same clip of the same opening is refused
+  now.
 - Blur frames never analysed, in the picture: the timeline and Claude listed them
   as lost, but the preview drew the box there solid, as sure as the blur's last
   analysed frame, and the render (export, preview, Claude's pictures) hid them with
