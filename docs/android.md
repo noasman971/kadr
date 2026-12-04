@@ -2,8 +2,8 @@
 
 Kadr's engine is written once and runs on desktop and on Android phones. This page
 explains how to build the engine for Android, what works there today and what is
-left. The Android **app** (Tauri 2, touch interface) comes later in phase 9, after
-the desktop app of phase 6.
+left. The Android **app** (Tauri 2, touch interface, `apps/mobile`) has started as a
+trial that shows the engine's preview frames: see "Tauri app (trial)".
 
 ## What runs on Android
 
@@ -170,6 +170,190 @@ script asks cargo again in `cargo ndk-env`'s environment. The snapshot test of
 `kadr-core` (`insta`) compares with files in the source folder, which are not on the
 device: its assertion is left out on Android, the rest of the test runs.
 
+## Tauri app (trial)
+
+`apps/mobile` is the start of the Android app: a Tauri 2 app (`org.kadr.mobile`,
+product name "Kadr", Android 9 / API 28 and later) with a Svelte 5 front end built
+for touch and a Rust back end, the crate `kadr-mobile`. Today it is the **trial**
+that decides whether the mobile interface can stay on Tauri's web view: it opens a
+video as a one-clip project (`assemble_project_from_files`) and shows the engine's
+preview frames (`PreviewRenderer`, MediaCodec on Android, FFmpeg on a computer),
+with:
+
+- a preview drawn with WebGL from the frame's YUV planes (the desktop app's
+  `yuvFrameRenderer`, decoder and icons, imported as `$desktop/...`, not copied);
+- play / pause at the clip's frame rate, previous and next frame;
+- a scrub bar dragged with a finger, and a timeline strip under it that follows the
+  finger and zooms with a two-finger pinch;
+- a *Measure* screen, and light and dark themes that follow the system.
+
+### Building and running it
+
+One command builds, signs, installs, copies videos and measures, on the emulator or
+on a phone:
+
+```powershell
+./scripts/run-android-trial.ps1 -Serial emulator-5560                  # the emulator (x86_64)
+./scripts/run-android-trial.ps1 -Abi arm64-v8a                         # a phone over USB
+./scripts/run-android-trial.ps1 -Serial emulator-5560 -SkipInstall -Video C:\videos\phone.mp4
+./scripts/run-android-trial.ps1 -Abi arm64-v8a -BuildOnly             # only the APK, no device
+```
+
+It needs what "Setting up the toolchain" lists (SDK, NDK in `NDK_HOME` or
+`ANDROID_NDK_HOME`, the Rust target of the ABI), `JAVA_HOME` (Android Studio's
+`jbr` folder), Node.js 20.19+ and, without `-Video`, FFmpeg's command line for the
+two test videos it makes (20 s of detailed 1080p at 30 fps with B-frames and AAC,
+and a vertical 1080 × 1920 one stored lying with a rotation, as phones record). The
+device's screen must be on and unlocked: the web view only draws while it is shown.
+The script's own help (`Get-Help ./scripts/run-android-trial.ps1 -Detailed`) lists
+every option.
+
+What the script does, to do it by hand:
+
+1. `npx tauri android build --apk --target x86_64 --features web-inspector --ci`
+   in `apps/mobile` (`--target aarch64` for a phone). This builds the front end and
+   the Rust library with optimisations (about 10 minutes the first time), links the
+   library into the Android project's `jniLibs` and runs Gradle. The APK is
+   `src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release-unsigned.apk`.
+   The first build downloads Gradle, the Android Gradle plugin, Kotlin and AndroidX
+   (into `~/.gradle`) and installs the SDK platform the project compiles against.
+
+   **Windows without Developer Mode** refuses the CLI's symbolic link ("Creation
+   symbolic link is not allowed for this system") after the Rust build. The script
+   then finishes the build itself: it copies the library where the CLI wanted the
+   link, writes the app's configuration to `app/src/main/assets/tauri.conf.json` as
+   the CLI does, and runs the CLI's Gradle build without the task that would build
+   and link the library again, in `src-tauri/gen/android`:
+   `.\gradlew.bat assembleUniversalRelease -PtargetList=x86_64 -PabiList=x86_64 -ParchList=x86_64 -x rustBuildUniversalRelease`
+   (`aarch64`, `arm64-v8a` and `arm64` for a phone).
+2. Sign it with the **debug key** (`zipalign -p 4`, then `apksigner` with
+   `~/.android/debug.keystore`, password `android`, created with `keytool` if
+   missing). Fine for a trial APK, never for a published one, which needs its own
+   key, kept out of the repository.
+3. `adb install -r` it (the script uninstalls first if an APK signed with another key
+   is installed), start it once (`am start -n org.kadr.mobile/.MainActivity`), and
+   `adb push` videos into its folder,
+   **`/sdcard/Android/data/org.kadr.mobile/files/Movies`** (Tauri's `video_dir()`, the
+   app's own external folder). `adb shell` can write and read there on every phone,
+   and a release APK is not debuggable, so `run-as` (the app's private folder) is no
+   option.
+
+The app lists the videos of that folder (the *Videos* button) and opens the first
+one when it starts. On a computer, `npm run tauri dev` in `apps/mobile` (port 1421)
+runs the same app with FFmpeg; its folder is `trial` in the app's local data folder,
+or `KADR_MOBILE_TRIAL_FOLDER`.
+
+### Measuring
+
+A measurement plays a fixed number of frames at the clip's frame rate, then jumps to
+scattered times (scrubbing), first at the preview area's size in device pixels, then
+at half of it. It starts:
+
+- from the *Measure* screen;
+- from a script: a file `measure-request.json` in the app's folder, read and deleted
+  when the app starts (the script writes it and restarts the app);
+- through Chrome DevTools (the `web-inspector` feature turns the web view's
+  debugging on in release builds; `chrome://inspect`, or
+  `adb forward tcp:9222 localabstract:webview_devtools_remote_<pid>`):
+  `await window.kadrTrial.measure({ playbackFrames: 150 })`, and
+  `window.kadrTrial.state()` for what the app shows.
+
+The request (every field optional):
+
+```json
+{ "video": "trial-1080p30.mp4", "playbackFrames": 150, "scrubJumps": 30,
+  "framesAhead": 2, "reportName": "emulator-1080p", "label": "Pixel 9, Android 16" }
+```
+
+The report is saved as `measurements/<reportName>.json` in the app's folder
+(written to a `.partial` file, then renamed: a file with the final name is complete)
+and its summary is logged: `adb logcat -s Kadr`. `adb shell cat` or `adb pull`
+reads it. The script copies it to `%TEMP%\kadr-android-trial` and prints a table.
+
+What is measured, for every frame (all in milliseconds unless said):
+
+| Field | What it is |
+|---|---|
+| `waiting` | Time the request waited in the back end for the preview thread (requests are answered in order, one at a time) |
+| `rendering` | The engine's `PreviewRenderer::render_frame` (decode, compose, convert to YUV) |
+| `encoding` | Copying the YUV planes into the answer |
+| `roundTrip` | From `invoke` to the bytes in JavaScript |
+| `transfer` | `roundTrip` minus the three engine times: Tauri's IPC, both ways |
+| `bytes` | The answer's size (12-byte timing header + width, height and the Y, U, V planes) |
+| `decode`, `draw` | Reading the bytes in JavaScript, and WebGL's texture upload and draw |
+| `interval` | Between two frames shown (playback) |
+| `latency` | Scrubbing: from the request to the frame shown |
+
+Playback works in slots of one frame's duration from the first frame shown, with
+`framesAhead` requests waiting at the back end. A frame shown after its slot is
+**late**; a frame whose slot is over before its turn comes is **skipped** (never
+asked for). **Dropped** = skipped + late: a frame is on time only if it arrives
+within its own slot, so once playback falls behind every frame counts. The frame
+rate reached is the frames shown, late ones included, per second between the first
+and the last. Summaries give the median (p50), 95th percentile, maximum and mean.
+
+How a frame travels, since it decides the numbers: Android's web view cannot give
+the request's body to Tauri, so `invoke` goes through `postMessage`. An answer of
+1 KB or more is not sent back in that message: Tauri stores it, tells the page
+through an `eval`, and the page fetches it from Tauri's custom protocol
+(`plugin:__TAURI_CHANNEL__|fetch`, served by `shouldInterceptRequest`, which copies
+the bytes through the JNI). The `transfer` time is that path.
+
+### First measurements
+
+On the emulator only so far (2026-12-04, desktop PC, Medium Phone API 36 x86_64
+started as in "Running the tests on the emulator or a phone": Google's software
+H.264 decoder, and the CPU renderer since the emulator's OpenGL ES 3.0 has no
+compute shaders), with the script's two test videos, a 411 × 562 CSS px preview
+area at 2.625 device pixels per CSS pixel, 150 frames of playback and 30 jumps per
+size, three runs. Medians (p50), in milliseconds, as the range over the three runs:
+
+| Video, frame asked | Frame drawn, bytes | Playback fps (of 30) | Engine | Transfer | Round trip | Upload + draw | Scrubbing latency |
+|---|---|---|---|---|---|---|---|
+| 1080p, full area | 1080 × 606, 0.98 MB | 14–19 | 35–49 | 57–72 | 98–132 | 0.3–0.4 | 550–650 |
+| 1080p, half | 540 × 302, 0.24 MB | 18–26 | 29–44 | 41–48 | 72–111 | 0.2 | 548–566 |
+| Vertical, full area | 828 × 1474, 1.83 MB | 13–15 | 44–55 | 74–81 | 126–139 | 0.5 | 433–481 |
+| Vertical, half | 414 × 738, 0.46 MB | 11–22 | 36–85 | 43–77 | 87–173 | 0.2 | 416–484 |
+
+What they say:
+
+- **The path works**: every frame reached the page and was drawn, upright (the
+  vertical video's rotation is applied), with no failure in six reports (1,800
+  frames of playback planned, 360 jumps). Playing, pausing, the scrub bar, the
+  strip's drag and pinch and the dark theme were checked by touch (DevTools touch
+  events and `adb shell input`).
+- **Drawing is not the problem**: WebGL's upload and draw take well under a
+  millisecond (p95 under 11 ms); reading the bytes in JavaScript takes nothing.
+- **Playback misses 30 fps on the emulator**: 11 to 26 frames per second, nearly
+  every frame late. A frame's round trip (about 70 to 170 ms) is longer than the two
+  frames of 33 ms the player asks ahead, and it splits roughly evenly between the
+  engine and the transfer, the transfer taking a little more.
+- **The transfer costs as much as the engine**: alone (scrubbing) it takes 10 to
+  11 ms for 0.24 MB, 23 to 27 ms for 0.98 MB and 37 to 40 ms for 1.83 MB (about
+  40 MB/s for large frames); during playback, with two frames on their way and the
+  page busy, it takes two to three times as long. At the preview's full size it
+  alone is longer than a 30 fps frame's 33 ms.
+- **Scrubbing waits for the decoder**: 420 to 650 ms per jump, nearly all in the
+  engine (decoding from the previous keyframe, every 2 s in the test videos, with a
+  software decoder). The transfer adds 10 to 40 ms.
+
+For comparison, the same app on Windows (`npm run tauri dev`: a debug build, FFmpeg,
+the GPU renderer on an RTX 4060, WebView2) played 30 of 30 fps with no frame
+dropped, at the full area and at half: 824 × 462 frames of 0.57 MB, engine 18 ms,
+transfer 6.9 ms and round trip 25.5 ms (p50), scrubbing latency 78 ms. So the
+harness does report a path that keeps up, and WebView2's IPC carries a frame two to
+four times faster per byte than the emulator's web view (0.98 MB took 23 to 27 ms
+there).
+
+These are the emulator's numbers, on the PC's processor with a software decoder and
+the CPU renderer: they show that the path works and where the time goes, not how a
+phone behaves (hardware decoder, GPU renderer, a slower processor). **The phone run
+decides**, with the same command: `./scripts/run-android-trial.ps1 -Abi arm64-v8a`.
+If the transfer stays the limit there, the next thing to try is frames that do not
+cross the web view's IPC as raw pictures (compressed, or drawn natively under the
+web view): the half-size frames here cut the transfer by about a third, but not the
+engine's time, and did not reliably play faster.
+
 ## Speech recognition
 
 The automatic subtitles (`kadr_engine::automatic_subtitles`, whisper.cpp through
@@ -202,7 +386,8 @@ and the measurements to make on a phone (model size, threads, memory).
   it. The GPU comparisons have not run on Android's Vulkan either (see above).
 - **Speech recognition on the phone**: whisper.cpp built with the NDK (see
   "Speech recognition" above), then the `speech` feature turned on for Android.
-- **The Android app** (phase 9, after phase 6): Tauri 2, touch timeline, gallery
-  import, export to the gallery, permissions. Built as a `cdylib` loaded by the app.
+- **The Android app**: the trial (`apps/mobile`, "Tauri app (trial)" above) shows
+  preview frames; the editor itself is left: touch timeline, gallery import (the
+  system's photo picker), export to the gallery, permissions, sound, a release key.
 - **Claude on the phone**: a local MCP server cannot be reached from the phone's
   Claude app. The options will be studied and presented to the owner later.

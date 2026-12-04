@@ -777,6 +777,47 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   The script now stops then (unless `-WithoutDesktopMadeVideo`), and sets
   `KADR_REQUIRE_DESKTOP_MADE_VIDEO` so the test fails if the video is missing.
 
+### Added (phase 9c: Tauri Android trial)
+
+- `apps/mobile`: the start of Kadr's mobile app (`org.kadr.mobile`, Android 9 / API
+  28 and later), a Tauri 2 app with a touch-first Svelte front end and a Rust back
+  end, the crate `kadr-mobile` (a workspace member). Today it is the phase 9 trial:
+  it opens a video of its folder as a one-clip project and shows the engine's
+  preview frames (MediaCodec on Android, FFmpeg on a computer), drawn with WebGL
+  from their YUV planes, with play/pause at the clip's frame rate, a scrub bar
+  dragged with a finger, a timeline strip that zooms with a two-finger pinch, and
+  light and dark themes following the system. `gen/android`, the Android project
+  Tauri generated, is in the repository.
+- Preview frames reach the front end as raw bytes with the engine's own timings in
+  front (`timed_frame.rs`), so the front end tells the engine's time from the
+  transfer's.
+- A measurement (the *Measure* button, a `measure-request.json` a script leaves in
+  the app's folder, or `window.kadrTrial.measure` through Chrome DevTools): playback
+  of a fixed number of frames at the clip's frame rate and scrubbing to scattered
+  times, at the preview area's size in device pixels and at half of it, with every
+  frame's engine time, invoke round trip, bytes, WebGL upload and draw and display
+  interval, summarised as median, 95th percentile, maximum, frame rate reached and
+  frames dropped. Reports are saved in the app's folder and logged (`adb logcat -s
+  Kadr`).
+- `scripts/run-android-trial.ps1`: builds the APK with optimised Rust, signs it with
+  the debug key (a trial APK only), installs it, copies test videos (made with
+  FFmpeg if none are given), runs the measurement and prints the report: the same
+  command on the emulator and on a phone. On Windows without Developer Mode, where
+  Tauri's CLI cannot link the Rust library into the Android project, it finishes
+  the build itself.
+- Measured on the API 36 emulator (docs/android.md, "First measurements"): every
+  frame arrives and is drawn (WebGL takes under a millisecond), but playback reaches
+  11 to 26 of 30 fps, the IPC transfer of each raw frame costing about as much as
+  the engine.
+  The phone run decides.
+- The desktop front end's frame decoder reads a frame that starts further into a
+  buffer (`decodeYuvFrame(buffer, byteOffset)`), for the mobile app's timed frames.
+- CI's "Desktop front end" job also type-checks, tests and builds the mobile app's
+  front end. No APK is built in CI.
+- `kadr-engine` is now declared in the workspace without its default features:
+  every crate names the ones it needs (`ffmpeg`, `speech`, or `mediacodec`).
+- `docs/android.md`: "Tauri app (trial)".
+
 ## [0.7.0] — Phase 6: desktop app
 
 ### Added (phase 6a: desktop app design)

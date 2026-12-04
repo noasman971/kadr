@@ -350,8 +350,18 @@ in `v0.7.0`), quick inspector changes undoing each other (#18, after it).
     without the AAC priming, since their MP4 writer would stop the app on a
     negative time: decision 0042), a real phone (hardware codecs), and the GPU
     renderer on OpenGL ES 3.0 (docs/android.md, "What is left").
-  - Then the half-day trial: a minimal Tauri 2 Android app showing the engine's
-    preview frames.
+  - 9c, the half-day trial, is on its own branch
+    `feature/phase-9c-tauri-android-trial` (from PR #12's branch): a minimal
+    Tauri 2 Android app (`apps/mobile`, crate `kadr-mobile`) showing the engine's
+    preview frames, with play/pause, scrubbing, a pinch-zoom timeline strip and a
+    measurement harness. Built, installed and measured on the API 36 emulator
+    (docs/android.md, "First measurements"): every frame arrives and is drawn,
+    but playback reaches 11 to 26 of 30 fps there, the transfer of each raw
+    frame through the web view's IPC costing about as much as the engine (the
+    same app on Windows plays 30 of 30). The arm64 APK builds. **Left: the
+    owner's phone**, which decides between Tauri and Flutter (see the owner's
+    decisions above): `./scripts/run-android-trial.ps1 -Abi arm64-v8a` with the
+    phone plugged in, USB debugging on and its screen unlocked.
 - The computer needs the Android SDK, an NDK (r30 on the laptop, 27.1 from Android
   Studio on the desktop PC), `cargo-ndk` and the `aarch64-linux-android` target,
   plus an emulator image for the device tests. PR #12 gives the versions and how
