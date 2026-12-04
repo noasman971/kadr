@@ -70,10 +70,16 @@ Option 1.
     `<NDK>/build/cmake/android.toolchain.cmake`, with `ANDROID_ABI` (`arm64-v8a`),
     `ANDROID_PLATFORM` (`android-28`) and the Ninja generator (`CMAKE_GENERATOR`).
     `whisper-rs-sys` passes every `CMAKE_*`, `GGML_*` and `WHISPER_*` environment
-    variable on to CMake, but not `ANDROID_*` ones, and the `cmake` crate treats a
-    build as an NDK build (leaving the compiler flags to the toolchain file) only
-    when `ANDROID_ABI` is defined: a small change to `whisper-rs-sys`, or a wrapper
-    toolchain file that sets those variables before including the NDK's.
+    variable on to CMake as a `Config::define`, but not `ANDROID_*` ones. The
+    `cmake` crate (0.1.58, `Config::uses_android_ndk`) treats a build as an NDK
+    build, leaving the compiler flags to the toolchain file, only when both are
+    given through `Config::define`: `ANDROID_ABI`, and a `CMAKE_TOOLCHAIN_FILE`
+    whose file name is exactly `android.toolchain.cmake`. Otherwise it passes
+    `cc`'s own Android flags in `CMAKE_C_FLAGS` / `CMAKE_CXX_FLAGS` next to the
+    toolchain file's. So `whisper-rs-sys` must be patched to forward `ANDROID_ABI`
+    (and `ANDROID_PLATFORM`) as defines, with `CMAKE_TOOLCHAIN_FILE` pointing at
+    the NDK's own file. A wrapper toolchain file does **not** work: the crate
+    cannot see an `ANDROID_ABI` set inside CMake, and the wrapper has another name.
   - On a Windows computer, `whisper-rs-sys` without its `/utf-8` flag (it tests the
     computer building, not the target): a patch, or Android builds made on Linux or
     macOS only (CI).
