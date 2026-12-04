@@ -183,10 +183,14 @@ and the measurements to make on a phone (model size, threads, memory).
 ## What is left
 
 - **The MediaCodec backend on older Android and on phones**: tested on the API 36
-  emulator only. Exported sound relies on Android's MP4 writer accepting the AAC
-  priming frames at negative times (an edit list); Android 9 and 10 may handle them
-  otherwise. Run the tests on an API 28 emulator or phone, and on a real phone
-  (hardware codecs, vendor colour formats).
+  emulator only. Exported sound writes the AAC priming frames at negative times (an
+  edit list) from Android 11 on. Android 9 and 10's MP4 writer would **abort the
+  whole app** on a negative time (`CHECK_GE` in `MPEG4Writer`, inside the app's
+  process), so there the priming frames are left out (decision 0042, "Lessons");
+  that path is tested on API 36 with the writer told to refuse negative times, but
+  Android 9 and 10 themselves have not run it. Run the tests on an API 28 and an
+  API 30 emulator or phone, and on a real phone (hardware codecs, vendor colour
+  formats).
 - **The GPU renderer on OpenGL ES 3.0** (phones without a usable Vulkan driver): it
   refuses such adapters, so they get the CPU renderer. Asking them for WebGL 2's
   limits (no compute shaders) opened the emulator's OpenGL ES, but every GPU

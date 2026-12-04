@@ -87,8 +87,18 @@ taught, kept here because each point is easy to undo by mistake:
   frame `n` at `n × 1024 − 2048` samples itself (`aac_timing.rs`), asking for
   Android's own encoder by name first. The negative times of the priming frames
   become an MP4 edit list, which the extractor reports as `encoder-delay` and the
-  decoder skips, as with FFmpeg's files. Checked on API 36 only: Android 9 and 10's
-  MP4 writer may handle negative times otherwise.
+  decoder skips, as with FFmpeg's files. **Only on Android 11 (API 30) and later**:
+  before, `MPEG4Writer::setStartTimestampUs` checks `CHECK_GE(timeUs, 0)`, and
+  `AMediaMuxer` runs the writer inside the app's process, so a track starting
+  before zero would abort the whole app mid-export, with no error to show (Java's
+  `MediaMuxer` refused negative times then). On Android 9 and 10 the sink leaves
+  the two priming frames out and writes the first frame of real sound at zero: the
+  sound stays in time, and its first 21 ms are decoded without the frame before
+  them. The muxer reads the API level from `ro.build.version.sdk`
+  (`android_get_device_api_level` is a function only from API 29) and refuses a
+  negative time with an error where the writer would abort. Checked on API 36,
+  and on API 36 with the writer told to refuse negative times; not run on API 28
+  to 30 yet.
 - **Samples before zero.** An edit list moves the first samples before zero (that
   priming, or B-frames). `AMediaExtractor_getSampleTime` is then negative for real
   samples: the end of a track is told by `getSampleTrackIndex`, and negative times

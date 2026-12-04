@@ -538,7 +538,11 @@ Details: [docs/architecture.md](docs/architecture.md).
 - MediaCodec (decision 0042, "Lessons"): Codec 2 names a flexible-YUV encoder's
   input layout in `android._color-format`, not `image-data`; Android's AAC encoder
   hides a 2048-sample delay, so the sink stamps AAC frames itself
-  (`aac_timing.rs`) and the priming gets negative times (an edit list). Extractor
+  (`aac_timing.rs`) and the priming gets negative times (an edit list), on
+  Android 11 (API 30) and later only: Android 9 and 10's MP4 writer aborts the
+  whole app on a negative time (`CHECK_GE`, no error returned), so the priming is
+  left out there. Never give `Mp4Muxer` a negative time without asking
+  `takes_times_before_zero()`. Extractor
   times can be negative: tell the end of a track with `getSampleTrackIndex`, never
   with a negative time. Android's MP4 writer counts the priming in the track
   duration. Measure frame rates from one-frame gaps (B-frames). Exported sound with

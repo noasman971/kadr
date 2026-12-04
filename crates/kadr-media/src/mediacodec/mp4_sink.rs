@@ -20,7 +20,7 @@ use ndk::media::media_codec::{
 };
 use ndk::media::media_format::MediaFormat;
 
-use super::aac_timing::aac_frame_start_in_microseconds;
+use super::aac_timing::AacPriming;
 use super::codec_support::{
     BUFFER_FLAG_CODEC_CONFIG, BUFFER_FLAG_END_OF_STREAM, CODEC_POLL_TIMEOUT, COLOR_RANGE_LIMITED,
     COLOR_STANDARD_BT709, COLOR_TRANSFER_SDR_VIDEO, CodecOutput, KEY_AAC_PROFILE, KEY_BIT_RATE,
@@ -158,9 +158,12 @@ struct EncodedOutput {
     muxer_state: MuxerState,
     video_is_finished: bool,
     audio_is_finished: bool,
-    /// AAC frames written so far: they are stamped by count (`aac_timing`).
-    written_audio_frame_count: u64,
+    /// AAC frames the encoder gave back so far: they are stamped by count
+    /// (`aac_timing`).
+    encoded_audio_frame_count: u64,
     audio_sample_rate_in_hertz: u32,
+    /// What happens to the AAC encoder's priming frames on this Android.
+    aac_priming: AacPriming,
 }
 
 impl EncodedOutput {
@@ -176,21 +179,22 @@ impl EncodedOutput {
             TrackRole::Video,
             &mut self.muxer_state,
             timeout,
-            |encoder_time| encoder_time,
+            Some,
         )?;
-        let written_audio_frame_count = &mut self.written_audio_frame_count;
-        let audio_sample_rate_in_hertz = self.audio_sample_rate_in_hertz;
+        let encoded_audio_frame_count = &mut self.encoded_audio_frame_count;
+        let (audio_sample_rate_in_hertz, aac_priming) =
+            (self.audio_sample_rate_in_hertz, self.aac_priming);
         self.audio_is_finished |= drain_encoder(
             audio_encoder,
             TrackRole::Audio,
             &mut self.muxer_state,
             timeout,
             |_| {
-                let start = aac_frame_start_in_microseconds(
-                    *written_audio_frame_count,
+                let start = aac_priming.frame_start_in_microseconds(
+                    *encoded_audio_frame_count,
                     audio_sample_rate_in_hertz,
                 );
-                *written_audio_frame_count += 1;
+                *encoded_audio_frame_count += 1;
                 start
             },
         )?;
@@ -217,9 +221,19 @@ impl MediaCodecExportSink {
     /// Creates the file and starts the encoders.
     pub(crate) fn create(settings: &ExportSinkSettings) -> Result<Self, MediaError> {
         validate_settings(settings)?;
+        let muxer = Mp4Muxer::create(&settings.output_path)
+            .map_err(|reason| encoding_failure(&settings.output_path, reason))?;
+        Self::create_with_muxer(settings, muxer)
+    }
+
+    /// Starts the encoders, writing into `muxer` (created for `settings`'
+    /// output file, from validated settings).
+    fn create_with_muxer(
+        settings: &ExportSinkSettings,
+        muxer: Mp4Muxer,
+    ) -> Result<Self, MediaError> {
         let output_path = settings.output_path.clone();
-        let muxer = Mp4Muxer::create(&output_path)
-            .map_err(|reason| encoding_failure(&output_path, reason))?;
+        let aac_priming = AacPriming::for_writer(muxer.takes_times_before_zero());
         let (video_encoder, video_encoder_name, video_layout) = open_video_encoder(settings)?;
         let audio_encoder = open_audio_encoder(settings)
             .map_err(|reason| encoding_failure(&output_path, reason))?;
@@ -243,8 +257,9 @@ impl MediaCodecExportSink {
                 },
                 video_is_finished: false,
                 audio_is_finished: false,
-                written_audio_frame_count: 0,
+                encoded_audio_frame_count: 0,
                 audio_sample_rate_in_hertz: settings.audio_sample_rate_in_hertz,
+                aac_priming,
             },
         })
     }
@@ -444,14 +459,14 @@ impl ExportSink for MediaCodecExportSink {
 }
 
 /// Writes the finished output of one encoder, each sample at the time
-/// `presentation_time_of` gives for the encoder's time. Returns whether it
-/// reached the end of its stream.
+/// `presentation_time_of` gives for the encoder's time (`None`: the sample is
+/// left out). Returns whether it reached the end of its stream.
 fn drain_encoder(
     encoder: &MediaCodec,
     role: TrackRole,
     muxer_state: &mut MuxerState,
     timeout: Duration,
-    mut presentation_time_of: impl FnMut(i64) -> i64,
+    mut presentation_time_of: impl FnMut(i64) -> Option<i64>,
 ) -> Result<bool, String> {
     loop {
         let buffer = match next_output(encoder, timeout)? {
@@ -471,12 +486,16 @@ fn drain_encoder(
                 .buffer()
                 .get(offset..offset + size)
                 .unwrap_or_default();
-            muxer_state.write(
-                role,
-                data,
-                presentation_time_of(information.presentation_time_us()),
-                information.flags() & !BUFFER_FLAG_END_OF_STREAM,
-            )?;
+            if let Some(presentation_time) =
+                presentation_time_of(information.presentation_time_us())
+            {
+                muxer_state.write(
+                    role,
+                    data,
+                    presentation_time,
+                    information.flags() & !BUFFER_FLAG_END_OF_STREAM,
+                )?;
+            }
         }
         encoder
             .release_output_buffer(buffer, false)
@@ -639,4 +658,130 @@ fn open_audio_encoder(settings: &ExportSinkSettings) -> Result<MediaCodec, Strin
         .start()
         .map_err(|error| codec_failure("starting the AAC encoder", error))?;
     Ok(encoder)
+}
+
+#[cfg(test)]
+mod tests {
+    use kadr_core::clip::PlaybackSpeed;
+    use kadr_core::time::{TICKS_PER_SECOND, TimeSpan, Timestamp};
+
+    use super::super::MediaCodecBackend;
+    use super::super::extractor::MediaExtractor;
+    use super::super::probe::{TrackKind, find_track};
+    use super::*;
+    use crate::backend::{AudioSegmentRequest, EncodingSpeed, MediaBackend};
+    use crate::test_patterns::{BeepPattern, find_beep_starts, frame_index_barcode_yuv};
+
+    const SAMPLE_RATE: u32 = 48_000;
+    const BEEP_FREQUENCY: f32 = 1_000.0;
+    const DURATION: TimeSpan = TimeSpan::from_whole_seconds(4);
+    /// Allowed error on beep positions, as in `tests/mediacodec_round_trip.rs`.
+    const BEEP_TOLERANCE: TimeSpan = TimeSpan::from_milliseconds(10);
+    /// One AAC frame at 48 kHz, rounded up: the first frame of a track written
+    /// without its priming is decoded without the frame before it.
+    const ONE_AAC_FRAME: TimeSpan = TimeSpan::from_milliseconds(22);
+
+    /// Writes 4 seconds of barcodes with a beep at every whole second, as on an
+    /// Android whose MP4 writer takes no sample before zero (Android 9 and 10).
+    fn write_video_as_on_android_9(output_path: &Path) {
+        let settings = ExportSinkSettings {
+            output_path: output_path.to_path_buf(),
+            width_in_pixels: 320,
+            height_in_pixels: 240,
+            frame_rate: FrameRate::FPS_30,
+            audio_sample_rate_in_hertz: SAMPLE_RATE,
+            video_encoder_preference: VideoEncoderPreference::SoftwareOnly,
+            encoding_speed: EncodingSpeed::Fast,
+        };
+        let muxer = Mp4Muxer::create(output_path)
+            .unwrap()
+            .refusing_times_before_zero();
+        let mut sink = MediaCodecExportSink::create_with_muxer(&settings, muxer).unwrap();
+        for frame_index in 0..FrameRate::FPS_30.frame_count_covering(DURATION) {
+            let frame_number = u32::try_from(frame_index).unwrap();
+            sink.write_video_frame(&frame_index_barcode_yuv(320, 240, frame_number))
+                .unwrap();
+        }
+        let beeps = BeepPattern::every_second(
+            BEEP_FREQUENCY,
+            0.5,
+            DURATION,
+            TimeSpan::from_milliseconds(100),
+        );
+        sink.write_audio(&beeps.render(SAMPLE_RATE, DURATION))
+            .unwrap();
+        Box::new(sink).finish().unwrap();
+    }
+
+    /// Where the beeps start in the sound from `start` to `end`, at normal speed.
+    fn beep_starts_between(video_path: &Path, start: Timestamp, end: Timestamp) -> Vec<Timestamp> {
+        let output_samples_per_channel = usize::try_from(
+            (end.ticks() - start.ticks()) * u64::from(SAMPLE_RATE) / TICKS_PER_SECOND,
+        )
+        .unwrap();
+        let sound = MediaCodecBackend::new()
+            .decode_audio_segment(&AudioSegmentRequest {
+                file_path: video_path.to_path_buf(),
+                source_start: start,
+                source_end: end,
+                speed: PlaybackSpeed::NORMAL,
+                output_sample_rate_in_hertz: SAMPLE_RATE,
+                output_samples_per_channel,
+            })
+            .unwrap();
+        find_beep_starts(&sound, BEEP_FREQUENCY)
+    }
+
+    fn assert_beeps_at(
+        found: &[Timestamp],
+        expected_in_milliseconds: &[u64],
+        tolerances: &[TimeSpan],
+    ) {
+        assert_eq!(found.len(), expected_in_milliseconds.len(), "{found:?}");
+        for ((found, expected), tolerance) in
+            found.iter().zip(expected_in_milliseconds).zip(tolerances)
+        {
+            let expected = Timestamp::from_milliseconds(*expected);
+            assert!(
+                found.ticks().abs_diff(expected.ticks()) <= tolerance.ticks(),
+                "found a beep at {found}, expected {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn sound_written_without_samples_before_zero_stays_in_time() {
+        let directory = tempfile::tempdir().unwrap();
+        let video_path = directory.path().join("as_on_android_9.mp4");
+
+        write_video_as_on_android_9(&video_path);
+
+        // Nothing was written before zero: the priming frames were left out.
+        let mut extractor = MediaExtractor::open(&video_path).unwrap();
+        let (track_index, _) = find_track(&extractor, TrackKind::Audio).unwrap();
+        extractor.select_track(track_index).unwrap();
+        assert_eq!(extractor.sample_time_in_microseconds(), Some(0));
+        // After a jump, every beep is in place.
+        assert_beeps_at(
+            &beep_starts_between(
+                &video_path,
+                Timestamp::from_milliseconds(950),
+                Timestamp::from_milliseconds(3_050),
+            ),
+            &[50, 1_050, 2_050],
+            &[BEEP_TOLERANCE; 3],
+        );
+        // From the start too; the first beep's first frame is decoded without
+        // the priming frame before it, which may delay it by up to one frame.
+        assert_beeps_at(
+            &beep_starts_between(&video_path, Timestamp::ZERO, Timestamp::ZERO + DURATION),
+            &[0, 1_000, 2_000, 3_000],
+            &[
+                ONE_AAC_FRAME,
+                BEEP_TOLERANCE,
+                BEEP_TOLERANCE,
+                BEEP_TOLERANCE,
+            ],
+        );
+    }
 }

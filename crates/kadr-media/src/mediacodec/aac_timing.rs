@@ -6,9 +6,21 @@
 //! `encoder-delay`) and stamp each frame with the time of the sound it starts
 //! reading, so a file written with their times plays its sound 43 ms late at
 //! 48 kHz. The export sink stamps the frames itself instead: frame `n` starts at
-//! `n × 1024 − delay` samples. The first frames get negative times, which
-//! Android's MP4 writer turns into an edit list, as FFmpeg's writer does; the
-//! extractor then reports the delay and the decoder skips it.
+//! `n × 1024 − delay` samples.
+//!
+//! The priming frames then start before zero, and what happens to them depends
+//! on the phone's Android version ([`AacPriming`]):
+//!
+//! - **Android 11 and later** take a track's first samples at negative times and
+//!   write an edit list, as FFmpeg's writer does; the extractor then reports the
+//!   delay and the decoder skips it. Checked on the API 36 emulator.
+//! - **Android 9 and 10**'s MP4 writer would stop the whole app on a track
+//!   starting before zero (`CHECK_GE(timeUs, 0)` in
+//!   `MPEG4Writer::setStartTimestampUs`, which `AMediaMuxer` runs inside the
+//!   app's process), so the priming frames are left out and the first frame of
+//!   real sound is written at zero. The sound stays in time; its first frame
+//!   (21 ms at 48 kHz) is decoded without the frame before it, so it is not
+//!   exactly the original. Not run on those versions yet.
 //!
 //! Counting frames also keeps the last ones in place: the encoder stamped the
 //! frame after a shorter last piece of sound 10.7 ms late.
@@ -22,9 +34,65 @@ pub(crate) const AAC_SAMPLES_PER_FRAME: u64 = 1_024;
 /// it, and FFmpeg reports the same value for the FDK encoder (`initial_padding`).
 pub(crate) const AAC_ENCODER_DELAY_IN_SAMPLES: u64 = 2_048;
 
+/// How many frames the encoder's delay lasts: the priming frames.
+const AAC_PRIMING_FRAME_COUNT: u64 = AAC_ENCODER_DELAY_IN_SAMPLES / AAC_SAMPLES_PER_FRAME;
+// Leaving the priming out keeps the sound in time only if it is whole frames.
+const _: () = assert!(AAC_ENCODER_DELAY_IN_SAMPLES.is_multiple_of(AAC_SAMPLES_PER_FRAME));
+
+/// The first Android version whose MP4 writer takes samples before zero:
+/// Android 11. Until then the Java `MediaMuxer.writeSampleData` refused negative
+/// times ("must specify a valid buffer offset, size and presentation time"),
+/// and Android's compatibility tests check a negative start time from Android
+/// 11 on (`MediaMuxerTest`).
+const FIRST_API_LEVEL_WITH_TIMES_BEFORE_ZERO: u32 = 30;
+
+/// Whether the MP4 writer of an Android at `api_level` (`None`: unknown) takes
+/// samples at negative times. When unsure, it is assumed not to: a negative
+/// time there stops the whole app.
+pub(crate) fn mp4_writer_takes_times_before_zero(api_level: Option<u32>) -> bool {
+    api_level.is_some_and(|level| level >= FIRST_API_LEVEL_WITH_TIMES_BEFORE_ZERO)
+}
+
+/// What the export does with the encoder's priming frames.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AacPriming {
+    /// Written before zero, where an edit list tells players to skip them.
+    BeforeZero,
+    /// Not written: the first frame of real sound starts the track, at zero.
+    LeftOut,
+}
+
+impl AacPriming {
+    /// The handling an MP4 writer can take.
+    pub(crate) fn for_writer(writer_takes_times_before_zero: bool) -> Self {
+        if writer_takes_times_before_zero {
+            Self::BeforeZero
+        } else {
+            Self::LeftOut
+        }
+    }
+
+    /// When the encoder's `frame_index`-th frame (from 0, setup data not
+    /// counted) is written, in microseconds, rounded down; `None` when it is not
+    /// written. Negative for the priming frames written before zero.
+    pub(crate) fn frame_start_in_microseconds(
+        self,
+        frame_index: u64,
+        sample_rate_in_hertz: u32,
+    ) -> Option<i64> {
+        if self == Self::LeftOut && frame_index < AAC_PRIMING_FRAME_COUNT {
+            return None;
+        }
+        Some(aac_frame_start_in_microseconds(
+            frame_index,
+            sample_rate_in_hertz,
+        ))
+    }
+}
+
 /// When the encoder's `frame_index`-th frame (from 0, setup data not counted)
 /// starts, in microseconds, rounded down. Negative for the priming frames.
-pub(crate) fn aac_frame_start_in_microseconds(frame_index: u64, sample_rate_in_hertz: u32) -> i64 {
+fn aac_frame_start_in_microseconds(frame_index: u64, sample_rate_in_hertz: u32) -> i64 {
     let start_in_samples = i128::from(frame_index) * i128::from(AAC_SAMPLES_PER_FRAME)
         - i128::from(AAC_ENCODER_DELAY_IN_SAMPLES);
     let microseconds =
@@ -49,5 +117,56 @@ mod tests {
         assert_eq!(aac_frame_start_in_microseconds(1_877, 48_000), 40_000_000);
         // Frame 131 starts 129 × 1 024 samples after it: 2.995 374 1 s at 44.1 kHz.
         assert_eq!(aac_frame_start_in_microseconds(131, 44_100), 2_995_374);
+    }
+
+    #[test]
+    fn only_android_11_and_later_get_samples_before_zero() {
+        for (api_level, expected) in [
+            (None, false),
+            (Some(28), false),
+            (Some(29), false),
+            (Some(30), true),
+            (Some(36), true),
+        ] {
+            assert_eq!(
+                mp4_writer_takes_times_before_zero(api_level),
+                expected,
+                "API level {api_level:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn priming_written_before_zero_keeps_every_frame() {
+        let priming = AacPriming::for_writer(true);
+
+        assert_eq!(priming, AacPriming::BeforeZero);
+        assert_eq!(
+            priming.frame_start_in_microseconds(0, 48_000),
+            Some(-42_667)
+        );
+        assert_eq!(
+            priming.frame_start_in_microseconds(1, 48_000),
+            Some(-21_334)
+        );
+        assert_eq!(priming.frame_start_in_microseconds(2, 48_000), Some(0));
+    }
+
+    #[test]
+    fn priming_left_out_starts_the_track_with_the_first_sound_at_zero() {
+        let priming = AacPriming::for_writer(false);
+
+        assert_eq!(priming, AacPriming::LeftOut);
+        assert_eq!(priming.frame_start_in_microseconds(0, 48_000), None);
+        assert_eq!(priming.frame_start_in_microseconds(1, 48_000), None);
+        assert_eq!(priming.frame_start_in_microseconds(2, 48_000), Some(0));
+        assert_eq!(priming.frame_start_in_microseconds(3, 48_000), Some(21_333));
+        // No frame written is ever before zero, at any rate.
+        for sample_rate in [8_000, 16_000, 44_100, 48_000, 96_000] {
+            for frame_index in 0..10 {
+                let start = priming.frame_start_in_microseconds(frame_index, sample_rate);
+                assert!(start.is_none_or(|start| start >= 0), "{start:?}");
+            }
+        }
     }
 }

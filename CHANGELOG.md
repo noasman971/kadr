@@ -759,7 +759,10 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
 - MediaCodec export: every H.264 encoder was refused on Android 10 and later (Codec 2
   names its input layout in `android._color-format`, not in `image-data`).
 - MediaCodec export: the sound played 43 ms late (the AAC encoder's unreported
-  2048-sample delay); the priming is now written as an MP4 edit list.
+  2048-sample delay); the priming is now written as an MP4 edit list on Android 11
+  and later. Android 9 and 10's MP4 writer would stop the app on such samples
+  before zero: there the priming frames are left out instead, and a negative time
+  is refused with an error rather than reaching the writer.
 - MediaCodec decoding: a sound whose first samples an edit list moves before zero
   (every FFmpeg-made AAC file) was silent when read from its start.
 - MediaCodec probing: a video with B-frames measured 29.016 fps instead of 30, and a
