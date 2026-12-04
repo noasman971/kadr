@@ -70,7 +70,9 @@ cargo doc --workspace --no-deps
 powershell -ExecutionPolicy Bypass -File scripts/setup-windows.ps1
 powershell -ExecutionPolicy Bypass -File scripts/generate-test-fixtures.ps1
 # Android (docs/android.md): ANDROID_NDK_HOME set, cargo-ndk installed
-cargo ndk --target arm64-v8a --platform 28 build -p kadr-core -p kadr-vision -p kadr-render -p kadr-engine --no-default-features --lib
+cargo ndk --target arm64-v8a --platform 28 build -p kadr-core -p kadr-vision -p kadr-render -p kadr-media -p kadr-engine --no-default-features --features kadr-engine/mediacodec --lib
+cargo test -p kadr-media --no-default-features --features mediacodec --lib
+powershell -ExecutionPolicy Bypass -File scripts/run-android-tests.ps1 -Serial emulator-5560
 ```
 
 Desktop app, from `apps/desktop/` (Node.js 20.19+):
@@ -520,3 +522,25 @@ Details: [docs/architecture.md](docs/architecture.md).
   `cmdline-tools\latest\bin\android.exe sdk install ndk/<version>`. PowerShell's
   `Expand-Archive` unpacked 100 files of a 150 MB zip in 30 minutes: use `unzip` from
   Git Bash.
+- **Device tests** (`scripts/run-android-tests.ps1`, docs/android.md): start your
+  own emulator headless on its own port (`-port 5560`) and stop only that one
+  (`adb -s emulator-5560 emu kill`); another session's emulator may be running
+  (`emulator-5554`). Start it with `-feature -Vulkan`: the emulator's Vulkan
+  crashed the emulator itself during `kadr-render`'s GPU tests, in the default and
+  `swiftshader_indirect` modes. Its OpenGL ES 3.0 has no compute shaders, so the GPU
+  renderer refuses it and the GPU tests skip; allowing it there (WebGL 2 limits)
+  drew wrong pictures, see docs/android.md before trying again.
+- `cargo ndk` swallows cargo's JSON messages (no test program paths): the script
+  asks cargo again inside `cargo ndk-env --json`'s environment. `powershell -File`
+  passes `-Packages a,b` as one string: the script splits on commas and spaces.
+- `insta` snapshots live in the source folder, absent on the device: snapshot
+  assertions are `#[cfg(not(target_os = "android"))]`.
+- MediaCodec (decision 0042, "Lessons"): Codec 2 names a flexible-YUV encoder's
+  input layout in `android._color-format`, not `image-data`; Android's AAC encoder
+  hides a 2048-sample delay, so the sink stamps AAC frames itself
+  (`aac_timing.rs`) and the priming gets negative times (an edit list). Extractor
+  times can be negative: tell the end of a track with `getSampleTrackIndex`, never
+  with a negative time. Android's MP4 writer counts the priming in the track
+  duration. Measure frame rates from one-frame gaps (B-frames). Exported sound with
+  negative times is checked on API 36 only.
+- fontdb loads no system fonts on Android: `TextRasterizer` reads `/system/fonts`.

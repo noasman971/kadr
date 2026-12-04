@@ -734,6 +734,38 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
 
 - `cargo doc` without FFmpeg failed on a link to `FfmpegBackend` in `kadr-media`.
 
+### Added (phase 9b: MediaCodec on Android)
+
+- `kadr-media`'s MediaCodec backend runs on Android and passes its device tests on
+  the Android 16 emulator: probing, every frame read back exactly in order and out of
+  order (B-frames included), sound at the exact length and at 2× with beeps in
+  place, H.264 and AAC export, NTSC frame rates, still pictures, and files written by
+  the desktop backend.
+- Phone videos are turned upright right after decoding on Android too (decision
+  record 0070), from the file's `rotation-degrees`.
+- `kadr_engine::create_platform_media_backend()` gives the MediaCodec backend in
+  Android builds with the `mediacodec` feature.
+- `scripts/run-android-tests.ps1` picks the device (`-Serial`), the crates
+  (`-Packages`) and test arguments (`-TestArguments`), and builds optimised test
+  programs for measurements (`-Release`). 1080p on the emulator: 106 frames per
+  second encoded, 153 decoded and converted.
+- CI's Android job builds, lints, documents and links the MediaCodec backend and its
+  device tests, and runs its arithmetic's tests on the host. It runs no emulator.
+- `docs/android.md`: running the tests on the emulator or a phone; decision record
+  0042: what the first runs taught.
+
+### Fixed (phase 9b: MediaCodec on Android)
+
+- MediaCodec export: every H.264 encoder was refused on Android 10 and later (Codec 2
+  names its input layout in `android._color-format`, not in `image-data`).
+- MediaCodec export: the sound played 43 ms late (the AAC encoder's unreported
+  2048-sample delay); the priming is now written as an MP4 edit list.
+- MediaCodec decoding: a sound whose first samples an edit list moves before zero
+  (every FFmpeg-made AAC file) was silent when read from its start.
+- MediaCodec probing: a video with B-frames measured 29.016 fps instead of 30, and a
+  MediaCodec export's duration was 64 ms too long.
+- Text layers on Android were all drawn in Inter: the system fonts were not loaded.
+
 ## [0.7.0] — Phase 6: desktop app
 
 ### Added (phase 6a: desktop app design)

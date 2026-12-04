@@ -12,8 +12,8 @@ the desktop app of phase 6.
 | `kadr-core` | Builds and runs as is: no platform code |
 | `kadr-vision` | Builds and runs as is: plain Rust arithmetic |
 | `kadr-render` | `wgpu` picks Vulkan, or OpenGL ES when the phone has no usable Vulkan driver; the CPU renderer is the fallback |
-| `kadr-media` | The FFmpeg backend is left out (`ffmpeg` feature off). The MediaCodec backend arrives in phase 9b |
-| `kadr-engine` | Builds without FFmpeg and without speech recognition (`--no-default-features`); `create_platform_media_backend()` picks the backend. The rest builds as is (export, preview, proxies, blur tracking, stabilisation, silence removal, subtitle files): it reads and writes media only through the `MediaBackend` traits |
+| `kadr-media` | The MediaCodec backend (`mediacodec` feature, [decision 0042](decisions/0042-mediacodec-through-the-ndk.md)) instead of FFmpeg: probing, hardware decoding, sound at any speed, H.264 and AAC export, still pictures. Its tests run on the emulator (see "Running the tests on the emulator or a phone") |
+| `kadr-engine` | Builds without FFmpeg and without speech recognition, with the `mediacodec` feature (`--no-default-features --features mediacodec`); `create_platform_media_backend()` then gives the MediaCodec backend. The rest builds as is (export, preview, proxies, blur tracking, stabilisation, silence removal, subtitle files): it reads and writes media only through the `MediaBackend` traits |
 | `kadr-speech` | Not built yet: whisper.cpp does not build for Android as is (see "Speech recognition" below) |
 | `kadr-cli`, `kadr-mcp`, `kadr-tools` | Desktop only |
 
@@ -67,7 +67,7 @@ or `~/Library/Android/sdk` (macOS).
 From the repository root:
 
 ```powershell
-cargo ndk --target arm64-v8a --platform 28 build -p kadr-core -p kadr-vision -p kadr-render -p kadr-engine --no-default-features --lib
+cargo ndk --target arm64-v8a --platform 28 build -p kadr-core -p kadr-vision -p kadr-render -p kadr-media -p kadr-engine --no-default-features --features kadr-engine/mediacodec --lib
 ```
 
 - `--target arm64-v8a`: phones. Use `x86_64` for the emulator.
@@ -76,23 +76,34 @@ cargo ndk --target arm64-v8a --platform 28 build -p kadr-core -p kadr-vision -p 
   `ffmpeg` and `speech` features). **Forgetting it fails inside a build script**
   (`ffmpeg-sys-next`'s or `whisper-rs-sys`'s), with an error about FFmpeg,
   `libclang`, `stdbool.h` or CMake that does not mention Android.
+- `--features kadr-engine/mediacodec`: the MediaCodec backend. Without it the engine
+  builds, but `create_platform_media_backend()` answers that no backend was built in.
 - `--lib`: the engine's tests decode and encode real files with FFmpeg on the
   development machine, so they are not built for Android.
 
-Lint and link the test programs (linking checks that every system library the code
-needs exists on Android):
+Lint, document and link the test programs (linking checks that every system library
+the code needs exists on Android):
 
 ```powershell
-cargo ndk --target arm64-v8a --platform 28 clippy -p kadr-core -p kadr-vision -p kadr-render -p kadr-engine --no-default-features --lib -- -D warnings
+cargo ndk --target arm64-v8a --platform 28 clippy -p kadr-core -p kadr-vision -p kadr-render -p kadr-media -p kadr-engine --no-default-features --features kadr-engine/mediacodec --lib -- -D warnings
+cargo ndk --target arm64-v8a --platform 28 clippy -p kadr-media --no-default-features --features mediacodec --all-targets -- -D warnings
+cargo ndk --target arm64-v8a --platform 28 doc -p kadr-media -p kadr-engine --no-default-features --features kadr-engine/mediacodec --no-deps
+cargo ndk --target arm64-v8a --platform 28 test --no-run -p kadr-core -p kadr-vision -p kadr-render -p kadr-media --no-default-features --features kadr-media/mediacodec
 ```
+
+The MediaCodec backend's arithmetic (picture layouts, resampling, time stretch,
+frame rates, rotations, AAC frame times) compiles on the development machine too, so
+its tests run without a phone:
 
 ```powershell
-cargo ndk --target arm64-v8a --platform 28 test --no-run -p kadr-core -p kadr-vision -p kadr-render
+cargo test -p kadr-media --no-default-features --features mediacodec --lib
 ```
 
-CI runs the same three commands in the job "Android build (aarch64-linux-android)",
-with the NDK preinstalled on GitHub's Linux runners. The job is **not a required
-check** of `main` yet.
+CI runs all of these in the job "Android build (aarch64-linux-android)", with the NDK
+preinstalled on GitHub's Linux runners. It builds the test programs but does not run
+them: an emulator would take minutes to boot on every run and would test Google's
+software codecs rather than a phone's. The job is **not a required check** of `main`
+yet.
 
 The engine's own tests decode real files with FFmpeg, so they run on the development
 machine. To check that the engine, its tests and its documentation still build
@@ -104,6 +115,57 @@ cargo clippy -p kadr-engine --no-default-features --all-targets -- -D warnings
 cargo test -p kadr-engine --no-default-features --lib
 cargo doc -p kadr-engine -p kadr-media --no-deps --no-default-features
 ```
+
+## Running the tests on the emulator or a phone
+
+Rust test programs are ordinary command-line programs: built for Android, they run
+in `adb shell` with the device's real codecs and GPU drivers.
+`scripts/run-android-tests.ps1` builds the test programs of `kadr-core`,
+`kadr-vision`, `kadr-render` and `kadr-media` (MediaCodec backend), copies them to
+`/data/local/tmp/kadr-tests`, runs them one at a time and deletes them. When FFmpeg is
+set up on the computer, it also writes a video with the desktop backend (B-frames,
+AAC encoder delay) and checks that the phone reads it exactly.
+
+1. **A device.** Either a phone with USB debugging, or the emulator: create a virtual
+   device in Android Studio's *Device Manager* (an x86_64 system image), then start it
+   without a window:
+
+   ```powershell
+   & "$env:ANDROID_HOME\emulator\emulator.exe" -avd Medium_Phone_API_36.0 -no-window -no-audio -no-snapshot -gpu swiftshader_indirect -feature -Vulkan -port 5560
+   ```
+
+   `-feature -Vulkan` matters: with the emulator's Vulkan (in the default GPU mode
+   and in `swiftshader_indirect`), `kadr-render`'s GPU tests crashed the emulator
+   itself ("Failed to unbox VkDevice", then `device offline`). Without it, `wgpu`
+   finds the emulator's OpenGL ES 3.0, which has no compute shaders: the GPU renderer
+   refuses it (it asks for `downlevel_defaults` limits) and the GPU tests are
+   skipped; the CPU renderer is tested. A port of your own (`-port 5560`) keeps clear
+   of another emulator already running.
+2. **Run the tests:**
+
+   ```powershell
+   ./scripts/run-android-tests.ps1 -Serial emulator-5560
+   ./scripts/run-android-tests.ps1 -Abi arm64-v8a                 # a phone
+   ./scripts/run-android-tests.ps1 -Packages kadr-media -TestArguments "beep --nocapture"
+   ./scripts/run-android-tests.ps1 -Packages kadr-media -Release -TestArguments "decoding_speed --ignored --nocapture"
+   ```
+
+   `-Serial` is needed when several devices are connected. `-TestArguments` is one
+   string, split on spaces on the device (`powershell -File` cannot pass an array).
+   The last line measures 1080p encoding and decoding speed.
+3. **Stop the emulator** you started, and only that one:
+   `adb -s emulator-5560 emu kill`.
+
+On the emulator (Medium Phone, API 36, x86_64, Windows host) every test passes, the
+GPU comparisons skipped as said above; the 1080p measurement gave 106 frames per second encoding (`c2.android.avc.encoder`,
+software) and 153 decoding and converting to Kadr's YUV pictures. A phone's hardware
+codecs will differ: measure there before relying on these numbers. Nothing has been
+run on API 28 to 30 yet (see "What is left").
+
+`cargo-ndk` reads cargo's messages itself and prints no test program paths; the
+script asks cargo again in `cargo ndk-env`'s environment. The snapshot test of
+`kadr-core` (`insta`) compares with files in the source folder, which are not on the
+device: its assertion is left out on Android, the rest of the test runs.
 
 ## Speech recognition
 
@@ -120,10 +182,17 @@ and the measurements to make on a phone (model size, threads, memory).
 
 ## What is left
 
-- **MediaCodec backend** (phase 9b): probing, hardware decoding and encoding, sound,
-  behind the same `MediaBackend` traits as FFmpeg.
-- **Running the tests on a phone or the emulator** (phase 9b): the test programs build
-  and link, but nothing runs them on Android yet.
+- **The MediaCodec backend on older Android and on phones**: tested on the API 36
+  emulator only. Exported sound relies on Android's MP4 writer accepting the AAC
+  priming frames at negative times (an edit list); Android 9 and 10 may handle them
+  otherwise. Run the tests on an API 28 emulator or phone, and on a real phone
+  (hardware codecs, vendor colour formats).
+- **The GPU renderer on OpenGL ES 3.0** (phones without a usable Vulkan driver): it
+  refuses such adapters, so they get the CPU renderer. Asking them for WebGL 2's
+  limits (no compute shaders) opened the emulator's OpenGL ES, but every GPU
+  comparison then failed (mean Y difference 50 to 95): find out on a real phone
+  whether Kadr's shaders or the emulator's translator are at fault before allowing
+  it. The GPU comparisons have not run on Android's Vulkan either (see above).
 - **Speech recognition on the phone**: whisper.cpp built with the NDK (see
   "Speech recognition" above), then the `speech` feature turned on for Android.
 - **The Android app** (phase 9, after phase 6): Tauri 2, touch timeline, gallery

@@ -339,7 +339,11 @@ in `v0.7.0`), quick inspector changes undoing each other (#18, after it).
   - 9a, the engine building for Android without FFmpeg, is done and checked
     locally. A CI job builds for `aarch64-linux-android`; it is not a required
     check.
-  - 9b, the MediaCodec backend, is written but has never been compiled.
+  - 9b, the MediaCodec backend, builds for Android and passes every device test
+    on the API 36 emulator (2026-12-04, `scripts/run-android-tests.ps1`). Left:
+    an API 28 emulator or phone (exported sound's edit list), a real phone
+    (hardware codecs), and the GPU renderer on OpenGL ES 3.0 (docs/android.md,
+    "What is left").
 - The computer needs the Android SDK, the NDK r30, `cargo-ndk` and the
   `aarch64-linux-android` target, plus an emulator image for the device tests.
   PR #12 gives the versions and how they were installed.

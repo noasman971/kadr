@@ -71,3 +71,40 @@ Option 2, in `kadr-media`'s **`mediacodec` feature** (module `src/mediacodec/`):
   Android just returned, a failure while deleting a codec). Kadr does not catch them.
 - `EncodingSpeed` changes nothing on Android yet: phone encoders have no portable
   speed / quality setting.
+
+## Lessons from the first runs on the emulator (phase 9b)
+
+The backend was first run on the Android 16 emulator (API 36, x86_64). What it
+taught, kept here because each point is easy to undo by mistake:
+
+- **Codec 2 encoders describe flexible YUV input differently.** Asked for flexible
+  YUV, they give no `image-data` for their input buffers: the byte-buffer layout is
+  named in `android._color-format` (planar I420 on the emulator), with `stride` and
+  `slice-height`. Without reading it every H.264 encoder was refused.
+- **AAC encoder delay.** Android's AAC encoder (Fraunhofer FDK) starts with 2048
+  samples of priming, does not report it, and stamps each frame with the time of
+  the sound it starts reading: exported sound played 43 ms late. The sink stamps
+  frame `n` at `n × 1024 − 2048` samples itself (`aac_timing.rs`), asking for
+  Android's own encoder by name first. The negative times of the priming frames
+  become an MP4 edit list, which the extractor reports as `encoder-delay` and the
+  decoder skips, as with FFmpeg's files. Checked on API 36 only: Android 9 and 10's
+  MP4 writer may handle negative times otherwise.
+- **Samples before zero.** An edit list moves the first samples before zero (that
+  priming, or B-frames). `AMediaExtractor_getSampleTime` is then negative for real
+  samples: the end of a track is told by `getSampleTrackIndex`, and negative times
+  go to `AMediaCodec_queueInputBuffer` as their two's complement (it takes the time
+  unsigned, MediaCodec keeps it signed).
+- **Durations.** Android's MP4 writer counts the priming in the track duration it
+  writes (4.064 s for 4 s of sound), and the extractor reports it. When a sound has
+  an `encoder-delay`, probing reads its end from its last samples.
+- **Frame rates.** The first samples of a video with B-frames, in decoding order,
+  are not a run of consecutive shown frames: the rate is measured from the gaps
+  of about one frame only (a desktop-made 30 fps file measured 29.016 fps before).
+- **After a jump, the AAC decoder drops `encoder-delay` samples again** (real sound
+  this time): the 100 ms margin decoded around every range covers it.
+- Rotation (`rotation-degrees`, decision 0070): 90 is a quarter turn clockwise to
+  show the picture upright, 270 counter-clockwise; half turns and square pictures
+  are left as stored, like the FFmpeg backend.
+- Speed on the emulator: 1080p H.264 is encoded at 106 frames per second
+  (`c2.android.avc.encoder`, software) and decoded and converted at 153 frames per
+  second, so feeding the decoder one sample at a time is not a bottleneck there.

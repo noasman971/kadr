@@ -66,9 +66,11 @@ audio buffers, so each one can be tested alone on synthetic data.
 - Platform-specific media code (FFmpeg, MediaCodec) lives behind traits in `kadr-media`.
 - GPU code uses `wgpu`, which runs on Vulkan, DirectX 12, Metal and OpenGL ES.
 - The media backend is a Cargo feature: `kadr-engine`'s `ffmpeg` feature is on by
-  default for desktop, and Android builds turn it off
-  ([decision 0040](decisions/0040-media-backend-features.md)). A CI job builds the
-  engine crates for Android; see [android.md](android.md).
+  default for desktop, and Android builds turn it off and turn `mediacodec` on
+  ([decisions 0040](decisions/0040-media-backend-features.md) and
+  [0042](decisions/0042-mediacodec-through-the-ndk.md)). A CI job builds the engine
+  crates for Android, and `scripts/run-android-tests.ps1` runs their tests on a
+  phone or the emulator; see [android.md](android.md).
 - Speech recognition is a Cargo feature too: `kadr-engine`'s `speech` feature (on by
   default) brings `kadr-speech` and whisper.cpp, which do not build for Android yet,
   and the `automatic_subtitles` module

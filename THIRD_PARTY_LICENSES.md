@@ -44,6 +44,10 @@ run while compiling (procedural macros) and are not part of the program.
 | `base64` | Pictures sent to Claude inside MCP messages | MIT OR Apache-2.0 |
 | `dunce` | Canonical paths without the Windows `\\?\` prefix, for allowed-folder checks | CC0-1.0 OR MIT-0 OR Apache-2.0 |
 | `zune-jpeg`, `zune-core` | JPEG encoding of the pictures sent to Claude (`image` with its `jpeg` feature) | MIT OR Apache-2.0 OR Zlib |
+| `ndk`, `ndk-sys` (+ `jni-sys`, `log`, `num_enum`, `num_enum_derive` *(build)*, `proc-macro-crate` and `toml_*` *(build)*, `winnow` *(build)*) | Android's media API (`MediaCodec`, `MediaExtractor`, `MediaMuxer`): the MediaCodec backend, Android builds only | MIT OR Apache-2.0 (`num_enum`: BSD-3-Clause OR MIT OR Apache-2.0; `winnow`: MIT) |
+| `png` (+ `fdeflate`, `flate2`, `crc32fast`, `miniz_oxide`, `adler2`, `simd-adler32`) | PNG pictures on Android (`image` with its `png` feature, MediaCodec backend) | MIT OR Apache-2.0 (`miniz_oxide`: MIT OR Zlib OR Apache-2.0; `adler2`: 0BSD OR MIT OR Apache-2.0; `simd-adler32`: MIT) |
+| `image-webp` (+ `quick-error`, `byteorder-lite`) | WebP pictures on Android (`image` with its `webp` feature) | MIT OR Apache-2.0 (`byteorder-lite`: Unlicense OR MIT) |
+| `moxcms` (+ `pxfm`) | Colour profiles of pictures decoded by `image` | BSD-3-Clause OR Apache-2.0 |
 
 ## Rust crates used only by tests (not shipped)
 
@@ -106,4 +110,6 @@ pre-trained model. See
 | GitHub Action `dtolnay/rust-toolchain` | CI | MIT |
 | GitHub Action `Swatinem/rust-cache` | CI | LGPL-3.0 |
 | GitHub Action `actions/setup-node` | CI | MIT |
+| Android SDK (platform tools: `adb`; the emulator and its system images) and Android NDK | Building for Android, running the test programs on a phone or the emulator | Android Software Development Kit License Agreement (Google); the NDK's toolchain is LLVM (Apache-2.0 with LLVM exceptions) |
+| `cargo-ndk` | Building for Android with the NDK's toolchain | MIT OR Apache-2.0 |
 | Microsoft Edge WebView2 (Windows), WebKitGTK (Linux), WKWebView (macOS) | The system webview the desktop app runs in; part of the system, not shipped by Kadr | Microsoft software license / LGPL-2.1 / Apple |
