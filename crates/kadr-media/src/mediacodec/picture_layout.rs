@@ -114,7 +114,9 @@ impl CropRectangle {
         let top = usize::try_from(top).ok()?;
         let right = usize::try_from(right).ok()?;
         let bottom = usize::try_from(bottom).ok()?;
-        (right >= left && bottom >= top).then_some(Self {
+        // `then`, not `then_some`: the sizes must only be computed once the bounds
+        // are known to be in order.
+        (right >= left && bottom >= top).then(|| Self {
             left,
             top,
             width: right - left + 1,
@@ -134,9 +136,6 @@ pub(crate) enum PictureLayoutError {
         /// The `color-format` the codec announced.
         color_format: i32,
     },
-    /// The `image-data` description is not 8-bit YUV 4:2:0.
-    #[error("the codec describes its pictures as something other than 8-bit YUV 4:2:0")]
-    UnsupportedImageDescription,
     /// The buffer is smaller than the layout says.
     #[error("the codec buffer holds {available} bytes but the picture needs {needed}")]
     BufferTooSmall {
@@ -267,9 +266,24 @@ impl PictureBufferLayout {
         } else {
             height
         };
+        let is_semi_planar = matches!(
+            color_format,
+            COLOR_FORMAT_YUV420_SEMI_PLANAR
+                | COLOR_FORMAT_YUV420_PACKED_SEMI_PLANAR
+                | COLOR_FORMAT_TI_YUV420_PACKED_SEMI_PLANAR
+                | COLOR_FORMAT_QCOM_YUV420_SEMI_PLANAR
+                | COLOR_FORMAT_QCOM_YUV420_SEMI_PLANAR_32M
+        );
+        // An interleaved U and V row holds two bytes per colour sample: with an odd
+        // width, one more than a brightness row.
+        let minimum_stride = if is_semi_planar {
+            width.next_multiple_of(2)
+        } else {
+            width
+        };
         // Some decoders announce a stride or slice height smaller than the picture
         // (or zero): the picture size is the floor.
-        let stride = stride.unwrap_or(default_stride).max(width);
+        let stride = stride.unwrap_or(default_stride).max(minimum_stride);
         let slice_height = slice_height.unwrap_or(default_slice_height).max(height);
         let luma_size = stride * slice_height;
         let luma = PlaneLayout {
@@ -278,6 +292,19 @@ impl PictureBufferLayout {
             row_step_in_bytes: stride,
         };
         let planes = match color_format {
+            _ if is_semi_planar => [
+                luma,
+                PlaneLayout {
+                    offset_in_bytes: luma_size,
+                    pixel_step_in_bytes: 2,
+                    row_step_in_bytes: stride,
+                },
+                PlaneLayout {
+                    offset_in_bytes: luma_size + 1,
+                    pixel_step_in_bytes: 2,
+                    row_step_in_bytes: stride,
+                },
+            ],
             COLOR_FORMAT_YUV420_PLANAR | COLOR_FORMAT_YUV420_PACKED_PLANAR => {
                 let chroma_stride = stride.div_ceil(2);
                 let chroma_size = chroma_stride * slice_height.div_ceil(2);
@@ -295,23 +322,6 @@ impl PictureBufferLayout {
                     },
                 ]
             }
-            COLOR_FORMAT_YUV420_SEMI_PLANAR
-            | COLOR_FORMAT_YUV420_PACKED_SEMI_PLANAR
-            | COLOR_FORMAT_TI_YUV420_PACKED_SEMI_PLANAR
-            | COLOR_FORMAT_QCOM_YUV420_SEMI_PLANAR
-            | COLOR_FORMAT_QCOM_YUV420_SEMI_PLANAR_32M => [
-                luma,
-                PlaneLayout {
-                    offset_in_bytes: luma_size,
-                    pixel_step_in_bytes: 2,
-                    row_step_in_bytes: stride,
-                },
-                PlaneLayout {
-                    offset_in_bytes: luma_size + 1,
-                    pixel_step_in_bytes: 2,
-                    row_step_in_bytes: stride,
-                },
-            ],
             _ => return Err(PictureLayoutError::UnsupportedColorFormat { color_format }),
         };
         Ok(Self {
