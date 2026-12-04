@@ -76,7 +76,8 @@ get_transcription_status with it every 10 s or so; a minute of speech takes abou
 15 s (balanced) or 45 s (accurate). When it ends, the cues are added to the project in one undo \
 step: on a new subtitle track (default), or replacing the cues of track_id over the range. Then \
 check them with list_subtitles, fix words with edit_subtitles and the look with \
-set_subtitle_style.
+set_subtitle_style. Until it ends, do not move, cut, add or remove clips with sound, and do not \
+open another project (open_project, or the same one again): no cue would be added.
 
 Give language when it is known (\"fr\", \"en\"…): it is surer than detecting it.
 
