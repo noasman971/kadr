@@ -25,8 +25,10 @@ It is the source of truth for scope, phases and rules.
 - **Phases 4 (face blur by tracking), 5 (MCP server) and 6 (desktop app): done**,
   tagged `v0.5.0`, `v0.6.0` and `v0.7.0` at the owner's request on 2026-11-27.
 - **Phases 7 (blur and Claude in the app) and 8 (features) are in progress**, each in
-  small PRs whose description starts with "Status for resuming". Phase 9 (Android) is
-  paused by the owner; phase 10 (iOS) needs a Mac.
+  small PRs whose description starts with "Status for resuming". **Phase 9 (Android)
+  resumed at the owner's request on 2026-12-04**, in draft PR #12: 9a (the engine
+  without FFmpeg, and since the phase 8 merge without speech recognition, decision
+  0043) and 9b (the MediaCodec backend). Phase 10 (iOS) needs a Mac.
 - **[docs/status.md](docs/status.md) says where each phase stands, how to resume on
   another computer, and the prompt to start each session with: read it first.**
   Versions are tagged in phase order (`v0.8.0` = phase 7, `v0.9.0` = phase 8, …),

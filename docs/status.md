@@ -17,8 +17,9 @@ Phase 8 (8a to 8i) is merged. One pull request is open:
 | Review fixes of phases 7 and 8 | #36, branch `fix/phase-7-8-review` | The 26 findings of the review of phases 7 and 8 are fixed, then what independent reviews of each round and of the merges with 8d, 8h and 8i found. Stabilisation and the automatic subtitles' transcription now follow the blur's rules for background analyses. Frames a blur never analysed are drawn, hidden and reported as lost. A stopped speech model download is kept and continued. Waits for green CI and the owner's OK to merge |
 
 **Next:** once #36 is merged, the owner's end test of phase 7 (then `v0.8.0`), and
-the checks of 8h and 8i before phase 8 is validated (then `v0.9.0`). Phase 9 starts
-only after that.
+the checks of 8h and 8i before phase 8 is validated (then `v0.9.0`). Meanwhile
+#36 was merged, and **phase 9 (Android) resumed on 2026-12-04** at the owner's
+request, in draft PR #12: see "Phase 9" below.
 
 **The owner's decisions of 2026-11-27 that are written nowhere else:**
 
@@ -108,7 +109,7 @@ once merged) can be deleted with the owner's OK; nothing builds until then.
 | 6. Desktop app | Done, tagged `v0.7.0` | `main` (#6, #10, #14, #15, #16; fix #18 after the tag) | — (owner's edit-and-export test still to do) |
 | 7. Blur and Claude in the app | 7a–7e merged (#17, #19, #20, #21, #24), blur inspector fix merged (#25); review fixes of phases 7 and 8 in #36 | `main`, `fix/phase-7-8-review` (#36) | The owner's end test, once #36 is merged |
 | 8. Features | 8a–8i merged (#11, #23, #27, #30, #28, #31, #29, #34, #38); review fixes of phases 7 and 8 in #36 | `main`, `fix/phase-7-8-review` (#36) | Owner: check 8h and 8i, then validate phase 8 once #36 is merged |
-| 9. Android | **Paused** by the owner. 9a done, 9b started (draft #12) | `feature/phase-9a-android-build`, [#12](https://github.com/noasman971/kadr/pull/12) | Owner: resume or not |
+| 9. Android | **In progress again** (resumed by the owner on 2026-12-04). 9a done, refreshed after the phase 8 merge (speech left out of Android, decision 0043); 9b passes its device tests on the API 36 emulator (draft #12) | `feature/phase-9a-android-build`, [#12](https://github.com/noasman971/kadr/pull/12) | Finish 9b, split 9a and 9b into PRs, then the half-day Tauri trial on the emulator |
 | 10. iOS | Needs a Mac | — | — |
 
 Versions are tagged in phase order, each after the owner validates the phase:
@@ -332,20 +333,28 @@ in `v0.7.0`), quick inspector changes undoing each other (#18, after it).
   'Status for resuming' section of the open phase 8 pull request, then continue with
   its next step."*
 
-## Phase 9: Android (paused)
+## Phase 9: Android (in progress)
 
-- **Paused** at the owner's request (2026-11-26).
+- Paused at the owner's request on 2026-11-26, **resumed at the owner's request on
+  2026-12-04** on the desktop PC. The owner chose the emulator only for now; the
+  phone test comes later.
 - Both are in draft PR #12:
   - 9a, the engine building for Android without FFmpeg, is done and checked
-    locally. A CI job builds for `aarch64-linux-android`; it is not a required
-    check.
+    locally. Merging phase 8 broke it (the engine needed whisper.cpp, which does
+    not build for Android as is): speech recognition is now the engine's `speech`
+    feature, left out of Android builds (decision 0043). A CI job builds for
+    `aarch64-linux-android`; it is not a required check.
   - 9b, the MediaCodec backend, builds for Android and passes every device test
     on the API 36 emulator (2026-12-04, `scripts/run-android-tests.ps1`). Left:
-    an API 28 emulator or phone (exported sound's edit list), a real phone
-    (hardware codecs), and the GPU renderer on OpenGL ES 3.0 (docs/android.md,
-    "What is left").
-- The computer needs the Android SDK, the NDK r30, `cargo-ndk` and the
-  `aarch64-linux-android` target, plus an emulator image for the device tests.
-  PR #12 gives the versions and how they were installed.
+    an API 28 and an API 30 emulator or phone (Android 9 and 10 export sound
+    without the AAC priming, since their MP4 writer would stop the app on a
+    negative time: decision 0042), a real phone (hardware codecs), and the GPU
+    renderer on OpenGL ES 3.0 (docs/android.md, "What is left").
+  - Then the half-day trial: a minimal Tauri 2 Android app showing the engine's
+    preview frames.
+- The computer needs the Android SDK, an NDK (r30 on the laptop, 27.1 from Android
+  Studio on the desktop PC), `cargo-ndk` and the `aarch64-linux-android` target,
+  plus an emulator image for the device tests. PR #12 gives the versions and how
+  they were installed.
 - **Resume with:** *"Resume phase 9 of Kadr: read CLAUDE.md, docs/status.md and the
   'Status for resuming' section of PR #12, then continue with its next step."*
