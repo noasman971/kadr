@@ -287,11 +287,10 @@ impl TranscriptionTasks {
     pub(crate) fn stop_unfinished(&self) -> Vec<StoppedTranscription> {
         self.tasks
             .iter()
-            .filter_map(|(task_number, task)| {
-                task.stop_if_unfinished().then(|| StoppedTranscription {
-                    task_id: task_identifier(*task_number),
-                    project_file: task.project_file.clone(),
-                })
+            .filter(|(_, task)| task.stop_if_unfinished())
+            .map(|(task_number, task)| StoppedTranscription {
+                task_id: task_identifier(*task_number),
+                project_file: task.project_file.clone(),
             })
             .collect()
     }
