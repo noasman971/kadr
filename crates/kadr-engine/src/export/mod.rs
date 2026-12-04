@@ -9,15 +9,18 @@
 //! name once complete: a cancelled or failed export never leaves a broken file
 //! nor replaces a previous good export.
 
-mod audio_mixer;
-mod frame_composer;
+pub(crate) mod audio_mixer;
+pub(crate) mod clip_layers;
+pub(crate) mod frame_composer;
 
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use kadr_core::effect::EffectKind;
+use kadr_core::clip::{Clip, ClipContent};
+use kadr_core::effect::{EffectKind, Stabilization, TrackedBlur};
+use kadr_core::ids::EffectId;
 use kadr_core::project::Project;
 use kadr_core::time::TimeSpan;
 use kadr_media::audio_buffer::sample_index_at;
@@ -25,11 +28,16 @@ use kadr_media::{
     EncodingSpeed, ExportSink, ExportSinkSettings, MediaBackend, MediaError, VideoEncoderPreference,
 };
 use kadr_render::{
-    MAXIMUM_COLOR_ADJUSTMENTS_PER_LAYER, RenderError, RendererPreference, create_renderer,
+    MAXIMUM_COLOR_ADJUSTMENTS_PER_LAYER, MAXIMUM_COLOR_LUTS_PER_LAYER, RenderError,
+    RendererPreference, create_renderer,
 };
 
 use audio_mixer::mix_timeline_sound;
 use frame_composer::FrameComposer;
+
+use crate::clip_geometry::timeline_range_showing_source;
+use crate::region_tracking::tracked_blur_frames_never_analysed;
+use crate::stabilization::{partly_corrected_frame_count_between, stabilization_covers_clip};
 
 /// What to export and how.
 #[derive(Debug, Clone, PartialEq)]
@@ -99,7 +107,8 @@ pub struct ExportReport {
     pub video_encoder_name: String,
     /// What rendered the frames, for example `"GPU: Intel(R) Arc(TM) Graphics (Vulkan)"` or `"CPU"`.
     pub renderer_description: String,
-    /// Parts of the project that were not rendered yet, in plain words.
+    /// Parts of the project that were not rendered as asked, in plain words (a
+    /// blur with no tracked region, a colour LUT whose file cannot be read…).
     pub warnings: Vec<String>,
 }
 
@@ -207,11 +216,7 @@ fn write_export(
         encoding_speed: request.encoding_speed,
     })?;
     let video_encoder_name = sink.video_encoder_name().to_string();
-    let mut composer = FrameComposer::new(
-        project,
-        backend,
-        create_renderer(request.renderer_preference)?,
-    );
+    let mut composer = FrameComposer::new(create_renderer(request.renderer_preference)?);
     let renderer_description = composer.renderer_description();
     let mut written_sample_count = 0;
 
@@ -220,7 +225,8 @@ fn write_export(
             return Err(ExportError::Cancelled);
         }
         let frame_start = settings.frame_rate.timestamp_of_frame(frame_index);
-        sink.write_video_frame(&composer.compose_frame_at(frame_start)?)?;
+        let frame = composer.compose_frame_at::<ExportError>(project, backend, frame_start)?;
+        sink.write_video_frame(&frame)?;
 
         // Keep sound and pictures advancing together in the file.
         let next_frame_start = settings.frame_rate.timestamp_of_frame(frame_index + 1);
@@ -253,8 +259,95 @@ fn write_export(
         duration,
         video_encoder_name,
         renderer_description,
-        warnings: describe_unrendered_parts(project),
+        warnings: describe_unrendered_parts(project, &mut composer),
     })
+}
+
+/// What a clip's stabilisation does not fully steady: frames shown outside
+/// the part of the file it analysed (handles under the transitions of the
+/// clips touching it included), and frames whose shake is larger than its
+/// enlargement hides.
+fn stabilization_warnings(
+    project: &Project,
+    clip: &Clip,
+    effect_id: EffectId,
+    stabilization: &Stabilization,
+) -> Vec<String> {
+    let ClipContent::Media(segment) = &clip.content else {
+        return Vec::new();
+    };
+    let mut warnings = Vec::new();
+    if !stabilization_covers_clip(project, clip.id, stabilization) {
+        let (first_time, last_time) = stabilization.analysed_range();
+        warnings.push(format!(
+            "clip {} shows frames outside the part its stabilisation (effect {effect_id}) \
+             analysed (from {:.2} s to {:.2} s in the file): they are not steadied; analyse \
+             the clip again",
+            clip.id,
+            first_time.as_seconds(),
+            last_time.as_seconds()
+        ));
+    }
+    let partly_corrected = partly_corrected_frame_count_between(
+        stabilization,
+        segment.source_start,
+        segment.source_end,
+    );
+    if partly_corrected > 0 {
+        warnings.push(format!(
+            "clip {}'s shake is larger than its stabilisation's {:.0} % enlargement hides at \
+             {partly_corrected} frames: they are only partly steadied",
+            clip.id,
+            (stabilization.zoom_factor - 1.0) * 100.0
+        ));
+    }
+    warnings
+}
+
+/// Warns where `clip` shows frames its tracked blur never analysed (a
+/// transition set or made longer beside it afterwards, or the clip made
+/// longer): the blur holds its first or last box there whatever the face does,
+/// hidden with the wider margin of a lost frame.
+fn frames_never_analysed_warning(
+    project: &Project,
+    clip: &Clip,
+    effect_id: EffectId,
+    tracked_blur: &TrackedBlur,
+) -> Option<String> {
+    let ranges = tracked_blur_frames_never_analysed(project, clip.id, tracked_blur);
+    if ranges.is_empty() {
+        return None;
+    }
+    // From the first frame's start to the last one's, as Claude's and the
+    // app's ranges to check say it.
+    let places: Vec<String> = ranges
+        .iter()
+        .filter_map(|range| {
+            let (start, end) = timeline_range_showing_source(
+                project,
+                clip.id,
+                range.first_source_time,
+                range.last_source_time + TimeSpan::from_ticks(1),
+            )
+            .ok()??;
+            Some(format!(
+                "from {:.2} s to {:.2} s",
+                start.as_seconds(),
+                end.as_seconds()
+            ))
+        })
+        .collect();
+    let place = if places.is_empty() {
+        String::new()
+    } else {
+        format!(" ({} on the timeline)", places.join(" and "))
+    };
+    Some(format!(
+        "clip {} shows frames its tracked blur (effect {effect_id}) never analysed{place}: the \
+         blur holds its first or last box there whatever the face does; check those frames and \
+         correct the blur there",
+        clip.id
+    ))
 }
 
 /// Writes samples `first_sample..end_sample` of the mixed sound.
@@ -274,12 +367,15 @@ fn write_sound_range(
     ))
 }
 
-/// Lists, in plain words, what could not be rendered as asked.
-fn describe_unrendered_parts(project: &Project) -> Vec<String> {
+/// Lists, in plain words, what could not be rendered as asked. LUT files are
+/// asked of `composer`, which read them while rendering (or reads them now, for
+/// clips that were never shown).
+fn describe_unrendered_parts(project: &Project, composer: &mut FrameComposer) -> Vec<String> {
     let mut warnings = Vec::new();
     for (_, clip) in project.timeline().all_clips() {
         let enabled_effects = clip.effects.iter().filter(|effect| effect.is_enabled);
         let mut color_adjustment_count = 0;
+        let mut color_lut_count = 0;
         for effect in enabled_effects {
             match &effect.kind {
                 EffectKind::TrackedBlur(tracked_blur) if tracked_blur.region_samples.is_empty() => {
@@ -289,12 +385,45 @@ fn describe_unrendered_parts(project: &Project) -> Vec<String> {
                     ));
                 }
                 EffectKind::ColorAdjustment(_) => color_adjustment_count += 1,
-                EffectKind::TrackedBlur(_) => {}
+                EffectKind::ColorLut(color_lut) => {
+                    color_lut_count += 1;
+                    let is_applied = color_lut_count <= MAXIMUM_COLOR_LUTS_PER_LAYER
+                        && color_lut.strength_fraction > 0.0;
+                    if is_applied && let Err(error) = composer.color_table_at(&color_lut.file_path)
+                    {
+                        warnings.push(format!(
+                            "the colour LUT (effect {}) of clip {} was not applied: {error}",
+                            effect.id, clip.id
+                        ));
+                    }
+                }
+                EffectKind::Stabilization(stabilization) => {
+                    warnings.extend(stabilization_warnings(
+                        project,
+                        clip,
+                        effect.id,
+                        stabilization,
+                    ));
+                }
+                EffectKind::TrackedBlur(tracked_blur) => {
+                    warnings.extend(frames_never_analysed_warning(
+                        project,
+                        clip,
+                        effect.id,
+                        tracked_blur,
+                    ));
+                }
             }
         }
         if color_adjustment_count > MAXIMUM_COLOR_ADJUSTMENTS_PER_LAYER {
             warnings.push(format!(
                 "clip {} has {color_adjustment_count} colour adjustments; only the first {MAXIMUM_COLOR_ADJUSTMENTS_PER_LAYER} were applied",
+                clip.id
+            ));
+        }
+        if color_lut_count > MAXIMUM_COLOR_LUTS_PER_LAYER {
+            warnings.push(format!(
+                "clip {} has {color_lut_count} colour LUTs; only the first was applied",
                 clip.id
             ));
         }

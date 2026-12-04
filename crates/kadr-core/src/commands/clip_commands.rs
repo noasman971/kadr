@@ -11,6 +11,7 @@ use crate::clip::{
 use crate::error::EditError;
 use crate::ids::{ClipId, MediaAssetId, TrackId};
 use crate::project::Project;
+use crate::subtitle::SubtitleCue;
 use crate::time::{TimeSpan, Timestamp};
 
 /// Places a new clip on a track.
@@ -60,12 +61,19 @@ impl AddClip {
         duration: TimeSpan,
         timeline_start: Timestamp,
     ) -> Self {
-        let content = TextContent {
-            text: text.into(),
-            duration,
-            style: TextStyle::default(),
-        };
+        let content = TextContent::new(text, duration, TextStyle::default());
         Self::new(track_id, ClipContent::Text(content), timeline_start)
+    }
+
+    /// Prepares a subtitle cue, for a subtitle track.
+    pub fn subtitle_cue(
+        track_id: TrackId,
+        text: impl Into<String>,
+        duration: TimeSpan,
+        timeline_start: Timestamp,
+    ) -> Self {
+        let cue = SubtitleCue::new(text, duration);
+        Self::new(track_id, ClipContent::Subtitle(cue), timeline_start)
     }
 }
 
@@ -74,6 +82,7 @@ impl EditCommand for AddClip {
         let what = match &self.content {
             ClipContent::Media(segment) => format!("media {}", segment.media_asset_id),
             ClipContent::Text(_) => "text".to_string(),
+            ClipContent::Subtitle(_) => "subtitle cue".to_string(),
         };
         format!(
             "Add {what} to track {} at {}",
@@ -243,13 +252,23 @@ impl EditCommand for MoveClip {
     }
 }
 
-/// Which edge of a clip a trim moves.
+/// One edge of a clip: the one a trim moves, or where a transition plays.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClipEdge {
-    /// The beginning: the end stays in place.
+    /// The beginning (for a trim, the end stays in place).
     Start,
-    /// The end: the beginning stays in place.
+    /// The end (for a trim, the beginning stays in place).
     End,
+}
+
+impl ClipEdge {
+    /// `"start"` or `"end"`, for messages.
+    pub fn display_name(self) -> &'static str {
+        match self {
+            ClipEdge::Start => "start",
+            ClipEdge::End => "end",
+        }
+    }
 }
 
 /// Moves one edge of a clip, shortening or lengthening it.
@@ -275,13 +294,11 @@ impl TrimClip {
 
 impl EditCommand for TrimClip {
     fn label(&self) -> String {
-        let edge_name = match self.edge {
-            ClipEdge::Start => "start",
-            ClipEdge::End => "end",
-        };
         format!(
-            "Move the {edge_name} of clip {} to {}",
-            self.clip_id, self.new_edge_time
+            "Move the {} of clip {} to {}",
+            self.edge.display_name(),
+            self.clip_id,
+            self.new_edge_time
         )
     }
 
@@ -390,7 +407,7 @@ impl EditCommand for SetClipSpeed {
                 let mut new_version = clip.clone();
                 match &mut new_version.content {
                     ClipContent::Media(segment) => segment.speed = new_speed,
-                    ClipContent::Text(_) => {
+                    ClipContent::Text(_) | ClipContent::Subtitle(_) => {
                         return Err(EditError::NotAMediaClip { clip_id: clip.id });
                     }
                 }

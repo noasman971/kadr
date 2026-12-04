@@ -1,0 +1,147 @@
+//! # kadr-desktop — the Kadr desktop app
+//!
+//! A Tauri 2 application: this crate is its Rust back end, the Svelte front end
+//! lives in `apps/desktop/src/`. The back end **owns the project** (its edit
+//! history and its file) and answers the front end with project views, pictures
+//! and sound; the front end draws them and sends user gestures back as edit
+//! requests. See `docs/desktop-app.md` and decision record 0022.
+//!
+//! - [`open_project`]: the project being edited, saved after every change;
+//! - [`editing`]: the edit requests and the rules each one follows;
+//! - [`tracking_job`], [`blur_results`] and [`blur_overlay`]: following a box
+//!   drawn on the preview for a new or corrected blur, and what the preview
+//!   draws on top of a clip;
+//! - [`project_view`]: the description of the project the front end draws;
+//! - [`media_workers`]: the threads owning decoders (preview, thumbnails);
+//! - [`proxy_jobs`]: proxies of heavy videos, made in the background for the
+//!   preview (decision record 0055);
+//! - [`speech_jobs`]: automatic subtitles, made on this computer by speech
+//!   recognition for the *Automatic subtitles* dialog (decision record 0057);
+//! - [`binary_messages`]: the byte layouts of pictures and sound;
+//! - [`recent_projects`]: the home screen's list;
+//! - [`claude_link`]: Claude's tool calls, passed by `kadr-mcp` through a local
+//!   pipe and run on the open project, live (decision record 0030);
+//! - [`claude_setup`]: the *Connect to Claude* screen: Claude Desktop's
+//!   configuration and the folders Claude may use (decision record 0031);
+//! - [`commands`]: the Tauri commands themselves.
+//!
+//! The engine crates never depend on this one: everything reusable (preview
+//! frames, thumbnails, playback sound) lives in `kadr-engine`.
+
+pub mod app_state;
+pub mod binary_messages;
+pub mod blur_overlay;
+pub mod blur_results;
+pub mod claude_link;
+pub mod claude_setup;
+pub mod command_error;
+pub mod commands;
+pub mod editing;
+pub mod export_job;
+pub mod media_workers;
+pub mod open_project;
+pub mod project_view;
+pub mod proxy_jobs;
+pub mod recent_projects;
+pub mod silence_search;
+pub mod speech_jobs;
+pub mod stabilization_job;
+pub mod stabilization_results;
+pub mod tracking_job;
+
+use tauri::{Emitter, Manager};
+
+use crate::app_state::AppState;
+use crate::commands::{
+    blur_commands, claude_commands, editing_commands, export_commands, picture_and_sound_commands,
+    project_commands, proxy_commands, silence_commands, speech_commands, stabilization_commands,
+};
+
+/// Name of the folder, in the user's documents, where new projects are created.
+const PROJECTS_FOLDER_NAME: &str = "Kadr";
+/// Name of the folder, in the app's cache folder, where proxies go.
+const PROXIES_FOLDER_NAME: &str = "proxies";
+/// The event carrying a video's proxy state ([`proxy_jobs::ProxyStatus`]).
+const PROXY_CHANGED_EVENT: &str = "proxy-changed";
+
+/// Starts the app and returns when its window is closed.
+///
+/// # Errors
+///
+/// When the window, FFmpeg or a worker thread cannot be started.
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() -> Result<(), tauri::Error> {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
+        .setup(|app| {
+            let paths = app.path();
+            let configuration_folder = paths.app_config_dir()?;
+            let projects_folder = paths.document_dir()?.join(PROJECTS_FOLDER_NAME);
+            // The cache folder is per computer and outside any project (on
+            // Windows, %LOCALAPPDATA%), so proxies never travel with projects.
+            let proxy_cache_folder = paths.app_cache_dir()?.join(PROXIES_FOLDER_NAME);
+            let handle = app.handle().clone();
+            let send_proxy_status = Box::new(move |status: proxy_jobs::ProxyStatus| {
+                // The window may have closed meanwhile: nobody is listening then.
+                let _ = handle.emit(PROXY_CHANGED_EVENT, status);
+            });
+            app.manage(AppState::new(
+                configuration_folder,
+                projects_folder,
+                proxy_cache_folder,
+                send_proxy_status,
+            )?);
+            // Claude reaches the window through a local pipe; phones have none.
+            #[cfg(desktop)]
+            claude_link::start(app.handle().clone());
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            project_commands::list_recent_projects,
+            project_commands::forget_recent,
+            project_commands::create_project,
+            project_commands::open_project,
+            project_commands::get_project_view,
+            project_commands::close_project,
+            project_commands::rename_project,
+            project_commands::save_project_as,
+            project_commands::save_project,
+            editing_commands::apply_edit,
+            editing_commands::undo,
+            editing_commands::redo,
+            editing_commands::import_media,
+            editing_commands::choose_clip_lut_file,
+            editing_commands::import_subtitle_file,
+            editing_commands::export_subtitle_file,
+            picture_and_sound_commands::render_preview_frame,
+            picture_and_sound_commands::get_thumbnail,
+            picture_and_sound_commands::get_waveform,
+            picture_and_sound_commands::get_timeline_sound,
+            export_commands::start_export,
+            export_commands::cancel_export,
+            export_commands::reveal_exported_file,
+            export_commands::open_exported_file,
+            blur_commands::get_clip_overlay,
+            blur_commands::start_region_tracking,
+            blur_commands::cancel_region_tracking,
+            stabilization_commands::start_clip_stabilization,
+            stabilization_commands::cancel_clip_stabilization,
+            proxy_commands::get_proxy_overview,
+            proxy_commands::stop_proxy,
+            proxy_commands::make_proxy_again,
+            proxy_commands::set_automatic_proxies,
+            proxy_commands::clear_proxy_cache,
+            silence_commands::find_clip_silences,
+            silence_commands::stop_silence_search,
+            speech_commands::list_speech_models,
+            speech_commands::transcribe_speech,
+            speech_commands::add_transcribed_subtitles,
+            speech_commands::stop_transcription,
+            claude_commands::get_claude_setup,
+            claude_commands::add_claude_folder,
+            claude_commands::remove_claude_folder,
+            claude_commands::connect_claude_desktop,
+        ])
+        .run(tauri::generate_context!())
+}

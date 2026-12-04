@@ -6,6 +6,7 @@ use ffmpeg_next as ffmpeg;
 use kadr_core::media_asset::{AudioFormat, MediaAssetDescription, MediaKind, PictureSize};
 use kadr_core::time::{FrameRate, TimeSpan, Timestamp};
 
+use super::display_matrix::picture_orientation_of;
 use super::time_conversion::timestamp_from_stream_units;
 use super::{decoding_failure, find_picture_stream, is_still_image_format, open_input_file};
 use crate::error::MediaError;
@@ -68,6 +69,7 @@ fn display_name_of(file_path: &Path) -> String {
         .unwrap_or_else(|| file_path.to_string_lossy().into_owned())
 }
 
+/// The size of the stream's pictures once upright.
 fn read_picture_size(
     file_path: &Path,
     stream: &ffmpeg::format::stream::Stream<'_>,
@@ -75,10 +77,11 @@ fn read_picture_size(
     let decoder = ffmpeg::codec::context::Context::from_parameters(stream.parameters())
         .and_then(|context| context.decoder().video())
         .map_err(|error| decoding_failure(file_path, "reading the picture size", error))?;
-    Ok(PictureSize {
+    let stored_size = PictureSize {
         width_in_pixels: decoder.width(),
         height_in_pixels: decoder.height(),
-    })
+    };
+    Ok(picture_orientation_of(stream, stored_size).turned_size(stored_size))
 }
 
 /// Highest believable nominal frame rate. Some files report a nominal rate equal
@@ -89,7 +92,7 @@ const MAXIMUM_PLAUSIBLE_FRAMES_PER_SECOND: f64 = 240.0;
 ///
 /// The nominal rate comes first: the average is computed from the duration and
 /// is slightly off for short files (3600/119 instead of 30/1 for 4 seconds).
-fn read_frame_rate(stream: &ffmpeg::format::stream::Stream<'_>) -> Option<FrameRate> {
+pub(crate) fn read_frame_rate(stream: &ffmpeg::format::stream::Stream<'_>) -> Option<FrameRate> {
     [stream.rate(), stream.avg_frame_rate()]
         .into_iter()
         .filter_map(|rate| {

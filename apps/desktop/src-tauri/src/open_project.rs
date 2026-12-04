@@ -1,0 +1,705 @@
+//! The project open in the window: its edit history, its file, and automatic saving.
+//!
+//! Every change goes through [`OpenProject::edit`], which applies it as one undo
+//! step, bumps the revision, saves the file and refreshes the snapshot the preview
+//! threads read. Nothing else changes the project.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use kadr_core::error::EditError;
+use kadr_core::history::EditSession;
+use kadr_core::ids::ClipId;
+use kadr_core::project::{Project, ProjectSettings};
+use kadr_engine::project_files::{PictureDescriber, open_project_file, save_project_file};
+use kadr_tools::{CLAUDE_UNDO_LABEL_PREFIX, EditableProject, ToolError, ToolSteps, run_tool_steps};
+
+use crate::command_error::{CommandError, CommandResult, ErrorCode};
+use crate::editing::ADD_FIRST_VIDEO_UNDO_LABEL;
+use crate::project_view::{ProjectView, ViewContext, build_project_view};
+
+/// Extension of Kadr project files.
+pub const PROJECT_FILE_EXTENSION: &str = "kadr";
+
+/// Numbers the projects opened since the app started (see [`OpenProject::identity`]).
+static LAST_OPENING_NUMBER: AtomicU64 = AtomicU64::new(0);
+
+/// The project being edited.
+pub struct OpenProject {
+    session: EditSession,
+    /// Which opening this is, unchanged by renaming or "save as".
+    identity: u64,
+    file_path: PathBuf,
+    revision: u64,
+    /// The format follows the first video placed on the timeline ("Automatic").
+    adopts_first_video_format: bool,
+    /// Why the last save failed, if it did.
+    save_failure: Option<String>,
+    /// The current project, shared with the preview and sound threads.
+    snapshot: Arc<Project>,
+    /// The clips Claude's last change touched, for the front end to outline.
+    clips_changed_by_claude: Vec<ClipId>,
+}
+
+impl OpenProject {
+    /// Creates a new, empty project and saves it to `file_path` (which must not exist).
+    ///
+    /// # Errors
+    ///
+    /// Fails when a file already exists there or the file cannot be written.
+    pub fn create(
+        file_path: PathBuf,
+        settings: ProjectSettings,
+        adopts_first_video_format: bool,
+    ) -> CommandResult<Self> {
+        if file_path.exists() {
+            return Err(CommandError::new(
+                ErrorCode::ProjectNameTaken,
+                format!("\"{}\" already exists", file_path.display()),
+            )
+            .about_file(&file_path));
+        }
+        if let Some(folder) = file_path.parent() {
+            fs::create_dir_all(folder).map_err(|error| {
+                CommandError::new(ErrorCode::ProjectFileNotSaved, error).about_file(&file_path)
+            })?;
+        }
+        let project = Project::new(settings);
+        save_project_file(&project, &file_path).map_err(|error| {
+            CommandError::new(ErrorCode::ProjectFileNotSaved, error).about_file(&file_path)
+        })?;
+        Self::with_project(project, file_path, adopts_first_video_format)
+    }
+
+    /// Opens the project saved in `file_path`. `describe_pictures` describes its
+    /// media files, to correct a project saved before pictures were turned upright.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the file cannot be read or is not a valid project.
+    pub fn open(
+        file_path: PathBuf,
+        describe_pictures: &PictureDescriber<'_>,
+    ) -> CommandResult<Self> {
+        let project = open_project_file(&file_path, describe_pictures).map_err(|error| {
+            CommandError::new(ErrorCode::ProjectFileUnreadable, error).about_file(&file_path)
+        })?;
+        Self::with_project(project, file_path, false)
+    }
+
+    fn with_project(
+        project: Project,
+        file_path: PathBuf,
+        adopts_first_video_format: bool,
+    ) -> CommandResult<Self> {
+        let snapshot = Arc::new(project.clone());
+        let session = EditSession::new(project).map_err(|error| {
+            CommandError::new(ErrorCode::ProjectFileUnreadable, error).about_file(&file_path)
+        })?;
+        Ok(Self {
+            session,
+            identity: LAST_OPENING_NUMBER.fetch_add(1, Ordering::Relaxed) + 1,
+            file_path,
+            revision: 1,
+            adopts_first_video_format,
+            save_failure: None,
+            snapshot,
+            clips_changed_by_claude: Vec::new(),
+        })
+    }
+
+    /// The project as it is now.
+    pub fn project(&self) -> &Project {
+        self.session.project()
+    }
+
+    /// A cheap, shareable copy of the project as it is now.
+    pub fn snapshot(&self) -> Arc<Project> {
+        Arc::clone(&self.snapshot)
+    }
+
+    /// The `.kadr` file.
+    pub fn file_path(&self) -> &Path {
+        &self.file_path
+    }
+
+    /// A number naming this opening of the project: background work started on
+    /// it (a tracking analysis) checks it is still the open project before
+    /// changing it. Renaming or "save as" keeps it; closing and reopening does not.
+    pub fn identity(&self) -> u64 {
+        self.identity
+    }
+
+    /// The change counter.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// Checks that a request made on the view of opening `shown_opening` (its
+    /// `opening_identity`) applies to this opening. A gesture made on one
+    /// project's view and answered after Claude opened another must not change
+    /// that other project: its clip ids belong to the first. `None` checks
+    /// nothing.
+    ///
+    /// # Errors
+    ///
+    /// When `shown_opening` names another opening.
+    pub fn check_shown_opening(&self, shown_opening: Option<u64>) -> CommandResult<()> {
+        match shown_opening {
+            Some(shown_opening) if shown_opening != self.identity => Err(CommandError::new(
+                ErrorCode::ProjectChanged,
+                "the change was made on another project than the one now open",
+            )),
+            _ => Ok(()),
+        }
+    }
+
+    /// The project as it is now, and this opening, for background work asked
+    /// on the view of opening `shown_opening` (a Stabilise click, "Blur and
+    /// follow"): the work checks the opening again when it lands. Like an edit,
+    /// it is refused when another project is open now. Its request may have
+    /// waited for the project while Claude opened another one, whose clip of
+    /// the same id is another clip.
+    ///
+    /// # Errors
+    ///
+    /// When `shown_opening` names another opening ([`Self::check_shown_opening`]).
+    pub fn snapshot_of_shown_opening(
+        &self,
+        shown_opening: Option<u64>,
+    ) -> CommandResult<(Arc<Project>, u64)> {
+        self.check_shown_opening(shown_opening)?;
+        Ok((self.snapshot(), self.identity))
+    }
+
+    /// Checks that the last step is still the one on top at `shown_revision`
+    /// (the revision of the view announcing it: Claude's notice offers to undo
+    /// Claude's step, not a step made after it). `None` checks nothing.
+    ///
+    /// # Errors
+    ///
+    /// When the project changed since `shown_revision`.
+    pub fn check_last_step_shown_at(&self, shown_revision: Option<u64>) -> CommandResult<()> {
+        match shown_revision {
+            Some(shown_revision) if shown_revision != self.revision => Err(CommandError::new(
+                ErrorCode::UndoStepNotLast,
+                format!(
+                    "the project changed after the step to undo (revision {shown_revision}, now \
+                     {})",
+                    self.revision
+                ),
+            )),
+            _ => Ok(()),
+        }
+    }
+
+    /// The view the front end draws.
+    pub fn view(&self) -> ProjectView {
+        build_project_view(
+            self.session.project(),
+            &ViewContext {
+                opening_identity: self.identity,
+                revision: self.revision,
+                file_path: &self.file_path,
+                save_failure: self.save_failure.as_deref(),
+                adopts_first_video_format: self.adopts_first_video_format,
+                undo_label: self.session.next_undo_label(),
+                redo_label: self.session.next_redo_label(),
+            },
+        )
+    }
+
+    /// Applies a change: `change` receives the session and the "Automatic format"
+    /// flag. On success the project is saved and the revision goes up; on failure
+    /// nothing changed.
+    ///
+    /// # Errors
+    ///
+    /// The engine's refusal.
+    pub fn edit<Output>(
+        &mut self,
+        change: impl FnOnce(&mut EditSession, &mut bool) -> Result<Output, EditError>,
+    ) -> CommandResult<Output> {
+        let output = change(&mut self.session, &mut self.adopts_first_video_format)?;
+        self.after_change();
+        Ok(output)
+    }
+
+    /// Undoes the last step and returns its label. Undoing the step that placed
+    /// the first video makes the format automatic again.
+    ///
+    /// # Errors
+    ///
+    /// When there is nothing to undo.
+    pub fn undo(&mut self) -> CommandResult<String> {
+        let label = self.session.undo()?;
+        if label == ADD_FIRST_VIDEO_UNDO_LABEL {
+            self.adopts_first_video_format = true;
+        }
+        self.after_change();
+        Ok(label)
+    }
+
+    /// Redoes the last undone step and returns its label. Redoing the step that
+    /// placed the first video fixes the format again.
+    ///
+    /// # Errors
+    ///
+    /// When there is nothing to redo.
+    pub fn redo(&mut self) -> CommandResult<String> {
+        let label = self.session.redo()?;
+        if label == ADD_FIRST_VIDEO_UNDO_LABEL {
+            self.adopts_first_video_format = false;
+        }
+        self.after_change();
+        Ok(label)
+    }
+
+    /// Gives the project a new name: its file is renamed in the same folder.
+    ///
+    /// # Errors
+    ///
+    /// When the name is empty or taken, or the file cannot be renamed.
+    pub fn rename(&mut self, new_name: &str) -> CommandResult<()> {
+        let new_name = new_name.trim();
+        let is_valid = !new_name.is_empty()
+            && !new_name.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|']);
+        if !is_valid {
+            return Err(CommandError::new(
+                ErrorCode::ProjectFileNotSaved,
+                format!("\"{new_name}\" cannot be used as a file name"),
+            ));
+        }
+        let new_path = self
+            .file_path
+            .with_file_name(format!("{new_name}.{PROJECT_FILE_EXTENSION}"));
+        if new_path == self.file_path {
+            return Ok(());
+        }
+        if new_path.exists() {
+            return Err(CommandError::new(
+                ErrorCode::ProjectNameTaken,
+                format!("\"{}\" already exists", new_path.display()),
+            )
+            .about_file(&new_path));
+        }
+        fs::rename(&self.file_path, &new_path).map_err(|error| {
+            CommandError::new(ErrorCode::ProjectFileNotSaved, error).about_file(&new_path)
+        })?;
+        self.file_path = new_path;
+        self.revision += 1;
+        Ok(())
+    }
+
+    /// Saves the project to `new_path`, which becomes its file from now on.
+    ///
+    /// # Errors
+    ///
+    /// When the file cannot be written.
+    pub fn save_as(&mut self, new_path: PathBuf) -> CommandResult<()> {
+        save_project_file(self.session.project(), &new_path).map_err(|error| {
+            CommandError::new(ErrorCode::ProjectFileNotSaved, error).about_file(&new_path)
+        })?;
+        self.file_path = new_path;
+        self.save_failure = None;
+        self.revision += 1;
+        Ok(())
+    }
+
+    /// Saves the project to its file now.
+    pub fn save(&mut self) {
+        self.save_failure = save_project_file(self.session.project(), &self.file_path)
+            .err()
+            .map(|error| error.to_string());
+    }
+
+    /// The clips Claude's last change added or changed (once: the list empties).
+    pub fn take_clips_changed_by_claude(&mut self) -> Vec<ClipId> {
+        std::mem::take(&mut self.clips_changed_by_claude)
+    }
+
+    fn after_change(&mut self) {
+        self.revision += 1;
+        self.snapshot = Arc::new(self.session.project().clone());
+        self.save();
+    }
+}
+
+/// The tools Claude calls through the app work on the open project
+/// (decision record 0030). Its steps share the window's undo history, labelled
+/// `"Claude: …"`; Claude may only undo and redo its own steps.
+impl EditableProject for OpenProject {
+    fn project(&self) -> &Project {
+        self.session.project()
+    }
+
+    fn file_path(&self) -> &Path {
+        &self.file_path
+    }
+
+    fn opening_identity(&self) -> u64 {
+        self.identity
+    }
+
+    fn undo_history_labels(&self) -> Vec<String> {
+        self.session
+            .undo_history_labels()
+            .into_iter()
+            .map(str::to_string)
+            .collect()
+    }
+
+    fn next_undo_label(&self) -> Option<String> {
+        self.session.next_undo_label().map(str::to_string)
+    }
+
+    fn next_redo_label(&self) -> Option<String> {
+        self.session.next_redo_label().map(str::to_string)
+    }
+
+    fn change_in_one_step(
+        &mut self,
+        label: &str,
+        steps: &mut ToolSteps<'_>,
+    ) -> Result<(), ToolError> {
+        let before = Arc::clone(&self.snapshot);
+        run_tool_steps(&mut self.session, label, steps)?;
+        if self.session.project() != before.as_ref() {
+            self.clips_changed_by_claude = changed_clip_ids(&before, self.session.project());
+            self.after_change();
+        }
+        Ok(())
+    }
+
+    fn undo(&mut self) -> Result<String, ToolError> {
+        require_claude_step(self.session.next_undo_label(), "undo", "Ctrl+Z")?;
+        OpenProject::undo(self).map_err(|error| ToolError::new(error.details))
+    }
+
+    fn redo(&mut self) -> Result<String, ToolError> {
+        require_claude_step(self.session.next_redo_label(), "redo", "Ctrl+Y")?;
+        OpenProject::redo(self).map_err(|error| ToolError::new(error.details))
+    }
+
+    fn save(&mut self) -> Result<(), ToolError> {
+        OpenProject::save(self);
+        match &self.save_failure {
+            Some(failure) => Err(ToolError::new(format!(
+                "the project could not be saved: {failure}"
+            ))),
+            None => Ok(()),
+        }
+    }
+
+    fn save_as(&mut self, file_path: PathBuf) -> Result<(), ToolError> {
+        OpenProject::save_as(self, file_path).map_err(|error| ToolError::new(error.details))
+    }
+}
+
+/// Refuses to undo or redo a step the user made in the app.
+fn require_claude_step(
+    next_label: Option<&str>,
+    action: &str,
+    shortcut: &str,
+) -> Result<(), ToolError> {
+    match next_label {
+        None => Err(ToolError::new(format!("there is nothing to {action}"))),
+        Some(label) if label.starts_with(CLAUDE_UNDO_LABEL_PREFIX) => Ok(()),
+        Some(label) => Err(ToolError::new(format!(
+            "the next step to {action} in the Kadr app was made by the user, not by you \
+             (\"{label}\"): you may only {action} your own changes. Ask the user to press \
+             {shortcut} in the app if they want it"
+        ))),
+    }
+}
+
+/// The clips of `after` that are new or different from `before`.
+fn changed_clip_ids(before: &Project, after: &Project) -> Vec<ClipId> {
+    after
+        .timeline()
+        .tracks()
+        .iter()
+        .flat_map(|track| track.clips())
+        .filter(|clip| {
+            before
+                .timeline()
+                .find_clip(clip.id)
+                .is_none_or(|(_, previous)| previous != *clip)
+        })
+        .map(|clip| clip.id)
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::editing::{EditRequest, apply_edit_request, import_media_files};
+    use kadr_core::commands::{AddTrack, TrackPosition};
+    use kadr_core::media_asset::{MediaAssetDescription, MediaKind, PictureSize};
+    use kadr_core::time::{FrameRate, TimeSpan};
+    use kadr_core::timeline::TrackKind;
+
+    #[test]
+    fn every_change_is_saved_and_bumps_the_revision() {
+        let directory = tempfile::tempdir().unwrap();
+        let file_path = directory.path().join("Holiday.kadr");
+        let mut open_project =
+            OpenProject::create(file_path.clone(), ProjectSettings::landscape_1080p(), true)
+                .unwrap();
+        assert_eq!(open_project.view().name, "Holiday");
+
+        open_project
+            .edit(|session, _| session.execute(AddTrack::new(TrackKind::Video, TrackPosition::Top)))
+            .unwrap();
+
+        assert_eq!(open_project.revision(), 2);
+        assert_eq!(open_project.snapshot().timeline().tracks().len(), 1);
+        let reopened = OpenProject::open(file_path, &|_| None).unwrap();
+        assert_eq!(reopened.project(), open_project.project());
+
+        open_project.undo().unwrap();
+        assert_eq!(open_project.revision(), 3);
+        assert!(open_project.snapshot().timeline().tracks().is_empty());
+    }
+
+    #[test]
+    fn undoing_the_first_video_makes_the_format_automatic_again() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut open_project = OpenProject::create(
+            directory.path().join("Auto.kadr"),
+            ProjectSettings::landscape_1080p(),
+            true,
+        )
+        .unwrap();
+        let video = MediaAssetDescription {
+            file_path: PathBuf::from("C:/videos/phone.mp4"),
+            display_name: "phone.mp4".to_string(),
+            kind: MediaKind::Video,
+            duration: Some(TimeSpan::from_whole_seconds(4)),
+            picture_size: Some(PictureSize {
+                width_in_pixels: 1080,
+                height_in_pixels: 1920,
+            }),
+            frame_rate: Some(FrameRate::FPS_25),
+            audio_format: None,
+        };
+        let media_ids = open_project
+            .edit(|session, _| import_media_files(session, vec![video]))
+            .unwrap();
+        let place_video = EditRequest::AddMediaAtEnd {
+            media_id: media_ids[0],
+        };
+        open_project
+            .edit(|session, adopts| apply_edit_request(session, adopts, &place_video))
+            .unwrap();
+        assert!(!open_project.view().adopts_first_video_format);
+
+        open_project.undo().unwrap();
+        assert!(open_project.view().adopts_first_video_format);
+        assert_eq!(
+            open_project.project().settings(),
+            &ProjectSettings::landscape_1080p()
+        );
+
+        open_project.redo().unwrap();
+        assert!(!open_project.view().adopts_first_video_format);
+        assert_eq!(
+            open_project
+                .project()
+                .settings()
+                .canvas_size
+                .height_in_pixels,
+            1920
+        );
+
+        // Undoing the import does not touch the flag; the next video decides again.
+        open_project.undo().unwrap();
+        open_project.undo().unwrap();
+        assert!(open_project.view().adopts_first_video_format);
+    }
+
+    #[test]
+    fn a_request_made_on_another_opening_is_refused() {
+        let directory = tempfile::tempdir().unwrap();
+        let file_path = directory.path().join("Holiday.kadr");
+        let first =
+            OpenProject::create(file_path.clone(), ProjectSettings::landscape_1080p(), false)
+                .unwrap();
+        let shown_opening = first.view().opening_identity;
+        assert_eq!(first.check_shown_opening(Some(shown_opening)), Ok(()));
+        assert_eq!(first.check_shown_opening(None), Ok(()));
+
+        // Another project is opened (here, the same file again) before the
+        // request arrives.
+        let second = OpenProject::open(file_path, &|_| None).unwrap();
+        let error = second.check_shown_opening(Some(shown_opening)).unwrap_err();
+        assert_eq!(error.code, ErrorCode::ProjectChanged);
+    }
+
+    #[test]
+    fn background_work_asked_on_another_opening_is_refused() {
+        let directory = tempfile::tempdir().unwrap();
+        let file_path = directory.path().join("Holiday.kadr");
+        let first =
+            OpenProject::create(file_path.clone(), ProjectSettings::landscape_1080p(), false)
+                .unwrap();
+        let shown_opening = first.view().opening_identity;
+        let (snapshot, opening) = first
+            .snapshot_of_shown_opening(Some(shown_opening))
+            .unwrap();
+        assert_eq!(opening, shown_opening);
+        assert!(Arc::ptr_eq(&snapshot, &first.snapshot()));
+
+        // A Stabilise click waits for the project while Claude opens another
+        // one (here, the same file again): it must not start on that one's
+        // clip of the same id.
+        let second = OpenProject::open(file_path, &|_| None).unwrap();
+        let error = second
+            .snapshot_of_shown_opening(Some(shown_opening))
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::ProjectChanged);
+        let (_, opening) = second.snapshot_of_shown_opening(None).unwrap();
+        assert_eq!(opening, second.identity());
+    }
+
+    #[test]
+    fn a_step_is_undone_by_revision_only_while_it_is_the_last() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut open_project = OpenProject::create(
+            directory.path().join("p.kadr"),
+            ProjectSettings::landscape_1080p(),
+            false,
+        )
+        .unwrap();
+        let add_track = |open_project: &mut OpenProject| {
+            open_project
+                .edit(|session, _| {
+                    session.execute(AddTrack::new(TrackKind::Video, TrackPosition::Top))
+                })
+                .unwrap();
+        };
+        add_track(&mut open_project);
+        let shown_revision = open_project.revision();
+        assert_eq!(
+            open_project.check_last_step_shown_at(Some(shown_revision)),
+            Ok(())
+        );
+
+        // Another step comes on top.
+        add_track(&mut open_project);
+        let error = open_project
+            .check_last_step_shown_at(Some(shown_revision))
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::UndoStepNotLast);
+        assert_eq!(open_project.check_last_step_shown_at(None), Ok(()));
+    }
+
+    #[test]
+    fn a_refused_change_changes_nothing() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut open_project = OpenProject::create(
+            directory.path().join("p.kadr"),
+            ProjectSettings::landscape_1080p(),
+            false,
+        )
+        .unwrap();
+        let error = open_project.undo().unwrap_err();
+        assert_eq!(error.code, ErrorCode::NothingToUndo);
+        assert_eq!(open_project.revision(), 1);
+    }
+
+    #[test]
+    fn renaming_moves_the_file_and_refuses_taken_names() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut open_project = OpenProject::create(
+            directory.path().join("First.kadr"),
+            ProjectSettings::landscape_1080p(),
+            false,
+        )
+        .unwrap();
+        fs::write(directory.path().join("Taken.kadr"), "{}").unwrap();
+
+        open_project.rename("Second").unwrap();
+        assert!(directory.path().join("Second.kadr").exists());
+        assert!(!directory.path().join("First.kadr").exists());
+        assert_eq!(open_project.view().name, "Second");
+
+        let error = open_project.rename("Taken").unwrap_err();
+        assert_eq!(error.code, ErrorCode::ProjectNameTaken);
+        assert!(open_project.rename("a/b").is_err());
+    }
+
+    #[test]
+    fn claude_changes_share_the_history_and_only_undo_claudes_own_steps() {
+        use kadr_core::commands::{AddTrack, TrackPosition};
+
+        let directory = tempfile::tempdir().unwrap();
+        let mut open_project = OpenProject::create(
+            directory.path().join("Shared.kadr"),
+            ProjectSettings::landscape_1080p(),
+            false,
+        )
+        .unwrap();
+        EditableProject::change_in_one_step(&mut open_project, "Add a track", &mut |transaction| {
+            transaction.execute(AddTrack::new(TrackKind::Video, TrackPosition::Top))?;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(open_project.revision(), 2);
+        assert_eq!(
+            open_project.view().undo_label.as_deref(),
+            Some("Claude: Add a track")
+        );
+        // Saved like any change.
+        let reopened =
+            OpenProject::open(open_project.file_path().to_path_buf(), &|_| None).unwrap();
+        assert_eq!(reopened.project().timeline().tracks().len(), 1);
+
+        // The user's step on top: Claude may not undo it.
+        open_project
+            .edit(|session, _| session.execute(AddTrack::new(TrackKind::Audio, TrackPosition::Top)))
+            .unwrap();
+        let refusal = EditableProject::undo(&mut open_project).unwrap_err();
+        assert!(
+            refusal.to_string().contains("made by the user"),
+            "{refusal}"
+        );
+        OpenProject::undo(&mut open_project).unwrap();
+        assert_eq!(
+            EditableProject::undo(&mut open_project).unwrap(),
+            "Claude: Add a track"
+        );
+        assert!(open_project.project().timeline().tracks().is_empty());
+    }
+
+    #[test]
+    fn a_failing_claude_step_changes_nothing() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut open_project = OpenProject::create(
+            directory.path().join("Refused.kadr"),
+            ProjectSettings::landscape_1080p(),
+            false,
+        )
+        .unwrap();
+        let error = EditableProject::change_in_one_step(&mut open_project, "Fail", &mut |_| {
+            Err(ToolError::new("clip 9 does not exist"))
+        })
+        .unwrap_err();
+        assert_eq!(error.to_string(), "clip 9 does not exist");
+        assert_eq!(open_project.revision(), 1);
+        assert!(open_project.view().undo_label.is_none());
+    }
+
+    #[test]
+    fn creating_over_an_existing_project_is_refused() {
+        let directory = tempfile::tempdir().unwrap();
+        let file_path = directory.path().join("Same.kadr");
+        OpenProject::create(file_path.clone(), ProjectSettings::square_1080(), false).unwrap();
+        let error = OpenProject::create(file_path, ProjectSettings::square_1080(), false)
+            .err()
+            .unwrap();
+        assert_eq!(error.code, ErrorCode::ProjectNameTaken);
+    }
+}

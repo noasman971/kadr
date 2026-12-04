@@ -1,7 +1,7 @@
 //! Clips: pieces of media or text placed on a track of the timeline.
 //!
-//! A clip shows either a range of a media file ([`MediaSegment`]) or a text
-//! ([`TextContent`]). It also carries its volume, opacity, position, scale,
+//! A clip shows a range of a media file ([`MediaSegment`]), a text
+//! ([`TextContent`]) or a subtitle cue ([`SubtitleCue`]). It also carries its volume, opacity, position, scale,
 //! rotation and crop (most of them animatable by keyframes) and its effects.
 //!
 //! The pure operations on a clip (splitting it, trimming its start or end) live
@@ -16,7 +16,10 @@ use crate::color::Color;
 use crate::effect::Effect;
 use crate::error::EditError;
 use crate::ids::{ClipId, EffectId, IdAllocator, MediaAssetId};
-use crate::time::{TimeSpan, Timestamp};
+use crate::subtitle::{SubtitleCue, split_cue_text_at_fraction};
+use crate::text_animation::{TextAnimation, TextAnimationStyle};
+use crate::time::{TimeRange, TimeSpan, Timestamp};
+use crate::transition::{EdgePhase, Transition, TransitionStyle, active_edge_style};
 
 /// Error raised when a playback speed is out of range.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
@@ -217,6 +220,38 @@ pub struct TextContent {
     pub duration: TimeSpan,
     /// How it looks.
     pub style: TextStyle,
+    /// How the text appears, over its first moments.
+    pub entry_animation: Option<TextAnimation>,
+    /// How the text disappears, over its last moments.
+    pub exit_animation: Option<TextAnimation>,
+}
+
+impl TextContent {
+    /// A text without animations.
+    pub fn new(text: impl Into<String>, duration: TimeSpan, style: TextStyle) -> Self {
+        Self {
+            text: text.into(),
+            duration,
+            style,
+            entry_animation: None,
+            exit_animation: None,
+        }
+    }
+
+    /// The animation playing `time_in_clip` after the text appears, with where it
+    /// is, or `None` while the text is still. Animations longer than the text
+    /// are shortened to fit (see
+    /// [`fitted_edge_durations`](crate::transition::fitted_edge_durations)).
+    pub fn animation_at(&self, time_in_clip: TimeSpan) -> Option<(TextAnimationStyle, EdgePhase)> {
+        let style_and_duration =
+            |animation: Option<TextAnimation>| animation.map(|it| (it.style, it.duration));
+        active_edge_style(
+            style_and_duration(self.entry_animation),
+            style_and_duration(self.exit_animation),
+            time_in_clip,
+            self.duration,
+        )
+    }
 }
 
 /// What a clip shows.
@@ -227,6 +262,8 @@ pub enum ClipContent {
     Media(MediaSegment),
     /// A text.
     Text(TextContent),
+    /// A subtitle cue, on a subtitle track (which gives its style).
+    Subtitle(SubtitleCue),
 }
 
 /// Part of the picture removed from each edge of a clip, as a fraction of the
@@ -352,12 +389,18 @@ pub struct Clip {
     pub opacity: AnimatedValue,
     /// Position, scale, rotation and crop.
     pub transform: ClipTransform,
-    /// Effects, applied in order.
+    /// Effects. Tracked blurs apply to the source picture first, then the colour
+    /// adjustments in list order, then the colour LUT (see [`crate::effect`]).
     pub effects: Vec<Effect>,
+    /// How the picture enters, over the clip's first moments (videos and images).
+    pub entry_transition: Option<Transition>,
+    /// How the picture leaves, over the clip's last moments (videos and images).
+    pub exit_transition: Option<Transition>,
 }
 
 impl Clip {
-    /// A clip with default properties: full volume, opaque, centred, no effect.
+    /// A clip with default properties: full volume, opaque, centred, no effect,
+    /// no transition.
     pub fn new(id: ClipId, content: ClipContent, timeline_start: Timestamp) -> Self {
         Self {
             id,
@@ -367,7 +410,24 @@ impl Clip {
             opacity: AnimatedValue::constant(1.0),
             transform: ClipTransform::default(),
             effects: Vec::new(),
+            entry_transition: None,
+            exit_transition: None,
         }
+    }
+
+    /// The transition playing `time_in_clip` after the clip's start, with where
+    /// it is, or `None` while the picture is settled. Times past the clip's edges
+    /// are clamped to them. Transitions longer than the clip are shortened to fit
+    /// (see [`fitted_edge_durations`](crate::transition::fitted_edge_durations)).
+    pub fn transition_at(&self, time_in_clip: TimeSpan) -> Option<(TransitionStyle, EdgePhase)> {
+        let style_and_duration =
+            |transition: Option<Transition>| transition.map(|it| (it.style, it.duration));
+        active_edge_style(
+            style_and_duration(self.entry_transition),
+            style_and_duration(self.exit_transition),
+            time_in_clip,
+            self.timeline_duration(),
+        )
     }
 
     /// How long the clip lasts on the timeline.
@@ -377,6 +437,7 @@ impl Clip {
                 .speed
                 .timeline_span_for_source_span(segment.source_span()),
             ClipContent::Text(text) => text.duration,
+            ClipContent::Subtitle(cue) => cue.duration,
         }
     }
 
@@ -394,7 +455,7 @@ impl Clip {
     pub fn media_asset_id(&self) -> Option<MediaAssetId> {
         match &self.content {
             ClipContent::Media(segment) => Some(segment.media_asset_id),
-            ClipContent::Text(_) => None,
+            ClipContent::Text(_) | ClipContent::Subtitle(_) => None,
         }
     }
 
@@ -414,6 +475,53 @@ impl Clip {
                     .speed
                     .source_span_for_timeline_span(elapsed_on_timeline),
         )
+    }
+
+    /// The timeline moment showing `source_time` of the media file, for media
+    /// clips whose source range contains it: the reverse of
+    /// [`Clip::source_time_at`] (rounded down to a tick with speed changes).
+    pub fn timeline_time_showing(&self, source_time: Timestamp) -> Option<Timestamp> {
+        let ClipContent::Media(segment) = &self.content else {
+            return None;
+        };
+        if source_time < segment.source_start || segment.source_end <= source_time {
+            return None;
+        }
+        let elapsed_in_source = source_time.span_since(segment.source_start)?;
+        Some(
+            self.timeline_start
+                + segment
+                    .speed
+                    .timeline_span_for_source_span(elapsed_in_source),
+        )
+    }
+
+    /// The moment of the source file that would play at `timeline_time` if the
+    /// clip went on past its edges at the same speed: inside the clip, the same
+    /// as [`Clip::source_time_at`]; before its start, earlier in the file (never
+    /// before the file's beginning); after its end, later in the file. Used to
+    /// show a clip under a transition of the clip touching it. Keeping the time
+    /// inside the file's length is left to the caller, which knows it. `None` for
+    /// text clips.
+    pub fn source_time_continued_at(&self, timeline_time: Timestamp) -> Option<Timestamp> {
+        let ClipContent::Media(segment) = &self.content else {
+            return None;
+        };
+        let speed = segment.speed;
+        match timeline_time.span_since(self.timeline_start) {
+            Some(elapsed) => {
+                Some(segment.source_start + speed.source_span_for_timeline_span(elapsed))
+            }
+            None => {
+                let ahead = self.timeline_start.span_since(timeline_time)?;
+                Some(
+                    segment
+                        .source_start
+                        .checked_sub(speed.source_span_for_timeline_span(ahead))
+                        .unwrap_or(Timestamp::ZERO),
+                )
+            }
+        }
     }
 
     /// The animated value of `property`.
@@ -486,11 +594,15 @@ impl Clip {
 
         let (first_content, second_content) = self.split_content_at(offset_from_start);
 
+        // The entry stays at the start of the first part, the exit at the end of
+        // the second part.
         let mut first_part = self.clone();
         first_part.content = first_content;
+        first_part.exit_transition = None;
 
         let mut second_part = self.clone();
         second_part.content = second_content;
+        second_part.entry_transition = None;
         second_part.id = ClipId::from_raw(id_allocator.allocate_raw_id());
         second_part.timeline_start = split_time;
         for effect in &mut second_part.effects {
@@ -530,6 +642,7 @@ impl Clip {
             ClipContent::Text(text) => {
                 let first_text = TextContent {
                     duration: offset_from_start,
+                    exit_animation: None,
                     ..text.clone()
                 };
                 let second_text = TextContent {
@@ -537,11 +650,28 @@ impl Clip {
                         .duration
                         .checked_sub(offset_from_start)
                         .unwrap_or(TimeSpan::ZERO),
+                    entry_animation: None,
                     ..text.clone()
                 };
                 (
                     ClipContent::Text(first_text),
                     ClipContent::Text(second_text),
+                )
+            }
+            ClipContent::Subtitle(cue) => {
+                // Each part keeps the words said during it, as far as the
+                // letters tell: the cut falls between words.
+                let (first_words, second_words) = split_cue_text_at_fraction(
+                    &cue.text,
+                    offset_from_start.fraction_of(cue.duration),
+                );
+                let second_duration = cue
+                    .duration
+                    .checked_sub(offset_from_start)
+                    .unwrap_or(TimeSpan::ZERO);
+                (
+                    ClipContent::Subtitle(SubtitleCue::new(first_words, offset_from_start)),
+                    ClipContent::Subtitle(SubtitleCue::new(second_words, second_duration)),
                 )
             }
         }
@@ -588,6 +718,12 @@ impl Clip {
                     .checked_sub(removed_span)
                     .unwrap_or(TimeSpan::ZERO);
             }
+            ClipContent::Subtitle(cue) => {
+                cue.duration = cue
+                    .duration
+                    .checked_sub(removed_span)
+                    .unwrap_or(TimeSpan::ZERO);
+            }
         }
         trimmed_clip.transform_every_animated_property(|animation| {
             animation.after_removing_start(removed_span)
@@ -609,6 +745,7 @@ impl Clip {
                     .ok_or(EditError::ExtendsBeforeSourceStart { clip_id: self.id })?;
             }
             ClipContent::Text(text) => text.duration = text.duration + added_span,
+            ClipContent::Subtitle(cue) => cue.duration = cue.duration + added_span,
         }
         trimmed_clip.transform_every_animated_property(|animation| {
             animation.after_extending_start(added_span)
@@ -640,8 +777,89 @@ impl Clip {
                     + segment.speed.source_span_for_timeline_span(new_duration);
             }
             ClipContent::Text(text) => text.duration = new_duration,
+            ClipContent::Subtitle(cue) => cue.duration = new_duration,
         }
         Ok(trimmed_clip)
+    }
+
+    /// The parts of the clip left once `removed_parts` (timeline times) are cut
+    /// out, placed end to end from the clip's start.
+    ///
+    /// The parts may come in any order and overlap. The first part kept keeps
+    /// the clip's identifier and its entry transition, the last one its exit
+    /// transition; the others get new identifiers (and new effect identifiers)
+    /// from `id_allocator`. Keyframes stay on the moments of the content they
+    /// were on.
+    ///
+    /// # Errors
+    ///
+    /// Fails when no part is given, a part is not inside the clip, or nothing
+    /// would be left.
+    pub fn without_parts(
+        &self,
+        removed_parts: &[TimeRange],
+        id_allocator: &mut IdAllocator,
+    ) -> Result<Vec<Clip>, EditError> {
+        let kept_ranges = self.ranges_kept_without(removed_parts)?;
+        let mut pieces = Vec::with_capacity(kept_ranges.len());
+        let mut remaining = self.clone();
+        for (index, kept_range) in kept_ranges.iter().enumerate() {
+            if kept_range.start() > remaining.timeline_start {
+                remaining = remaining.with_start_moved_to(kept_range.start())?;
+            }
+            let is_last = index + 1 == kept_ranges.len();
+            if is_last {
+                if kept_range.end() < remaining.timeline_end() {
+                    remaining = remaining.with_end_moved_to(kept_range.end())?;
+                }
+                pieces.push(remaining);
+                break;
+            }
+            let (piece, rest) = remaining.split_at(kept_range.end(), id_allocator)?;
+            pieces.push(piece);
+            remaining = rest;
+        }
+        let mut next_start = self.timeline_start;
+        for piece in &mut pieces {
+            piece.timeline_start = next_start;
+            next_start = next_start + piece.timeline_duration();
+        }
+        Ok(pieces)
+    }
+
+    /// The parts of the clip (timeline times) between `removed_parts`, in order.
+    fn ranges_kept_without(
+        &self,
+        removed_parts: &[TimeRange],
+    ) -> Result<Vec<TimeRange>, EditError> {
+        if removed_parts.is_empty() {
+            return Err(EditError::NoPartToRemove { clip_id: self.id });
+        }
+        let (clip_start, clip_end) = (self.timeline_start, self.timeline_end());
+        if let Some(outside_part) = removed_parts
+            .iter()
+            .find(|part| part.start() < clip_start || part.end() > clip_end)
+        {
+            return Err(EditError::PartOutsideClip {
+                clip_id: self.id,
+                part: *outside_part,
+                clip_start,
+                clip_end,
+            });
+        }
+        let mut sorted_parts = removed_parts.to_vec();
+        sorted_parts.sort_by_key(|part| part.start());
+        let mut kept_ranges = Vec::new();
+        let mut cursor = clip_start;
+        for part in sorted_parts {
+            kept_ranges.extend(TimeRange::new(cursor, part.start()));
+            cursor = cursor.max(part.end());
+        }
+        kept_ranges.extend(TimeRange::new(cursor, clip_end));
+        if kept_ranges.is_empty() {
+            return Err(EditError::RemovalWouldEmptyClip { clip_id: self.id });
+        }
+        Ok(kept_ranges)
     }
 }
 
@@ -680,11 +898,11 @@ pub(crate) mod test_samples {
     ) -> Clip {
         Clip::new(
             ClipId::from_raw(clip_id),
-            ClipContent::Text(TextContent {
-                text: "Hello".to_string(),
-                duration: TimeSpan::from_whole_seconds(duration_seconds),
-                style: TextStyle::default(),
-            }),
+            ClipContent::Text(TextContent::new(
+                "Hello",
+                TimeSpan::from_whole_seconds(duration_seconds),
+                TextStyle::default(),
+            )),
             Timestamp::from_whole_seconds(timeline_start_seconds),
         )
     }
@@ -703,7 +921,7 @@ mod tests {
     fn segment_of(clip: &Clip) -> &MediaSegment {
         match &clip.content {
             ClipContent::Media(segment) => segment,
-            ClipContent::Text(_) => panic!("expected a media clip"),
+            ClipContent::Text(_) | ClipContent::Subtitle(_) => panic!("expected a media clip"),
         }
     }
 
@@ -740,6 +958,60 @@ mod tests {
         }
         assert_eq!(clip.timeline_duration(), TimeSpan::from_whole_seconds(5));
         assert_eq!(clip.source_time_at(seconds(2)), Some(seconds(4)));
+        assert_eq!(clip.timeline_time_showing(seconds(4)), Some(seconds(2)));
+        assert_eq!(clip.timeline_time_showing(seconds(10)), None);
+    }
+
+    #[test]
+    fn the_source_continues_past_the_clip_edges() {
+        let mut clip = media_clip(1, MediaAssetId::from_raw(9), 2, 8, 10);
+        if let ClipContent::Media(segment) = &mut clip.content {
+            segment.speed = PlaybackSpeed::from_fraction(2, 1).unwrap();
+        }
+        // Source 2–8 s at 2× lasts 3 s on the timeline, from 10 s to 13 s.
+        assert_eq!(clip.source_time_continued_at(seconds(11)), Some(seconds(4)));
+        assert_eq!(
+            clip.source_time_continued_at(seconds(14)),
+            Some(seconds(10))
+        );
+        assert_eq!(clip.source_time_continued_at(seconds(9)), Some(seconds(0)));
+        assert_eq!(
+            clip.source_time_continued_at(seconds(5)),
+            Some(Timestamp::ZERO)
+        );
+        assert_eq!(
+            text_clip(2, 4, 0).source_time_continued_at(seconds(1)),
+            None
+        );
+    }
+
+    #[test]
+    fn splitting_keeps_the_entry_on_the_first_part_and_the_exit_on_the_second() {
+        use crate::transition::{Transition, TransitionStyle};
+        let mut id_allocator = IdAllocator::default();
+        let mut clip = media_clip(
+            id_allocator.allocate_raw_id(),
+            MediaAssetId::from_raw(9),
+            0,
+            8,
+            0,
+        );
+        let fade = Transition {
+            style: TransitionStyle::Fade,
+            duration: TimeSpan::from_whole_seconds(1),
+        };
+        clip.entry_transition = Some(fade);
+        clip.exit_transition = Some(fade);
+
+        let (first_part, second_part) = clip.split_at(seconds(4), &mut id_allocator).unwrap();
+        assert_eq!(
+            (first_part.entry_transition, first_part.exit_transition),
+            (Some(fade), None)
+        );
+        assert_eq!(
+            (second_part.entry_transition, second_part.exit_transition),
+            (None, Some(fade))
+        );
     }
 
     #[test]
@@ -825,6 +1097,46 @@ mod tests {
     }
 
     #[test]
+    fn splitting_a_stabilized_clip_shares_its_camera_path() {
+        use crate::effect::EffectKind;
+        use crate::effect::test_samples::stabilization_of_frames;
+
+        let mut id_allocator = IdAllocator::default();
+        let mut clip = media_clip(
+            id_allocator.allocate_raw_id(),
+            MediaAssetId::from_raw(9),
+            0,
+            8,
+            0,
+        );
+        let stabilization = stabilization_of_frames(0, 270);
+        clip.effects.push(Effect {
+            id: EffectId::from_raw(id_allocator.allocate_raw_id()),
+            is_enabled: true,
+            kind: EffectKind::Stabilization(stabilization.clone()),
+        });
+
+        let (first_part, second_part) = clip.split_at(seconds(3), &mut id_allocator).unwrap();
+
+        let path_of = |part: &Clip| match &part.effects[0].kind {
+            EffectKind::Stabilization(stored) => std::sync::Arc::clone(&stored.camera_path),
+            other => panic!("expected a stabilisation, got {other:?}"),
+        };
+        // Both parts keep the whole path, without copying it: the correction
+        // only depends on source time, so the seam looks exactly as before.
+        assert!(std::sync::Arc::ptr_eq(
+            &path_of(&first_part),
+            &stabilization.camera_path
+        ));
+        assert!(std::sync::Arc::ptr_eq(
+            &path_of(&second_part),
+            &stabilization.camera_path
+        ));
+        assert_eq!(first_part.effects[0].id, clip.effects[0].id);
+        assert_ne!(second_part.effects[0].id, clip.effects[0].id);
+    }
+
+    #[test]
     fn trimming_the_start_hides_the_beginning_of_the_source() {
         let clip = media_clip(1, MediaAssetId::from_raw(9), 2, 8, 10);
 
@@ -859,6 +1171,152 @@ mod tests {
         );
         assert!(clip.with_end_moved_to(seconds(10)).is_err());
         assert!(clip.with_start_moved_to(seconds(14)).is_err());
+    }
+
+    fn range(start_second: u64, end_second: u64) -> TimeRange {
+        TimeRange::new(seconds(start_second), seconds(end_second)).unwrap()
+    }
+
+    /// (timeline start, timeline end, source start, source end) of each piece, in seconds.
+    fn piece_spans(pieces: &[Clip]) -> Vec<(f64, f64, f64, f64)> {
+        pieces
+            .iter()
+            .map(|piece| {
+                let segment = segment_of(piece);
+                (
+                    piece.timeline_start.as_seconds(),
+                    piece.timeline_end().as_seconds(),
+                    segment.source_start.as_seconds(),
+                    segment.source_end.as_seconds(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn removing_parts_leaves_the_rest_end_to_end() {
+        let mut id_allocator = IdAllocator::default();
+        let clip = media_clip(
+            id_allocator.allocate_raw_id(),
+            MediaAssetId::from_raw(9),
+            0,
+            20,
+            10,
+        );
+
+        let pieces = clip
+            .without_parts(&[range(20, 22), range(13, 15)], &mut id_allocator)
+            .unwrap();
+
+        assert_eq!(
+            piece_spans(&pieces),
+            vec![
+                (10.0, 13.0, 0.0, 3.0),
+                (13.0, 18.0, 5.0, 10.0),
+                (18.0, 26.0, 12.0, 20.0)
+            ]
+        );
+        assert_eq!(pieces[0].id, clip.id);
+        assert!(pieces[1..].iter().all(|piece| piece.id != clip.id));
+        assert_ne!(pieces[1].id, pieces[2].id);
+    }
+
+    #[test]
+    fn removing_parts_at_the_edges_keeps_the_transitions_and_keyframes_in_place() {
+        use crate::transition::{Transition, TransitionStyle};
+        let mut id_allocator = IdAllocator::default();
+        let mut clip = media_clip(
+            id_allocator.allocate_raw_id(),
+            MediaAssetId::from_raw(9),
+            0,
+            20,
+            10,
+        );
+        let fade = Transition {
+            style: TransitionStyle::Fade,
+            duration: TimeSpan::from_whole_seconds(1),
+        };
+        clip.entry_transition = Some(fade);
+        clip.exit_transition = Some(fade);
+        // Opacity rises from 0 at timeline 10 s to 1 at timeline 15 s, which is
+        // 3 s into what is left once 10–12 s is removed.
+        for (offset_in_seconds, value) in [(0, 0.0), (5, 1.0)] {
+            clip.opacity.set_keyframe(Keyframe {
+                time_offset: TimeSpan::from_whole_seconds(offset_in_seconds),
+                value,
+                interpolation_to_next: Interpolation::Linear,
+            });
+        }
+
+        let pieces = clip
+            .without_parts(
+                &[range(10, 12), range(20, 21), range(28, 30)],
+                &mut id_allocator,
+            )
+            .unwrap();
+
+        assert_eq!(
+            piece_spans(&pieces),
+            vec![(10.0, 18.0, 2.0, 10.0), (18.0, 25.0, 11.0, 18.0)]
+        );
+        assert_eq!(
+            (pieces[0].entry_transition, pieces[0].exit_transition),
+            (Some(fade), None)
+        );
+        assert_eq!(
+            (pieces[1].entry_transition, pieces[1].exit_transition),
+            (None, Some(fade))
+        );
+        let opacity_at = |offset_in_seconds| {
+            pieces[0]
+                .opacity
+                .value_at(TimeSpan::from_whole_seconds(offset_in_seconds))
+        };
+        assert!((opacity_at(0) - 0.4).abs() < 1e-6, "{}", opacity_at(0));
+        assert!((opacity_at(3) - 1.0).abs() < 1e-6, "{}", opacity_at(3));
+    }
+
+    #[test]
+    fn overlapping_parts_are_removed_once() {
+        let mut id_allocator = IdAllocator::default();
+        let clip = text_clip(id_allocator.allocate_raw_id(), 10, 0);
+
+        let pieces = clip
+            .without_parts(&[range(4, 7), range(2, 5)], &mut id_allocator)
+            .unwrap();
+
+        let spans: Vec<(f64, f64)> = pieces
+            .iter()
+            .map(|piece| {
+                (
+                    piece.timeline_start.as_seconds(),
+                    piece.timeline_end().as_seconds(),
+                )
+            })
+            .collect();
+        assert_eq!(spans, vec![(0.0, 2.0), (2.0, 5.0)]);
+    }
+
+    #[test]
+    fn parts_to_remove_must_be_given_inside_the_clip_and_leave_something() {
+        let mut id_allocator = IdAllocator::default();
+        let clip = text_clip(1, 10, 5);
+        assert!(matches!(
+            clip.without_parts(&[], &mut id_allocator),
+            Err(EditError::NoPartToRemove { .. })
+        ));
+        assert!(matches!(
+            clip.without_parts(&[range(4, 6)], &mut id_allocator),
+            Err(EditError::PartOutsideClip { .. })
+        ));
+        assert!(matches!(
+            clip.without_parts(&[range(14, 16)], &mut id_allocator),
+            Err(EditError::PartOutsideClip { .. })
+        ));
+        assert!(matches!(
+            clip.without_parts(&[range(5, 9), range(8, 15)], &mut id_allocator),
+            Err(EditError::RemovalWouldEmptyClip { .. })
+        ));
     }
 
     #[test]

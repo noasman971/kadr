@@ -1,0 +1,783 @@
+// The shapes the Rust back end sends and accepts. They mirror
+// `src-tauri/src/project_view.rs`, `editing.rs` and `command_error.rs`: change
+// both sides together.
+//
+// Times are integer ticks: 705 600 000 per second (see `lib/time/ticks.ts`).
+
+export type MediaKind = "video" | "audio" | "image";
+export type TrackKind = "video" | "audio" | "subtitle";
+export type ClipKind = "video" | "audio" | "image" | "text" | "subtitle";
+export type TextAlignment = "left" | "center" | "right";
+
+export interface SettingsView {
+  canvasWidth: number;
+  canvasHeight: number;
+  frameRateNumerator: number;
+  frameRateDenominator: number;
+  audioSampleRate: number;
+  /** `#RRGGBBAA`. */
+  backgroundColor: string;
+}
+
+export interface MediaView {
+  id: number;
+  name: string;
+  filePath: string;
+  kind: MediaKind;
+  durationTicks: number | null;
+  width: number | null;
+  height: number | null;
+  hasPicture: boolean;
+  hasSound: boolean;
+  useCount: number;
+  isMissing: boolean;
+}
+
+/** A value that may be animated (`project_view.rs`). */
+export interface PropertyView {
+  /** The value when it is not animated. */
+  value: number;
+  /** Sorted by time; empty when the value is constant. */
+  keyframes: KeyframeView[];
+}
+
+/** How a value travels from a keyframe to the next (`editing/keyframes.rs`). */
+export type KeyframeCurve =
+  | { type: "linear" }
+  | { type: "easeIn" }
+  | { type: "easeOut" }
+  | { type: "easeInOut" }
+  | { type: "hold" }
+  /** CSS-like `cubic-bezier(x1, y1, x2, y2)`; every number from 0 to 1. */
+  | { type: "bezier"; x1: number; y1: number; x2: number; y2: number };
+
+export interface KeyframeView {
+  /** From the clip's start. */
+  offsetTicks: number;
+  /** In the value's own unit (multiplier, pixels from the centre, degrees). */
+  value: number;
+  /** To the next keyframe. */
+  curve: KeyframeCurve;
+}
+
+/** Why a video gets a proxy (`kadr_engine::proxies::proxy_need_of`, decision record 0055). */
+export type ProxyReason = "largePicture" | "slowToDecode" | "highBitRate";
+
+/** A video's proxy, as `proxy_jobs.rs` sends it; `reason` is `null` when the user asked for it. */
+export type ProxyState =
+  | { state: "queued"; reason: ProxyReason | null }
+  | { state: "making"; reason: ProxyReason | null; fraction: number }
+  | { state: "ready"; width: number; height: number }
+  | { state: "stopped" }
+  | { state: "failed"; details: string };
+
+/** The `proxy-changed` event: one video's proxy, `null` when it has none. */
+export interface ProxyStatus {
+  /** The video, as `MediaView.filePath` names it. */
+  filePath: string;
+  proxy: ProxyState | null;
+}
+
+export interface ProxyOverview {
+  /** Heavy videos get proxies automatically, and the preview uses them. */
+  isAutomatic: boolean;
+  cacheSizeInBytes: number;
+  cacheFolder: string;
+  statuses: ProxyStatus[];
+}
+
+export interface ProxyCacheCleared {
+  freedBytes: number;
+  overview: ProxyOverview;
+}
+
+export interface CropView {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
+export interface TextView {
+  text: string;
+  fontFamily: string;
+  fontSize: number;
+  color: string;
+  alignment: TextAlignment;
+}
+
+export interface ColorAdjustmentView {
+  effectId: number;
+  isEnabled: boolean;
+  exposure: number;
+  contrast: number;
+  saturation: number;
+  temperature: number;
+}
+
+/** The first colour LUT of a clip (`project_view.rs`). */
+export interface ColorLutView {
+  effectId: number;
+  isEnabled: boolean;
+  /** The `.cube` file. */
+  filePath: string;
+  fileName: string;
+  /** 0 (no look) to 1 (the full look). */
+  strength: number;
+  /** The file has gone: the clip is drawn without its look. */
+  isMissing: boolean;
+}
+
+export type BlurStyleChoice = "blur" | "pixels" | "mask";
+export type BlurShapeChoice = "ellipse" | "rectangle";
+export type Confidence = "confident" | "uncertain" | "lost";
+
+/** What the inspector shows and changes about a tracked blur (`editing/blur_settings.rs`). */
+export interface BlurSettings {
+  style: BlurStyleChoice;
+  /** Blur radius or square size, in source pixels. */
+  strength: number;
+  /** `#RRGGBB`, for the mask. */
+  maskColor: string;
+  shape: BlurShapeChoice;
+  marginInPercent: number;
+}
+
+/** A stretch where a blur's tracker was not sure (or a stabilisation could not follow the camera), on the timeline. */
+export interface UnsureRangeView {
+  startTicks: number;
+  /** Excluded. */
+  endTicks: number;
+  confidence: Exclude<Confidence, "confident">;
+  /**
+   * Which of its frames a blur never analysed (shown since by a transition or
+   * a longer clip), lost whatever the tracker said: none, part (the tracker's
+   * own unsure stretch with them beside it, listed as one) or all. Always
+   * "none" for a stabilisation's stretches.
+   */
+  framesNeverAnalysed: "none" | "part" | "all";
+}
+
+export interface TrackedBlurView {
+  effectId: number;
+  isEnabled: boolean;
+  settings: BlurSettings;
+  correctionCount: number;
+  unsureRanges: UnsureRangeView[];
+}
+
+/** A box in the source video's pixels. */
+export interface SourceRegion {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+export interface BlurBoxView {
+  effectId: number;
+  isEnabled: boolean;
+  shape: BlurShapeChoice;
+  region: SourceRegion;
+  hiddenArea: SourceRegion;
+  confidence: Confidence;
+}
+
+/** What the preview draws on top of a clip at one moment (`blur_overlay.rs`). */
+export interface ClipOverlay {
+  clipId: number;
+  sourceWidth: number;
+  sourceHeight: number;
+  sourceTimeTicks: number;
+  /** Source pixels to canvas pixels, in SVG's `matrix(a, b, c, d, e, f)` order. */
+  sourceToCanvas: [number, number, number, number, number, number];
+  /** Left, top, right, bottom of the visible part of the source. */
+  visibleSource: [number, number, number, number];
+  /** The shortest side a box may have to be followed, in source pixels. */
+  minimumRegionSide: number;
+  blurBoxes: BlurBoxView[];
+}
+
+/** What a running analysis reports (`tracking_job.rs`). */
+export type TrackingEvent =
+  | { type: "progress"; analysedFrameCount: number; totalFrameCount: number; elapsedSeconds: number }
+  | {
+      type: "finished";
+      view: ProjectView;
+      clipId: number;
+      effectId: number;
+      isCorrection: boolean;
+      uncertainRangeCount: number;
+      lostRangeCount: number;
+    }
+  | { type: "failed"; code: ErrorCode; details: string }
+  | { type: "cancelled" };
+
+/** A clip's stabilisation (`project_view.rs`); the camera path itself stays in the back end. */
+export interface StabilizationView {
+  effectId: number;
+  isEnabled: boolean;
+  smoothingInSeconds: number;
+  /** The enlargement hiding the moving edges (1 = none). */
+  zoomFactor: number;
+  /** False when the clip shows frames the analysis did not cover (made longer since). */
+  coversClip: boolean;
+  /** Where the camera's motion could not be followed. */
+  unmeasuredRanges: UnsureRangeView[];
+}
+
+/** The smoothing range of a stabilisation, in seconds (`Stabilization` in kadr-core). */
+export const STABILIZATION_SMOOTHING_RANGE = { minimum: 0.1, maximum: 10, default: 0.5 } as const;
+
+/** What a running stabilisation analysis reports (`stabilization_job.rs`). */
+export type StabilizationEvent =
+  | { type: "progress"; analysedFrameCount: number; totalFrameCount: number; elapsedSeconds: number }
+  | {
+      type: "finished";
+      view: ProjectView;
+      clipId: number;
+      effectId: number;
+      isNew: boolean;
+      zoomFactor: number;
+      unmeasuredFrameCount: number;
+    }
+  | { type: "failed"; code: ErrorCode; details: string }
+  | { type: "cancelled" };
+
+export interface ClipView {
+  id: number;
+  trackId: number;
+  kind: ClipKind;
+  name: string;
+  startTicks: number;
+  durationTicks: number;
+  mediaId: number | null;
+  sourceStartTicks: number | null;
+  sourceEndTicks: number | null;
+  sourceDurationTicks: number | null;
+  speed: number;
+  hasPicture: boolean;
+  hasSound: boolean;
+  volume: PropertyView;
+  opacity: PropertyView;
+  positionX: PropertyView;
+  positionY: PropertyView;
+  scale: PropertyView;
+  rotation: PropertyView;
+  crop: CropView;
+  text: TextView | null;
+  /** The words of a subtitle cue (line breaks, `<i>`, `<b>`); its look is its track's `subtitleStyle`. */
+  cueText: string | null;
+  colorAdjustment: ColorAdjustmentView | null;
+  colorLut: ColorLutView | null;
+  trackedBlurs: TrackedBlurView[];
+  stabilization: StabilizationView | null;
+  effectCount: number;
+  /** The transitions at the clip's edges. */
+  transitions: ClipTransitionsView;
+}
+
+export type TransitionKind = "fade" | "slide" | "zoom";
+/** `left`, `right`, `up`, `down` for a slide; `in`, `out` for a zoom. */
+export type TransitionDirection = "left" | "right" | "up" | "down" | "in" | "out";
+export type ClipEdgeName = "start" | "end";
+
+/** A transition at one clip edge (`editing/transitions.rs`). */
+export interface TransitionView {
+  kind: TransitionKind;
+  /** `null` for a fade. */
+  direction: TransitionDirection | null;
+  durationTicks: number;
+}
+
+/**
+ * The transitions at a clip's edges. A transition at a cut is the entry of the
+ * clip after it: the end of a clip with a `nextClipId` shows that clip's entry.
+ */
+export interface ClipTransitionsView {
+  /** A video or an image: texts take animations, sounds nothing. */
+  canHaveTransitions: boolean;
+  entry: TransitionView | null;
+  exit: TransitionView | null;
+  /** The clip ending exactly where this one starts (same video track). */
+  previousClipId: number | null;
+  /** The clip starting exactly where this one ends, holding the transition at that cut. */
+  nextClipId: number | null;
+  /** How long the previous clip's last frame is held during the entry (its file ends). */
+  heldFrameTicks: number;
+}
+
+/**
+ * The transition an "everywhere" action puts at every cut: the one at a clip
+ * edge, read by the back end when it applies the request (so a change not
+ * answered yet is not undone), or one chosen in the project inspector.
+ */
+export type TransitionSource =
+  | { type: "edge"; clipId: number; edge: ClipEdgeName }
+  | { type: "chosen"; kind: TransitionKind; direction: TransitionDirection | null; durationTicks: number };
+
+/** Where an "everywhere" transition action applies. */
+export type TransitionScope =
+  | { type: "wholeTimeline" }
+  | { type: "track"; trackId: number }
+  | { type: "clips"; clipIds: number[] };
+
+export interface TrackView {
+  id: number;
+  kind: TrackKind;
+  name: string;
+  isMuted: boolean;
+  isHidden: boolean;
+  /** How the cues of a subtitle track look; `null` on other tracks. */
+  subtitleStyle: SubtitleStyleView | null;
+  clips: ClipView[];
+}
+
+export type SubtitleBackdrop = "none" | "outline" | "box";
+export type SubtitlePlacement = "bottom" | "top";
+
+/** The style every cue of a subtitle track is drawn with (`project_view.rs`). */
+export interface SubtitleStyleView {
+  fontFamily: string;
+  /** Canvas pixels. */
+  fontSize: number;
+  isBold: boolean;
+  /** `#RRGGBBAA`. */
+  textColor: string;
+  backdrop: SubtitleBackdrop;
+  /** `#RRGGBBAA` of the outline or box; `null` without a backdrop. */
+  backdropColor: string | null;
+  /** Canvas pixels, for an outline. */
+  outlineWidth: number | null;
+  placement: SubtitlePlacement;
+  /** From that edge of the canvas to the nearest line, in canvas pixels. */
+  margin: number;
+  /** The widest line, as a fraction of the canvas width (0.2 to 1). */
+  maximumLineWidth: number;
+}
+
+/** The settings of a subtitle style a request may change. */
+export type SubtitleStyleChanges = Partial<Omit<SubtitleStyleView, "backdropColor" | "outlineWidth">> & {
+  backdropColor?: string;
+  outlineWidth?: number;
+};
+
+/** The words or times of a cue a request may change. */
+export interface CueChanges {
+  text?: string;
+  startTicks?: number;
+  endTicks?: number;
+}
+
+export interface ProjectView {
+  /** Which opening of the project this is: kept by renaming, new for each project opened. */
+  openingIdentity: number;
+  revision: number;
+  name: string;
+  filePath: string;
+  saveFailure: string | null;
+  settings: SettingsView;
+  adoptsFirstVideoFormat: boolean;
+  durationTicks: number;
+  media: MediaView[];
+  /** Video and subtitle tracks from the top layer down, then audio tracks. */
+  tracks: TrackView[];
+  undoLabel: string | null;
+  redoLabel: string | null;
+}
+
+/** What Claude did to the project, sent by the back end (`claude_link.rs`). */
+export interface ClaudeChange {
+  view: ProjectView;
+  /** Claude opened or created this project: the window shows it now. */
+  openedProject: boolean;
+  /** The step Claude added to the history, without "Claude: ". */
+  stepLabel: string | null;
+  /** Clips Claude added or changed. */
+  changedClipIds: number[];
+}
+
+/** The Connect to Claude screen (`claude_setup.rs`). */
+export interface ClaudeSetupView {
+  /** `kadr-mcp` next to the app; `null` when missing. */
+  kadrMcpPath: string | null;
+  settingsFile: string;
+  allowedFolders: Array<{ path: string; exists: boolean }>;
+  claudeDesktopConfig: string;
+  claudeDesktopConfigExists: boolean;
+  connection: "connected" | "notConnected" | "otherKadr" | "unreadable";
+  claudeCodeCommand: string | null;
+}
+
+export interface RecentProject {
+  filePath: string;
+  name: string;
+  lastOpenedInMilliseconds: number;
+  exists: boolean;
+}
+
+export type ProjectFormatChoice = "automatic" | "landscape" | "vertical" | "square";
+
+/** A change asked of the back end; one request is one undo step. */
+/** One user gesture, applied by the back end as one undo step (`editing.rs`). */
+export type EditRequest =
+  | { type: "addMediaAtEnd"; mediaId: number }
+  /** `trackId: null` puts the clip on a new track on top. */
+  | { type: "addMediaAt"; mediaId: number; trackId: number | null; startTicks: number }
+  | { type: "moveClip"; clipId: number; trackId: number | null; startTicks: number }
+  | { type: "trimClip"; clipId: number; edge: "start" | "end"; timeTicks: number }
+  /** An empty `clipIds` cuts every clip under `timeTicks`. */
+  | { type: "splitClips"; clipIds: number[]; timeTicks: number }
+  | { type: "removeClips"; clipIds: number[] }
+  | { type: "setTrackMuted"; trackId: number; isMuted: boolean }
+  | { type: "setTrackHidden"; trackId: number; isHidden: boolean }
+  | { type: "removeTrack"; trackId: number }
+  /** An export preset of another shape changes the project first (one undo step). */
+  | { type: "setCanvasSize"; width: number; height: number }
+  /**
+   * Units: volume and scale are multipliers, opacity 0–1, positions pixels from
+   * the centre, rotation degrees. An animated value (as the back end has it)
+   * gets a keyframe at `timeTicks`, the playhead, instead.
+   */
+  | { type: "setClipValue"; clipId: number; value: ClipValueName; amount: number; timeTicks?: number }
+  /** A keyframe at the playhead holding the value there; the first one starts the animation. */
+  | { type: "addKeyframe"; clipId: number; value: ClipValueName; timeTicks: number }
+  /** Offsets are from the clip's start. An empty `values` moves every keyframe at that moment. */
+  | { type: "moveKeyframe"; clipId: number; values: ClipValueName[]; fromOffsetTicks: number; toOffsetTicks: number }
+  | { type: "setKeyframeCurve"; clipId: number; value: ClipValueName; offsetTicks: number; curve: KeyframeCurve }
+  /** An empty `values` removes every keyframe at that moment; a last keyframe's value is kept. */
+  | { type: "removeKeyframe"; clipId: number; values: ClipValueName[]; offsetTicks: number }
+  /**
+   * Crop, colour and text requests name only the settings they change: the back
+   * end keeps the others as the project has them when it applies the request.
+   * The view here can be behind (an earlier change not answered yet), so sending
+   * every setting from it would put old values back.
+   */
+  | { type: "setClipCrop"; clipId: number; changes: Partial<CropView> }
+  | { type: "resetClipPicture"; clipId: number }
+  | { type: "setClipSpeed"; clipId: number; speed: number }
+  | { type: "setClipColor"; clipId: number; changes: Partial<ColorSettings> }
+  /** Removes the colour adjustment and the colour LUT. */
+  | { type: "resetClipColor"; clipId: number }
+  /** Only the strength: a file is chosen with `backend.chooseClipLutFile`, which reads it first. */
+  | { type: "setClipLut"; clipId: number; changes: { strength?: number } }
+  | { type: "removeClipLut"; clipId: number }
+  | { type: "setClipText"; clipId: number; changes: Partial<TextSettings> }
+  | { type: "addTitle"; startTicks: number; text: string; style: TitleStyle }
+  | { type: "setBlurSettings"; clipId: number; effectId: number; changes: Partial<BlurSettings> }
+  | { type: "setBlurEnabled"; clipId: number; effectId: number; isEnabled: boolean }
+  | { type: "removeBlur"; clipId: number; effectId: number }
+  | {
+      type: "setStabilizationSettings";
+      clipId: number;
+      effectId: number;
+      changes: { smoothingInSeconds?: number };
+    }
+  | { type: "setStabilizationEnabled"; clipId: number; effectId: number; isEnabled: boolean }
+  | { type: "removeStabilization"; clipId: number; effectId: number }
+  /** Cuts the parts the silence dialog found and closes the gaps on the clip's track (and the subtitle tracks). */
+  | { type: "removeSilences"; clipId: number; cuts: TickRange[] }
+  /** Subtitle cues and styles name only what changes, like titles. */
+  | { type: "setSubtitleCue"; clipId: number; changes: CueChanges }
+  /** `trackId: null` uses the top subtitle track (made if there is none). */
+  | { type: "addSubtitleCue"; startTicks: number; trackId: number | null; text: string }
+  | { type: "mergeSubtitleWithNext"; clipId: number }
+  | { type: "setSubtitleStyle"; trackId: number; changes: SubtitleStyleChanges }
+  /**
+   * The transition at a clip edge (at a cut, the cut's own): only what changes;
+   * a new one starts as a half-second fade.
+   */
+  | {
+      type: "setEdgeTransition";
+      clipId: number;
+      edge: ClipEdgeName;
+      changes: Partial<TransitionView>;
+    }
+  | { type: "removeEdgeTransition"; clipId: number; edge: ClipEdgeName }
+  /** Puts a transition at every cut of `scope` (one undo step). */
+  | { type: "applyTransitionToCuts"; source: TransitionSource; scope: TransitionScope }
+  | { type: "removeTransitions"; scope: TransitionScope };
+
+/** A stretch of the timeline, in ticks: `startTicks` included, `endTicks` excluded. */
+export interface TickRange {
+  startTicks: number;
+  endTicks: number;
+}
+
+export type SpeechModelName = "fast" | "balanced" | "accurate";
+
+/** A speech recognition model (`speech_jobs.rs`). */
+export interface SpeechModelView {
+  name: SpeechModelName;
+  sizeInMegabytes: number;
+  /** Whether it is on this computer already. */
+  isDownloaded: boolean;
+}
+
+/** What the automatic-subtitles dialog shows about models. */
+export interface SpeechModelsView {
+  /** Quickest first. */
+  models: SpeechModelView[];
+  defaultModel: SpeechModelName;
+  /** Where models are downloaded from, said before a download. */
+  source: string;
+  /** Where they are kept. */
+  folder: string;
+}
+
+/** What the automatic-subtitles dialog asks for. */
+export interface TranscriptionSettings {
+  model: SpeechModelName;
+  /** `"fr"`, `"en"`…, or `null` to detect the language. */
+  language: string | null;
+  /** The part of the timeline, or `null` for all of it. */
+  range: TickRange | null;
+  /** The user agreed to download the model if it is missing. */
+  allowModelDownload: boolean;
+}
+
+export type TranscriptionStage = "downloadingModel" | "loadingModel" | "mixingSound" | "recognisingSpeech";
+
+export interface TranscriptionProgress {
+  stage: TranscriptionStage;
+  /** How far that stage is, from 0 to 1. */
+  fraction: number;
+}
+
+/** One cue a transcription found, on the timeline. */
+export interface TranscribedCue {
+  startTicks: number;
+  endTicks: number;
+  text: string;
+}
+
+/** What a transcription found; nothing is added before the dialog sends it back as an edit. */
+export interface Transcript {
+  cues: TranscribedCue[];
+  /** The language spoken (asked for or detected). */
+  language: string;
+  range: TickRange;
+  /** Where the sound heard was on the timeline; sent back with the cues. */
+  soundLayout: string;
+  /** The opening of the project transcribed; sent back with the cues. */
+  openingIdentity: number;
+}
+
+/**
+ * The cues of a transcription to add (`speech_jobs.rs`): on a new subtitle
+ * track (`trackId: null`), or replacing those of `trackId` over `range`.
+ * Refused if another project than `openingIdentity` is open, or if the sound
+ * heard moved on the timeline since `soundLayout`.
+ */
+export interface TranscribedSubtitles {
+  cues: TranscribedCue[];
+  language: string;
+  range: TickRange;
+  trackId: number | null;
+  soundLayout: string;
+  openingIdentity: number;
+}
+
+/** What the silence dialog looks for (`silence_search.rs`). */
+export interface SilenceSearchSettings {
+  /** Quieter than this many dBFS is silence (−40 by default). */
+  thresholdInDecibels: number;
+  /** Only silences at least this long are shortened. */
+  minimumSilenceInSeconds: number;
+  /** How long each silence lasts once shortened. */
+  keptPauseInSeconds: number;
+}
+
+/** What removing a clip's silences would cut. */
+export interface SilencePlan {
+  /** On the timeline as the clip is now, in order. */
+  cuts: TickRange[];
+  /** How much shorter the clip gets. */
+  removedTicks: number;
+  /** The clip is silent from start to end: nothing would be left, so nothing is cut. */
+  wholeClipIsSilent: boolean;
+}
+
+export type ClipValueName = "volume" | "opacity" | "positionX" | "positionY" | "scale" | "rotation";
+
+export interface ColorSettings {
+  /** Photographic stops. */
+  exposure: number;
+  /** Multiplier, 1 unchanged. */
+  contrast: number;
+  /** Multiplier, 1 unchanged. */
+  saturation: number;
+  /** −1 cooler to 1 warmer. */
+  temperature: number;
+}
+
+export interface TextSettings {
+  text: string;
+  fontFamily: string;
+  fontSize: number;
+  /** `#RRGGBB` or `#RRGGBBAA`. */
+  color: string;
+  alignment: TextAlignment;
+}
+
+export type TitleStyle = "title" | "subtitle" | "bigWord";
+
+/** One tracked blur of a clip, named in a notice. */
+export interface BlurOfClip {
+  clipId: number;
+  effectId: number;
+}
+
+export type EditNotice =
+  | {
+      type: "formatAdopted";
+      mediaName: string;
+      width: number;
+      height: number;
+    }
+  | {
+      type: "transitionsApplied";
+      cutCount: number;
+      /** Cuts where the clip before holds its last frame (its file ends). */
+      heldFrameCutCount: number;
+    }
+  | {
+      /**
+       * A transition change made tracked blurs show frames they never analysed
+       * (`editing/transitions.rs`): their box stays put there, a red stretch to check.
+       */
+      type: "blurFramesNeverAnalysedShown";
+      blurs: BlurOfClip[];
+    }
+  | {
+      type: "subtitlesImported";
+      cueCount: number;
+      /** What was changed to read the file, in English (from the engine). */
+      warnings: string[];
+    }
+  | {
+      type: "subtitlesTranscribed";
+      /** None when no speech was found. */
+      cueCount: number;
+      language: string;
+    };
+
+export interface EditOutcome {
+  createdClipIds: number[];
+  notices: EditNotice[];
+}
+
+export interface EditResponse {
+  view: ProjectView;
+  outcome: EditOutcome;
+}
+
+export interface ImportFailure {
+  filePath: string;
+  fileName: string;
+  details: string;
+}
+
+export interface ImportResponse {
+  view: ProjectView;
+  mediaIds: number[];
+  failures: ImportFailure[];
+}
+
+export type ErrorCode =
+  | "noProjectOpen"
+  | "projectFileUnreadable"
+  | "projectFileNotSaved"
+  | "projectNameTaken"
+  | "projectChanged"
+  | "mediaUnreadable"
+  | "lutUnreadable"
+  | "subtitlesUnreadable"
+  | "subtitlesNotSaved"
+  | "speechModelMissing"
+  | "speechModelNotDownloaded"
+  | "speechModelBeingDownloaded"
+  | "transcriptionFailed"
+  | "timelineChangedWhileTranscribing"
+  | "editRefused"
+  | "nothingToUndo"
+  | "undoStepNotLast"
+  | "nothingToRedo"
+  | "previewFailed"
+  | "superseded"
+  | "exportFailed"
+  | "exportCancelled"
+  | "exportAlreadyRunning"
+  | "exportFileExists"
+  | "exportOtherShape"
+  | "blurRegionTooSmall"
+  | "blurRegionOutsidePicture"
+  | "blurRegionWithoutDetail"
+  | "blurClipNotShown"
+  | "trackingAlreadyRunning"
+  | "trackingFailed"
+  | "trackingProjectClosed"
+  | "trackingClipChanged"
+  | "stabilizationClipUnsuitable"
+  | "stabilizationAlreadyRunning"
+  | "stabilizationFailed"
+  | "stabilizationProjectClosed"
+  | "stabilizationClipChanged"
+  | "claudeFolderUnusable"
+  | "claudeSettingsNotSaved"
+  | "kadrMcpMissing"
+  | "claudeConfigUnreadable"
+  | "claudeConfigNotSaved"
+  | "internal";
+
+/** The size of an exported video (`export_job.rs`). */
+export type ExportSize = "project" | "youtube1080p" | "youtube4k" | "verticalReelsShorts" | "square1080";
+
+/** What the export dialog asks the back end for. */
+export interface ExportSettings {
+  filePath: string;
+  size: ExportSize;
+  quality: "high" | "fast";
+  usesHardwareEncoder: boolean;
+  replacesExistingFile: boolean;
+}
+
+/** What `start_export` answers at once. */
+export interface ExportStarted {
+  filePath: string;
+  width: number;
+  height: number;
+}
+
+/** What a running export reports. */
+export type ExportEvent =
+  | { type: "progress"; encodedFrameCount: number; totalFrameCount: number; elapsedSeconds: number }
+  | {
+      type: "finished";
+      filePath: string;
+      fileSizeInBytes: number;
+      durationSeconds: number;
+      frameCount: number;
+      elapsedSeconds: number;
+      videoEncoderName: string;
+      rendererDescription: string;
+      warnings: string[];
+    }
+  | { type: "failed"; details: string }
+  | { type: "cancelled" };
+
+/** What a failed command throws. */
+export interface CommandError {
+  code: ErrorCode;
+  details: string;
+  fileName: string | null;
+}
+
+export function isCommandError(value: unknown): value is CommandError {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "code" in value &&
+    "details" in value
+  );
+}

@@ -100,6 +100,20 @@ The project is saved automatically, from the first change, in
   can read. Accepted formats: MP4, MOV, MKV, WebM, MP3, WAV, M4A, PNG, JPG."* The
   tile has a remove button.
 - Importing the same file twice reuses the existing tile.
+- **Heavy videos get a proxy** (decision record
+  [0055](decisions/0055-automatic-proxies-for-heavy-videos.md)): a video larger than
+  1080p, or slow to decode (HEVC or 10-bit at 1080p60, 1080p120, above 100 Mbit/s),
+  unless it is transparent (a copy would lose it), gets a lighter copy in the background, which the preview and the thumbnails show
+  instead. The tile says where it stands, next to its kind:
+  - *"Proxy…"* (waiting), then *"Proxy 42 %"* with a thin bar along the bottom of the
+    thumbnail; × stops it (*"No proxy"*, ↻ makes it again);
+  - *"Proxy"* in green once the preview uses it; the tooltip says which copy it shows
+    (*"The preview shows a 1920 × 1080 copy of this 3840 × 2160 video, quicker to
+    read. The export uses the original."*);
+  - *"Proxy failed"* in amber, with the reason in the tooltip and ↻ to try again;
+    meanwhile the preview reads the original.
+  - Editing goes on while proxies are made. Exports, Claude's pictures and the blur
+    analysis always read the original, so nothing changes in the result.
 
 ### 3. Put clips on the timeline
 
@@ -168,18 +182,55 @@ value typed) is one undo step.
 | **Picture** | Position X/Y (pixels), scale (%), rotation (°), opacity (%). *Advanced: crop* (left, top, right, bottom) | Videos, pictures, titles |
 | **Sound** | Volume (0–400 %) | Clips with sound |
 | **Speed** | 0.5×, 1×, 1.5×, 2×, or a custom value. Voices keep their pitch; the clip's length changes, later clips do not move (a longer clip that would overlap is refused with a message) | Videos and sounds |
-| **Colour** | Exposure, contrast, saturation, temperature; off until first touched | Videos and pictures |
+| **Colour** | Exposure, contrast, saturation, temperature; off until first touched. Then a **LUT**: *Choose a .cube file…* (DaVinci Resolve, Premiere…), its strength (0–100 %, field and slider), *Choose another LUT*, *Remove the LUT*. The LUT applies after the four settings. *Reset* removes both | Videos and pictures |
 | **Text** | Words, font, size, colour, alignment, duration | Titles |
+| **Stabilise** | *Stabilise* measures the camera's motion; then the smoothing, the enlargement, on / off, delete, *Analyse again* (see [Steadying a shaky clip](#steadying-a-shaky-clip-phase-8d)) | Videos |
+| **Blur** | Each tracked blur: style, strength, shape, margin, on / off, delete; *Add* starts the blur tool (see [Blurring a face](#blurring-a-face-phase-7)) | Videos |
 
 Number fields accept typing, arrow keys (Shift for bigger steps) and dragging
 sideways on the field. Each section has a *Reset*.
 
-A value animated with keyframes (by Claude, for example) shows *"Animated (3
-keyframes)"* and cannot be changed to a single value from the inspector yet:
-keyframe editing arrives in phase 8.
+Position, scale, rotation, opacity and volume can be **animated with keyframes**
+(phase 8e, see [Animate a clip](#animate-a-clip-keyframes-phase-8e)).
 
 With nothing selected, the inspector shows the **project**: format (16:9, 9:16, 1:1
 or a custom size), frame rate, background colour, and the project's length.
+
+### Animate a clip (keyframes, phase 8e)
+
+What the person wants: a title that slides in and fades in, a picture that slowly
+zooms, music that fades under a voice; set by mouse, smooth, and exactly as the
+export will show it.
+
+Everything happens **at the playhead**, in the inspector:
+
+1. Put the playhead on the clip, where the movement starts, and click the **◇**
+   before *Position X* (*Animate Position X: add a keyframe at the playhead*). A
+   keyframe holds the current value; the diamond fills in (◆), and a **keyframe lane**
+   opens under the setting.
+2. Move the playhead to where the movement ends and **type, drag or step the value**:
+   an animated value always sets its keyframe at the playhead, adding one there if
+   needed. The field shows the value at the playhead, with an accent border.
+3. The preview and the export follow the curve between the keyframes.
+
+| Element | What it does |
+|---|---|
+| ◇ / ◆ before a setting | Adds a keyframe at the playhead (holding the value there), or removes the one there (◆). Disabled, with a tooltip, when the playhead is not on the clip |
+| Number field | The value **at the playhead**; changing it sets the keyframe there. Read-only for an animated value while the playhead is off the clip |
+| Keyframe lane | The clip's length, its keyframes as diamonds, the playhead, and the stretch the playhead is in. Click: the playhead goes there. Drag a diamond: moves it, snapped to frames (it turns red over another keyframe and is not dropped there). Keyboard: ← / → move the focused keyframe by a frame (Shift: ten), Delete removes it |
+| ‹ › | The previous / next keyframe |
+| *Curve* | The curve of the stretch the playhead is in, from its keyframe to the next: *Linear*, *Ease in*, *Ease out*, *Ease in and out*, *Hold*, *Custom curve* |
+| Curve editor (custom curve) | A square from the keyframe (bottom left) to the next (top right), with two handles. Dragging shows the curve at once and changes it on release; arrows move the focused handle (Shift: finer). Handles stay inside the square: the value never goes past either keyframe |
+
+On the **timeline**, a clip's keyframes show as small diamonds along its bottom edge,
+one per moment (whatever the settings keyed there, named in the tooltip). A click
+selects the clip and puts the playhead there; a drag moves every keyframe at that
+moment.
+
+Removing a setting's last keyframe keeps its value. Each gesture (a keyframe added,
+moved, changed or removed, a curve chosen, a handle released) is one undo step.
+Keyframes set by Claude (`set_keyframes`, and the fades `add_transition` made before
+phase 8i) show and change the same way.
 
 ### 7. Add a title
 
@@ -212,6 +263,228 @@ video*. Or a **human error**: what happened, why, what to do (*"The disk is full
 Free some space or pick another folder, then try again. Your previous file was not
 touched."*), with *Try again* and *Copy the details*.
 
+## Blurring a face (phase 7)
+
+What the person wants: hide a face (or a licence plate, a screen) through a whole
+clip, without drawing it frame by frame, and be sure nothing shows.
+
+### 1. Select the region
+
+1. The playhead is on a frame where the face is clearly visible.
+2. **Blur a region** (the preview's toolbar, **B**, or *Add a blur* in the inspector's
+   *Blur* section) turns the preview into a drawing surface: the cursor becomes a
+   cross, a hint says *"Draw a box around the face to blur"*.
+   - The clip blurred is the **selected video clip**, or the top video clip under the
+     playhead when none is selected. With no video under the playhead the button is
+     disabled and its tooltip says why.
+3. The person drags a box over the face. It stays on screen with eight handles and a
+   small bar: **Blur and follow** (Enter) and **Cancel** (Escape). Dragging inside the
+   box moves it, dragging a handle resizes it. A box too small to follow (24 pixels in
+   1080p) shows *"Too small to follow: draw a larger box"* and the button is disabled.
+
+The box is drawn on the canvas, but stored in the source video's pixels: moving,
+scaling or cropping the clip later keeps the blur on the face.
+
+### 2. Follow it
+
+**Blur and follow** starts the analysis, forwards and backwards from that frame:
+
+- a card on the preview shows *"Following the face… 42 % · about 6 s left"* with
+  **Cancel**; editing goes on meanwhile (the result is added when it ends, as its own
+  undo step);
+- when it ends, the blur appears on the clip, in the preview at once, and a
+  notification says *"Face blurred through the clip"*, or *"Face blurred · 2 moments
+  to check"* with **Check** when the tracker was unsure somewhere; its **Undo**
+  removes that blur only, and disappears once another step comes on top or another
+  project is open;
+- an analysis that fails says why (*"The box has no detail to follow: draw it around
+  the whole face, hair included"*), with nothing changed; so does one whose clip was
+  cut or trimmed meanwhile, or now shows more of its video under a transition than
+  was analysed, as when the transition at its end, where the next clip starts and
+  the clip goes on underneath, is added or made longer (*"…nothing was added, or the
+  face could show where it was not followed. Draw the box again on the clip, and on
+  each piece cut from it."*). A transition at the clip's edges removed or shortened
+  is fine, and so is one added at its start, which shows the clip before it: the
+  analysis covers what still shows.
+
+Only one analysis runs at a time; **Blur a region** is disabled meanwhile, its tooltip
+says why.
+
+### 3. See it and adjust it (inspector, *Blur* section)
+
+Shown for videos. One block per blur of the clip (several faces, several blurs):
+
+| Setting | Choices |
+|---|---|
+| Style | **Blur** (default), **Pixels**, **Mask** (solid colour) |
+| Strength | Blur radius or square size, in pixels; colour for the mask |
+| Shape | **Ellipse** (faces, default) or **Rectangle** (plates, screens) |
+| Margin | Extra hidden space around the box, 0–100 %, default 20 % |
+| On / off, Delete | The eye hides the blur without deleting it; delete is undoable |
+
+While the clip is selected and the playhead is inside it, the preview draws each
+blur's **box** at that moment: a thin outline, solid where the tracker was sure,
+dashed with a ⚠ where it was not, and where the blur never analysed the frame (see
+below). The outline never shows in the export; the hidden area is widened, there as
+in the export, wherever the box is dashed.
+
+### 4. Check and correct (7c)
+
+- Stretches where the tracker was **uncertain** or **lost** are drawn on the clip in
+  the timeline: amber stripes (uncertain) or red stripes (lost), with a ⚠ icon, so the
+  information is not carried by colour alone. Their tooltip says *"Check: the tracker
+  was unsure from 0:12.4 to 0:13.1"*. A stretch under the transition of the clip
+  touching it, past the clip's cut, is drawn at the clip's edge; a click there puts
+  the playhead in the stretch itself, with the clip selected, so its box shows on the
+  preview and can be corrected there. Frames the blur never analysed (shown since by
+  a transition set or made longer at the clip's end, or the clip made longer) are a
+  red, lost stretch too: the box stays put there whatever the face does, so it is
+  drawn dashed with a ⚠ and hides the wider area of a lost frame. Its tooltip says
+  so (*"…the blur covers frames it never analysed (shown since by a transition or a
+  longer clip): its box stays put there"*), not that the tracker lost the region.
+  When they follow a stretch where the tracker was unsure at the end of what it
+  analysed (or come before one at its start), the two make one red stretch, as
+  Claude lists them, whose tooltip names both: the tracker unsure or lost on the
+  frames it analysed, and frames never analysed beside them.
+  A transition change made in the app that shows more of them says so at once in a
+  notification naming the blurs (see [Notifications](#notifications)). When Claude
+  changes transitions, Claude is told the same in its tool's answer, and the app
+  shows only its usual *"Claude: …"* card, with the red stretch on the clip.
+- **Next moment to check** (in the *Blur* section, and **Shift+B**) puts the playhead
+  in the middle of the next stretch and selects the clip.
+- To correct, the person drags the box (or its handles) where the face really is on
+  that frame, then **Correct from here** (Enter): the analysis runs again from that
+  frame, both ways, up to the neighbouring corrections or the original selection, and
+  keeps the surer answer frame by frame. The correction is one undo step. Ten seconds
+  are enough for a typical correction: go to the stretch, drag, Enter.
+- When nothing is left to check, the *Blur* section says *"Followed with confidence on
+  every frame"*.
+
+## Steadying a shaky clip (phase 8d)
+
+What the person wants: a clip filmed by hand or while walking that no longer
+shakes, without choosing anything technical.
+
+1. **Stabilise** in the inspector's *Stabilise* section (videos only). The hint says
+   what it does and about how long the analysis takes.
+2. The camera's motion is measured in the background: *"Measuring the camera's
+   motion… 42 % · about 8 s left"* with **Stop**. Editing goes on meanwhile, and the
+   progress stays when another clip is selected. One clip is analysed at a time (a
+   blur can be followed at the same time). A clip cut or trimmed meanwhile gets
+   nothing, even a plain trim, which cannot be told from a cut (*"…so nothing was
+   added: the pieces cut from it would stay shaky, and a trim cannot be told from a
+   cut. Stabilise the clip again, and each piece cut from it."*). A transition
+   changed beside it still lets the result through, but one showing the clip past
+   what was analysed (what it showed then, under its neighbours' transitions too,
+   and a second more on each side) leaves that part not steadied: the section says
+   so, and **Analyse again** steadies it. Going home or opening another project
+   stops the analysis.
+3. When it ends, the clip is steadied in the preview at once, as one undo step, and a
+   notification says *"Clip stabilised · enlarged by 6 %"* with **Undo**, which
+   undoes the stabilisation only: it disappears once another step comes on top or
+   another project is open. The picture is enlarged just enough to hide the moving
+   edges.
+4. The section then shows:
+
+| Setting | What it does |
+|---|---|
+| **Smoothing** | 0.1 to 10 s, default 0.5 s. Larger values steady more but enlarge more and can make the picture float; smaller ones follow the camera more closely. Instant: no new analysis |
+| *Enlarged by N %* | Read only: what the smoothing needs |
+| On / off, Delete | The eye shows the shaky original without deleting the stabilisation; delete is undoable |
+| **Analyse again** | Measures again, keeping the smoothing: after making the clip, or a transition beside it, longer |
+
+Hints say when the clip, or a transition beside it (which shows the clip past its
+cut), was made longer than its analysis (*"that part is not steadied"*), and how
+many moments the camera could not be followed (a cut, a blurred or uniform
+picture): the smoothing starts again there.
+
+Splitting, trimming or changing the speed of a stabilised clip keeps every frame's
+correction: both parts of a split stay steadied the same way.
+
+## Subtitles (phase 8g)
+
+The model and the drawing are in [subtitles.md](subtitles.md).
+
+1. **Import.** *Import subtitles (.srt)…* in the *Text* tab, or drop an `.srt` file
+   on the window (the import dialog takes them too). A new subtitle track appears on
+   top, named after the file; the first cue is selected, and the notice says how many
+   cues came in, with what was fixed to read the file in its details, and offers Undo.
+   A broken file changes nothing: the notice names the line to fix.
+2. **See.** The preview shows the subtitles as the export will: white letters with a
+   black outline, a quarter of the height above the bottom on a vertical project.
+   Cues are amber clips with the captions icon on their track: drag, trim, **S** to
+   split, Delete, as with any clip, only between subtitle tracks.
+3. **Fix a cue** (inspector, *Subtitle*): the words (`<i>` and `<b>` work; Ctrl+Enter
+   validates, Esc cancels), *Start* and *End* to the millisecond, *Split at the
+   playhead*, *Merge with the next*, *Delete*. *Add a subtitle at the playhead* (the
+   *Text* tab and the timeline's toolbar) adds a two-second cue and focuses its words.
+4. **Style** (inspector, *Style of the track*, shared by every cue of the track):
+   font, size, bold, colour, outline / box / nothing and its colour, outline width,
+   bottom or top, margin, widest line.
+5. **Export.** The video export burns them in. *Export as .srt…* writes the corrected
+   file.
+
+Removing silences also removes the same moments from the subtitles, so they stay on
+the voice. A subtitle track can be hidden (eye), not muted.
+
+## Claude in the app (phase 7)
+
+What the person wants: talk to Claude in Claude Desktop while the edit is open, and
+see what Claude does, as it does it.
+
+- Every change Claude makes shows **at once**: the preview, the timeline and the
+  inspector follow, a notification says *"Claude a modifié le projet : Split clip 3 at
+  0.5 s"* with **Undo**, and the clips Claude touched are outlined for a moment (a
+  steady outline when animations are reduced). That Undo undoes Claude's step only:
+  it disappears as soon as another step comes on top (the person's own edit, say).
+- Claude's steps are in the **same history**: Ctrl+Z undoes them like any other, and
+  the undo button's tooltip reads *"Annuler : Claude : …"*. Claude itself can only
+  undo its own steps.
+- When Claude opens or creates a project, the window shows it: *"Claude a ouvert
+  « … »"*.
+- Faces Claude blurs appear when their analysis ends, with the same notification.
+- The person keeps editing meanwhile: Claude's calls and the person's gestures take
+  turns, never mix.
+
+### Proxies (Settings)
+
+Two rows in the settings, under the interface size:
+
+- **Proxies for heavy videos** (on by default), with one line saying what it does.
+  Off, no proxy is made and the preview reads every original; on again, the open
+  project's heavy videos get theirs (from the cache when they are still there).
+- ***"Proxies on this computer: 1.2 GB"*** and **Delete the proxies**: stops the
+  proxy being made, deletes every proxy (a notification says how much space it
+  freed), and the preview reads the originals until the videos get proxies again
+  (when their project is opened again, or a file is imported).
+- Proxies live in the app's cache folder, never next to the project, and the cache
+  keeps at most 10 GB, dropping the least recently used.
+
+### Connecting Claude (Settings → Claude)
+
+What the person wants: let Claude Desktop use Kadr without editing any file by hand,
+and say which folders Claude may touch.
+
+1. **Settings → Claude → *Connecter à Claude…*** opens a dialog. It says in one
+   sentence what Claude can do and that the videos never leave the computer.
+2. ***Dossiers que Claude peut utiliser***: the list of allowed folders, each with a
+   remove button; a folder that no longer exists is marked *Introuvable*. *Ajouter un
+   dossier…* opens the system's folder picker. With no folder yet, the list says to
+   add the one holding the videos. Changes apply at Claude's next request.
+3. ***Claude Desktop***: the configuration file Kadr found (or *Choisir…* another
+   one), and a status line:
+   - *Connecté*: Claude Desktop starts this Kadr;
+   - *Pas encore connecté*;
+   - *another copy of Kadr, or a configuration made by hand*: Connect replaces it;
+   - *not valid JSON*: Kadr will not change it, and says how to fix it;
+   - *kadr-mcp not found next to the app*: says how to build or reinstall it.
+4. **Connecter Kadr à Claude Desktop** (*Reconnecter* when already connected)
+   writes the entry, then says to quit Claude Desktop completely and reopen it.
+5. ***Claude Code (facultatif)***: the `claude mcp add` command, with *Copier la
+   commande* (and a message to copy it by hand if the clipboard refuses).
+
+![The Connect to Claude dialog](screenshots/desktop-connect-to-claude.jpg)
+
 ## States every screen handles
 
 | State | What the user sees |
@@ -220,7 +493,7 @@ touched."*), with *Try again* and *Copy the details*.
 | Loading | A spinner where the content will be; the rest stays usable |
 | Error | What happened, why, what to do; never a raw code. Engine messages are translated for the cases the app knows, and shown as they are otherwise |
 | Long text | Names are cut with an ellipsis and shown whole in a tooltip; French, about 20 % longer than English, is the reference for widths |
-| Missing file | A media file moved since the project was saved: its tile and clips are marked *Missing*, the preview shows a placeholder. Relinking arrives after the MVP |
+| Missing file | A media file moved since the project was saved: its tile and clips are marked *Missing*, the preview shows a placeholder. A LUT file moved: the clip is shown without its look, and the inspector says so under the LUT's name (*"… cannot be found: … Choose the file again."*). Relinking arrives after the MVP |
 
 ## Notifications
 
@@ -229,8 +502,20 @@ action), never stacking more than three:
 
 - after destructive or surprising actions, with **Undo**: clip deleted, format changed
   by the first video, format changed for an export preset;
-- background work finished: export done (with *Show in folder*);
+- background work finished: export done (with *Show in folder*), a face blurred
+  through a clip (with *Undo*, and how many moments to check);
+- a transition change made in the app that makes blurred clips show frames their
+  blur never analysed: *"To check: Blur 1 of “interview.mp4” now cover(s) frames
+  never analysed, where the box stays put (red stretches, Shift+B)"*, with the
+  details of how to correct it; the next one about the same blurs replaces it
+  (each arrow key in a transition's length can bring one), while one about other
+  blurs shows beside it. Claude's transition changes show the
+  *"Claude: …"* card instead, and Claude's answer names those blurs;
 - errors that are not tied to a dialog (an unreadable imported file).
+
+The **Undo** of a notification undoes the step it announces only, in its project: it
+disappears once another step comes on top (Claude's change, say) or another project
+is open, so it never undoes something else.
 
 ## Keyboard shortcuts
 
@@ -249,6 +534,8 @@ The full list is also in the app (`?`). Shortcuts do not fire while typing in a 
 | | Undo / redo | Ctrl+Z / Ctrl+Y, Ctrl+Shift+Z |
 | | Deselect | Esc |
 | | Add a title at the playhead | T |
+| | Blur a region (draw a box on the preview); then Enter to follow it, Esc to leave, arrows to move the box | B |
+| | Next moment of a blur to check | Shift+B |
 | Timeline | Zoom in / out | + / − , Ctrl + wheel |
 | | Fit the whole edit | Shift+Z |
 | | Snapping on / off | N |
@@ -283,10 +570,9 @@ sizes and dates use the language's conventions (*17,6 Mo* / *17.6 MB*).
 
 | Later | Phase |
 |---|---|
-| Blurring a face: draw a box on the preview, tracking with progress, uncertain ranges coloured on the timeline, correction | 7 |
-| Claude working on the open project, *"Claude changed the project"* notifications, *Connect to Claude* screen | 7 |
+| *Connect to Claude* screen | 7 |
 | Moving and resizing clips directly in the preview, with guides | 7 |
-| Transitions, keyframe curves, silence removal, stabilisation, LUTs, subtitles | 8 |
+| Transitions, keyframe curves, silence removal, stabilisation, subtitles | 8 |
 | First-launch tour and sample project; customisable shortcuts; relinking moved files | after the MVP |
 
 The layout keeps room for them: phase 7's blur tools live in the inspector (a

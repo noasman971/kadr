@@ -20,27 +20,41 @@
 //! `docs/tracking-and-blur.md` explains the whole pipeline, its settings and its
 //! limits.
 //!
+//! The crate also finds the **silent parts of a sound** ([`silence_detection`]),
+//! for cutting silences: its loudness is measured window by window.
+//!
+//! For **video stabilisation**, [`camera_motion`] measures how a shaky camera
+//! moved from each frame to the next (its shift, roll and change of size): Shi and
+//! Tomasi points spread over the frame, followed by the same optical flow, and a
+//! least-squares similarity that ignores what moves on its own. [`camera_path`]
+//! adds these motions up into the camera's path, smooths it (a Gaussian, with the
+//! path reflected at its breaks), and tells how to move each frame onto the
+//! smoothed path and how much to enlarge the picture so its edges never show.
+//!
 //! ## Rules for this crate
 //!
 //! - **No neural network, no pre-trained model, no model file.** Every algorithm
 //!   is classic, explainable, and documented step by step with a reference to its
 //!   original paper.
-//! - Algorithms work on plain buffers (grey-level images) and depend on no other
+//! - Algorithms work on plain buffers (grey-level images, audio samples) and depend on no other
 //!   Kadr crate, so they can be tested on synthetic data ([`synthetic_scenes`]).
 //!
 //! See also `docs/decisions/0003-face-blur-by-classic-tracking.md`.
 
+pub mod camera_motion;
+pub mod camera_path;
 mod correlation_filter;
 mod fourier;
 mod geometry;
 mod grey_image;
 mod optical_flow;
+pub mod silence_detection;
 mod smoothing;
 pub mod synthetic_scenes;
 mod template_matching;
 mod tracker;
 
-pub use geometry::{Point, Region};
+pub use geometry::{Point, Region, SimilarityTransform};
 pub use grey_image::GreyImage;
 pub use smoothing::smooth_track;
 pub use tracker::{

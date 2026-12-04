@@ -15,10 +15,13 @@ flowchart TD
     project --> allocator[IdAllocator]
     timeline --> tracks[Tracks, bottom to top]
     tracks --> clips[Clips, sorted, never overlapping]
-    clips --> content[ClipContent<br/>MediaSegment or TextContent]
+    tracks --> subtitle_style[SubtitleStyle<br/>subtitle tracks only]
+    clips --> content[ClipContent<br/>MediaSegment, TextContent or SubtitleCue]
     clips --> properties[Volume, opacity, position, scale, rotation<br/>AnimatedValue with keyframes]
     clips --> crop[Crop]
-    clips --> effects[Effects<br/>colour adjustment, tracked blur]
+    clips --> effects[Effects<br/>colour adjustment, colour LUT,<br/>tracked blur, stabilisation]
+    clips --> transitions[Entry and exit transitions<br/>videos and images]
+    content --> animations[Entry and exit animations<br/>texts]
 ```
 
 ## Time
@@ -59,17 +62,25 @@ descriptions in when importing (phase 2).
 - A **video track** holds videos, images and texts. A video clip also plays its sound.
 - An **audio track** holds anything with sound (music, voice-over, or the sound of a
   video).
+- A **subtitle track** holds subtitle cues only, all drawn with the track's
+  `SubtitleStyle` (font, size, colour, outline or box, position). It sits in the same
+  stack as video tracks. See [subtitles.md](subtitles.md).
 - On one track, clips are sorted by start time and **never overlap**.
 
 A `Clip` has:
 
 | Field | Meaning |
 |---|---|
-| `content` | `Media(MediaSegment)`: a range of a source file (`source_start`–`source_end`) played at a `PlaybackSpeed`; or `Text(TextContent)`: words, duration and style |
+| `content` | `Media(MediaSegment)`: a range of a source file (`source_start`–`source_end`) played at a `PlaybackSpeed`; `Text(TextContent)`: words, duration and style; or `Subtitle(SubtitleCue)`: words (with `<i>`, `<b>` and line breaks) and duration, styled by the track |
 | `timeline_start` | Where the clip starts on the timeline |
 | `volume_multiplier`, `opacity` | Animatable values |
 | `transform` | Position (from the canvas centre), scale (1 = fits the canvas), rotation, crop |
 | `effects` | Applied in order |
+| `entry_transition`, `exit_transition` | How a video or image enters and leaves the picture (fade, slide, zoom) |
+
+A text's content also holds its `entry_animation` and `exit_animation` (fade, slide,
+pop, type-on, word by word). Both are explained in
+[transitions-and-text-animations.md](transitions-and-text-animations.md).
 
 The duration of a media clip is computed, not stored: source range ÷ speed. Speeds are
 exact fractions too (1.5× is stored as 3/2).
@@ -79,10 +90,27 @@ exact fractions too (1.5× is stored as 3/2).
 An `AnimatedValue` is either a constant or a curve defined by `Keyframe`s. Keyframe
 times are measured **from the start of the clip**, so moving a clip moves its
 animation. Between two keyframes the value follows the first keyframe's
-interpolation: linear, ease-in-out, or hold.
+`Interpolation` (decision record 0054):
 
+| Curve | Shape (p: share of the time between the keyframes) |
+|---|---|
+| `Linear` | p |
+| `EaseIn` | p²: starts slowly |
+| `EaseOut` | 1 − (1 − p)²: slows down as it arrives |
+| `EaseInOut` | 3p² − 2p³ (smoothstep) |
+| `Hold` | keeps the value, then jumps to the next one |
+| `CubicBezier` | a curve shaped by two handles, as CSS `cubic-bezier(x1, y1, x2, y2)` |
+
+- A Bézier curve's handles (`BezierHandle { time_fraction, progress_fraction }`) are
+  from 0 to 1 on both axes: the curve never goes back in time, and **every value
+  stays between its two keyframes**, so the rule on keyframe values covers every
+  moment. Its value is found by Newton's method, then bisection, in `f64`; preview
+  and export both call `AnimatedValue::value_at`.
+- `Interpolation::as_bezier_curve` gives the Bézier shape of each preset (handles at
+  ⅓ and ⅔), so a curve editor can start from it without changing anything.
 - Splitting a clip splits its animations: each part gets a keyframe at the cut, so
-  linear and hold animations look exactly the same afterwards.
+  linear and hold animations look exactly the same afterwards; an eased or Bézier
+  stretch containing the cut follows the same curve again over each shorter part.
 - Trimming the start shifts the keyframes so the animation stays aligned with the
   picture.
 - Changing the speed keeps keyframes where they are on the timeline.
@@ -93,7 +121,22 @@ interpolation: linear, ease-in-out, or hold.
 | Effect | What it stores |
 |---|---|
 | `ColorAdjustment` | Exposure (stops), contrast, saturation, temperature |
+| `ColorLut` | The path of a `.cube` file and a strength from 0 to 1. Only the path is stored, never the table; the rules check only that it names a `.cube` file, never that it exists (a moved LUT must not make the project impossible to open). Reading it is the engine's job ([rendering.md](rendering.md#colour-luts), decision record 0052) |
 | `TrackedBlur` | Style (gaussian, pixelate, solid fill), shape (rectangle, ellipse), margin, edge softness, and `RegionSample`s: where the hidden region is, **indexed by source time** so the blur stays on the face after trims and splits, with the tracker's confidence (confident, uncertain, lost) and who placed it (user, tracker, manual correction) |
+| `Stabilization` | The smoothing (seconds of the source file, 0.1 to 10, 0.5 by default), the zoom that keeps the moving edges outside the frame (1 to 1.2, derived from the path by the engine), the picture size the path was measured in, and the camera's **raw measured path**: one `CameraPathSample` per analysed frame, **indexed by source time** (shift in pixels, clockwise rotation in degrees and scale since the path's first frame, and whether the motion from the previous frame was measured). The path is smoothed when the clip is drawn, so a new smoothing needs no new analysis and a split or trim never changes a frame's correction. It is kept as an `Arc<[CameraPathSample]>`: splits, undo records and smoothing changes share one path instead of copying it |
+
+Whatever the order of a clip's effects list, they apply in a fixed order: tracked
+blurs on the source picture, then the stabilisation (it moves the picture inside the
+layer's window), then the colour adjustments (in list order), then the colour LUT.
+
+A stabilisation's lookups all follow the decoder's rule, the last sample at or before
+a time, and never interpolate: `sample_index_at` finds the sample whose frame shows
+at a source time, `frame_time_for` gives the moment to decode (the sample's own time
+inside the analysed part, so the rendered frame is exactly the measured one, even in
+files with uneven frame spacing), `analysed_range` and `covers` say which part of the
+file was analysed (the clip and a margin around it), and `unmeasured_ranges` lists
+the moments the motion could not be measured (cuts, frames that could not be
+followed).
 
 ## Commands and undo
 
@@ -109,9 +152,11 @@ a small struct implementing `EditCommand`:
 | Project | `ChangeProjectSettings` |
 | Media | `ImportMedia`, `RemoveMedia` (refused while clips use it) |
 | Tracks | `AddTrack`, `RemoveTrack`, `SetTrackMuted`, `SetTrackHidden` |
-| Clips | `AddClip`, `RemoveClip`, `MoveClip`, `TrimClip`, `SplitClip`, `SetClipSpeed`, `SetClipPropertyValue`, `SetClipCrop`, `SetClipText` |
-| Keyframes | `SetKeyframe`, `RemoveKeyframe` |
+| Clips | `AddClip`, `RemoveClip`, `MoveClip`, `TrimClip`, `SplitClip`, `RemoveClipParts` (cut ranges out and close the gaps on the clip's track and on the subtitle tracks: silence removal), `SetClipSpeed`, `SetClipPropertyValue`, `SetClipCrop`, `SetClipText` |
+| Subtitles | `AddSubtitleCues`, `SetSubtitleStyle`, `SetSubtitleCueText`, `SetSubtitleCueTiming`, `MergeSubtitleCues`, `RemoveTimeFromSubtitleTracks` (cues follow the timeline; `SplitClip` shares a cue's words) |
+| Keyframes | `SetKeyframe` (add, or replace the one at that moment), `MoveKeyframe` (keeps its value and curve; may pass others, never lands on one), `RemoveKeyframe` (`.keeping_the_value_when_last()` keeps the last keyframe's value instead of the value from before the animation) |
 | Effects | `AddEffect`, `RemoveEffect`, `ReplaceEffect`, `SetEffectEnabled` |
+| Transitions | `SetClipTransition`, `SetTextAnimation` |
 
 ### The edit session
 
@@ -143,11 +188,23 @@ command and on every loaded file.
 - Clips: on a track of the right kind, showing an existing media file, inside the
   file's duration, not empty, not overlapping.
 - Texts: not empty, a font name, a size between 1 and 2000 pixels.
+- Subtitles: a subtitle track has a style, other tracks none; cues only on subtitle
+  tracks, which hold nothing else; a cue has words (tags aside) and no placement,
+  opacity, crop, effect or transition of its own; the style's font size (1–2000),
+  margin (0–8192), outline width (0.1–100) and widest line (20–100 % of the canvas)
+  are in range.
 - Properties: inside their ranges (opacity 0–1, volume 0–4, scale 0.01–100…),
-  keyframes in strictly increasing time order.
+  keyframes in strictly increasing time order, Bézier handles from 0 to 1.
 - Crop: each edge from 0 to below 1, opposite edges not removing the whole picture.
-- Effects: picture effects only on clips with a picture, tracked blur only on media
-  clips, settings in range, region samples sorted and well formed.
+- Effects: picture effects only on clips with a picture, tracked blur and
+  stabilisation only on media clips, settings in range, region samples sorted and
+  well formed. A stabilisation's camera path is not empty, in strictly increasing
+  time order, with finite values and a scale from 0.25 to 4; its analysed picture
+  size is not zero. A clip has **at most one stabilisation** (two would correct the
+  shake twice); the rule also settles a race between the user and Claude.
+- Transitions only on videos and images, text animations only on texts; both last
+  more than zero and at most 60 s (longer than the clip is fine: they are shortened
+  to fit when drawn).
 
 ## The project file
 
@@ -155,7 +212,7 @@ A `.kadr` file is indented JSON:
 
 ```json
 {
-  "format_version": 1,
+  "format_version": 6,
   "project": {
     "settings": { "canvas_size": { "width_in_pixels": 1080, "height_in_pixels": 1920 }, … },
     "media_assets": [ … ],
@@ -172,6 +229,21 @@ is kept as a snapshot test in
 - `save_project_to_json` writes the file text; `load_project_from_json` reads it.
 - When the format changes, `CURRENT_FORMAT_VERSION` goes up and a `Migration` is added;
   older files are upgraded step by step when loaded.
+
+  | Version | Change |
+  |---|---|
+  | 1 | First format (phase 1) |
+  | 2 | `entry_transition` and `exit_transition` on clips, `entry_animation` and `exit_animation` on texts (phase 8) |
+  | 3 | The `color_lut` effect (phase 8c). Nothing to convert: the new number makes an older Kadr say "newer version" instead of "damaged file" |
+  | 4 | The keyframe curves `ease_in`, `ease_out` and `{"cubic_bezier": {…}}` (phase 8e). Nothing to convert, for the same reason |
+  | 5 | Subtitle tracks (`"kind": "subtitle"`) with their `subtitle_style`, subtitle cues (`"type": "subtitle"`) (phase 8g). Every track gets `"subtitle_style": null` |
+  | 6 | The `stabilization` effect (phase 8d). Nothing to convert, for the same reason |
+
+  The snapshots of versions 1 to 5 are kept as
+  `crates/kadr-core/tests/fixtures/vertical_interview_format_1.kadr` to
+  `…_format_5.kadr`; tests check they still open as the same project.
+- `kadr_core::srt` reads and writes `.srt` subtitle files (text to cues and back);
+  reading them from disk is `kadr_engine::subtitle_files`.
 - A file from a **newer** Kadr is refused with a message asking to update, rather than
   losing data.
 - Every loaded project is validated: a damaged file never reaches the editor.

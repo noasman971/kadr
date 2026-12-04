@@ -18,13 +18,19 @@ ffmpeg = ["kadr-media/ffmpeg"]
 mediacodec = ["kadr-media/mediacodec"]
 
 [dependencies]
+dunce.workspace = true
+image.workspace = true
 kadr-core.workspace = true
 kadr-media.workspace = true
 kadr-render.workspace = true
+kadr-speech.workspace = true
+kadr-vision.workspace = true
+rayon.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
-image.workspace = true
 # The tests decode and encode real files on the development machine, so they
 # always use FFmpeg, whatever features the library is built with. Android builds
 # check the library alone (`--lib`).

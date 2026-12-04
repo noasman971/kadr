@@ -7,13 +7,19 @@
 
 use std::collections::HashSet;
 
+use crate::animation::Interpolation;
 use crate::clip::{AnimatableProperty, Clip, ClipContent, CropInsets, MediaSegment, TextContent};
-use crate::effect::{BlurStyle, ColorAdjustment, Effect, EffectKind, TrackedBlur};
+use crate::effect::{
+    BlurStyle, ColorAdjustment, ColorLut, Effect, EffectKind, Stabilization, TrackedBlur,
+};
 use crate::ids::{ClipId, EffectId, MediaAssetId, TrackId};
 use crate::media_asset::{MediaAsset, MediaKind};
 use crate::project::{Project, ProjectSettings};
-use crate::time::Timestamp;
+use crate::subtitle::{SubtitleBackdrop, SubtitleCue, SubtitleStyle};
+use crate::text_animation::TextAnimation;
+use crate::time::{TimeSpan, Timestamp};
 use crate::timeline::{Track, TrackKind};
+use crate::transition::{MAXIMUM_EDGE_ANIMATION_DURATION, Transition};
 
 /// Smallest canvas side, in pixels.
 const MINIMUM_CANVAS_SIDE_IN_PIXELS: u32 = 16;
@@ -126,6 +132,25 @@ pub enum ValidationError {
         overlap_end: Timestamp,
     },
 
+    /// A subtitle track's style is invalid, or a track that is not a subtitle
+    /// track has one.
+    #[error("the subtitle style of track {track_id} is invalid: {reason}")]
+    InvalidSubtitleStyle {
+        /// The track.
+        track_id: TrackId,
+        /// What is wrong.
+        reason: String,
+    },
+
+    /// A subtitle cue is invalid.
+    #[error("subtitle cue {clip_id} is invalid: {reason}")]
+    InvalidSubtitleCue {
+        /// The clip.
+        clip_id: ClipId,
+        /// What is wrong.
+        reason: String,
+    },
+
     /// A text clip is invalid.
     #[error("text clip {clip_id} is invalid: {reason}")]
     InvalidText {
@@ -163,6 +188,19 @@ pub enum ValidationError {
         property: AnimatableProperty,
     },
 
+    /// A keyframe's Bézier curve has a handle outside the unit square.
+    #[error(
+        "the curve after the {property} keyframe of clip {clip_id} at {time_offset} from the clip start is invalid: its handles must have coordinates from 0 to 1"
+    )]
+    InvalidKeyframeCurve {
+        /// The clip.
+        clip_id: ClipId,
+        /// The property.
+        property: AnimatableProperty,
+        /// The keyframe, from the clip start.
+        time_offset: TimeSpan,
+    },
+
     /// A clip's crop is impossible.
     #[error("the crop of clip {clip_id} is invalid: {reason}")]
     InvalidCrop {
@@ -179,6 +217,28 @@ pub enum ValidationError {
         clip_id: ClipId,
         /// The effect.
         effect_id: EffectId,
+        /// What is wrong.
+        reason: String,
+    },
+
+    /// A transition is invalid or on a clip that cannot have one.
+    #[error("the transition at the {edge_name} of clip {clip_id} is invalid: {reason}")]
+    InvalidTransition {
+        /// The clip.
+        clip_id: ClipId,
+        /// `"start"` or `"end"`.
+        edge_name: &'static str,
+        /// What is wrong.
+        reason: String,
+    },
+
+    /// A text animation is invalid.
+    #[error("the animation at the {edge_name} of text clip {clip_id} is invalid: {reason}")]
+    InvalidTextAnimation {
+        /// The clip.
+        clip_id: ClipId,
+        /// `"start"` or `"end"`.
+        edge_name: &'static str,
         /// What is wrong.
         reason: String,
     },
@@ -327,6 +387,7 @@ fn validate_track(project: &Project, track: &Track) -> Result<(), ValidationErro
     if !track.has_clips_sorted_by_start() {
         return Err(ValidationError::TrackClipsNotSorted { track_id: track.id });
     }
+    validate_subtitle_style_of(track)?;
     for clip in track.clips() {
         validate_clip(project, track, clip)?;
     }
@@ -354,6 +415,7 @@ fn validate_clip(project: &Project, track: &Track, clip: &Clip) -> Result<(), Va
     match &clip.content {
         ClipContent::Media(segment) => validate_media_segment(project, track, clip.id, segment)?,
         ClipContent::Text(text) => validate_text(track, clip.id, text)?,
+        ClipContent::Subtitle(cue) => validate_subtitle_cue(track, clip, cue)?,
     }
     if clip.timeline_duration().is_zero() {
         return Err(ValidationError::EmptyClip { clip_id: clip.id });
@@ -364,13 +426,14 @@ fn validate_clip(project: &Project, track: &Track, clip: &Clip) -> Result<(), Va
     for effect in &clip.effects {
         validate_effect(clip, clip_has_picture, effect)?;
     }
-    Ok(())
+    validate_at_most_one_stabilization(clip)?;
+    validate_transitions(clip, clip_has_picture)
 }
 
 /// Whether the clip shows pictures (a text, a video or an image).
 fn clip_shows_picture(project: &Project, clip: &Clip) -> bool {
     match &clip.content {
-        ClipContent::Text(_) => true,
+        ClipContent::Text(_) | ClipContent::Subtitle(_) => true,
         ClipContent::Media(segment) => project
             .media_asset(segment.media_asset_id)
             .is_some_and(|asset| asset.description.has_picture()),
@@ -405,6 +468,9 @@ fn validate_media_segment(
         }
         TrackKind::Audio if !description.has_audio() => {
             return not_allowed("its media has no sound; put it on a video track");
+        }
+        TrackKind::Subtitle => {
+            return not_allowed("subtitle tracks only hold subtitle cues");
         }
         _ => {}
     }
@@ -455,7 +521,207 @@ fn validate_text(
             "the font size must be between 1 and {MAXIMUM_FONT_SIZE_IN_PIXELS} pixels, but is {font_size}"
         ));
     }
+    validate_text_animations(clip_id, text)
+}
+
+// ----- Subtitles -----
+
+/// A subtitle track has a valid style; other tracks have none.
+fn validate_subtitle_style_of(track: &Track) -> Result<(), ValidationError> {
+    let invalid = |reason: String| {
+        Err(ValidationError::InvalidSubtitleStyle {
+            track_id: track.id,
+            reason,
+        })
+    };
+    let style = match (track.kind, &track.subtitle_style) {
+        (TrackKind::Subtitle, Some(style)) => style,
+        (TrackKind::Subtitle, None) => {
+            return invalid("a subtitle track needs a style".to_string());
+        }
+        (_, None) => return Ok(()),
+        (kind, Some(_)) => {
+            return invalid(format!(
+                "only subtitle tracks have a subtitle style, and this is a {} track",
+                kind.display_name()
+            ));
+        }
+    };
+    match find_subtitle_style_problem(style) {
+        Some(reason) => invalid(reason),
+        None => Ok(()),
+    }
+}
+
+fn find_subtitle_style_problem(style: &SubtitleStyle) -> Option<String> {
+    if style.font_family.trim().is_empty() {
+        return Some("the font name is empty".to_string());
+    }
+    let outline_check = match style.backdrop {
+        SubtitleBackdrop::Outline {
+            width_in_pixels, ..
+        } => Some((
+            "outline width",
+            width_in_pixels,
+            0.1,
+            SubtitleStyle::MAXIMUM_OUTLINE_WIDTH_IN_PIXELS,
+        )),
+        SubtitleBackdrop::None | SubtitleBackdrop::Box { .. } => None,
+    };
+    let mut checks = vec![
+        (
+            "font size",
+            style.font_size_in_pixels,
+            1.0,
+            MAXIMUM_FONT_SIZE_IN_PIXELS,
+        ),
+        (
+            "margin",
+            style.margin_in_pixels,
+            0.0,
+            MAXIMUM_CANVAS_SIDE_IN_PIXELS as f32,
+        ),
+        (
+            "maximum line width",
+            style.maximum_line_width_fraction,
+            SubtitleStyle::MINIMUM_LINE_WIDTH_FRACTION,
+            1.0,
+        ),
+    ];
+    checks.extend(outline_check);
+    first_out_of_range(&checks)
+}
+
+/// A cue is on a subtitle track, has words, and nothing of its own besides
+/// them: the track's style places and draws every cue.
+fn validate_subtitle_cue(
+    track: &Track,
+    clip: &Clip,
+    cue: &SubtitleCue,
+) -> Result<(), ValidationError> {
+    if track.kind != TrackKind::Subtitle {
+        return Err(ValidationError::ClipNotAllowedOnTrack {
+            clip_id: clip.id,
+            track_id: track.id,
+            track_kind_name: track.kind.display_name(),
+            reason: "subtitle cues go on subtitle tracks".to_string(),
+        });
+    }
+    let invalid = |reason: &str| {
+        Err(ValidationError::InvalidSubtitleCue {
+            clip_id: clip.id,
+            reason: reason.to_string(),
+        })
+    };
+    if cue.plain_text().trim().is_empty() {
+        return invalid("it has no words");
+    }
+    let has_own_placement = AnimatableProperty::ALL.iter().any(|property| {
+        let value = clip.animated_property(*property);
+        value.is_animated() || value.constant_value != default_value_of(*property)
+    }) || clip.transform.crop != CropInsets::default();
+    if has_own_placement {
+        return invalid(
+            "a cue has no position, size, opacity or crop of its own: change the style of its subtitle track instead",
+        );
+    }
+    if !clip.effects.is_empty() {
+        return invalid("subtitle cues take no effect");
+    }
+    if clip.entry_transition.is_some() || clip.exit_transition.is_some() {
+        return invalid("subtitle cues appear and disappear at once: they take no transition");
+    }
     Ok(())
+}
+
+/// The value a new clip has for `property`.
+fn default_value_of(property: AnimatableProperty) -> f32 {
+    match property {
+        AnimatableProperty::Volume | AnimatableProperty::Opacity | AnimatableProperty::Scale => 1.0,
+        AnimatableProperty::PositionX
+        | AnimatableProperty::PositionY
+        | AnimatableProperty::Rotation => 0.0,
+    }
+}
+
+fn validate_text_animations(clip_id: ClipId, text: &TextContent) -> Result<(), ValidationError> {
+    let edges = [
+        ("start", text.entry_animation),
+        ("end", text.exit_animation),
+    ];
+    for (edge_name, animation) in edges {
+        let Some(TextAnimation { duration, .. }) = animation else {
+            continue;
+        };
+        if let Some(reason) = find_edge_duration_problem(duration) {
+            return Err(ValidationError::InvalidTextAnimation {
+                clip_id,
+                edge_name,
+                reason,
+            });
+        }
+    }
+    Ok(())
+}
+
+// ----- Transitions -----
+
+fn validate_transitions(clip: &Clip, clip_has_picture: bool) -> Result<(), ValidationError> {
+    let edges = [
+        ("start", clip.entry_transition),
+        ("end", clip.exit_transition),
+    ];
+    for (edge_name, transition) in edges {
+        let Some(Transition { duration, .. }) = transition else {
+            continue;
+        };
+        let problem = find_reason_for_no_transition(clip, clip_has_picture)
+            .or_else(|| find_edge_duration_problem(duration));
+        if let Some(reason) = problem {
+            return Err(ValidationError::InvalidTransition {
+                clip_id: clip.id,
+                edge_name,
+                reason,
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Why `clip` can take no transition at all, or `None` when it can (a video or a
+/// still image). Commands that pick the clips to give a transition, such as
+/// [`SetTransitionsAtCuts`](crate::commands::SetTransitionsAtCuts), ask this
+/// rather than repeating it.
+pub fn reason_clip_takes_no_transition(project: &Project, clip: &Clip) -> Option<String> {
+    find_reason_for_no_transition(clip, clip_shows_picture(project, clip))
+}
+
+fn find_reason_for_no_transition(clip: &Clip, clip_has_picture: bool) -> Option<String> {
+    match &clip.content {
+        ClipContent::Text(_) => Some(
+            "texts take text animations (fade, slide, pop, type-on…) instead of transitions"
+                .to_string(),
+        ),
+        ClipContent::Subtitle(_) => {
+            Some("subtitle cues appear and disappear at once: they take no transition".to_string())
+        }
+        ClipContent::Media(_) if !clip_has_picture => {
+            Some("a transition needs a picture, and this clip only has sound".to_string())
+        }
+        ClipContent::Media(_) => None,
+    }
+}
+
+/// Describes what is wrong with the duration of a transition or text animation.
+/// Durations longer than the clip are allowed: they are shortened to fit when
+/// drawn, so trimming or splitting a clip is never refused because of them.
+fn find_edge_duration_problem(duration: TimeSpan) -> Option<String> {
+    if duration.is_zero() {
+        return Some("it lasts no time at all".to_string());
+    }
+    (duration > MAXIMUM_EDGE_ANIMATION_DURATION).then(|| {
+        format!("it lasts {duration}, longer than the maximum of {MAXIMUM_EDGE_ANIMATION_DURATION}")
+    })
 }
 
 fn validate_animated_properties(clip: &Clip) -> Result<(), ValidationError> {
@@ -478,6 +744,18 @@ fn validate_animated_properties(clip: &Clip) -> Result<(), ValidationError> {
                 value: rejected_value,
                 minimum,
                 maximum,
+            });
+        }
+        // Handles inside the unit square keep every value between the two
+        // keyframes' values, so the range check above covers every moment.
+        if let Some(keyframe) = animated_value.keyframes().iter().find(|keyframe| {
+            matches!(keyframe.interpolation_to_next,
+                Interpolation::CubicBezier(curve) if !curve.has_handles_inside_the_unit_square())
+        }) {
+            return Err(ValidationError::InvalidKeyframeCurve {
+                clip_id: clip.id,
+                property,
+                time_offset: keyframe.time_offset,
             });
         }
     }
@@ -533,6 +811,7 @@ fn validate_effect(
     }
     let problem = match &effect.kind {
         EffectKind::ColorAdjustment(adjustment) => find_color_adjustment_problem(adjustment),
+        EffectKind::ColorLut(color_lut) => find_color_lut_problem(color_lut),
         EffectKind::TrackedBlur(tracked_blur) => {
             if !matches!(clip.content, ClipContent::Media(_)) {
                 Some("a tracked blur only applies to a video or an image".to_string())
@@ -540,11 +819,39 @@ fn validate_effect(
                 find_tracked_blur_problem(tracked_blur)
             }
         }
+        EffectKind::Stabilization(stabilization) => {
+            if !matches!(clip.content, ClipContent::Media(_)) {
+                Some("a stabilisation only applies to a video".to_string())
+            } else {
+                find_stabilization_problem(stabilization)
+            }
+        }
     };
     match problem {
         Some(reason) => invalid(reason),
         None => Ok(()),
     }
+}
+
+/// Two stabilisations of one clip would correct the shake twice: a clip has at
+/// most one, and the second is refused (this also settles a race between the
+/// user and Claude stabilising the same clip).
+fn validate_at_most_one_stabilization(clip: &Clip) -> Result<(), ValidationError> {
+    let mut stabilizations = clip
+        .effects
+        .iter()
+        .filter(|effect| matches!(effect.kind, EffectKind::Stabilization(_)));
+    let (Some(first), Some(second)) = (stabilizations.next(), stabilizations.next()) else {
+        return Ok(());
+    };
+    Err(ValidationError::InvalidEffect {
+        clip_id: clip.id,
+        effect_id: second.id,
+        reason: format!(
+            "a clip has at most one stabilisation, and effect {} already steadies this one",
+            first.id
+        ),
+    })
 }
 
 /// Describes the first value out of range, if any.
@@ -563,6 +870,26 @@ fn find_color_adjustment_problem(adjustment: &ColorAdjustment) -> Option<String>
         ("saturation", adjustment.saturation_multiplier, 0.0, 4.0),
         ("temperature", adjustment.temperature_shift, -1.0, 1.0),
     ])
+}
+
+/// Only the path's form: whether the file exists and can be read is checked by
+/// the engine, never here (validation runs after every change and on load, and
+/// a moved LUT must not make the project impossible to open).
+fn find_color_lut_problem(color_lut: &ColorLut) -> Option<String> {
+    if color_lut.file_path.as_os_str().is_empty() {
+        return Some("it names no .cube file".to_string());
+    }
+    let is_cube_file = color_lut
+        .file_path
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case(ColorLut::FILE_EXTENSION));
+    if !is_cube_file {
+        return Some(format!(
+            "\"{}\" is not a .cube file: colour LUTs are read in the .cube format",
+            color_lut.file_path.display()
+        ));
+    }
+    first_out_of_range(&[("strength", color_lut.strength_fraction, 0.0, 1.0)])
 }
 
 fn find_tracked_blur_problem(tracked_blur: &TrackedBlur) -> Option<String> {
@@ -606,20 +933,95 @@ fn find_tracked_blur_problem(tracked_blur: &TrackedBlur) -> Option<String> {
         })
 }
 
+/// Only the form: the zoom is derived from the path by the engine, never here.
+fn find_stabilization_problem(stabilization: &Stabilization) -> Option<String> {
+    if let Some(problem) = first_out_of_range(&[
+        (
+            "smoothing",
+            stabilization.smoothing_in_seconds,
+            Stabilization::MINIMUM_SMOOTHING_IN_SECONDS,
+            Stabilization::MAXIMUM_SMOOTHING_IN_SECONDS,
+        ),
+        (
+            "zoom",
+            stabilization.zoom_factor,
+            Stabilization::MINIMUM_ZOOM_FACTOR,
+            Stabilization::MAXIMUM_ZOOM_FACTOR,
+        ),
+    ]) {
+        return Some(problem);
+    }
+    let picture_size = stabilization.analysed_picture_size;
+    if picture_size.width_in_pixels == 0 || picture_size.height_in_pixels == 0 {
+        return Some(format!(
+            "its analysed picture size is {} × {} pixels: neither side may be zero",
+            picture_size.width_in_pixels, picture_size.height_in_pixels
+        ));
+    }
+    find_camera_path_problem(stabilization)
+}
+
+fn find_camera_path_problem(stabilization: &Stabilization) -> Option<String> {
+    let camera_path = &stabilization.camera_path;
+    if camera_path.is_empty() {
+        return Some("its camera path is empty".to_string());
+    }
+    let samples_are_sorted = camera_path
+        .windows(2)
+        .all(|pair| pair[0].source_time < pair[1].source_time);
+    if !samples_are_sorted {
+        return Some("its camera path is not in strictly increasing time order".to_string());
+    }
+    camera_path.iter().find_map(|sample| {
+        let all_finite = [
+            sample.shift_x_in_pixels,
+            sample.shift_y_in_pixels,
+            sample.rotation_in_degrees,
+            sample.scale_factor,
+        ]
+        .iter()
+        .all(|value| value.is_finite());
+        if !all_finite {
+            return Some(format!(
+                "its camera path at {} has a non-finite value",
+                sample.source_time
+            ));
+        }
+        let scale_range =
+            Stabilization::MINIMUM_PATH_SCALE_FACTOR..=Stabilization::MAXIMUM_PATH_SCALE_FACTOR;
+        (!scale_range.contains(&sample.scale_factor)).then(|| {
+            format!(
+                "its camera path at {} has a scale of {}, outside {} to {}",
+                sample.source_time,
+                sample.scale_factor,
+                Stabilization::MINIMUM_PATH_SCALE_FACTOR,
+                Stabilization::MAXIMUM_PATH_SCALE_FACTOR
+            )
+        })
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::clip::CropInsets;
     use crate::commands::{
         AddClip, AddEffect, AddTrack, ChangeProjectSettings, ClipEdge, CreatedObjectsExt,
-        ImportMedia, SetClipCrop, SetClipText, TrackPosition, TrimClip,
+        ImportMedia, RemoveEffect, SetClipCrop, SetClipText, SetClipTransition, SetTextAnimation,
+        SplitClip, TrackPosition, TrimClip,
     };
-    use crate::effect::{PixelRegion, RegionSample, RegionSampleOrigin, TrackingConfidence};
+    use crate::effect::test_samples::stabilization_of_frames;
+    use crate::effect::{
+        CameraPathSample, PixelRegion, RegionSample, RegionSampleOrigin, TrackingConfidence,
+    };
     use crate::error::EditError;
     use crate::history::EditSession;
+    use crate::media_asset::PictureSize;
     use crate::media_asset::test_samples::{logo_image, one_minute_music, ten_second_video};
     use crate::project_file::{ProjectFileError, load_project_from_json, save_project_to_json};
+    use crate::text_animation::TextAnimationStyle;
     use crate::time::TimeSpan;
+    use crate::transition::TransitionStyle;
 
     fn seconds(value: u64) -> Timestamp {
         Timestamp::from_whole_seconds(value)
@@ -676,6 +1078,92 @@ mod tests {
             Err(EditError::WouldMakeProjectInvalid(validation_error)) => validation_error,
             other => panic!("expected a refused change, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn subtitle_cues_and_styles_stay_on_subtitle_tracks() {
+        use crate::commands::{AddSubtitleCues, SetClipPropertyValue, SetSubtitleStyle};
+        use crate::subtitle::{SubtitleStyle, TimedSubtitleCue};
+
+        let mut fixture = fixture();
+        let subtitle_track_id = fixture
+            .session
+            .execute(AddTrack::new(TrackKind::Subtitle, TrackPosition::Top))
+            .unwrap()
+            .first_track_id()
+            .unwrap();
+        let cue_on_video_track = fixture.session.execute(AddClip::subtitle_cue(
+            fixture.video_track_id,
+            "Hello",
+            TimeSpan::from_whole_seconds(1),
+            seconds(0),
+        ));
+        assert!(matches!(
+            refused_rule(cue_on_video_track),
+            ValidationError::ClipNotAllowedOnTrack { .. }
+        ));
+        let video_on_subtitle_track = fixture.session.execute(AddClip::media(
+            subtitle_track_id,
+            fixture.video_id,
+            seconds(0),
+            seconds(1),
+            seconds(0),
+        ));
+        assert!(
+            refused_rule(video_on_subtitle_track)
+                .to_string()
+                .contains("subtitle tracks only hold subtitle cues")
+        );
+
+        let cue_id = fixture
+            .session
+            .execute(AddSubtitleCues::new(
+                subtitle_track_id,
+                vec![TimedSubtitleCue {
+                    start: seconds(0),
+                    end: seconds(2),
+                    text: "Hello".to_string(),
+                }],
+            ))
+            .unwrap()
+            .first_clip_id()
+            .unwrap();
+        let tagged_but_empty = fixture.session.execute(AddSubtitleCues::new(
+            subtitle_track_id,
+            vec![TimedSubtitleCue {
+                start: seconds(3),
+                end: seconds(4),
+                text: "<i> </i>".to_string(),
+            }],
+        ));
+        assert!(matches!(
+            refused_rule(tagged_but_empty),
+            ValidationError::InvalidSubtitleCue { .. }
+        ));
+        let moved_cue = fixture.session.execute(SetClipPropertyValue::new(
+            cue_id,
+            AnimatableProperty::PositionY,
+            -300.0,
+        ));
+        assert!(
+            refused_rule(moved_cue)
+                .to_string()
+                .contains("style of its subtitle track")
+        );
+
+        let mut tiny_lines =
+            SubtitleStyle::for_canvas(fixture.session.project().settings().canvas_size);
+        tiny_lines.maximum_line_width_fraction = 0.05;
+        let error = refused_rule(
+            fixture
+                .session
+                .execute(SetSubtitleStyle::new(subtitle_track_id, tiny_lines)),
+        );
+        assert!(matches!(
+            error,
+            ValidationError::InvalidSubtitleStyle { .. }
+        ));
+        assert!(error.to_string().contains("maximum line width"));
     }
 
     #[test]
@@ -793,6 +1281,59 @@ mod tests {
     }
 
     #[test]
+    fn bezier_curve_handles_must_stay_inside_the_unit_square() {
+        use crate::animation::{BezierCurve, BezierHandle, Keyframe};
+        use crate::commands::SetKeyframe;
+
+        let mut fixture = fixture();
+        let clip_id = fixture
+            .session
+            .execute(AddClip::text(
+                fixture.video_track_id,
+                "Title",
+                TimeSpan::from_whole_seconds(2),
+                seconds(0),
+            ))
+            .unwrap()
+            .first_clip_id()
+            .unwrap();
+        let keyframe_with_end_handle = |progress_fraction| Keyframe {
+            time_offset: TimeSpan::from_milliseconds(500),
+            value: 0.0,
+            interpolation_to_next: Interpolation::CubicBezier(BezierCurve {
+                start_handle: BezierHandle {
+                    time_fraction: 0.25,
+                    progress_fraction: 0.0,
+                },
+                end_handle: BezierHandle {
+                    time_fraction: 0.75,
+                    progress_fraction,
+                },
+            }),
+        };
+        // An overshoot would take the opacity above 1 between the keyframes.
+        let error = refused_rule(fixture.session.execute(SetKeyframe::new(
+            clip_id,
+            AnimatableProperty::Opacity,
+            keyframe_with_end_handle(1.4),
+        )));
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "the curve after the opacity keyframe of clip {clip_id} at 0.500 s from the clip start is invalid: its handles must have coordinates from 0 to 1"
+            )
+        );
+        fixture
+            .session
+            .execute(SetKeyframe::new(
+                clip_id,
+                AnimatableProperty::Opacity,
+                keyframe_with_end_handle(1.0),
+            ))
+            .unwrap();
+    }
+
+    #[test]
     fn crops_cannot_remove_the_whole_picture() {
         let mut fixture = fixture();
         let clip_id = fixture
@@ -887,6 +1428,420 @@ mod tests {
             error
                 .to_string()
                 .contains("not in strictly increasing time order")
+        );
+    }
+
+    #[test]
+    fn colour_luts_name_a_cube_file_and_have_a_strength_between_0_and_1() {
+        let mut fixture = fixture();
+        let music_clip_id = fixture
+            .session
+            .execute(AddClip::media(
+                fixture.audio_track_id,
+                fixture.music_id,
+                seconds(0),
+                seconds(5),
+                seconds(0),
+            ))
+            .unwrap()
+            .first_clip_id()
+            .unwrap();
+        let video_clip_id = fixture
+            .session
+            .execute(AddClip::media(
+                fixture.video_track_id,
+                fixture.video_id,
+                seconds(0),
+                seconds(5),
+                seconds(0),
+            ))
+            .unwrap()
+            .first_clip_id()
+            .unwrap();
+        let lut = |path: &str, strength_fraction: f32| {
+            EffectKind::ColorLut(ColorLut {
+                file_path: std::path::PathBuf::from(path),
+                strength_fraction,
+            })
+        };
+        let refusal = |fixture: &mut Fixture, clip_id, kind| {
+            refused_rule(fixture.session.execute(AddEffect::new(clip_id, kind))).to_string()
+        };
+
+        assert!(
+            refusal(&mut fixture, music_clip_id, lut("looks/warm.cube", 1.0))
+                .contains("needs a picture")
+        );
+        assert!(refusal(&mut fixture, video_clip_id, lut("", 1.0)).contains("names no .cube file"));
+        assert!(
+            refusal(&mut fixture, video_clip_id, lut("looks/warm.png", 1.0))
+                .contains("is not a .cube file")
+        );
+        assert!(
+            refusal(&mut fixture, video_clip_id, lut("looks/warm.cube", 1.5))
+                .contains("the strength must be between 0 and 1, but is 1.5")
+        );
+        assert!(
+            refusal(
+                &mut fixture,
+                video_clip_id,
+                lut("looks/warm.cube", f32::NAN)
+            )
+            .contains("strength")
+        );
+
+        // The extension is compared without case, and the file's existence is
+        // the engine's business: this path exists nowhere.
+        fixture
+            .session
+            .execute(AddEffect::new(
+                video_clip_id,
+                lut("looks/missing/Warm.CUBE", 0.5),
+            ))
+            .unwrap();
+    }
+
+    /// A fixture with a five-second video clip, and the clip's identifier.
+    fn fixture_with_video_clip() -> (Fixture, ClipId) {
+        let mut fixture = fixture();
+        let video_clip_id = fixture
+            .session
+            .execute(AddClip::media(
+                fixture.video_track_id,
+                fixture.video_id,
+                seconds(0),
+                seconds(5),
+                seconds(0),
+            ))
+            .unwrap()
+            .first_clip_id()
+            .unwrap();
+        (fixture, video_clip_id)
+    }
+
+    /// The reason a stabilisation was refused on `clip_id`.
+    fn stabilization_refusal(
+        fixture: &mut Fixture,
+        clip_id: ClipId,
+        stabilization: Stabilization,
+    ) -> String {
+        let result = fixture.session.execute(AddEffect::new(
+            clip_id,
+            EffectKind::Stabilization(stabilization),
+        ));
+        refused_rule(result).to_string()
+    }
+
+    /// A stabilisation of the first two seconds whose path is rebuilt by `change`.
+    fn stabilization_with_changed_path(
+        change: impl FnOnce(&mut Vec<CameraPathSample>),
+    ) -> Stabilization {
+        let stabilization = stabilization_of_frames(0, 60);
+        let mut camera_path = stabilization.camera_path.to_vec();
+        change(&mut camera_path);
+        Stabilization {
+            camera_path: camera_path.into(),
+            ..stabilization
+        }
+    }
+
+    #[test]
+    fn a_stabilization_on_a_title_is_refused() {
+        let mut fixture = fixture();
+        let title_clip_id = fixture
+            .session
+            .execute(AddClip::text(
+                fixture.video_track_id,
+                "Title",
+                TimeSpan::from_whole_seconds(2),
+                seconds(0),
+            ))
+            .unwrap()
+            .first_clip_id()
+            .unwrap();
+        let music_clip_id = fixture
+            .session
+            .execute(AddClip::media(
+                fixture.audio_track_id,
+                fixture.music_id,
+                seconds(0),
+                seconds(5),
+                seconds(0),
+            ))
+            .unwrap()
+            .first_clip_id()
+            .unwrap();
+        let on_title =
+            stabilization_refusal(&mut fixture, title_clip_id, stabilization_of_frames(0, 60));
+        assert!(
+            on_title.contains("a stabilisation only applies to a video"),
+            "{on_title}"
+        );
+        let on_music =
+            stabilization_refusal(&mut fixture, music_clip_id, stabilization_of_frames(0, 60));
+        assert!(
+            on_music.contains("a stabilisation needs a picture"),
+            "{on_music}"
+        );
+    }
+
+    #[test]
+    fn a_second_stabilization_is_refused() {
+        let (mut fixture, video_clip_id) = fixture_with_video_clip();
+        let first_effect_id = fixture
+            .session
+            .execute(AddEffect::new(
+                video_clip_id,
+                EffectKind::Stabilization(stabilization_of_frames(0, 60)),
+            ))
+            .unwrap()
+            .first_effect_id()
+            .unwrap();
+        let error = refused_rule(fixture.session.execute(AddEffect::new(
+            video_clip_id,
+            EffectKind::Stabilization(stabilization_of_frames(0, 90)),
+        )));
+        let ValidationError::InvalidEffect {
+            effect_id, reason, ..
+        } = error
+        else {
+            panic!("expected an invalid effect, got {error:?}");
+        };
+        assert_ne!(effect_id, first_effect_id);
+        assert_eq!(
+            reason,
+            format!(
+                "a clip has at most one stabilisation, and effect {first_effect_id} already steadies this one"
+            )
+        );
+        // Other effects beside the stabilisation are fine.
+        fixture
+            .session
+            .execute(AddEffect::new(
+                video_clip_id,
+                EffectKind::ColorAdjustment(ColorAdjustment::NEUTRAL),
+            ))
+            .unwrap();
+    }
+
+    #[test]
+    fn stabilization_settings_out_of_range_are_refused() {
+        let (mut fixture, video_clip_id) = fixture_with_video_clip();
+        let with_settings = |smoothing_in_seconds, zoom_factor| Stabilization {
+            smoothing_in_seconds,
+            zoom_factor,
+            ..stabilization_of_frames(0, 60)
+        };
+        for (stabilization, expected) in [
+            (
+                with_settings(0.05, 1.0),
+                "the smoothing must be between 0.1 and 10, but is 0.05",
+            ),
+            (
+                with_settings(f32::NAN, 1.0),
+                "the smoothing must be between",
+            ),
+            (
+                with_settings(12.0, 1.0),
+                "the smoothing must be between 0.1 and 10, but is 12",
+            ),
+            (
+                with_settings(0.5, 0.9),
+                "the zoom must be between 1 and 1.2, but is 0.9",
+            ),
+            (
+                with_settings(0.5, 1.3),
+                "the zoom must be between 1 and 1.2, but is 1.3",
+            ),
+            (
+                Stabilization {
+                    analysed_picture_size: PictureSize {
+                        width_in_pixels: 1920,
+                        height_in_pixels: 0,
+                    },
+                    ..stabilization_of_frames(0, 60)
+                },
+                "neither side may be zero",
+            ),
+        ] {
+            let refusal = stabilization_refusal(&mut fixture, video_clip_id, stabilization);
+            assert!(refusal.contains(expected), "{refusal}");
+        }
+        for accepted in [with_settings(0.1, 1.0), with_settings(10.0, 1.2)] {
+            let effect_id = fixture
+                .session
+                .execute(AddEffect::new(
+                    video_clip_id,
+                    EffectKind::Stabilization(accepted),
+                ))
+                .unwrap()
+                .first_effect_id()
+                .unwrap();
+            fixture
+                .session
+                .execute(RemoveEffect::new(video_clip_id, effect_id))
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn an_empty_or_unsorted_camera_path_is_refused() {
+        let (mut fixture, video_clip_id) = fixture_with_video_clip();
+        let empty = stabilization_with_changed_path(Vec::clear);
+        let refusal = stabilization_refusal(&mut fixture, video_clip_id, empty);
+        assert!(refusal.contains("its camera path is empty"), "{refusal}");
+
+        let repeated_time = stabilization_with_changed_path(|path| {
+            path[3].source_time = path[2].source_time;
+        });
+        let unsorted = stabilization_with_changed_path(|path| path.swap(4, 5));
+        for stabilization in [repeated_time, unsorted] {
+            let refusal = stabilization_refusal(&mut fixture, video_clip_id, stabilization);
+            assert!(
+                refusal.contains("not in strictly increasing time order"),
+                "{refusal}"
+            );
+        }
+    }
+
+    #[test]
+    fn non_finite_path_values_are_refused() {
+        let (mut fixture, video_clip_id) = fixture_with_video_clip();
+        let changes: [fn(&mut CameraPathSample); 5] = [
+            |sample| sample.shift_x_in_pixels = f32::NAN,
+            |sample| sample.shift_y_in_pixels = f32::INFINITY,
+            |sample| sample.rotation_in_degrees = f32::NEG_INFINITY,
+            |sample| sample.scale_factor = f32::NAN,
+            |sample| sample.scale_factor = f32::INFINITY,
+        ];
+        for change in changes {
+            let stabilization = stabilization_with_changed_path(|path| change(&mut path[7]));
+            let refusal = stabilization_refusal(&mut fixture, video_clip_id, stabilization);
+            assert!(refusal.contains("has a non-finite value"), "{refusal}");
+        }
+        for impossible_scale in [0.2, 4.5, 0.0, -1.0] {
+            let stabilization = stabilization_with_changed_path(|path| {
+                path[7].scale_factor = impossible_scale;
+            });
+            let refusal = stabilization_refusal(&mut fixture, video_clip_id, stabilization);
+            assert!(
+                refusal.contains(&format!(
+                    "has a scale of {impossible_scale}, outside 0.25 to 4"
+                )),
+                "{refusal}"
+            );
+        }
+    }
+
+    #[test]
+    fn transitions_go_on_pictures_and_last_a_sensible_time() {
+        let mut fixture = fixture();
+        let add_clip = |session: &mut EditSession, track_id, media_id| {
+            session
+                .execute(AddClip::media(
+                    track_id,
+                    media_id,
+                    seconds(0),
+                    seconds(4),
+                    seconds(0),
+                ))
+                .unwrap()
+                .first_clip_id()
+                .unwrap()
+        };
+        let video_clip_id = add_clip(
+            &mut fixture.session,
+            fixture.video_track_id,
+            fixture.video_id,
+        );
+        let music_clip_id = add_clip(
+            &mut fixture.session,
+            fixture.audio_track_id,
+            fixture.music_id,
+        );
+        let fade_lasting = |duration| {
+            Some(Transition {
+                style: TransitionStyle::Fade,
+                duration,
+            })
+        };
+
+        let on_music = fixture.session.execute(SetClipTransition::new(
+            music_clip_id,
+            ClipEdge::Start,
+            fade_lasting(TimeSpan::from_whole_seconds(1)),
+        ));
+        assert!(
+            refused_rule(on_music)
+                .to_string()
+                .contains("needs a picture")
+        );
+        for refused_duration in [TimeSpan::ZERO, TimeSpan::from_whole_seconds(61)] {
+            let error = refused_rule(fixture.session.execute(SetClipTransition::new(
+                video_clip_id,
+                ClipEdge::End,
+                fade_lasting(refused_duration),
+            )));
+            assert!(
+                matches!(error, ValidationError::InvalidTransition { .. }),
+                "{error}"
+            );
+        }
+
+        // Longer than the clip is fine (it is shortened when drawn), and the clip
+        // can still be split in the middle of it.
+        fixture
+            .session
+            .execute(SetClipTransition::new(
+                video_clip_id,
+                ClipEdge::Start,
+                fade_lasting(TimeSpan::from_whole_seconds(10)),
+            ))
+            .unwrap();
+        fixture
+            .session
+            .execute(SplitClip::new(video_clip_id, seconds(1)))
+            .unwrap();
+    }
+
+    #[test]
+    fn texts_take_animations_not_transitions() {
+        let mut fixture = fixture();
+        let text_clip_id = fixture
+            .session
+            .execute(AddClip::text(
+                fixture.video_track_id,
+                "Title",
+                TimeSpan::from_whole_seconds(2),
+                seconds(0),
+            ))
+            .unwrap()
+            .first_clip_id()
+            .unwrap();
+        let error = refused_rule(fixture.session.execute(SetClipTransition::new(
+            text_clip_id,
+            ClipEdge::Start,
+            Some(Transition {
+                style: TransitionStyle::Fade,
+                duration: TimeSpan::from_whole_seconds(1),
+            }),
+        )));
+        assert!(error.to_string().contains("text animations"), "{error}");
+
+        let instant_type_on = TextAnimation {
+            style: TextAnimationStyle::TypeOn,
+            duration: TimeSpan::ZERO,
+        };
+        let error = refused_rule(fixture.session.execute(SetTextAnimation::new(
+            text_clip_id,
+            ClipEdge::End,
+            Some(instant_type_on),
+        )));
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "the animation at the end of text clip {text_clip_id} is invalid: it lasts no time at all"
+            )
         );
     }
 

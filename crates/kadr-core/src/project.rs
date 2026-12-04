@@ -9,9 +9,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::clip::Clip;
 use crate::color::Color;
+use crate::effect::EffectKind;
 use crate::error::EditError;
 use crate::ids::{ClipId, IdAllocator, MediaAssetId, TrackId};
 use crate::media_asset::{MediaAsset, PictureSize};
+use crate::picture_orientation::PictureOrientation;
 use crate::time::FrameRate;
 use crate::timeline::{Timeline, Track};
 
@@ -120,7 +122,11 @@ impl Project {
     // ----- Lookups that explain what exists when something is missing -----
 
     /// The track with this identifier, or an error listing the existing tracks.
-    pub(crate) fn require_track(&self, track_id: TrackId) -> Result<&Track, EditError> {
+    ///
+    /// # Errors
+    ///
+    /// [`EditError::TrackNotFound`] when no track has this identifier.
+    pub fn require_track(&self, track_id: TrackId) -> Result<&Track, EditError> {
         self.timeline
             .track(track_id)
             .ok_or_else(|| EditError::TrackNotFound {
@@ -130,7 +136,11 @@ impl Project {
     }
 
     /// The clip with this identifier and its track, or an error listing the existing clips.
-    pub(crate) fn require_clip(&self, clip_id: ClipId) -> Result<(&Track, &Clip), EditError> {
+    ///
+    /// # Errors
+    ///
+    /// [`EditError::ClipNotFound`] when no clip has this identifier.
+    pub fn require_clip(&self, clip_id: ClipId) -> Result<(&Track, &Clip), EditError> {
         self.timeline
             .find_clip(clip_id)
             .ok_or_else(|| EditError::ClipNotFound {
@@ -140,7 +150,11 @@ impl Project {
     }
 
     /// The media file with this identifier, or an error listing the existing ones.
-    pub(crate) fn require_media_asset(
+    ///
+    /// # Errors
+    ///
+    /// [`EditError::MediaAssetNotFound`] when no media file has this identifier.
+    pub fn require_media_asset(
         &self,
         media_asset_id: MediaAssetId,
     ) -> Result<&MediaAsset, EditError> {
@@ -149,6 +163,69 @@ impl Project {
                 media_asset_id,
                 existing_media_asset_ids: self.media_assets.iter().map(|asset| asset.id).collect(),
             })
+    }
+
+    // ----- Correction of a project just read from its file -----
+
+    /// Corrects a project saved by a version of Kadr that showed the pictures of
+    /// `media_asset_id` as they are stored, without turning them upright: the
+    /// file's picture size, and the crops, blur regions and stabilisations
+    /// (camera paths measured on the stored pictures) of the clips showing it,
+    /// become those of the upright picture.
+    ///
+    /// For a project **just read from its file** only, before any editing: this is
+    /// not a command and cannot be undone. Positions, scales and rotations are
+    /// kept: they are relative to the canvas.
+    ///
+    /// # Errors
+    ///
+    /// [`EditError::MediaAssetNotFound`] when the project has no such file.
+    pub fn turn_media_asset_upright(
+        &mut self,
+        media_asset_id: MediaAssetId,
+        orientation: PictureOrientation,
+    ) -> Result<(), EditError> {
+        let stored_size = self
+            .require_media_asset(media_asset_id)?
+            .description
+            .picture_size;
+        let Some(stored_size) = stored_size else {
+            return Ok(());
+        };
+        let upright_size = orientation.turned_size(stored_size);
+        for asset in &mut self.media_assets {
+            if asset.id == media_asset_id {
+                asset.description.picture_size = Some(upright_size);
+            }
+        }
+        for clip_id in self.clips_using_media_asset(media_asset_id) {
+            let Some(track) = self.timeline.track_holding_clip_mut(clip_id) else {
+                continue;
+            };
+            let Some(mut clip) = track.clip(clip_id).cloned() else {
+                continue;
+            };
+            clip.transform.crop = orientation.upright_crop(clip.transform.crop);
+            for effect in &mut clip.effects {
+                match &mut effect.kind {
+                    EffectKind::TrackedBlur(blur) => {
+                        for sample in &mut blur.region_samples {
+                            sample.region = orientation.upright_region(sample.region, upright_size);
+                        }
+                    }
+                    // The analysis read the pictures as the project described
+                    // them: lying, like the file's size.
+                    EffectKind::Stabilization(stabilization)
+                        if stabilization.analysed_picture_size == stored_size =>
+                    {
+                        *stabilization = orientation.upright_stabilization(stabilization);
+                    }
+                    _ => {}
+                }
+            }
+            track.replace_clip(clip);
+        }
+        Ok(())
     }
 
     // ----- Modification, reserved to commands -----

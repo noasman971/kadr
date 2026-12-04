@@ -22,7 +22,8 @@ flowchart LR
 - Other YUV layouts (4:2:2, 10-bit…) are converted to 8-bit 4:2:0 by swscale.
 - RGB and transparent pictures become RGBA.
 - **Pass-through**: a single opaque video already at the canvas size and in BT.709 is
-  handed to the encoder untouched — nothing is drawn at all.
+  handed to the encoder untouched — nothing is drawn at all. A colour effect or a
+  stabilisation's correction turns this off.
 
 ## Colours
 
@@ -54,7 +55,8 @@ Runs on Vulkan, DirectX 12, Metal or OpenGL ES, chosen by `wgpu`.
    Textures are reused from frame to frame.
 2. Each layer is drawn onto an RGBA canvas as a quad. Its four corners come from the
    same `LayerGeometry` as the CPU renderer (fit, scale, rotation, position), the crop
-   gives the texture coordinates, and straight-alpha blending does the rest.
+   moved through the inverse of the source correction gives the texture coordinates,
+   and straight-alpha blending does the rest.
 3. Two passes turn the canvas into the Y plane and, with two render targets at once,
    the U and V planes (each from the average colour of its 2×2 block).
 4. The three planes are copied back to the CPU for the encoder.
@@ -67,9 +69,10 @@ Validation errors from the GPU are captured per frame and returned as
 ### CPU (reference)
 
 Inverse mapping: for each canvas pixel the layer may cover, find the source point
-(undoing position, rotation, scale and crop), sample it bilinearly, blend it. Rows run
-in parallel. YUV layers are converted to RGBA first and the result is converted to
-BT.709 YUV at the end. The CPU renderer is the **reference**: the GPU must match it.
+(undoing position, rotation, scale, crop and the source correction), sample it
+bilinearly, blend it. Rows run in parallel. YUV layers are converted to RGBA first
+and the result is converted to BT.709 YUV at the end. The CPU renderer is the
+**reference**: the GPU must match it.
 
 ## Text
 
@@ -90,7 +93,39 @@ before the clip's own scale. Videos and images keep `FitInsideCanvas`.
 - The export rasterises each text clip once and reuses the picture while its words and
   style stay the same.
 
+### Subtitles
+
+Subtitle cues use the same font system (`TextRasterizer::rasterize_subtitle`), with
+their track's style:
+
+- lines wrap at the style's widest line and are centred;
+- `<i>` words are slanted (Inter has no italic face), `<b>` words bold;
+- an outline comes from an exact distance transform of the letters' ink, a box is
+  drawn behind each line;
+- the picture is placed on whole pixels at the style's margin, so both renderers
+  copy it exactly.
+
+Only the cues on screen keep their picture. See [subtitles.md](subtitles.md).
+
 ## Effects
+
+### Order
+
+Each pixel of a layer goes through these steps in this order, whatever the order of
+the clip's effects list:
+
+1. The frame is decoded (a stabilised clip's at the time of its camera path's sample,
+   so that the analysis and the render decode the same frame).
+2. Tracked blurs hide their areas in the raw source picture (`hide_regions`), so they
+   stay on the face.
+3. The stabilisation's correction and zoom move the picture inside the layer's window.
+4. The window (the crop) is fitted, scaled, rotated and moved, keyframes included.
+5. Transition motion moves the layer on the canvas.
+6. The picture is sampled (bilinear interpolation).
+7. Colour adjustments, then the LUT.
+8. Opacity and blending.
+
+Steps 3 to 5 are one affine map from canvas pixels to source pixels.
 
 ### Colour adjustment
 
@@ -106,6 +141,50 @@ picture is sampled and before it is blended, with the same formula on both rende
 
 A layer takes up to four adjustments, in order; the export report mentions any
 further ones it ignored.
+
+### Colour LUTs
+
+A colour LUT gives a clip the look of a `.cube` file (decision record 0052). The
+code is in `color_lookup_table.rs`, and `look_up_color` in `layers.wgsl`.
+
+- **Order.** Tracked blurs hide their areas in the source picture first. Then come
+  the colour adjustments, in list order, and then the LUT, whatever the order of the
+  clip's effects list. One LUT per layer (`MAXIMUM_COLOR_LUTS_PER_LAYER`); the export
+  report mentions any further one it ignored.
+- **Colours.** The LUT reads the same values as the colour adjustments:
+  gamma-encoded, full-range R'G'B' from 0 to 1, after the YUV → RGB conversion, never
+  linearised. That is what Rec.709 LUTs expect. LUTs made for log footage (S-Log,
+  V-Log…) only look right on log footage.
+- **Domain.** Each channel is placed in the file's domain (`DOMAIN_MIN` /
+  `DOMAIN_MAX`, or Resolve's `LUT_*_INPUT_RANGE`, 0 to 1 by default), then clamped to
+  it.
+- **Interpolation.** 3D tables are interpolated trilinearly between the 8 nearest
+  colours (red, then green, then blue). 1D tables are interpolated linearly in each
+  channel's curve.
+- **Strength.** The result is mixed with the colour before the LUT
+  (`mix(input, looked_up, strength)`), then clamped to 0–1. A strength of 0 draws
+  nothing different, and such a layer may still be passed through untouched.
+- **Limits.** 3D sizes run from 2 to 65 and 1D sizes from 2 to 65 536. Files holding
+  both a 1D shaper and a 3D cube are refused with a message. Errors give line numbers
+  and never quote the file's lines.
+- **On the GPU,** a table is an `Rgba32Float` 3D texture at binding 5. A 1D table
+  wraps onto rows 256 texels wide.
+  - The shader reads it with `textureLoad` and interpolates by hand in the CPU's
+    order. `Rgba32Float` is not filterable without the `FLOAT32_FILTERABLE`
+    feature, which WARP lacks.
+  - Textures are kept by the table's fingerprint while frames use them.
+  - Layers without a LUT get a 1×1×1 placeholder. A 65³ table weighs 4.4 MB.
+- **Reading files** is the engine's job (`kadr_engine::color_grading`):
+  - files over 32 MB are refused before being read;
+  - the frame composer keeps the tables it read, by file, and reads one again when
+    its modification time or length changes (a look exported again shows on the
+    next preview frame);
+  - failures are kept too, so a missing file is not looked for on every frame;
+  - a LUT that cannot be read is **skipped**: the clip is drawn without its look,
+    and the export report names the clip, the effect and the file.
+- **Single pictures.** The timeline's pictures (`get_frame` without a clip) show
+  LUTs. A clip's own source picture (`clip_pictures_at`) shows the picture before
+  colour.
 
 ### Tracked blur
 
@@ -128,13 +207,63 @@ renderers draw the same result.
 - A tracked blur without any region yet is reported by the export (tracking itself
   arrives in phase 4).
 
+### Stabilisation: the source correction
+
+A stabilisation moves the source picture inside its layer's window to cancel the
+camera's shake. The renderer only receives the result for one frame: a
+`SourceCorrection` in the layer's `LayerPlacement`, which the engine computes from the
+effect's measured camera path at the frame's source time.
+
+- **What it is.** A shift, a clockwise rotation (y down) and an enlargement around the
+  **picture's centre**, in the decoded picture's pixels: source point v is drawn at
+  C + s·R(r)·(v − C) + t. `SourceCorrection::IDENTITY` changes nothing; texts always
+  have it.
+- **The crop is a window on the steadied picture.** The correction is centred on the
+  picture, never on the crop, so it does not depend on the crop. The window, its fit,
+  scale, rotation and position, and transitions stay where they are: only the picture
+  moves under them. (`LayerMotion` would move the whole layer, borders included.)
+- **One map on both renderers.** `LayerGeometry` keeps the inverse of the correction as
+  `window_to_source`, an affine map in SVG order.
+  - CPU: `source_point_for` tests the window point against the crop, then returns the
+    source point that `window_to_source` gives for it.
+  - GPU: the quad does not change; its four texture coordinates are the crop's corners
+    moved through `window_to_source`. The canvas-to-source map is affine and w = 1, so
+    interpolating them over the quad's two triangles reproduces it exactly. The
+    shaders, the uniforms and the sampler do not change, and the YUV colour planes use
+    the same normalised coordinates.
+- **Edges.** A corrected layer may read any pixel of the picture, not only its crop.
+  Points beyond the picture repeat its edge pixels: the GPU's clamp-to-edge sampler
+  does it, and the CPU clamps its bilinear neighbours to the whole picture (to the
+  crop's pixels without a correction). The stabilisation's zoom normally keeps such
+  points out of view.
+- **Shortcuts.** A correction other than the identity turns off the pass-through and
+  the CPU's one-to-one copy (`maps_pixels_one_to_one`), as colour effects do through
+  `changes_colors`.
+- **Overlays.** `LayerPlacement::source_to_canvas_mapping` includes the correction, so
+  the boxes and pointer positions drawn over a clip follow the steadied picture. Its
+  `visible_source` becomes the bounding box of the source area seen through the window
+  (turned when the correction turns), kept inside the picture.
+
+## Transitions and text animations
+
+Transitions (fade, slide, zoom) and text animations (fade, slide, pop, type-on, word
+by word) need no shader of their own: they only change a layer's opacity, position
+and scale (`LayerMotion`, from `transitions.rs`), and type-on texts are rasterised
+with part of their letters. During a transition the clip touching the edge is drawn
+underneath, its picture continuing past its cut. Details:
+[transitions-and-text-animations.md](transitions-and-text-animations.md).
+
 ## GPU matches CPU
 
 `crates/kadr-render/tests/gpu_matches_cpu.rs` renders the same scenes on both and
 compares the Y, U and V planes: mean difference under 1.5 and fewer than 2 % of values
-off by more than 10. Remaining differences are expected: the GPU interpolates colour
-planes smoothly where the CPU reuses each 2×2 block's colour, and the edges of rotated
-layers round differently.
+off by more than 10. Scenes include colour adjustments, colour LUTs, dissolves,
+pushes, zooms, animated texts, subtitles with an outline or a box and stabilised
+videos. Two stricter tests draw a smooth RGBA gradient of the canvas size with a
+LUT, one of them stabilised, and allow a difference of at most 2. Remaining
+differences are expected: the GPU
+interpolates colour planes smoothly where the CPU reuses each 2×2 block's colour, and
+the edges of rotated layers round differently.
 
 On a real export (17 s, four sources of different sizes and frame rates), the GPU and
 CPU files differ by a PSNR of 47 dB on average (52 dB on brightness): invisible.
@@ -171,13 +300,29 @@ Real exports from the command line (release build, Intel Quick Sync encoder):
 The laptop's power state changes these numbers by up to 2–3× between runs; compare
 within one table.
 
+Preview frames of a 4K video (20 s, on a 4K canvas, shown 1280 × 720; release build,
+medians, measured while other builds ran), from the original and from its proxy
+(decision record [0055](decisions/0055-automatic-proxies-for-heavy-videos.md), full
+tables there):
+
+| Source | Playback, original | Playback, proxy | Scrubbing, original | Scrubbing, proxy |
+|---|---|---|---|---|
+| H.264, 60 Mbit/s | 58.7 ms | 6.4 ms | 1 597 ms | 13.4 ms |
+| HEVC Main 10, 51 Mbit/s | 61.2 ms | 6.2 ms | 1 388 ms | 19.3 ms |
+
+The preview composes a large canvas at a half or a quarter of its size when that
+still covers the panel (a lone canvas-sized video is taken as it is): with a proxy on
+a 4K canvas, composing and shrinking the full canvas had become the slowest step
+(59 ms per frame).
+
 ## Known limits
 
 - Large downscales (4K into 1080p) use plain bilinear sampling (possible aliasing);
   mipmaps are future work.
 - Hardware decoding is not used yet: decoding 1080p H.264 on the CPU takes about 1 ms
-  per frame, so it is not the bottleneck. It becomes interesting for 4K HEVC and with
-  zero-copy GPU interop (see decision record 0006).
+  per frame, so it is not the bottleneck. 4K HEVC 10-bit takes about 20–35 ms; the
+  preview reads proxies of such videos instead (decision record 0055). Hardware
+  decoding becomes interesting with zero-copy GPU interop (see decision record 0006).
 - Tracked blurs run on the CPU (on the hidden area only, plus one copy of the source
   picture per frame); moving them to the GPU is possible if they ever cost too much.
 - Frames are rendered and read back one at a time; overlapping the next frame's upload

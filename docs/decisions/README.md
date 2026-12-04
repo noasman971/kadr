@@ -12,12 +12,29 @@ rewritten: if a decision changes, a new record supersedes the old one.
 | [0005](0005-ffmpeg-through-ffmpeg-next.md) | FFmpeg through `ffmpeg-next`, behind backend traits | Accepted |
 | [0006](0006-gpu-rendering-yuv-end-to-end.md) | GPU rendering with `wgpu`, YUV from end to end, CPU as reference | Accepted |
 | [0007](0007-scale-from-point-tracking.md) | The tracked region's size comes from point tracking (Median Flow) | Accepted |
+| [0008](0008-anchor-tracking-to-the-selection.md) | A slow-learning filter, anchored to the selection's appearance | Accepted |
+| [0010](0010-mcp-server-with-rmcp.md) | The MCP server is built on `rmcp`, with tools defined in `kadr-tools` | Accepted |
+| [0011](0011-allowed-folders-as-server-arguments.md) | In file mode, the allowed folders are arguments of the server | Accepted |
+| [0012](0012-file-mode-saves-every-change.md) | File mode saves the project after every change | Accepted |
 | [0020](0020-svelte-typescript-front-end.md) | Svelte 5 and TypeScript for the desktop front end | Accepted |
 | [0021](0021-desktop-app-layout.md) | The desktop app in `apps/desktop/`, its Rust crate in the workspace | Accepted |
 | [0022](0022-front-end-and-engine-communication.md) | The back end owns the project; preview frames and sound rendered by the engine, sent as binary | Accepted |
+| [0030](0030-claude-edits-the-open-app-through-a-local-pipe.md) | Claude edits the project open in the app, through a local pipe; file mode when the app is closed | Accepted |
+| [0031](0031-claude-access-settings-file.md) | The folders Claude may use are kept in Kadr's settings, read by `kadr-mcp` before every call | Accepted |
 | [0040](0040-media-backend-features.md) | The media backend is chosen with Cargo features (FFmpeg by default, none on Android) | Accepted |
 | [0041](0041-minimum-android-api-level.md) | Android 9 (API level 28) is the oldest supported Android | Accepted |
 | [0042](0042-mediacodec-through-the-ndk.md) | MediaCodec through the NDK media API, with the `ndk` crate | Accepted |
+| [0050](0050-transitions-at-clip-edges.md) | Transitions at clip edges, using the neighbouring clip's handles | Accepted |
+| [0051](0051-silence-removal.md) | Silences shortened to a pause, cut by one command on the clip's track | Accepted |
+| [0052](0052-colour-luts-from-cube-files.md) | Colour LUTs: a path to a `.cube` file, read by the engine, applied after the colour adjustments | Accepted |
+| [0053](0053-stabilization-from-a-stored-camera-path.md) | Video stabilisation: the measured camera path is stored, smoothed when the clip is drawn, and corrected inside a fixed enlargement | Accepted |
+| [0054](0054-keyframe-curves-and-editing.md) | Keyframe curves: named eases and a bounded cubic Bézier, edited at the playhead | Accepted |
+| [0055](0055-automatic-proxies-for-heavy-videos.md) | Automatic proxies for heavy videos: 1080p H.264 for quick jumps, in a cache outside projects, for the preview only | Accepted |
+| [0056](0056-subtitle-tracks-following-the-timeline.md) | Subtitles: cues on subtitle tracks, styled by the track, following the timeline | Accepted |
+| [0057](0057-automatic-subtitles-with-local-whisper.md) | Automatic subtitles: speech recognised on the computer with whisper.cpp, the model downloaded once after asking | Accepted |
+| [0058](0058-transitions-at-every-cut.md) | Transitions at every cut: one command, one transition per cut (the later clip's entry), the last frame held where the source ends | Accepted |
+| [0070](0070-pictures-are-upright-from-the-decoder-on.md) | Pictures are upright from the decoder on: a phone's rotation is applied by the media backend, old projects are corrected when opened | Accepted |
+| [0071](0071-the-app-proves-itself-to-kadr-mcp.md) | The app proves itself to `kadr-mcp` with a key only the user can read before any call goes to it | Accepted |
 
 ## Template
 

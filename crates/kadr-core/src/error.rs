@@ -8,7 +8,7 @@ use std::fmt;
 
 use crate::clip::AnimatableProperty;
 use crate::ids::{ClipId, EffectId, MediaAssetId, TrackId};
-use crate::time::{TimeSpan, Timestamp};
+use crate::time::{TimeRange, TimeSpan, Timestamp};
 use crate::validation::ValidationError;
 
 /// Writes a list of identifiers as `3, 5, 8`, or `none` when empty.
@@ -95,6 +95,32 @@ pub enum EditError {
         time_offset: TimeSpan,
     },
 
+    /// A keyframe would be placed outside its clip.
+    #[error(
+        "a keyframe at {time_offset} from the start of clip {clip_id} would be outside the clip, which lasts {clip_duration}"
+    )]
+    KeyframeOutsideClip {
+        /// The clip.
+        clip_id: ClipId,
+        /// The moment asked for, from the clip start.
+        time_offset: TimeSpan,
+        /// How long the clip lasts.
+        clip_duration: TimeSpan,
+    },
+
+    /// A keyframe cannot move onto a moment that already has one.
+    #[error(
+        "the {property} of clip {clip_id} already has a keyframe at {time_offset} from the clip start; remove it first, or move this one elsewhere"
+    )]
+    KeyframeAlreadyThere {
+        /// The clip.
+        clip_id: ClipId,
+        /// The property.
+        property: AnimatableProperty,
+        /// The moment already taken, from the clip start.
+        time_offset: TimeSpan,
+    },
+
     /// A media file cannot be removed while clips still show it.
     #[error(
         "media {media_asset_id} is still used by clips {}; remove those clips first",
@@ -133,6 +159,37 @@ pub enum EditError {
         requested_time: Timestamp,
     },
 
+    /// A part to remove from a clip is not inside the clip.
+    #[error(
+        "the part {part} cannot be removed from clip {clip_id}, which runs from {clip_start} to {clip_end}: parts to remove must lie inside the clip"
+    )]
+    PartOutsideClip {
+        /// The clip.
+        clip_id: ClipId,
+        /// The rejected part, on the timeline.
+        part: TimeRange,
+        /// Where the clip starts.
+        clip_start: Timestamp,
+        /// Where the clip ends.
+        clip_end: Timestamp,
+    },
+
+    /// No part of a clip was given to remove.
+    #[error("no part of clip {clip_id} was given to remove")]
+    NoPartToRemove {
+        /// The clip.
+        clip_id: ClipId,
+    },
+
+    /// Removing parts would leave nothing of the clip.
+    #[error(
+        "removing these parts would leave nothing of clip {clip_id}; to delete it, remove it instead"
+    )]
+    RemovalWouldEmptyClip {
+        /// The clip.
+        clip_id: ClipId,
+    },
+
     /// Extending a clip's start would go before the beginning of its source file.
     #[error(
         "clip {clip_id} cannot start earlier: it already starts at the beginning of its media file"
@@ -154,7 +211,9 @@ pub enum EditError {
     },
 
     /// The operation only applies to clips showing a media file.
-    #[error("clip {clip_id} is a text clip; this only applies to clips showing a media file")]
+    #[error(
+        "clip {clip_id} shows no media file (it is a text or a subtitle cue); this only applies to clips showing a video, a sound or an image"
+    )]
     NotAMediaClip {
         /// The clip.
         clip_id: ClipId,
@@ -165,6 +224,73 @@ pub enum EditError {
     NotATextClip {
         /// The clip.
         clip_id: ClipId,
+    },
+
+    /// The operation only applies to subtitle cues.
+    #[error("clip {clip_id} is not a subtitle cue")]
+    NotASubtitleCue {
+        /// The clip.
+        clip_id: ClipId,
+    },
+
+    /// The operation only applies to subtitle tracks.
+    #[error(
+        "track {track_id} is not a subtitle track; subtitle tracks: {}",
+        IdentifierList(subtitle_track_ids)
+    )]
+    NotASubtitleTrack {
+        /// The track asked for.
+        track_id: TrackId,
+        /// The subtitle tracks that exist.
+        subtitle_track_ids: Vec<TrackId>,
+    },
+
+    /// A subtitle cue would end at or before its start.
+    #[error(
+        "a subtitle cue must end after it starts, but this one would start at {start} and end at {end}"
+    )]
+    CueEndsBeforeItStarts {
+        /// The requested start.
+        start: Timestamp,
+        /// The requested end.
+        end: Timestamp,
+    },
+
+    /// Two cues to merge are not neighbours on one subtitle track.
+    #[error("subtitle cues {first_clip_id} and {second_clip_id} cannot be merged: {reason}")]
+    CuesCannotBeMerged {
+        /// The first cue asked for.
+        first_clip_id: ClipId,
+        /// The second cue asked for.
+        second_clip_id: ClipId,
+        /// Why not.
+        reason: String,
+    },
+
+    /// Parts cannot be cut out of a subtitle cue: subtitle tracks follow cuts
+    /// made in the clips they describe.
+    #[error(
+        "clip {clip_id} is a subtitle cue: parts are cut out of videos and sounds, and the subtitle tracks follow (trim or split the cue to change it)"
+    )]
+    PartsOfSubtitleCue {
+        /// The cue.
+        clip_id: ClipId,
+    },
+
+    /// No place in the selection can take the transition asked for.
+    #[error("no transition can go in {selection}: {reason}")]
+    NoPlaceForTransition {
+        /// The selection, described (for example `"track(s) 2"`).
+        selection: String,
+        /// Why, for example that a text takes text animations instead.
+        reason: String,
+    },
+
+    /// There is no transition to remove in the selection.
+    #[error("there is no transition to remove in {selection}")]
+    NoTransitionToRemove {
+        /// The selection, described (for example `"the whole timeline"`).
+        selection: String,
     },
 
     /// The change was applied, but the resulting project would be invalid, so it

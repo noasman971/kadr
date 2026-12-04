@@ -16,8 +16,17 @@ env:
   # Any warning (compiler, clippy or rustdoc) fails the build.
   RUSTFLAGS: -D warnings
   RUSTDOCFLAGS: -D warnings
-  # Shared FFmpeg builds (headers + libraries) used on Windows and Linux.
-  FFMPEG_BUILDS_URL: https://github.com/BtbN/FFmpeg-Builds/releases/download/latest
+  # Shared FFmpeg builds (headers + libraries) used on Windows and Linux. A dated
+  # build, not "latest", which drops a version when the next one comes out. BtbN
+  # keeps the last build of each month for two years.
+  FFMPEG_BUILDS_URL: https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-10-31-12-59
+  FFMPEG_BUILD: n9.0.2-39-g7adfbe40dc
+  # whisper.cpp (kadr-speech) is built for the processor of the computer building
+  # it unless told otherwise. The build cache moves between runners with different
+  # processors, and such a build crashed another runner (SIGILL), so it is built
+  # for any processor of its kind. Cargo does not see this variable: the cache key
+  # includes it (rust-cache's env-vars).
+  GGML_NATIVE: "OFF"
 
 jobs:
   format:
@@ -46,7 +55,7 @@ jobs:
         shell: pwsh
         run: |
           $archive = "$env:RUNNER_TEMP\ffmpeg.zip"
-          Invoke-WebRequest "$env:FFMPEG_BUILDS_URL/ffmpeg-n9.0-latest-win64-gpl-shared-9.0.zip" -OutFile $archive
+          Invoke-WebRequest "$env:FFMPEG_BUILDS_URL/ffmpeg-$env:FFMPEG_BUILD-win64-gpl-shared-9.0.zip" -OutFile $archive
           Expand-Archive $archive -DestinationPath "$env:RUNNER_TEMP\ffmpeg"
           $ffmpegDirectory = (Get-ChildItem "$env:RUNNER_TEMP\ffmpeg" -Directory | Select-Object -First 1).FullName
           "FFMPEG_DIR=$ffmpegDirectory" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
@@ -59,7 +68,7 @@ jobs:
       - name: Install FFmpeg (Linux)
         if: runner.os == 'Linux'
         run: |
-          curl --fail --location --silent --show-error "$FFMPEG_BUILDS_URL/ffmpeg-n9.0-latest-linux64-gpl-shared-9.0.tar.xz" --output "$RUNNER_TEMP/ffmpeg.tar.xz"
+          curl --fail --location --silent --show-error "$FFMPEG_BUILDS_URL/ffmpeg-$FFMPEG_BUILD-linux64-gpl-shared-9.0.tar.xz" --output "$RUNNER_TEMP/ffmpeg.tar.xz"
           mkdir -p "$RUNNER_TEMP/ffmpeg"
           tar --extract --file "$RUNNER_TEMP/ffmpeg.tar.xz" --directory "$RUNNER_TEMP/ffmpeg" --strip-components 1
           echo "FFMPEG_DIR=$RUNNER_TEMP/ffmpeg" >> "$GITHUB_ENV"
@@ -67,22 +76,85 @@ jobs:
           echo "$RUNNER_TEMP/ffmpeg/bin" >> "$GITHUB_PATH"
           # No GPU on the runner: render with lavapipe, Mesa's software Vulkan,
           # and make the GPU tests fail instead of skipping if it does not work.
-          sudo apt-get update && sudo apt-get install --yes mesa-vulkan-drivers
+          # The desktop app (Tauri) needs the WebKitGTK webview's development files.
+          sudo apt-get update
+          sudo apt-get install --yes mesa-vulkan-drivers libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev
           echo "KADR_GPU_ADAPTER=software" >> "$GITHUB_ENV"
           echo "KADR_REQUIRE_GPU=1" >> "$GITHUB_ENV"
       - name: Install FFmpeg (macOS)
         if: runner.os == 'macOS'
         # GPU tests run on Metal when the runner exposes it, and are skipped otherwise.
-        run: brew install pkgconf ffmpeg
+        # Homebrew updates FFmpeg without notice, and a cached build of ffmpeg-sys-next
+        # keeps linking the old version's folder ("library 'avutil' not found"): the
+        # build cache below is keyed by the installed version.
+        run: |
+          brew install pkgconf ffmpeg
+          echo "HOMEBREW_FFMPEG=$(brew list --versions ffmpeg | tr ' ' '-')" >> "$GITHUB_ENV"
+
+      # --- Speech recognition test model (decision record 0057) ---
+      # The smallest whisper.cpp model (31 MB), checked against its SHA-256. The
+      # speech tests fail instead of skipping if it is missing.
+      - name: Cache the speech test model
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/speech-models
+          key: speech-test-model-ggml-tiny-q5_1
+      - name: Download the speech test model
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/speech-models"
+          cd "$RUNNER_TEMP/speech-models"
+          if [ ! -f ggml-tiny-q5_1.bin ]; then
+            curl --fail --location --silent --show-error --retry 3 --retry-all-errors "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny-q5_1.bin" --output ggml-tiny-q5_1.bin
+          fi
+          # Git Bash on Windows has sha256sum but no shasum, older macOS only shasum,
+          # and macOS 26's BSD sha256sum refuses --check: compare the hash by hand.
+          expected="818710568da3ca15689e31a743197b520007872ff9576237bda97bd1b469c3d7"
+          if command -v sha256sum >/dev/null; then
+            actual=$(sha256sum ggml-tiny-q5_1.bin)
+          else
+            actual=$(shasum -a 256 ggml-tiny-q5_1.bin)
+          fi
+          actual=${actual%% *}
+          if [ "$actual" != "$expected" ]; then
+            echo "::error::ggml-tiny-q5_1.bin has SHA-256 $actual, expected $expected"
+            rm -f ggml-tiny-q5_1.bin
+            exit 1
+          fi
+          echo "KADR_SPEECH_TEST_MODEL=$RUNNER_TEMP/speech-models/ggml-tiny-q5_1.bin" >> "$GITHUB_ENV"
+          echo "KADR_REQUIRE_SPEECH_MODEL=1" >> "$GITHUB_ENV"
 
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          # A build cache made against another FFmpeg must not be reused.
+          key: ${{ runner.os == 'macOS' && env.HOMEBREW_FFMPEG || env.FFMPEG_BUILD }}
+          # How whisper.cpp is built (GGML_NATIVE above) is not seen by cargo.
+          env-vars: GGML
       - run: cargo build --workspace --all-targets
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
       - run: cargo doc --workspace --no-deps
+
+  desktop-front-end:
+    name: Desktop front end (types, tests, build)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/desktop
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - run: npm ci
+      - run: npm run check
+      - run: npm test
+      - run: npm run build
 
   # The engine crates must build for Android phones (see docs/android.md). This job is
   # not a required check of `main` while the Android port is in progress; making it

@@ -1,0 +1,232 @@
+// Typed calls to the Rust back end (`src-tauri/src/commands/`). Every function
+// here is a thin wrapper around one Tauri command; failures throw a
+// `CommandError` (see `types.ts`).
+
+import { Channel, invoke } from "@tauri-apps/api/core";
+
+import {
+  decodeRgbaPicture,
+  decodeSound,
+  decodeWaveform,
+  decodeYuvFrame,
+  type RgbaPicture,
+  type Waveform,
+  type YuvFrame,
+} from "./binaryMessages";
+import type {
+  BlurShapeChoice,
+  ClaudeSetupView,
+  ClipOverlay,
+  EditRequest,
+  EditResponse,
+  ExportEvent,
+  ExportSettings,
+  ExportStarted,
+  ImportResponse,
+  ProjectFormatChoice,
+  ProjectView,
+  ProxyCacheCleared,
+  ProxyOverview,
+  RecentProject,
+  SilencePlan,
+  SilenceSearchSettings,
+  SpeechModelsView,
+  SourceRegion,
+  StabilizationEvent,
+  TrackingEvent,
+  TranscribedSubtitles,
+  Transcript,
+  TranscriptionProgress,
+  TranscriptionSettings,
+} from "./types";
+
+export const backend = {
+  listRecentProjects: () => invoke<RecentProject[]>("list_recent_projects"),
+  forgetRecentProject: (filePath: string) => invoke<void>("forget_recent", { filePath }),
+  createProject: (name: string, format: ProjectFormatChoice) =>
+    invoke<ProjectView>("create_project", { name, format }),
+  openProject: (filePath: string) => invoke<ProjectView>("open_project", { filePath }),
+  getProjectView: () => invoke<ProjectView | null>("get_project_view"),
+  closeProject: () => invoke<void>("close_project"),
+  renameProject: (newName: string) => invoke<ProjectView>("rename_project", { newName }),
+  saveProjectAs: (filePath: string) => invoke<ProjectView>("save_project_as", { filePath }),
+  saveProject: () => invoke<ProjectView>("save_project"),
+
+  /**
+   * Changes the project of `openingIdentity` (the view's, when the gesture was
+   * made): a project opened since (by Claude) refuses them with `projectChanged`.
+   */
+  applyEdit: (request: EditRequest, openingIdentity: number | null) =>
+    invoke<EditResponse>("apply_edit", { request, openingIdentity }),
+  /** With `revision`, undoes only the step on top at that revision (`undoStepNotLast` otherwise). */
+  undo: (openingIdentity: number | null, revision: number | null = null) =>
+    invoke<ProjectView>("undo", { openingIdentity, revision }),
+  redo: (openingIdentity: number | null) => invoke<ProjectView>("redo", { openingIdentity }),
+  importMedia: (filePaths: string[]) => invoke<ImportResponse>("import_media", { filePaths }),
+  /**
+   * Reads a `.cube` file, then gives the clip its look (one undo step), in the
+   * project of `openingIdentity` only (see `applyEdit`).
+   */
+  chooseClipLutFile: (clipId: number, filePath: string, openingIdentity: number | null) =>
+    invoke<EditResponse>("choose_clip_lut_file", { clipId, filePath, openingIdentity }),
+  /** Reads an `.srt` file, then adds its cues on a new subtitle track (one undo step). */
+  importSubtitleFile: (filePath: string) => invoke<EditResponse>("import_subtitle_file", { filePath }),
+  /** Writes a subtitle track's cues to an `.srt` file; answers how many. */
+  exportSubtitleFile: (trackId: number, filePath: string) =>
+    invoke<number>("export_subtitle_file", { trackId, filePath }),
+
+  async renderPreviewFrame(timeTicks: number, maxWidth: number, maxHeight: number): Promise<YuvFrame> {
+    const buffer = await invoke<ArrayBuffer>("render_preview_frame", {
+      timeTicks: Math.max(0, Math.round(timeTicks)),
+      maxWidth: Math.round(maxWidth),
+      maxHeight: Math.round(maxHeight),
+    });
+    return decodeYuvFrame(buffer);
+  },
+
+  async getThumbnail(
+    mediaId: number,
+    sourceTimeTicks: number,
+    maxWidth: number,
+    maxHeight: number,
+  ): Promise<RgbaPicture> {
+    const buffer = await invoke<ArrayBuffer>("get_thumbnail", {
+      mediaId,
+      sourceTimeTicks: Math.max(0, Math.round(sourceTimeTicks)),
+      maxWidth: Math.round(maxWidth),
+      maxHeight: Math.round(maxHeight),
+    });
+    return decodeRgbaPicture(buffer);
+  },
+
+  /** The proxies' setting, the cache's size and every video's proxy (decision record 0055). */
+  getProxyOverview: () => invoke<ProxyOverview>("get_proxy_overview"),
+  /** Stops making the proxy of a video of the open project. */
+  stopProxy: (mediaId: number) => invoke<void>("stop_proxy", { mediaId }),
+  /** Makes the proxy of a video again, after it was stopped or failed. */
+  makeProxyAgain: (mediaId: number) => invoke<void>("make_proxy_again", { mediaId }),
+  setAutomaticProxies: (isAutomatic: boolean) => invoke<ProxyOverview>("set_automatic_proxies", { isAutomatic }),
+  /** Deletes every proxy; the preview reads the originals until they are made again. */
+  clearProxyCache: () => invoke<ProxyCacheCleared>("clear_proxy_cache"),
+
+  /** Starts an export; `onEvent` receives its progress, then how it ended. */
+  startExport(settings: ExportSettings, onEvent: (event: ExportEvent) => void): Promise<ExportStarted> {
+    const channel = new Channel<ExportEvent>();
+    channel.onmessage = onEvent;
+    return invoke<ExportStarted>("start_export", { settings, onEvent: channel });
+  },
+  cancelExport: () => invoke<void>("cancel_export"),
+
+  /**
+   * What removing a clip's silences would cut; changes nothing. `onProgress`
+   * receives the fraction analysed (0 to 1). A newer search, or
+   * `stopSilenceSearch`, ends this one with a `superseded` error.
+   */
+  findClipSilences(
+    clipId: number,
+    settings: SilenceSearchSettings,
+    onProgress: (fraction: number) => void,
+  ): Promise<SilencePlan> {
+    const channel = new Channel<number>();
+    channel.onmessage = onProgress;
+    return invoke<SilencePlan>("find_clip_silences", { clipId, settings, onProgress: channel });
+  },
+  stopSilenceSearch: () => invoke<void>("stop_silence_search"),
+
+  /** The speech models, their sizes and which ones are on this computer. */
+  listSpeechModels: () => invoke<SpeechModelsView>("list_speech_models"),
+  /**
+   * Transcribes the project as it is now (downloading the model first if
+   * allowed); changes nothing. A newer transcription, `stopTranscription`, or
+   * the project closed or replaced, ends this one with a `superseded` error.
+   * Like `applyEdit`, only in the project of `openingIdentity`
+   * (`projectChanged` otherwise); the transcript names it.
+   */
+  transcribeSpeech(
+    settings: TranscriptionSettings,
+    openingIdentity: number | null,
+    onProgress: (progress: TranscriptionProgress) => void,
+  ): Promise<Transcript> {
+    const channel = new Channel<TranscriptionProgress>();
+    channel.onmessage = onProgress;
+    return invoke<Transcript>("transcribe_speech", { settings, openingIdentity, onProgress: channel });
+  },
+  stopTranscription: () => invoke<void>("stop_transcription"),
+  /**
+   * Adds the cues a transcription found (one undo step), to the opening it
+   * transcribed only (`projectChanged` otherwise); refused with
+   * `timelineChangedWhileTranscribing` if the sound heard moved meanwhile.
+   */
+  addTranscribedSubtitles: (subtitles: TranscribedSubtitles) =>
+    invoke<EditResponse>("add_transcribed_subtitles", { subtitles }),
+  revealExportedFile: (filePath: string) => invoke<void>("reveal_exported_file", { filePath }),
+  openExportedFile: (filePath: string) => invoke<void>("open_exported_file", { filePath }),
+
+  /** Where a clip's picture is on the canvas at `timeTicks`, and its blurs' boxes; `null` without a picture then. */
+  getClipOverlay: (clipId: number, timeTicks: number) =>
+    invoke<ClipOverlay | null>("get_clip_overlay", { clipId, timeTicks: Math.max(0, Math.round(timeTicks)) }),
+
+  /**
+   * Follows `region` (source pixels) through the clip, for a new blur, or to correct
+   * blur `effectId`; `onEvent` receives the progress, then the result. Like
+   * `applyEdit`, only in the project of `openingIdentity` (`projectChanged` otherwise).
+   */
+  startRegionTracking(
+    clipId: number,
+    timeTicks: number,
+    region: SourceRegion,
+    shape: BlurShapeChoice,
+    effectId: number | null,
+    openingIdentity: number | null,
+    onEvent: (event: TrackingEvent) => void,
+  ): Promise<{ clipId: number }> {
+    const channel = new Channel<TrackingEvent>();
+    channel.onmessage = onEvent;
+    return invoke<{ clipId: number }>("start_region_tracking", {
+      clipId,
+      timeTicks: Math.max(0, Math.round(timeTicks)),
+      region,
+      shape,
+      effectId,
+      openingIdentity,
+      onEvent: channel,
+    });
+  },
+  cancelRegionTracking: () => invoke<void>("cancel_region_tracking"),
+
+  /**
+   * Measures the camera's motion through clip `clipId` to steady it; `onEvent`
+   * receives the progress, then the result (the stabilisation is then in the project).
+   * Like `applyEdit`, only in the project of `openingIdentity` (`projectChanged` otherwise).
+   */
+  startClipStabilization(
+    clipId: number,
+    openingIdentity: number | null,
+    onEvent: (event: StabilizationEvent) => void,
+  ): Promise<void> {
+    const channel = new Channel<StabilizationEvent>();
+    channel.onmessage = onEvent;
+    return invoke<void>("start_clip_stabilization", { clipId, openingIdentity, onEvent: channel });
+  },
+  cancelClipStabilization: () => invoke<void>("cancel_clip_stabilization"),
+
+  getClaudeSetup: (configPath: string | null) => invoke<ClaudeSetupView>("get_claude_setup", { configPath }),
+  addClaudeFolder: (folder: string, configPath: string | null) =>
+    invoke<ClaudeSetupView>("add_claude_folder", { folder, configPath }),
+  removeClaudeFolder: (folder: string, configPath: string | null) =>
+    invoke<ClaudeSetupView>("remove_claude_folder", { folder, configPath }),
+  connectClaudeDesktop: (configPath: string | null) =>
+    invoke<ClaudeSetupView>("connect_claude_desktop", { configPath }),
+
+  async getWaveform(mediaId: number): Promise<Waveform> {
+    return decodeWaveform(await invoke<ArrayBuffer>("get_waveform", { mediaId }));
+  },
+
+  async getTimelineSound(firstSample: number, sampleCount: number): Promise<Float32Array> {
+    const buffer = await invoke<ArrayBuffer>("get_timeline_sound", {
+      firstSample: Math.max(0, Math.floor(firstSample)),
+      sampleCount: Math.max(0, Math.floor(sampleCount)),
+    });
+    return decodeSound(buffer);
+  },
+};

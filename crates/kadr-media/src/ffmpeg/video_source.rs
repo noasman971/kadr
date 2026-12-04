@@ -1,4 +1,4 @@
-//! Frame-accurate reading of the pictures of a video file.
+//! Frame-accurate reading of the pictures of a video file, turned upright.
 //!
 //! Video files only allow jumping to *keyframes*, which can be seconds apart.
 //! To show the exact frame at a given time, the source jumps to the keyframe
@@ -14,19 +14,26 @@ use std::sync::Arc;
 
 use ffmpeg_next as ffmpeg;
 use ffmpeg_next::Rational;
+use kadr_core::media_asset::PictureSize;
+use kadr_core::picture_orientation::PictureOrientation;
 use kadr_core::time::{TimeSpan, Timestamp};
 
 use super::picture_conversion::PictureConverter;
 use super::time_conversion::{microseconds_from_timestamp, timestamp_from_stream_units};
-use super::{decoding_failure, find_picture_stream, is_still_image_format, open_input_file};
+use super::{
+    DecoderThreading, PictureDecoder, decoding_failure, is_still_image_format, open_input_file,
+    open_picture_decoder,
+};
 use crate::backend::VideoFrameSource;
 use crate::error::MediaError;
+use crate::picture_turning::turned_upright;
 use crate::video_frame::VideoFrame;
 
 /// Beyond this distance ahead, jumping to a keyframe is faster than decoding forward.
 const MAXIMUM_FORWARD_DECODING_DISTANCE: TimeSpan = TimeSpan::from_milliseconds(2_000);
 
-/// A frame decoded from the file, converted to a [`VideoFrame`] only when it is shown.
+/// A frame decoded from the file, converted to an upright [`VideoFrame`] only
+/// when it is shown.
 struct DecodedFrame {
     source_time: Timestamp,
     raw_picture: ffmpeg::frame::Video,
@@ -40,6 +47,8 @@ pub(crate) struct FfmpegVideoFrameSource {
     stream_index: usize,
     stream_time_base: Rational,
     stream_start_in_stream_units: i64,
+    /// How the decoded pictures must be turned to be upright.
+    orientation: PictureOrientation,
     decoder: ffmpeg::decoder::Video,
     picture_converter: PictureConverter,
     is_still_image: bool,
@@ -51,30 +60,29 @@ pub(crate) struct FfmpegVideoFrameSource {
 }
 
 impl FfmpegVideoFrameSource {
-    /// Opens the pictures of `file_path`.
-    pub(crate) fn open(file_path: &Path) -> Result<Self, MediaError> {
+    /// Opens the pictures of `file_path`, decoding with `threading`. They are turned
+    /// upright, unless `described_size` is their size lying on their side (see
+    /// [`open_video_source_as_described`](crate::MediaBackend::open_video_source_as_described)).
+    pub(crate) fn open(
+        file_path: &Path,
+        threading: DecoderThreading,
+        described_size: Option<PictureSize>,
+    ) -> Result<Self, MediaError> {
         let input = open_input_file(file_path)?;
         let is_still_image = is_still_image_format(&input);
-        let stream = find_picture_stream(&input).ok_or_else(|| MediaError::NoVideoStream {
-            file_path: file_path.to_path_buf(),
-        })?;
-        let stream_index = stream.index();
-        let stream_time_base = stream.time_base();
-        let stream_start_in_stream_units = stream.start_time().max(0);
-
-        let mut codec_context = ffmpeg::codec::context::Context::from_parameters(
-            stream.parameters(),
-        )
-        .map_err(|error| decoding_failure(file_path, "reading the video parameters", error))?;
-        // Let FFmpeg decode several frames in parallel (0 = one thread per core).
-        codec_context.set_threading(ffmpeg::codec::threading::Config::kind(
-            ffmpeg::codec::threading::Type::Frame,
-        ));
-        let mut decoder = codec_context
-            .decoder()
-            .video()
-            .map_err(|error| decoding_failure(file_path, "opening the video decoder", error))?;
-        decoder.set_packet_time_base(stream_time_base);
+        let PictureDecoder {
+            stream_index,
+            stream_time_base,
+            stream_start_in_stream_units,
+            stored_size,
+            orientation,
+            decoder,
+        } = open_picture_decoder(&input, file_path, threading)?;
+        let orientation = if described_size == Some(stored_size) {
+            PictureOrientation::UPRIGHT
+        } else {
+            orientation
+        };
 
         Ok(Self {
             file_path: file_path.to_path_buf(),
@@ -82,6 +90,7 @@ impl FfmpegVideoFrameSource {
             stream_index,
             stream_time_base,
             stream_start_in_stream_units,
+            orientation,
             decoder,
             picture_converter: PictureConverter::default(),
             is_still_image,
@@ -213,10 +222,10 @@ impl FfmpegVideoFrameSource {
         if let Some(converted_picture) = &current_frame.converted_picture {
             return Ok(Arc::clone(converted_picture));
         }
-        let converted_picture = Arc::new(
-            self.picture_converter
-                .convert(&current_frame.raw_picture, &file_path)?,
-        );
+        let stored_picture = self
+            .picture_converter
+            .convert(&current_frame.raw_picture, &file_path)?;
+        let converted_picture = Arc::new(turned_upright(stored_picture, self.orientation));
         current_frame.converted_picture = Some(Arc::clone(&converted_picture));
         Ok(converted_picture)
     }

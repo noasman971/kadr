@@ -1,0 +1,36 @@
+[package]
+name = "kadr-app-link"
+description = "Kadr's link between the MCP server and the open desktop app: a local pipe, one JSON message per line."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[features]
+# The app's side: an asynchronous server on the pipe.
+server = []
+
+[dependencies]
+base64.workspace = true
+getrandom.workspace = true
+kadr-tools.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+# Both sides: the client waits for the app's proof with a time limit (decision record 0071).
+tokio = { workspace = true, features = ["net", "io-util", "rt", "sync", "time"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["net", "io-util", "rt-multi-thread", "macros", "time"] }
+
+# The round trip needs the app's side.
+[[test]]
+name = "round_trip"
+required-features = ["server"]
+
+[lints]
+workspace = true

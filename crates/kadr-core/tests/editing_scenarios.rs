@@ -10,24 +10,29 @@
 
 use std::path::PathBuf;
 
-use kadr_core::animation::{Interpolation, Keyframe};
+use kadr_core::animation::{BezierCurve, BezierHandle, Interpolation, Keyframe};
 use kadr_core::clip::{AnimatableProperty, PlaybackSpeed};
+use kadr_core::color::Color;
 use kadr_core::commands::{
     AddClip, AddEffect, AddTrack, ClipEdge, CreatedObjectsExt, EditCommand, ImportMedia, MoveClip,
-    RemoveClip, ReplaceEffect, SetClipPropertyValue, SetClipSpeed, SetKeyframe, SplitClip,
-    TrackPosition, TrimClip,
+    RemoveClip, ReplaceEffect, SetClipPropertyValue, SetClipSpeed, SetClipTransition, SetKeyframe,
+    SetTextAnimation, SplitClip, TrackPosition, TrimClip,
 };
+use kadr_core::commands::{AddSubtitleCues, SetSubtitleStyle};
 use kadr_core::effect::{
-    BlurShape, BlurStyle, ColorAdjustment, EffectKind, PixelRegion, RegionSample,
-    RegionSampleOrigin, TrackedBlur, TrackingConfidence,
+    BlurShape, BlurStyle, CameraPathSample, ColorAdjustment, ColorLut, EffectKind, PixelRegion,
+    RegionSample, RegionSampleOrigin, Stabilization, TrackedBlur, TrackingConfidence,
 };
 use kadr_core::history::EditSession;
 use kadr_core::ids::{ClipId, TrackId};
 use kadr_core::media_asset::{AudioFormat, MediaAssetDescription, MediaKind, PictureSize};
 use kadr_core::project::{Project, ProjectSettings};
 use kadr_core::project_file::{load_project_from_json, save_project_to_json};
+use kadr_core::subtitle::{SubtitleBackdrop, SubtitleStyle, TimedSubtitleCue};
+use kadr_core::text_animation::{TextAnimation, TextAnimationStyle};
 use kadr_core::time::{FrameRate, TimeSpan, Timestamp};
 use kadr_core::timeline::TrackKind;
+use kadr_core::transition::{SlideDirection, Transition, TransitionStyle, ZoomDirection};
 use kadr_core::validation::validate_project;
 
 fn seconds(value: u64) -> Timestamp {
@@ -68,8 +73,206 @@ fn background_music() -> MediaAssetDescription {
 }
 
 /// Builds a short vertical video the way a user (or Claude) would:
-/// two cuts of an interview, a speed-up, a blurred face, a fading title and music.
+/// two cuts of an interview, a speed-up, a blurred face, a fading title and music,
+/// then (with phase 8) transitions, a text animation, a colour LUT, a title
+/// sliding in on eased keyframes, subtitles and a stabilisation.
 fn edit_a_vertical_interview(session: &mut EditSession) {
+    edit_a_vertical_interview_before_phase_8d(session);
+    // The first part of the interview was filmed by hand: steady it. A real
+    // analysis stores one sample per frame of the clip and a second around it;
+    // three hand-written frames are enough for the file format. The third frame
+    // follows a cut, so its motion is not measured.
+    let first_interview_clip_id = session.project().timeline().tracks()[0].clips()[0].id;
+    let camera_sample =
+        |frame_index: u64, shift_in_pixels: (f32, f32), rotation_in_degrees, scale_factor| {
+            CameraPathSample {
+                source_time: FrameRate::FPS_30.timestamp_of_frame(frame_index),
+                shift_x_in_pixels: shift_in_pixels.0,
+                shift_y_in_pixels: shift_in_pixels.1,
+                rotation_in_degrees,
+                scale_factor,
+                motion_was_measured: frame_index == 61,
+            }
+        };
+    let camera_path = vec![
+        camera_sample(60, (0.0, 0.0), 0.0, 1.0),
+        camera_sample(61, (1.25, -0.5), 0.125, 1.0001),
+        camera_sample(62, (2.5, -1.0), 0.25, 1.0002),
+    ];
+    session
+        .execute(AddEffect::new(
+            first_interview_clip_id,
+            EffectKind::Stabilization(Stabilization {
+                smoothing_in_seconds: Stabilization::DEFAULT_SMOOTHING_IN_SECONDS,
+                zoom_factor: 1.05,
+                analysed_picture_size: PictureSize {
+                    width_in_pixels: 1920,
+                    height_in_pixels: 1080,
+                },
+                camera_path: camera_path.into(),
+            }),
+        ))
+        .unwrap();
+}
+
+/// The same edit as it was possible before phase 8d (format 5): with
+/// subtitles.
+fn edit_a_vertical_interview_before_phase_8d(session: &mut EditSession) {
+    edit_a_vertical_interview_before_phase_8g(session);
+    // Two subtitle cues on a track of their own, in white on a dark box.
+    let subtitle_track_id = add_track(session, TrackKind::Subtitle);
+    let cue = |start_millisecond, end_millisecond, text: &str| TimedSubtitleCue {
+        start: Timestamp::from_milliseconds(start_millisecond),
+        end: Timestamp::from_milliseconds(end_millisecond),
+        text: text.to_string(),
+    };
+    session
+        .execute(AddSubtitleCues::new(
+            subtitle_track_id,
+            vec![
+                cue(1_000, 3_500, "So, how did it start?"),
+                cue(3_500, 6_000, "<i>Honestly?</i>\nBy accident."),
+            ],
+        ))
+        .unwrap();
+    let mut style = SubtitleStyle::for_canvas(session.project().settings().canvas_size);
+    style.backdrop = SubtitleBackdrop::Box {
+        color: Color::from_hex("#000000B3").unwrap(),
+    };
+    session
+        .execute(SetSubtitleStyle::new(subtitle_track_id, style))
+        .unwrap();
+}
+
+/// The same edit as it was possible before phase 8g (format 4): the title
+/// slides in on eased keyframes.
+fn edit_a_vertical_interview_before_phase_8g(session: &mut EditSession) {
+    edit_a_vertical_interview_before_phase_8e(session);
+    // The title slides in from the left, slowing down as it arrives, and grows
+    // slightly along a hand-drawn curve: one undo step.
+    let title_clip_id = session.project().timeline().tracks()[1].clips()[0].id;
+    let keyframe = |at_milliseconds, value, interpolation_to_next| Keyframe {
+        time_offset: TimeSpan::from_milliseconds(at_milliseconds),
+        value,
+        interpolation_to_next,
+    };
+    let grow_curve = Interpolation::CubicBezier(BezierCurve {
+        start_handle: BezierHandle {
+            time_fraction: 0.25,
+            progress_fraction: 0.0,
+        },
+        end_handle: BezierHandle {
+            time_fraction: 0.5,
+            progress_fraction: 1.0,
+        },
+    });
+    let slide_in: Vec<Box<dyn EditCommand>> = vec![
+        Box::new(SetKeyframe::new(
+            title_clip_id,
+            AnimatableProperty::PositionX,
+            keyframe(0, -600.0, Interpolation::EaseOut),
+        )),
+        Box::new(SetKeyframe::new(
+            title_clip_id,
+            AnimatableProperty::PositionX,
+            keyframe(800, 0.0, Interpolation::Linear),
+        )),
+        Box::new(SetKeyframe::new(
+            title_clip_id,
+            AnimatableProperty::Scale,
+            keyframe(0, 0.9, grow_curve),
+        )),
+        Box::new(SetKeyframe::new(
+            title_clip_id,
+            AnimatableProperty::Scale,
+            keyframe(1_000, 1.0, Interpolation::Linear),
+        )),
+    ];
+    session.execute_all("Slide the title in", slide_in).unwrap();
+}
+
+/// The same edit as it was possible before phase 8e (format 3).
+fn edit_a_vertical_interview_before_phase_8e(session: &mut EditSession) {
+    edit_a_vertical_interview_before_phase_8c(session);
+    // The second part of the interview gets a teal-and-orange look, at 80 %. The
+    // path is written with forward slashes so the snapshot is the same on every
+    // system; the rules do not look at the disk.
+    let last_interview_clip_id = session.project().timeline().tracks()[0].clips()[1].id;
+    session
+        .execute(AddEffect::new(
+            last_interview_clip_id,
+            EffectKind::ColorLut(ColorLut {
+                file_path: PathBuf::from("looks/teal_orange.cube"),
+                strength_fraction: 0.8,
+            }),
+        ))
+        .unwrap();
+}
+
+/// The same edit as it was possible before phase 8c (format 2).
+fn edit_a_vertical_interview_before_phase_8c(session: &mut EditSession) {
+    edit_a_vertical_interview_before_phase_8(session);
+    let timeline = session.project().timeline();
+    let interview_clip_ids: Vec<ClipId> = timeline.tracks()[0]
+        .clips()
+        .iter()
+        .map(|clip| clip.id)
+        .collect();
+    let title_clip_id = timeline.tracks()[1].clips()[0].id;
+    let transition = |style, duration_in_milliseconds| {
+        Some(Transition {
+            style,
+            duration: TimeSpan::from_milliseconds(duration_in_milliseconds),
+        })
+    };
+
+    // Fade in from black, push from the first cut to the second, zoom out at the end.
+    session
+        .execute(SetClipTransition::new(
+            interview_clip_ids[0],
+            ClipEdge::Start,
+            transition(TransitionStyle::Fade, 500),
+        ))
+        .unwrap();
+    session
+        .execute(SetClipTransition::new(
+            interview_clip_ids[1],
+            ClipEdge::Start,
+            transition(
+                TransitionStyle::Slide {
+                    direction: SlideDirection::Left,
+                },
+                400,
+            ),
+        ))
+        .unwrap();
+    session
+        .execute(SetClipTransition::new(
+            interview_clip_ids[1],
+            ClipEdge::End,
+            transition(
+                TransitionStyle::Zoom {
+                    direction: ZoomDirection::Out,
+                },
+                1_000,
+            ),
+        ))
+        .unwrap();
+    // The title is erased letter by letter when it leaves.
+    session
+        .execute(SetTextAnimation::new(
+            title_clip_id,
+            ClipEdge::End,
+            Some(TextAnimation {
+                style: TextAnimationStyle::TypeOn,
+                duration: TimeSpan::from_milliseconds(800),
+            }),
+        ))
+        .unwrap();
+}
+
+/// The same edit as it was possible before phase 8 (format 1).
+fn edit_a_vertical_interview_before_phase_8(session: &mut EditSession) {
     let video_id = session
         .execute(ImportMedia::new(interview_video()))
         .unwrap()
@@ -261,8 +464,10 @@ fn a_full_edit_can_be_undone_and_redone_step_by_step() {
     }
     assert_eq!(session.project(), &empty_project);
     // 2 imports, 3 tracks, 1 clip, 2 splits, 1 removal, 1 move, 1 speed change,
-    // 3 effect changes, 1 grouped title (with its 2 keyframes), 1 music clip, 1 volume.
-    assert_eq!(undone_step_count, 17);
+    // 3 effect changes, 1 grouped title (with its 2 keyframes), 1 music clip, 1 volume,
+    // 3 transitions, 1 text animation, 1 colour LUT, 1 grouped slide-in (4 keyframes),
+    // 1 subtitle track, its 2 cues (one step) and its style, 1 stabilisation.
+    assert_eq!(undone_step_count, 27);
 
     while session.can_redo() {
         session.redo().unwrap();
@@ -312,6 +517,101 @@ fn a_project_survives_saving_and_loading() {
 
     assert_eq!(&reloaded_project, session.project());
     insta::assert_snapshot!("vertical_interview_project_file", json_text);
+}
+
+#[test]
+fn a_format_1_file_is_upgraded_to_the_same_project() {
+    let mut session =
+        EditSession::new(Project::new(ProjectSettings::vertical_1080x1920())).unwrap();
+    edit_a_vertical_interview_before_phase_8(&mut session);
+
+    // The snapshot of this edit saved before phase 8 changed the format.
+    let format_1_file = include_str!("fixtures/vertical_interview_format_1.kadr");
+    assert!(format_1_file.contains("\"format_version\": 1"));
+    assert_eq!(
+        &load_project_from_json(format_1_file).unwrap(),
+        session.project()
+    );
+}
+
+#[test]
+fn a_format_3_file_is_upgraded_to_the_same_project() {
+    let mut session =
+        EditSession::new(Project::new(ProjectSettings::vertical_1080x1920())).unwrap();
+    edit_a_vertical_interview_before_phase_8e(&mut session);
+
+    // The snapshot of this edit saved before phase 8e changed the format.
+    let format_3_file = include_str!("fixtures/vertical_interview_format_3.kadr");
+    assert!(format_3_file.contains("\"format_version\": 3"));
+    assert_eq!(
+        &load_project_from_json(format_3_file).unwrap(),
+        session.project()
+    );
+}
+
+#[test]
+fn a_format_5_file_is_upgraded_to_the_same_project() {
+    let mut session =
+        EditSession::new(Project::new(ProjectSettings::vertical_1080x1920())).unwrap();
+    edit_a_vertical_interview_before_phase_8d(&mut session);
+
+    // The snapshot of this edit saved before phase 8d changed the format.
+    let format_5_file = include_str!("fixtures/vertical_interview_format_5.kadr");
+    assert!(format_5_file.contains("\"format_version\": 5"));
+    assert_eq!(
+        &load_project_from_json(format_5_file).unwrap(),
+        session.project()
+    );
+}
+
+#[test]
+fn the_title_slides_in_on_eased_keyframes() {
+    let mut session =
+        EditSession::new(Project::new(ProjectSettings::vertical_1080x1920())).unwrap();
+    edit_a_vertical_interview(&mut session);
+    let title_clip = &session.project().timeline().tracks()[1].clips()[0];
+    let position_x = &title_clip.transform.position_x_in_pixels;
+
+    // Ease out: past the middle of the distance at the middle of the time.
+    let halfway = position_x.value_at(TimeSpan::from_milliseconds(400));
+    assert_eq!(halfway, -150.0);
+    assert_eq!(position_x.value_at(TimeSpan::from_whole_seconds(2)), 0.0);
+    let scale = &title_clip.transform.scale_factor;
+    let scale_at_middle = scale.value_at(TimeSpan::from_milliseconds(500));
+    assert!(
+        scale_at_middle > 0.95 && scale_at_middle < 1.0,
+        "{scale_at_middle}"
+    );
+}
+
+#[test]
+fn a_format_2_file_is_upgraded_to_the_same_project() {
+    let mut session =
+        EditSession::new(Project::new(ProjectSettings::vertical_1080x1920())).unwrap();
+    edit_a_vertical_interview_before_phase_8c(&mut session);
+
+    // The snapshot of this edit saved before phase 8c changed the format.
+    let format_2_file = include_str!("fixtures/vertical_interview_format_2.kadr");
+    assert!(format_2_file.contains("\"format_version\": 2"));
+    assert_eq!(
+        &load_project_from_json(format_2_file).unwrap(),
+        session.project()
+    );
+}
+
+#[test]
+fn a_format_4_file_is_upgraded_to_the_same_project() {
+    let mut session =
+        EditSession::new(Project::new(ProjectSettings::vertical_1080x1920())).unwrap();
+    edit_a_vertical_interview_before_phase_8g(&mut session);
+
+    // The snapshot of this edit saved before phase 8g changed the format.
+    let format_4_file = include_str!("fixtures/vertical_interview_format_4.kadr");
+    assert!(format_4_file.contains("\"format_version\": 4"));
+    assert_eq!(
+        &load_project_from_json(format_4_file).unwrap(),
+        session.project()
+    );
 }
 
 /// A tiny deterministic random number generator, so the test is reproducible

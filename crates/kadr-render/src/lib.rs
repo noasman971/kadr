@@ -7,9 +7,16 @@
 //!
 //! - [`create_renderer`] picks the [`GpuRenderer`] (wgpu) when a GPU works, the
 //!   [`CpuRenderer`] otherwise; both implement [`FrameRenderer`].
-//! - [`TextRasterizer`] draws text clips with the bundled Inter font.
+//! - [`TextRasterizer`] draws text clips with the bundled Inter font, and
+//!   subtitle cues with their outline or box ([`TextRasterizer::rasterize_subtitle`]).
 //! - [`LayerPlacement::of_clip_at`] reads a clip's (possibly animated)
 //!   placement at a given moment.
+//! - [`transition_motion`] and [`text_animation_frame`] move layers during
+//!   transitions and text animations.
+//! - [`ColorLookupTable`] reads `.cube` colour LUTs; a layer applies one after its
+//!   colour adjustments ([`LayerColorLut`]).
+//! - A [`SourceCorrection`] moves, turns and enlarges the source picture inside
+//!   its layer's window (video stabilisation), before the window is placed.
 //! - A single video that already fills the canvas is passed through untouched.
 //!
 //! ## Rules for this crate
@@ -24,17 +31,33 @@
 //! See `docs/rendering.md`.
 
 pub mod color_adjustment;
+pub mod color_lookup_table;
 pub mod cpu_compositor;
 pub mod gpu;
 pub mod layers;
 pub mod region_effects;
 pub mod renderer;
+pub mod subtitles;
 pub mod text;
+pub mod transitions;
 
 pub use color_adjustment::{MAXIMUM_COLOR_ADJUSTMENTS_PER_LAYER, adjust_color};
+pub use color_lookup_table::{
+    ColorLookupTable, CubeFileError, LayerColorLut, LookupTableShape, MAXIMUM_1D_SIZE,
+    MAXIMUM_3D_SIZE, MAXIMUM_COLOR_LUTS_PER_LAYER,
+};
 pub use cpu_compositor::{CpuRenderer, composite_layers_to_rgba};
 pub use gpu::GpuRenderer;
-pub use layers::{CanvasDescription, LayerPlacement, LayerSizing, VisualLayer};
+pub use layers::{
+    CanvasDescription, LayerPlacement, LayerSizing, SourceCorrection, SourceToCanvasMapping,
+    VisualLayer,
+};
 pub use region_effects::{HiddenRegion, hide_regions};
-pub use renderer::{FrameRenderer, RenderError, RendererPreference, create_renderer};
+pub use renderer::{
+    FrameRenderer, RenderError, RendererPreference, create_renderer, is_drawn_as_it_is,
+};
+pub use subtitles::SubtitlePicture;
 pub use text::{BUNDLED_FONT_FAMILY, TextRasterizer};
+pub use transitions::{
+    LayerMotion, TextReveal, TransitionRole, text_animation_frame, transition_motion,
+};

@@ -22,14 +22,15 @@ It is the source of truth for scope, phases and rules.
 - **Phase 1 (data model): done and validated**, tagged `v0.2.0`.
 - **Phase 2 (media and export): done and validated**, tagged `v0.3.0`.
 - **Phase 3 (GPU rendering): done and validated**, tagged `v0.4.0` (PRs #3, #4, #5).
-- **Phase 4 (tracking): in progress.** 4a, the region tracker in `kadr-vision`
-  (MOSSE, PSR, Lucas-Kanade with Median Flow size, NCC recovery, One Euro smoothing),
-  on branch `feature/phase-4a-region-tracker`. Next, 4b: the analysis in
-  `kadr-engine` (forwards and backwards from the selected frame, samples stored in the
-  `TrackedBlur`), `kadr-cli blur … --debug`, speed on a real 1080p video.
-- **Phases 5 and 6 run in parallel** (owner's request, 2026-11-26), each in its own
-  session and worktree: phase 5 the MCP server, phase 6 the desktop app. Versions are
-  still tagged in phase order, after the owner validates each phase.
+- **Phases 4 (face blur by tracking), 5 (MCP server) and 6 (desktop app): done**,
+  tagged `v0.5.0`, `v0.6.0` and `v0.7.0` at the owner's request on 2026-11-27.
+- **Phases 7 (blur and Claude in the app) and 8 (features) are in progress**, each in
+  small PRs whose description starts with "Status for resuming". Phase 9 (Android) is
+  paused by the owner; phase 10 (iOS) needs a Mac.
+- **[docs/status.md](docs/status.md) says where each phase stands, how to resume on
+  another computer, and the prompt to start each session with: read it first.**
+  Versions are tagged in phase order (`v0.8.0` = phase 7, `v0.9.0` = phase 8, …),
+  each after the owner validates it.
 
 ## Decisions taken with the owner
 
@@ -46,15 +47,17 @@ It is the source of truth for scope, phases and rules.
   validation: at the end of a phase, still stop and wait for the owner's OK before
   tagging the version and starting the next phase.
 - **`main` is protected on GitHub** (owner's request, 2026-11-26), administrators
-  included: pull request required (0 approvals), the five CI checks required
+  included: pull request required (0 approvals), the six CI checks required
   ("Formatting", the three "Build, lint, test and docs (…)" jobs, "Test video fixtures
-  can be generated"), conversations resolved, no force push, no deletion. Direct pushes
+  can be generated", and since 2026-11-26 "Desktop front end (types, tests, build)"),
+  conversations resolved, no force push, no deletion. Direct pushes
   to `main` are refused. If a CI job is renamed, update the required checks too
   (`gh api repos/noasman971/kadr/branches/main/protection`), or every PR will wait for
   a check that never runs. Tags can still be pushed.
 - Architecture decisions are recorded in [docs/decisions/](docs/decisions/). While
   phases run in parallel, record numbers are reserved to avoid clashes: phase 4 uses
-  0007–0009, phase 5 0010–0019, phase 6 0020–0029.
+  0007–0009, phase 5 0010–0019, phase 6 0020–0029, phase 7 0030–0039, phase 9
+  0040–0049, phase 8 0050–0059, phase 10 0060–0069, fixes outside a phase 0070–0079.
 
 ## Commands
 
@@ -70,6 +73,15 @@ powershell -ExecutionPolicy Bypass -File scripts/generate-test-fixtures.ps1
 cargo ndk --target arm64-v8a --platform 28 build -p kadr-core -p kadr-vision -p kadr-render -p kadr-engine --no-default-features --lib
 ```
 
+Desktop app, from `apps/desktop/` (Node.js 20.19+):
+
+```powershell
+npm ci
+npm run tauri dev
+npm run check
+npm test
+```
+
 End-of-phase checklist: build without warnings, clippy, fmt, tests, `cargo doc`, docs
 updated, CHANGELOG updated, summary to the owner, **stop and wait for validation**.
 
@@ -80,9 +92,17 @@ dependency; read [docs/data-model.md](docs/data-model.md) before changing it.
 `kadr-media` exposes `MediaBackend` traits implemented with FFmpeg (MediaCodec later)
 and the `VideoFrame` (YUV or RGBA) and colour-space types; `kadr-render` turns layers
 into BT.709 YUV frames on the GPU (`wgpu`) or the CPU (reference); `kadr-vision`
-(classic tracking) will do the face blur. `kadr-engine` is the only API interfaces use. `kadr-tools` defines the tools
-Claude can call; `kadr-mcp` serves them over stdio. `kadr-cli` is for testing. The
-desktop app (Tauri 2) arrives in phase 6. Details: [docs/architecture.md](docs/architecture.md).
+(classic tracking) will do the face blur. `kadr-engine` is the only API interfaces
+use (it re-exports the media backend types). `kadr-tools` defines the tools Claude can
+call (`KadrToolbox::call_tool`, no MCP dependency); `kadr-mcp` serves them over stdio
+with `rmcp`. Read [docs/mcp-server.md](docs/mcp-server.md) before changing a tool.
+`kadr-app-link` is the local pipe through which `kadr-mcp` passes Claude's calls
+to the open desktop app, which runs them on its own project (decision 0030).
+`kadr-speech` recognises speech on the computer with whisper.cpp for automatic
+subtitles (decision 0057). `kadr-cli` is for testing. The desktop app `apps/desktop` (Tauri 2) has a Svelte front
+end and a Rust back end, the crate `kadr-desktop`, which owns the project and answers
+with project views, frames and sound ([docs/desktop-app.md](docs/desktop-app.md)).
+Details: [docs/architecture.md](docs/architecture.md).
 
 ## Conventions (short version — full version in docs/contributing.md)
 
@@ -133,6 +153,27 @@ desktop app (Tauri 2) arrives in phase 6. Details: [docs/architecture.md](docs/a
 - GPU tests: `KADR_GPU_ADAPTER=software` forces WARP / lavapipe, `KADR_REQUIRE_GPU=1`
   turns "no GPU" into a failure. To check GPU vs CPU on a real export, compare both
   files with `ffmpeg -i a.mp4 -i b.mp4 -lavfi psnr -f null -` (47 dB today).
+- GPU-vs-CPU test pictures: the GPU interpolates the half-size colour planes, the CPU
+  reuses each 2 × 2 block, so a sharp edge between two very different colours (red
+  and green, about 130 apart in V) puts 13 % of V values more than 10 apart with no
+  bug at all. Make test edges sharp in brightness (compared at full resolution) and
+  milder in colour, rather than loosening the shared thresholds.
+- On the desktop PC (RTX 4060) and on the laptop (Intel Arc), WARP
+  (`KADR_GPU_ADAPTER=software`) crashes with an access violation (`0xC0000005`) in
+  many parallel runs of `gpu_matches_cpu`: `main`'s 7 tests 5 times in 8 on the
+  laptop, phase 8c's 10 tests every time. `--test-threads=1` passes, the real GPUs
+  never crash, and CI's WARP does not. Treat such a crash there as the machine's,
+  after a single-threaded rerun.
+  Since 2026-11-27 the tests of `gpu_matches_cpu.rs` render one at a time
+  (`wait_for_a_turn_on_the_gpu`): the same crash had reached CI's Linux (lavapipe,
+  `SIGSEGV`), on `main` too, and blocked every pull request. A new test file that
+  renders on the GPU in several tests needs the same turn-taking: on 2026-12-04
+  `effects_export.rs` crashed CI's Linux the same way, and it,
+  `transitions_export.rs` and `subtitles_export.rs` take turns now.
+- Comparing with `main` by building an extracted copy with the same
+  `CARGO_TARGET_DIR` overwrites the branch's artifacts (same package hash), and the
+  branch's older source files then look up to date: cargo runs `main`'s test binary
+  without a word. Touch the crate's sources afterwards, or use another target folder.
 - Inter 4's variable font declares the family **"Inter Variable"**, not "Inter": a
   request for "Inter" silently fell back to Segoe UI until `text.rs` redirected it.
   `TextRasterizer::has_font_family` and a test now guard it. Look at rendered text
@@ -142,6 +183,19 @@ desktop app (Tauri 2) arrives in phase 6. Details: [docs/architecture.md](docs/a
 - Clippy 1.100 wants `as_chunks::<N>()` instead of `chunks_exact(N)` for constant sizes,
   and flags enum variants much larger than the others (box them).
 - MCP over stdio: **never print to stdout** in `kadr-mcp` except protocol messages.
+  The test `kadr-mcp/tests/stdio_binary.rs` runs the real binary and fails otherwise.
+- `rmcp` 3.11: implement `ServerHandler::list_tools` / `call_tool` by hand (tools are
+  defined in `kadr-tools`, not with `#[tool]` macros, see ADR 0010). Return tool
+  failures as `CallToolResult::error`, never as `ErrorData`: clients hide protocol
+  errors from the model. Do not implement `get_tool`: it turns on `rmcp`'s own
+  argument validation, whose errors are less clear than ours.
+- `schemars` keeps the line breaks of wrapped doc comments and puts the struct's doc
+  in the schema: `catalog.rs` removes the root description and joins the lines.
+- Tool parameter structs use `#[serde(deny_unknown_fields)]` so a misspelt argument
+  is reported to Claude instead of silently ignored.
+- Times shown to Claude are rounded to the microsecond; tools snap clip edges given
+  within half a frame of another edge (`time_input::snap_to_nearby_clip_edge`), or a
+  copied `1.999999` would overlap the previous clip by a fraction of a microsecond.
 - `kadr-core` invariants: every command's `apply` must check everything **before** the
   first mutation, and `revert` must restore the project exactly (including the
   `IdAllocator`). The helper `commands::test_support::apply_and_check_revert` checks
@@ -153,6 +207,52 @@ desktop app (Tauri 2) arrives in phase 6. Details: [docs/architecture.md](docs/a
 - Clippy's `allow-unwrap-in-tests` only covers `#[test]` functions: integration test
   files with helper functions carry `#![allow(clippy::unwrap_used, clippy::expect_used)]`
   with a comment explaining why.
+- **CI's FFmpeg is a dated BtbN build** (`FFMPEG_BUILDS_URL` in `ci.yml`): their
+  `latest` dropped 9.0 for 9.1 on 2026-11-30 and every pull request failed at
+  "Install FFmpeg". Use the last build of a month (kept two years; 2026-10-31 goes
+  away around October 2028) and change both variables together.
+  macOS installs Homebrew's FFmpeg, which changes without notice: the build cache
+  is keyed by its version, or a cached `ffmpeg-sys-next` links the old folder
+  (`library 'avutil' not found`).
+- **Phone videos** store lying pictures and a rotation (display matrix). The media
+  backend applies it right after decoding (decision record 0070): every picture,
+  size, crop and blur region above `kadr-media` is upright. Never use
+  `decoder.width()` / `height()` as a picture size without `picture_orientation_of`.
+  Open projects for an interface with `open_project_file`, not `load_project_file`,
+  and open pictures that a project's crops or blurs apply to with
+  `open_video_source_as_described`: an old project that could not be corrected gets
+  its pictures lying, or its blurs would leave the faces they hide. Test with a
+  rotated file: `phone_rotation.rs` (kadr-media, kadr-engine) writes the rotation
+  into an MP4 header.
+- **Disk:** each session's build folder (`C:/Users/noasman/kadr-build/<session>`)
+  grows to 25–35 GB. Seven of them filled the desktop PC's 1 TB disk on 2026-11-27
+  (link errors, then "no space left"). Delete the build folder of a finished
+  session, with the owner's OK.
+- **Parallel sessions:** each worktree has its own `target/`, so every session
+  compiles the whole workspace. Five at once filled 32 GB of memory and made
+  everything 10 to 20 times slower. Run two or three sessions at most, with
+  `CARGO_BUILD_JOBS=4`.
+- **Disk:** each session's build folder grows to 10–30 GB (debug, release, Tauri).
+  On 2026-11-27 five of them filled the desktop PC's disk and builds failed with
+  `link.exe` error 1318. Delete a finished session's build folder, with the owner's
+  OK; never one that a running session uses.
+- **Repository inside OneDrive** (the desktop PC's `Bureau` folder): keep the build
+  output out of it, or OneDrive syncs gigabytes and can lock files mid-build. Each
+  checkout or worktree gets a machine-local `.cargo/config.toml` with
+  `[build] target-dir = "<a folder outside OneDrive>"`, excluded from git through
+  `.git/info/exclude` (shared by every worktree); never commit it.
+- **Tools installed while the Claude app is open:** sessions inherit the app's old
+  `PATH`. Until the app restarts, start build commands with
+  `$env:Path = [Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [Environment]::GetEnvironmentVariable('Path','User'); $env:FFMPEG_DIR = [Environment]::GetEnvironmentVariable('FFMPEG_DIR','User')`.
+- **Tracking:** synthetic scenes are not enough. A real 1080p video
+  (`scripts/generate-tracking-benchmark.ps1`, measured with the `track_video`
+  example and `scripts/compare-tracking-with-truth.py`) showed drifts that every
+  synthetic scenario missed, while the PSR stayed "confident". Measure changes there.
+- Tracking, drift: a high PSR only means the filter found what it learnt. With
+  MOSSE's usual learning rate (0.125) the region slid off a real video's object by
+  2–4 px/s while every frame stayed "confident". The filter now learns at 0.02 and
+  every confident frame is anchored to the selection's appearance (decision 0008):
+  re-measure on the benchmark before touching either.
 - Tracking, size: MOSSE tried at several scales drifts (it learns the slightly wrong
   size every frame), and DSST on grey levels cannot see a zoom at all. The size comes
   from the optical flow points (Median Flow): see decision 0007 before changing it.
@@ -162,16 +262,251 @@ desktop app (Tauri 2) arrives in phase 6. Details: [docs/architecture.md](docs/a
 - Halving an image by averaging 2 × 2 blocks aliases badly; the pyramid blurs with
   weights 1, 3, 3, 1 first.
 - `rustfft`'s inverse transform is not normalised (results are N times larger).
+- Tracked blur corrections: `TrackedBlur::region_at` at a sample's exact time takes
+  the less sure of that sample and the next one. Code that needs a frame's own
+  confidence (the correction merge) reads the sample itself.
+- A tracked blur holds its first or last sample's region on frames its clip shows
+  past them (a transition set later beside the clip): those were never analysed.
+  Show users and Claude `kadr_engine::tracked_blur_ranges_to_check` (lists them as
+  lost), never `TrackedBlur::unsure_ranges` alone, and never treat `region_at`
+  outside the samples as an answer (the correction merge does not). Draw and hide
+  a frame with `TrackedBlur::region_shown_at` / `hidden_area_at` and the video's
+  frame rate: lost outside the samples' frames, as the render does.
+- Tool answers end with a "Meanwhile, in the background" text block when an analysis
+  finished; tests that parse a tool's JSON details must not expect it (it is left out
+  of `get_blur_status` answers).
 - `cargo doc` runs with `-D warnings` in CI: public docs must not link to private
   modules (`[crate::optical_flow]`); name the file in backticks instead.
 - Long Python patch scripts in a Bash heredoc can fail with "unexpected EOF": write
-  the script to the scratchpad and run it from there.
+  the script to the scratchpad and run it from there. A heredoc also loses a
+  backslash at the end of a line, which breaks Rust's `\` string continuations,
+  and the Bash tool turns `\\` into `\` anywhere in a command, quoted heredocs
+  included (a Python `b"\\xff"` became a raw byte, and a patch script with escapes
+  silently did nothing): write such text and scripts with the Write or Edit tool.
+- Since the desktop crate joined the workspace, its procedural macros enable more of
+  `syn`, and a debug `bindgen` overflowed the 1 MB stack of Windows build scripts
+  (`ffmpeg-sys-next`, `STATUS_STACK_OVERFLOW`). Build scripts are now compiled with
+  `opt-level = 3` (`[profile.*.build-override]` in `Cargo.toml`): keep it.
+- Tauri: synchronous commands run on the main thread and freeze the window; every
+  command is `async`, and heavy work goes to `spawn_blocking` or a worker thread.
+  Large data (frames, sound) is answered as `tauri::ipc::Response` bytes, never JSON.
+- Tauri's file drop (`dragDropEnabled`, needed to get dropped file paths) disables
+  HTML5 drag and drop inside the page on Windows: in-app drags (library → timeline,
+  clips) use pointer events.
+- `@lucide/svelte` (thousands of files) stalled `npm install` on a slow network; the
+  few icons used are copied into `apps/desktop/src/lib/ui/icons.ts`.
+- In Git Bash, `tasklist` can hang: use PowerShell's `Get-Process` to see running
+  `cargo`/`rustc`. Several sessions building at once slow every build down a lot.
+- `gh` sometimes fails with `Post "https://api.github.com/graphql": EOF`: retry; check
+  with `gh pr view` whether the action went through before repeating it.
+- Merging `origin/main` can put a CHANGELOG entry under the wrong version once a
+  phase is tagged: check where each entry lands after a merge.
+- Desktop app, interface size: the setting scales `body` with CSS `zoom`. Pointer
+  positions and `getBoundingClientRect()` are then zoomed, element sizes and
+  `scrollLeft` are not: turn pointer positions into timeline pixels with
+  `pointerOffsetX` (`src/lib/ui/pointer.ts`), or seeks land 1.5 times too far at 150 %.
+- CSS `repeat(0, …)` is invalid and drops the whole `grid-template-rows`: build the
+  track list in code (an empty timeline had a 70 px ruler).
+- Checking the running app from a script (DevTools port, faking the file dialog and
+  file drops): see docs/desktop-app.md, "Driving the running app from a script".
+  When another session's app is running, start yours on other ports **and** with
+  its own `WEBVIEW2_USER_DATA_FOLDER`, or WebView2 fails with `0x8007139F`.
+- In scripts, `.picture` also matches the library's thumbnails: aim at the preview
+  through `svg.surface` (the blur overlay) or `section.preview`.
+- Claude's link to the app: tests must never reach a real Kadr open on the
+  computer. `KadrMcpServer::new` is file mode only; the relay test and the stdio test
+  use their own pipe (`KADR_APP_LINK_ADDRESS`), and link tests a `LinkEndpoint` whose
+  key file is in a temporary folder, never `link_endpoint()` (the user's real key).
+  Git Bash rewrites environment values like `\\.\pipe\…`: set that variable from
+  PowerShell.
+- The link is authenticated (decision 0071, link `PROTOCOL_VERSION` 2): `kadr-mcp`
+  sends nothing until the app answers its challenge with the key in
+  `%LOCALAPPDATA%\org.kadr.desktop\claude-link.key`. A `kadr-mcp` of another version
+  than the app (an old build in Claude Desktop's configuration) runs every call on
+  the file, with only an "update both" note: rebuild both together. Any change to
+  the link's messages bumps `PROTOCOL_VERSION`.
+- `cargo test -p kadr-app-link` silently skips `tests/round_trip.rs`, which needs the
+  `server` feature: add `--all-features` (the workspace run gets it via `kadr-desktop`).
+- A background analysis (Claude's blur, and any new one: stabilisation,
+  transcription) records what it analysed when it starts and checks it when it
+  lands: the project's opening (`EditableProject::opening_identity`, never the file
+  path, which a rename changes) and what the clip shows (`kadr_engine::ClipFootage`,
+  which a cut changes). Otherwise the result lands on a clip cut meanwhile or a
+  reopened project. `ClipFootage::change_since` reports only what the analysis
+  does not cover: handles that got shorter (a transition removed) are no change.
+  A stabilisation also accepts `TransitionsChanged` (its path is by source time);
+  a blur refuses it, or unanalysed handle frames would show the face.
+- The app's own background analyses (blur, stabilisation, the automatic
+  subtitles' transcription) each have a slot in `AppState`: a new one must be
+  stopped in `AppState::stop_analyses_of_open_project` (closing or replacing the
+  project, by the user or by Claude), and its front-end store must forget its clip
+  on `editor.onProjectLeft` and number its analyses to ignore what a stopped one
+  still sends. Stabilisation had neither, and showed the old project's progress on
+  the new project's clip of the same id. A dialog listening to `onProjectLeft`
+  stops listening when it closes (the function it returns). Replace or close the
+  project first, then call the stop: a start that takes the project in between
+  would otherwise see the old opening and run on.
+- Desktop edits, undo and redo carry the view's `openingIdentity`, refused
+  (`projectChanged`) when Claude opened another project meanwhile; a new edit-like
+  command must carry it too. Claude's changes after the user switched project are
+  refused once (`claude_link/project_switch.rs`), since its clip ids are the old
+  project's.
+- `open_project` only reads files but changes which project is open: hosts must not
+  run it on a read-only snapshot (`KadrToolbox::only_reads_the_open_project`).
+  Computer use may be refused; the script route needs no permission.
+- Svelte components that close while a field is focused: WebView2 fires `blur` (and
+  `change`, for an open colour picker) on the field **while it is being removed**, and
+  by then the component's props may already be `undefined` or another item's. Handlers
+  that commit on blur or change must not read props: `ClipInspector` keeps the clip's
+  id and the project's `openingIdentity` from its creation (`untrack`), reads the
+  clip's settings with `editor.clipOfOpening` and passes the opening to `editor.edit`
+  (Claude may have opened another project, where the same id is another clip);
+  `NumberField` compares the typed text with the value it had on focus, not with
+  `value`. Every inspector section must do the same (the Blur and Subtitle sections
+  did not, and lost values; the Transitions and Stabilise sections sent them to the
+  other project's clip). Reproduce such bugs by dispatching the event from a
+  patched `Element.prototype.remove` in the page (DevTools port).
+- A focused field's `blur` comes after the `pointerdown` of the click that moves the
+  focus, and the ruler and keyframe lanes seek on `pointerdown`: a value committed on
+  blur uses the moment the field took the focus (`FocusedFieldMoment`), not the
+  playhead.
+- Svelte `{#each}` keys must be unique in every case: a duplicate throws
+  `each_key_duplicate`, in production too, and the update is lost (two blurs unsure
+  from the same tick did). Key by owner and index, not by a time.
+- Editable number text must read back as the same number: `Intl` grouping turns 1200
+  into "1,200" in English, which parses as 1.2. Use `formatEditableNumber` /
+  `parseEditableNumber` (`src/lib/ui/numberText.ts`) for anything typed back.
+- Colour LUTs on the GPU are `Rgba32Float` 3D textures, which are **not filterable**
+  without the `FLOAT32_FILTERABLE` feature (WARP lacks it): the shader reads them with
+  `textureLoad` and interpolates by hand, in the same order as the CPU. Keep it so,
+  or the GPU and CPU colours drift apart.
+- Every shortcut that copies pictures (the pass-through of a lone canvas-sized
+  video, the CPU's opaque-row copy) asks `VisualLayer::changes_colors`. A new colour
+  effect must be added there, or a single video at the canvas size is exported
+  without it (the LUT was, until the check covered it).
+- A LUT file that cannot be read is skipped with an export warning, never an error;
+  rules in `validation.rs` check only the path's form, never the disk. Claude's tools
+  re-check stored LUT paths against the allowed folders, but let a missing one pass.
+- Cutting ranges out of a clip (silences, and later filler words or bad takes):
+  `RemoveClipParts`, one command and one undo step, never a loop of `SplitClip` /
+  `RemoveClip` / `MoveClip` (decision 0051). It only closes up the clip's own track.
+- Transitions (phase 8a, decision 0050) live on clip **edges** (`entry_transition`,
+  `exit_transition`), never as separate objects: no command has to update them when
+  clips move. The clip touching the edge is drawn underneath by
+  `kadr-engine/src/export/clip_layers.rs`; its source continues past its cut. Keep
+  that file the only place deciding which clips a track shows. Code placing or
+  analysing a clip's picture (blur overlay, tracking) asks it too
+  (`PlannedClipLayer::placement`, `timeline_range_showing`), not the clip's keyframes
+  or own range alone.
+  A cut has **one** transition, the entry of the clip after it (decision 0058):
+  resolve an edge with `cuts::edge_holding_transition` and change many cuts with
+  `SetTransitionsAtCuts` / `RemoveTransitions` (one undo step), never a loop of
+  `SetClipTransition` or an exit set at a cut.
+- File format changes: bump `CURRENT_FORMAT_VERSION`, add a `Migration`, keep the
+  previous snapshot as a fixture in `crates/kadr-core/tests/fixtures/` (format 1:
+  `vertical_interview_format_1.kadr`) with a test that it still opens. A new enum
+  variant (effect kind…) needs a version bump too, even with a no-op migration: an
+  older Kadr must say "newer version" rather than "damaged file".
+- Desktop edit requests must never carry settings the user did not change: the view
+  the front end draws can be behind the back end (an earlier change not answered
+  yet, or Claude's change). Crop, colour, text and blur requests take `changes`
+  with optional fields, applied to the project as it is then. `editor.edit`, `undo` and
+  `redo` go one at a time, in order (`inOrder`): Tauri runs commands on a thread
+  pool, so two requests sent together can be applied in either order. To reproduce
+  such races, wrap `window.fetch` in the page and hold back `apply_edit` requests or
+  answers (DevTools port).
+- **Stabilisation** (decision 0053): a stabilised clip's frame is decoded at its
+  camera path sample's time (`Stabilization::frame_time_for`), never at the time the
+  timeline maps to, or a variable-frame-rate video shows a frame of shake. Code that
+  draws or locates a stabilised clip's picture (the composer, `clip_geometry`) goes
+  through `applied_stabilization_of` and `stabilization_correction_at`.
+- A `SourceCorrection` makes `maps_pixels_one_to_one` false: shortcuts that copy
+  pictures must keep asking it (like `VisualLayer::changes_colors` for colours).
+- Never simplify or interpolate a camera path: the small motions a tolerance would
+  drop are the shake itself.
+- A stabilisation's `zoom_factor` is derived from its path and smoothing: change the
+  smoothing with `stabilization_with_smoothing` (or build the effect with
+  `CameraPathReport::stabilization_with`), never by setting the field alone.
+- Stabilisation accuracy: measure changes to `camera_motion.rs` on the benchmark
+  (`docs/stabilization.md`, "Benchmark"), not only on synthetic scenes. Its roll
+  came from the points agreeing within a pixel (a half-pixel last fit fixed it), and
+  a Gaussian high-pass counted the slow pan's curve as 0.42 px of shake (the script
+  fits a local quadratic now). In Windows PowerShell 5, `>` writes UTF-16: the
+  comparison script reads both, other Python scripts need `encoding="utf-16"`.
+- **Proxies** (decision 0055): only the preview's frame composer and the thumbnail
+  maker read them (`ReadyProxies`); never give proxies to the export, Claude's
+  pictures or the blur analysis. Blur regions stay in the original's pixels and are
+  scaled to the proxy where it is drawn. Nothing about proxies goes in `.kadr` files.
+  Proxies are opaque: a video that may be transparent
+  (`VideoStreamDetails::has_transparency`) gets none. swscale turns RGB into YUV
+  with BT.601 whatever the tag says: RGB pictures go through
+  `YuvPicture::from_rgba` (BT.709, as the export does).
+- FFmpeg's frame-threaded decoders hold back the first frame after a jump until one
+  frame per thread (up to 16) has been decoded: a 1080p proxy with a keyframe every
+  10 frames still took ~50 ms per jump. Proxies are written in 4 slices and read with
+  slice threads (`open_video_proxy`); keep frame threads for originals (throughput).
+- The preview composes a large canvas at a half (or quarter) of its size when that
+  still covers the requested size (`preview::composition_size_for`). Preview tests
+  that compare pixels with an export ask for at least half the canvas, or expect it.
+- Python on Windows writes CRLF line endings in text mode, and Git Bash's `grep` and
+  `cat -A` do not show them: patch scripts must open files with `newline=''` and
+  write with `newline` set to a line feed, or the next exact-text replacement
+  silently fails to match.
+- Running the app while another session runs its own: port 1420 is then taken, and
+  a `tauri dev` whose Vite fails still starts its window on the **other** session's
+  front end. Use other ports and a separate WebView2 folder: a `--config` file
+  setting `build.devUrl` to `http://localhost:1430` and `build.beforeDevCommand` to
+  `npx vite --port 1430 --strictPort`, with `WEBVIEW2_USER_DATA_FOLDER` set and
+  another `--remote-debugging-port`. A running `kadr.exe` cannot be deleted but can
+  be renamed, which unblocks a rebuild.
+- Subtitle tracks (phase 8g, decision 0056) sit in the **same stack** as video
+  tracks: code that picks the tracks to draw or to show with the videos must take
+  `kind != Audio`, not `kind == Video` (the frame composer and the app's
+  `tracks_in_display_order` do). Cues carry no style: read it from their track.
+  Read [docs/subtitles.md](docs/subtitles.md) before changing subtitles.
+- Subtitles follow the timeline, but `RemoveClipParts` (and Claude's `remove_clip`
+  with `close_gap`) removes the same moments from the subtitle tracks. A new command
+  that removes time from the edit must do the same (`RemoveTimeFromSubtitleTracks`).
+- Python patch scripts on Windows: `open(path, "w")` writes `\r\n`, and the
+  repository stores LF (`.gitattributes`). Open files with `newline=""` to keep their
+  line endings, or every touched file shows as rewritten.
+- `serde`'s `flatten` does not work with `deny_unknown_fields`: tool parameters that
+  share a group of settings take them as a nested object (`"style": { … }`).
+- **CMake** builds whisper.cpp (`whisper-rs-sys`). On the owner's computers it is
+  Visual Studio's own CMake, named by the **user variable `CMAKE`** (not on the
+  `PATH`). Sessions opened before it was set need
+  `$env:CMAKE = [Environment]::GetEnvironmentVariable('CMAKE','User')` too. A
+  `.cargo/config.toml` `[env]` value must use forward slashes or doubled
+  backslashes (TOML escapes).
+- `whisper-rs` 0.16: `set_abort_callback_safe` calls the closure as the generic type
+  it was given but stores it boxed as `Box<dyn FnMut>`: always pass a
+  `Box<dyn FnMut() -> bool>`, or the stop request reads garbage. Its progress and
+  abort callbacks must be `'static`: `recognition.rs` runs whisper on a scoped
+  thread and talks to it through atomics.
+- Speech recognition tests need a model: `KADR_SPEECH_TEST_MODEL`, or
+  `ggml-tiny-q5_1.bin` in the model folder (`%LOCALAPPDATA%\Kadr\speech-models`).
+  They skip without one; CI sets `KADR_REQUIRE_SPEECH_MODEL=1` so they fail there
+  instead. Never download a model without asking the owner (name, source, size).
+- whisper.cpp is built with `-march=native` unless `GGML_NATIVE=OFF`: a build made
+  on one processor can crash another with SIGILL ("AMX is not ready to be used!"
+  just before). CI sets `GGML_NATIVE: "OFF"` and puts `GGML*` in rust-cache's key,
+  because cargo does not rebuild `whisper-rs-sys` when a `GGML_*` variable changes
+  (delete its build folder, or change the key). A Kadr built for other computers
+  needs `GGML_NATIVE=OFF` too.
+- Windows CI runners' temporary folder has a short name (`C:\Users\RUNNER~1\…`),
+  which project sessions store in its long form. Tests that compare a path with
+  the open project's take it from the session (`file_mode_project_file`), not from
+  `tempdir()`.
+- CI checksums: Windows' Git Bash has `sha256sum` but no `shasum`, and macOS 26's
+  BSD `sha256sum` refuses `--check`. `ci.yml` runs `sha256sum FILE` (or
+  `shasum -a 256 FILE`) and compares the hash itself.
 - **FFmpeg is a default feature of `kadr-engine`** (decision 0040): Android builds use
   `--no-default-features`. Anything in `kadr-engine/src` that names `FfmpegBackend`
   must be `#[cfg(feature = "ffmpeg")]`, or the Android CI job fails. Engine tests
   always have FFmpeg (dev-dependency), so test files need nothing special.
-- Android toolchain: SDK in `%LOCALAPPDATA%\Android\Sdk`, NDK r30 in its
-  `ndk\30.0.16248370` folder; Git Bash sessions need `ANDROID_NDK_HOME` exported.
+- Android toolchain: SDK in `%LOCALAPPDATA%\Android\Sdk`, with NDK r30
+  (`ndk\30.0.16248370`) on the laptop and 27.1 (`ndk\27.1.12297006`, from Android
+  Studio) on the desktop PC; Git Bash sessions need `ANDROID_NDK_HOME` exported.
   Since command-line tools 23, `sdkmanager` is a deprecated wrapper whose installs fail
   ("Failed to connect to remote repository"): use
   `cmdline-tools\latest\bin\android.exe sdk install ndk/<version>`. PowerShell's
