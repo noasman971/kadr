@@ -318,9 +318,11 @@ that happens when the transition at the cut after the clip is added or made long
 to one (`set_clip_speed`: a handle covers more of the file at a higher speed), when
 a clip starting with a transition comes right after it, or one ending with a
 transition right before it (`move_clip`, `remove_clip` with `close_gap`), or when
-the clip after it, shorter than its two transitions, which are then drawn shortened
-in proportion, changes so that the one at this cut is drawn longer (its other
-transition removed or shortened, or it made longer). Those frames were not
+a clip right before or after it, shorter than its two transitions, which are then
+drawn shortened in proportion, changes so that its transition at the clip's cut is
+drawn longer (its other transition removed or shortened, it made longer, or it cut
+into pieces by `split_clip` or `remove_silences`, the piece touching the clip
+losing its other transition: `Clip::split_at`). Those frames were not
 analysed, and `blur_region`'s description lists these changes for Claude to avoid
 while the analysis runs. A change that shows no more of the clip keeps the result:
 a transition at its edges removed or shortened, the clip moved away from one, or

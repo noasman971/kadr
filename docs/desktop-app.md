@@ -556,11 +556,12 @@ sequenceDiagram
   trimmed meanwhile, or showing more of its video than was analysed, its handles
   under its neighbours' transitions included (the transition at the cut after it,
   held by the next clip's start, added or made longer, the clip sped up next to
-  one, a clip with a transition brought next to it, or the next clip, shorter than
-  its two transitions, drawing the one at this cut longer; in the app or by
-  Claude), gets nothing (`trackingClipChanged`): a blur on its first piece only
-  would leave the face visible in the others, and the frames newly shown were not
-  analysed. A change that shows no more of the clip keeps the result, as the
+  one, a clip with a transition brought next to it, or a neighbour shorter than
+  its two transitions drawing the one at the clip's cut longer, its other
+  transition removed or shortened, the neighbour made longer or cut into pieces; in
+  the app or by Claude), gets nothing (`trackingClipChanged`): a blur on its first
+  piece only would leave the face visible in the others, and the frames newly shown
+  were not analysed. A change that shows no more of the clip keeps the result, as the
   analysis covers what shows: a transition at its edges removed or shortened, or
   the one at the clip's own start, its entry, added or changed, which shows the
   clip before it (`edge_holding_transition`).
