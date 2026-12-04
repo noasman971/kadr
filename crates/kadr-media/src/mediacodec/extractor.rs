@@ -144,10 +144,20 @@ impl MediaExtractor {
     }
 
     /// The presentation time of the current sample, or `None` at the end.
+    ///
+    /// The time may be negative: an MP4 edit list moves the first samples before
+    /// zero (the AAC encoder's delay, B-frames). The end is told by the track
+    /// index, not by the time being negative, or such a file's sound would end
+    /// before its first sample.
     pub(crate) fn sample_time_in_microseconds(&self) -> Option<i64> {
-        // SAFETY: the extractor is valid; −1 means "no more samples".
-        let time = unsafe { ffi::AMediaExtractor_getSampleTime(self.extractor.as_ptr()) };
-        (time >= 0).then_some(time)
+        // SAFETY: the extractor is valid; a negative index means "no more samples".
+        let track_index =
+            unsafe { ffi::AMediaExtractor_getSampleTrackIndex(self.extractor.as_ptr()) };
+        if track_index < 0 {
+            return None;
+        }
+        // SAFETY: the extractor is valid and has a current sample.
+        Some(unsafe { ffi::AMediaExtractor_getSampleTime(self.extractor.as_ptr()) })
     }
 
     /// Copies the current sample into `buffer`. `Ok(None)` at the end of the file.

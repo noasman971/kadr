@@ -37,14 +37,22 @@ const KEY_SLICE_HEIGHT: &str = "slice-height";
 const KEY_CROP: &str = "crop";
 /// Format entry: the exact layout, as a `MediaImage2` structure.
 const KEY_IMAGE_DATA: &str = "image-data";
+/// Format entry (Codec 2, Android 10 and later): the layout of byte buffers when
+/// `color-format` is flexible and no `image-data` describes it.
+const KEY_BYTE_BUFFER_COLOR_FORMAT: &str = "android._color-format";
 /// Format entry: `MediaFormat.COLOR_STANDARD_*`.
 pub(crate) const KEY_COLOR_STANDARD: &str = "color-standard";
 /// Format entry: `MediaFormat.COLOR_RANGE_*`.
 pub(crate) const KEY_COLOR_RANGE: &str = "color-range";
 /// Format entry: `MediaFormat.COLOR_TRANSFER_*`.
 pub(crate) const KEY_COLOR_TRANSFER: &str = "color-transfer";
+/// Format entry: the clockwise turn that shows a video track's pictures upright.
+pub(crate) const KEY_ROTATION: &str = "rotation-degrees";
 /// Format entry: duration of the track, in microseconds.
 pub(crate) const KEY_DURATION: &str = "durationUs";
+/// Format entry: samples the decoder skips at the start (an AAC encoder's priming,
+/// read from the MP4 edit list).
+pub(crate) const KEY_ENCODER_DELAY: &str = "encoder-delay";
 /// Format entry: frames per second (a whole number in files, any number for encoders).
 pub(crate) const KEY_FRAME_RATE: &str = "frame-rate";
 /// Format entry: samples per second.
@@ -134,6 +142,7 @@ pub(crate) fn picture_layout_of(
         width: positive_size_entry(format, KEY_WIDTH).unwrap_or(0),
         height: positive_size_entry(format, KEY_HEIGHT).unwrap_or(0),
         color_format: format.i32(KEY_COLOR_FORMAT).unwrap_or(0),
+        byte_buffer_color_format: format.i32(KEY_BYTE_BUFFER_COLOR_FORMAT),
         stride: positive_size_entry(format, KEY_STRIDE),
         slice_height: positive_size_entry(format, KEY_SLICE_HEIGHT),
     };
@@ -194,8 +203,10 @@ pub(crate) fn feed_decoder(
     let sample = extractor.read_sample(input_buffer.buffer_mut())?;
     match sample {
         Some(sample) => {
-            let presentation_time =
-                u64::try_from(sample.presentation_time_in_microseconds).unwrap_or(0);
+            // The NDK takes the time unsigned but MediaCodec keeps it signed: a
+            // negative time (the samples an edit list moves before zero) goes
+            // through as its two's complement and comes back out negative.
+            let presentation_time = sample.presentation_time_in_microseconds.cast_unsigned();
             decoder
                 .queue_input_buffer(input_buffer, 0, sample.size_in_bytes, presentation_time, 0)
                 .map_err(|error| codec_failure("giving a sample to the decoder", error))?;

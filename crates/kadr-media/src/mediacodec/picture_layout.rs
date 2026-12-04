@@ -14,7 +14,10 @@
 //!    between two rows. This is what `MediaCodec.getOutputImage` relies on in Java,
 //!    and it covers every layout;
 //! 2. otherwise, the `color-format`, `stride` and `slice-height` entries, for the
-//!    planar and semi-planar layouts and their vendor variants.
+//!    planar and semi-planar layouts and their vendor variants. A codec asked for
+//!    "flexible" YUV that gives no `image-data` (Android 10 and later's Codec 2
+//!    encoders, for their input) names the layout of its byte buffers in the
+//!    `android._color-format` entry: planar on the emulator's encoders.
 //!
 //! Nothing here calls Android: the layouts are plain numbers, so they are tested
 //! on the development machine.
@@ -172,6 +175,9 @@ pub(crate) struct PictureFormatEntries {
     pub(crate) height: usize,
     /// `color-format`.
     pub(crate) color_format: i32,
+    /// `android._color-format`, when present: the layout Codec 2 gives byte
+    /// buffers when `color-format` is flexible.
+    pub(crate) byte_buffer_color_format: Option<i32>,
     /// `stride`, when present and positive.
     pub(crate) stride: Option<usize>,
     /// `slice-height`, when present and positive.
@@ -252,9 +258,16 @@ impl PictureBufferLayout {
             width,
             height,
             color_format,
+            byte_buffer_color_format,
             stride,
             slice_height,
         } = entries;
+        let color_format = match byte_buffer_color_format {
+            Some(byte_buffer_color_format) if color_format == COLOR_FORMAT_YUV420_FLEXIBLE => {
+                byte_buffer_color_format
+            }
+            _ => color_format,
+        };
         let is_qcom_32m = color_format == COLOR_FORMAT_QCOM_YUV420_SEMI_PLANAR_32M;
         let default_stride = if is_qcom_32m {
             width.next_multiple_of(QCOM_32M_ROW_ALIGNMENT)
@@ -564,6 +577,7 @@ mod tests {
             width,
             height,
             color_format,
+            byte_buffer_color_format: None,
             stride: None,
             slice_height: None,
         }
@@ -760,6 +774,41 @@ mod tests {
             PictureBufferLayout::from_format(entries(4, 2, COLOR_FORMAT_YUV420_FLEXIBLE), None),
             Err(PictureLayoutError::UnsupportedColorFormat { .. })
         ));
+    }
+
+    #[test]
+    fn flexible_format_is_read_as_the_byte_buffer_layout_codec_2_names() {
+        // What the emulator's H.264 encoders announce for their input.
+        let layout = PictureBufferLayout::from_format(
+            PictureFormatEntries {
+                byte_buffer_color_format: Some(COLOR_FORMAT_YUV420_PLANAR),
+                stride: Some(320),
+                slice_height: Some(240),
+                ..entries(320, 240, COLOR_FORMAT_YUV420_FLEXIBLE)
+            },
+            None,
+        )
+        .unwrap();
+
+        assert_eq!(
+            layout,
+            PictureBufferLayout::from_color_format(entries(320, 240, COLOR_FORMAT_YUV420_PLANAR))
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn the_byte_buffer_layout_only_replaces_a_flexible_format() {
+        let layout = PictureBufferLayout::from_format(
+            PictureFormatEntries {
+                byte_buffer_color_format: Some(COLOR_FORMAT_YUV420_PLANAR),
+                ..entries(4, 2, COLOR_FORMAT_YUV420_SEMI_PLANAR)
+            },
+            None,
+        )
+        .unwrap();
+
+        assert_eq!(layout.planes[1].pixel_step_in_bytes, 2);
     }
 
     #[test]
