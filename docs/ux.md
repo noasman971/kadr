@@ -372,10 +372,11 @@ shakes, without choosing anything technical.
    nothing, even a plain trim, which cannot be told from a cut (*"…so nothing was
    added: the pieces cut from it would stay shaky, and a trim cannot be told from a
    cut. Stabilise the clip again, and each piece cut from it."*). A transition
-   changed beside it still lets the result through, but one showing the clip more
-   than a second past what was analysed leaves that part not steadied: the section
-   says so, and **Analyse again** steadies it. Going home or opening another
-   project stops the analysis.
+   changed beside it still lets the result through, but one showing the clip past
+   what was analysed (what it showed then, under its neighbours' transitions too,
+   and a second more on each side) leaves that part not steadied: the section says
+   so, and **Analyse again** steadies it. Going home or opening another project
+   stops the analysis.
 3. When it ends, the clip is steadied in the preview at once, as one undo step, and a
    notification says *"Clip stabilised · enlarged by 6 %"* with **Undo**, which
    undoes the stabilisation only: it disappears once another step comes on top or
