@@ -3,15 +3,26 @@
 // For each of two preview sizes (the preview area in device pixels, then half of
 // it): playback of a fixed number of frames at the clip's frame rate, then
 // scrubbing to scattered times. Every frame records the engine's time (from the
-// answer), the invoke's round trip, the bytes, the WebGL upload and draw, and
-// when it was drawn; the summaries give the median, the 95th percentile, the
-// maximum, the frame rate reached and the frames dropped.
+// answer), the invoke's round trip and its two legs, the bytes, the WebGL upload
+// and draw until the GPU has done it, and when it was drawn; the summaries give
+// the median, the 95th percentile, the maximum, the frame rate reached, the
+// frames dropped, and the verdict of each pass criterion (`passCriteria.ts`).
 
 import { TICKS_PER_SECOND, frameIndexAt, ticksOfFrame } from "$desktop/time/ticks";
 
-import type { OpenedVideo } from "../api/mobileBackend";
+import type { FrameTransport, OpenedVideo } from "../api/mobileBackend";
 import { decodeTimedPreviewFrame } from "../api/timedPreviewFrame";
-import { playFrames, type PixelSize, type PlaybackRecord, type PlayerDependencies, type ShownFrame } from "../playback/framePlayer";
+import {
+  frameTripOf,
+  playFrames,
+  tauriCostOf,
+  type FrameTrip,
+  type PixelSize,
+  type PlaybackRecord,
+  type PlayerDependencies,
+  type ShownFrame,
+} from "../playback/framePlayer";
+import { describeVerdict, verdictsAtSize, type SizeVerdict } from "./passCriteria";
 import { distributionOf, rounded, roundedDistribution, type Distribution } from "./statistics";
 
 /** What a script (or the Measure button) asks for; every field is optional. */
@@ -24,6 +35,8 @@ export interface MeasurementRequest {
   scrubJumps?: number;
   /** Requests waiting at the back end during playback. */
   framesAhead?: number;
+  /** How frames travel (`DEFAULT_FRAME_TRANSPORT`, the frame protocol, if left out). */
+  transport?: FrameTransport;
   /** The report's file name, without `.json`. */
   reportName?: string;
   /** Words saying where the measurement ran ("emulator x86_64", "Pixel 9"). */
@@ -33,8 +46,12 @@ export interface MeasurementRequest {
 export const DEFAULT_PLAYBACK_FRAMES = 150;
 export const DEFAULT_SCRUB_JUMPS = 30;
 export const DEFAULT_FRAMES_AHEAD = 2;
-/** Version of the report's layout; change it when fields change meaning. */
-export const REPORT_FORMAT_VERSION = 1;
+/**
+ * Version of the report's layout; change it when fields change meaning. 2: the
+ * draw time waits for the GPU, scrubbing latency runs to the frame displayed,
+ * the trip's two legs, the cost Tauri adds, the verdicts and the startup times.
+ */
+export const REPORT_FORMAT_VERSION = 2;
 
 /** The request a script wrote, checked. */
 export function parseMeasurementRequest(text: string): MeasurementRequest {
@@ -65,6 +82,13 @@ export function parseMeasurementRequest(text: string): MeasurementRequest {
   readText("video");
   readText("reportName");
   readText("label");
+  const transport = fields.transport;
+  if (transport !== undefined) {
+    if (transport !== "invoke" && transport !== "protocol") {
+      throw new Error('transport must be "invoke" or "protocol"');
+    }
+    request.transport = transport;
+  }
   readCount("playbackFrames", 10_000);
   readCount("scrubJumps", 1_000);
   readCount("framesAhead", 8);
@@ -115,18 +139,20 @@ export function scatteredFrameIndices(count: number, frameCount: number): number
 }
 
 /** One jump while scrubbing. Times in milliseconds. */
-export interface ScrubJump {
+export interface ScrubJump extends FrameTrip {
   frameIndex: number;
-  /** From asking for the frame to the animation frame it was drawn in. */
+  /**
+   * From asking for the frame to its display: the screen refresh after the
+   * animation frame it was drawn in, or the GPU finishing it if that is later.
+   */
   latencyMilliseconds: number;
-  roundTripMilliseconds: number;
-  waitingMilliseconds: number;
-  renderingMilliseconds: number;
-  encodingMilliseconds: number;
-  transferMilliseconds: number;
-  bytes: number;
   decodeMilliseconds: number;
-  drawMilliseconds: number;
+  /** The WebGL calls queuing the upload and the draw. */
+  drawCallMilliseconds: number;
+  /** From the draw call to the GPU having drawn the frame (`NaN`: unknown). */
+  uploadAndDrawMilliseconds: number;
+  /** See `tauriCostOf` (`NaN` when the GPU's time is unknown). */
+  tauriCostMilliseconds: number;
   failure?: string;
 }
 
@@ -139,6 +165,11 @@ export interface PlaybackSummary {
   /** Skipped plus late: the slots that did not get their own frame in time. */
   droppedFrames: number;
   failedFrames: number;
+  /** Shown in their slot, the GPU done before the slot ended. */
+  onTimeFrames: number;
+  /** Frames whose GPU time is unknown (their lateness was judged by the animation frame alone). */
+  gpuTimeUnknownFrames: number;
+  slotMilliseconds: number;
   targetFramesPerSecond: number;
   /** Frames shown per second between the first and the last one. */
   achievedFramesPerSecond: number;
@@ -150,9 +181,13 @@ export interface PlaybackSummary {
   engineEncodingMilliseconds: Distribution | null;
   roundTripMilliseconds: Distribution | null;
   transferMilliseconds: Distribution | null;
+  requestLegMilliseconds: Distribution | null;
+  answerLegMilliseconds: Distribution | null;
   bytes: Distribution | null;
   decodeMilliseconds: Distribution | null;
-  drawMilliseconds: Distribution | null;
+  drawCallMilliseconds: Distribution | null;
+  uploadAndDrawMilliseconds: Distribution | null;
+  tauriCostMilliseconds: Distribution | null;
   intervalMilliseconds: Distribution | null;
 }
 
@@ -160,11 +195,18 @@ export interface PlaybackSummary {
 export interface ScrubbingSummary {
   jumps: number;
   failedJumps: number;
+  /** Jumps whose GPU time is unknown (their latency runs to the next screen refresh only). */
+  gpuTimeUnknownJumps: number;
   latencyMilliseconds: Distribution | null;
   roundTripMilliseconds: Distribution | null;
   engineRenderingMilliseconds: Distribution | null;
   transferMilliseconds: Distribution | null;
-  drawMilliseconds: Distribution | null;
+  requestLegMilliseconds: Distribution | null;
+  answerLegMilliseconds: Distribution | null;
+  decodeMilliseconds: Distribution | null;
+  drawCallMilliseconds: Distribution | null;
+  uploadAndDrawMilliseconds: Distribution | null;
+  tauriCostMilliseconds: Distribution | null;
 }
 
 export interface PlaybackRun {
@@ -183,6 +225,20 @@ export interface ScrubbingRun {
   jumps: ScrubJump[];
 }
 
+/** When the page started and first showed a frame, on the device's clock. */
+export interface StartupTimes {
+  /** `performance.timeOrigin`: the web view starting to load the page, in milliseconds since the Unix epoch. */
+  pageStartedAtEpochMilliseconds: number;
+  /** The GPU having drawn the first frame the app showed (`null`: none yet), in milliseconds since the Unix epoch. */
+  firstFrameDrawnAtEpochMilliseconds: number | null;
+  /** The steps before it, in milliseconds since the page started (`null`: not reached). */
+  videosListedMilliseconds: number | null;
+  /** The back end having opened the video (its preview thread started first: media backend, renderer). */
+  videoOpenedMilliseconds: number | null;
+  /** The first frame's bytes in the web view. */
+  firstFrameReceivedMilliseconds: number | null;
+}
+
 /** The whole report, saved as JSON. */
 export interface MeasurementReport {
   formatVersion: number;
@@ -198,7 +254,11 @@ export interface MeasurementReport {
   };
   previewArea: PreviewArea;
   video: OpenedVideo & { durationSeconds: number; framesPerSecond: number };
+  /** For the cold start: a script compares them with the time it started the app. */
+  startup: StartupTimes & { firstFrameSincePageStartMilliseconds: number | null };
   runs: Array<PlaybackRun | ScrubbingRun>;
+  /** The pass criteria at each size; the preview area's own size decides. */
+  verdicts: SizeVerdict[];
 }
 
 /** What a measurement needs besides the player's dependencies. */
@@ -211,6 +271,8 @@ export interface MeasurementContext {
   onProgress: (message: string) => void;
   /** Wall-clock time, for the report. */
   currentDate: () => Date;
+  /** The startup times, read when the report is written. */
+  startupTimes: () => StartupTimes;
 }
 
 /** Runs the protocol and returns the report. */
@@ -227,6 +289,7 @@ export async function runMeasurement(
   const framesAhead = request.framesAhead ?? DEFAULT_FRAMES_AHEAD;
   const sizes = measuredSizes(context.previewArea);
   const runs: Array<PlaybackRun | ScrubbingRun> = [];
+  const verdicts: SizeVerdict[] = [];
 
   for (const [sizeName, size] of [
     ["preview area", sizes.full],
@@ -239,15 +302,29 @@ export async function runMeasurement(
       { frameRate, firstFrameIndex: 0, frameCount: playbackFrames, size, framesAhead },
       dependencies,
     );
-    runs.push(playbackRunOf(size, record));
+    const playback = playbackRunOf(size, record);
+    runs.push(playback);
 
     context.onProgress(`Scrubbing, ${sizeName} (${size.width} × ${size.height})…`);
     const jumps: ScrubJump[] = [];
     for (const frameIndex of scatteredFrameIndices(scrubJumps, totalFrames)) {
       jumps.push(await jumpTo(frameIndex, size, video, dependencies));
     }
-    runs.push({ kind: "scrubbing", requestedSize: size, summary: scrubbingSummaryOf(jumps), jumps });
+    const scrubbing = scrubbingSummaryOf(jumps);
+    runs.push({ kind: "scrubbing", requestedSize: size, summary: scrubbing, jumps });
+    verdicts.push(
+      verdictsAtSize(sizeName, size, {
+        plannedFrames: playback.summary.plannedFrames,
+        onTimeFrames: playback.summary.onTimeFrames,
+        slotMilliseconds: playback.summary.slotMilliseconds,
+        frameInterval: playback.summary.intervalMilliseconds,
+        playbackTauriCost: playback.summary.tauriCostMilliseconds,
+        scrubbingLatency: scrubbing.latencyMilliseconds,
+        scrubbingTauriCost: scrubbing.tauriCostMilliseconds,
+      }),
+    );
   }
+  const startup = context.startupTimes();
 
   return {
     formatVersion: REPORT_FORMAT_VERSION,
@@ -262,7 +339,15 @@ export async function runMeasurement(
       durationSeconds: rounded(video.durationTicks / TICKS_PER_SECOND, 3),
       framesPerSecond: rounded(frameRate.numerator / frameRate.denominator, 3),
     },
+    startup: {
+      ...startup,
+      firstFrameSincePageStartMilliseconds:
+        startup.firstFrameDrawnAtEpochMilliseconds === null
+          ? null
+          : rounded(startup.firstFrameDrawnAtEpochMilliseconds - startup.pageStartedAtEpochMilliseconds),
+    },
     runs,
+    verdicts,
   };
 }
 
@@ -279,23 +364,24 @@ async function jumpTo(
     const receivedAt = dependencies.now();
     const decoded = decodeTimedPreviewFrame(buffer);
     const decodeMilliseconds = dependencies.now() - receivedAt;
-    const paintTime = await dependencies.nextPaint();
+    await dependencies.nextPaint();
     const drawStartedAt = dependencies.now();
-    dependencies.drawFrame(decoded);
-    const drawMilliseconds = dependencies.now() - drawStartedAt;
-    const roundTripMilliseconds = receivedAt - requestedAt;
-    const { waitingMilliseconds, renderingMilliseconds, encodingMilliseconds } = decoded.timings;
+    const drawnByGpu = dependencies.drawFrame(decoded);
+    const drawCallMilliseconds = dependencies.now() - drawStartedAt;
+    // The frame reaches the screen with the next refresh at the earliest, and
+    // not before the GPU has drawn it.
+    const [drawnAt, nextPaintAt] = await Promise.all([drawnByGpu, dependencies.nextPaint()]);
+    const displayedAt = Math.max(nextPaintAt, drawStartedAt, Number.isFinite(drawnAt) ? drawnAt : 0);
+    const trip = frameTripOf(decoded, requestedAt, receivedAt, dependencies.clockOriginEpochMilliseconds);
+    const uploadAndDrawMilliseconds = drawnAt - drawStartedAt;
     return {
+      ...trip,
       frameIndex,
-      latencyMilliseconds: Math.max(paintTime, drawStartedAt) - requestedAt,
-      roundTripMilliseconds,
-      waitingMilliseconds,
-      renderingMilliseconds,
-      encodingMilliseconds,
-      transferMilliseconds: roundTripMilliseconds - waitingMilliseconds - renderingMilliseconds - encodingMilliseconds,
-      bytes: decoded.byteLength,
+      latencyMilliseconds: displayedAt - requestedAt,
       decodeMilliseconds,
-      drawMilliseconds,
+      drawCallMilliseconds,
+      uploadAndDrawMilliseconds,
+      tauriCostMilliseconds: tauriCostOf(trip, decodeMilliseconds, uploadAndDrawMilliseconds),
     };
   } catch (error) {
     return {
@@ -305,10 +391,14 @@ async function jumpTo(
       waitingMilliseconds: Number.NaN,
       renderingMilliseconds: Number.NaN,
       encodingMilliseconds: Number.NaN,
+      requestLegMilliseconds: Number.NaN,
+      answerLegMilliseconds: Number.NaN,
       transferMilliseconds: Number.NaN,
       bytes: Number.NaN,
       decodeMilliseconds: Number.NaN,
-      drawMilliseconds: Number.NaN,
+      drawCallMilliseconds: Number.NaN,
+      uploadAndDrawMilliseconds: Number.NaN,
+      tauriCostMilliseconds: Number.NaN,
       failure: error instanceof Error ? error.message : JSON.stringify(error),
     };
   }
@@ -340,6 +430,9 @@ export function playbackSummaryOf(record: PlaybackRecord): PlaybackSummary {
     lateFrames,
     droppedFrames: record.skippedFrameIndices.length + lateFrames,
     failedFrames: record.failures.length,
+    onTimeFrames: shown.length - lateFrames,
+    gpuTimeUnknownFrames: shown.filter((frame) => !Number.isFinite(frame.drawnByGpuAt)).length,
+    slotMilliseconds: rounded(record.slotMilliseconds, 3),
     targetFramesPerSecond: rounded(1_000 / record.slotMilliseconds),
     achievedFramesPerSecond: showingTime > 0 ? rounded(((shown.length - 1) * 1_000) / showingTime) : 0,
     firstFrameMilliseconds: first ? rounded(first.shownAt - record.startedAt) : Number.NaN,
@@ -349,23 +442,34 @@ export function playbackSummaryOf(record: PlaybackRecord): PlaybackSummary {
     engineEncodingMilliseconds: of((frame) => frame.encodingMilliseconds),
     roundTripMilliseconds: of((frame) => frame.roundTripMilliseconds),
     transferMilliseconds: of((frame) => frame.transferMilliseconds),
+    requestLegMilliseconds: of((frame) => frame.requestLegMilliseconds),
+    answerLegMilliseconds: of((frame) => frame.answerLegMilliseconds),
     bytes: of((frame) => frame.bytes),
     decodeMilliseconds: of((frame) => frame.decodeMilliseconds),
-    drawMilliseconds: of((frame) => frame.drawMilliseconds),
+    drawCallMilliseconds: of((frame) => frame.drawCallMilliseconds),
+    uploadAndDrawMilliseconds: of((frame) => frame.uploadAndDrawMilliseconds),
+    tauriCostMilliseconds: of((frame) => frame.tauriCostMilliseconds),
     intervalMilliseconds: roundedDistribution(distributionOf(intervals)),
   };
 }
 
 export function scrubbingSummaryOf(jumps: ScrubJump[]): ScrubbingSummary {
   const of = (pick: (jump: ScrubJump) => number) => roundedDistribution(distributionOf(jumps.map(pick)));
+  const succeeded = jumps.filter((jump) => jump.failure === undefined);
   return {
     jumps: jumps.length,
-    failedJumps: jumps.filter((jump) => jump.failure !== undefined).length,
+    failedJumps: jumps.length - succeeded.length,
+    gpuTimeUnknownJumps: succeeded.filter((jump) => !Number.isFinite(jump.uploadAndDrawMilliseconds)).length,
     latencyMilliseconds: of((jump) => jump.latencyMilliseconds),
     roundTripMilliseconds: of((jump) => jump.roundTripMilliseconds),
     engineRenderingMilliseconds: of((jump) => jump.renderingMilliseconds),
     transferMilliseconds: of((jump) => jump.transferMilliseconds),
-    drawMilliseconds: of((jump) => jump.drawMilliseconds),
+    requestLegMilliseconds: of((jump) => jump.requestLegMilliseconds),
+    answerLegMilliseconds: of((jump) => jump.answerLegMilliseconds),
+    decodeMilliseconds: of((jump) => jump.decodeMilliseconds),
+    drawCallMilliseconds: of((jump) => jump.drawCallMilliseconds),
+    uploadAndDrawMilliseconds: of((jump) => jump.uploadAndDrawMilliseconds),
+    tauriCostMilliseconds: of((jump) => jump.tauriCostMilliseconds),
   };
 }
 
@@ -385,19 +489,28 @@ export function summaryLinesOf(report: MeasurementReport): string[] {
       const summary = run.summary;
       lines.push(
         `playback ${size}: ${summary.achievedFramesPerSecond}/${summary.targetFramesPerSecond} fps, ` +
-          `dropped ${summary.droppedFrames}/${summary.plannedFrames} (skipped ${summary.skippedFrames}, late ${summary.lateFrames}), ` +
+          `on time ${summary.onTimeFrames}/${summary.plannedFrames}, ` +
+          `dropped ${summary.droppedFrames} (skipped ${summary.skippedFrames}, late ${summary.lateFrames}), ` +
           `ms p50/p95/max: ${describe("engine", summary.engineRenderingMilliseconds)}, ` +
           `${describe("round trip", summary.roundTripMilliseconds)}, ${describe("transfer", summary.transferMilliseconds)}, ` +
-          `${describe("draw", summary.drawMilliseconds)}, ${describe("interval", summary.intervalMilliseconds)}`,
+          `${describe("upload+draw", summary.uploadAndDrawMilliseconds)}, ${describe("Tauri cost", summary.tauriCostMilliseconds)}, ` +
+          `${describe("interval", summary.intervalMilliseconds)}`,
       );
     } else {
       const summary = run.summary;
       lines.push(
         `scrubbing ${size}: ${summary.jumps} jumps, ms p50/p95/max: ` +
           `${describe("latency", summary.latencyMilliseconds)}, ${describe("engine", summary.engineRenderingMilliseconds)}, ` +
-          `${describe("transfer", summary.transferMilliseconds)}`,
+          `${describe("transfer", summary.transferMilliseconds)}, ${describe("Tauri cost", summary.tauriCostMilliseconds)}`,
       );
     }
+  }
+  for (const verdict of report.verdicts) {
+    const failed = verdict.criteria.filter((criterion) => criterion.passed !== true).map((criterion) => criterion.criterion);
+    lines.push(
+      `verdict at ${verdict.sizeName} (${verdict.size.width}×${verdict.size.height}): ${describeVerdict(verdict.passed)}` +
+        (failed.length > 0 ? ` (not met: ${failed.join("; ")})` : ""),
+    );
   }
   return lines;
 }

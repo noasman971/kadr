@@ -12,6 +12,8 @@
 //! - [`preview_engine`]: the thread owning the media backend and the preview
 //!   renderer;
 //! - [`timed_frame`]: the byte layout of a preview frame and its timings;
+//! - [`frame_protocol`]: the same frames from a URI scheme of the app's own,
+//!   how the front end gets them by default (`invoke` stays measurable);
 //! - [`report_log`]: measurement summaries in the system log;
 //! - [`commands`]: the Tauri commands.
 //!
@@ -20,6 +22,7 @@
 
 pub mod command_error;
 pub mod commands;
+pub mod frame_protocol;
 pub mod preview_engine;
 pub mod report_log;
 pub mod timed_frame;
@@ -57,6 +60,10 @@ fn start() -> Result<(), tauri::Error> {
             });
             Ok(())
         })
+        .register_asynchronous_uri_scheme_protocol(
+            frame_protocol::FRAME_PROTOCOL_SCHEME,
+            frame_protocol::answer_frame_request,
+        )
         .invoke_handler(tauri::generate_handler![
             commands::list_trial_videos,
             commands::open_trial_video,

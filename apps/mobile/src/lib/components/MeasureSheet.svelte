@@ -5,6 +5,7 @@
 -->
 <script lang="ts">
   import { describeFailure } from "../api/mobileBackend";
+  import { describeVerdict } from "../measurement/passCriteria";
   import type { Distribution } from "../measurement/statistics";
   import { session } from "../state/trialSession.svelte";
   import BottomSheet from "./BottomSheet.svelte";
@@ -58,9 +59,9 @@
         <tr>
           <th scope="col">Run</th>
           <th scope="col">fps</th>
-          <th scope="col">Dropped</th>
+          <th scope="col">On time</th>
           <th scope="col">Engine ms<br /><small>p50 / p95</small></th>
-          <th scope="col">Transfer ms<br /><small>p50 / p95</small></th>
+          <th scope="col">Tauri ms<br /><small>p50 / p95</small></th>
         </tr>
       </thead>
       <tbody>
@@ -69,18 +70,28 @@
             <th scope="row">{run.kind === "playback" ? "Play" : "Scrub"} {run.requestedSize.width}×{run.requestedSize.height}</th>
             {#if run.kind === "playback"}
               <td>{run.summary.achievedFramesPerSecond} / {run.summary.targetFramesPerSecond}</td>
-              <td>{run.summary.droppedFrames} / {run.summary.plannedFrames}</td>
+              <td>{run.summary.onTimeFrames} / {run.summary.plannedFrames}</td>
               <td>{median(run.summary.engineRenderingMilliseconds)} / {percentile95(run.summary.engineRenderingMilliseconds)}</td>
-              <td>{median(run.summary.transferMilliseconds)} / {percentile95(run.summary.transferMilliseconds)}</td>
+              <td>{median(run.summary.tauriCostMilliseconds)} / {percentile95(run.summary.tauriCostMilliseconds)}</td>
             {:else}
               <td colspan="2">latency {median(run.summary.latencyMilliseconds)} / {percentile95(run.summary.latencyMilliseconds)} ms</td>
               <td>{median(run.summary.engineRenderingMilliseconds)} / {percentile95(run.summary.engineRenderingMilliseconds)}</td>
-              <td>{median(run.summary.transferMilliseconds)} / {percentile95(run.summary.transferMilliseconds)}</td>
+              <td>{median(run.summary.tauriCostMilliseconds)} / {percentile95(run.summary.tauriCostMilliseconds)}</td>
             {/if}
           </tr>
         {/each}
       </tbody>
     </table>
+    <ul class="verdicts">
+      {#each measurement.report.verdicts as verdict (verdict.sizeName)}
+        <li>
+          {verdict.size.width}×{verdict.size.height}: <strong>{describeVerdict(verdict.passed)}</strong>
+          {#each verdict.criteria.filter((criterion) => criterion.passed !== true) as criterion (criterion.criterion)}
+            <br /><small>{criterion.criterion}: {criterion.measured ?? "–"} (limit {criterion.limit})</small>
+          {/each}
+        </li>
+      {/each}
+    </ul>
     <p class="saved">Saved to <span class="path">{measurement.savedPath}</span></p>
   {/if}
 </BottomSheet>
@@ -139,6 +150,13 @@
   small {
     color: var(--color-text-muted);
     font-weight: var(--font-weight-regular);
+  }
+
+  .verdicts {
+    margin: 12px 0 0;
+    padding-left: 18px;
+    font-size: var(--font-size-label);
+    line-height: 1.4;
   }
 
   .path {

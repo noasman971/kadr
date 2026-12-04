@@ -18,7 +18,10 @@
 
   onMount(() => {
     if (canvas) {
-      session.attachRenderer(createFrameRenderer(canvas));
+      const renderer = createFrameRenderer(canvas);
+      // The renderer's own context (a canvas has one): null if it fell back
+      // to drawing with JavaScript.
+      session.attachRenderer(renderer, canvas.getContext("webgl2"));
     }
     if (area) {
       const measure = (width: number, height: number) => {

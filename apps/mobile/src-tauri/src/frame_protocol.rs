@@ -1,0 +1,161 @@
+//! Preview frames served from a URI scheme of the app's own, `kadr-frame`: how
+//! the front end gets frames by default (`invoke` stays measurable), since it
+//! measured faster on the Android emulator (docs/android.md, "Measurements").
+//!
+//! Tauri's `invoke` reaches the back end through `postMessage` on Android (the
+//! web view cannot hand a request's body to the app), and a large answer comes
+//! back in two steps: Tauri tells the page through an `eval`, then the page
+//! fetches the bytes. Here the page fetches the frame directly, a `GET` whose
+//! query says what it wants (`?time=<ticks>&width=<px>&height=<px>`): one request
+//! through `shouldInterceptRequest` on Android, WebView2's resource request
+//! handler on Windows. The answer is the same bytes ([`crate::timed_frame`]).
+//! The page is served from another origin (`http://tauri.localhost`), so the
+//! answer allows every origin: it holds nothing but a picture of the open video.
+
+use std::collections::HashMap;
+
+use kadr_core::media_asset::PictureSize;
+use kadr_core::time::Timestamp;
+use tauri::http::{Request, Response, StatusCode, header};
+use tauri::{Manager, Runtime, UriSchemeContext, UriSchemeResponder};
+
+use crate::command_error::{CommandError, CommandResult, ErrorCode};
+use crate::commands::{TrialState, bounded_side, wait_for};
+use crate::timed_frame::RequestArrival;
+
+/// The scheme: `http://kadr-frame.localhost/` on Android and Windows,
+/// `kadr-frame://localhost/` elsewhere.
+pub const FRAME_PROTOCOL_SCHEME: &str = "kadr-frame";
+
+/// What a frame request asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FrameQuery {
+    time: Timestamp,
+    maximum_size: PictureSize,
+}
+
+/// Answers a request to the frame protocol, from another thread once the
+/// engine has made the frame.
+pub fn answer_frame_request<R: Runtime>(
+    context: UriSchemeContext<'_, R>,
+    request: Request<Vec<u8>>,
+    responder: UriSchemeResponder,
+) {
+    let arrival = RequestArrival::now();
+    let query = match frame_query_of(request.uri().query().unwrap_or_default()) {
+        Ok(query) => query,
+        Err(error) => {
+            responder.respond(failure_response(StatusCode::BAD_REQUEST, &error));
+            return;
+        }
+    };
+    let Some(state) = context.app_handle().try_state::<TrialState>() else {
+        let error = CommandError::internal("the app is still starting");
+        responder.respond(failure_response(StatusCode::SERVICE_UNAVAILABLE, &error));
+        return;
+    };
+    let answer = state
+        .engine
+        .render_frame(query.time, query.maximum_size, arrival);
+    tauri::async_runtime::spawn(async move {
+        let response = match wait_for(answer).await {
+            Ok(bytes) => frame_response(bytes),
+            Err(error) => failure_response(StatusCode::INTERNAL_SERVER_ERROR, &error),
+        };
+        responder.respond(response);
+    });
+}
+
+/// The query `time=<ticks>&width=<px>&height=<px>`, read.
+fn frame_query_of(query: &str) -> CommandResult<FrameQuery> {
+    let fields: HashMap<&str, &str> = query
+        .split('&')
+        .filter_map(|pair| pair.split_once('='))
+        .collect();
+    let number = |name: &str| -> CommandResult<u64> {
+        fields
+            .get(name)
+            .and_then(|value| value.parse().ok())
+            .ok_or_else(|| {
+                CommandError::new(
+                    ErrorCode::InvalidRequest,
+                    format!("a frame request needs a whole number `{name}`, got `{query}`"),
+                )
+            })
+    };
+    let side = |name: &str| -> CommandResult<u32> {
+        let value = number(name)?;
+        Ok(bounded_side(u32::try_from(value).unwrap_or(u32::MAX)))
+    };
+    Ok(FrameQuery {
+        time: Timestamp::from_ticks(number("time")?),
+        maximum_size: PictureSize {
+            width_in_pixels: side("width")?,
+            height_in_pixels: side("height")?,
+        },
+    })
+}
+
+fn frame_response(bytes: Vec<u8>) -> Response<Vec<u8>> {
+    response_with(StatusCode::OK, "application/octet-stream", bytes)
+}
+
+/// A failure, as text: the front end shows it as the error's details.
+fn failure_response(status: StatusCode, error: &CommandError) -> Response<Vec<u8>> {
+    response_with(
+        status,
+        "text/plain; charset=utf-8",
+        error.details.clone().into_bytes(),
+    )
+}
+
+fn response_with(status: StatusCode, content_type: &str, body: Vec<u8>) -> Response<Vec<u8>> {
+    let mut response = Response::new(body);
+    *response.status_mut() = status;
+    let headers = response.headers_mut();
+    if let Ok(value) = content_type.parse() {
+        headers.insert(header::CONTENT_TYPE, value);
+    }
+    headers.insert(
+        header::ACCESS_CONTROL_ALLOW_ORIGIN,
+        header::HeaderValue::from_static("*"),
+    );
+    response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_the_time_and_the_size_and_keeps_the_size_within_bounds() {
+        assert_eq!(
+            frame_query_of("time=705600000&width=1080&height=99999").unwrap(),
+            FrameQuery {
+                time: Timestamp::from_ticks(705_600_000),
+                maximum_size: PictureSize {
+                    width_in_pixels: 1080,
+                    height_in_pixels: 3840,
+                },
+            }
+        );
+    }
+
+    #[test]
+    fn refuses_a_query_without_a_number() {
+        let error = frame_query_of("time=soon&width=1&height=1").unwrap_err();
+        assert!(error.details.contains("`time`"), "{}", error.details);
+        assert!(frame_query_of("").is_err());
+    }
+
+    #[test]
+    fn answers_allow_the_page_s_origin() {
+        let response = frame_response(vec![1, 2, 3]);
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[header::ACCESS_CONTROL_ALLOW_ORIGIN], "*");
+        assert_eq!(
+            response.headers()[header::CONTENT_TYPE],
+            "application/octet-stream"
+        );
+    }
+}

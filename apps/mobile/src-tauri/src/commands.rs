@@ -3,7 +3,6 @@
 //! ([`crate::timed_frame`]), never JSON.
 
 use std::sync::mpsc::Receiver;
-use std::time::Instant;
 
 use kadr_core::media_asset::PictureSize;
 use kadr_core::time::Timestamp;
@@ -13,6 +12,7 @@ use tauri::ipc::Response;
 use crate::command_error::{CommandError, CommandResult};
 use crate::preview_engine::{OpenedVideo, PreviewEngine};
 use crate::report_log::log_measurement_summary;
+use crate::timed_frame::RequestArrival;
 use crate::trial_folder::{TrialFolder, TrialFolderListing};
 
 /// Preview frames are never larger than 4K, whatever the interface asks.
@@ -56,14 +56,14 @@ pub async fn render_timed_preview_frame(
     max_width: u32,
     max_height: u32,
 ) -> CommandResult<Response> {
-    let asked_at = Instant::now();
+    let arrival = RequestArrival::now();
     let answer = state.engine.render_frame(
         Timestamp::from_ticks(time_ticks),
         PictureSize {
             width_in_pixels: bounded_side(max_width),
             height_in_pixels: bounded_side(max_height),
         },
-        asked_at,
+        arrival,
     );
     wait_for(answer).await.map(Response::new)
 }
@@ -98,7 +98,8 @@ pub async fn save_measurement_report(
     .await
 }
 
-fn bounded_side(side_in_pixels: u32) -> u32 {
+/// `side_in_pixels` kept between the smallest and the largest preview side.
+pub(crate) fn bounded_side(side_in_pixels: u32) -> u32 {
     side_in_pixels.clamp(
         SMALLEST_PREVIEW_SIDE_IN_PIXELS,
         LARGEST_PREVIEW_SIDE_IN_PIXELS,
@@ -115,7 +116,9 @@ async fn run_blocking<T: Send + 'static>(
 }
 
 /// Waits (off the interface's thread) for the preview thread's answer.
-async fn wait_for<T: Send + 'static>(answer: Receiver<CommandResult<T>>) -> CommandResult<T> {
+pub(crate) async fn wait_for<T: Send + 'static>(
+    answer: Receiver<CommandResult<T>>,
+) -> CommandResult<T> {
     tauri::async_runtime::spawn_blocking(move || answer.recv())
         .await
         .map_err(CommandError::internal)?

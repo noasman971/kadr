@@ -7,11 +7,20 @@ const FPS_30 = { numerator: 30, denominator: 1 };
 /** A 60 Hz screen. */
 const REFRESH_MILLISECONDS = 1_000 / 60;
 
-/** A timed 2 × 2 frame whose engine timings say `renderingMilliseconds`. */
-function timedFrame(renderingMilliseconds: number): ArrayBuffer {
+/** The simulated device's clock origin, in milliseconds since the Unix epoch. */
+const CLOCK_ORIGIN = 1_796_390_000_000;
+
+/**
+ * A timed 2 × 2 frame whose engine timings say it waited `waitingMilliseconds`
+ * and took `renderingMilliseconds`, the back end having received its request
+ * at `receivedAt` (a `performance.now()` time).
+ */
+function timedFrame(waitingMilliseconds: number, renderingMilliseconds: number, receivedAt: number): ArrayBuffer {
   const bytes = new Uint8Array(ENGINE_TIMINGS_LENGTH + 8 + 4 + 1 + 1);
   const view = new DataView(bytes.buffer);
+  view.setUint32(0, Math.round(waitingMilliseconds * 1_000), true);
   view.setUint32(4, Math.round(renderingMilliseconds * 1_000), true);
+  view.setFloat64(12, CLOCK_ORIGIN + receivedAt, true);
   view.setUint32(ENGINE_TIMINGS_LENGTH, 2, true);
   view.setUint32(ENGINE_TIMINGS_LENGTH + 4, 2, true);
   return bytes.buffer;
@@ -19,22 +28,35 @@ function timedFrame(renderingMilliseconds: number): ArrayBuffer {
 
 /**
  * A back end with one preview thread taking `renderingMilliseconds` per frame,
- * whose answers then take `transferMilliseconds` to reach the web view, and a
- * screen refreshing at 60 Hz. Uses Vitest's fake clock.
+ * whose requests take `requestLegMilliseconds` to arrive and answers
+ * `answerLegMilliseconds` to reach the web view, a GPU taking
+ * `gpuMilliseconds` to draw a frame, and a screen refreshing at 60 Hz. Uses
+ * Vitest's fake clock, which counts whole milliseconds.
  */
-function simulatedApp(renderingMilliseconds: number, transferMilliseconds: number) {
+function simulatedApp(
+  renderingMilliseconds: number,
+  answerLegMilliseconds: number,
+  { requestLegMilliseconds = 0, gpuMilliseconds = 1 } = {},
+) {
   let engineFreeAt = 0;
   const drawn: number[] = [];
   const dependencies: PlayerDependencies = {
     requestFrame: () => {
       const now = performance.now();
-      engineFreeAt = Math.max(now, engineFreeAt) + renderingMilliseconds;
-      const answeredAt = engineFreeAt + transferMilliseconds;
+      const receivedAt = now + requestLegMilliseconds;
+      const startedAt = Math.max(receivedAt, engineFreeAt);
+      engineFreeAt = startedAt + renderingMilliseconds;
+      const answeredAt = engineFreeAt + answerLegMilliseconds;
       const delay = Math.max(1, Math.ceil(answeredAt - now));
-      return new Promise((resolve) => setTimeout(() => resolve(timedFrame(renderingMilliseconds)), delay));
+      const frame = timedFrame(startedAt - receivedAt, renderingMilliseconds, receivedAt);
+      return new Promise((resolve) => setTimeout(() => resolve(frame), delay));
     },
-    drawFrame: () => drawn.push(performance.now()),
+    drawFrame: () => {
+      drawn.push(performance.now());
+      return new Promise((resolve) => setTimeout(() => resolve(performance.now()), gpuMilliseconds));
+    },
     now: () => performance.now(),
+    clockOriginEpochMilliseconds: CLOCK_ORIGIN,
     nextPaint: () => {
       const now = performance.now();
       const nextRefresh = (Math.floor(now / REFRESH_MILLISECONDS + 1e-6) + 1) * REFRESH_MILLISECONDS;
@@ -83,6 +105,35 @@ describe("playFrames", () => {
     }
     expect(record.shown[0]?.renderingMilliseconds).toBe(10);
     expect(record.shown[0]?.transferMilliseconds).toBeGreaterThanOrEqual(5);
+    expect(record.shown[0]?.uploadAndDrawMilliseconds).toBe(1);
+  });
+
+  it("splits the transfer into its two legs and adds the GPU's time to the cost Tauri adds", async () => {
+    const app = simulatedApp(10, 6, { requestLegMilliseconds: 3, gpuMilliseconds: 2 });
+
+    const playing = playFrames(plan({ frameCount: 1, framesAhead: 1 }), app.dependencies);
+    await vi.runAllTimersAsync();
+    const [frame] = (await playing).shown;
+
+    expect(frame?.requestLegMilliseconds).toBe(3);
+    // The fake clock rounds the answer's arrival up to a whole millisecond.
+    expect(frame?.answerLegMilliseconds).toBeGreaterThanOrEqual(6);
+    expect(frame?.answerLegMilliseconds).toBeLessThan(7);
+    expect(frame?.transferMilliseconds).toBeCloseTo((frame?.requestLegMilliseconds ?? 0) + (frame?.answerLegMilliseconds ?? 0));
+    expect(frame?.uploadAndDrawMilliseconds).toBe(2);
+    expect(frame?.tauriCostMilliseconds).toBeCloseTo((frame?.transferMilliseconds ?? 0) + 2);
+  });
+
+  it("counts a frame late when the GPU finishes it after its slot, even if it was drawn in time", async () => {
+    const app = simulatedApp(10, 5, { gpuMilliseconds: 40 });
+
+    const playing = playFrames(plan({ frameCount: 10 }), app.dependencies);
+    await vi.runAllTimersAsync();
+    const record = await playing;
+
+    expect(record.skippedFrameIndices).toEqual([]);
+    expect(record.shown).toHaveLength(10);
+    expect(record.shown.every((frame) => frame.late)).toBe(true);
   });
 
   it("skips frames to stay in time when the engine is too slow", async () => {

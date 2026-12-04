@@ -17,6 +17,11 @@ describe("parseMeasurementRequest", () => {
     expect(parseMeasurementRequest("{}")).toEqual({});
   });
 
+  it("knows the two ways frames travel", () => {
+    expect(parseMeasurementRequest('{"transport":"protocol"}')).toEqual({ transport: "protocol" });
+    expect(() => parseMeasurementRequest('{"transport":"carrier pigeon"}')).toThrow(/transport/);
+  });
+
   it("refuses wrong values instead of measuring something else", () => {
     expect(() => parseMeasurementRequest("[]")).toThrow(/object/);
     expect(() => parseMeasurementRequest('{"playbackFrames":0}')).toThrow(/playbackFrames/);
@@ -57,13 +62,18 @@ function shownFrame(slot: number, shownAt: number, late = false): ShownFrame {
     waitingMilliseconds: 1,
     renderingMilliseconds: 20,
     encodingMilliseconds: 2,
+    requestLegMilliseconds: 2,
+    answerLegMilliseconds: 5,
     transferMilliseconds: 7,
     bytes: 1_000,
     frameWidth: 1080,
     frameHeight: 608,
     decodeMilliseconds: 0.1,
-    drawMilliseconds: 3,
+    drawCallMilliseconds: 0.5,
+    uploadAndDrawMilliseconds: 3,
+    tauriCostMilliseconds: 12.1,
     shownAt,
+    drawnByGpuAt: shownAt + 3,
     late,
   };
 }
@@ -85,6 +95,9 @@ describe("playbackSummaryOf", () => {
     expect(summary.shownFrames).toBe(3);
     expect(summary.droppedFrames).toBe(3);
     expect(summary.lateFrames).toBe(1);
+    expect(summary.onTimeFrames).toBe(2);
+    expect(summary.gpuTimeUnknownFrames).toBe(0);
+    expect(summary.tauriCostMilliseconds?.p50).toBe(12.1);
     expect(summary.targetFramesPerSecond).toBe(30);
     expect(summary.achievedFramesPerSecond).toBe(20);
     expect(summary.firstFrameMilliseconds).toBe(100);

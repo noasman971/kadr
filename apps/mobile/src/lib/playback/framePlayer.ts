@@ -3,7 +3,10 @@
 //
 // Time is cut into slots of 1 / fps. The first frame shown starts the clock;
 // every later frame is drawn in the first animation frame of its slot, never
-// earlier. A frame drawn after its slot has ended is **late**. The player keeps
+// earlier. A frame is **late** when it is drawn in an animation frame after its
+// slot has ended, or when the GPU finishes drawing it after its slot has ended
+// (WebGL calls return before the GPU has done the work: such a frame would
+// reach the screen together with the next one, or after it). The player keeps
 // `framesAhead` requests waiting at the back end, so the engine works on the
 // next frames while the web view receives and draws this one; a frame whose
 // slot is already over when its turn to be asked comes is **skipped**, so
@@ -24,10 +27,19 @@ export interface PixelSize {
 export interface PlayerDependencies {
   /** Asks the back end for the frame at `timeTicks`, fitting `size`. */
   requestFrame(timeTicks: number, size: PixelSize): Promise<ArrayBuffer>;
-  /** Draws a frame on the screen (WebGL: uploads the planes, draws). */
-  drawFrame(frame: TimedPreviewFrame): void;
+  /**
+   * Draws a frame on the screen (WebGL: queues the planes' upload and the
+   * draw), and resolves with `now()` once the GPU has done it, or `NaN` when
+   * that cannot be known.
+   */
+  drawFrame(frame: TimedPreviewFrame): Promise<number>;
   /** A monotonic clock in milliseconds (`performance.now`). */
   now(): number;
+  /**
+   * When `now()` was 0, in milliseconds since the Unix epoch on the device's
+   * clock (`performance.timeOrigin`): the back end's arrival times use it.
+   */
+  clockOriginEpochMilliseconds: number;
   /** Resolves in the next animation frame with its time (`requestAnimationFrame`). */
   nextPaint(): Promise<number>;
 }
@@ -49,30 +61,77 @@ export interface PlaybackPlan {
   onFrameShown?: (frameIndex: number, timeTicks: number) => void;
 }
 
-/** One frame drawn during playback. Times are in milliseconds. */
-export interface ShownFrame {
-  /** Its slot, counted from the first frame of the plan. */
-  slot: number;
-  frameIndex: number;
-  timeTicks: number;
+/** One frame's trip from the request to its bytes in the web view. Times are in milliseconds. */
+export interface FrameTrip {
   /** From asking the back end to having the bytes in the web view. */
   roundTripMilliseconds: number;
   /** The engine's own times, from the answer. */
   waitingMilliseconds: number;
   renderingMilliseconds: number;
   encodingMilliseconds: number;
-  /** What the round trip spent outside the engine: Tauri's IPC and the web view. */
+  /** From asking to the back end receiving the request (the device's clock on both sides). */
+  requestLegMilliseconds: number;
+  /** From the answer being written to its bytes in the web view. */
+  answerLegMilliseconds: number;
+  /** What the round trip spent outside the engine (both legs): Tauri's IPC and the web view. */
   transferMilliseconds: number;
   bytes: number;
+}
+
+/** The trip of `frame`, asked at `requestedAt` and received at `receivedAt` (`now()` times). */
+export function frameTripOf(
+  frame: TimedPreviewFrame,
+  requestedAt: number,
+  receivedAt: number,
+  clockOriginEpochMilliseconds: number,
+): FrameTrip {
+  const { waitingMilliseconds, renderingMilliseconds, encodingMilliseconds, receivedAtEpochMilliseconds } = frame.timings;
+  const roundTripMilliseconds = receivedAt - requestedAt;
+  const transferMilliseconds = roundTripMilliseconds - waitingMilliseconds - renderingMilliseconds - encodingMilliseconds;
+  const requestLegMilliseconds = receivedAtEpochMilliseconds - (clockOriginEpochMilliseconds + requestedAt);
+  return {
+    roundTripMilliseconds,
+    waitingMilliseconds,
+    renderingMilliseconds,
+    encodingMilliseconds,
+    requestLegMilliseconds,
+    answerLegMilliseconds: transferMilliseconds - requestLegMilliseconds,
+    transferMilliseconds,
+    bytes: frame.byteLength,
+  };
+}
+
+/**
+ * What showing a frame costs because the interface is a web view, in
+ * milliseconds: the round trip minus the engine's waiting and rendering (so
+ * both legs of the IPC and writing the answer), plus reading the answer and
+ * the GPU's upload and draw.
+ */
+export function tauriCostOf(trip: FrameTrip, decodeMilliseconds: number, uploadAndDrawMilliseconds: number): number {
+  return trip.roundTripMilliseconds - trip.waitingMilliseconds - trip.renderingMilliseconds + decodeMilliseconds + uploadAndDrawMilliseconds;
+}
+
+/** One frame drawn during playback. Times are in milliseconds. */
+export interface ShownFrame extends FrameTrip {
+  /** Its slot, counted from the first frame of the plan. */
+  slot: number;
+  frameIndex: number;
+  timeTicks: number;
   frameWidth: number;
   frameHeight: number;
   /** Reading the answer's header and planes. */
   decodeMilliseconds: number;
-  /** Uploading the planes to WebGL and drawing (JavaScript's side). */
-  drawMilliseconds: number;
+  /** The WebGL calls queuing the upload and the draw (they return before the GPU does it). */
+  drawCallMilliseconds: number;
+  /** From the draw call to the GPU having uploaded the planes and drawn the frame (`NaN`: unknown). */
+  uploadAndDrawMilliseconds: number;
+  /** See {@link tauriCostOf} (`NaN` when the GPU's time is unknown). */
+  tauriCostMilliseconds: number;
   /** The time of the animation frame the frame was drawn in. */
   shownAt: number;
-  /** Drawn after its slot had ended. */
+  /** When the GPU had drawn it (`NaN`: unknown). */
+  drawnByGpuAt: number;
+  /** Drawn, or finished by the GPU, after its slot had ended. */
   late: boolean;
 }
 
@@ -126,6 +185,7 @@ export async function playFrames(plan: PlaybackPlan, dependencies: PlayerDepende
   const slotStart = (slot: number) => (clockStart ?? Number.NEGATIVE_INFINITY) + slot * slotMilliseconds;
 
   const waiting: AskedFrame[] = [];
+  const gpuAnswers: Array<Promise<void>> = [];
   let nextSlot = 0;
   const askAhead = () => {
     while (waiting.length < plan.framesAhead && nextSlot < plan.frameCount) {
@@ -179,31 +239,42 @@ export async function playFrames(plan: PlaybackPlan, dependencies: PlayerDepende
       break;
     }
     const drawStartedAt = dependencies.now();
-    dependencies.drawFrame(decoded);
-    const drawMilliseconds = dependencies.now() - drawStartedAt;
+    const drawnByGpu = dependencies.drawFrame(decoded);
+    const drawCallMilliseconds = dependencies.now() - drawStartedAt;
     clockStart ??= paintTime - asked.slot * slotMilliseconds;
-    const roundTripMilliseconds = answer.receivedAt - asked.requestedAt;
-    const { waitingMilliseconds, renderingMilliseconds, encodingMilliseconds } = decoded.timings;
-    record.shown.push({
+    const slotEndsAt = slotEnd(asked.slot);
+    const trip = frameTripOf(decoded, asked.requestedAt, answer.receivedAt, dependencies.clockOriginEpochMilliseconds);
+    const shown: ShownFrame = {
+      ...trip,
       slot: asked.slot,
       frameIndex: asked.frameIndex,
       timeTicks: asked.timeTicks,
-      roundTripMilliseconds,
-      waitingMilliseconds,
-      renderingMilliseconds,
-      encodingMilliseconds,
-      transferMilliseconds: roundTripMilliseconds - waitingMilliseconds - renderingMilliseconds - encodingMilliseconds,
-      bytes: decoded.byteLength,
       frameWidth: decoded.frame.width,
       frameHeight: decoded.frame.height,
       decodeMilliseconds,
-      drawMilliseconds,
+      drawCallMilliseconds,
+      uploadAndDrawMilliseconds: Number.NaN,
+      tauriCostMilliseconds: Number.NaN,
       shownAt: paintTime,
-      late: paintTime >= slotEnd(asked.slot) - tolerance,
-    });
+      drawnByGpuAt: Number.NaN,
+      late: paintTime >= slotEndsAt - tolerance,
+    };
+    record.shown.push(shown);
+    // The GPU's answer comes later: playback goes on meanwhile.
+    gpuAnswers.push(
+      drawnByGpu.then((drawnAt) => {
+        shown.drawnByGpuAt = drawnAt;
+        shown.uploadAndDrawMilliseconds = drawnAt - drawStartedAt;
+        shown.tauriCostMilliseconds = tauriCostOf(trip, decodeMilliseconds, shown.uploadAndDrawMilliseconds);
+        if (drawnAt > slotEndsAt) {
+          shown.late = true;
+        }
+      }),
+    );
     plan.onFrameShown?.(asked.frameIndex, asked.timeTicks);
     askAhead();
   }
+  await Promise.all(gpuAnswers);
   return record;
 }
 

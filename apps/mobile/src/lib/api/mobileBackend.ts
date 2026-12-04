@@ -1,7 +1,7 @@
 // The back end's commands (`src-tauri/src/commands.rs`), typed. Frames come back
 // as raw bytes; everything else is JSON.
 
-import { invoke } from "@tauri-apps/api/core";
+import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 
 import type { FrameRate } from "$desktop/time/ticks";
 
@@ -59,6 +59,45 @@ export function openTrialVideo(name: string): Promise<OpenedVideo> {
 /** The frame at `timeTicks` fitting `maxWidth × maxHeight`, as `timedPreviewFrame.ts` reads it. */
 export function renderTimedPreviewFrame(timeTicks: number, maxWidth: number, maxHeight: number): Promise<ArrayBuffer> {
   return invoke("render_timed_preview_frame", { timeTicks, maxWidth, maxHeight });
+}
+
+/**
+ * How frames travel from the back end: Tauri's `invoke`, or a plain `fetch`
+ * from the app's own URI scheme (`src-tauri/src/frame_protocol.rs`).
+ */
+export type FrameTransport = "invoke" | "protocol";
+
+/**
+ * The transport frames take unless a measurement asks for the other one: on the
+ * Android emulator the frame protocol carried a frame 4 to 10 ms faster than
+ * `invoke` and played faster (docs/android.md, "Measurements").
+ */
+export const DEFAULT_FRAME_TRANSPORT: FrameTransport = "protocol";
+
+/** The URI scheme the back end serves frames from. */
+const FRAME_PROTOCOL_SCHEME = "kadr-frame";
+
+/** The same frame as {@link renderTimedPreviewFrame}, fetched from the frame protocol. */
+export async function fetchTimedPreviewFrame(timeTicks: number, maxWidth: number, maxHeight: number): Promise<ArrayBuffer> {
+  const query = new URLSearchParams({ time: String(timeTicks), width: String(maxWidth), height: String(maxHeight) });
+  const response = await fetch(`${convertFileSrc("frame", FRAME_PROTOCOL_SCHEME)}?${query.toString()}`);
+  if (!response.ok) {
+    const failure: CommandError = { code: "previewFailed", details: await response.text() };
+    throw failure;
+  }
+  return response.arrayBuffer();
+}
+
+/** The frame at `timeTicks` through `transport`. */
+export function requestTimedPreviewFrame(
+  transport: FrameTransport,
+  timeTicks: number,
+  maxWidth: number,
+  maxHeight: number,
+): Promise<ArrayBuffer> {
+  return transport === "protocol"
+    ? fetchTimedPreviewFrame(timeTicks, maxWidth, maxHeight)
+    : renderTimedPreviewFrame(timeTicks, maxWidth, maxHeight);
 }
 
 /** The text of the measurement request a script left in the trial folder, once. */

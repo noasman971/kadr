@@ -24,7 +24,8 @@ use kadr_engine::{MediaBackend, RendererPreference, create_platform_media_backen
 use serde::Serialize;
 
 use crate::command_error::{CommandError, CommandResult, ErrorCode};
-use crate::timed_frame::{EngineFrameTimes, encode_timed_preview_frame};
+use crate::report_log::log_text;
+use crate::timed_frame::{EngineFrameTimes, RequestArrival, encode_timed_preview_frame};
 
 /// How long a still picture lasts if one is opened (only videos are listed).
 const STILL_PICTURE_DURATION: TimeSpan = TimeSpan::from_whole_seconds(3);
@@ -66,7 +67,7 @@ enum EngineRequest {
     Render {
         timeline_time: Timestamp,
         maximum_size: PictureSize,
-        asked_at: Instant,
+        arrival: RequestArrival,
         reply: Sender<CommandResult<Vec<u8>>>,
     },
 }
@@ -101,20 +102,20 @@ impl PreviewEngine {
         answer
     }
 
-    /// Asks for the frame at `timeline_time`, fitting `maximum_size`, asked at
-    /// `asked_at`; the encoded answer ([`crate::timed_frame`]) arrives on the
+    /// Asks for the frame at `timeline_time`, fitting `maximum_size`, received
+    /// at `arrival`; the encoded answer ([`crate::timed_frame`]) arrives on the
     /// returned channel.
     pub fn render_frame(
         &self,
         timeline_time: Timestamp,
         maximum_size: PictureSize,
-        asked_at: Instant,
+        arrival: RequestArrival,
     ) -> Receiver<CommandResult<Vec<u8>>> {
         let (reply, answer) = mpsc::channel();
         let request = EngineRequest::Render {
             timeline_time,
             maximum_size,
-            asked_at,
+            arrival,
             reply,
         };
         if let Err(mpsc::SendError(EngineRequest::Render { reply, .. })) =
@@ -138,6 +139,7 @@ struct PreviewThread {
 }
 
 fn run_preview_thread(requests: &Receiver<EngineRequest>) {
+    let started = Instant::now();
     let backend = match create_platform_media_backend() {
         Ok(backend) => backend,
         Err(error) => {
@@ -156,6 +158,12 @@ fn run_preview_thread(requests: &Receiver<EngineRequest>) {
             return;
         }
     };
+    // Requests wait for this: it is part of the app's start.
+    log_text(&format!(
+        "preview thread ready in {} ms ({MEDIA_BACKEND_NAME}, renderer {})",
+        started.elapsed().as_millis(),
+        renderer.renderer_description()
+    ));
     let mut preview = PreviewThread {
         backend,
         renderer,
@@ -169,10 +177,10 @@ fn run_preview_thread(requests: &Receiver<EngineRequest>) {
             EngineRequest::Render {
                 timeline_time,
                 maximum_size,
-                asked_at,
+                arrival,
                 reply,
             } => {
-                let _ = reply.send(preview.render(timeline_time, maximum_size, asked_at));
+                let _ = reply.send(preview.render(timeline_time, maximum_size, arrival));
             }
         }
     }
@@ -180,6 +188,7 @@ fn run_preview_thread(requests: &Receiver<EngineRequest>) {
 
 impl PreviewThread {
     fn open(&mut self, file_path: &Path) -> CommandResult<OpenedVideo> {
+        let started = Instant::now();
         let description = self
             .backend
             .probe(file_path)
@@ -219,6 +228,11 @@ impl PreviewThread {
             media_backend: MEDIA_BACKEND_NAME.to_string(),
         };
         self.project = Some(project);
+        log_text(&format!(
+            "opened {} in {} ms",
+            opened.name,
+            started.elapsed().as_millis()
+        ));
         Ok(opened)
     }
 
@@ -226,7 +240,7 @@ impl PreviewThread {
         &mut self,
         timeline_time: Timestamp,
         maximum_size: PictureSize,
-        asked_at: Instant,
+        arrival: RequestArrival,
     ) -> CommandResult<Vec<u8>> {
         let started = Instant::now();
         let project = self.project.as_ref().ok_or_else(|| {
@@ -240,7 +254,8 @@ impl PreviewThread {
             .render_frame(project, self.backend.as_ref(), timeline_time, maximum_size)
             .map_err(|error| CommandError::new(ErrorCode::PreviewFailed, error))?;
         let times = EngineFrameTimes {
-            waiting: started.saturating_duration_since(asked_at),
+            received_at: arrival.wall_clock,
+            waiting: started.saturating_duration_since(arrival.instant),
             rendering: started.elapsed(),
         };
         Ok(encode_timed_preview_frame(&picture, times))

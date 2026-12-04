@@ -5,7 +5,9 @@
 import { decodeYuvFrame, type YuvFrame } from "$desktop/api/binaryMessages";
 
 /** Bytes of the timings before the frame. */
-export const ENGINE_TIMINGS_LENGTH = 12;
+export const ENGINE_TIMINGS_LENGTH = 20;
+/** Where the time the back end received the request is written. */
+const RECEIVED_AT_OFFSET = 12;
 
 /** How long the engine's side of a frame took, in milliseconds. */
 export interface EngineTimings {
@@ -15,6 +17,11 @@ export interface EngineTimings {
   renderingMilliseconds: number;
   /** Writing the frame into the answer's bytes. */
   encodingMilliseconds: number;
+  /**
+   * When the back end received the request, in milliseconds since the Unix
+   * epoch on the device's clock (the clock `performance.timeOrigin` counts from).
+   */
+  receivedAtEpochMilliseconds: number;
 }
 
 /** A decoded answer. */
@@ -38,6 +45,7 @@ export function decodeTimedPreviewFrame(buffer: ArrayBuffer): TimedPreviewFrame 
       waitingMilliseconds: milliseconds(0),
       renderingMilliseconds: milliseconds(4),
       encodingMilliseconds: milliseconds(8),
+      receivedAtEpochMilliseconds: header.getFloat64(RECEIVED_AT_OFFSET, true),
     },
     frame: decodeYuvFrame(buffer, ENGINE_TIMINGS_LENGTH),
     byteLength: buffer.byteLength,

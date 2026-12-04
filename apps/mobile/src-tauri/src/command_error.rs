@@ -12,6 +12,8 @@ use serde::Serialize;
 pub enum ErrorCode {
     /// A name given by the front end is not a plain file name.
     InvalidName,
+    /// A request's parameters are not what it needs.
+    InvalidRequest,
     /// No video of that name is in the trial folder.
     VideoNotFound,
     /// A frame was asked for before any video was opened.

@@ -6,12 +6,14 @@ import type { FrameRenderer } from "$desktop/preview/yuvFrameRenderer";
 import { frameIndexAt, snapToFrame, ticksOfFrame } from "$desktop/time/ticks";
 
 import {
+  DEFAULT_FRAME_TRANSPORT,
   describeFailure,
   listTrialVideos,
   openTrialVideo,
-  renderTimedPreviewFrame,
+  requestTimedPreviewFrame,
   saveMeasurementReport,
   takeMeasurementRequest,
+  type FrameTransport,
   type OpenedVideo,
   type TrialFolderListing,
 } from "../api/mobileBackend";
@@ -28,6 +30,7 @@ import {
   type PreviewArea,
 } from "../measurement/measurementRun";
 import { playFrames, type PlayerDependencies } from "../playback/framePlayer";
+import { createGpuCompletionWatcher, type GpuCompletionWatcher } from "../preview/gpuCompletion";
 
 /** Where a measurement stands. */
 export type MeasurementState =
@@ -48,6 +51,17 @@ export class TrialSession {
   measurement = $state<MeasurementState>({ phase: "idle" });
 
   private renderer: FrameRenderer | null = null;
+  private gpu: GpuCompletionWatcher = createGpuCompletionWatcher(null, () => performance.now());
+  /** When the GPU had drawn the first frame shown, in milliseconds since the Unix epoch. */
+  private firstFrameDrawnAtEpochMilliseconds: number | null = null;
+  /** The steps of the start, in milliseconds since the page started (`performance.now()`). */
+  private readonly startupMilestones = {
+    videosListed: null as number | null,
+    videoOpened: null as number | null,
+    firstFrameReceived: null as number | null,
+  };
+  /** How frames travel from the back end (a measurement may choose). */
+  private frameTransport: FrameTransport = DEFAULT_FRAME_TRANSPORT;
   private isShowingFrame = false;
   private wantedTicks: number | null = null;
   /** Bumped on every play, pause and seek, so an old playback knows it must stop. */
@@ -66,8 +80,13 @@ export class TrialSession {
     return this.measurement.phase === "running";
   }
 
-  attachRenderer(renderer: FrameRenderer | null): void {
+  /**
+   * Draws frames with `renderer` from now on; `gl` is its WebGL context (to
+   * know when the GPU has drawn a frame), `null` for the JavaScript renderer.
+   */
+  attachRenderer(renderer: FrameRenderer | null, gl: WebGL2RenderingContext | null = null): void {
     this.renderer = renderer;
+    this.gpu = createGpuCompletionWatcher(renderer ? gl : null, () => performance.now());
   }
 
   /** Lists the videos, then runs the measurement a script asked for, if any. */
@@ -93,6 +112,7 @@ export class TrialSession {
   async loadVideos(): Promise<void> {
     try {
       this.listing = await listTrialVideos();
+      this.startupMilestones.videosListed ??= performance.now();
     } catch (error) {
       this.failure = describeFailure(error);
     }
@@ -104,6 +124,7 @@ export class TrialSession {
     this.failure = null;
     try {
       this.video = await openTrialVideo(name);
+      this.startupMilestones.videoOpened ??= performance.now();
       this.hasFrame = false;
       this.seek(0);
     } catch (error) {
@@ -187,6 +208,10 @@ export class TrialSession {
   async measure(request: MeasurementRequest): Promise<string> {
     this.pause();
     this.measurement = { phase: "running", progress: "Opening the video…" };
+    // The report's request names the transport, the default included.
+    const transport = request.transport ?? DEFAULT_FRAME_TRANSPORT;
+    const measuredRequest: MeasurementRequest = { ...request, transport };
+    this.frameTransport = transport;
     try {
       const name = request.video ?? this.video?.name ?? this.listing?.videos[0]?.name;
       if (!name) {
@@ -205,7 +230,7 @@ export class TrialSession {
       const report = await runMeasurement(
         {
           video,
-          request,
+          request: measuredRequest,
           previewArea: { ...this.previewArea },
           device: {
             userAgent: navigator.userAgent,
@@ -217,6 +242,13 @@ export class TrialSession {
             this.measurement = { phase: "running", progress };
           },
           currentDate: () => new Date(),
+          startupTimes: () => ({
+            pageStartedAtEpochMilliseconds: performance.timeOrigin,
+            firstFrameDrawnAtEpochMilliseconds: this.firstFrameDrawnAtEpochMilliseconds,
+            videosListedMilliseconds: this.startupMilestones.videosListed,
+            videoOpenedMilliseconds: this.startupMilestones.videoOpened,
+            firstFrameReceivedMilliseconds: this.startupMilestones.firstFrameReceived,
+          }),
         },
         this.playerDependencies(),
       );
@@ -243,14 +275,27 @@ export class TrialSession {
 
   private playerDependencies(): PlayerDependencies {
     return {
-      requestFrame: (timeTicks, size) => renderTimedPreviewFrame(timeTicks, size.width, size.height),
-      drawFrame: (frame: TimedPreviewFrame) => {
-        this.renderer?.draw(frame.frame);
-        this.hasFrame = true;
-      },
+      requestFrame: (timeTicks, size) => requestTimedPreviewFrame(this.frameTransport, timeTicks, size.width, size.height),
+      drawFrame: (frame: TimedPreviewFrame) => this.drawFrame(frame),
       now: () => performance.now(),
+      clockOriginEpochMilliseconds: performance.timeOrigin,
       nextPaint: () => this.nextPaint(),
     };
+  }
+
+  /** Draws `frame`; resolves when the GPU has drawn it (`NaN`: unknown). */
+  private drawFrame(frame: TimedPreviewFrame): Promise<number> {
+    this.renderer?.draw(frame.frame);
+    this.hasFrame = true;
+    const drawnByGpu = this.gpu.afterQueuedCommands();
+    if (this.firstFrameDrawnAtEpochMilliseconds === null) {
+      void drawnByGpu.then((drawnAt) => {
+        if (this.firstFrameDrawnAtEpochMilliseconds === null && Number.isFinite(drawnAt)) {
+          this.firstFrameDrawnAtEpochMilliseconds = performance.timeOrigin + drawnAt;
+        }
+      });
+    }
+    return drawnByGpu;
   }
 
   /**
@@ -270,13 +315,13 @@ export class TrialSession {
         this.wantedTicks = null;
         const size = this.frameSize();
         try {
-          const buffer = await renderTimedPreviewFrame(wanted, size.width, size.height);
+          const buffer = await requestTimedPreviewFrame(this.frameTransport, wanted, size.width, size.height);
+          this.startupMilestones.firstFrameReceived ??= performance.now();
           if (this.isPlaying) {
             // Playback took over meanwhile: its frames win.
             continue;
           }
-          this.renderer?.draw(decodeTimedPreviewFrame(buffer).frame);
-          this.hasFrame = true;
+          void this.drawFrame(decodeTimedPreviewFrame(buffer));
           this.failure = null;
         } catch (error) {
           this.failure = describeFailure(error);
