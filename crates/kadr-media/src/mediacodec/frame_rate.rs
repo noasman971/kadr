@@ -5,6 +5,11 @@
 //! video drift. So the rate is measured instead, from the presentation times of
 //! the first frames, and snapped to the standard rate it matches (29.97 is really
 //! 30000/1001). The announced rate is the fallback when there are too few frames.
+//!
+//! Files store frames in decoding order: with B-frames, the first frames read are
+//! not the first frames shown, and a frame shown among them may not be read yet.
+//! The rate is therefore measured from the durations between neighbouring frames,
+//! leaving out the longer gaps where a frame is missing.
 
 use kadr_core::time::FrameRate;
 
@@ -40,6 +45,10 @@ const NON_STANDARD_RATE_DENOMINATOR: u32 = 1_000;
 /// Highest believable rate, like the FFmpeg backend.
 const MAXIMUM_PLAUSIBLE_FRAMES_PER_SECOND: f64 = 240.0;
 
+/// A gap between two neighbouring frame starts this many times the typical one
+/// has a frame missing in it (one not read yet, or dropped by the camera).
+const MISSING_FRAME_GAP_RATIO: f64 = 1.5;
+
 /// The frame rate of a video whose first frames start at
 /// `frame_starts_in_microseconds` (in any order: files store frames in decoding
 /// order). `announced_frames_per_second` is the file's own claim, used when fewer
@@ -51,15 +60,27 @@ pub(crate) fn measure_frame_rate(
     let mut sorted_starts = frame_starts_in_microseconds.to_vec();
     sorted_starts.sort_unstable();
     sorted_starts.dedup();
-    let measured_frames_per_second = match (sorted_starts.first(), sorted_starts.last()) {
-        (Some(first), Some(last)) if sorted_starts.len() >= 2 && last > first => {
-            let interval_count = (sorted_starts.len() - 1) as f64;
-            Some(interval_count * 1_000_000.0 / (last - first) as f64)
-        }
-        _ => None,
-    };
-    let frames_per_second = measured_frames_per_second.or(announced_frames_per_second)?;
+    let frames_per_second =
+        measured_frames_per_second(&sorted_starts).or(announced_frames_per_second)?;
     frame_rate_closest_to(frames_per_second)
+}
+
+/// The average rate of the frames starting at `sorted_starts` (increasing, all
+/// different), counting only the gaps of one frame. `None` with fewer than two.
+fn measured_frames_per_second(sorted_starts: &[i64]) -> Option<f64> {
+    let mut gaps: Vec<i64> = sorted_starts
+        .windows(2)
+        .map(|neighbours| neighbours[1] - neighbours[0])
+        .collect();
+    gaps.sort_unstable();
+    let typical_gap = *gaps.get(gaps.len() / 2)? as f64;
+    let one_frame_gaps: Vec<i64> = gaps
+        .into_iter()
+        .filter(|gap| (*gap as f64) < typical_gap * MISSING_FRAME_GAP_RATIO)
+        .collect();
+    let total_in_microseconds: i64 = one_frame_gaps.iter().sum();
+    (total_in_microseconds > 0)
+        .then(|| one_frame_gaps.len() as f64 * 1_000_000.0 / total_in_microseconds as f64)
 }
 
 /// The standard rate within tolerance of `frames_per_second`, or that rate to the
@@ -118,6 +139,38 @@ mod tests {
         shuffled.swap(4, 6);
 
         assert_eq!(measure_frame_rate(&shuffled, None), Some(FrameRate::FPS_25));
+    }
+
+    #[test]
+    fn frames_not_read_yet_are_not_counted_as_long_frames() {
+        // B-frames stored as 0, 3, 1, 2, 6, 4, 5…: the first 60 frames read are
+        // the frames shown 0 to 58, and 60, but not 59.
+        let shown_order = starts(FrameRate::FPS_30, 63);
+        let mut decoding_order = vec![shown_order[0]];
+        for group_start in (1..61).step_by(3) {
+            decoding_order.extend([
+                shown_order[group_start + 2],
+                shown_order[group_start],
+                shown_order[group_start + 1],
+            ]);
+        }
+        decoding_order.truncate(FRAMES_MEASURED_FOR_FRAME_RATE);
+
+        assert_eq!(
+            measure_frame_rate(&decoding_order, Some(30.0)),
+            Some(FrameRate::FPS_30)
+        );
+    }
+
+    #[test]
+    fn a_dropped_frame_does_not_change_the_rate() {
+        let mut frame_starts = starts(FrameRate::FPS_29_97, 60);
+        frame_starts.remove(20);
+
+        assert_eq!(
+            measure_frame_rate(&frame_starts, Some(30.0)),
+            Some(FrameRate::FPS_29_97)
+        );
     }
 
     #[test]
