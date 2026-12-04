@@ -610,3 +610,24 @@ Details: [docs/architecture.md](docs/architecture.md).
 - `MainActivity` handles `uiMode` changes itself (Tauri's manifest), so switching
   the system to dark does not recreate it: it calls `enableEdgeToEdge()` again in
   `onConfigurationChanged`, or the status bar icons stay dark on dark.
+- **Measuring on the emulator** (docs/android.md, "Measurements"): its H.264
+  decoder is `c2.goldfish.h264.decoder`, which decodes on the PC with FFmpeg, and
+  with `-gpu swiftshader_indirect` the web view's WebGL runs on the PC's processor
+  (SwiftShader). Engine, drawing and start times there say nothing about a phone;
+  the cost of copying bytes through the web view is the part that carries over.
+  Its numbers also move with the PC's load and are worse right after it boots (a
+  second sitting on a busier PC was slower in every step, engine included):
+  compare variants within one sitting, after a first run to warm it up.
+- WebGL calls return before the GPU has worked, and Chromium's `gl.finish` is only
+  a flush: time an upload and draw with a fence (`apps/mobile/src/lib/preview/gpuCompletion.ts`).
+- Tauri on Android: an `invoke` answer of 1 KB or more comes back in two steps (an
+  `eval`, then a fetch through `shouldInterceptRequest`). A URI scheme protocol
+  (`register_asynchronous_uri_scheme_protocol`) is one fetch, served at
+  `http://<scheme>.localhost/` on Android and Windows, another origin than the
+  page's (`http://tauri.localhost`): its answers need `Access-Control-Allow-Origin`
+  and the CSP's `connect-src` must name the scheme. Release builds forbid
+  cleartext traffic (`usesCleartextTraffic=false`), so a localhost HTTP server is
+  no way around it.
+- Emulators can vanish mid-session (both did on 2026-12-04, with nothing in
+  Windows' logs): when adb says the device is not found, look for `qemu`
+  processes, and restart only your own emulator on its own port.
