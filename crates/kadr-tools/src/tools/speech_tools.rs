@@ -435,8 +435,9 @@ fn get_transcription_status(
 // ----- cancel_transcription -----
 
 const CANCEL_TRANSCRIPTION_DESCRIPTION: &str = "\
-Stops a running transcription (and its model download); nothing is added to the project. A \
-transcription already added is not undone: use undo for that.
+Stops a running transcription (and its model download, whose part received is kept: the next \
+download of that model continues it); nothing is added to the project. A transcription already \
+added is not undone: use undo for that.
 
 Example: {\"task_id\": \"speech-1\"}";
 

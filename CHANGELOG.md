@@ -318,9 +318,9 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   - `SpeechRecognizer` runs whisper.cpp (through `whisper-rs`) with progress and
     stopping;
   - `SpeechModelStore` downloads the `fast` (60 MB), `balanced` (190 MB) and
-    `accurate` (574 MB) models and checks their size and SHA-256. Each download
-    writes its own `.part` file (the app may download for its dialog and for Claude
-    at once); one left by a Kadr that was killed is deleted by the next download.
+    `accurate` (574 MB) models and checks their size and SHA-256. A stopped or cut
+    download keeps its `.part` file, which the next one continues; one download of
+    a model at a time writes it.
 - `kadr-engine::automatic_subtitles`:
   - mixes the timeline at 16 kHz, decoding each clip once;
   - skips silent ranges;
@@ -642,6 +642,18 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   opened again since (in the app, or with `open_project`) refused every new one with
   "wait for it", although its cues could never be added: Claude waited minutes for
   it to fail. The refusal now says so, and to cancel it with `cancel_transcription`.
+- Automatic subtitles, in the app, with Claude's `transcribe_speech` and with
+  `kadr-cli transcribe`: a model download stopped (*Stop*, the project closed or
+  replaced, Claude's calls gone to the app) or cut by the network threw away what
+  it had received. A transcription stopped because Claude opened another project,
+  or because the Kadr app opened, downloaded up to 574 MB again from zero. What was
+  received is now kept, and the next download of that model continues it (an HTTP
+  `Range` request; a server that ignores it sends the whole file again); a file
+  that is not the model is still deleted. Two downloads of the same model, in the
+  app for its dialog and for Claude, or in the app and `kadr-mcp`, never write it
+  together: the second waits a few seconds, then says the model is already being
+  downloaded (in the app, a message of its own rather than "check the internet
+  connection").
 
 ### Security
 

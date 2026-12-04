@@ -449,8 +449,11 @@ Decision record 0057. *Automatic subtitles…* in the Text tab opens
   another opening, even of the same file with the same sound, is refused with
   `projectChanged`, since its track of the same id is another track; a rename keeps
   the opening.
-- **Errors:** `speechModelNotDownloaded` (network), `transcriptionFailed`, or
-  `editRefused` when the timeline has no time to transcribe.
+- **Errors:** `speechModelNotDownloaded` (network), `speechModelBeingDownloaded`
+  (Claude, or another Kadr program, is downloading the same model),
+  `transcriptionFailed`, or `editRefused` when the timeline has no time to
+  transcribe. A download stopped with the transcription keeps what it received:
+  the next one continues it.
 
 ## Removing silences
 

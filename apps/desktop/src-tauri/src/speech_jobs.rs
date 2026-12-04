@@ -16,7 +16,7 @@ use kadr_core::ids::TrackId;
 use kadr_core::project::Project;
 use kadr_core::time::{TimeRange, Timestamp};
 use kadr_engine::automatic_subtitles::{
-    MODEL_SOURCE_DESCRIPTION, SoundLayout, SpeechModel, SpeechModelStore,
+    MODEL_SOURCE_DESCRIPTION, SoundLayout, SpeechModel, SpeechModelError, SpeechModelStore,
     TimelineChangedWhileTranscribing, TranscriptionError, TranscriptionRequest, TranscriptionStage,
     transcribe_timeline,
 };
@@ -276,7 +276,7 @@ pub fn transcribe_project(
                 });
                 ticket.is_still_wanted()
             })
-            .map_err(|error| CommandError::new(ErrorCode::SpeechModelNotDownloaded, error))?
+            .map_err(command_error_for_download)?
             .ok_or_else(superseded)?,
         None => {
             return Err(CommandError::new(
@@ -328,6 +328,16 @@ fn model_store() -> CommandResult<SpeechModelStore> {
     SpeechModelStore::for_this_computer().map_err(CommandError::internal)
 }
 
+/// A model download's failure, for the dialog: another download of the model
+/// running (Claude's, or another Kadr program's) is not a network failure.
+fn command_error_for_download(error: SpeechModelError) -> CommandError {
+    let code = match error {
+        SpeechModelError::BeingDownloaded { .. } => ErrorCode::SpeechModelBeingDownloaded,
+        _ => ErrorCode::SpeechModelNotDownloaded,
+    };
+    CommandError::new(code, error)
+}
+
 fn command_error_for(error: TranscriptionError) -> CommandError {
     match error {
         TranscriptionError::NothingToTranscribe { .. } => {
@@ -355,6 +365,23 @@ mod tests {
         assert!(!first.is_still_wanted());
         transcriptions.stop_all();
         assert!(!second.is_still_wanted());
+    }
+
+    #[test]
+    fn a_model_downloaded_meanwhile_by_claude_is_no_network_failure() {
+        let error = command_error_for_download(SpeechModelError::BeingDownloaded {
+            file_name: "ggml-small-q5_1.bin".to_string(),
+        });
+        assert_eq!(error.code, ErrorCode::SpeechModelBeingDownloaded);
+        assert!(
+            error.details.contains("already being downloaded"),
+            "{error}"
+        );
+        let cut = command_error_for_download(SpeechModelError::Download {
+            url: "ggml-small-q5_1.bin".to_string(),
+            message: "connection reset".to_string(),
+        });
+        assert_eq!(cut.code, ErrorCode::SpeechModelNotDownloaded);
     }
 
     #[test]

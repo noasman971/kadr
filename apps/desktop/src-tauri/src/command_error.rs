@@ -34,6 +34,10 @@ pub enum ErrorCode {
     SpeechModelMissing,
     /// The speech recognition model could not be downloaded.
     SpeechModelNotDownloaded,
+    /// Another download of the speech recognition model is running (for
+    /// Claude, or in another Kadr program): it writes the file this one would
+    /// continue.
+    SpeechModelBeingDownloaded,
     /// The speech could not be recognised.
     TranscriptionFailed,
     /// Clips with sound were moved, cut, added or removed while the speech was

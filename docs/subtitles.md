@@ -172,13 +172,22 @@ downloading a model once, after the user agreed.
 
 - All are multilingual, from `huggingface.co/ggerganov/whisper.cpp`, and never
   shipped with Kadr.
-- `SpeechModelStore` downloads a model to a `.part` file of its own
-  (`<file>.<process>-<counter>.part`: the app may download one model for its dialog
-  and for Claude at once), checks its size and SHA-256 (written in `models.rs`),
-  then renames it into place, or keeps the file another download put there first.
-  A stopped or broken download deletes its `.part` file. One killed with Kadr
-  leaves it; the next download of that model deletes `.part` files nothing wrote
-  to for ten minutes (on Windows a running download's file cannot be deleted).
+- `SpeechModelStore` downloads a model to `<file>.part`, checks its size and
+  SHA-256 (written in `models.rs`), then renames it into place.
+- A download stopped (*Stop*, the project closed or replaced, Claude's calls gone
+  to the app) or cut by the network keeps its `.part` file: the model is the same
+  for every project. The next download of that model hashes what was kept and asks
+  for the rest with an HTTP `Range` request; a server that ignores it sends the
+  whole file, received again from the start. A `.part` file longer than the model,
+  or whose checksum is wrong once whole, is deleted.
+- One download of a model at a time writes its `.part` file: it holds a lock on
+  `<file>.lock` (released by the system if Kadr is killed; the file stays). The app
+  may download a model for its dialog and for Claude, and `kadr-mcp` in another
+  process: a download that finds the lock taken waits five seconds (a stopped one
+  lets go once its next piece arrives), then fails with "already being
+  downloaded" (`speechModelBeingDownloaded` in the app). `.part` files of earlier
+  builds (`<file>.<process>-<counter>.part`, one per download) are deleted once
+  nothing wrote to them for ten minutes.
 - Models are kept in:
   - `%LOCALAPPDATA%\Kadr\speech-models` on Windows;
   - `~/Library/Application Support/Kadr/speech-models` on macOS;

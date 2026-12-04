@@ -695,6 +695,7 @@ export type ErrorCode =
   | "subtitlesNotSaved"
   | "speechModelMissing"
   | "speechModelNotDownloaded"
+  | "speechModelBeingDownloaded"
   | "transcriptionFailed"
   | "timelineChangedWhileTranscribing"
   | "editRefused"
