@@ -25,6 +25,7 @@ rewritten: if a decision changes, a new record supersedes the old one.
 | [0041](0041-minimum-android-api-level.md) | Android 9 (API level 28) is the oldest supported Android | Accepted |
 | [0042](0042-mediacodec-through-the-ndk.md) | MediaCodec through the NDK media API, with the `ndk` crate | Accepted |
 | [0043](0043-speech-recognition-is-an-engine-feature.md) | Speech recognition is an engine feature (`speech`, on by default), left out of Android builds for now | Accepted |
+| [0044](0044-mobile-interface-in-tauri.md) | Mobile interface: on the emulator, the preview's frames do not fit through Tauri's web view; the phone decides between Tauri as is, a native preview surface under the web view, Flutter and Kotlin | Proposed |
 | [0050](0050-transitions-at-clip-edges.md) | Transitions at clip edges, using the neighbouring clip's handles | Accepted |
 | [0051](0051-silence-removal.md) | Silences shortened to a pause, cut by one command on the clip's track | Accepted |
 | [0052](0052-colour-luts-from-cube-files.md) | Colour LUTs: a path to a `.cube` file, read by the engine, applied after the colour adjustments | Accepted |

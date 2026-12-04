@@ -109,7 +109,7 @@ once merged) can be deleted with the owner's OK; nothing builds until then.
 | 6. Desktop app | Done, tagged `v0.7.0` | `main` (#6, #10, #14, #15, #16; fix #18 after the tag) | — (owner's edit-and-export test still to do) |
 | 7. Blur and Claude in the app | 7a–7e merged (#17, #19, #20, #21, #24), blur inspector fix merged (#25); review fixes of phases 7 and 8 in #36 | `main`, `fix/phase-7-8-review` (#36) | The owner's end test, once #36 is merged |
 | 8. Features | 8a–8i merged (#11, #23, #27, #30, #28, #31, #29, #34, #38); review fixes of phases 7 and 8 in #36 | `main`, `fix/phase-7-8-review` (#36) | Owner: check 8h and 8i, then validate phase 8 once #36 is merged |
-| 9. Android | **In progress again** (resumed by the owner on 2026-12-04). 9a done, refreshed after the phase 8 merge (speech left out of Android, decision 0043); 9b passes its device tests on the API 36 emulator (draft #12) | `feature/phase-9a-android-build`, [#12](https://github.com/noasman971/kadr/pull/12) | Finish 9b, split 9a and 9b into PRs, then the half-day Tauri trial on the emulator |
+| 9. Android | **In progress again** (resumed by the owner on 2026-12-04). 9a done, refreshed after the phase 8 merge (speech left out of Android, decision 0043); 9b passes its device tests on the API 36 emulator (draft #12); 9c, the Tauri trial, measured on the emulator: no pass criterion met, Tauri's cost is the frame's bytes (decision 0044, proposed) | `feature/phase-9a-android-build`, [#12](https://github.com/noasman971/kadr/pull/12); `feature/phase-9c-tauri-android-trial` | The owner's phone: `scripts/run-android-trial.ps1 -Serial <phone> -Abi arm64-v8a`, then the owner decides decision 0044; finish 9b, split 9a and 9b into PRs |
 | 10. iOS | Needs a Mac | — | — |
 
 Versions are tagged in phase order, each after the owner validates the phase:
@@ -354,14 +354,27 @@ in `v0.7.0`), quick inspector changes undoing each other (#18, after it).
     `feature/phase-9c-tauri-android-trial` (from PR #12's branch): a minimal
     Tauri 2 Android app (`apps/mobile`, crate `kadr-mobile`) showing the engine's
     preview frames, with play/pause, scrubbing, a pinch-zoom timeline strip and a
-    measurement harness. Built, installed and measured on the API 36 emulator
-    (docs/android.md, "First measurements"): every frame arrives and is drawn,
-    but playback reaches 11 to 26 of 30 fps there, the transfer of each raw
-    frame through the web view's IPC costing about as much as the engine (the
-    same app on Windows plays 30 of 30). The arm64 APK builds. **Left: the
-    owner's phone**, which decides between Tauri and Flutter (see the owner's
-    decisions above): `./scripts/run-android-trial.ps1 -Abi arm64-v8a` with the
-    phone plugged in, USB debugging on and its screen unlocked.
+    measurement harness with pass criteria set before measuring
+    (docs/android.md, "Pass criteria"). **Measured on the API 36 emulator only**
+    (2026-12-04, docs/android.md, "Measurements"): three runs of two videos for
+    each of three variants, and **no criterion was met in any run**. At the
+    preview area's size (1080 × 1475 device pixels) playback reached 11 to 22 of
+    30 fps with almost no frame on time, a jump took 0.7 to 1.2 s (p95), and the
+    cost Tauri adds was 92 to 235 ms (p95) in playback, 28 to 92 ms alone,
+    against a 10 ms limit. The engine alone misses on the emulator too (its
+    virtual decoder, the CPU renderer), but Tauri's own cost is the frame's
+    bytes crossing the web view: about 3 ms + 15 ms per MB alone, two to three
+    times that in playback. Of two cheap variants, frames fetched from the
+    app's own URI scheme (`frame_protocol.rs`) are faster than `invoke` and are
+    now the default; asking three frames ahead made it worse. The same app on
+    Windows (release, WebView2, GPU renderer) plays 30 of 30 fps and scrubs
+    within 150 ms, though Tauri's cost is 11 to 25 ms there too. Decision 0044
+    (proposed) records the data and the options (Tauri as is, Tauri with the
+    engine drawing into a native surface under the web view, Flutter with
+    `flutter_rust_bridge`, Kotlin). **Next: the owner's phone**, which decides:
+    `./scripts/run-android-trial.ps1 -Serial <phone> -Abi arm64-v8a` with the
+    phone plugged in, USB debugging on and its screen unlocked (about 10
+    minutes after the build); then the owner chooses in decision 0044.
 - The computer needs the Android SDK, an NDK (r30 on the laptop, 27.1 from Android
   Studio on the desktop PC), `cargo-ndk` and the `aarch64-linux-android` target,
   plus an emulator image for the device tests. PR #12 gives the versions and how
