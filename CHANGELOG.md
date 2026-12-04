@@ -633,6 +633,11 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   laid out the same. Both now carry the project's opening, like edits, and are
   refused with "Another project was opened before this change reached it" once
   another project is open.
+- Automatic subtitles, in the app and with Claude's `transcribe_speech`: the check
+  that the sound heard had not moved compared clips and media by id only. After an
+  undo of the clip and its import during a transcription, another take put in the
+  same place, with the same length, got the same ids back, and received the first
+  take's words. The check now compares each clip's file too.
 
 ### Security
 

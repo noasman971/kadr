@@ -222,11 +222,13 @@ nothing.
 
 A transcription works on a copy of the project, while the user or Claude may keep
 editing, and its cues are timeline times. Interfaces keep the `SoundLayout` of the
-copy (every clip heard: its place, the part of its file and its speed, on tracks
-that are not muted) and add the cues only if the project's is still the same.
-Otherwise nothing is added and the user or Claude is told to transcribe again
-(`TimelineChangedWhileTranscribing`): after a ripple delete of the first 20 s,
-every cue would be 20 s late. Volumes, pictures, titles and subtitles do not count.
+copy (every clip heard: its place, its file, the part of it it plays and its
+speed, on tracks that are not muted) and add the cues only if the project's is
+still the same. Otherwise nothing is added and the user or Claude is told to
+transcribe again (`TimelineChangedWhileTranscribing`): after a ripple delete of the
+first 20 s, every cue would be 20 s late. The file counts as well as the ids, which
+undo gives back: another take put in the same place after an undo gets the same
+media and clip ids. Volumes, pictures, titles and subtitles do not count.
 
 The cues also go only to the opening of the project that was transcribed,
 recorded when it starts (`EditableProject::opening_identity` for Claude's
