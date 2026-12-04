@@ -719,8 +719,20 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
 - `kadr-core`, `kadr-vision`, `kadr-render` and `kadr-engine` build for Android
   phones (`aarch64-linux-android`, Android 9 / API 28 and later) with `cargo ndk`; a
   CI job checks it (not a required check).
-- `docs/android.md`: toolchain set-up, build commands, what works and what is left.
-- Decision records 0040 (media backend features) and 0041 (minimum Android version).
+- `kadr-engine`: speech recognition (the automatic subtitles, whisper.cpp) is the
+  `speech` feature, on by default. Android builds leave it out for now, since
+  whisper.cpp does not build for Android as is; `kadr-tools`, `kadr-cli` and the
+  desktop app ask for it by name. Desktop builds are unchanged.
+- CI's Linux "Build, lint, test and docs" job also lints, documents and unit-tests
+  the engine without its default features, as Android builds it.
+- `docs/android.md`: toolchain set-up, build commands, what works and what is left,
+  and what speech recognition on Android would need.
+- Decision records 0040 (media backend features), 0041 (minimum Android version) and
+  0043 (speech recognition as an engine feature).
+
+### Fixed (phase 9a: Android build)
+
+- `cargo doc` without FFmpeg failed on a link to `FfmpegBackend` in `kadr-media`.
 
 ## [0.7.0] — Phase 6: desktop app
 

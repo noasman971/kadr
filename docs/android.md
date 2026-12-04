@@ -13,12 +13,14 @@ the desktop app of phase 6.
 | `kadr-vision` | Builds and runs as is: plain Rust arithmetic |
 | `kadr-render` | `wgpu` picks Vulkan, or OpenGL ES when the phone has no usable Vulkan driver; the CPU renderer is the fallback |
 | `kadr-media` | The FFmpeg backend is left out (`ffmpeg` feature off). The MediaCodec backend arrives in phase 9b |
-| `kadr-engine` | Builds without FFmpeg (`--no-default-features`); `create_platform_media_backend()` picks the backend |
+| `kadr-engine` | Builds without FFmpeg and without speech recognition (`--no-default-features`); `create_platform_media_backend()` picks the backend. The rest builds as is (export, preview, proxies, blur tracking, stabilisation, silence removal, subtitle files): it reads and writes media only through the `MediaBackend` traits |
+| `kadr-speech` | Not built yet: whisper.cpp does not build for Android as is (see "Speech recognition" below) |
 | `kadr-cli`, `kadr-mcp`, `kadr-tools` | Desktop only |
 
 The oldest supported Android is **Android 9 (API level 28)**; see
 [decision 0041](decisions/0041-minimum-android-api-level.md). Media backend features:
-[decision 0040](decisions/0040-media-backend-features.md).
+[decision 0040](decisions/0040-media-backend-features.md). Speech recognition feature:
+[decision 0043](decisions/0043-speech-recognition-is-an-engine-feature.md).
 
 ## Setting up the toolchain (Windows)
 
@@ -70,9 +72,10 @@ cargo ndk --target arm64-v8a --platform 28 build -p kadr-core -p kadr-vision -p 
 
 - `--target arm64-v8a`: phones. Use `x86_64` for the emulator.
 - `--platform 28`: the minimum API level (decision 0041).
-- `--no-default-features`: leaves FFmpeg out. **Forgetting it fails inside
-  `ffmpeg-sys-next`'s build script**, with an error about FFmpeg or `libclang` that
-  does not mention Android.
+- `--no-default-features`: leaves out FFmpeg and speech recognition (the engine's
+  `ffmpeg` and `speech` features). **Forgetting it fails inside a build script**
+  (`ffmpeg-sys-next`'s or `whisper-rs-sys`'s), with an error about FFmpeg,
+  `libclang`, `stdbool.h` or CMake that does not mention Android.
 - `--lib`: the engine's tests decode and encode real files with FFmpeg on the
   development machine, so they are not built for Android.
 
@@ -91,12 +94,38 @@ CI runs the same three commands in the job "Android build (aarch64-linux-android
 with the NDK preinstalled on GitHub's Linux runners. The job is **not a required
 check** of `main` yet.
 
+The engine's own tests decode real files with FFmpeg, so they run on the development
+machine. To check that the engine, its tests and its documentation still build
+without the default features, as Android builds it (CI's Linux "Build, lint, test and
+docs" job does it too):
+
+```powershell
+cargo clippy -p kadr-engine --no-default-features --all-targets -- -D warnings
+cargo test -p kadr-engine --no-default-features --lib
+cargo doc -p kadr-engine -p kadr-media --no-deps --no-default-features
+```
+
+## Speech recognition
+
+The automatic subtitles (`kadr_engine::automatic_subtitles`, whisper.cpp through
+`kadr-speech`) are the engine's `speech` feature, on by default and left out of
+Android builds for now
+([decision 0043](decisions/0043-speech-recognition-is-an-engine-feature.md)).
+`whisper-rs-sys` builds whisper.cpp with CMake, and on Android that needs the NDK's
+CMake toolchain file (`<NDK>/build/cmake/android.toolchain.cmake`, with
+`ANDROID_ABI`, `ANDROID_PLATFORM` and the Ninja generator), `bindgen` pointed at the
+NDK's headers, no MSVC `/utf-8` flag when building on Windows, `GGML_NATIVE=OFF`,
+and the NDK's `libc++_shared.so` in the APK. The decision record lists the details,
+and the measurements to make on a phone (model size, threads, memory).
+
 ## What is left
 
 - **MediaCodec backend** (phase 9b): probing, hardware decoding and encoding, sound,
   behind the same `MediaBackend` traits as FFmpeg.
 - **Running the tests on a phone or the emulator** (phase 9b): the test programs build
   and link, but nothing runs them on Android yet.
+- **Speech recognition on the phone**: whisper.cpp built with the NDK (see
+  "Speech recognition" above), then the `speech` feature turned on for Android.
 - **The Android app** (phase 9, after phase 6): Tauri 2, touch timeline, gallery
   import, export to the gallery, permissions. Built as a `cdylib` loaded by the app.
 - **Claude on the phone**: a local MCP server cannot be reached from the phone's

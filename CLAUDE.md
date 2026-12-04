@@ -500,10 +500,18 @@ Details: [docs/architecture.md](docs/architecture.md).
 - CI checksums: Windows' Git Bash has `sha256sum` but no `shasum`, and macOS 26's
   BSD `sha256sum` refuses `--check`. `ci.yml` runs `sha256sum FILE` (or
   `shasum -a 256 FILE`) and compares the hash itself.
-- **FFmpeg is a default feature of `kadr-engine`** (decision 0040): Android builds use
-  `--no-default-features`. Anything in `kadr-engine/src` that names `FfmpegBackend`
-  must be `#[cfg(feature = "ffmpeg")]`, or the Android CI job fails. Engine tests
-  always have FFmpeg (dev-dependency), so test files need nothing special.
+- **FFmpeg and speech recognition are default features of `kadr-engine`** (`ffmpeg`
+  and `speech`, decisions 0040 and 0043): Android builds use `--no-default-features`.
+  Anything in `kadr-engine/src` that names `FfmpegBackend` must be
+  `#[cfg(feature = "ffmpeg")]`, and anything that names `kadr_speech` or
+  `automatic_subtitles` `#[cfg(feature = "speech")]`, or the Android CI job fails.
+  Engine tests always have FFmpeg (dev-dependency), but a test file that transcribes
+  needs `required-features = ["speech"]` (CI's Linux job lints the engine's tests
+  without default features). Crates using the automatic subtitles depend on the
+  engine with `features = ["speech"]`. whisper.cpp does not build for Android as is
+  (no NDK toolchain for CMake, MSVC's `/utf-8` on a Windows computer): decision 0043.
+- Rustdoc links to an item that exists only with a feature (`crate::FfmpegBackend`)
+  break `cargo doc --no-default-features`: name it in backticks instead.
 - Android toolchain: SDK in `%LOCALAPPDATA%\Android\Sdk`, with NDK r30
   (`ndk\30.0.16248370`) on the laptop and 27.1 (`ndk\27.1.12297006`, from Android
   Studio) on the desktop PC; Git Bash sessions need `ANDROID_NDK_HOME` exported.
