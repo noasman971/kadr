@@ -173,7 +173,10 @@ Details: [docs/architecture.md](docs/architecture.md).
   `SIGSEGV`), on `main` too, and blocked every pull request. A new test file that
   renders on the GPU in several tests needs the same turn-taking: on 2026-12-04
   `effects_export.rs` crashed CI's Linux the same way, and it,
-  `transitions_export.rs` and `subtitles_export.rs` take turns now.
+  `transitions_export.rs` and `subtitles_export.rs` take turns now. So does
+  `kadr-mcp`'s `export_task.rs` (it crashed the same way later that day): its
+  exports run on the server's threads, and the test thread holds the turn while
+  it waits for them.
 - Comparing with `main` by building an extracted copy with the same
   `CARGO_TARGET_DIR` overwrites the branch's artifacts (same package hash), and the
   branch's older source files then look up to date: cargo runs `main`'s test binary
