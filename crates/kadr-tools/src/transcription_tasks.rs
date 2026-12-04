@@ -499,6 +499,9 @@ fn run_transcription(
     record: &dyn Fn(TranscriptionTaskState),
     keep_going: &dyn Fn() -> bool,
 ) -> Result<Option<Transcript>, String> {
+    // What stopped downloads kept of a model in place, or of one not asked
+    // for in a month, is deleted.
+    request.model_store.remove_leftover_downloads();
     let model_path = match request.model_store.downloaded_path(request.model) {
         Some(path) => path,
         None => {

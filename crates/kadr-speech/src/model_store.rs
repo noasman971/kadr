@@ -12,7 +12,10 @@
 //! hashes what was kept and asks the server for the rest (an HTTP `Range`
 //! request), or starts again when the server sends the whole file. A `.part`
 //! file that turns out not to be the model (longer, or another checksum) is
-//! deleted.
+//! deleted, and so is one that no download will continue
+//! ([`SpeechModelStore::remove_leftover_downloads`]): its model is in place
+//! (put there by another program, or by hand), or nothing wrote to it for a
+//! month (the user chose another model).
 //!
 //! One download of a model at a time writes its `.part` file: it holds a lock
 //! on `<file>.lock`, which the system releases if Kadr is killed. The desktop
@@ -57,6 +60,12 @@ const DOWNLOAD_LOCK_RETRY_INTERVAL: Duration = Duration::from_millis(50);
 /// written to for this long belongs to no running download (one writes every
 /// 256 KB): it was left by a Kadr that was closed or killed, and is deleted.
 const ABANDONED_PARTIAL_FILE_AGE: Duration = Duration::from_secs(10 * 60);
+
+/// A `.part` file a stopped download kept, that nothing has written to for
+/// this long, is deleted: the user stopped that download and chose another
+/// model, or never transcribed again. Up to 574 MB are not kept for ever, and
+/// a month leaves time to come back to it.
+const KEPT_PARTIAL_FILE_AGE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
 /// HTTP's answer to a range past the end of the file.
 const RANGE_NOT_SATISFIABLE: u16 = 416;
@@ -199,11 +208,31 @@ impl SpeechModelStore {
         has_size(&path, model.size_in_bytes()).then_some(path)
     }
 
+    /// Deletes what downloads of every model left that no download will
+    /// continue: a `.part` file kept by a stopped download once its model is in
+    /// place (put there by another Kadr program, or copied by hand), or once
+    /// nothing has written to it for a month (the user chose another model),
+    /// and the `.part` files of earlier Kadr builds. A file a running download
+    /// may still write is left alone. Interfaces call it whenever they look
+    /// for a model to use, downloaded or not, and [`Self::download`] does too:
+    /// otherwise a kept file of a model never asked for again would stay.
+    /// Failures are ignored: such a file is never loaded.
+    pub fn remove_leftover_downloads(&self) {
+        for model in SpeechModel::ALL {
+            self.remove_abandoned_partial_files(model.file_name());
+            self.remove_kept_partial_file_nobody_continues(
+                model.file_name(),
+                model.size_in_bytes(),
+            );
+        }
+    }
+
     /// Downloads `model` unless it is there already, and returns its file. It
     /// continues what an earlier download of `model` received, if any.
     /// `keep_going` receives the progress regularly and returns `false` to stop:
     /// the answer is then `None`, and what was received is kept for the next
-    /// download of `model` to continue.
+    /// download of `model` to continue. Leftovers no download will continue
+    /// are deleted first ([`Self::remove_leftover_downloads`]).
     ///
     /// # Errors
     ///
@@ -216,6 +245,7 @@ impl SpeechModelStore {
         model: SpeechModel,
         keep_going: impl FnMut(DownloadProgress) -> bool,
     ) -> Result<Option<PathBuf>, SpeechModelError> {
+        self.remove_leftover_downloads();
         if let Some(path) = self.downloaded_path(model) {
             return Ok(Some(path));
         }
@@ -260,8 +290,11 @@ impl SpeechModelStore {
         fs::create_dir_all(&self.folder).map_err(file_error(&self.folder))?;
         let _lock = self.lock_download_of(expected.file_name, lock_wait)?;
         let final_path = self.folder.join(expected.file_name);
-        // The download that held the lock may have finished it.
+        // The download that held the lock may have finished it. Nothing will
+        // continue a `.part` file kept beside it (a stopped download's, when
+        // a Kadr from before downloads could be continued put the file there).
         if has_size(&final_path, expected.size_in_bytes) {
+            let _ = fs::remove_file(self.partial_path_of(expected.file_name));
             return Ok(Some(final_path));
         }
         self.remove_abandoned_partial_files(expected.file_name);
@@ -350,9 +383,8 @@ impl SpeechModelStore {
             }
             let untouched_for = entry
                 .metadata()
-                .and_then(|metadata| metadata.modified())
                 .ok()
-                .and_then(|modified| SystemTime::now().duration_since(modified).ok());
+                .and_then(|metadata| untouched_for(&metadata));
             if untouched_for.is_some_and(|age| age >= ABANDONED_PARTIAL_FILE_AGE) {
                 // On Windows a running download keeps its file open without
                 // sharing deletion, so even a stalled one is never deleted.
@@ -360,6 +392,34 @@ impl SpeechModelStore {
             }
         }
     }
+
+    /// Deletes the `.part` file stopped downloads of `file_name` kept (the
+    /// model being `size_in_bytes` long) when no download will continue it:
+    /// the model is in place, or nothing has written to the file for
+    /// [`KEPT_PARTIAL_FILE_AGE`]. Only when no download of `file_name` is
+    /// running (its lock is free): a running one writes it. Failures are
+    /// ignored.
+    fn remove_kept_partial_file_nobody_continues(&self, file_name: &str, size_in_bytes: u64) {
+        let partial_path = self.partial_path_of(file_name);
+        let Ok(metadata) = fs::metadata(&partial_path) else {
+            return;
+        };
+        let model_in_place = has_size(&self.folder.join(file_name), size_in_bytes);
+        let untouched_for_long =
+            untouched_for(&metadata).is_some_and(|age| age >= KEPT_PARTIAL_FILE_AGE);
+        if !(model_in_place || untouched_for_long) {
+            return;
+        }
+        if let Ok(_lock) = self.lock_download_of(file_name, Duration::ZERO) {
+            let _ = fs::remove_file(&partial_path);
+        }
+    }
+}
+
+/// How long ago a file was last written, if the system says.
+fn untouched_for(metadata: &fs::Metadata) -> Option<Duration> {
+    let modified = metadata.modified().ok()?;
+    SystemTime::now().duration_since(modified).ok()
 }
 
 /// Asks `url` for its file from `from_byte` on: a `Range` request, unless
@@ -1187,12 +1247,7 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let store = SpeechModelStore::new(folder.path());
         let write_partial_file = |name: &str, content: &[u8], age: Duration| {
-            fs::write(folder.path().join(name), content).unwrap();
-            let file = File::options()
-                .write(true)
-                .open(folder.path().join(name))
-                .unwrap();
-            file.set_modified(SystemTime::now() - age).unwrap();
+            write_file_written_ago(folder.path(), name, content, age);
         };
         write_partial_file("model.bin.4242.part", b"", Duration::from_secs(3_600));
         write_partial_file("model.bin.4243-0.part", b"", ABANDONED_PARTIAL_FILE_AGE * 2);
@@ -1222,6 +1277,93 @@ mod tests {
                 "other.bin.4242.part"
             ]
         );
+    }
+
+    /// Writes `content` to `name` in `folder`, last written `age` ago.
+    fn write_file_written_ago(folder: &Path, name: &str, content: &[u8], age: Duration) {
+        fs::write(folder.join(name), content).unwrap();
+        let file = File::options().write(true).open(folder.join(name)).unwrap();
+        file.set_modified(SystemTime::now() - age).unwrap();
+    }
+
+    #[test]
+    fn a_kept_part_nobody_will_continue_is_deleted() {
+        let folder = tempfile::tempdir().unwrap();
+        let store = SpeechModelStore::new(folder.path());
+        let size = CONTENT.len() as u64;
+        // A stopped download kept 5 bytes, then another program (or the user)
+        // put the whole model in place.
+        write_file_written_ago(folder.path(), "model.bin", CONTENT, Duration::ZERO);
+        write_file_written_ago(folder.path(), "model.bin.part", b"a tin", Duration::ZERO);
+        // Stopped downloads of other models: a month ago, an hour ago, and a
+        // month ago but continued right now by another Kadr program.
+        let month_and_a_day = KEPT_PARTIAL_FILE_AGE + Duration::from_secs(86_400);
+        write_file_written_ago(folder.path(), "old.bin.part", b"a t", month_and_a_day);
+        write_file_written_ago(
+            folder.path(),
+            "recent.bin.part",
+            b"a t",
+            Duration::from_secs(3_600),
+        );
+        write_file_written_ago(folder.path(), "running.bin.part", b"a t", month_and_a_day);
+        let running_download = store
+            .lock_download_of("running.bin", Duration::ZERO)
+            .unwrap();
+
+        for file_name in ["model.bin", "old.bin", "recent.bin", "running.bin"] {
+            store.remove_kept_partial_file_nobody_continues(file_name, size);
+        }
+        drop(running_download);
+        assert_eq!(
+            files_in(folder.path()),
+            vec![
+                "model.bin",
+                "model.bin.lock",
+                "old.bin.lock",
+                "recent.bin.part",
+                "running.bin.lock",
+                "running.bin.part"
+            ]
+        );
+
+        // A download that finds the model in place deletes what was kept too.
+        fs::write(folder.path().join("model.bin.part"), b"a tin").unwrap();
+        let saved = store
+            .save_checked(
+                expected(CONTENT_SHA256, size),
+                TEST_LOCK_WAIT,
+                no_request,
+                |_| true,
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved, folder.path().join("model.bin"));
+        assert!(!folder.path().join("model.bin.part").exists());
+    }
+
+    #[test]
+    fn looking_for_a_model_in_place_deletes_what_its_stopped_download_kept() {
+        let folder = tempfile::tempdir().unwrap();
+        let store = SpeechModelStore::new(folder.path());
+        let model = SpeechModel::Fast;
+        // The model was put in place by another program while a download of
+        // it, stopped, had kept 5 bytes.
+        File::create(store.path_of(model))
+            .unwrap()
+            .set_len(model.size_in_bytes())
+            .unwrap();
+        let kept = folder.path().join(format!("{}.part", model.file_name()));
+        fs::write(&kept, b"a tin").unwrap();
+
+        store.remove_leftover_downloads();
+        assert!(!kept.exists());
+
+        fs::write(&kept, b"a tin").unwrap();
+        let found = store
+            .download(model, |_| unreachable!("nothing is downloaded"))
+            .unwrap();
+        assert_eq!(found, Some(store.path_of(model)));
+        assert!(!kept.exists());
     }
 
     #[test]

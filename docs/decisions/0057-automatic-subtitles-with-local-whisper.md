@@ -75,7 +75,8 @@ Six questions had to be answered:
     checked against the catalogue, then it is renamed: a cut download or a changed
     file is never used. A stopped or cut download keeps its `.part` file, and the
     next one continues it with an HTTP `Range` request, one download of a model at a
-    time (a lock file). No other network access exists in Kadr.
+    time (a lock file); it is deleted once its model is in place or nothing wrote to
+    it for 30 days. No other network access exists in Kadr.
   - Models are kept per computer, outside projects and caches:
     `%LOCALAPPDATA%\Kadr\speech-models` on Windows,
     `~/Library/Application Support/Kadr/speech-models` on macOS,

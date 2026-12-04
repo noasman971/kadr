@@ -179,7 +179,12 @@ downloading a model once, after the user agreed.
   for every project. The next download of that model hashes what was kept and asks
   for the rest with an HTTP `Range` request; a server that ignores it sends the
   whole file, received again from the start. A `.part` file longer than the model,
-  or whose checksum is wrong once whole, is deleted.
+  or whose checksum is wrong once whole, is deleted. So is one that no download
+  will continue (`remove_leftover_downloads`, run whenever a transcription looks
+  for its model, of any model): its model is in place (put there by another Kadr
+  program, or copied by hand), or nothing wrote to it for 30 days (the user
+  stopped it and chose another model). A `.part` file a running download holds
+  is never deleted.
 - One download of a model at a time writes its `.part` file: it holds a lock on
   `<file>.lock` (released by the system if Kadr is killed; the file stays). The app
   may download a model for its dialog and for Claude, and `kadr-mcp` in another

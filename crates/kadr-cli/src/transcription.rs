@@ -37,6 +37,9 @@ pub fn transcribe(
     let project = load_project_file(&command.project)?;
     let store = SpeechModelStore::for_this_computer()?;
     let model = command.model;
+    // What stopped downloads kept of a model in place, or of one not asked
+    // for in a month, is deleted.
+    store.remove_leftover_downloads();
     let model_path = match store.downloaded_path(model) {
         Some(path) => path,
         None if command.download_model => {

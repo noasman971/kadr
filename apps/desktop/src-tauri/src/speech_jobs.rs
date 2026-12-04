@@ -318,6 +318,9 @@ pub fn transcribe_project(
     };
     let store = model_store()?;
     let superseded = || CommandError::new(ErrorCode::Superseded, "a newer transcription started");
+    // What stopped downloads kept of a model in place, or of one not asked
+    // for in a month, is deleted.
+    store.remove_leftover_downloads();
     let model_path = match store.downloaded_path(model) {
         Some(path) => path,
         None if settings.allow_model_download => store

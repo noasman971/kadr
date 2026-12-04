@@ -659,11 +659,13 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   or because the Kadr app opened, downloaded up to 574 MB again from zero. What was
   received is now kept, and the next download of that model continues it (an HTTP
   `Range` request; a server that ignores it sends the whole file again); a file
-  that is not the model is still deleted. Two downloads of the same model, in the
-  app for its dialog and for Claude, or in the app and `kadr-mcp`, never write it
-  together: the second waits a few seconds, then says the model is already being
-  downloaded (in the app, a message of its own rather than "check the internet
-  connection").
+  that is not the model is still deleted, and so is what was kept once nothing
+  will continue it: its model put in place another way (by another Kadr program,
+  or by hand), or nothing written to it for 30 days (a download stopped for
+  another model). Two downloads of the same model, in the app for its dialog and
+  for Claude, or in the app and `kadr-mcp`, never write it together: the second
+  waits a few seconds, then says the model is already being downloaded (in the
+  app, a message of its own rather than "check the internet connection").
 - Claude's `transcribe_speech`: its description named only some of the changes
   that make a transcription add no cue (moving, cutting, adding or removing clips
   with sound, and `open_project`). Claude could trim a clip or change its speed
