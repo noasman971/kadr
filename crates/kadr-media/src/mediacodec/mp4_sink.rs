@@ -20,6 +20,7 @@ use ndk::media::media_codec::{
 };
 use ndk::media::media_format::MediaFormat;
 
+use super::aac_timing::aac_frame_start_in_microseconds;
 use super::codec_support::{
     BUFFER_FLAG_CODEC_CONFIG, BUFFER_FLAG_END_OF_STREAM, CODEC_POLL_TIMEOUT, COLOR_RANGE_LIMITED,
     COLOR_STANDARD_BT709, COLOR_TRANSFER_SDR_VIDEO, CodecOutput, KEY_AAC_PROFILE, KEY_BIT_RATE,
@@ -55,6 +56,9 @@ const MINIMUM_VIDEO_BIT_RATE: f64 = 1_000_000.0;
 const AUDIO_BIT_RATE: i32 = 192_000;
 /// `MediaCodecInfo.CodecProfileLevel.AACObjectLC`: AAC Low Complexity.
 const AAC_LOW_COMPLEXITY_PROFILE: i32 = 2;
+/// Android's own AAC encoders (Codec 2 since Android 10, OpenMAX before): their
+/// delay is the one the sound frames are stamped with (`aac_timing`).
+const KNOWN_DELAY_AAC_ENCODERS: [&str; 2] = ["c2.android.aac.encoder", "OMX.google.aac.encoder"];
 /// One keyframe every this many seconds, so the file can be cut and seeked easily.
 const SECONDS_BETWEEN_KEYFRAMES: i32 = 2;
 /// Sound is given to the AAC encoder in pieces of this many samples per channel
@@ -154,6 +158,9 @@ struct EncodedOutput {
     muxer_state: MuxerState,
     video_is_finished: bool,
     audio_is_finished: bool,
+    /// AAC frames written so far: they are stamped by count (`aac_timing`).
+    written_audio_frame_count: u64,
+    audio_sample_rate_in_hertz: u32,
 }
 
 impl EncodedOutput {
@@ -169,12 +176,23 @@ impl EncodedOutput {
             TrackRole::Video,
             &mut self.muxer_state,
             timeout,
+            |encoder_time| encoder_time,
         )?;
+        let written_audio_frame_count = &mut self.written_audio_frame_count;
+        let audio_sample_rate_in_hertz = self.audio_sample_rate_in_hertz;
         self.audio_is_finished |= drain_encoder(
             audio_encoder,
             TrackRole::Audio,
             &mut self.muxer_state,
             timeout,
+            |_| {
+                let start = aac_frame_start_in_microseconds(
+                    *written_audio_frame_count,
+                    audio_sample_rate_in_hertz,
+                );
+                *written_audio_frame_count += 1;
+                start
+            },
         )?;
         Ok(())
     }
@@ -225,6 +243,8 @@ impl MediaCodecExportSink {
                 },
                 video_is_finished: false,
                 audio_is_finished: false,
+                written_audio_frame_count: 0,
+                audio_sample_rate_in_hertz: settings.audio_sample_rate_in_hertz,
             },
         })
     }
@@ -423,13 +443,15 @@ impl ExportSink for MediaCodecExportSink {
     }
 }
 
-/// Writes the finished output of one encoder. Returns whether it reached the
-/// end of its stream.
+/// Writes the finished output of one encoder, each sample at the time
+/// `presentation_time_of` gives for the encoder's time. Returns whether it
+/// reached the end of its stream.
 fn drain_encoder(
     encoder: &MediaCodec,
     role: TrackRole,
     muxer_state: &mut MuxerState,
     timeout: Duration,
+    mut presentation_time_of: impl FnMut(i64) -> i64,
 ) -> Result<bool, String> {
     loop {
         let buffer = match next_output(encoder, timeout)? {
@@ -452,7 +474,7 @@ fn drain_encoder(
             muxer_state.write(
                 role,
                 data,
-                information.presentation_time_us(),
+                presentation_time_of(information.presentation_time_us()),
                 information.flags() & !BUFFER_FLAG_END_OF_STREAM,
             )?;
         }
@@ -527,34 +549,49 @@ fn video_encoder_candidates(preference: VideoEncoderPreference) -> Vec<Option<&'
 fn open_video_encoder(
     settings: &ExportSinkSettings,
 ) -> Result<(MediaCodec, String, PictureBufferLayout), MediaError> {
-    let mut tried_encoder_names = Vec::new();
+    let mut failures = Vec::new();
     for candidate in video_encoder_candidates(settings.video_encoder_preference) {
         let candidate_name = candidate.unwrap_or(UNNAMED_ENCODER);
-        tried_encoder_names.push(candidate_name.to_string());
-        let encoder = match candidate {
-            Some(name) => MediaCodec::from_codec_name(name),
-            None => MediaCodec::from_encoder_type(H264_MIME_TYPE),
-        };
-        let Some(encoder) = encoder else {
-            continue;
-        };
-        let started = encoder
-            .configure(&video_format(settings), None, MediaCodecDirection::Encoder)
-            .and_then(|()| encoder.start());
-        if started.is_err() {
-            continue;
+        match start_video_encoder(candidate, settings) {
+            Ok((encoder, layout)) => {
+                let name = encoder
+                    .name()
+                    .unwrap_or_else(|_| candidate_name.to_string());
+                return Ok((encoder, name, layout));
+            }
+            Err(reason) => failures.push(format!("{candidate_name} ({reason})")),
         }
-        let Ok(layout) = picture_layout_of(&encoder.input_format()) else {
-            continue;
-        };
-        let name = encoder
-            .name()
-            .unwrap_or_else(|_| candidate_name.to_string());
-        return Ok((encoder, name, layout));
     }
-    Err(MediaError::NoUsableVideoEncoder {
-        tried_encoder_names,
-    })
+    Err(encoding_failure(
+        &settings.output_path,
+        format!(
+            "no H.264 encoder of this device could be started: {}",
+            failures.join(", ")
+        ),
+    ))
+}
+
+/// Creates, configures and starts one H.264 encoder (`None`: the one Android
+/// prefers), and reads the layout it expects pictures in.
+fn start_video_encoder(
+    candidate: Option<&str>,
+    settings: &ExportSinkSettings,
+) -> Result<(MediaCodec, PictureBufferLayout), String> {
+    let encoder = match candidate {
+        Some(name) => MediaCodec::from_codec_name(name),
+        None => MediaCodec::from_encoder_type(H264_MIME_TYPE),
+    }
+    .ok_or("not on this device")?;
+    encoder
+        .configure(&video_format(settings), None, MediaCodecDirection::Encoder)
+        .map_err(|error| codec_failure("setting up", error))?;
+    encoder
+        .start()
+        .map_err(|error| codec_failure("starting", error))?;
+    let input_format = encoder.input_format();
+    let layout = picture_layout_of(&input_format)
+        .map_err(|error| format!("{error}; its input format: {input_format}"))?;
+    Ok((encoder, layout))
 }
 
 /// The H.264 encoder settings.
@@ -588,8 +625,13 @@ fn open_audio_encoder(settings: &ExportSinkSettings) -> Result<MediaCodec, Strin
     format.set_i32(KEY_AAC_PROFILE, AAC_LOW_COMPLEXITY_PROFILE);
     format.set_i32(KEY_BIT_RATE, AUDIO_BIT_RATE);
     format.set_i32(KEY_MAXIMUM_INPUT_SIZE, AUDIO_MAXIMUM_INPUT_SIZE);
-    let encoder =
-        MediaCodec::from_encoder_type(AAC_MIME_TYPE).ok_or("this phone has no AAC encoder")?;
+    // Android's own encoder first, whose delay is known. A phone without it uses
+    // its usual one, whose delay may differ.
+    let encoder = KNOWN_DELAY_AAC_ENCODERS
+        .iter()
+        .find_map(|name| MediaCodec::from_codec_name(name))
+        .or_else(|| MediaCodec::from_encoder_type(AAC_MIME_TYPE))
+        .ok_or("this phone has no AAC encoder")?;
     encoder
         .configure(&format, None, MediaCodecDirection::Encoder)
         .map_err(|error| codec_failure("setting up the AAC encoder", error))?;
