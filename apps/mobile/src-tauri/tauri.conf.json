@@ -1,0 +1,46 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Kadr",
+  "version": "0.1.0",
+  "identifier": "org.kadr.mobile",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:1421",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "withGlobalTauri": false,
+    "windows": [
+      {
+        "title": "Kadr",
+        "width": 412,
+        "height": 915,
+        "resizable": true,
+        "center": true,
+        "backgroundColor": "#0e1014"
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self' ipc: http://ipc.localhost; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "category": "Video",
+    "shortDescription": "Free and open source video editor",
+    "longDescription": "Kadr is a free and open source video editor that you can drive from a Claude conversation, with face blur by classic tracking.",
+    "license": "GPL-3.0-or-later",
+    "icon": [
+      "../../desktop/src-tauri/icons/32x32.png",
+      "../../desktop/src-tauri/icons/128x128.png",
+      "../../desktop/src-tauri/icons/128x128@2x.png",
+      "../../desktop/src-tauri/icons/icon.icns",
+      "../../desktop/src-tauri/icons/icon.ico"
+    ],
+    "android": {
+      "minSdkVersion": 28
+    }
+  }
+}

@@ -1,0 +1,135 @@
+//! The Tauri commands of the trial app. Every command is `async` and does its
+//! work off the interface's thread; frames are answered as raw bytes
+//! ([`crate::timed_frame`]), never JSON.
+
+use std::sync::mpsc::Receiver;
+use std::time::Instant;
+
+use kadr_core::media_asset::PictureSize;
+use kadr_core::time::Timestamp;
+use tauri::State;
+use tauri::ipc::Response;
+
+use crate::command_error::{CommandError, CommandResult};
+use crate::preview_engine::{OpenedVideo, PreviewEngine};
+use crate::report_log::log_measurement_summary;
+use crate::trial_folder::{TrialFolder, TrialFolderListing};
+
+/// Preview frames are never larger than 4K, whatever the interface asks.
+const LARGEST_PREVIEW_SIDE_IN_PIXELS: u32 = 3840;
+/// Nor smaller than this.
+const SMALLEST_PREVIEW_SIDE_IN_PIXELS: u32 = 16;
+
+/// What the commands share: the trial folder and the preview thread.
+pub struct TrialState {
+    /// Where videos, requests and reports are.
+    pub folder: TrialFolder,
+    /// The thread making frames.
+    pub engine: PreviewEngine,
+}
+
+/// The videos of the trial folder, and where the folder is.
+#[tauri::command]
+pub async fn list_trial_videos(state: State<'_, TrialState>) -> CommandResult<TrialFolderListing> {
+    let folder = state.folder.clone();
+    run_blocking(move || folder.list()).await
+}
+
+/// Opens the video called `name` as a one-clip project, replacing the open one.
+#[tauri::command]
+pub async fn open_trial_video(
+    state: State<'_, TrialState>,
+    name: String,
+) -> CommandResult<OpenedVideo> {
+    let file_path = state.folder.video_path(&name)?;
+    let answer = state.engine.open_video(file_path);
+    wait_for(answer).await
+}
+
+/// The open project's preview frame at `time_ticks`, fitting
+/// `max_width × max_height`, with the engine's timings (see
+/// [`crate::timed_frame`]).
+#[tauri::command]
+pub async fn render_timed_preview_frame(
+    state: State<'_, TrialState>,
+    time_ticks: u64,
+    max_width: u32,
+    max_height: u32,
+) -> CommandResult<Response> {
+    let asked_at = Instant::now();
+    let answer = state.engine.render_frame(
+        Timestamp::from_ticks(time_ticks),
+        PictureSize {
+            width_in_pixels: bounded_side(max_width),
+            height_in_pixels: bounded_side(max_height),
+        },
+        asked_at,
+    );
+    wait_for(answer).await.map(Response::new)
+}
+
+/// The measurement a script asked for (the text of `measure-request.json`), if
+/// any. It is taken: the next call answers `null`.
+#[tauri::command]
+pub async fn take_measurement_request(
+    state: State<'_, TrialState>,
+) -> CommandResult<Option<String>> {
+    let folder = state.folder.clone();
+    run_blocking(move || folder.take_measurement_request()).await
+}
+
+/// Saves a measurement report (JSON text made by the front end) as
+/// `measurements/<report_name>.json`, logs `summary`, and returns the file's
+/// path.
+#[tauri::command]
+pub async fn save_measurement_report(
+    state: State<'_, TrialState>,
+    report_name: String,
+    report: String,
+    summary: String,
+) -> CommandResult<String> {
+    let folder = state.folder.clone();
+    run_blocking(move || {
+        let path = folder.save_measurement_report(&report_name, &report)?;
+        let path_text = path.display().to_string();
+        log_measurement_summary(&path_text, &summary);
+        Ok(path_text)
+    })
+    .await
+}
+
+fn bounded_side(side_in_pixels: u32) -> u32 {
+    side_in_pixels.clamp(
+        SMALLEST_PREVIEW_SIDE_IN_PIXELS,
+        LARGEST_PREVIEW_SIDE_IN_PIXELS,
+    )
+}
+
+/// Runs file work on a blocking thread.
+async fn run_blocking<T: Send + 'static>(
+    work: impl FnOnce() -> CommandResult<T> + Send + 'static,
+) -> CommandResult<T> {
+    tauri::async_runtime::spawn_blocking(work)
+        .await
+        .map_err(CommandError::internal)?
+}
+
+/// Waits (off the interface's thread) for the preview thread's answer.
+async fn wait_for<T: Send + 'static>(answer: Receiver<CommandResult<T>>) -> CommandResult<T> {
+    tauri::async_runtime::spawn_blocking(move || answer.recv())
+        .await
+        .map_err(CommandError::internal)?
+        .map_err(|_| CommandError::internal("the preview thread did not answer"))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn requested_sizes_stay_between_16_pixels_and_4k() {
+        assert_eq!(bounded_side(0), 16);
+        assert_eq!(bounded_side(1_080), 1_080);
+        assert_eq!(bounded_side(10_000), 3_840);
+    }
+}

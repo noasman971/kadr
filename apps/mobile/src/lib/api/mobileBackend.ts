@@ -1,0 +1,72 @@
+// The back end's commands (`src-tauri/src/commands.rs`), typed. Frames come back
+// as raw bytes; everything else is JSON.
+
+import { invoke } from "@tauri-apps/api/core";
+
+import type { FrameRate } from "$desktop/time/ticks";
+
+/** A video of the trial folder. */
+export interface TrialVideo {
+  name: string;
+  sizeInBytes: number;
+}
+
+/** The trial folder and its videos. */
+export interface TrialFolderListing {
+  folder: string;
+  videos: TrialVideo[];
+}
+
+/** A video opened as a one-clip project. */
+export interface OpenedVideo {
+  name: string;
+  widthInPixels: number;
+  heightInPixels: number;
+  frameRate: FrameRate;
+  durationTicks: number;
+  /** What makes the frames: "CPU", or "GPU: … (Vulkan)". */
+  renderer: string;
+  /** What decodes the video: "MediaCodec" on Android, "FFmpeg" on a computer. */
+  mediaBackend: string;
+}
+
+/** A failure, as the back end describes it. */
+export interface CommandError {
+  code: string;
+  details: string;
+}
+
+export function isCommandError(error: unknown): error is CommandError {
+  return typeof error === "object" && error !== null && "code" in error && "details" in error;
+}
+
+/** A sentence for any failure. */
+export function describeFailure(error: unknown): string {
+  if (isCommandError(error)) {
+    return error.details;
+  }
+  return error instanceof Error ? error.message : String(error);
+}
+
+export function listTrialVideos(): Promise<TrialFolderListing> {
+  return invoke("list_trial_videos");
+}
+
+export function openTrialVideo(name: string): Promise<OpenedVideo> {
+  return invoke("open_trial_video", { name });
+}
+
+/** The frame at `timeTicks` fitting `maxWidth × maxHeight`, as `timedPreviewFrame.ts` reads it. */
+export function renderTimedPreviewFrame(timeTicks: number, maxWidth: number, maxHeight: number): Promise<ArrayBuffer> {
+  return invoke("render_timed_preview_frame", { timeTicks, maxWidth, maxHeight });
+}
+
+/** The text of the measurement request a script left in the trial folder, once. */
+export function takeMeasurementRequest(): Promise<string | null> {
+  return invoke("take_measurement_request");
+}
+
+/** Saves a report as `measurements/<reportName>.json`; answers its path. */
+export function saveMeasurementReport(reportName: string, report: string, summary: string): Promise<string> {
+  return invoke("save_measurement_report", { reportName, report, summary });
+}

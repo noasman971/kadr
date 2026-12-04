@@ -1,0 +1,261 @@
+//! The thread that owns the media backend, the open video and the preview
+//! renderer.
+//!
+//! Video decoders cannot move between threads (see `CLAUDE.md`), so one thread,
+//! started once, opens videos and makes every preview frame, keeping decoders
+//! open between frames. Commands send it a request and wait for the answer on
+//! a channel, from a blocking task, so the interface's thread never waits.
+//!
+//! Requests are answered in the order they arrive, none skipped: the front end
+//! decides how many frames it asks for at once (one while scrubbing, a few
+//! ahead while playing).
+
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::thread;
+use std::time::Instant;
+
+use kadr_core::media_asset::PictureSize;
+use kadr_core::project::{Project, ProjectSettings};
+use kadr_core::time::{FrameRate, TimeSpan, Timestamp};
+use kadr_engine::preview::PreviewRenderer;
+use kadr_engine::quick_assembly::assemble_project_from_files;
+use kadr_engine::{MediaBackend, RendererPreference, create_platform_media_backend};
+use serde::Serialize;
+
+use crate::command_error::{CommandError, CommandResult, ErrorCode};
+use crate::timed_frame::{EngineFrameTimes, encode_timed_preview_frame};
+
+/// How long a still picture lasts if one is opened (only videos are listed).
+const STILL_PICTURE_DURATION: TimeSpan = TimeSpan::from_whole_seconds(3);
+/// The media backend this build reads videos with.
+const MEDIA_BACKEND_NAME: &str = if cfg!(target_os = "android") {
+    "MediaCodec"
+} else {
+    "FFmpeg"
+};
+
+/// A video opened as a project, as the front end sees it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenedVideo {
+    /// The file's name in the trial folder.
+    pub name: String,
+    /// Width of the upright picture (a phone's vertical video is narrow).
+    pub width_in_pixels: u32,
+    /// Height of the upright picture.
+    pub height_in_pixels: u32,
+    /// The video's frame rate, which the project plays at.
+    pub frame_rate: FrameRate,
+    /// How long the project lasts, in ticks (`kadr_core::time::TICKS_PER_SECOND`).
+    pub duration_ticks: u64,
+    /// What makes the frames, for example `"CPU"` or `"GPU: … (Vulkan)"`.
+    pub renderer: String,
+    /// What decodes the video: `"MediaCodec"` on Android, `"FFmpeg"` elsewhere.
+    pub media_backend: String,
+}
+
+/// What the preview thread is asked.
+enum EngineRequest {
+    /// Open a video as a one-clip project, replacing the open one.
+    Open {
+        file_path: PathBuf,
+        reply: Sender<CommandResult<OpenedVideo>>,
+    },
+    /// Make the open project's frame at a time.
+    Render {
+        timeline_time: Timestamp,
+        maximum_size: PictureSize,
+        asked_at: Instant,
+        reply: Sender<CommandResult<Vec<u8>>>,
+    },
+}
+
+/// Sends requests to the preview thread.
+pub struct PreviewEngine {
+    requests: Sender<EngineRequest>,
+}
+
+impl PreviewEngine {
+    /// Starts the preview thread.
+    ///
+    /// # Errors
+    ///
+    /// When the system cannot start a thread.
+    pub fn start() -> std::io::Result<Self> {
+        let (requests, received_requests) = mpsc::channel();
+        thread::Builder::new()
+            .name("kadr-preview".to_string())
+            .spawn(move || run_preview_thread(&received_requests))?;
+        Ok(Self { requests })
+    }
+
+    /// Opens `file_path` as a project; the answer arrives on the returned channel.
+    pub fn open_video(&self, file_path: PathBuf) -> Receiver<CommandResult<OpenedVideo>> {
+        let (reply, answer) = mpsc::channel();
+        if let Err(mpsc::SendError(EngineRequest::Open { reply, .. })) =
+            self.requests.send(EngineRequest::Open { file_path, reply })
+        {
+            let _ = reply.send(Err(thread_stopped()));
+        }
+        answer
+    }
+
+    /// Asks for the frame at `timeline_time`, fitting `maximum_size`, asked at
+    /// `asked_at`; the encoded answer ([`crate::timed_frame`]) arrives on the
+    /// returned channel.
+    pub fn render_frame(
+        &self,
+        timeline_time: Timestamp,
+        maximum_size: PictureSize,
+        asked_at: Instant,
+    ) -> Receiver<CommandResult<Vec<u8>>> {
+        let (reply, answer) = mpsc::channel();
+        let request = EngineRequest::Render {
+            timeline_time,
+            maximum_size,
+            asked_at,
+            reply,
+        };
+        if let Err(mpsc::SendError(EngineRequest::Render { reply, .. })) =
+            self.requests.send(request)
+        {
+            let _ = reply.send(Err(thread_stopped()));
+        }
+        answer
+    }
+}
+
+fn thread_stopped() -> CommandError {
+    CommandError::internal("the preview thread has stopped")
+}
+
+/// What the preview thread keeps between requests.
+struct PreviewThread {
+    backend: Box<dyn MediaBackend>,
+    renderer: PreviewRenderer,
+    project: Option<Project>,
+}
+
+fn run_preview_thread(requests: &Receiver<EngineRequest>) {
+    let backend = match create_platform_media_backend() {
+        Ok(backend) => backend,
+        Err(error) => {
+            answer_every_request_with(requests, &CommandError::new(ErrorCode::MediaFailed, error));
+            return;
+        }
+    };
+    // `GpuIfAvailable` falls back to the CPU instead of failing.
+    let renderer = match PreviewRenderer::new(RendererPreference::GpuIfAvailable) {
+        Ok(renderer) => renderer,
+        Err(error) => {
+            answer_every_request_with(
+                requests,
+                &CommandError::new(ErrorCode::PreviewFailed, error),
+            );
+            return;
+        }
+    };
+    let mut preview = PreviewThread {
+        backend,
+        renderer,
+        project: None,
+    };
+    while let Ok(request) = requests.recv() {
+        match request {
+            EngineRequest::Open { file_path, reply } => {
+                let _ = reply.send(preview.open(&file_path));
+            }
+            EngineRequest::Render {
+                timeline_time,
+                maximum_size,
+                asked_at,
+                reply,
+            } => {
+                let _ = reply.send(preview.render(timeline_time, maximum_size, asked_at));
+            }
+        }
+    }
+}
+
+impl PreviewThread {
+    fn open(&mut self, file_path: &Path) -> CommandResult<OpenedVideo> {
+        let description = self
+            .backend
+            .probe(file_path)
+            .map_err(|error| CommandError::new(ErrorCode::MediaFailed, error))?;
+        let (Some(picture_size), Some(frame_rate)) =
+            (description.picture_size, description.frame_rate)
+        else {
+            return Err(CommandError::new(
+                ErrorCode::NotAVideo,
+                format!("{} has no pictures to show", file_path.display()),
+            ));
+        };
+        let settings = ProjectSettings {
+            canvas_size: picture_size,
+            frame_rate,
+            ..ProjectSettings::landscape_1080p()
+        };
+        let project = assemble_project_from_files(
+            self.backend.as_ref(),
+            std::slice::from_ref(&file_path.to_path_buf()),
+            settings,
+            STILL_PICTURE_DURATION,
+        )
+        .map_err(|error| CommandError::new(ErrorCode::MediaFailed, error))?;
+        // The previous video's decoders are no longer needed.
+        self.renderer.close_open_files();
+        let opened = OpenedVideo {
+            name: file_path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            width_in_pixels: picture_size.width_in_pixels,
+            height_in_pixels: picture_size.height_in_pixels,
+            frame_rate,
+            duration_ticks: project.timeline().duration().ticks(),
+            renderer: self.renderer.renderer_description(),
+            media_backend: MEDIA_BACKEND_NAME.to_string(),
+        };
+        self.project = Some(project);
+        Ok(opened)
+    }
+
+    fn render(
+        &mut self,
+        timeline_time: Timestamp,
+        maximum_size: PictureSize,
+        asked_at: Instant,
+    ) -> CommandResult<Vec<u8>> {
+        let started = Instant::now();
+        let project = self.project.as_ref().ok_or_else(|| {
+            CommandError::new(
+                ErrorCode::NoVideoOpen,
+                "open a video before asking for frames",
+            )
+        })?;
+        let picture = self
+            .renderer
+            .render_frame(project, self.backend.as_ref(), timeline_time, maximum_size)
+            .map_err(|error| CommandError::new(ErrorCode::PreviewFailed, error))?;
+        let times = EngineFrameTimes {
+            waiting: started.saturating_duration_since(asked_at),
+            rendering: started.elapsed(),
+        };
+        Ok(encode_timed_preview_frame(&picture, times))
+    }
+}
+
+fn answer_every_request_with(requests: &Receiver<EngineRequest>, error: &CommandError) {
+    while let Ok(request) = requests.recv() {
+        match request {
+            EngineRequest::Open { reply, .. } => {
+                let _ = reply.send(Err(error.clone()));
+            }
+            EngineRequest::Render { reply, .. } => {
+                let _ = reply.send(Err(error.clone()));
+            }
+        }
+    }
+}
