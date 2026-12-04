@@ -37,6 +37,14 @@ tempfile.workspace = true
 name = "ffmpeg_round_trip"
 required-features = ["ffmpeg"]
 
+[[test]]
+name = "phone_rotation"
+required-features = ["ffmpeg"]
+
+[[test]]
+name = "video_proxy"
+required-features = ["ffmpeg"]
+
 [[example]]
 name = "write_test_video"
 required-features = ["ffmpeg"]

@@ -471,7 +471,7 @@ fn wait_for_input_buffer<'codec>(
     encoder: &'codec MediaCodec,
     mut while_waiting: impl FnMut() -> Result<(), String>,
 ) -> Result<InputBuffer<'codec>, String> {
-    let mut stall_watch = StallWatch::new();
+    let stall_watch = StallWatch::new();
     loop {
         match encoder
             .dequeue_input_buffer(Duration::ZERO)

@@ -34,8 +34,6 @@ const CUT_OFF_FRACTION_OF_NYQUIST: f64 = 0.95;
 pub(crate) struct StereoResampler {
     input_rate_in_hertz: u32,
     output_rate_in_hertz: u32,
-    /// Cut-off frequency relative to the input Nyquist frequency.
-    cut_off: f64,
     /// Input samples used on each side, widened when lowering the rate.
     half_width_in_input_samples: usize,
     /// The windowed sinc from distance 0 to `half_width_in_input_samples`.
@@ -46,7 +44,7 @@ impl StereoResampler {
     /// A converter from `input_rate_in_hertz` to `output_rate_in_hertz`.
     pub(crate) fn new(input_rate_in_hertz: u32, output_rate_in_hertz: u32) -> Self {
         let rate_ratio = f64::from(output_rate_in_hertz) / f64::from(input_rate_in_hertz.max(1));
-        let cut_off = rate_ratio.min(1.0) * CUT_OFF_FRACTION_OF_NYQUIST;
+        let cut_off = cut_off_between(input_rate_in_hertz, output_rate_in_hertz);
         // A lower cut-off needs a proportionally longer filter for the same sharpness.
         let half_width_in_input_samples =
             (KERNEL_HALF_WIDTH_IN_SAMPLES as f64 / rate_ratio.min(1.0)).ceil() as usize;
@@ -60,7 +58,6 @@ impl StereoResampler {
         Self {
             input_rate_in_hertz,
             output_rate_in_hertz,
-            cut_off,
             half_width_in_input_samples,
             kernel_table,
         }
@@ -120,12 +117,13 @@ impl StereoResampler {
         let blend = (table_position - index as f64) as f32;
         before + (after - before) * blend
     }
+}
 
-    /// The filter's cut-off, relative to the input Nyquist frequency.
-    #[cfg(test)]
-    fn cut_off(&self) -> f64 {
-        self.cut_off
-    }
+/// The filter's cut-off, relative to the input Nyquist frequency: just below the
+/// lower of the two rates' Nyquist frequencies.
+fn cut_off_between(input_rate_in_hertz: u32, output_rate_in_hertz: u32) -> f64 {
+    let rate_ratio = f64::from(output_rate_in_hertz) / f64::from(input_rate_in_hertz.max(1));
+    rate_ratio.min(1.0) * CUT_OFF_FRACTION_OF_NYQUIST
 }
 
 /// `cut_off · sinc(cut_off · distance)` times a Blackman window reaching zero at
@@ -221,7 +219,7 @@ mod tests {
         let output = resampler.resample(&input);
         let middle = &left_channel(&output)[2_000..20_000];
 
-        assert!(resampler.cut_off() < 0.5);
+        assert!(cut_off_between(44_100, 22_050) < 0.5);
         assert!(tone_strength(middle, 22_050, 2_050.0) < 0.000_1);
     }
 
