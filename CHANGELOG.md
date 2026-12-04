@@ -611,8 +611,9 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   put at 1 cut(s)" to say so, or nothing for a single edge. The red stretch appeared
   on the clip unannounced. A notification now names each such blur ("Blur 2 of
   “interview.mp4”") and points to the red stretches and Shift+B. The next one
-  replaces it, so stepping a transition's length with the arrow keys shows one
-  card, not one per step pushing the others out.
+  about the same blurs replaces it, so stepping a transition's length with the
+  arrow keys shows one card, not one per step pushing the others out; one about
+  other blurs shows beside it.
 - Export: a tracked blur showing frames it never analysed (after a transition set
   or made longer at the cut after its clip, or a longer clip) was exported without a
   word, its box held still over those frames, while a stabilisation in the same

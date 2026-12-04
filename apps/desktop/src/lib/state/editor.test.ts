@@ -225,6 +225,39 @@ describe("editor changes", () => {
     expect(new Set(groups).size).toBe(1);
   });
 
+  it("keeps a 'frames never analysed' notice about other blurs beside the last one", async () => {
+    // A fade at the cut after A, then, within the first card's 5 s, one at
+    // the cut after C: each card names another clip's blur.
+    for (const { revision, clipId } of [
+      { revision: 2, clipId: 7 },
+      { revision: 3, clipId: 9 },
+    ]) {
+      const view = viewAt(revision);
+      view.tracks = [
+        {
+          clips: [
+            { id: 7, name: "A.mp4", trackedBlurs: [{ effectId: 3 }] },
+            { id: 9, name: "C.mp4", trackedBlurs: [{ effectId: 5 }] },
+          ],
+        },
+      ] as unknown as ProjectView["tracks"];
+      backend.applyEdit.mockResolvedValueOnce({
+        view,
+        outcome: {
+          createdClipIds: [],
+          notices: [
+            { type: "blurFramesNeverAnalysedShown", blurs: [{ clipId, effectId: clipId === 7 ? 3 : 5 }] },
+          ],
+        },
+      });
+      await editor.edit({ type: "setEdgeTransition", clipId: clipId + 1, edge: "start", changes: {} });
+    }
+
+    const groups = toasts.show.mock.calls.map(([toast]) => (toast as { group?: string }).group);
+    expect(groups).toHaveLength(2);
+    expect(groups[0]).not.toBe(groups[1]);
+  });
+
   it("finds a clip only in the opening it was asked for", () => {
     const view = viewAt(1);
     view.tracks = [{ clips: [{ id: 7 }] }] as unknown as ProjectView["tracks"];

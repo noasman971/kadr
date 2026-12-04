@@ -507,8 +507,9 @@ action), never stacking more than three:
 - a transition change made in the app that makes blurred clips show frames their
   blur never analysed: *"To check: Blur 1 of “interview.mp4” now cover(s) frames
   never analysed, where the box stays put (red stretches, Shift+B)"*, with the
-  details of how to correct it; the next one replaces it (each arrow key in a
-  transition's length can bring one). Claude's transition changes show the
+  details of how to correct it; the next one about the same blurs replaces it
+  (each arrow key in a transition's length can bring one), while one about other
+  blurs shows beside it. Claude's transition changes show the
   *"Claude: …"* card instead, and Claude's answer names those blurs;
 - errors that are not tied to a dialog (an unreadable imported file).
 
