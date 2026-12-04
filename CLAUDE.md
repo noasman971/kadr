@@ -165,7 +165,9 @@ Details: [docs/architecture.md](docs/architecture.md).
   Since 2026-11-27 the tests of `gpu_matches_cpu.rs` render one at a time
   (`wait_for_a_turn_on_the_gpu`): the same crash had reached CI's Linux (lavapipe,
   `SIGSEGV`), on `main` too, and blocked every pull request. A new test file that
-  renders on the GPU in several tests needs the same turn-taking.
+  renders on the GPU in several tests needs the same turn-taking: on 2026-12-04
+  `effects_export.rs` crashed CI's Linux the same way, and it,
+  `transitions_export.rs` and `subtitles_export.rs` take turns now.
 - Comparing with `main` by building an extracted copy with the same
   `CARGO_TARGET_DIR` overwrites the branch's artifacts (same package hash), and the
   branch's older source files then look up to date: cargo runs `main`'s test binary
@@ -261,6 +263,13 @@ Details: [docs/architecture.md](docs/architecture.md).
 - Tracked blur corrections: `TrackedBlur::region_at` at a sample's exact time takes
   the less sure of that sample and the next one. Code that needs a frame's own
   confidence (the correction merge) reads the sample itself.
+- A tracked blur holds its first or last sample's region on frames its clip shows
+  past them (a transition set later beside the clip): those were never analysed.
+  Show users and Claude `kadr_engine::tracked_blur_ranges_to_check` (lists them as
+  lost), never `TrackedBlur::unsure_ranges` alone, and never treat `region_at`
+  outside the samples as an answer (the correction merge does not). Draw and hide
+  a frame with `TrackedBlur::region_shown_at` / `hidden_area_at` and the video's
+  frame rate: lost outside the samples' frames, as the render does.
 - Tool answers end with a "Meanwhile, in the background" text block when an analysis
   finished; tests that parse a tool's JSON details must not expect it (it is left out
   of `get_blur_status` answers).
@@ -269,8 +278,9 @@ Details: [docs/architecture.md](docs/architecture.md).
 - Long Python patch scripts in a Bash heredoc can fail with "unexpected EOF": write
   the script to the scratchpad and run it from there. A heredoc also loses a
   backslash at the end of a line, which breaks Rust's `\` string continuations,
-  and turns `\\` into `\` (a Python `b"\\xff"` became a raw byte): write such
-  text with the Write or Edit tool.
+  and the Bash tool turns `\\` into `\` anywhere in a command, quoted heredocs
+  included (a Python `b"\\xff"` became a raw byte, and a patch script with escapes
+  silently did nothing): write such text and scripts with the Write or Edit tool.
 - Since the desktop crate joined the workspace, its procedural macros enable more of
   `syn`, and a debug `bindgen` overflowed the 1 MB stack of Windows build scripts
   (`ffmpeg-sys-next`, `STATUS_STACK_OVERFLOW`). Build scripts are now compiled with
@@ -303,8 +313,42 @@ Details: [docs/architecture.md](docs/architecture.md).
   through `svg.surface` (the blur overlay) or `section.preview`.
 - Claude's link to the app: tests must never reach a real Kadr open on the
   computer. `KadrMcpServer::new` is file mode only; the relay test and the stdio test
-  use their own pipe (`KADR_APP_LINK_ADDRESS`). Git Bash rewrites environment values
-  like `\\.\pipe\…`: set that variable from PowerShell.
+  use their own pipe (`KADR_APP_LINK_ADDRESS`), and link tests a `LinkEndpoint` whose
+  key file is in a temporary folder, never `link_endpoint()` (the user's real key).
+  Git Bash rewrites environment values like `\\.\pipe\…`: set that variable from
+  PowerShell.
+- The link is authenticated (decision 0071, link `PROTOCOL_VERSION` 2): `kadr-mcp`
+  sends nothing until the app answers its challenge with the key in
+  `%LOCALAPPDATA%\org.kadr.desktop\claude-link.key`. A `kadr-mcp` of another version
+  than the app (an old build in Claude Desktop's configuration) runs every call on
+  the file, with only an "update both" note: rebuild both together. Any change to
+  the link's messages bumps `PROTOCOL_VERSION`.
+- `cargo test -p kadr-app-link` silently skips `tests/round_trip.rs`, which needs the
+  `server` feature: add `--all-features` (the workspace run gets it via `kadr-desktop`).
+- A background analysis (Claude's blur, and any new one: stabilisation,
+  transcription) records what it analysed when it starts and checks it when it
+  lands: the project's opening (`EditableProject::opening_identity`, never the file
+  path, which a rename changes) and what the clip shows (`kadr_engine::ClipFootage`,
+  which a cut changes). Otherwise the result lands on a clip cut meanwhile or a
+  reopened project. `ClipFootage::change_since` reports only what the analysis
+  does not cover: handles that got shorter (a transition removed) are no change.
+  A stabilisation also accepts `TransitionsChanged` (its path is by source time);
+  a blur refuses it, or unanalysed handle frames would show the face.
+- The app's own background analyses (blur, stabilisation, the automatic
+  subtitles' transcription) each have a slot in `AppState`: a new one must be
+  stopped in `AppState::stop_analyses_of_open_project` (closing or replacing the
+  project, by the user or by Claude), and its front-end store must forget its clip
+  on `editor.onProjectLeft` and number its analyses to ignore what a stopped one
+  still sends. Stabilisation had neither, and showed the old project's progress on
+  the new project's clip of the same id. A dialog listening to `onProjectLeft`
+  stops listening when it closes (the function it returns). Replace or close the
+  project first, then call the stop: a start that takes the project in between
+  would otherwise see the old opening and run on.
+- Desktop edits, undo and redo carry the view's `openingIdentity`, refused
+  (`projectChanged`) when Claude opened another project meanwhile; a new edit-like
+  command must carry it too. Claude's changes after the user switched project are
+  refused once (`claude_link/project_switch.rs`), since its clip ids are the old
+  project's.
 - `open_project` only reads files but changes which project is open: hosts must not
   run it on a read-only snapshot (`KadrToolbox::only_reads_the_open_project`).
   Computer use may be refused; the script route needs no permission.
@@ -312,10 +356,21 @@ Details: [docs/architecture.md](docs/architecture.md).
   `change`, for an open colour picker) on the field **while it is being removed**, and
   by then the component's props may already be `undefined` or another item's. Handlers
   that commit on blur or change must not read props: `ClipInspector` keeps the clip's
-  id from its creation (`untrack`) and reads the clip's settings from `editor.view`;
+  id and the project's `openingIdentity` from its creation (`untrack`), reads the
+  clip's settings with `editor.clipOfOpening` and passes the opening to `editor.edit`
+  (Claude may have opened another project, where the same id is another clip);
   `NumberField` compares the typed text with the value it had on focus, not with
-  `value`. Reproduce such bugs by dispatching the event from a patched
-  `Element.prototype.remove` in the page (DevTools port).
+  `value`. Every inspector section must do the same (the Blur and Subtitle sections
+  did not, and lost values; the Transitions and Stabilise sections sent them to the
+  other project's clip). Reproduce such bugs by dispatching the event from a
+  patched `Element.prototype.remove` in the page (DevTools port).
+- A focused field's `blur` comes after the `pointerdown` of the click that moves the
+  focus, and the ruler and keyframe lanes seek on `pointerdown`: a value committed on
+  blur uses the moment the field took the focus (`FocusedFieldMoment`), not the
+  playhead.
+- Svelte `{#each}` keys must be unique in every case: a duplicate throws
+  `each_key_duplicate`, in production too, and the update is lost (two blurs unsure
+  from the same tick did). Key by owner and index, not by a time.
 - Editable number text must read back as the same number: `Intl` grouping turns 1200
   into "1,200" in English, which parses as 1.2. Use `formatEditableNumber` /
   `parseEditableNumber` (`src/lib/ui/numberText.ts`) for anything typed back.
@@ -337,7 +392,10 @@ Details: [docs/architecture.md](docs/architecture.md).
   `exit_transition`), never as separate objects: no command has to update them when
   clips move. The clip touching the edge is drawn underneath by
   `kadr-engine/src/export/clip_layers.rs`; its source continues past its cut. Keep
-  that file the only place deciding which clips a track shows.
+  that file the only place deciding which clips a track shows. Code placing or
+  analysing a clip's picture (blur overlay, tracking) asks it too
+  (`PlannedClipLayer::placement`, `timeline_range_showing`), not the clip's keyframes
+  or own range alone.
   A cut has **one** transition, the entry of the clip after it (decision 0058):
   resolve an edge with `cuts::edge_holding_transition` and change many cuts with
   `SetTransitionsAtCuts` / `RemoveTransitions` (one undo step), never a loop of
@@ -377,6 +435,10 @@ Details: [docs/architecture.md](docs/architecture.md).
   maker read them (`ReadyProxies`); never give proxies to the export, Claude's
   pictures or the blur analysis. Blur regions stay in the original's pixels and are
   scaled to the proxy where it is drawn. Nothing about proxies goes in `.kadr` files.
+  Proxies are opaque: a video that may be transparent
+  (`VideoStreamDetails::has_transparency`) gets none. swscale turns RGB into YUV
+  with BT.601 whatever the tag says: RGB pictures go through
+  `YuvPicture::from_rgba` (BT.709, as the export does).
 - FFmpeg's frame-threaded decoders hold back the first frame after a jump until one
   frame per thread (up to 16) has been decoded: a 1080p proxy with a keyframe every
   10 frames still took ~50 ms per jump. Proxies are written in 4 slices and read with

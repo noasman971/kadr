@@ -52,13 +52,23 @@ export const backend = {
   saveProjectAs: (filePath: string) => invoke<ProjectView>("save_project_as", { filePath }),
   saveProject: () => invoke<ProjectView>("save_project"),
 
-  applyEdit: (request: EditRequest) => invoke<EditResponse>("apply_edit", { request }),
-  undo: () => invoke<ProjectView>("undo"),
-  redo: () => invoke<ProjectView>("redo"),
+  /**
+   * Changes the project of `openingIdentity` (the view's, when the gesture was
+   * made): a project opened since (by Claude) refuses them with `projectChanged`.
+   */
+  applyEdit: (request: EditRequest, openingIdentity: number | null) =>
+    invoke<EditResponse>("apply_edit", { request, openingIdentity }),
+  /** With `revision`, undoes only the step on top at that revision (`undoStepNotLast` otherwise). */
+  undo: (openingIdentity: number | null, revision: number | null = null) =>
+    invoke<ProjectView>("undo", { openingIdentity, revision }),
+  redo: (openingIdentity: number | null) => invoke<ProjectView>("redo", { openingIdentity }),
   importMedia: (filePaths: string[]) => invoke<ImportResponse>("import_media", { filePaths }),
-  /** Reads a `.cube` file, then gives the clip its look (one undo step). */
-  chooseClipLutFile: (clipId: number, filePath: string) =>
-    invoke<EditResponse>("choose_clip_lut_file", { clipId, filePath }),
+  /**
+   * Reads a `.cube` file, then gives the clip its look (one undo step), in the
+   * project of `openingIdentity` only (see `applyEdit`).
+   */
+  chooseClipLutFile: (clipId: number, filePath: string, openingIdentity: number | null) =>
+    invoke<EditResponse>("choose_clip_lut_file", { clipId, filePath, openingIdentity }),
   /** Reads an `.srt` file, then adds its cues on a new subtitle track (one undo step). */
   importSubtitleFile: (filePath: string) => invoke<EditResponse>("import_subtitle_file", { filePath }),
   /** Writes a subtitle track's cues to an `.srt` file; answers how many. */
@@ -127,20 +137,24 @@ export const backend = {
   listSpeechModels: () => invoke<SpeechModelsView>("list_speech_models"),
   /**
    * Transcribes the project as it is now (downloading the model first if
-   * allowed); changes nothing. A newer transcription, or `stopTranscription`,
-   * ends this one with a `superseded` error.
+   * allowed); changes nothing. A newer transcription, `stopTranscription`, or
+   * the project closed or replaced, ends this one with a `superseded` error.
+   * Like `applyEdit`, only in the project of `openingIdentity`
+   * (`projectChanged` otherwise); the transcript names it.
    */
   transcribeSpeech(
     settings: TranscriptionSettings,
+    openingIdentity: number | null,
     onProgress: (progress: TranscriptionProgress) => void,
   ): Promise<Transcript> {
     const channel = new Channel<TranscriptionProgress>();
     channel.onmessage = onProgress;
-    return invoke<Transcript>("transcribe_speech", { settings, onProgress: channel });
+    return invoke<Transcript>("transcribe_speech", { settings, openingIdentity, onProgress: channel });
   },
   stopTranscription: () => invoke<void>("stop_transcription"),
   /**
-   * Adds the cues a transcription found (one undo step); refused with
+   * Adds the cues a transcription found (one undo step), to the opening it
+   * transcribed only (`projectChanged` otherwise); refused with
    * `timelineChangedWhileTranscribing` if the sound heard moved meanwhile.
    */
   addTranscribedSubtitles: (subtitles: TranscribedSubtitles) =>
@@ -154,7 +168,8 @@ export const backend = {
 
   /**
    * Follows `region` (source pixels) through the clip, for a new blur, or to correct
-   * blur `effectId`; `onEvent` receives the progress, then the result.
+   * blur `effectId`; `onEvent` receives the progress, then the result. Like
+   * `applyEdit`, only in the project of `openingIdentity` (`projectChanged` otherwise).
    */
   startRegionTracking(
     clipId: number,
@@ -162,6 +177,7 @@ export const backend = {
     region: SourceRegion,
     shape: BlurShapeChoice,
     effectId: number | null,
+    openingIdentity: number | null,
     onEvent: (event: TrackingEvent) => void,
   ): Promise<{ clipId: number }> {
     const channel = new Channel<TrackingEvent>();
@@ -172,6 +188,7 @@ export const backend = {
       region,
       shape,
       effectId,
+      openingIdentity,
       onEvent: channel,
     });
   },
@@ -180,11 +197,16 @@ export const backend = {
   /**
    * Measures the camera's motion through clip `clipId` to steady it; `onEvent`
    * receives the progress, then the result (the stabilisation is then in the project).
+   * Like `applyEdit`, only in the project of `openingIdentity` (`projectChanged` otherwise).
    */
-  startClipStabilization(clipId: number, onEvent: (event: StabilizationEvent) => void): Promise<void> {
+  startClipStabilization(
+    clipId: number,
+    openingIdentity: number | null,
+    onEvent: (event: StabilizationEvent) => void,
+  ): Promise<void> {
     const channel = new Channel<StabilizationEvent>();
     channel.onmessage = onEvent;
-    return invoke<void>("start_clip_stabilization", { clipId, onEvent: channel });
+    return invoke<void>("start_clip_stabilization", { clipId, openingIdentity, onEvent: channel });
   },
   cancelClipStabilization: () => invoke<void>("cancel_clip_stabilization"),
 

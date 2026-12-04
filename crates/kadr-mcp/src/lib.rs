@@ -34,8 +34,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-pub use app_relay::AppRelay;
-use kadr_app_link::LinkAddress;
+pub use app_relay::{AppRelay, LISTENER_CHECK_INTERVAL};
+use kadr_app_link::LinkEndpoint;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -124,10 +124,11 @@ impl KadrMcpServer {
         Self::with_relay(toolbox, AppRelay::file_mode_only())
     }
 
-    /// A server passing calls to the app listening at `address` when it is
-    /// open, and running them with `toolbox` on the project file otherwise.
-    pub fn with_app_link(toolbox: KadrToolbox, address: LinkAddress) -> Self {
-        Self::with_relay(toolbox, AppRelay::to_app_at(address))
+    /// A server passing calls to the app listening at `endpoint` when it is
+    /// open and proves it knows the link's key (decision record 0071), and
+    /// running them with `toolbox` on the project file otherwise.
+    pub fn with_app_link(toolbox: KadrToolbox, endpoint: LinkEndpoint) -> Self {
+        Self::with_relay(toolbox, AppRelay::to_app_at(endpoint))
     }
 
     fn with_relay(toolbox: KadrToolbox, relay: AppRelay) -> Self {
@@ -160,20 +161,33 @@ impl KadrMcpServer {
 
     /// Adds the background work that finished (tracking analyses) to the
     /// project every [`BACKGROUND_WORK_INTERVAL`], so that the project file is
-    /// up to date even if Claude makes no further call. Runs until the
+    /// up to date even if Claude makes no further call. While a program listens
+    /// where the Kadr app does, the work waits for Claude's next call, or for
+    /// that program to be gone, instead
+    /// ([`AppRelay::may_change_the_file_in_the_background`]). Runs until the
     /// returned task is aborted.
     pub fn apply_finished_background_work_regularly(&self) -> tokio::task::JoinHandle<()> {
         let toolbox = Arc::clone(&self.toolbox);
+        let relay = Arc::clone(&self.relay);
         tokio::spawn(async move {
             let mut interval = tokio::time::interval(BACKGROUND_WORK_INTERVAL);
             loop {
                 interval.tick().await;
                 let toolbox = Arc::clone(&toolbox);
+                let relay = Arc::clone(&relay);
                 let applied = tokio::task::spawn_blocking(move || {
-                    toolbox
+                    // The same order as calls: the toolbox, then the relay.
+                    let mut toolbox = toolbox.lock().unwrap_or_else(PoisonError::into_inner);
+                    if !toolbox.has_finished_background_work() {
+                        return;
+                    }
+                    let may_change_the_file = relay
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner)
-                        .apply_finished_background_work();
+                        .may_change_the_file_in_the_background();
+                    if may_change_the_file {
+                        toolbox.apply_finished_background_work();
+                    }
                 })
                 .await;
                 if let Err(join_error) = applied {

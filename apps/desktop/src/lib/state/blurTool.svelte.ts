@@ -43,11 +43,25 @@ class BlurTool {
   /** The box, in the source video's pixels, over the frame under the playhead. */
   region = $state<SourceRegion | null>(null);
   shape = $state<BlurShapeChoice>("ellipse");
-  /** Where the clip's picture is under the playhead (fetched by the preview). */
+  /**
+   * Where the picture of the clip whose boxes the preview shows is, under the
+   * playhead (fetched by the preview): the tool's clip while the tool is on.
+   */
   overlay = $state<ClipOverlay | null>(null);
   progress = $state<TrackingProgressView>({ analysedFrameCount: 0, totalFrameCount: 0, elapsedSeconds: 0 });
 
   readonly isActive = $derived(this.phase === "drawing" || this.phase === "adjusting");
+
+  /**
+   * Numbers the analyses started here. When the window leaves the project, the
+   * back end stops its analysis: what that analysis still sends is ignored, or
+   * its clip id, box and result would land on the next project.
+   */
+  private analysisNumber = 0;
+
+  constructor() {
+    editor.onProjectLeft(() => this.leaveProject());
+  }
 
   readonly isRegionLargeEnough = $derived(
     this.region !== null && this.overlay !== null && isLargeEnough(this.region, this.overlay.minimumRegionSide),
@@ -96,7 +110,13 @@ class BlurTool {
     this.correctedEffectId = null;
     editor.selectedClipIds = [clip.id];
     this.region = null;
-    this.overlay = null;
+    // The preview fetches the overlay when the clip it shows boxes for changes.
+    // Starting on the selected clip whose blurs it already shows changes
+    // nothing there, so that clip's overlay is kept: dropping it would leave
+    // every box "too small" until the playhead moves.
+    if (this.overlay?.clipId !== clip.id) {
+      this.overlay = null;
+    }
     this.phase = "drawing";
   }
 
@@ -138,23 +158,44 @@ class BlurTool {
     }
   }
 
-  /** Blur and follow: starts the analysis of the box. */
+  /**
+   * Blur and follow: starts the analysis of the box, in the project shown (the
+   * tool closes when the window leaves it). The request names that project:
+   * one Claude opened while it waited is refused, its clip of the same id
+   * being another clip.
+   */
   async confirm(): Promise<void> {
     const { clipId, region } = this;
     if (this.phase !== "adjusting" || clipId === null || region === null || !this.isRegionLargeEnough) {
       return;
     }
+    const openingIdentity = editor.shownOpeningIdentity();
     const timeTicks = snapToFrame(editor.playheadTicks, editor.frameRate);
     this.progress = { analysedFrameCount: 0, totalFrameCount: 0, elapsedSeconds: 0 };
     this.phase = "tracking";
+    this.analysisNumber += 1;
+    const analysisNumber = this.analysisNumber;
+    const isCurrent = () => analysisNumber === this.analysisNumber;
     try {
-      await backend.startRegionTracking(clipId, timeTicks, region, this.shape, this.correctedEffectId, (event) =>
-        this.handleEvent(event),
+      await backend.startRegionTracking(
+        clipId,
+        timeTicks,
+        region,
+        this.shape,
+        this.correctedEffectId,
+        openingIdentity,
+        (event) => {
+          if (isCurrent()) {
+            this.handleEvent(event);
+          }
+        },
       );
     } catch (error) {
-      // Refused before anything ran (box too small, outside the picture…): fix the box.
-      this.phase = "adjusting";
-      editor.showError(error);
+      if (isCurrent()) {
+        // Refused before anything ran (box too small, outside the picture…): fix the box.
+        this.phase = "adjusting";
+        editor.showError(error);
+      }
     }
   }
 
@@ -186,7 +227,7 @@ class BlurTool {
           tone: "success",
           group: TRACKING_TOAST_GROUP,
           message,
-          action: { label: t("toast.undo"), run: () => void editor.undo() },
+          action: editor.undoActionFor(event.view),
         });
         return;
       }
@@ -208,6 +249,14 @@ class BlurTool {
     this.phase = "off";
     this.region = null;
     this.correctedEffectId = null;
+  }
+
+  /** The window leaves the project (the back end stops its analysis): the tool closes. */
+  private leaveProject(): void {
+    this.analysisNumber += 1;
+    this.finish();
+    this.clipId = null;
+    this.overlay = null;
   }
 }
 

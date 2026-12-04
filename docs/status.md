@@ -1,25 +1,24 @@
 # Status, and how to resume
 
-Last updated: **2026-12-03**, on the desktop PC, with phase 8i (transitions in the
-app) in #38. Before that: 2026-11-27, after phase 7's last pull
-requests (7d, 7e, the blur inspector fix) and phases 8b and 8c were merged.
+Last updated: **2026-12-04**, on the desktop PC: all of phase 8 is merged, and the
+review fixes of phases 7 and 8 (#36) are the last open pull request. Before that:
+2026-12-03, with phase 8i (transitions in the app) in #38.
 
 This page says where every phase stands and how to pick the work up on another
 computer. Each open pull request starts with a **"Status for resuming"** section,
 which is more detailed and is the reference for its phase.
 
-## Work in progress on 2026-11-27 (read this first)
+## Work in progress on 2026-12-04 (read this first)
 
-Work stopped on the laptop when the owner's usage limit came near. Everything is
-pushed; nothing lives only on the laptop.
+Phase 8 (8a to 8i) is merged. One pull request is open:
 
 | Work | Where | State |
 |---|---|---|
-| 8d, stabilisation | Merged (#30) | Done on 2026-12-02 on the desktop PC: analysis, the effect, the renderer, the export, `kadr-cli stabilize`, Claude's tools and the app's *Stabilise* section. Every benchmark check passes ([stabilization.md](stabilization.md#benchmark)). Waits for the owner's validation with the rest of phase 8 |
-| 8f, automatic proxies | Branch `claude/phase-8f-proxies-98d76d` and its pull request | Proxies are made, used by the preview and shown in the app. Docs and the end checks were left: see its "Status for resuming" |
-| 8g, SRT subtitles | Pull request #29 | Code and docs written. One CI job (Ubuntu) failed when work stopped: see its "Status for resuming" |
-| CI fix | Pull request #32 (auto-merge on) | The Linux CI job crashed now and then in the GPU tests (`gpu_matches_cpu`, software GPU), on `main` too since #28, which blocks the auto-merge of #29 and #31. #32 makes those tests render one at a time. Once it is merged, merge `origin/main` into the open pull requests |
-| Automatic subtitles | Not started | Approved by the owner, as the step after 8g (below) |
+| Review fixes of phases 7 and 8 | #36, branch `fix/phase-7-8-review` | The 26 findings of the review of phases 7 and 8 are fixed, then what independent reviews of each round and of the merges with 8d, 8h and 8i found. Stabilisation and the automatic subtitles' transcription now follow the blur's rules for background analyses. Frames a blur never analysed are drawn, hidden and reported as lost. A stopped speech model download is kept and continued. Waits for green CI and the owner's OK to merge |
+
+**Next:** once #36 is merged, the owner's end test of phase 7 (then `v0.8.0`), and
+the checks of 8h and 8i before phase 8 is validated (then `v0.9.0`). Phase 9 starts
+only after that.
 
 **The owner's decisions of 2026-11-27 that are written nowhere else:**
 
@@ -107,8 +106,8 @@ once merged) can be deleted with the owner's OK; nothing builds until then.
 | 4. Tracking and blur | Done, tagged `v0.5.0` | `main` (#7, #8) | — (owner's real-video test still to do) |
 | 5. MCP server | Done, tagged `v0.6.0` | `main` (#9) | — (owner's Claude Desktop test still to do) |
 | 6. Desktop app | Done, tagged `v0.7.0` | `main` (#6, #10, #14, #15, #16; fix #18 after the tag) | — (owner's edit-and-export test still to do) |
-| 7. Blur and Claude in the app | 7a–7e merged (#17, #19, #20, #21, #24), blur inspector fix merged (#25) | `main` | The owner's end test |
-| 8. Features | 8a–8g merged (#11, #23, #27, #30, #28, #31, #29); 8i (transitions in the app) in #38; 8h (automatic subtitles) in #34 | `main`, `claude/phase-8i-transitions-3c8fab` (#38), `feature/phase-8h-automatic-subtitles` (#34) | Owner: check 8i and 8h, then which feature next |
+| 7. Blur and Claude in the app | 7a–7e merged (#17, #19, #20, #21, #24), blur inspector fix merged (#25); review fixes of phases 7 and 8 in #36 | `main`, `fix/phase-7-8-review` (#36) | The owner's end test, once #36 is merged |
+| 8. Features | 8a–8i merged (#11, #23, #27, #30, #28, #31, #29, #34, #38); review fixes of phases 7 and 8 in #36 | `main`, `fix/phase-7-8-review` (#36) | Owner: check 8h and 8i, then validate phase 8 once #36 is merged |
 | 9. Android | **Paused** by the owner. 9a done, 9b started (draft #12) | `feature/phase-9a-android-build`, [#12](https://github.com/noasman971/kadr/pull/12) | Owner: resume or not |
 | 10. iOS | Needs a Mac | — | — |
 
@@ -154,8 +153,31 @@ in `v0.7.0`), quick inspector changes undoing each other (#18, after it).
 - **Fix merged:** #25: the inspector's Blur section had the race #18 fixed for the
   other settings (two quick changes, the second undoing the first). Blur requests now
   name only what changes.
-- **Next step: the owner's end test.** Its steps, in French, are below. After it, the
-  owner validates phase 7, and it is tagged `v0.8.0`.
+- **Review fixes** (#36, branch `fix/phase-7-8-review`, one commit per finding; the
+  list is in the CHANGELOG's *Fixed* and *Security*). What changes for phase 7:
+  - `kadr-mcp` sends Claude's calls only to an app that proves itself with the key
+    it keeps in `claude-link.key` (decision record 0071, link protocol 2):
+    `kadr-mcp` and the app must come from the same version, as the end test below
+    builds them;
+  - after the user opens another project, a tool that changes the project is
+    refused once, naming the project now open;
+  - Claude's blur results follow the project's opening (kept by a rename, not by a
+    reopening) and are refused when their clip was cut meanwhile;
+  - in file mode, `kadr-mcp` never saves over or reads an old copy of a file the app
+    changed, and stops its own analyses once calls go to the app;
+  - second review: each request names the project of Claude's previous calls (the
+    app refuses a change on another one, even after a restart); a pipe that cannot
+    be opened, or a listener without a key file, leaves the call on the file; the
+    app's listener has a time limit per client and survives failed connections;
+    the app's blur tool refuses a result whose clip was cut meanwhile; unsure
+    tracking under a neighbour's transition is reported and correctable; inspector
+    fields, drags and LUT choices name the project they were made on;
+  - later rounds: the app's blur and stabilisation starts name their project, and
+    every notice's *Undo* undoes only its own step; frames a blur never analysed
+    (shown later by a transition or a longer clip) are drawn, hidden and reported
+    as lost, in the app, to Claude and in the export.
+- **Next step: the owner's end test**, once #36 is merged. Its steps, in French, are
+  below. After it, the owner validates phase 7, and it is tagged `v0.8.0`.
 - **Not done yet (not blocking):** the installer does not ship `kadr-mcp` next to the
   app (Tauri `externalBin`); the Connect screen's native pickers were not clicked by
   a person; macOS / Linux configuration paths are untested.
@@ -227,7 +249,9 @@ in `v0.7.0`), quick inspector changes undoing each other (#18, after it).
 - **8f, automatic proxies for heavy videos** (#31, decision record 0055):
   - the rule, the proxy format (1080p H.264 `fastdecode`, a keyframe every 5
     frames, 4 slices, same frame times, no sound) and the cache outside projects,
-    in `kadr-media` and `kadr-engine::proxies`;
+    in `kadr-media` and `kadr-engine::proxies`. Since the review fixes (#36, proxy
+    format 3), videos that may be transparent get no proxy (it would be opaque),
+    and RGB sources are converted with the export's BT.709 matrix;
   - the preview and thumbnails read proxies; the export, Claude's pictures and the
     blur analysis never do; nothing goes into `.kadr` files;
   - the preview composes large canvases at a half or a quarter of their size;
@@ -254,6 +278,14 @@ in `v0.7.0`), quick inspector changes undoing each other (#18, after it).
   1. In the app, Text tab → *Import subtitles (.srt)…* on a video's `.srt`.
   2. Fix a few cues in the inspector.
   3. Export the video, and *Export as .srt…*.
+- **Review fixes** (#36, with phase 7's): besides proxies, `.srt` files whose words
+  hold an arrow now import, and every `.srt` Kadr writes reads back; subtitles
+  dropped with a phone video take the vertical style; the *Remove silences* dialog
+  and the animated fields no longer act on a clip or a moment that changed under
+  them. Stabilisation and the automatic subtitles' transcription follow the blur's
+  rules for background analyses: they record the project's opening and what the
+  clip shows, stop when the project changes, and stop on the file when Claude's
+  calls go to the app. A stopped speech model download is kept and continued.
 - **8i, transitions in the app and at every cut at once** (issue #37, decision
   record 0058, #38):
   - `SetTransitionsAtCuts` and `RemoveTransitions`, one undo step each, over the

@@ -2,7 +2,7 @@
 // (tested in silencePlan.test.ts). The search itself runs in the back end
 // (`silence_search.rs`, `kadr_engine::silence_removal`).
 
-import type { SilenceSearchSettings, TickRange } from "../api/types";
+import type { ClipView, SilencePlan, SilenceSearchSettings, TickRange } from "../api/types";
 
 /** The engine's defaults (`kadr_engine::silence_removal`). */
 export const DEFAULT_SILENCE_SEARCH_SETTINGS: SilenceSearchSettings = {
@@ -73,4 +73,31 @@ export function clampedSetting(name: keyof SilenceSearchSettings, value: number)
     return DEFAULT_SILENCE_SEARCH_SETTINGS[name];
   }
   return Math.min(max, Math.max(min, value));
+}
+
+/**
+ * What a search depends on: the settings, and where the clip is and what it
+ * plays. A plan's cuts are timeline times, so they only fit the clip as the key
+ * of the search that found them describes it.
+ */
+export function silenceSearchKey(settings: SilenceSearchSettings, clip: ClipView): string {
+  return JSON.stringify([settings, clip.startTicks, clip.durationTicks, clip.sourceStartTicks, clip.speed]);
+}
+
+/**
+ * The cuts the dialog may send: those of `plan`, found by a search for
+ * `plannedKey`, only while the clip and the settings still have that key
+ * (`currentKey`). Claude or an undo can move the clip while the dialog is open:
+ * the old cuts would then still fall inside it, and cut speech instead of the
+ * silences. `null` when there is nothing to remove.
+ */
+export function removableCuts(
+  plan: SilencePlan | null,
+  plannedKey: string | null,
+  currentKey: string | null,
+): TickRange[] | null {
+  if (plan === null || plannedKey === null || plannedKey !== currentKey || plan.cuts.length === 0) {
+    return null;
+  }
+  return plan.cuts;
 }

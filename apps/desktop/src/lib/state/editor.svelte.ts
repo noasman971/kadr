@@ -7,19 +7,23 @@
 
 import { backend } from "../api/backend";
 import type {
+  BlurOfClip,
+  ClipView,
   EditNotice,
   EditRequest,
   EditResponse,
   ImportFailure,
   ProjectFormatChoice,
   ProjectView,
+  TickRange,
   TitleStyle,
   TranscribedSubtitles,
 } from "../api/types";
-import { quoted, t, undoStepDisplayName } from "../i18n/i18n.svelte";
-import { snapToFrame, type FrameRate } from "../time/ticks";
+import { namesOfBlurs } from "../blur/unsureMoments";
+import { quoted, t, translations, undoStepDisplayName } from "../i18n/i18n.svelte";
+import { snapToFrame, ticksToSeconds, type FrameRate } from "../time/ticks";
 import { describeError } from "./errors";
-import { toasts } from "./toasts.svelte";
+import { type ToastAction, toasts } from "./toasts.svelte";
 
 /** A file shown as "Reading…" in the library while it is probed. */
 export interface PendingImport {
@@ -29,6 +33,17 @@ export interface PendingImport {
 
 /** Undo and redo notices replace each other instead of piling up. */
 const HISTORY_TOAST_GROUP = "history";
+
+/**
+ * "Frames never analysed" notices about the same blurs replace each other:
+ * each step of a transition's length (an arrow key in its field) can bring
+ * one. A notice about other blurs stays beside it, or the names of the blurs
+ * it announced would go before the user read them.
+ */
+function blurFramesNeverAnalysedToastGroup(blurs: BlurOfClip[]): string {
+  const named = blurs.map(({ clipId, effectId }) => `${clipId}/${effectId}`).sort();
+  return `blurFramesNeverAnalysed ${named.join(" ")}`;
+}
 
 function fileNameOf(filePath: string): string {
   return filePath.split(/[\\/]/).pop() ?? filePath;
@@ -51,6 +66,9 @@ class EditorState {
   /** Listeners told about every new view (playback restarts its sound). */
   private viewListeners: Array<(view: ProjectView) => void> = [];
 
+  /** Listeners told when the window leaves its project (the blur tool closes). */
+  private projectLeftListeners: Array<() => void> = [];
+
   /** The last change (edit, undo or redo) sent or waiting to be sent. */
   private lastChange: Promise<unknown> = Promise.resolve();
 
@@ -58,9 +76,24 @@ class EditorState {
     this.viewListeners.push(listener);
   }
 
-  /** Shows a view from the back end, ignoring answers older than the current one. */
+  /**
+   * `listener` runs when the window leaves its project, for another one or for
+   * home. Returns how to stop listening (a dialog that closes).
+   */
+  onProjectLeft(listener: () => void): () => void {
+    this.projectLeftListeners.push(listener);
+    return () => {
+      this.projectLeftListeners = this.projectLeftListeners.filter((candidate) => candidate !== listener);
+    };
+  }
+
+  /**
+   * Shows a view from the back end, ignoring answers older than the current one,
+   * and answers about a project left since (Claude opened another meanwhile):
+   * only `showProject` changes the project shown.
+   */
   acceptView(view: ProjectView): void {
-    if (this.view && view.filePath === this.view.filePath && view.revision < this.view.revision) {
+    if (this.view && (view.openingIdentity !== this.view.openingIdentity || view.revision < this.view.revision)) {
       return;
     }
     this.view = view;
@@ -74,6 +107,7 @@ class EditorState {
 
   /** Opens a project view (after creating or opening a project). */
   showProject(view: ProjectView): void {
+    this.leaveProject();
     this.view = null;
     this.playheadTicks = 0;
     this.selectedClipIds = [];
@@ -91,6 +125,7 @@ class EditorState {
   }
 
   async closeProject(): Promise<void> {
+    this.leaveProject();
     await backend.closeProject().catch(() => undefined);
     this.view = null;
   }
@@ -99,17 +134,94 @@ class EditorState {
     await this.runRequest(() => backend.renameProject(newName));
   }
 
-  /** Applies one edit (one undo step); returns the created clips. */
-  async edit(request: EditRequest): Promise<number[]> {
-    return this.applyChange(() => backend.applyEdit(request));
+  /**
+   * Applies one edit (one undo step); returns the created clips. It goes to the
+   * project of `openingIdentity`: the one shown now by default, or the one a
+   * component editing a clip was made on (its fields send their value as it
+   * closes, maybe after Claude opened another project). If another project is
+   * open when it arrives, it is refused.
+   */
+  async edit(request: EditRequest, openingIdentity: number | null = this.shownOpeningIdentity()): Promise<number[]> {
+    const response = await this.applyChange(() => backend.applyEdit(request, openingIdentity));
+    return response?.outcome.createdClipIds ?? [];
+  }
+
+  /**
+   * Removes clips and leaves their gaps (Delete), as one undo step. Once they
+   * are gone, a notice offers to undo that step only (`undoActionFor`).
+   */
+  async deleteClips(clipIds: number[]): Promise<void> {
+    if (clipIds.length === 0) {
+      return;
+    }
+    const openingIdentity = this.shownOpeningIdentity();
+    const response = await this.applyChange(() => backend.applyEdit({ type: "removeClips", clipIds }, openingIdentity));
+    if (!response) {
+      return;
+    }
+    const remainingClipIds = new Set(response.view.tracks.flatMap((track) => track.clips.map((clip) => clip.id)));
+    if (clipIds.every((clipId) => !remainingClipIds.has(clipId))) {
+      toasts.show({
+        tone: "info",
+        message: t("toast.clipsDeleted", { count: clipIds.length }),
+        action: this.undoActionFor(response.view),
+      });
+    }
+  }
+
+  /**
+   * Cuts the silences found out of clip `clipId` (one undo step), in the
+   * project of `openingIdentity` (the dialog's: Claude may open another one
+   * meanwhile). Returns whether they were cut; a notice then offers to undo
+   * that step only (`undoActionFor`).
+   */
+  async removeSilences(
+    clipId: number,
+    cuts: TickRange[],
+    removedTicks: number,
+    openingIdentity: number | null,
+  ): Promise<boolean> {
+    const response = await this.applyChange(() =>
+      backend.applyEdit({ type: "removeSilences", clipId, cuts }, openingIdentity),
+    );
+    if (!response) {
+      return false;
+    }
+    toasts.show({
+      tone: "success",
+      message: t("toast.silencesRemoved", {
+        count: cuts.length,
+        seconds: translations.formatNumber(ticksToSeconds(removedTicks), 1),
+      }),
+      action: this.undoActionFor(response.view),
+    });
+    return true;
   }
 
   /**
    * Gives a clip the look of a `.cube` file (one undo step). The back end reads
-   * the file first; an unreadable one is explained and changes nothing.
+   * the file first; an unreadable one is explained and changes nothing. Like
+   * `edit`, it goes to the project of `openingIdentity` only: the file dialog
+   * stays open while Claude may open another project.
    */
-  async chooseLutFile(clipId: number, filePath: string): Promise<void> {
-    await this.applyChange(() => backend.chooseClipLutFile(clipId, filePath));
+  async chooseLutFile(
+    clipId: number,
+    filePath: string,
+    openingIdentity: number | null = this.shownOpeningIdentity(),
+  ): Promise<void> {
+    await this.applyChange(() => backend.chooseClipLutFile(clipId, filePath, openingIdentity));
+  }
+
+  /**
+   * Clip `clipId` of the project shown, if that is still the opening
+   * `openingIdentity`: the same id in a project opened since is another clip.
+   */
+  clipOfOpening(openingIdentity: number | null, clipId: number): ClipView | undefined {
+    const view = this.view;
+    if (!view || view.openingIdentity !== openingIdentity) {
+      return undefined;
+    }
+    return view.tracks.flatMap((track) => track.clips).find((clip) => clip.id === clipId);
   }
 
   /**
@@ -118,8 +230,8 @@ class EditorState {
    * nothing. The first cue is selected.
    */
   async importSubtitleFile(filePath: string): Promise<void> {
-    const createdClipIds = await this.applyChange(() => backend.importSubtitleFile(filePath));
-    if (createdClipIds.length > 0) {
+    const createdClipIds = (await this.applyChange(() => backend.importSubtitleFile(filePath)))?.outcome.createdClipIds;
+    if (createdClipIds && createdClipIds.length > 0) {
       this.selectedClipIds = createdClipIds;
     }
   }
@@ -133,7 +245,7 @@ class EditorState {
     return this.inOrder(async () => {
       const response = await backend.addTranscribedSubtitles(subtitles);
       this.acceptView(response.view);
-      this.announceNotices(response.outcome.notices);
+      this.announceNotices(response.outcome.notices, response.view);
       return response.outcome.createdClipIds;
     });
   }
@@ -168,17 +280,21 @@ class EditorState {
     }
   }
 
-  /** Sends a change once the ones before it are answered, and shows its result. */
-  private applyChange(send: () => Promise<EditResponse>): Promise<number[]> {
+  /**
+   * Sends a change once the ones before it are answered, and shows its result.
+   * Returns the answer, whose view has the change's step on top, or null when
+   * the change was refused (explained to the user).
+   */
+  private applyChange(send: () => Promise<EditResponse>): Promise<EditResponse | null> {
     return this.inOrder(async () => {
       try {
         const response = await send();
         this.acceptView(response.view);
-        this.announceNotices(response.outcome.notices);
-        return response.outcome.createdClipIds;
+        this.announceNotices(response.outcome.notices, response.view);
+        return response;
       } catch (error) {
         this.showError(error);
-        return [];
+        return null;
       }
     });
   }
@@ -196,9 +312,42 @@ class EditorState {
 
   /** Undoes the last step, once the changes made before have been answered. */
   async undo(): Promise<void> {
+    await this.undoStep(this.shownOpeningIdentity(), null);
+  }
+
+  /**
+   * Undoes the step on top of `shown` (the view a notice announced it with),
+   * only while it is still the last one: never a step made after it.
+   */
+  async undoLastStepOf(shown: ProjectView): Promise<void> {
+    await this.undoStep(shown.openingIdentity, shown.revision);
+  }
+
+  /** Whether the step on top of `shown` is still the last one of the project shown. */
+  isLastStepOf(shown: ProjectView): boolean {
+    return this.view?.openingIdentity === shown.openingIdentity && this.view.revision === shown.revision;
+  }
+
+  /**
+   * The Undo of a notice announcing the step on top of `shown` (an edit's
+   * answer, Claude's change, a stabilisation or a blur added when its analysis
+   * ended): it undoes that step only, in its project, and hides once another
+   * step is on top or another project is shown. A plain `undo` would undo
+   * whatever step is last when it is clicked, in whatever project is shown
+   * then: every notice offering Undo uses this one.
+   */
+  undoActionFor(shown: ProjectView): ToastAction {
+    return {
+      label: t("toast.undo"),
+      run: () => void this.undoLastStepOf(shown),
+      isAvailable: () => this.isLastStepOf(shown),
+    };
+  }
+
+  private async undoStep(openingIdentity: number | null, revision: number | null): Promise<void> {
     await this.inOrder(async () => {
       const step = this.view?.undoLabel;
-      if (step && (await this.runRequest(() => backend.undo()))) {
+      if (step && (await this.runRequest(() => backend.undo(openingIdentity, revision)))) {
         toasts.show({ tone: "info", group: HISTORY_TOAST_GROUP, message: t("toast.undone", { step: undoStepDisplayName(step) }) });
       }
     });
@@ -206,9 +355,10 @@ class EditorState {
 
   /** Redoes the last undone step, once the changes made before have been answered. */
   async redo(): Promise<void> {
+    const openingIdentity = this.shownOpeningIdentity();
     await this.inOrder(async () => {
       const step = this.view?.redoLabel;
-      if (step && (await this.runRequest(() => backend.redo()))) {
+      if (step && (await this.runRequest(() => backend.redo(openingIdentity)))) {
         toasts.show({ tone: "info", group: HISTORY_TOAST_GROUP, message: t("toast.redone", { step: undoStepDisplayName(step) }) });
       }
     });
@@ -265,7 +415,11 @@ class EditorState {
     toasts.show({ tone: "error", message: described.message, details: described.details });
   }
 
-  private announceNotices(notices: EditNotice[]): void {
+  /**
+   * Tells the user what an edit's answer notes; `view` is that answer's
+   * project, with the edit's step on top, which an Undo offered undoes only.
+   */
+  private announceNotices(notices: EditNotice[], view: ProjectView): void {
     for (const notice of notices) {
       if (notice.type === "formatAdopted") {
         toasts.show({
@@ -275,7 +429,7 @@ class EditorState {
             height: notice.height,
             name: quoted(notice.mediaName),
           }),
-          action: { label: t("toast.undo"), run: () => void this.undo() },
+          action: this.undoActionFor(view),
         });
       } else if (notice.type === "transitionsApplied") {
         toasts.show({
@@ -293,14 +447,28 @@ class EditorState {
             notice.heldFrameCutCount > 0
               ? t("toast.transitionsHeldFrames", { count: notice.heldFrameCutCount })
               : undefined,
-          action: { label: t("toast.undo"), run: () => void this.undo() },
+          action: this.undoActionFor(view),
         });
+      } else if (notice.type === "blurFramesNeverAnalysedShown") {
+        // Named as the *Blur* section shows them, and pointed to the red
+        // stretches: nothing else says the box now stays put on a face.
+        const names = namesOfBlurs(view, notice.blurs).map(({ clipName, blurNumber }) =>
+          t("toast.blurOfClip", { blur: t("blur.name", { number: blurNumber }), name: quoted(clipName) }),
+        );
+        if (names.length > 0) {
+          toasts.show({
+            tone: "info",
+            group: blurFramesNeverAnalysedToastGroup(notice.blurs),
+            message: t("toast.blurFramesNeverAnalysed", { blurs: names.join(", ") }),
+            details: t("toast.blurFramesNeverAnalysedDetails"),
+          });
+        }
       } else if (notice.type === "subtitlesImported") {
         toasts.show({
           tone: "success",
           message: t("toast.subtitlesImported", { count: notice.cueCount }),
           details: notice.warnings.length > 0 ? notice.warnings.join("\n") : undefined,
-          action: { label: t("toast.undo"), run: () => void this.undo() },
+          action: this.undoActionFor(view),
         });
       } else if (notice.type === "subtitlesTranscribed") {
         toasts.show(
@@ -309,7 +477,7 @@ class EditorState {
             : {
                 tone: "success",
                 message: t("toast.subtitlesTranscribed", { count: notice.cueCount }),
-                action: { label: t("toast.undo"), run: () => void this.undo() },
+                action: this.undoActionFor(view),
               },
         );
       }
@@ -329,6 +497,22 @@ class EditorState {
     const result = this.lastChange.then(change);
     this.lastChange = result.catch(() => undefined);
     return result;
+  }
+
+  /**
+   * The opening of the project shown, which a gesture made now is meant for.
+   * A component editing one clip keeps the one it was made on, for its requests.
+   */
+  shownOpeningIdentity(): number | null {
+    return this.view?.openingIdentity ?? null;
+  }
+
+  /** Tells the listeners that the project shown so far is left. */
+  private leaveProject(): void {
+    // A copy: a listener may stop listening meanwhile.
+    for (const listener of [...this.projectLeftListeners]) {
+      listener();
+    }
   }
 
   private async runAndShowProject(request: () => Promise<ProjectView>): Promise<boolean> {

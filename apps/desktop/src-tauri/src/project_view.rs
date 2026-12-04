@@ -15,9 +15,7 @@ use std::path::Path;
 use kadr_core::animation::AnimatedValue;
 use kadr_core::clip::{Clip, ClipContent, TextAlignment};
 use kadr_core::cuts::{Cut, TransitionSelection, find_cuts};
-use kadr_core::effect::{
-    EffectKind, RegionSampleOrigin, Stabilization, TrackingConfidence, UnsureRange,
-};
+use kadr_core::effect::{EffectKind, RegionSampleOrigin, TrackingConfidence, UnsureRange};
 use kadr_core::ids::{ClipId, EffectId, MediaAssetId, TrackId};
 use kadr_core::media_asset::{MediaAsset, MediaKind};
 use kadr_core::project::Project;
@@ -25,6 +23,11 @@ use kadr_core::subtitle::{SubtitleBackdrop, SubtitlePlacement, SubtitleStyle};
 use kadr_core::time::{TimeSpan, Timestamp};
 use kadr_core::timeline::{Track, TrackKind};
 use kadr_core::validation::reason_clip_takes_no_transition;
+use kadr_engine::clip_geometry::timeline_range_showing_source;
+use kadr_engine::{
+    ClipFootage, stabilization_covers_clip, tracked_blur_frames_never_analysed,
+    tracked_blur_ranges_to_check,
+};
 use serde::Serialize;
 
 use crate::blur_overlay::ConfidenceView;
@@ -36,6 +39,11 @@ use crate::editing::{
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectView {
+    /// Which opening of the project this is (`OpenProject::identity`): kept by
+    /// renaming, new when a project (or the same file again) is opened. Requests
+    /// made on this view send it back, so that they never land on a project
+    /// opened meanwhile (by Claude).
+    pub opening_identity: u64,
     /// Goes up by one after every change, so the interface can drop stale answers.
     pub revision: u64,
     /// The project's name: its file name without `.kadr`.
@@ -324,7 +332,9 @@ pub struct TrackedBlurView {
     pub settings: BlurSettings,
     /// How many times the box was corrected by hand.
     pub correction_count: usize,
-    /// Where the tracker was not sure, on the timeline, in time order.
+    /// Where the tracker was not sure, on the timeline, in time order; lost
+    /// too where the clip shows frames the blur never analysed
+    /// (`kadr_engine::tracked_blur_ranges_to_check`).
     pub unsure_ranges: Vec<UnsureRangeView>,
 }
 
@@ -338,6 +348,54 @@ pub struct UnsureRangeView {
     pub end_ticks: u64,
     /// Uncertain or lost.
     pub confidence: ConfidenceView,
+    /// Which of its frames a blur never analysed (shown since it was made, by
+    /// a transition or a longer clip), lost whatever the tracker said: the
+    /// tooltip says so rather than "the tracker lost the region". Always
+    /// `None` for a stabilisation's stretches.
+    pub frames_never_analysed: FramesNeverAnalysedView,
+}
+
+/// Which frames of a stretch to check a blur never analysed.
+///
+/// `kadr_engine::tracked_blur_ranges_to_check` lists a stretch of the tracker's
+/// that ends at the blur's last sample (or starts at its first) and the frames
+/// never analysed past it as one lost stretch, as Claude's `get_blur_status`
+/// does: its tooltip then names both causes rather than one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FramesNeverAnalysedView {
+    /// The blur analysed every frame: the tracker was unsure or lost the region.
+    None,
+    /// The tracker's own unsure stretch, and beside it frames never analysed.
+    Part,
+    /// The blur never analysed any of its frames: its box stays put there.
+    All,
+}
+
+impl FramesNeverAnalysedView {
+    /// Which frames of `range` are in `never_analysed` (a blur's frames it
+    /// never analysed, as `kadr_engine::tracked_blur_frames_never_analysed`
+    /// lists them: one stretch at most on each side of its samples). `range`
+    /// is the part of a stretch the clip shows, as its band is drawn: a
+    /// stretch joining unsure frames to frames never analysed may hold only
+    /// the latter there, the clip trimmed off the former.
+    fn in_range(range: &UnsureRange, never_analysed: &[UnsureRange]) -> Self {
+        let holds_all_of_range = |frames: &UnsureRange| {
+            frames.first_source_time <= range.first_source_time
+                && range.last_source_time <= frames.last_source_time
+        };
+        let overlaps_range = |frames: &UnsureRange| {
+            frames.first_source_time <= range.last_source_time
+                && range.first_source_time <= frames.last_source_time
+        };
+        if never_analysed.iter().any(holds_all_of_range) {
+            Self::All
+        } else if never_analysed.iter().any(overlaps_range) {
+            Self::Part
+        } else {
+            Self::None
+        }
+    }
 }
 
 /// A clip's stabilisation. The camera path itself never goes to the front end.
@@ -352,8 +410,9 @@ pub struct StabilizationView {
     pub smoothing_in_seconds: f32,
     /// The enlargement hiding the moving edges (1 = none).
     pub zoom_factor: f32,
-    /// Whether the analysis covers every frame the clip shows (false after the
-    /// clip was made longer).
+    /// Whether the analysis covers every frame the clip shows, the handles
+    /// under its neighbours' transitions included (false after the clip, or a
+    /// transition beside it, was made longer than the analysis).
     pub covers_clip: bool,
     /// Where the camera's motion could not be followed, on the timeline, in time
     /// order.
@@ -486,6 +545,8 @@ impl CutIndex {
 
 /// Everything needed to build a view besides the project itself.
 pub struct ViewContext<'context> {
+    /// Which opening of the project this is.
+    pub opening_identity: u64,
     /// The change counter.
     pub revision: u64,
     /// The `.kadr` file.
@@ -504,6 +565,7 @@ pub struct ViewContext<'context> {
 pub fn build_project_view(project: &Project, context: &ViewContext<'_>) -> ProjectView {
     let settings = project.settings();
     ProjectView {
+        opening_identity: context.opening_identity,
         revision: context.revision,
         name: project_name_of(context.file_path),
         file_path: context.file_path.display().to_string(),
@@ -744,7 +806,12 @@ fn tracked_blurs_of(project: &Project, clip: &Clip) -> Vec<TrackedBlurView> {
                     .iter()
                     .filter(|sample| sample.origin == RegionSampleOrigin::ManualCorrection)
                     .count(),
-                unsure_ranges: unsure_ranges_on_timeline(project, clip, &blur.unsure_ranges()),
+                unsure_ranges: unsure_ranges_on_timeline(
+                    project,
+                    clip,
+                    &tracked_blur_ranges_to_check(project, clip.id, blur),
+                    &tracked_blur_frames_never_analysed(project, clip.id, blur),
+                ),
             }),
             EffectKind::ColorAdjustment(_)
             | EffectKind::ColorLut(_)
@@ -765,32 +832,27 @@ fn stabilization_of(project: &Project, clip: &Clip) -> Option<StabilizationView>
         is_enabled: effect.is_enabled,
         smoothing_in_seconds: stabilization.smoothing_in_seconds,
         zoom_factor: stabilization.zoom_factor,
-        covers_clip: stabilization_covers_clip(clip, stabilization),
+        covers_clip: stabilization_covers_clip(project, clip.id, stabilization),
         unmeasured_ranges: unsure_ranges_on_timeline(
             project,
             clip,
             &stabilization.unmeasured_ranges(),
+            &[],
         ),
     })
 }
 
-/// Whether the analysis of `stabilization` covers every frame `clip` shows.
-pub fn stabilization_covers_clip(clip: &Clip, stabilization: &Stabilization) -> bool {
-    match &clip.content {
-        ClipContent::Media(segment) => {
-            stabilization.covers(segment.source_start, segment.source_end)
-        }
-        ClipContent::Text(_) | ClipContent::Subtitle(_) => false,
-    }
-}
-
 /// The stretches of `ranges` (a blur's unsure ones, or where a stabilisation
-/// could not follow the camera) the clip shows, on the timeline. Each covers its
-/// frames to the end of the last one.
+/// could not follow the camera) the clip shows, on the timeline: inside the
+/// clip, and in its handles, under the transition of the clip touching it,
+/// where its picture shows too. Each covers its frames to the end of the last
+/// one, and says which of them are in `never_analysed` (a blur's frames it
+/// never analysed).
 fn unsure_ranges_on_timeline(
     project: &Project,
     clip: &Clip,
     ranges: &[UnsureRange],
+    never_analysed: &[UnsureRange],
 ) -> Vec<UnsureRangeView> {
     let ClipContent::Media(segment) = &clip.content else {
         return Vec::new();
@@ -800,28 +862,50 @@ fn unsure_ranges_on_timeline(
         .and_then(|asset| asset.description.frame_rate)
         .and_then(|frame_rate| frame_rate.timestamp_of_frame(1).span_since(Timestamp::ZERO))
         .unwrap_or(TimeSpan::ZERO);
+    // The first and last frames the clip shows, handles included, as
+    // `tracked_blur_frames_never_analysed` counts them.
+    let frames_shown = ClipFootage::of_clip(project, clip.id).ok().map(|footage| {
+        let (first, last) = footage.frames_shown();
+        (
+            footage.frame_rate.timestamp_of_frame(first),
+            footage.frame_rate.timestamp_of_frame(last),
+        )
+    });
+    let part_shown = |range: &UnsureRange| match frames_shown {
+        Some((first_shown, last_shown))
+            if range.first_source_time <= last_shown && first_shown <= range.last_source_time =>
+        {
+            UnsureRange {
+                first_source_time: range.first_source_time.max(first_shown),
+                last_source_time: range.last_source_time.min(last_shown),
+                ..*range
+            }
+        }
+        _ => *range,
+    };
     ranges
         .iter()
         .filter_map(|range| {
-            let first = range.first_source_time.max(segment.source_start);
-            let end = (range.last_source_time + one_source_frame).min(segment.source_end);
-            if first >= end {
-                return None;
-            }
-            let to_timeline = |source_time: Timestamp| {
-                source_time.span_since(segment.source_start).map(|elapsed| {
-                    clip.timeline_start + segment.speed.timeline_span_for_source_span(elapsed)
-                })
-            };
+            let (start, end) = timeline_range_showing_source(
+                project,
+                clip.id,
+                range.first_source_time,
+                range.last_source_time + one_source_frame,
+            )
+            .ok()??;
             Some(UnsureRangeView {
-                start_ticks: to_timeline(first)?.ticks(),
-                end_ticks: to_timeline(end)?.ticks(),
+                start_ticks: start.ticks(),
+                end_ticks: end.ticks(),
                 confidence: match range.confidence {
                     TrackingConfidence::Lost => ConfidenceView::Lost,
                     TrackingConfidence::Uncertain | TrackingConfidence::Confident => {
                         ConfidenceView::Uncertain
                     }
                 },
+                frames_never_analysed: FramesNeverAnalysedView::in_range(
+                    &part_shown(range),
+                    never_analysed,
+                ),
             })
         })
         .collect()

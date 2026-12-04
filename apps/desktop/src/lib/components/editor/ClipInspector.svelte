@@ -36,10 +36,13 @@
   // inspector closes (the colour picker does when it is removed), and by then
   // `clip` is no longer this clip.
   const clipId = untrack(() => clip.id);
+  // The same goes for its project: Claude may open another one, where the same
+  // id names another clip, before a field sends its value.
+  const openingIdentity = untrack(() => editor.view?.openingIdentity ?? null);
 
   /** This clip as the project has it now, or `undefined` once it is gone. */
   function currentClip(): ClipView | undefined {
-    return editor.view?.tracks.flatMap((track) => track.clips).find((candidate) => candidate.id === clipId);
+    return editor.clipOfOpening(openingIdentity, clipId);
   }
 
   function colorSettingsOf(view: ClipView): ColorSettings {
@@ -109,7 +112,7 @@
   });
 
   function edit(request: EditRequest): void {
-    void editor.edit(request);
+    void editor.edit(request, openingIdentity);
   }
 
   /** The volume of a clip that is not animated (the slider and Reset). */
@@ -147,7 +150,7 @@
     });
     // The clip may have been deleted while the dialog was open.
     if (typeof file === "string" && currentClip()) {
-      await editor.chooseLutFile(clipId, file);
+      await editor.chooseLutFile(clipId, file, openingIdentity);
     }
   }
 

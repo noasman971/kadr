@@ -10,7 +10,7 @@
 //! nor replaces a previous good export.
 
 pub(crate) mod audio_mixer;
-mod clip_layers;
+pub(crate) mod clip_layers;
 pub(crate) mod frame_composer;
 
 use std::fs;
@@ -19,7 +19,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use kadr_core::clip::{Clip, ClipContent};
-use kadr_core::effect::{EffectKind, Stabilization};
+use kadr_core::effect::{EffectKind, Stabilization, TrackedBlur};
 use kadr_core::ids::EffectId;
 use kadr_core::project::Project;
 use kadr_core::time::TimeSpan;
@@ -35,7 +35,9 @@ use kadr_render::{
 use audio_mixer::mix_timeline_sound;
 use frame_composer::FrameComposer;
 
-use crate::stabilization::partly_corrected_frame_count_between;
+use crate::clip_geometry::timeline_range_showing_source;
+use crate::region_tracking::tracked_blur_frames_never_analysed;
+use crate::stabilization::{partly_corrected_frame_count_between, stabilization_covers_clip};
 
 /// What to export and how.
 #[derive(Debug, Clone, PartialEq)]
@@ -262,9 +264,11 @@ fn write_export(
 }
 
 /// What a clip's stabilisation does not fully steady: frames shown outside
-/// the part of the file it analysed, and frames whose shake is larger than its
+/// the part of the file it analysed (handles under the transitions of the
+/// clips touching it included), and frames whose shake is larger than its
 /// enlargement hides.
 fn stabilization_warnings(
+    project: &Project,
     clip: &Clip,
     effect_id: EffectId,
     stabilization: &Stabilization,
@@ -273,7 +277,7 @@ fn stabilization_warnings(
         return Vec::new();
     };
     let mut warnings = Vec::new();
-    if !stabilization.covers(segment.source_start, segment.source_end) {
+    if !stabilization_covers_clip(project, clip.id, stabilization) {
         let (first_time, last_time) = stabilization.analysed_range();
         warnings.push(format!(
             "clip {} shows frames outside the part its stabilisation (effect {effect_id}) \
@@ -298,6 +302,52 @@ fn stabilization_warnings(
         ));
     }
     warnings
+}
+
+/// Warns where `clip` shows frames its tracked blur never analysed (a
+/// transition set or made longer beside it afterwards, or the clip made
+/// longer): the blur holds its first or last box there whatever the face does,
+/// hidden with the wider margin of a lost frame.
+fn frames_never_analysed_warning(
+    project: &Project,
+    clip: &Clip,
+    effect_id: EffectId,
+    tracked_blur: &TrackedBlur,
+) -> Option<String> {
+    let ranges = tracked_blur_frames_never_analysed(project, clip.id, tracked_blur);
+    if ranges.is_empty() {
+        return None;
+    }
+    // From the first frame's start to the last one's, as Claude's and the
+    // app's ranges to check say it.
+    let places: Vec<String> = ranges
+        .iter()
+        .filter_map(|range| {
+            let (start, end) = timeline_range_showing_source(
+                project,
+                clip.id,
+                range.first_source_time,
+                range.last_source_time + TimeSpan::from_ticks(1),
+            )
+            .ok()??;
+            Some(format!(
+                "from {:.2} s to {:.2} s",
+                start.as_seconds(),
+                end.as_seconds()
+            ))
+        })
+        .collect();
+    let place = if places.is_empty() {
+        String::new()
+    } else {
+        format!(" ({} on the timeline)", places.join(" and "))
+    };
+    Some(format!(
+        "clip {} shows frames its tracked blur (effect {effect_id}) never analysed{place}: the \
+         blur holds its first or last box there whatever the face does; check those frames and \
+         correct the blur there",
+        clip.id
+    ))
 }
 
 /// Writes samples `first_sample..end_sample` of the mixed sound.
@@ -348,9 +398,21 @@ fn describe_unrendered_parts(project: &Project, composer: &mut FrameComposer) ->
                     }
                 }
                 EffectKind::Stabilization(stabilization) => {
-                    warnings.extend(stabilization_warnings(clip, effect.id, stabilization));
+                    warnings.extend(stabilization_warnings(
+                        project,
+                        clip,
+                        effect.id,
+                        stabilization,
+                    ));
                 }
-                EffectKind::TrackedBlur(_) => {}
+                EffectKind::TrackedBlur(tracked_blur) => {
+                    warnings.extend(frames_never_analysed_warning(
+                        project,
+                        clip,
+                        effect.id,
+                        tracked_blur,
+                    ));
+                }
             }
         }
         if color_adjustment_count > MAXIMUM_COLOR_ADJUSTMENTS_PER_LAYER {

@@ -24,13 +24,17 @@ use crate::output::{ToolContent, ToolError, ToolOutput};
 use crate::project_host::{EditableProject, FileProjectHost, ProjectHost};
 use crate::stabilization_tasks::StabilizationTasks;
 use crate::tools::all_tools;
-use crate::tools::blur_tools::{BLUR_STATUS_TOOL_NAME, add_analysed_blurs_to_project};
+use crate::tools::blur_tools::{
+    BLUR_STATUS_TOOL_NAME, add_analysed_blurs_to_project, stop_unfinished_blurs,
+};
 use crate::tools::project_tools::OPEN_PROJECT_TOOL_NAME;
 use crate::tools::speech_tools::{
     TRANSCRIPTION_STATUS_TOOL_NAME, add_finished_transcriptions_to_project,
+    stop_unfinished_transcriptions,
 };
 use crate::tools::stabilization_tools::{
     STABILIZATION_STATUS_TOOL_NAME, add_analysed_stabilizations_to_project,
+    stop_unfinished_stabilizations,
 };
 use crate::transcription_tasks::TranscriptionTasks;
 
@@ -133,6 +137,14 @@ impl KadrToolbox {
         self.file_host.file_path()
     }
 
+    /// Closes the project open in file mode (it is already saved). `kadr-mcp`
+    /// does it when calls come back from the desktop app without the app's
+    /// project: tools must not go on with the project opened before the app,
+    /// which Claude stopped working on.
+    pub fn close_file_mode_project(&mut self) {
+        self.file_host.close();
+    }
+
     /// Runs the tool `tool_name` with `arguments` (a JSON object, or null for
     /// none) on the toolbox's own project file (file mode). Failures are
     /// returned as an output with `is_error` set and a message saying what to do.
@@ -200,6 +212,51 @@ impl KadrToolbox {
     #[cfg(test)]
     pub(crate) fn transcription_tasks_for_tests(&mut self) -> &mut TranscriptionTasks {
         &mut self.services.transcription_tasks
+    }
+
+    /// In file mode, the opening of the open project, for tests of what
+    /// background work started on it becomes.
+    #[cfg(test)]
+    pub(crate) fn file_mode_opening_identity(&self) -> Option<u64> {
+        self.file_host
+            .open_project()
+            .map(|project| project.opening_identity())
+    }
+
+    /// Stops the blur and stabilisation analyses and the transcriptions whose
+    /// result was not added to the project yet (still running, or finished and
+    /// waiting), so that none is added any more, and names each for Claude
+    /// (`blur-1 (a new blur on clip 3 of "trip.kadr")`). `kadr-mcp` does it
+    /// when calls go to the desktop app: the app may have the same project
+    /// open, would erase at its next save an effect or cues written to the file
+    /// behind its back, and does not know these tasks.
+    pub fn stop_unfinished_analyses(&mut self) -> Vec<String> {
+        let mut stopped = stop_unfinished_blurs(&self.services.blur_tasks);
+        stopped.extend(stop_unfinished_stabilizations(
+            &self.services.stabilization_tasks,
+        ));
+        stopped.extend(stop_unfinished_transcriptions(
+            &self.services.transcription_tasks,
+        ));
+        stopped
+    }
+
+    /// Takes what happened in the background that Claude was not told yet:
+    /// the notes [`Self::call_tool`] would add to its next answer.
+    pub fn take_background_notices(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.services.background_notices)
+    }
+
+    /// The background tracking analyses, for tests to add finished ones.
+    #[cfg(test)]
+    pub(crate) fn blur_tasks_mut(&mut self) -> &mut BlurTasks {
+        &mut self.services.blur_tasks
+    }
+
+    /// The background stabilisation analyses, for tests to add finished ones.
+    #[cfg(test)]
+    pub(crate) fn stabilization_tasks_mut(&mut self) -> &mut StabilizationTasks {
+        &mut self.services.stabilization_tasks
     }
 }
 
@@ -322,9 +379,14 @@ impl ToolCall<'_> {
         self.host.open_project()
     }
 
-    /// The open project, or an error saying how to open one.
+    /// The open project, or an error saying how to open one. In file mode, an
+    /// error too when another program changed its file meanwhile
+    /// ([`EditableProject::ensure_not_out_of_date`]): nothing is read from an
+    /// old copy.
     pub(crate) fn require_project_session(&self) -> Result<&dyn EditableProject, ToolError> {
-        self.host.open_project().ok_or_else(no_project_open)
+        let project = self.host.open_project().ok_or_else(no_project_open)?;
+        project.ensure_not_out_of_date()?;
+        Ok(project)
     }
 
     /// Same as [`Self::require_project_session`], to change it.

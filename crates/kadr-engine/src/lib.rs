@@ -69,11 +69,13 @@ pub use kadr_media::{
 };
 pub use kadr_render::{RendererPreference, SourceCorrection};
 pub use region_tracking::{
-    RegionTrackingError, RegionTrackingReport, RegionTrackingRequest, TrackingCancellation,
+    ClipFootage, FootageChange, FramesNeverAnalysedByBlur, RegionTrackingError,
+    RegionTrackingReport, RegionTrackingRequest, TrackedBlurFrameCounts, TrackingCancellation,
     TrackingProgress, corrected_tracked_blur, find_tracked_blur, track_region,
+    tracked_blur_frame_counts, tracked_blur_frames_never_analysed, tracked_blur_ranges_to_check,
 };
 pub use stabilization::{
     CameraPathReport, FrameCorrection, StabilizationError, StabilizationRequest,
-    StabilizationSummary, analyse_camera_path, stabilization_correction_at, stabilization_summary,
-    stabilization_with_smoothing,
+    StabilizationSummary, analyse_camera_path, stabilization_correction_at,
+    stabilization_covers_clip, stabilization_summary, stabilization_with_smoothing,
 };

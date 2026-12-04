@@ -5,18 +5,19 @@
   or removing it, and analysing again after the clip was made longer.
 
   Like `ClipInspector`, it edits one clip for its whole life: changes name the
-  clip by the id it had when the section was created, and read the
-  stabilisation from the project at that moment, never from props (a field can
-  commit while the section is being removed).
+  clip by the id it had when the section was created, in the project it was
+  created on, and read the stabilisation from that project at that moment,
+  never from props (a field can commit while the section is being removed,
+  after Claude opened another project; `ClipStabilizationEdits`).
 -->
 <script lang="ts">
   import { untrack } from "svelte";
 
-  import type { ClipView, StabilizationView } from "../../api/types";
+  import type { ClipView } from "../../api/types";
   import { STABILIZATION_SMOOTHING_RANGE } from "../../api/types";
   import { t } from "../../i18n/i18n.svelte";
   import { editor } from "../../state/editor.svelte";
-  import { estimatedAnalysisSeconds, stabilization } from "../../state/stabilization.svelte";
+  import { ClipStabilizationEdits, estimatedAnalysisSeconds, stabilization } from "../../state/stabilization.svelte";
   import { TICKS_PER_SECOND } from "../../time/ticks";
   import Button from "../../ui/Button.svelte";
   import Icon from "../../ui/Icon.svelte";
@@ -33,12 +34,10 @@
   const MARGIN_IN_SECONDS = 1;
 
   const clipId = untrack(() => clip.id);
-
-  /** This clip's stabilisation as the project has it now. */
-  function currentStabilization(): StabilizationView | null {
-    const current = editor.view?.tracks.flatMap((track) => track.clips).find((candidate) => candidate.id === clipId);
-    return current?.stabilization ?? null;
-  }
+  const edits = new ClipStabilizationEdits(
+    untrack(() => editor.view?.openingIdentity ?? null),
+    clipId,
+  );
 
   const isAnalysingThisClip = $derived(stabilization.clipId === clipId);
   const isAnalysingAnotherClip = $derived(stabilization.clipId !== null && stabilization.clipId !== clipId);
@@ -52,37 +51,6 @@
     const framesPerSecond = editor.frameRate.numerator / editor.frameRate.denominator;
     return estimatedAnalysisSeconds(seconds * framesPerSecond);
   });
-
-  function setSmoothing(smoothingInSeconds: number): void {
-    const current = currentStabilization();
-    if (current && smoothingInSeconds !== current.smoothingInSeconds) {
-      void editor.edit({
-        type: "setStabilizationSettings",
-        clipId,
-        effectId: current.effectId,
-        changes: { smoothingInSeconds },
-      });
-    }
-  }
-
-  function toggleEnabled(): void {
-    const current = currentStabilization();
-    if (current) {
-      void editor.edit({
-        type: "setStabilizationEnabled",
-        clipId,
-        effectId: current.effectId,
-        isEnabled: !current.isEnabled,
-      });
-    }
-  }
-
-  function remove(): void {
-    const current = currentStabilization();
-    if (current) {
-      void editor.edit({ type: "removeStabilization", clipId, effectId: current.effectId });
-    }
-  }
 </script>
 
 <section class="section">
@@ -95,11 +63,11 @@
           size="small"
           label={steady.isEnabled ? t("stabilize.turnOff") : t("stabilize.turnOn")}
           pressed={!steady.isEnabled}
-          onclick={toggleEnabled}
+          onclick={() => void edits.toggleEnabled()}
         >
           <Icon name={steady.isEnabled ? "eye" : "eyeOff"} size={14} />
         </IconButton>
-        <IconButton size="small" label={t("stabilize.remove")} onclick={remove}>
+        <IconButton size="small" label={t("stabilize.remove")} onclick={() => void edits.remove()}>
           <Icon name="trash" size={14} />
         </IconButton>
       </div>
@@ -128,7 +96,7 @@
         min={STABILIZATION_SMOOTHING_RANGE.minimum}
         max={STABILIZATION_SMOOTHING_RANGE.maximum}
         value={steady.smoothingInSeconds}
-        onCommit={setSmoothing}
+        onCommit={(seconds) => void edits.setSmoothing(seconds)}
       />
       <p class="status">{t("stabilize.enlarged", { percent: Math.round((steady.zoomFactor - 1) * 100) })}</p>
       {#if !steady.coversClip}

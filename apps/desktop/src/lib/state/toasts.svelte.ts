@@ -7,6 +7,8 @@ export type ToastTone = "success" | "info" | "error";
 export interface ToastAction {
   label: string;
   run: () => void;
+  /** Whether the action still makes sense (read reactively: the button hides once it does not). */
+  isAvailable?: () => boolean;
 }
 
 export interface Toast {

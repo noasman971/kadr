@@ -19,7 +19,10 @@ size is followed) and [decisions/0008](decisions/0008-anchor-tracking-to-the-sel
 
 1. The user selects a region on one frame of a clip.
 2. The analysis tracks the region **forwards** to the end of the clip and **backwards**
-   to its start, from that frame.
+   to its start, from that frame. Where the transition of a clip touching it shows
+   this clip underneath, past its cut, the analysis goes on into those moments of
+   the file (the "handles", see
+   [transitions-and-text-animations.md](transitions-and-text-animations.md)).
 3. Each frame gets a region and a confidence: **confident**, **uncertain** or **lost**.
 4. The track is smoothed so that the blur does not shake.
 5. The tracked regions are stored in the project (`TrackedBlur` samples, see
@@ -340,7 +343,12 @@ session.execute(AddEffect::new(clip_id, EffectKind::TrackedBlur(blur)))?;
 ```
 
 - `RegionTrackingRequest::for_clip` finds the clip's video file, the part of it the
-  clip shows, and the moment of the file shown at `timeline_time`. The selection is in
+  clip shows (with the handles its neighbours' transitions show, inside the file),
+  and the moment of the file shown at `timeline_time`, which may lie in a handle
+  (`clip_geometry::clip_source_time_shown_at`): a face there is selected or
+  corrected where it shows. Unsure stretches in the handles are reported where they
+  show on the timeline (`clip_geometry::timeline_range_showing_source`), to Claude
+  and in the app. The selection is in
   the file's pixels, origin at the top-left corner. Errors say what is wrong, with the
   selection and the file's own sizes:
   - an unknown clip (the error lists the existing ones);
@@ -360,8 +368,24 @@ session.execute(AddEffect::new(clip_id, EffectKind::TrackedBlur(blur)))?;
   confidence changes, and the user's selection, are always kept. A steady motion
   needs only a few samples; the report keeps every frame too (`frames`).
 - `report.unsure_ranges` (and `TrackedBlur::unsure_ranges` on a saved project) lists
-  the stretches where the tracker was uncertain or lost: what the timeline will
-  highlight and what Claude checks through MCP.
+  the stretches where the tracker was uncertain or lost. What the timeline
+  highlights and what Claude checks through MCP is
+  `kadr_engine::tracked_blur_ranges_to_check`: those stretches, and, as lost, the
+  frames the clip shows before the blur's first sample or after its last one (shown
+  since the analysis, by a transition set or made longer beside the clip or the
+  clip made longer), where the blur holds that sample's region. An unsure stretch
+  reaching that sample is listed with them as one lost stretch; the app's tooltip
+  then names both causes (`FramesNeverAnalysedView::Part` in `project_view.rs`).
+- What a frame shows is `TrackedBlur::region_shown_at` (and `hidden_area_at`), given
+  the video's frame rate: `region_at` on the frames the samples span (the last
+  sample's frame up to its end), and on a frame before the first sample's or after
+  the last one's, the nearest sample's region, **lost**. The preview draws that box
+  dashed with ⚠, and the render (export, preview, Claude's pictures) hides it with
+  the wider margin of lost frames, like a frame the tracker lost. An export warns
+  about each blur that shows such frames, with where they are on the timeline; a
+  transition change that shows more of them says so at once (Claude's transition
+  tools, and the app's notification), from `kadr_engine::FramesNeverAnalysedByBlur`
+  taken before and after it.
 - `export_tracking_debug_video` writes the analysed part of the video with the tracked
   box drawn on every frame, blue for the selection, green, amber or red by
   confidence, with its state and PSR. It writes to a temporary file and only
@@ -387,13 +411,15 @@ session.execute(ReplaceEffect::new(clip_id, effect_id, EffectKind::TrackedBlur(c
 - **Anchors.** The first selection (`UserSelection`) and every correction
   (`ManualCorrection`) are frames where someone said where the region is. A
   correction is analysed forwards and backwards only **up to the nearest anchor on
-  each side** (or the clip's ends): the rest of the track does not change, and an
-  earlier correction is never undone by a later one.
+  each side** (or the ends of what the clip shows): the rest of the track does not
+  change, and an earlier correction is never undone by a later one.
 - **Frame by frame, the surer answer wins.** Within that stretch, each frame keeps the
   old region unless the new analysis is surer there (confident beats uncertain, which
   beats lost). When both are as sure, the analysis started from the **nearer anchor**
   wins: near the correction the new one, near the selection the old one. A correction
-  can only make the blur surer.
+  can only make the blur surer. Frames the old blur never analysed (before its first
+  sample or after its last one, shown since by a transition beside the clip) have no
+  old answer: they take the new analysis, however sure it is.
 - The merged frames are simplified into samples like a first analysis; anchors are
   always kept as samples. The style, shape and margin stay unless the correction
   changes them.

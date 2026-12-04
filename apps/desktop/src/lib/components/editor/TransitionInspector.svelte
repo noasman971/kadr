@@ -3,7 +3,7 @@
   "Transitions"). At a cut, the end of a clip shows the next clip's entry: a cut
   has one transition, played at the start of the clip after it (decision record
   0058). Changes name only what changes; the back end reads the rest from the
-  project, like the other inspector sections.
+  project, like the other inspector sections (`state/transitionEdits.ts`).
 -->
 <script lang="ts">
   import { untrack } from "svelte";
@@ -12,6 +12,7 @@
   import { quoted, t, translations } from "../../i18n/i18n.svelte";
   import type { MessageKey } from "../../i18n/messages.en";
   import { editor } from "../../state/editor.svelte";
+  import { ClipTransitionEdits } from "../../state/transitionEdits";
   import { TICKS_PER_SECOND } from "../../time/ticks";
   import { TRANSITION_KINDS, directionsFor, neighbourAtEdge, transitionAtEdge } from "../../transitions/transitions";
   import Button from "../../ui/Button.svelte";
@@ -26,9 +27,13 @@
   let { clip }: Props = $props();
 
   // Like the rest of the inspector: changes name this clip by the id it had
-  // when the section opened, and check the project still has it, never `clip`
-  // (a field can commit while the inspector closes).
-  const clipId = untrack(() => clip.id);
+  // when the section opened, in the project it opened on, and check that
+  // project still has it, never `clip` (a field can commit while the inspector
+  // closes, after Claude opened another project; see ClipInspector).
+  const edits = new ClipTransitionEdits(
+    untrack(() => editor.view?.openingIdentity ?? null),
+    untrack(() => clip.id),
+  );
 
   const EDGES: ClipEdgeName[] = ["start", "end"];
   /** The shortest and longest transitions the engine accepts, in seconds. */
@@ -36,10 +41,6 @@
   const LONGEST_SECONDS = 60;
 
   let scope = $state<"wholeTimeline" | "track">("wholeTimeline");
-
-  function clipStillThere(): boolean {
-    return editor.view?.tracks.some((track) => track.clips.some((candidate) => candidate.id === clipId)) ?? false;
-  }
 
   function shownTransition(edge: ClipEdgeName): TransitionView | null {
     return editor.view ? transitionAtEdge(editor.view, clip, edge) : null;
@@ -50,48 +51,8 @@
     return neighbour ? neighbour.name : null;
   }
 
-  function setTransition(edge: ClipEdgeName, changes: Partial<TransitionView>): void {
-    if (clipStillThere()) {
-      void editor.edit({ type: "setEdgeTransition", clipId, edge, changes });
-    }
-  }
-
   function chooseKind(edge: ClipEdgeName, choice: string): void {
-    if (!clipStillThere()) {
-      return;
-    }
-    if (choice === "none") {
-      void editor.edit({ type: "removeEdgeTransition", clipId, edge });
-    } else {
-      setTransition(edge, { kind: choice as TransitionKind });
-    }
-  }
-
-  function setDuration(edge: ClipEdgeName, seconds: number): void {
-    setTransition(edge, { durationTicks: Math.round(seconds * TICKS_PER_SECOND) });
-  }
-
-  /** Copies this edge's transition, as the back end has it, to every cut of the scope. */
-  function applyToEveryCut(edge: ClipEdgeName): void {
-    const current = editor.view?.tracks.flatMap((track) => track.clips).find((candidate) => candidate.id === clipId);
-    if (!current) {
-      return;
-    }
-    void editor.edit({
-      type: "applyTransitionToCuts",
-      source: { type: "edge", clipId, edge },
-      scope: scope === "track" ? { type: "track", trackId: current.trackId } : { type: "wholeTimeline" },
-    });
-  }
-
-  function removeAll(): void {
-    const current = editor.view?.tracks.flatMap((track) => track.clips).find((candidate) => candidate.id === clipId);
-    if (current) {
-      void editor.edit({
-        type: "removeTransitions",
-        scope: scope === "track" ? { type: "track", trackId: current.trackId } : { type: "wholeTimeline" },
-      });
-    }
+    void edits.chooseKind(edge, choice as TransitionKind | "none");
   }
 
   const KIND_LABELS: Record<TransitionKind, MessageKey> = {
@@ -134,7 +95,7 @@
         <span class="edge-name">{t(edge === "start" ? "transitions.start" : "transitions.end")}</span>
         <span class="edge-hint" title={edgeHint(edge)}>{edgeHint(edge)}</span>
         {#if transition}
-          <IconButton size="small" label={t("transitions.applyToCuts")} onclick={() => applyToEveryCut(edge)}>
+          <IconButton size="small" label={t("transitions.applyToCuts")} onclick={() => void edits.applyToEveryCut(edge, scope)}>
             <Icon name="copy" size={14} />
           </IconButton>
           <IconButton size="small" label={t("transitions.remove")} onclick={() => chooseKind(edge, "none")}>
@@ -156,7 +117,7 @@
           <span>{t("transitions.direction")}</span>
           <select
             value={transition.direction ?? directionsFor(transition.kind)[0]}
-            onchange={(event) => setTransition(edge, { direction: event.currentTarget.value as TransitionDirection })}
+            onchange={(event) => void edits.set(edge, { direction: event.currentTarget.value as TransitionDirection })}
           >
             {#each directionsFor(transition.kind) as direction (direction)}
               <option value={direction}>{directionLabel(direction)}</option>
@@ -173,7 +134,7 @@
           min={SHORTEST_SECONDS}
           max={LONGEST_SECONDS}
           value={transition.durationTicks / TICKS_PER_SECOND}
-          onCommit={(seconds) => setDuration(edge, seconds)}
+          onCommit={(seconds) => void edits.setDuration(edge, seconds)}
         />
       {/if}
       {#if edge === "start" && transition && clip.transitions.heldFrameTicks > 0}
@@ -191,7 +152,7 @@
         <option value="track">{t("transitions.scope.thisTrack")}</option>
       </select>
     </label>
-    <Button onclick={removeAll}><Icon name="trash" size={14} />{t("transitions.removeAll")}</Button>
+    <Button onclick={() => void edits.removeAll(scope)}><Icon name="trash" size={14} />{t("transitions.removeAll")}</Button>
     <p class="hint">{t("transitions.hint")}</p>
   </div>
 </section>

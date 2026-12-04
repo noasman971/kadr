@@ -4,15 +4,16 @@
   and becomes subtitle cues, on a new track or replacing a track's cues. A
   missing model is downloaded once, only after the user clicked a button that
   names its size and where it comes from. Nothing changes in the project before
-  the transcription ends; the cues are then added as one undo step.
+  the transcription ends; the cues are then added as one undo step. The dialog
+  belongs to the project shown: it closes, stopping its transcription, when the
+  window leaves that project (`TranscriptionRun`).
 -->
 <script lang="ts">
   import { onDestroy, onMount } from "svelte";
 
   import { backend } from "../../api/backend";
-  import type { SpeechModelName, SpeechModelsView, TranscriptionProgress } from "../../api/types";
+  import type { SpeechModelName, SpeechModelsView } from "../../api/types";
   import { t, trackDisplayName, translations } from "../../i18n/i18n.svelte";
-  import { describeError, isSupersededError } from "../../state/errors";
   import { editor } from "../../state/editor.svelte";
   import {
     DETECTED_LANGUAGE,
@@ -23,6 +24,7 @@
     stageMessageKey,
     timelineHasSound,
   } from "../../subtitles/transcription";
+  import { TranscriptionRun } from "../../subtitles/transcriptionRun.svelte";
   import Button from "../../ui/Button.svelte";
   import Dialog from "../../ui/Dialog.svelte";
   import Icon from "../../ui/Icon.svelte";
@@ -40,19 +42,15 @@
   let modelName = $state<SpeechModelName>("balanced");
   let language = $state<string>(DETECTED_LANGUAGE);
   let destination = $state<string>(NEW_TRACK);
-  let phase = $state<"choosing" | "running" | "failed">("choosing");
-  let progress = $state<TranscriptionProgress | null>(null);
-  let failure = $state("");
-  let failureDetails = $state("");
-  /** Increases with every start or stop, so a late answer is ignored. */
-  let runNumber = 0;
+  /** Its transcription; the dialog closes when the window leaves the project. */
+  const run = new TranscriptionRun(() => onClose());
 
   const tracks = $derived(editor.view?.tracks ?? []);
   const subtitleTracks = $derived(replaceableSubtitleTracks(tracks));
   const hasSound = $derived(timelineHasSound(tracks));
   const chosenModel = $derived(models ? findModel(models.models, modelName) : undefined);
   const needsDownload = $derived(chosenModel !== undefined && !chosenModel.isDownloaded);
-  const canStart = $derived(models !== null && hasSound && phase !== "running");
+  const canStart = $derived(models !== null && hasSound && run.phase !== "running");
   const languageNames = $derived(new Intl.DisplayNames([translations.language], { type: "language" }));
 
   onMount(async () => {
@@ -60,70 +58,33 @@
       models = await backend.listSpeechModels();
       modelName = models.defaultModel;
     } catch (error) {
-      showFailure(error);
+      run.showFailure(error);
     }
   });
 
-  onDestroy(() => {
-    runNumber += 1;
-    void backend.stopTranscription().catch(() => undefined);
-  });
+  onDestroy(() => run.dispose());
 
   function languageName(code: string): string {
     return languageNames.of(code) ?? code;
   }
 
-  function showFailure(error: unknown): void {
-    const described = describeError(error);
-    failure = described.message;
-    failureDetails = described.details ?? "";
-    phase = "failed";
-  }
-
   async function transcribe(): Promise<void> {
-    const thisRun = ++runNumber;
-    phase = "running";
-    progress = null;
-    try {
-      const transcript = await backend.transcribeSpeech(
-        {
-          model: modelName,
-          language: language === DETECTED_LANGUAGE ? null : language,
-          range: null,
-          allowModelDownload: needsDownload,
-        },
-        (update) => {
-          if (thisRun === runNumber) {
-            progress = update;
-          }
-        },
-      );
-      if (thisRun !== runNumber) {
-        return;
-      }
-      const createdClipIds = await editor.addTranscribedSubtitles({
-        cues: transcript.cues,
-        language: transcript.language,
-        range: transcript.range,
-        trackId: destination === NEW_TRACK ? null : Number(destination),
-        soundLayout: transcript.soundLayout,
-      });
-      if (createdClipIds.length > 0) {
-        editor.selectedClipIds = createdClipIds;
-      }
+    const added = await run.transcribe(
+      {
+        model: modelName,
+        language: language === DETECTED_LANGUAGE ? null : language,
+        range: null,
+        allowModelDownload: needsDownload,
+      },
+      destination === NEW_TRACK ? null : Number(destination),
+    );
+    if (added) {
       onClose();
-    } catch (error) {
-      if (thisRun === runNumber && !isSupersededError(error)) {
-        showFailure(error);
-      }
     }
   }
 
   function stop(): void {
-    runNumber += 1;
-    void backend.stopTranscription().catch(() => undefined);
-    phase = "choosing";
-    progress = null;
+    run.stop();
     void refreshModels();
   }
 
@@ -146,7 +107,7 @@
 
   <div class="settings">
     <label for="transcription-language">{t("transcription.language")}</label>
-    <select id="transcription-language" bind:value={language} disabled={phase === "running"}>
+    <select id="transcription-language" bind:value={language} disabled={run.phase === "running"}>
       <option value={DETECTED_LANGUAGE}>{t("transcription.language.detect")}</option>
       {#each TRANSCRIPTION_LANGUAGES as code (code)}
         <option value={code}>{languageName(code)}</option>
@@ -154,7 +115,7 @@
     </select>
 
     <label for="transcription-model">{t("transcription.model")}</label>
-    <select id="transcription-model" bind:value={modelName} disabled={phase === "running" || models === null}>
+    <select id="transcription-model" bind:value={modelName} disabled={run.phase === "running" || models === null}>
       {#each models?.models ?? [] as model (model.name)}
         <option value={model.name}>
           {t(modelLabelKey(model.name))} · {megabytes(model.sizeInMegabytes)} {t("transcription.megabytes")}{model.isDownloaded
@@ -165,7 +126,7 @@
     </select>
 
     <label for="transcription-destination">{t("transcription.destination")}</label>
-    <select id="transcription-destination" bind:value={destination} disabled={phase === "running"}>
+    <select id="transcription-destination" bind:value={destination} disabled={run.phase === "running"}>
       <option value={NEW_TRACK}>{t("transcription.destination.newTrack")}</option>
       {#each subtitleTracks as track (track.id)}
         <option value={String(track.id)}>
@@ -179,16 +140,16 @@
   <div class="result" aria-live="polite">
     {#if !hasSound}
       <p>{t("transcription.noSound")}</p>
-    {:else if phase === "running"}
-      {@const percent = Math.floor((progress?.fraction ?? 0) * 100)}
-      <p>{t(stageMessageKey(progress?.stage ?? "loadingModel"), { percent })}</p>
+    {:else if run.phase === "running"}
+      {@const percent = Math.floor((run.progress?.fraction ?? 0) * 100)}
+      <p>{t(stageMessageKey(run.progress?.stage ?? "loadingModel"), { percent })}</p>
       <div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow={percent}>
         <span style:width="{percent}%"></span>
       </div>
-    {:else if phase === "failed"}
-      <p class="failure"><Icon name="alert" size={16} />{failure}</p>
-      {#if failureDetails !== ""}
-        <p class="details">{failureDetails}</p>
+    {:else if run.phase === "failed"}
+      <p class="failure"><Icon name="alert" size={16} />{run.failure}</p>
+      {#if run.failureDetails !== ""}
+        <p class="details">{run.failureDetails}</p>
       {/if}
     {:else if needsDownload && chosenModel && models}
       <p>
@@ -205,7 +166,7 @@
 
   {#snippet footer()}
     <span class="spacer"></span>
-    {#if phase === "running"}
+    {#if run.phase === "running"}
       <Button onclick={stop}>{t("transcription.stop")}</Button>
     {:else}
       <Button onclick={onClose}>{t("common.cancel")}</Button>

@@ -44,7 +44,7 @@ use kadr_core::ids::ClipId;
 use kadr_core::media_asset::{MediaAssetDescription, MediaKind, PictureSize};
 use kadr_core::project::Project;
 use kadr_core::subtitle::SubtitleStyle;
-use kadr_core::time::{TimeSpan, Timestamp};
+use kadr_core::time::{FrameRate, TimeSpan, Timestamp};
 use kadr_core::timeline::{Track, TrackKind};
 use kadr_media::{MediaBackend, MediaError, VideoFrame, VideoFrameSource};
 use kadr_render::{
@@ -187,9 +187,7 @@ impl FrameComposer {
                     source_correction,
                 }) = picture
                 {
-                    let mut placement =
-                        LayerPlacement::of_clip_at(clip, planned_layer.time_in_clip)
-                            .moved_by(planned_layer.motion);
+                    let mut placement = planned_layer.placement();
                     placement.source_correction = source_correction;
                     prepared_layers.push(PreparedLayer {
                         picture,
@@ -366,7 +364,8 @@ impl FrameComposer {
         let source_correction = stabilization.map_or(SourceCorrection::IDENTITY, |stabilization| {
             stabilization_correction_at(stabilization, source_time, shown_size).source_correction
         });
-        let mut hidden_regions = hidden_regions_of(clip, source_time);
+        let mut hidden_regions =
+            hidden_regions_of(clip, media_asset.description.frame_rate, source_time);
         if hidden_regions.is_empty() {
             return Ok(Some(SourcePicture {
                 picture,
@@ -562,8 +561,11 @@ impl CanvasScale {
 
 /// `source_time`, moved back inside a file lasting `file_duration` if it is past
 /// its end, so the last frame is held. Files without a duration (still images)
-/// are left alone.
-fn held_inside_file(source_time: Timestamp, file_duration: Option<TimeSpan>) -> Timestamp {
+/// are left alone. `clip_geometry` maps the timeline to the file the same way.
+pub(crate) fn held_inside_file(
+    source_time: Timestamp,
+    file_duration: Option<TimeSpan>,
+) -> Timestamp {
     let Some(file_duration) = file_duration else {
         return source_time;
     };
@@ -587,22 +589,26 @@ fn enabled_color_adjustments(clip: &Clip) -> Vec<ColorAdjustment> {
         .collect()
 }
 
-/// The areas the clip's enabled tracked blurs hide at `source_time`.
-pub(crate) fn hidden_regions_of(clip: &Clip, source_time: Timestamp) -> Vec<HiddenRegion> {
+/// The areas the clip's enabled tracked blurs hide on the frame of its video
+/// (at `frame_rate`, when known) that shows `source_time`. Frames a blur never
+/// analysed get the wider margin of lost frames (`TrackedBlur::hidden_area_at`).
+pub(crate) fn hidden_regions_of(
+    clip: &Clip,
+    frame_rate: Option<FrameRate>,
+    source_time: Timestamp,
+) -> Vec<HiddenRegion> {
     clip.effects
         .iter()
         .filter(|effect| effect.is_enabled)
         .filter_map(|effect| match &effect.kind {
-            EffectKind::TrackedBlur(tracked_blur) => {
-                tracked_blur
-                    .hidden_area_at(source_time)
-                    .map(|area| HiddenRegion {
-                        area,
-                        style: tracked_blur.style,
-                        shape: tracked_blur.shape,
-                        edge_softness_in_pixels: tracked_blur.edge_softness_in_pixels,
-                    })
-            }
+            EffectKind::TrackedBlur(tracked_blur) => tracked_blur
+                .hidden_area_at(source_time, frame_rate)
+                .map(|area| HiddenRegion {
+                    area,
+                    style: tracked_blur.style,
+                    shape: tracked_blur.shape,
+                    edge_softness_in_pixels: tracked_blur.edge_softness_in_pixels,
+                }),
             EffectKind::ColorAdjustment(_)
             | EffectKind::ColorLut(_)
             | EffectKind::Stabilization(_) => None,

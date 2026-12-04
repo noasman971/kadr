@@ -7,6 +7,10 @@
 //! selected, the inspector shows and changes the same transition. A change names
 //! only what changes ([`TransitionChanges`]); the rest is read from the project
 //! when it is applied.
+//!
+//! A transition shows the clip touching it past its cut: a blurred clip may
+//! then show frames its blur never analysed. Each change says so at once
+//! ([`EditNotice::BlurFramesNeverAnalysedShown`]), as Claude's tools do.
 
 use kadr_core::commands::{ClipEdge, RemoveTransitions, SetClipTransition, SetTransitionsAtCuts};
 use kadr_core::cuts::{TransitionSelection, edge_holding_transition, find_cuts};
@@ -16,9 +20,10 @@ use kadr_core::ids::{ClipId, TrackId};
 use kadr_core::project::Project;
 use kadr_core::time::TimeSpan;
 use kadr_core::transition::{SlideDirection, Transition, TransitionStyle, ZoomDirection};
+use kadr_engine::FramesNeverAnalysedByBlur;
 use serde::{Deserialize, Serialize};
 
-use super::{EditNotice, EditOutcome};
+use super::{BlurOfClip, EditNotice, EditOutcome};
 
 /// How long a new transition lasts.
 pub const NEW_TRANSITION_DURATION: TimeSpan = TimeSpan::from_milliseconds(500);
@@ -300,6 +305,30 @@ fn set_transition_at(
     Ok(())
 }
 
+/// The notice naming the tracked blurs of `project` that show more frames
+/// they never analysed than `before` (taken at the start of the change).
+fn frames_never_analysed_notice(
+    before: &FramesNeverAnalysedByBlur,
+    project: &Project,
+) -> Option<EditNotice> {
+    let blurs: Vec<BlurOfClip> = before
+        .blurs_showing_more_in(project)
+        .into_iter()
+        .map(|(clip_id, effect_id)| BlurOfClip { clip_id, effect_id })
+        .collect();
+    (!blurs.is_empty()).then_some(EditNotice::BlurFramesNeverAnalysedShown { blurs })
+}
+
+/// The outcome of a change with no notice of its own.
+fn outcome_of_change(before: &FramesNeverAnalysedByBlur, project: &Project) -> EditOutcome {
+    EditOutcome {
+        notices: frames_never_analysed_notice(before, project)
+            .into_iter()
+            .collect(),
+        ..EditOutcome::default()
+    }
+}
+
 /// Sets or changes the transition at one edge of a clip (at a cut, the cut's).
 ///
 /// # Errors
@@ -312,6 +341,7 @@ pub fn set_edge_transition(
     changes: TransitionChanges,
 ) -> Result<EditOutcome, EditError> {
     session.transaction("setTransition", |transaction| {
+        let never_analysed_before = FramesNeverAnalysedByBlur::of(transaction.project());
         let (holder_id, holder_edge, current) =
             transition_at_edge(transaction.project(), clip_id, edge.into())?;
         set_transition_at(
@@ -320,7 +350,10 @@ pub fn set_edge_transition(
             holder_edge,
             changes.applied_to(current),
         )?;
-        Ok(EditOutcome::default())
+        Ok(outcome_of_change(
+            &never_analysed_before,
+            transaction.project(),
+        ))
     })
 }
 
@@ -335,6 +368,9 @@ pub fn remove_edge_transition(
     edge: EdgeChoice,
 ) -> Result<EditOutcome, EditError> {
     session.transaction("removeTransition", |transaction| {
+        // A clip shorter than its two transitions draws them shortened:
+        // removing one can draw the other longer.
+        let never_analysed_before = FramesNeverAnalysedByBlur::of(transaction.project());
         let (holder_id, holder_edge, _) =
             transition_at_edge(transaction.project(), clip_id, edge.into())?;
         match holder_edge {
@@ -345,7 +381,10 @@ pub fn remove_edge_transition(
                 transaction.execute(SetClipTransition::new(holder_id, ClipEdge::End, None))?
             }
         };
-        Ok(EditOutcome::default())
+        Ok(outcome_of_change(
+            &never_analysed_before,
+            transaction.project(),
+        ))
     })
 }
 
@@ -362,6 +401,7 @@ pub fn apply_transition_to_cuts(
 ) -> Result<EditOutcome, EditError> {
     let selection = scope.selection();
     session.transaction("applyTransitionToCuts", |transaction| {
+        let never_analysed_before = FramesNeverAnalysedByBlur::of(transaction.project());
         let transition = source.transition_in(transaction.project(), &selection)?;
         transaction.execute(SetTransitionsAtCuts::new(selection.clone(), transition))?;
         let project = transaction.project();
@@ -371,11 +411,16 @@ pub fn apply_transition_to_cuts(
             .iter()
             .filter(|cut| !cut.held_frame_duration(project).is_zero())
             .count();
+        let mut notices = vec![EditNotice::TransitionsApplied {
+            cut_count: changed.len(),
+            held_frame_cut_count,
+        }];
+        notices.extend(frames_never_analysed_notice(
+            &never_analysed_before,
+            project,
+        ));
         Ok(EditOutcome {
-            notices: vec![EditNotice::TransitionsApplied {
-                cut_count: changed.len(),
-                held_frame_cut_count,
-            }],
+            notices,
             ..EditOutcome::default()
         })
     })
@@ -391,8 +436,12 @@ pub fn remove_transitions(
     scope: &TransitionScope,
 ) -> Result<EditOutcome, EditError> {
     session.transaction("removeTransitions", |transaction| {
+        let never_analysed_before = FramesNeverAnalysedByBlur::of(transaction.project());
         transaction.execute(RemoveTransitions::new(scope.selection()))?;
-        Ok(EditOutcome::default())
+        Ok(outcome_of_change(
+            &never_analysed_before,
+            transaction.project(),
+        ))
     })
 }
 
@@ -597,6 +646,99 @@ mod tests {
         session.undo().unwrap();
         assert_eq!(entry_of(&session, third), None);
         assert!(entry_of(&session, second).is_some());
+    }
+
+    /// Blurs `clip_id`, analysed on the frames it shows (the first two seconds
+    /// of the file at 25 fps), and returns the blur.
+    fn blur_analysed_on_its_frames(
+        session: &mut EditSession,
+        clip_id: ClipId,
+    ) -> kadr_core::ids::EffectId {
+        use kadr_core::commands::AddEffect;
+        use kadr_core::effect::{
+            EffectKind, PixelRegion, RegionSample, RegionSampleOrigin, TrackedBlur,
+            TrackingConfidence,
+        };
+        let sample_at = |frame_index: u64| RegionSample {
+            source_time: FrameRate::FPS_25.timestamp_of_frame(frame_index),
+            region: PixelRegion {
+                left_in_pixels: 800.0,
+                top_in_pixels: 300.0,
+                width_in_pixels: 200.0,
+                height_in_pixels: 250.0,
+            },
+            confidence: TrackingConfidence::Confident,
+            origin: RegionSampleOrigin::Tracker,
+        };
+        let blur = TrackedBlur {
+            region_samples: vec![sample_at(0), sample_at(49)],
+            ..TrackedBlur::with_default_style()
+        };
+        session
+            .execute(AddEffect::new(clip_id, EffectKind::TrackedBlur(blur)))
+            .unwrap()
+            .first_effect_id()
+            .unwrap()
+    }
+
+    #[test]
+    fn a_transition_showing_frames_a_blur_never_analysed_says_so() {
+        let (mut session, track_id, [first, ..]) = three_clips();
+        let effect_id = blur_analysed_on_its_frames(&mut session, first);
+        let blur_shows_frames_never_analysed = EditNotice::BlurFramesNeverAnalysedShown {
+            blurs: vec![BlurOfClip {
+                clip_id: first,
+                effect_id,
+            }],
+        };
+        // As the front end reads it (`EditNotice` in `types.ts`).
+        assert_eq!(
+            serde_json::to_value(&blur_shows_frames_never_analysed).unwrap(),
+            serde_json::json!({
+                "type": "blurFramesNeverAnalysedShown",
+                "blurs": [{ "clipId": first.raw(), "effectId": effect_id.raw() }]
+            })
+        );
+
+        // A fade into the second clip shows the first one past its cut, on
+        // frames its blur never analysed.
+        let fade_at_the_first_cut = |session: &mut EditSession| {
+            set_edge_transition(
+                session,
+                first,
+                EdgeChoice::End,
+                TransitionChanges::default(),
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            fade_at_the_first_cut(&mut session).notices,
+            vec![blur_shows_frames_never_analysed.clone()]
+        );
+        // The same fade again shows no more of them: nothing to say.
+        assert_eq!(fade_at_the_first_cut(&mut session).notices, vec![]);
+
+        // A longer one at every cut shows more, said with the cuts.
+        let outcome = apply_transition_to_cuts(
+            &mut session,
+            TransitionSource::Chosen {
+                kind: TransitionKindChoice::Fade,
+                direction: None,
+                duration_ticks: TimeSpan::from_whole_seconds(1).ticks(),
+            },
+            &TransitionScope::WholeTimeline,
+        )
+        .unwrap();
+        assert!(
+            outcome.notices.contains(&blur_shows_frames_never_analysed),
+            "{:?}",
+            outcome.notices
+        );
+
+        // Removed, they show none.
+        let outcome =
+            remove_transitions(&mut session, &TransitionScope::Track { track_id }).unwrap();
+        assert_eq!(outcome.notices, vec![]);
     }
 
     #[test]

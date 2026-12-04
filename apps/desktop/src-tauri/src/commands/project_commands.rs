@@ -86,14 +86,22 @@ pub async fn get_project_view(state: State<'_, AppState>) -> CommandResult<Optio
     Ok(state.lock_open_project().as_ref().map(OpenProject::view))
 }
 
-/// Closes the open project (it is already saved).
+/// Closes the open project (it is already saved), stopping its analyses.
 #[tauri::command]
 pub async fn close_project(state: State<'_, AppState>) -> CommandResult<()> {
+    close_open_project(&state);
+    Ok(())
+}
+
+/// Closes the open project, then stops its analyses, in that order (as
+/// `claude_link.rs` does): a start that takes the project before it is closed
+/// has its analysis stopped, one that takes it after finds no project.
+fn close_open_project(state: &AppState) {
     let closed = state.lock_open_project().take();
+    state.stop_analyses_of_open_project();
     if let Some(mut closed) = closed {
         closed.save();
     }
-    Ok(())
 }
 
 /// Renames the open project (and its file).
@@ -147,6 +155,8 @@ pub async fn save_project(state: State<'_, AppState>) -> CommandResult<ProjectVi
 }
 
 /// Makes `open_project` the current project and adds it to the recent list.
+/// The previous project's analyses stop: their results could not be added to
+/// it any more.
 fn make_current(
     state: &AppState,
     open_project: OpenProject,
@@ -158,7 +168,11 @@ fn make_current(
         previous_path,
     );
     let view = open_project.view();
+    // Replace, then stop (as `claude_link.rs` does): a start that takes the
+    // project before it is replaced has its analysis stopped, and one that
+    // takes it after finds another opening and is refused.
     *state.lock_open_project() = Some(open_project);
+    state.stop_analyses_of_open_project();
     state.notice_media_of_open_project();
     view
 }
@@ -208,6 +222,64 @@ mod tests {
             free_project_path(folder.path(), "Untitled project"),
             folder.path().join("Untitled project 2.kadr")
         );
+    }
+
+    /// The app's state, with a new project, `Interview.kadr`, open.
+    fn app_state_with_a_project(folder: &Path) -> AppState {
+        let state = AppState::new(
+            folder.join("configuration"),
+            folder.join("projects"),
+            folder.join("proxies"),
+            Box::new(|_| {}),
+        )
+        .unwrap();
+        *state.lock_open_project() = Some(new_project(folder, "Interview.kadr"));
+        state
+    }
+
+    fn new_project(folder: &Path, file_name: &str) -> OpenProject {
+        OpenProject::create(
+            folder.join(file_name),
+            ProjectSettings::landscape_1080p(),
+            false,
+        )
+        .unwrap()
+    }
+
+    /// Runs `change` on another thread while this one holds the project, and
+    /// meanwhile takes a transcription ticket, as a start holding the project
+    /// does. The wait gives `change` time to do whatever it does before it
+    /// needs the project. Returns whether that ticket is still wanted.
+    fn ticket_taken_during(state: &AppState, change: impl FnOnce() + Send) -> bool {
+        std::thread::scope(|scope| {
+            let slot = state.lock_open_project();
+            let changing = scope.spawn(change);
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            let ticket = state.transcriptions.start_new();
+            drop(slot);
+            changing.join().unwrap();
+            ticket.is_still_wanted()
+        })
+    }
+
+    #[test]
+    fn an_analysis_started_while_another_project_opens_is_stopped() {
+        let folder = tempfile::tempdir().unwrap();
+        let state = app_state_with_a_project(folder.path());
+        let trip = new_project(folder.path(), "Trip.kadr");
+        let still_wanted = ticket_taken_during(&state, || {
+            make_current(&state, trip, None);
+        });
+        assert!(!still_wanted, "the interview's transcription goes on");
+    }
+
+    #[test]
+    fn an_analysis_started_while_the_project_closes_is_stopped() {
+        let folder = tempfile::tempdir().unwrap();
+        let state = app_state_with_a_project(folder.path());
+        let still_wanted = ticket_taken_during(&state, || close_open_project(&state));
+        assert!(!still_wanted, "the closed project's transcription goes on");
+        assert!(state.lock_open_project().is_none());
     }
 
     #[test]

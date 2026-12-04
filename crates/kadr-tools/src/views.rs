@@ -7,12 +7,13 @@
 
 use kadr_core::animation::{AnimatedValue, Interpolation};
 use kadr_core::clip::{AnimatableProperty, Clip, ClipContent, TextAlignment};
-use kadr_core::effect::{BlurShape, BlurStyle, Effect, EffectKind, TrackingConfidence};
+use kadr_core::effect::{BlurShape, BlurStyle, Effect, EffectKind};
 use kadr_core::media_asset::{MediaAsset, MediaAssetDescription, MediaKind, PictureSize};
 use kadr_core::project::{Project, ProjectSettings};
 use kadr_core::time::FrameRate;
 use kadr_core::timeline::{Track, TrackKind};
 use kadr_core::transition::{SlideDirection, Transition, TransitionStyle, ZoomDirection};
+use kadr_engine::tracked_blur_frame_counts;
 use serde::Serialize;
 
 use crate::time_input::{seconds_in, seconds_of};
@@ -346,7 +347,11 @@ impl ClipView {
             opacity: constant_or_none(&clip.opacity),
             transform: TransformView::of(project.settings(), clip),
             animations: animations_of(project.settings(), clip),
-            effect_details: clip.effects.iter().map(EffectView::of).collect(),
+            effect_details: clip
+                .effects
+                .iter()
+                .map(|effect| EffectView::of(project, clip, effect))
+                .collect(),
         }
     }
 }
@@ -527,7 +532,8 @@ pub(crate) fn zoom_in_percent(zoom_factor: f32) -> f64 {
 }
 
 impl EffectView {
-    pub(crate) fn of(effect: &Effect) -> Self {
+    /// `effect`, one of `clip`'s effects in `project`.
+    pub(crate) fn of(project: &Project, clip: &Clip, effect: &Effect) -> Self {
         let (effect_type, settings) = match &effect.kind {
             EffectKind::ColorAdjustment(adjustment) => (
                 "color_adjustment",
@@ -546,13 +552,9 @@ impl EffectView {
                 }),
             ),
             EffectKind::TrackedBlur(tracked_blur) => {
-                let count_with = |confidence: TrackingConfidence| {
-                    tracked_blur
-                        .region_samples
-                        .iter()
-                        .filter(|sample| sample.confidence == confidence)
-                        .count()
-                };
+                // Frames the clip shows, counted as get_blur_status lists its
+                // ranges to check: frames never analysed are lost.
+                let frame_counts = tracked_blur_frame_counts(project, clip.id, tracked_blur);
                 (
                     "tracked_blur",
                     serde_json::json!({
@@ -562,9 +564,9 @@ impl EffectView {
                             BlurShape::Ellipse => "ellipse",
                         },
                         "margin_in_percent": tracked_blur.margin_in_percent,
-                        "tracked_frame_count": tracked_blur.region_samples.len(),
-                        "uncertain_frame_count": count_with(TrackingConfidence::Uncertain),
-                        "lost_frame_count": count_with(TrackingConfidence::Lost),
+                        "tracked_frame_count": frame_counts.analysed,
+                        "uncertain_frame_count": frame_counts.uncertain,
+                        "lost_frame_count": frame_counts.lost,
                     }),
                 )
             }

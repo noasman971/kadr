@@ -31,6 +31,7 @@ use kadr_render::{
     hide_regions,
 };
 
+use crate::clip_geometry::clip_source_time_shown_at;
 use crate::export::ExportError;
 use crate::export::frame_composer::{FrameComposer, hidden_regions_of};
 
@@ -129,8 +130,9 @@ pub struct ClipPicture {
 ///
 /// # Errors
 ///
-/// Fails when the clip does not exist, a time is outside the clip, the clip
-/// shows no picture, or the file cannot be decoded.
+/// Fails when the clip does not exist, a time is outside the clip (a video's
+/// handles, shown under the transition of the clip touching it, count as
+/// inside), the clip shows no picture, or the file cannot be decoded.
 pub fn clip_pictures_at(
     project: &Project,
     backend: &dyn MediaBackend,
@@ -146,7 +148,10 @@ pub fn clip_pictures_at(
                 existing_clip_ids: project.timeline().clip_ids(),
             })?;
     for &timeline_time in timeline_times {
-        if !clip.contains_timeline_time(timeline_time) {
+        // A video's handles count: its blurs are checked there too.
+        if !clip.contains_timeline_time(timeline_time)
+            && clip_source_time_shown_at(project, clip_id, timeline_time)?.is_none()
+        {
             return Err(StillFrameError::TimeOutsideClip {
                 clip_id,
                 requested_time: timeline_time,
@@ -198,12 +203,16 @@ pub fn clip_pictures_at(
     )?;
     let mut pictures = Vec::with_capacity(timeline_times.len());
     for &timeline_time in timeline_times {
-        let source_time = match (is_still_image, clip.source_time_at(timeline_time)) {
+        let source_time = match (
+            is_still_image,
+            clip_source_time_shown_at(project, clip_id, timeline_time)?,
+        ) {
             (true, _) | (false, None) => Timestamp::ZERO,
             (false, Some(source_time)) => source_time,
         };
         let frame = source.frame_at(source_time)?;
-        let hidden_regions = hidden_regions_of(clip, source_time);
+        let hidden_regions =
+            hidden_regions_of(clip, media_asset.description.frame_rate, source_time);
         let picture = if hidden_regions.is_empty() {
             frame.to_rgba().into_owned()
         } else {

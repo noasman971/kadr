@@ -75,6 +75,10 @@ flowchart LR
 - Progress is reported after each frame; cancellation is checked before each frame.
 - The report's warnings list what was not rendered as asked:
   - a tracked blur without any region;
+  - a tracked blur on a clip showing frames it never analysed (a transition set
+    or made longer beside it afterwards, or the clip made longer), with where they
+    are on the timeline: the blur holds its first or last box there, with the wider
+    margin of a lost frame ([tracking-and-blur.md](tracking-and-blur.md));
   - colour adjustments beyond the four a layer takes;
   - a colour LUT whose file cannot be read (the clip is drawn without its look);
   - a second LUT on a clip;
@@ -108,7 +112,11 @@ export never reads it.
 - **The rule** (`kadr_engine::proxies::proxy_need_of`): a proxy when the picture is
   larger than 1920 × 1080 (either way round), or when the estimated decoding work is
   more than 1080p H.264 at 60 fps (HEVC, VP9 and AV1 count twice, pictures other than
-  8-bit 4:2:0 twice again), or above 100 Mbit/s.
+  8-bit 4:2:0 twice again), or above 100 Mbit/s. Never for a video whose pictures
+  may be transparent (`VideoStreamDetails::has_transparency`: an alpha channel, as
+  in ProRes 4444 or PNG videos, or a palette): its H.264 proxy would be opaque and
+  cover the tracks under it, so `ProxyCache::make_proxy` and the FFmpeg backend
+  refuse to make one.
 - **The format** (`ffmpeg/video_proxy.rs`):
   - pictures shrunk to fit inside 1920 × 1080 (1080 × 1920 upright), even sides,
     swscale bicubic;
@@ -119,6 +127,11 @@ export never reads it.
     variable frame rates included;
   - tagged with the colour matrix and range the source is read in (an untagged
     picture under 720 lines would otherwise be read as BT.601);
+  - RGB sources (screen recordings, PNG or QuickTime Animation videos), which are
+    read as RGBA with no matrix, are shrunk as RGBA and converted to BT.709 by
+    `YuvPicture::from_rgba`, the export's own conversion, then tagged BT.709:
+    swscale alone converts RGB with BT.601 coefficients, and the preview's colours
+    drifted from the export's (pure green showed as about (0, 216, 0));
   - no sound: sound always comes from the original.
 - **The cache** (`kadr_engine::proxies::ProxyCache`): `<key>.mp4` and `<key>.json` in
   a folder outside every project. The key hashes the proxy format's version and the
@@ -137,7 +150,7 @@ export never reads it.
   checks probing, every frame read back in and out of order, sound ranges and speeds.
 - `kadr-media/tests/video_proxy.rs` writes a 4K barcode video with FFmpeg, makes its
   proxy and checks every frame time in and out of order, NTSC rates, colour tags,
-  stopping and refused sizes. `kadr-engine/tests/proxies.rs` checks that the preview
+  stopping, refused sizes, and transparent PNG videos (described so, no proxy). `kadr-engine/tests/proxies.rs` checks that the preview
   shows the same frames from a proxy, that blurs land in the same place, that the
   export is byte for byte the same with a proxy in the cache, and that a source
   written again gets no old proxy.

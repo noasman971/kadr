@@ -6,10 +6,11 @@
 //! stored in; the front end draws them through `source_to_canvas`, and turns a
 //! box the user draws back into source pixels with its inverse.
 
+use kadr_core::clip::{Clip, ClipContent};
 use kadr_core::effect::{EffectKind, PixelRegion, TrackingConfidence};
 use kadr_core::ids::{ClipId, EffectId};
 use kadr_core::project::Project;
-use kadr_core::time::Timestamp;
+use kadr_core::time::{FrameRate, Timestamp};
 use kadr_engine::clip_geometry::clip_source_placement;
 use kadr_engine::region_tracking::minimum_selection_side_in_pixels;
 use serde::{Deserialize, Serialize};
@@ -89,7 +90,7 @@ pub struct BlurBoxView {
     pub region: SourceRegion,
     /// What is hidden: the box grown by the margin.
     pub hidden_area: SourceRegion,
-    /// How sure the tracker was here.
+    /// How sure the tracker was here; lost on a frame the blur never analysed.
     pub confidence: ConfidenceView,
 }
 
@@ -130,6 +131,7 @@ pub fn clip_overlay_at(
         return Ok(None);
     };
     let (_, clip) = project.require_clip(clip_id)?;
+    let frame_rate = video_frame_rate_of(project, clip);
     let blur_boxes = clip
         .effects
         .iter()
@@ -137,7 +139,8 @@ pub fn clip_overlay_at(
             let EffectKind::TrackedBlur(blur) = &effect.kind else {
                 return None;
             };
-            let (region, confidence) = blur.region_at(placement.source_time)?;
+            // As the render hides it: lost where the blur never analysed the frame.
+            let (region, confidence) = blur.region_shown_at(placement.source_time, frame_rate)?;
             Some(BlurBoxView {
                 effect_id: effect.id,
                 is_enabled: effect.is_enabled,
@@ -146,7 +149,9 @@ pub fn clip_overlay_at(
                     kadr_core::effect::BlurShape::Rectangle => BlurShapeChoice::Rectangle,
                 },
                 region: region.into(),
-                hidden_area: blur.hidden_area_at(placement.source_time)?.into(),
+                hidden_area: blur
+                    .hidden_area_at(placement.source_time, frame_rate)?
+                    .into(),
                 confidence: confidence.into(),
             })
         })
@@ -163,4 +168,15 @@ pub fn clip_overlay_at(
         ),
         blur_boxes,
     }))
+}
+
+/// The frame rate of the video `clip` shows, when its file gave one.
+fn video_frame_rate_of(project: &Project, clip: &Clip) -> Option<FrameRate> {
+    let ClipContent::Media(segment) = &clip.content else {
+        return None;
+    };
+    project
+        .media_asset(segment.media_asset_id)?
+        .description
+        .frame_rate
 }

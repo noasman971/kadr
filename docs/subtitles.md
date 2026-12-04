@@ -115,6 +115,9 @@ applies them as **one** step: fixing ten typos is one undo.
 - missing numbers, numbers with gaps or out of order (numbers are ignored);
 - blank lines inside a cue's text (the text goes on until the next number or timing
   line);
+- arrows in a cue's text (`Paris --> Lyon`, `10:30 -> late`): after a cue, a line
+  that looks like a timing line but cannot be read is text, unless it starts with a
+  time (`00:00:01,000 -> 00:00:02,000` is a timing line written wrong, and reported);
 - cues out of order (sorted), overlapping cues (the earlier one ends when the next
   starts), cues starting together (combined, one under the other);
 - empty cues and cues lasting no time (left out);
@@ -147,6 +150,11 @@ Files are written atomically (a temporary file renamed over the target).
 
 Times are exact: a file imported then exported gives the same milliseconds back.
 
+Kadr reads back every file it writes, with the same words. A text line it would take
+for a timing line (`00:00:05,000 --> 00:00:06,000` typed as a subtitle), or a number
+just before an arrow line, is written after an empty `<b></b>`: players show nothing
+for it, and reading removes it.
+
 ## Automatic subtitles
 
 Decision record 0057. The speech of the timeline is recognised **on the computer**
@@ -164,13 +172,31 @@ downloading a model once, after the user agreed.
 
 - All are multilingual, from `huggingface.co/ggerganov/whisper.cpp`, and never
   shipped with Kadr.
-- `SpeechModelStore` downloads a model to a `.part` file of its own
-  (`<file>.<process>-<counter>.part`: the app may download one model for its dialog
-  and for Claude at once), checks its size and SHA-256 (written in `models.rs`),
-  then renames it into place, or keeps the file another download put there first.
-  A stopped or broken download deletes its `.part` file. One killed with Kadr
-  leaves it; the next download of that model deletes `.part` files nothing wrote
-  to for ten minutes (on Windows a running download's file cannot be deleted).
+- `SpeechModelStore` downloads a model to `<file>.part`, checks its size and
+  SHA-256 (written in `models.rs`), then renames it into place.
+- A download stopped (*Stop*, the project closed or replaced, Claude's calls gone
+  to the app) or cut by the network keeps its `.part` file: the model is the same
+  for every project. The next download of that model hashes what was kept and asks
+  for the rest with an HTTP `Range` request; a server that ignores it sends the
+  whole file, received again from the start. A `.part` file longer than the model,
+  or whose checksum is wrong once whole, is deleted. So is one that no download
+  will continue (`remove_leftover_downloads`, run whenever a transcription looks
+  for its model, of any model): its model is in place (put there by another Kadr
+  program, or copied by hand), or nothing wrote to it for 30 days (the user
+  stopped it and chose another model). A `.part` file a running download holds
+  is never deleted.
+- One download of a model at a time writes its `.part` file: it holds a lock on
+  `<file>.lock` (released by the system if Kadr is killed; the file stays). The app
+  may download a model for its dialog and for Claude, and `kadr-mcp` in another
+  process: a download that finds the lock taken waits five seconds, then fails
+  with "already being downloaded" (`speechModelBeingDownloaded` in the app). A
+  stopped download lets go at once while it waits for the server's answer (the
+  request runs on a thread of its own, asked every 0.1 s whether it is still
+  wanted; connecting may take 30 s, the answer 60 s more), and once its next piece
+  arrives while it receives the file: *Stop* then *Download and start* again works
+  on a slow connection. `.part` files of earlier builds
+  (`<file>.<process>-<counter>.part`, one per download) are deleted once nothing
+  wrote to them for ten minutes.
 - Models are kept in:
   - `%LOCALAPPDATA%\Kadr\speech-models` on Windows;
   - `~/Library/Application Support/Kadr/speech-models` on macOS;
@@ -214,11 +240,23 @@ nothing.
 
 A transcription works on a copy of the project, while the user or Claude may keep
 editing, and its cues are timeline times. Interfaces keep the `SoundLayout` of the
-copy (every clip heard: its place, the part of its file and its speed, on tracks
-that are not muted) and add the cues only if the project's is still the same.
-Otherwise nothing is added and the user or Claude is told to transcribe again
-(`TimelineChangedWhileTranscribing`): after a ripple delete of the first 20 s,
-every cue would be 20 s late. Volumes, pictures, titles and subtitles do not count.
+copy (every clip heard: its place, its file, the part of it it plays and its
+speed, on tracks that are not muted) and add the cues only if the project's is
+still the same. Otherwise nothing is added and the user or Claude is told to
+transcribe again (`TimelineChangedWhileTranscribing`): after a ripple delete of the
+first 20 s, every cue would be 20 s late. The file counts as well as the ids, which
+undo gives back: another take put in the same place after an undo gets the same
+media and clip ids. Volumes, pictures, titles and subtitles do not count, except the
+track whose cues the transcription replaces: it must still be there when the cues
+are added (or adding them fails), and its cues over the range edited meanwhile are
+replaced with the others.
+
+The cues also go only to the opening of the project that was transcribed,
+recorded when it starts (`EditableProject::opening_identity` for Claude's
+`transcribe_speech`, the view's `openingIdentity` in the app): a project renamed or
+saved under another name meanwhile keeps them, one closed or opened again does not,
+even when its sound is laid out the same (its track ids are another project's).
+The app also stops its transcription when the project is closed or replaced.
 
 ### Where to use it
 

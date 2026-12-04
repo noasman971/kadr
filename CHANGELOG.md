@@ -318,16 +318,17 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   - `SpeechRecognizer` runs whisper.cpp (through `whisper-rs`) with progress and
     stopping;
   - `SpeechModelStore` downloads the `fast` (60 MB), `balanced` (190 MB) and
-    `accurate` (574 MB) models and checks their size and SHA-256. Each download
-    writes its own `.part` file (the app may download for its dialog and for Claude
-    at once); one left by a Kadr that was killed is deleted by the next download.
+    `accurate` (574 MB) models and checks their size and SHA-256. A stopped or cut
+    download keeps its `.part` file, which the next one continues; one download of
+    a model at a time writes it.
 - `kadr-engine::automatic_subtitles`:
   - mixes the timeline at 16 kHz, decoding each clip once;
   - skips silent ranges;
   - cleans sound descriptions and orders the cues;
   - adds them on a new track, or in place of a track's cues, as one undo step;
   - `SoundLayout`: cues are added only if the clips heard have not been moved, cut,
-    added or removed while the speech was transcribed (otherwise they would be at
+    trimmed, added, removed or given another speed, and no track holding them was
+    muted or unmuted, while the speech was transcribed (otherwise they would be at
     the wrong times); the user or Claude is asked to transcribe again.
 
   `TimelineSoundMixer::mix_range_at_sample_rate` mixes at any rate;
@@ -371,6 +372,342 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   end up left), and an undo pressed right after a change could be ignored.
 - Desktop inspector: words being typed in a title were replaced by the saved words
   when the answer to an earlier change (a font size, say) arrived.
+- Blur tool: on a clip that already had a blur, every box drawn for a second face
+  was "too small to follow" and *Blur and follow* stayed disabled until the
+  playhead moved.
+- Timeline: two blurs of one clip unsure from the same moment (both faces lost at a
+  cut, or both cut back to the start of a split clip) made the timeline miss its
+  update.
+- Desktop inspector, *Blur* section: a strength or margin being typed, or a mask
+  colour being picked, when the inspector closed was lost or sent to another clip.
+- Blur notice: after a correction, it counted moments to check in parts of the video
+  the clip's cut leaves out, which the timeline, the inspector and **Shift+B** could
+  not find.
+- Blur tool: going home or opening another project left the analysis running. The
+  next project showed *Following…* with its blur buttons busy, then the tool came
+  back with the old project's clip and box. The analysis now stops and the tool
+  closes.
+- Blur, export: under a neighbour's transition, where the clip is drawn past its
+  cut, the blur stayed frozen on the clip's last (or first) frame, and a moving face
+  could show. The analysis now follows the clip through what those transitions show.
+- Blur, preview: during a slide or zoom transition, boxes were drawn away from the
+  face, and a box drawn there was stored at other pixels, so tracking started on the
+  wrong spot.
+- Claude's `blur_region`: an analysis that ended after its clip was split or had its
+  silences removed blurred the first piece only, while the status said finished.
+  The result is now refused, and Claude is asked to analyse the clip and its pieces
+  again.
+- Claude's `blur_region`: renaming the project or saving it under another name during
+  an analysis threw the result away, with a false "the project was closed".
+- Claude's `blur_region`: opening the same project file again during an analysis let
+  the result through in the old pictures' pixels, although the reopening may have
+  turned a phone video upright. The result now follows the project's opening (kept
+  by a rename, new on a reopening), not its file.
+- Claude's `blur_region` and `stabilize_clip` in file mode: an analysis started
+  before the app opened the project kept being written to the file behind the app's
+  back, and the app's next save erased it. `kadr-mcp` now stops it when calls go to
+  the app, and the answer asks Claude to start it again there.
+- Desktop app: after the user opened another project, Claude's next calls, made with
+  clip ids read on the first one, changed the new project without Claude knowing.
+  A change is now refused once, naming the project now open. The window's own edits,
+  undo and redo made on a project Claude has just replaced are refused too.
+- Desktop app: the *Undo* of Claude's notice undid whatever step was last, such as
+  the user's own edit made after the notice. It now undoes only Claude's step, and
+  hides once another step is on top.
+- `kadr-mcp`: when the app closed and its project could not be reopened from its file
+  (outside the allowed folders, for example), Claude's next call changed an older
+  project `kadr-mcp` still had open. No project is open then, and Claude is told why.
+- `kadr-mcp`, file mode: `save_project` wrote an old copy over a project file the app
+  had saved meanwhile, and `export`, `get_frame` and the other reading tools used
+  that old copy. They now refuse, and Claude is asked to reopen the file.
+- Subtitles: an `.srt` dropped on the home screen with a vertical phone video kept
+  the landscape style, so a vertical export put every cue where the buttons of
+  TikTok, Reels and Shorts cover it.
+- Desktop inspector, subtitles: a colour picked as the inspector closed was lost, or
+  copied another track's opacity (a 70 % box became opaque).
+- `.srt` import: a cue whose words contain an arrow (*Paris --> Lyon*) failed the whole
+  import, including `.srt` files Kadr had exported itself. Every `.srt` Kadr writes
+  now reads back with the same words.
+- `.srt` import: a huge hours field crashed debug builds and gave a wrong time in
+  release builds; it is now refused ("this time is too large").
+- Proxies: a heavy video with transparency (ProRes 4444, QuickTime Animation, PNG in
+  MOV) got an opaque proxy, and the preview hid the tracks under it. Such videos now
+  get no proxy, and older proxies are made again.
+- Proxies: RGB videos (screen recordings, PNG or QuickTime Animation) showed shifted
+  colours in the preview (pure green as about (0, 216, 0)). Their proxies now use the
+  export's BT.709 conversion.
+- Desktop inspector, keyframes: a value typed for an animated setting was keyed
+  where the next click went (the keyframe lane or the ruler), not at the moment it
+  was typed for.
+- *Remove silences* dialog: when the clip moved while it was open (Claude's change,
+  an undo), *Remove* could send the cuts found for its old place and cut speech.
+- Timeline: the speed badge read "2Ã—" instead of "2×".
+- Claude's link to the app: after the app restarted, or when calls moved from the
+  project file to the app, the app could not tell that Claude's previous calls had
+  worked on another project, and Claude's next change landed on the project the
+  window shows without a word. Each request now names the project of Claude's
+  previous calls, and the app refuses the first change on another one, naming it.
+- Claude's link to the app: a pipe that could not be opened (access denied, or busy
+  for longer than a short wait) made every call fail, the app closed or not. Nothing
+  was sent then, so the call now runs on the project file, and Claude is told.
+- Claude's link to the app: with no key file (an older app, or the file deleted while
+  the app runs), `kadr-mcp` took an open app for a closed one and wrote the project
+  file behind its back. A program listening without a key file now gets nothing, and
+  the call runs on the file with a note for Claude, as for a program that cannot
+  prove itself.
+- Claude's link to the app: a client that connected and sent nothing held the app's
+  listener forever, and one failed connection stopped the app listening for Claude
+  until it restarted. The challenge and the request now have a 5-second limit, and
+  the app keeps listening after a failed connection.
+- Claude's link to the app on Linux and macOS: connecting to the socket was outside
+  the time limit, so a stuck socket could hang Claude's call.
+- `kadr-mcp`, file mode: once a program had been seen listening where the app does,
+  a finished blur waited for Claude's next call even after that program was gone. The
+  address is now asked again every 15 seconds, and the blur is written once nothing
+  listens there.
+- Blur, in the app and with Claude's `blur_region`, when the clip changed during the
+  analysis: the app's blur tool added the result to a clip cut or trimmed meanwhile
+  (in the app or by Claude), on its first piece only, and the face showed in the
+  others; and to a clip that now showed more of its video under a transition, whose
+  new frames were never analysed. `blur_region` refused those, but also any other
+  change of the transitions beside its clip, one removed included, although the
+  analysis still covered everything the clip showed. Both now refuse a clip cut or
+  trimmed, asking to draw the box again on each piece, and a clip showing more of
+  its video than was analysed, past its cuts under the transitions of the clips
+  touching it: the transition at the cut after it (held by the next clip's start)
+  added or made longer, the clip sped up or moved next to one, or a neighbour
+  shorter than its two transitions changed (its other transition removed or
+  shortened, it made longer or cut into pieces) so that the one at this clip's cut
+  is drawn longer. A transition at its edges removed or shortened, and one added
+  at its own start, which shows the clip before it, keep the result.
+  `blur_region`'s description, which said only cutting the clip mattered, now
+  lists the changes to avoid, and the app's message says the same.
+- Blur: where the tracker was unsure under the transition of a neighbouring clip,
+  past the clip's cut, nothing was reported (Claude's ranges to check, the timeline's
+  stripes, the notice and the inspector's count), and neither `get_frame`,
+  `blur_region` nor the app's preview could reach those moments to correct them.
+  They are now reported where they show on the timeline (striped at the clip's edge
+  in the app), and can be looked at and corrected there.
+- Desktop app: a value committed by an inspector field as the inspector closed,
+  after Claude opened another project, was sent with the new project's identity and
+  changed the clip of the same id there. Inspectors, keyframe and clip drags now
+  name the project they were made on, which the back end checks.
+- Desktop app: choosing a LUT file was not tied to its project: a file picked while
+  Claude opened another project went to that project's clip of the same id. The
+  choice now names its project, checked before the file is read and before the edit.
+- Stabilisation in the app: going home or opening another project (by hand or by
+  Claude) left the analysis running. The next project's clip of the same id showed
+  its progress with *Stop*, the other clips' *Stabilise* stayed disabled, and its end
+  showed an error over that project. The analysis now stops, like the blur's, and is
+  forgotten.
+- In the app, opening or closing a project stopped its analyses before replacing
+  it. A blur, stabilisation or transcription started in that instant still saw the
+  old project, so it ran to its end for nothing. The project is now replaced
+  first, then its analyses are stopped, as Claude's changes already did.
+- Stabilisation in the app: an analysis that ended after its clip was split or had
+  its silences removed (in the app or by Claude) steadied the first piece only,
+  while the notice said the clip was stabilised. The result is now refused with a
+  message asking to stabilise the clip and each piece again, as the blur tool does.
+  A clip only trimmed meanwhile is refused too, as a trim cannot be told from a cut,
+  and the message says so. A transition changed beside the clip meanwhile still
+  lets it through.
+- Desktop inspector, *Transitions* and *Stabilise* sections: a transition duration or
+  a smoothing being typed when Claude opened another project was sent to that
+  project's clip of the same id (a fade-in appeared there, or its smoothing
+  changed). These sections now name the project they were made on, like the other
+  inspector sections.
+- Claude's `stabilize_clip`: an analysis was matched to its project by file path. A
+  project renamed or saved under another name meanwhile lost the result, with a
+  false "was closed" reason, while the same file closed and opened again got it,
+  even if the reopened project differed. The result now goes to the same opening of
+  the project, as a blur's does.
+- Claude's `stabilize_clip`: an analysis that ended after its clip was split or had
+  its silences removed steadied the first piece only, while Claude was told the clip
+  was stabilised. The result is now refused, asking Claude to stabilise the clip and
+  every piece cut from it again (with `analyse_again` when the clip already had a
+  stabilisation, which the pieces keep), and the tool's description says not to cut
+  or trim the clip while it is analysed. A clip only trimmed meanwhile is refused
+  too, as a trim cannot be told from a cut. A video described again, or a clip moved
+  to an audio track, is refused with its own reason. A transition changed beside the
+  clip meanwhile still lets it through, as in the app.
+- Claude's `get_stabilization_status`: the moments where the camera's motion could
+  not be followed under the transition of a neighbouring clip, past the clip's cut,
+  were left out (and one across the cut was cut short), while the app listed them.
+  Claude now gets the same moments as the app.
+- Blur under a transition past the end of a file: where the transition of the next
+  clip shows a clip past the end of its file, the renderer holds the file's last
+  frame (with its blur), but the blur's boxes vanished from the preview, Claude's
+  `get_frame` and `blur_region` with that clip's id were refused there, and an
+  unsure last frame was reported only up to the cut. These moments now map to the
+  held last frame (and before a file's beginning, to its held first frame), like the
+  renderer, so the boxes show, Claude can look and correct there, and the moments
+  to check go on under the transition.
+- Stabilisation under transitions: the analysis measured the clip's own part of its
+  file plus a second, and the coverage checks looked at that part only, while the
+  renderer also steadies the frames the transitions of the neighbouring clips show
+  past its cuts. A transition longer than a second (or a shorter one on a sped-up
+  clip) showed shaky frames there, each given the last analysed frame's
+  correction, while the inspector, the export and Claude's `covers_whole_clip` said
+  the clip was covered. The analysis now measures what the clip shows, those frames
+  included, plus a second, and a transition set or made longer past it afterwards
+  makes the clip "not covered", in the app and for Claude, so it is analysed again.
+- Correcting a blur past its analysis: a correction runs on to the end of what the
+  clip shows, but where the blur had never been analysed (frames a transition set
+  afterwards shows), its held last box counted as the old track's answer, with the
+  last sample's confidence. A new analysis less sure than that was thrown away and
+  the box stayed where the face had been. Frames before a blur's first sample or
+  after its last one now take the new analysis.
+- Blur frames never analysed: a transition set or made longer afterwards at the cut
+  after a blurred clip (or the clip made longer) shows frames the blur never
+  analysed, where it holds its first or last box whatever the face does, yet the
+  timeline, the tracking card and Claude's `ranges_to_check` only listed the
+  tracker's own unsure stretches, so those frames looked checked. They are now
+  listed as lost moments to check, in the app and for Claude, until a correction
+  there analyses them. The file format is unchanged: the list is computed when
+  shown.
+- Desktop app, *Stabilise* and *Blur and follow*: the request did not name its
+  project. A click that waited while Claude opened another project started the
+  analysis on that project's clip of the same id; the window, now on the new project,
+  ignored its progress, and the stabilisation or blur landed there unannounced. Both
+  now name the project they were made on, and are refused when another one is open,
+  as edits are.
+- Desktop app, the *Undo* of the "Clip stabilised" and "Face blurred" notices: it
+  undid whatever step was last when it was clicked, in whatever project was shown.
+  Within the notice's 8 s, an edit made after the stabilisation or blur (by the
+  person or by Claude) was undone instead and the stabilisation or blur stayed, and
+  after Claude opened another project, that project's last step was undone. The
+  button now undoes that step only, and disappears once another step is on top or
+  another project is open, like the Undo of Claude's notices.
+- Claude's `stabilize_clip`, and `blur_region` correcting a blur: while an analysis
+  ran, a clip of the same id in another project, or in the same file opened again,
+  was refused as "still stabilising" (or its blur of the same id as "still
+  correcting"). That analysis could only fail there ("closed or opened again"), so
+  Claude had to cancel it first. Only the same clip of the same opening is refused
+  now.
+- Blur frames never analysed, in the picture: the timeline and Claude listed them
+  as lost, but the preview drew the box there solid, as sure as the blur's last
+  analysed frame, and the render (export, preview, Claude's pictures) hid them with
+  the normal margin. They are now drawn dashed with ⚠ and hidden with the wider
+  margin, as every lost frame is. A time inside the last analysed frame is still
+  that frame.
+- Claude's view of a clip (`get_clip`, and the answers of the tools that change a
+  clip) gave a tracked blur's `tracked_frame_count`, `uncertain_frame_count` and
+  `lost_frame_count` from its stored samples: a simplified stretch counted as a
+  sample or two, and frames the blur never analysed counted nowhere, so a blur that
+  `get_blur_status` listed with a lost range showed 0 lost frames. They now count
+  the frames the clip shows, as `get_blur_status` lists them.
+- Desktop app, the tooltip of a red band on a blurred clip said "the tracker lost
+  the region" (in French "zone perdue") for frames the blur never analysed, which
+  the tracker never looked at. Those bands now say that the blur covers frames it
+  never analysed, shown since by a transition or a longer clip, where its box
+  stays put. A band joining such frames to a stretch where the tracker was unsure
+  at the end (or start) of what it analysed names both, rather than say the blur
+  never analysed any of it; one whose clip, trimmed since, shows only the frames
+  never analysed says so alone.
+- Claude's `add_transition`, `add_transitions_at_cuts` and `remove_transitions`:
+  a transition set or made longer at the cut after a blurred clip made the blur
+  show frames it never analysed, where its box stays put whatever the face does,
+  but the answer only spoke of the transition. Claude learnt it only by asking
+  `get_blur_status`. The answer now names each such blur and clip, with where those
+  frames are on the timeline, and says to look there with `get_frame` and correct
+  the blur with `blur_region`.
+- Desktop app, transitions: a transition set or made longer at the cut after a
+  blurred clip made its blur show frames it never analysed, with only "Transition
+  put at 1 cut(s)" to say so, or nothing for a single edge. The red stretch appeared
+  on the clip unannounced. A notification now names each such blur ("Blur 2 of
+  “interview.mp4”") and points to the red stretches and Shift+B. The next one
+  about the same blurs replaces it, so stepping a transition's length with the
+  arrow keys shows one card, not one per step pushing the others out; one about
+  other blurs shows beside it.
+- Export: a tracked blur showing frames it never analysed (after a transition set
+  or made longer at the cut after its clip, or a longer clip) was exported without a
+  word, its box held still over those frames, while a stabilisation in the same
+  case was reported. The export's warnings, shown by the app and Claude, now name
+  the clip and blur and where those frames are on the timeline.
+- Claude's `transcribe_speech`: a transcription was matched to its project by file
+  path. A project renamed or saved under another name meanwhile lost its cues, with
+  a false "was closed" reason, while the same file closed and opened again got them,
+  in place of the cues of a track of that other opening. The cues now go to the
+  same opening of the project, as a blur's and a stabilisation's results do.
+- Claude's `transcribe_speech` in file mode: a transcription started before calls
+  went to the app was not stopped with the blurs and stabilisations. It kept
+  recognising for minutes, competing with any transcription Claude started in the
+  app, Claude was told nothing of it, and the app answered that `speech-1` did not
+  exist. Once the app closed, its cues could still land in the file. `kadr-mcp` now
+  stops it too, names it in the first answer from the app, and asks Claude to call
+  `transcribe_speech` again there.
+- Desktop app, *Automatic subtitles…*: when Claude opened another project during a
+  transcription, the dialog stayed open and the transcription went on. Its cues were
+  then refused with a false "the timeline changed", or, when the sound of the
+  project now shown was laid out the same (the same file opened again, a copy saved
+  under another name), added to it, in place of the cues of its track of the same
+  id if a track's cues were to be replaced. The transcription now stops with the
+  blur and the stabilisation when the project is closed or replaced, and the dialog
+  closes.
+- Desktop app, *Automatic subtitles…*: the transcription and the adding of its cues
+  named no project. A start that waited while Claude opened another project
+  transcribed that one, and cues that reached the back end after Claude opened
+  another project (before the window heard of it) went there when its sound was
+  laid out the same. Both now carry the project's opening, like edits, and are
+  refused with "Another project was opened before this change reached it" once
+  another project is open.
+- Automatic subtitles, in the app and with Claude's `transcribe_speech`: the check
+  that the sound heard had not moved compared clips and media by id only. After an
+  undo of the clip and its import during a transcription, another take put in the
+  same place, with the same length, got the same ids back, and received the first
+  take's words. The check now compares each clip's file too.
+- Claude's `transcribe_speech`: a transcription still running on a project closed or
+  opened again since (in the app, or with `open_project`) refused every new one with
+  "wait for it", although its cues could never be added: Claude waited minutes for
+  it to fail. The refusal now says so, and to cancel it with `cancel_transcription`.
+- Automatic subtitles, in the app, with Claude's `transcribe_speech` and with
+  `kadr-cli transcribe`: a model download stopped (*Stop*, the project closed or
+  replaced, Claude's calls gone to the app) or cut by the network threw away what
+  it had received. A transcription stopped because Claude opened another project,
+  or because the Kadr app opened, downloaded up to 574 MB again from zero. What was
+  received is now kept, and the next download of that model continues it (an HTTP
+  `Range` request; a server that ignores it sends the whole file again); a file
+  that is not the model is still deleted, and so is what was kept once nothing
+  will continue it: its model put in place another way (by another Kadr program,
+  or by hand), or nothing written to it for 30 days (a download stopped for
+  another model). Two downloads of the same model, in the app for its dialog and
+  for Claude, or in the app and `kadr-mcp`, never write it together: the second
+  waits a few seconds, then says the model is already being downloaded (in the
+  app, a message of its own rather than "check the internet connection"). A
+  download stopped while the server is slow to answer lets go of the model at
+  once, so *Stop* then *Download and start* again on a slow connection starts the
+  download again rather than failing.
+- Claude's `transcribe_speech`: its description named only some of the changes
+  that make a transcription add no cue (moving, cutting, adding or removing clips
+  with sound, and `open_project`). Claude could trim a clip or change its speed
+  meanwhile, or call `create_project`, and lose minutes of transcription. It now
+  names them all, as the check compares them: clips with sound moved, cut,
+  trimmed, added, removed or given another speed, a track holding some muted or
+  unmuted (also by the user in the app), undo and redo of such changes, and
+  `open_project` or `create_project`. The failure names trims, speeds and mutes too.
+  Subtitles may change meanwhile, except the track given as `track_id`, which the
+  description now names: removing it makes the task fail, and its cues over the
+  range are replaced when the task ends, edits made meanwhile included.
+- Desktop app, the *Undo* of the notices announcing the user's own edits ("Clips
+  deleted", "Silences shortened", the project format set by the first video,
+  "Transition put at N cut(s)", subtitles imported or made from the speech): it
+  undid whatever step was last when it was clicked, in whatever project was shown.
+  Within the notice's 8 s, a change Claude made meanwhile was undone instead and
+  the edit stayed, and after Claude opened another project, that project's last
+  step was undone. The button now undoes that edit only, and disappears once
+  another step is on top or another project is open, like the Undo of Claude's
+  notices.
+
+### Security
+
+- Claude's link to the app: while the app was closed, a program of another account
+  on the same computer could take the app's pipe name and receive Claude's calls
+  (file paths, texts, allowed folders), answer them, or hold them. `kadr-mcp` now
+  sends nothing until the app proves itself with a key only the user can read
+  (`claude-link.key` in the app's local data folder, an HMAC-SHA-256 challenge), and
+  otherwise works on the project file with a note for Claude. Nothing to configure,
+  but `kadr-mcp` and the app must be updated together (link protocol 2). Decision
+  record 0071.
 
 ## [0.7.0] — Phase 6: desktop app
 

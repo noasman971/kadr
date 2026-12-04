@@ -18,6 +18,7 @@ use kadr_core::commands::{
     SetTrackMuted, TrackPosition,
 };
 use kadr_core::history::EditSession;
+use kadr_core::media_asset::MediaAssetDescription;
 use kadr_core::project::{Project, ProjectSettings};
 use kadr_core::time::{TimeRange, TimeSpan, Timestamp};
 use kadr_core::timeline::TrackKind;
@@ -175,6 +176,60 @@ fn cues_are_refused_once_the_sound_heard_has_moved() {
     // A muted track is not heard any more.
     session.execute(SetTrackMuted::new(track_id, true)).unwrap();
     assert!(heard.check_unchanged_in(session.project()).is_err());
+}
+
+/// Needs no model. Undo gives back the ids it took back: another file put
+/// where the speech was, at the same place and length, gets the same media
+/// and clip ids, and says other words.
+#[test]
+fn cues_are_refused_once_another_file_is_heard_with_the_same_ids() {
+    let backend = FfmpegBackend::new().unwrap();
+    let description = backend.probe(&spoken_clip()).unwrap();
+    let source_end = Timestamp::ZERO + description.duration.unwrap();
+    let mut session = EditSession::new(Project::new(ProjectSettings::landscape_1080p())).unwrap();
+    let track_id = session
+        .execute(AddTrack::new(TrackKind::Audio, TrackPosition::Top))
+        .unwrap()
+        .first_track_id()
+        .unwrap();
+    let place_on_the_track = |session: &mut EditSession, file_path: PathBuf| {
+        let media_id = session
+            .execute(ImportMedia::new(MediaAssetDescription {
+                file_path,
+                ..description.clone()
+            }))
+            .unwrap()
+            .first_media_asset_id()
+            .unwrap();
+        let clip_id = session
+            .execute(AddClip::media(
+                track_id,
+                media_id,
+                Timestamp::ZERO,
+                source_end,
+                Timestamp::from_whole_seconds(CLIP_START_IN_SECONDS),
+            ))
+            .unwrap()
+            .first_clip_id()
+            .unwrap();
+        (media_id, clip_id)
+    };
+    let first_take = place_on_the_track(&mut session, spoken_clip());
+    let heard = SoundLayout::of(session.project());
+
+    // While it is transcribed: undo both steps, and put the second take there.
+    session.undo().unwrap();
+    session.undo().unwrap();
+    let second_take = place_on_the_track(&mut session, spoken_clip().with_file_name("take 2.ogg"));
+    assert_eq!(second_take, first_take, "undo gave back the ids");
+    assert_eq!(
+        heard.check_unchanged_in(session.project()),
+        Err(TimelineChangedWhileTranscribing)
+    );
+    assert_ne!(
+        heard.fingerprint(),
+        SoundLayout::of(session.project()).fingerprint()
+    );
 }
 
 #[test]

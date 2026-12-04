@@ -169,6 +169,47 @@ async fn a_project_changed_by_another_program_is_not_overwritten() {
     server.call_ok("add_text", json!({ "text": "Safe" })).await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_project_changed_by_another_program_is_neither_saved_over_nor_read_stale() {
+    let server = TestServer::start().await;
+    let project_file = server.create_project(json!({})).await;
+    // The app opened the file, the user edited it there (the app saves after
+    // every edit), then closed the app: Kadr's copy is out of date.
+    let app_version = fs::read_to_string(&project_file)
+        .unwrap()
+        .replace("1920", "1280");
+    fs::write(&project_file, &app_version).unwrap();
+
+    let copy = server.allowed_folder.path().join("copy.kadr");
+    let video = server.allowed_folder.path().join("stale.mp4");
+    for (tool, arguments) in [
+        ("save_project", json!({})),
+        (
+            "save_project",
+            json!({ "file_path": copy.display().to_string() }),
+        ),
+        ("get_project_info", json!({})),
+        ("get_timeline", json!({})),
+        (
+            "export",
+            json!({ "output_path": video.display().to_string() }),
+        ),
+    ] {
+        let error = server.call_error(tool, arguments).await;
+        assert!(
+            error.contains("changed by another program"),
+            "{tool}: {error}"
+        );
+        assert!(error.contains("open_project"), "{tool}: {error}");
+    }
+    assert_eq!(fs::read_to_string(&project_file).unwrap(), app_version);
+    assert!(!copy.exists());
+    assert!(!video.exists());
+
+    // Tools that do not use the project still work.
+    server.call_ok("find_media_files", json!({})).await;
+}
+
 /// Writes "turn a quarter turn clockwise to show" in the video track of an MP4
 /// file, as a phone held vertically does.
 fn write_phone_rotation(path: &std::path::Path) {

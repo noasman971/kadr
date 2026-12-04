@@ -55,13 +55,16 @@ pub struct ImportResponse {
     pub failures: Vec<ImportFailure>,
 }
 
-/// Applies one edit as one undo step.
+/// Applies one edit as one undo step. `opening_identity` is the one of the
+/// view the gesture was made on: another project open now refuses the edit.
 #[tauri::command]
 pub async fn apply_edit(
     state: State<'_, AppState>,
     request: EditRequest,
+    opening_identity: Option<u64>,
 ) -> CommandResult<EditResponse> {
     state.with_open_project(|open_project| {
+        open_project.check_shown_opening(opening_identity)?;
         let outcome = open_project
             .edit(|session, adopts_format| apply_edit_request(session, adopts_format, &request))?;
         Ok(EditResponse {
@@ -71,19 +74,32 @@ pub async fn apply_edit(
     })
 }
 
-/// Undoes the last step.
+/// Undoes the last step of the project of `opening_identity` (see [`apply_edit`]).
+/// With `revision`, only the step on top at that revision is undone: a step
+/// made since refuses the undo (Claude's notice undoes only Claude's step).
 #[tauri::command]
-pub async fn undo(state: State<'_, AppState>) -> CommandResult<ProjectView> {
+pub async fn undo(
+    state: State<'_, AppState>,
+    opening_identity: Option<u64>,
+    revision: Option<u64>,
+) -> CommandResult<ProjectView> {
     state.with_open_project(|open_project| {
+        open_project.check_shown_opening(opening_identity)?;
+        open_project.check_last_step_shown_at(revision)?;
         open_project.undo()?;
         Ok(open_project.view())
     })
 }
 
-/// Redoes the last undone step.
+/// Redoes the last undone step of the project of `opening_identity` (see
+/// [`apply_edit`]).
 #[tauri::command]
-pub async fn redo(state: State<'_, AppState>) -> CommandResult<ProjectView> {
+pub async fn redo(
+    state: State<'_, AppState>,
+    opening_identity: Option<u64>,
+) -> CommandResult<ProjectView> {
     state.with_open_project(|open_project| {
+        open_project.check_shown_opening(opening_identity)?;
         open_project.redo()?;
         Ok(open_project.view())
     })
@@ -91,16 +107,17 @@ pub async fn redo(state: State<'_, AppState>) -> CommandResult<ProjectView> {
 
 /// Reads a `.cube` file (in the background), then gives the clip its look as one
 /// undo step: the clip's LUT takes this file and keeps its strength, or a LUT is
-/// added at full strength.
+/// added at full strength. Like [`apply_edit`], only in the project of
+/// `opening_identity`: the file was chosen on its view, and Claude may have
+/// opened another project while the dialog was open or the file was read.
 #[tauri::command]
 pub async fn choose_clip_lut_file(
     state: State<'_, AppState>,
     clip_id: ClipId,
     file_path: String,
+    opening_identity: Option<u64>,
 ) -> CommandResult<EditResponse> {
-    if state.lock_open_project().is_none() {
-        return Err(CommandError::no_project_open());
-    }
+    state.with_open_project(|open_project| open_project.check_shown_opening(opening_identity))?;
     let file_path = PathBuf::from(file_path);
     let path_to_read = file_path.clone();
     tauri::async_runtime::spawn_blocking(move || load_color_lookup_table(&path_to_read))
@@ -117,6 +134,7 @@ pub async fn choose_clip_lut_file(
         },
     };
     state.with_open_project(|open_project| {
+        open_project.check_shown_opening(opening_identity)?;
         let outcome = open_project
             .edit(|session, adopts_format| apply_edit_request(session, adopts_format, &request))?;
         Ok(EditResponse {

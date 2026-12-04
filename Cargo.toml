@@ -46,6 +46,8 @@ dunce = "1.0.5"
 cosmic-text = { version = "0.19.0", default-features = false, features = ["std", "swash"] }
 # FFmpeg 7 or newer (see README.md, "FFmpeg development files").
 ffmpeg-next = "9.1.0"
+# The app link's random challenges (see decision record 0071).
+getrandom = "0.4.3"
 # Only the pixel buffer types and basic operations: no image file codecs.
 image = { version = "0.25.10", default-features = false }
 pollster = "1.0.3"
@@ -57,8 +59,9 @@ rustfft = "6.4.1"
 schemars = "1.2.3"
 serde = { version = "1.0.229", features = ["derive", "rc"] }
 serde_json = "1.0.154"
-# SHA-256 of downloaded speech models.
-sha2 = "0.10.9"
+# SHA-256: the app link's proof (HMAC-SHA-256, see decision record 0071) and the
+# checksums of downloaded speech models.
+sha2 = { version = "0.11.2", default-features = false }
 thiserror = "2.0.21"
 tokio = "1.54.1"
 tracing = "0.1.44"

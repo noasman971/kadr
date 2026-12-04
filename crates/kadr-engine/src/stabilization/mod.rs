@@ -1,12 +1,15 @@
 //! Video stabilisation: measuring a clip's camera path, and the correction
 //! that steadies each of its frames.
 //!
-//! [`analyse_camera_path`] reads the part of the file a clip shows, plus a
-//! second on each side, follows the picture from one frame to the next
+//! [`analyse_camera_path`] reads the part of the file a clip shows (with the
+//! handles its neighbours' transitions show past its cuts), plus a second on
+//! each side, follows the picture from one frame to the next
 //! (`kadr_vision::camera_motion`) and returns the camera's path. The path is
 //! stored as measured in the clip's [`Stabilization`] effect. It is smoothed
 //! only when a frame is drawn ([`stabilization_correction_at`]), so cutting,
-//! trimming or changing the speed of the clip needs no new analysis.
+//! trimming or changing the speed of the clip needs no new analysis;
+//! [`stabilization_covers_clip`] tells when the clip shows more than was
+//! analysed.
 
 mod correction;
 
@@ -26,8 +29,9 @@ use kadr_vision::camera_motion::CameraMotionEstimator;
 use kadr_vision::camera_path::CameraPose;
 use kadr_vision::{Point, shrink_factor_for_tracking};
 
+use crate::clip_geometry::clip_source_range_shown;
 use crate::frame_reading::{FrameReader, FrameReadingError};
-use crate::region_tracking::{TrackingCancellation, TrackingProgress};
+use crate::region_tracking::{TrackingCancellation, TrackingProgress, source_range_shown};
 
 pub use correction::{
     FrameCorrection, StabilizationSummary, stabilization_correction_at, stabilization_summary,
@@ -67,13 +71,15 @@ pub struct StabilizationRequest {
 
 impl StabilizationRequest {
     /// How much of the file is analysed before and after the part the clip
-    /// shows. The clip's first and last frames are then steadied like the
-    /// others, transitions that show frames past a cut stay covered, and so
-    /// does a clip made a little longer afterwards.
+    /// shows. The first and last frames it shows are then steadied like the
+    /// others, and a clip made a little longer afterwards, or a transition set
+    /// or made a little longer beside it, stays covered.
     pub const ANALYSIS_MARGIN: TimeSpan = TimeSpan::from_whole_seconds(1);
 
     /// The request to analyse the part of the file clip `clip_id` shows, and a
-    /// margin around it.
+    /// margin around it. What it shows includes its handles: the frames past
+    /// its cuts that the transitions of the clips touching it show underneath,
+    /// steadied like the clip itself.
     ///
     /// # Errors
     ///
@@ -102,17 +108,18 @@ impl StabilizationRequest {
         else {
             return Err(StabilizationError::NotAVideoClip { clip_id });
         };
-        let source_start = segment
-            .source_start
+        let (shown_source_start, shown_source_end) =
+            source_range_shown(track, clip, segment, description.duration);
+        let source_start = shown_source_start
             .checked_sub(Self::ANALYSIS_MARGIN)
             .unwrap_or(Timestamp::ZERO);
         // Past the end of the file there is nothing to measure. A file of unknown
         // length gets no margin at its end.
-        let source_end = description.duration.map_or(segment.source_end, |duration| {
+        let source_end = description.duration.map_or(shown_source_end, |duration| {
             let end_of_file = Timestamp::from_ticks(duration.ticks());
-            (segment.source_end + Self::ANALYSIS_MARGIN)
+            (shown_source_end + Self::ANALYSIS_MARGIN)
                 .min(end_of_file)
-                .max(segment.source_end)
+                .max(shown_source_end)
         });
         Ok(Self {
             video_path: description.file_path.clone(),
@@ -137,6 +144,24 @@ impl StabilizationRequest {
             .frame_count_covering(TimeSpan::from_ticks(self.source_end.ticks()));
         (first, frames_before_end.saturating_sub(1).max(first))
     }
+}
+
+/// Whether `stabilization`, on clip `clip_id` of `project`, analysed every
+/// frame the clip shows: its own part of the file, and the handles the
+/// transitions of the clips touching it show past its cuts, which the renderer
+/// steadies with it. A clip made longer, or a transition set or made longer
+/// beside it, past what was analysed is not covered: those frames get the
+/// correction of the nearest analysed one, and need a new analysis. `false`
+/// for a clip that does not exist or shows no file.
+pub fn stabilization_covers_clip(
+    project: &Project,
+    clip_id: ClipId,
+    stabilization: &Stabilization,
+) -> bool {
+    matches!(
+        clip_source_range_shown(project, clip_id),
+        Ok(Some((source_start, source_end))) if stabilization.covers(source_start, source_end)
+    )
 }
 
 /// Why a stabilisation analysis failed.
@@ -336,6 +361,125 @@ mod tests {
             ..CameraPose::IDENTITY
         };
         assert!(has_drifted_too_far(&broken));
+    }
+
+    /// A project showing 2–6 s then 10–14 s of a 20 s video, end to end from
+    /// 0 s, the second clip entering with a fade of `fade_in_milliseconds`
+    /// (none for 0), and its clips.
+    fn two_clips_with_a_fade(fade_in_milliseconds: u64) -> (Project, [ClipId; 2]) {
+        use kadr_core::commands::{
+            AddClip, AddTrack, ClipEdge, CreatedObjectsExt, ImportMedia, SetClipTransition,
+            TrackPosition,
+        };
+        use kadr_core::history::EditSession;
+        use kadr_core::media_asset::{MediaAssetDescription, MediaKind};
+        use kadr_core::project::ProjectSettings;
+        use kadr_core::transition::{Transition, TransitionStyle};
+
+        let mut session =
+            EditSession::new(Project::new(ProjectSettings::landscape_1080p())).unwrap();
+        let video_id = session
+            .execute(ImportMedia::new(MediaAssetDescription {
+                file_path: PathBuf::from("C:/videos/walk.mp4"),
+                display_name: "walk.mp4".to_string(),
+                kind: MediaKind::Video,
+                duration: Some(TimeSpan::from_whole_seconds(20)),
+                picture_size: Some(PictureSize {
+                    width_in_pixels: 1920,
+                    height_in_pixels: 1080,
+                }),
+                frame_rate: Some(FrameRate::FPS_30),
+                audio_format: None,
+            }))
+            .unwrap()
+            .first_media_asset_id()
+            .unwrap();
+        let track_id = session
+            .execute(AddTrack::new(TrackKind::Video, TrackPosition::Top))
+            .unwrap()
+            .first_track_id()
+            .unwrap();
+        let seconds = Timestamp::from_whole_seconds;
+        let clip_ids = [(2, 6, 0), (10, 14, 4)].map(|(source_start, source_end, start)| {
+            session
+                .execute(AddClip::media(
+                    track_id,
+                    video_id,
+                    seconds(source_start),
+                    seconds(source_end),
+                    seconds(start),
+                ))
+                .unwrap()
+                .first_clip_id()
+                .unwrap()
+        });
+        if fade_in_milliseconds > 0 {
+            session
+                .execute(SetClipTransition::new(
+                    clip_ids[1],
+                    ClipEdge::Start,
+                    Some(Transition {
+                        style: TransitionStyle::Fade,
+                        duration: TimeSpan::from_milliseconds(fade_in_milliseconds),
+                    }),
+                ))
+                .unwrap();
+        }
+        (session.project().clone(), clip_ids)
+    }
+
+    /// A stabilisation whose path covers what `request` analyses.
+    fn stabilization_analysed_for(request: &StabilizationRequest) -> Stabilization {
+        let (first_frame, last_frame) = request.frame_indices();
+        let camera_path: Vec<CameraPathSample> = (first_frame..=last_frame)
+            .map(|frame_index| CameraPathSample {
+                source_time: request.frame_rate.timestamp_of_frame(frame_index),
+                shift_x_in_pixels: 0.0,
+                shift_y_in_pixels: 0.0,
+                rotation_in_degrees: 0.0,
+                scale_factor: 1.0,
+                motion_was_measured: frame_index != first_frame,
+            })
+            .collect();
+        Stabilization {
+            smoothing_in_seconds: Stabilization::DEFAULT_SMOOTHING_IN_SECONDS,
+            zoom_factor: Stabilization::MINIMUM_ZOOM_FACTOR,
+            analysed_picture_size: request.picture_size,
+            camera_path: camera_path.into(),
+        }
+    }
+
+    #[test]
+    fn the_analysis_and_its_coverage_include_what_the_neighbours_transitions_show() {
+        let seconds = Timestamp::from_whole_seconds;
+        let analysed_range = |project: &Project, clip_id| {
+            let request = StabilizationRequest::for_clip(project, clip_id).unwrap();
+            (request.source_start, request.source_end)
+        };
+
+        // The first clip shows 2–6 s of the file: analysed from 1 s to 7 s.
+        let (project, [first, _]) = two_clips_with_a_fade(0);
+        assert_eq!(analysed_range(&project, first), (seconds(1), seconds(7)));
+        let request = StabilizationRequest::for_clip(&project, first).unwrap();
+        let stabilization = stabilization_analysed_for(&request);
+        assert!(stabilization_covers_clip(&project, first, &stabilization));
+
+        // A half-second fade into the second clip shows the first one past its
+        // cut up to 6.5 s: still inside the margin.
+        let (project, [first, _]) = two_clips_with_a_fade(500);
+        assert!(stabilization_covers_clip(&project, first, &stabilization));
+
+        // A 2 s fade shows it up to 8 s: the renderer steadies those frames
+        // too, so a new analysis measures them, with the margin after them;
+        // the earlier analysis no longer covers the clip.
+        let (project, [first, second]) = two_clips_with_a_fade(2_000);
+        assert_eq!(analysed_range(&project, first), (seconds(1), seconds(9)));
+        assert!(!stabilization_covers_clip(&project, first, &stabilization));
+        let analysed_again =
+            stabilization_analysed_for(&StabilizationRequest::for_clip(&project, first).unwrap());
+        assert!(stabilization_covers_clip(&project, first, &analysed_again));
+        // The second clip's own entry shows the first clip, not itself.
+        assert_eq!(analysed_range(&project, second), (seconds(9), seconds(15)));
     }
 
     #[test]

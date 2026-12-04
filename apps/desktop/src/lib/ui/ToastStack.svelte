@@ -12,7 +12,7 @@
         <Icon name={toast.tone === "error" ? "circleAlert" : toast.tone === "success" ? "circleCheck" : "info"} />
       </span>
       <span class="message" title={toast.details}>{toast.message}</span>
-      {#if toast.action}
+      {#if toast.action && (toast.action.isAvailable?.() ?? true)}
         <button
           type="button"
           class="action"

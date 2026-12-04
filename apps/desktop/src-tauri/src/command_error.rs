@@ -18,6 +18,9 @@ pub enum ErrorCode {
     ProjectFileNotSaved,
     /// A project with this name already exists where it would be created.
     ProjectNameTaken,
+    /// A change was made on a project the window no longer shows (Claude
+    /// opened another one meanwhile): nothing was changed.
+    ProjectChanged,
     /// A media file is not a video, picture or sound Kadr can read.
     MediaUnreadable,
     /// A colour LUT file cannot be read, or is not a `.cube` table Kadr reads.
@@ -31,15 +34,22 @@ pub enum ErrorCode {
     SpeechModelMissing,
     /// The speech recognition model could not be downloaded.
     SpeechModelNotDownloaded,
+    /// Another download of the speech recognition model is running (for
+    /// Claude, or in another Kadr program): it writes the file this one would
+    /// continue.
+    SpeechModelBeingDownloaded,
     /// The speech could not be recognised.
     TranscriptionFailed,
-    /// Clips with sound were moved, cut, added or removed while the speech was
-    /// being recognised: the cues found would be at the wrong times.
+    /// Clips with sound were moved, cut, trimmed, added, removed or given
+    /// another speed, or a track holding some was muted or unmuted, while the
+    /// speech was being recognised: the cues found would be at the wrong times.
     TimelineChangedWhileTranscribing,
     /// The engine refused an edit (overlap, out of range…).
     EditRefused,
     /// There is nothing to undo.
     NothingToUndo,
+    /// The step to undo (Claude's, from its notice) is no longer the last one.
+    UndoStepNotLast,
     /// There is nothing to redo.
     NothingToRedo,
     /// A preview frame, thumbnail or sound could not be produced.
@@ -70,6 +80,14 @@ pub enum ErrorCode {
     TrackingFailed,
     /// The project was closed while the region was being followed.
     TrackingProjectClosed,
+    /// While the region was being followed, the clip was cut or trimmed, its
+    /// video described again, or it came to show more of its video under the
+    /// transitions of the clips touching it than was analysed (the transition
+    /// at the cut after it added or made longer, say): nothing was added. A
+    /// transition removed or shortened at its edges shows less and is accepted,
+    /// and so is one added at the clip's own start, which shows the clip before
+    /// it.
+    TrackingClipChanged,
     /// The clip cannot be stabilised: not a video on a video track.
     StabilizationClipUnsuitable,
     /// A clip is already being analysed for stabilisation.
@@ -78,6 +96,9 @@ pub enum ErrorCode {
     StabilizationFailed,
     /// The project was closed while the camera's motion was being measured.
     StabilizationProjectClosed,
+    /// The clip was cut or trimmed, or its video described again, while the
+    /// camera's motion was being measured: nothing was added.
+    StabilizationClipChanged,
     /// A folder chosen for Claude is not a folder.
     ClaudeFolderUnusable,
     /// The folders allowed to Claude could not be saved.

@@ -327,8 +327,9 @@ styles sized from the canvas height. The inspector then focuses their words.
 
 Phase 8i, decision records 0050 and 0058; the model is in
 [transitions-and-text-animations.md](transitions-and-text-animations.md). Back end:
-`editing/transitions.rs`; front end: `TransitionInspector.svelte`,
-`ProjectTransitions.svelte`, `src/lib/transitions/transitions.ts`.
+`editing/transitions.rs`; front end: `TransitionInspector.svelte` (its edits in
+`src/lib/state/transitionEdits.ts`), `ProjectTransitions.svelte`,
+`src/lib/transitions/transitions.ts`.
 
 - **A cut has one transition**, the entry of the clip after it. The inspector of a
   video or an image shows its **Start** and **End**: at a cut, *End* shows and
@@ -359,6 +360,17 @@ Phase 8i, decision records 0050 and 0058; the model is in
     project.
   - The answer's notice `transitionsApplied` counts the cuts and the cuts with a
     held frame; the toast says both and offers *Undo*.
+- A transition shows the clip touching it past its cut: a blurred clip may then
+  show frames its blur never analysed, where the box stays put. Every transition
+  change (`setEdgeTransition`, `removeEdgeTransition`, `applyTransitionToCuts`,
+  `removeTransitions`) compares `kadr_engine::FramesNeverAnalysedByBlur` before and
+  after, and answers the notice `blurFramesNeverAnalysedShown` with the blurs that
+  show more of them. The toast names each as the *Blur* section does ("Blur 2 of
+  “interview.mp4”", `namesOfBlurs`) and points to the red stretches and Shift+B;
+  Claude's transition tools say the same in their answers. Its toast group, named
+  after the blurs it names, makes the next one about the same blurs replace it
+  (the length field commits each arrow key, and each step can answer the notice
+  again), while one about other blurs shows beside it.
 - **On the timeline** (`TimelineClip.svelte`), a clip's entry and exit are ramps
   over its edges, as wide as they play (shortened in proportion like the engine,
   `fittedEdgeTicks`). At a cut without a transition, the clip after it shows a
@@ -399,7 +411,8 @@ Decision record 0056; the model and the drawing are in [subtitles.md](subtitles.
   `export_subtitle_file`, which writes the track's cues in `spawn_blocking`; an error
   is `subtitlesNotSaved`.
 - Changing the project's format refits the subtitle style with the titles
-  (`refit_clips_to_canvas`).
+  (`refit_clips_to_canvas`), and so does the format an "Automatic" project takes
+  from its first video: an `.srt` dropped with a phone video is imported first.
 
 ### Automatic subtitles
 
@@ -415,8 +428,20 @@ Decision record 0057. *Automatic subtitles…* in the Text tab opens
   sends `allowModelDownload`. The back end otherwise answers `speechModelMissing`.
 - **Running:** `transcribe_speech` runs in `spawn_blocking` on a snapshot of the
   project (`speech_jobs.rs`), changes nothing, and sends its stage and fraction
-  through a `Channel`. *Stop* and closing the dialog call `stop_transcription`; a
-  newer transcription also ends an older one (`superseded`, ignored).
+  through a `Channel`. Like an edit, it carries the view's `openingIdentity` and is
+  refused (`projectChanged`) when another project is open, as a request waiting
+  while Claude opened one would be; the transcript names that opening.
+  `start_transcription` takes the snapshot and the transcription's ticket with the
+  project held, so the stop that follows Claude's opening of another project ends
+  it (both tested in `speech_jobs.rs`). *Stop* and
+  closing the dialog call `stop_transcription`; a newer transcription also ends an
+  older one (`superseded`, ignored). The dialog
+  belongs to the project shown: closing the project or opening another (by the user
+  or by Claude) stops the transcription with the other analyses
+  (`AppState::stop_analyses_of_open_project`), and the dialog closes
+  (`TranscriptionRun`, on `editor.onProjectLeft`), ignoring what it still answers,
+  or the cues would land on the next project, in place of the cues of its track of
+  the same id.
 - **Adding:** the dialog sends the cues back to `add_transcribed_subtitles`, after
   the changes asked before (`editor.addTranscribedSubtitles`, undo label
   `transcribeSpeech`): a new *Transcription (fr)* track, or `ReplaceSubtitleCues`
@@ -424,10 +449,19 @@ Decision record 0057. *Automatic subtitles…* in the Text tab opens
   speech was found. The first cue is selected.
 - **The timeline changed meanwhile:** the transcript carries the fingerprint of the
   copy's `SoundLayout` (`soundLayout`), sent back with the cues. If clips with
-  sound were moved, cut, added or removed since (by Claude, say), the command
+  sound were moved, cut, trimmed, added, removed or given another speed since, or
+  a track holding some was muted or unmuted (by Claude, say), the command
   answers `timelineChangedWhileTranscribing` and the dialog asks to start again.
-- **Errors:** `speechModelNotDownloaded` (network), `transcriptionFailed`, or
-  `editRefused` when the timeline has no time to transcribe.
+  It checks the transcript's `openingIdentity` first (`add_transcribed_subtitles_to`):
+  another opening, even of the same file with the same sound, is refused with
+  `projectChanged`, since its track of the same id is another track; a rename keeps
+  the opening.
+- **Errors:** `speechModelNotDownloaded` (network), `speechModelBeingDownloaded`
+  (Claude, or another Kadr program, is downloading the same model, or a download
+  stopped a moment ago still waits for its next piece),
+  `transcriptionFailed`, or `editRefused` when the timeline has no time to
+  transcribe. A download stopped with the transcription keeps what it received:
+  the next one continues it.
 
 ## Removing silences
 
@@ -491,7 +525,7 @@ sequenceDiagram
     Front->>Back: get_clip_overlay(clip, playhead)
     Back-->>Front: source → canvas mapping, boxes of existing blurs
     User->>Front: Blur and follow (Enter)
-    Front->>Back: start_region_tracking(clip, time, box in source pixels, shape)
+    Front->>Back: start_region_tracking(clip, time, box in source pixels, shape, opening)
     Back->>Thread: track_region (forwards, then backwards)
     Thread-->>Front: progress (channel)
     Thread->>Back: add the tracked blur (one undo step)
@@ -510,9 +544,30 @@ sequenceDiagram
   in source pixels over the new frame; the analysis starts from the frame under the
   playhead.
 - **The analysis** (`tracking_job.rs`) runs on its own thread with copies of what it
-  needs, one at a time. When it ends, it locks the open project, checks it is still
-  the same opening (`OpenProject::identity`, kept by renaming), adds the effect as the
-  undo step `blurRegion`, and sends the new view. Editing goes on meanwhile.
+  needs, one at a time. Like an edit, `start_region_tracking` names the opening of
+  the view the box was drawn on and is refused (`projectChanged`) when another
+  project is open by then (`OpenProject::snapshot_of_shown_opening`): Claude may
+  open one while the request waits for the project, and its clip of the same id is
+  another clip. When it ends, it locks the open project, checks it is still
+  the same opening (`OpenProject::identity`, kept by renaming) and that the clip
+  still shows what was analysed (`kadr_engine::ClipFootage`, recorded when it
+  started, compared as Claude's `blur_region` does), adds the effect as the undo step
+  `blurRegion`, and sends the new view. Editing goes on meanwhile, but a clip cut or
+  trimmed meanwhile, or showing more of its video than was analysed, its handles
+  under its neighbours' transitions included (the transition at the cut after it,
+  held by the next clip's start, added or made longer, the clip sped up next to
+  one, a clip with a transition brought next to it, or a neighbour shorter than
+  its two transitions drawing the one at the clip's cut longer, its other
+  transition removed or shortened, the neighbour made longer or cut into pieces; in
+  the app or by Claude), gets nothing (`trackingClipChanged`): a blur on its first
+  piece only would leave the face visible in the others, and the frames newly shown
+  were not analysed. A change that shows no more of the clip keeps the result, as the
+  analysis covers what shows: a transition at its edges removed or shortened, or
+  the one at the clip's own start, its entry, added or changed, which shows the
+  clip before it (`edge_holding_transition`).
+  Closing the project or opening another (by the user or by Claude) stops it; the
+  front end closes the blur tool then (`editor.onProjectLeft`) and ignores what that
+  analysis still sends, or its clip id and box would land on the next project.
 - **Errors** before the analysis (box too small or outside the picture, clip not on
   screen) come back from `start_region_tracking`, and the box stays to be fixed;
   errors found while analysing (no detail to follow) come as a `failed` event, with
@@ -521,18 +576,31 @@ sequenceDiagram
   `removeBlur`, `editing/blur_settings.rs`); they never touch the samples.
 - The preview draws the boxes of the selected clip's blurs at the playhead, when not
   playing (they would lag behind the picture): solid when the tracker was sure,
-  dashed and marked ⚠ when not. Boxes follow clip transforms, not the motion of
-  phase 8's transitions.
+  dashed and marked ⚠ when not, and on a frame the blur never analysed
+  (`TrackedBlur::region_shown_at`, with the video's frame rate: lost there, as the
+  render hides it). Boxes follow clip transforms, not the motion of phase 8's
+  transitions.
 
 ### Checking and correcting
 
 - The project view gives each blur's **unsure ranges in timeline ticks**
   (`project_view.rs`: source times mapped through the clip's range and speed, each
-  range to the end of its last frame). The timeline draws them as striped bands
-  under the clip's name, amber (uncertain) or red (lost), with ⚠ and a tooltip;
-  clicking one puts the playhead in its middle. **Shift+B** and the inspector's
-  *Next* go to the next moment to check (`lib/blur/unsureMoments.ts`, round the
-  edit).
+  range to the end of its last frame). They come from
+  `kadr_engine::tracked_blur_ranges_to_check`, the list Claude gets too: where the
+  tracker was unsure, and, as lost, the frames the clip shows that the blur never
+  analysed (a transition at the cut after it set or made longer afterwards, the
+  clip made longer); `framesNeverAnalysed` says whether a range holds such frames
+  (`kadr_engine::tracked_blur_frames_never_analysed`): `all`, and its tooltip says
+  the blur never analysed them rather than that the tracker lost the region, or
+  `part`, for a stretch of the tracker's ending at the blur's last sample (or
+  starting at its first) that the engine lists with the frames never analysed past
+  it as one lost range, and its tooltip says both (`unsureRangeDescriptionKey`).
+  It is judged on the part of the range the clip shows, as the band is drawn: a
+  clip trimmed since to show only the frames never analysed gets `all`.
+  The timeline draws them as striped bands under the clip's name, amber
+  (uncertain) or red (lost), with ⚠ and a tooltip; clicking one puts the playhead
+  in its middle. **Shift+B** and the inspector's *Next* go to the next moment to
+  check (`lib/blur/unsureMoments.ts`, round the edit).
 - **Correcting** is the same tool with `correctedEffectId` set: dragging a blur's box
   on the preview (or *Correct the box here* in the inspector, then the arrow keys,
   Shift for bigger steps) puts the box where the face is, and *Correct from here*
@@ -555,13 +623,35 @@ The flow is in [ux.md](ux.md#steadying-a-shaky-clip-phase-8d); the algorithm in
 [stabilization.md](stabilization.md).
 
 - **The analysis** (`stabilization_job.rs`) has its own slot, next to the blur's:
-  `start_clip_stabilization(clip, channel)` measures the clip's source range plus a
-  second on each side (`StabilizationRequest::for_clip`) on its own thread, sending
-  progress at most every 150 ms. When it ends, `stabilization_results.rs` locks the
-  open project, checks it is still the same opening, adds the stabilisation (undo
-  step `stabilizeClip`) or replaces the clip's existing one keeping its smoothing
-  (`analyseStabilizationAgain`), and sends the new view.
-  `cancel_clip_stabilization` stops it; nothing is added.
+  `start_clip_stabilization(clip, openingIdentity, channel)` measures what the clip
+  shows (its source range and the handles its neighbours' transitions show past its
+  cuts) plus a second on each side (`StabilizationRequest::for_clip`) on its own
+  thread, sending progress at most every 150 ms. Like an edit, it starts only on the
+  project of the view the click was made on, refused (`projectChanged`) when Claude
+  opened another one while the request waited. When it ends, `stabilization_commands.rs` locks the
+  open project and checks it is still the same opening and that the clip still
+  shows the same part of the same video (`kadr_engine::ClipFootage`, recorded when
+  it started, as the blur does); `stabilization_results.rs` then adds the
+  stabilisation (undo step `stabilizeClip`) or replaces the clip's existing one
+  keeping its smoothing (`analyseStabilizationAgain`), and sends the new view. A
+  clip cut meanwhile (in the app or by Claude) gets nothing
+  (`stabilizationClipChanged`): on the first piece only, the others would stay
+  shaky. A clip only trimmed is refused too, on purpose: `ClipFootage` cannot tell
+  a trim from a cut, and the message says so. So is a clip whose video was
+  described again (the motion was measured in other pixels), with its own details.
+  Changed transitions beside it are accepted, even one showing more of the clip
+  than was analysed, which the blur refuses: the path is stored by source time and
+  the clip shows the same part of its file, so the result is the one a transition
+  changed just after the analysis would give. Frames a transition shows past what
+  was analysed (more than the second analysed past the clip's handles) are not
+  steadied: the view's `coversClip` (`kadr_engine::stabilization_covers_clip`),
+  which looks at what the clip shows, handles included, turns false, and the
+  inspector asks to analyse again.
+  `cancel_clip_stabilization` stops it; nothing is added. Closing the project or
+  opening another (by the user or by Claude) stops it too, with the blur's
+  (`AppState::stop_analyses_of_open_project`); the front-end store then forgets its
+  clip (`editor.onProjectLeft`) and ignores what that analysis still sends, or the
+  next project's clip of the same id would show its progress and its end.
 - **Settings** are edit requests naming the effect (`setStabilizationSettings` with
   `changes.smoothingInSeconds`, `setStabilizationEnabled`, `removeStabilization`,
   `editing/stabilization_settings.rs`). A new smoothing refits the enlargement from
@@ -571,8 +661,9 @@ The flow is in [ux.md](ux.md#steadying-a-shaky-clip-phase-8d); the algorithm in
   never the camera path itself.
 - **The front end**: a global store (`lib/state/stabilization.svelte.ts`) keeps the
   running analysis, so its progress survives a change of selection;
-  `StabilizationInspector.svelte` keeps its clip's id from its creation and reads the
-  stabilisation from `editor.view` in its handlers.
+  `StabilizationInspector.svelte` keeps its clip's id and its project's opening from
+  its creation, and its edits (`ClipStabilizationEdits`) read the stabilisation from
+  that project when they are sent.
 - The blur overlay draws boxes on the steadied picture: `clip_geometry` applies the
   correction of the frame shown.
 
@@ -583,18 +674,40 @@ Decision record [0030](decisions/0030-claude-edits-the-open-app-through-a-local-
 the user's view in [ux.md](ux.md#claude-in-the-app-phase-7).
 
 - `claude_link.rs` serves `kadr-mcp`'s pipe (`kadr-app-link`, started in `lib.rs`'s
-  setup on desktop only) and runs each call with the app's own `KadrToolbox`:
+  setup on desktop only; it writes the link's key, `claude-link.key`, in the app's
+  local data folder and answers `kadr-mcp`'s challenge with it, decision
+  [0071](decisions/0071-the-app-proves-itself-to-kadr-mcp.md)) and runs each call
+  with the app's own `KadrToolbox`:
   - tools that only read get a **snapshot** host (`SnapshotHost`): no lock held while
     a contact sheet is drawn;
   - other tools get the window's project (`AppProjectHost`) under its lock.
     `OpenProject` implements `kadr_tools::EditableProject`: Claude's steps go through
     `run_tool_steps` into the same `EditSession`, labelled `Claude: …`, and Claude may
-    only undo or redo its own steps;
+    only undo or redo its own steps. Its `opening_identity` is `OpenProject::identity`,
+    so Claude's blur analyses survive a rename or "save as", not a reopening;
   - `open_project` / `create_project` replace the window's project.
+  - When the user opened another project since Claude's last call, the ids Claude
+    read belong to the previous one (`claude_link/project_switch.rs`): a tool that
+    changes the project is refused once, naming the project now open, and a tool
+    that only reads runs with a note saying which project it read. The same file
+    opened again, or the same opening renamed, is the same project. Each request
+    names the project of Claude's previous calls (`expected_project_file`), so the
+    check also holds after the app was started again on another project, and when
+    the previous calls ran on the project file while the app was closed; the app's
+    own memory serves requests that name none.
 - After a call (or when a blur analysis ends, checked every second), the back end
   emits `claude-changed-project` with the view, the step and the clips that changed
   (`OpenProject::take_clips_changed_by_claude`). `lib/state/claude.svelte.ts` shows it,
   outlines the clips (`TimelineClip`, class `changed-by-claude`) and offers Undo.
+  That Undo (`editor.undoActionFor`) hides once the view's revision moved on, and
+  sends the notice's revision with `undo`: the back end refuses (`undoStepNotLast`)
+  when a step came on top meanwhile, so it never undoes the person's own edit. The
+  notices of a stabilisation or a blur added when its analysis ends offer the same
+  Undo, as other steps may come on top, or another project open, within their 8 s.
+  So does every notice announcing the person's own edit (clips deleted, silences
+  removed, format adopted, transitions put at cuts, subtitles imported or
+  transcribed), with the view its answer brought (`EditResponse.view`), never the
+  view shown when it is clicked: Claude's change may come on top meanwhile.
 - Locks are always taken toolbox first, then project.
 
 ![Claude split a clip through kadr-mcp: the notice with Undo, the two parts outlined](screenshots/desktop-claude-changed.jpg)
@@ -639,12 +752,28 @@ view in [ux.md](ux.md#connecting-claude-settings--claude).
 4. Call `editor.edit({ type: "…", … })` from the component. Edits, undo and redo
    go to the back end **one at a time, in the order they were made**
    (`editor.svelte.ts`, `inOrder`): Tauri runs commands on a pool of threads, so
-   two requests sent together could otherwise be applied in either order.
+   two requests sent together could otherwise be applied in either order. They
+   carry the `openingIdentity` of the view they were made on: when Claude opened
+   another project meanwhile, the back end refuses them (`projectChanged`) rather
+   than apply their clip ids to it, and `acceptView` ignores views of a project left
+   since (only `showProject` changes the project shown). "Made on" is when the
+   gesture started, not when it was sent: an inspector (and each of its fields, the
+   blur, subtitle, transition and stabilisation sections, the silence dialog) keeps
+   the `openingIdentity` it was created with and passes it to
+   `editor.edit(request, openingIdentity)`, and finds its clip with
+   `editor.clipOfOpening`; a timeline drag keeps the one of its press. A field
+   committing as the inspector closes after Claude opened another project is then
+   refused, rather than sent with the new project's identity. A single click (the
+   timeline's **+** at a cut, the project inspector's transition buttons) is sent at
+   once, to the project shown, which it was made on.
 
 An edit that must read a file first (importing media, choosing a LUT) gets its own
 command: it reads the file in `spawn_blocking`, then applies its `EditRequest`
 through `open_project.edit`. The front end sends it through the same queue
-(`editor.chooseLutFile` uses `applyChange`, like `edit`). The file's path is filled
+(`editor.chooseLutFile` uses `applyChange`, like `edit`), with the opening the
+inspector was made on: `choose_clip_lut_file` checks it before reading the file
+and again before the edit, as Claude may open another project while the file dialog
+is open. The file's path is filled
 by the back end after reading it (`#[serde(skip_deserializing)]`), never taken from
 the front end's JSON.
 

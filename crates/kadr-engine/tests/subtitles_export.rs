@@ -5,6 +5,9 @@
 // Test helpers panic with the error on failure, which is how a test should fail.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use std::cell::RefCell;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
 use kadr_core::commands::{AddSubtitleCues, AddTrack, CreatedObjectsExt, TrackPosition};
 use kadr_core::history::EditSession;
 use kadr_core::media_asset::PictureSize;
@@ -19,6 +22,26 @@ const CANVAS: PictureSize = PictureSize {
     width_in_pixels: 360,
     height_in_pixels: 640,
 };
+
+/// Makes the tests of this file render one at a time: the calling test waits for
+/// its turn, and keeps it until its thread ends.
+///
+/// Software GPUs (WARP on Windows, lavapipe on Linux) crash now and then when
+/// several tests render at once: `effects_export.rs` crashed CI's Linux with a
+/// segmentation fault. Same helper as in `proxies.rs` and `gpu_matches_cpu.rs`.
+fn wait_for_a_turn_on_the_gpu() {
+    static TURN: Mutex<()> = Mutex::new(());
+    thread_local! {
+        static HELD_TURN: RefCell<Option<MutexGuard<'static, ()>>> = const { RefCell::new(None) };
+    }
+    HELD_TURN.with(|held_turn| {
+        let mut held_turn = held_turn.borrow_mut();
+        if held_turn.is_none() {
+            // A test that failed while holding the turn must not fail the others.
+            *held_turn = Some(TURN.lock().unwrap_or_else(PoisonError::into_inner));
+        }
+    });
+}
 
 /// A black vertical project with two cues: 0–1 s and 1–2 s.
 fn subtitled_project() -> Project {
@@ -65,6 +88,7 @@ fn bright_rows(frame: &VideoFrame) -> Vec<u32> {
 }
 
 fn export_and_read_frames(renderer_preference: RendererPreference) -> (VideoFrame, VideoFrame) {
+    wait_for_a_turn_on_the_gpu();
     let directory = tempfile::tempdir().unwrap();
     let backend = FfmpegBackend::new().unwrap();
     let output_path = directory.path().join("subtitled.mp4");

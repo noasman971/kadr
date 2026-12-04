@@ -137,11 +137,70 @@ impl OpenProject {
         self.revision
     }
 
+    /// Checks that a request made on the view of opening `shown_opening` (its
+    /// `opening_identity`) applies to this opening. A gesture made on one
+    /// project's view and answered after Claude opened another must not change
+    /// that other project: its clip ids belong to the first. `None` checks
+    /// nothing.
+    ///
+    /// # Errors
+    ///
+    /// When `shown_opening` names another opening.
+    pub fn check_shown_opening(&self, shown_opening: Option<u64>) -> CommandResult<()> {
+        match shown_opening {
+            Some(shown_opening) if shown_opening != self.identity => Err(CommandError::new(
+                ErrorCode::ProjectChanged,
+                "the change was made on another project than the one now open",
+            )),
+            _ => Ok(()),
+        }
+    }
+
+    /// The project as it is now, and this opening, for background work asked
+    /// on the view of opening `shown_opening` (a Stabilise click, "Blur and
+    /// follow"): the work checks the opening again when it lands. Like an edit,
+    /// it is refused when another project is open now. Its request may have
+    /// waited for the project while Claude opened another one, whose clip of
+    /// the same id is another clip.
+    ///
+    /// # Errors
+    ///
+    /// When `shown_opening` names another opening ([`Self::check_shown_opening`]).
+    pub fn snapshot_of_shown_opening(
+        &self,
+        shown_opening: Option<u64>,
+    ) -> CommandResult<(Arc<Project>, u64)> {
+        self.check_shown_opening(shown_opening)?;
+        Ok((self.snapshot(), self.identity))
+    }
+
+    /// Checks that the last step is still the one on top at `shown_revision`
+    /// (the revision of the view announcing it: Claude's notice offers to undo
+    /// Claude's step, not a step made after it). `None` checks nothing.
+    ///
+    /// # Errors
+    ///
+    /// When the project changed since `shown_revision`.
+    pub fn check_last_step_shown_at(&self, shown_revision: Option<u64>) -> CommandResult<()> {
+        match shown_revision {
+            Some(shown_revision) if shown_revision != self.revision => Err(CommandError::new(
+                ErrorCode::UndoStepNotLast,
+                format!(
+                    "the project changed after the step to undo (revision {shown_revision}, now \
+                     {})",
+                    self.revision
+                ),
+            )),
+            _ => Ok(()),
+        }
+    }
+
     /// The view the front end draws.
     pub fn view(&self) -> ProjectView {
         build_project_view(
             self.session.project(),
             &ViewContext {
+                opening_identity: self.identity,
                 revision: self.revision,
                 file_path: &self.file_path,
                 save_failure: self.save_failure.as_deref(),
@@ -278,6 +337,10 @@ impl EditableProject for OpenProject {
 
     fn file_path(&self) -> &Path {
         &self.file_path
+    }
+
+    fn opening_identity(&self) -> u64 {
+        self.identity
     }
 
     fn undo_history_labels(&self) -> Vec<String> {
@@ -455,6 +518,82 @@ mod tests {
         open_project.undo().unwrap();
         open_project.undo().unwrap();
         assert!(open_project.view().adopts_first_video_format);
+    }
+
+    #[test]
+    fn a_request_made_on_another_opening_is_refused() {
+        let directory = tempfile::tempdir().unwrap();
+        let file_path = directory.path().join("Holiday.kadr");
+        let first =
+            OpenProject::create(file_path.clone(), ProjectSettings::landscape_1080p(), false)
+                .unwrap();
+        let shown_opening = first.view().opening_identity;
+        assert_eq!(first.check_shown_opening(Some(shown_opening)), Ok(()));
+        assert_eq!(first.check_shown_opening(None), Ok(()));
+
+        // Another project is opened (here, the same file again) before the
+        // request arrives.
+        let second = OpenProject::open(file_path, &|_| None).unwrap();
+        let error = second.check_shown_opening(Some(shown_opening)).unwrap_err();
+        assert_eq!(error.code, ErrorCode::ProjectChanged);
+    }
+
+    #[test]
+    fn background_work_asked_on_another_opening_is_refused() {
+        let directory = tempfile::tempdir().unwrap();
+        let file_path = directory.path().join("Holiday.kadr");
+        let first =
+            OpenProject::create(file_path.clone(), ProjectSettings::landscape_1080p(), false)
+                .unwrap();
+        let shown_opening = first.view().opening_identity;
+        let (snapshot, opening) = first
+            .snapshot_of_shown_opening(Some(shown_opening))
+            .unwrap();
+        assert_eq!(opening, shown_opening);
+        assert!(Arc::ptr_eq(&snapshot, &first.snapshot()));
+
+        // A Stabilise click waits for the project while Claude opens another
+        // one (here, the same file again): it must not start on that one's
+        // clip of the same id.
+        let second = OpenProject::open(file_path, &|_| None).unwrap();
+        let error = second
+            .snapshot_of_shown_opening(Some(shown_opening))
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::ProjectChanged);
+        let (_, opening) = second.snapshot_of_shown_opening(None).unwrap();
+        assert_eq!(opening, second.identity());
+    }
+
+    #[test]
+    fn a_step_is_undone_by_revision_only_while_it_is_the_last() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut open_project = OpenProject::create(
+            directory.path().join("p.kadr"),
+            ProjectSettings::landscape_1080p(),
+            false,
+        )
+        .unwrap();
+        let add_track = |open_project: &mut OpenProject| {
+            open_project
+                .edit(|session, _| {
+                    session.execute(AddTrack::new(TrackKind::Video, TrackPosition::Top))
+                })
+                .unwrap();
+        };
+        add_track(&mut open_project);
+        let shown_revision = open_project.revision();
+        assert_eq!(
+            open_project.check_last_step_shown_at(Some(shown_revision)),
+            Ok(())
+        );
+
+        // Another step comes on top.
+        add_track(&mut open_project);
+        let error = open_project
+            .check_last_step_shown_at(Some(shown_revision))
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::UndoStepNotLast);
+        assert_eq!(open_project.check_last_step_shown_at(None), Ok(()));
     }
 
     #[test]

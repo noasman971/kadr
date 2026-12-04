@@ -68,6 +68,18 @@ export from the originals. Questions to answer:
     1080p60 H.264 do not;
   - or its bit rate is above 100 Mbit/s (`HighBitRate`).
 
+  But never when its pictures may be transparent (added 2026-12-02): an alpha
+  channel (ProRes 4444, QuickTime Animation, PNG in MOV…) or a palette
+  (`VideoStreamDetails::has_transparency`). The original is read as RGBA with its
+  alpha, and an H.264 proxy is opaque: the preview drew what lies under the alpha
+  over the tracks below. A proxy keeping the alpha would need another codec (FFV1,
+  ProRes 4444, VP9 with alpha) and a YUVA frame type through the preview, losing
+  what made H.264 the choice (small, fast to jump in, decodable on Android). Such
+  overlays are usually short and small, so the preview reads the original:
+  `proxy_need_of` says no, `ProxyCache::make_proxy` and the FFmpeg backend refuse,
+  and the proxy format version went to 3 so that proxies made before stop being
+  used.
+
   The desktop app applies it to every video noticed in a session (opened projects,
   imports, Claude's imports). The user can ask for a proxy anyway (*make again*).
 - **The format is option 2.3 at 1920 × 1080 (option 3)**, written by
@@ -79,7 +91,12 @@ export from the originals. Questions to answer:
   - every source frame kept at its own time (variable frame rates included), with
     the times read exactly as the reader reads them, so `frame_at(t)` shows the same
     frame in the proxy and the original;
-  - tagged with the colour matrix and range the original is read in;
+  - tagged with the colour matrix and range the original is read in. RGB
+    originals have none (they are read as RGBA): their pictures are shrunk as
+    RGBA and converted to BT.709 by Kadr's own `YuvPicture::from_rgba`, as the
+    export converts its canvas, and tagged so (added 2026-12-02; swscale's own RGB
+    conversion uses BT.601 coefficients, and such proxies were tagged BT.709, which
+    shifted saturated colours in the preview). The proxy format version went to 3;
   - no sound: the preview's sound comes from the original.
 
   Proxies are opened with `open_video_proxy`, which decodes a frame's slices in

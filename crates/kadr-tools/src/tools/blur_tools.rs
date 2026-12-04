@@ -8,7 +8,7 @@
 //! Claude can look at them with `get_frame` and correct them with `blur_region`
 //! and an `effect_id`.
 
-use kadr_core::clip::{Clip, ClipContent};
+use kadr_core::clip::Clip;
 use kadr_core::commands::{AddEffect, CreatedObjectsExt, ReplaceEffect};
 use kadr_core::effect::{
     BlurShape, BlurStyle, EffectKind, PixelRegion, TrackedBlur, TrackingConfidence, UnsureRange,
@@ -16,14 +16,22 @@ use kadr_core::effect::{
 use kadr_core::history::EditSession;
 use kadr_core::ids::{ClipId, EffectId};
 use kadr_core::project::Project;
-use kadr_core::time::{TimeSpan, Timestamp};
-use kadr_engine::{RegionTrackingRequest, corrected_tracked_blur, find_tracked_blur};
+use kadr_core::time::TimeSpan;
+use kadr_engine::clip_geometry::timeline_range_showing_source;
+use kadr_engine::{
+    ClipFootage, FootageChange, FramesNeverAnalysedByBlur, RegionTrackingRequest,
+    corrected_tracked_blur, find_tracked_blur, tracked_blur_frames_never_analysed,
+    tracked_blur_ranges_to_check,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::blur_tasks::{AnalysedBlur, BlurTaskPurpose, BlurTaskState, BlurTaskStatus};
+use crate::blur_tasks::{
+    AnalysedBlur, AnalysedClip, BlurTaskPurpose, BlurTaskState, BlurTaskStatus, BlurTasks,
+};
 use crate::catalog::{ToolEffect, ToolEntry, declare_tool};
 use crate::output::{ToolError, ToolOutput};
+use crate::project_host::EditableProject;
 use crate::time_input::{seconds_in, seconds_of, timestamp_from_seconds};
 use crate::toolbox::ToolCall;
 use crate::tools::common::parse_color;
@@ -77,12 +85,28 @@ Measure the rectangle around the whole face (forehead to chin, ear to ear) on th
 convert it to the video's original pixels with the factor get_frame gives. Pass the same \
 clip_id and time_in_seconds here. A margin is added around it automatically.
 2. The analysis runs in the background: this tool answers at once with a task_id (\"blur-1\"). \
-Call get_blur_status with it every few seconds (a minute of 1080p takes about 10 s).
+Call get_blur_status with it every few seconds (a minute of 1080p takes about 10 s). Until it is \
+finished, do not cut or trim this clip (split_clip, trim_clip, remove_silences): pieces cut from \
+a blurred clip keep its blur. Nor make it show more of its video past its cuts, where it keeps \
+showing under the transitions of the clips touching it (a cut's transition is the start of the \
+clip after it): those frames were not analysed, and the result would be refused. That happens \
+when the transition at the cut after this clip is added or made longer (add_transition with \
+edge \"end\" on this clip or \"start\" on the next one, add_transitions_at_cuts), when the clip \
+is sped up next to one (set_clip_speed), when a clip starting with a transition comes right \
+after it or one ending with a transition right before it (move_clip, remove_clip with \
+close_gap), or when a clip right before or after it, shorter than its two transitions (both are \
+then drawn shortened), changes so that its transition at this clip's cut is drawn longer: its \
+other transition removed or shortened, it made longer, or it cut into pieces (split_clip, \
+remove_silences: the piece touching this clip loses its other transition). The transition at \
+this clip's own start shows the clip before it, not this one: adding or changing it is fine, as \
+is removing or shortening a transition at either of its edges.
 3. When finished, the blur is in the project (one undo step) and get_blur_status lists the \
 ranges where the tracker was unsure. Look at each with get_frame (clip_id, a time inside it). \
 If the face shows, call blur_region again with effect_id (the blur to correct), a time in that \
 range and the face's rectangle there: tracking restarts from that frame and only replaces what \
-it does better.
+it does better. Made after the blur, a change showing more of the clip (as in step 2, or \
+trim_clip making it longer) shows frames the blur never analysed: get_blur_status lists them as \
+lost, to correct the same way.
 
 Coordinates: pixels of the clip's source video, as on get_frame with clip_id (not canvas \
 pixels), origin at the top-left corner, x to the right, y down. One blur_region per face. With \
@@ -194,7 +218,7 @@ fn blur_region(
     request
         .check_selection()
         .map_err(|error| tracking_error_for_claude(&error.to_string()))?;
-    let project_file = toolbox.require_project_session()?.file_path().to_path_buf();
+    let analysed_clip = analysed_clip_now(toolbox.require_project_session()?, clip_id)?;
     let analysed_seconds = request
         .source_end
         .span_since(request.source_start)
@@ -203,7 +227,7 @@ fn blur_region(
     let task_id =
         toolbox
             .blur_tasks_mut()
-            .start(clip_id, project_file, purpose.clone(), request, backend)?;
+            .start(analysed_clip, purpose.clone(), request, backend)?;
     let what = match purpose {
         BlurTaskPurpose::NewBlur { .. } => format!("Tracking started on clip {clip_id}"),
         BlurTaskPurpose::Correction { effect_id, .. } => {
@@ -215,6 +239,15 @@ fn blur_region(
          get_blur_status with {{\"task_id\": \"{task_id}\"}} every few seconds until it is \
          finished; the blur is added to the project then."
     )))
+}
+
+/// Clip `clip_id` of `session`'s project as it is when its analysis starts.
+fn analysed_clip_now(
+    session: &dyn EditableProject,
+    clip_id: ClipId,
+) -> Result<AnalysedClip, ToolError> {
+    AnalysedClip::now(session, clip_id)
+        .map_err(|error| tracking_error_for_claude(&error.to_string()))
 }
 
 /// Whether the call asks for another style, shape or margin.
@@ -326,9 +359,13 @@ failed or cancelled: why). With clip_id: every tracked blur of that clip and its
 check. With neither: every analysis and every tracked blur of the project.
 
 A range to check is \"uncertain\" (the tracker probably followed the region; the hidden area was \
-widened) or \"lost\" (the region was hidden or left the picture; the blur stays where it was last \
-seen). Times are seconds on the timeline. Look at look_at_time_in_seconds with get_frame and the \
-clip_id: if the face shows, correct it with blur_region and the blur's effect_id.
+widened) or \"lost\" (the region was hidden or left the picture, or the frames were never \
+analysed: shown since the blur was made, by a transition showing the clip further past its cut \
+or the clip made longer; the blur stays where it was last seen). Times are seconds on the \
+timeline; a range may lie just outside the clip, where the transition of the clip touching it \
+shows it underneath. Look at look_at_time_in_seconds with \
+get_frame and the clip_id: if the face shows, correct it with blur_region, the clip_id and the \
+blur's effect_id, even at such a time.
 
 Example: {\"task_id\": \"blur-1\"}";
 
@@ -359,7 +396,7 @@ fn get_blur_status(
             let project = toolbox.require_project()?;
             let clip_id = ClipId::from_raw(raw_clip_id);
             let (_, clip) = project.require_clip(clip_id)?;
-            let blurs = blur_views_of_clip(clip);
+            let blurs = blur_views_of_clip(project, clip);
             let message = match blurs.len() {
                 0 => format!("Clip {clip_id} has no tracked blur. Add one with blur_region."),
                 count => format!(
@@ -387,7 +424,7 @@ fn get_blur_status(
                         .tracks()
                         .iter()
                         .flat_map(|track| track.clips())
-                        .flat_map(blur_views_of_clip)
+                        .flat_map(|clip| blur_views_of_clip(project, clip))
                         .collect()
                 })
                 .unwrap_or_default();
@@ -459,7 +496,7 @@ struct RangeToCheckView {
     end_time_in_seconds: f64,
     /// A good time to look at with get_frame (the middle of the range).
     look_at_time_in_seconds: f64,
-    /// "uncertain" or "lost".
+    /// "uncertain" or "lost" (lost also for frames the blur never analysed).
     confidence: &'static str,
 }
 
@@ -505,13 +542,12 @@ fn task_view(project: Option<&Project>, status: &BlurTaskStatus) -> BlurTaskView
                 uncertain: *uncertain,
                 lost: *lost,
             });
-            view.tracked_blur = project
-                .and_then(|project| project.require_clip(status.clip_id).ok())
-                .and_then(|(_, clip)| {
-                    blur_views_of_clip(clip)
-                        .into_iter()
-                        .find(|blur| blur.effect_id == effect_id.raw())
-                });
+            view.tracked_blur = project.and_then(|project| {
+                let (_, clip) = project.require_clip(status.clip_id).ok()?;
+                blur_views_of_clip(project, clip)
+                    .into_iter()
+                    .find(|blur| blur.effect_id == effect_id.raw())
+            });
         }
         BlurTaskState::Failed { reason } => {
             view.state = "failed";
@@ -573,8 +609,8 @@ fn task_message(view: &BlurTaskView) -> String {
     }
 }
 
-/// The tracked blurs of `clip`, with their ranges to check.
-fn blur_views_of_clip(clip: &Clip) -> Vec<TrackedBlurView> {
+/// The tracked blurs of `clip` (of `project`), with their ranges to check.
+fn blur_views_of_clip(project: &Project, clip: &Clip) -> Vec<TrackedBlurView> {
     clip.effects
         .iter()
         .filter_map(|effect| match &effect.kind {
@@ -606,10 +642,9 @@ fn blur_views_of_clip(clip: &Clip) -> Vec<TrackedBlurView> {
                         sample.origin == kadr_core::effect::RegionSampleOrigin::ManualCorrection
                     })
                     .count(),
-                ranges_to_check: blur
-                    .unsure_ranges()
+                ranges_to_check: tracked_blur_ranges_to_check(project, clip.id, blur)
                     .iter()
-                    .filter_map(|range| range_on_timeline(clip, range))
+                    .filter_map(|range| range_on_timeline(project, clip, range))
                     .collect(),
             }),
             EffectKind::ColorAdjustment(_)
@@ -619,20 +654,26 @@ fn blur_views_of_clip(clip: &Clip) -> Vec<TrackedBlurView> {
         .collect()
 }
 
-/// The part of `range` the clip shows, in timeline seconds; `None` when the
-/// clip does not show it (trimmed away).
-fn range_on_timeline(clip: &Clip, range: &UnsureRange) -> Option<RangeToCheckView> {
-    let ClipContent::Media(segment) = &clip.content else {
-        return None;
-    };
-    let last_shown_source_time = Timestamp::from_ticks(segment.source_end.ticks().checked_sub(1)?);
-    let first = range.first_source_time.max(segment.source_start);
-    let last = range.last_source_time.min(last_shown_source_time);
-    if first > last {
-        return None;
-    }
-    let start = clip.timeline_time_showing(first)?;
-    let end = clip.timeline_time_showing(last)?;
+/// The part of `range` the clip shows, in timeline seconds: inside the clip,
+/// and in its handles, under the transition of the clip touching it (Claude
+/// looks there with get_frame and corrects there with blur_region, both with
+/// this clip's id). `None` when the clip does not show it (trimmed away).
+fn range_on_timeline(
+    project: &Project,
+    clip: &Clip,
+    range: &UnsureRange,
+) -> Option<RangeToCheckView> {
+    // The range's last frame is included: up to one tick past its start.
+    let (start, end_excluded) = timeline_range_showing_source(
+        project,
+        clip.id,
+        range.first_source_time,
+        range.last_source_time + TimeSpan::from_ticks(1),
+    )
+    .ok()??;
+    let end = end_excluded
+        .checked_sub(TimeSpan::from_ticks(1))
+        .map_or(start, |end| end.max(start));
     let middle = start + TimeSpan::from_ticks(end.span_since(start)?.ticks() / 2);
     Some(RangeToCheckView {
         start_time_in_seconds: seconds_of(start),
@@ -642,6 +683,53 @@ fn range_on_timeline(clip: &Clip, range: &UnsureRange) -> Option<RangeToCheckVie
             TrackingConfidence::Lost => "lost",
             TrackingConfidence::Uncertain | TrackingConfidence::Confident => "uncertain",
         },
+    })
+}
+
+/// The note an edit's answer ends with when the edit made tracked blurs show
+/// frames they never analysed (a transition added or made longer beside their
+/// clip), `before` being the project's frames never analysed before the edit:
+/// each blur, where those frames are on the timeline, and how to correct it.
+/// `None` when the edit made no blur show more of them.
+pub(crate) fn frames_never_analysed_note(
+    before: &FramesNeverAnalysedByBlur,
+    project: &Project,
+) -> Option<String> {
+    let blurs: Vec<String> = before
+        .blurs_showing_more_in(project)
+        .into_iter()
+        .filter_map(|(clip_id, effect_id)| {
+            let (_, clip) = project.require_clip(clip_id).ok()?;
+            let blur = find_tracked_blur(project, clip_id, effect_id).ok()?;
+            let places: Vec<String> = tracked_blur_frames_never_analysed(project, clip_id, blur)
+                .iter()
+                .filter_map(|range| range_on_timeline(project, clip, range))
+                .map(|range| {
+                    format!(
+                        "{} s to {} s",
+                        range.start_time_in_seconds, range.end_time_in_seconds
+                    )
+                })
+                .collect();
+            Some(if places.is_empty() {
+                format!("blur {effect_id} of clip {clip_id}")
+            } else {
+                format!(
+                    "blur {effect_id} of clip {clip_id} ({})",
+                    places.join(" and ")
+                )
+            })
+        })
+        .collect();
+    (!blurs.is_empty()).then(|| {
+        format!(
+            "Tracked blur(s) now show frames they never analysed, where each holds its first \
+             or last box whatever the face does: {}. Look there with get_frame (the clip_id, a \
+             time in the range); where the face shows, correct the blur with blur_region (the \
+             clip_id, the blur's effect_id, that time and the face's rectangle). \
+             get_blur_status lists these frames as lost.",
+            blurs.join(", ")
+        )
     })
 }
 
@@ -703,7 +791,7 @@ pub(crate) fn add_analysed_blurs_to_project(toolbox: &mut ToolCall<'_>) -> Vec<S
                     },
                     format!(
                         "{} finished: tracked blur {effect_id} is on clip {} (see get_blur_status).",
-                        analysed_blur.task_id, analysed_blur.clip_id
+                        analysed_blur.task_id, analysed_blur.clip.clip_id
                     ),
                 ),
                 Err(error) => {
@@ -723,18 +811,46 @@ pub(crate) fn add_analysed_blurs_to_project(toolbox: &mut ToolCall<'_>) -> Vec<S
         .collect()
 }
 
+/// Stops the analyses whose result was not added yet, and names each, as
+/// `blur-1 (a new blur on clip 3 of "trip.kadr")`
+/// ([`crate::KadrToolbox::stop_unfinished_analyses`]).
+pub(crate) fn stop_unfinished_blurs(tasks: &BlurTasks) -> Vec<String> {
+    tasks
+        .stop_unfinished()
+        .into_iter()
+        .map(|status| {
+            let clip_id = status.clip_id;
+            let what = match status.purpose {
+                BlurTaskPurpose::NewBlur { .. } => format!("a new blur on clip {clip_id}"),
+                BlurTaskPurpose::Correction { effect_id, .. } => {
+                    format!("a correction of blur {effect_id} on clip {clip_id}")
+                }
+            };
+            format!(
+                "{} ({what} of \"{}\")",
+                status.task_id,
+                status.project_file.display()
+            )
+        })
+        .collect()
+}
+
 fn add_analysed_blur(
     toolbox: &mut ToolCall<'_>,
     analysed: &AnalysedBlur,
 ) -> Result<EffectId, ToolError> {
     let session = toolbox.require_project_session()?;
-    if session.file_path() != analysed.project_file {
+    // A renamed project, or one saved under another name, is the same project;
+    // one opened again may have changed meanwhile (its pictures turned upright).
+    if session.opening_identity() != analysed.clip.project_opening {
         return Err(ToolError::new(format!(
-            "the project \"{}\" was closed before the analysis ended",
-            analysed.project_file.display()
+            "the project \"{}\" was closed or opened again before the analysis ended. Call \
+             blur_region again on the project open now",
+            analysed.clip.project_file.display()
         )));
     }
-    let clip_id = analysed.clip_id;
+    ensure_clip_shows_what_was_analysed(session.project(), &analysed.clip)?;
+    let clip_id = analysed.clip.clip_id;
     match &analysed.purpose {
         BlurTaskPurpose::NewBlur { style } => {
             let kind = EffectKind::TrackedBlur(analysed.report.tracked_blur_like(style));
@@ -772,5 +888,798 @@ fn add_analysed_blur(
                 },
             )
         }
+    }
+}
+
+/// Refuses to add an analysis to a clip that no longer shows what was analysed:
+/// cut or trimmed meanwhile (the pieces cut from it would show the face, and
+/// they hold no blur yet to copy), its video described again, or more of it
+/// shown past its cuts, under the transitions of the clips touching it, than
+/// was analysed. The rule is on what shows, not on what changed: the
+/// transition at the cut after it (the next clip's start) added or made
+/// longer, the clip sped up or moved next to one, or a neighbour shorter than
+/// its two transitions drawing the one at this clip's cut longer (its other
+/// transition removed or shortened, it made longer, or it cut into pieces:
+/// the piece touching this clip loses its other transition) all show more of
+/// it. A change that shows no more of it is fine, as the analysis covers
+/// it: a transition at its edges removed or shortened, the clip moved away
+/// from one, or the transition at its own start added or changed, which shows
+/// the clip before it.
+fn ensure_clip_shows_what_was_analysed(
+    project: &Project,
+    analysed: &AnalysedClip,
+) -> Result<(), ToolError> {
+    let clip_id = analysed.clip_id;
+    let footage = ClipFootage::of_clip(project, clip_id)
+        .map_err(|error| ToolError::new(error.to_string()))?;
+    let before = &analysed.footage;
+    let Some(change) = footage.change_since(before) else {
+        return Ok(());
+    };
+    let change = match change {
+        FootageChange::CutOrTrimmed => format!(
+            "clip {clip_id} was cut or trimmed while it was analysed (it shows {} s to {} s of \
+             its video now, {} s to {} s when the analysis started)",
+            seconds_of(footage.clip_source_start),
+            seconds_of(footage.clip_source_end),
+            seconds_of(before.clip_source_start),
+            seconds_of(before.clip_source_end)
+        ),
+        FootageChange::TransitionsChanged => format!(
+            "the transitions of the clips touching clip {clip_id} show more of its video than \
+             was analysed (with them it shows {} s to {} s of its video now, {} s to {} s when \
+             the analysis started): the transition at the cut after it was added or made \
+             longer, the clip was sped up or moved next to one, or a neighbour changed meanwhile",
+            seconds_of(footage.shown_source_start),
+            seconds_of(footage.shown_source_end),
+            seconds_of(before.shown_source_start),
+            seconds_of(before.shown_source_end)
+        ),
+        FootageChange::VideoDescribedAgain => {
+            format!("the video of clip {clip_id} was described again while it was analysed")
+        }
+    };
+    Err(ToolError::new(format!(
+        "{change}, so the blur was not added: it would not hide the face everywhere the clip \
+         and the pieces cut from it show it. Call get_timeline, then blur_region again on \
+         clip {clip_id} and on every piece cut from it. Cutting a clip that already has its \
+         blur is fine: the pieces keep it"
+    )))
+}
+
+#[cfg(test)]
+mod tests {
+    //! What becomes of an analysis's result when the project changed while it
+    //! ran. The analyses are recorded as finished (`BlurTasks::add_analysed_task`)
+    //! rather than run on a real video.
+
+    use std::path::PathBuf;
+    use std::sync::Arc;
+
+    use kadr_core::commands::{AddClip, AddTrack, CreatedObjectsExt, ImportMedia, TrackPosition};
+    use kadr_core::effect::{RegionSample, RegionSampleOrigin};
+    use kadr_core::media_asset::{MediaAssetDescription, MediaKind, PictureSize};
+    use kadr_core::project::ProjectSettings;
+    use kadr_core::time::{FrameRate, Timestamp};
+    use kadr_core::timeline::TrackKind;
+    use kadr_engine::project_files::save_project_file;
+    use kadr_engine::region_tracking::TrackedFrame;
+    use kadr_engine::{FfmpegBackend, RegionTrackingReport};
+    use serde_json::{Value, json};
+
+    use super::*;
+    use crate::{AllowedFolders, FileProjectHost, KadrToolbox, ProjectHost};
+
+    const FRAME_RATE: FrameRate = FrameRate::FPS_30;
+
+    /// Claude's toolbox in file mode, with a project open whose only clip shows
+    /// 0 to 10 s of a 1920 × 1080 video.
+    struct Fixture {
+        folder: tempfile::TempDir,
+        toolbox: KadrToolbox,
+        host: FileProjectHost,
+        clip_id: ClipId,
+    }
+
+    /// An analysis as `blur_region` starts it.
+    struct StartedAnalysis {
+        clip: AnalysedClip,
+        purpose: BlurTaskPurpose,
+        request: RegionTrackingRequest,
+    }
+
+    /// The face's rectangle, in the video's pixels.
+    const FACE: PixelRegion = PixelRegion {
+        left_in_pixels: 800.0,
+        top_in_pixels: 300.0,
+        width_in_pixels: 200.0,
+        height_in_pixels: 250.0,
+    };
+
+    impl Fixture {
+        fn new() -> Self {
+            let folder = tempfile::tempdir().unwrap();
+            let mut session =
+                EditSession::new(Project::new(ProjectSettings::landscape_1080p())).unwrap();
+            let video_id = session
+                .execute(ImportMedia::new(MediaAssetDescription {
+                    file_path: folder.path().join("interview.mp4"),
+                    display_name: "interview.mp4".to_string(),
+                    kind: MediaKind::Video,
+                    duration: Some(TimeSpan::from_whole_seconds(10)),
+                    picture_size: Some(PictureSize {
+                        width_in_pixels: 1920,
+                        height_in_pixels: 1080,
+                    }),
+                    frame_rate: Some(FRAME_RATE),
+                    audio_format: None,
+                }))
+                .unwrap()
+                .first_media_asset_id()
+                .unwrap();
+            let track_id = session
+                .execute(AddTrack::new(TrackKind::Video, TrackPosition::Top))
+                .unwrap()
+                .first_track_id()
+                .unwrap();
+            let clip_id = session
+                .execute(AddClip::media(
+                    track_id,
+                    video_id,
+                    Timestamp::ZERO,
+                    Timestamp::from_whole_seconds(10),
+                    Timestamp::ZERO,
+                ))
+                .unwrap()
+                .first_clip_id()
+                .unwrap();
+            let project_file = folder.path().join("edit.kadr");
+            save_project_file(session.project(), &project_file).unwrap();
+            let mut fixture = Self {
+                toolbox: KadrToolbox::new(
+                    AllowedFolders::new([folder.path().to_path_buf()]),
+                    Arc::new(FfmpegBackend::new().unwrap()),
+                ),
+                folder,
+                host: FileProjectHost::default(),
+                clip_id,
+            };
+            fixture.call(
+                "open_project",
+                json!({ "file_path": project_file.display().to_string() }),
+            );
+            fixture
+        }
+
+        /// `file_name` in the test's folder, written as the tools resolve it:
+        /// the temporary folder can be a link (macOS) or a short name
+        /// (Windows), and the tools name projects by their canonical path.
+        fn path_in_folder(&self, file_name: &str) -> PathBuf {
+            dunce::canonicalize(self.folder.path())
+                .unwrap()
+                .join(file_name)
+        }
+
+        /// Runs a tool that must succeed.
+        fn call(&mut self, tool_name: &str, arguments: Value) {
+            self.answer_of(tool_name, arguments);
+        }
+
+        /// Runs a tool that must succeed, and returns its answer's text.
+        fn answer_of(&mut self, tool_name: &str, arguments: Value) -> String {
+            let output = self
+                .toolbox
+                .call_tool_on(&mut self.host, tool_name, arguments);
+            assert!(
+                !output.is_error,
+                "{tool_name} failed: {}",
+                output.all_text()
+            );
+            output.all_text()
+        }
+
+        fn project(&self) -> &Project {
+            self.host.open_project().unwrap().project()
+        }
+
+        /// A new blur's analysis of the clip, selected 2 s after its start,
+        /// starting now.
+        fn start_analysis(&self) -> StartedAnalysis {
+            let session = self.host.open_project().unwrap();
+            let (_, clip) = session.project().require_clip(self.clip_id).unwrap();
+            StartedAnalysis {
+                clip: analysed_clip_now(session, self.clip_id).unwrap(),
+                purpose: BlurTaskPurpose::NewBlur {
+                    style: TrackedBlur::with_default_style(),
+                },
+                request: RegionTrackingRequest::for_clip(
+                    session.project(),
+                    self.clip_id,
+                    clip.timeline_start + TimeSpan::from_whole_seconds(2),
+                    FACE,
+                )
+                .unwrap(),
+            }
+        }
+
+        /// The analysis correcting blur `effect_id` at 6 s, starting now.
+        fn start_correction(&self, effect_id: EffectId) -> StartedAnalysis {
+            let session = self.host.open_project().unwrap();
+            StartedAnalysis {
+                clip: analysed_clip_now(session, self.clip_id).unwrap(),
+                purpose: BlurTaskPurpose::Correction {
+                    effect_id,
+                    new_style: None,
+                },
+                request: RegionTrackingRequest::for_correction(
+                    session.project(),
+                    self.clip_id,
+                    effect_id,
+                    Timestamp::from_whole_seconds(6),
+                    FACE,
+                )
+                .unwrap(),
+            }
+        }
+
+        /// Ends `analysis` (the region found where it was selected, on every
+        /// frame) and lets the toolbox add it; returns the task's state then.
+        fn finish_analysis(&mut self, analysis: StartedAnalysis) -> BlurTaskState {
+            let report = steady_report(&analysis.request);
+            let task_id = self.toolbox.blur_tasks_mut().add_analysed_task(
+                analysis.clip,
+                analysis.purpose,
+                analysis.request,
+                report,
+            );
+            self.toolbox
+                .apply_finished_background_work_on(&mut self.host);
+            self.toolbox
+                .blur_tasks_mut()
+                .status(&task_id)
+                .unwrap()
+                .state
+        }
+
+        /// How many tracked blurs the clips of the project have, in all.
+        fn tracked_blur_count(&self) -> usize {
+            self.project()
+                .timeline()
+                .tracks()
+                .iter()
+                .flat_map(|track| track.clips())
+                .flat_map(|clip| blur_views_of_clip(self.project(), clip))
+                .count()
+        }
+    }
+
+    /// The region where it was selected, confidently, on every analysed frame.
+    fn steady_report(request: &RegionTrackingRequest) -> RegionTrackingReport {
+        let first_frame = FRAME_RATE.frame_index_at(request.source_start);
+        let end_frame = FRAME_RATE.frame_index_at(request.source_end);
+        let frames: Vec<TrackedFrame> = (first_frame..end_frame)
+            .map(|frame_index| TrackedFrame {
+                source_time: FRAME_RATE.timestamp_of_frame(frame_index),
+                region: request.selection,
+                confidence: TrackingConfidence::Confident,
+                origin: RegionSampleOrigin::Tracker,
+                peak_to_sidelobe_ratio: Some(20.0),
+            })
+            .collect();
+        let region_samples = frames
+            .iter()
+            .map(|frame| RegionSample {
+                source_time: frame.source_time,
+                region: frame.region,
+                confidence: frame.confidence,
+                origin: frame.origin,
+            })
+            .collect();
+        RegionTrackingReport {
+            frames,
+            region_samples,
+            unsure_ranges: Vec::new(),
+            shrink_factor: 3,
+        }
+    }
+
+    fn failure_reason(state: &BlurTaskState) -> &str {
+        match state {
+            BlurTaskState::Failed { reason } => reason,
+            other => panic!("expected a failure, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_blur_analysed_unchanged_is_added_to_its_clip() {
+        let mut fixture = Fixture::new();
+        let analysis = fixture.start_analysis();
+        let state = fixture.finish_analysis(analysis);
+        assert!(matches!(state, BlurTaskState::Applied { .. }), "{state:?}");
+        assert_eq!(fixture.tracked_blur_count(), 1);
+    }
+
+    #[test]
+    fn an_analysis_stopped_when_calls_go_to_the_app_is_never_added() {
+        let mut fixture = Fixture::new();
+        let analysis = fixture.start_analysis();
+        let report = steady_report(&analysis.request);
+        let task_id = fixture.toolbox.blur_tasks_mut().add_analysed_task(
+            analysis.clip,
+            analysis.purpose,
+            analysis.request,
+            report,
+        );
+        assert!(fixture.toolbox.has_finished_background_work());
+
+        let stopped = fixture.toolbox.stop_unfinished_analyses();
+        let project_file = fixture.path_in_folder("edit.kadr");
+        assert_eq!(
+            stopped,
+            [format!(
+                "{task_id} (a new blur on clip {} of \"{}\")",
+                fixture.clip_id,
+                project_file.display()
+            )]
+        );
+        assert!(!fixture.toolbox.has_finished_background_work());
+        fixture
+            .toolbox
+            .apply_finished_background_work_on(&mut fixture.host);
+        assert_eq!(fixture.tracked_blur_count(), 0);
+        let state = fixture
+            .toolbox
+            .blur_tasks_mut()
+            .status(&task_id)
+            .unwrap()
+            .state;
+        assert_eq!(state, BlurTaskState::Cancelled);
+        // Nothing is left to stop, or to tell.
+        assert!(fixture.toolbox.stop_unfinished_analyses().is_empty());
+        assert!(fixture.toolbox.take_background_notices().is_empty());
+    }
+
+    #[test]
+    fn a_project_saved_under_another_name_meanwhile_still_gets_its_blur() {
+        let mut fixture = Fixture::new();
+        let analysis = fixture.start_analysis();
+        let renamed = fixture.path_in_folder("renamed.kadr");
+        fixture.call(
+            "save_project",
+            json!({ "file_path": renamed.display().to_string() }),
+        );
+
+        let state = fixture.finish_analysis(analysis);
+        assert!(matches!(state, BlurTaskState::Applied { .. }), "{state:?}");
+        assert_eq!(fixture.tracked_blur_count(), 1);
+        assert_eq!(
+            fixture.host.open_project().unwrap().file_path(),
+            renamed.as_path()
+        );
+    }
+
+    #[test]
+    fn a_project_opened_again_meanwhile_gets_no_blur() {
+        let mut fixture = Fixture::new();
+        let analysis = fixture.start_analysis();
+        // Opening the file again may correct the project (pictures turned upright).
+        let project_file = fixture.path_in_folder("edit.kadr");
+        fixture.call(
+            "open_project",
+            json!({ "file_path": project_file.display().to_string() }),
+        );
+
+        let state = fixture.finish_analysis(analysis);
+        assert!(failure_reason(&state).contains("opened again"), "{state:?}");
+        assert_eq!(fixture.tracked_blur_count(), 0);
+    }
+
+    #[test]
+    fn a_clip_cut_meanwhile_gets_no_blur_rather_than_one_on_its_first_piece() {
+        let mut fixture = Fixture::new();
+        let analysis = fixture.start_analysis();
+        // The second piece gets a copy of the clip's effects: no blur yet.
+        let clip_id = fixture.clip_id.raw();
+        fixture.call(
+            "split_clip",
+            json!({ "clip_id": clip_id, "time_in_seconds": 4.0 }),
+        );
+
+        let state = fixture.finish_analysis(analysis);
+        let reason = failure_reason(&state);
+        assert!(reason.contains("was cut or trimmed"), "{reason}");
+        assert!(reason.contains("every piece cut from it"), "{reason}");
+        assert_eq!(fixture.tracked_blur_count(), 0);
+    }
+
+    #[test]
+    fn a_clip_moved_meanwhile_still_gets_its_blur() {
+        let mut fixture = Fixture::new();
+        let analysis = fixture.start_analysis();
+        let clip_id = fixture.clip_id.raw();
+        fixture.call(
+            "move_clip",
+            json!({ "clip_id": clip_id, "start_time_in_seconds": 3.0 }),
+        );
+
+        let state = fixture.finish_analysis(analysis);
+        assert!(matches!(state, BlurTaskState::Applied { .. }), "{state:?}");
+        assert_eq!(fixture.tracked_blur_count(), 1);
+    }
+
+    /// Cuts the clip at 4 s, and fades the second piece in over 1 s: the
+    /// first piece (the fixture's clip) shows 0 to 4 s of the video, and 4 to
+    /// 5 s under the fade.
+    fn cut_with_a_fade(fixture: &mut Fixture) {
+        let clip_id = fixture.clip_id.raw();
+        fixture.call(
+            "split_clip",
+            json!({ "clip_id": clip_id, "time_in_seconds": 4.0 }),
+        );
+        fixture.call(
+            "add_transition",
+            json!({ "clip_id": clip_id, "edge": "end", "duration_in_seconds": 1.0 }),
+        );
+    }
+
+    #[test]
+    fn a_transition_removed_beside_the_clip_meanwhile_keeps_its_blur() {
+        let mut fixture = Fixture::new();
+        cut_with_a_fade(&mut fixture);
+        let analysis = fixture.start_analysis();
+        // The clip shows less of what was analysed: all of it is still covered.
+        let clip_id = fixture.clip_id.raw();
+        fixture.call(
+            "remove_transitions",
+            json!({ "clip_id": clip_id, "edge": "end" }),
+        );
+
+        let state = fixture.finish_analysis(analysis);
+        assert!(matches!(state, BlurTaskState::Applied { .. }), "{state:?}");
+        assert_eq!(fixture.tracked_blur_count(), 1);
+    }
+
+    #[test]
+    fn a_transition_made_longer_beside_the_clip_meanwhile_is_refused() {
+        let mut fixture = Fixture::new();
+        cut_with_a_fade(&mut fixture);
+        let analysis = fixture.start_analysis();
+        // Under a 2 s fade, the clip shows 4 to 6 s of its video: not analysed.
+        let clip_id = fixture.clip_id.raw();
+        fixture.call(
+            "add_transition",
+            json!({ "clip_id": clip_id, "edge": "end", "duration_in_seconds": 2.0 }),
+        );
+
+        let state = fixture.finish_analysis(analysis);
+        let reason = failure_reason(&state);
+        assert!(reason.contains("show more of its video"), "{reason}");
+        assert!(reason.contains("0 s to 6 s"), "{reason}");
+        assert_eq!(fixture.tracked_blur_count(), 0);
+    }
+
+    #[test]
+    fn a_transition_added_at_the_clips_own_start_meanwhile_keeps_its_blur() {
+        let mut fixture = Fixture::new();
+        let first_piece = fixture.clip_id;
+        fixture.call(
+            "split_clip",
+            json!({ "clip_id": first_piece.raw(), "time_in_seconds": 4.0 }),
+        );
+        // The second piece, showing 4 to 10 s of the video, is the one blurred.
+        let (_, second_piece) = fixture
+            .project()
+            .timeline()
+            .all_clips()
+            .find(|(_, clip)| clip.id != first_piece)
+            .unwrap();
+        let blurred_clip = second_piece.id;
+        fixture.clip_id = blurred_clip;
+        let analysis = fixture.start_analysis();
+        // A 1 s fade at its start: the cut's transition, under which the first
+        // piece goes on past its end. The second piece shows no more of its video.
+        fixture.call(
+            "add_transition",
+            json!({ "clip_id": blurred_clip.raw(), "edge": "start", "duration_in_seconds": 1.0 }),
+        );
+        let footage_of = |clip_id| ClipFootage::of_clip(fixture.project(), clip_id).unwrap();
+        assert_eq!(
+            footage_of(first_piece).shown_source_end,
+            Timestamp::from_whole_seconds(5)
+        );
+        assert_eq!(footage_of(blurred_clip), analysis.clip.footage);
+
+        let state = fixture.finish_analysis(analysis);
+        assert!(matches!(state, BlurTaskState::Applied { .. }), "{state:?}");
+        assert_eq!(fixture.tracked_blur_count(), 1);
+    }
+
+    #[test]
+    fn a_clip_sped_up_next_to_a_transition_meanwhile_is_refused() {
+        let mut fixture = Fixture::new();
+        cut_with_a_fade(&mut fixture);
+        let analysis = fixture.start_analysis();
+        // No transition changed, but at twice the speed the 1 s fade shows 4 to
+        // 6 s of its video: not analysed (blur_region's description says so).
+        let clip_id = fixture.clip_id.raw();
+        fixture.call(
+            "set_clip_speed",
+            json!({ "clip_id": clip_id, "speed": 2.0, "shift_later_clips": true }),
+        );
+
+        let state = fixture.finish_analysis(analysis);
+        let reason = failure_reason(&state);
+        assert!(reason.contains("show more of its video"), "{reason}");
+        assert!(reason.contains("0 s to 6 s"), "{reason}");
+        assert_eq!(fixture.tracked_blur_count(), 0);
+    }
+
+    #[test]
+    fn a_correction_of_a_clip_cut_meanwhile_is_refused() {
+        let mut fixture = Fixture::new();
+        let analysis = fixture.start_analysis();
+        let BlurTaskState::Applied { effect_id, .. } = fixture.finish_analysis(analysis) else {
+            panic!("the first analysis should be added");
+        };
+        let correction = fixture.start_correction(effect_id);
+        let project_before = fixture.project().clone();
+        let clip_id = fixture.clip_id.raw();
+        fixture.call(
+            "split_clip",
+            json!({ "clip_id": clip_id, "time_in_seconds": 4.0 }),
+        );
+
+        let state = fixture.finish_analysis(correction);
+        assert!(
+            failure_reason(&state).contains("was cut or trimmed"),
+            "{state:?}"
+        );
+        // Both pieces keep the blur as it was before the correction.
+        let blur_of_first_piece = |project: &Project| {
+            find_tracked_blur(project, fixture.clip_id, effect_id)
+                .unwrap()
+                .clone()
+        };
+        assert_eq!(
+            blur_of_first_piece(fixture.project()),
+            blur_of_first_piece(&project_before)
+        );
+        assert_eq!(fixture.tracked_blur_count(), 2);
+    }
+
+    #[test]
+    fn the_same_blur_in_a_project_opened_again_is_not_refused_as_being_corrected() {
+        let mut fixture = Fixture::new();
+        let analysis = fixture.start_analysis();
+        let BlurTaskState::Applied { effect_id, .. } = fixture.finish_analysis(analysis) else {
+            panic!("the first analysis should be added");
+        };
+        let backend: Arc<dyn kadr_engine::MediaBackend> = Arc::new(FfmpegBackend::new().unwrap());
+        // A correction of that blur of this opening is still running.
+        let running = fixture.start_correction(effect_id);
+        let running_task = fixture.toolbox.blur_tasks_mut().add_running_task(
+            running.clip,
+            running.purpose,
+            running.request,
+        );
+
+        // Correcting the same blur of the same opening is refused meanwhile.
+        let again = fixture.start_correction(effect_id);
+        let error = fixture
+            .toolbox
+            .blur_tasks_mut()
+            .start(
+                again.clip,
+                again.purpose,
+                again.request,
+                Arc::clone(&backend),
+            )
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains(&format!(
+                "{running_task} is still correcting blur {effect_id}"
+            )),
+            "{error}"
+        );
+
+        // The file opened again: its blur of the same ids belongs to another
+        // opening, where the running correction can never be added.
+        let project_file = fixture.path_in_folder("edit.kadr");
+        fixture.call(
+            "open_project",
+            json!({ "file_path": project_file.display().to_string() }),
+        );
+        let reopened = fixture.start_correction(effect_id);
+        assert_eq!(reopened.clip.clip_id, fixture.clip_id);
+        let task_id = fixture
+            .toolbox
+            .blur_tasks_mut()
+            .start(reopened.clip, reopened.purpose, reopened.request, backend)
+            .unwrap();
+        assert_ne!(task_id, running_task);
+    }
+
+    #[test]
+    fn ranges_to_check_include_what_a_transition_shows_past_the_cut() {
+        use kadr_core::commands::{ClipEdge, SetClipTransition};
+        use kadr_core::transition::{Transition, TransitionStyle};
+
+        // Two pieces of a video, the second fading in over 1 s: the first one
+        // shows under it, past its cut, from 4 s to 5 s.
+        let mut session =
+            EditSession::new(Project::new(ProjectSettings::landscape_1080p())).unwrap();
+        let video_id = session
+            .execute(ImportMedia::new(MediaAssetDescription {
+                file_path: PathBuf::from("C:/videos/interview.mp4"),
+                display_name: "interview.mp4".to_string(),
+                kind: MediaKind::Video,
+                duration: Some(TimeSpan::from_whole_seconds(10)),
+                picture_size: Some(PictureSize {
+                    width_in_pixels: 1920,
+                    height_in_pixels: 1080,
+                }),
+                frame_rate: Some(FRAME_RATE),
+                audio_format: None,
+            }))
+            .unwrap()
+            .first_media_asset_id()
+            .unwrap();
+        let track_id = session
+            .execute(AddTrack::new(TrackKind::Video, TrackPosition::Top))
+            .unwrap()
+            .first_track_id()
+            .unwrap();
+        let seconds = Timestamp::from_whole_seconds;
+        let [first, second] = [(0, 4, 0), (6, 10, 4)].map(|(source_start, source_end, start)| {
+            session
+                .execute(AddClip::media(
+                    track_id,
+                    video_id,
+                    seconds(source_start),
+                    seconds(source_end),
+                    seconds(start),
+                ))
+                .unwrap()
+                .first_clip_id()
+                .unwrap()
+        });
+        session
+            .execute(SetClipTransition::new(
+                second,
+                ClipEdge::Start,
+                Some(Transition {
+                    style: TransitionStyle::Fade,
+                    duration: TimeSpan::from_whole_seconds(1),
+                }),
+            ))
+            .unwrap();
+        let project = session.project();
+        let (_, clip) = project.require_clip(first).unwrap();
+        let unsure_from = |first_millisecond, last_millisecond| UnsureRange {
+            first_source_time: Timestamp::from_milliseconds(first_millisecond),
+            last_source_time: Timestamp::from_milliseconds(last_millisecond),
+            confidence: TrackingConfidence::Lost,
+        };
+
+        let under_the_transition = range_on_timeline(project, clip, &unsure_from(4_200, 4_600))
+            .expect("the transition shows it");
+        assert_eq!(
+            (
+                under_the_transition.start_time_in_seconds,
+                under_the_transition.end_time_in_seconds,
+                under_the_transition.look_at_time_in_seconds,
+            ),
+            (4.2, 4.6, 4.4)
+        );
+        // Across the cut, as one range.
+        let across = range_on_timeline(project, clip, &unsure_from(3_500, 4_500)).unwrap();
+        assert_eq!(
+            (across.start_time_in_seconds, across.end_time_in_seconds),
+            (3.5, 4.5)
+        );
+        // Past what the transition shows: nothing to check.
+        assert!(range_on_timeline(project, clip, &unsure_from(5_200, 5_600)).is_none());
+    }
+
+    #[test]
+    fn frames_a_transition_set_later_shows_are_lost_ranges_to_check() {
+        let mut fixture = Fixture::new();
+        let clip_id = fixture.clip_id.raw();
+        fixture.call(
+            "split_clip",
+            json!({ "clip_id": clip_id, "time_in_seconds": 4.0 }),
+        );
+        let analysis = fixture.start_analysis();
+        let state = fixture.finish_analysis(analysis);
+        assert!(matches!(state, BlurTaskState::Applied { .. }), "{state:?}");
+        let ranges_to_check = |fixture: &Fixture| -> Vec<(f64, f64, &'static str)> {
+            let (_, clip) = fixture.project().require_clip(fixture.clip_id).unwrap();
+            blur_views_of_clip(fixture.project(), clip)
+                .into_iter()
+                .flat_map(|blur| blur.ranges_to_check)
+                .map(|range| {
+                    (
+                        range.start_time_in_seconds,
+                        range.end_time_in_seconds,
+                        range.confidence,
+                    )
+                })
+                .collect()
+        };
+        // The clip's view (get_clip, and the answers of its edits) counts the
+        // frames it shows as those ranges list them.
+        let frame_counts = |fixture: &Fixture| -> (Value, Value, Value) {
+            let view =
+                crate::tools::timeline_tools::clip_details(fixture.project(), fixture.clip_id)
+                    .unwrap();
+            let blur = &serde_json::to_value(view).unwrap()["effects"][0];
+            (
+                blur["tracked_frame_count"].clone(),
+                blur["uncertain_frame_count"].clone(),
+                blur["lost_frame_count"].clone(),
+            )
+        };
+        // Confident on every frame it analysed: nothing to check.
+        assert!(ranges_to_check(&fixture).is_empty());
+        assert_eq!(frame_counts(&fixture), (json!(120), json!(0), json!(0)));
+
+        // A 1 s fade set afterwards shows the first piece from 4 s to 5 s:
+        // frames the analysis never saw, where the blur holds its last box.
+        fixture.call(
+            "add_transition",
+            json!({ "clip_id": clip_id, "edge": "end", "duration_in_seconds": 1.0 }),
+        );
+        let ranges = ranges_to_check(&fixture);
+        assert_eq!(ranges.len(), 1, "{ranges:?}");
+        let (start, end, confidence) = ranges[0];
+        assert_eq!((start, confidence), (4.0, "lost"));
+        // Up to the start of the last frame shown (149, at 4.967 s).
+        assert!(4.9 < end && end < 5.0, "{end}");
+        // Its 30 frames are lost in the clip's view too.
+        assert_eq!(frame_counts(&fixture), (json!(120), json!(0), json!(30)));
+    }
+
+    #[test]
+    fn a_transition_showing_frames_a_blur_never_analysed_says_so() {
+        let mut fixture = Fixture::new();
+        let clip_id = fixture.clip_id.raw();
+        fixture.call(
+            "split_clip",
+            json!({ "clip_id": clip_id, "time_in_seconds": 4.0 }),
+        );
+        let analysis = fixture.start_analysis();
+        let BlurTaskState::Applied { effect_id, .. } = fixture.finish_analysis(analysis) else {
+            panic!("the blur was not added");
+        };
+        let note_on_the_blur =
+            |end: &str| format!("blur {effect_id} of clip {clip_id} (4 s to {end} s)");
+
+        // A half-second fade at the cut shows the blurred piece from 4 s to
+        // 4.5 s, frames its blur never analysed (the last one starts at 4.467 s).
+        let answer = fixture.answer_of(
+            "add_transition",
+            json!({ "clip_id": clip_id, "edge": "end" }),
+        );
+        assert!(answer.contains(&note_on_the_blur("4.466667")), "{answer}");
+        assert!(
+            answer.contains("correct the blur with blur_region"),
+            "{answer}"
+        );
+        // The same fade again shows no more of them: nothing to say.
+        let answer = fixture.answer_of(
+            "add_transition",
+            json!({ "clip_id": clip_id, "edge": "end" }),
+        );
+        assert!(!answer.contains("never analysed"), "{answer}");
+        // A longer one at every cut shows more of them.
+        let answer = fixture.answer_of(
+            "add_transitions_at_cuts",
+            json!({ "duration_in_seconds": 1.0 }),
+        );
+        assert!(answer.contains(&note_on_the_blur("4.966667")), "{answer}");
+        // Removed, it shows none.
+        let answer = fixture.answer_of("remove_transitions", json!({ "everywhere": true }));
+        assert!(!answer.contains("never analysed"), "{answer}");
     }
 }

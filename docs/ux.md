@@ -103,7 +103,7 @@ The project is saved automatically, from the first change, in
 - **Heavy videos get a proxy** (decision record
   [0055](decisions/0055-automatic-proxies-for-heavy-videos.md)): a video larger than
   1080p, or slow to decode (HEVC or 10-bit at 1080p60, 1080p120, above 100 Mbit/s),
-  gets a lighter copy in the background, which the preview and the thumbnails show
+  unless it is transparent (a copy would lose it), gets a lighter copy in the background, which the preview and the thumbnails show
   instead. The tile says where it stands, next to its kind:
   - *"Proxy…"* (waiting), then *"Proxy 42 %"* with a thin bar along the bottom of the
     thumbnail; × stops it (*"No proxy"*, ↻ makes it again);
@@ -294,9 +294,18 @@ scaling or cropping the clip later keeps the blur on the face.
   undo step);
 - when it ends, the blur appears on the clip, in the preview at once, and a
   notification says *"Face blurred through the clip"*, or *"Face blurred · 2 moments
-  to check"* with **Check** when the tracker was unsure somewhere;
+  to check"* with **Check** when the tracker was unsure somewhere; its **Undo**
+  removes that blur only, and disappears once another step comes on top or another
+  project is open;
 - an analysis that fails says why (*"The box has no detail to follow: draw it around
-  the whole face, hair included"*), with nothing changed.
+  the whole face, hair included"*), with nothing changed; so does one whose clip was
+  cut or trimmed meanwhile, or now shows more of its video under a transition than
+  was analysed, as when the transition at its end, where the next clip starts and
+  the clip goes on underneath, is added or made longer (*"…nothing was added, or the
+  face could show where it was not followed. Draw the box again on the clip, and on
+  each piece cut from it."*). A transition at the clip's edges removed or shortened
+  is fine, and so is one added at its start, which shows the clip before it: the
+  analysis covers what still shows.
 
 Only one analysis runs at a time; **Blur a region** is disabled meanwhile, its tooltip
 says why.
@@ -315,14 +324,32 @@ Shown for videos. One block per blur of the clip (several faces, several blurs):
 
 While the clip is selected and the playhead is inside it, the preview draws each
 blur's **box** at that moment: a thin outline, solid where the tracker was sure,
-dashed with a ⚠ where it was not. The outline never shows in the export.
+dashed with a ⚠ where it was not, and where the blur never analysed the frame (see
+below). The outline never shows in the export; the hidden area is widened, there as
+in the export, wherever the box is dashed.
 
 ### 4. Check and correct (7c)
 
 - Stretches where the tracker was **uncertain** or **lost** are drawn on the clip in
   the timeline: amber stripes (uncertain) or red stripes (lost), with a ⚠ icon, so the
   information is not carried by colour alone. Their tooltip says *"Check: the tracker
-  was unsure from 0:12.4 to 0:13.1"*.
+  was unsure from 0:12.4 to 0:13.1"*. A stretch under the transition of the clip
+  touching it, past the clip's cut, is drawn at the clip's edge; a click there puts
+  the playhead in the stretch itself, with the clip selected, so its box shows on the
+  preview and can be corrected there. Frames the blur never analysed (shown since by
+  a transition set or made longer at the clip's end, or the clip made longer) are a
+  red, lost stretch too: the box stays put there whatever the face does, so it is
+  drawn dashed with a ⚠ and hides the wider area of a lost frame. Its tooltip says
+  so (*"…the blur covers frames it never analysed (shown since by a transition or a
+  longer clip): its box stays put there"*), not that the tracker lost the region.
+  When they follow a stretch where the tracker was unsure at the end of what it
+  analysed (or come before one at its start), the two make one red stretch, as
+  Claude lists them, whose tooltip names both: the tracker unsure or lost on the
+  frames it analysed, and frames never analysed beside them.
+  A transition change made in the app that shows more of them says so at once in a
+  notification naming the blurs (see [Notifications](#notifications)). When Claude
+  changes transitions, Claude is told the same in its tool's answer, and the app
+  shows only its usual *"Claude: …"* card, with the red stretch on the clip.
 - **Next moment to check** (in the *Blur* section, and **Shift+B**) puts the playhead
   in the middle of the next stretch and selects the clip.
 - To correct, the person drags the box (or its handles) where the face really is on
@@ -343,10 +370,20 @@ shakes, without choosing anything technical.
 2. The camera's motion is measured in the background: *"Measuring the camera's
    motion… 42 % · about 8 s left"* with **Stop**. Editing goes on meanwhile, and the
    progress stays when another clip is selected. One clip is analysed at a time (a
-   blur can be followed at the same time).
+   blur can be followed at the same time). A clip cut or trimmed meanwhile gets
+   nothing, even a plain trim, which cannot be told from a cut (*"…so nothing was
+   added: the pieces cut from it would stay shaky, and a trim cannot be told from a
+   cut. Stabilise the clip again, and each piece cut from it."*). A transition
+   changed beside it still lets the result through, but one showing the clip past
+   what was analysed (what it showed then, under its neighbours' transitions too,
+   and a second more on each side) leaves that part not steadied: the section says
+   so, and **Analyse again** steadies it. Going home or opening another project
+   stops the analysis.
 3. When it ends, the clip is steadied in the preview at once, as one undo step, and a
-   notification says *"Clip stabilised · enlarged by 6 %"* with **Undo**. The picture
-   is enlarged just enough to hide the moving edges.
+   notification says *"Clip stabilised · enlarged by 6 %"* with **Undo**, which
+   undoes the stabilisation only: it disappears once another step comes on top or
+   another project is open. The picture is enlarged just enough to hide the moving
+   edges.
 4. The section then shows:
 
 | Setting | What it does |
@@ -354,11 +391,12 @@ shakes, without choosing anything technical.
 | **Smoothing** | 0.1 to 10 s, default 0.5 s. Larger values steady more but enlarge more and can make the picture float; smaller ones follow the camera more closely. Instant: no new analysis |
 | *Enlarged by N %* | Read only: what the smoothing needs |
 | On / off, Delete | The eye shows the shaky original without deleting the stabilisation; delete is undoable |
-| **Analyse again** | Measures again, keeping the smoothing: after making the clip longer |
+| **Analyse again** | Measures again, keeping the smoothing: after making the clip, or a transition beside it, longer |
 
-Hints say when the clip was made longer than its analysis (*"its new part is not
-steadied"*) and how many moments the camera could not be followed (a cut, a blurred
-or uniform picture): the smoothing starts again there.
+Hints say when the clip, or a transition beside it (which shows the clip past its
+cut), was made longer than its analysis (*"that part is not steadied"*), and how
+many moments the camera could not be followed (a cut, a blurred or uniform
+picture): the smoothing starts again there.
 
 Splitting, trimming or changing the speed of a stabilised clip keeps every frame's
 correction: both parts of a split stay steadied the same way.
@@ -397,7 +435,8 @@ see what Claude does, as it does it.
 - Every change Claude makes shows **at once**: the preview, the timeline and the
   inspector follow, a notification says *"Claude a modifié le projet : Split clip 3 at
   0.5 s"* with **Undo**, and the clips Claude touched are outlined for a moment (a
-  steady outline when animations are reduced).
+  steady outline when animations are reduced). That Undo undoes Claude's step only:
+  it disappears as soon as another step comes on top (the person's own edit, say).
 - Claude's steps are in the **same history**: Ctrl+Z undoes them like any other, and
   the undo button's tooltip reads *"Annuler : Claude : …"*. Claude itself can only
   undo its own steps.
@@ -465,7 +504,18 @@ action), never stacking more than three:
   by the first video, format changed for an export preset;
 - background work finished: export done (with *Show in folder*), a face blurred
   through a clip (with *Undo*, and how many moments to check);
+- a transition change made in the app that makes blurred clips show frames their
+  blur never analysed: *"To check: Blur 1 of “interview.mp4” now cover(s) frames
+  never analysed, where the box stays put (red stretches, Shift+B)"*, with the
+  details of how to correct it; the next one about the same blurs replaces it
+  (each arrow key in a transition's length can bring one), while one about other
+  blurs shows beside it. Claude's transition changes show the
+  *"Claude: …"* card instead, and Claude's answer names those blurs;
 - errors that are not tied to a dialog (an unreadable imported file).
+
+The **Undo** of a notification undoes the step it announces only, in its project: it
+disappears once another step comes on top (Claude's change, say) or another project
+is open, so it never undoes something else.
 
 ## Keyboard shortcuts
 

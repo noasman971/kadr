@@ -139,8 +139,8 @@ pub enum TranscriptDestination {
 }
 
 /// Where the sound a transcription hears is on the timeline: every clip with
-/// sound on a track that is not muted, with its place and the part of its file
-/// it plays.
+/// sound on a track that is not muted, with its place, its file and the part
+/// of it it plays.
 ///
 /// A transcription works on a copy of the project taken when it starts, and its
 /// cues are timeline times. If clips with sound were moved, cut, added or
@@ -148,6 +148,10 @@ pub enum TranscriptDestination {
 /// other words. Take the layout of the copy, and compare it with the project's
 /// before adding the cues ([`Self::check_unchanged_in`]). Volumes, pictures,
 /// titles and subtitles do not count: changing them moves no word.
+///
+/// Each clip's file counts as well as its ids: undo gives back the ids it
+/// takes back, so another file put in the same place after an undo gets the
+/// same media and clip ids, and says other words.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct SoundLayout {
     /// The clips heard, by start time, then identifier.
@@ -160,6 +164,7 @@ struct HeardClip {
     clip_id: ClipId,
     timeline_start: Timestamp,
     media_asset_id: MediaAssetId,
+    file_path: PathBuf,
     source_start: Timestamp,
     source_end: Timestamp,
     speed: PlaybackSpeed,
@@ -170,8 +175,8 @@ struct HeardClip {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error(
     "the timeline changed while the speech was being transcribed (clips with sound were moved, \
-     cut, added or removed), so the cues would be at the wrong times; nothing was added, \
-     transcribe again"
+     cut, trimmed, added, removed or given another speed, or a track holding some was muted or \
+     unmuted), so the cues would be at the wrong times; nothing was added, transcribe again"
 )]
 pub struct TimelineChangedWhileTranscribing;
 
@@ -188,13 +193,14 @@ impl SoundLayout {
                 let ClipContent::Media(segment) = &clip.content else {
                     return None;
                 };
-                let has_sound = project
+                let asset = project
                     .media_asset(segment.media_asset_id)
-                    .is_some_and(|asset| asset.description.has_audio());
-                has_sound.then_some(HeardClip {
+                    .filter(|asset| asset.description.has_audio())?;
+                Some(HeardClip {
                     clip_id: clip.id,
                     timeline_start: clip.timeline_start,
                     media_asset_id: segment.media_asset_id,
+                    file_path: asset.description.file_path.clone(),
                     source_start: segment.source_start,
                     source_end: segment.source_end,
                     speed: segment.speed,

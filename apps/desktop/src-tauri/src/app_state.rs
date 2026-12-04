@@ -96,6 +96,18 @@ impl AppState {
         })
     }
 
+    /// Stops the background analyses of the open project (the blur's, the
+    /// stabilisation's and the automatic subtitles' transcription), which is
+    /// being closed or replaced, by the user or by Claude: their results could
+    /// not be added to it any more, and the next project's clip or track of the
+    /// same id is another one. A new kind of analysis running on the open
+    /// project is stopped here too.
+    pub fn stop_analyses_of_open_project(&self) {
+        self.tracking.cancel();
+        self.stabilization.cancel();
+        self.transcriptions.stop_all();
+    }
+
     /// Looks for videos of the open project that need a proxy (after opening a
     /// project or importing media, by the user or by Claude).
     pub fn notice_media_of_open_project(&self) {
@@ -131,4 +143,27 @@ impl AppState {
 /// Locks a mutex shared with blocking tasks, taking it over if a task panicked.
 pub fn lock_shared<Value>(mutex: &Mutex<Value>) -> MutexGuard<'_, Value> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn leaving_the_project_stops_its_transcription() {
+        let folder = tempfile::tempdir().unwrap();
+        let state = AppState::new(
+            folder.path().join("configuration"),
+            folder.path().join("projects"),
+            folder.path().join("proxies"),
+            Box::new(|_| {}),
+        )
+        .unwrap();
+        // The automatic-subtitles dialog transcribes the open project, then
+        // Claude opens another one (or the user closes it): the cues found
+        // could not be added to it, and its track of the same id is another.
+        let ticket = state.transcriptions.start_new();
+        state.stop_analyses_of_open_project();
+        assert!(!ticket.is_still_wanted(), "the transcription goes on");
+    }
 }

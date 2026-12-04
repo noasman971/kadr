@@ -34,6 +34,12 @@ pub trait EditableProject {
     /// Its `.kadr` file.
     fn file_path(&self) -> &Path;
 
+    /// A number naming this opening of the project, different for every project
+    /// the host opens or creates. Work started in the background (a blur
+    /// analysis) checks it before changing the project: renaming the file or
+    /// "save as" keeps it, closing the project or opening its file again does not.
+    fn opening_identity(&self) -> u64;
+
     /// The labels of the steps undo can revert, oldest first.
     fn undo_history_labels(&self) -> Vec<String>;
 
@@ -73,7 +79,8 @@ pub trait EditableProject {
     ///
     /// # Errors
     ///
-    /// When the file cannot be written.
+    /// When the file cannot be written, or (file mode) another program changed
+    /// it meanwhile.
     fn save(&mut self) -> Result<(), ToolError>;
 
     /// Saves under `file_path`, which becomes its file.
@@ -82,6 +89,19 @@ pub trait EditableProject {
     ///
     /// When the file cannot be written; the project keeps its old file then.
     fn save_as(&mut self, file_path: PathBuf) -> Result<(), ToolError>;
+
+    /// Refuses when the project is out of date: in file mode, another program
+    /// (the desktop app) changed its file since the host last read or wrote
+    /// it. The tools ask before reading the project, so that nothing is shown,
+    /// exported or saved from an old copy. A host that owns its project (the
+    /// desktop app) is never out of date.
+    ///
+    /// # Errors
+    ///
+    /// Says what changed and how to load the new version.
+    fn ensure_not_out_of_date(&self) -> Result<(), ToolError> {
+        Ok(())
+    }
 }
 
 /// What holds the open project: the tools ask it to open or create one.
@@ -123,6 +143,12 @@ impl FileProjectHost {
     pub fn file_path(&self) -> Option<&Path> {
         self.open.as_ref().map(ProjectFileSession::file_path)
     }
+
+    /// Closes the open project, if any (it is already saved): the tools then
+    /// ask for one to be opened.
+    pub fn close(&mut self) {
+        self.open = None;
+    }
 }
 
 impl ProjectHost for FileProjectHost {
@@ -160,6 +186,10 @@ impl EditableProject for ProjectFileSession {
 
     fn file_path(&self) -> &Path {
         ProjectFileSession::file_path(self)
+    }
+
+    fn opening_identity(&self) -> u64 {
+        ProjectFileSession::opening_identity(self)
     }
 
     fn undo_history_labels(&self) -> Vec<String> {
@@ -200,6 +230,10 @@ impl EditableProject for ProjectFileSession {
 
     fn save_as(&mut self, file_path: PathBuf) -> Result<(), ToolError> {
         ProjectFileSession::save_as(self, file_path)
+    }
+
+    fn ensure_not_out_of_date(&self) -> Result<(), ToolError> {
+        ProjectFileSession::ensure_not_out_of_date(self)
     }
 }
 

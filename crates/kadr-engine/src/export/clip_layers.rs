@@ -13,9 +13,10 @@ use kadr_core::clip::{Clip, ClipContent};
 use kadr_core::media_asset::PictureSize;
 use kadr_core::time::{TimeSpan, Timestamp};
 use kadr_core::timeline::Track;
-use kadr_core::transition::EdgePhase;
+use kadr_core::transition::{EdgePhase, fitted_edge_durations};
 use kadr_render::{
-    LayerMotion, TextReveal, TransitionRole, text_animation_frame, transition_motion,
+    LayerMotion, LayerPlacement, TextReveal, TransitionRole, text_animation_frame,
+    transition_motion,
 };
 
 /// One clip picture to draw for a track.
@@ -30,6 +31,15 @@ pub(crate) struct PlannedClipLayer<'project> {
     pub(crate) motion: LayerMotion,
     /// How much of a text clip is visible.
     pub(crate) text_reveal: TextReveal,
+}
+
+impl PlannedClipLayer<'_> {
+    /// Where the layer is drawn on the canvas: the clip's keyframes at
+    /// `time_in_clip`, moved by `motion`. The renderer draws it there, and
+    /// interfaces drawing on top of the clip (a blur's box) use the same.
+    pub(crate) fn placement(&self) -> LayerPlacement {
+        LayerPlacement::of_clip_at(self.clip, self.time_in_clip).moved_by(self.motion)
+    }
 }
 
 /// The pictures `track` shows at `timeline_time`, from bottom to top.
@@ -63,8 +73,9 @@ pub(crate) fn plan_track_layers(
 
 /// A clip's own picture at `timeline_time`, which may be outside the clip (for
 /// a clip shown under its neighbour's transition), with its own transition or
-/// text animation.
-fn plan_clip_layer(
+/// text animation. Inside the clip, that is the layer [`plan_track_layers`]
+/// draws for it.
+pub(crate) fn plan_clip_layer(
     clip: &Clip,
     timeline_time: Timestamp,
     canvas_size: PictureSize,
@@ -101,6 +112,37 @@ fn plan_clip_layer(
         motion,
         text_reveal,
     }
+}
+
+/// When `track` shows `clip`'s picture, as timeline times (start included, end
+/// excluded): the clip's own time, and around it the moments the transitions
+/// of the clips touching its edges show it underneath, past its cuts (its
+/// "handles"): before its start, the exit of the clip ending there; after its
+/// end, the entry of the clip starting there. The same rule as
+/// [`plan_track_layers`].
+pub(crate) fn timeline_range_showing(track: &Track, clip: &Clip) -> (Timestamp, Timestamp) {
+    let shown_before = clip_ending_at(track, clip.timeline_start)
+        .and_then(|previous_clip| drawn_transition_durations(previous_clip).1)
+        .unwrap_or(TimeSpan::ZERO);
+    let shown_after = clip_starting_at(track, clip.timeline_end())
+        .and_then(|next_clip| drawn_transition_durations(next_clip).0)
+        .unwrap_or(TimeSpan::ZERO);
+    (
+        clip.timeline_start
+            .checked_sub(shown_before)
+            .unwrap_or(Timestamp::ZERO),
+        clip.timeline_end() + shown_after,
+    )
+}
+
+/// How long `clip`'s entry and exit transitions last when drawn, shortened
+/// like [`Clip::transition_at`] shortens them.
+fn drawn_transition_durations(clip: &Clip) -> (Option<TimeSpan>, Option<TimeSpan>) {
+    fitted_edge_durations(
+        clip.entry_transition.map(|transition| transition.duration),
+        clip.exit_transition.map(|transition| transition.duration),
+        clip.timeline_duration(),
+    )
 }
 
 /// The clip of `track` containing `timeline_time`, if any.
@@ -248,6 +290,53 @@ mod tests {
         assert_eq!(layers[0].time_in_clip, TimeSpan::from_whole_seconds(2));
         assert!((layers[0].motion.offset_x_in_pixels + 960.0).abs() < 1e-3);
         assert!((layers[1].motion.offset_x_in_pixels - 960.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_clip_is_shown_while_the_transitions_touching_it_play() {
+        let (mut session, [first, second, third]) = three_clips();
+        set_transition(&mut session, first, ClipEdge::End, TransitionStyle::Fade);
+        // 3 s in and 1 s out on a 2-second clip: drawn 1.5 s and 0.5 s long.
+        for (edge, seconds) in [(ClipEdge::Start, 3), (ClipEdge::End, 1)] {
+            session
+                .execute(SetClipTransition::new(
+                    second,
+                    edge,
+                    Some(Transition {
+                        style: TransitionStyle::Fade,
+                        duration: TimeSpan::from_whole_seconds(seconds),
+                    }),
+                ))
+                .unwrap();
+        }
+        let track = &session.project().timeline().tracks()[0];
+        let range_of = |clip_id| {
+            let clip = track
+                .clips()
+                .iter()
+                .find(|clip| clip.id == clip_id)
+                .unwrap();
+            timeline_range_showing(track, clip)
+        };
+
+        // The first clip until the second's (shortened) entry is over; the
+        // second from the start of the first one's exit. Nothing touches the
+        // second's end nor the third clip.
+        assert_eq!(range_of(first), (milliseconds(0), milliseconds(3_500)));
+        assert_eq!(range_of(second), (milliseconds(1_500), milliseconds(4_000)));
+        assert_eq!(range_of(third), (milliseconds(6_000), milliseconds(8_000)));
+        for at_millisecond in (0..8_500).step_by(10) {
+            let planned = planned_clip_ids(&session, at_millisecond);
+            for clip_id in [first, second, third] {
+                let (start, end) = range_of(clip_id);
+                let time = milliseconds(at_millisecond);
+                assert_eq!(
+                    planned.contains(&clip_id),
+                    start <= time && time < end,
+                    "clip {clip_id} at {at_millisecond} ms"
+                );
+            }
+        }
     }
 
     #[test]

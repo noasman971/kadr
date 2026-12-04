@@ -149,6 +149,13 @@ export interface UnsureRangeView {
   /** Excluded. */
   endTicks: number;
   confidence: Exclude<Confidence, "confident">;
+  /**
+   * Which of its frames a blur never analysed (shown since by a transition or
+   * a longer clip), lost whatever the tracker said: none, part (the tracker's
+   * own unsure stretch with them beside it, listed as one) or all. Always
+   * "none" for a stabilisation's stretches.
+   */
+  framesNeverAnalysed: "none" | "part" | "all";
 }
 
 export interface TrackedBlurView {
@@ -363,6 +370,8 @@ export interface CueChanges {
 }
 
 export interface ProjectView {
+  /** Which opening of the project this is: kept by renaming, new for each project opened. */
+  openingIdentity: number;
   revision: number;
   name: string;
   filePath: string;
@@ -550,12 +559,15 @@ export interface Transcript {
   range: TickRange;
   /** Where the sound heard was on the timeline; sent back with the cues. */
   soundLayout: string;
+  /** The opening of the project transcribed; sent back with the cues. */
+  openingIdentity: number;
 }
 
 /**
  * The cues of a transcription to add (`speech_jobs.rs`): on a new subtitle
  * track (`trackId: null`), or replacing those of `trackId` over `range`.
- * Refused if the sound heard moved on the timeline since `soundLayout`.
+ * Refused if another project than `openingIdentity` is open, or if the sound
+ * heard moved on the timeline since `soundLayout`.
  */
 export interface TranscribedSubtitles {
   cues: TranscribedCue[];
@@ -563,6 +575,7 @@ export interface TranscribedSubtitles {
   range: TickRange;
   trackId: number | null;
   soundLayout: string;
+  openingIdentity: number;
 }
 
 /** What the silence dialog looks for (`silence_search.rs`). */
@@ -609,6 +622,12 @@ export interface TextSettings {
 
 export type TitleStyle = "title" | "subtitle" | "bigWord";
 
+/** One tracked blur of a clip, named in a notice. */
+export interface BlurOfClip {
+  clipId: number;
+  effectId: number;
+}
+
 export type EditNotice =
   | {
       type: "formatAdopted";
@@ -621,6 +640,14 @@ export type EditNotice =
       cutCount: number;
       /** Cuts where the clip before holds its last frame (its file ends). */
       heldFrameCutCount: number;
+    }
+  | {
+      /**
+       * A transition change made tracked blurs show frames they never analysed
+       * (`editing/transitions.rs`): their box stays put there, a red stretch to check.
+       */
+      type: "blurFramesNeverAnalysedShown";
+      blurs: BlurOfClip[];
     }
   | {
       type: "subtitlesImported";
@@ -662,16 +689,19 @@ export type ErrorCode =
   | "projectFileUnreadable"
   | "projectFileNotSaved"
   | "projectNameTaken"
+  | "projectChanged"
   | "mediaUnreadable"
   | "lutUnreadable"
   | "subtitlesUnreadable"
   | "subtitlesNotSaved"
   | "speechModelMissing"
   | "speechModelNotDownloaded"
+  | "speechModelBeingDownloaded"
   | "transcriptionFailed"
   | "timelineChangedWhileTranscribing"
   | "editRefused"
   | "nothingToUndo"
+  | "undoStepNotLast"
   | "nothingToRedo"
   | "previewFailed"
   | "superseded"
@@ -687,10 +717,12 @@ export type ErrorCode =
   | "trackingAlreadyRunning"
   | "trackingFailed"
   | "trackingProjectClosed"
+  | "trackingClipChanged"
   | "stabilizationClipUnsuitable"
   | "stabilizationAlreadyRunning"
   | "stabilizationFailed"
   | "stabilizationProjectClosed"
+  | "stabilizationClipChanged"
   | "claudeFolderUnusable"
   | "claudeSettingsNotSaved"
   | "kadrMcpMissing"

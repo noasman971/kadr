@@ -11,7 +11,7 @@
 use std::path::{Path, PathBuf};
 
 use image::{Rgba, RgbaImage};
-use kadr_core::commands::{AddEffect, CreatedObjectsExt};
+use kadr_core::commands::{AddEffect, ClipEdge, CreatedObjectsExt, SetClipTransition, SplitClip};
 use kadr_core::effect::{
     EffectKind, PixelRegion, RegionSampleOrigin, TrackedBlur, TrackingConfidence,
 };
@@ -21,6 +21,7 @@ use kadr_core::ids::ClipId;
 use kadr_core::media_asset::PictureSize;
 use kadr_core::project::{Project, ProjectSettings};
 use kadr_core::time::{FrameRate, TimeSpan, Timestamp};
+use kadr_core::transition::{Transition, TransitionStyle};
 use kadr_engine::quick_assembly::assemble_project_from_files;
 use kadr_engine::region_tracking::{DebugVideoRequest, export_tracking_debug_video};
 use kadr_engine::{
@@ -202,6 +203,60 @@ fn a_region_is_followed_forwards_and_backwards_from_the_selection() {
     assert_eq!(progress.first().unwrap().analysed_frame_count, 1);
     assert_eq!(progress.last().unwrap().analysed_frame_count, FRAME_COUNT);
     assert_eq!(progress.last().unwrap().fraction(), 1.0);
+}
+
+#[test]
+fn the_region_is_followed_where_a_transition_shows_the_clip_past_its_cut() {
+    let directory = tempfile::tempdir().unwrap();
+    let video = write_scene_video(directory.path(), "dissolve.mp4", 0..0);
+    let mut session = EditSession::new(project_with(&video)).unwrap();
+    let first_part = session.project().timeline().clip_ids()[0];
+    // Cut at frame 40, and dissolve into the second part for 10 frames: the
+    // first part goes on showing frames 40 to 49 underneath.
+    let second_part = session
+        .execute(SplitClip::new(
+            first_part,
+            FRAME_RATE.timestamp_of_frame(40),
+        ))
+        .unwrap()
+        .first_clip_id()
+        .unwrap();
+    session
+        .execute(SetClipTransition::new(
+            second_part,
+            ClipEdge::Start,
+            Some(Transition {
+                style: TransitionStyle::Fade,
+                duration: FRAME_RATE
+                    .timestamp_of_frame(10)
+                    .span_since(Timestamp::ZERO)
+                    .unwrap(),
+            }),
+        ))
+        .unwrap();
+    let request = RegionTrackingRequest::for_clip(
+        session.project(),
+        first_part,
+        FRAME_RATE.timestamp_of_frame(20),
+        pixels_of(true_region(20)),
+    )
+    .unwrap();
+    let report = track_region(
+        &FfmpegBackend::new().unwrap(),
+        &request,
+        &mut |_| {},
+        &TrackingCancellation::new(),
+    )
+    .unwrap();
+
+    let blur = report.tracked_blur_like(&TrackedBlur::with_default_style());
+    for frame_index in 40..50 {
+        let (region, _) = blur
+            .region_at(FRAME_RATE.timestamp_of_frame(frame_index))
+            .unwrap();
+        let error = center_error(&region, true_region(frame_index));
+        assert!(error < 3.0, "frame {frame_index}: {error} px away");
+    }
 }
 
 #[test]

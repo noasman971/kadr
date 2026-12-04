@@ -31,6 +31,7 @@ rewritten: if a decision changes, a new record supersedes the old one.
 | [0057](0057-automatic-subtitles-with-local-whisper.md) | Automatic subtitles: speech recognised on the computer with whisper.cpp, the model downloaded once after asking | Accepted |
 | [0058](0058-transitions-at-every-cut.md) | Transitions at every cut: one command, one transition per cut (the later clip's entry), the last frame held where the source ends | Accepted |
 | [0070](0070-pictures-are-upright-from-the-decoder-on.md) | Pictures are upright from the decoder on: a phone's rotation is applied by the media backend, old projects are corrected when opened | Accepted |
+| [0071](0071-the-app-proves-itself-to-kadr-mcp.md) | The app proves itself to `kadr-mcp` with a key only the user can read before any call goes to it | Accepted |
 
 ## Template
 

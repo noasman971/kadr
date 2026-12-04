@@ -8,6 +8,7 @@
 -->
 <script lang="ts">
   import type { ClipValueName, ClipView, MediaView, TransitionKind } from "../../api/types";
+  import { rangeOnClipBox, unsureRangeDescriptionKey, unsureRangesOfClip } from "../../blur/unsureMoments";
   import { t, translations } from "../../i18n/i18n.svelte";
   import type { MessageKey } from "../../i18n/messages.en";
   import { transitionMarksOf } from "../../transitions/transitions";
@@ -83,17 +84,20 @@
   const filmstripHeight = $derived(
     innerHeight - LABEL_HEIGHT_IN_PIXELS - (showsWaveform ? WAVEFORM_UNDER_PICTURE_HEIGHT_IN_PIXELS : 0),
   );
-  /** The stretches where a blur's tracker was unsure, in pixels from the clip's left edge. */
-  const unsureBands = $derived(
-    clip.trackedBlurs
-      .filter((blur) => blur.isEnabled)
-      .flatMap((blur) => blur.unsureRanges)
-      .map((range) => ({
-        range,
-        left: ticksToPixels(range.startTicks - clip.startTicks, pixelsPerSecond),
-        width: Math.max(3, ticksToPixels(range.endTicks - range.startTicks, pixelsPerSecond)),
-      })),
-  );
+  /**
+   * The stretches where a blur's tracker was unsure, in pixels from the clip's
+   * left edge. One in the clip's handles (under a neighbour's transition) is
+   * drawn at the clip's edge; a click still goes to the stretch itself.
+   */
+  const unsureBands = $derived.by(() => {
+    const clipWidth = ticksToPixels(clip.durationTicks, pixelsPerSecond);
+    return unsureRangesOfClip(clip).map(({ key, range }) => {
+      const onBox = rangeOnClipBox(clip, range);
+      const width = Math.min(clipWidth, Math.max(3, ticksToPixels(onBox.endTicks - onBox.startTicks, pixelsPerSecond)));
+      const left = ticksToPixels(onBox.startTicks - clip.startTicks, pixelsPerSecond);
+      return { key, range, width, left: Math.max(0, Math.min(left, clipWidth - width)) };
+    });
+  });
 
   /** A click on a band puts the playhead in its middle, to look at it and correct it. */
   function lookAtRange(event: PointerEvent, range: { startTicks: number; endTicks: number }): void {
@@ -166,6 +170,8 @@
     const target = event.currentTarget as HTMLElement;
     target.setPointerCapture(event.pointerId);
     const clipId = clip.id;
+    // The drag's project: Claude may open another before the pointer is released.
+    const openingIdentity = editor.shownOpeningIdentity();
     const startX = event.clientX;
     let hasMoved = false;
     const move = (moveEvent: PointerEvent) => {
@@ -186,7 +192,7 @@
       } else if (landing && !landing.isRefused && landing.toOffsetTicks !== fromOffsetTicks) {
         const toOffsetTicks = landing.toOffsetTicks;
         void editor
-          .edit({ type: "moveKeyframe", clipId, values: [], fromOffsetTicks, toOffsetTicks })
+          .edit({ type: "moveKeyframe", clipId, values: [], fromOffsetTicks, toOffsetTicks }, openingIdentity)
           .then(() => playback.seek(clip.startTicks + toOffsetTicks));
       }
     };
@@ -221,7 +227,7 @@
     void editor.edit({ type: "setEdgeTransition", clipId, edge: "start", changes: {} });
   }
 
-  const speedBadge = $derived(clip.speed !== 1 ? `${translations.formatNumber(clip.speed, 2)}Ã—` : null);
+  const speedBadge = $derived(clip.speed !== 1 ? `${translations.formatNumber(clip.speed, 2)}×` : null);
   const volumeBadge = $derived(
     clip.hasSound && clip.volume.keyframes.length === 0 && Math.abs(clip.volume.value - 1) > 0.005
       ? `${Math.round(clip.volume.value * 100)} %`
@@ -283,8 +289,8 @@
       />
     </div>
   {/if}
-  {#each unsureBands as band (band.range.startTicks)}
-    {@const description = t(band.range.confidence === "lost" ? "blur.rangeLost" : "blur.rangeUncertain", {
+  {#each unsureBands as band (band.key)}
+    {@const description = t(unsureRangeDescriptionKey(band.range), {
       start: formatTimecode(band.range.startTicks, editor.frameRate),
       end: formatTimecode(band.range.endTicks, editor.frameRate),
     })}

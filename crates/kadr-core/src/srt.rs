@@ -18,6 +18,9 @@
 //! - missing numbers, numbers out of order or with gaps (numbers are ignored);
 //! - blank lines inside a cue's text (the text goes on until the next number or
 //!   timing line);
+//! - arrows in a cue's text (`Paris --> Lyon`, `10:30 -> late`): after a cue, a
+//!   line that looks like a timing line but cannot be read is text, unless it
+//!   starts with a time (`00:00:01,000 -> …` is a timing line written wrong);
 //! - cues out of order (sorted), overlapping cues (the earlier one is shortened,
 //!   two cues starting together become one with both texts);
 //! - `<i>` and `<b>` are kept; `<u>`, `<font …>`, `<s>` and `{\an8}`-style
@@ -30,7 +33,8 @@
 //! encoding of older Western European files) when the bytes are not UTF-8.
 //!
 //! [`write_srt`] writes cues back: numbered from 1, `HH:MM:SS,mmm`, Windows line
-//! endings, UTF-8.
+//! endings, UTF-8. [`parse_srt`] reads back every file it writes, with the same
+//! words.
 
 use crate::subtitle::{TimedSubtitleCue, normalized_cue_text};
 use crate::time::{TICKS_PER_SECOND, Timestamp};
@@ -62,6 +66,10 @@ pub enum SrtError {
     NoCue,
 }
 
+/// Minutes per hour.
+const MINUTES_PER_HOUR: u64 = 60;
+/// Seconds per minute.
+const SECONDS_PER_MINUTE: u64 = 60;
 /// Milliseconds per second.
 const MILLISECONDS_PER_SECOND: u64 = 1_000;
 /// Ticks per millisecond (every millisecond is a whole number of ticks).
@@ -176,9 +184,16 @@ pub fn parse_srt(text: &str) -> Result<ParsedSubtitleFile, SrtError> {
             continue;
         }
         if looks_like_timing_line(line) {
-            cues_read.push(cue_starting_at(line, line_number)?);
-            index += 1;
-            continue;
+            match cue_starting_at(line, line_number) {
+                Ok(cue) => {
+                    cues_read.push(cue);
+                    index += 1;
+                    continue;
+                }
+                // "Paris --> Lyon" in a subtitle's words: read below as text.
+                Err(_) if !cues_read.is_empty() && is_text_despite_its_arrow(line) => {}
+                Err(error) => return Err(error),
+            }
         }
         let next_line = lines.get(index + 1).map(|next| next.trim());
         if is_cue_number(line)
@@ -332,6 +347,46 @@ fn looks_like_timing_line(line: &str) -> bool {
     }
 }
 
+/// Whether a line that looks like a timing line but cannot be read is, after
+/// a subtitle, that subtitle's words: it does not start with a time, as in
+/// `Paris --> Lyon` or `10:30 -> late`. One that does (`00:00:01,000 -> …`) is a
+/// timing line written wrong, and reported.
+fn is_text_despite_its_arrow(line: &str) -> bool {
+    !begins_with_a_written_time(line)
+}
+
+/// Whether `line` starts with a time as timing lines write them: hours,
+/// minutes and seconds (`00:01:02`), or minutes and seconds with milliseconds
+/// (`01:02,500`). A clock time such as `10:30` is not one.
+fn begins_with_a_written_time(line: &str) -> bool {
+    let written_time = line
+        .split(|character: char| !(character.is_ascii_digit() || ":,.".contains(character)))
+        .next()
+        .unwrap_or("");
+    let (clock_text, fraction_text) = match written_time.split_once([',', '.']) {
+        Some((clock_text, fraction_text)) => (clock_text, Some(fraction_text)),
+        None => (written_time, None),
+    };
+    let fields: Vec<&str> = clock_text.split(':').collect();
+    let are_numbers = fields.iter().all(|field| {
+        !field.is_empty() && field.chars().all(|character| character.is_ascii_digit())
+    });
+    let has_milliseconds = fraction_text.is_some_and(|digits| {
+        digits
+            .chars()
+            .next()
+            .is_some_and(|character| character.is_ascii_digit())
+    });
+    are_numbers && (fields.len() == 3 || (fields.len() == 2 && has_milliseconds))
+}
+
+/// Whether reading takes `line`, in a subtitle's words, for a timing line (and
+/// starts a new subtitle there, or reports it written wrong).
+fn is_taken_for_a_timing_line(line: &str) -> bool {
+    looks_like_timing_line(line)
+        && (cue_starting_at(line, 0).is_ok() || !is_text_despite_its_arrow(line))
+}
+
 /// A new cue from its timing line.
 fn cue_starting_at(line: &str, line_number: usize) -> Result<CueBeingRead, SrtError> {
     let at_line = |problem: String| SrtError::AtLine {
@@ -416,10 +471,16 @@ fn parse_time(text: &str) -> Result<Timestamp, String> {
             return Err("the milliseconds must be one to three digits after the comma".to_string());
         }
     };
-    let total_milliseconds =
-        ((hours * 60 + minutes) * 60 + seconds) * MILLISECONDS_PER_SECOND + milliseconds;
-    total_milliseconds
-        .checked_mul(TICKS_PER_MILLISECOND)
+    // Hours have no upper limit in the file: every step is checked, or a huge
+    // number of hours would wrap around (or panic in a debug build).
+    hours
+        .checked_mul(MINUTES_PER_HOUR)
+        .and_then(|total_minutes| total_minutes.checked_add(minutes))
+        .and_then(|total_minutes| total_minutes.checked_mul(SECONDS_PER_MINUTE))
+        .and_then(|total_seconds| total_seconds.checked_add(seconds))
+        .and_then(|total_seconds| total_seconds.checked_mul(MILLISECONDS_PER_SECOND))
+        .and_then(|total_milliseconds| total_milliseconds.checked_add(milliseconds))
+        .and_then(|total_milliseconds| total_milliseconds.checked_mul(TICKS_PER_MILLISECOND))
         .map(Timestamp::from_ticks)
         .ok_or_else(|| "this time is too large".to_string())
 }
@@ -466,8 +527,16 @@ fn unsupported_code_length_at_start_of(text: &str) -> Option<usize> {
 
 // ----- Writing -----
 
+/// Put in front of a text line that reading would otherwise take for a timing
+/// line: an empty tag pair, which players show as nothing and reading removes.
+const TEXT_LINE_MARKER: &str = "<b></b>";
+
 /// Writes cues as an `.srt` file: numbered from 1, Windows line endings, times
 /// rounded to the millisecond (a cue never lasts less than one).
+///
+/// [`parse_srt`] reads back every file written here, with the same words: a
+/// text line that it would take for a timing line (`00:00:05,000 --> …`), or for
+/// the number just before one, starts with an empty `<b></b>`.
 pub fn write_srt(cues: &[TimedSubtitleCue]) -> String {
     let mut written = String::new();
     for (index, cue) in cues.iter().enumerate() {
@@ -479,8 +548,8 @@ pub fn write_srt(cues: &[TimedSubtitleCue]) -> String {
             written_milliseconds(start_milliseconds),
             written_milliseconds(end_milliseconds)
         ));
-        for line in cue.text.lines() {
-            written.push_str(line);
+        for line in text_lines_to_write(&cue.text) {
+            written.push_str(&line);
             written.push_str("\r\n");
         }
         written.push_str("\r\n");
@@ -488,8 +557,36 @@ pub fn write_srt(cues: &[TimedSubtitleCue]) -> String {
     written
 }
 
+/// The lines of a cue's words as [`write_srt`] writes them: split wherever
+/// reading splits lines (a lone `\r` too), with [`TEXT_LINE_MARKER`] in front
+/// of each line reading would not take for text.
+fn text_lines_to_write(text: &str) -> Vec<String> {
+    let mut lines: Vec<String> = text
+        .lines()
+        .flat_map(|line| line.split('\r'))
+        .map(|line| {
+            if is_taken_for_a_timing_line(line.trim()) {
+                format!("{TEXT_LINE_MARKER}{line}")
+            } else {
+                line.to_string()
+            }
+        })
+        .collect();
+    // A number followed by anything with an arrow reads as a subtitle's number.
+    for index in 1..lines.len() {
+        if is_cue_number(lines[index - 1].trim()) && looks_like_timing_line(lines[index].trim()) {
+            lines[index - 1].insert_str(0, TEXT_LINE_MARKER);
+        }
+    }
+    lines
+}
+
+/// `time` to the nearest millisecond (halves round up), without overflowing
+/// for the largest times.
 fn rounded_milliseconds(time: Timestamp) -> u64 {
-    (time.ticks() + TICKS_PER_MILLISECOND / 2) / TICKS_PER_MILLISECOND
+    let whole_milliseconds = time.ticks() / TICKS_PER_MILLISECOND;
+    let rounds_up = time.ticks() % TICKS_PER_MILLISECOND >= TICKS_PER_MILLISECOND / 2;
+    whole_milliseconds + u64::from(rounds_up)
 }
 
 /// `HH:MM:SS,mmm`.
@@ -637,6 +734,105 @@ mod tests {
             "line 2: this subtitle ends (00:00:02,000) before it starts (00:00:05,000)"
         );
         assert_eq!(parse_srt("\n \n").unwrap_err(), SrtError::NoCue);
+    }
+
+    #[test]
+    fn arrows_in_a_subtitle_are_its_words() {
+        let parsed = parse_srt(
+            "1\n00:00:01,000 --> 00:00:02,000\nParis --> Lyon\n\n2\n00:00:03,000 --> 00:00:04,000\nLeaving at\n10:30 -> late\n\n3\n00:00:05,000 --> 00:00:06,000\n-->\n",
+        )
+        .unwrap();
+        assert_eq!(
+            parsed.cues,
+            vec![
+                cue(1_000, 2_000, "Paris --> Lyon"),
+                cue(3_000, 4_000, "Leaving at\n10:30 -> late"),
+                cue(5_000, 6_000, "-->"),
+            ]
+        );
+        assert!(parsed.warnings.is_empty(), "{:?}", parsed.warnings);
+        // A line starting with a time is a timing line written wrong, even after
+        // a subtitle; before any subtitle, an arrow line must be a timing line.
+        let error = |text: &str| parse_srt(text).unwrap_err().to_string();
+        assert!(
+            error("1\n00:00:01,000 --> 00:00:02,000\nA\n\n00:00:03,000 --> 00:00:0x,000\nB\n")
+                .starts_with("line 5: the end time cannot be read")
+        );
+        assert!(
+            error("1\n00:00:01,000 --> 00:00:02,000\nA\n00:01:02 -> soon\n")
+                .starts_with("line 4: this timing line cannot be read")
+        );
+        assert!(error("Paris --> Lyon\n").starts_with("line 1: the start time cannot be read"));
+    }
+
+    #[test]
+    fn kadr_reads_back_every_text_it_writes() {
+        let texts = [
+            "Paris --> Lyon",
+            "10:30 -> late",
+            "-->",
+            "00:00:05,000 --> 00:00:06,000",
+            "Before\n00:00:07,000 --> 00:00:01,000\nafter",
+            "00:01:02 -> soon",
+            "12:00:00,000 → noon",
+            "2\nParis --> Lyon",
+            "First\n\n3\n00:00:01,000 -> 00:00:02,000",
+            "<i>00:00:07,000 --> 00:00:08,000</i>",
+            "<b>Bold\n00:00:09,000 --> 00:00:10,000</b>",
+            "42",
+        ];
+        let cues: Vec<TimedSubtitleCue> = (0_u64..)
+            .zip(texts)
+            .map(|(index, text)| cue(index * 2_000, index * 2_000 + 1_000, text))
+            .collect();
+        for cue in &cues {
+            assert_eq!(normalized_cue_text(&cue.text), cue.text, "a stored text");
+        }
+        let written = write_srt(&cues);
+        let parsed = parse_srt(&written).unwrap();
+        assert_eq!(parsed.cues, cues, "{written}");
+        assert!(parsed.warnings.is_empty(), "{:?}", parsed.warnings);
+        // Words that cannot be mistaken for a timing line are written as they are.
+        assert!(written.contains("\r\nParis --> Lyon\r\n"), "{written}");
+        assert!(written.contains("\r\n10:30 -> late\r\n"), "{written}");
+        assert!(written.contains("\r\n<b></b>00:00:05,000 --> 00:00:06,000\r\n"));
+    }
+
+    #[test]
+    fn a_lone_carriage_return_in_a_subtitle_is_a_line_break_when_written() {
+        let cues = vec![cue(1_000, 2_000, "Up\r00:00:05,000 --> 00:00:06,000")];
+        let parsed = parse_srt(&write_srt(&cues)).unwrap();
+        assert_eq!(
+            parsed.cues,
+            vec![cue(1_000, 2_000, "Up\n00:00:05,000 --> 00:00:06,000")]
+        );
+    }
+
+    #[test]
+    fn times_too_large_are_refused_without_overflowing() {
+        // 307445734561825861 hours overflow as soon as they become minutes: this
+        // panicked in debug builds and read as 00:44:00 in release builds.
+        let error =
+            parse_srt("1\n307445734561825861:00:00,000 --> 307445734561825861:00:01,000\nA\n")
+                .unwrap_err()
+                .to_string();
+        assert_eq!(
+            error,
+            "line 2: the start time cannot be read: this time is too large"
+        );
+        assert!(
+            parse_srt("1\n7262040:12:55,666 --> 7262040:12:55,667\nA\n")
+                .unwrap_err()
+                .to_string()
+                .ends_with("this time is too large")
+        );
+        // The largest time that fits is read, and written back in an error.
+        assert_eq!(
+            parse_srt("1\n7262040:12:55,665 --> 00:00:01,000\nA\n")
+                .unwrap_err()
+                .to_string(),
+            "line 2: this subtitle ends (00:00:01,000) before it starts (7262040:12:55,665)"
+        );
     }
 
     #[test]

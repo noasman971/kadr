@@ -7,7 +7,7 @@ import { listen } from "@tauri-apps/api/event";
 import type { ClaudeChange } from "../api/types";
 import { quoted, t } from "../i18n/i18n.svelte";
 import { editor } from "./editor.svelte";
-import { toasts } from "./toasts.svelte";
+import { type ToastAction, toasts } from "./toasts.svelte";
 
 /** The event the back end sends (`claude_link.rs`). */
 const CLAUDE_CHANGED_EVENT = "claude-changed-project";
@@ -39,12 +39,11 @@ class ClaudeActivity {
     }
     editor.acceptView(change.view);
     this.highlight(change.changedClipIds);
-    const isUndoable = change.stepLabel !== null && change.view.undoLabel?.startsWith("Claude: ");
     toasts.show({
       tone: "info",
       group: CLAUDE_TOAST_GROUP,
       message: change.stepLabel ? t("claude.changedStep", { step: change.stepLabel }) : t("claude.changed"),
-      action: isUndoable ? { label: t("toast.undo"), run: () => void editor.undo() } : undefined,
+      action: undoActionFor(change),
     });
   }
 
@@ -55,6 +54,15 @@ class ClaudeActivity {
       this.highlightedClipIds = [];
     }, HIGHLIGHT_DURATION_IN_MILLISECONDS);
   }
+}
+
+/**
+ * The notice's Undo: it undoes Claude's step only, and hides once another step
+ * (the user's, say) is on top of it.
+ */
+export function undoActionFor(change: ClaudeChange): ToastAction | undefined {
+  const isUndoable = change.stepLabel !== null && change.view.undoLabel?.startsWith("Claude: ");
+  return isUndoable ? editor.undoActionFor(change.view) : undefined;
 }
 
 export const claudeActivity = new ClaudeActivity();

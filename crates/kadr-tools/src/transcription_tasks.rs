@@ -9,8 +9,10 @@
 //! The task works on its own copy of the project, taken when it starts. As with
 //! tracking analyses (`blur_tasks.rs`), its cues are **added to the project by
 //! the toolbox**, at the start of the next tool call or when its host asks;
-//! only if the sound heard is still where it was ([`SoundLayout`]), since the
-//! cues are timeline times.
+//! only to the same opening of the project, recorded when the task starts
+//! (a renamed project, or one saved under another name, keeps the cues; a
+//! project closed or opened again does not), and only if the sound heard is
+//! still where it was ([`SoundLayout`]), since the cues are timeline times.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -95,7 +97,11 @@ pub(crate) struct FinishedTranscription {
     pub(crate) task_number: u64,
     /// For example `"speech-1"`.
     pub(crate) task_id: String,
-    /// The project file the transcription belongs to.
+    /// The opening of the project transcribed
+    /// ([`crate::EditableProject::opening_identity`]): the cues are only added
+    /// to that one.
+    pub(crate) project_opening: u64,
+    /// The project's file when the transcription started, to name it.
     pub(crate) project_file: PathBuf,
     /// Where the cues go.
     pub(crate) destination: TranscriptDestination,
@@ -112,6 +118,8 @@ pub(crate) struct FinishedTranscription {
 pub(crate) struct TranscriptionTaskRequest {
     /// The project as it is now.
     pub(crate) project: Project,
+    /// Its opening ([`crate::EditableProject::opening_identity`]).
+    pub(crate) project_opening: u64,
     /// Its file.
     pub(crate) project_file: PathBuf,
     /// Where models are kept.
@@ -126,6 +134,7 @@ pub(crate) struct TranscriptionTaskRequest {
 
 #[derive(Debug)]
 struct TranscriptionTask {
+    project_opening: u64,
     project_file: PathBuf,
     model: SpeechModel,
     destination: TranscriptDestination,
@@ -146,6 +155,31 @@ impl TranscriptionTask {
     fn set_state(&self, new_state: TranscriptionTaskState) {
         *self.state.lock().unwrap_or_else(PoisonError::into_inner) = new_state;
     }
+
+    /// Stops the task if its cues were not added yet (still running, or
+    /// finished and waiting), and returns whether it did. The thread keeps a
+    /// cancellation as its outcome.
+    fn stop_if_unfinished(&self) -> bool {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let is_unfinished = matches!(
+            *state,
+            TranscriptionTaskState::Running { .. } | TranscriptionTaskState::Transcribed { .. }
+        );
+        if is_unfinished {
+            self.stop_requested.store(true, Ordering::SeqCst);
+            *state = TranscriptionTaskState::Cancelled;
+        }
+        is_unfinished
+    }
+}
+
+/// A transcription stopped before its cues were added to the project.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct StoppedTranscription {
+    /// For example `"speech-1"`.
+    pub(crate) task_id: String,
+    /// The project file it transcribed.
+    pub(crate) project_file: PathBuf,
 }
 
 /// The transcriptions started since the toolbox was created, by number.
@@ -162,17 +196,30 @@ impl TranscriptionTasks {
     /// # Errors
     ///
     /// Fails when another transcription is still running (they would compete for
-    /// the processor), or the thread cannot be started.
+    /// the processor), or the thread cannot be started. One running on another
+    /// opening of a project can never be added: the refusal says to cancel it
+    /// rather than wait for it.
     pub(crate) fn start(
         &mut self,
         request: TranscriptionTaskRequest,
         backend: Arc<dyn MediaBackend>,
     ) -> Result<String, ToolError> {
-        if let Some(running) = self.unfinished_task() {
-            return Err(ToolError::new(format!(
-                "{running} is still transcribing: wait for it (get_transcription_status) or \
-                 cancel it (cancel_transcription) first"
-            )));
+        if let Some((running, task)) = self.unfinished_task() {
+            return Err(ToolError::new(
+                if task.project_opening == request.project_opening {
+                    format!(
+                        "{running} is still transcribing: wait for it (get_transcription_status) \
+                         or cancel it (cancel_transcription) first"
+                    )
+                } else {
+                    format!(
+                        "{running} is still transcribing \"{}\", which was closed or opened again \
+                         since, so its cues will never be added: cancel it (cancel_transcription), \
+                         then call transcribe_speech again",
+                        task.project_file.display()
+                    )
+                },
+            ));
         }
         let state = Arc::new(Mutex::new(TranscriptionTaskState::Running {
             stage: TranscriptionTaskStage::Transcribing(TranscriptionStage::LoadingModel),
@@ -181,6 +228,7 @@ impl TranscriptionTasks {
         let stop_requested = Arc::new(AtomicBool::new(false));
         let started_at = Instant::now();
         let task = TranscriptionTask {
+            project_opening: request.project_opening,
             project_file: request.project_file.clone(),
             model: request.model,
             destination: request.destination.clone(),
@@ -233,6 +281,20 @@ impl TranscriptionTasks {
         Ok(self.status_of(task_number))
     }
 
+    /// Stops every transcription whose cues were not added to the project yet
+    /// (still running, or finished and waiting): none of them is added any
+    /// more. Returns them, oldest first.
+    pub(crate) fn stop_unfinished(&self) -> Vec<StoppedTranscription> {
+        self.tasks
+            .iter()
+            .filter(|(_, task)| task.stop_if_unfinished())
+            .map(|(task_number, task)| StoppedTranscription {
+                task_id: task_identifier(*task_number),
+                project_file: task.project_file.clone(),
+            })
+            .collect()
+    }
+
     /// The finished transcriptions not yet added to the project, oldest first.
     /// Each must then get its outcome with [`Self::record_outcome`].
     pub(crate) fn finished_transcriptions(&self) -> Vec<FinishedTranscription> {
@@ -245,6 +307,7 @@ impl TranscriptionTasks {
                 } => Some(FinishedTranscription {
                     task_number: *task_number,
                     task_id: task_identifier(*task_number),
+                    project_opening: task.project_opening,
                     project_file: task.project_file.clone(),
                     destination: task.destination.clone(),
                     sound_layout: Arc::clone(&task.sound_layout),
@@ -286,17 +349,18 @@ impl TranscriptionTasks {
         }
     }
 
-    fn unfinished_task(&self) -> Option<String> {
-        self.all_statuses()
-            .into_iter()
-            .find(|status| {
+    /// The first task whose cues were not added yet, with its identifier.
+    fn unfinished_task(&self) -> Option<(String, &TranscriptionTask)> {
+        self.tasks
+            .iter()
+            .find(|(_, task)| {
                 matches!(
-                    status.state,
+                    task.state(),
                     TranscriptionTaskState::Running { .. }
                         | TranscriptionTaskState::Transcribed { .. }
                 )
             })
-            .map(|status| status.task_id)
+            .map(|(task_number, task)| (task_identifier(*task_number), task))
     }
 
     fn require_task_number(&self, task_id: &str) -> Result<u64, ToolError> {
@@ -326,15 +390,17 @@ impl TranscriptionTasks {
 #[cfg(test)]
 impl TranscriptionTasks {
     /// A transcription that has just finished, as if it had run on a copy of
-    /// `project_file` whose sound was laid out as `sound_layout`. Returns its
-    /// identifier.
+    /// opening `project_opening` of `project_file`, whose sound was laid out as
+    /// `sound_layout`. Returns its identifier.
     pub(crate) fn add_transcribed_for_tests(
         &mut self,
+        project_opening: u64,
         project_file: PathBuf,
         sound_layout: SoundLayout,
         transcript: Transcript,
     ) -> String {
         let task = TranscriptionTask {
+            project_opening,
             project_file,
             model: SpeechModel::Fast,
             destination: TranscriptDestination::NewTrack {
@@ -352,6 +418,37 @@ impl TranscriptionTasks {
         self.last_task_number += 1;
         self.tasks.insert(self.last_task_number, task);
         task_identifier(self.last_task_number)
+    }
+
+    /// A transcription of opening `project_opening` of `project_file` still
+    /// recognising speech, as if a thread ran it. Returns its identifier, and
+    /// the flag its thread would read to know it must stop.
+    pub(crate) fn add_running_for_tests(
+        &mut self,
+        project_opening: u64,
+        project_file: PathBuf,
+        sound_layout: SoundLayout,
+    ) -> (String, Arc<AtomicBool>) {
+        let stop_requested = Arc::new(AtomicBool::new(false));
+        let task = TranscriptionTask {
+            project_opening,
+            project_file,
+            model: SpeechModel::Fast,
+            destination: TranscriptDestination::NewTrack {
+                track_name: None,
+                style: None,
+            },
+            sound_layout: Arc::new(sound_layout),
+            started_at: Instant::now(),
+            state: Arc::new(Mutex::new(TranscriptionTaskState::Running {
+                stage: TranscriptionTaskStage::Transcribing(TranscriptionStage::RecognisingSpeech),
+                fraction: 0.5,
+            })),
+            stop_requested: Arc::clone(&stop_requested),
+        };
+        self.last_task_number += 1;
+        self.tasks.insert(self.last_task_number, task);
+        (task_identifier(self.last_task_number), stop_requested)
     }
 }
 
@@ -402,6 +499,9 @@ fn run_transcription(
     record: &dyn Fn(TranscriptionTaskState),
     keep_going: &dyn Fn() -> bool,
 ) -> Result<Option<Transcript>, String> {
+    // What stopped downloads kept of a model in place, or of one not asked
+    // for in a month, is deleted.
+    request.model_store.remove_leftover_downloads();
     let model_path = match request.model_store.downloaded_path(request.model) {
         Some(path) => path,
         None => {

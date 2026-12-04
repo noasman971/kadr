@@ -86,19 +86,7 @@
 
   /** Delete: removes the selected clips, leaving the gaps; the notice offers Undo. */
   async function deleteSelection(): Promise<void> {
-    const clipIds = editor.selectedClipIds;
-    if (clipIds.length === 0) {
-      return;
-    }
-    await editor.edit({ type: "removeClips", clipIds });
-    const remainingClipIds = new Set(editor.view?.tracks.flatMap((track) => track.clips.map((clip) => clip.id)));
-    if (clipIds.every((clipId) => !remainingClipIds.has(clipId))) {
-      toasts.show({
-        tone: "info",
-        message: t("toast.clipsDeleted", { count: clipIds.length }),
-        action: { label: t("toast.undo"), run: () => void editor.undo() },
-      });
-    }
+    await editor.deleteClips(editor.selectedClipIds);
   }
 
   /** Shift+B: the playhead goes to the next moment a blur's tracker was unsure about. */

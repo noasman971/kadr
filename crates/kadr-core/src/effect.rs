@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use crate::color::Color;
 use crate::ids::EffectId;
 use crate::media_asset::PictureSize;
-use crate::time::{TimeSpan, Timestamp};
+use crate::time::{FrameRate, TimeSpan, Timestamp};
 
 /// An effect attached to a clip.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -161,8 +161,9 @@ impl TrackedBlur {
 
     /// Where the region is at `source_time`, interpolated between the two
     /// nearest samples, with the confidence of the less sure of the two.
-    /// Before the first sample or after the last one, the nearest sample is kept
-    /// (better to hide too much than to reveal a face). `None` without samples.
+    /// Before the first sample or after the last one, the nearest sample is kept,
+    /// with its confidence: those frames were never analysed, and what a frame
+    /// shows there is [`TrackedBlur::region_shown_at`]. `None` without samples.
     pub fn region_at(&self, source_time: Timestamp) -> Option<(PixelRegion, TrackingConfidence)> {
         let samples = &self.region_samples;
         let index_of_next = samples.partition_point(|sample| sample.source_time <= source_time);
@@ -185,10 +186,53 @@ impl TrackedBlur {
         ))
     }
 
-    /// The area to hide at `source_time`: the tracked region grown by the margin,
-    /// and by half as much again when the tracker was not confident.
-    pub fn hidden_area_at(&self, source_time: Timestamp) -> Option<PixelRegion> {
-        let (region, confidence) = self.region_at(source_time)?;
+    /// The region on the frame of a video at `frame_rate` that shows
+    /// `source_time`, and how sure the blur is there: what the preview draws
+    /// and the render hides. On the frames the samples span, as
+    /// [`TrackedBlur::region_at`] gives it. A frame before the first sample's
+    /// or after the last sample's was never analysed: the clip shows it since
+    /// the blur was made (a transition set or made longer beside it, the clip
+    /// made longer). The nearest sample's region is held there (better to hide
+    /// too much than to reveal a face), and it is **lost**, whatever that
+    /// sample says, since the face may have moved. A time inside the last
+    /// sample's own frame is that frame, which was analysed. Without a frame
+    /// rate (a file that gave none), only times before the first sample are
+    /// known to be on other frames. `None` without samples.
+    pub fn region_shown_at(
+        &self,
+        source_time: Timestamp,
+        frame_rate: Option<FrameRate>,
+    ) -> Option<(PixelRegion, TrackingConfidence)> {
+        let (first, last) = (self.region_samples.first()?, self.region_samples.last()?);
+        let (is_before_first, is_after_last) = match frame_rate {
+            Some(frame_rate) => {
+                let frame_index = frame_rate.frame_index_at(source_time);
+                (
+                    frame_index < frame_rate.frame_index_at(first.source_time),
+                    frame_index > frame_rate.frame_index_at(last.source_time),
+                )
+            }
+            None => (source_time < first.source_time, false),
+        };
+        if is_before_first {
+            Some((first.region, TrackingConfidence::Lost))
+        } else if is_after_last {
+            Some((last.region, TrackingConfidence::Lost))
+        } else {
+            self.region_at(source_time)
+        }
+    }
+
+    /// The area to hide on the frame of a video at `frame_rate` that shows
+    /// `source_time`: the region [`TrackedBlur::region_shown_at`] gives, grown
+    /// by the margin, and by half as much again where the blur is not
+    /// confident (frames it never analysed included).
+    pub fn hidden_area_at(
+        &self,
+        source_time: Timestamp,
+        frame_rate: Option<FrameRate>,
+    ) -> Option<PixelRegion> {
+        let (region, confidence) = self.region_shown_at(source_time, frame_rate)?;
         let margin_in_percent = match confidence {
             TrackingConfidence::Confident => self.margin_in_percent,
             TrackingConfidence::Uncertain | TrackingConfidence::Lost => {
@@ -566,7 +610,6 @@ pub(crate) mod test_samples {
     //! Ready-made stabilisations for the tests of every module.
 
     use super::*;
-    use crate::time::FrameRate;
 
     /// A stabilisation of a 1080p, 30 fps file whose path has one sample per
     /// frame from `first_frame` to `last_frame` (included), drifting right by a
@@ -598,7 +641,6 @@ pub(crate) mod test_samples {
 mod tests {
     use super::test_samples::stabilization_of_frames;
     use super::*;
-    use crate::time::FrameRate;
 
     fn region(left: f32, top: f32, width: f32, height: f32) -> PixelRegion {
         PixelRegion {
@@ -719,12 +761,83 @@ mod tests {
         let unsure = blur_with_samples(vec![sample(0, tracked, TrackingConfidence::Lost)]);
         // Default margin 20 %: 120 px wide; unsure: 30 %, 130 px wide. Same centre.
         assert_regions_close(
-            confident.hidden_area_at(Timestamp::ZERO).unwrap(),
+            confident
+                .hidden_area_at(Timestamp::ZERO, Some(FrameRate::FPS_30))
+                .unwrap(),
             region(90.0, 90.0, 120.0, 120.0),
         );
         assert_regions_close(
-            unsure.hidden_area_at(Timestamp::ZERO).unwrap(),
+            unsure
+                .hidden_area_at(Timestamp::ZERO, Some(FrameRate::FPS_30))
+                .unwrap(),
             region(85.0, 85.0, 130.0, 130.0),
+        );
+    }
+
+    #[test]
+    fn frames_past_the_samples_were_never_analysed_and_are_shown_lost() {
+        let frame_rate = FrameRate::FPS_30;
+        let frame_start = |frame_index| frame_rate.timestamp_of_frame(frame_index);
+        let tracked = region(100.0, 100.0, 100.0, 100.0);
+        // Analysed, confidently, on frames 60 to 119 (2 s to 4 s).
+        let blur = blur_with_samples(
+            [60, 90, 119]
+                .into_iter()
+                .map(|frame_index| RegionSample {
+                    source_time: frame_start(frame_index),
+                    region: tracked,
+                    confidence: TrackingConfidence::Confident,
+                    origin: RegionSampleOrigin::Tracker,
+                })
+                .collect(),
+        );
+        let shown_at = |time| blur.region_shown_at(time, Some(frame_rate)).unwrap().1;
+        // Frames a transition set later shows, before and after: never analysed.
+        assert_eq!(shown_at(frame_start(59)), TrackingConfidence::Lost);
+        assert_eq!(shown_at(frame_start(120)), TrackingConfidence::Lost);
+        assert_eq!(shown_at(frame_start(134)), TrackingConfidence::Lost);
+        // The analysed frames, the last one to its end (a faster timeline shows
+        // it at times past its start), keep the tracker's answer.
+        assert_eq!(shown_at(frame_start(60)), TrackingConfidence::Confident);
+        assert_eq!(shown_at(frame_start(119)), TrackingConfidence::Confident);
+        let end_of_the_last_frame = frame_start(120)
+            .checked_sub(TimeSpan::from_ticks(1))
+            .unwrap();
+        assert_eq!(
+            shown_at(end_of_the_last_frame),
+            TrackingConfidence::Confident
+        );
+        // The region is held, and hidden with the wider margin.
+        assert_eq!(
+            blur.region_shown_at(frame_start(130), Some(frame_rate))
+                .unwrap()
+                .0,
+            tracked
+        );
+        assert_regions_close(
+            blur.hidden_area_at(frame_start(130), Some(frame_rate))
+                .unwrap(),
+            region(85.0, 85.0, 130.0, 130.0),
+        );
+        assert_regions_close(
+            blur.hidden_area_at(frame_start(118), Some(frame_rate))
+                .unwrap(),
+            region(90.0, 90.0, 120.0, 120.0),
+        );
+        // Without a frame rate, only the frames before the first sample are
+        // known to be outside it.
+        assert_eq!(
+            blur.region_shown_at(frame_start(59), None).unwrap().1,
+            TrackingConfidence::Lost
+        );
+        assert_eq!(
+            blur.region_shown_at(end_of_the_last_frame, None).unwrap().1,
+            TrackingConfidence::Confident
+        );
+        assert!(
+            blur_with_samples(Vec::new())
+                .region_shown_at(Timestamp::ZERO, Some(frame_rate))
+                .is_none()
         );
     }
 

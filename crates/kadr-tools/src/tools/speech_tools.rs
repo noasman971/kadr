@@ -24,7 +24,7 @@ use crate::toolbox::ToolCall;
 use crate::tools::picture_tools::ensure_project_media_readable;
 use crate::transcription_tasks::{
     FinishedTranscription, TranscriptionTaskRequest, TranscriptionTaskStage,
-    TranscriptionTaskState, TranscriptionTaskStatus,
+    TranscriptionTaskState, TranscriptionTaskStatus, TranscriptionTasks,
 };
 
 /// The speech tools.
@@ -77,6 +77,16 @@ get_transcription_status with it every 10 s or so; a minute of speech takes abou
 step: on a new subtitle track (default), or replacing the cues of track_id over the range. Then \
 check them with list_subtitles, fix words with edit_subtitles and the look with \
 set_subtitle_style.
+
+Until it ends, leave the sound where it is, or no cue is added and the task fails. Do not move, \
+cut, trim, add or remove a clip with sound (a sound file, or a video with sound) on a track that \
+is not muted, nor change its speed: move_clip, split_clip, trim_clip, set_clip_speed, add_clip, \
+remove_clip, remove_track, remove_silences, and undo or redo of such changes. The user's changes \
+in the app count too, and so does muting or unmuting a track that holds such clips. Do not open \
+or create a project either (open_project, even of the same file, or create_project). Volumes, \
+pictures, effects, titles and subtitles may change meanwhile, except the track given as \
+track_id: do not remove it (the task would fail), and leave its cues over the range alone, as \
+they are replaced when the task ends, edits made meanwhile included.
 
 Give language when it is known (\"fr\", \"en\"…): it is surer than detecting it.
 
@@ -207,12 +217,15 @@ fn transcribe_speech(
             model.size_in_megabytes()
         )));
     }
-    let project_file = toolbox.require_project_session()?.file_path().to_path_buf();
+    let session = toolbox.require_project_session()?;
+    let project_opening = session.opening_identity();
+    let project_file = session.file_path().to_path_buf();
     let snapshot = project.clone();
     let backend = toolbox.shared_backend();
     let task_id = toolbox.transcription_tasks_mut().start(
         TranscriptionTaskRequest {
             project: snapshot,
+            project_opening,
             project_file,
             model_store,
             model,
@@ -431,8 +444,9 @@ fn get_transcription_status(
 // ----- cancel_transcription -----
 
 const CANCEL_TRANSCRIPTION_DESCRIPTION: &str = "\
-Stops a running transcription (and its model download); nothing is added to the project. A \
-transcription already added is not undone: use undo for that.
+Stops a running transcription (and its model download, whose part received is kept: the next \
+download of that model continues it); nothing is added to the project. A transcription already \
+added is not undone: use undo for that.
 
 Example: {\"task_id\": \"speech-1\"}";
 
@@ -470,6 +484,23 @@ fn cancel_transcription(
 }
 
 // ----- Adding finished transcriptions to the project -----
+
+/// Stops the transcriptions whose cues were not added yet, and names each, as
+/// `speech-1 (a transcription of "trip.kadr")`
+/// ([`crate::KadrToolbox::stop_unfinished_analyses`]).
+pub(crate) fn stop_unfinished_transcriptions(tasks: &TranscriptionTasks) -> Vec<String> {
+    tasks
+        .stop_unfinished()
+        .into_iter()
+        .map(|stopped| {
+            format!(
+                "{} (a transcription of \"{}\")",
+                stopped.task_id,
+                stopped.project_file.display()
+            )
+        })
+        .collect()
+}
 
 /// Adds every finished transcription to the open project, each as one undo
 /// step, and returns a sentence about each for Claude.
@@ -524,9 +555,12 @@ fn add_finished_transcription(
     transcription: &FinishedTranscription,
 ) -> Result<Option<TrackId>, ToolError> {
     let session = toolbox.require_project_session()?;
-    if session.file_path() != transcription.project_file {
+    // A renamed project, or one saved under another name, is the same project;
+    // one opened again is another opening, whose ids may name other tracks.
+    if session.opening_identity() != transcription.project_opening {
         return Err(ToolError::new(format!(
-            "the project \"{}\" was closed before the transcription ended",
+            "the project \"{}\" was closed or opened again before the transcription ended. \
+             Call transcribe_speech again on the project open now",
             transcription.project_file.display()
         )));
     }
@@ -627,14 +661,43 @@ mod tests {
             .count()
     }
 
+    /// What a transcription starting now on the project open in `toolbox`
+    /// records: the opening, its file and where its sound is.
+    struct StartedTranscription {
+        opening: u64,
+        project_file: PathBuf,
+        heard: SoundLayout,
+    }
+
+    impl StartedTranscription {
+        fn of_the_open_project(toolbox: &KadrToolbox) -> Self {
+            let project_file = toolbox.file_mode_project_file().unwrap().to_path_buf();
+            Self {
+                opening: toolbox.file_mode_opening_identity().unwrap(),
+                heard: SoundLayout::of(&load_project_file(&project_file).unwrap()),
+                project_file,
+            }
+        }
+
+        /// Ends it with `transcript()`, to be added at the next call; returns
+        /// its identifier.
+        fn end(self, toolbox: &mut KadrToolbox) -> String {
+            toolbox
+                .transcription_tasks_for_tests()
+                .add_transcribed_for_tests(
+                    self.opening,
+                    self.project_file,
+                    self.heard,
+                    transcript(),
+                )
+        }
+    }
+
     #[test]
     fn cues_are_added_when_the_sound_did_not_move() {
         let folder = tempfile::tempdir().unwrap();
         let (mut toolbox, project_file, _) = toolbox_with_speech(folder.path());
-        let heard = SoundLayout::of(&load_project_file(&project_file).unwrap());
-        let task_id = toolbox
-            .transcription_tasks_for_tests()
-            .add_transcribed_for_tests(project_file.clone(), heard, transcript());
+        let task_id = StartedTranscription::of_the_open_project(&toolbox).end(&mut toolbox);
 
         let status = toolbox.call_tool("get_transcription_status", json!({ "task_id": task_id }));
         let status = details_of(&status);
@@ -647,16 +710,14 @@ mod tests {
     fn cues_are_refused_when_the_speech_moved_during_the_transcription() {
         let folder = tempfile::tempdir().unwrap();
         let (mut toolbox, project_file, clip_id) = toolbox_with_speech(folder.path());
-        let heard = SoundLayout::of(&load_project_file(&project_file).unwrap());
+        let started = StartedTranscription::of_the_open_project(&toolbox);
         // Claude moves the speech a second earlier while it is transcribed.
         let moved = toolbox.call_tool(
             "move_clip",
             json!({ "clip_id": clip_id, "start_time_in_seconds": 1.0 }),
         );
         assert!(!moved.is_error, "{}", moved.all_text());
-        let task_id = toolbox
-            .transcription_tasks_for_tests()
-            .add_transcribed_for_tests(project_file.clone(), heard, transcript());
+        let task_id = started.end(&mut toolbox);
 
         let status = toolbox.call_tool("get_transcription_status", json!({ "task_id": task_id }));
         let status = details_of(&status);
@@ -665,5 +726,113 @@ mod tests {
         assert!(reason.contains("timeline changed"), "{reason}");
         assert!(reason.contains("transcribe again"), "{reason}");
         assert_eq!(subtitle_track_count(&project_file), 0, "nothing was added");
+    }
+
+    #[test]
+    fn cues_are_added_to_a_project_saved_under_another_name_meanwhile() {
+        let folder = tempfile::tempdir().unwrap();
+        let (mut toolbox, _, _) = toolbox_with_speech(folder.path());
+        let started = StartedTranscription::of_the_open_project(&toolbox);
+        // "Save as" while the speech is transcribed: the same project, in
+        // another file.
+        let renamed = folder.path().join("renamed.kadr");
+        let saved = toolbox.call_tool("save_project", json!({ "file_path": renamed }));
+        assert!(!saved.is_error, "{}", saved.all_text());
+        let task_id = started.end(&mut toolbox);
+
+        let status = toolbox.call_tool("get_transcription_status", json!({ "task_id": task_id }));
+        let status = details_of(&status);
+        assert_eq!(status["state"], "added", "{status}");
+        assert_eq!(subtitle_track_count(&renamed), 1);
+    }
+
+    #[test]
+    fn cues_are_refused_by_a_project_opened_again_meanwhile() {
+        let folder = tempfile::tempdir().unwrap();
+        let (mut toolbox, project_file, _) = toolbox_with_speech(folder.path());
+        let started = StartedTranscription::of_the_open_project(&toolbox);
+        // The file opened again is another opening: its tracks are not those
+        // the transcription was asked for, even when its sound is the same.
+        let reopened = toolbox.call_tool("open_project", json!({ "file_path": project_file }));
+        assert!(!reopened.is_error, "{}", reopened.all_text());
+        let task_id = started.end(&mut toolbox);
+
+        let status = toolbox.call_tool("get_transcription_status", json!({ "task_id": task_id }));
+        let status = details_of(&status);
+        assert_eq!(status["state"], "failed", "{status}");
+        let reason = status["reason"].as_str().unwrap();
+        assert!(reason.contains("opened again"), "{reason}");
+        assert!(reason.contains("transcribe_speech again"), "{reason}");
+        assert_eq!(subtitle_track_count(&project_file), 0, "nothing was added");
+    }
+
+    #[test]
+    fn transcriptions_stopped_when_calls_go_to_the_app_are_named_and_never_added() {
+        let folder = tempfile::tempdir().unwrap();
+        let (mut toolbox, project_file, _) = toolbox_with_speech(folder.path());
+        // speech-1 has ended and waits to be added; speech-2 still recognises.
+        let finished = StartedTranscription::of_the_open_project(&toolbox).end(&mut toolbox);
+        let started = StartedTranscription::of_the_open_project(&toolbox);
+        let (running, stop_requested) = toolbox
+            .transcription_tasks_for_tests()
+            .add_running_for_tests(started.opening, started.project_file, started.heard);
+        assert!(toolbox.has_finished_background_work());
+
+        // Calls go to the app, which may have this project open.
+        let stopped = toolbox.stop_unfinished_analyses();
+        let named = |task_id: &str| {
+            format!(
+                "{task_id} (a transcription of \"{}\")",
+                project_file.display()
+            )
+        };
+        assert_eq!(stopped, [named(&finished), named(&running)]);
+        assert!(
+            stop_requested.load(std::sync::atomic::Ordering::SeqCst),
+            "the running one goes on recognising"
+        );
+        assert!(!toolbox.has_finished_background_work());
+        toolbox.apply_finished_background_work();
+        assert_eq!(subtitle_track_count(&project_file), 0, "cues were added");
+        for task_id in [finished, running] {
+            let status =
+                toolbox.call_tool("get_transcription_status", json!({ "task_id": task_id }));
+            assert_eq!(details_of(&status)["state"], "cancelled");
+        }
+        // Nothing is left to stop.
+        assert!(toolbox.stop_unfinished_analyses().is_empty());
+    }
+
+    #[test]
+    fn a_transcription_of_a_project_opened_again_is_to_be_cancelled_rather_than_waited_for() {
+        let folder = tempfile::tempdir().unwrap();
+        let (mut toolbox, project_file, _) = toolbox_with_speech(folder.path());
+        let started = StartedTranscription::of_the_open_project(&toolbox);
+        let (running, _) = toolbox
+            .transcription_tasks_for_tests()
+            .add_running_for_tests(started.opening, started.project_file, started.heard);
+        // Refused before any model is looked for or downloaded.
+        let again = json!({ "model": "fast", "allow_model_download": true });
+
+        // On the same opening, it is worth waiting for.
+        let refused = toolbox.call_tool("transcribe_speech", again.clone());
+        assert!(refused.is_error);
+        let reason = refused.all_text();
+        assert!(
+            reason.contains(&format!("{running} is still transcribing")),
+            "{reason}"
+        );
+        assert!(reason.contains("wait for it"), "{reason}");
+
+        // Opened again, its cues can never be added: cancel it.
+        let reopened = toolbox.call_tool("open_project", json!({ "file_path": project_file }));
+        assert!(!reopened.is_error, "{}", reopened.all_text());
+        let refused = toolbox.call_tool("transcribe_speech", again);
+        assert!(refused.is_error);
+        let reason = refused.all_text();
+        assert!(reason.contains("closed or opened again"), "{reason}");
+        assert!(reason.contains("never be added"), "{reason}");
+        assert!(reason.contains("cancel it"), "{reason}");
+        assert!(!reason.contains("wait for it"), "{reason}");
     }
 }

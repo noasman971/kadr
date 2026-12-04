@@ -64,8 +64,9 @@ Windows, a Unix socket only the user can open elsewhere; `kadr-app-link`):
 | The app… | The call |
 |---|---|
 | answers | runs in the app, on the project its window shows, in its undo history. The user sees each change at once, with *"Claude a modifié le projet : …"*, **Undo**, and the changed clips outlined |
-| is closed | runs here, on the project file. The first answer after the app closed says so, and the app's last project is reopened from its file |
+| is closed | runs here, on the project file. The first answer after the app closed says so, and the app's last project is reopened from its file. When it cannot be (outside the allowed folders, for example) or the app had none open, **no project** is open: the project opened here before the app never takes the call |
 | is there but the exchange fails | is **not** run again here (it may have been applied in the app): Claude is told to check with `get_timeline` |
+| does not prove it is the Kadr app, or cannot be opened | **nothing is sent to it**; the call runs here, on the project file, and the answer starts with a note saying so (see below) |
 
 - The first answer after the app appears starts with *"Note: the Kadr app is open…"*.
 - `open_project` and `create_project` open the project **in the app's window**.
@@ -80,7 +81,37 @@ Windows, a Unix socket only the user can open elsewhere; `kadr-app-link`):
   and a call never interleave.
 - `blur_region` and `stabilize_clip` analyses run in the app, which adds them to its
   project as soon as they end.
+- An analysis (a blur or a stabilisation) or a transcription started on the project
+  file before the app answered is **stopped** when calls go to the app: the app may
+  have the same project open, and its next save would erase an effect or cues written
+  to the file behind its back; its task ids are its own, too. The first answer from
+  the app names each one stopped (*"blur-1 (a new blur on clip 3 of …)"*,
+  *"stabilize-1 (a stabilisation of clip 3 of …)"*, *"speech-1 (a transcription of
+  …)"*) and asks Claude to call `blur_region`, `stabilize_clip` or
+  `transcribe_speech` again, and passes on what happened in the background that
+  Claude was not told yet.
 - `KADR_APP_LINK_ADDRESS` names another pipe (tests, two apps while developing).
+
+**The app proves itself first**
+([decision 0071](decisions/0071-the-app-proves-itself-to-kadr-mcp.md)). Pipe names are
+shared by every account of a Windows computer, so another account's program could
+create the app's pipe while the app is closed. Before sending anything, `kadr-mcp`
+sends a random challenge, and the app answers with it signed (HMAC-SHA-256) with a
+key only the user can read: `claude-link.key` in the app's local data folder
+(`%LOCALAPPDATA%\org.kadr.desktop\` on Windows), written by the app when it starts.
+
+- Nothing listening (the app is closed, or never ran): file mode.
+- A wrong proof, no proof within 5 seconds (opening the address included), a damaged
+  key file, or a program listening while there is no key file (an older Kadr app):
+  nothing is sent, the call runs on the project file, and the answer starts with
+  *"Note: a program listens where the Kadr app listens but did not prove it is the
+  Kadr app…"*.
+- An address that cannot be opened (another account's pipe, an app run as
+  administrator) or stays busy: nothing is sent either, and the call runs on the
+  file with *"Note: the Kadr app's address could not be opened…"*.
+- An older `kadr-mcp` with a newer app (or the reverse): the call runs on the file
+  with a note asking to update both.
+- Nothing to configure: the app and `kadr-mcp` find the key file themselves.
 
 ## Rules every tool follows
 
@@ -90,7 +121,7 @@ Windows, a Unix socket only the user can open elsewhere; `kadr-app-link`):
 | One call = one undo step | Each changing call is one transaction labelled `Claude: …` in the history; `undo` reverts a whole call. |
 | Clear errors | Failures are tool results with `isError: true` and a sentence saying what to do, listing the valid choices: *clip 999 does not exist; existing clips: 3, 5, 8*. Unknown or misspelt parameters are reported, not ignored. |
 | Allowed folders only | Paths must be absolute and inside a folder given with `--allowed-folder` (checked after resolving links and `..`) — see [decision 0011](decisions/0011-allowed-folders-as-server-arguments.md). Media and colour LUT paths stored in a project are checked too (a LUT file that has gone is accepted: the clip is drawn without its look). |
-| No silent overwrite | An existing file is only replaced with `"overwrite": true`. A project file changed by another program since Kadr read it is never overwritten: the call is refused and Claude reopens it. |
+| No silent overwrite | An existing file is only replaced with `"overwrite": true`. A project file changed by another program since Kadr read it is never overwritten, saved over or read from the old copy (pictures, export): the call is refused and Claude reopens it. |
 | No deletion | No tool deletes a file. Removing clips, tracks or media only changes the project. |
 | Pictures for Claude | JPEG, longest side at most **1024 pixels**, with the original size and the factor to convert measured positions back to original pixels. |
 | Long tasks | `export`, `blur_region` and `stabilize_clip` answer at once with a task id (`export-1`, `blur-1`, `stabilize-1`); `get_export_status`, `get_blur_status` and `get_stabilization_status` follow them, `cancel_export`, `cancel_blur` and `cancel_stabilization` stop them. |
@@ -166,7 +197,7 @@ default, at most 60. A cut has one transition, the start of the clip after it.
 | Tool | What it does |
 |---|---|
 | `add_transition` | One transition at `edge` `start` (default) or `end` of a video or image `clip_id`. At a cut, the clip before keeps showing underneath (a fade is a dissolve, a slide pushes it out); `end` at a cut sets the next clip's start. With nothing touching, the clip appears from (or goes into) what is below it. A direction that does not fit the style (a fade with a direction) is refused. |
-| `add_transitions_at_cuts` | The same transition at every cut of the timeline, of `track_ids`, or at both edges of `clip_ids`, one undo step (`SetTransitionsAtCuts`). Cuts into a text are skipped. The answer counts the cuts and names those where the clip before has no video left, whose last frame is held, and for how long. |
+| `add_transitions_at_cuts` | The same transition at every cut of the timeline, of `track_ids`, or at both edges of `clip_ids`, one undo step (`SetTransitionsAtCuts`). Cuts into a text are skipped. The answer counts the cuts and names those where the clip before has no video left, whose last frame is held, and for how long. Like those of `add_transition` and `remove_transitions`, it also names the tracked blurs the change made show frames they never analysed, to check and correct with `blur_region` (see [Blurring a face](#blurring-a-face)). |
 | `remove_transitions` | The transitions of one `clip_id` (both edges, or `edge`; at a cut also the neighbour's touching edge), of `track_ids`, or of the whole timeline (`everywhere: true`), one undo step. Fades made by the old `add_transition` (before phase 8i) are opacity keyframes: the answer points them out, to remove with `set_keyframes`. |
 
 `get_timeline` shows each clip's `start_transition` and `end_transition` (style,
@@ -185,9 +216,9 @@ Decision record 0056; the model, the `.srt` reader and the drawing are in
 | `edit_subtitles` | A list of `changes`, applied in order as **one** undo step, all or nothing: `edit` (text, start, end), `add` (on `track_id`, the only subtitle track, or a new one), `remove`, `split` (at `time_in_seconds`, the words shared or given as `first_text` / `second_text`), `merge` (with `next_clip_id`). Edges within half a frame of a neighbour snap onto it. Answers the new cues' ids. |
 | `set_subtitle_style` | `style` changes for a subtitle track: `font_family`, `font_size_in_pixels`, `bold`, `text_color`, `backdrop` (`outline`, `box`, `none`), `backdrop_color`, `outline_width_in_pixels`, `position` (`bottom`, `top`), `margin_in_pixels`, `maximum_line_width_percent`. |
 | `export_subtitles` | Writes a subtitle track to an `.srt` file (`file_path`, `.srt` added if missing, `overwrite`). |
-| `transcribe_speech` | Starts recognising the speech of the timeline **on this computer** (decision record 0057) and answers at once with a task id (`speech-1`). The cues are added when it finishes, as one undo step, on a new subtitle track, or in place of `track_id`'s cues over the range; if clips with sound were moved, cut, added or removed meanwhile, nothing is added and the task fails, asking to transcribe again. `language` (`fr`, `en`…, detected otherwise), `model` (`fast` 60 MB, `balanced` 190 MB, `accurate` 574 MB), `start_time_in_seconds` / `end_time_in_seconds`, `maximum_characters_per_cue` (10–200). Refused while another transcription runs. When the model is not on the computer, it refuses and names its size and source: Claude must ask the user, then call again with `allow_model_download: true`. |
+| `transcribe_speech` | Starts recognising the speech of the timeline **on this computer** (decision record 0057) and answers at once with a task id (`speech-1`). The cues are added when it finishes, as one undo step, on a new subtitle track, or in place of `track_id`'s cues over the range (that track must still be there then, and its cues edited meanwhile over the range are replaced too: the description says to leave them), to the same opening of the project only (`EditableProject::opening_identity`, recorded when it starts: a project renamed or saved under another name meanwhile keeps them, one closed, opened again or replaced by `create_project` fails with the reason); if the sound heard moved meanwhile (`SoundLayout`: a clip with sound, on a track that is not muted, moved, cut, trimmed, added, removed or given another speed, or a track holding such clips muted or unmuted, by Claude or by the user in the app, undo and redo included), nothing is added and the task fails, asking to transcribe again. The description lists these changes for Claude. `language` (`fr`, `en`…, detected otherwise), `model` (`fast` 60 MB, `balanced` 190 MB, `accurate` 574 MB), `start_time_in_seconds` / `end_time_in_seconds`, `maximum_characters_per_cue` (10–200). Refused while another transcription runs; when that one belongs to a project closed or opened again since, whose cues can never be added, the refusal says to cancel it rather than wait. When the model is not on the computer, it refuses and names its size and source: Claude must ask the user, then call again with `allow_model_download: true`. |
 | `get_transcription_status` | Every transcription's stage (downloading the model, loading it, mixing the sound, recognising), its progress, then the track and cue count, the language and how long it took, or why it failed. |
-| `cancel_transcription` | Stops a transcription (`task_id`); nothing is added. |
+| `cancel_transcription` | Stops a transcription (`task_id`); nothing is added. A model download stopped with it keeps what it received, which the next download of that model continues. |
 
 - `get_timeline` lists a subtitle track's cue count and time span instead of every cue
   (`subtitles`, with a pointer to `list_subtitles`).
@@ -227,14 +258,34 @@ How Claude uses them:
 3. When the analysis ends, **the toolbox adds the tracked blur to the project** as one
    undo step labelled `Claude: Blur a region on clip 4`. It does so at the start of the
    next tool call, and `kadr-mcp` also does it every second between calls, so the file
-   is saved even if the conversation stops there. The answer of the next call (other
-   than `get_blur_status`) ends with *"Meanwhile, in the background: blur-1
-   finished…"*.
+   is saved even if the conversation stops there, unless a program listens where the
+   Kadr app does: the app may have the file open, so the result waits for the next
+   call, or for that program to be gone (the address is asked again every 15 seconds,
+   `LISTENER_CHECK_INTERVAL`; a file the app changed meanwhile is never saved over:
+   the blur then fails with the reason). See
+   [When the app is open](#when-the-app-is-open). The answer of the next
+   call (other than `get_blur_status`) ends with *"Meanwhile, in the background:
+   blur-1 finished…"*.
 4. The status lists the **ranges to check**: stretches where the tracker was
    *uncertain* (it probably followed the region; the hidden area was widened) or
    *lost* (hidden, out of the picture; the blur stays where the region was last
-   seen), in timeline seconds, each with a `look_at_time_in_seconds`. Claude looks at
-   them with `get_frame` (blurs are applied on its pictures).
+   seen), in timeline seconds, each with a `look_at_time_in_seconds`. Frames the
+   clip shows that the blur never analysed (shown since by a transition showing the
+   clip further past its cut, or by the clip made longer) are listed as *lost*
+   too (`kadr_engine::tracked_blur_ranges_to_check`, the same list as the app's).
+   A clip's view (`get_clip`, and the answers of the tools that change a clip)
+   counts its blur's frames the same way, among those the clip shows:
+   `tracked_frame_count` (analysed), `uncertain_frame_count` and `lost_frame_count`
+   (`kadr_engine::tracked_blur_frame_counts`). The answers of `add_transition`,
+   `add_transitions_at_cuts` and `remove_transitions` say at once which tracked
+   blurs the change made show more frames they never analysed, by clip and blur
+   with their times on the timeline, and point to `blur_region`'s correction
+   (`kadr_engine::FramesNeverAnalysedByBlur`, taken before the change).
+   Claude looks at them with `get_frame` (blurs are applied on its pictures). A
+   range may lie just
+   outside the clip, where the transition of the clip touching it shows it
+   underneath, past its cut (its handles): `get_frame` and `blur_region` with that
+   clip's id accept those times too.
 5. Where the face shows, `blur_region` with the blur's `effect_id`, a time in the range
    and the rectangle there: the analysis runs again from that frame up to the
    neighbouring anchors, and only replaces what it does better (see
@@ -244,19 +295,71 @@ How Claude uses them:
 Mistakes are refused before anything runs: a rectangle outside the picture or too
 small (the sizes are given in the video's pixels), a clip that is not on screen at
 that time, a strength out of range, an unknown blur. An analysis that ends after its
-project was closed, or whose clip was removed meanwhile, fails with the reason and
-changes nothing.
+project was closed or opened again, or whose clip was removed meanwhile, fails with
+the reason and changes nothing. A project renamed or saved under another name
+meanwhile keeps the result: the toolbox recognises the project by its opening
+(`EditableProject::opening_identity`), not by its file.
+
+The result is also refused when the clip no longer shows what was analysed
+(`kadr_engine::ClipFootage`, recorded when the analysis starts): cut or trimmed
+meanwhile (`split_clip`, `trim_clip`, `remove_silences`, by Claude or in the app),
+more of it shown under a transition, or its video described again. A blur added to the
+first piece only would leave the face visible in the others, which were cut before
+the blur existed and so hold no copy of it. The reason asks Claude to call
+`blur_region` again on the clip and on every piece cut from it. The rule on
+transitions is on what shows: the result is refused when the part of the file drawn
+for the clip, its handles under the transitions of the clips touching it included
+(`timeline_range_showing` in `export/clip_layers.rs`), reaches past the part
+analysed. A cut's transition is the start of the clip after it
+(`edge_holding_transition`), under which the clip before goes on past its end. So
+that happens when the transition at the cut after the clip is added or made longer
+(`add_transition` with edge `end` on the clip or `start` on the next one,
+`add_transitions_at_cuts`, or the user in the app), when the clip is sped up next
+to one (`set_clip_speed`: a handle covers more of the file at a higher speed), when
+a clip starting with a transition comes right after it, or one ending with a
+transition right before it (`move_clip`, `remove_clip` with `close_gap`), or when
+a clip right before or after it, shorter than its two transitions, which are then
+drawn shortened in proportion, changes so that its transition at the clip's cut is
+drawn longer (its other transition removed or shortened, it made longer, or it cut
+into pieces by `split_clip` or `remove_silences`, the piece touching the clip
+losing its other transition: `Clip::split_at`). Those frames were not
+analysed, and `blur_region`'s description lists these changes for Claude to avoid
+while the analysis runs. A change that shows no more of the clip keeps the result:
+a transition at its edges removed or shortened, the clip moved away from one, or
+the transition at the clip's own start added or changed, which shows the clip
+before it. The app's own blur tool makes the same check when its analysis ends
+(`ClipFootage::change_since`).
 
 ### Steadying a shaky clip
 
 | Tool | What it does |
 |---|---|
-| `stabilize_clip` | Steadies a video clip (`clip_id`): Kadr measures the camera's motion in the background (classic computer vision, decision record 0053), smooths it over `smoothing_in_seconds` (0.1 to 10, default 0.5) and moves each frame to follow the smooth motion, enlarging the picture just enough to hide the moving edges. Answers at once with a task id (`stabilize-1`). On a clip already stabilised, a new `smoothing_in_seconds` applies **at once**, with no new analysis; `analyse_again` measures the motion again (after the clip was made longer), keeping the smoothing the clip has when it ends unless `smoothing_in_seconds` is given. |
-| `get_stabilization_status` | With `task_id`: running (percent, time left), finished (`effect_id`, `zoom_in_percent`, largest shift and rotation, frames only partly steadied, whether the analysis covers the whole clip, **moments not followed** in timeline seconds), failed or cancelled. With `clip_id`: that clip's stabilisation. Without either: everything. |
+| `stabilize_clip` | Steadies a video clip (`clip_id`): Kadr measures the camera's motion in the background (classic computer vision, decision record 0053), smooths it over `smoothing_in_seconds` (0.1 to 10, default 0.5) and moves each frame to follow the smooth motion, enlarging the picture just enough to hide the moving edges. Answers at once with a task id (`stabilize-1`). On a clip already stabilised, a new `smoothing_in_seconds` applies **at once**, with no new analysis; `analyse_again` measures the motion again (after the clip, or a transition beside it, was made longer: `covers_whole_clip` is then false), keeping the smoothing the clip has when it ends unless `smoothing_in_seconds` is given. |
+| `get_stabilization_status` | With `task_id`: running (percent, time left), finished (`effect_id`, `zoom_in_percent`, largest shift and rotation, frames only partly steadied, whether the analysis covers the whole clip (`covers_whole_clip`, the frames its neighbours' transitions show past its cuts included), **moments not followed** in timeline seconds, including those under the transition of a clip touching it, past its cut, as the app lists them), failed or cancelled. With `clip_id`: that clip's stabilisation. Without either: everything. |
 | `cancel_stabilization` | Stops a running analysis; nothing is added. |
 
 The finished analysis is added to the project the same way as a tracked blur (one
-undo step, `Claude: Stabilise clip 4`, at the next call or within a second). Claude
+undo step, `Claude: Stabilise clip 4`, at the next call or within a second), to the
+same opening of the project only (`EditableProject::opening_identity`, recorded
+when the analysis starts): a project renamed or saved under another name meanwhile
+keeps the result, one closed or opened again fails with the reason. The clip's
+footage is checked too (`ClipFootage::change_since`), and each refusal gives its own
+reason. A clip cut meanwhile (`split_clip`, `remove_silences`, by Claude or in the
+app) gets nothing, since the stabilisation would steady its first piece only and
+the others, cut before it existed, would stay shaky; a clip only trimmed
+(`trim_clip`) is refused too, as `ClipFootage` cannot tell a trim from a cut. The
+reason asks Claude to call `stabilize_clip` again on the clip and on every piece cut
+from it, with `analyse_again` when the clip already had a stabilisation (the pieces
+keep that one). A clip whose video was described again gets nothing either, as the
+motion was measured in other pixels; one moved to an audio track meanwhile is
+refused in `stabilize_clip`'s own words. Changed transitions beside the clip keep
+the result, even one showing more of it than was analysed, which a blur refuses:
+the camera's path is stored by source time and the clip shows the same part of its
+file, so the result is the one a transition changed just after the analysis would
+give, and frames shown past what was analysed make `covers_whole_clip` false. The
+app's own stabilisation makes the same checks. While an analysis runs, a second one
+of the same clip is refused, but not one of the clip of the same id in another
+project or in the same file opened again. Claude
 checks the result with `get_frame` **without** `clip_id`: the timeline's pictures are
 steadied, a clip's own source pictures are not (blur rectangles stay in source
 pixels). If the picture floats or is enlarged too much, a smaller smoothing; if shake
@@ -362,8 +465,13 @@ client over an in-memory pipe), as Claude Desktop would:
   `overwrite`, no deletion, a project changed by another program;
 - `export_task.rs`: export in the background, status until finished, scaled
   export, cancellation;
-- `app_relay.rs`: a fake app on its own pipe takes the calls, then disappears: the
-  next call says so and reopens the project from its file;
+- `app_relay.rs`: a fake app on its own pipe (and with its own key file) takes the
+  calls, then disappears: the next call says so and reopens the project from its
+  file; a program on the pipe that does not know the key (or listens while there is
+  no key file) gets no call, and a pipe that cannot be opened leaves the calls on
+  the file; each request names the project of the previous calls; a blur started on
+  the file is not written to it once the app has it open, and the app's first answer
+  says it was stopped;
 - `blur.rs`: a blur on a synthetic scene with an obstacle (known true position):
   the analysis, the range to check, a correction with another style, undo, mistakes
   refused before anything runs, cancellation;
