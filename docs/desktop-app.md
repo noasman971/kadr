@@ -552,14 +552,16 @@ sequenceDiagram
   started, compared as Claude's `blur_region` does), adds the effect as the undo step
   `blurRegion`, and sends the new view. Editing goes on meanwhile, but a clip cut or
   trimmed meanwhile, or showing more of its video than was analysed, its handles
-  under its neighbours' transitions included (a transition at its edges added or
-  made longer, the clip sped up next to one, a clip with a transition brought next
-  to it, or a neighbour shorter than its two transitions drawing the one at this
-  clip longer; in the app or by Claude), gets nothing (`trackingClipChanged`): a
-  blur on its first piece only would leave the face visible in the others, and the
-  frames newly shown were not analysed. A change that shows no more of the clip (a
-  transition at its edges removed or shortened) keeps the result: the analysis
-  covers what shows.
+  under its neighbours' transitions included (the transition at the cut after it,
+  held by the next clip's start, added or made longer, the clip sped up next to
+  one, a clip with a transition brought next to it, or the next clip, shorter than
+  its two transitions, drawing the one at this cut longer; in the app or by
+  Claude), gets nothing (`trackingClipChanged`): a blur on its first piece only
+  would leave the face visible in the others, and the frames newly shown were not
+  analysed. A change that shows no more of the clip keeps the result, as the
+  analysis covers what shows: any transition removed or shortened, or the one at
+  the clip's own start, its entry, which shows the clip before it
+  (`edge_holding_transition`).
   Closing the project or opening another (by the user or by Claude) stops it; the
   front end closes the blur tool then (`editor.onProjectLeft`) and ignores what that
   analysis still sends, or its clip id and box would land on the next project.
@@ -583,8 +585,8 @@ sequenceDiagram
   range to the end of its last frame). They come from
   `kadr_engine::tracked_blur_ranges_to_check`, the list Claude gets too: where the
   tracker was unsure, and, as lost, the frames the clip shows that the blur never
-  analysed (a transition set or made longer beside it afterwards, the clip made
-  longer); `framesNeverAnalysed` says whether a range holds such frames
+  analysed (a transition at the cut after it set or made longer afterwards, the
+  clip made longer); `framesNeverAnalysed` says whether a range holds such frames
   (`kadr_engine::tracked_blur_frames_never_analysed`): `all`, and its tooltip says
   the blur never analysed them rather than that the tracker lost the region, or
   `part`, for a stretch of the tracker's ending at the blur's last sample (or

@@ -270,8 +270,8 @@ How Claude uses them:
    *uncertain* (it probably followed the region; the hidden area was widened) or
    *lost* (hidden, out of the picture; the blur stays where the region was last
    seen), in timeline seconds, each with a `look_at_time_in_seconds`. Frames the
-   clip shows that the blur never analysed (shown since by a transition added or
-   made longer beside the clip, or by the clip made longer) are listed as *lost*
+   clip shows that the blur never analysed (shown since by a transition showing the
+   clip further past its cut, or by the clip made longer) are listed as *lost*
    too (`kadr_engine::tracked_blur_ranges_to_check`, the same list as the app's).
    A clip's view (`get_clip`, and the answers of the tools that change a clip)
    counts its blur's frames the same way, among those the clip shows:
@@ -308,19 +308,25 @@ first piece only would leave the face visible in the others, which were cut befo
 the blur existed and so hold no copy of it. The reason asks Claude to call
 `blur_region` again on the clip and on every piece cut from it. The rule on
 transitions is on what shows: the result is refused when the part of the file drawn
-for the clip, its handles under its neighbours' transitions included, reaches past
-the part analysed. That happens when a transition at its edges is added or made
-longer (`add_transition`, `add_transitions_at_cuts`, or the user in the app), when
-the clip is sped up next to one (`set_clip_speed`: a handle covers more of the file
-at a higher speed), when a clip with a transition comes next to it (`move_clip`,
-`remove_clip` with `close_gap`), or when a neighbour shorter than its two
-transitions, which are then drawn shortened in proportion, changes so that the one
-at this clip is drawn longer (its other transition removed or shortened, or the
-neighbour made longer). Those frames were not analysed, and `blur_region`'s
-description lists these changes for Claude to avoid while the analysis runs. A
-change that shows no more of the clip keeps the result: a transition at its edges
-removed or shortened, the clip moved away from one. The app's own blur tool makes
-the same check when its analysis ends (`ClipFootage::change_since`).
+for the clip, its handles under the transitions of the clips touching it included
+(`timeline_range_showing` in `export/clip_layers.rs`), reaches past the part
+analysed. A cut's transition is the start of the clip after it
+(`edge_holding_transition`), under which the clip before goes on past its end. So
+that happens when the transition at the cut after the clip is added or made longer
+(`add_transition` with edge `end` on the clip or `start` on the next one,
+`add_transitions_at_cuts`, or the user in the app), when the clip is sped up next
+to one (`set_clip_speed`: a handle covers more of the file at a higher speed), when
+a clip starting with a transition comes right after it, or one ending with a
+transition right before it (`move_clip`, `remove_clip` with `close_gap`), or when
+the clip after it, shorter than its two transitions, which are then drawn shortened
+in proportion, changes so that the one at this cut is drawn longer (its other
+transition removed or shortened, or it made longer). Those frames were not
+analysed, and `blur_region`'s description lists these changes for Claude to avoid
+while the analysis runs. A change that shows no more of the clip keeps the result:
+any transition removed or shortened, the clip moved away from one, or the
+transition at the clip's own start added or changed, which shows the clip before
+it. The app's own blur tool makes the same check when its analysis ends
+(`ClipFootage::change_since`).
 
 ### Steadying a shaky clip
 

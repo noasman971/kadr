@@ -135,9 +135,10 @@ impl RegionTrackingRequest {
 /// An analysis's result fits the clip only while it shows the same part of the
 /// same file, with handles no longer than this ([`ClipFootage::change_since`]):
 /// a clip cut in two (split, silences removed) shows less of the file, the
-/// pieces cut from it showing the rest; a transition added beside it shows more
-/// of it (one removed shows less, which the analysis still covers); a project
-/// opened again may have turned the file's pictures upright.
+/// pieces cut from it showing the rest; a transition added at the cut after it
+/// shows more of it (one removed shows less, which the analysis still covers;
+/// one at its own start shows the clip before it); a project opened again may
+/// have turned the file's pictures upright.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ClipFootage {
     /// The video file.
@@ -188,7 +189,9 @@ impl ClipFootage {
     ///
     /// Handles that only got shorter (a transition beside the clip removed or
     /// shortened, the clip moved away from one) are no change: they show less
-    /// of what was analysed, which still covers everything drawn.
+    /// of what was analysed, which still covers everything drawn. Nor is any
+    /// change of the clip's own entry and exit transitions: they show its
+    /// neighbours past their cuts, never this clip past its own.
     pub fn change_since(&self, before: &Self) -> Option<FootageChange> {
         let same_video = (&self.video_path, self.frame_rate, self.picture_size)
             == (&before.video_path, before.frame_rate, before.picture_size);
@@ -214,11 +217,14 @@ pub enum FootageChange {
     /// Cut (split, silences removed) or trimmed: the clip shows another part
     /// of its video, and the pieces cut from it show the rest.
     CutOrTrimmed,
-    /// Its handles under the transitions beside it show moments of its video
-    /// that were not analysed: a transition at its edges added or made longer,
-    /// the clip sped up or moved next to one, or a neighbour shorter than its
-    /// two transitions (drawn shortened in proportion) changed so that the one
-    /// at this clip is drawn longer.
+    /// Its handles, where the transitions of the clips touching it show it
+    /// past its cuts (the entry of the clip after it, the exit of the clip
+    /// before it), show moments of its video that were not analysed: such a
+    /// transition added or made longer (at a cut, the one after this clip),
+    /// the clip sped up or moved next to one, or the neighbour holding it,
+    /// shorter than its two transitions (drawn shortened in proportion),
+    /// changed so that this one is drawn longer. The clip's own entry and exit
+    /// never widen its handles: they show its neighbours.
     TransitionsChanged,
     /// Its video was described again (another file, size or frame rate).
     VideoDescribedAgain,

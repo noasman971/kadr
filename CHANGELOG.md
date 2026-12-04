@@ -464,10 +464,22 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   a finished blur waited for Claude's next call even after that program was gone. The
   address is now asked again every 15 seconds, and the blur is written once nothing
   listens there.
-- Blur tool in the app: an analysis that ended after its clip was cut, trimmed or
-  given another transition (in the app or by Claude) blurred the first piece only,
-  and the face showed in the others. The result is now refused with a message asking
-  to draw the box again on each piece, as Claude's `blur_region` already did.
+- Blur, in the app and with Claude's `blur_region`, when the clip changed during the
+  analysis: the app's blur tool added the result to a clip cut or trimmed meanwhile
+  (in the app or by Claude), on its first piece only, and the face showed in the
+  others; and to a clip that now showed more of its video under a transition, whose
+  new frames were never analysed. `blur_region` refused those, but also any other
+  change of the transitions beside its clip, one removed included, although the
+  analysis still covered everything the clip showed. Both now refuse a clip cut or
+  trimmed, asking to draw the box again on each piece, and a clip showing more of
+  its video than was analysed, past its cuts under the transitions of the clips
+  touching it: the transition at the cut after it (held by the next clip's start)
+  added or made longer, the clip sped up or moved next to one, or the next clip,
+  shorter than its two transitions, changed so that the one at this cut is drawn
+  longer. Any transition removed or shortened, and the one at the clip's own start,
+  which shows the clip before it, keep the result. `blur_region`'s description,
+  which said only cutting the clip mattered, now lists the changes to avoid, and the
+  app's message says the same.
 - Blur: where the tracker was unsure under the transition of a neighbouring clip,
   past the clip's cut, nothing was reported (Claude's ranges to check, the timeline's
   stripes, the notice and the inspector's count), and neither `get_frame`,
@@ -516,15 +528,6 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   not be followed under the transition of a neighbouring clip, past the clip's cut,
   were left out (and one across the cut was cut short), while the app listed them.
   Claude now gets the same moments as the app.
-- Blur (Claude's `blur_region` and the app's blur tool): an analysis was refused
-  when the transitions beside its clip changed in any way meanwhile, a transition
-  removed or shortened included, although the analysis still covered everything
-  the clip showed. Only a change that makes the clip show more of its video under
-  the transitions beside it than was analysed refuses it now: a transition at its
-  edges added or made longer, the clip sped up or moved next to one, or a neighbour
-  shorter than its two transitions drawing the one at this clip longer.
-  `blur_region`'s description, which said only cutting the clip mattered, now lists
-  these changes, and the app's message says the same.
 - Blur under a transition past the end of a file: where the transition of the next
   clip shows a clip past the end of its file, the renderer holds the file's last
   frame (with its blur), but the blur's boxes vanished from the preview, Claude's
@@ -548,13 +551,14 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   last sample's confidence. A new analysis less sure than that was thrown away and
   the box stayed where the face had been. Frames before a blur's first sample or
   after its last one now take the new analysis.
-- Blur frames never analysed: a transition set or made longer beside a blurred clip
-  afterwards (or the clip made longer) shows frames the blur never analysed, where
-  it holds its first or last box whatever the face does, yet the timeline, the
-  tracking card and Claude's `ranges_to_check` only listed the tracker's own unsure
-  stretches, so those frames looked checked. They are now listed as lost moments to
-  check, in the app and for Claude, until a correction there analyses them. The
-  file format is unchanged: the list is computed when shown.
+- Blur frames never analysed: a transition set or made longer afterwards at the cut
+  after a blurred clip (or the clip made longer) shows frames the blur never
+  analysed, where it holds its first or last box whatever the face does, yet the
+  timeline, the tracking card and Claude's `ranges_to_check` only listed the
+  tracker's own unsure stretches, so those frames looked checked. They are now
+  listed as lost moments to check, in the app and for Claude, until a correction
+  there analyses them. The file format is unchanged: the list is computed when
+  shown.
 - Desktop app, *Stabilise* and *Blur and follow*: the request did not name its
   project. A click that waited while Claude opened another project started the
   analysis on that project's clip of the same id; the window, now on the new project,
@@ -594,24 +598,24 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   at the end (or start) of what it analysed names both, rather than say the blur
   never analysed any of it.
 - Claude's `add_transition`, `add_transitions_at_cuts` and `remove_transitions`:
-  a transition set or made longer beside a blurred clip made the blur show frames
-  it never analysed, where its box stays put whatever the face does, but the answer
-  only spoke of the transition. Claude learnt it only by asking `get_blur_status`.
-  The answer now names each such blur and clip, with where those frames are on the
-  timeline, and says to look there with `get_frame` and correct the blur with
-  `blur_region`.
-- Desktop app, transitions: a transition set or made longer beside a blurred clip
-  made its blur show frames it never analysed, with only "Transition put at 1
-  cut(s)" to say so, or nothing for a single edge. The red stretch appeared on the
-  clip unannounced. A notification now names each such blur ("Blur 2 of
+  a transition set or made longer at the cut after a blurred clip made the blur
+  show frames it never analysed, where its box stays put whatever the face does,
+  but the answer only spoke of the transition. Claude learnt it only by asking
+  `get_blur_status`. The answer now names each such blur and clip, with where those
+  frames are on the timeline, and says to look there with `get_frame` and correct
+  the blur with `blur_region`.
+- Desktop app, transitions: a transition set or made longer at the cut after a
+  blurred clip made its blur show frames it never analysed, with only "Transition
+  put at 1 cut(s)" to say so, or nothing for a single edge. The red stretch appeared
+  on the clip unannounced. A notification now names each such blur ("Blur 2 of
   “interview.mp4”") and points to the red stretches and Shift+B. The next one
   replaces it, so stepping a transition's length with the arrow keys shows one
   card, not one per step pushing the others out.
 - Export: a tracked blur showing frames it never analysed (after a transition set
-  or made longer beside its clip, or a longer clip) was exported without a word,
-  its box held still over those frames, while a stabilisation in the same case was
-  reported. The export's warnings, shown by the app and Claude, now name the clip
-  and blur and where those frames are on the timeline.
+  or made longer at the cut after its clip, or a longer clip) was exported without a
+  word, its box held still over those frames, while a stabilisation in the same
+  case was reported. The export's warnings, shown by the app and Claude, now name
+  the clip and blur and where those frames are on the timeline.
 - Claude's `transcribe_speech`: a transcription was matched to its project by file
   path. A project renamed or saved under another name meanwhile lost its cues, with
   a false "was closed" reason, while the same file closed and opened again got them,

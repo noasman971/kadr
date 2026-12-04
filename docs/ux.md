@@ -300,10 +300,12 @@ scaling or cropping the clip later keeps the blur on the face.
 - an analysis that fails says why (*"The box has no detail to follow: draw it around
   the whole face, hair included"*), with nothing changed; so does one whose clip was
   cut or trimmed meanwhile, or now shows more of its video under a transition than
-  was analysed, as when a transition beside it is added or made longer (*"…nothing
-  was added, or the face could show where it was not followed. Draw the box again on
-  the clip, and on each piece cut from it."*). A transition at the clip's own edges
-  removed or shortened is fine: the analysis covers what still shows.
+  was analysed, as when the transition at its end, where the next clip starts and
+  the clip goes on underneath, is added or made longer (*"…nothing was added, or the
+  face could show where it was not followed. Draw the box again on the clip, and on
+  each piece cut from it."*). Any transition removed or shortened is fine, and so is
+  one at the clip's own start, which shows the clip before it: the analysis covers
+  what still shows.
 
 Only one analysis runs at a time; **Blur a region** is disabled meanwhile, its tooltip
 says why.
@@ -335,7 +337,7 @@ in the export, wherever the box is dashed.
   touching it, past the clip's cut, is drawn at the clip's edge; a click there puts
   the playhead in the stretch itself, with the clip selected, so its box shows on the
   preview and can be corrected there. Frames the blur never analysed (shown since by
-  a transition set or made longer beside the clip, or the clip made longer) are a
+  a transition set or made longer at the clip's end, or the clip made longer) are a
   red, lost stretch too: the box stays put there whatever the face does, so it is
   drawn dashed with a ⚠ and hides the wider area of a lost frame. Its tooltip says
   so (*"…the blur covers frames it never analysed (shown since by a transition or a

@@ -87,19 +87,24 @@ clip_id and time_in_seconds here. A margin is added around it automatically.
 2. The analysis runs in the background: this tool answers at once with a task_id (\"blur-1\"). \
 Call get_blur_status with it every few seconds (a minute of 1080p takes about 10 s). Until it is \
 finished, do not cut or trim this clip (split_clip, trim_clip, remove_silences): pieces cut from \
-a blurred clip keep its blur. Nor make it show more of its video under a transition: those frames \
-were not analysed, and the result would be refused. That happens when a transition at its edges \
-is added or made longer (add_transition, add_transitions_at_cuts), when the clip is sped up next \
-to one (set_clip_speed), when a clip with a transition comes next to it (move_clip, remove_clip \
-with close_gap), or when a neighbour shorter than its two transitions changes so that the one at \
-this clip is drawn longer (its other transition removed or shortened, or the neighbour made \
-longer). Removing or shortening a transition at the clip's own edges is fine.
+a blurred clip keep its blur. Nor make it show more of its video past its cuts, where it keeps \
+showing under the transitions of the clips touching it (a cut's transition is the start of the \
+clip after it): those frames were not analysed, and the result would be refused. That happens \
+when the transition at the cut after this clip is added or made longer (add_transition with \
+edge \"end\" on this clip or \"start\" on the next one, add_transitions_at_cuts), when the clip \
+is sped up next to one (set_clip_speed), when a clip starting with a transition comes right \
+after it or one ending with a transition right before it (move_clip, remove_clip with \
+close_gap), or when the next clip, shorter than its two transitions, changes so that the one at \
+this cut is drawn longer (its other transition removed or shortened, or it made longer). The \
+transition at this clip's own start shows the clip before it, not this one: adding or changing \
+it is fine, as is removing or shortening any transition.
 3. When finished, the blur is in the project (one undo step) and get_blur_status lists the \
 ranges where the tracker was unsure. Look at each with get_frame (clip_id, a time inside it). \
 If the face shows, call blur_region again with effect_id (the blur to correct), a time in that \
 range and the face's rectangle there: tracking restarts from that frame and only replaces what \
-it does better. A transition added or lengthened at the clip's edges later shows frames the \
-blur never analysed: get_blur_status lists them as lost, to correct the same way.
+it does better. Made after the blur, a change showing more of the clip (as in step 2, or \
+trim_clip making it longer) shows frames the blur never analysed: get_blur_status lists them as \
+lost, to correct the same way.
 
 Coordinates: pixels of the clip's source video, as on get_frame with clip_id (not canvas \
 pixels), origin at the top-left corner, x to the right, y down. One blur_region per face. With \
@@ -353,10 +358,10 @@ check. With neither: every analysis and every tracked blur of the project.
 
 A range to check is \"uncertain\" (the tracker probably followed the region; the hidden area was \
 widened) or \"lost\" (the region was hidden or left the picture, or the frames were never \
-analysed: shown since the blur was made, by a transition added or lengthened beside the clip or \
-the clip made longer; the blur stays where it was last seen). Times are seconds on the timeline; \
-a range may lie just outside the clip, where the transition of the clip touching it shows it \
-underneath. Look at look_at_time_in_seconds with \
+analysed: shown since the blur was made, by a transition showing the clip further past its cut \
+or the clip made longer; the blur stays where it was last seen). Times are seconds on the \
+timeline; a range may lie just outside the clip, where the transition of the clip touching it \
+shows it underneath. Look at look_at_time_in_seconds with \
 get_frame and the clip_id: if the face shows, correct it with blur_region, the clip_id and the \
 blur's effect_id, even at such a time.
 
@@ -887,12 +892,14 @@ fn add_analysed_blur(
 /// Refuses to add an analysis to a clip that no longer shows what was analysed:
 /// cut or trimmed meanwhile (the pieces cut from it would show the face, and
 /// they hold no blur yet to copy), its video described again, or more of it
-/// shown under the transitions beside it than was analysed. The rule is on what
-/// shows, not on what changed: a transition at its edges added or made longer,
-/// the clip sped up next to one, or a neighbour shorter than its two
-/// transitions drawing the one at this clip longer all show more of it. A
-/// change that shows no more of it (a transition at its edges removed or
-/// shortened, the clip moved away from one) is fine: the analysis covers it.
+/// shown past its cuts, under the transitions of the clips touching it, than
+/// was analysed. The rule is on what shows, not on what changed: the
+/// transition at the cut after it (the next clip's start) added or made
+/// longer, the clip sped up or moved next to one, or the next clip, shorter
+/// than its two transitions, drawing the one at this cut longer all show more
+/// of it. A change that shows no more of it is fine, as the analysis covers
+/// it: any transition removed or shortened, the clip moved away from one, or
+/// the transition at its own start, which shows the clip before it.
 fn ensure_clip_shows_what_was_analysed(
     project: &Project,
     analysed: &AnalysedClip,
@@ -914,10 +921,10 @@ fn ensure_clip_shows_what_was_analysed(
             seconds_of(before.clip_source_end)
         ),
         FootageChange::TransitionsChanged => format!(
-            "the transitions beside clip {clip_id} show more of its video than was analysed \
-             (with them it shows {} s to {} s of its video now, {} s to {} s when the analysis \
-             started): a transition at its edges was added or made longer, the clip sped up, or \
-             a neighbour changed meanwhile",
+            "the transitions of the clips touching clip {clip_id} show more of its video than \
+             was analysed (with them it shows {} s to {} s of its video now, {} s to {} s when \
+             the analysis started): the transition at the cut after it was added or made \
+             longer, the clip was sped up or moved next to one, or a neighbour changed meanwhile",
             seconds_of(footage.shown_source_start),
             seconds_of(footage.shown_source_end),
             seconds_of(before.shown_source_start),
@@ -1070,9 +1077,11 @@ mod tests {
             self.host.open_project().unwrap().project()
         }
 
-        /// A new blur's analysis of the clip, starting now.
+        /// A new blur's analysis of the clip, selected 2 s after its start,
+        /// starting now.
         fn start_analysis(&self) -> StartedAnalysis {
             let session = self.host.open_project().unwrap();
+            let (_, clip) = session.project().require_clip(self.clip_id).unwrap();
             StartedAnalysis {
                 clip: analysed_clip_now(session, self.clip_id).unwrap(),
                 purpose: BlurTaskPurpose::NewBlur {
@@ -1081,7 +1090,7 @@ mod tests {
                 request: RegionTrackingRequest::for_clip(
                     session.project(),
                     self.clip_id,
-                    Timestamp::from_whole_seconds(2),
+                    clip.timeline_start + TimeSpan::from_whole_seconds(2),
                     FACE,
                 )
                 .unwrap(),
@@ -1342,6 +1351,42 @@ mod tests {
         assert!(reason.contains("show more of its video"), "{reason}");
         assert!(reason.contains("0 s to 6 s"), "{reason}");
         assert_eq!(fixture.tracked_blur_count(), 0);
+    }
+
+    #[test]
+    fn a_transition_added_at_the_clips_own_start_meanwhile_keeps_its_blur() {
+        let mut fixture = Fixture::new();
+        let first_piece = fixture.clip_id;
+        fixture.call(
+            "split_clip",
+            json!({ "clip_id": first_piece.raw(), "time_in_seconds": 4.0 }),
+        );
+        // The second piece, showing 4 to 10 s of the video, is the one blurred.
+        let (_, second_piece) = fixture
+            .project()
+            .timeline()
+            .all_clips()
+            .find(|(_, clip)| clip.id != first_piece)
+            .unwrap();
+        let blurred_clip = second_piece.id;
+        fixture.clip_id = blurred_clip;
+        let analysis = fixture.start_analysis();
+        // A 1 s fade at its start: the cut's transition, under which the first
+        // piece goes on past its end. The second piece shows no more of its video.
+        fixture.call(
+            "add_transition",
+            json!({ "clip_id": blurred_clip.raw(), "edge": "start", "duration_in_seconds": 1.0 }),
+        );
+        let footage_of = |clip_id| ClipFootage::of_clip(fixture.project(), clip_id).unwrap();
+        assert_eq!(
+            footage_of(first_piece).shown_source_end,
+            Timestamp::from_whole_seconds(5)
+        );
+        assert_eq!(footage_of(blurred_clip), analysis.clip.footage);
+
+        let state = fixture.finish_analysis(analysis);
+        assert!(matches!(state, BlurTaskState::Applied { .. }), "{state:?}");
+        assert_eq!(fixture.tracked_blur_count(), 1);
     }
 
     #[test]
