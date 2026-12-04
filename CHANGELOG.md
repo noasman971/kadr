@@ -677,6 +677,9 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   trimmed, added, removed or given another speed, a track holding some muted or
   unmuted (also by the user in the app), undo and redo of such changes, and
   `open_project` or `create_project`. The failure names trims, speeds and mutes too.
+  Subtitles may change meanwhile, except the track given as `track_id`, which the
+  description now names: removing it makes the task fail, and its cues over the
+  range are replaced when the task ends, edits made meanwhile included.
 - Desktop app, the *Undo* of the notices announcing the user's own edits ("Clips
   deleted", "Silences shortened", the project format set by the first video,
   "Transition put at N cut(s)", subtitles imported or made from the speech): it

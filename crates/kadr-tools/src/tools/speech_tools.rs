@@ -84,7 +84,9 @@ is not muted, nor change its speed: move_clip, split_clip, trim_clip, set_clip_s
 remove_clip, remove_track, remove_silences, and undo or redo of such changes. The user's changes \
 in the app count too, and so does muting or unmuting a track that holds such clips. Do not open \
 or create a project either (open_project, even of the same file, or create_project). Volumes, \
-pictures, effects, titles and subtitles may change meanwhile.
+pictures, effects, titles and subtitles may change meanwhile, except the track given as \
+track_id: do not remove it (the task would fail), and leave its cues over the range alone, as \
+they are replaced when the task ends, edits made meanwhile included.
 
 Give language when it is known (\"fr\", \"en\"…): it is surer than detecting it.
 

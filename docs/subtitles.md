@@ -246,7 +246,10 @@ still the same. Otherwise nothing is added and the user or Claude is told to
 transcribe again (`TimelineChangedWhileTranscribing`): after a ripple delete of the
 first 20 s, every cue would be 20 s late. The file counts as well as the ids, which
 undo gives back: another take put in the same place after an undo gets the same
-media and clip ids. Volumes, pictures, titles and subtitles do not count.
+media and clip ids. Volumes, pictures, titles and subtitles do not count, except the
+track whose cues the transcription replaces: it must still be there when the cues
+are added (or adding them fails), and its cues over the range edited meanwhile are
+replaced with the others.
 
 The cues also go only to the opening of the project that was transcribed,
 recorded when it starts (`EditableProject::opening_identity` for Claude's
