@@ -1,25 +1,24 @@
 # Status, and how to resume
 
-Last updated: **2026-12-03**, on the desktop PC, with phase 8i (transitions in the
-app) in #38. Before that: 2026-11-27, after phase 7's last pull
-requests (7d, 7e, the blur inspector fix) and phases 8b and 8c were merged.
+Last updated: **2026-12-04**, on the desktop PC: all of phase 8 is merged, and the
+review fixes of phases 7 and 8 (#36) are the last open pull request. Before that:
+2026-12-03, with phase 8i (transitions in the app) in #38.
 
 This page says where every phase stands and how to pick the work up on another
 computer. Each open pull request starts with a **"Status for resuming"** section,
 which is more detailed and is the reference for its phase.
 
-## Work in progress on 2026-11-27 (read this first)
+## Work in progress on 2026-12-04 (read this first)
 
-Work stopped on the laptop when the owner's usage limit came near. Everything is
-pushed; nothing lives only on the laptop.
+Phase 8 (8a to 8i) is merged. One pull request is open:
 
 | Work | Where | State |
 |---|---|---|
-| 8d, stabilisation | Merged (#30) | Done on 2026-12-02 on the desktop PC: analysis, the effect, the renderer, the export, `kadr-cli stabilize`, Claude's tools and the app's *Stabilise* section. Every benchmark check passes ([stabilization.md](stabilization.md#benchmark)). Waits for the owner's validation with the rest of phase 8 |
-| 8f, automatic proxies | Branch `claude/phase-8f-proxies-98d76d` and its pull request | Proxies are made, used by the preview and shown in the app. Docs and the end checks were left: see its "Status for resuming" |
-| 8g, SRT subtitles | Pull request #29 | Code and docs written. One CI job (Ubuntu) failed when work stopped: see its "Status for resuming" |
-| CI fix | Pull request #32 (auto-merge on) | The Linux CI job crashed now and then in the GPU tests (`gpu_matches_cpu`, software GPU), on `main` too since #28, which blocks the auto-merge of #29 and #31. #32 makes those tests render one at a time. Once it is merged, merge `origin/main` into the open pull requests |
-| Automatic subtitles | Not started | Approved by the owner, as the step after 8g (below) |
+| Review fixes of phases 7 and 8 | #36, branch `fix/phase-7-8-review` | The 26 findings of the review of phases 7 and 8 are fixed, then what independent reviews of each round and of the merges with 8d, 8h and 8i found. Stabilisation and the automatic subtitles' transcription now follow the blur's rules for background analyses. Frames a blur never analysed are drawn, hidden and reported as lost. A stopped speech model download is kept and continued. Waits for green CI and the owner's OK to merge |
+
+**Next:** once #36 is merged, the owner's end test of phase 7 (then `v0.8.0`), and
+the checks of 8h and 8i before phase 8 is validated (then `v0.9.0`). Phase 9 starts
+only after that.
 
 **The owner's decisions of 2026-11-27 that are written nowhere else:**
 
@@ -172,7 +171,11 @@ in `v0.7.0`), quick inspector changes undoing each other (#18, after it).
     app's listener has a time limit per client and survives failed connections;
     the app's blur tool refuses a result whose clip was cut meanwhile; unsure
     tracking under a neighbour's transition is reported and correctable; inspector
-    fields, drags and LUT choices name the project they were made on.
+    fields, drags and LUT choices name the project they were made on;
+  - later rounds: the app's blur and stabilisation starts name their project, and
+    every notice's *Undo* undoes only its own step; frames a blur never analysed
+    (shown later by a transition or a longer clip) are drawn, hidden and reported
+    as lost, in the app, to Claude and in the export.
 - **Next step: the owner's end test**, once #36 is merged. Its steps, in French, are
   below. After it, the owner validates phase 7, and it is tagged `v0.8.0`.
 - **Not done yet (not blocking):** the installer does not ship `kadr-mcp` next to the
@@ -279,7 +282,10 @@ in `v0.7.0`), quick inspector changes undoing each other (#18, after it).
   hold an arrow now import, and every `.srt` Kadr writes reads back; subtitles
   dropped with a phone video take the vertical style; the *Remove silences* dialog
   and the animated fields no longer act on a clip or a moment that changed under
-  them.
+  them. Stabilisation and the automatic subtitles' transcription follow the blur's
+  rules for background analyses: they record the project's opening and what the
+  clip shows, stop when the project changes, and stop on the file when Claude's
+  calls go to the app. A stopped speech model download is kept and continued.
 - **8i, transitions in the app and at every cut at once** (issue #37, decision
   record 0058, #38):
   - `SetTransitionsAtCuts` and `RemoveTransitions`, one undo step each, over the
