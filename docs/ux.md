@@ -340,6 +340,10 @@ in the export, wherever the box is dashed.
   drawn dashed with a ⚠ and hides the wider area of a lost frame. Its tooltip says
   so (*"…the blur covers frames it never analysed (shown since by a transition or a
   longer clip): its box stays put there"*), not that the tracker lost the region.
+  When they follow a stretch where the tracker was unsure at the end of what it
+  analysed (or come before one at its start), the two make one red stretch, as
+  Claude lists them, whose tooltip names both: the tracker unsure or lost on the
+  frames it analysed, and frames never analysed beside them.
   A transition change that shows more of them says so at once in a notification
   naming the blurs (see [Notifications](#notifications)).
 - **Next moment to check** (in the *Blur* section, and **Shift+B**) puts the playhead

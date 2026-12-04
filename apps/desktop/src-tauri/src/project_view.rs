@@ -347,11 +347,51 @@ pub struct UnsureRangeView {
     pub end_ticks: u64,
     /// Uncertain or lost.
     pub confidence: ConfidenceView,
-    /// Whether the stretch holds frames a blur never analysed (shown since it
-    /// was made, by a transition or a longer clip), lost whatever the tracker
-    /// said: the tooltip says so rather than "the tracker lost the region".
-    /// Always false for a stabilisation's stretches.
-    pub has_frames_never_analysed: bool,
+    /// Which of its frames a blur never analysed (shown since it was made, by
+    /// a transition or a longer clip), lost whatever the tracker said: the
+    /// tooltip says so rather than "the tracker lost the region". Always
+    /// `None` for a stabilisation's stretches.
+    pub frames_never_analysed: FramesNeverAnalysedView,
+}
+
+/// Which frames of a stretch to check a blur never analysed.
+///
+/// `kadr_engine::tracked_blur_ranges_to_check` lists a stretch of the tracker's
+/// that ends at the blur's last sample (or starts at its first) and the frames
+/// never analysed past it as one lost stretch, as Claude's `get_blur_status`
+/// does: its tooltip then names both causes rather than one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FramesNeverAnalysedView {
+    /// The blur analysed every frame: the tracker was unsure or lost the region.
+    None,
+    /// The tracker's own unsure stretch, and beside it frames never analysed.
+    Part,
+    /// The blur never analysed any of its frames: its box stays put there.
+    All,
+}
+
+impl FramesNeverAnalysedView {
+    /// Which frames of `range` are in `never_analysed` (a blur's frames it
+    /// never analysed, as `kadr_engine::tracked_blur_frames_never_analysed`
+    /// lists them: one stretch at most on each side of its samples).
+    fn in_range(range: &UnsureRange, never_analysed: &[UnsureRange]) -> Self {
+        let holds_all_of_range = |frames: &UnsureRange| {
+            frames.first_source_time <= range.first_source_time
+                && range.last_source_time <= frames.last_source_time
+        };
+        let overlaps_range = |frames: &UnsureRange| {
+            frames.first_source_time <= range.last_source_time
+                && range.first_source_time <= frames.last_source_time
+        };
+        if never_analysed.iter().any(holds_all_of_range) {
+            Self::All
+        } else if never_analysed.iter().any(overlaps_range) {
+            Self::Part
+        } else {
+            Self::None
+        }
+    }
 }
 
 /// A clip's stabilisation. The camera path itself never goes to the front end.
@@ -802,7 +842,7 @@ fn stabilization_of(project: &Project, clip: &Clip) -> Option<StabilizationView>
 /// could not follow the camera) the clip shows, on the timeline: inside the
 /// clip, and in its handles, under the transition of the clip touching it,
 /// where its picture shows too. Each covers its frames to the end of the last
-/// one, and says whether it overlaps `never_analysed` (a blur's frames it
+/// one, and says which of them are in `never_analysed` (a blur's frames it
 /// never analysed).
 fn unsure_ranges_on_timeline(
     project: &Project,
@@ -837,10 +877,7 @@ fn unsure_ranges_on_timeline(
                         ConfidenceView::Uncertain
                     }
                 },
-                has_frames_never_analysed: never_analysed.iter().any(|frames| {
-                    frames.first_source_time <= range.last_source_time
-                        && range.first_source_time <= frames.last_source_time
-                }),
+                frames_never_analysed: FramesNeverAnalysedView::in_range(range, never_analysed),
             })
         })
         .collect()

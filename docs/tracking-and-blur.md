@@ -373,7 +373,9 @@ session.execute(AddEffect::new(clip_id, EffectKind::TrackedBlur(blur)))?;
   `kadr_engine::tracked_blur_ranges_to_check`: those stretches, and, as lost, the
   frames the clip shows before the blur's first sample or after its last one (shown
   since the analysis, by a transition set or made longer beside the clip or the
-  clip made longer), where the blur holds that sample's region.
+  clip made longer), where the blur holds that sample's region. An unsure stretch
+  reaching that sample is listed with them as one lost stretch; the app's tooltip
+  then names both causes (`FramesNeverAnalysedView::Part` in `project_view.rs`).
 - What a frame shows is `TrackedBlur::region_shown_at` (and `hidden_area_at`), given
   the video's frame rate: `region_at` on the frames the samples span (the last
   sample's frame up to its end), and on a frame before the first sample's or after

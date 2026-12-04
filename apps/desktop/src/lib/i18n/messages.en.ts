@@ -199,6 +199,7 @@ export const englishMessages = {
   "blur.rangeUncertain": "To check: the tracker was unsure from {start} to {end}",
   "blur.rangeLost": "To check: the tracker lost the region from {start} to {end}",
   "blur.rangeNeverAnalysed": "To check: from {start} to {end}, the blur covers frames it never analysed (shown since by a transition or a longer clip): its box stays put there",
+  "blur.rangePartlyNeverAnalysed": "To check: from {start} to {end}, the tracker was unsure or lost the region on the frames it analysed, and the blur also covers frames it never analysed (shown since by a transition or a longer clip), where its box stays put",
 
   "stabilize.section": "Stabilise",
   "stabilize.hint": "Steadies a shaky camera: Kadr measures its motion and smooths it, enlarging the picture slightly to hide the moving edges. Analysing takes about {seconds} s.",

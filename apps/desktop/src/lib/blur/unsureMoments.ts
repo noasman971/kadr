@@ -47,13 +47,17 @@ export function isInUnsureRangeOf(clip: ClipView, timeTicks: number): boolean {
 
 /**
  * The tooltip of a stretch to check: frames the blur never analysed (a
- * transition or a longer clip shows them since), or the tracker's own doubt.
+ * transition or a longer clip shows them since), the tracker's own doubt, or
+ * both, for a stretch of the tracker's listed with those frames beside it.
  */
 export function unsureRangeDescriptionKey(
   range: UnsureRangeView,
-): "blur.rangeNeverAnalysed" | "blur.rangeLost" | "blur.rangeUncertain" {
-  if (range.hasFramesNeverAnalysed) {
+): "blur.rangeNeverAnalysed" | "blur.rangePartlyNeverAnalysed" | "blur.rangeLost" | "blur.rangeUncertain" {
+  if (range.framesNeverAnalysed === "all") {
     return "blur.rangeNeverAnalysed";
+  }
+  if (range.framesNeverAnalysed === "part") {
+    return "blur.rangePartlyNeverAnalysed";
   }
   return range.confidence === "lost" ? "blur.rangeLost" : "blur.rangeUncertain";
 }

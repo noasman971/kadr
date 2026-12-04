@@ -199,6 +199,7 @@ export const frenchMessages: Messages = {
   "blur.rangeUncertain": "À vérifier : suivi incertain de {start} à {end}",
   "blur.rangeLost": "À vérifier : zone perdue de {start} à {end}",
   "blur.rangeNeverAnalysed": "À vérifier : de {start} à {end}, le flou couvre des images qu'il n'a jamais analysées (montrées depuis par une transition ou un clip allongé) : son cadre y reste immobile",
+  "blur.rangePartlyNeverAnalysed": "À vérifier : de {start} à {end}, suivi incertain ou zone perdue sur les images analysées, et le flou couvre aussi des images qu'il n'a jamais analysées (montrées depuis par une transition ou un clip allongé), où son cadre reste immobile",
 
   "stabilize.section": "Stabiliser",
   "stabilize.hint": "Stabilise une caméra qui tremble : Kadr mesure son mouvement et le lisse, en agrandissant un peu l'image pour cacher les bords qui bougent. L'analyse prend environ {seconds} s.",

@@ -23,7 +23,7 @@ function blur(effectId: number, ranges: Array<[number, number]>, isEnabled = tru
       startTicks: start * SECOND,
       endTicks: end * SECOND,
       confidence: "lost",
-      hasFramesNeverAnalysed: false,
+      framesNeverAnalysed: "none",
     })),
   };
 }
@@ -152,14 +152,21 @@ describe("stretches in a clip's handles", () => {
 });
 
 describe("the tooltip of a stretch to check", () => {
-  const range = { startTicks: 0, endTicks: SECOND, hasFramesNeverAnalysed: false };
+  const range = { startTicks: 0, endTicks: SECOND, framesNeverAnalysed: "none" } as const;
 
   it("says what the tracker found, or that the blur never analysed those frames", () => {
     expect(unsureRangeDescriptionKey({ ...range, confidence: "uncertain" })).toBe("blur.rangeUncertain");
     expect(unsureRangeDescriptionKey({ ...range, confidence: "lost" })).toBe("blur.rangeLost");
     // Shown since by a transition set later: never looked at, not lost by the tracker.
-    expect(unsureRangeDescriptionKey({ ...range, confidence: "lost", hasFramesNeverAnalysed: true })).toBe(
+    expect(unsureRangeDescriptionKey({ ...range, confidence: "lost", framesNeverAnalysed: "all" })).toBe(
       "blur.rangeNeverAnalysed",
+    );
+  });
+
+  it("says both when the tracker's unsure end is listed with the frames never analysed past it", () => {
+    // One lost stretch, as Claude lists it: only part of it was never analysed.
+    expect(unsureRangeDescriptionKey({ ...range, confidence: "lost", framesNeverAnalysed: "part" })).toBe(
+      "blur.rangePartlyNeverAnalysed",
     );
   });
 });

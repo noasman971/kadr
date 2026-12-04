@@ -584,14 +584,16 @@ sequenceDiagram
   `kadr_engine::tracked_blur_ranges_to_check`, the list Claude gets too: where the
   tracker was unsure, and, as lost, the frames the clip shows that the blur never
   analysed (a transition set or made longer beside it afterwards, the clip made
-  longer); `hasFramesNeverAnalysed` marks a range holding such frames
-  (`kadr_engine::tracked_blur_frames_never_analysed`), whose tooltip says the blur
-  never analysed them rather than that the tracker lost the region
-  (`unsureRangeDescriptionKey`). The timeline draws them as striped bands
-  under the clip's name, amber (uncertain) or red (lost), with ⚠ and a tooltip;
-  clicking one puts the playhead in its middle. **Shift+B** and the inspector's
-  *Next* go to the next moment to check (`lib/blur/unsureMoments.ts`, round the
-  edit).
+  longer); `framesNeverAnalysed` says whether a range holds such frames
+  (`kadr_engine::tracked_blur_frames_never_analysed`): `all`, and its tooltip says
+  the blur never analysed them rather than that the tracker lost the region, or
+  `part`, for a stretch of the tracker's ending at the blur's last sample (or
+  starting at its first) that the engine lists with the frames never analysed past
+  it as one lost range, and its tooltip says both (`unsureRangeDescriptionKey`).
+  The timeline draws them as striped bands under the clip's name, amber
+  (uncertain) or red (lost), with ⚠ and a tooltip; clicking one puts the playhead
+  in its middle. **Shift+B** and the inspector's *Next* go to the next moment to
+  check (`lib/blur/unsureMoments.ts`, round the edit).
 - **Correcting** is the same tool with `correctedEffectId` set: dragging a blur's box
   on the preview (or *Correct the box here* in the inspector, then the arrow keys,
   Shift for bigger steps) puts the box where the face is, and *Correct from here*
