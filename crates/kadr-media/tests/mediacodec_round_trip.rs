@@ -16,15 +16,16 @@
 use std::path::{Path, PathBuf};
 
 use kadr_core::clip::PlaybackSpeed;
-use kadr_core::media_asset::MediaKind;
+use kadr_core::media_asset::{MediaKind, PictureSize};
+use kadr_core::picture_orientation::PictureOrientation;
 use kadr_core::time::{FrameRate, TimeSpan, Timestamp};
 use kadr_media::test_patterns::{
     BeepPattern, TestVideoDescription, find_beep_starts, frame_index_barcode,
-    read_frame_index_barcode, write_test_video,
+    frame_index_barcode_yuv, read_frame_index_barcode, write_test_video,
 };
 use kadr_media::{
-    AudioSegmentRequest, EncodingSpeed, ExportSinkSettings, MediaBackend, MediaCodecBackend,
-    MediaError, VideoEncoderPreference,
+    AudioBuffer, AudioSegmentRequest, EncodingSpeed, ExportSinkSettings, MediaBackend,
+    MediaCodecBackend, MediaError, VideoEncoderPreference, VideoFrame, YuvColorSpace, YuvPicture,
 };
 
 const SAMPLE_RATE: u32 = 48_000;
@@ -155,7 +156,11 @@ fn probing_describes_the_written_video() {
         ),
         (SAMPLE_RATE, 2)
     );
-    let duration = description.duration.unwrap();
+    assert_duration_is_about_four_seconds(description.duration.unwrap());
+}
+
+/// The sound may end up to one AAC frame (21 ms) after the pictures.
+fn assert_duration_is_about_four_seconds(duration: TimeSpan) {
     assert!(
         duration
             .ticks()
@@ -196,9 +201,15 @@ fn a_faster_speed_brings_the_beeps_closer_together() {
     let directory = tempfile::tempdir().unwrap();
     let video_path = write_barcode_video(directory.path(), FrameRate::FPS_30, 4);
 
+    check_sound_from_the_start_at_twice_the_speed(&video_path);
+}
+
+/// The whole sound at 2×, from the file's very start: the first sound frames
+/// (the AAC encoder's delay, moved before zero by an edit list) are decoded too.
+fn check_sound_from_the_start_at_twice_the_speed(video_path: &Path) {
     let sound = MediaCodecBackend::new()
         .decode_audio_segment(&AudioSegmentRequest {
-            file_path: video_path,
+            file_path: video_path.to_path_buf(),
             source_start: Timestamp::ZERO,
             source_end: Timestamp::from_whole_seconds(4),
             speed: PlaybackSpeed::from_fraction(2, 1).unwrap(),
@@ -214,7 +225,7 @@ fn a_faster_speed_brings_the_beeps_closer_together() {
             *found,
             Timestamp::from_milliseconds(expected_in_milliseconds),
             STRETCHED_BEEP_TOLERANCE,
-            "beep at 2×",
+            &format!("beep at 2× in {}", video_path.display()),
         );
     }
 }
@@ -264,6 +275,295 @@ fn a_file_that_is_not_media_is_reported_clearly() {
     assert!(error.to_string().contains("notes.txt"));
 }
 
+/// Size of the stored pictures of the phone-rotation videos.
+const STORED_SIZE: PictureSize = PictureSize {
+    width_in_pixels: 320,
+    height_in_pixels: 192,
+};
+/// Brightness of the four quarters of the stored picture.
+const TOP_LEFT: u8 = 40;
+const TOP_RIGHT: u8 = 90;
+const BOTTOM_LEFT: u8 = 150;
+const BOTTOM_RIGHT: u8 = 210;
+/// 1.0 in the 16.16 fixed-point numbers of an MP4 matrix.
+const ONE: i32 = 1 << 16;
+/// 1.0 in the 2.30 fixed-point number that ends an MP4 matrix.
+const LAST_ONE: i32 = 1 << 30;
+
+/// A picture whose four quarters have different brightnesses (as in
+/// `phone_rotation.rs` on desktop).
+fn quarters_picture() -> VideoFrame {
+    let (width, height) = (STORED_SIZE.width_in_pixels, STORED_SIZE.height_in_pixels);
+    let plane = |width: u32, height: u32, values: [u8; 4]| -> Vec<u8> {
+        (0..height)
+            .flat_map(|y| {
+                (0..width).map(move |x| {
+                    values[usize::from(x >= width / 2) + 2 * usize::from(y >= height / 2)]
+                })
+            })
+            .collect()
+    };
+    let (chroma_width, chroma_height) = (
+        YuvPicture::chroma_width(width),
+        YuvPicture::chroma_height(height),
+    );
+    VideoFrame::Yuv420(
+        YuvPicture::from_planes(
+            width,
+            height,
+            plane(
+                width,
+                height,
+                [TOP_LEFT, TOP_RIGHT, BOTTOM_LEFT, BOTTOM_RIGHT],
+            ),
+            plane(chroma_width, chroma_height, [100, 120, 140, 160]),
+            plane(chroma_width, chroma_height, [160, 140, 120, 100]),
+            YuvColorSpace::BT709_LIMITED,
+        )
+        .unwrap(),
+    )
+}
+
+/// Writes ten frames of [`quarters_picture`] with the phone's encoders, then the
+/// rotation `[a, b, c, d]` in the video track's header, as phones do.
+fn write_rotated_video(path: &Path, [a, b, c, d]: [i32; 4]) {
+    let mut sink = MediaCodecBackend::new()
+        .create_export_sink(&ExportSinkSettings {
+            output_path: path.to_path_buf(),
+            width_in_pixels: STORED_SIZE.width_in_pixels,
+            height_in_pixels: STORED_SIZE.height_in_pixels,
+            frame_rate: FrameRate::FPS_30,
+            audio_sample_rate_in_hertz: SAMPLE_RATE,
+            video_encoder_preference: VideoEncoderPreference::HardwareFirst,
+            encoding_speed: EncodingSpeed::Fast,
+        })
+        .unwrap();
+    let picture = quarters_picture();
+    for _ in 0..10 {
+        sink.write_video_frame(&picture).unwrap();
+    }
+    sink.write_audio(&AudioBuffer::silence(SAMPLE_RATE, SAMPLE_RATE as usize / 3))
+        .unwrap();
+    sink.finish().unwrap();
+
+    let mut bytes = std::fs::read(path).unwrap();
+    let matrix: Vec<u8> = [a, b, 0, c, d, 0, 0, 0, LAST_ONE]
+        .into_iter()
+        .flat_map(i32::to_be_bytes)
+        .collect();
+    let headers: Vec<usize> = bytes
+        .windows(4)
+        .enumerate()
+        .filter(|(_, name)| *name == b"tkhd")
+        .map(|(position, _)| position + 4)
+        .collect();
+    let mut written = 0;
+    for header in headers {
+        // A version 1 header has 64-bit times and duration.
+        let matrix_start = header + if bytes[header] == 1 { 52 } else { 40 };
+        let width_start = matrix_start + matrix.len();
+        // The sound track's width is 0.
+        if bytes[width_start..width_start + 4] != [0; 4] {
+            bytes[matrix_start..width_start].copy_from_slice(&matrix);
+            written += 1;
+        }
+    }
+    assert_eq!(written, 1, "the file has one video track header");
+    std::fs::write(path, bytes).unwrap();
+}
+
+/// The brightness of the middle of the four quarters: top left, top right, bottom
+/// left, bottom right.
+fn quarter_brightnesses(frame: &VideoFrame) -> [u8; 4] {
+    let VideoFrame::Yuv420(picture) = frame else {
+        panic!("a video gives YUV pictures");
+    };
+    let (width, height) = (picture.width(), picture.height());
+    [(1, 1), (3, 1), (1, 3), (3, 3)].map(|(x_quarters, y_quarters)| {
+        picture.y_plane()[(height * y_quarters / 4 * width + width * x_quarters / 4) as usize]
+    })
+}
+
+fn assert_quarters(frame: &VideoFrame, expected: [u8; 4], context: &str) {
+    let found = quarter_brightnesses(frame);
+    let is_close = found
+        .iter()
+        .zip(expected)
+        .all(|(found, expected)| found.abs_diff(expected) <= 6);
+    assert!(is_close, "{context}: {found:?} instead of {expected:?}");
+}
+
+fn size_of(frame: &VideoFrame) -> PictureSize {
+    PictureSize {
+        width_in_pixels: frame.width(),
+        height_in_pixels: frame.height(),
+    }
+}
+
+#[test]
+fn a_phone_video_is_described_and_read_upright() {
+    let backend = MediaCodecBackend::new();
+    let cases = [
+        (
+            "as stored",
+            [ONE, 0, 0, ONE],
+            PictureOrientation::UPRIGHT,
+            [TOP_LEFT, TOP_RIGHT, BOTTOM_LEFT, BOTTOM_RIGHT],
+        ),
+        (
+            "filmed vertically",
+            [0, ONE, -ONE, 0],
+            PictureOrientation::QUARTER_TURN_CLOCKWISE,
+            [BOTTOM_LEFT, TOP_LEFT, BOTTOM_RIGHT, TOP_RIGHT],
+        ),
+        (
+            "filmed vertically, upside down",
+            [0, -ONE, ONE, 0],
+            PictureOrientation::QUARTER_TURN_COUNTERCLOCKWISE,
+            [TOP_RIGHT, BOTTOM_RIGHT, TOP_LEFT, BOTTOM_LEFT],
+        ),
+        (
+            "half turn, left as stored",
+            [-ONE, 0, 0, -ONE],
+            PictureOrientation::UPRIGHT,
+            [TOP_LEFT, TOP_RIGHT, BOTTOM_LEFT, BOTTOM_RIGHT],
+        ),
+    ];
+    for (context, rotation, orientation, expected_quarters) in cases {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("phone.mp4");
+        write_rotated_video(&path, rotation);
+        let upright_size = orientation.turned_size(STORED_SIZE);
+
+        let description = backend.probe(&path).unwrap();
+        assert_eq!(description.picture_size, Some(upright_size), "{context}");
+
+        let mut source = backend.open_video_source(&path).unwrap();
+        for milliseconds in [0, 200] {
+            let frame = source
+                .frame_at(Timestamp::from_milliseconds(milliseconds))
+                .unwrap();
+            assert_eq!(size_of(&frame), upright_size, "{context}");
+            assert_quarters(&frame, expected_quarters, context);
+        }
+    }
+}
+
+#[test]
+fn a_project_describing_lying_pictures_gets_them_lying() {
+    let backend = MediaCodecBackend::new();
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("phone.mp4");
+    write_rotated_video(&path, [0, ONE, -ONE, 0]);
+    let upright_size = PictureOrientation::QUARTER_TURN_CLOCKWISE.turned_size(STORED_SIZE);
+    let first_frame = |described_size| {
+        backend
+            .open_video_source_as_described(&path, described_size)
+            .unwrap()
+            .frame_at(Timestamp::ZERO)
+            .unwrap()
+    };
+
+    let lying = first_frame(Some(STORED_SIZE));
+    assert_eq!(size_of(&lying), STORED_SIZE);
+    assert_quarters(
+        &lying,
+        [TOP_LEFT, TOP_RIGHT, BOTTOM_LEFT, BOTTOM_RIGHT],
+        "described lying",
+    );
+    for described_size in [Some(upright_size), None] {
+        assert_eq!(size_of(&first_frame(described_size)), upright_size);
+    }
+}
+
+#[test]
+fn a_still_picture_is_described_and_shown_at_every_time() {
+    let directory = tempfile::tempdir().unwrap();
+    // Named like a video: pictures are recognised by their content.
+    let picture_path = directory.path().join("photo.mp4");
+    let picture = image::RgbaImage::from_fn(64, 48, |x, y| {
+        image::Rgba([(x * 4) as u8, (y * 5) as u8, 200, 255])
+    });
+    picture
+        .save_with_format(&picture_path, image::ImageFormat::Png)
+        .unwrap();
+    let backend = MediaCodecBackend::new();
+
+    let description = backend.probe(&picture_path).unwrap();
+    let mut source = backend.open_video_source(&picture_path).unwrap();
+
+    assert_eq!(description.kind, MediaKind::Image);
+    assert_eq!(description.duration, None);
+    assert_eq!(
+        description.picture_size,
+        Some(PictureSize {
+            width_in_pixels: 64,
+            height_in_pixels: 48
+        })
+    );
+    for seconds in [0, 3, 1] {
+        let frame = source
+            .frame_at(Timestamp::from_whole_seconds(seconds))
+            .unwrap();
+        let VideoFrame::Rgba(shown) = frame.as_ref() else {
+            panic!("a picture is given as RGBA");
+        };
+        assert_eq!(shown, &picture);
+    }
+}
+
+/// A measurement, not a check: how fast 1080p pictures are encoded, then decoded
+/// in order, as the preview and the export read them. Run it with
+/// `scripts/run-android-tests.ps1 -TestArguments decoding_speed, --ignored, --nocapture`.
+#[test]
+#[ignore = "a measurement: run it on request"]
+fn decoding_speed_at_1080p() {
+    const FRAME_COUNT: u64 = 150;
+    let (width, height) = (1920, 1080);
+    let directory = tempfile::tempdir().unwrap();
+    let video_path = directory.path().join("speed_1080p.mp4");
+    let backend = MediaCodecBackend::new();
+
+    let encoding_start = std::time::Instant::now();
+    let mut sink = backend
+        .create_export_sink(&ExportSinkSettings {
+            output_path: video_path.clone(),
+            width_in_pixels: width,
+            height_in_pixels: height,
+            frame_rate: FrameRate::FPS_30,
+            audio_sample_rate_in_hertz: SAMPLE_RATE,
+            video_encoder_preference: VideoEncoderPreference::HardwareFirst,
+            encoding_speed: EncodingSpeed::Balanced,
+        })
+        .unwrap();
+    let encoder_name = sink.video_encoder_name().to_string();
+    for frame_index in 0..FRAME_COUNT {
+        // Built directly in YUV: quick, so the encoder is what is measured.
+        sink.write_video_frame(&frame_index_barcode_yuv(width, height, frame_index as u32))
+            .unwrap();
+    }
+    sink.finish().unwrap();
+    let encoding_time = encoding_start.elapsed();
+
+    let decoding_start = std::time::Instant::now();
+    let mut source = backend.open_video_source(&video_path).unwrap();
+    for frame_index in 0..FRAME_COUNT {
+        let frame = source
+            .frame_at(FrameRate::FPS_30.timestamp_of_frame(frame_index))
+            .unwrap();
+        assert_eq!(u64::from(read_frame_index_barcode(&frame)), frame_index);
+    }
+    let decoding_time = decoding_start.elapsed();
+
+    let per_second = |time: std::time::Duration| FRAME_COUNT as f64 / time.as_secs_f64();
+    println!(
+        "1920×1080, {FRAME_COUNT} frames: encoded at {:.1} frames per second ({encoder_name}), \
+         decoded and converted at {:.1} frames per second",
+        per_second(encoding_time),
+        per_second(decoding_time)
+    );
+}
+
 #[test]
 fn a_video_made_on_the_desktop_is_read_exactly() {
     let Some(video_path) = std::env::var_os(DESKTOP_MADE_VIDEO_VARIABLE).map(PathBuf::from) else {
@@ -274,6 +574,8 @@ fn a_video_made_on_the_desktop_is_read_exactly() {
     let description = MediaCodecBackend::new().probe(&video_path).unwrap();
 
     assert_eq!(description.frame_rate, Some(FrameRate::FPS_30));
+    assert_duration_is_about_four_seconds(description.duration.unwrap());
     check_every_frame(&video_path, FrameRate::FPS_30, 120);
     check_sound_range(&video_path);
+    check_sound_from_the_start_at_twice_the_speed(&video_path);
 }
