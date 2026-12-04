@@ -18,10 +18,16 @@
        videos into the app's trial folder,
        /sdcard/Android/data/org.kadr.mobile/files/Movies. `adb push` reaches it on
        any phone, with release builds too.
-    4. For each video, writes measure-request.json into that folder and restarts
-       the app, which runs the measurement and saves
-       measurements/<name>.json there; the script waits for it, copies it to
-       -ReportFolder and prints its summary.
+    4. For each run and each video, writes measure-request.json into that folder
+       and starts the app cold (stopped first), which runs the measurement and
+       saves measurements/<name>.json there; the script waits for it, copies it
+       to -ReportFolder, reads the app's memory (dumpsys meminfo, total PSS of
+       the app and of the web view's renderer) and the cold start time (from
+       `am start` to the GPU having drawn the first frame, both on the device's
+       clock), saves them next to the report as <name>.device.json and prints
+       the report with its verdicts. At the end it prints one line per run and
+       preview size, against the pass criteria (docs/android.md, "Pass
+       criteria").
 
     Without -Video, the script makes two test videos with the FFmpeg command line
     (once, kept in -ReportFolder\videos): 20 s of 1080p at 30 fps (H.264 with
@@ -52,6 +58,14 @@
 
 .PARAMETER FramesAhead
     Frame requests waiting at the back end during playback (default 2).
+
+.PARAMETER Runs
+    How many times each video is measured, each from a cold start (default 3).
+
+.PARAMETER Transport
+    How frames travel from the engine to the web view: `protocol` (a plain
+    fetch from the app's own URI scheme, apps/mobile/src-tauri/src/frame_protocol.rs,
+    the default: faster on the emulator) or `invoke` (Tauri's command).
 
 .PARAMETER Label
     Words saved in the report to say where it ran. Default: the device's model and
@@ -97,6 +111,10 @@ param(
     [int] $ScrubJumps = 30,
     [ValidateRange(1, 8)]
     [int] $FramesAhead = 2,
+    [ValidateRange(1, 20)]
+    [int] $Runs = 3,
+    [ValidateSet('invoke', 'protocol')]
+    [string] $Transport = 'protocol',
     [string] $Label = '',
     [string] $ReportFolder = (Join-Path ([System.IO.Path]::GetTempPath()) 'kadr-android-trial'),
     [switch] $SkipBuild,
@@ -352,13 +370,58 @@ function Install-Apk([string] $adb, [string] $apk) {
     if ($output -notmatch '(?m)^Success\s*$') { throw "Installing the APK failed: $output" }
 }
 
+# Starts the app cold (stopped first) and answers when, on the device's clock,
+# it was started (milliseconds since the Unix epoch) and how long Android says
+# its activity took to draw its first picture (`am start -W`: the web view's,
+# not yet a video frame).
 function Start-App([string] $adb) {
     # The app draws (and measures) only while it is shown: wake the screen.
     $ErrorActionPreference = 'Continue'
     & $adb shell input keyevent KEYCODE_WAKEUP | Out-Null
     & $adb shell wm dismiss-keyguard 2>&1 | Out-Null
     & $adb shell am force-stop $packageName | Out-Null
-    Invoke-Adb $adb @('shell', 'am', 'start', '-n', $activity) | Out-Null
+    # The clock is read in the same device shell as `am start`: a separate adb
+    # command would add tens of milliseconds. mksh's EPOCHREALTIME is in seconds.
+    $output = Invoke-Adb $adb @('shell', "echo KADR_STARTED_AT=`$EPOCHREALTIME; am start -W -n $activity") | Out-String
+    $started = [regex]::Match($output, 'KADR_STARTED_AT=(?<seconds>[0-9]+\.[0-9]+)')
+    $displayed = [regex]::Match($output, 'TotalTime:\s*(?<milliseconds>[0-9]+)')
+    return [pscustomobject]@{
+        StartedAtEpochMilliseconds    = if ($started.Success) {
+            [double]::Parse($started.Groups['seconds'].Value, [Globalization.CultureInfo]::InvariantCulture) * 1000
+        } else { $null }
+        ActivityDisplayedMilliseconds = if ($displayed.Success) { [int]$displayed.Groups['milliseconds'].Value } else { $null }
+    }
+}
+
+# Total PSS in KB of the process `$process` (a package name or a process id).
+function Get-TotalPss([string] $adb, [string] $process) {
+    $memory = (& $adb shell dumpsys meminfo $process | Out-String)
+    # Android 10 and later print 'TOTAL PSS:', Android 9 'TOTAL:'.
+    $total = [regex]::Match($memory, 'TOTAL PSS:\s*(?<kilobytes>[0-9]+)')
+    if (-not $total.Success) { $total = [regex]::Match($memory, 'TOTAL:\s*(?<kilobytes>[0-9]+)') }
+    if ($total.Success) { return [int]$total.Groups['kilobytes'].Value }
+    return $null
+}
+
+# What the app holds in memory now: its own process and the web view's renderer,
+# a sandboxed process of the WebView package that the app binds.
+function Get-AppMemory([string] $adb) {
+    $services = (& $adb shell dumpsys activity services $packageName | Out-String)
+    $renderer = [regex]::Match($services, 'app=ProcessRecord\{[0-9a-f]+ (?<pid>[0-9]+):[^ }]*sandboxed_process')
+    return [pscustomobject]@{
+        AppPssKilobytes      = Get-TotalPss $adb $packageName
+        RendererPssKilobytes = if ($renderer.Success) { Get-TotalPss $adb $renderer.Groups['pid'].Value } else { $null }
+    }
+}
+
+# Size in bytes of the APK installed on the device.
+function Get-InstalledApkBytes([string] $adb) {
+    $apkPath = ((& $adb shell pm path $packageName | Out-String) -split "`n" | Where-Object { $_ -match '^package:.*base\.apk' } |
+        Select-Object -First 1) -replace '^package:', ''
+    if (-not $apkPath) { return $null }
+    $size = (& $adb shell stat -c %s $apkPath.Trim() | Out-String).Trim()
+    if ($size -match '^[0-9]+$') { return [long]$size }
+    return $null
 }
 
 function Wait-ForDeviceFile([string] $adb, [string] $path, [int] $seconds) {
@@ -394,11 +457,20 @@ function Format-Distribution($distribution) {
     return "$($distribution.p50) / $($distribution.p95) / $($distribution.max)"
 }
 
-function Show-Report($report) {
+function Format-Verdict($passed) {
+    if ($null -eq $passed) { return 'unknown' }
+    if ($passed) { return 'passed' }
+    return 'FAILED'
+}
+
+function Show-Report($report, $deviceFacts) {
     $video = $report.video
     Write-Host ''
     Write-Host "$($video.name): $($video.widthInPixels)x$($video.heightInPixels) at $($video.framesPerSecond) fps, renderer $($video.renderer), decoding with $($video.mediaBackend)"
     Write-Host "Preview area: $([math]::Round($report.previewArea.cssWidth))x$([math]::Round($report.previewArea.cssHeight)) CSS px at $($report.previewArea.devicePixelRatio) device px per CSS px"
+    Write-Host ("Cold start to the first frame: $($deviceFacts.coldStartToFirstFrameMilliseconds) ms (activity displayed: " +
+        "$($deviceFacts.activityDisplayedMilliseconds) ms); memory after the measurement: app $($deviceFacts.appPssKilobytes) KB, " +
+        "web view renderer $($deviceFacts.rendererPssKilobytes) KB (total PSS)")
     $rows = foreach ($run in $report.runs) {
         $summary = $run.summary
         $size = "$($run.requestedSize.width)x$($run.requestedSize.height)"
@@ -410,7 +482,8 @@ function Show-Report($report) {
                 'Engine ms p50/p95/max'  = Format-Distribution $summary.engineRenderingMilliseconds
                 'Round trip ms'          = Format-Distribution $summary.roundTripMilliseconds
                 'Transfer ms'            = Format-Distribution $summary.transferMilliseconds
-                'Draw ms'                = Format-Distribution $summary.drawMilliseconds
+                'Upload+draw ms'         = Format-Distribution $summary.uploadAndDrawMilliseconds
+                'Tauri cost ms'          = Format-Distribution $summary.tauriCostMilliseconds
                 'Interval ms'            = Format-Distribution $summary.intervalMilliseconds
             }
         }
@@ -422,12 +495,53 @@ function Show-Report($report) {
                 'Engine ms p50/p95/max'  = Format-Distribution $summary.engineRenderingMilliseconds
                 'Round trip ms'          = Format-Distribution $summary.roundTripMilliseconds
                 'Transfer ms'            = Format-Distribution $summary.transferMilliseconds
-                'Draw ms'                = Format-Distribution $summary.drawMilliseconds
+                'Upload+draw ms'         = Format-Distribution $summary.uploadAndDrawMilliseconds
+                'Tauri cost ms'          = Format-Distribution $summary.tauriCostMilliseconds
                 'Interval ms'            = "latency $(Format-Distribution $summary.latencyMilliseconds)"
             }
         }
     }
-    $rows | Format-Table -AutoSize | Out-String -Width 240 | Write-Host
+    $rows | Format-Table -AutoSize | Out-String -Width 260 | Write-Host
+    foreach ($verdict in $report.verdicts) {
+        Write-Host "Verdict at $($verdict.sizeName) ($($verdict.size.width)x$($verdict.size.height)): $(Format-Verdict $verdict.passed)"
+        foreach ($criterion in $verdict.criteria) {
+            $sign = if ($criterion.comparison -eq 'atLeast') { '>=' } else { '<=' }
+            Write-Host "  $(Format-Verdict $criterion.passed): $($criterion.criterion) = $($criterion.measured) (needs $sign $($criterion.limit))"
+        }
+    }
+}
+
+# A number as text, the same whatever the computer's language ('-' when unknown).
+function Format-Number($value, [int] $decimals = 1) {
+    if ($null -eq $value) { return '-' }
+    return ([math]::Round([double]$value, $decimals)).ToString([Globalization.CultureInfo]::InvariantCulture)
+}
+
+# One line per report and preview size: the criteria's numbers and verdict.
+function Get-SummaryRows($report, $deviceFacts, [int] $run) {
+    $index = 0
+    foreach ($verdict in $report.verdicts) {
+        $playback = @($report.runs | Where-Object { $_.kind -eq 'playback' })[$index]
+        $index += 1
+        $values = @{}
+        foreach ($criterion in $verdict.criteria) { $values[$criterion.criterion] = $criterion.measured }
+        $onTime = $values['playback: share of frames shown in their slot']
+        $memory = if ($null -ne $deviceFacts.appPssKilobytes -and $null -ne $deviceFacts.rendererPssKilobytes) {
+            ($deviceFacts.appPssKilobytes + $deviceFacts.rendererPssKilobytes) / 1024
+        } else { $null }
+        [pscustomobject]@{
+            Video                   = "$($report.video.name) #$run"
+            Size                    = "$($verdict.size.width)x$($verdict.size.height)"
+            'fps'                   = Format-Number $playback.summary.achievedFramesPerSecond
+            'On time %'             = if ($null -eq $onTime) { '-' } else { Format-Number (100 * $onTime) }
+            'Interval p95'          = Format-Number $values['playback: p95 interval between frames (ms)']
+            'Scrub p95'             = Format-Number $values['scrubbing: p95 request to displayed (ms)'] 0
+            'Tauri p95 play/scrub'  = "$(Format-Number $values['playback: p95 cost Tauri adds (ms)']) / $(Format-Number $values['scrubbing: p95 cost Tauri adds (ms)'])"
+            'Cold start ms'         = Format-Number $deviceFacts.coldStartToFirstFrameMilliseconds 0
+            'PSS MiB'               = Format-Number $memory 0
+            Verdict                 = Format-Verdict $verdict.passed
+        }
+    }
 }
 
 Push-Location $repositoryRoot
@@ -452,43 +566,72 @@ try {
         Install-Apk $adb $apk
     }
     # The first start creates the trial folder, with the app as its owner.
-    Start-App $adb
+    Start-App $adb | Out-Null
     if (-not (Wait-ForDeviceFile $adb $deviceFolder 60)) {
         throw "The app did not create $deviceFolder within a minute: is it installed and its screen shown?"
     }
     $names = Copy-VideosToDevice $adb $Video
 
+    $apkBytes = Get-InstalledApkBytes $adb
     $temporaryFolder = Join-Path ([System.IO.Path]::GetTempPath()) "kadr-trial-request-$PID"
     New-Item -ItemType Directory -Force $temporaryFolder | Out-Null
     $reports = @()
-    foreach ($name in $names) {
-        $reportName = "trial-$(Get-Date -Format 'yyyy-MM-ddTHH-mm-ss')-$([System.IO.Path]::GetFileNameWithoutExtension($name))"
-        $request = [ordered]@{
-            video          = $name
-            playbackFrames = $PlaybackFrames
-            scrubJumps     = $ScrubJumps
-            framesAhead    = $FramesAhead
-            label          = $Label
-            reportName     = $reportName
+    $summaryRows = @()
+    for ($run = 1; $run -le $Runs; $run++) {
+        foreach ($name in $names) {
+            $reportName = "trial-$(Get-Date -Format 'yyyy-MM-ddTHH-mm-ss')-$([System.IO.Path]::GetFileNameWithoutExtension($name))-run$run"
+            $request = [ordered]@{
+                video          = $name
+                playbackFrames = $PlaybackFrames
+                scrubJumps     = $ScrubJumps
+                framesAhead    = $FramesAhead
+                transport      = $Transport
+                label          = $Label
+                reportName     = $reportName
+            }
+            $requestFile = Join-Path $temporaryFolder 'measure-request.json'
+            # UTF-8 without a byte order mark: Windows PowerShell 5's `Set-Content` would add one.
+            [System.IO.File]::WriteAllText($requestFile, ($request | ConvertTo-Json), (New-Object System.Text.UTF8Encoding $false))
+            Invoke-Adb $adb @('push', $requestFile, "$deviceFolder/measure-request.json") | Out-Null
+            Write-Host "Run $run of ${Runs}: measuring $name ($PlaybackFrames frames of playback and $ScrubJumps jumps at two sizes, frames through $Transport)..."
+            $start = Start-App $adb
+            $remoteReport = "$deviceFolder/measurements/$reportName.json"
+            if (-not (Wait-ForDeviceFile $adb $remoteReport $TimeoutSeconds)) {
+                throw "No report after $TimeoutSeconds s ($remoteReport). Is the screen on? See 'adb logcat -s Kadr'."
+            }
+            $memory = Get-AppMemory $adb
+            $localReport = Join-Path $ReportFolder "$reportName.json"
+            Invoke-Adb $adb @('pull', $remoteReport, $localReport) | Out-Null
+            $report = Get-Content -Raw -Encoding UTF8 $localReport | ConvertFrom-Json
+            $firstFrameAt = $report.startup.firstFrameDrawnAtEpochMilliseconds
+            $deviceFacts = [ordered]@{
+                device                            = $deviceDescription
+                run                               = $run
+                transport                         = $Transport
+                startedAtEpochMilliseconds        = $start.StartedAtEpochMilliseconds
+                activityDisplayedMilliseconds     = $start.ActivityDisplayedMilliseconds
+                coldStartToFirstFrameMilliseconds = if ($null -ne $firstFrameAt -and $null -ne $start.StartedAtEpochMilliseconds) {
+                    [math]::Round($firstFrameAt - $start.StartedAtEpochMilliseconds)
+                } else { $null }
+                appPssKilobytes                   = $memory.AppPssKilobytes
+                rendererPssKilobytes              = $memory.RendererPssKilobytes
+                installedApkBytes                 = $apkBytes
+            }
+            [System.IO.File]::WriteAllText((Join-Path $ReportFolder "$reportName.device.json"), ($deviceFacts | ConvertTo-Json),
+                (New-Object System.Text.UTF8Encoding $false))
+            Show-Report $report ([pscustomobject]$deviceFacts)
+            Write-Host "Report: $localReport"
+            $reports += $localReport
+            $summaryRows += @(Get-SummaryRows $report ([pscustomobject]$deviceFacts) $run)
         }
-        $requestFile = Join-Path $temporaryFolder 'measure-request.json'
-        # UTF-8 without a byte order mark: Windows PowerShell 5's `Set-Content` would add one.
-        [System.IO.File]::WriteAllText($requestFile, ($request | ConvertTo-Json), (New-Object System.Text.UTF8Encoding $false))
-        Invoke-Adb $adb @('push', $requestFile, "$deviceFolder/measure-request.json") | Out-Null
-        Write-Host "Measuring $name ($PlaybackFrames frames of playback and $ScrubJumps jumps at two sizes)..."
-        Start-App $adb
-        $remoteReport = "$deviceFolder/measurements/$reportName.json"
-        if (-not (Wait-ForDeviceFile $adb $remoteReport $TimeoutSeconds)) {
-            throw "No report after $TimeoutSeconds s ($remoteReport). Is the screen on? See 'adb logcat -s Kadr'."
-        }
-        $localReport = Join-Path $ReportFolder "$reportName.json"
-        Invoke-Adb $adb @('pull', $remoteReport, $localReport) | Out-Null
-        Show-Report (Get-Content -Raw -Encoding UTF8 $localReport | ConvertFrom-Json)
-        Write-Host "Report: $localReport"
-        $reports += $localReport
     }
     Remove-Item -Recurse -Force $temporaryFolder
     Write-Host ''
+    # The APK in MB (10^6 bytes, as docs/android.md gives it), memory in MiB (dumpsys counts KiB).
+    $apkSize = if ($null -eq $apkBytes) { '-' } else { Format-Number ($apkBytes / 1e6) }
+    Write-Host "Summary: $deviceDescription, frames through $Transport, APK $apkSize MB installed, PSS = app + web view renderer."
+    Write-Host 'Pass criteria: on time >= 95 %, interval p95 <= 1.2 slots (40 ms at 30 fps), scrub p95 <= 150 ms, Tauri cost p95 <= 10 ms; the preview area''s own size decides.'
+    $summaryRows | Format-Table -AutoSize | Out-String -Width 260 | Write-Host
     Write-Host "Done: $($reports.Count) report(s) in $ReportFolder."
 }
 finally {
