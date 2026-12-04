@@ -346,8 +346,10 @@ in the export, wherever the box is dashed.
   analysed (or come before one at its start), the two make one red stretch, as
   Claude lists them, whose tooltip names both: the tracker unsure or lost on the
   frames it analysed, and frames never analysed beside them.
-  A transition change that shows more of them says so at once in a notification
-  naming the blurs (see [Notifications](#notifications)).
+  A transition change made in the app that shows more of them says so at once in a
+  notification naming the blurs (see [Notifications](#notifications)). When Claude
+  changes transitions, Claude is told the same in its tool's answer, and the app
+  shows only its usual *"Claude: …"* card, with the red stretch on the clip.
 - **Next moment to check** (in the *Blur* section, and **Shift+B**) puts the playhead
   in the middle of the next stretch and selects the clip.
 - To correct, the person drags the box (or its handles) where the face really is on
@@ -502,11 +504,12 @@ action), never stacking more than three:
   by the first video, format changed for an export preset;
 - background work finished: export done (with *Show in folder*), a face blurred
   through a clip (with *Undo*, and how many moments to check);
-- a transition change that makes blurred clips show frames their blur never
-  analysed: *"To check: Blur 1 of “interview.mp4” now cover(s) frames never
-  analysed, where the box stays put (red stretches, Shift+B)"*, with the details
-  of how to correct it; the next one replaces it (each arrow key in a transition's
-  length can bring one);
+- a transition change made in the app that makes blurred clips show frames their
+  blur never analysed: *"To check: Blur 1 of “interview.mp4” now cover(s) frames
+  never analysed, where the box stays put (red stretches, Shift+B)"*, with the
+  details of how to correct it; the next one replaces it (each arrow key in a
+  transition's length can bring one). Claude's transition changes show the
+  *"Claude: …"* card instead, and Claude's answer names those blurs;
 - errors that are not tied to a dialog (an unreadable imported file).
 
 The **Undo** of a notification undoes the step it announces only, in its project: it
