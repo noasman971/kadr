@@ -33,8 +33,8 @@ use serde::Serialize;
 use crate::blur_overlay::ConfidenceView;
 use crate::editing::{
     BackdropChoice, BackgroundView, BlurSettings, DirectionChoice, GlowView, KeyframeCurve,
-    LetterCaseChoice, OutlineView, PlacementChoice, ShadowView, SpeedCurveView,
-    TextAnimationsView, TransitionView, source_time_map_of,
+    LetterCaseChoice, OutlineView, PlacementChoice, ShadowView, SpeedCurveView, TextAnimationsView,
+    TransitionView, source_time_map_of,
 };
 
 /// Everything the interface shows about the open project.

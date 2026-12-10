@@ -1806,7 +1806,10 @@ mod tests {
         let ClipContent::Media(segment) = clip_of(&session, second).content else {
             panic!("a video clip");
         };
-        assert_eq!(segment.direction, kadr_core::clip::PlaybackDirection::Reversed);
+        assert_eq!(
+            segment.direction,
+            kadr_core::clip::PlaybackDirection::Reversed
+        );
 
         // "Flash in" plays faster than normal on average: the clip gets shorter.
         apply(

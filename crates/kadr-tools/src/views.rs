@@ -459,7 +459,8 @@ impl ClipView {
     pub(crate) fn of(project: &Project, track: &Track, clip: &Clip) -> Self {
         let mut summary = ClipSummaryView::of(project, clip);
         summary.effects = Vec::new();
-        if let (Some(curve), ClipContent::Media(segment)) = (&mut summary.speed_curve, &clip.content)
+        if let (Some(curve), ClipContent::Media(segment)) =
+            (&mut summary.speed_curve, &clip.content)
             && let Some(ramp) = &segment.speed_ramp
         {
             curve.points = SpeedCurveView::points_of(ramp);

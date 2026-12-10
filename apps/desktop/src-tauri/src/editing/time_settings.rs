@@ -204,9 +204,10 @@ pub fn source_time_map_of(segment: &MediaSegment) -> Option<Vec<[u64; 2]>> {
     Some(
         (0..moment_count)
             .map(|index| {
-                let time_in_clip =
-                    u64::try_from(u128::from(duration) * u128::from(index) / u128::from(moment_count - 1))
-                        .unwrap_or(duration);
+                let time_in_clip = u64::try_from(
+                    u128::from(duration) * u128::from(index) / u128::from(moment_count - 1),
+                )
+                .unwrap_or(duration);
                 let file_time = segment.source_time_continued_at(i128::from(time_in_clip));
                 [time_in_clip, file_time.ticks()]
             })
@@ -414,7 +415,9 @@ fn curve_shape_of(project: &Project, clip_id: ClipId) -> Result<Vec<SpeedShapePo
 fn speed_at_position(shape: &[SpeedShapePoint], position: f64) -> f64 {
     let after = shape.iter().position(|point| point.position >= position);
     match after {
-        None => shape.last().map_or(1.0, |point| point.speed.as_multiplier()),
+        None => shape
+            .last()
+            .map_or(1.0, |point| point.speed.as_multiplier()),
         Some(0) => shape[0].speed.as_multiplier(),
         Some(index) => {
             let (before, after) = (shape[index - 1], shape[index]);
@@ -469,7 +472,10 @@ mod tests {
 
     #[test]
     fn a_forward_clip_at_one_speed_needs_no_map() {
-        assert_eq!(source_time_map_of(&segment(PlaybackDirection::Forward)), None);
+        assert_eq!(
+            source_time_map_of(&segment(PlaybackDirection::Forward)),
+            None
+        );
     }
 
     #[test]

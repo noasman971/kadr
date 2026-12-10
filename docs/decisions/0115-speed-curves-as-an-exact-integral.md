@@ -120,7 +120,8 @@ A speed curve needs:
   for the inverse): code that maps every sample or pixel row must map once per
   frame or per block, not per sample.
 - Sound along a curve depends on the WSOLA's quality on both platforms; sounds
-  move by up to ~15 ms (the 20 ms tolerance of the tests).
+  move by up to ~11 ms once each piece is centred on the integral (the 20 ms
+  tolerance of the tests).
 - The timeline's thumbnails and waveforms interpolate between a few moments the
   back end computes (`ClipView.sourceTimeMap`) instead of integrating in
   TypeScript.

@@ -104,8 +104,9 @@ pub fn stretch_stereo_along(
         // in the output. Anchored by its start instead, a piece's content plays
         // `d × (1 − 1/speed)` late `d` samples into it: the sound came a hop
         // × (1 − 1/speed) late on average (10 ms at 2×), early when slowed.
-        let nominal_input_start =
-            (input_frame_at(output_start + hop) - hop as f64).round().max(0.0) as usize;
+        let nominal_input_start = (input_frame_at(output_start + hop) - hop as f64)
+            .round()
+            .max(0.0) as usize;
         let input_start = match previous_piece_start {
             // The first piece has nothing to line up with.
             None => nominal_input_start,

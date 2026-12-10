@@ -10,11 +10,11 @@ use kadr_core::commands::{
     SetClipSpeedRamp, SetKeyframe,
 };
 use kadr_core::history::Transaction;
+use kadr_core::ids::ClipId;
+use kadr_core::project::Project;
 use kadr_core::speed_ramp::{
     SpeedInterpolation, SpeedRamp, SpeedRampPreset, SpeedShapePoint, speed_curve_fitting,
 };
-use kadr_core::ids::ClipId;
-use kadr_core::project::Project;
 use kadr_core::time::{TimeSpan, Timestamp};
 use schemars::JsonSchema;
 use serde::Deserialize;

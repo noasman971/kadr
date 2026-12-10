@@ -193,7 +193,11 @@ fn exported_sound(exported: &Path, duration: TimeSpan) -> AudioBuffer {
 /// periods): what starts within a quarter of a second of a beep is that beep.
 fn assert_beeps_at(sound: &AudioBuffer, expected: &[Timestamp]) {
     let found = find_beep_starts_apart(sound, BEEP_FREQUENCY, TimeSpan::from_milliseconds(250));
-    assert_eq!(found.len(), expected.len(), "found {found:?}, expected {expected:?}");
+    assert_eq!(
+        found.len(),
+        expected.len(),
+        "found {found:?}, expected {expected:?}"
+    );
     for (found, expected) in found.iter().zip(expected) {
         assert!(
             found.ticks().abs_diff(expected.ticks()) <= SYNC_TOLERANCE.ticks(),
@@ -212,7 +216,10 @@ fn a_reversed_clip_exports_its_frames_and_its_sound_backwards() {
     let with_sound = edit.add(seconds(1), seconds(4), seconds(0));
     let without_sound = edit.add(seconds(4), seconds(5), seconds(3));
     edit.session
-        .execute(SetClipDirection::new(with_sound, PlaybackDirection::Reversed))
+        .execute(SetClipDirection::new(
+            with_sound,
+            PlaybackDirection::Reversed,
+        ))
         .unwrap();
     edit.session
         .execute(SetClipDirection::new(
@@ -266,7 +273,10 @@ fn a_speed_curve_exports_frames_and_beeps_where_its_integral_puts_them() {
         .unwrap();
     let clip = edit.project().require_clip(clip_id).unwrap().1.clone();
     assert!(
-        clip.timeline_duration().ticks().abs_diff(seconds(6).ticks()) <= 1,
+        clip.timeline_duration()
+            .ticks()
+            .abs_diff(seconds(6).ticks())
+            <= 1,
         "{:?}",
         clip.timeline_duration()
     );
@@ -277,7 +287,10 @@ fn a_speed_curve_exports_frames_and_beeps_where_its_integral_puts_them() {
         let t = timeline_time.as_seconds();
         let expected = 1.0 + 0.5 * t + t * t / 12.0;
         let mapped = clip.source_time_at(timeline_time).unwrap().as_seconds();
-        assert!((mapped - expected).abs() < 1e-6, "{t} s: {mapped}, not {expected}");
+        assert!(
+            (mapped - expected).abs() < 1e-6,
+            "{t} s: {mapped}, not {expected}"
+        );
     }
 
     let exported = export(edit.project(), directory.path(), "speed_curve.mp4");

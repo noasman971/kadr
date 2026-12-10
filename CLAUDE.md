@@ -496,6 +496,11 @@ Details: [docs/architecture.md](docs/architecture.md).
   `handle_holding_first_frame`, never the forward rule. The curve's integral uses
   big integers and its inverse a binary search: map once per frame or block,
   never per sample (the sound stretch takes a closure per output block).
+- The WSOLA (`kadr-media/src/time_stretch.rs`) centres each piece on the input
+  moment the mapping gives for the middle of its place in the output. Placed by
+  its start, a piece's content played `d × (1 − 1/speed)` late `d` into it: beeps
+  came up to 20 ms late at 2× to 3×, on the edge of the tests' tolerance. Measure
+  beep positions (not only pass or fail) when changing it.
 - A reversed clip's pictures come from `ReversedFrameSource`, which reads frames
   at the file's nominal frame starts, as the analyses do: a new path that draws a
   clip's picture must go through the frame composer's `video_source_of`, or a

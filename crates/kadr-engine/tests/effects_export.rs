@@ -11,8 +11,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use image::{Rgba, RgbaImage};
-use kadr_core::color::Color;
 use kadr_core::clip::PlaybackDirection;
+use kadr_core::color::Color;
 use kadr_core::commands::{
     AddClip, AddEffect, AddTrack, CreatedObjectsExt, ImportMedia, SetClipDirection,
     SetClipSpeedRamp, SetEffectEnabled, TrackPosition,
@@ -296,25 +296,36 @@ fn a_tracked_area_stays_hidden_backwards_and_along_a_speed_curve() {
             let VideoFrame::Yuv420(picture) = frame_at(&output, milliseconds) else {
                 panic!("decoded videos are YUV");
             };
-            let inside = plane_values(picture.y_plane(), WIDTH, box_left + 10..box_left + 70, 70..170);
+            let inside = plane_values(
+                picture.y_plane(),
+                WIDTH,
+                box_left + 10..box_left + 70,
+                70..170,
+            );
             assert!(
                 inside.iter().all(|&luma| luma > 220),
                 "{name}, {milliseconds} ms: inside the box at x = {box_left}"
             );
             // Clear of the box, each bar of the barcode shows its bit of the
             // frame the clip's mapping gives (white for 1, black for 0).
-            let shown_frame = FrameRate::FPS_30
-                .frame_index_at(clip.source_time_at(timeline_time).unwrap());
+            let shown_frame =
+                FrameRate::FPS_30.frame_index_at(clip.source_time_at(timeline_time).unwrap());
             let bar_width = WIDTH / BARCODE_BIT_COUNT;
             for bit in 0..BARCODE_BIT_COUNT {
                 let bar_middle = bit * bar_width + bar_width / 2;
                 if bar_middle + 20 > box_left && bar_middle < box_left + 100 {
                     continue;
                 }
-                let bar = plane_values(picture.y_plane(), WIDTH, bar_middle - 4..bar_middle + 4, 70..170);
+                let bar = plane_values(
+                    picture.y_plane(),
+                    WIDTH,
+                    bar_middle - 4..bar_middle + 4,
+                    70..170,
+                );
                 let is_white = (shown_frame >> bit) & 1 == 1;
                 assert!(
-                    bar.iter().all(|&luma| if is_white { luma > 180 } else { luma < 70 }),
+                    bar.iter()
+                        .all(|&luma| if is_white { luma > 180 } else { luma < 70 }),
                     "{name}, {milliseconds} ms: bar {bit} of frame {shown_frame} (box at x = {box_left})"
                 );
             }

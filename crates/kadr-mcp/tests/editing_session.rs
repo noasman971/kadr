@@ -494,7 +494,10 @@ async fn a_clip_follows_a_speed_curve_and_plays_backwards() {
 
     // "bullet" has a mean speed of 1/3: 12 s, over the next clip unless it moves.
     let refused = server
-        .call_error("set_speed_curve", json!({ "clip_id": clip, "preset": "bullet" }))
+        .call_error(
+            "set_speed_curve",
+            json!({ "clip_id": clip, "preset": "bullet" }),
+        )
         .await;
     assert!(refused.contains("overlap"), "{refused}");
     let slowed = json_details(
@@ -527,7 +530,10 @@ async fn a_clip_follows_a_speed_curve_and_plays_backwards() {
             .await,
     );
     assert_eq!(reversed["direction"], "backwards");
-    assert_eq!(reversed["timeline_end_in_seconds"], slowed["timeline_end_in_seconds"]);
+    assert_eq!(
+        reversed["timeline_end_in_seconds"],
+        slowed["timeline_end_in_seconds"]
+    );
     let silent = json_details(
         &server
             .call_ok(
