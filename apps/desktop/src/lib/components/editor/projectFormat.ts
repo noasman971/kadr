@@ -12,6 +12,8 @@ const NAMED_RATIOS: Array<[string, number]> = [
   ["3:4", 3 / 4],
   ["4:5", 4 / 5],
   ["21:9", 21 / 9],
+  // 2560 × 1080, called 21:9 by screens and cameras.
+  ["21:9", 64 / 27],
 ];
 const RATIO_TOLERANCE = 0.01;
 

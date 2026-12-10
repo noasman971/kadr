@@ -6,15 +6,17 @@ use kadr_core::clip::{
     AnimatableProperty, Clip, ClipContent, TextAlignment, TextContent, TextStyle,
 };
 use kadr_core::commands::{
-    AddClip, AddEffect, CreatedObjectsExt, RemoveEffect, ReplaceEffect, SetClipPropertyValue,
-    SetClipText,
+    AddClip, AddEffect, ClipEdge, CreatedObjectsExt, RemoveEffect, ReplaceEffect,
+    SetClipPropertyValue, SetClipText, SetTextAnimation,
 };
 use kadr_core::effect::{ColorAdjustment, ColorLut, Effect, EffectKind};
 use kadr_core::history::Transaction;
 use kadr_core::ids::{ClipId, EffectId, TrackId};
 use kadr_core::project::Project;
+use kadr_core::text_animation::{TextAnimation, TextAnimationStyle};
 use kadr_core::time::Timestamp;
 use kadr_core::timeline::{Track, TrackKind};
+use kadr_core::transition::SlideDirection;
 use kadr_engine::color_grading::{ColorTableSummary, load_color_lookup_table};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -74,10 +76,15 @@ Adds a text (a title, a caption) shown over the video from start_time_in_seconds
 duration_in_seconds. It goes on a video track above the videos (created if needed), centred \
 unless center_x/center_y are given: canvas pixels from the top-left corner, so on a 1080×1920 \
 canvas a title near the top is center_y_in_pixels 300. Line breaks (\\n) start new lines. The \
-default size is one sixteenth of the canvas height. Check the result with get_frame.
+default size is one sixteenth of the canvas height. entry_animation and exit_animation make it \
+appear and disappear (fade, slide, pop, type_on, word_by_word; an exit mirrors its entry: a \
+typed text is erased from its last letter). Check the result with get_frame, inside the \
+animations too.
 
 Example: {\"text\": \"Summer 2026\", \"start_time_in_seconds\": 0, \"duration_in_seconds\": 3, \
-\"font_size_in_pixels\": 120, \"color\": \"#FFFFFF\", \"center_y_in_pixels\": 300}";
+\"font_size_in_pixels\": 120, \"color\": \"#FFFFFF\", \"center_y_in_pixels\": 300, \
+\"entry_animation\": {\"style\": \"type_on\", \"duration_in_seconds\": 1}, \
+\"exit_animation\": {\"style\": \"fade\"}}";
 
 /// Parameters of `add_text`.
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -103,6 +110,164 @@ struct AddTextParameters {
     center_x_in_pixels: Option<f32>,
     /// Vertical position of the text's centre, in canvas pixels from the top. Default: centre.
     center_y_in_pixels: Option<f32>,
+    /// How the text appears, over its first moments. Default: at once, without animation.
+    entry_animation: Option<TextAnimationParameter>,
+    /// How the text disappears, over its last moments. Default: at once, without animation.
+    exit_animation: Option<TextAnimationParameter>,
+}
+
+/// How a text appears or disappears.
+#[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct TextAnimationParameter {
+    /// "fade", "slide", "pop", "type_on" (letters one after another), "word_by_word", or "none"
+    /// to remove the animation. Default: the text's current one ("fade" when it has none).
+    style: Option<TextAnimationStyleParameter>,
+    /// With "slide": the way the text moves, "up" (default), "down", "left" or "right".
+    direction: Option<TextSlideDirectionParameter>,
+    /// How long it lasts, in seconds: more than 0, at most 60. Default: the current duration,
+    /// 0.8 for a new animation. Longer than the text, entry and exit are shortened in
+    /// proportion when drawn.
+    duration_in_seconds: Option<f64>,
+}
+
+/// What a text does while it appears or disappears.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum TextAnimationStyleParameter {
+    /// No animation: the text appears or disappears at once.
+    None,
+    /// Fades in or out.
+    Fade,
+    /// Glides into place over 1.5 font sizes while fading in, and on the same way when leaving.
+    Slide,
+    /// Grows from nothing, overshoots by about 10 % and settles; shrinks away the same way.
+    Pop,
+    /// Letters appear one after another, as if typed; erased from the last one when leaving.
+    TypeOn,
+    /// Words appear one after another; disappear from the last one when leaving.
+    WordByWord,
+}
+
+/// Which way a sliding text moves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum TextSlideDirectionParameter {
+    /// Moves up (comes from below).
+    Up,
+    /// Moves down (comes from above).
+    Down,
+    /// Moves to the left (comes from the right).
+    Left,
+    /// Moves to the right (comes from the left).
+    Right,
+}
+
+impl From<TextSlideDirectionParameter> for SlideDirection {
+    fn from(direction: TextSlideDirectionParameter) -> Self {
+        match direction {
+            TextSlideDirectionParameter::Up => SlideDirection::Up,
+            TextSlideDirectionParameter::Down => SlideDirection::Down,
+            TextSlideDirectionParameter::Left => SlideDirection::Left,
+            TextSlideDirectionParameter::Right => SlideDirection::Right,
+        }
+    }
+}
+
+/// How long a new text animation lasts when Claude gives no duration (the
+/// desktop app's default too).
+const DEFAULT_TEXT_ANIMATION_LENGTH_IN_SECONDS: f64 = 0.8;
+
+impl TextAnimationParameter {
+    /// The animation at `edge` once this change is applied to `current`: `None`
+    /// removes it.
+    fn applied_to(
+        self,
+        edge: ClipEdge,
+        current: Option<TextAnimation>,
+    ) -> Result<Option<TextAnimation>, ToolError> {
+        let parameter_name = match edge {
+            ClipEdge::Start => "entry_animation",
+            ClipEdge::End => "exit_animation",
+        };
+        let in_context = |message: &str| ToolError::new(format!("{parameter_name}: {message}"));
+        if self.style == Some(TextAnimationStyleParameter::None) {
+            if self.direction.is_some() || self.duration_in_seconds.is_some() {
+                return Err(in_context(
+                    "\"none\" removes the animation: give no direction nor duration_in_seconds \
+                     with it",
+                ));
+            }
+            return Ok(None);
+        }
+        let current_direction = current.and_then(|animation| match animation.style {
+            TextAnimationStyle::Slide { direction } => Some(direction),
+            _ => None,
+        });
+        let style = match self.style {
+            Some(TextAnimationStyleParameter::None) | None => current
+                .map(|animation| animation.style)
+                .unwrap_or(TextAnimationStyle::Fade),
+            Some(TextAnimationStyleParameter::Fade) => TextAnimationStyle::Fade,
+            Some(TextAnimationStyleParameter::Slide) => TextAnimationStyle::Slide {
+                direction: current_direction.unwrap_or(SlideDirection::Up),
+            },
+            Some(TextAnimationStyleParameter::Pop) => TextAnimationStyle::Pop,
+            Some(TextAnimationStyleParameter::TypeOn) => TextAnimationStyle::TypeOn,
+            Some(TextAnimationStyleParameter::WordByWord) => TextAnimationStyle::WordByWord,
+        };
+        let style = match (style, self.direction) {
+            (_, None) => style,
+            (TextAnimationStyle::Slide { .. }, Some(direction)) => TextAnimationStyle::Slide {
+                direction: direction.into(),
+            },
+            (other, Some(_)) => {
+                return Err(in_context(&format!(
+                    "only a slide has a direction, and this animation is a {}: give \"style\": \
+                     \"slide\" with the direction, or no direction",
+                    other.display_name()
+                )));
+            }
+        };
+        let duration = match self.duration_in_seconds {
+            Some(seconds) => positive_span_from_seconds("duration_in_seconds", seconds)
+                .map_err(|error| error.in_context(parameter_name))?,
+            None => match current {
+                Some(animation) => animation.duration,
+                None => positive_span_from_seconds(
+                    "duration_in_seconds",
+                    DEFAULT_TEXT_ANIMATION_LENGTH_IN_SECONDS,
+                )?,
+            },
+        };
+        Ok(Some(TextAnimation { style, duration }))
+    }
+}
+
+/// The animation changes asked for a text, as commands for its two edges.
+fn text_animation_changes(
+    entry: Option<TextAnimationParameter>,
+    exit: Option<TextAnimationParameter>,
+    current: Option<&TextContent>,
+) -> Result<Vec<(ClipEdge, Option<TextAnimation>)>, ToolError> {
+    let mut changes = Vec::new();
+    for (edge, parameter, current_animation) in [
+        (
+            ClipEdge::Start,
+            entry,
+            current.and_then(|text| text.entry_animation),
+        ),
+        (
+            ClipEdge::End,
+            exit,
+            current.and_then(|text| text.exit_animation),
+        ),
+    ] {
+        if let Some(parameter) = parameter {
+            changes.push((edge, parameter.applied_to(edge, current_animation)?));
+        }
+    }
+    Ok(changes)
 }
 
 /// Alignment of text lines.
@@ -172,6 +337,8 @@ fn add_text(
             parameters.center_y_in_pixels.map(|y| y - canvas_centre.1),
         ),
     ];
+    let animations =
+        text_animation_changes(parameters.entry_animation, parameters.exit_animation, None)?;
     let content = ClipContent::Text(TextContent::new(parameters.text.clone(), duration, style));
     let label = format!("Add the text \"{}\"", short_text(&parameters.text));
     let clip_id = toolbox.change_project(&label, |transaction| {
@@ -186,6 +353,11 @@ fn add_text(
         for (property, offset) in position_offsets {
             if let Some(offset) = offset {
                 transaction.execute(SetClipPropertyValue::new(clip_id, property, offset))?;
+            }
+        }
+        for (edge, animation) in animations {
+            if animation.is_some() {
+                transaction.execute(SetTextAnimation::new(clip_id, edge, animation))?;
             }
         }
         Ok(clip_id)
@@ -300,9 +472,13 @@ fn apply_style_changes(style: &mut TextStyle, changes: &StyleChanges<'_>) -> Res
 // ----- edit_text -----
 
 const EDIT_TEXT_DESCRIPTION: &str = "\
-Changes the words or the style of a text clip. Omitted values are unchanged. To move it, use \
-set_transform; to change when it shows, move_clip or trim_clip. \
-Example: {\"clip_id\": 9, \"text\": \"Summer\\n2026\", \"color\": \"#FFD400\"}";
+Changes the words, the style or the animations of a text clip. Omitted values are unchanged. \
+entry_animation and exit_animation change how it appears and disappears: only the settings \
+given change (a new duration keeps the style), and \"style\": \"none\" removes one. To move \
+it, use set_transform; to change when it shows, move_clip or trim_clip. \
+Example: {\"clip_id\": 9, \"text\": \"Summer\\n2026\", \"color\": \"#FFD400\"} or \
+{\"clip_id\": 9, \"entry_animation\": {\"style\": \"slide\", \"direction\": \"up\"}, \
+\"exit_animation\": {\"style\": \"none\"}}";
 
 /// Parameters of `edit_text`.
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -320,6 +496,12 @@ struct EditTextParameters {
     font_family: Option<String>,
     /// "left", "center" or "right".
     alignment: Option<AlignmentParameter>,
+    /// How the text appears: the settings given change, the others stay. {"style": "none"}
+    /// removes the animation.
+    entry_animation: Option<TextAnimationParameter>,
+    /// How the text disappears: the settings given change, the others stay. {"style": "none"}
+    /// removes the animation.
+    exit_animation: Option<TextAnimationParameter>,
 }
 
 fn edit_text(
@@ -334,9 +516,14 @@ fn edit_text(
         )));
     };
     let changes = StyleChanges::from_edit_text(&parameters);
-    if parameters.text.is_none() && changes.is_empty() {
+    let changes_words_or_style = parameters.text.is_some() || !changes.is_empty();
+    if !changes_words_or_style
+        && parameters.entry_animation.is_none()
+        && parameters.exit_animation.is_none()
+    {
         return Err(ToolError::new(
-            "nothing to change: give text, font_size_in_pixels, color, font_family or alignment",
+            "nothing to change: give text, font_size_in_pixels, color, font_family, alignment, \
+             entry_animation or exit_animation",
         ));
     }
     let mut style = current.style.clone();
@@ -345,8 +532,18 @@ fn edit_text(
         .text
         .clone()
         .unwrap_or_else(|| current.text.clone());
+    let animations = text_animation_changes(
+        parameters.entry_animation,
+        parameters.exit_animation,
+        Some(current),
+    )?;
     toolbox.change_project(&format!("Edit text clip {clip_id}"), |transaction| {
-        transaction.execute(SetClipText::new(clip_id, new_text).with_style(style))?;
+        if changes_words_or_style {
+            transaction.execute(SetClipText::new(clip_id, new_text).with_style(style))?;
+        }
+        for (edge, animation) in animations {
+            transaction.execute(SetTextAnimation::new(clip_id, edge, animation))?;
+        }
         Ok(())
     })?;
     let view = clip_details(toolbox.require_project()?, clip_id)?;

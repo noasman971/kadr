@@ -42,6 +42,7 @@ function audioClip(startSeconds: number): ClipView {
     colorLut: null,
     trackedBlurs: [],
     stabilization: null,
+    textAnimations: null,
     effectCount: 0,
     transitions: {
       canHaveTransitions: false,
