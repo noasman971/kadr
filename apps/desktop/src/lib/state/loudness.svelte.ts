@@ -43,7 +43,12 @@ export function soundStateOf(clip: ClipView): string {
 
 /** "−14.2 LUFS", or "silent". */
 export function formatLoudness(lufs: number | null): string {
-  return lufs === null ? t("loudness.silent") : t("loudness.value", { lufs: translations.formatNumber(lufs, 1) });
+  return lufs === null ? t("loudness.silent") : t("loudness.value", { lufs: formatLufs(lufs) });
+}
+
+/** A loudness to read (not to type back): one decimal, a true minus sign. */
+function formatLufs(lufs: number): string {
+  return translations.formatNumber(lufs, 1).replace(/^-/, "−");
 }
 
 class LoudnessMeasures {
@@ -144,7 +149,7 @@ class LoudnessMeasures {
 
   private announceNormalized(report: LoudnessReport, targetLufs: number, view: ProjectView): void {
     const limitedCount = report.clips.filter((clip) => clip.isLimitedByMaximumVolume).length;
-    const target = translations.formatNumber(targetLufs, 1);
+    const target = formatLufs(targetLufs);
     let message =
       report.changedClipCount === 0
         ? t("loudness.nothingChanged", { target })

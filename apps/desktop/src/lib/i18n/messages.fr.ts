@@ -284,9 +284,9 @@ export const frenchMessages: Messages = {
   "loudness.normalizeHint": "Mesure le volume sonore perçu du clip (EBU R128), puis règle son volume pour qu'il sonne aussi fort que la cible. Une seule étape d'annulation.",
   "loudness.normalizeAll": "Normaliser tous les clips",
   "loudness.normalizeAllHint": "Mesure le volume sonore perçu de chaque clip avec du son (EBU R128), puis règle le volume de chacun pour atteindre la cible. Une seule étape d'annulation.",
-  "loudness.normalized": "Clips réglés à {target} LUFS : {count}",
+  "loudness.normalized": "Clips réglés à {target} LUFS : {count}.",
   "loudness.nothingChanged": "Tous les clips étaient déjà à {target} LUFS.",
-  "loudness.limited": "Trop faibles pour y arriver même à 400 % : {count}",
+  "loudness.limited": "Trop faibles pour y arriver même à 400 % : {count}.",
 
   "keyframes.animate": "Animer {name} : ajouter une image clé à la tête de lecture",
   "keyframes.add": "Ajouter une image clé {name} à la tête de lecture",

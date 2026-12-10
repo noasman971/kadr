@@ -284,9 +284,9 @@ export const englishMessages = {
   "loudness.normalizeHint": "Measures how loud the clip sounds (EBU R128), then sets its volume so that it sounds as loud as the target. One undo step.",
   "loudness.normalizeAll": "Normalise every clip",
   "loudness.normalizeAllHint": "Measures how loud each clip with sound sounds (EBU R128), then sets each one's volume to reach the target. One undo step.",
-  "loudness.normalized": "Clips set to {target} LUFS: {count}",
+  "loudness.normalized": "Clips set to {target} LUFS: {count}.",
   "loudness.nothingChanged": "Every clip was already at {target} LUFS.",
-  "loudness.limited": "Too quiet to get there even at 400 %: {count}",
+  "loudness.limited": "Too quiet to get there even at 400 %: {count}.",
 
   "keyframes.animate": "Animate {name}: add a keyframe at the playhead",
   "keyframes.add": "Add a {name} keyframe at the playhead",
