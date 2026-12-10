@@ -36,6 +36,7 @@ use kadr_engine::{
     EncodingSpeed, ExportCancellation, ExportRequest, RendererPreference, VideoEncoderPreference,
     export_project,
 };
+use kadr_engine::{VideoCodec, VideoQuality};
 use kadr_media::test_patterns::{
     BeepPattern, TestVideoDescription, read_frame_index_barcode, write_test_video,
 };
@@ -164,6 +165,8 @@ fn exported_bytes(project: &Project, output_path: &Path) -> Vec<u8> {
         &FfmpegBackend::new().unwrap(),
         &ExportRequest {
             output_path: output_path.to_path_buf(),
+            video_codec: VideoCodec::H264,
+            video_quality: VideoQuality::Recommended,
             video_encoder_preference: VideoEncoderPreference::SoftwareOnly,
             encoding_speed: EncodingSpeed::Fast,
             renderer_preference: RendererPreference::GpuIfAvailable,

@@ -17,7 +17,8 @@ use image::{Rgba, RgbaImage};
 use kadr_core::time::FrameRate;
 use kadr_engine::FfmpegBackend;
 use kadr_media::{
-    EncodingSpeed, ExportSinkSettings, MediaBackend, VideoEncoderPreference, VideoFrame,
+    EncodingSpeed, ExportSinkSettings, MediaBackend, VideoCodec, VideoEncoderPreference,
+    VideoFrame, VideoQuality,
 };
 use kadr_vision::synthetic_scenes::ShakenCameraFrame;
 use kadr_vision::{Point, SimilarityTransform};
@@ -59,6 +60,8 @@ fn write_shaky_video(folder: &Path, frame_count: u64) -> PathBuf {
             height_in_pixels: HEIGHT,
             frame_rate: FRAME_RATE,
             audio_sample_rate_in_hertz: 48_000,
+            video_codec: VideoCodec::H264,
+            video_quality: VideoQuality::Recommended,
             video_encoder_preference: VideoEncoderPreference::SoftwareOnly,
             encoding_speed: EncodingSpeed::Fast,
         })

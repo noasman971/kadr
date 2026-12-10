@@ -108,25 +108,36 @@ impl ExportResolution {
     /// `None` when the longer side would pass the engine's limit (8192 pixels:
     /// 4K of a very wide project).
     pub fn picture_size_for(self, canvas_size: PictureSize) -> Option<PictureSize> {
-        let shorter = self.shorter_side_in_pixels();
-        let (width, height) = (canvas_size.width_in_pixels, canvas_size.height_in_pixels);
-        if width == 0 || height == 0 {
-            return None;
-        }
-        let picture = if width >= height {
-            PictureSize {
-                width_in_pixels: nearest_even_proportion(shorter, width, height),
-                height_in_pixels: shorter,
-            }
-        } else {
-            PictureSize {
-                width_in_pixels: shorter,
-                height_in_pixels: nearest_even_proportion(shorter, height, width),
-            }
-        };
-        let longer = picture.width_in_pixels.max(picture.height_in_pixels);
-        (longer <= MAXIMUM_SIDE_IN_PIXELS).then_some(picture)
+        picture_size_with_shorter_side(canvas_size, self.shorter_side_in_pixels())
     }
+}
+
+/// The picture size in the shape of `canvas_size` whose shorter side is
+/// `shorter_side_in_pixels`, its longer side in proportion, rounded to the
+/// nearest even number. `None` for an empty canvas, or when the longer side
+/// would pass the engine's limit (8192 pixels).
+pub fn picture_size_with_shorter_side(
+    canvas_size: PictureSize,
+    shorter_side_in_pixels: u32,
+) -> Option<PictureSize> {
+    let shorter = shorter_side_in_pixels;
+    let (width, height) = (canvas_size.width_in_pixels, canvas_size.height_in_pixels);
+    if width == 0 || height == 0 || shorter == 0 {
+        return None;
+    }
+    let picture = if width >= height {
+        PictureSize {
+            width_in_pixels: nearest_even_proportion(shorter, width, height),
+            height_in_pixels: shorter,
+        }
+    } else {
+        PictureSize {
+            width_in_pixels: shorter,
+            height_in_pixels: nearest_even_proportion(shorter, height, width),
+        }
+    };
+    let longer = picture.width_in_pixels.max(picture.height_in_pixels);
+    (longer <= MAXIMUM_SIDE_IN_PIXELS).then_some(picture)
 }
 
 /// `side × numerator / denominator`, rounded to the nearest even number (half

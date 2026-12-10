@@ -45,10 +45,14 @@ pub enum MediaError {
     },
 
     /// No video encoder could be opened.
-    #[error("no H.264 encoder could be started (tried: {}); check that FFmpeg was built with libx264", tried_encoder_names.join(", "))]
+    #[error("no {codec_name} encoder could be started (tried: {}); {hint}", tried_encoder_names.join(", "))]
     NoUsableVideoEncoder {
+        /// The codec asked for: `"H.264"`, `"HEVC"`.
+        codec_name: String,
         /// The encoders tried, in order.
         tried_encoder_names: Vec<String>,
+        /// What to check or try instead.
+        hint: String,
     },
 
     /// Writing the output file failed.

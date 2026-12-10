@@ -18,7 +18,9 @@ use kadr_core::time::{FrameRate, Timestamp};
 
 use crate::audio_buffer::AudioBuffer;
 use crate::error::MediaError;
+use crate::export_formats::{ExportCapabilities, SoundFileFormat, VideoCodec, VideoQuality};
 use crate::video_frame::VideoFrame;
+use crate::wav_sink::WavSoundSink;
 
 /// A media library able to read and write files.
 ///
@@ -90,6 +92,36 @@ pub trait MediaBackend: Send + Sync {
         &self,
         settings: &ExportSinkSettings,
     ) -> Result<Box<dyn ExportSink>, MediaError>;
+
+    /// Creates a file to write the rendered sound alone into (decision record
+    /// 0102). By default, only WAV, which every backend writes the same way.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the file cannot be created, or the backend cannot write
+    /// this format here ([`ExportCapabilities::sound_unavailability_reason`]).
+    fn create_sound_export_sink(
+        &self,
+        settings: &SoundExportSinkSettings,
+    ) -> Result<Box<dyn SoundExportSink>, MediaError> {
+        match settings.format {
+            SoundFileFormat::Wav => Ok(Box::new(WavSoundSink::create(settings)?)),
+            other => Err(MediaError::InvalidRequest {
+                reason: format!(
+                    "{} is not available here: this media backend cannot write it",
+                    other.display_name()
+                ),
+            }),
+        }
+    }
+
+    /// What this backend can export on this machine: which encoders of each
+    /// video codec start, and which sound-only formats it writes. Backends
+    /// that try encoders measure it once and keep it. By default, H.264 with
+    /// the backend's own encoder and WAV.
+    fn export_capabilities(&self) -> ExportCapabilities {
+        ExportCapabilities::h264_only("default")
+    }
 
     /// Describes how a file's pictures are stored (codec, bit depth, colour
     /// subsampling, bit rate), to judge how hard they are to decode.
@@ -243,7 +275,8 @@ pub enum VideoEncoderPreference {
     /// software encoder.
     #[default]
     HardwareFirst,
-    /// Always the software encoder (libx264): slower, identical on every machine.
+    /// Always the software encoder (libx264, libx265): slower, identical on
+    /// every machine.
     SoftwareOnly,
 }
 
@@ -270,10 +303,57 @@ pub struct ExportSinkSettings {
     pub frame_rate: FrameRate,
     /// Samples per second of the sound.
     pub audio_sample_rate_in_hertz: u32,
+    /// The pictures' compression format.
+    pub video_codec: VideoCodec,
+    /// How much the pictures are compressed.
+    pub video_quality: VideoQuality,
     /// Which video encoder to use.
     pub video_encoder_preference: VideoEncoderPreference,
     /// Speed / quality trade-off.
     pub encoding_speed: EncodingSpeed,
+}
+
+impl ExportSinkSettings {
+    /// The video's average bit rate, for encoders driven by bit rate.
+    pub fn video_bits_per_second(&self) -> u64 {
+        self.video_quality.video_bits_per_second(
+            self.video_codec,
+            self.width_in_pixels,
+            self.height_in_pixels,
+            self.frame_rate,
+        )
+    }
+}
+
+/// What a sound-only file should be.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SoundExportSinkSettings {
+    /// The file to create (overwritten if it exists).
+    pub output_path: PathBuf,
+    /// Samples per second of the sound.
+    pub audio_sample_rate_in_hertz: u32,
+    /// The file's format.
+    pub format: SoundFileFormat,
+}
+
+/// A sound-only file being written: sound in order, then `finish()`.
+pub trait SoundExportSink {
+    /// The name of the encoder in use, for example `"aac"` or `"pcm_s16le"`.
+    fn encoder_name(&self) -> &str;
+
+    /// Adds the next piece of sound. Its sample rate must match the settings.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the sample rate is wrong or encoding fails.
+    fn write_audio(&mut self, audio: &AudioBuffer) -> Result<(), MediaError>;
+
+    /// Flushes the encoder and closes the file. Nothing is playable before this.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the end of the file cannot be written.
+    fn finish(self: Box<Self>) -> Result<(), MediaError>;
 }
 
 /// An output file being written: video frames in order, and sound in order.

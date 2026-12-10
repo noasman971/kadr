@@ -17,8 +17,8 @@ use kadr_core::time::{FrameRate, TimeSpan, Timestamp};
 use kadr_media::test_patterns::{frame_index_barcode_yuv, read_frame_index_barcode};
 use kadr_media::{
     AudioBuffer, ChromaSubsampling, EncodingSpeed, ExportSinkSettings, FfmpegBackend, MediaBackend,
-    VideoEncoderPreference, VideoFrame, VideoProxyOutcome, VideoProxySettings, YuvColorSpace,
-    YuvPicture,
+    VideoCodec, VideoEncoderPreference, VideoFrame, VideoProxyOutcome, VideoProxySettings,
+    VideoQuality, YuvColorSpace, YuvPicture,
 };
 
 const SAMPLE_RATE: u32 = 48_000;
@@ -46,6 +46,8 @@ fn write_barcode_video(
             height_in_pixels: picture_size.height_in_pixels,
             frame_rate,
             audio_sample_rate_in_hertz: SAMPLE_RATE,
+            video_codec: VideoCodec::H264,
+            video_quality: VideoQuality::Recommended,
             video_encoder_preference: VideoEncoderPreference::SoftwareOnly,
             encoding_speed: EncodingSpeed::Fast,
         })

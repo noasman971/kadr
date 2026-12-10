@@ -437,8 +437,9 @@ without FFmpeg (Android).
 
 | Tool | What it does |
 |---|---|
-| `export` | MP4 (H.264 + AAC) in the background; answers with a task id. `preset`: `project` (default, the project's size); `480p`, `720p`, `1080p`, `1440p` or `4k` (phase 8j: the project's shape, its shorter side at that many pixels, the other in proportion rounded to an even number, so 854×480 for a 16:9 project and 720×1280 at `720p` for a vertical one; refused when the longer side would pass 8192); `tiktok_reels_shorts` (1080×1920), `youtube_1080p`, `youtube_4k`, `custom` (`width_in_pixels`, `height_in_pixels`). `quality` `balanced` or `fast`; `overwrite`. |
-| `get_export_status` | Running (percent, estimated time left), finished (path, duration, encoder, renderer, warnings), failed (reason) or cancelled; without `task_id`, every export. |
+| `get_export_formats` | What `export` can write on this computer (phase 8n, decision 0100): `video` (H.264 and HEVC, each `available` with its working `encoders`, hardware first, or an `unavailable_reason`), `quality_levels`, the custom bit rate's bounds (0.1–200 Mb/s), the `gif` limits (sizes 240/320/480, 64–480; 10/15/20/25 fps, up to 50; 60 s at most), `sound` (m4a, wav, mp3, each `available` or why not) and `picture` (png, jpeg). Its first sentence lists what is not available. |
+| `export` | In the background; answers with a task id. **`format`**, or the extension of `output_path` (`.mp4` added when there is none): `mp4` (video, default), `gif` (animated, no sound), `m4a`, `wav`, `mp3` (the sound alone), `png`, `jpeg` (the picture at `time_in_seconds`, default 0). MP4: `video_codec` `h264` (default) or `hevc` (refused with the reason where nothing writes it); `quality` `recommended` (default), `smaller`, `higher` or `draft` (the old `balanced` and `fast` still work), or `bit_rate_in_megabits_per_second`. GIF: `gif_size` (its shorter side), `frames_per_second`, and `start_time_in_seconds` / `end_time_in_seconds` (the whole timeline when left out). Settings of another format are refused, naming what applies (*"video_codec (only for mp4) does not apply to a gif export: leave it out"*). MP4, PNG, JPEG: `preset`: `project` (default, the project's size); `480p`, `720p`, `1080p`, `1440p` or `4k` (phase 8j: the project's shape, its shorter side at that many pixels, the other in proportion rounded to an even number, so 854×480 for a 16:9 project and 720×1280 at `720p` for a vertical one; refused when the longer side would pass 8192); `tiktok_reels_shorts` (1080×1920), `youtube_1080p`, `youtube_4k`, `custom` (`width_in_pixels`, `height_in_pixels`). `overwrite`. A timeline with no audible sound is refused for a sound export, a time after the end for a picture. |
+| `get_export_status` | Running (percent, estimated time left), finished (path, `duration_in_seconds`, `encoder`, renderer, warnings), failed (reason) or cancelled; without `task_id`, every export. |
 | `cancel_export` | Stops an export; its file is not created. |
 
 A preset of the **same shape** as the project but another size scales the whole
@@ -536,7 +537,8 @@ client over an in-memory pipe), as Claude Desktop would:
 - `file_safety.rs`: allowed folders, `..`, relative paths, no overwrite without
   `overwrite`, no deletion, a project changed by another program;
 - `export_task.rs`: export in the background, status until finished, scaled
-  export, cancellation;
+  export, cancellation; `get_export_formats`; a GIF of a range, the sound alone
+  and a PNG at a preset, each checked on disk; settings of another format refused;
 - `app_relay.rs`: a fake app on its own pipe (and with its own key file) takes the
   calls, then disappears: the next call says so and reopens the project from its
   file; a program on the pipe that does not know the key (or listens while there is

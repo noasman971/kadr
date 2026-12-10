@@ -3,7 +3,7 @@
 // these mirror them for display, the rounding and the shape rule included
 // (decision 0080).
 
-import type { ExportSize } from "../api/types";
+import type { ExportQuality, ExportSize, ExportVideoCodec } from "../api/types";
 
 export interface PictureSize {
   width: number;
@@ -86,22 +86,88 @@ export function hasShapeOf(size: PictureSize, reference: PictureSize): boolean {
   return crossDifference <= reference.height || crossDifference <= reference.width;
 }
 
-/** H.264 bits per pixel and frame at "High" quality: about 6 Mbit/s for 1080p30. */
-const BITS_PER_PIXEL_PER_FRAME = 0.1;
-/** "Fast" files are larger for the same picture. */
-const FAST_SIZE_FACTOR = 1.6;
-const AUDIO_BITS_PER_SECOND = 192_000;
+/** H.264 bits per pixel and frame of each named level (`kadr_media::VideoQuality`): about 3, 6 and 12 Mbit/s for 1080p30. */
+const BITS_PER_PIXEL_PER_FRAME = { smaller: 0.05, recommended: 0.1, higher: 0.2 } as const;
+/** HEVC needs this share of H.264's bits for the same picture (`VideoCodec::bits_per_h264_bit`). */
+const HEVC_BITS_PER_H264_BIT = 0.6;
+/** The lowest bit rate a named level gives. */
+const MINIMUM_NAMED_LEVEL_BITS_PER_SECOND = 500_000;
+/** "Draft" files are larger for the same picture. */
+const DRAFT_SIZE_FACTOR = 1.6;
+const BITS_PER_MEGABIT = 1_000_000;
 
-/** An estimate of the exported file's size, in bytes. */
+/** The lowest and highest custom bit rates, in megabits per second (`VideoQuality::MINIMUM_CUSTOM_BITS_PER_SECOND`…). */
+export const CUSTOM_MEGABITS_PER_SECOND = { minimum: 0.1, maximum: 200 } as const;
+
+/** The sound's bit rate in exported files: AAC in MP4 and M4A, MP3 (`kadr_media::export_formats`). */
+export const SOUND_BITS_PER_SECOND = { m4a: 192_000, mp3: 256_000 } as const;
+
+export interface VideoQualitySettings {
+  codec: ExportVideoCodec;
+  quality: ExportQuality;
+  customMegabitsPerSecond: number;
+}
+
+/** The video's average bit rate, as the engine aims for it (`VideoQuality::video_bits_per_second`). */
+export function videoBitsPerSecond(picture: PictureSize, framesPerSecond: number, settings: VideoQualitySettings): number {
+  if (settings.quality === "custom") {
+    return settings.customMegabitsPerSecond * BITS_PER_MEGABIT;
+  }
+  const level = settings.quality === "draft" ? "recommended" : settings.quality;
+  const codecFactor = settings.codec === "hevc" ? HEVC_BITS_PER_H264_BIT : 1;
+  const bitsPerSecond = Math.max(
+    picture.width * picture.height * framesPerSecond * BITS_PER_PIXEL_PER_FRAME[level] * codecFactor,
+    MINIMUM_NAMED_LEVEL_BITS_PER_SECOND,
+  );
+  return settings.quality === "draft" ? bitsPerSecond * DRAFT_SIZE_FACTOR : bitsPerSecond;
+}
+
+/** An estimate of an exported video's size, in bytes. */
 export function estimatedFileSizeInBytes(
   picture: PictureSize,
   framesPerSecond: number,
   durationSeconds: number,
-  quality: "high" | "fast",
+  settings: VideoQualitySettings,
 ): number {
-  const videoBitsPerSecond =
-    picture.width * picture.height * framesPerSecond * BITS_PER_PIXEL_PER_FRAME * (quality === "fast" ? FAST_SIZE_FACTOR : 1);
-  return ((videoBitsPerSecond + AUDIO_BITS_PER_SECOND) * durationSeconds) / 8;
+  return ((videoBitsPerSecond(picture, framesPerSecond, settings) + SOUND_BITS_PER_SECOND.m4a) * durationSeconds) / 8;
+}
+
+/** An estimate of the sound alone's file size, in bytes: WAV is 16-bit stereo. */
+export function estimatedSoundFileSizeInBytes(format: "m4a" | "wav" | "mp3", durationSeconds: number, sampleRate: number): number {
+  if (format === "wav") {
+    const WAV_HEADER_BYTES = 44;
+    return WAV_HEADER_BYTES + durationSeconds * sampleRate * 2 * 2;
+  }
+  return (SOUND_BITS_PER_SECOND[format] * durationSeconds) / 8;
+}
+
+/** The GIF sizes the dialog offers, by their shorter side (`kadr_engine::GIF_SHORTER_SIDE_CHOICES`). */
+export const GIF_SHORTER_SIDES = [240, 320, 480] as const;
+/** The GIF frame rates the dialog offers (`GIF_FRAME_RATE_CHOICES`). */
+export const GIF_FRAME_RATES = [10, 15, 20, 25] as const;
+export const DEFAULT_GIF_SHORTER_SIDE = 320;
+export const DEFAULT_GIF_FRAME_RATE = 15;
+/** The longest GIF (`MAXIMUM_GIF_DURATION`). */
+export const MAXIMUM_GIF_SECONDS = 60;
+/**
+ * What a GIF weighs per pixel and frame when every pixel changes every frame:
+ * measured on FFmpeg's zooming `mandelbrot` source, 0.58 at 568 × 320 and
+ * 15 fps, 0.68 at 426 × 240 and 10 fps. A still camera makes smaller GIFs
+ * (only the changed part of each frame is written), so this is near the top.
+ */
+const GIF_BYTES_PER_PIXEL_PER_FRAME = 0.6;
+
+/** A GIF's size: the project's shape with `shorterSide`, never larger than the project (`gif_picture_size`). */
+export function gifPictureSize(canvas: PictureSize, shorterSide: number): PictureSize {
+  if (shorterSide >= Math.min(canvas.width, canvas.height)) {
+    return canvas;
+  }
+  return resolutionPictureSize(shorterSide, canvas) ?? canvas;
+}
+
+/** An estimate of a GIF's size, in bytes: rough, as it depends on how much the pictures move. */
+export function estimatedGifSizeInBytes(picture: PictureSize, framesPerSecond: number, durationSeconds: number): number {
+  return picture.width * picture.height * framesPerSecond * durationSeconds * GIF_BYTES_PER_PIXEL_PER_FRAME;
 }
 
 /** One row of the export dialog. */

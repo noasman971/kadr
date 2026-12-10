@@ -1,17 +1,29 @@
-//! Exporting a project to an MP4 file.
+//! Exporting a project to a file: an MP4 video, an animated GIF, the sound
+//! alone or a still picture (decision records 0100 to 0102).
 //!
 //! ```text
 //! project ──► sound of every clip, mixed ──────────────┐
-//!         └─► for each frame: pictures → compositor ───┴─► MP4 (H.264 + AAC)
+//!         └─► for each frame: pictures → compositor ───┴─► MP4 (H.264 or HEVC + AAC)
 //! ```
 //!
-//! The file is written under a temporary name and only renamed to the requested
-//! name once complete: a cancelled or failed export never leaves a broken file
-//! nor replaces a previous good export.
+//! - [`export_project`]: the MP4 video;
+//! - [`export_animated_gif`]: the timeline or a range of it as a GIF, written
+//!   in Rust on every platform;
+//! - [`export_sound`]: the mixed sound alone, as M4A, WAV or MP3;
+//! - [`export_still_picture`]: the picture at one moment, as PNG or JPEG;
+//! - [`export_file`]: any of them, from a [`FileExport`].
+//!
+//! Every file is written under a temporary name and only renamed to the
+//! requested name once complete: a cancelled or failed export never leaves a
+//! broken file nor replaces a previous good export.
 
+mod animated_gif;
 pub(crate) mod audio_mixer;
 pub(crate) mod clip_layers;
 pub(crate) mod frame_composer;
+mod gif_palette;
+mod sound_export;
+mod still_picture;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -25,7 +37,8 @@ use kadr_core::project::Project;
 use kadr_core::time::TimeSpan;
 use kadr_media::audio_buffer::sample_index_at;
 use kadr_media::{
-    EncodingSpeed, ExportSink, ExportSinkSettings, MediaBackend, MediaError, VideoEncoderPreference,
+    EncodingSpeed, ExportSink, ExportSinkSettings, MediaBackend, MediaError, VideoCodec,
+    VideoEncoderPreference, VideoQuality,
 };
 use kadr_render::{
     MAXIMUM_COLOR_ADJUSTMENTS_PER_LAYER, MAXIMUM_COLOR_LUTS_PER_LAYER, RenderError,
@@ -39,11 +52,24 @@ use crate::clip_geometry::timeline_range_showing_source;
 use crate::region_tracking::tracked_blur_frames_never_analysed;
 use crate::stabilization::{partly_corrected_frame_count_between, stabilization_covers_clip};
 
-/// What to export and how.
+pub use animated_gif::{
+    DEFAULT_GIF_FRAMES_PER_SECOND, DEFAULT_GIF_SHORTER_SIDE_IN_PIXELS, GIF_FRAME_RATE_CHOICES,
+    GIF_SHORTER_SIDE_CHOICES, GifExportRequest, MAXIMUM_GIF_DURATION,
+    MAXIMUM_GIF_FRAMES_PER_SECOND, MAXIMUM_GIF_SHORTER_SIDE_IN_PIXELS,
+    MINIMUM_GIF_SHORTER_SIDE_IN_PIXELS, export_animated_gif, gif_picture_size,
+};
+pub use sound_export::{SoundExportRequest, export_sound, timeline_has_sound};
+pub use still_picture::{PictureFileFormat, StillPictureRequest, export_still_picture};
+
+/// What to export as an MP4 video, and how.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ExportRequest {
     /// The MP4 file to create. Replaced only if the export succeeds.
     pub output_path: PathBuf,
+    /// The pictures' compression format: H.264 (the default) or HEVC.
+    pub video_codec: VideoCodec,
+    /// How much the pictures are compressed: a named level or a bit rate.
+    pub video_quality: VideoQuality,
     /// Hardware encoder when available, or always software.
     pub video_encoder_preference: VideoEncoderPreference,
     /// Speed / quality trade-off.
@@ -103,8 +129,9 @@ pub struct ExportReport {
     pub frame_count: u64,
     /// Length of the video.
     pub duration: TimeSpan,
-    /// The video encoder used, for example `"h264_qsv"` or `"libx264"`.
-    pub video_encoder_name: String,
+    /// The encoder used, for example `"h264_qsv"`, `"libx265"`, `"aac"`,
+    /// `"gif"` or `"png"`.
+    pub encoder_name: String,
     /// What rendered the frames, for example `"GPU: Intel(R) Arc(TM) Graphics (Vulkan)"` or `"CPU"`.
     pub renderer_description: String,
     /// Parts of the project that were not rendered as asked, in plain words (a
@@ -135,6 +162,127 @@ pub enum ExportError {
         /// What the system said.
         reason: String,
     },
+    /// This format cannot be written on this machine (HEVC without an encoder,
+    /// MP3 without LAME).
+    #[error("{reason}")]
+    FormatUnavailable {
+        /// Why, in plain words, and what to choose instead.
+        reason: String,
+    },
+    /// The settings are outside what the format takes (a GIF too large, a
+    /// range outside the timeline, a bit rate out of bounds).
+    #[error("{reason}")]
+    InvalidSettings {
+        /// What is wrong, in plain words.
+        reason: String,
+    },
+    /// The sound alone was asked for, but nothing in the timeline is heard.
+    #[error("the timeline has no sound to export: no clip with sound is on a track that is heard")]
+    NoSound,
+}
+
+/// Any export, for interfaces that run them alike (a background task, a
+/// progress bar).
+#[derive(Debug, Clone, PartialEq)]
+pub enum FileExport {
+    /// An MP4 video.
+    Video(ExportRequest),
+    /// An animated GIF.
+    AnimatedGif(GifExportRequest),
+    /// The sound alone.
+    Sound(SoundExportRequest),
+    /// The picture at one moment.
+    StillPicture(StillPictureRequest),
+}
+
+impl FileExport {
+    /// The file it creates.
+    pub fn output_path(&self) -> &Path {
+        match self {
+            Self::Video(request) => &request.output_path,
+            Self::AnimatedGif(request) => &request.output_path,
+            Self::Sound(request) => &request.output_path,
+            Self::StillPicture(request) => &request.output_path,
+        }
+    }
+
+    /// How many steps its progress counts for `project`: frames for a video
+    /// or a GIF (the palette's sample frames included), seconds of sound,
+    /// one for a picture.
+    pub fn total_step_count(&self, project: &Project) -> u64 {
+        match self {
+            Self::Video(_) => project
+                .settings()
+                .frame_rate
+                .frame_count_covering(project.timeline().duration()),
+            Self::AnimatedGif(request) => animated_gif::total_step_count(project, request),
+            Self::Sound(_) => sound_export::total_step_count(project),
+            Self::StillPicture(_) => 1,
+        }
+    }
+}
+
+/// Refuses, before anything is written, an export that would fail at once:
+/// an empty timeline, settings outside what the format takes, a format this
+/// machine cannot write, the sound alone of a silent timeline. Interfaces
+/// call it before starting an export in the background, to answer at once.
+///
+/// # Errors
+///
+/// The [`ExportError`] the export itself would return.
+pub fn check_file_export(
+    project: &Project,
+    backend: &dyn MediaBackend,
+    export: &FileExport,
+) -> Result<(), ExportError> {
+    match export {
+        FileExport::Video(request) => check_video_request(project, backend, request),
+        FileExport::AnimatedGif(request) => {
+            animated_gif::check_request(project, request).map(|_| ())
+        }
+        FileExport::Sound(request) => sound_export::check_request(project, backend, request),
+        FileExport::StillPicture(_) => {
+            if project.timeline().duration().is_zero() {
+                Err(ExportError::EmptyTimeline)
+            } else {
+                Ok(())
+            }
+        }
+    }
+}
+
+/// Runs any export: see [`export_project`], [`export_animated_gif`],
+/// [`export_sound`] and [`export_still_picture`].
+///
+/// # Errors
+///
+/// See [`ExportError`]. On error the requested output file is left untouched.
+pub fn export_file(
+    project: &Project,
+    backend: &dyn MediaBackend,
+    export: &FileExport,
+    on_progress: &mut dyn FnMut(ExportProgress),
+    cancellation: &ExportCancellation,
+) -> Result<ExportReport, ExportError> {
+    match export {
+        FileExport::Video(request) => {
+            export_project(project, backend, request, on_progress, cancellation)
+        }
+        FileExport::AnimatedGif(request) => {
+            export_animated_gif(project, backend, request, on_progress, cancellation)
+        }
+        FileExport::Sound(request) => {
+            export_sound(project, backend, request, on_progress, cancellation)
+        }
+        FileExport::StillPicture(request) => {
+            let report = export_still_picture(project, backend, request)?;
+            on_progress(ExportProgress {
+                encoded_frame_count: 1,
+                total_frame_count: 1,
+            });
+            Ok(report)
+        }
+    }
 }
 
 /// Renders `project` to an MP4 file.
@@ -152,29 +300,59 @@ pub fn export_project(
     on_progress: &mut dyn FnMut(ExportProgress),
     cancellation: &ExportCancellation,
 ) -> Result<ExportReport, ExportError> {
-    let duration = project.timeline().duration();
-    if duration.is_zero() {
+    check_video_request(project, backend, request)?;
+    write_then_place(&request.output_path, |temporary_path| {
+        write_export(
+            project,
+            backend,
+            request,
+            temporary_path,
+            on_progress,
+            cancellation,
+        )
+    })
+}
+
+/// Refuses a video export of an empty timeline, with a bit rate out of
+/// bounds, or in a codec this machine cannot write.
+fn check_video_request(
+    project: &Project,
+    backend: &dyn MediaBackend,
+    request: &ExportRequest,
+) -> Result<(), ExportError> {
+    if project.timeline().duration().is_zero() {
         return Err(ExportError::EmptyTimeline);
     }
-    let temporary_path = temporary_path_for(&request.output_path);
-    let result = write_export(
-        project,
-        backend,
-        request,
-        &temporary_path,
-        on_progress,
-        cancellation,
-    );
-    match result {
+    if let Some(reason) = request.video_quality.problem() {
+        return Err(ExportError::InvalidSettings { reason });
+    }
+    match backend
+        .export_capabilities()
+        .video_unavailability_reason(request.video_codec, request.video_encoder_preference)
+    {
+        Some(reason) => Err(ExportError::FormatUnavailable { reason }),
+        None => Ok(()),
+    }
+}
+
+/// Writes a file under a temporary name with `write`, then renames it to
+/// `output_path`; on failure the temporary file is deleted and `output_path`
+/// left as it was.
+pub(crate) fn write_then_place(
+    output_path: &Path,
+    write: impl FnOnce(&Path) -> Result<ExportReport, ExportError>,
+) -> Result<ExportReport, ExportError> {
+    let temporary_path = temporary_path_for(output_path);
+    match write(&temporary_path) {
         Ok(mut report) => {
-            fs::rename(&temporary_path, &request.output_path).map_err(|error| {
+            fs::rename(&temporary_path, output_path).map_err(|error| {
                 let _ = fs::remove_file(&temporary_path);
                 ExportError::CannotPlaceOutput {
-                    output_path: request.output_path.clone(),
+                    output_path: output_path.to_path_buf(),
                     reason: error.to_string(),
                 }
             })?;
-            report.output_path = request.output_path.clone();
+            report.output_path = output_path.to_path_buf();
             Ok(report)
         }
         Err(error) => {
@@ -212,10 +390,12 @@ fn write_export(
         height_in_pixels: settings.canvas_size.height_in_pixels,
         frame_rate: settings.frame_rate,
         audio_sample_rate_in_hertz: sample_rate,
+        video_codec: request.video_codec,
+        video_quality: request.video_quality,
         video_encoder_preference: request.video_encoder_preference,
         encoding_speed: request.encoding_speed,
     })?;
-    let video_encoder_name = sink.video_encoder_name().to_string();
+    let encoder_name = sink.video_encoder_name().to_string();
     let mut composer = FrameComposer::new(create_renderer(request.renderer_preference)?);
     let renderer_description = composer.renderer_description();
     let mut written_sample_count = 0;
@@ -257,7 +437,7 @@ fn write_export(
         output_path: temporary_path.to_path_buf(),
         frame_count: total_frame_count,
         duration,
-        video_encoder_name,
+        encoder_name,
         renderer_description,
         warnings: describe_unrendered_parts(project, &mut composer),
     })
@@ -354,7 +534,7 @@ fn frames_never_analysed_warning(
 }
 
 /// Writes samples `first_sample..end_sample` of the mixed sound.
-fn write_sound_range(
+pub(crate) fn write_sound_range(
     sink: &mut dyn ExportSink,
     timeline_sound: &kadr_media::AudioBuffer,
     first_sample: usize,
@@ -373,7 +553,10 @@ fn write_sound_range(
 /// Lists, in plain words, what could not be rendered as asked. LUT files are
 /// asked of `composer`, which read them while rendering (or reads them now, for
 /// clips that were never shown).
-fn describe_unrendered_parts(project: &Project, composer: &mut FrameComposer) -> Vec<String> {
+pub(crate) fn describe_unrendered_parts(
+    project: &Project,
+    composer: &mut FrameComposer,
+) -> Vec<String> {
     let mut warnings = Vec::new();
     for (_, clip) in project.timeline().all_clips() {
         let enabled_effects = clip.effects.iter().filter(|effect| effect.is_enabled);

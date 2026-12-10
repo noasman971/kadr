@@ -9,7 +9,9 @@ use tauri_plugin_opener::OpenerExt;
 
 use crate::app_state::AppState;
 use crate::command_error::{CommandError, CommandResult, ErrorCode};
-use crate::export_job::{ExportEvent, ExportSettings, ExportStarted};
+use crate::export_job::{
+    ExportEvent, ExportFormats, ExportSettings, ExportStarted, export_formats_of,
+};
 
 /// Starts exporting the open project as it is now. Progress and the result come
 /// through `on_event`.
@@ -27,6 +29,16 @@ pub async fn start_export(
             // The window may have closed meanwhile: nobody is listening then.
             let _ = on_event.send(event);
         })
+}
+
+/// What this computer can export: the video codecs and sound formats that
+/// work, and why the others do not. The first call starts each encoder once.
+#[tauri::command]
+pub async fn get_export_formats(state: State<'_, AppState>) -> CommandResult<ExportFormats> {
+    let backend = Arc::clone(&state.backend);
+    tauri::async_runtime::spawn_blocking(move || export_formats_of(backend.as_ref()))
+        .await
+        .map_err(CommandError::internal)
 }
 
 /// Stops the running export, if any.
