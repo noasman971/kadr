@@ -286,7 +286,11 @@ fn a_landscape_clip_in_a_vertical_project_fills_the_canvas() {
             &[ABOVE, MIDDLE, BELOW],
         );
         assert_colour_close(colours[0][0], RED, "colour fill above");
-        assert_colour_close(colours[0][1], [0, 0, 128], "the darkened clip over its fill");
+        assert_colour_close(
+            colours[0][1],
+            [0, 0, 128],
+            "the darkened clip over its fill",
+        );
         assert_colour_close(colours[0][2], RED, "colour fill below");
     }
 }
