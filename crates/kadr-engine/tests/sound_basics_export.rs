@@ -25,7 +25,9 @@ use kadr_engine::loudness::{
     integrated_loudness_of, loudness_correction_commands, measure_clips_loudness,
     plan_loudness_corrections,
 };
-use kadr_engine::{ExportCancellation, ExportRequest, RendererPreference, export_project};
+use kadr_engine::{
+    ExportCancellation, ExportRequest, RendererPreference, VideoCodec, VideoQuality, export_project,
+};
 use kadr_media::test_patterns::{
     BeepPattern, TestVideoDescription, find_beep_starts, tone_strength, write_test_video,
 };
@@ -160,6 +162,8 @@ fn export_sound(project: &Project, backend: &TestMediaBackend, output_path: &Pat
         backend,
         &ExportRequest {
             output_path: output_path.to_path_buf(),
+            video_codec: VideoCodec::H264,
+            video_quality: VideoQuality::Recommended,
             video_encoder_preference: VideoEncoderPreference::SoftwareOnly,
             encoding_speed: EncodingSpeed::Fast,
             renderer_preference: RendererPreference::CpuOnly,
