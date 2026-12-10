@@ -10,7 +10,8 @@
 //! platform; FFmpeg's `ebur128` filter agrees within 0.1 LU.
 //!
 //! A clip is measured as it sounds in the edit, with its volume (animated or
-//! not) and its sound fades, but not its track's mute. Normalising scales its
+//! not), its sound fades, its sound effects and the pitch choice of its speed
+//! (phase 8p), but not its track's mute. Normalising scales its
 //! volume (every keyframe alike, so a fade keeps its shape) by the factor that
 //! brings it to the target, within the volume's limit of 4 (+12 dB).
 //!
@@ -28,6 +29,7 @@ use kadr_core::validation::reason_clip_has_no_sound;
 use kadr_media::audio_buffer::sample_index_at;
 use kadr_media::{AudioBuffer, AudioSegmentRequest, MediaBackend, MediaError};
 
+use crate::clip_sound::clip_sound_recipe;
 use crate::export::audio_mixer::clip_gain;
 
 /// The usual target for sound published online (YouTube, Spotify, TikTok…).
@@ -300,6 +302,15 @@ fn measure_clip(
     let sample_rate = MEASUREMENT_SAMPLE_RATE_IN_HERTZ;
     let gain = clip_gain(clip, sample_rate);
     let mut meter = LoudnessMeter::new(sample_rate);
+    // Sound effects need the clip's sound whole (an echo repeats what came
+    // before), as the export makes it: measure that sound.
+    if let Some(recipe) = clip_sound_recipe(project, clip, sample_rate)
+        .filter(|recipe| recipe.processes_the_decoded_sound())
+    {
+        let sound = recipe.render(backend)?;
+        meter.push_interleaved_stereo(sound.interleaved_samples(), &gain);
+        return Ok(meter.integrated_loudness_in_lufs());
+    }
     let clip_duration = clip.timeline_duration();
     let mut piece_start = TimeSpan::ZERO;
     while piece_start < clip_duration {
