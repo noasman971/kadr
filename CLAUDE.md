@@ -62,8 +62,8 @@ It is the source of truth for scope, phases and rules.
 - Architecture decisions are recorded in [docs/decisions/](docs/decisions/). While
   phases run in parallel, record numbers are reserved to avoid clashes: phase 4 uses
   0007–0009, phase 5 0010–0019, phase 6 0020–0029, phase 7 0030–0039, phase 9
-  0040–0049, phase 8 0050–0059, phase 10 0060–0069, fixes outside a phase 0070–0079, phase 8l
-  (title styling) 0090–0094.
+  0040–0049, phase 8 0050–0059, phase 10 0060–0069, fixes outside a phase 0070–0079,
+  phase 8l (title styling) 0090–0094.
 
 ## Commands
 
