@@ -29,6 +29,8 @@
 //! - [`silence_analysis`]: the silent parts of a file's sound;
 //! - [`silence_removal`]: the silences of a clip shortened to short pauses, in
 //!   one undoable change;
+//! - [`loudness`]: how loud a clip sounds (EBU R128, in LUFS), and the volume
+//!   that brings it to a target;
 //! - [`subtitle_files`]: `.srt` files read into a subtitle track, and subtitle
 //!   tracks written back;
 //! - [`title_style_presets`]: the built-in title looks and those the user
@@ -59,6 +61,7 @@ pub mod export;
 pub mod export_presets;
 pub mod fonts;
 mod frame_reading;
+pub mod loudness;
 pub mod media_overview;
 pub mod picture_scaling;
 pub mod platform_media;

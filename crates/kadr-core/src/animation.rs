@@ -279,6 +279,24 @@ impl AnimatedValue {
         interpolate_between(previous_keyframe, next_keyframe, time_offset)
     }
 
+    /// The same animation with every value (the constant one and each
+    /// keyframe's) multiplied by `factor`, then kept between `lowest` and
+    /// `highest`. The keyframes keep their times and curves.
+    pub fn with_values_scaled(&self, factor: f32, lowest: f32, highest: f32) -> Self {
+        let scale = |value: f32| (value * factor).clamp(lowest, highest);
+        Self {
+            constant_value: scale(self.constant_value),
+            keyframes: self
+                .keyframes
+                .iter()
+                .map(|keyframe| Keyframe {
+                    value: scale(keyframe.value),
+                    ..*keyframe
+                })
+                .collect(),
+        }
+    }
+
     /// Adds a keyframe, or replaces the one already at the same moment.
     pub fn set_keyframe(&mut self, keyframe: Keyframe) {
         match self

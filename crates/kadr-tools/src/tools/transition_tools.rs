@@ -183,7 +183,7 @@ cut sets the next clip's start. With nothing touching, the clip appears from (or
 into) what is below it, black by default. The answer says where the clip before a cut has no \
 video left past it: its last frame is then held during the transition, and which tracked \
 blurs now show frames they never analysed (to check and correct with blur_region). \
-Transitions change the picture only: animate the volume with set_keyframes to fade the sound. \
+Transitions change the picture only: fade the sound with set_sound_fades. \
 Texts take animations instead (edit_text's entry_animation and exit_animation). For every cut \
 at once use add_transitions_at_cuts. Check with get_frame inside the transition. \
 Example: {\"clip_id\": 5, \"style\": \"slide\", \"direction\": \"left\", \"duration_in_seconds\": 0.5}";

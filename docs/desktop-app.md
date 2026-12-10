@@ -504,6 +504,34 @@ Decision record 0057. *Automatic subtitles…* in the Text tab opens
   on it; the later clips of its track move up, other tracks do not. A notice
   offers Undo.
 
+## Sound: fades, extracted sound, mute all, loudness
+
+Phase 8k (decision records 0085 to 0087, [ux.md](ux.md#sound-phase-8k)):
+
+- **Fades** are edits (`setSoundFades`) whose `changes` carry only the fade that
+  changed (`fadeInTicks` or `fadeOutTicks`), like the other inspector requests.
+  `ClipView.soundFades` gives both; `TimelineClip.svelte` draws them as ramps
+  over the waveform (`src/lib/sound/soundFades.ts`, tested, shortened as the
+  engine shortens them).
+- **Extract audio** is the edit `extractAudio`; its answer's created clip (the
+  sound clip) is selected. The view gives a video on an audio track the kind
+  `audio` and no picture, so the timeline keeps it on audio tracks.
+- **Mute all** is the edit `setAllTracksMuted` over `TrackView.hasSound`
+  (`src/lib/sound/muteAll.ts`, tested). The **preview's own volume and mute** are
+  preferences (`previewVolume`, `isPreviewMuted`): a `GainNode` between the timeline
+  sound and the speakers (`playback.svelte.ts`), never an edit.
+- **Loudness** (`loudness_jobs.rs`, `commands/loudness_commands.rs`,
+  `src/lib/state/loudness.svelte.ts`): `measure_clip_loudness` and
+  `normalize_clip_loudness` measure a snapshot of the project in `spawn_blocking`,
+  with progress through a `Channel`, after the changes asked before
+  (`editor.changesAskedSoFar`) and outside the edit queue, so editing goes on. One
+  measure at a time: a newer one, `stop_loudness_measure` or closing the project
+  (`AppState::stop_analyses_of_open_project`) stops it (`superseded`, ignored). The
+  normalisation applies its volumes as one edit (`normalizeLoudness`) only if the
+  same opening is open and every measured clip and its file are unchanged; otherwise
+  `projectChanged` or `loudnessClipChanged`, and nothing changes. The front end
+  numbers its runs and forgets them on `editor.onProjectLeft`.
+
 ## Export
 
 The dialog (`components/export/ExportDialog.svelte`) gathers the settings; the export

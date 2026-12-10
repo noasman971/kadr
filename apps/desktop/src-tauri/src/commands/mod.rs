@@ -9,6 +9,7 @@ pub mod blur_commands;
 pub mod claude_commands;
 pub mod editing_commands;
 pub mod export_commands;
+pub mod loudness_commands;
 pub mod picture_and_sound_commands;
 pub mod project_commands;
 pub mod proxy_commands;
