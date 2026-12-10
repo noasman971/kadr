@@ -289,7 +289,7 @@ export const englishMessages = {
   "inspector.lutChange": "Choose another LUT",
   "inspector.lutRemove": "Remove the LUT",
   "inspector.lutStrength": "Strength",
-  "inspector.lutHint": "A look from a .cube file (DaVinci Resolve, Premiere…), applied after the settings above.",
+  "inspector.lutHint": "A look from a .cube file (DaVinci Resolve, Premiere…), applied after the colour settings above and before the vignette.",
   "inspector.lutMissing": "{name} cannot be found: the clip is shown without it. Choose the file again.",
   "inspector.text": "Text",
   "inspector.words": "Title text",
