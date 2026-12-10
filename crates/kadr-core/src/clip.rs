@@ -18,6 +18,7 @@ use crate::error::EditError;
 use crate::ids::{ClipId, EffectId, IdAllocator, MediaAssetId};
 use crate::subtitle::{SubtitleCue, split_cue_text_at_fraction};
 use crate::text_animation::{TextAnimation, TextAnimationStyle};
+use crate::text_style::{LetterCase, TextBackground, TextGlow, TextOutline, TextShadow};
 use crate::time::{TimeRange, TimeSpan, Timestamp};
 use crate::transition::{EdgePhase, Transition, TransitionStyle, active_edge_style};
 
@@ -187,7 +188,9 @@ pub enum TextAlignment {
     Right,
 }
 
-/// How a text looks.
+/// How a text looks. Lengths are in pixels of the project canvas; effects are
+/// drawn under the letters, from the bottom: box, shadow, glow, outline
+/// (decision record 0090, and [`crate::text_style`]).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TextStyle {
     /// Font name, for example `"Inter"`.
@@ -198,6 +201,26 @@ pub struct TextStyle {
     pub color: Color,
     /// Alignment of the lines.
     pub alignment: TextAlignment,
+    /// Bold: the font's bold face, or thickened letters when it has none.
+    pub is_bold: bool,
+    /// Italic: the font's italic face, or slanted letters when it has none.
+    pub is_italic: bool,
+    /// A line under the letters.
+    pub is_underlined: bool,
+    /// The case shown (the words stay as typed).
+    pub letter_case: LetterCase,
+    /// Space added between letters (negative: letters closer together).
+    pub letter_spacing_in_pixels: f32,
+    /// Space between lines, as a multiple of the normal space (1.2 font sizes).
+    pub line_spacing: f32,
+    /// A line around every letter.
+    pub outline: Option<TextOutline>,
+    /// A shadow under the letters.
+    pub shadow: Option<TextShadow>,
+    /// A soft light around the letters.
+    pub glow: Option<TextGlow>,
+    /// A box behind the whole text.
+    pub background: Option<TextBackground>,
 }
 
 impl Default for TextStyle {
@@ -207,6 +230,16 @@ impl Default for TextStyle {
             font_size_in_pixels: 64.0,
             color: Color::WHITE,
             alignment: TextAlignment::Center,
+            is_bold: false,
+            is_italic: false,
+            is_underlined: false,
+            letter_case: LetterCase::AsTyped,
+            letter_spacing_in_pixels: 0.0,
+            line_spacing: 1.0,
+            outline: None,
+            shadow: None,
+            glow: None,
+            background: None,
         }
     }
 }

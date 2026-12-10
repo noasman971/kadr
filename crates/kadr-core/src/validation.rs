@@ -8,7 +8,9 @@
 use std::collections::HashSet;
 
 use crate::animation::Interpolation;
-use crate::clip::{AnimatableProperty, Clip, ClipContent, CropInsets, MediaSegment, TextContent};
+use crate::clip::{
+    AnimatableProperty, Clip, ClipContent, CropInsets, MediaSegment, TextContent, TextStyle,
+};
 use crate::effect::{
     BlurStyle, ColorAdjustment, ColorLut, Effect, EffectKind, Stabilization, TrackedBlur,
 };
@@ -17,6 +19,12 @@ use crate::media_asset::{MediaAsset, MediaKind};
 use crate::project::{Project, ProjectSettings};
 use crate::subtitle::{SubtitleBackdrop, SubtitleCue, SubtitleStyle};
 use crate::text_animation::TextAnimation;
+use crate::text_style::{
+    MAXIMUM_BACKGROUND_LENGTH_IN_PIXELS, MAXIMUM_BLUR_IN_PIXELS, MAXIMUM_LETTER_SPACING_IN_PIXELS,
+    MAXIMUM_LINE_SPACING, MAXIMUM_OUTLINE_WIDTH_IN_PIXELS, MAXIMUM_SHADOW_OFFSET_IN_PIXELS,
+    MINIMUM_GLOW_RADIUS_IN_PIXELS, MINIMUM_LINE_SPACING, MINIMUM_OUTLINE_WIDTH_IN_PIXELS,
+    TextGlow, TextShadow,
+};
 use crate::time::{TimeSpan, Timestamp};
 use crate::timeline::{Track, TrackKind};
 use crate::transition::{MAXIMUM_EDGE_ANIMATION_DURATION, Transition};
@@ -521,7 +529,95 @@ fn validate_text(
             "the font size must be between 1 and {MAXIMUM_FONT_SIZE_IN_PIXELS} pixels, but is {font_size}"
         ));
     }
+    if let Some(reason) = find_text_style_problem(&text.style) {
+        return invalid(reason);
+    }
     validate_text_animations(clip_id, text)
+}
+
+/// The settings of a title's style beyond its font, size and colour.
+fn find_text_style_problem(style: &TextStyle) -> Option<String> {
+    let mut checks = vec![(
+        "line spacing",
+        style.line_spacing,
+        MINIMUM_LINE_SPACING,
+        MAXIMUM_LINE_SPACING,
+    )];
+    if let Some(outline) = style.outline {
+        checks.push((
+            "outline width",
+            outline.width_in_pixels,
+            MINIMUM_OUTLINE_WIDTH_IN_PIXELS,
+            MAXIMUM_OUTLINE_WIDTH_IN_PIXELS,
+        ));
+    }
+    if let Some(background) = style.background {
+        checks.extend([
+            (
+                "background padding",
+                background.padding_in_pixels,
+                0.0,
+                MAXIMUM_BACKGROUND_LENGTH_IN_PIXELS,
+            ),
+            (
+                "background corner radius",
+                background.corner_radius_in_pixels,
+                0.0,
+                MAXIMUM_BACKGROUND_LENGTH_IN_PIXELS,
+            ),
+        ]);
+    }
+    first_out_of_range(&checks).or_else(|| {
+        find_shared_text_effect_problem(style.letter_spacing_in_pixels, style.shadow, style.glow)
+    })
+}
+
+/// The letter spacing, shadow and glow titles and subtitle tracks share.
+fn find_shared_text_effect_problem(
+    letter_spacing_in_pixels: f32,
+    shadow: Option<TextShadow>,
+    glow: Option<TextGlow>,
+) -> Option<String> {
+    let mut checks = vec![(
+        "letter spacing",
+        letter_spacing_in_pixels,
+        -MAXIMUM_LETTER_SPACING_IN_PIXELS,
+        MAXIMUM_LETTER_SPACING_IN_PIXELS,
+    )];
+    if let Some(shadow) = shadow {
+        checks.extend([
+            (
+                "shadow's horizontal offset",
+                shadow.offset_x_in_pixels,
+                -MAXIMUM_SHADOW_OFFSET_IN_PIXELS,
+                MAXIMUM_SHADOW_OFFSET_IN_PIXELS,
+            ),
+            (
+                "shadow's vertical offset",
+                shadow.offset_y_in_pixels,
+                -MAXIMUM_SHADOW_OFFSET_IN_PIXELS,
+                MAXIMUM_SHADOW_OFFSET_IN_PIXELS,
+            ),
+            (
+                "shadow's softness",
+                shadow.softness_in_pixels,
+                0.0,
+                MAXIMUM_BLUR_IN_PIXELS,
+            ),
+        ]);
+    }
+    if let Some(glow) = glow {
+        checks.extend([
+            (
+                "glow's radius",
+                glow.radius_in_pixels,
+                MINIMUM_GLOW_RADIUS_IN_PIXELS,
+                MAXIMUM_BLUR_IN_PIXELS,
+            ),
+            ("glow's strength", glow.strength, 0.0, 1.0),
+        ]);
+    }
+    first_out_of_range(&checks)
 }
 
 // ----- Subtitles -----
@@ -589,7 +685,9 @@ fn find_subtitle_style_problem(style: &SubtitleStyle) -> Option<String> {
         ),
     ];
     checks.extend(outline_check);
-    first_out_of_range(&checks)
+    first_out_of_range(&checks).or_else(|| {
+        find_shared_text_effect_problem(style.letter_spacing_in_pixels, style.shadow, style.glow)
+    })
 }
 
 /// A cue is on a subtitle track, has words, and nothing of its own besides
@@ -1278,6 +1376,106 @@ mod tests {
             .unwrap();
         let error = refused_rule(fixture.session.execute(SetClipText::new(clip_id, "   ")));
         assert!(matches!(error, ValidationError::InvalidText { .. }));
+    }
+
+    #[test]
+    fn title_effects_must_stay_in_range() {
+        use crate::text_style::{TextBackground, TextGlow, TextOutline, TextShadow};
+        let mut fixture = fixture();
+        let clip_id = fixture
+            .session
+            .execute(AddClip::text(
+                fixture.video_track_id,
+                "Title",
+                TimeSpan::from_whole_seconds(2),
+                seconds(0),
+            ))
+            .unwrap()
+            .first_clip_id()
+            .unwrap();
+        let styled = TextStyle {
+            is_bold: true,
+            letter_spacing_in_pixels: -5.0,
+            line_spacing: 1.5,
+            outline: Some(TextOutline {
+                color: crate::color::Color::BLACK,
+                width_in_pixels: 4.0,
+            }),
+            shadow: Some(TextShadow {
+                color: crate::color::Color::BLACK,
+                offset_x_in_pixels: -3.0,
+                offset_y_in_pixels: 6.0,
+                softness_in_pixels: 0.0,
+            }),
+            glow: Some(TextGlow {
+                color: crate::color::Color::WHITE,
+                radius_in_pixels: 20.0,
+                strength: 1.0,
+            }),
+            background: Some(TextBackground {
+                color: crate::color::Color::BLACK,
+                padding_in_pixels: 10.0,
+                corner_radius_in_pixels: 0.0,
+            }),
+            ..TextStyle::default()
+        };
+        fixture
+            .session
+            .execute(SetClipText::new(clip_id, "Title").with_style(styled.clone()))
+            .unwrap();
+        let broken_styles = [
+            TextStyle {
+                line_spacing: 0.1,
+                ..styled.clone()
+            },
+            TextStyle {
+                letter_spacing_in_pixels: f32::NAN,
+                ..styled.clone()
+            },
+            TextStyle {
+                outline: Some(TextOutline {
+                    color: crate::color::Color::BLACK,
+                    width_in_pixels: 0.0,
+                }),
+                ..styled.clone()
+            },
+            TextStyle {
+                glow: Some(TextGlow {
+                    color: crate::color::Color::WHITE,
+                    radius_in_pixels: 20.0,
+                    strength: 1.5,
+                }),
+                ..styled.clone()
+            },
+            TextStyle {
+                background: Some(TextBackground {
+                    color: crate::color::Color::BLACK,
+                    padding_in_pixels: -1.0,
+                    corner_radius_in_pixels: 0.0,
+                }),
+                ..styled.clone()
+            },
+            TextStyle {
+                shadow: Some(TextShadow {
+                    color: crate::color::Color::BLACK,
+                    offset_x_in_pixels: 0.0,
+                    offset_y_in_pixels: 0.0,
+                    softness_in_pixels: 9_999.0,
+                }),
+                ..styled
+            },
+        ];
+        for broken in broken_styles {
+            let error = refused_rule(
+                fixture
+                    .session
+                    .execute(SetClipText::new(clip_id, "Title").with_style(broken)),
+            );
+            assert!(
+                matches!(error, ValidationError::InvalidText { .. }),
+                "{error:?}"
+            );
+        }
     }
 
     #[test]

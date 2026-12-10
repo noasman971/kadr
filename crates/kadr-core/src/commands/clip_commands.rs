@@ -785,4 +785,27 @@ mod tests {
             EditError::NotATextClip { .. }
         ));
     }
+
+    #[test]
+    fn a_title_takes_a_whole_new_look_and_gives_it_back_on_undo() {
+        use crate::text_style::built_in_title_style_presets;
+
+        let fixture = fixture();
+        for preset in built_in_title_style_presets() {
+            let ClipContent::Text(before) = &clip(&fixture.project, fixture.text_clip_id).content
+            else {
+                panic!("the fixture's text clip is a text");
+            };
+            let styled = preset.applied_to(&before.style);
+            let (project, _) = apply_and_check_revert(
+                &fixture.project,
+                SetClipText::new(fixture.text_clip_id, "Styled").with_style(styled.clone()),
+            );
+            let ClipContent::Text(after) = &clip(&project, fixture.text_clip_id).content else {
+                panic!("still a text");
+            };
+            assert_eq!(after.style, styled, "{}", preset.name);
+            assert_eq!(after.text, "Styled");
+        }
+    }
 }
