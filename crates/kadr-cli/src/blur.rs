@@ -28,6 +28,7 @@ use kadr_engine::{
     ExportCancellation, ExportRequest, RegionTrackingError, RegionTrackingRequest,
     RendererPreference, TrackingCancellation, export_project, track_region,
 };
+use kadr_engine::{VideoCodec, VideoQuality};
 use kadr_media::{EncodingSpeed, FfmpegBackend, MediaBackend, VideoEncoderPreference};
 
 use crate::arguments::{HidingStyle, RectangleArgument};
@@ -163,6 +164,8 @@ pub fn blur(backend: &FfmpegBackend, command: &BlurCommand) -> Result<(), Box<dy
         encoding_choices(command.software_encoder, command.fast);
     let export_request = ExportRequest {
         output_path: command.output.clone(),
+        video_codec: VideoCodec::H264,
+        video_quality: VideoQuality::Recommended,
         video_encoder_preference,
         encoding_speed,
         renderer_preference: if command.cpu {

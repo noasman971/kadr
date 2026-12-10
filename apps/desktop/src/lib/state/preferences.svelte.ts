@@ -20,6 +20,13 @@ interface StoredPreferences {
   isSnappingOn: boolean;
   /** The folder of the last export, offered for the next one ("" before the first). */
   lastExportFolder: string;
+  /**
+   * How loud the preview plays, 0 to 1 (docs/ux.md, "Sound"): only what is
+   * heard while editing, never the project or the export.
+   */
+  previewVolume: number;
+  /** The preview plays silently; the project and the export are unchanged. */
+  isPreviewMuted: boolean;
 }
 
 const DEFAULT_PREFERENCES: StoredPreferences = {
@@ -29,6 +36,8 @@ const DEFAULT_PREFERENCES: StoredPreferences = {
   previewQuality: "auto",
   isSnappingOn: true,
   lastExportFolder: "",
+  previewVolume: 1,
+  isPreviewMuted: false,
 };
 
 function readStoredPreferences(): StoredPreferences {
@@ -47,6 +56,8 @@ class Preferences {
   previewQuality = $state<PreviewQuality>(DEFAULT_PREFERENCES.previewQuality);
   isSnappingOn = $state(DEFAULT_PREFERENCES.isSnappingOn);
   lastExportFolder = $state(DEFAULT_PREFERENCES.lastExportFolder);
+  previewVolume = $state(DEFAULT_PREFERENCES.previewVolume);
+  isPreviewMuted = $state(DEFAULT_PREFERENCES.isPreviewMuted);
 
   /** Reads the stored preferences and applies them to the page. Call once at start. */
   load(): void {
@@ -57,6 +68,8 @@ class Preferences {
     this.previewQuality = stored.previewQuality;
     this.isSnappingOn = stored.isSnappingOn;
     this.lastExportFolder = stored.lastExportFolder;
+    this.previewVolume = stored.previewVolume;
+    this.isPreviewMuted = stored.isPreviewMuted;
     this.apply();
     window
       .matchMedia("(prefers-color-scheme: dark)")
@@ -89,6 +102,8 @@ class Preferences {
       previewQuality: this.previewQuality,
       isSnappingOn: this.isSnappingOn,
       lastExportFolder: this.lastExportFolder,
+      previewVolume: this.previewVolume,
+      isPreviewMuted: this.isPreviewMuted,
     };
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(stored));

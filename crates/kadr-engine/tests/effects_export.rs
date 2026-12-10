@@ -36,7 +36,8 @@ use kadr_media::test_patterns::{
     BARCODE_BIT_COUNT, BeepPattern, TestVideoDescription, write_test_video,
 };
 use kadr_media::{
-    EncodingSpeed, ExportSinkSettings, MediaBackend, VideoEncoderPreference, VideoFrame,
+    EncodingSpeed, ExportSinkSettings, MediaBackend, VideoCodec, VideoEncoderPreference,
+    VideoFrame, VideoQuality,
 };
 
 mod support;
@@ -105,6 +106,8 @@ fn red_video(directory: &Path) -> PathBuf {
             height_in_pixels: HEIGHT,
             frame_rate: FrameRate::FPS_25,
             audio_sample_rate_in_hertz: 48_000,
+            video_codec: VideoCodec::H264,
+            video_quality: VideoQuality::Recommended,
             video_encoder_preference: VideoEncoderPreference::SoftwareOnly,
             encoding_speed: EncodingSpeed::Fast,
         })
@@ -161,6 +164,8 @@ fn export(
         &test_media_backend(),
         &ExportRequest {
             output_path: output_path.clone(),
+            video_codec: VideoCodec::H264,
+            video_quality: VideoQuality::Recommended,
             video_encoder_preference: VideoEncoderPreference::SoftwareOnly,
             encoding_speed: EncodingSpeed::Fast,
             renderer_preference,

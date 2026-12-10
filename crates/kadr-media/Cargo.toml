@@ -38,6 +38,10 @@ name = "ffmpeg_round_trip"
 required-features = ["ffmpeg"]
 
 [[test]]
+name = "ffmpeg_export_formats"
+required-features = ["ffmpeg"]
+
+[[test]]
 name = "phone_rotation"
 required-features = ["ffmpeg"]
 

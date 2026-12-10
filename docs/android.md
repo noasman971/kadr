@@ -12,8 +12,8 @@ trial that shows the engine's preview frames: see "Tauri app (trial)".
 | `kadr-core` | Builds and runs as is: no platform code |
 | `kadr-vision` | Builds and runs as is: plain Rust arithmetic |
 | `kadr-render` | `wgpu` picks Vulkan, or OpenGL ES when the phone has no usable Vulkan driver; the CPU renderer is the fallback |
-| `kadr-media` | The MediaCodec backend (`mediacodec` feature, [decision 0042](decisions/0042-mediacodec-through-the-ndk.md)) instead of FFmpeg: probing, hardware decoding, sound at any speed, H.264 and AAC export, still pictures. Its tests run on the emulator (see "Running the tests on the emulator or a phone") |
-| `kadr-engine` | Builds without FFmpeg and without speech recognition, with the `mediacodec` feature (`--no-default-features --features mediacodec`); `create_platform_media_backend()` then gives the MediaCodec backend. The rest builds as is (export, preview, proxies, blur tracking, stabilisation, silence removal, subtitle files): it reads and writes media only through the `MediaBackend` traits. Its tests run on the emulator with the MediaCodec backend ([decision 0045](decisions/0045-engine-tests-run-on-the-platforms-backend.md)), except proxies (the MediaCodec backend makes none yet) and speech |
+| `kadr-media` | The MediaCodec backend (`mediacodec` feature, [decision 0042](decisions/0042-mediacodec-through-the-ndk.md)) instead of FFmpeg: probing, hardware decoding, sound at any speed, H.264 or HEVC and AAC export (phase 8n: the phone's HEVC encoder, then `c2.android.hevc.encoder` from Android 10; which encoders start is measured once), the sound alone as M4A or WAV (no MP3: Android has no MP3 encoder), still pictures. Its tests run on the emulator (see "Running the tests on the emulator or a phone") |
+| `kadr-engine` | Builds without FFmpeg and without speech recognition, with the `mediacodec` feature (`--no-default-features --features mediacodec`); `create_platform_media_backend()` then gives the MediaCodec backend. The rest builds as is (export, animated GIFs and still pictures, which the engine writes in Rust (decisions 0101, 0102), preview, proxies, blur tracking, stabilisation, silence removal, subtitle files): it reads and writes media only through the `MediaBackend` traits. Its tests run on the emulator with the MediaCodec backend ([decision 0045](decisions/0045-engine-tests-run-on-the-platforms-backend.md)), except proxies (the MediaCodec backend makes none yet) and speech |
 | `kadr-speech` | Not built yet: whisper.cpp does not build for Android as is (see "Speech recognition" below) |
 | `kadr-cli`, `kadr-mcp`, `kadr-tools` | Desktop only |
 
@@ -171,6 +171,14 @@ the device, so the test fails rather than skipping if the video does not reach i
    turned upright), to check them on the computer with FFmpeg, a decoder
    independent of the phone's: `ffprobe -count_frames -show_streams`, and a frame
    with `ffmpeg -i tracked_blur.mp4 -vf "select='eq(n\,37)'" -frames:v 1 frame.png`.
+
+   The script copies every test program before running any. Debug programs are
+   large: on 2026-12-10, `kadr-engine`'s alone no longer fitted in the 1.7 GB an
+   emulator started with `-read-only` had free ("remote write failed: No space
+   left on device"; the programs not copied are reported as failed). Run one
+   package at a time, and push what is left one program at a time
+   (`adb push`, then `TMPDIR=<folder> ./<program> --test-threads=1` in
+   `adb shell`, then delete it), or use `-Release`.
    The tests keep them when `KADR_KEEP_TEST_EXPORTS` names a folder, on the
    computer too.
 3. **Stop the emulator** you started, and only that one:

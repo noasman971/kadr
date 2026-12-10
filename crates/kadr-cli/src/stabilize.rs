@@ -24,6 +24,7 @@ use kadr_engine::{
     ExportCancellation, ExportRequest, RendererPreference, StabilizationRequest,
     TrackingCancellation, analyse_camera_path, export_project, stabilization_summary,
 };
+use kadr_engine::{VideoCodec, VideoQuality};
 use kadr_media::{FfmpegBackend, MediaBackend};
 
 use crate::blur::{crop_odd_edges, encoding_choices, even_size};
@@ -135,6 +136,8 @@ pub fn stabilize(
         encoding_choices(command.software_encoder, command.fast);
     let export_request = ExportRequest {
         output_path: command.output.clone(),
+        video_codec: VideoCodec::H264,
+        video_quality: VideoQuality::Recommended,
         video_encoder_preference,
         encoding_speed,
         renderer_preference: if command.cpu {

@@ -13,6 +13,7 @@
 //! - [`speed_ramp`]: speed curves and the exact time mapping they give;
 //! - [`effect`]: colour adjustment, colour LUT, tracked blur and stabilisation;
 //! - [`transition`]: how videos and images enter and leave the picture;
+//! - [`sound_fades`]: how a clip's sound rises at its start and falls at its end;
 //! - [`text_animation`]: how texts appear and disappear;
 //! - [`text_style`]: outline, shadow, glow, box, case and spacing of texts,
 //!   and title style presets;
@@ -47,6 +48,7 @@ pub mod media_asset;
 pub mod picture_orientation;
 pub mod project;
 pub mod project_file;
+pub mod sound_fades;
 pub mod speed_ramp;
 pub mod srt;
 pub mod subtitle;

@@ -343,7 +343,7 @@ fn settings_from(
 }
 
 /// Refuses files without sound, or outside the allowed folders.
-fn ensure_has_readable_sound(
+pub(crate) fn ensure_has_readable_sound(
     toolbox: &ToolCall<'_>,
     media_asset: &MediaAsset,
 ) -> Result<(), ToolError> {

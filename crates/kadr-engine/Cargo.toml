@@ -21,8 +21,11 @@ mediacodec = ["kadr-media/mediacodec"]
 speech = ["dep:kadr-speech"]
 
 [dependencies]
+color_quant.workspace = true
 dunce.workspace = true
-image.workspace = true
+gif.workspace = true
+# Still pictures are written as PNG or JPEG (decision record 0102).
+image = { workspace = true, features = ["png", "jpeg"] }
 kadr-core.workspace = true
 kadr-media.workspace = true
 kadr-render.workspace = true

@@ -20,10 +20,13 @@ import type {
   EditRequest,
   EditResponse,
   ExportEvent,
+  ExportFormats,
   ExportSettings,
   ExportStarted,
   FontFacesView,
   ImportResponse,
+  LoudnessReport,
+  NormalizeLoudnessResponse,
   ProjectFormatChoice,
   ProjectView,
   ProxyCacheCleared,
@@ -124,6 +127,8 @@ export const backend = {
   /** Deletes every proxy; the preview reads the originals until they are made again. */
   clearProxyCache: () => invoke<ProxyCacheCleared>("clear_proxy_cache"),
 
+  /** The video codecs and sound formats this computer can export, and why not the others. */
+  getExportFormats: () => invoke<ExportFormats>("get_export_formats"),
   /** Starts an export; `onEvent` receives its progress, then how it ended. */
   startExport(settings: ExportSettings, onEvent: (event: ExportEvent) => void): Promise<ExportStarted> {
     const channel = new Channel<ExportEvent>();
@@ -147,6 +152,43 @@ export const backend = {
     return invoke<SilencePlan>("find_clip_silences", { clipId, settings, onProgress: channel });
   },
   stopSilenceSearch: () => invoke<void>("stop_silence_search"),
+
+  /**
+   * Measures how loud clips sound (every clip with sound when `clipIds` is
+   * empty), in the project of `openingIdentity` as it is now; changes nothing.
+   * A newer measure, `stopLoudnessMeasure` or the project closing ends this
+   * one with a `superseded` error.
+   */
+  measureClipLoudness(
+    clipIds: number[],
+    openingIdentity: number | null,
+    onProgress: (fraction: number) => void,
+  ): Promise<LoudnessReport> {
+    const channel = new Channel<number>();
+    channel.onmessage = onProgress;
+    return invoke<LoudnessReport>("measure_clip_loudness", { clipIds, openingIdentity, onProgress: channel });
+  },
+  /**
+   * Measures like `measureClipLoudness`, then sets the volumes so that each
+   * clip sounds as loud as `targetLufs` (one undo step). Refused
+   * (`loudnessClipChanged`) when a measured clip changed meanwhile.
+   */
+  normalizeClipLoudness(
+    clipIds: number[],
+    targetLufs: number,
+    openingIdentity: number | null,
+    onProgress: (fraction: number) => void,
+  ): Promise<NormalizeLoudnessResponse> {
+    const channel = new Channel<number>();
+    channel.onmessage = onProgress;
+    return invoke<NormalizeLoudnessResponse>("normalize_clip_loudness", {
+      clipIds,
+      targetLufs,
+      openingIdentity,
+      onProgress: channel,
+    });
+  },
+  stopLoudnessMeasure: () => invoke<void>("stop_loudness_measure"),
 
   /** The speech models, their sizes and which ones are on this computer. */
   listSpeechModels: () => invoke<SpeechModelsView>("list_speech_models"),

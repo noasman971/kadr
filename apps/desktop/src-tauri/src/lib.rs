@@ -38,6 +38,7 @@ pub mod command_error;
 pub mod commands;
 pub mod editing;
 pub mod export_job;
+pub mod loudness_jobs;
 pub mod media_workers;
 pub mod open_project;
 pub mod project_view;
@@ -53,9 +54,9 @@ use tauri::{Emitter, Manager};
 
 use crate::app_state::AppState;
 use crate::commands::{
-    blur_commands, claude_commands, editing_commands, export_commands, picture_and_sound_commands,
-    project_commands, proxy_commands, silence_commands, speech_commands, stabilization_commands,
-    title_style_commands,
+    blur_commands, claude_commands, editing_commands, export_commands, loudness_commands,
+    picture_and_sound_commands, project_commands, proxy_commands, silence_commands,
+    speech_commands, stabilization_commands, title_style_commands,
 };
 
 /// Name of the folder, in the user's documents, where new projects are created.
@@ -124,6 +125,7 @@ pub fn run() -> Result<(), tauri::Error> {
             picture_and_sound_commands::get_thumbnail,
             picture_and_sound_commands::get_waveform,
             picture_and_sound_commands::get_timeline_sound,
+            export_commands::get_export_formats,
             export_commands::start_export,
             export_commands::cancel_export,
             export_commands::reveal_exported_file,
@@ -140,6 +142,9 @@ pub fn run() -> Result<(), tauri::Error> {
             proxy_commands::clear_proxy_cache,
             silence_commands::find_clip_silences,
             silence_commands::stop_silence_search,
+            loudness_commands::measure_clip_loudness,
+            loudness_commands::normalize_clip_loudness,
+            loudness_commands::stop_loudness_measure,
             speech_commands::list_speech_models,
             speech_commands::transcribe_speech,
             speech_commands::add_transcribed_subtitles,

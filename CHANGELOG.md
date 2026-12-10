@@ -417,6 +417,70 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   case, letter spacing, shadow and glow. `kadr-mcp` reads the saved looks next to its
   `--kadr-settings` file.
 
+### Added (phase 8k: sound basics)
+
+- `kadr-core`:
+  - **sound fades** on clips (`Clip::sound_fades`, `SoundFades`, up to 60 s each):
+    linear, multiplying the volume, kept at the edges by trims, splits and
+    `RemoveClipParts`; `SetSoundFades` (decision record 0085);
+  - `SetTracksMuted` mutes or unmutes many tracks in one undo step, and
+    `Project::track_ids_with_sound` lists the tracks that play sound;
+  - `ExtractClipSound` puts a video's sound on an audio track (the lowest one free,
+    or a new one) and silences the video, one undo step; a video on an audio track
+    shows no picture and takes no transition (decision record 0087);
+  - `ScaleClipVolume` multiplies a clip's volume curve, keeping its shape;
+  - file format 8 (adds `sound_fades`), migrated from format 7.
+- `kadr-engine`:
+  - the export and the preview mixers apply sound fades through the shared
+    `clip_gain`;
+  - `loudness`: EBU R128 / ITU-R BS.1770-4 integrated loudness measured in Rust
+    (also on Android), and the volume corrections that bring clips to a target,
+    stopping at volume 4 (decision record 0086).
+- Desktop app:
+  - *Mute all sound* in the timeline's toolbar and the project inspector, one undo
+    step; the preview's own volume and mute (preferences only, the export is
+    unchanged);
+  - the inspector's *Sound* section: *Fade in*, *Fade out*, *Extract audio*,
+    *Measure* the loudness and *Normalise to the target*; the project inspector's
+    *Normalise every clip*; measures run in the background with progress and
+    *Stop*, and apply only to the same, unchanged clips;
+  - sound fades drawn as ramps over the clips' waveforms; an extracted sound is a
+    sound clip.
+- Claude's tools: `set_sound_fades`, `extract_audio`, `set_all_tracks_muted`,
+  `measure_loudness` and `normalize_loudness`; `get_clip` shows `sound_fades`, and
+  calls a video on an audio track `audio`.
+
+### Added (phase 8n: export formats)
+
+- **HEVC (H.265)** beside H.264 in MP4, about 40 % smaller for the same pictures:
+  NVENC, Quick Sync, AMF or VideoToolbox first, then libx265 when the FFmpeg build
+  has it; on Android, the phone's HEVC encoder, then `c2.android.hevc.encoder`.
+  Tagged `hvc1`, which Apple's players need. Where nothing writes HEVC, the export
+  says why before starting (decision record 0100).
+- **Quality**: *Smaller file*, *Recommended*, *Higher quality*, *Draft* and a custom
+  bit rate from 0.1 to 200 Mb/s, the same bit rates on every backend (CRFs for
+  libx264 and libx265); the estimated size follows the codec and the quality.
+- **Animated GIF** of the timeline or a part of it (60 s at most): 240, 320 or 480
+  pixels on the shorter side, 10, 15, 20 or 25 frames per second, one palette
+  learnt from the whole range, ordered dithering, and only the changed part of each
+  frame written. Written in Rust, so Android exports GIFs too (decision record
+  0101).
+- **The sound alone**: M4A (AAC), WAV (16-bit, written in Rust), and MP3 when the
+  FFmpeg build has libmp3lame (it is greyed out, with the reason, when not, and on
+  Android). **The picture at the playhead** as PNG or JPEG, at any export size
+  (decision record 0102).
+- The app's export dialog asks what to export first (*Video*, *GIF*, *Sound*,
+  *Picture*), and its settings, file extension, estimate and finished message
+  follow.
+- Claude: `export` takes `format` (or the file's extension), `video_codec`,
+  `quality` or `bit_rate_in_megabits_per_second`, the GIF's `gif_size`,
+  `frames_per_second` and range, and a picture's `time_in_seconds`; settings that
+  do not apply to the format are refused by name. New `get_export_formats` says
+  what this computer can write, and why not.
+- `kadr-engine`: `export_file` and `FileExport` (video, GIF, sound, picture),
+  checked first by `check_file_export`; `kadr-media`: `VideoCodec`,
+  `VideoQuality`, `SoundExportSink`, `ExportCapabilities`.
+
 ### Added (phase 8q: playing clips backwards and speed curves)
 
 - **Speed curves** (decision record 0115): a video or sound clip's speed can change
@@ -439,7 +503,7 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   (`stretch_stereo_along`).
 - Sound stretched by the WSOLA (speed curves, and constant speeds on Android) no
   longer fades in over its first 20 ms: the first piece starts at full level.
-- File format 8: older projects open unchanged (every clip forwards, no curve).
+- File format 9: older projects open unchanged (every clip forwards, no curve).
 - Desktop app: the inspector's *Speed* section gets *Curve* (the ready-made curves,
   and points set one by one) and the direction (*Forwards*, *Backwards*,
   *Backwards, muted*); the timeline shows a rewind badge and a curve's speed range,

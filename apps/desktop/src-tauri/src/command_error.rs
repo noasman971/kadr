@@ -66,6 +66,13 @@ pub enum ErrorCode {
     ExportFileExists,
     /// The export size has another shape than the project (change the project first).
     ExportOtherShape,
+    /// This computer cannot write the format asked for (HEVC without an
+    /// encoder, MP3 without LAME).
+    ExportFormatUnavailable,
+    /// The sound alone was asked for, but nothing in the timeline is heard.
+    ExportNoSound,
+    /// The settings are outside what the format takes (a GIF too long…).
+    ExportInvalidSettings,
     /// The box drawn to blur is too small to follow.
     BlurRegionTooSmall,
     /// The box drawn to blur is outside the video's picture.
@@ -99,6 +106,11 @@ pub enum ErrorCode {
     /// The clip was cut or trimmed, or its video described again, while the
     /// camera's motion was being measured: nothing was added.
     StabilizationClipChanged,
+    /// A clip's loudness could not be measured: its sound could not be read.
+    LoudnessMeasureFailed,
+    /// A clip was changed (or removed) while its loudness was measured:
+    /// nothing was changed, measure again.
+    LoudnessClipChanged,
     /// A folder chosen for Claude is not a folder.
     ClaudeFolderUnusable,
     /// The folders allowed to Claude could not be saved.

@@ -156,7 +156,7 @@ key only the user can read: `claude-link.key` in the app's local data folder
 | Tool | What it does |
 |---|---|
 | `get_timeline` | Canvas, duration, tracks from the bottom up with a line per clip. |
-| `get_clip` | Everything about one clip: times, source range, speed (or `speed_curve`: its slowest and fastest speeds and its points, each with `position`, `time_in_clip_in_seconds`, `speed` and `curve`), `direction` when it plays backwards, volume, opacity, placement (`center_x_in_pixels`/`center_y_in_pixels` on the canvas, `scale`, rotation, crop), text style, animations, effects. A value animated with keyframes is `null` there and listed under `animations`: each keyframe's `time_in_clip_in_seconds`, `value` (in the same unit as the tool parameter: positions on the canvas from the top-left corner), `curve` and, for `bezier`, `bezier_handles`. |
+| `get_clip` | Everything about one clip: times, source range, speed (or `speed_curve`: its slowest and fastest speeds and its points, each with `position`, `time_in_clip_in_seconds`, `speed` and `curve`), `direction` when it plays backwards, volume, `sound_fades` (when set), opacity, placement (`center_x_in_pixels`/`center_y_in_pixels` on the canvas, `scale`, rotation, crop), text style, animations, effects. A value animated with keyframes is `null` there and listed under `animations`: each keyframe's `time_in_clip_in_seconds`, `value` (in the same unit as the tool parameter: positions on the canvas from the top-left corner), `curve` and, for `bezier`, `bezier_handles`. |
 | `add_track` / `remove_track` | `kind` video or audio, `name`, `position` top or bottom. Removing a track removes its clips (undoable). |
 | `set_track` | Mutes or unmutes (`muted`), hides or shows (`hidden`) a `track_id`, both in one undo step (phase 8j). A muted track is not heard, a hidden one not drawn, in the preview and the export; its clips stay. Muting a subtitle track (no sound) or hiding an audio track (no picture) is refused with the way forward; a call that changes nothing says so and adds no undo step. `get_timeline` shows `is_muted` and `is_hidden` for each track. |
 | `add_clip` | Places a media: whole file by default, or `source_start_in_seconds`–`source_end_in_seconds`; at the end of the first track of the right kind (created if needed) or at `start_time_in_seconds` / on `track_id`; `duration_in_seconds` for still images (default 5). |
@@ -172,7 +172,7 @@ key only the user can read: `claude-link.key` in the app's local data folder
 | `set_clip_speed` | 0.1× to 16×, sound keeps its pitch; `shift_later_clips` moves the following clips along. Replaces a speed curve. |
 | `set_speed_curve` | Makes the speed change along the clip (decision record 0115): a `preset` (`montage`, `hero`, `bullet`, `flash_in`, `flash_out`), or `points` (`position` 0 to 1 in the clip, `speed`, `curve` to the next point: `linear`, `ease_in`, `ease_out`, `ease_in_out`, `hold`), or `remove: true` (normal speed). Exactly one of the three. The clip's start stays and its end follows; a clip that would overlap the next one is refused unless `shift_later_clips` moves the later clips of the track along. |
 | `set_clip_direction` | `forwards`, `backwards` (pictures and sound) or `backwards_without_sound` (decision record 0116). Blurs and stabilisation keep following the file's frames; keyframes stay in clip time. |
-| `set_clip_volume` | Multiplier 0 to 4. If the clip has a sound fade, the fade keeps its shape. |
+| `set_clip_volume` | Multiplier 0 to 4. An animated volume keeps its shape, scaled; sound fades (`set_sound_fades`) multiply it and stay as they are. |
 | `set_transform` | Centre on the canvas, `scale` (1 = fits inside), `fit` `fit_inside` / `fill_canvas` (computes the covering scale, for example a landscape video in a vertical project), rotation, opacity, crop fractions. An animated position, scale or rotation is refused there: use `set_keyframes`. |
 
 ### Keyframes
@@ -419,16 +419,26 @@ is left, a larger one. `remove_effect` removes it.
 | `detect_silences` | The silent parts of a file (`media_id`, times into the file) or of a clip (`clip_id`, times in the file and on the timeline): quieter than `threshold_in_decibels` (default −40 dBFS) for at least `minimum_silence_in_seconds` (default 0.5). Changes nothing; `remove_silences` cuts them. |
 | `remove_silences` | Shortens every silence of a clip (same settings, plus `kept_pause_in_seconds`, default 0.2) to a short pause, in one undoable step (`RemoveClipParts`): the clip becomes pieces end to end (the first keeps the `clip_id`), later clips of its track move earlier, other tracks do not move. Reports the cuts, the pieces and how far later clips moved. Decision record 0051. |
 
-The loudness is the RMS level of 10 ms windows, computed by
+| `set_sound_fades` | `fade_in_seconds` and/or `fade_out_seconds` (0 to 60; only those given change, 0 removes one): the sound rises from silence at the clip's start and falls to silence at its end, multiplying the volume. They stay at the edges when the clip is trimmed; a split gives the fade-in to the first part and the fade-out to the second. Clips with sound only; one undo step. Decision record 0085. |
+| `extract_audio` | Detaches a video clip's sound: a sound clip of the same file, range and speed goes on the lowest audio track free at that time (or a new one), with the video's volume and fades; the video's volume becomes 0. Answers `sound_clip_id`, `track_id`, `track_was_added`. `get_clip` calls the new clip `audio` (a video on an audio track plays only its sound, and takes no transition or picture effect). Refused for a clip on an audio track, without sound or picture, or silent everywhere (extracted already). One undo step. Decision record 0087. |
+| `set_all_tracks_muted` | `muted` true or false for every track that plays sound (audio tracks, and video tracks holding a video with sound), in one undo step; a call that changes nothing says so. One track: `set_track`. |
+| `measure_loudness` | Integrated loudness in LUFS (EBU R128) of `clip_ids`, or of every clip with sound when left out, as heard: with each clip's volume and fades, not its track's mute. Silent clips (or shorter than 0.4 s) are `silent`. Changes nothing. |
+| `normalize_loudness` | Measures, then multiplies each clip's volume (its whole curve, keeping its shape) so it sounds as loud as `target_lufs` (−40 to −5, default −14), in one undo step. Each clip is brought to the target on its own. The volume stops at 4: a clip still too quiet is reported (`limited_by_maximum_volume`). Answers each clip's loudness before and after and the factor. Decision record 0086. |
+
+The silence loudness is the RMS level of 10 ms windows, computed by
 `kadr_vision::silence_detection` on the sound decoded piece by piece at 16 kHz by
-`kadr_engine::silence_analysis`.
+`kadr_engine::silence_analysis`. The integrated loudness of `measure_loudness` is
+ITU-R BS.1770-4 (K-weighting, 400 ms blocks, absolute and relative gates), computed
+in Rust by `kadr_engine::loudness` on the sound decoded at 48 kHz, so it works
+without FFmpeg (Android).
 
 ### Export
 
 | Tool | What it does |
 |---|---|
-| `export` | MP4 (H.264 + AAC) in the background; answers with a task id. `preset`: `project` (default, the project's size); `480p`, `720p`, `1080p`, `1440p` or `4k` (phase 8j: the project's shape, its shorter side at that many pixels, the other in proportion rounded to an even number, so 854×480 for a 16:9 project and 720×1280 at `720p` for a vertical one; refused when the longer side would pass 8192); `tiktok_reels_shorts` (1080×1920), `youtube_1080p`, `youtube_4k`, `custom` (`width_in_pixels`, `height_in_pixels`). `quality` `balanced` or `fast`; `overwrite`. |
-| `get_export_status` | Running (percent, estimated time left), finished (path, duration, encoder, renderer, warnings), failed (reason) or cancelled; without `task_id`, every export. |
+| `get_export_formats` | What `export` can write on this computer (phase 8n, decision 0100): `video` (H.264 and HEVC, each `available` with its working `encoders`, hardware first, or an `unavailable_reason`), `quality_levels`, the custom bit rate's bounds (0.1–200 Mb/s), the `gif` limits (sizes 240/320/480, 64–480; 10/15/20/25 fps, up to 50; 60 s at most), `sound` (m4a, wav, mp3, each `available` or why not) and `picture` (png, jpeg). Its first sentence lists what is not available. |
+| `export` | In the background; answers with a task id. **`format`**, or the extension of `output_path` (`.mp4` added when there is none): `mp4` (video, default), `gif` (animated, no sound), `m4a`, `wav`, `mp3` (the sound alone), `png`, `jpeg` (the picture at `time_in_seconds`, default 0). MP4: `video_codec` `h264` (default) or `hevc` (refused with the reason where nothing writes it); `quality` `recommended` (default), `smaller`, `higher` or `draft` (the old `balanced` and `fast` still work), or `bit_rate_in_megabits_per_second`. GIF: `gif_size` (its shorter side), `frames_per_second`, and `start_time_in_seconds` / `end_time_in_seconds` (the whole timeline when left out). Settings of another format are refused, naming what applies (*"video_codec (only for mp4) does not apply to a gif export: leave it out"*). MP4, PNG, JPEG: `preset`: `project` (default, the project's size); `480p`, `720p`, `1080p`, `1440p` or `4k` (phase 8j: the project's shape, its shorter side at that many pixels, the other in proportion rounded to an even number, so 854×480 for a 16:9 project and 720×1280 at `720p` for a vertical one; refused when the longer side would pass 8192); `tiktok_reels_shorts` (1080×1920), `youtube_1080p`, `youtube_4k`, `custom` (`width_in_pixels`, `height_in_pixels`). `overwrite`. A timeline with no audible sound is refused for a sound export, a time after the end for a picture. |
+| `get_export_status` | Running (percent, estimated time left), finished (path, `duration_in_seconds`, `encoder`, renderer, warnings), failed (reason) or cancelled; without `task_id`, every export. |
 | `cancel_export` | Stops an export; its file is not created. |
 
 A preset of the **same shape** as the project but another size scales the whole
@@ -455,7 +465,15 @@ A size has the project's shape when it matches it to the pixel (decision 0080):
 >
 > **Claude:** `get_timeline` → `split_clip` at 72 → `split_clip` at 80 →
 > `remove_clip` (close_gap) → `add_transition` (edge "end", fade) on the last clip,
-> plus `set_keyframes` on its volume to fade the sound.
+> plus `set_sound_fades` (fade_out_seconds) on it to fade the sound.
+
+> **User:** Keep the speech of the first shot under the next two, fade the music in,
+> and make everything as loud as YouTube wants.
+>
+> **Claude:** `get_timeline` → `extract_audio` (the first shot) → `trim_clip` (the
+> sound clip's end, later) → `set_sound_fades` (music, fade_in_seconds 2) →
+> `normalize_loudness` (target_lufs −14) → `set_clip_volume` (music, lower, so it
+> sits under the speech) → `measure_loudness` to report.
 
 > **User:** Put a short dissolve between all the shots.
 >
@@ -518,7 +536,8 @@ client over an in-memory pipe), as Claude Desktop would:
 - `file_safety.rs`: allowed folders, `..`, relative paths, no overwrite without
   `overwrite`, no deletion, a project changed by another program;
 - `export_task.rs`: export in the background, status until finished, scaled
-  export, cancellation;
+  export, cancellation; `get_export_formats`; a GIF of a range, the sound alone
+  and a PNG at a preset, each checked on disk; settings of another format refused;
 - `app_relay.rs`: a fake app on its own pipe (and with its own key file) takes the
   calls, then disappears: the next call says so and reopens the project from its
   file; a program on the pipe that does not know the key (or listens while there is

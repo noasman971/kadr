@@ -11,6 +11,7 @@ use kadr_core::project::{Project, ProjectSettings};
 use kadr_core::time::{TimeSpan, Timestamp};
 use kadr_core::timeline::TrackKind;
 use kadr_engine::{ExportCancellation, ExportRequest, RendererPreference, export_project};
+use kadr_engine::{VideoCodec, VideoQuality};
 use kadr_media::{EncodingSpeed, MediaBackend, VideoEncoderPreference, VideoFrame};
 
 mod support;
@@ -68,6 +69,8 @@ fn export_title(renderer_preference: RendererPreference) {
         &backend,
         &ExportRequest {
             output_path: output_path.clone(),
+            video_codec: VideoCodec::H264,
+            video_quality: VideoQuality::Recommended,
             video_encoder_preference: VideoEncoderPreference::SoftwareOnly,
             encoding_speed: EncodingSpeed::Fast,
             renderer_preference,

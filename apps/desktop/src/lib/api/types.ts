@@ -355,6 +355,8 @@ export interface ClipView {
   hasPicture: boolean;
   hasSound: boolean;
   volume: PropertyView;
+  /** How its sound rises at its start and falls at its end (0: no fade); a shorter clip plays them shortened. */
+  soundFades: SoundFadesView;
   opacity: PropertyView;
   positionX: PropertyView;
   positionY: PropertyView;
@@ -373,6 +375,38 @@ export interface ClipView {
   transitions: ClipTransitionsView;
   /** How a title appears and disappears; `null` for other clips. */
   textAnimations: TextAnimationsView | null;
+}
+
+/** How a clip's sound fades in and out (`project_view.rs`, decision record 0085). */
+export interface SoundFadesView {
+  fadeInTicks: number;
+  fadeOutTicks: number;
+}
+
+/** One clip's loudness (`loudness_jobs.rs`, decision record 0086). */
+export interface ClipLoudnessView {
+  clipId: number;
+  /** Integrated loudness in LUFS with the clip's volume and fades; `null` when silent. */
+  loudnessLufs: number | null;
+  /** After normalising: what the volume was multiplied by. */
+  volumeFactor: number | null;
+  /** After normalising: the loudness now. */
+  loudnessAfterLufs: number | null;
+  /** After normalising: the volume reached its maximum (400 %) before the target. */
+  isLimitedByMaximumVolume: boolean;
+}
+
+/** The answer to a loudness measure or normalisation. */
+export interface LoudnessReport {
+  clips: ClipLoudnessView[];
+  /** After normalising: how many clips changed volume. */
+  changedClipCount: number;
+}
+
+/** The answer to a normalisation: the project after it, and each clip's loudness. */
+export interface NormalizeLoudnessResponse {
+  view: ProjectView;
+  report: LoudnessReport;
 }
 
 export type TextAnimationKind = "fade" | "slide" | "pop" | "typeOn" | "wordByWord";
@@ -446,6 +480,8 @@ export interface TrackView {
   kind: TrackKind;
   name: string;
   isMuted: boolean;
+  /** Whether it plays sound: an audio track, or a video track holding a video with sound ("mute all" mutes these). */
+  hasSound: boolean;
   isHidden: boolean;
   /** How the cues of a subtitle track look; `null` on other tracks. */
   subtitleStyle: SubtitleStyleView | null;
@@ -560,6 +596,12 @@ export type EditRequest =
   | { type: "removeClips"; clipIds: number[] }
   | { type: "setTrackMuted"; trackId: number; isMuted: boolean }
   | { type: "setTrackHidden"; trackId: number; isHidden: boolean }
+  /** Mutes or unmutes every track with sound in one undo step (none when nothing changes). */
+  | { type: "setAllTracksMuted"; isMuted: boolean }
+  /** Only the fades that change (0 removes one); the other keeps its length in the project. */
+  | { type: "setSoundFades"; clipId: number; changes: { fadeInTicks?: number; fadeOutTicks?: number } }
+  /** Moves a video's sound to a sound clip on an audio track and silences the video; the sound clip is the created clip. */
+  | { type: "extractAudio"; clipId: number }
   | { type: "removeTrack"; trackId: number }
   /**
    * The project inspector's format, or an export preset of another shape (one
@@ -910,6 +952,9 @@ export type ErrorCode =
   | "exportAlreadyRunning"
   | "exportFileExists"
   | "exportOtherShape"
+  | "exportFormatUnavailable"
+  | "exportNoSound"
+  | "exportInvalidSettings"
   | "blurRegionTooSmall"
   | "blurRegionOutsidePicture"
   | "blurRegionWithoutDetail"
@@ -923,6 +968,8 @@ export type ErrorCode =
   | "stabilizationFailed"
   | "stabilizationProjectClosed"
   | "stabilizationClipChanged"
+  | "loudnessMeasureFailed"
+  | "loudnessClipChanged"
   | "claudeFolderUnusable"
   | "claudeSettingsNotSaved"
   | "kadrMcpMissing"
@@ -948,11 +995,31 @@ export type ExportSize =
   | "verticalReelsShorts"
   | "square1080";
 
+/** The file an export makes (`export_job.rs`, decision records 0100 to 0102). */
+export type ExportFileFormat = "mp4" | "gif" | "m4a" | "wav" | "mp3" | "png" | "jpeg";
+
+/** A video's compression format: H.264 (the default) or HEVC. */
+export type ExportVideoCodec = "h264" | "hevc";
+
+/** A video's quality: a named level, *draft* (encodes faster), or a bit rate. */
+export type ExportQuality = "smaller" | "recommended" | "higher" | "draft" | "custom";
+
 /** What the export dialog asks the back end for. */
 export interface ExportSettings {
   filePath: string;
+  format: ExportFileFormat;
+  /** A video's or a picture's size. */
   size: ExportSize;
-  quality: "high" | "fast";
+  videoCodec: ExportVideoCodec;
+  quality: ExportQuality;
+  /** The video's bit rate with quality `custom`. */
+  customMegabitsPerSecond: number;
+  gifShorterSideInPixels: number;
+  gifFramesPerSecond: number;
+  /** The part of the timeline a GIF shows; `null` for all of it. */
+  gifRange: TickRange | null;
+  /** The moment a picture shows: the playhead. */
+  pictureTimeTicks: number;
   usesHardwareEncoder: boolean;
   replacesExistingFile: boolean;
 }
@@ -960,8 +1027,15 @@ export interface ExportSettings {
 /** What `start_export` answers at once. */
 export interface ExportStarted {
   filePath: string;
-  width: number;
-  height: number;
+  /** The pictures' size; `null` for the sound alone. */
+  width: number | null;
+  height: number | null;
+}
+
+/** What this computer can export (`get_export_formats`). */
+export interface ExportFormats {
+  videoCodecs: { codec: ExportVideoCodec; isAvailable: boolean; hasHardwareEncoder: boolean; unavailableReason: string | null }[];
+  soundFormats: { format: "m4a" | "wav" | "mp3"; isAvailable: boolean; unavailableReason: string | null }[];
 }
 
 /** What a running export reports. */
@@ -974,7 +1048,8 @@ export type ExportEvent =
       durationSeconds: number;
       frameCount: number;
       elapsedSeconds: number;
-      videoEncoderName: string;
+      /** `h264_nvenc`, `libx265`, `gif`, `aac`, `png`… */
+      encoderName: string;
       rendererDescription: string;
       warnings: string[];
     }

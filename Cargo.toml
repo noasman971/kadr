@@ -48,6 +48,11 @@ dunce = "1.0.5"
 cosmic-text = { version = "0.19.0", default-features = false, features = ["std", "swash"] }
 # FFmpeg 7 or newer (see README.md, "FFmpeg development files").
 ffmpeg-next = "9.1.0"
+# Animated GIF exports, in Rust on every platform (decision record 0101): the
+# GIF writer, and NeuQuant for the palette. `raii_no_panic`: a GIF dropped
+# half written (a cancelled export) must not panic writing its end.
+gif = { version = "0.14.2", default-features = false, features = ["std", "raii_no_panic"] }
+color_quant = "2.0.0"
 # The app link's random challenges (see decision record 0071).
 getrandom = "0.4.3"
 # Only the pixel buffer types and basic operations: no image file codecs.

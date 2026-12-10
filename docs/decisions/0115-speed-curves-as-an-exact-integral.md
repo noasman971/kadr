@@ -106,8 +106,8 @@ A speed curve needs:
   `frame_time_for`, keyframes (clip time, unchanged), transitions' handles
   (`clip_layers.rs` stays the only place deciding what a track shows), silences
   and subtitles (`timeline_range_showing_source`).
-- Format 8 stores `speed_ramp` (and `direction`, decision record 0116) on every
-  media clip; files of format 7 get `null`.
+- Format 9 stores `speed_ramp` (and `direction`, decision record 0116) on every
+  media clip; files of format 8 and older get `null`.
 
 ## Consequences
 

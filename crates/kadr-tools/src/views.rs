@@ -424,15 +424,23 @@ impl ClipSummaryView {
     }
 }
 
-/// "video", "audio", "image", "text" or "subtitle".
+/// "video", "audio", "image", "text" or "subtitle". A video on an audio track
+/// (its sound, extracted) is "audio": only its sound plays.
 pub(crate) fn clip_kind_name(project: &Project, clip: &Clip) -> &'static str {
     match &clip.content {
         ClipContent::Text(_) => "text",
         ClipContent::Subtitle(_) => "subtitle",
+        ClipContent::Media(_) if is_on_an_audio_track(project, clip) => "audio",
         ClipContent::Media(segment) => project
             .media_asset(segment.media_asset_id)
             .map_or("video", |asset| media_kind_name(asset.description.kind)),
     }
+}
+
+fn is_on_an_audio_track(project: &Project, clip: &Clip) -> bool {
+    project
+        .require_clip(clip.id)
+        .is_ok_and(|(track, _)| track.kind == TrackKind::Audio)
 }
 
 /// Everything about one clip.
@@ -446,6 +454,9 @@ pub(crate) struct ClipView {
     pub(crate) text_style: Option<TextStyleView>,
     /// Null when animated (see `animations`).
     pub(crate) volume: Option<f32>,
+    /// Left out when the clip's sound does not fade.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) sound_fades: Option<SoundFadesView>,
     /// Null when animated (see `animations`).
     pub(crate) opacity: Option<f32>,
     pub(crate) transform: TransformView,
@@ -477,6 +488,10 @@ impl ClipView {
             duration_in_seconds: seconds_in(clip.timeline_duration()),
             text_style,
             volume: constant_or_none(&clip.volume_multiplier),
+            sound_fades: (!clip.sound_fades.is_none()).then(|| SoundFadesView {
+                fade_in_seconds: seconds_in(clip.sound_fades.fade_in),
+                fade_out_seconds: seconds_in(clip.sound_fades.fade_out),
+            }),
             opacity: constant_or_none(&clip.opacity),
             transform: TransformView::of(project.settings(), clip),
             animations: animations_of(project.settings(), clip),
@@ -487,6 +502,13 @@ impl ClipView {
                 .collect(),
         }
     }
+}
+
+/// How a clip's sound fades in and out (`set_sound_fades`).
+#[derive(Debug, Serialize)]
+pub(crate) struct SoundFadesView {
+    pub(crate) fade_in_seconds: f64,
+    pub(crate) fade_out_seconds: f64,
 }
 
 /// A title's style, for Claude: the same names as `add_text`'s parameters.

@@ -13,9 +13,9 @@ use kadr_core::media_asset::PictureSize;
 use kadr_core::picture_orientation::PictureOrientation;
 use kadr_core::time::{FrameRate, Timestamp};
 use kadr_media::{
-    AudioBuffer, EncodingSpeed, ExportSinkSettings, FfmpegBackend, MediaBackend,
-    VideoEncoderPreference, VideoFrame, VideoProxyOutcome, VideoProxySettings, YuvColorSpace,
-    YuvPicture,
+    AudioBuffer, EncodingSpeed, ExportSinkSettings, FfmpegBackend, MediaBackend, VideoCodec,
+    VideoEncoderPreference, VideoFrame, VideoProxyOutcome, VideoProxySettings, VideoQuality,
+    YuvColorSpace, YuvPicture,
 };
 
 const SAMPLE_RATE: u32 = 48_000;
@@ -75,6 +75,8 @@ fn write_video(backend: &FfmpegBackend, path: &Path) {
             height_in_pixels: STORED_SIZE.height_in_pixels,
             frame_rate: FrameRate::FPS_30,
             audio_sample_rate_in_hertz: SAMPLE_RATE,
+            video_codec: VideoCodec::H264,
+            video_quality: VideoQuality::Recommended,
             video_encoder_preference: VideoEncoderPreference::SoftwareOnly,
             encoding_speed: EncodingSpeed::Fast,
         })

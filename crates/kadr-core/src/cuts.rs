@@ -185,7 +185,9 @@ pub fn find_cuts(
                 clip_before_id: clip_before.map(|before| before.id),
                 clip_after_id: clip_after.id,
                 time: clip_after.timeline_start,
-                reason_for_no_transition: reason_clip_takes_no_transition(project, clip_after),
+                reason_for_no_transition: reason_clip_takes_no_transition(
+                    project, track, clip_after,
+                ),
                 source_left_after_cut: clip_before
                     .and_then(|before| source_left_after_end(project, before)),
             });
@@ -218,7 +220,7 @@ pub fn edge_holding_transition(
         .clips()
         .iter()
         .find(|other| other.timeline_start == clip.timeline_end() && other.id != clip_id)
-        .filter(|other| reason_clip_takes_no_transition(project, other).is_none());
+        .filter(|other| reason_clip_takes_no_transition(project, track, other).is_none());
     Ok(match clip_after_cut {
         Some(clip_after) => (clip_after.id, ClipEdge::Start),
         None => (clip_id, ClipEdge::End),

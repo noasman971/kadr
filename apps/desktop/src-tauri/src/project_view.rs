@@ -140,6 +140,9 @@ pub struct TrackView {
     pub name: String,
     /// Its sound is off.
     pub is_muted: bool,
+    /// Whether it plays sound: an audio track, or a video track holding a
+    /// video with sound ("mute all" mutes these).
+    pub has_sound: bool,
     /// Its pictures are not drawn.
     pub is_hidden: bool,
     /// How its cues look, for subtitle tracks.
@@ -520,6 +523,10 @@ pub struct ClipView {
     pub has_sound: bool,
     /// Volume multiplier.
     pub volume: PropertyView,
+    /// How long its sound takes to rise from silence at its start, and to fall
+    /// to silence at its end (0: no fade), as set: a clip shorter than both
+    /// plays them shortened.
+    pub sound_fades: SoundFadesView,
     /// 0 invisible to 1 opaque.
     pub opacity: PropertyView,
     /// Pixels from the canvas centre, rightwards.
@@ -551,6 +558,16 @@ pub struct ClipView {
     pub transitions: ClipTransitionsView,
     /// How a title appears and disappears; `None` for other clips.
     pub text_animations: Option<TextAnimationsView>,
+}
+
+/// How a clip's sound fades in and out (decision record 0085).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SoundFadesView {
+    /// The fade-in's length (0: none).
+    pub fade_in_ticks: u64,
+    /// The fade-out's length (0: none).
+    pub fade_out_ticks: u64,
 }
 
 /// The transitions at a clip's edges (decision records 0050 and 0058).
@@ -601,10 +618,10 @@ impl CutIndex {
         }
     }
 
-    fn transitions_of(&self, project: &Project, clip: &Clip) -> ClipTransitionsView {
+    fn transitions_of(&self, project: &Project, track: &Track, clip: &Clip) -> ClipTransitionsView {
         let cut_before = self.by_clip_after.get(&clip.id);
         ClipTransitionsView {
-            can_have_transitions: reason_clip_takes_no_transition(project, clip).is_none(),
+            can_have_transitions: reason_clip_takes_no_transition(project, track, clip).is_none(),
             entry: clip.entry_transition.map(TransitionView::of),
             exit: clip.exit_transition.map(TransitionView::of),
             previous_clip_id: cut_before.and_then(|cut| cut.clip_before_id),
@@ -658,9 +675,10 @@ pub fn build_project_view(project: &Project, context: &ViewContext<'_>) -> Proje
             .collect(),
         tracks: {
             let cut_index = CutIndex::of(project);
+            let tracks_with_sound = project.track_ids_with_sound();
             tracks_in_display_order(project)
                 .into_iter()
-                .map(|track| track_view_of(project, track, &cut_index))
+                .map(|track| track_view_of(project, track, &cut_index, &tracks_with_sound))
                 .collect()
         },
         undo_label: context.undo_label.map(str::to_string),
@@ -709,7 +727,12 @@ fn media_view_of(project: &Project, media_asset: &MediaAsset) -> MediaView {
     }
 }
 
-fn track_view_of(project: &Project, track: &Track, cut_index: &CutIndex) -> TrackView {
+fn track_view_of(
+    project: &Project,
+    track: &Track,
+    cut_index: &CutIndex,
+    tracks_with_sound: &[TrackId],
+) -> TrackView {
     TrackView {
         id: track.id,
         kind: match track.kind {
@@ -719,6 +742,7 @@ fn track_view_of(project: &Project, track: &Track, cut_index: &CutIndex) -> Trac
         },
         name: track.name.clone(),
         is_muted: track.is_muted,
+        has_sound: tracks_with_sound.contains(&track.id),
         is_hidden: track.is_hidden,
         subtitle_style: track.subtitle_style.as_ref().map(SubtitleStyleView::of),
         clips: track
@@ -753,7 +777,11 @@ fn clip_view_of(project: &Project, track: &Track, clip: &Clip, cut_index: &CutIn
         ClipContent::Media(segment) => {
             let media_asset = project.media_asset(segment.media_asset_id);
             let description = media_asset.map(|media_asset| &media_asset.description);
+            // A video on an audio track (its sound, extracted) only plays its
+            // sound there: it is a sound clip for the interface.
+            let is_sound_only = track.kind == TrackKind::Audio;
             let kind = match description.map(|description| description.kind) {
+                _ if is_sound_only => ClipKindView::Audio,
                 Some(MediaKind::Audio) => ClipKindView::Audio,
                 Some(MediaKind::Image) => ClipKindView::Image,
                 _ => ClipKindView::Video,
@@ -772,7 +800,8 @@ fn clip_view_of(project: &Project, track: &Track, clip: &Clip, cut_index: &CutIn
                 direction: segment.direction.into(),
                 speed_curve: segment.speed_ramp.as_ref().map(SpeedCurveView::of),
                 source_time_map: source_time_map_of(segment),
-                has_picture: description.is_some_and(|description| description.has_picture()),
+                has_picture: !is_sound_only
+                    && description.is_some_and(|description| description.has_picture()),
                 has_sound: description.is_some_and(|description| description.has_audio()),
             };
             (kind, name, media_fields, None)
@@ -817,6 +846,10 @@ fn clip_view_of(project: &Project, track: &Track, clip: &Clip, cut_index: &CutIn
         has_picture: media_fields.has_picture,
         has_sound: media_fields.has_sound,
         volume: property_view_of(&clip.volume_multiplier),
+        sound_fades: SoundFadesView {
+            fade_in_ticks: clip.sound_fades.fade_in.ticks(),
+            fade_out_ticks: clip.sound_fades.fade_out.ticks(),
+        },
         opacity: property_view_of(&clip.opacity),
         position_x: property_view_of(&transform.position_x_in_pixels),
         position_y: property_view_of(&transform.position_y_in_pixels),
@@ -835,7 +868,7 @@ fn clip_view_of(project: &Project, track: &Track, clip: &Clip, cut_index: &CutIn
         tracked_blurs: tracked_blurs_of(project, clip),
         stabilization: stabilization_of(project, clip),
         effect_count: clip.effects.len(),
-        transitions: cut_index.transitions_of(project, clip),
+        transitions: cut_index.transitions_of(project, track, clip),
         text_animations: match &clip.content {
             ClipContent::Text(text_content) => Some(TextAnimationsView::of(text_content)),
             ClipContent::Media(_) | ClipContent::Subtitle(_) => None,

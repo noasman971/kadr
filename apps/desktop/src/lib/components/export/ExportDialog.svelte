@@ -1,8 +1,9 @@
 <!--
-  The export dialog (docs/ux.md, "Export"): presets, file and quality, then the
-  progress, then the finished file or a human explanation of what went wrong.
-  The export itself lives in `state/exportJob.svelte.ts`, so the dialog can be
-  folded away while it runs.
+  The export dialog (docs/ux.md, "Export"): what to export (a video, a GIF,
+  the sound alone or the picture at the playhead), its size and settings, then
+  the progress, then the finished file or a human explanation of what went
+  wrong. The export itself lives in `state/exportJob.svelte.ts`, so the dialog
+  can be folded away while it runs.
 -->
 <script lang="ts">
   import { join, videoDir } from "@tauri-apps/api/path";
@@ -10,10 +11,27 @@
   import { onMount } from "svelte";
 
   import { backend } from "../../api/backend";
-  import type { ExportSize, ProjectView } from "../../api/types";
+  import type {
+    ExportFileFormat,
+    ExportFormats,
+    ExportQuality,
+    ExportSize,
+    ExportVideoCodec,
+    ProjectView,
+  } from "../../api/types";
   import {
+    CUSTOM_MEGABITS_PER_SECOND,
+    DEFAULT_GIF_FRAME_RATE,
+    DEFAULT_GIF_SHORTER_SIDE,
+    GIF_FRAME_RATES,
+    GIF_SHORTER_SIDES,
+    MAXIMUM_GIF_SECONDS,
+    SOUND_BITS_PER_SECOND,
     estimatedFileSizeInBytes,
+    estimatedGifSizeInBytes,
+    estimatedSoundFileSizeInBytes,
     exportChoicesFor,
+    gifPictureSize,
     hasShapeOf,
     pictureSizeOf,
     shapeOf,
@@ -24,12 +42,13 @@
   import { editor } from "../../state/editor.svelte";
   import { exportJob, fileNameOf, folderOf } from "../../state/exportJob.svelte";
   import { preferences } from "../../state/preferences.svelte";
-  import { TICKS_PER_SECOND, formatShortDuration } from "../../time/ticks";
+  import { TICKS_PER_SECOND, formatShortDuration, formatTimecode, secondsToTicks } from "../../time/ticks";
   import Button from "../../ui/Button.svelte";
   import Dialog from "../../ui/Dialog.svelte";
   import Icon from "../../ui/Icon.svelte";
   import type { IconName } from "../../ui/icons";
   import KeyCap from "../../ui/KeyCap.svelte";
+  import NumberField from "../../ui/NumberField.svelte";
   import { formatFrameRate } from "../editor/projectFormat";
 
   interface Props {
@@ -38,6 +57,16 @@
 
   let { view }: Props = $props();
 
+  type ExportKind = "video" | "gif" | "sound" | "picture";
+  type SoundFormat = "m4a" | "wav" | "mp3";
+  type PictureFormat = "png" | "jpeg";
+
+  const KINDS: ReadonlyArray<{ kind: ExportKind; label: MessageKey; icon: IconName }> = [
+    { kind: "video", label: "export.kind.video", icon: "film" },
+    { kind: "gif", label: "export.kind.gif", icon: "image" },
+    { kind: "sound", label: "export.kind.sound", icon: "music" },
+    { kind: "picture", label: "export.kind.picture", icon: "frame" },
+  ];
   const PRESET_LABELS: Record<ExportSize, MessageKey> = {
     project: "export.preset.project",
     resolution480p: "export.preset.resolution480p",
@@ -55,29 +84,180 @@
     vertical: "smartphone",
     square: "square",
   };
+  const QUALITIES: ReadonlyArray<{ quality: ExportQuality; label: MessageKey }> = [
+    { quality: "smaller", label: "export.quality.smaller" },
+    { quality: "recommended", label: "export.quality.recommended" },
+    { quality: "higher", label: "export.quality.higher" },
+    { quality: "draft", label: "export.quality.draft" },
+    { quality: "custom", label: "export.quality.custom" },
+  ];
+  const CODECS: ReadonlyArray<{ codec: ExportVideoCodec; label: MessageKey; hint: MessageKey }> = [
+    { codec: "h264", label: "export.codec.h264", hint: "export.codec.h264Hint" },
+    { codec: "hevc", label: "export.codec.hevc", hint: "export.codec.hevcHint" },
+  ];
+  const SOUND_FORMATS: ReadonlyArray<{ format: SoundFormat; label: MessageKey; hint: MessageKey }> = [
+    { format: "m4a", label: "export.sound.m4a", hint: "export.sound.m4aHint" },
+    { format: "wav", label: "export.sound.wav", hint: "export.sound.wavHint" },
+    { format: "mp3", label: "export.sound.mp3", hint: "export.sound.mp3Hint" },
+  ];
+  const PICTURE_FORMATS: ReadonlyArray<{ format: PictureFormat; label: MessageKey; hint: MessageKey }> = [
+    { format: "png", label: "export.picture.png", hint: "export.picture.pngHint" },
+    { format: "jpeg", label: "export.picture.jpeg", hint: "export.picture.jpegHint" },
+  ];
+  const GIF_SIZE_LABELS: Record<(typeof GIF_SHORTER_SIDES)[number], MessageKey> = {
+    240: "export.gif.size.240",
+    320: "export.gif.size.320",
+    480: "export.gif.size.480",
+  };
+  /** The file name extension of each format. */
+  const EXTENSIONS: Record<ExportFileFormat, string> = {
+    mp4: "mp4",
+    gif: "gif",
+    m4a: "m4a",
+    wav: "wav",
+    mp3: "mp3",
+    png: "png",
+    jpeg: "jpg",
+  };
+  /** A GIF part starts this long when the dialog opens. */
+  const DEFAULT_GIF_PART_SECONDS = 5;
   /** Characters Windows refuses in file names. */
   const FORBIDDEN_FILE_NAME_CHARACTERS = /[\\/:*?"<>|]/g;
 
   const canvas: PictureSize = $derived({ width: view.settings.canvasWidth, height: view.settings.canvasHeight });
-  const framesPerSecond = $derived(view.settings.frameRateNumerator / view.settings.frameRateDenominator);
+  const frameRate = $derived({
+    numerator: view.settings.frameRateNumerator,
+    denominator: view.settings.frameRateDenominator,
+  });
+  const framesPerSecond = $derived(frameRate.numerator / frameRate.denominator);
   const durationSeconds = $derived(view.durationTicks / TICKS_PER_SECOND);
 
+  let kind = $state<ExportKind>("video");
   let size = $state<ExportSize>("project");
   let fileName = $state("");
   let folder = $state("");
-  let quality = $state<"high" | "fast">("high");
+  let videoCodec = $state<ExportVideoCodec>("h264");
+  let quality = $state<ExportQuality>("recommended");
+  let customMegabitsPerSecond = $state(8);
   let usesHardwareEncoder = $state(true);
+  let gifShorterSide = $state<number>(DEFAULT_GIF_SHORTER_SIDE);
+  let gifFramesPerSecond = $state(DEFAULT_GIF_FRAME_RATE);
+  let gifUsesWholeTimeline = $state(true);
+  let gifStartSeconds = $state(0);
+  let gifEndSeconds = $state(DEFAULT_GIF_PART_SECONDS);
+  let soundFormat = $state<SoundFormat>("m4a");
+  let pictureFormat = $state<PictureFormat>("png");
+  /** What this computer can write; `null` until the back end answered. */
+  let formats = $state<ExportFormats | null>(null);
 
+  const format: ExportFileFormat = $derived(
+    kind === "video" ? "mp4" : kind === "gif" ? "gif" : kind === "sound" ? soundFormat : pictureFormat,
+  );
   const choices = $derived(exportChoicesFor(canvas));
   const picture = $derived(pictureSizeOf(size, canvas));
-  const changesShape = $derived(!hasShapeOf(picture, canvas));
+  const isSized = $derived(kind === "video" || kind === "picture");
+  const changesShape = $derived(isSized && !hasShapeOf(picture, canvas));
   const cleanFileName = $derived(fileName.replace(FORBIDDEN_FILE_NAME_CHARACTERS, "").trim());
-  const canStart = $derived(cleanFileName !== "" && folder !== "" && view.durationTicks > 0);
+
+  const codecAvailability = $derived(formats?.videoCodecs.find((candidate) => candidate.codec === videoCodec) ?? null);
+  const codecProblem = $derived(codecAvailability && !codecAvailability.isAvailable ? codecAvailability.unavailableReason : null);
+  const customBitRateIsValid = $derived(
+    customMegabitsPerSecond >= CUSTOM_MEGABITS_PER_SECOND.minimum && customMegabitsPerSecond <= CUSTOM_MEGABITS_PER_SECOND.maximum,
+  );
+
+  /** The GIF sizes worth offering: one row per distinct size (a small project has fewer). */
+  const gifChoices = $derived.by(() => {
+    const seen = new Set<string>();
+    return GIF_SHORTER_SIDES.flatMap((shorterSide) => {
+      const gifPicture = gifPictureSize(canvas, shorterSide);
+      const key = `${gifPicture.width}x${gifPicture.height}`;
+      if (seen.has(key)) {
+        return [];
+      }
+      seen.add(key);
+      return [{ shorterSide, picture: gifPicture }];
+    });
+  });
+  const gifPicture = $derived(gifPictureSize(canvas, gifShorterSide));
+  const gifRange = $derived(
+    gifUsesWholeTimeline
+      ? { startSeconds: 0, endSeconds: durationSeconds }
+      : { startSeconds: gifStartSeconds, endSeconds: Math.min(gifEndSeconds, durationSeconds) },
+  );
+  const gifSeconds = $derived(Math.max(0, gifRange.endSeconds - gifRange.startSeconds));
+  const gifProblem: MessageKey | null = $derived(
+    gifRange.endSeconds <= gifRange.startSeconds || gifEndSeconds > durationSeconds + 1e-6
+      ? "export.gif.emptyRange"
+      : gifSeconds > MAXIMUM_GIF_SECONDS + 1e-6
+        ? "export.gif.tooLong"
+        : null,
+  );
+  const soundAvailability = $derived(formats?.soundFormats.find((candidate) => candidate.format === soundFormat) ?? null);
+
+  const settingsProblem = $derived.by(() => {
+    switch (kind) {
+      case "video":
+        return codecProblem !== null || (quality === "custom" && !customBitRateIsValid);
+      case "gif":
+        return gifProblem !== null;
+      case "sound":
+        return soundAvailability !== null && !soundAvailability.isAvailable;
+      case "picture":
+        return false;
+    }
+  });
+  const canStart = $derived(cleanFileName !== "" && folder !== "" && view.durationTicks > 0 && !settingsProblem);
+
+  const estimatedBytes = $derived.by(() => {
+    switch (kind) {
+      case "video":
+        return estimatedFileSizeInBytes(picture, framesPerSecond, durationSeconds, {
+          codec: videoCodec,
+          quality,
+          customMegabitsPerSecond,
+        });
+      case "gif":
+        return estimatedGifSizeInBytes(gifPicture, gifFramesPerSecond, gifSeconds);
+      case "sound":
+        return estimatedSoundFileSizeInBytes(soundFormat, durationSeconds, view.settings.audioSampleRate);
+      case "picture":
+        return null;
+    }
+  });
+
+  const formatSummary = $derived.by(() => {
+    switch (kind) {
+      case "video":
+        return `MP4 · ${videoCodec === "hevc" ? "HEVC" : "H.264"} · AAC`;
+      case "gif":
+        return t("export.gif.summary");
+      case "sound":
+        return soundFormat === "wav"
+          ? `WAV · 16-bit · ${translations.formatNumber(view.settings.audioSampleRate / 1000, 1)} kHz`
+          : `${soundFormat === "m4a" ? "M4A · AAC" : "MP3"} · ${SOUND_BITS_PER_SECOND[soundFormat] / 1000} kb/s`;
+      case "picture":
+        return pictureFormat === "png" ? "PNG" : "JPEG";
+    }
+  });
 
   onMount(async () => {
     fileName = view.name;
     folder = preferences.lastExportFolder || (await videoDir());
+    const playheadSeconds = editor.playheadTicks / TICKS_PER_SECOND;
+    gifUsesWholeTimeline = durationSeconds <= MAXIMUM_GIF_SECONDS;
+    gifStartSeconds = playheadSeconds + 1 <= durationSeconds ? roundToTenths(playheadSeconds) : 0;
+    gifEndSeconds = roundToTenths(Math.min(gifStartSeconds + DEFAULT_GIF_PART_SECONDS, durationSeconds));
+    try {
+      formats = await backend.getExportFormats();
+    } catch {
+      // Without the list every format is offered; the back end refuses one it cannot write.
+      formats = null;
+    }
   });
+
+  function roundToTenths(seconds: number): number {
+    return Math.round(seconds * 10) / 10;
+  }
 
   const SHAPE_NAMES: Record<ReturnType<typeof shapeOf>, MessageKey> = {
     horizontal: "export.shape.horizontal",
@@ -97,11 +277,32 @@
     return formatShortDuration(Math.max(0, seconds) * TICKS_PER_SECOND);
   }
 
+  function isSoundFormatAvailable(candidate: SoundFormat): boolean {
+    return formats?.soundFormats.find((entry) => entry.format === candidate)?.isAvailable ?? true;
+  }
+
+  function soundFormatProblem(candidate: SoundFormat): string | undefined {
+    return formats?.soundFormats.find((entry) => entry.format === candidate)?.unavailableReason ?? undefined;
+  }
+
+  function codecEntry(candidate: ExportVideoCodec) {
+    return formats?.videoCodecs.find((entry) => entry.codec === candidate) ?? null;
+  }
+
   async function chooseFolder(): Promise<void> {
     const chosen = await open({ directory: true, multiple: false, defaultPath: folder, title: t("export.folder") });
     if (typeof chosen === "string") {
       folder = chosen;
     }
+  }
+
+  /** The name typed, with the format's extension (kept when already there). */
+  function fileNameWithExtension(): string {
+    const extensions = format === "jpeg" ? ["jpg", "jpeg"] : [EXTENSIONS[format]];
+    const lowerCase = cleanFileName.toLowerCase();
+    return extensions.some((extension) => lowerCase.endsWith(`.${extension}`))
+      ? cleanFileName
+      : `${cleanFileName}.${EXTENSIONS[format]}`;
   }
 
   async function startExport(): Promise<void> {
@@ -113,11 +314,22 @@
       await editor.edit({ type: "setCanvasSize", width: picture.width, height: picture.height });
     }
     preferences.update({ lastExportFolder: folder });
-    const name = cleanFileName.toLowerCase().endsWith(".mp4") ? cleanFileName : `${cleanFileName}.mp4`;
     await exportJob.start({
-      filePath: await join(folder, name),
+      filePath: await join(folder, fileNameWithExtension()),
+      format,
       size: changesShape ? "project" : size,
+      videoCodec,
       quality,
+      customMegabitsPerSecond,
+      gifShorterSideInPixels: gifShorterSide,
+      gifFramesPerSecond,
+      gifRange: gifUsesWholeTimeline
+        ? null
+        : {
+            startTicks: secondsToTicks(gifRange.startSeconds),
+            endTicks: Math.min(secondsToTicks(gifRange.endSeconds), view.durationTicks),
+          },
+      pictureTimeTicks: Math.min(editor.playheadTicks, view.durationTicks),
       usesHardwareEncoder,
       replacesExistingFile: false,
     });
@@ -133,6 +345,16 @@
       void startExport();
     }
   }
+
+  const READY_TITLES: Record<ExportFileFormat, MessageKey> = {
+    mp4: "export.done.ready",
+    gif: "export.done.readyGif",
+    m4a: "export.done.readySound",
+    wav: "export.done.readySound",
+    mp3: "export.done.readySound",
+    png: "export.done.readyPicture",
+    jpeg: "export.done.readyPicture",
+  };
 </script>
 
 {#snippet presetChoice(presetSize: ExportSize, presetPicture: PictureSize)}
@@ -142,7 +364,7 @@
     <span class="preset-text">
       <strong>{t(PRESET_LABELS[presetSize])}</strong>
       <small class="tabular">
-        {presetPicture.width} × {presetPicture.height}{presetSize === "project"
+        {presetPicture.width} × {presetPicture.height}{presetSize === "project" && kind === "video"
           ? ` · ${formatFrameRate(view.settings)} ${t("export.fps")}`
           : ""}{!hasShapeOf(presetPicture, canvas) ? ` · ${shapeName(shapeOf(presetPicture))}` : ""}
       </small>
@@ -151,67 +373,238 @@
   </label>
 {/snippet}
 
-<Dialog title={t("export.title")} widthInPixels={760} onClose={() => exportJob.closeDialog()}>
+{#snippet optionRow(name: string, value: string, selected: boolean, label: string, hint: string, disabled: boolean, problem: string | undefined, onpick: () => void)}
+  <label class="preset" class:selected class:disabled title={problem}>
+    <input type="radio" {name} {value} checked={selected} {disabled} onchange={onpick} />
+    <span class="preset-text">
+      <strong>{label}</strong>
+      <small>{disabled ? t("export.sound.unavailable") : hint}</small>
+    </span>
+  </label>
+{/snippet}
+
+<Dialog title={t("export.title")} widthInPixels={780} onClose={() => exportJob.closeDialog()}>
   {#if exportJob.phase === "setup"}
     <!-- svelte-ignore a11y_no_static_element_interactions -->
-    <div class="setup" onkeydown={handleKeydown}>
-      <fieldset class="presets">
-        <legend class="visually-hidden">{t("export.presets")}</legend>
-        <span class="group-name">{t("export.group.projectShape")}</span>
-        {#each choices.projectShape as preset (preset.size)}
-          {@render presetChoice(preset.size, preset.picture)}
+    <div class="setup-area" onkeydown={handleKeydown}>
+      <div class="kinds" role="radiogroup" aria-label={t("export.kinds")}>
+        {#each KINDS as entry (entry.kind)}
+          <label class="kind" class:selected={kind === entry.kind}>
+            <input type="radio" name="kind" value={entry.kind} bind:group={kind} />
+            <Icon name={entry.icon} size={16} />{t(entry.label)}
+          </label>
         {/each}
-        {#if choices.otherShapes.length > 0}
-          <span class="group-name">{t("export.group.otherShapes")}</span>
-          {#each choices.otherShapes as preset (preset.size)}
-            {@render presetChoice(preset.size, preset.picture)}
-          {/each}
-        {/if}
-      </fieldset>
-
-      <div class="settings">
-        {#if changesShape}
-          <p class="notice">
-            <Icon name="info" size={16} />
-            {t("export.shapeChange", {
-              presetShape: shapeName(shapeOf(picture)),
-              projectShape: shapeName(shapeOf(canvas)),
-            })}
-          </p>
-        {/if}
-        <label class="field">
-          <span>{t("export.fileName")}</span>
-          <span class="file-name"><input bind:value={fileName} spellcheck="false" /><span class="extension">.mp4</span></span>
-        </label>
-        <div class="field">
-          <span>{t("export.folder")}</span>
-          <span class="folder">
-            <span class="folder-path" title={folder}><Icon name="folder" size={14} />{folder}</span>
-            <Button onclick={chooseFolder}>{t("export.choose")}</Button>
-          </span>
-        </div>
-        <fieldset class="field">
-          <legend>{t("export.quality")}</legend>
-          <div class="choices">
-            <label><input type="radio" value="high" bind:group={quality} />{t("export.quality.high")}</label>
-            <label><input type="radio" value="fast" bind:group={quality} />{t("export.quality.fast")}</label>
-          </div>
+      </div>
+      <div class="setup">
+        <fieldset class="presets">
+          {#if isSized}
+            <legend class="visually-hidden">{t(kind === "video" ? "export.presets" : "export.pictureSizes")}</legend>
+            <span class="group-name">{t("export.group.projectShape")}</span>
+            {#each choices.projectShape as preset (preset.size)}
+              {@render presetChoice(preset.size, preset.picture)}
+            {/each}
+            {#if choices.otherShapes.length > 0}
+              <span class="group-name">{t("export.group.otherShapes")}</span>
+              {#each choices.otherShapes as preset (preset.size)}
+                {@render presetChoice(preset.size, preset.picture)}
+              {/each}
+            {/if}
+          {:else if kind === "gif"}
+            <legend class="visually-hidden">{t("export.gif.sizes")}</legend>
+            <span class="group-name">{t("export.gif.sizes")}</span>
+            {#each gifChoices as choice (choice.shorterSide)}
+              <label class="preset" class:selected={gifShorterSide === choice.shorterSide}>
+                <input type="radio" name="gif-size" value={choice.shorterSide} bind:group={gifShorterSide} />
+                <span class="preset-icon"><Icon name={SHAPE_ICONS[shapeOf(choice.picture)]} size={18} /></span>
+                <span class="preset-text">
+                  <strong>{t(GIF_SIZE_LABELS[choice.shorterSide])}</strong>
+                  <small class="tabular">{choice.picture.width} × {choice.picture.height}</small>
+                </span>
+              </label>
+            {/each}
+          {:else}
+            <legend class="visually-hidden">{t("export.sound.formats")}</legend>
+            <span class="group-name">{t("export.sound.formats")}</span>
+            {#each SOUND_FORMATS as entry (entry.format)}
+              {@render optionRow(
+                "sound-format",
+                entry.format,
+                soundFormat === entry.format,
+                t(entry.label),
+                t(entry.hint),
+                !isSoundFormatAvailable(entry.format),
+                soundFormatProblem(entry.format),
+                () => (soundFormat = entry.format),
+              )}
+            {/each}
+          {/if}
         </fieldset>
-        <details>
-          <summary>{t("export.advanced")}</summary>
-          <div class="choices">
-            <label><input type="radio" value={true} bind:group={usesHardwareEncoder} />{t("export.encoder.hardware")}</label>
-            <label><input type="radio" value={false} bind:group={usesHardwareEncoder} />{t("export.encoder.software")}</label>
+
+        <div class="settings">
+          {#if changesShape}
+            <p class="notice">
+              <Icon name="info" size={16} />
+              {t("export.shapeChange", {
+                presetShape: shapeName(shapeOf(picture)),
+                projectShape: shapeName(shapeOf(canvas)),
+              })}
+            </p>
+          {/if}
+          <label class="field">
+            <span>{t("export.fileName")}</span>
+            <span class="file-name"
+              ><input bind:value={fileName} spellcheck="false" /><span class="extension">.{EXTENSIONS[format]}</span></span
+            >
+          </label>
+          <div class="field">
+            <span>{t("export.folder")}</span>
+            <span class="folder">
+              <span class="folder-path" title={folder}><Icon name="folder" size={14} />{folder}</span>
+              <Button onclick={chooseFolder}>{t("export.choose")}</Button>
+            </span>
           </div>
-        </details>
-        <dl class="summary">
-          <div><dt>{t("export.length")}</dt><dd class="tabular">{formatShortDuration(view.durationTicks)}</dd></div>
-          <div>
-            <dt>{t("export.estimatedSize")}</dt>
-            <dd class="tabular">≈ {formatMegabytes(estimatedFileSizeInBytes(picture, framesPerSecond, durationSeconds, quality))}</dd>
-          </div>
-          <div><dt></dt><dd class="muted">MP4 · H.264 · AAC</dd></div>
-        </dl>
+
+          {#if kind === "video"}
+            <fieldset class="field">
+              <legend>{t("export.codec")}</legend>
+              <div class="choices">
+                {#each CODECS as entry (entry.codec)}
+                  {@const availability = codecEntry(entry.codec)}
+                  <label
+                    class:disabled={availability !== null && !availability.isAvailable}
+                    title={availability?.unavailableReason ?? undefined}
+                  >
+                    <input
+                      type="radio"
+                      value={entry.codec}
+                      bind:group={videoCodec}
+                      disabled={availability !== null && !availability.isAvailable}
+                    />{t(entry.label)}
+                    <small class="muted"
+                      >{availability !== null && !availability.isAvailable ? t("export.codec.unavailable") : t(entry.hint)}</small
+                    >
+                  </label>
+                {/each}
+              </div>
+              {#if videoCodec === "hevc" && codecAvailability && codecAvailability.isAvailable && !codecAvailability.hasHardwareEncoder}
+                <small class="muted">{t("export.codec.softwareOnly")}</small>
+              {/if}
+            </fieldset>
+            <fieldset class="field">
+              <legend>{t("export.quality")}</legend>
+              <div class="choices">
+                {#each QUALITIES as entry (entry.quality)}
+                  <label><input type="radio" value={entry.quality} bind:group={quality} />{t(entry.label)}</label>
+                {/each}
+              </div>
+              {#if quality === "custom"}
+                <div class="bit-rate">
+                  <NumberField
+                    label={t("export.quality.custom")}
+                    value={customMegabitsPerSecond}
+                    unit={t("export.quality.megabitsPerSecond")}
+                    step={0.5}
+                    min={CUSTOM_MEGABITS_PER_SECOND.minimum}
+                    max={CUSTOM_MEGABITS_PER_SECOND.maximum}
+                    decimals={1}
+                    onCommit={(value) => (customMegabitsPerSecond = value)}
+                  />
+                  <small class="muted">
+                    {t("export.quality.customRange", {
+                      minimum: translations.formatNumber(CUSTOM_MEGABITS_PER_SECOND.minimum, 1),
+                      maximum: translations.formatNumber(CUSTOM_MEGABITS_PER_SECOND.maximum, 0),
+                    })}
+                  </small>
+                </div>
+              {/if}
+            </fieldset>
+            <details>
+              <summary>{t("export.advanced")}</summary>
+              <div class="choices">
+                <label><input type="radio" value={true} bind:group={usesHardwareEncoder} />{t("export.encoder.hardware")}</label>
+                <label><input type="radio" value={false} bind:group={usesHardwareEncoder} />{t("export.encoder.software")}</label>
+              </div>
+            </details>
+          {:else if kind === "gif"}
+            <fieldset class="field">
+              <legend>{t("export.gif.frameRate")}</legend>
+              <div class="choices">
+                {#each GIF_FRAME_RATES as rate (rate)}
+                  <label><input type="radio" value={rate} bind:group={gifFramesPerSecond} />{rate}</label>
+                {/each}
+              </div>
+            </fieldset>
+            <fieldset class="field">
+              <legend>{t("export.gif.range")}</legend>
+              <div class="choices">
+                <label><input type="radio" value={true} bind:group={gifUsesWholeTimeline} />{t("export.gif.range.whole")}</label>
+                <label><input type="radio" value={false} bind:group={gifUsesWholeTimeline} />{t("export.gif.range.choose")}</label>
+              </div>
+              {#if !gifUsesWholeTimeline}
+                <div class="range">
+                  <NumberField
+                    label={t("export.gif.range.part")}
+                    value={gifStartSeconds}
+                    unit={t("export.gif.range.seconds")}
+                    step={0.1}
+                    min={0}
+                    max={durationSeconds}
+                    decimals={1}
+                    onCommit={(value) => (gifStartSeconds = value)}
+                  />
+                  <NumberField
+                    label={t("export.gif.range.to")}
+                    value={gifEndSeconds}
+                    unit={t("export.gif.range.seconds")}
+                    step={0.1}
+                    min={0}
+                    max={durationSeconds}
+                    decimals={1}
+                    onCommit={(value) => (gifEndSeconds = value)}
+                  />
+                </div>
+              {/if}
+              {#if gifProblem}
+                <p class="notice"><Icon name="info" size={16} />{t(gifProblem, { seconds: MAXIMUM_GIF_SECONDS })}</p>
+              {/if}
+            </fieldset>
+            <small class="muted">{t("export.gif.hint")}</small>
+          {:else if kind === "picture"}
+            <fieldset class="field">
+              <legend>{t("export.picture.format")}</legend>
+              <div class="choices">
+                {#each PICTURE_FORMATS as entry (entry.format)}
+                  <label
+                    ><input type="radio" value={entry.format} bind:group={pictureFormat} />{t(entry.label)}
+                    <small class="muted">{t(entry.hint)}</small></label
+                  >
+                {/each}
+              </div>
+            </fieldset>
+          {/if}
+
+          <dl class="summary">
+            {#if kind === "picture"}
+              <div>
+                <dt>{t("export.picture.at")}</dt>
+                <dd class="tabular">{formatTimecode(Math.min(editor.playheadTicks, view.durationTicks), frameRate)}</dd>
+              </div>
+              <div><dt>{t("export.picture.size")}</dt><dd class="tabular">{picture.width} × {picture.height}</dd></div>
+            {:else}
+              <div>
+                <dt>{t("export.length")}</dt>
+                <dd class="tabular">{kind === "gif" ? formatSeconds(gifSeconds) : formatShortDuration(view.durationTicks)}</dd>
+              </div>
+            {/if}
+            {#if estimatedBytes !== null}
+              <div>
+                <dt>{t("export.estimatedSize")}</dt>
+                <dd class="tabular">≈ {formatMegabytes(estimatedBytes)}</dd>
+              </div>
+            {/if}
+            <div><dt></dt><dd class="muted">{formatSummary}</dd></div>
+          </dl>
+        </div>
       </div>
     </div>
   {:else if exportJob.phase === "running"}
@@ -224,12 +617,14 @@
         <span style:width="{exportJob.percentDone}%"></span>
       </div>
       <div class="running-numbers tabular">
-        <span>
-          {t("export.frames", {
-            current: exportJob.progress.encodedFrameCount,
-            total: exportJob.progress.totalFrameCount,
-          })}
-        </span>
+        {#if exportJob.format === "mp4"}
+          <span>
+            {t("export.frames", {
+              current: exportJob.progress.encodedFrameCount,
+              total: exportJob.progress.totalFrameCount,
+            })}
+          </span>
+        {/if}
         <span>{t("export.elapsed", { time: formatSeconds(exportJob.progress.elapsedSeconds) })}</span>
         {#if exportJob.secondsLeft !== null}
           <span>{t("export.timeLeft", { time: formatSeconds(exportJob.secondsLeft) })}</span>
@@ -240,20 +635,31 @@
     </div>
   {:else if exportJob.phase === "finished" && exportJob.finished}
     {@const finished = exportJob.finished}
+    {@const isPicture = exportJob.format === "png" || exportJob.format === "jpeg"}
     <div class="result">
       <span class="result-icon done"><Icon name="circleCheck" size={32} /></span>
       <div>
-        <strong class="result-title">{t("export.done.ready")}</strong>
+        <strong class="result-title">{t(READY_TITLES[exportJob.format])}</strong>
         <p class="result-file">{fileNameOf(finished.filePath)}</p>
         <p class="muted tabular">
-          {t("export.done.summary", {
-            folder: folderOf(finished.filePath),
-            length: formatSeconds(finished.durationSeconds),
-            size: formatMegabytes(finished.fileSizeInBytes),
-            time: formatSeconds(finished.elapsedSeconds),
-          })}
+          {#if isPicture}
+            {t("export.done.pictureSummary", {
+              folder: folderOf(finished.filePath),
+              size: formatMegabytes(finished.fileSizeInBytes),
+              time: formatSeconds(finished.elapsedSeconds),
+            })}
+          {:else}
+            {t("export.done.summary", {
+              folder: folderOf(finished.filePath),
+              length: formatSeconds(finished.durationSeconds),
+              size: formatMegabytes(finished.fileSizeInBytes),
+              time: formatSeconds(finished.elapsedSeconds),
+            })}
+          {/if}
         </p>
-        <p class="muted small">{finished.videoEncoderName} · {finished.rendererDescription}</p>
+        <p class="muted small">
+          {finished.encoderName}{finished.rendererDescription ? ` · ${finished.rendererDescription}` : ""}
+        </p>
         {#if finished.warnings.length > 0}
           <div class="warnings">
             <strong>{t("export.warnings")}</strong>
@@ -289,7 +695,9 @@
     {:else if exportJob.phase === "finished" && exportJob.finished}
       {@const filePath = exportJob.finished.filePath}
       <Button onclick={() => void backend.revealExportedFile(filePath)}><Icon name="folderOpen" />{t("export.showInFolder")}</Button>
-      <Button onclick={() => void backend.openExportedFile(filePath)}><Icon name="play" />{t("export.play")}</Button>
+      <Button onclick={() => void backend.openExportedFile(filePath)}
+        ><Icon name="play" />{t(exportJob.format === "mp4" ? "export.play" : "export.openFile")}</Button
+      >
       <span class="spacer"></span>
       <Button variant="primary" onclick={() => exportJob.closeDialog()}>{t("common.close")}</Button>
     {:else}
@@ -302,6 +710,59 @@
 </Dialog>
 
 <style>
+  .setup-area {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-4);
+  }
+  .kinds {
+    display: flex;
+    gap: var(--space-1);
+    padding: 3px;
+    border-radius: var(--radius-lg);
+    background: var(--color-bg-inset);
+    align-self: flex-start;
+  }
+  .kind {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px var(--space-3);
+    border-radius: var(--radius-md);
+    color: var(--color-text-secondary);
+    cursor: pointer;
+  }
+  .kind input {
+    position: absolute;
+    opacity: 0;
+    pointer-events: none;
+  }
+  .kind.selected {
+    background: var(--color-bg-raised);
+    color: var(--color-text);
+    box-shadow: 0 0 0 1px var(--color-border);
+  }
+  .kind:focus-within {
+    outline: 2px solid var(--color-focus-ring);
+    outline-offset: 1px;
+  }
+  .preset.disabled,
+  .choices label.disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
+  .choices small {
+    margin-left: 2px;
+  }
+  .bit-rate,
+  .range {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+    margin-top: var(--space-2);
+    max-width: 360px;
+  }
   .setup {
     display: grid;
     grid-template-columns: 260px minmax(0, 1fr);

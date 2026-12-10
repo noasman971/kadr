@@ -13,11 +13,14 @@ The engine never calls FFmpeg directly. It uses a `MediaBackend`:
 | `open_video_source(path)` | A `VideoFrameSource`: `frame_at(source_time)` gives the exact picture on screen at that time |
 | `decode_audio_segment(request)` | An `AudioBuffer`: a range of sound, at a speed, stereo, at the exact requested length |
 | `create_export_sink(settings)` | An `ExportSink`: write video frames and sound in order, then `finish()` |
+| `create_sound_export_sink(settings)` | A `SoundExportSink`: the sound alone, in order, then `finish()` (M4A, WAV, MP3) |
+| `export_capabilities()` | What can be written here: the encoders of each video codec that start, the sound formats (measured once) |
 | `describe_video_stream(path)` | A `VideoStreamDetails`: codec, bits per sample, colour subsampling, bit rate (to judge decoding cost) |
 | `make_video_proxy(settings, on_progress)` | Writes a proxy of a video's pictures (below), stoppable from `on_progress` |
 | `open_video_proxy(path)` | Like `open_video_source`, decoding for quick jumps (a proxy's slices in parallel) |
 
-The desktop implementation is `FfmpegBackend`; Android will get a `MediaCodec` one.
+The desktop implementation is `FfmpegBackend`; Android's is `MediaCodecBackend`
+([android.md](android.md)).
 
 Internally, pictures are `VideoFrame`s — YUV 4:2:0 planes as videos store them, or
 RGBA for transparent images (see [rendering.md](rendering.md)) — and sound is
@@ -112,17 +115,58 @@ flowchart LR
 - A stabilised clip's frames are decoded at the time of its camera path's samples,
   not at the time the timeline maps to (decision 0053).
 
+## Export formats
+
+Every export goes through `kadr_engine::export_file` with a `FileExport`, checked
+first by `check_file_export` (the app and Claude's tool refuse bad settings before
+anything starts), and written as `<name>.exporting` then renamed:
+
+| `FileExport` | What | Written by |
+|---|---|---|
+| `Video` | MP4: H.264 (default) or HEVC, AAC 192 kbit/s | the backend's `ExportSink` |
+| `AnimatedGif` | GIF of the timeline or a range: shorter side 240, 320 or 480 px (64–480), 10, 15, 20 or 25 fps (1–50), 60 s at most, no sound | Rust (`gif`, `color_quant`), every platform (decision 0101) |
+| `Sound` | The sound alone: M4A (AAC 192 kbit/s), WAV (16-bit PCM), MP3 (256 kbit/s, only with libmp3lame) | the backend's `SoundExportSink`; WAV in Rust (decision 0102) |
+| `StillPicture` | The frame at a time, at the export size: PNG, or JPEG quality 92 | the `image` crate (decision 0102) |
+
+A GIF has one palette of 255 colours learnt by NeuQuant from 16 frames spread
+over the range, ordered (Bayer 8 × 8) dithering, and each frame writes only the
+rectangle that changed, its unchanged pixels transparent; delays are counted in
+hundredths of a second from the start, so they never drift. The sound alone is
+mixed and written in one-second pieces; a timeline with no audible sound is
+refused (`ExportError::NoSound`).
+
 ## Encoders
 
-`VideoEncoderPreference::HardwareFirst` tries NVIDIA NVENC, Intel Quick Sync, AMD AMF,
-Apple VideoToolbox, then libx264 (then OpenH264). An encoder whose hardware is missing
-just fails to open, silently. `SoftwareOnly` always uses libx264, which gives the same
-file on every machine (used by tests).
+`VideoEncoderPreference::HardwareFirst` tries the hardware encoders of the codec,
+then the software ones; `SoftwareOnly` only the software ones (the same file on
+every machine, used by tests). An encoder whose hardware is missing just fails to
+open, silently.
 
-| Setting | libx264 | Hardware encoders |
-|---|---|---|
-| `Balanced` | preset `medium`, CRF 20 | balanced preset, ≈0.1 bit per pixel (≈6 Mbit/s for 1080p30) |
-| `Fast` | preset `veryfast`, CRF 23 | fastest preset, same bit rate |
+| Codec | Hardware (FFmpeg) | Software (FFmpeg) | Android |
+|---|---|---|---|
+| H.264 | `h264_nvenc`, `h264_qsv`, `h264_amf`, `h264_videotoolbox` | `libx264`, then `libopenh264` | the preferred `video/avc` encoder, then `c2.android.avc.encoder` |
+| HEVC | `hevc_nvenc`, `hevc_qsv`, `hevc_amf`, `hevc_videotoolbox` | `libx265` | the preferred `video/hevc` encoder, then `c2.android.hevc.encoder` (Android 10+) |
+
+Which of them start is measured once per program, by starting each on a
+1280 × 720 picture (`ExportCapabilities`, decision 0100): the export refuses a codec
+nothing writes here, with the reason ("HEVC is not available here: no hardware HEVC
+encoder works, and this FFmpeg build has no libx265"). HEVC is tagged `hvc1`, which
+Apple's players need.
+
+Quality (`VideoQuality`), the same bit rates on every backend:
+
+| Level | Hardware, MediaCodec | libx264 | libx265 |
+|---|---|---|---|
+| `Smaller` | 0.05 bit per pixel and frame (≈3 Mbit/s for 1080p30) | CRF 26 | CRF 31 |
+| `Recommended` | 0.1 (≈6 Mbit/s) | CRF 20 | CRF 25 |
+| `Higher` | 0.2 (≈12 Mbit/s) | CRF 17 | CRF 22 |
+| `CustomBitRate` | that rate (0.1–200 Mbit/s), peaks up to 1.5× over 2 s | same | same |
+
+HEVC spends 0.6 of H.264's bits; named levels never go below 0.5 Mbit/s.
+`EncodingSpeed::Fast` (the app's and Claude's "draft") uses the fastest presets
+(x264 `veryfast`, x265 `ultrafast` instead of `superfast`) and adds 3 to the CRF.
+x265 is slow even at `superfast` (137 s for 10 s of 1080p on the desktop PC,
+against 4 s for x264 `medium`): hardware HEVC comes first.
 
 Keyframes every 2 s; `+faststart` so the file plays while downloading.
 
@@ -178,6 +222,13 @@ export never reads it.
   shows the same frames from a proxy, that blurs land in the same place, that the
   export is byte for byte the same with a proxy in the cache, and that a source
   written again gets no old proxy.
+- `kadr-media/tests/ffmpeg_export_formats.rs` writes H.264 and HEVC at every quality
+  level and custom bit rates (file sizes within bounds), and the sound alone in every
+  format this FFmpeg has (beeps in place). `kadr-engine/tests/export_formats.rs`
+  exports GIFs (frame count, delays, size, range, loop), the sound alone, PNG and
+  JPEG pictures (the exact frame read back from its barcode) and HEVC, and checks the
+  refusals. On Android, `mediacodec_round_trip.rs` writes HEVC and reads every frame
+  back, and writes M4A and WAV.
 - `kadr-engine/tests/export_sync.rs` is the phase 2 acceptance test: three cuts of one
   video, one at 1.5×, plus a music track. Every exported frame must come from the exact
   expected source frame, every beep must be within 20 ms, the music must be present at
