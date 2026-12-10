@@ -1,0 +1,57 @@
+[package]
+name = "kadr-mobile"
+description = "Kadr mobile app: the Tauri 2 back end that runs the engine for the touch front end (phase 9, Android first)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+# The same app runs on the computer (to compare and to work on the front end):
+# `npm run tauri dev` starts this executable.
+default-run = "kadr-mobile"
+
+[lib]
+# Tauri mobile loads the app as a library: `cdylib` on Android. `rlib` is for
+# `main.rs` and the tests. iOS (phase 10) will need `staticlib` too: it is left
+# out until then, because every workspace build would also make a static library
+# of the whole engine and Tauri (1.3 GB in a Windows debug build, 0.2 GB for an
+# Android release). The `_lib` suffix keeps the library's files apart from the
+# executable's on Windows (rust-lang/cargo#8519).
+name = "kadr_mobile_lib"
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "kadr-mobile"
+path = "src/main.rs"
+
+[features]
+# Lets Chrome DevTools reach the app's web view in an optimised build (debug
+# builds always allow it). The trial script turns it on to drive the app; a
+# published app must leave it off.
+web-inspector = ["tauri/devtools"]
+
+[build-dependencies]
+tauri-build.workspace = true
+
+[dependencies]
+kadr-core.workspace = true
+kadr-media.workspace = true
+serde.workspace = true
+tauri.workspace = true
+thiserror.workspace = true
+
+# The engine reads and writes media with the phone's own codecs on Android
+# (MediaCodec, decision 0042) and with FFmpeg elsewhere (decision 0040). Speech
+# recognition stays out of the phone for now (decision 0043).
+[target.'cfg(target_os = "android")'.dependencies]
+kadr-engine = { workspace = true, features = ["mediacodec"] }
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+kadr-engine = { workspace = true, features = ["ffmpeg"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

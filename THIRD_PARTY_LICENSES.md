@@ -37,7 +37,7 @@ run while compiling (procedural macros) and are not part of the program.
 | `pollster` | Waiting for GPU operations | MIT OR Apache-2.0 |
 | `rustfft` (+ `num-complex`, `num-traits`, `num-integer`, `primal-check`, `strength_reduce`, `transpose`) | Fourier transforms of the region tracker | MIT OR Apache-2.0 |
 | `cosmic-text` and its dependencies (`swash`, `harfrust`, `skrifa`, `fontdb`, `ttf-parser`, `unicode-*`…) | Text layout and rasterisation | MIT OR Apache-2.0 / MIT / Apache-2.0 / Zlib; `self_cell` is used under Apache-2.0 |
-| `tauri`, `tauri-build`, `tauri-plugin-dialog`, `tauri-plugin-opener` and their dependencies (`wry`, `tao`, `webview2-com`, `windows`, `gtk`/`webkit2gtk` on Linux, `objc2` on macOS, `tokio`, `serde_with`…) | The desktop app's window, webview, commands and file dialogs | MIT OR Apache-2.0 (a few dependencies MIT, Apache-2.0, BSD-3-Clause, Zlib or Unicode-3.0) |
+| `tauri`, `tauri-build`, `tauri-plugin-dialog`, `tauri-plugin-opener` and their dependencies (`wry`, `tao`, `webview2-com`, `windows`, `gtk`/`webkit2gtk` on Linux, `objc2` on macOS, `jni`, `ndk-context` and `android_system_properties` on Android, `tokio`, `serde_with`…) | The desktop and mobile apps' window, webview, commands and file dialogs | MIT OR Apache-2.0 (a few dependencies MIT, Apache-2.0, BSD-3-Clause, Zlib or Unicode-3.0) |
 | `rmcp` and its dependencies (`tokio`, `tokio-util`, `futures`, `pin-project-lite`, `uuid`, `chrono`, `pastey`…) | The MCP server (`kadr-mcp`) | Apache-2.0 (`rmcp`) / MIT / MIT OR Apache-2.0 |
 | `schemars` (+ `schemars_derive` *(build)*, `dyn-clone`, `ref-cast`) | JSON schemas of the tool parameters | MIT / MIT OR Apache-2.0 |
 | `tracing`, `tracing-subscriber` and their dependencies (`sharded-slab`, `thread_local`, `matchers`, `regex-automata`…) | Logs of `kadr-mcp`, on stderr | MIT / MIT OR Apache-2.0 |
@@ -71,6 +71,26 @@ in `apps/desktop/`.
 | `@fontsource-variable/inter` | The Inter font for the interface | SIL Open Font License 1.1 (font), MIT (package) |
 | Lucide icons (shapes copied into `apps/desktop/src/lib/ui/icons.ts`) | Interface icons | ISC |
 
+The mobile app (`apps/mobile`) bundles `svelte` and `@tauri-apps/api` the same way
+(pinned in `apps/mobile/package-lock.json`, same versions), and the desktop app's
+icons, colour tokens and WebGL preview code, which are Kadr's own.
+
+## Android libraries built into the mobile app
+
+Packed into the APK by Gradle (`apps/mobile/src-tauri/gen/android/app/build.gradle.kts`,
+and Tauri's own Android library in the `tauri` crate, `mobile/android`). To list
+them: `./gradlew :app:dependencies --configuration universalReleaseRuntimeClasspath`
+in `apps/mobile/src-tauri/gen/android`.
+
+| Library | Role | License |
+|---|---|---|
+| Tauri's Android library (`app.tauri`) and wry's Kotlin classes (generated into the project) | The activity, web view and IPC of a Tauri app | MIT OR Apache-2.0 |
+| AndroidX `webkit`, `appcompat`, `activity-ktx`, `core-ktx`, `lifecycle-process` and their AndroidX dependencies (`fragment`, `constraintlayout`, `emoji2`, `savedstate`…) | Web view features, activity and lifecycle | Apache-2.0 |
+| Material Components for Android (`com.google.android.material`) | Theme of the activity | Apache-2.0 |
+| Kotlin standard library (`org.jetbrains.kotlin:kotlin-stdlib`), `kotlinx-coroutines`, `kotlinx-serialization-core` | Runtime of the Kotlin code | Apache-2.0 |
+| Annotations (`org.jetbrains:annotations`, JSpecify, Error Prone) and Guava's `listenablefuture` | Used by AndroidX | Apache-2.0 |
+| Jackson (`jackson-databind`, `jackson-core`, `jackson-annotations`, `jackson-datatype-json-org`) | JSON in Tauri's Android library | Apache-2.0 |
+
 ## Front-end development tools (not shipped)
 
 | Package | Use | License |
@@ -78,7 +98,7 @@ in `apps/desktop/`.
 | `vite`, `@sveltejs/vite-plugin-svelte` and their dependencies (`rolldown`, `lightningcss`, `postcss`…) | Building the front end | MIT (some dependencies MPL-2.0 or BSD) |
 | `typescript`, `svelte-check`, `@tsconfig/svelte` | Type checking | Apache-2.0 / MIT |
 | `vitest` | Front-end unit tests | MIT |
-| `@tauri-apps/cli` | Running and packaging the app | MIT OR Apache-2.0 |
+| `@tauri-apps/cli` | Running and packaging the apps (desktop, and Android with `tauri android build`) | MIT OR Apache-2.0 |
 
 ## Native libraries
 
@@ -112,4 +132,6 @@ pre-trained model. See
 | GitHub Action `actions/setup-node` | CI | MIT |
 | Android SDK (platform tools: `adb`; the emulator and its system images) and Android NDK | Building for Android, running the test programs on a phone or the emulator | Android Software Development Kit License Agreement (Google); the NDK's toolchain is LLVM (Apache-2.0 with LLVM exceptions) |
 | `cargo-ndk` | Building for Android with the NDK's toolchain | MIT OR Apache-2.0 |
-| Microsoft Edge WebView2 (Windows), WebKitGTK (Linux), WKWebView (macOS) | The system webview the desktop app runs in; part of the system, not shipped by Kadr | Microsoft software license / LGPL-2.1 / Apple |
+| Gradle (wrapper in `apps/mobile/src-tauri/gen/android`), the Android Gradle plugin and the Kotlin Gradle plugin | Building the mobile app's APK | Apache-2.0 |
+| JDK (Android Studio's JetBrains Runtime) | Running Gradle, `keytool` | GPL-2.0 with the Classpath Exception |
+| Microsoft Edge WebView2 (Windows), WebKitGTK (Linux), WKWebView (macOS), Android System WebView | The system webview the apps run in; part of the system, not shipped by Kadr | Microsoft software license / LGPL-2.1 / Apple / Google (Chromium, BSD-3-Clause) |

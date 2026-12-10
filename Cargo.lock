@@ -2773,6 +2773,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "kadr-mobile"
+version = "0.1.0"
+dependencies = [
+ "kadr-core",
+ "kadr-engine",
+ "kadr-media",
+ "serde",
+ "tauri",
+ "tauri-build",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "kadr-render"
 version = "0.1.0"
 dependencies = [

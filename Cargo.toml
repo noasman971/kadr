@@ -6,7 +6,7 @@
 
 [workspace]
 resolver = "3"
-members = ["crates/*", "apps/desktop/src-tauri"]
+members = ["crates/*", "apps/desktop/src-tauri", "apps/mobile/src-tauri"]
 
 [workspace.package]
 version = "0.1.0"
@@ -27,7 +27,9 @@ kadr-core = { path = "crates/kadr-core" }
 kadr-media = { path = "crates/kadr-media", default-features = false }
 kadr-render = { path = "crates/kadr-render" }
 kadr-speech = { path = "crates/kadr-speech" }
-kadr-engine = { path = "crates/kadr-engine" }
+# Its media backend and speech recognition are features (decisions 0040 and 0043):
+# each crate turns on what its platform needs.
+kadr-engine = { path = "crates/kadr-engine", default-features = false }
 kadr-tools = { path = "crates/kadr-tools" }
 kadr-vision = { path = "crates/kadr-vision" }
 

@@ -777,6 +777,81 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   The script now stops then (unless `-WithoutDesktopMadeVideo`), and sets
   `KADR_REQUIRE_DESKTOP_MADE_VIDEO` so the test fails if the video is missing.
 
+### Added (phase 9c: Tauri Android trial)
+
+- `apps/mobile`: the start of Kadr's mobile app (`org.kadr.mobile`, Android 9 / API
+  28 and later), a Tauri 2 app with a touch-first Svelte front end and a Rust back
+  end, the crate `kadr-mobile` (a workspace member). Today it is the phase 9 trial:
+  it opens a video of its folder as a one-clip project and shows the engine's
+  preview frames (MediaCodec on Android, FFmpeg on a computer), drawn with WebGL
+  from their YUV planes, with play/pause at the clip's frame rate, a scrub bar
+  dragged with a finger, a timeline strip that zooms with a two-finger pinch, and
+  light and dark themes following the system. `gen/android`, the Android project
+  Tauri generated, is in the repository.
+- Preview frames reach the front end as raw bytes with the engine's own timings in
+  front (`timed_frame.rs`), so the front end tells the engine's time from the
+  transfer's.
+- A measurement (the *Measure* button, a `measure-request.json` a script leaves in
+  the app's folder, or `window.kadrTrial.measure` through Chrome DevTools): playback
+  of a fixed number of frames at the clip's frame rate and scrubbing to scattered
+  times, at the preview area's size in device pixels and at half of it, with every
+  frame's engine time, round trip split into the request's and the answer's legs
+  (both sides read the device's clock), bytes, WebGL upload and draw timed to the
+  GPU's completion with a fence, display interval and the cost Tauri adds,
+  summarised as median, 95th percentile, maximum, frame rate reached and frames on
+  time, late and skipped, with the start's steps. Each report gives a verdict per
+  preview size against pass criteria set after a first exploratory round and
+  before the recorded ones (`passCriteria.ts`, docs/android.md, "Pass criteria"),
+  and says apart whether playback and scrubbing alone are smooth: the cost Tauri
+  adds is each frame's delay, which failed even on Windows with every frame on
+  time. Reports are saved in the app's folder and logged (`adb logcat -s Kadr`); a
+  measurement that fails is logged and leaves a `.failed` file with the reason.
+- Preview frames can also be fetched from the app's own URI scheme, `kadr-frame`
+  (`frame_protocol.rs`): one request instead of `invoke`'s `postMessage`, `eval`
+  and fetch on Android. Faster on the emulator, it is the default transport;
+  measurements can choose either.
+- `scripts/run-android-trial.ps1`: builds the APK with optimised Rust, signs it with
+  the debug key (a trial APK only), installs it, copies test videos (made with
+  FFmpeg if none are given), runs the measurement and prints the report: the same
+  command on the emulator and on a phone. Each video is measured at 2, 3 and 4
+  frames asked ahead (`-FramesAhead`), several times from a cold start (`-Runs`, 3
+  by default), with 100 scrubbing jumps per size, through either transport
+  (`-Transport`), with a pause between measurements (`-CoolDownSeconds`) and the
+  order reversed every other run; the script adds the cold start to the first
+  frame drawn, the memory of the app and of the web view's renderer (PSS), the
+  installed APK size and the device's thermal status, temperatures and processor
+  frequency caps before and after, and ends with a table of every measurement
+  against the pass criteria. A measurement that fails in the app is reported at
+  once and the script goes on. On Windows without Developer Mode, where Tauri's
+  CLI cannot link the Rust library into the Android project, it finishes the build
+  itself. The app keeps the screen on while it is shown.
+- Measured on the API 36 emulator (docs/android.md, "Measurements"): three runs of
+  two videos for each of three variants (`invoke`, the frame protocol, the frame
+  protocol with three frames ahead), and no pass criterion was met in any run. At
+  the preview area's size playback reached 11 to 22 of 30 fps and the cost Tauri
+  adds was 92 to 235 ms (p95) in playback, 28 to 92 ms alone, against 10 ms: the
+  frame's bytes crossing the web view cost about 3 ms + 15 ms per MB alone, two to
+  three times that in playback. The engine alone also misses on the emulator. The
+  same app on Windows (release, WebView2, GPU renderer) plays 30 of 30 fps and
+  scrubs within 150 ms, with Tauri's cost at 11 to 25 ms. A second round after a
+  review (2026-12-10, 2, 3 and 4 frames ahead, 100 jumps) met no criterion either:
+  the engine limits playback on the emulator at every depth, and a frame's
+  transfer cost a third of the first round's per byte (about 1.7 ms + 4.8 ms per
+  MB alone). Letting the web view drop the drawing buffer and updating textures
+  with `texSubImage2D` made drawing slower there and was not kept. Decision 0044
+  (proposed) lays out the options; the phone run decides.
+- The desktop front end's frame decoder reads a frame that starts further into a
+  buffer (`decodeYuvFrame(buffer, byteOffset)`), for the mobile app's timed frames.
+- CI's "Desktop front end" job also type-checks, tests and builds the mobile app's
+  front end, and the Android job builds and lints `kadr-mobile` for
+  `aarch64-linux-android`. No APK is built in CI.
+- `kadr-engine` is now declared in the workspace without its default features:
+  every crate names the ones it needs (`ffmpeg`, `speech`, or `mediacodec`).
+- `docs/android.md`: "Tauri app (trial)", with "Measuring", "Pass criteria" and
+  "Measurements".
+- Decision 0044 (proposed): the mobile interface, from the emulator's data; the
+  owner decides after the same measurement on a phone.
+
 ## [0.7.0] — Phase 6: desktop app
 
 ### Added (phase 6a: desktop app design)
