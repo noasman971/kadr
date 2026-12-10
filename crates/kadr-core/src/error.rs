@@ -220,11 +220,20 @@ pub enum EditError {
     },
 
     /// Playing backwards and speed curves need a video or a sound, not a still
-    /// image.
+    /// image or a freeze frame.
     #[error(
-        "clip {clip_id} shows a still image: it has no motion to play backwards or along a speed curve"
+        "clip {clip_id} shows a still image (or a freeze frame): it has no motion to play backwards or along a speed curve"
     )]
     StillImageHasNoMotion {
+        /// The clip.
+        clip_id: ClipId,
+    },
+
+    /// The operation only applies to clips playing a video.
+    #[error(
+        "clip {clip_id} does not play a video (it is a text, a sound, a picture, a subtitle cue or already a freeze frame); this only applies to video clips"
+    )]
+    NotAVideoClip {
         /// The clip.
         clip_id: ClipId,
     },
@@ -237,6 +246,39 @@ pub enum EditError {
         /// What is wrong.
         reason: String,
     },
+
+    /// A freeze frame holds one picture: it has no speed.
+    #[error(
+        "clip {clip_id} is a freeze frame: it holds one picture, so it has no speed; trim it to change how long it lasts"
+    )]
+    FrozenFrameHasNoSpeed {
+        /// The clip.
+        clip_id: ClipId,
+    },
+
+    /// A clip's media was to be replaced by the media it already shows.
+    #[error("clip {clip_id} already shows media {media_asset_id}")]
+    SameMediaAlready {
+        /// The clip.
+        clip_id: ClipId,
+        /// The media it shows.
+        media_asset_id: MediaAssetId,
+    },
+
+    /// The new media of a clip cannot go on the clip's track.
+    #[error("media {media_asset_id} cannot replace what clip {clip_id} shows: {reason}")]
+    ReplacementDoesNotFit {
+        /// The clip.
+        clip_id: ClipId,
+        /// The media asked for.
+        media_asset_id: MediaAssetId,
+        /// Why, for example that a video track needs a picture.
+        reason: String,
+    },
+
+    /// A list of clips to change was empty.
+    #[error("no clip was given")]
+    NoClipGiven,
 
     /// The operation only applies to text clips.
     #[error("clip {clip_id} is not a text clip")]

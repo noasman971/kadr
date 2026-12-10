@@ -163,10 +163,12 @@ pub async fn save_title_style(
             .map_err(CommandError::from)?;
         match &clip.content {
             ClipContent::Text(text) => Ok(text.style.clone()),
-            ClipContent::Media(_) | ClipContent::Subtitle(_) => Err(CommandError::new(
-                ErrorCode::TitleStyleRefused,
-                format!("clip {clip_id} is not a title"),
-            )),
+            ClipContent::Media(_) | ClipContent::FrozenFrame(_) | ClipContent::Subtitle(_) => {
+                Err(CommandError::new(
+                    ErrorCode::TitleStyleRefused,
+                    format!("clip {clip_id} is not a title"),
+                ))
+            }
         }
     })?;
     let file_path = presets_file(&state);

@@ -19,9 +19,12 @@ class MediaDrag {
   dropLabel = $state<string | null>(null);
   /** Set by the timeline: `dropLabel` explains a refusal. */
   isDropRefused = $state(false);
+  /** Ctrl (Cmd) is held: a drop on a clip replaces its media instead of adding a clip. */
+  replacesMedia = $state(false);
 
   private pressed: { media: MediaView; startX: number; startY: number } | null = null;
-  private dropHandlers: Array<(media: MediaView, clientX: number, clientY: number) => void> = [];
+  private dropHandlers: Array<(media: MediaView, clientX: number, clientY: number, replacesMedia: boolean) => void> =
+    [];
 
   /** Called by a library tile on pointer down. */
   press(event: PointerEvent, media: MediaView): void {
@@ -31,10 +34,12 @@ class MediaDrag {
     this.pressed = { media, startX: event.clientX, startY: event.clientY };
     window.addEventListener("pointermove", this.handleMove);
     window.addEventListener("pointerup", this.handleUp, { once: true });
+    window.addEventListener("keydown", this.handleModifierKey);
+    window.addEventListener("keyup", this.handleModifierKey);
   }
 
   /** The timeline registers here to receive drops. */
-  onDrop(handler: (media: MediaView, clientX: number, clientY: number) => void): () => void {
+  onDrop(handler: (media: MediaView, clientX: number, clientY: number, replacesMedia: boolean) => void): () => void {
     this.dropHandlers.push(handler);
     return () => {
       this.dropHandlers = this.dropHandlers.filter((registered) => registered !== handler);
@@ -51,18 +56,30 @@ class MediaDrag {
     }
     this.clientX = event.clientX;
     this.clientY = event.clientY;
+    this.replacesMedia = event.ctrlKey || event.metaKey;
+  };
+
+  /** Pressing or releasing Ctrl changes what a drop does without moving the pointer. */
+  private handleModifierKey = (event: KeyboardEvent): void => {
+    if (this.media && (event.key === "Control" || event.key === "Meta")) {
+      this.replacesMedia = event.ctrlKey || event.metaKey;
+    }
   };
 
   private handleUp = (event: PointerEvent): void => {
     window.removeEventListener("pointermove", this.handleMove);
+    window.removeEventListener("keydown", this.handleModifierKey);
+    window.removeEventListener("keyup", this.handleModifierKey);
     const media = this.media;
+    const replacesMedia = event.ctrlKey || event.metaKey;
     this.pressed = null;
     this.media = null;
     this.dropLabel = null;
     this.isDropRefused = false;
+    this.replacesMedia = false;
     if (media) {
       for (const handler of this.dropHandlers) {
-        handler(media, event.clientX, event.clientY);
+        handler(media, event.clientX, event.clientY, replacesMedia);
       }
     }
   };

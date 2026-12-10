@@ -36,8 +36,9 @@ use crate::validation::{ValidationError, validate_project};
 /// | 6 | Stabilisation effects on clips (phase 8d) |
 /// | 7 | Title styling: bold, italic, underline, case, spacing, outline, shadow, glow and box; shadow, glow, italics, case and spacing on subtitle tracks (phase 8l) |
 /// | 8 | Sound fades on clips (phase 8k) |
-/// | 9 | Media clips played backwards and speed curves (phase 8q) |
-pub const CURRENT_FORMAT_VERSION: u32 = 9;
+/// | 9 | Mirrored pictures (`is_flipped_horizontally`, `is_flipped_vertically` in every clip's transform) and freeze frames (phase 8m) |
+/// | 10 | Media clips played backwards and speed curves (phase 8q) |
+pub const CURRENT_FORMAT_VERSION: u32 = 10;
 
 /// The recommended file extension, without the dot.
 pub const PROJECT_FILE_EXTENSION: &str = "kadr";
@@ -131,6 +132,10 @@ pub const MIGRATIONS: &[Migration] = &[
     },
     Migration {
         from_version: 8,
+        upgrade_document: add_flips_to_clip_transforms,
+    },
+    Migration {
+        from_version: 9,
         upgrade_document: add_direction_and_speed_ramp_to_media_clips,
     },
 ];
@@ -254,7 +259,7 @@ fn add_text_styling(document: &mut Value) -> Result<(), String> {
     Ok(())
 }
 
-/// Version 8 → 9: media clips played backwards and speed curves (decision
+/// Version 9 → 10: media clips played backwards and speed curves (decision
 /// records 0115 and 0116). Every media clip gets `"direction": "forward"` and
 /// `"speed_ramp": null`: every project plays exactly as before.
 fn add_direction_and_speed_ramp_to_media_clips(document: &mut Value) -> Result<(), String> {
@@ -314,6 +319,32 @@ fn add_sound_fades_to_clips(document: &mut Value) -> Result<(), String> {
                     "sound_fades".to_string(),
                     serde_json::json!({ "fade_in": 0, "fade_out": 0 }),
                 );
+        }
+    }
+    Ok(())
+}
+
+/// Version 8 → 9: every clip's transform gets `is_flipped_horizontally` and
+/// `is_flipped_vertically`, both `false`: a version 8 file mirrors nothing. The
+/// new content, the freeze frame (`"type": "frozen_frame"`), needs no
+/// conversion: a version 8 file has none.
+fn add_flips_to_clip_transforms(document: &mut Value) -> Result<(), String> {
+    let tracks = document
+        .pointer_mut("/project/timeline/tracks")
+        .and_then(Value::as_array_mut)
+        .ok_or("the project has no list of tracks")?;
+    for track in tracks {
+        let clips = track
+            .get_mut("clips")
+            .and_then(Value::as_array_mut)
+            .ok_or("a track has no list of clips")?;
+        for clip in clips {
+            let transform = clip
+                .get_mut("transform")
+                .and_then(Value::as_object_mut)
+                .ok_or("a clip has no transform")?;
+            transform.insert("is_flipped_horizontally".to_string(), Value::Bool(false));
+            transform.insert("is_flipped_vertically".to_string(), Value::Bool(false));
         }
     }
     Ok(())
@@ -437,7 +468,9 @@ mod tests {
             .iter()
             .filter_map(|clip| match &clip.content {
                 ClipContent::Text(text_content) => Some(text_content),
-                ClipContent::Media(_) | ClipContent::Subtitle(_) => None,
+                ClipContent::Media(_) | ClipContent::Subtitle(_) | ClipContent::FrozenFrame(_) => {
+                    None
+                }
             })
             .collect();
         assert_eq!(texts.len(), 1);
@@ -544,7 +577,9 @@ mod tests {
             .all_clips()
             .filter_map(|(_, clip)| match &clip.content {
                 ClipContent::Text(text) => Some(&text.style),
-                ClipContent::Media(_) | ClipContent::Subtitle(_) => None,
+                ClipContent::Media(_) | ClipContent::FrozenFrame(_) | ClipContent::Subtitle(_) => {
+                    None
+                }
             })
             .collect();
         assert!(!styles.is_empty());
@@ -595,14 +630,34 @@ mod tests {
     }
 
     /// A version 8 file (phase 8k), kept from the editing scenario's snapshot
-    /// before playing backwards and speed curves changed the format.
+    /// before mirrored pictures and freeze frames changed the format.
     const VERSION_8_FILE: &str = include_str!("../tests/fixtures/vertical_interview_format_8.kadr");
 
     #[test]
-    fn version_8_files_are_upgraded_playing_forwards_at_one_speed() {
+    fn version_8_files_are_upgraded_without_flips() {
+        assert!(!VERSION_8_FILE.contains("is_flipped"));
+        let project = load_project_from_json(VERSION_8_FILE).unwrap();
+        assert!(
+            project
+                .timeline()
+                .all_clips()
+                .all(|(_, clip)| !clip.transform.is_flipped())
+        );
+        let saved_again = save_project_to_json(&project).unwrap();
+        assert!(saved_again.contains(&format!("\"format_version\": {CURRENT_FORMAT_VERSION}")));
+        assert!(saved_again.contains("\"is_flipped_horizontally\": false"));
+        assert_eq!(load_project_from_json(&saved_again).unwrap(), project);
+    }
+
+    /// A version 9 file (phase 8m), kept from the editing scenario's snapshot
+    /// before playing backwards and speed curves changed the format.
+    const VERSION_9_FILE: &str = include_str!("../tests/fixtures/vertical_interview_format_9.kadr");
+
+    #[test]
+    fn version_9_files_are_upgraded_playing_forwards_at_one_speed() {
         use crate::clip::{ClipContent, PlaybackDirection};
 
-        let project = load_project_from_json(VERSION_8_FILE).unwrap();
+        let project = load_project_from_json(VERSION_9_FILE).unwrap();
         let media_segments: Vec<_> = project
             .timeline()
             .all_clips()

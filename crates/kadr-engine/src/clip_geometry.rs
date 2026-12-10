@@ -18,6 +18,9 @@
 //! A stabilised clip's picture moves inside its layer: the mapping includes the
 //! correction of the frame shown, so boxes follow the steadied picture, and the
 //! source time is the one the frame is decoded at (its camera path sample's).
+//!
+//! A freeze frame shows one moment of its video wherever its track draws it,
+//! handles included (decision record 0097).
 
 use kadr_core::clip::{Clip, ClipContent, MediaSegment};
 use kadr_core::error::EditError;
@@ -59,11 +62,13 @@ pub fn clip_source_placement(
     timeline_time: Timestamp,
 ) -> Result<Option<ClipSourcePlacement>, EditError> {
     let (_, clip) = project.require_clip(clip_id)?;
-    let ClipContent::Media(segment) = &clip.content else {
-        return Ok(None);
+    let media_asset_id = match &clip.content {
+        ClipContent::Media(segment) => segment.media_asset_id,
+        ClipContent::FrozenFrame(frozen_frame) => frozen_frame.media_asset_id,
+        ClipContent::Text(_) | ClipContent::Subtitle(_) => return Ok(None),
     };
     let Some(picture_size) = project
-        .media_asset(segment.media_asset_id)
+        .media_asset(media_asset_id)
         .and_then(|asset| asset.description.picture_size)
     else {
         return Ok(None);
@@ -105,6 +110,19 @@ pub fn clip_source_placement(
         }))
 }
 
+/// Clip `clip_id` of `project` if it is a freeze frame: its track, and the
+/// moment of its video it holds.
+fn frozen_frame_on_track(
+    project: &Project,
+    clip_id: ClipId,
+) -> Result<Option<(&Track, &Clip, Timestamp)>, EditError> {
+    let (track, clip) = project.require_clip(clip_id)?;
+    Ok(match &clip.content {
+        ClipContent::FrozenFrame(frozen_frame) => Some((track, clip, frozen_frame.source_time)),
+        ClipContent::Media(_) | ClipContent::Text(_) | ClipContent::Subtitle(_) => None,
+    })
+}
+
 /// A clip showing a media file, on its track.
 struct MediaClipOnTrack<'project> {
     track: &'project Track,
@@ -117,7 +135,8 @@ struct MediaClipOnTrack<'project> {
 }
 
 impl<'project> MediaClipOnTrack<'project> {
-    /// Clip `clip_id` of `project`; `None` for a title or a subtitle.
+    /// Clip `clip_id` of `project`; `None` for a title, a subtitle or a
+    /// freeze frame.
     fn find(project: &'project Project, clip_id: ClipId) -> Result<Option<Self>, EditError> {
         let (track, clip) = project.require_clip(clip_id)?;
         let ClipContent::Media(segment) = &clip.content else {
@@ -237,6 +256,12 @@ pub fn clip_source_time_shown_at(
     clip_id: ClipId,
     timeline_time: Timestamp,
 ) -> Result<Option<Timestamp>, EditError> {
+    if let Some((track, clip, held_time)) = frozen_frame_on_track(project, clip_id)? {
+        let (shown_from, shown_until) = timeline_range_showing(track, clip);
+        return Ok(
+            (shown_from <= timeline_time && timeline_time < shown_until).then_some(held_time)
+        );
+    }
     let Some(shown) = MediaClipOnTrack::find(project, clip_id)? else {
         return Ok(None);
     };
@@ -277,6 +302,10 @@ pub fn timeline_range_showing_source(
     source_start: Timestamp,
     source_end: Timestamp,
 ) -> Result<Option<(Timestamp, Timestamp)>, EditError> {
+    if let Some((track, clip, held_time)) = frozen_frame_on_track(project, clip_id)? {
+        return Ok((source_start <= held_time && held_time < source_end)
+            .then(|| timeline_range_showing(track, clip)));
+    }
     let Some(shown) = MediaClipOnTrack::find(project, clip_id)? else {
         return Ok(None);
     };
@@ -320,7 +349,7 @@ pub fn timeline_range_showing_source(
 /// excluded): its own part, widened by the handles the transitions of the
 /// clips touching it show past its cuts, kept inside the file. What an
 /// analysis of the clip's picture must cover. `None` for a title or a
-/// subtitle.
+/// subtitle; for a freeze frame, the one tick of the moment it holds.
 ///
 /// # Errors
 ///
@@ -329,6 +358,9 @@ pub fn clip_source_range_shown(
     project: &Project,
     clip_id: ClipId,
 ) -> Result<Option<(Timestamp, Timestamp)>, EditError> {
+    if let Some((_, _, held_time)) = frozen_frame_on_track(project, clip_id)? {
+        return Ok(Some((held_time, held_time + TimeSpan::from_ticks(1))));
+    }
     Ok(MediaClipOnTrack::find(project, clip_id)?.map(|shown| shown.source_range_shown()))
 }
 

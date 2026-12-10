@@ -60,8 +60,9 @@
       const sourceSeconds =
         sourceTicksAt({ sourceStartTicks, speed, sourceTimeMap }, (x / pixelsPerSecond) * TICKS_PER_SECOND) / TICKS_PER_SECOND;
       const roundedSeconds = Math.round(sourceSeconds / step) * step;
+      // A picture shows its only frame, a freeze frame the moment it holds.
       const sourceTimeTicks = isStill
-        ? 0
+        ? sourceStartTicks
         : Math.min(Math.max(0, Math.round(roundedSeconds * TICKS_PER_SECOND)), Math.max(0, sourceEndTicks - 1));
       result.push({ x, sourceTimeTicks });
     }

@@ -246,6 +246,8 @@ pub enum ClipKindView {
     Audio,
     /// A still picture.
     Image,
+    /// One picture of a video, held (decision record 0097).
+    FreezeFrame,
     /// A title.
     Text,
     /// A subtitle cue.
@@ -539,6 +541,11 @@ pub struct ClipView {
     pub rotation: PropertyView,
     /// Cropped edges.
     pub crop: CropView,
+    /// Mirrored left to right (the crop and blurs stay on the same part of the
+    /// picture, decision record 0098).
+    pub is_flipped_horizontally: bool,
+    /// Mirrored top to bottom.
+    pub is_flipped_vertically: bool,
     /// Words and style, for titles.
     pub text: Option<TextView>,
     /// Words of a subtitle cue (line breaks, `<i>`, `<b>`); its look is its
@@ -771,7 +778,7 @@ fn property_view_of(value: &AnimatedValue) -> PropertyView {
 fn clip_view_of(project: &Project, track: &Track, clip: &Clip, cut_index: &CutIndex) -> ClipView {
     let cue_text = match &clip.content {
         ClipContent::Subtitle(cue) => Some(cue.text.clone()),
-        ClipContent::Media(_) | ClipContent::Text(_) => None,
+        ClipContent::Media(_) | ClipContent::FrozenFrame(_) | ClipContent::Text(_) => None,
     };
     let (kind, name, media_fields, text) = match &clip.content {
         ClipContent::Media(segment) => {
@@ -805,6 +812,31 @@ fn clip_view_of(project: &Project, track: &Track, clip: &Clip, cut_index: &CutIn
                 has_sound: description.is_some_and(|description| description.has_audio()),
             };
             (kind, name, media_fields, None)
+        }
+        ClipContent::FrozenFrame(frozen_frame) => {
+            let description = project
+                .media_asset(frozen_frame.media_asset_id)
+                .map(|media_asset| &media_asset.description);
+            let name = description
+                .map(|description| description.display_name.clone())
+                .unwrap_or_default();
+            // The source range is the one tick it holds: thumbnails show it.
+            let media_fields = MediaFields {
+                media_id: Some(frozen_frame.media_asset_id),
+                source_start_ticks: Some(frozen_frame.source_time.ticks()),
+                source_end_ticks: Some(frozen_frame.source_time.ticks() + 1),
+                source_duration_ticks: description
+                    .and_then(|description| description.duration)
+                    .map(|duration| duration.ticks()),
+                speed: 1.0,
+                // One picture held: drawn as a still, it plays no way at all.
+                direction: DirectionChoice::Forward,
+                speed_curve: None,
+                source_time_map: None,
+                has_picture: true,
+                has_sound: false,
+            };
+            (ClipKindView::FreezeFrame, name, media_fields, None)
         }
         ClipContent::Text(text_content) => {
             let first_line = text_content.text.lines().next().unwrap_or_default();
@@ -861,6 +893,8 @@ fn clip_view_of(project: &Project, track: &Track, clip: &Clip, cut_index: &CutIn
             right: transform.crop.right_fraction,
             bottom: transform.crop.bottom_fraction,
         },
+        is_flipped_horizontally: transform.is_flipped_horizontally,
+        is_flipped_vertically: transform.is_flipped_vertically,
         text,
         cue_text,
         color_adjustment: first_color_adjustment_of(clip),
@@ -871,7 +905,7 @@ fn clip_view_of(project: &Project, track: &Track, clip: &Clip, cut_index: &CutIn
         transitions: cut_index.transitions_of(project, track, clip),
         text_animations: match &clip.content {
             ClipContent::Text(text_content) => Some(TextAnimationsView::of(text_content)),
-            ClipContent::Media(_) | ClipContent::Subtitle(_) => None,
+            ClipContent::Media(_) | ClipContent::FrozenFrame(_) | ClipContent::Subtitle(_) => None,
         },
     }
 }
@@ -968,11 +1002,11 @@ fn unsure_ranges_on_timeline(
     ranges: &[UnsureRange],
     never_analysed: &[UnsureRange],
 ) -> Vec<UnsureRangeView> {
-    let ClipContent::Media(segment) = &clip.content else {
+    let Some(media_asset_id) = clip.media_asset_id() else {
         return Vec::new();
     };
     let one_source_frame = project
-        .media_asset(segment.media_asset_id)
+        .media_asset(media_asset_id)
         .and_then(|asset| asset.description.frame_rate)
         .and_then(|frame_rate| frame_rate.timestamp_of_frame(1).span_since(Timestamp::ZERO))
         .unwrap_or(TimeSpan::ZERO);

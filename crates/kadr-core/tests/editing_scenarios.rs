@@ -11,11 +11,13 @@
 use std::path::PathBuf;
 
 use kadr_core::animation::{BezierCurve, BezierHandle, Interpolation, Keyframe};
-use kadr_core::clip::{AnimatableProperty, ClipContent, PlaybackDirection, PlaybackSpeed};
+use kadr_core::clip::{
+    AnimatableProperty, ClipContent, FrozenFrame, PlaybackDirection, PlaybackSpeed,
+};
 use kadr_core::color::Color;
 use kadr_core::commands::{
     AddClip, AddEffect, AddTrack, ClipEdge, CreatedObjectsExt, EditCommand, ImportMedia, MoveClip,
-    RemoveClip, ReplaceEffect, SetClipDirection, SetClipPropertyValue, SetClipSpeed,
+    RemoveClip, ReplaceEffect, SetClipDirection, SetClipFlip, SetClipPropertyValue, SetClipSpeed,
     SetClipSpeedRamp, SetClipText, SetClipTransition, SetKeyframe, SetSoundFades, SetTextAnimation,
     SplitClip, TrackPosition, TrimClip,
 };
@@ -82,16 +84,17 @@ fn background_music() -> MediaAssetDescription {
 /// two cuts of an interview, a speed-up, a blurred face, a fading title and music,
 /// then (with phase 8) transitions, a text animation, a colour LUT, a title
 /// sliding in on eased keyframes, subtitles, a stabilisation, a styled title,
-/// sound fades on the music, a clip played backwards and a speed curve.
+/// sound fades on the music, a mirrored freeze frame, a clip played backwards
+/// and a speed curve.
 fn edit_a_vertical_interview(session: &mut EditSession) {
     edit_a_vertical_interview_before_phase_8q(session);
-    // The steadied first cut plays backwards, its sound too; the second one
-    // starts fast and settles to normal speed (it gets shorter).
     let interview_clip_ids: Vec<ClipId> = session.project().timeline().tracks()[0]
         .clips()
         .iter()
         .map(|clip| clip.id)
         .collect();
+    // The steadied first cut plays backwards, its sound too; the second one
+    // starts fast and settles to normal speed (it gets shorter).
     session
         .execute(SetClipDirection::new(
             interview_clip_ids[0],
@@ -106,9 +109,44 @@ fn edit_a_vertical_interview(session: &mut EditSession) {
         .unwrap();
 }
 
-/// The same edit as it was possible before phase 8q (format 8): with sound
-/// fades on the music.
+/// The same edit as it was possible before phase 8q (format 9): with sound
+/// fades on the music and a mirrored freeze frame.
 fn edit_a_vertical_interview_before_phase_8q(session: &mut EditSession) {
+    edit_a_vertical_interview_before_phase_8m(session);
+    // A small mirrored still of the interview above everything, from 1 s to
+    // 3 s: a freeze frame of its fifth second on a track of its own.
+    let interview_id = session.project().timeline().tracks()[0].clips()[0]
+        .media_asset_id()
+        .unwrap();
+    let still_track_id = add_track(session, TrackKind::Video);
+    let still_id = session
+        .execute(AddClip::new(
+            still_track_id,
+            ClipContent::FrozenFrame(FrozenFrame {
+                media_asset_id: interview_id,
+                source_time: seconds(5),
+                duration: TimeSpan::from_whole_seconds(2),
+            }),
+            seconds(1),
+        ))
+        .unwrap()
+        .first_clip_id()
+        .unwrap();
+    session
+        .execute(SetClipPropertyValue::new(
+            still_id,
+            AnimatableProperty::Scale,
+            0.4,
+        ))
+        .unwrap();
+    session
+        .execute(SetClipFlip::new(still_id).horizontally(true))
+        .unwrap();
+}
+
+/// The same edit as it was possible before phase 8m (format 8): with sound
+/// fades on the music.
+fn edit_a_vertical_interview_before_phase_8m(session: &mut EditSession) {
     edit_a_vertical_interview_before_phase_8k(session);
     // The music rises over its first second and fades out over its last two.
     let music_clip_id = session.project().timeline().tracks()[2].clips()[0].id;
@@ -135,7 +173,7 @@ fn edit_a_vertical_interview_before_phase_8k(session: &mut EditSession) {
         .all_clips()
         .find_map(|(_, clip)| match &clip.content {
             ClipContent::Text(text) => Some((clip.id, text.text.clone(), text.style.clone())),
-            ClipContent::Media(_) | ClipContent::Subtitle(_) => None,
+            ClipContent::Media(_) | ClipContent::FrozenFrame(_) | ClipContent::Subtitle(_) => None,
         })
         .unwrap();
     let styled = TextStyleChanges {
@@ -563,9 +601,9 @@ fn a_full_edit_can_be_undone_and_redone_step_by_step() {
     // 3 effect changes, 1 grouped title (with its 2 keyframes), 1 music clip, 1 volume,
     // 3 transitions, 1 text animation, 1 colour LUT, 1 grouped slide-in (4 keyframes),
     // 1 subtitle track, its 2 cues (one step) and its style, 1 stabilisation,
-    // 1 title style, 1 subtitle style, 1 pair of sound fades, 1 reversal and 1
-    // speed curve.
-    assert_eq!(undone_step_count, 32);
+    // 1 pair of sound fades, 1 title style and 1 subtitle style, 1 track, a
+    // freeze frame on it, its scale and its flip, 1 reversal and 1 speed curve.
+    assert_eq!(undone_step_count, 36);
 
     while session.can_redo() {
         session.redo().unwrap();
@@ -658,6 +696,21 @@ fn a_format_3_file_is_upgraded_to_the_same_project() {
 }
 
 #[test]
+fn a_format_8_file_is_upgraded_to_the_same_project() {
+    let mut session =
+        EditSession::new(Project::new(ProjectSettings::vertical_1080x1920())).unwrap();
+    edit_a_vertical_interview_before_phase_8m(&mut session);
+
+    // The snapshot of this edit saved before phase 8m changed the format.
+    let format_8_file = include_str!("fixtures/vertical_interview_format_8.kadr");
+    assert!(format_8_file.contains("\"format_version\": 8"));
+    assert_eq!(
+        &load_project_from_json(format_8_file).unwrap(),
+        session.project()
+    );
+}
+
+#[test]
 fn a_format_6_file_is_upgraded_to_the_same_project() {
     let mut session =
         EditSession::new(Project::new(ProjectSettings::vertical_1080x1920())).unwrap();
@@ -673,16 +726,16 @@ fn a_format_6_file_is_upgraded_to_the_same_project() {
 }
 
 #[test]
-fn a_format_8_file_is_upgraded_to_the_same_project() {
+fn a_format_9_file_is_upgraded_to_the_same_project() {
     let mut session =
         EditSession::new(Project::new(ProjectSettings::vertical_1080x1920())).unwrap();
     edit_a_vertical_interview_before_phase_8q(&mut session);
 
     // The snapshot of this edit saved before phase 8q changed the format.
-    let format_8_file = include_str!("fixtures/vertical_interview_format_8.kadr");
-    assert!(format_8_file.contains("\"format_version\": 8"));
+    let format_9_file = include_str!("fixtures/vertical_interview_format_9.kadr");
+    assert!(format_9_file.contains("\"format_version\": 9"));
     assert_eq!(
-        &load_project_from_json(format_8_file).unwrap(),
+        &load_project_from_json(format_9_file).unwrap(),
         session.project()
     );
 }

@@ -125,7 +125,8 @@ export function trimLimits(
     Number.POSITIVE_INFINITY,
     ...track.clips.filter((other) => other.id !== clip.id && other.startTicks >= clipEnd).map((other) => other.startTicks),
   );
-  const isStill = clip.kind === "image" || clip.kind === "text" || clip.kind === "subtitle";
+  // A freeze frame holds one moment of its file, for as long as wanted.
+  const isStill = clip.kind === "image" || clip.kind === "freezeFrame" || clip.kind === "text" || clip.kind === "subtitle";
   // A clip played backwards shows the end of its range first: its left edge
   // takes the file after the range, its right edge the file before it.
   const isReversed = clip.direction !== "forward";

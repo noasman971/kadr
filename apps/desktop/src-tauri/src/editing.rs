@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 
 mod arrangement;
 mod blur_settings;
+mod clip_operations;
 mod clip_settings;
 mod keyframes;
 mod project_settings;
@@ -138,10 +139,48 @@ pub enum EditRequest {
         /// Where to cut.
         time_ticks: u64,
     },
-    /// Deletes clips; the gaps they leave stay.
+    /// Deletes clips. The gaps they leave stay, unless `close_gaps` (Shift+Delete):
+    /// the later clips of their tracks then move earlier, and subtitle cues lose
+    /// the same moments.
     RemoveClips {
         /// The clips to delete.
         clip_ids: Vec<ClipId>,
+        /// Whether to close the gaps.
+        #[serde(default)]
+        close_gaps: bool,
+    },
+    /// Copies clips with everything they have, each on its track right after
+    /// itself or at the first free place after it (Ctrl+D).
+    DuplicateClips {
+        /// The clips to copy.
+        clip_ids: Vec<ClipId>,
+    },
+    /// Makes a clip show another media in its place, keeping its settings.
+    ReplaceClipMedia {
+        /// The clip.
+        clip_id: ClipId,
+        /// The media it shows instead.
+        media_id: MediaAssetId,
+    },
+    /// Holds the picture a video clip shows at `time_ticks` for `duration_ticks`,
+    /// pushing the rest of its track later.
+    FreezeFrame {
+        /// The video clip.
+        clip_id: ClipId,
+        /// The moment held, inside the clip or at its end (its last picture).
+        time_ticks: u64,
+        /// How long it is held.
+        duration_ticks: u64,
+    },
+    /// Mirrors a clip's picture: the sides given change, the other keeps the
+    /// value it has in the project when the request is applied.
+    SetClipFlip {
+        /// The clip.
+        clip_id: ClipId,
+        /// Left to right.
+        horizontally: Option<bool>,
+        /// Top to bottom.
+        vertically: Option<bool>,
     },
     /// Turns a track's sound off or on.
     SetTrackMuted {
@@ -558,6 +597,14 @@ pub enum EditNotice {
         /// What was changed to read it (in English, from the engine).
         warnings: Vec<String>,
     },
+    /// A clip shows another media: what it lost, so the user can redo it.
+    MediaReplaced {
+        /// Effects removed: tracked blurs and stabilisations, measured on the
+        /// old pictures.
+        removed_effect_count: usize,
+        /// The new media ended sooner: the clip got shorter.
+        was_shortened: bool,
+    },
     /// Subtitles were made from the speech.
     SubtitlesTranscribed {
         /// How many cues were added (none when no speech was found).
@@ -639,7 +686,31 @@ pub fn apply_edit_request(
             clip_ids,
             time_ticks,
         } => arrangement::split_clips(session, clip_ids, Timestamp::from_ticks(*time_ticks)),
-        EditRequest::RemoveClips { clip_ids } => arrangement::remove_clips(session, clip_ids),
+        EditRequest::RemoveClips {
+            clip_ids,
+            close_gaps,
+        } => clip_operations::remove_clips(session, clip_ids, *close_gaps),
+        EditRequest::DuplicateClips { clip_ids } => {
+            clip_operations::duplicate_clips(session, clip_ids)
+        }
+        EditRequest::ReplaceClipMedia { clip_id, media_id } => {
+            clip_operations::replace_clip_media(session, *clip_id, *media_id)
+        }
+        EditRequest::FreezeFrame {
+            clip_id,
+            time_ticks,
+            duration_ticks,
+        } => clip_operations::freeze_frame(
+            session,
+            *clip_id,
+            Timestamp::from_ticks(*time_ticks),
+            TimeSpan::from_ticks(*duration_ticks),
+        ),
+        EditRequest::SetClipFlip {
+            clip_id,
+            horizontally,
+            vertically,
+        } => clip_operations::set_clip_flip(session, *clip_id, *horizontally, *vertically),
         EditRequest::SetTrackMuted { track_id, is_muted } => {
             arrangement::set_track_muted(session, *track_id, *is_muted)
         }
@@ -1517,6 +1588,211 @@ mod tests {
     }
 
     #[test]
+    fn a_duplicate_goes_after_its_original_or_at_the_first_free_place() {
+        let (mut session, clip_ids) = arranged_session();
+        let outcome = apply(
+            &mut session,
+            request_from(serde_json::json!({
+                "type": "duplicateClips",
+                "clipIds": [clip_ids[1].raw(), clip_ids[0].raw()],
+            })),
+        )
+        .unwrap();
+        assert_eq!(session.next_undo_label(), Some("duplicateClips"));
+        // The first clip (0–3 s) is followed by the second one: its copy goes
+        // after it (7–10 s), and the second one's copy after that (10–14 s).
+        let ranges: Vec<_> = outcome
+            .created_clip_ids
+            .iter()
+            .map(|clip_id| clip_start_and_end(&session, *clip_id))
+            .collect();
+        assert_eq!(
+            ranges,
+            vec![
+                (
+                    Timestamp::from_whole_seconds(7),
+                    Timestamp::from_whole_seconds(10)
+                ),
+                (
+                    Timestamp::from_whole_seconds(10),
+                    Timestamp::from_whole_seconds(14)
+                ),
+            ]
+        );
+        session.undo().unwrap();
+        assert_eq!(session.project().timeline().clip_ids().len(), 3);
+    }
+
+    #[test]
+    fn a_freeze_frame_holds_a_picture_and_pushes_the_rest_of_the_track() {
+        let (mut session, clip_ids) = arranged_session();
+        let outcome = apply(
+            &mut session,
+            request_from(serde_json::json!({
+                "type": "freezeFrame",
+                "clipId": clip_ids[0].raw(),
+                "timeTicks": seconds(1),
+                "durationTicks": seconds(2),
+            })),
+        )
+        .unwrap();
+        assert_eq!(session.next_undo_label(), Some("freezeFrame"));
+        let [still_id] = outcome.created_clip_ids.as_slice() else {
+            panic!("the freeze frame is selected: {outcome:?}");
+        };
+        assert_eq!(
+            clip_start_and_end(&session, *still_id),
+            (
+                Timestamp::from_whole_seconds(1),
+                Timestamp::from_whole_seconds(3)
+            )
+        );
+        // The second video moved 2 s later; the sound on its own track did not.
+        assert_eq!(
+            clip_start_and_end(&session, clip_ids[1]).0,
+            Timestamp::from_whole_seconds(5)
+        );
+        assert_eq!(clip_start_and_end(&session, clip_ids[2]).0, Timestamp::ZERO);
+        let view = crate::project_view::build_project_view(
+            session.project(),
+            &crate::project_view::ViewContext {
+                opening_identity: 1,
+                revision: 1,
+                file_path: std::path::Path::new("C:/projects/frozen.kadr"),
+                save_failure: None,
+                adopts_first_video_format: false,
+                undo_label: None,
+                redo_label: None,
+            },
+        );
+        let still = view
+            .tracks
+            .iter()
+            .flat_map(|track| &track.clips)
+            .find(|clip| clip.id == *still_id)
+            .unwrap();
+        assert_eq!(still.kind, crate::project_view::ClipKindView::FreezeFrame);
+        assert!(!still.has_sound);
+    }
+
+    #[test]
+    fn replacing_a_clip_media_says_what_it_lost() {
+        let (mut session, clip_ids) = arranged_session();
+        let first_video = session.project().media_assets()[0].id;
+        // The 4 s clip of b.mp4 shows the 3 s a.mp4 instead: it gets shorter.
+        let outcome = apply(
+            &mut session,
+            request_from(serde_json::json!({
+                "type": "replaceClipMedia",
+                "clipId": clip_ids[1].raw(),
+                "mediaId": first_video.raw(),
+            })),
+        )
+        .unwrap();
+        assert_eq!(session.next_undo_label(), Some("replaceClipMedia"));
+        assert_eq!(
+            outcome.notices,
+            vec![EditNotice::MediaReplaced {
+                removed_effect_count: 0,
+                was_shortened: true,
+            }]
+        );
+        assert_eq!(
+            clip_start_and_end(&session, clip_ids[1]),
+            (
+                Timestamp::from_whole_seconds(3),
+                Timestamp::from_whole_seconds(6)
+            )
+        );
+        // A video track takes no sound file.
+        let music = session.project().media_assets()[2].id;
+        assert!(
+            apply(
+                &mut session,
+                EditRequest::ReplaceClipMedia {
+                    clip_id: clip_ids[0],
+                    media_id: music,
+                },
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn a_flip_changes_only_the_side_given_and_reset_undoes_it() {
+        let (mut session, clip_ids) = arranged_session();
+        let flipped = |session: &EditSession| {
+            let (_, clip) = session.project().timeline().find_clip(clip_ids[0]).unwrap();
+            (
+                clip.transform.is_flipped_horizontally,
+                clip.transform.is_flipped_vertically,
+            )
+        };
+        apply(
+            &mut session,
+            request_from(serde_json::json!({
+                "type": "setClipFlip",
+                "clipId": clip_ids[0].raw(),
+                "horizontally": true,
+            })),
+        )
+        .unwrap();
+        apply(
+            &mut session,
+            request_from(serde_json::json!({
+                "type": "setClipFlip",
+                "clipId": clip_ids[0].raw(),
+                "vertically": true,
+            })),
+        )
+        .unwrap();
+        assert_eq!(flipped(&session), (true, true));
+        assert_eq!(session.next_undo_label(), Some("flipClip"));
+        apply(
+            &mut session,
+            EditRequest::ResetClipPicture {
+                clip_id: clip_ids[0],
+            },
+        )
+        .unwrap();
+        assert_eq!(flipped(&session), (false, false));
+    }
+
+    #[test]
+    fn shift_delete_closes_the_gap_in_one_step() {
+        let (mut session, clip_ids) = arranged_session();
+        apply(
+            &mut session,
+            request_from(serde_json::json!({
+                "type": "removeClips",
+                "clipIds": [clip_ids[0].raw()],
+                "closeGaps": true,
+            })),
+        )
+        .unwrap();
+        assert_eq!(session.next_undo_label(), Some("removeClipsAndCloseGaps"));
+        assert_eq!(
+            clip_start_and_end(&session, clip_ids[1]),
+            (Timestamp::ZERO, Timestamp::from_whole_seconds(4))
+        );
+        // Without closeGaps, the gap stays.
+        session.undo().unwrap();
+        apply(
+            &mut session,
+            request_from(serde_json::json!({
+                "type": "removeClips",
+                "clipIds": [clip_ids[0].raw()],
+            })),
+        )
+        .unwrap();
+        assert_eq!(session.next_undo_label(), Some("removeClips"));
+        assert_eq!(
+            clip_start_and_end(&session, clip_ids[1]).0,
+            Timestamp::from_whole_seconds(3)
+        );
+    }
+
+    #[test]
     fn removing_silences_closes_the_clip_up_in_one_step_and_keeps_its_id() {
         let (mut session, clip_ids) = arranged_session();
         let request: EditRequest = serde_json::from_value(serde_json::json!({
@@ -1613,6 +1889,7 @@ mod tests {
             &mut session,
             EditRequest::RemoveClips {
                 clip_ids: vec![clip_ids[0], clip_ids[2]],
+                close_gaps: false,
             },
         )
         .unwrap();
@@ -2256,7 +2533,9 @@ mod tests {
     fn text_of(session: &EditSession, clip_id: ClipId) -> kadr_core::clip::TextContent {
         match clip_of(session, clip_id).content {
             ClipContent::Text(text) => text,
-            ClipContent::Media(_) | ClipContent::Subtitle(_) => panic!("a title is a text clip"),
+            ClipContent::Media(_) | ClipContent::FrozenFrame(_) | ClipContent::Subtitle(_) => {
+                panic!("a title is a text clip")
+            }
         }
     }
 

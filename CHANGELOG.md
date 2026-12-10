@@ -481,6 +481,39 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   checked first by `check_file_export`; `kadr-media`: `VideoCodec`,
   `VideoQuality`, `SoundExportSink`, `ExportCapabilities`.
 
+### Added (phase 8m: clip operations)
+
+- **Duplicate a clip** with everything it has: settings, keyframes, colour, LUT,
+  speed, volume, effects with their analyses (tracked blurs, stabilisation), with new
+  ids, transitions, a title's words and style. The copy goes on the same track, right
+  after the original or at the first free place after it; nothing moves (decision
+  record 0095). App: Ctrl+D and the clip's menu, on the whole selection. Claude:
+  `duplicate_clip`, whose answer says which placement rule applied.
+- **Replace a clip's media**: the clip keeps its place, settings and transitions and
+  shows another file from its beginning. A shorter file makes the clip shorter;
+  tracked blurs and stabilisations, measured on the old pictures, are removed and
+  reported (decision record 0096). App: the clip's menu, or a library file dropped
+  on a clip with Ctrl held. Claude: `replace_clip_media`.
+- **Freeze frame**: a new clip content, `FrozenFrame`, holds one moment of a video.
+  Freezing cuts the clip at the playhead, inserts the still and moves the rest of
+  the clip, the later clips of its track and the subtitles later; at the clip's end
+  it holds the last picture (decision record 0097). The still keeps the clip's look
+  at that moment, blurs included. Preview, export (GPU and CPU) and Android draw it
+  through the same decoding path. App: the clip's menu (*Freeze frame…*) and an
+  inspector section. Claude: `freeze_frame`.
+- **Mirror** a clip left to right and top to bottom, in its transform: the cropped
+  picture is mirrored around its centre before scale and rotation, the same on the
+  GPU and the CPU; crops and blur boxes stay on the same part of the picture
+  (decision record 0098). App: the inspector's *Mirror* toggles (*Reset* turns them
+  off) and the clip's menu. Claude: `set_transform`'s `flip_horizontally` and
+  `flip_vertically`.
+- **Delete and close the gap** in the app: Shift+Delete and the clip's menu remove
+  the selection and move the later clips of their tracks earlier, subtitle cues
+  losing the same moments, as one undo step (`RemoveClipsAndCloseGaps`, decision
+  record 0099). Claude's `remove_clip` with `close_gap` uses the same command.
+- The clip's menu (right click on a timeline clip), with keyboard navigation.
+- File format 9: older projects open unchanged (every clip unmirrored).
+
 ### Added (phase 8q: playing clips backwards and speed curves)
 
 - **Speed curves** (decision record 0115): a video or sound clip's speed can change
@@ -501,9 +534,11 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
 - Sound along a curve keeps its pitch on both platforms: the Rust WSOLA of
   `kadr-media` (formerly Android's only) follows any mapping
   (`stretch_stereo_along`).
-- Sound stretched by the WSOLA (speed curves, and constant speeds on Android) no
-  longer fades in over its first 20 ms: the first piece starts at full level.
-- File format 9: older projects open unchanged (every clip forwards, no curve).
+- Sound stretched by the WSOLA (speed curves, and constant speeds on Android)
+  plays where the speed puts it: each piece is centred on its moment, where it used
+  to come up to 20 ms late at 2× to 3×. It no longer fades in over its first 20 ms
+  either: the first piece starts at full level.
+- File format 10: older projects open unchanged (every clip forwards, no curve).
 - Desktop app: the inspector's *Speed* section gets *Curve* (the ready-made curves,
   and points set one by one) and the direction (*Forwards*, *Backwards*,
   *Backwards, muted*); the timeline shows a rewind badge and a curve's speed range,
