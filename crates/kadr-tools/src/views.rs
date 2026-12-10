@@ -394,12 +394,19 @@ pub(crate) struct ClipView {
     pub(crate) effect_details: Vec<EffectView>,
 }
 
+/// `value` as the shortest decimal that reads back as it (0.6, not the
+/// 0.6000000238418579 a plain widening to `f64` shows), for settings stored
+/// as `f32` and answered through `serde_json::json!`.
+fn shortest_decimal(value: f32) -> f64 {
+    value.to_string().parse().unwrap_or(f64::from(value))
+}
+
 /// A clip's background fill, as Claude reads and gives it.
 pub(crate) fn background_fill_view(fill: BackgroundFill) -> serde_json::Value {
     match fill {
         BackgroundFill::BlurredCopy { blur_strength } => serde_json::json!({
             "kind": "blurred_copy",
-            "blur_strength": blur_strength,
+            "blur_strength": shortest_decimal(blur_strength),
         }),
         BackgroundFill::Color { color } => serde_json::json!({
             "kind": "color",
@@ -786,41 +793,41 @@ impl EffectView {
             EffectKind::ColorAdjustment(adjustment) => (
                 "color_adjustment",
                 serde_json::json!({
-                    "exposure_in_stops": adjustment.exposure_in_stops,
-                    "contrast": adjustment.contrast_multiplier,
-                    "highlights": adjustment.highlights_shift,
-                    "shadows": adjustment.shadows_shift,
-                    "saturation": adjustment.saturation_multiplier,
-                    "hue_in_degrees": adjustment.hue_shift_in_degrees,
-                    "temperature": adjustment.temperature_shift,
-                    "tint": adjustment.tint_shift,
+                    "exposure_in_stops": shortest_decimal(adjustment.exposure_in_stops),
+                    "contrast": shortest_decimal(adjustment.contrast_multiplier),
+                    "highlights": shortest_decimal(adjustment.highlights_shift),
+                    "shadows": shortest_decimal(adjustment.shadows_shift),
+                    "saturation": shortest_decimal(adjustment.saturation_multiplier),
+                    "hue_in_degrees": shortest_decimal(adjustment.hue_shift_in_degrees),
+                    "temperature": shortest_decimal(adjustment.temperature_shift),
+                    "tint": shortest_decimal(adjustment.tint_shift),
                 }),
             ),
             EffectKind::ChromaKey(chroma_key) => (
                 "chroma_key",
                 serde_json::json!({
                     "key_color": chroma_key.key_color.to_hex(),
-                    "similarity": chroma_key.similarity,
-                    "softness": chroma_key.softness,
-                    "spill_suppression": chroma_key.spill_suppression,
+                    "similarity": shortest_decimal(chroma_key.similarity),
+                    "softness": shortest_decimal(chroma_key.softness),
+                    "spill_suppression": shortest_decimal(chroma_key.spill_suppression),
                 }),
             ),
             EffectKind::Sharpen(sharpen) => (
                 "sharpening",
-                serde_json::json!({ "amount": sharpen.amount }),
+                serde_json::json!({ "amount": shortest_decimal(sharpen.amount) }),
             ),
             EffectKind::Vignette(vignette) => (
                 "vignette",
                 serde_json::json!({
-                    "amount": vignette.amount,
-                    "softness": vignette.softness,
+                    "amount": shortest_decimal(vignette.amount),
+                    "softness": shortest_decimal(vignette.softness),
                 }),
             ),
             EffectKind::ColorLut(color_lut) => (
                 "color_lut",
                 serde_json::json!({
                     "lut_file_path": color_lut.file_path.display().to_string(),
-                    "strength": color_lut.strength_fraction,
+                    "strength": shortest_decimal(color_lut.strength_fraction),
                 }),
             ),
             EffectKind::TrackedBlur(tracked_blur) => {

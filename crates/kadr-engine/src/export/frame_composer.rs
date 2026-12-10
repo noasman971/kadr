@@ -46,7 +46,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use kadr_core::clip::{Clip, ClipContent, TextContent};
-use kadr_core::compositing::BlendMode;
+use kadr_core::compositing::{BackgroundFill, BlendMode};
 use kadr_core::effect::{ColorAdjustment, EffectKind};
 use kadr_core::ids::ClipId;
 use kadr_core::media_asset::{MediaAssetDescription, MediaKind, PictureSize};
@@ -644,9 +644,10 @@ fn enabled_picture_effects(clip: &Clip) -> PictureEffects {
 }
 
 /// The background fill drawn under `clip_layer`, the layer of
-/// `planned_layer`'s clip, if the clip has one and some of it shows: it gets
-/// the clip's colour adjustments and LUT (not its key, sharpening or
-/// vignette), and is not drawn where the clip is opaque.
+/// `planned_layer`'s clip, if the clip has one and some of it shows: a
+/// blurred copy gets the clip's colour adjustments and LUT (not its key,
+/// sharpening or vignette), so the bands match the graded clip; a colour is
+/// drawn as chosen. Neither is drawn where the clip is opaque.
 fn background_fill_under(
     planned_layer: &PlannedClipLayer<'_>,
     clip_layer: &PreparedLayer,
@@ -669,11 +670,19 @@ fn background_fill_under(
         BackgroundFillPicture::ClipPicture => Arc::clone(&clip_layer.picture),
         BackgroundFillPicture::Made(picture) => Arc::new(picture),
     };
+    let is_graded_like_the_clip = matches!(fill, BackgroundFill::BlurredCopy { .. });
     Some(PreparedLayer {
         picture,
         placement: fill_layer.placement,
-        color_adjustments: clip_layer.color_adjustments.clone(),
-        color_lut: clip_layer.color_lut.clone(),
+        color_adjustments: if is_graded_like_the_clip {
+            clip_layer.color_adjustments.clone()
+        } else {
+            Vec::new()
+        },
+        color_lut: clip_layer
+            .color_lut
+            .clone()
+            .filter(|_| is_graded_like_the_clip),
         picture_effects: PictureEffects::NONE,
         covered_by,
     })

@@ -17,10 +17,10 @@ at once (memory), each ending in its own pull request into `main`:
 
 | Work | State |
 |---|---|
-| 8k, sound basics | Done, in #46: merged once CI is green |
+| 8k, sound basics | Merged (#46) |
 | 8m, clip operations | In progress |
 | 8n, export formats | In progress |
-| 8o, picture | In progress: blend modes, background fill, chroma key, more colour settings |
+| 8o, picture | Done, in its pull request (branch `claude/suspicious-morse-314176`): merged once CI is green |
 | 8p–8q, the rest of phase 8, part 2 | Waiting for a free slot: see "Phase 8, part 2" |
 
 **Waiting for the owner:** the end test of phase 7 (then `v0.8.0`), the checks of
@@ -130,7 +130,7 @@ folder is deleted as soon as its pull request is merged, without asking the owne
 | 5. MCP server | Done, tagged `v0.6.0` | `main` (#9) | — (owner's Claude Desktop test still to do) |
 | 6. Desktop app | Done, tagged `v0.7.0` | `main` (#6, #10, #14, #15, #16; fix #18 after the tag) | — (owner's edit-and-export test still to do) |
 | 7. Blur and Claude in the app | 7a–7e merged (#17, #19, #20, #21, #24), blur inspector fix merged (#25); review fixes of phases 7 and 8 in #36 | `main`, `fix/phase-7-8-review` (#36) | The owner's end test, once #36 is merged |
-| 8. Features | 8a–8i merged (#11, #23, #27, #30, #28, #31, #29, #34, #38); review fixes of phases 7 and 8 merged (#36). Part 2 (CapCut-level features, started 2026-12-10): 8j (title animations, project format, export sizes, `set_track`) merged (#43), 8l (title styling) merged (#44), 8k (sound basics) in #46, 8m and 8n in progress, 8o–8q to come | `main`; one branch and pull request per part 2 sub-phase | Owner: check 8h and 8i. Part 2: see "Phase 8, part 2". The owner decides whether `v0.9.0` waits for part 2 |
+| 8. Features | 8a–8i merged (#11, #23, #27, #30, #28, #31, #29, #34, #38); review fixes of phases 7 and 8 merged (#36). Part 2 (CapCut-level features, started 2026-12-10): 8j (title animations, project format, export sizes, `set_track`) merged (#43), 8l (title styling) merged (#44), 8k (sound basics) merged (#46), 8o (picture) in its pull request, 8m and 8n in progress, 8p–8q to come | `main`; one branch and pull request per part 2 sub-phase | Owner: check 8h and 8i. Part 2: see "Phase 8, part 2". The owner decides whether `v0.9.0` waits for part 2 |
 | 9. Android | **In progress again** (resumed by the owner on 2026-12-04). 9a (refreshed after the phase 8 merge: speech left out of Android, decision 0043) and 9b (passes its device tests on the API 36 emulator) merged (#12); 9c, the Tauri trial, measured on the emulator and reviewed: playback and scrubbing not smooth there, Tauri's cost is the frame's bytes (decision 0044, proposed); 9d, the engine's tests (export, tracked blur, preview, rotation) pass on the API 36 emulator through MediaCodec (decision 0045) | `main` ([#12](https://github.com/noasman971/kadr/pull/12), [#39](https://github.com/noasman971/kadr/pull/39), [#42](https://github.com/noasman971/kadr/pull/42)) | The owner's phone: `scripts/run-android-trial.ps1 -Serial <phone> -Abi arm64-v8a`, then the owner decides decision 0044, and `scripts/run-android-tests.ps1 -Abi arm64-v8a`; 9b and 9d on Android 9 and 10 (docs/android.md, "What is left") |
 | 10. iOS | Needs a Mac | — | — |
 
@@ -361,6 +361,38 @@ in `v0.7.0`), quick inspector changes undoing each other (#18, after it).
   4. Press *Mute all sound* in the timeline's toolbar, then lower the preview's
      own volume; ask Claude: "fade out the music over 4 seconds and bring
      everything to -16 LUFS".
+- **8o, picture** (branch `claude/suspicious-morse-314176`, decision records 0105
+  to 0108, file format 9), in the app and for Claude, drawn the same by the GPU and
+  the CPU:
+  - **blend modes** per clip (multiply, screen, overlay, add, darken, lighten, soft
+    light, difference), with opacity, keyframes and transitions; the GPU draws a
+    blended layer in its own pass, reading a copy of the canvas (`set_blend_mode`);
+  - **background fill** behind a clip that does not cover the canvas: a blurred,
+    enlarged copy of the clip (made small on the CPU, graded like the clip) or a
+    colour (drawn as chosen); it fades and moves with the clip's transitions and is
+    not drawn inside an opaque clip, so a dissolve looks the same
+    (`set_background_fill`);
+  - **chroma key** by BT.709 chroma distance, with similarity, softness and spill
+    removal, the colour picked on the preview with an eyedropper or read on the
+    clip by Claude (`set_chroma_key` with `pick_color_at`);
+  - **colour**: tint, hue, highlights and shadows in the colour adjustment;
+    sharpening and a vignette as effects (`set_sharpening`, `set_vignette`); one
+    fixed order for a clip's picture effects (decision 0108);
+  - checked: GPU-vs-CPU tests for each feature, export tests on both renderers,
+    MCP tests, and frames exported from a vertical project (mandelbrot with a
+    blurred fill), an FFmpeg green screen keyed over a test pattern, and blend
+    modes, all through the real `kadr-mcp`.
+
+  Owner's check:
+  1. Put a landscape video in a vertical project; in *Blending*, choose
+     *Background* → *Blurred*, then *Colour*. Add a dissolve before the clip: the
+     clip must not look tinted by its fill while it fades in.
+  2. Put a green-screen clip above another video; *Chroma key* → the eyedropper,
+     click the screen in the preview; raise the similarity until the screen is gone.
+  3. Set a title to *Screen* or *Multiply* over a video; in *Colour*, try hue,
+     tint, highlights, shadows, sharpen and vignette, then *Reset*.
+  4. Ask Claude: "blur the background behind this landscape clip and give it a
+     soft vignette".
 - **8i, transitions in the app and at every cut at once** (issue #37, decision
   record 0058, #38):
   - `SetTransitionsAtCuts` and `RemoveTransitions`, one undo step each, over the

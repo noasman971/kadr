@@ -156,9 +156,10 @@ Fills the canvas behind a video or image clip that does not cover it (a landscap
 vertical project) instead of the project's background colour: \"blurred_copy\" draws the clip \
 itself, enlarged to cover the canvas and blurred (the usual look of vertical videos), \"color\" \
 a plain colour, \"none\" removes the fill. The fill covers the whole canvas under the clip (it \
-hides the tracks below), keeps the clip's crop and stabilisation, gets its colour adjustments \
-and LUT (not its chroma key, sharpening or vignette), and fades and moves with its transitions, \
-but not with its position, scale, rotation or opacity. Check with get_frame without clip_id. \
+hides the tracks below) and fades and moves with the clip's transitions, but not with its \
+position, scale, rotation or opacity. A blurred copy keeps the clip's crop and stabilisation \
+and gets its colour adjustments and LUT (not its chroma key, sharpening or vignette); a colour \
+is drawn exactly as given. Check with get_frame without clip_id. \
 Examples: {\"clip_id\": 3, \"kind\": \"blurred_copy\", \"blur_strength\": 0.6}; \
 {\"clip_id\": 3, \"kind\": \"color\", \"color\": \"#1E1E1E\"}";
 

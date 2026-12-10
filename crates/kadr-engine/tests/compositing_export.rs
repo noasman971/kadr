@@ -17,7 +17,7 @@ use kadr_core::commands::{
     SetClipBlendMode, SetClipTransition, TrackPosition,
 };
 use kadr_core::compositing::{BackgroundFill, BlendMode};
-use kadr_core::effect::{ChromaKey, EffectKind};
+use kadr_core::effect::{ChromaKey, ColorAdjustment, EffectKind};
 use kadr_core::history::EditSession;
 use kadr_core::ids::{ClipId, TrackId};
 use kadr_core::media_asset::PictureSize;
@@ -260,12 +260,24 @@ fn a_landscape_clip_in_a_vertical_project_fills_the_canvas() {
         }
     }
 
+    // A colour fill is drawn as chosen, even when the clip is graded: the
+    // clip one stop darker, its red fill still red.
     edited.set_fill(
         clip_id,
         BackgroundFill::Color {
             color: Color::from_rgb(255, 0, 0),
         },
     );
+    edited
+        .session
+        .execute(AddEffect::new(
+            clip_id,
+            EffectKind::ColorAdjustment(ColorAdjustment {
+                exposure_in_stops: -1.0,
+                ..ColorAdjustment::NEUTRAL
+            }),
+        ))
+        .unwrap();
     for renderer_preference in RENDERERS {
         let colours = edited.export_and_read(
             directory.path(),
@@ -274,7 +286,7 @@ fn a_landscape_clip_in_a_vertical_project_fills_the_canvas() {
             &[ABOVE, MIDDLE, BELOW],
         );
         assert_colour_close(colours[0][0], RED, "colour fill above");
-        assert_colour_close(colours[0][1], BLUE, "the clip over its fill");
+        assert_colour_close(colours[0][1], [0, 0, 128], "the darkened clip over its fill");
         assert_colour_close(colours[0][2], RED, "colour fill below");
     }
 }

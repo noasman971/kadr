@@ -260,9 +260,10 @@ One of each per clip (`EffectKind::Sharpen`, `ChromaKey`, `Vignette`), in
 
 A video or image smaller than the canvas can fill it (decision record 0106,
 `background_fill.rs`): a layer of its own drawn just under the clip, sized to cover
-the canvas (`LayerSizing::FillCanvas`), with the clip's crop, source correction,
-transition motion, colour adjustments and LUT, but not its position, scale,
-rotation, opacity, key, sharpening or vignette.
+the canvas (`LayerSizing::FillCanvas`), with the clip's crop, source correction and
+transition motion, but not its position, scale, rotation, opacity, key, sharpening or
+vignette. A blurred copy also gets the clip's colour adjustments and LUT; a colour is
+drawn as chosen.
 
 - A **blurred copy** is made once per frame on the CPU, small: the blur radius is
   `strength × 0.1 ×` the canvas's shorter side, the canvas is cut into cells of a

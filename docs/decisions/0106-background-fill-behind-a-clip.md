@@ -51,9 +51,10 @@ For dissolves (the clip fading in over the previous clip):
 - It keeps the clip's crop, source correction (stabilisation) and every placement field
   it does not set (so the mirror of phase 8m), and follows its transition motion
   (opacity, slide, zoom), but not its own position, scale, rotation or opacity: those
-  place the clip over its fill. It gets the clip's colour adjustments and LUT (the
-  bands match the graded clip), not its chroma key, sharpening or vignette, and is drawn
-  in the normal blend mode.
+  place the clip over its fill. A blurred copy gets the clip's colour adjustments and
+  LUT (the bands match the graded clip), not its chroma key, sharpening or vignette; a
+  colour is drawn exactly as chosen (grading it with the clip turned a chosen navy into
+  purple in the first visual check). Both are drawn in the normal blend mode.
 - The blurred copy (`kadr-render/src/background_fill.rs`): radius = strength × a tenth
   of the canvas's shorter side; cells of a third of the radius become the pixels of a
   small picture, each the premultiplied average of up to 8 × 8 points of the clip's

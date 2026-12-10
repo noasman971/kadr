@@ -168,12 +168,12 @@ async fn a_green_screen_is_keyed_out_with_a_colour_read_on_the_clip() {
         .filter(|effect| effect["type"] == "chroma_key")
         .collect();
     assert_eq!(keys.len(), 1, "{changed}");
-    assert_eq!(keys[0]["similarity"].as_f64().unwrap() as f32, 0.3);
+    assert_eq!(keys[0]["similarity"], 0.3);
     assert_eq!(keys[0]["key_color"], key_color);
     server.call_ok("undo", json!({})).await;
     let details = clip_details(&server, clip).await;
     let keys = effects_of_type(&details, "chroma_key");
-    assert_eq!(keys[0]["similarity"].as_f64().unwrap() as f32, 0.2);
+    assert_eq!(keys[0]["similarity"], 0.2);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -216,12 +216,8 @@ async fn a_landscape_clip_in_a_vertical_project_gets_a_background_fill() {
             .await,
     );
     assert_eq!(blurred["background_fill"]["kind"], "blurred_copy");
-    assert_eq!(
-        blurred["background_fill"]["blur_strength"]
-            .as_f64()
-            .unwrap() as f32,
-        0.3
-    );
+    // Claude reads the setting as given, not as the f32 it is stored in.
+    assert_eq!(blurred["background_fill"]["blur_strength"], 0.3);
     let timeline = timeline_picture(&server).await;
     let top_row: Vec<u8> = (0..180).map(|x| timeline.get_pixel(x, 10).0[1]).collect();
     let brightest = top_row.iter().copied().max().unwrap();
@@ -389,9 +385,9 @@ async fn the_new_colour_settings_are_shown_and_drawn() {
         .find(|effect| effect["type"] == "color_adjustment")
         .unwrap();
     assert_eq!(adjustment["hue_in_degrees"].as_f64().unwrap(), 180.0);
-    assert_eq!(adjustment["tint"].as_f64().unwrap() as f32, 0.2);
-    assert_eq!(adjustment["highlights"].as_f64().unwrap() as f32, -0.3);
-    assert_eq!(adjustment["shadows"].as_f64().unwrap() as f32, 0.25);
+    assert_eq!(adjustment["tint"], 0.2);
+    assert_eq!(adjustment["highlights"], -0.3);
+    assert_eq!(adjustment["shadows"], 0.25);
     let timeline = timeline_picture(&server).await;
     let [red, green, blue] = timeline.get_pixel(20, 20).0;
     assert!(red > green && blue > green, "{:?}", [red, green, blue]);

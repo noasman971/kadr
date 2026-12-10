@@ -252,9 +252,10 @@ bands of the project's background colour. In *Blending* → *Background*:
 - **None**: back to the project's background (or the tracks below).
 
 The fill covers the whole canvas under its clip, so it hides the tracks below. It
-shows what the clip shows (its crop, its stabilisation, its colour settings and LUT,
-but not its chroma key, sharpening or vignette), fades and slides with the clip's
-transitions, and does not move with the clip's position, scale or rotation.
+fades and slides with the clip's transitions, and does not move with the clip's
+position, scale or rotation. A blurred fill shows what the clip shows (its crop, its
+stabilisation, its colour settings and LUT, but not its chroma key, sharpening or
+vignette); a colour fill keeps exactly the colour chosen.
 
 ### Animate a clip (keyframes, phase 8e)
 

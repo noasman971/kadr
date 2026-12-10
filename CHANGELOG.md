@@ -459,9 +459,9 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   a pass of its own that reads a copy of the canvas below.
 - **Background fill** behind a clip that does not cover the canvas (decision record
   0106): a **blurred**, enlarged copy of the clip (the vertical-video look, blur 0 to
-  1) or a **colour**. It keeps the clip's crop, stabilisation and colour settings,
-  fades and moves with its transitions, and is not drawn inside an opaque clip, so a
-  dissolve looks the same with or without it. The blurred copy is made small on the
+  1, keeping the clip's crop, stabilisation and colour settings) or a **colour**
+  (drawn as chosen). It fades and moves with the clip's transitions, and is not drawn
+  inside an opaque clip, so a dissolve looks the same with or without it. The blurred copy is made small on the
   CPU and drawn by both renderers.
 - **Chroma key** (decision record 0107): classic keying by distance in BT.709 chroma,
   with similarity, softness and spill removal; no AI. In the app, the key colour is
