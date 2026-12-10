@@ -149,7 +149,7 @@ async fn a_title_gets_its_animations_from_add_text_and_edit_text() {
     assert_eq!(view["entry_animation"]["style"], "pop");
     assert_eq!(view["entry_animation"]["duration_in_seconds"], 0.5);
     assert!(view["entry_animation"]["direction"].is_null());
-    assert_eq!(view["text"], "Hello");
+    assert_eq!(view["shows"], "Hello");
 
     server
         .call_ok(
@@ -209,7 +209,7 @@ async fn wrong_title_animations_are_refused_and_change_nothing() {
     assert!(refused.contains("60"), "{refused}");
     // Refused as a whole: the words did not change either.
     let view = clip_view(&server, title).await;
-    assert_eq!(view["text"], "Hi");
+    assert_eq!(view["shows"], "Hi");
     assert_eq!(view["entry_animation"]["duration_in_seconds"], 0.8);
 
     let refused = server
