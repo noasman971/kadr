@@ -74,6 +74,16 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   first, and by hand second.
 - Decision record 0031.
 
+### Added (phase 7: `kadr-mcp` in the installer)
+
+- The desktop app's installers put `kadr-mcp` next to the app (`kadr-mcp.exe` beside
+  `kadr.exe` on Windows), so Settings → *Connect to Claude…* works after a normal
+  install, without building it by hand. Make them with `npm run package` in
+  `apps/desktop`: it builds `kadr-mcp` for the same target and profile and adds it as
+  a Tauri sidecar through `src-tauri/tauri.bundle.conf.json`, a configuration used
+  only to package, so plain `cargo` builds, CI and `npm run tauri dev` never need it.
+- Decision record 0032.
+
 ### Added (phase 8a: transitions and text animations)
 
 - `kadr-core`: entry and exit **transitions** on videos and images (`fade`, `slide`
@@ -348,6 +358,33 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   smallest model, which CI downloads and caches. `scripts/setup-windows.ps1` checks
   CMake.
 - Decision record 0057.
+
+### Added (phase 8j: title animations, project format and export sizes in the app; Claude's track switches)
+
+- Desktop app:
+  - a title's **Animation** section: entry and exit, each a kind (fade, slide,
+    pop, type on, word by word), a direction for slides and a duration, one undo
+    step per change (`setTextAnimation`, `removeTextAnimation`);
+  - the **project inspector** changes the format: shape (16:9, 9:16, 1:1, 4:5, 4:3,
+    21:9) keeping the shorter side, or a custom even width and height (each field
+    changes its own side only); frame rate (23.976, 24, 25, 29.97, 30, 50, 59.94 or
+    60 fps); background colour. Each change is one undo step
+    (`setCanvasSize` with optional sides, `setProjectSettings`);
+  - the **export dialog** lists 480p, 720p, 1080p, 1440p (2K) and 4K in the
+    project's shape, then the fixed presets of another shape only.
+- `kadr-engine`: `ExportResolution` (480p to 4K) sizes an export in the project's
+  shape, its longer side rounded to an even number; `has_shape_of` accepts a size
+  that matches the project's shape to the pixel, and `project_at_export_size` uses
+  it (decision record 0080).
+- `kadr-core`: `FrameRate::FPS_23_976` and `FrameRate::FPS_59_94`.
+- Claude's tools:
+  - `set_track` mutes or unmutes, hides or shows a track, in one undo step;
+  - `add_text` and `edit_text` take `entry_animation` and `exit_animation`
+    (`style`, `direction`, `duration_in_seconds`; `"none"` removes one), and
+    `get_clip` and `get_timeline` show them; `add_transition` on a text points to
+    them;
+  - `export` takes the presets `480p`, `720p`, `1080p`, `1440p` and `4k`.
+- No file format change.
 
 ### Fixed
 
@@ -851,6 +888,41 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   "Measurements".
 - Decision 0044 (proposed): the mobile interface, from the emulator's data; the
   owner decides after the same measurement on a phone.
+
+### Added (phase 9d: the engine's tests on Android)
+
+- `kadr-engine`'s tests run on Android with the MediaCodec backend (decision record
+  0045), and pass on the Android 16 emulator: exports with cuts, a speed change
+  and music in sync, text, subtitles, transitions, colour effects and LUTs; the
+  tracked blur's analysis, correction, debug video and blurred export;
+  stabilisation; silence removal; the preview, thumbnails and waveforms; a phone
+  video's rotation. The tests write their videos on the device with its own
+  encoders. Proxies (made by FFmpeg only) and automatic subtitles (no speech
+  recognition on Android yet) stay desktop tests.
+- `scripts/run-android-tests.ps1` runs `kadr-engine`'s tests too (one of its
+  default crates); CI's Android job lints and links them. `-KeepExportsIn <folder>`
+  brings back the files some tests export on the device (`KADR_KEEP_TEST_EXPORTS`),
+  to check them on the computer with FFmpeg.
+- Engine tests: a tracked region blurred in the export (tracking, then the blur
+  on the exported pictures), and a phone video exported upright.
+- MediaCodec backend: `describe_video_stream` (codec, upright size, orientation,
+  frame rate, bit depth and colour detail from the track's profile, bit rate;
+  still pictures with their transparency). Opening an old project on Android
+  turns its sideways phone videos upright, as on the desktop.
+- The `track_video` and `stabilize_video` examples use the platform's media
+  backend, so they can measure on a phone too.
+- Decision record 0045 (the engine's tests run with the platform's backend).
+
+### Fixed (phase 9d: the engine's tests on Android)
+
+- MediaCodec decoding: a video whose first frame asked for was not its first one
+  (the preview at the playhead, a blur from its selection, a thumbnail, an export
+  starting inside a clip) failed with "colour format 0x7f420888". The decoder was
+  emptied before its first output, which makes MediaCodec forget its set-up.
+- MediaCodec export: files lasted up to one AAC frame longer than their pictures
+  (2.005 s for 2 s at 48 kHz), so clips made of them held their last picture at
+  every cut. The sound's padded last frame is now left out when it would end after
+  the pictures (at most 21 ms of sound at the very end).
 
 ## [0.7.0] — Phase 6: desktop app
 

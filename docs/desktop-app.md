@@ -30,7 +30,7 @@ a change in Rust rebuilds and restarts the app.
 | Command (in `apps/desktop/`) | What it does |
 |---|---|
 | `npm run tauri dev` | The app with live reloading |
-| `npm run tauri build` | An optimised app and its installer (`target/release/bundle/`) |
+| `npm run package` | An optimised app and its installers, with `kadr-mcp` next to the app (`target/release/bundle/`) |
 | `npm run check` | Type check of the front end (`svelte-check`, no warning allowed) |
 | `npm test` | Front-end unit tests (`vitest`) |
 | `npm run build` | Builds the front end alone into `dist/` |
@@ -319,6 +319,26 @@ Titles (`editing/titles.rs`) are text clips added at the playhead, 3 s long, on 
 first *Titles* track free at that time (a new one on top otherwise), in one of three
 styles sized from the canvas height. The inspector then focuses their words.
 
+A title's **Animation** section (phase 8j, `TextAnimationInspector.svelte`) sets its
+entry and exit: kind, slide direction, duration (`setTextAnimation`, with only what
+changes, and `removeTextAnimation`; back end `editing/text_animations.rs`). The view
+gives each text clip `textAnimations` (`entry`, `exit`). Like the other sections, it
+keeps the clip's id and the project's opening from its creation.
+
+The **project inspector** (phase 8j, `ProjectFormatInspector.svelte`, created again
+for each opening) changes the format:
+
+- *Shape* (16:9, 9:16, 1:1, 4:5, 4:3, 21:9) computes a size keeping the canvas's
+  shorter side (`components/editor/projectShapes.ts`) and sends `setCanvasSize`
+  with both sides; *Width* and *Height* send `setCanvasSize` with **one side only**,
+  the back end keeping the other as the project has it then.
+- *Frame rate* sends `setProjectSettings { changes: { frameRate: "29.97" } }`: one of
+  eight named rates (`editing/project_settings.rs`, `FrameRateChoice`), so the
+  request cannot carry a rate the engine refuses. *Background* sends
+  `setProjectSettings { changes: { backgroundColor } }`.
+- Each is one undo step, and each ends the automatic format
+  (`adoptsFirstVideoFormat`).
+
 ![The inspector of a video clip](screenshots/desktop-inspector.jpg)
 
 ![Titles from the Text tab](screenshots/desktop-titles.jpg)
@@ -494,6 +514,10 @@ end:
   tools. A preset of the project's shape exports a scaled copy of the project; one of
   another shape first changes the project's format as an undoable step
   (`setCanvasSize`), which also refits titles (`refit_clips_to_canvas`).
+  Since phase 8j the dialog lists the project's format and the resolutions in its
+  shape (`resolution480p` … `resolution2160p`, `ExportResolution` in the engine),
+  then the fixed presets of another shape (`export/exportSizes.ts` mirrors the
+  engine's sizes and its to-the-pixel shape rule, decision 0080).
 - **Running.** `start_export` takes a snapshot of the project, so editing during the
   export changes nothing in the file, and runs the engine's `export_project` on its
   own thread. Progress (a few times a second) and the result come back through a
@@ -736,8 +760,29 @@ view in [ux.md](ux.md#connecting-claude-settings--claude).
     valid JSON.
 - `commands/claude_commands.rs` exposes it to `ClaudeDialog.svelte` (Settings →
   *Connecter à Claude…*).
-- Not done yet: the installer does not ship `kadr-mcp` next to the app (Tauri
-  `externalBin`).
+
+### Shipping `kadr-mcp` with the app
+
+Decision record [0032](decisions/0032-installer-ships-kadr-mcp-as-a-sidecar.md).
+The installers put `kadr-mcp` next to the app's program (`kadr-mcp.exe` beside
+`kadr.exe` on Windows), so *Connect to Claude* works right after a normal install.
+
+- `npm run package` is `tauri build --config src-tauri/tauri.bundle.conf.json`. That
+  configuration is used only to package: it adds `kadr-mcp` as a Tauri sidecar
+  (`bundle.externalBin`) and, before the app is built,
+  `scripts/prepare-kadr-mcp-sidecar.mjs` (`npm run build:kadr-mcp`) builds `kadr-mcp`
+  for Tauri's target and profile and copies it to
+  `src-tauri/binaries/kadr-mcp-<target triple>[.exe]` (ignored by git). The
+  installers drop the triple.
+- `externalBin` stays out of `tauri.conf.json`: `tauri-build` checks and copies every
+  sidecar when the crate compiles, so plain `cargo` commands, CI and `tauri dev`
+  would fail on a fresh checkout. `npm run tauri build` without that configuration
+  makes installers **without** `kadr-mcp`.
+- Quit Claude Desktop before packaging or updating Kadr: a running `kadr-mcp` cannot
+  be replaced.
+- To check an installer without installing it, unpack the MSI into a temporary
+  folder: `msiexec /a <file>.msi /qn TARGETDIR=<folder>`; `kadr-mcp.exe` is next to
+  `kadr.exe`.
 
 ## Adding an edit
 

@@ -67,6 +67,7 @@ function videoClip(id: number, startSeconds: number, trackedBlurs: TrackedBlurVi
     colorLut: null,
     trackedBlurs,
     stabilization: null,
+    textAnimations: null,
     effectCount: trackedBlurs.length,
     transitions: {
       canHaveTransitions: false,

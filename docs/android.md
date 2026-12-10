@@ -13,7 +13,7 @@ trial that shows the engine's preview frames: see "Tauri app (trial)".
 | `kadr-vision` | Builds and runs as is: plain Rust arithmetic |
 | `kadr-render` | `wgpu` picks Vulkan, or OpenGL ES when the phone has no usable Vulkan driver; the CPU renderer is the fallback |
 | `kadr-media` | The MediaCodec backend (`mediacodec` feature, [decision 0042](decisions/0042-mediacodec-through-the-ndk.md)) instead of FFmpeg: probing, hardware decoding, sound at any speed, H.264 and AAC export, still pictures. Its tests run on the emulator (see "Running the tests on the emulator or a phone") |
-| `kadr-engine` | Builds without FFmpeg and without speech recognition, with the `mediacodec` feature (`--no-default-features --features mediacodec`); `create_platform_media_backend()` then gives the MediaCodec backend. The rest builds as is (export, preview, proxies, blur tracking, stabilisation, silence removal, subtitle files): it reads and writes media only through the `MediaBackend` traits |
+| `kadr-engine` | Builds without FFmpeg and without speech recognition, with the `mediacodec` feature (`--no-default-features --features mediacodec`); `create_platform_media_backend()` then gives the MediaCodec backend. The rest builds as is (export, preview, proxies, blur tracking, stabilisation, silence removal, subtitle files): it reads and writes media only through the `MediaBackend` traits. Its tests run on the emulator with the MediaCodec backend ([decision 0045](decisions/0045-engine-tests-run-on-the-platforms-backend.md)), except proxies (the MediaCodec backend makes none yet) and speech |
 | `kadr-speech` | Not built yet: whisper.cpp does not build for Android as is (see "Speech recognition" below) |
 | `kadr-cli`, `kadr-mcp`, `kadr-tools` | Desktop only |
 
@@ -78,17 +78,16 @@ cargo ndk --target arm64-v8a --platform 28 build -p kadr-core -p kadr-vision -p 
   `libclang`, `stdbool.h` or CMake that does not mention Android.
 - `--features kadr-engine/mediacodec`: the MediaCodec backend. Without it the engine
   builds, but `create_platform_media_backend()` answers that no backend was built in.
-- `--lib`: the engine's tests decode and encode real files with FFmpeg on the
-  development machine, so they are not built for Android.
+- `--lib`: the library only. The test programs are built by the commands below.
 
 Lint, document and link the test programs (linking checks that every system library
 the code needs exists on Android):
 
 ```powershell
 cargo ndk --target arm64-v8a --platform 28 clippy -p kadr-core -p kadr-vision -p kadr-render -p kadr-media -p kadr-engine --no-default-features --features kadr-engine/mediacodec --lib -- -D warnings
-cargo ndk --target arm64-v8a --platform 28 clippy -p kadr-media --no-default-features --features mediacodec --all-targets -- -D warnings
+cargo ndk --target arm64-v8a --platform 28 clippy -p kadr-media -p kadr-engine --no-default-features --features kadr-engine/mediacodec --all-targets -- -D warnings
 cargo ndk --target arm64-v8a --platform 28 doc -p kadr-media -p kadr-engine --no-default-features --features kadr-engine/mediacodec --no-deps
-cargo ndk --target arm64-v8a --platform 28 test --no-run -p kadr-core -p kadr-vision -p kadr-render -p kadr-media --no-default-features --features kadr-media/mediacodec
+cargo ndk --target arm64-v8a --platform 28 test --no-run -p kadr-core -p kadr-vision -p kadr-render -p kadr-media -p kadr-engine --no-default-features --features kadr-engine/mediacodec
 ```
 
 The MediaCodec backend's arithmetic (picture layouts, resampling, time stretch,
@@ -107,10 +106,13 @@ built front end. The job builds the test programs but does not run them: an emul
 would take minutes to boot on every run and would test Google's software codecs
 rather than a phone's. The job is **not a required check** of `main` yet.
 
-The engine's own tests decode real files with FFmpeg, so they run on the development
-machine. To check that the engine, its tests and its documentation still build
-without the default features, as Android builds it (CI's Linux "Build, lint, test and
-docs" job does it too):
+The engine's tests read and write files with the platform's backend
+(`crates/kadr-engine/tests/support/mod.rs`,
+[decision 0045](decisions/0045-engine-tests-run-on-the-platforms-backend.md)): FFmpeg
+on the development machine, whatever features the engine is built with, and
+MediaCodec on Android. To check that the engine, its tests and its documentation
+still build without the default features (CI's Linux "Build, lint, test and docs"
+job does it too):
 
 ```powershell
 cargo clippy -p kadr-engine --no-default-features --all-targets -- -D warnings
@@ -123,8 +125,12 @@ cargo doc -p kadr-engine -p kadr-media --no-deps --no-default-features
 Rust test programs are ordinary command-line programs: built for Android, they run
 in `adb shell` with the device's real codecs and GPU drivers.
 `scripts/run-android-tests.ps1` builds the test programs of `kadr-core`,
-`kadr-vision`, `kadr-render` and `kadr-media` (MediaCodec backend), copies them to
-`/data/local/tmp/kadr-tests`, runs them one at a time and deletes them. With
+`kadr-vision`, `kadr-render`, `kadr-media` and `kadr-engine` (MediaCodec backend),
+copies them to `/data/local/tmp/kadr-tests`, runs them one at a time and deletes
+them. The engine's tests write their videos on the device with its own encoders
+(barcodes, beeps, synthetic scenes with a known object or camera shake), then
+export, track, stabilise and preview them there, and read the results back:
+nothing is copied from the computer for them. With
 `kadr-media`, it also writes a video with the desktop backend (B-frames, AAC encoder
 delay) and checks that the phone reads it exactly: this needs FFmpeg set up for the
 desktop build. Without it the script stops; `-WithoutDesktopMadeVideo` runs the
@@ -153,11 +159,19 @@ the device, so the test fails rather than skipping if the video does not reach i
    ./scripts/run-android-tests.ps1 -Abi arm64-v8a                 # a phone
    ./scripts/run-android-tests.ps1 -Packages kadr-media -TestArguments "beep --nocapture"
    ./scripts/run-android-tests.ps1 -Packages kadr-media -Release -TestArguments "decoding_speed --ignored --nocapture"
+   ./scripts/run-android-tests.ps1 -Packages kadr-engine -KeepExportsIn exports-from-the-phone
    ```
 
    `-Serial` is needed when several devices are connected. `-TestArguments` is one
    string, split on spaces on the device (`powershell -File` cannot pass an array).
-   The last line measures 1080p encoding and decoding speed.
+   The fourth line measures 1080p encoding and decoding speed. The last one brings
+   back the files some engine tests export on the device (a cut edit with music
+   and a speed change, a tracked blur, the tracking debug video, a phone video
+   turned upright), to check them on the computer with FFmpeg, a decoder
+   independent of the phone's: `ffprobe -count_frames -show_streams`, and a frame
+   with `ffmpeg -i tracked_blur.mp4 -vf "select='eq(n\,37)'" -frames:v 1 frame.png`.
+   The tests keep them when `KADR_KEEP_TEST_EXPORTS` names a folder, on the
+   computer too.
 3. **Stop the emulator** you started, and only that one:
    `adb -s emulator-5560 emu kill`.
 
@@ -166,6 +180,28 @@ GPU comparisons skipped as said above; the 1080p measurement gave 106 frames per
 software) and 153 decoding and converting to Kadr's YUV pictures. A phone's hardware
 codecs will differ: measure there before relying on these numbers. Nothing has been
 run on API 28 to 30 yet (see "What is left").
+
+The engine's tests passed there on 2026-12-10, 144 tests in 12 programs (about
+four minutes, stabilisation the longest): exports with cuts, a speed change and
+music, text, subtitles, transitions, colour effects and LUTs; the tracked blur's
+analysis, correction, debug video and blurred export; stabilisation; silence
+removal; the preview, thumbnails and waveforms; a phone video's rotation. Their
+exports, checked on the computer with FFmpeg 9.1:
+
+- the cut edit: 150 pictures, exactly 5.000 s, the sound starting at 0 (the AAC
+  priming in an edit list) and ending 8 ms before the pictures (its partial last
+  frame left out); the beeps at 1.000 and 4.000 s exactly, and 9 to 15 ms late in
+  the 1.5 × stretch, where the desktop's `atempo` also shifts up to 15 ms;
+- the phone video: stored 192 × 320 with no rotation tag, the face in the
+  top-right corner as the phone held it;
+- the tracked blur: an elliptical blur over the moving object at frames 5, 37
+  and 70, the background sharp;
+- every file decodes without an error.
+
+Running them found two MediaCodec bugs that `kadr-media`'s round trip missed
+(decision 0042, "Lessons"): a decoder flushed before its first output lost its
+set-up, so every read not starting at the video's first frame failed, and
+exports outlasted their pictures by up to one AAC frame.
 
 `cargo-ndk` reads cargo's messages itself and prints no test program paths; the
 script asks cargo again in `cargo ndk-env`'s environment. The snapshot test of
@@ -657,7 +693,15 @@ and the measurements to make on a phone (model size, threads, memory).
   that path is tested on API 36 with the writer told to refuse negative times, but
   Android 9 and 10 themselves have not run it. Run the tests on an API 28 and an
   API 30 emulator or phone, and on a real phone (hardware codecs, vendor colour
-  formats).
+  formats), the engine's included, with `-KeepExportsIn` to check the exports.
+- **Proxies on Android**: only the FFmpeg backend makes them (decision 0055), so
+  the MediaCodec backend previews from the originals and `proxies.rs` is a
+  desktop test. A phone previewing 4K may need them: MediaCodec can write the
+  small all-keyframe video they are.
+- **Videos without sound** (the tracking debug video): the MediaCodec sink writes
+  an empty AAC track, where the FFmpeg sink writes none. FFmpeg reads the file
+  without an error, but the sink could leave the track out: its AAC encoder
+  describes its output when it ends, so the track is added with no samples.
 - **The GPU renderer on OpenGL ES 3.0** (phones without a usable Vulkan driver): it
   refuses such adapters, so they get the CPU renderer. Asking them for WebGL 2's
   limits (no compute shaders) opened the emulator's OpenGL ES, but every GPU

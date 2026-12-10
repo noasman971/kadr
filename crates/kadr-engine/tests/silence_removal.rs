@@ -21,7 +21,10 @@ use kadr_engine::silence_removal::{
 };
 use kadr_engine::{ExportCancellation, ExportRequest, RendererPreference, export_project};
 use kadr_media::test_patterns::{BeepPattern, TestVideoDescription, write_test_video};
-use kadr_media::{EncodingSpeed, FfmpegBackend, MediaBackend, VideoEncoderPreference};
+use kadr_media::{EncodingSpeed, MediaBackend, VideoEncoderPreference};
+
+mod support;
+use support::test_media_backend;
 
 /// Encoding and decoding sound shifts its edges by a few milliseconds.
 const EDGE_TOLERANCE_IN_SECONDS: f64 = 0.03;
@@ -32,7 +35,7 @@ fn video_with_three_silences(directory: &Path) -> std::path::PathBuf {
     let path = directory.join("speech.mp4");
     let duration = TimeSpan::from_whole_seconds(6);
     write_test_video(
-        &FfmpegBackend::new().unwrap(),
+        &test_media_backend(),
         &TestVideoDescription {
             output_path: path.clone(),
             width_in_pixels: 160,
@@ -64,7 +67,7 @@ fn project_with_video_and_title(video: &Path) -> (EditSession, ClipId, ClipId) {
         ..ProjectSettings::landscape_1080p()
     };
     let mut session = EditSession::new(Project::new(settings)).unwrap();
-    let backend = FfmpegBackend::new().unwrap();
+    let backend = test_media_backend();
     let media_id = session
         .execute(ImportMedia::new(backend.probe(video).unwrap()))
         .unwrap()
@@ -111,7 +114,7 @@ fn the_silences_of_a_clip_are_shortened_in_one_undoable_change() {
     let directory = tempfile::tempdir().unwrap();
     let video = video_with_three_silences(directory.path());
     let (mut session, video_clip_id, title_id) = project_with_video_and_title(&video);
-    let backend = FfmpegBackend::new().unwrap();
+    let backend = test_media_backend();
 
     let plan = plan_silence_removal(
         session.project(),
@@ -201,7 +204,7 @@ fn a_search_for_silences_can_be_stopped_and_needs_sound() {
     let directory = tempfile::tempdir().unwrap();
     let video = video_with_three_silences(directory.path());
     let (session, video_clip_id, title_id) = project_with_video_and_title(&video);
-    let backend = FfmpegBackend::new().unwrap();
+    let backend = test_media_backend();
 
     let stopped = plan_silence_removal_with_progress(
         session.project(),

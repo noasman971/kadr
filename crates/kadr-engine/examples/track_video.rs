@@ -14,8 +14,9 @@ use std::time::Instant;
 
 use kadr_core::effect::{PixelRegion, RegionSampleOrigin, TrackingConfidence};
 use kadr_core::time::Timestamp;
-use kadr_engine::{RegionTrackingRequest, TrackingCancellation, track_region};
-use kadr_media::{FfmpegBackend, MediaBackend};
+use kadr_engine::{
+    RegionTrackingRequest, TrackingCancellation, create_platform_media_backend, track_region,
+};
 
 fn main() -> Result<(), Box<dyn Error>> {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
@@ -29,7 +30,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let [left, top, width, height] = numbers[..] else {
         return Err("the rectangle is left,top,width,height".into());
     };
-    let backend = FfmpegBackend::new()?;
+    let backend = create_platform_media_backend()?;
     let video_path = PathBuf::from(video);
     let description = backend.probe(&video_path)?;
     let (Some(picture_size), Some(frame_rate), Some(duration)) = (
@@ -56,7 +57,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     };
     let started_at = Instant::now();
     let report = track_region(
-        &backend,
+        backend.as_ref(),
         &request,
         &mut |_| {},
         &TrackingCancellation::new(),

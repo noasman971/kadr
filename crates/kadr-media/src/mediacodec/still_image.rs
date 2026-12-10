@@ -8,11 +8,12 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use image::{ImageFormat, ImageReader};
+use image::{ImageDecoder, ImageFormat, ImageReader};
 use kadr_core::media_asset::{MediaAssetDescription, MediaKind, PictureSize};
+use kadr_core::picture_orientation::PictureOrientation;
 use kadr_core::time::Timestamp;
 
-use crate::backend::VideoFrameSource;
+use crate::backend::{ChromaSubsampling, VideoFrameSource, VideoStreamDetails};
 use crate::error::MediaError;
 use crate::video_frame::VideoFrame;
 
@@ -53,6 +54,51 @@ pub(crate) fn probe_picture(file_path: &Path) -> Result<MediaAssetDescription, M
         }),
         frame_rate: None,
         audio_format: None,
+    })
+}
+
+/// Describes how a picture file is stored, as the FFmpeg backend does: its
+/// format's codec name, its size (pictures are upright), its depth, and whether
+/// it may be transparent.
+///
+/// # Errors
+///
+/// Fails when the file cannot be read as a picture.
+pub(crate) fn describe_picture(file_path: &Path) -> Result<VideoStreamDetails, MediaError> {
+    let reader = open_reader(file_path)?;
+    let format = reader.format();
+    let decoder = reader
+        .into_decoder()
+        .map_err(|error| picture_failure(file_path, "reading the picture header", error))?;
+    let (width_in_pixels, height_in_pixels) = decoder.dimensions();
+    let color_type = decoder.color_type();
+    let channel_count = u16::from(color_type.channel_count()).max(1);
+    let bits_per_sample = u8::try_from(color_type.bits_per_pixel() / channel_count).unwrap_or(8);
+    // JPEG stores colours as YUV 4:2:0 (nearly always); three channels of RGB
+    // count as 4:4:4, grey and transparent pictures as other layouts, as
+    // FFmpeg's pixel formats do.
+    let chroma_subsampling = match (format, channel_count) {
+        (Some(ImageFormat::Jpeg), 3) => ChromaSubsampling::Yuv420,
+        (_, 3) => ChromaSubsampling::Yuv444,
+        _ => ChromaSubsampling::Other,
+    };
+    let codec_name = match format {
+        Some(ImageFormat::Jpeg) => "mjpeg",
+        Some(ImageFormat::WebP) => "webp",
+        _ => "png",
+    };
+    Ok(VideoStreamDetails {
+        codec_name: codec_name.to_string(),
+        picture_size: PictureSize {
+            width_in_pixels,
+            height_in_pixels,
+        },
+        orientation: PictureOrientation::UPRIGHT,
+        frame_rate: None,
+        bits_per_sample,
+        chroma_subsampling,
+        bit_rate_in_bits_per_second: None,
+        has_transparency: color_type.has_alpha(),
     })
 }
 
@@ -149,6 +195,34 @@ mod tests {
             })
         );
         assert_eq!(description.display_name, "logo.png");
+    }
+
+    #[test]
+    fn pictures_are_described_with_their_transparency() {
+        let directory = tempfile::tempdir().unwrap();
+        let photo = write_picture(directory.path(), "photo.jpg", ImageFormat::Jpeg);
+        let logo = directory.path().join("logo.png");
+        image::RgbaImage::new(6, 4)
+            .save_with_format(&logo, ImageFormat::Png)
+            .unwrap();
+
+        let photo_details = describe_picture(&photo).unwrap();
+        let logo_details = describe_picture(&logo).unwrap();
+
+        assert_eq!(photo_details.codec_name, "mjpeg");
+        assert!(photo_details.is_eight_bit_yuv420());
+        assert!(!photo_details.has_transparency);
+        assert_eq!(
+            photo_details.picture_size,
+            PictureSize {
+                width_in_pixels: 6,
+                height_in_pixels: 4
+            }
+        );
+        assert_eq!(logo_details.codec_name, "png");
+        assert!(logo_details.has_transparency);
+        assert_eq!(logo_details.chroma_subsampling, ChromaSubsampling::Other);
+        assert_eq!(logo_details.orientation, PictureOrientation::UPRIGHT);
     }
 
     #[test]

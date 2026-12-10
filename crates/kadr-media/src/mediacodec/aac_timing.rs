@@ -24,6 +24,17 @@
 //!
 //! Counting frames also keeps the last ones in place: the encoder stamped the
 //! frame after a shorter last piece of sound 10.7 ms late.
+//!
+//! At the other end, the encoder pads the last frame to 1 024 samples, and
+//! Android's MP4 writer writes it whole, with no way to say that its end is
+//! padding (FFmpeg's writer shortens the last packet). A file whose sound ends
+//! inside its last frame would last up to 1 023 samples longer than its pictures
+//! (5.3 ms for 2 s at 48 kHz, 20 ms at 44.1 kHz), and clips made of such files,
+//! put end to end, would each hold their last picture that long. So the sound's
+//! last, partial frame is left out when it would end after the pictures
+//! ([`final_samples_to_encode`]): the file lasts exactly as long as its pictures,
+//! as the FFmpeg backend's files do, and loses at most 1 023 samples (21 ms at
+//! 48 kHz) at its very end.
 
 /// Samples per channel in one AAC Low Complexity frame.
 pub(crate) const AAC_SAMPLES_PER_FRAME: u64 = 1_024;
@@ -90,6 +101,28 @@ impl AacPriming {
     }
 }
 
+/// How many of the `remaining` samples (per channel) still to encode when an
+/// export finishes are given to the encoder, `encoded` samples having been given
+/// already: all of them, unless the padded last frame would end after the end of
+/// the pictures (`None`: no pictures); then only those that fill whole frames
+/// before it.
+pub(crate) fn final_samples_to_encode(
+    encoded: u64,
+    remaining: u64,
+    pictures_end_in_samples: Option<u64>,
+) -> u64 {
+    let Some(pictures_end) = pictures_end_in_samples else {
+        return remaining;
+    };
+    let padded_end = (encoded + remaining).next_multiple_of(AAC_SAMPLES_PER_FRAME);
+    if padded_end <= pictures_end {
+        return remaining;
+    }
+    let whole_frames_end = (pictures_end / AAC_SAMPLES_PER_FRAME * AAC_SAMPLES_PER_FRAME)
+        .max(encoded.next_multiple_of(AAC_SAMPLES_PER_FRAME));
+    whole_frames_end.saturating_sub(encoded).min(remaining)
+}
+
 /// When the encoder's `frame_index`-th frame (from 0, setup data not counted)
 /// starts, in microseconds, rounded down. Negative for the priming frames.
 fn aac_frame_start_in_microseconds(frame_index: u64, sample_rate_in_hertz: u32) -> i64 {
@@ -117,6 +150,25 @@ mod tests {
         assert_eq!(aac_frame_start_in_microseconds(1_877, 48_000), 40_000_000);
         // Frame 131 starts 129 × 1 024 samples after it: 2.995 374 1 s at 44.1 kHz.
         assert_eq!(aac_frame_start_in_microseconds(131, 44_100), 2_995_374);
+    }
+
+    #[test]
+    fn a_last_frame_ending_after_the_pictures_is_left_out() {
+        // 2 s at 48 kHz: 93 whole frames, then 768 samples whose padded frame
+        // would end 5.3 ms after the pictures.
+        assert_eq!(final_samples_to_encode(95_232, 768, Some(96_000)), 0);
+        // A last frame that ends by the pictures' end is kept, padding included.
+        assert_eq!(final_samples_to_encode(95_232, 768, Some(96_256)), 768);
+        assert_eq!(final_samples_to_encode(0, 500, Some(96_000)), 500);
+        // Exactly whole frames: nothing is padded, nothing is left out.
+        assert_eq!(final_samples_to_encode(94_208, 1_024, Some(95_232)), 1_024);
+        // Pieces not on frame edges: the samples that complete the started frame
+        // are kept when it ends by the pictures' end.
+        assert_eq!(final_samples_to_encode(1_000, 100, Some(1_050)), 24);
+        // Sound already longer than the pictures: nothing more is added.
+        assert_eq!(final_samples_to_encode(4_096, 300, Some(2_000)), 0);
+        // No pictures: the sound is the file.
+        assert_eq!(final_samples_to_encode(4_096, 300, None), 300);
     }
 
     #[test]

@@ -6,8 +6,10 @@ tools on their computer. **No API key, no extra cost**: a regular Claude
 subscription is enough, and Kadr never talks to Anthropic
 ([decision 0004](decisions/0004-claude-through-local-mcp-only.md)).
 
-Setup for users is in the [README](../README.md#editing-with-claude). This page is
-the reference: how the server works, every tool and its rules.
+Setup for users is in the [README](../README.md#editing-with-claude). The desktop
+app's installer puts `kadr-mcp` next to the app, where its *Connect to Claude* screen
+finds it ([decision 0032](decisions/0032-installer-ships-kadr-mcp-as-a-sidecar.md)).
+This page is the reference: how the server works, every tool and its rules.
 
 ## How it fits together
 
@@ -110,7 +112,7 @@ key only the user can read: `claude-link.key` in the app's local data folder
   administrator) or stays busy: nothing is sent either, and the call runs on the
   file with *"Note: the Kadr app's address could not be opened…"*.
 - An older `kadr-mcp` with a newer app (or the reverse): the call runs on the file
-  with a note asking to update both.
+  with a note asking to update both. The installer updates both together.
 - Nothing to configure: the app and `kadr-mcp` find the key file themselves.
 
 ## Rules every tool follows
@@ -156,6 +158,7 @@ key only the user can read: `claude-link.key` in the app's local data folder
 | `get_timeline` | Canvas, duration, tracks from the bottom up with a line per clip. |
 | `get_clip` | Everything about one clip: times, source range, speed, volume, opacity, placement (`center_x_in_pixels`/`center_y_in_pixels` on the canvas, `scale`, rotation, crop), text style, animations, effects. A value animated with keyframes is `null` there and listed under `animations`: each keyframe's `time_in_clip_in_seconds`, `value` (in the same unit as the tool parameter: positions on the canvas from the top-left corner), `curve` and, for `bezier`, `bezier_handles`. |
 | `add_track` / `remove_track` | `kind` video or audio, `name`, `position` top or bottom. Removing a track removes its clips (undoable). |
+| `set_track` | Mutes or unmutes (`muted`), hides or shows (`hidden`) a `track_id`, both in one undo step (phase 8j). A muted track is not heard, a hidden one not drawn, in the preview and the export; its clips stay. Muting a subtitle track (no sound) or hiding an audio track (no picture) is refused with the way forward; a call that changes nothing says so and adds no undo step. `get_timeline` shows `is_muted` and `is_hidden` for each track. |
 | `add_clip` | Places a media: whole file by default, or `source_start_in_seconds`–`source_end_in_seconds`; at the end of the first track of the right kind (created if needed) or at `start_time_in_seconds` / on `track_id`; `duration_in_seconds` for still images (default 5). |
 | `remove_clip` | With `close_gap`, later clips of the same track move earlier (ripple delete). |
 | `move_clip` | New start, optionally another track. |
@@ -180,8 +183,21 @@ key only the user can read: `claude-link.key` in the app's local data folder
 
 | Tool | What it does |
 |---|---|
-| `add_text` | A text from `start_time_in_seconds` for `duration_in_seconds`, on a "Texts" track above the videos; size (default canvas height ÷ 16), colour, font, alignment, centre position. |
-| `edit_text` | Words and style of a text clip. |
+| `add_text` | A text from `start_time_in_seconds` for `duration_in_seconds`, on a "Texts" track above the videos; size (default canvas height ÷ 16), colour, font, alignment, centre position, `entry_animation` and `exit_animation` (below). |
+| `edit_text` | Words, style and animations of a text clip; only what is given changes, in one undo step. |
+
+Text animations (phase 8j, model in
+[transitions-and-text-animations.md](transitions-and-text-animations.md)):
+`entry_animation` and `exit_animation` are each `{ "style", "direction",
+"duration_in_seconds" }`. `style` is `fade`, `slide`, `pop`, `type_on` (letters one
+after another), `word_by_word`, or `none` to remove it; `direction`, for a slide
+only, `up` (default), `down`, `left` or `right`; `duration_in_seconds` more than 0
+and at most 60. What is left out keeps the text's current value (a new animation
+is a 0.8-second fade). The exit plays its style backwards. A direction on another
+style, or `none` with a direction or duration, is refused with the parameter named.
+`get_clip` and `get_timeline` show a text's `entry_animation` and `exit_animation`.
+`add_transition` on a text is refused with a pointer to these parameters: texts
+take animations, never transitions.
 | `add_color_adjustment` | Exposure (stops), contrast, saturation, temperature; with `effect_id`, changes an existing one. |
 | `add_color_lut` | The look of a `.cube` file (`lut_file_path`), at a `strength` from 0 to 1, applied after the colour adjustments. The file must be inside the allowed folders and named `.cube`; it is read before the project changes, so a wrong file is reported with its line number. One per clip: with `effect_id`, changes the file or the strength. Answers the LUT's title and size. |
 | `remove_effect` | Removes one effect (colour adjustment, colour LUT, blur or stabilisation). |
@@ -380,7 +396,7 @@ The loudness is the RMS level of 10 ms windows, computed by
 
 | Tool | What it does |
 |---|---|
-| `export` | MP4 (H.264 + AAC) in the background; answers with a task id. `preset`: `project` (default, the project's size), `tiktok_reels_shorts` (1080×1920), `youtube_1080p`, `youtube_4k`, `custom` (`width_in_pixels`, `height_in_pixels`). `quality` `balanced` or `fast`; `overwrite`. |
+| `export` | MP4 (H.264 + AAC) in the background; answers with a task id. `preset`: `project` (default, the project's size); `480p`, `720p`, `1080p`, `1440p` or `4k` (phase 8j: the project's shape, its shorter side at that many pixels, the other in proportion rounded to an even number, so 854×480 for a 16:9 project and 720×1280 at `720p` for a vertical one; refused when the longer side would pass 8192); `tiktok_reels_shorts` (1080×1920), `youtube_1080p`, `youtube_4k`, `custom` (`width_in_pixels`, `height_in_pixels`). `quality` `balanced` or `fast`; `overwrite`. |
 | `get_export_status` | Running (percent, estimated time left), finished (path, duration, encoder, renderer, warnings), failed (reason) or cancelled; without `task_id`, every export. |
 | `cancel_export` | Stops an export; its file is not created. |
 
@@ -390,6 +406,8 @@ scales are relative to the canvas, blur regions are in source pixels, crops are
 fractions). A preset of **another shape** is refused with the way forward: change
 the project with `set_project_settings`, check the framing with `get_frame`, then
 export. Changing the shape silently would export something Claude never looked at.
+A size has the project's shape when it matches it to the pixel (decision 0080):
+854×480 is accepted for a 1920×1080 project, 856×480 is not.
 
 ## Examples of conversations
 
@@ -455,6 +473,11 @@ client over an in-memory pipe), as Claude Desktop would:
 
 - `tool_list.rs`: identity, instructions, every required tool with a schema,
   annotations and described parameters (units in seconds);
+- `tracks_and_titles.rs`: a track muted and hidden in one undo step, a repeated
+  call adding none, sound refused on a subtitle track and picture on an audio
+  track; a title's animations from `add_text` and `edit_text` (a new style keeping
+  the duration, `none`, undo), wrong ones refused with nothing changed, and
+  `add_transition` on a text refused;
 - `editing_session.rs`: a whole edit, one undo step per call, the project file
   following every change, errors listing valid ids;
 - `pictures.rs`: `get_frame` in its three modes (scaled to 1024 pixels with the

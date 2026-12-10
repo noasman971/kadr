@@ -10,6 +10,7 @@ use kadr_core::clip::{AnimatableProperty, Clip, ClipContent, TextAlignment};
 use kadr_core::effect::{BlurShape, BlurStyle, Effect, EffectKind};
 use kadr_core::media_asset::{MediaAsset, MediaAssetDescription, MediaKind, PictureSize};
 use kadr_core::project::{Project, ProjectSettings};
+use kadr_core::text_animation::{TextAnimation, TextAnimationStyle};
 use kadr_core::time::FrameRate;
 use kadr_core::timeline::{Track, TrackKind};
 use kadr_core::transition::{SlideDirection, Transition, TransitionStyle, ZoomDirection};
@@ -220,6 +221,52 @@ pub(crate) struct ClipSummaryView {
     /// The transition over the clip's last moments.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) end_transition: Option<TransitionView>,
+    /// How a text appears, over its first moments.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) entry_animation: Option<TextAnimationView>,
+    /// How a text disappears, over its last moments.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) exit_animation: Option<TextAnimationView>,
+}
+
+/// How a text appears or disappears, in the words of `add_text` and `edit_text`.
+#[derive(Debug, Serialize)]
+pub(crate) struct TextAnimationView {
+    /// "fade", "slide", "pop", "type_on" or "word_by_word".
+    pub(crate) style: &'static str,
+    /// "up", "down", "left" or "right" for slides.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) direction: Option<&'static str>,
+    pub(crate) duration_in_seconds: f64,
+}
+
+impl TextAnimationView {
+    pub(crate) fn of(animation: TextAnimation) -> Self {
+        let (style, direction) = match animation.style {
+            TextAnimationStyle::Fade => ("fade", None),
+            TextAnimationStyle::Slide { direction } => {
+                ("slide", Some(slide_direction_name(direction)))
+            }
+            TextAnimationStyle::Pop => ("pop", None),
+            TextAnimationStyle::TypeOn => ("type_on", None),
+            TextAnimationStyle::WordByWord => ("word_by_word", None),
+        };
+        Self {
+            style,
+            direction,
+            duration_in_seconds: seconds_in(animation.duration),
+        }
+    }
+}
+
+/// "left", "right", "up" or "down".
+fn slide_direction_name(direction: SlideDirection) -> &'static str {
+    match direction {
+        SlideDirection::Left => "left",
+        SlideDirection::Right => "right",
+        SlideDirection::Up => "up",
+        SlideDirection::Down => "down",
+    }
 }
 
 /// A transition at one clip edge.
@@ -237,12 +284,7 @@ impl TransitionView {
     pub(crate) fn of(transition: Transition) -> Self {
         let direction = match transition.style {
             TransitionStyle::Fade => None,
-            TransitionStyle::Slide { direction } => Some(match direction {
-                SlideDirection::Left => "left",
-                SlideDirection::Right => "right",
-                SlideDirection::Up => "up",
-                SlideDirection::Down => "down",
-            }),
+            TransitionStyle::Slide { direction } => Some(slide_direction_name(direction)),
             TransitionStyle::Zoom { direction } => Some(match direction {
                 ZoomDirection::In => "in",
                 ZoomDirection::Out => "out",
@@ -275,6 +317,8 @@ impl ClipSummaryView {
                 .collect(),
             start_transition: clip.entry_transition.map(TransitionView::of),
             end_transition: clip.exit_transition.map(TransitionView::of),
+            entry_animation: None,
+            exit_animation: None,
         };
         match &clip.content {
             ClipContent::Media(segment) => {
@@ -287,7 +331,11 @@ impl ClipSummaryView {
                 summary.source_end_in_seconds = Some(seconds_of(segment.source_end));
                 summary.speed = Some(segment.speed.as_multiplier());
             }
-            ClipContent::Text(text_content) => summary.shows = text_content.text.clone(),
+            ClipContent::Text(text_content) => {
+                summary.shows = text_content.text.clone();
+                summary.entry_animation = text_content.entry_animation.map(TextAnimationView::of);
+                summary.exit_animation = text_content.exit_animation.map(TextAnimationView::of);
+            }
             ClipContent::Subtitle(cue) => summary.shows = cue.text.clone(),
         }
         summary

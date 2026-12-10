@@ -119,6 +119,24 @@ taught, kept here because each point is easy to undo by mistake:
 - Rotation (`rotation-degrees`, decision 0070): 90 is a quarter turn clockwise to
   show the picture upright, 270 counter-clockwise; half turns and square pictures
   are left as stored, like the FFmpeg backend.
+- **Never flush a decoder before its first output** (found when the engine's
+  tests first ran on the emulator, decision 0045). `AMediaCodec_flush` right after
+  `start`, before the decoder has given a picture or its format, makes it forget
+  the set-up it was configured with (H.264's SPS and PPS, Android's `MediaCodec`
+  documentation says so too): it then gave pictures in flexible YUV with no
+  layout ("colour format 0x7f420888"). Every video whose first frame asked for was
+  not the first one failed: the preview at the playhead, a blur from its
+  selection, a thumbnail. The video source now only moves the extractor for such
+  a jump, or starts the decoder again if samples were given to it.
+- **The sound must not outlast the pictures.** The AAC encoder pads the last
+  frame to 1 024 samples and Android's MP4 writer writes it whole, with no way to
+  mark the padding: an export lasted up to one frame longer than its pictures
+  (2.005 s for 2 s at 48 kHz, 2.020 s at 44.1 kHz), and clips made of such files,
+  put end to end, held their last picture that long. The sink now leaves out the
+  sound's partial last frame when it would end after the pictures
+  (`aac_timing::final_samples_to_encode`): the file lasts exactly as long as its
+  pictures, as FFmpeg's do, and loses at most 1 023 samples (21 ms at 48 kHz) of
+  sound at its very end.
 - Speed on the emulator: 1080p H.264 is encoded at 106 frames per second
   (`c2.android.avc.encoder`, software) and decoded and converted at 153 frames per
   second, so feeding the decoder one sample at a time is not a bottleneck there.

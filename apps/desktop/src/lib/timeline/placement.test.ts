@@ -35,6 +35,7 @@ function clip(id: number, startSeconds: number, durationSeconds: number, overrid
     colorLut: null,
     trackedBlurs: [],
     stabilization: null,
+    textAnimations: null,
     effectCount: 0,
     transitions: {
       canHaveTransitions: false,

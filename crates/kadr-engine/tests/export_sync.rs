@@ -28,9 +28,10 @@ use kadr_media::test_patterns::{
     BeepPattern, TestVideoDescription, find_beep_starts, read_frame_index_barcode, tone_strength,
     write_test_video,
 };
-use kadr_media::{
-    AudioSegmentRequest, EncodingSpeed, FfmpegBackend, MediaBackend, VideoEncoderPreference,
-};
+use kadr_media::{AudioSegmentRequest, EncodingSpeed, MediaBackend, VideoEncoderPreference};
+
+mod support;
+use support::{is_software_h264_encoder, keep_export_for_inspection, test_media_backend};
 
 const SAMPLE_RATE: u32 = 48_000;
 const BEEP_FREQUENCY: f32 = 1_000.0;
@@ -50,7 +51,7 @@ fn write_source(
 ) -> PathBuf {
     let output_path = directory.join(file_name);
     write_test_video(
-        &FfmpegBackend::new().unwrap(),
+        &test_media_backend(),
         &TestVideoDescription {
             output_path: output_path.clone(),
             width_in_pixels: 320,
@@ -190,7 +191,7 @@ fn software_export_request(output_path: PathBuf) -> ExportRequest {
 #[test]
 fn three_cuts_a_speed_change_and_music_export_in_sync() {
     let directory = tempfile::tempdir().unwrap();
-    let backend = FfmpegBackend::new().unwrap();
+    let backend = test_media_backend();
     let interview_path = write_source(
         directory.path(),
         "interview.mp4",
@@ -223,9 +224,15 @@ fn three_cuts_a_speed_change_and_music_export_in_sync() {
 
     // The report.
     assert_eq!(report.frame_count, 150);
-    assert_eq!(report.video_encoder_name, "libx264");
+    assert!(
+        is_software_h264_encoder(&report.video_encoder_name),
+        "{}",
+        report.video_encoder_name
+    );
     assert!(report.warnings.is_empty(), "{:?}", report.warnings);
     assert_eq!(last_progress.unwrap().fraction(), 1.0);
+
+    keep_export_for_inspection(&output_path, "three_cuts_in_sync.mp4");
 
     // Every picture comes from the exact expected source frame.
     let mut exported_video = backend.open_video_source(&output_path).unwrap();
@@ -287,7 +294,7 @@ fn three_cuts_a_speed_change_and_music_export_in_sync() {
 #[test]
 fn a_cancelled_export_leaves_no_file() {
     let directory = tempfile::tempdir().unwrap();
-    let backend = FfmpegBackend::new().unwrap();
+    let backend = test_media_backend();
     let source_path = write_source(
         directory.path(),
         "source.mp4",
@@ -330,7 +337,7 @@ fn a_cancelled_export_leaves_no_file() {
 #[test]
 fn files_are_assembled_end_to_end_and_an_empty_project_is_refused() {
     let directory = tempfile::tempdir().unwrap();
-    let backend = FfmpegBackend::new().unwrap();
+    let backend = test_media_backend();
     let first = write_source(
         directory.path(),
         "first.mp4",

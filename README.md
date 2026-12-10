@@ -256,9 +256,14 @@ it with Kadr's search tool, which only looks in the folders you allowed.
    again. Kadr's tools appear in a new conversation.
 
 The same screen shows the command that adds Kadr to Claude Code, ready to copy. The
-app looks for `kadr-mcp` next to its own program: in a copy built from the sources,
-build it once first (step 1 below). The choices behind the screen are in
-[decision 0031](docs/decisions/0031-claude-access-settings-file.md).
+app looks for `kadr-mcp` next to its own program. **The installer puts it there**, so
+nothing else is needed after installing Kadr (`npm run package` in `apps/desktop`
+makes the installer, see [apps/desktop/README.md](apps/desktop/README.md#package-it)).
+In a copy run from the sources with `npm run tauri dev`, the app is in
+`target\debug\`: build `kadr-mcp` there once first, with `cargo build -p kadr-mcp`.
+The choices behind the screen are in
+[decision 0031](docs/decisions/0031-claude-access-settings-file.md) and
+[decision 0032](docs/decisions/0032-installer-ships-kadr-mcp-as-a-sidecar.md).
 
 ### By hand, without the app
 
