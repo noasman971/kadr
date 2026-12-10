@@ -13,9 +13,11 @@ use kadr_core::effect::{ColorAdjustment, ColorLut, Effect, EffectKind};
 use kadr_core::history::Transaction;
 use kadr_core::ids::{ClipId, EffectId, TrackId};
 use kadr_core::project::Project;
+use kadr_core::text_style::TextStyleChanges;
 use kadr_core::time::Timestamp;
 use kadr_core::timeline::{Track, TrackKind};
 use kadr_engine::color_grading::{ColorTableSummary, load_color_lookup_table};
+use kadr_engine::title_style_presets::find_title_style_preset;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -24,6 +26,7 @@ use crate::output::{ToolError, ToolOutput};
 use crate::time_input::{positive_span_from_seconds, timestamp_from_seconds};
 use crate::toolbox::ToolCall;
 use crate::tools::common::parse_color;
+use crate::tools::text_style_parameters::TitleStyleParameters;
 use crate::tools::timeline_tools::{clip_details, is_free, missing_created_object};
 
 /// The content tools.
@@ -74,10 +77,14 @@ Adds a text (a title, a caption) shown over the video from start_time_in_seconds
 duration_in_seconds. It goes on a video track above the videos (created if needed), centred \
 unless center_x/center_y are given: canvas pixels from the top-left corner, so on a 1080×1920 \
 canvas a title near the top is center_y_in_pixels 300. Line breaks (\\n) start new lines. The \
-default size is one sixteenth of the canvas height. Check the result with get_frame.
+default size is one sixteenth of the canvas height. Its look: a \"preset\" (a named style from \
+list_title_styles, such as \"bold_outline\" or \"neon\") and/or a \"style\" object (bold, \
+italic, underline, case, letter and line spacing, outline, shadow, glow, background box); the \
+preset is applied first, then the other values. Check the result with get_frame.
 
 Example: {\"text\": \"Summer 2026\", \"start_time_in_seconds\": 0, \"duration_in_seconds\": 3, \
-\"font_size_in_pixels\": 120, \"color\": \"#FFFFFF\", \"center_y_in_pixels\": 300}";
+\"font_size_in_pixels\": 120, \"center_y_in_pixels\": 300, \"style\": {\"bold\": true, \
+\"case\": \"uppercase\", \"shadow\": {\"softness_in_pixels\": 12}}}";
 
 /// Parameters of `add_text`.
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -103,6 +110,10 @@ struct AddTextParameters {
     center_x_in_pixels: Option<f32>,
     /// Vertical position of the text's centre, in canvas pixels from the top. Default: centre.
     center_y_in_pixels: Option<f32>,
+    /// A named look from list_title_styles ("bold_outline", "neon", or a style the user saved), applied before the other values. It keeps the text's size and alignment.
+    preset: Option<String>,
+    /// Bold, italic, underline, case, spacing, outline, shadow, glow and background box.
+    style: Option<TitleStyleParameters>,
 }
 
 /// Alignment of text lines.
@@ -149,11 +160,22 @@ fn add_text(
             .unwrap_or(DEFAULT_TEXT_DURATION_IN_SECONDS),
     )?;
     let canvas = project.settings().canvas_size;
-    let mut style = TextStyle {
+    let default_style = TextStyle {
         font_size_in_pixels: canvas.height_in_pixels as f32 / CANVAS_HEIGHTS_PER_DEFAULT_FONT_SIZE,
         ..TextStyle::default()
     };
-    apply_style_changes(&mut style, &StyleChanges::from_add_text(&parameters))?;
+    let look = RequestedLook::new(
+        parameters.preset.as_deref(),
+        TopLevelStyle {
+            font_size_in_pixels: parameters.font_size_in_pixels,
+            color: parameters.color.as_deref(),
+            font_family: parameters.font_family.as_deref(),
+            alignment: parameters.alignment,
+        },
+        parameters.style.as_ref(),
+    )?;
+    let style = look.applied_to(toolbox, &default_style)?;
+    let project = toolbox.require_project()?;
     let track = match parameters.track_id {
         Some(raw_track_id) => Some(project.require_track(TrackId::from_raw(raw_track_id))?.id),
         None => text_track_with_room(project, start, start + duration),
@@ -246,63 +268,86 @@ fn short_text(text: &str) -> String {
     format!("{shortened}…")
 }
 
-/// Style values to change; `None` keeps the current one.
-struct StyleChanges<'parameters> {
+/// The font, size, colour and alignment a text tool was given.
+struct TopLevelStyle<'parameters> {
     font_size_in_pixels: Option<f32>,
     color: Option<&'parameters str>,
     font_family: Option<&'parameters str>,
     alignment: Option<AlignmentParameter>,
 }
 
-impl<'parameters> StyleChanges<'parameters> {
-    fn from_add_text(parameters: &'parameters AddTextParameters) -> Self {
-        Self {
-            font_size_in_pixels: parameters.font_size_in_pixels,
-            color: parameters.color.as_deref(),
-            font_family: parameters.font_family.as_deref(),
-            alignment: parameters.alignment,
-        }
-    }
+/// The look a text tool asks for: a preset, applied first, then the values
+/// given.
+struct RequestedLook<'parameters> {
+    preset: Option<&'parameters str>,
+    changes: TextStyleChanges,
+}
 
-    fn from_edit_text(parameters: &'parameters EditTextParameters) -> Self {
-        Self {
-            font_size_in_pixels: parameters.font_size_in_pixels,
-            color: parameters.color.as_deref(),
-            font_family: parameters.font_family.as_deref(),
-            alignment: parameters.alignment,
+impl<'parameters> RequestedLook<'parameters> {
+    fn new(
+        preset: Option<&'parameters str>,
+        top_level: TopLevelStyle<'_>,
+        style: Option<&TitleStyleParameters>,
+    ) -> Result<Self, ToolError> {
+        let mut changes = TextStyleChanges::default();
+        if let Some(style) = style {
+            style.add_to(&mut changes)?;
         }
+        changes.font_size_in_pixels = top_level.font_size_in_pixels;
+        changes.color = top_level
+            .color
+            .map(|color| parse_color("color", color))
+            .transpose()?;
+        changes.font_family = top_level
+            .font_family
+            .map(|family| family.trim().to_string());
+        changes.alignment = top_level.alignment.map(TextAlignment::from);
+        Ok(Self { preset, changes })
     }
 
     fn is_empty(&self) -> bool {
-        self.font_size_in_pixels.is_none()
-            && self.color.is_none()
-            && self.font_family.is_none()
-            && self.alignment.is_none()
+        self.preset.is_none() && self.changes.is_empty()
     }
-}
 
-fn apply_style_changes(style: &mut TextStyle, changes: &StyleChanges<'_>) -> Result<(), ToolError> {
-    if let Some(font_size_in_pixels) = changes.font_size_in_pixels {
-        style.font_size_in_pixels = font_size_in_pixels;
+    /// `current` with this look. A preset takes the size given (or
+    /// `current`'s) and scales its lengths to it.
+    fn applied_to(
+        &self,
+        toolbox: &ToolCall<'_>,
+        current: &TextStyle,
+    ) -> Result<TextStyle, ToolError> {
+        let Some(preset_name) = self.preset else {
+            return Ok(self.changes.applied_to(current));
+        };
+        let preset = find_title_style_preset(preset_name, toolbox.title_style_presets_file())
+            .map_err(|error| ToolError::new(error.to_string()))?
+            .ok_or_else(|| {
+                ToolError::new(format!(
+                    "there is no title style called \"{}\"; list_title_styles lists them",
+                    preset_name.trim()
+                ))
+            })?;
+        let sized = TextStyle {
+            font_size_in_pixels: self
+                .changes
+                .font_size_in_pixels
+                .unwrap_or(current.font_size_in_pixels),
+            ..current.clone()
+        };
+        Ok(self.changes.applied_to(&preset.applied_to(&sized)))
     }
-    if let Some(color_text) = changes.color {
-        style.color = parse_color("color", color_text)?;
-    }
-    if let Some(font_family) = changes.font_family {
-        style.font_family = font_family.to_string();
-    }
-    if let Some(alignment) = changes.alignment {
-        style.alignment = alignment.into();
-    }
-    Ok(())
 }
 
 // ----- edit_text -----
 
 const EDIT_TEXT_DESCRIPTION: &str = "\
-Changes the words or the style of a text clip. Omitted values are unchanged. To move it, use \
+Changes the words or the look of a text clip. Omitted values are unchanged. \"preset\" gives it \
+a named look from list_title_styles (keeping its size and alignment), applied before the other \
+values; \"style\" changes bold, italic, underline, case, spacing, outline, shadow, glow or the \
+background box (an effect object with \"enabled\": false removes that effect). To move it, use \
 set_transform; to change when it shows, move_clip or trim_clip. \
-Example: {\"clip_id\": 9, \"text\": \"Summer\\n2026\", \"color\": \"#FFD400\"}";
+Example: {\"clip_id\": 9, \"text\": \"Summer\\n2026\", \"color\": \"#FFD400\", \
+\"style\": {\"outline\": {\"color\": \"#000000\", \"width_in_pixels\": 6}, \"glow\": {\"enabled\": false}}}";
 
 /// Parameters of `edit_text`.
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -320,6 +365,10 @@ struct EditTextParameters {
     font_family: Option<String>,
     /// "left", "center" or "right".
     alignment: Option<AlignmentParameter>,
+    /// A named look from list_title_styles, applied before the other values. It keeps the text's size and alignment.
+    preset: Option<String>,
+    /// Bold, italic, underline, case, spacing, outline, shadow, glow and background box.
+    style: Option<TitleStyleParameters>,
 }
 
 fn edit_text(
@@ -333,14 +382,23 @@ fn edit_text(
             "clip {clip_id} is not a text clip; add a text with add_text"
         )));
     };
-    let changes = StyleChanges::from_edit_text(&parameters);
-    if parameters.text.is_none() && changes.is_empty() {
+    let current = current.clone();
+    let look = RequestedLook::new(
+        parameters.preset.as_deref(),
+        TopLevelStyle {
+            font_size_in_pixels: parameters.font_size_in_pixels,
+            color: parameters.color.as_deref(),
+            font_family: parameters.font_family.as_deref(),
+            alignment: parameters.alignment,
+        },
+        parameters.style.as_ref(),
+    )?;
+    if parameters.text.is_none() && look.is_empty() {
         return Err(ToolError::new(
-            "nothing to change: give text, font_size_in_pixels, color, font_family or alignment",
+            "nothing to change: give text, font_size_in_pixels, color, font_family, alignment, preset or style",
         ));
     }
-    let mut style = current.style.clone();
-    apply_style_changes(&mut style, &changes)?;
+    let style = look.applied_to(toolbox, &current.style)?;
     let new_text = parameters
         .text
         .clone()

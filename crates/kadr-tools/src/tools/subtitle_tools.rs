@@ -14,6 +14,7 @@ use kadr_core::project::Project;
 use kadr_core::subtitle::{
     SubtitleBackdrop, SubtitlePlacement, SubtitleStyle, TimedSubtitleCue, plain_text_of_cue,
 };
+use kadr_core::text_style::{LetterCase, changed_glow, changed_shadow};
 use kadr_core::time::TimeSpan;
 use kadr_core::timeline::{Track, TrackKind};
 use kadr_engine::subtitle_files::{
@@ -30,7 +31,11 @@ use crate::time_input::{
 };
 use crate::toolbox::ToolCall;
 use crate::tools::common::{parse_color, with_extension};
+use crate::tools::text_style_parameters::{
+    CaseParameter, GlowParameters, ShadowParameters, glow_change, shadow_change,
+};
 use crate::tools::timeline_tools::missing_created_object;
+use crate::views::{GlowView, ShadowView, letter_case_name};
 
 /// The subtitle tools.
 pub(crate) fn subtitle_tools() -> Vec<ToolEntry> {
@@ -92,6 +97,12 @@ struct SubtitleStyleParameters {
     font_size_in_pixels: Option<f32>,
     /// Every word bold. Default true on vertical canvases, false otherwise. Single words: <b>…</b> in the text.
     bold: Option<bool>,
+    /// Every word in italics. Default false. Single words: <i>…</i> in the text.
+    italic: Option<bool>,
+    /// How the letters are shown; the words stay as typed: "as_typed" (default), "uppercase", "lowercase" or "title_case".
+    case: Option<CaseParameter>,
+    /// Extra space between letters, in canvas pixels (negative tightens). Default 0.
+    letter_spacing_in_pixels: Option<f32>,
     /// "#RRGGBB" or "#RRGGBBAA". Default white.
     text_color: Option<String>,
     /// What is behind the letters: "outline" (default, a line around every letter), "box" (a box behind each line) or "none".
@@ -106,6 +117,10 @@ struct SubtitleStyleParameters {
     margin_in_pixels: Option<f32>,
     /// The widest a line may be, in percent of the canvas width (20 to 100, default 80); longer lines wrap between words.
     maximum_line_width_percent: Option<f32>,
+    /// A shadow under the letters (and box). {"enabled": false} removes it; any other value turns it on. Settings as add_text's style.shadow.
+    shadow: Option<ShadowParameters>,
+    /// A soft light around the letters. {"enabled": false} removes it; any other value turns it on. Settings as add_text's style.glow.
+    glow: Option<GlowParameters>,
 }
 
 /// What is drawn behind subtitle letters.
@@ -153,6 +168,15 @@ impl SubtitleStyleParameters {
         if let Some(bold) = self.bold {
             changed.is_bold = bold;
         }
+        if let Some(italic) = self.italic {
+            changed.is_italic = italic;
+        }
+        if let Some(case) = self.case {
+            changed.letter_case = LetterCase::from(case);
+        }
+        if let Some(spacing) = self.letter_spacing_in_pixels {
+            changed.letter_spacing_in_pixels = spacing;
+        }
         if let Some(text_color) = &self.text_color {
             changed.text_color = parse_color("text_color", text_color)?;
         }
@@ -174,6 +198,24 @@ impl SubtitleStyleParameters {
         if let Some(percent) = self.maximum_line_width_percent {
             changed.maximum_line_width_fraction = percent / 100.0;
         }
+        let shadow = self
+            .shadow
+            .as_ref()
+            .map(|shadow| shadow_change("style.shadow", shadow))
+            .transpose()?;
+        changed.shadow =
+            changed_shadow(changed.shadow, shadow.as_ref(), changed.font_size_in_pixels);
+        let glow = self
+            .glow
+            .as_ref()
+            .map(|glow| glow_change("style.glow", glow))
+            .transpose()?;
+        changed.glow = changed_glow(
+            changed.glow,
+            glow.as_ref(),
+            changed.font_size_in_pixels,
+            changed.text_color,
+        );
         Ok(changed)
     }
 
@@ -250,6 +292,9 @@ struct SubtitleStyleView {
     font_family: String,
     font_size_in_pixels: f32,
     bold: bool,
+    italic: bool,
+    case: &'static str,
+    letter_spacing_in_pixels: f32,
     text_color: String,
     backdrop: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -259,6 +304,10 @@ struct SubtitleStyleView {
     position: &'static str,
     margin_in_pixels: f32,
     maximum_line_width_percent: f32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    shadow: Option<ShadowView>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    glow: Option<GlowView>,
 }
 
 impl SubtitleStyleView {
@@ -275,6 +324,9 @@ impl SubtitleStyleView {
             font_family: style.font_family.clone(),
             font_size_in_pixels: style.font_size_in_pixels,
             bold: style.is_bold,
+            italic: style.is_italic,
+            case: letter_case_name(style.letter_case),
+            letter_spacing_in_pixels: style.letter_spacing_in_pixels,
             text_color: style.text_color.to_hex(),
             backdrop,
             backdrop_color,
@@ -282,6 +334,8 @@ impl SubtitleStyleView {
             position: style.placement.display_name(),
             margin_in_pixels: style.margin_in_pixels,
             maximum_line_width_percent: (style.maximum_line_width_fraction * 1000.0).round() / 10.0,
+            shadow: style.shadow.map(ShadowView::of),
+            glow: style.glow.map(GlowView::of),
         }
     }
 }
@@ -898,8 +952,9 @@ fn subtitle_track_for_new_cue(
 // ----- set_subtitle_style -----
 
 const SET_SUBTITLE_STYLE_DESCRIPTION: &str = "\
-Changes how every cue of a subtitle track looks: font, size, bold, colour, outline or box behind \
-the letters, bottom or top, margin from that edge, widest line. Omitted values stay. Sizes are \
+Changes how every cue of a subtitle track looks: font, size, bold, italic, case, letter spacing, \
+colour, outline or box behind the letters, shadow, glow, bottom or top, margin from that edge, \
+widest line. Omitted values stay. Sizes are \
 canvas pixels. On a vertical canvas, keep the margin at about a quarter of the height so TikTok, \
 Reels and Shorts do not cover the subtitles with their buttons. Check with get_frame at a cue's \
 time.

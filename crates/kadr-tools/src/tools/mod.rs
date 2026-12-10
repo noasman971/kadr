@@ -14,6 +14,8 @@ mod sound_tools;
 pub(crate) mod speech_tools;
 pub(crate) mod stabilization_tools;
 mod subtitle_tools;
+mod text_style_parameters;
+mod text_style_tools;
 mod timeline_tools;
 mod transition_tools;
 
@@ -29,6 +31,7 @@ pub(crate) fn all_tools() -> Vec<ToolEntry> {
     tools.extend(clip_property_tools::clip_property_tools());
     tools.extend(keyframe_tools::keyframe_tools());
     tools.extend(content_tools::content_tools());
+    tools.extend(text_style_tools::text_style_tools());
     tools.extend(transition_tools::transition_tools());
     tools.extend(subtitle_tools::subtitle_tools());
     tools.extend(speech_tools::speech_tools());
