@@ -720,6 +720,24 @@ Details: [docs/architecture.md](docs/architecture.md).
   `KadrToolbox` has no presets file unless the host sets one
   (`set_title_style_presets_file`): tests give one in a temporary folder, never the
   user's.
+- **Freeze frames** (phase 8m, decision 0097) are a fourth `ClipContent`
+  variant, `FrozenFrame`: one moment of a video held for a duration, no sound.
+  Code that needs a clip's file asks `Clip::media_asset_id` (media clips and
+  freeze frames), never `MediaSegment` alone, or a freeze frame loses its blur
+  overlay, frame rate or thumbnails. Its source time never follows the timeline
+  (`source_time_continued_at`): draw it through the same path as a video. Blur and
+  stabilisation analyses are refused on it (two pieces of a cut freeze share one
+  footage).
+- **Mirroring** (decision 0098) is two booleans in `ClipTransform`, applied by
+  `LayerPlacement`'s `PictureFlip` to the cropped window before scale and rotation.
+  Crops and blur regions stay in source pixels; the app's blur overlay inverts the
+  whole source-to-canvas matrix, so it follows. A mirrored layer is never
+  `maps_pixels_one_to_one`.
+- A Svelte menu or dialog whose parent clears the state its props read when it
+  closes (`clipMenu = null`) must not read those props in an action run as it
+  closes: `ClipMenu` and `ReplaceMediaDialog` keep the clip they opened on
+  (`untrack(() => clip)`), and run the action before calling `onClose`. The bug
+  showed only in the running app ("Cannot read properties of null").
 - Emulators can vanish mid-session (both did on 2026-12-04, with nothing in
   Windows' logs): when adb says the device is not found, look for `qemu`
   processes, and restart only your own emulator on its own port.

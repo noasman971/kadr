@@ -67,7 +67,7 @@ async fn two_clips(server: &TestServer) -> (u64, u64, u64) {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_duplicate_goes_to_the_first_free_place_after_the_original() {
     let server = TestServer::start().await;
-    let (_, first, _) = two_clips(&server).await;
+    let (_, first, second) = two_clips(&server).await;
     server
         .call_ok(
             "set_transform",
@@ -80,6 +80,7 @@ async fn a_duplicate_goes_to_the_first_free_place_after_the_original() {
         .await;
     let copy = json_details(&answer);
     // Right after the original is taken by the second clip: after it.
+    assert!(answer.contains("first free place"), "{answer}");
     assert_eq!(copy["timeline_start_in_seconds"], 4.0);
     assert_eq!(copy["timeline_end_in_seconds"], 6.0);
     assert_eq!(copy["transform"]["scale"], 0.5);
@@ -92,6 +93,13 @@ async fn a_duplicate_goes_to_the_first_free_place_after_the_original() {
 
     server.call_ok("undo", json!({})).await;
     assert_eq!(video_track_ranges(&server).await, [(0.0, 2.0), (2.0, 4.0)]);
+
+    // The last clip's copy goes right after it.
+    let answer = server
+        .call_ok("duplicate_clip", json!({ "clip_id": second }))
+        .await;
+    assert!(answer.contains("right after the original"), "{answer}");
+    assert_eq!(json_details(&answer)["timeline_start_in_seconds"], 4.0);
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -42,6 +42,11 @@ rewritten: if a decision changes, a new record supersedes the old one.
 | [0080](0080-export-resolutions-keep-the-shape-to-the-pixel.md) | Export resolutions (480p to 4K) keep the project's shape to the pixel: even sides, and a size within one pixel of the shape counts as the same shape | Accepted |
 | [0090](0090-title-styling-drawn-on-the-text-picture.md) | Title styling: one style model shared with subtitle tracks, effects drawn on the text's picture by the CPU, real or made bold and italic | Accepted |
 | [0091](0091-title-style-presets-in-the-app-settings.md) | Title style presets: built into Kadr or saved in the app's settings (shared with `kadr-mcp`), copied into titles when applied | Accepted |
+| [0095](0095-duplicate-after-the-original-on-its-track.md) | Duplicating a clip copies everything, on its own track after itself (or at the first free place after it); nothing moves | Accepted |
+| [0096](0096-replacing-a-clip-media.md) | Replacing a clip's media keeps its place and settings, shortens it if the file is shorter, and removes blur and stabilisation analyses | Accepted |
+| [0097](0097-freeze-frames-as-their-own-clip-content.md) | Freeze frames are a clip content of their own (`FrozenFrame`), inserted at a cut, pushing the rest of the track and the subtitles | Accepted |
+| [0098](0098-mirroring-in-the-clip-transform.md) | Mirroring is two flags in the clip's transform, applied to the cropped picture; crop and blur regions stay on the source | Accepted |
+| [0099](0099-delete-and-close-the-gap.md) | Delete and close the gap: one command, each track closes up, subtitle tracks lose the same moments | Accepted |
 
 ## Template
 

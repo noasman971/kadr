@@ -70,17 +70,29 @@ fn duplicate_clip(
     parameters: DuplicateClipParameters,
 ) -> Result<ToolOutput, ToolError> {
     let clip_id = ClipId::from_raw(parameters.clip_id);
-    toolbox.require_project()?.require_clip(clip_id)?;
+    let original_end = toolbox
+        .require_project()?
+        .require_clip(clip_id)?
+        .1
+        .timeline_end();
     let copy_id = toolbox.change_project(&format!("Duplicate clip {clip_id}"), |transaction| {
         let created = transaction.execute(DuplicateClip::new(clip_id))?;
         Ok(created
             .first_clip_id()
             .ok_or_else(|| missing_created_object("copy"))?)
     })?;
-    let view = clip_details(toolbox.require_project()?, copy_id)?;
+    let project = toolbox.require_project()?;
+    let copy_start = project.require_clip(copy_id)?.1.timeline_start;
+    // Decision record 0095: say which placement rule applied.
+    let placement = if copy_start == original_end {
+        "right after the original"
+    } else {
+        "at the first free place after the original (the place right after it was taken)"
+    };
+    let view = clip_details(project, copy_id)?;
     Ok(ToolOutput::message_with_details(
         format!(
-            "Clip {copy_id} is a copy of clip {clip_id}, from {} s to {} s on track {}.",
+            "Clip {copy_id} is a copy of clip {clip_id}, from {} s to {} s on track {}, {placement}.",
             view.summary.timeline_start_in_seconds,
             view.summary.timeline_end_in_seconds,
             view.track_id
