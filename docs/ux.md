@@ -170,7 +170,8 @@ both use the same renderer.
 
 Clips show what they contain, never by colour alone: an icon and the file name on
 every clip; thumbnails along video clips; a waveform along anything with sound; the
-speed (*1.5×*) and a changed volume (*60 %*) as badges.
+speed (*1.5×*, or *0.3–2.5×* for a speed curve), a clip played backwards (a rewind
+icon) and a changed volume (*60 %*) as badges.
 
 ### 6. Adjust a clip (inspector)
 
@@ -181,7 +182,7 @@ value typed) is one undo step.
 |---|---|---|
 | **Picture** | Position X/Y (pixels), scale (%), rotation (°), opacity (%). *Advanced: crop* (left, top, right, bottom) | Videos, pictures, titles |
 | **Sound** | Volume (0–400 %) | Clips with sound |
-| **Speed** | 0.5×, 1×, 1.5×, 2×, or a custom value. Voices keep their pitch; the clip's length changes, later clips do not move (a longer clip that would overlap is refused with a message) | Videos and sounds |
+| **Speed** | 0.5×, 1×, 1.5×, 2×, a custom value, or a **curve**: a ready-made one (*Montage*, *Hero*, *Bullet*, *Flash in*, *Flash out*) or points set one by one (where in the clip, the speed there, how it goes to the next point; add and remove points). Then the **direction**: *Forwards*, *Backwards*, or *Backwards, muted* (videos with sound). Voices keep their pitch; the clip's length changes, later clips do not move (a longer clip that would overlap is refused with a message) | Videos and sounds |
 | **Colour** | Exposure, contrast, saturation, temperature; off until first touched. Then a **LUT**: *Choose a .cube file…* (DaVinci Resolve, Premiere…), its strength (0–100 %, field and slider), *Choose another LUT*, *Remove the LUT*. The LUT applies after the four settings. *Reset* removes both | Videos and pictures |
 | **Text** | Words, font, size, colour, alignment, duration | Titles |
 | **Style** | A ready-made or saved look, *Save this look…*; bold, italic, underline, case, letter and line spacing; outline, shadow, glow and box, each with its settings (see [Style a title](#style-a-title-phase-8l)) | Titles |

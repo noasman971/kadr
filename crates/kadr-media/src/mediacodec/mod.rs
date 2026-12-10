@@ -9,14 +9,14 @@
 //! |---|---|
 //! | Probing | `MediaExtractor` track formats; the frame rate is measured from the first frames (`frame_rate`); pictures by the `image` crate (`still_image`) |
 //! | Pictures | hardware decoder in byte-buffer mode, frames copied out in their codec layout (`picture_layout`), turned upright (`rotation`), seeking as on desktop (`media_time`) |
-//! | Sound | decoder → stereo floats (`pcm`) → pitch-keeping speed change (`time_stretch`, WSOLA) → sample-rate conversion (`resampler`, windowed sinc) |
+//! | Sound | decoder → stereo floats (`pcm`) → pitch-keeping speed change (the shared `crate::time_stretch`, WSOLA) → sample-rate conversion (`resampler`, windowed sinc) |
 //! | Export | H.264 and AAC encoders, `MediaMuxer`; sound frames stamped with the encoder's delay (`aac_timing`) |
 //! | Describing pictures | codec, upright size and frame rate as probing, bit depth and colour detail from the track's profile (`stream_details`) |
 //! | Proxies | none yet: [`MediaBackend::make_video_proxy`](crate::MediaBackend::make_video_proxy) answers that this backend cannot make them |
 //!
 //! The modules that do arithmetic only (`aac_timing`, `frame_rate`, `media_time`,
 //! `pcm`, `picture_layout`, `resampler`, `rotation`, `still_image`,
-//! `stream_details`, `time_stretch`) are compiled on the development machine too,
+//! `stream_details`) are compiled on the development machine too,
 //! so their tests run without a phone. The others call Android and only exist when
 //! building for it. Only `extractor` and `muxer` contain `unsafe` code (decision
 //! record 0042).
@@ -45,8 +45,6 @@ mod rotation;
 mod still_image;
 #[cfg(any(target_os = "android", test))]
 mod stream_details;
-#[cfg(any(target_os = "android", test))]
-mod time_stretch;
 
 #[cfg(target_os = "android")]
 mod audio_segment;

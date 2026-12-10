@@ -140,27 +140,67 @@ impl<'project> MediaClipOnTrack<'project> {
         source_range_shown(self.track, self.clip, self.segment, self.file_duration)
     }
 
-    /// Where the file's last frame starts, when the handle after the clip
-    /// (ending at `shown_until`) goes past the end of the file: the renderer
-    /// holds that frame there until the handle ends.
-    fn held_last_frame_start(&self, shown_until: Timestamp) -> Option<Timestamp> {
-        let file_end = Timestamp::ZERO + self.file_duration?;
-        let continued_end = self.clip.source_time_continued_at(shown_until)?;
-        if continued_end <= file_end {
-            return None;
+    /// The moment of the file the clip would show at `timeline_time` if it
+    /// went on past its edges and the file had no ends, in ticks (negative
+    /// before the file's beginning).
+    fn unbounded_source_ticks_at(&self, timeline_time: Timestamp) -> i128 {
+        let time_in_clip =
+            i128::from(timeline_time.ticks()) - i128::from(self.clip.timeline_start.ticks());
+        let played = self.segment.played_offset_continued_at(time_in_clip);
+        if self.segment.direction.is_reversed() {
+            i128::from(self.segment.source_end.ticks()) - 1 - played
+        } else {
+            i128::from(self.segment.source_start.ticks()) + played
         }
-        let last_moment = held_inside_file(continued_end, self.file_duration);
-        Some(self.frame_rate.map_or(last_moment, |frame_rate| {
-            frame_rate.frame_start_at_or_before(last_moment)
-        }))
     }
 
-    /// Whether the handle before the clip (starting at `shown_from`) goes back
-    /// past the beginning of the file: the renderer then holds the file's first
-    /// frame from `shown_from` on (`Clip::source_time_continued_at` stops at
-    /// the beginning).
-    fn holds_first_frame_from(&self, shown_from: Timestamp) -> bool {
-        self.timeline_time_continued_showing(Timestamp::ZERO) > shown_from
+    /// The handle (between `shown_from` and `shown_until`) going back past the
+    /// beginning of the file, where the renderer holds its first frame
+    /// (`Clip::source_time_continued_at` stops at the beginning): before the
+    /// clip played forwards, after it played backwards.
+    fn handle_holding_first_frame(
+        &self,
+        shown_from: Timestamp,
+        shown_until: Timestamp,
+    ) -> Option<HandleSide> {
+        if self.segment.direction.is_reversed() {
+            let last_moment_shown = shown_until.checked_sub(TimeSpan::from_ticks(1))?;
+            (shown_until > self.clip.timeline_end()
+                && self.unbounded_source_ticks_at(last_moment_shown) < 0)
+                .then_some(HandleSide::After)
+        } else {
+            let start_of_file_in_clip = self
+                .segment
+                .time_in_clip_reaching(-i128::from(self.segment.source_start.ticks()));
+            let start_of_file_shown =
+                i128::from(self.clip.timeline_start.ticks()) + start_of_file_in_clip;
+            (start_of_file_shown > i128::from(shown_from.ticks())).then_some(HandleSide::Before)
+        }
+    }
+
+    /// Where the file's last frame starts, and the handle (between
+    /// `shown_from` and `shown_until`) going past the end of the file, where
+    /// the renderer holds that frame: after the clip played forwards, before
+    /// it played backwards.
+    fn last_frame_held(
+        &self,
+        shown_from: Timestamp,
+        shown_until: Timestamp,
+    ) -> Option<(Timestamp, HandleSide)> {
+        let file_duration = self.file_duration?;
+        let file_end_ticks = i128::from(file_duration.ticks());
+        let side = if self.segment.direction.is_reversed() {
+            (self.unbounded_source_ticks_at(shown_from) >= file_end_ticks)
+                .then_some(HandleSide::Before)
+        } else {
+            (self.unbounded_source_ticks_at(shown_until) > file_end_ticks)
+                .then_some(HandleSide::After)
+        }?;
+        let last_moment = held_inside_file(Timestamp::ZERO + file_duration, self.file_duration);
+        let last_frame_start = self.frame_rate.map_or(last_moment, |frame_rate| {
+            frame_rate.frame_start_at_or_before(last_moment)
+        });
+        Some((last_frame_start, side))
     }
 
     /// Whether `source_time` is a moment of the file's first frame.
@@ -170,29 +210,14 @@ impl<'project> MediaClipOnTrack<'project> {
                 frame_rate.frame_index_at(source_time) == 0
             })
     }
+}
 
-    /// The timeline moment that shows `source_time` if the clip went on past
-    /// its edges at the same speed (the reverse of
-    /// `Clip::source_time_continued_at`).
-    fn timeline_time_continued_showing(&self, source_time: Timestamp) -> Timestamp {
-        let speed = self.segment.speed;
-        match source_time.span_since(self.segment.source_start) {
-            Some(elapsed) => {
-                self.clip.timeline_start + speed.timeline_span_for_source_span(elapsed)
-            }
-            None => {
-                let ahead = self
-                    .segment
-                    .source_start
-                    .span_since(source_time)
-                    .unwrap_or(TimeSpan::ZERO);
-                self.clip
-                    .timeline_start
-                    .checked_sub(speed.timeline_span_for_source_span(ahead))
-                    .unwrap_or(Timestamp::ZERO)
-            }
-        }
-    }
+/// One of the two handles of a clip: the part of its picture shown before its
+/// start, or after its end, under the transition of the clip touching it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HandleSide {
+    Before,
+    After,
 }
 
 /// The moment of clip `clip_id`'s file its picture shows at `timeline_time`:
@@ -262,20 +287,32 @@ pub fn timeline_range_showing_source(
         return Ok(None);
     }
     let (shown_from, shown_until) = timeline_range_showing(shown.track, shown.clip);
-    let to_timeline = |source_time: Timestamp| {
-        shown
-            .timeline_time_continued_showing(source_time)
-            .clamp(shown_from, shown_until)
+    let (start_in_clip, end_in_clip) = shown.segment.times_in_clip_showing(first, end);
+    let clip_start = i128::from(shown.clip.timeline_start.ticks());
+    let to_timeline = |time_in_clip: i128| {
+        let ticks = (clip_start + time_in_clip).clamp(
+            i128::from(shown_from.ticks()),
+            i128::from(shown_until.ticks()),
+        );
+        Timestamp::from_ticks(u64::try_from(ticks).unwrap_or(0))
     };
-    let start = if shown.holds_first_frame_from(shown_from) && shown.is_in_first_frame(first) {
-        shown_from
-    } else {
-        to_timeline(first)
+    let mut start = to_timeline(start_in_clip);
+    let mut timeline_end = to_timeline(end_in_clip);
+    // The file's first and last frames, held in a handle going past its ends.
+    let mut extend_to = |side: HandleSide| match side {
+        HandleSide::Before => start = shown_from,
+        HandleSide::After => timeline_end = shown_until,
     };
-    let timeline_end = match shown.held_last_frame_start(shown_until) {
-        Some(last_frame_start) if end > last_frame_start => shown_until,
-        _ => to_timeline(end),
-    };
+    if shown.is_in_first_frame(first)
+        && let Some(side) = shown.handle_holding_first_frame(shown_from, shown_until)
+    {
+        extend_to(side);
+    }
+    if let Some((last_frame_start, side)) = shown.last_frame_held(shown_from, shown_until)
+        && end > last_frame_start
+    {
+        extend_to(side);
+    }
     Ok(Some((start, timeline_end.max(start))))
 }
 

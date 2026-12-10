@@ -11,10 +11,10 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use image::{Rgba, RgbaImage};
-use kadr_core::clip::PlaybackSpeed;
+use kadr_core::clip::{PlaybackDirection, PlaybackSpeed};
 use kadr_core::commands::{
     AddClip, AddEffect, AddTrack, ClipEdge, CreatedObjectsExt, ImportMedia, ReplaceEffect,
-    SetClipSpeed, SplitClip, TrackPosition, TrimClip,
+    SetClipDirection, SetClipSpeed, SetClipSpeedRamp, SplitClip, TrackPosition, TrimClip,
 };
 use kadr_core::effect::{EffectKind, Stabilization};
 use kadr_core::error::EditError;
@@ -22,6 +22,7 @@ use kadr_core::history::EditSession;
 use kadr_core::ids::ClipId;
 use kadr_core::media_asset::{MediaAssetDescription, MediaKind, PictureSize};
 use kadr_core::project::{Project, ProjectSettings};
+use kadr_core::speed_ramp::SpeedRampPreset;
 use kadr_core::time::{FrameRate, TimeSpan, Timestamp};
 use kadr_core::timeline::TrackKind;
 use kadr_engine::clip_geometry::{SourceToCanvasMapping, clip_source_placement};
@@ -513,6 +514,53 @@ fn half_speed_repeats_each_frames_correction() {
         pictures[1] != pictures[2],
         "the next source frame is the same"
     );
+}
+
+#[test]
+fn a_reversed_stabilized_clip_draws_the_steadied_frames_backwards() {
+    let (project, clip_id) = stabilized_project();
+    let forwards = timeline_frames(&project, 0..FRAME_COUNT);
+    let mut session = EditSession::new(project).unwrap();
+    session
+        .execute(SetClipDirection::new(clip_id, PlaybackDirection::Reversed))
+        .unwrap();
+    // The correction belongs to the source frame: timeline frame n of the
+    // reversed clip is frame 119 − n of the forward one, pixel for pixel.
+    let backwards = timeline_frames(session.project(), 0..FRAME_COUNT);
+    for (index, picture) in backwards.iter().enumerate() {
+        let forward_index = FRAME_COUNT as usize - 1 - index;
+        assert!(
+            *picture == forwards[forward_index],
+            "reversed frame {index} is not forward frame {forward_index}"
+        );
+    }
+}
+
+#[test]
+fn a_stabilized_clip_along_a_speed_curve_steadies_each_frame_as_forwards() {
+    let (project, clip_id) = stabilized_project();
+    let forwards = timeline_frames(&project, 0..FRAME_COUNT);
+    let mut session = EditSession::new(project).unwrap();
+    session
+        .execute(SetClipSpeedRamp::new(
+            clip_id,
+            Some(SpeedRampPreset::Hero.shape()),
+        ))
+        .unwrap();
+    let clip = session.project().require_clip(clip_id).unwrap().1.clone();
+    let ramped_frame_count = FRAME_RATE.frame_count_covering(clip.timeline_duration());
+    let checked: Vec<u64> = (0..ramped_frame_count).step_by(5).collect();
+    let ramped = timeline_frames(session.project(), checked.iter().copied());
+    for (frame_index, picture) in checked.iter().zip(&ramped) {
+        let source_time = clip
+            .source_time_at(FRAME_RATE.timestamp_of_frame(*frame_index))
+            .unwrap();
+        let source_frame = FRAME_RATE.frame_index_at(source_time) as usize;
+        assert!(
+            *picture == forwards[source_frame],
+            "frame {frame_index} along the curve is not forward frame {source_frame}"
+        );
+    }
 }
 
 /// The grey level of `picture` at the point `(x, y)` (in pixels, from the

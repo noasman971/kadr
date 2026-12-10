@@ -24,7 +24,7 @@ use kadr_core::commands::RemoveClipParts;
 use kadr_core::error::EditError;
 use kadr_core::ids::ClipId;
 use kadr_core::project::Project;
-use kadr_core::time::{FrameRate, TimeRange, TimeSpan, Timestamp};
+use kadr_core::time::{FrameRate, TimeRange, TimeSpan};
 use kadr_media::{MediaBackend, MediaError};
 
 use crate::silence_analysis::{
@@ -176,24 +176,32 @@ fn cuts_for_silences(
 ) -> Vec<TimeRange> {
     let half_pause = TimeSpan::from_ticks(kept_pause.ticks() / 2);
     let (clip_start, clip_end) = (clip.timeline_start, clip.timeline_end());
-    let timeline_time_of = |source_time: Timestamp| {
-        let source_offset = source_time
-            .span_since(segment.source_start)
-            .unwrap_or(TimeSpan::ZERO);
-        clip_start + segment.speed.timeline_span_for_source_span(source_offset)
-    };
+    let reversed = segment.direction.is_reversed();
     silent_parts
         .iter()
         .filter_map(|part| {
-            let cut_start = if part.start <= segment.source_start {
+            // Where the clip plays the silence: played backwards, a silence at
+            // the end of the range is heard first. A speed curve is followed.
+            let (heard_from, heard_until) =
+                clip.timeline_range_showing_source(part.start, part.end)?;
+            let (reaches_range_start, reaches_range_end) = (
+                part.start <= segment.source_start,
+                part.end >= segment.source_end,
+            );
+            let (touches_clip_start, touches_clip_end) = if reversed {
+                (reaches_range_end, reaches_range_start)
+            } else {
+                (reaches_range_start, reaches_range_end)
+            };
+            let cut_start = if touches_clip_start {
                 clip_start
             } else {
-                frame_rate.frame_start_at_or_after(timeline_time_of(part.start) + half_pause)
+                frame_rate.frame_start_at_or_after(heard_from + half_pause)
             };
-            let cut_end = if part.end >= segment.source_end {
+            let cut_end = if touches_clip_end {
                 clip_end
             } else {
-                let pause_start = timeline_time_of(part.end).checked_sub(half_pause)?;
+                let pause_start = heard_until.checked_sub(half_pause)?;
                 frame_rate.frame_start_at_or_before(pause_start)
             };
             TimeRange::new(cut_start.max(clip_start), cut_end.min(clip_end))
@@ -205,6 +213,7 @@ fn cuts_for_silences(
 mod tests {
     use kadr_core::clip::PlaybackSpeed;
     use kadr_core::ids::MediaAssetId;
+    use kadr_core::time::Timestamp;
 
     use super::*;
 
@@ -221,6 +230,8 @@ mod tests {
             source_start: Timestamp::ZERO,
             source_end: Timestamp::from_whole_seconds(10),
             speed,
+            direction: kadr_core::clip::PlaybackDirection::Forward,
+            speed_ramp: None,
         };
         let clip = Clip::new(
             ClipId::from_raw(2),

@@ -20,6 +20,9 @@ function clip(id: number, startSeconds: number, durationSeconds: number, overrid
     sourceEndTicks: durationSeconds * SECOND,
     sourceDurationTicks: 60 * SECOND,
     speed: 1,
+    direction: "forward",
+    speedCurve: null,
+    sourceTimeMap: null,
     hasPicture: true,
     hasSound: true,
     volume: property,
@@ -105,6 +108,33 @@ describe("trimming", () => {
     expect(trimLimits(trimmed, "start", lane, FRAME).earliestTicks).toBe(9 * SECOND);
     // 50 s of file left after the end, played at 2×: 25 s of timeline.
     expect(trimLimits(trimmed, "end", lane, FRAME).latestTicks).toBe(39 * SECOND);
+  });
+
+  it("takes the file after the range at the start of a clip played backwards", () => {
+    const reversed = clip(1, 10, 4, {
+      sourceStartTicks: 2 * SECOND,
+      sourceEndTicks: 10 * SECOND,
+      speed: 2,
+      direction: "reversed",
+    });
+    const lane = track([reversed]);
+    // 50 s of file after the range, played at 2×: 25 s before the clip, cut at 0.
+    expect(trimLimits(reversed, "start", lane, FRAME).earliestTicks).toBe(0);
+    // 2 s of file before the range: 1 s after the clip.
+    expect(trimLimits(reversed, "end", lane, FRAME).latestTicks).toBe(15 * SECOND);
+  });
+
+  it("continues a speed curve at its first and last speeds", () => {
+    const point = (position: number, speed: number) => ({ timeInClipTicks: 0, position, speed, curve: "linear" as const });
+    const curved = clip(1, 10, 4, {
+      sourceStartTicks: 2 * SECOND,
+      sourceEndTicks: 10 * SECOND,
+      speedCurve: { points: [point(0, 4), point(1, 0.5)], slowest: 0.5, fastest: 4 },
+    });
+    const lane = track([curved]);
+    expect(trimLimits(curved, "start", lane, FRAME).earliestTicks).toBe(9.5 * SECOND);
+    // 50 s of file after the range at the last speed, 0.5×: 100 s after the clip.
+    expect(trimLimits(curved, "end", lane, FRAME).latestTicks).toBe(114 * SECOND);
   });
 
   it("stops at the neighbours and keeps one frame", () => {

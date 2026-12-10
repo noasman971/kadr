@@ -282,14 +282,28 @@ pub(crate) fn source_range_shown(
     file_duration: Option<TimeSpan>,
 ) -> (Timestamp, Timestamp) {
     let (shown_from, shown_until) = timeline_range_showing(track, clip);
-    let source_start = clip
-        .source_time_continued_at(shown_from)
-        .map_or(segment.source_start, |start| {
-            start.min(segment.source_start)
-        });
+    // Played forwards, the handle before the clip shows earlier moments and the
+    // one after it later ones; played backwards, the other way round, and the
+    // moment shown at `shown_from` is the last one (included).
+    let (earliest, end) = if segment.direction.is_reversed() {
+        (
+            shown_until
+                .checked_sub(TimeSpan::from_ticks(1))
+                .and_then(|last_moment| clip.source_time_continued_at(last_moment)),
+            clip.source_time_continued_at(shown_from)
+                .map(|latest| latest + TimeSpan::from_ticks(1)),
+        )
+    } else {
+        (
+            clip.source_time_continued_at(shown_from),
+            clip.source_time_continued_at(shown_until),
+        )
+    };
+    let source_start = earliest.map_or(segment.source_start, |start| {
+        start.min(segment.source_start)
+    });
     let file_end = file_duration.map_or(segment.source_end, |duration| Timestamp::ZERO + duration);
-    let source_end = clip
-        .source_time_continued_at(shown_until)
+    let source_end = end
         .map_or(segment.source_end, |end| end.min(file_end))
         .max(segment.source_end);
     (source_start, source_end)

@@ -417,6 +417,40 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   case, letter spacing, shadow and glow. `kadr-mcp` reads the saved looks next to its
   `--kadr-settings` file.
 
+### Added (phase 8q: playing clips backwards and speed curves)
+
+- **Speed curves** (decision record 0115): a video or sound clip's speed can change
+  along it, set by speed keyframes (0.1× to 16×, linear, eased or held between
+  them), or by five ready-made curves: *montage*, *hero*, *bullet*, *flash in* and
+  *flash out*. The moment of the file shown is the exact integral of the speed
+  (integers of any size, rounded to a tick once), so the export, the preview, the
+  analyses and Android show the same frame. The clip's start stays and its end
+  follows its new length; later clips do not move, and a clip that would overlap
+  the next one is refused (Claude can move the later clips along).
+- **Playing backwards** (decision record 0116): a clip plays backwards with its
+  sound, or muted. Frames are read in windows decoded forwards and handed out
+  backwards (`ReversedFrameSource`, within a 384 MB budget), around the original
+  file or a proxy, with FFmpeg and MediaCodec alike. Transition handles flip.
+- Blurs and stabilisation keep following the file's frames, keyframes the clip's
+  time, transitions the clip's edges; silence removal and automatic subtitles work
+  on the sound as heard.
+- Sound along a curve keeps its pitch on both platforms: the Rust WSOLA of
+  `kadr-media` (formerly Android's only) follows any mapping
+  (`stretch_stereo_along`).
+- Sound stretched by the WSOLA (speed curves, and constant speeds on Android) no
+  longer fades in over its first 20 ms: the first piece starts at full level.
+- File format 8: older projects open unchanged (every clip forwards, no curve).
+- Desktop app: the inspector's *Speed* section gets *Curve* (the ready-made curves,
+  and points set one by one) and the direction (*Forwards*, *Backwards*,
+  *Backwards, muted*); the timeline shows a rewind badge and a curve's speed range,
+  and its thumbnails and waveforms follow the curve.
+- Claude: `set_speed_curve` (a preset, points or `remove`) and
+  `set_clip_direction`; `get_clip` and `get_timeline` give a clip's `speed_curve`
+  and `direction`.
+- `scripts/run-android-tests.ps1` copies one test program to the device at a time:
+  the engine's debug test programs (about 250 MB each) no longer fit in an
+  emulator's data partition together.
+
 ### Fixed
 
 - A title or subtitle in a half-transparent colour was drawn opaque: `cosmic-text`

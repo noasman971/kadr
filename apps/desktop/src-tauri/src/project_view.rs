@@ -32,8 +32,9 @@ use serde::Serialize;
 
 use crate::blur_overlay::ConfidenceView;
 use crate::editing::{
-    BackdropChoice, BackgroundView, BlurSettings, GlowView, KeyframeCurve, LetterCaseChoice,
-    OutlineView, PlacementChoice, ShadowView, TextAnimationsView, TransitionView,
+    BackdropChoice, BackgroundView, BlurSettings, DirectionChoice, GlowView, KeyframeCurve,
+    LetterCaseChoice, OutlineView, PlacementChoice, ShadowView, SpeedCurveView,
+    TextAnimationsView, TransitionView, source_time_map_of,
 };
 
 /// Everything the interface shows about the open project.
@@ -502,8 +503,17 @@ pub struct ClipView {
     pub source_end_ticks: Option<u64>,
     /// Length of the whole file, when known (for trimming limits).
     pub source_duration_ticks: Option<u64>,
-    /// Playback speed multiplier (1 = normal).
+    /// Playback speed multiplier (1 = normal, and for a clip following a speed
+    /// curve).
     pub speed: f64,
+    /// Which way it plays (forward for titles and subtitles).
+    pub direction: DirectionChoice,
+    /// The speed curve it follows, if any.
+    pub speed_curve: Option<SpeedCurveView>,
+    /// For a clip played backwards or along a speed curve, moments along it
+    /// with the moment of the file shown then, `[time in the clip, file time]`
+    /// in ticks, for thumbnails and waveforms to interpolate between.
+    pub source_time_map: Option<Vec<[u64; 2]>>,
     /// Whether it draws a picture.
     pub has_picture: bool,
     /// Whether it plays sound.
@@ -759,6 +769,9 @@ fn clip_view_of(project: &Project, track: &Track, clip: &Clip, cut_index: &CutIn
                     .and_then(|description| description.duration)
                     .map(|duration| duration.ticks()),
                 speed: segment.speed.as_multiplier(),
+                direction: segment.direction.into(),
+                speed_curve: segment.speed_ramp.as_ref().map(SpeedCurveView::of),
+                source_time_map: source_time_map_of(segment),
                 has_picture: description.is_some_and(|description| description.has_picture()),
                 has_sound: description.is_some_and(|description| description.has_audio()),
             };
@@ -798,6 +811,9 @@ fn clip_view_of(project: &Project, track: &Track, clip: &Clip, cut_index: &CutIn
         source_end_ticks: media_fields.source_end_ticks,
         source_duration_ticks: media_fields.source_duration_ticks,
         speed: media_fields.speed,
+        direction: media_fields.direction,
+        speed_curve: media_fields.speed_curve,
+        source_time_map: media_fields.source_time_map,
         has_picture: media_fields.has_picture,
         has_sound: media_fields.has_sound,
         volume: property_view_of(&clip.volume_multiplier),
@@ -834,6 +850,9 @@ struct MediaFields {
     source_end_ticks: Option<u64>,
     source_duration_ticks: Option<u64>,
     speed: f64,
+    direction: DirectionChoice,
+    speed_curve: Option<SpeedCurveView>,
+    source_time_map: Option<Vec<[u64; 2]>>,
     has_picture: bool,
     has_sound: bool,
 }
@@ -846,6 +865,9 @@ impl MediaFields {
             source_end_ticks: None,
             source_duration_ticks: None,
             speed: 1.0,
+            direction: DirectionChoice::Forward,
+            speed_curve: None,
+            source_time_map: None,
             has_picture: true,
             has_sound: false,
         }

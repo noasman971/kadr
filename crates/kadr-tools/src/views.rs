@@ -6,10 +6,14 @@
 //! picture coordinates.
 
 use kadr_core::animation::{AnimatedValue, Interpolation};
-use kadr_core::clip::{AnimatableProperty, Clip, ClipContent, TextAlignment, TextStyle};
+use kadr_core::clip::{
+    AnimatableProperty, Clip, ClipContent, MediaSegment, PlaybackDirection, TextAlignment,
+    TextStyle,
+};
 use kadr_core::effect::{BlurShape, BlurStyle, Effect, EffectKind};
 use kadr_core::media_asset::{MediaAsset, MediaAssetDescription, MediaKind, PictureSize};
 use kadr_core::project::{Project, ProjectSettings};
+use kadr_core::speed_ramp::SpeedRamp;
 use kadr_core::text_animation::{TextAnimation, TextAnimationStyle};
 use kadr_core::text_style::{LetterCase, TextBackground, TextGlow, TextOutline, TextShadow};
 use kadr_core::time::FrameRate;
@@ -213,8 +217,15 @@ pub(crate) struct ClipSummaryView {
     pub(crate) source_start_in_seconds: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) source_end_in_seconds: Option<f64>,
+    /// One speed from start to end; absent for a clip with a speed curve.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) speed: Option<f64>,
+    /// "backwards" or "backwards_without_sound", absent when it plays forwards.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) direction: Option<&'static str>,
+    /// The speed changing along the clip (set_speed_curve).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) speed_curve: Option<SpeedCurveView>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) effects: Vec<&'static str>,
     /// The transition over the clip's first moments (at a cut: from the clip before).
@@ -229,6 +240,69 @@ pub(crate) struct ClipSummaryView {
     /// How a text disappears, over its last moments.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) exit_animation: Option<TextAnimationView>,
+}
+
+/// A clip's speed curve, in the words of `set_speed_curve`.
+#[derive(Debug, Serialize)]
+pub(crate) struct SpeedCurveView {
+    pub(crate) slowest_speed: f64,
+    pub(crate) fastest_speed: f64,
+    /// Its points inside the clip, with one at each end (get_clip only).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) points: Vec<SpeedPointView>,
+}
+
+/// One point of a speed curve.
+#[derive(Debug, Serialize)]
+pub(crate) struct SpeedPointView {
+    /// From 0 (the clip's start) to 1 (its end).
+    position: f64,
+    time_in_clip_in_seconds: f64,
+    speed: f64,
+    /// How the speed goes to the next point.
+    curve: &'static str,
+}
+
+impl SpeedCurveView {
+    /// The speeds `ramp` goes through, without its points.
+    fn summary_of(ramp: &SpeedRamp) -> Self {
+        let (slowest, fastest) = ramp.speed_range();
+        Self {
+            slowest_speed: rounded_speed(slowest),
+            fastest_speed: rounded_speed(fastest),
+            points: Vec::new(),
+        }
+    }
+
+    /// The points of `ramp` inside the clip.
+    fn points_of(ramp: &SpeedRamp) -> Vec<SpeedPointView> {
+        let duration_in_ticks = ramp.timeline_duration.ticks().max(1) as f64;
+        ramp.keyframes_in_clip()
+            .iter()
+            .map(|keyframe| SpeedPointView {
+                position: (keyframe.time_offset.ticks() as f64 / duration_in_ticks * 10_000.0)
+                    .round()
+                    / 10_000.0,
+                time_in_clip_in_seconds: seconds_in(keyframe.time_offset),
+                speed: rounded_speed(keyframe.speed.as_multiplier()),
+                curve: keyframe.interpolation_to_next.name(),
+            })
+            .collect()
+    }
+}
+
+/// A speed rounded to the thousandth, as speeds are stored.
+fn rounded_speed(speed: f64) -> f64 {
+    (speed * 1_000.0).round() / 1_000.0
+}
+
+/// How a clip plays, in the words of `set_clip_direction`, or `None` forwards.
+fn direction_name(segment: &MediaSegment) -> Option<&'static str> {
+    match segment.direction {
+        PlaybackDirection::Forward => None,
+        PlaybackDirection::Reversed => Some("backwards"),
+        PlaybackDirection::ReversedWithoutSound => Some("backwards_without_sound"),
+    }
 }
 
 /// How a text appears or disappears, in the words of `add_text` and `edit_text`.
@@ -312,6 +386,8 @@ impl ClipSummaryView {
             source_start_in_seconds: None,
             source_end_in_seconds: None,
             speed: None,
+            direction: None,
+            speed_curve: None,
             effects: clip
                 .effects
                 .iter()
@@ -331,7 +407,11 @@ impl ClipSummaryView {
                 summary.media_id = Some(segment.media_asset_id.raw());
                 summary.source_start_in_seconds = Some(seconds_of(segment.source_start));
                 summary.source_end_in_seconds = Some(seconds_of(segment.source_end));
-                summary.speed = Some(segment.speed.as_multiplier());
+                summary.speed = segment
+                    .has_constant_speed()
+                    .then(|| segment.speed.as_multiplier());
+                summary.direction = direction_name(segment);
+                summary.speed_curve = segment.speed_ramp.as_ref().map(SpeedCurveView::summary_of);
             }
             ClipContent::Text(text_content) => {
                 summary.shows = text_content.text.clone();
@@ -379,6 +459,11 @@ impl ClipView {
     pub(crate) fn of(project: &Project, track: &Track, clip: &Clip) -> Self {
         let mut summary = ClipSummaryView::of(project, clip);
         summary.effects = Vec::new();
+        if let (Some(curve), ClipContent::Media(segment)) = (&mut summary.speed_curve, &clip.content)
+            && let Some(ramp) = &segment.speed_ramp
+        {
+            curve.points = SpeedCurveView::points_of(ramp);
+        }
         let text_style = match &clip.content {
             ClipContent::Text(text_content) => {
                 Some(TextStyleView::of(&text_content.style).with_font_faces())

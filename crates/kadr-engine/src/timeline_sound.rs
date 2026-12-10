@@ -14,9 +14,9 @@ use std::sync::Arc;
 
 use kadr_core::project::Project;
 use kadr_media::audio_buffer::sample_index_at;
-use kadr_media::{AudioBuffer, AudioSegmentRequest, MediaBackend, MediaError};
+use kadr_media::{AudioBuffer, MediaBackend, MediaError};
 
-use crate::export::audio_mixer::{clip_gain, sound_request_for};
+use crate::export::audio_mixer::{ClipSoundRequest, clip_gain, sound_request_for};
 
 /// Samples per channel of decoded sound a mixer keeps: ten minutes at 48 kHz,
 /// about 230 MB. Enough for every clip of a typical short edit.
@@ -24,7 +24,7 @@ const MAXIMUM_CACHED_SAMPLES_PER_CHANNEL: usize = 48_000 * 60 * 10;
 
 /// The decoded sound of one clip, and the request that produced it.
 struct CachedClipSound {
-    request: AudioSegmentRequest,
+    request: ClipSoundRequest,
     sound: Arc<AudioBuffer>,
 }
 
@@ -72,7 +72,7 @@ impl TimelineSoundMixer {
         sample_rate: u32,
         sample: usize,
     ) {
-        let still_heard: Vec<AudioSegmentRequest> = project
+        let still_heard: Vec<ClipSoundRequest> = project
             .timeline()
             .tracks()
             .iter()
@@ -80,7 +80,7 @@ impl TimelineSoundMixer {
             .filter_map(|clip| {
                 let request = sound_request_for(project, clip, sample_rate)?;
                 let clip_end_sample = sample_index_at(clip.timeline_start, sample_rate)
-                    + request.output_samples_per_channel;
+                    + request.output_samples_per_channel();
                 (clip_end_sample > sample).then_some(request)
             })
             .collect();
@@ -134,7 +134,7 @@ impl TimelineSoundMixer {
                     continue;
                 };
                 let clip_first_sample = sample_index_at(clip.timeline_start, sample_rate);
-                let clip_end_sample = clip_first_sample + request.output_samples_per_channel;
+                let clip_end_sample = clip_first_sample + request.output_samples_per_channel();
                 if clip_end_sample <= first_sample || clip_first_sample >= end_sample {
                     continue;
                 }
@@ -163,7 +163,7 @@ impl TimelineSoundMixer {
     fn clip_sound(
         &mut self,
         backend: &dyn MediaBackend,
-        request: AudioSegmentRequest,
+        request: ClipSoundRequest,
     ) -> Result<Arc<AudioBuffer>, MediaError> {
         if let Some(position) = self
             .clip_sounds
@@ -175,7 +175,7 @@ impl TimelineSoundMixer {
             self.clip_sounds.push(cached);
             return Ok(sound);
         }
-        let sound = Arc::new(backend.decode_audio_segment(&request)?);
+        let sound = Arc::new(request.decode(backend)?);
         self.clip_sounds.push(CachedClipSound {
             request,
             sound: Arc::clone(&sound),
@@ -215,6 +215,7 @@ mod tests {
     use kadr_core::media_asset::PictureSize;
     use kadr_core::project::ProjectSettings;
     use kadr_core::time::{FrameRate, TimeSpan};
+    use kadr_media::AudioSegmentRequest;
     use kadr_media::test_patterns::{BeepPattern, TestVideoDescription, write_test_video};
 
     /// Two beeping videos end to end, the second at 1.5× and half volume.

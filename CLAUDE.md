@@ -485,6 +485,21 @@ Details: [docs/architecture.md](docs/architecture.md).
   a Gaussian high-pass counted the slow pan's curve as 0.42 px of shake (the script
   fits a local quadratic now). In Windows PowerShell 5, `>` writes UTF-16: the
   comparison script reads both, other Python scripts need `encoding="utf-16"`.
+- **Speed curves and reversed clips** (phase 8q, decisions 0115 and 0116): a media
+  clip's file moment is `MediaSegment::source_time_continued_at` (one speed, a
+  speed curve's exact integral, mirrored when reversed). Never compute
+  `source_start + speed × t`, in Rust or in the front end (`sourceTicksAt` reads
+  the back end's `sourceTimeMap`); from the file back to the timeline, use
+  `Clip::timeline_range_showing_source`, which swaps the ends of a reversed clip.
+  A reversed clip's handles flip (before its start the file continues later), and
+  its first frame is held after its end: ask `clip_geometry::last_frame_held` /
+  `handle_holding_first_frame`, never the forward rule. The curve's integral uses
+  big integers and its inverse a binary search: map once per frame or block,
+  never per sample (the sound stretch takes a closure per output block).
+- A reversed clip's pictures come from `ReversedFrameSource`, which reads frames
+  at the file's nominal frame starts, as the analyses do: a new path that draws a
+  clip's picture must go through the frame composer's `video_source_of`, or a
+  reversed clip decodes a group of pictures per frame.
 - **Proxies** (decision 0055): only the preview's frame composer and the thumbnail
   maker read them (`ReadyProxies`); never give proxies to the export, Claude's
   pictures or the blur analysis. Blur regions stay in the original's pixels and are

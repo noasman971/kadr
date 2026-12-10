@@ -447,3 +447,142 @@ async fn a_project_can_be_reopened_and_saved_under_another_name() {
     assert_eq!(info["clip_count"], 1);
     assert_eq!(info["settings"]["orientation"], "square");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_clip_follows_a_speed_curve_and_plays_backwards() {
+    let server = TestServer::start().await;
+    let video = write_beeping_video(server.allowed_folder.path(), "run.mp4", 320, 240, 4);
+    server
+        .create_project(json!({ "canvas": "landscape_1920x1080" }))
+        .await;
+    let media_id = server.import(&video).await;
+    let add = |start_in_seconds: f64| {
+        let server = &server;
+        async move {
+            let added = server
+                .call_ok(
+                    "add_clip",
+                    json!({ "media_id": media_id, "start_time_in_seconds": start_in_seconds }),
+                )
+                .await;
+            json_details(&added)["clip_id"].as_u64().unwrap()
+        }
+    };
+    let clip = add(0.0).await;
+    let next_clip = add(4.0).await;
+
+    // From 1× to 3× at a steady rate: a mean speed of 2, so the 4 s last 2 s.
+    let ramped = json_details(
+        &server
+            .call_ok(
+                "set_speed_curve",
+                json!({ "clip_id": clip, "points": [
+                    { "position": 0, "speed": 1 },
+                    { "position": 1, "speed": 3 }
+                ] }),
+            )
+            .await,
+    );
+    assert_eq!(ramped["timeline_end_in_seconds"], 2.0);
+    assert_eq!(ramped["speed_curve"]["slowest_speed"], 1.0);
+    assert_eq!(ramped["speed_curve"]["fastest_speed"], 3.0);
+    assert!(ramped.get("speed").is_none(), "{ramped}");
+    let points = ramped["speed_curve"]["points"].as_array().unwrap();
+    assert_eq!(points.first().unwrap()["position"], 0.0);
+    assert_eq!(points.last().unwrap()["speed"], 3.0);
+    assert_eq!(points.last().unwrap()["curve"], "linear");
+
+    // "bullet" has a mean speed of 1/3: 12 s, over the next clip unless it moves.
+    let refused = server
+        .call_error("set_speed_curve", json!({ "clip_id": clip, "preset": "bullet" }))
+        .await;
+    assert!(refused.contains("overlap"), "{refused}");
+    let slowed = json_details(
+        &server
+            .call_ok(
+                "set_speed_curve",
+                json!({ "clip_id": clip, "preset": "bullet", "shift_later_clips": true }),
+            )
+            .await,
+    );
+    let end = slowed["timeline_end_in_seconds"].as_f64().unwrap();
+    assert!((end - 12.0).abs() < 0.01, "{end}");
+    let next = json_details(
+        &server
+            .call_ok("get_clip", json!({ "clip_id": next_clip }))
+            .await,
+    );
+    // The next clip moved as much as the clip's end (2 s to 12 s): from 4 s to
+    // 14 s, keeping the gap between them.
+    let next_start = next["timeline_start_in_seconds"].as_f64().unwrap();
+    assert!((next_start - (end + 2.0)).abs() < 0.01, "{next_start}");
+
+    // Backwards, then without sound, then forwards again: one step each.
+    let reversed = json_details(
+        &server
+            .call_ok(
+                "set_clip_direction",
+                json!({ "clip_id": clip, "direction": "backwards" }),
+            )
+            .await,
+    );
+    assert_eq!(reversed["direction"], "backwards");
+    assert_eq!(reversed["timeline_end_in_seconds"], slowed["timeline_end_in_seconds"]);
+    let silent = json_details(
+        &server
+            .call_ok(
+                "set_clip_direction",
+                json!({ "clip_id": clip, "direction": "backwards_without_sound" }),
+            )
+            .await,
+    );
+    assert_eq!(silent["direction"], "backwards_without_sound");
+    server.call_ok("undo", json!({})).await;
+    let undone = json_details(&server.call_ok("get_clip", json!({ "clip_id": clip })).await);
+    assert_eq!(undone["direction"], "backwards");
+    let forwards = json_details(
+        &server
+            .call_ok(
+                "set_clip_direction",
+                json!({ "clip_id": clip, "direction": "forwards" }),
+            )
+            .await,
+    );
+    assert!(forwards.get("direction").is_none(), "{forwards}");
+
+    // Removing the curve plays the clip at normal speed again.
+    let normal = json_details(
+        &server
+            .call_ok(
+                "set_speed_curve",
+                json!({ "clip_id": clip, "remove": true }),
+            )
+            .await,
+    );
+    assert_eq!(normal["timeline_end_in_seconds"], 4.0);
+    assert_eq!(normal["speed"], 1.0);
+    assert!(normal.get("speed_curve").is_none(), "{normal}");
+
+    // Mistakes are explained.
+    let both = server
+        .call_error(
+            "set_speed_curve",
+            json!({ "clip_id": clip, "preset": "hero", "remove": true }),
+        )
+        .await;
+    assert!(both.contains("exactly one of"), "{both}");
+    let outside = server
+        .call_error(
+            "set_speed_curve",
+            json!({ "clip_id": clip, "points": [{ "position": 1.5, "speed": 2 }] }),
+        )
+        .await;
+    assert!(outside.contains("position"), "{outside}");
+    let unknown = server
+        .call_error(
+            "set_clip_direction",
+            json!({ "clip_id": clip, "direction": "sideways" }),
+        )
+        .await;
+    assert!(unknown.contains("backwards"), "{unknown}");
+}

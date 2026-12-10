@@ -20,7 +20,8 @@ at once (memory), each ending in its own pull request into `main`:
 | 8k, sound basics | In progress |
 | 8m, clip operations | In progress |
 | 8n, export formats | In progress |
-| 8o–8q, the rest of phase 8, part 2 | Waiting for a free slot: see "Phase 8, part 2" |
+| 8o–8p, the rest of phase 8, part 2 | Waiting for a free slot: see "Phase 8, part 2" |
+| 8q, time | Pull request open (branch `feature/phase-8q-time-features`) |
 
 **Waiting for the owner:** the end test of phase 7 (then `v0.8.0`), the checks of
 8h and 8i before phase 8 is validated (then `v0.9.0`), and the phone run of the
@@ -411,7 +412,7 @@ at once:
 | 8n, export formats | HEVC, GIF, the sound alone, a still picture, a quality or bitrate choice, on FFmpeg and MediaCodec | 0100–0104 | In progress |
 | 8o, picture | Blend modes, blurred background behind a smaller video, chroma key (green screen), more colour settings (tint, hue, highlights and shadows, sharpen, vignette), on GPU and CPU alike | 0105–0109 | Waiting |
 | 8p, audio effects and rhythm | Equaliser, echo, reverb, pitch shift and speed without keeping pitch, computed in Rust so the preview, the export and Android sound the same; beat detection (classic onset detection) with markers on the timeline | 0110–0114 | Waiting |
-| 8q, time | Reverse a clip, speed curves (ramps), with the sound, blur samples, stabilisation and transitions following | 0115–0119 | Waiting |
+| 8q, time | Reverse a clip, speed curves (ramps), with the sound, blur samples, stabilisation and transitions following | 0115–0119 (0115 speed curves, 0116 playing backwards) | Pull request open |
 
 Rules for these sessions:
 

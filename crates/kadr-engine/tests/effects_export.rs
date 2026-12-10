@@ -12,8 +12,10 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use image::{Rgba, RgbaImage};
 use kadr_core::color::Color;
+use kadr_core::clip::PlaybackDirection;
 use kadr_core::commands::{
-    AddClip, AddEffect, AddTrack, CreatedObjectsExt, ImportMedia, SetEffectEnabled, TrackPosition,
+    AddClip, AddEffect, AddTrack, CreatedObjectsExt, ImportMedia, SetClipDirection,
+    SetClipSpeedRamp, SetEffectEnabled, TrackPosition,
 };
 use kadr_core::effect::{
     BlurShape, BlurStyle, ColorAdjustment, ColorLut, EffectKind, PixelRegion, RegionSample,
@@ -22,6 +24,7 @@ use kadr_core::effect::{
 use kadr_core::history::EditSession;
 use kadr_core::media_asset::PictureSize;
 use kadr_core::project::{Project, ProjectSettings};
+use kadr_core::speed_ramp::SpeedRampPreset;
 use kadr_core::time::{FrameRate, TimeSpan, Timestamp};
 use kadr_core::timeline::TrackKind;
 use kadr_engine::preview::PreviewRenderer;
@@ -29,7 +32,9 @@ use kadr_engine::still_frames::{clip_pictures_at, timeline_pictures_at};
 use kadr_engine::{
     ExportCancellation, ExportReport, ExportRequest, RendererPreference, export_project,
 };
-use kadr_media::test_patterns::{BeepPattern, TestVideoDescription, write_test_video};
+use kadr_media::test_patterns::{
+    BARCODE_BIT_COUNT, BeepPattern, TestVideoDescription, write_test_video,
+};
 use kadr_media::{
     EncodingSpeed, ExportSinkSettings, MediaBackend, VideoEncoderPreference, VideoFrame,
 };
@@ -249,6 +254,71 @@ fn a_tracked_area_is_hidden_where_the_samples_put_it() {
             "{}: bars left of the box",
             report.renderer_description
         );
+    }
+}
+
+#[test]
+fn a_tracked_area_stays_hidden_backwards_and_along_a_speed_curve() {
+    let directory = tempfile::tempdir().unwrap();
+    let project = project_with_effects(
+        &barcode_video(directory.path()),
+        2,
+        vec![moving_white_box()],
+    );
+    let clip_id = project.timeline().clip_ids()[0];
+    let mut session = EditSession::new(project).unwrap();
+    session
+        .execute(SetClipDirection::new(clip_id, PlaybackDirection::Reversed))
+        .unwrap();
+    let reversed = session.project().clone();
+    session
+        .execute(SetClipSpeedRamp::new(
+            clip_id,
+            Some(SpeedRampPreset::FlashOut.shape()),
+        ))
+        .unwrap();
+    let reversed_along_a_curve = session.project().clone();
+
+    for (name, project) in [
+        ("backwards", reversed),
+        ("backwards along a curve", reversed_along_a_curve),
+    ] {
+        let (output, _) = export(&project, directory.path(), RendererPreference::CpuOnly);
+        let clip = project.require_clip(clip_id).unwrap().1;
+        for milliseconds in [300, 500, 1_200] {
+            let timeline_time = Timestamp::from_milliseconds(milliseconds);
+            if !clip.contains_timeline_time(timeline_time) {
+                continue;
+            }
+            // The box follows the moment of the file shown: 80 pixels per second.
+            let source_seconds = clip.source_time_at(timeline_time).unwrap().as_seconds();
+            let box_left = (80.0 * source_seconds) as u32;
+            let VideoFrame::Yuv420(picture) = frame_at(&output, milliseconds) else {
+                panic!("decoded videos are YUV");
+            };
+            let inside = plane_values(picture.y_plane(), WIDTH, box_left + 10..box_left + 70, 70..170);
+            assert!(
+                inside.iter().all(|&luma| luma > 220),
+                "{name}, {milliseconds} ms: inside the box at x = {box_left}"
+            );
+            // Clear of the box, each bar of the barcode shows its bit of the
+            // frame the clip's mapping gives (white for 1, black for 0).
+            let shown_frame = FrameRate::FPS_30
+                .frame_index_at(clip.source_time_at(timeline_time).unwrap());
+            let bar_width = WIDTH / BARCODE_BIT_COUNT;
+            for bit in 0..BARCODE_BIT_COUNT {
+                let bar_middle = bit * bar_width + bar_width / 2;
+                if bar_middle + 20 > box_left && bar_middle < box_left + 100 {
+                    continue;
+                }
+                let bar = plane_values(picture.y_plane(), WIDTH, bar_middle - 4..bar_middle + 4, 70..170);
+                let is_white = (shown_frame >> bit) & 1 == 1;
+                assert!(
+                    bar.iter().all(|&luma| if is_white { luma > 180 } else { luma < 70 }),
+                    "{name}, {milliseconds} ms: bar {bit} of frame {shown_frame} (box at x = {box_left})"
+                );
+            }
+        }
     }
 }
 

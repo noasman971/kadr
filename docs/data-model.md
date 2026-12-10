@@ -71,7 +71,7 @@ A `Clip` has:
 
 | Field | Meaning |
 |---|---|
-| `content` | `Media(MediaSegment)`: a range of a source file (`source_start`–`source_end`) played at a `PlaybackSpeed`; `Text(TextContent)`: words, duration and style; or `Subtitle(SubtitleCue)`: words (with `<i>`, `<b>` and line breaks) and duration, styled by the track |
+| `content` | `Media(MediaSegment)`: a range of a source file (`source_start`–`source_end`) played at a `PlaybackSpeed` or along a `SpeedRamp`, in a `PlaybackDirection`; `Text(TextContent)`: words, duration and style; or `Subtitle(SubtitleCue)`: words (with `<i>`, `<b>` and line breaks) and duration, styled by the track |
 | `timeline_start` | Where the clip starts on the timeline |
 | `volume_multiplier`, `opacity` | Animatable values |
 | `transform` | Position (from the canvas centre), scale (1 = fits the canvas), rotation, crop |
@@ -96,6 +96,39 @@ pop, type-on, word by word). Both are explained in
 
 The duration of a media clip is computed, not stored: source range ÷ speed. Speeds are
 exact fractions too (1.5× is stored as 3/2).
+
+### Speed curves and playing backwards (phase 8q)
+
+A media clip can follow a **speed curve** instead of one speed
+(`MediaSegment::speed_ramp`, decision record 0115): speed keyframes in *curve time*,
+whole thousandths from 0.1× to 16×, linear, eased or held between them (the curves
+of decision record 0054 whose integral is a polynomial; no Bézier). The clip shows a
+window of its curve (`SpeedRamp { curve, curve_time_at_clip_start,
+timeline_duration }`), so splitting a clip gives both parts the same curve with
+different windows. The moment of the file shown is the **exact integral** of the
+speed since the curve's start, computed with integers of any size and rounded down
+to a tick once; the clip's length is the last moment whose integral stays within its
+range. Before the first keyframe the first speed applies, after the last one the
+last speed (a trimmed-longer clip continues its curve).
+
+Interfaces give curves as shapes, points placed by their share of the clip
+(`SpeedShapePoint`, 0 to 1), fitted to the clip by `speed_curve_fitting`; the
+presets (`SpeedRampPreset`: montage, hero, bullet, flash in, flash out) are shapes.
+When a curve changes a clip's length, **its start stays and its end follows**; later
+clips do not move, and a clip that would overlap the next one is refused (Claude's
+tools can move the later clips by the same amount, `shift_later_clips`).
+
+A clip also has a **direction** (`PlaybackDirection`: `Forward`, `Reversed`,
+`ReversedWithoutSound`; decision record 0116). Reversed, the clip's start shows the
+end of its range: at clip time τ it shows `source_end − 1 tick − played(τ)`, where
+`played` is the constant-speed or curve mapping. Its handles flip (before the start
+the file continues later, after the end earlier). Keyframes, crop and transforms
+stay in clip time; blur regions and stabilisation stay by source time.
+
+Code mapping a clip's time to its file must go through
+`MediaSegment::source_time_continued_at` / `Clip::source_time_at`, and from the file
+back to the timeline through `Clip::timeline_range_showing_source`, never
+`source_start + speed × t`.
 
 ## Animation
 
@@ -125,7 +158,8 @@ animation. Between two keyframes the value follows the first keyframe's
   stretch containing the cut follows the same curve again over each shorter part.
 - Trimming the start shifts the keyframes so the animation stays aligned with the
   picture.
-- Changing the speed keeps keyframes where they are on the timeline.
+- Changing the speed, the speed curve or the direction keeps keyframes where they are
+  on the timeline (clip time).
 - Setting a constant value on an animated property is refused: set a keyframe instead.
 
 ## Effects
@@ -164,7 +198,7 @@ a small struct implementing `EditCommand`:
 | Project | `ChangeProjectSettings` |
 | Media | `ImportMedia`, `RemoveMedia` (refused while clips use it) |
 | Tracks | `AddTrack`, `RemoveTrack`, `SetTrackMuted`, `SetTrackHidden` |
-| Clips | `AddClip`, `RemoveClip`, `MoveClip`, `TrimClip`, `SplitClip`, `RemoveClipParts` (cut ranges out and close the gaps on the clip's track and on the subtitle tracks: silence removal), `SetClipSpeed`, `SetClipPropertyValue`, `SetClipCrop`, `SetClipText` |
+| Clips | `AddClip`, `RemoveClip`, `MoveClip`, `TrimClip`, `SplitClip`, `RemoveClipParts` (cut ranges out and close the gaps on the clip's track and on the subtitle tracks: silence removal), `SetClipSpeed`, `SetClipSpeedRamp`, `SetClipDirection`, `SetClipPropertyValue`, `SetClipCrop`, `SetClipText` |
 | Subtitles | `AddSubtitleCues`, `SetSubtitleStyle`, `SetSubtitleCueText`, `SetSubtitleCueTiming`, `MergeSubtitleCues`, `RemoveTimeFromSubtitleTracks` (cues follow the timeline; `SplitClip` shares a cue's words) |
 | Keyframes | `SetKeyframe` (add, or replace the one at that moment), `MoveKeyframe` (keeps its value and curve; may pass others, never lands on one), `RemoveKeyframe` (`.keeping_the_value_when_last()` keeps the last keyframe's value instead of the value from before the animation) |
 | Effects | `AddEffect`, `RemoveEffect`, `ReplaceEffect`, `SetEffectEnabled` |

@@ -123,8 +123,8 @@ fn snapping_tolerance(project: &Project) -> TimeSpan {
 
 const GET_TIMELINE_DESCRIPTION: &str = "\
 Shows the whole timeline: canvas size, total duration, and every track with its clips (clip_id, \
-kind, what it shows, start and end on the timeline in seconds, source range and speed for \
-media). Tracks are listed from the bottom (position_from_bottom 0) to the top; on screen, a \
+kind, what it shows, start and end on the timeline in seconds, source range, speed or speed \
+curve and direction for media). Tracks are listed from the bottom (position_from_bottom 0) to the top; on screen, a \
 higher video track is drawn over the lower ones. Video tracks hold videos, images and texts \
 (a video clip also plays its sound); audio tracks hold sound. Use get_clip for every detail of \
 one clip.";
@@ -161,8 +161,8 @@ fn get_timeline(toolbox: &mut ToolCall<'_>, _: NoParameters) -> Result<ToolOutpu
 
 const GET_CLIP_DESCRIPTION: &str = "\
 Shows everything about one clip: its place on the timeline and in its source file (seconds), \
-speed, volume, opacity, position on the canvas (center_x/center_y in pixels from the top-left \
-corner of the canvas), scale (1 = fits inside the canvas), rotation, crop, text and style for \
+speed (or speed curve, with its points), direction (backwards when reversed), volume, opacity, \
+position on the canvas (center_x/center_y in pixels from the top-left corner of the canvas), scale (1 = fits inside the canvas), rotation, crop, text and style for \
 texts, animations (keyframes, for example of fades) and effects with their effect_id. \
 Example: {\"clip_id\": 4}";
 

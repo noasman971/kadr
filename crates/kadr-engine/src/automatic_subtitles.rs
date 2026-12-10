@@ -17,12 +17,13 @@
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
 
-use kadr_core::clip::{ClipContent, PlaybackSpeed};
+use kadr_core::clip::{ClipContent, PlaybackDirection, PlaybackSpeed};
 use kadr_core::commands::{CreatedObject, ReplaceSubtitleCues};
 use kadr_core::error::EditError;
 use kadr_core::history::Transaction;
 use kadr_core::ids::{ClipId, MediaAssetId, TrackId};
 use kadr_core::project::Project;
+use kadr_core::speed_ramp::SpeedRamp;
 use kadr_core::subtitle::{SubtitleStyle, TimedSubtitleCue};
 use kadr_core::time::{TimeRange, TimeSpan, Timestamp};
 use kadr_media::audio_buffer::sample_index_at;
@@ -168,6 +169,8 @@ struct HeardClip {
     source_start: Timestamp,
     source_end: Timestamp,
     speed: PlaybackSpeed,
+    direction: PlaybackDirection,
+    speed_ramp: Option<SpeedRamp>,
 }
 
 /// The sound heard moved while the speech was being transcribed: the cues
@@ -193,6 +196,9 @@ impl SoundLayout {
                 let ClipContent::Media(segment) = &clip.content else {
                     return None;
                 };
+                if !segment.direction.plays_sound() {
+                    return None;
+                }
                 let asset = project
                     .media_asset(segment.media_asset_id)
                     .filter(|asset| asset.description.has_audio())?;
@@ -204,6 +210,8 @@ impl SoundLayout {
                     source_start: segment.source_start,
                     source_end: segment.source_end,
                     speed: segment.speed,
+                    direction: segment.direction,
+                    speed_ramp: segment.speed_ramp.clone(),
                 })
             })
             .collect();
