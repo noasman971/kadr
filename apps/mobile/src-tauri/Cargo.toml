@@ -12,11 +12,14 @@ publish.workspace = true
 default-run = "kadr-mobile"
 
 [lib]
-# Tauri mobile loads the app as a library: `cdylib` on Android, `staticlib` on iOS
-# (phase 10). `rlib` is for `main.rs` and the tests. The `_lib` suffix keeps the
-# library's files apart from the executable's on Windows (rust-lang/cargo#8519).
+# Tauri mobile loads the app as a library: `cdylib` on Android. `rlib` is for
+# `main.rs` and the tests. iOS (phase 10) will need `staticlib` too: it is left
+# out until then, because every workspace build would also make a static library
+# of the whole engine and Tauri (1.3 GB in a Windows debug build, 0.2 GB for an
+# Android release). The `_lib` suffix keeps the library's files apart from the
+# executable's on Windows (rust-lang/cargo#8519).
 name = "kadr_mobile_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+crate-type = ["cdylib", "rlib"]
 
 [[bin]]
 name = "kadr-mobile"
