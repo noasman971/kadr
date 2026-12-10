@@ -156,7 +156,7 @@ key only the user can read: `claude-link.key` in the app's local data folder
 | Tool | What it does |
 |---|---|
 | `get_timeline` | Canvas, duration, tracks from the bottom up with a line per clip. |
-| `get_clip` | Everything about one clip: times, source range, speed, volume, opacity, placement (`center_x_in_pixels`/`center_y_in_pixels` on the canvas, `scale`, rotation, crop), text style, animations, effects. A value animated with keyframes is `null` there and listed under `animations`: each keyframe's `time_in_clip_in_seconds`, `value` (in the same unit as the tool parameter: positions on the canvas from the top-left corner), `curve` and, for `bezier`, `bezier_handles`. |
+| `get_clip` | Everything about one clip: times, source range, speed, volume, `sound_fades` (when set), opacity, placement (`center_x_in_pixels`/`center_y_in_pixels` on the canvas, `scale`, rotation, crop), text style, animations, effects. A value animated with keyframes is `null` there and listed under `animations`: each keyframe's `time_in_clip_in_seconds`, `value` (in the same unit as the tool parameter: positions on the canvas from the top-left corner), `curve` and, for `bezier`, `bezier_handles`. |
 | `add_track` / `remove_track` | `kind` video or audio, `name`, `position` top or bottom. Removing a track removes its clips (undoable). |
 | `set_track` | Mutes or unmutes (`muted`), hides or shows (`hidden`) a `track_id`, both in one undo step (phase 8j). A muted track is not heard, a hidden one not drawn, in the preview and the export; its clips stay. Muting a subtitle track (no sound) or hiding an audio track (no picture) is refused with the way forward; a call that changes nothing says so and adds no undo step. `get_timeline` shows `is_muted` and `is_hidden` for each track. |
 | `add_clip` | Places a media: whole file by default, or `source_start_in_seconds`–`source_end_in_seconds`; at the end of the first track of the right kind (created if needed) or at `start_time_in_seconds` / on `track_id`; `duration_in_seconds` for still images (default 5). |
@@ -170,7 +170,7 @@ key only the user can read: `claude-link.key` in the app's local data folder
 | Tool | What it does |
 |---|---|
 | `set_clip_speed` | 0.1× to 16×, sound keeps its pitch; `shift_later_clips` moves the following clips along. |
-| `set_clip_volume` | Multiplier 0 to 4. If the clip has a sound fade, the fade keeps its shape. |
+| `set_clip_volume` | Multiplier 0 to 4. An animated volume keeps its shape, scaled; sound fades (`set_sound_fades`) multiply it and stay as they are. |
 | `set_transform` | Centre on the canvas, `scale` (1 = fits inside), `fit` `fit_inside` / `fill_canvas` (computes the covering scale, for example a landscape video in a vertical project), rotation, opacity, crop fractions. An animated position, scale or rotation is refused there: use `set_keyframes`. |
 
 ### Keyframes
@@ -433,9 +433,18 @@ is left, a larger one. `remove_effect` removes it.
 | `detect_silences` | The silent parts of a file (`media_id`, times into the file) or of a clip (`clip_id`, times in the file and on the timeline): quieter than `threshold_in_decibels` (default −40 dBFS) for at least `minimum_silence_in_seconds` (default 0.5). Changes nothing; `remove_silences` cuts them. |
 | `remove_silences` | Shortens every silence of a clip (same settings, plus `kept_pause_in_seconds`, default 0.2) to a short pause, in one undoable step (`RemoveClipParts`): the clip becomes pieces end to end (the first keeps the `clip_id`), later clips of its track move earlier, other tracks do not move. Reports the cuts, the pieces and how far later clips moved. Decision record 0051. |
 
-The loudness is the RMS level of 10 ms windows, computed by
+| `set_sound_fades` | `fade_in_seconds` and/or `fade_out_seconds` (0 to 60; only those given change, 0 removes one): the sound rises from silence at the clip's start and falls to silence at its end, multiplying the volume. They stay at the edges when the clip is trimmed; a split gives the fade-in to the first part and the fade-out to the second. Clips with sound only; one undo step. Decision record 0085. |
+| `extract_audio` | Detaches a video clip's sound: a sound clip of the same file, range and speed goes on the lowest audio track free at that time (or a new one), with the video's volume and fades; the video's volume becomes 0. Answers `sound_clip_id`, `track_id`, `track_was_added`. `get_clip` calls the new clip `audio` (a video on an audio track plays only its sound, and takes no transition or picture effect). Refused for a clip on an audio track, without sound or picture, or silent everywhere (extracted already). One undo step. Decision record 0087. |
+| `set_all_tracks_muted` | `muted` true or false for every track that plays sound (audio tracks, and video tracks holding a video with sound), in one undo step; a call that changes nothing says so. One track: `set_track`. |
+| `measure_loudness` | Integrated loudness in LUFS (EBU R128) of `clip_ids`, or of every clip with sound when left out, as heard: with each clip's volume and fades, not its track's mute. Silent clips (or shorter than 0.4 s) are `silent`. Changes nothing. |
+| `normalize_loudness` | Measures, then multiplies each clip's volume (its whole curve, keeping its shape) so it sounds as loud as `target_lufs` (−40 to −5, default −14), in one undo step. Each clip is brought to the target on its own. The volume stops at 4: a clip still too quiet is reported (`limited_by_maximum_volume`). Answers each clip's loudness before and after and the factor. Decision record 0086. |
+
+The silence loudness is the RMS level of 10 ms windows, computed by
 `kadr_vision::silence_detection` on the sound decoded piece by piece at 16 kHz by
-`kadr_engine::silence_analysis`.
+`kadr_engine::silence_analysis`. The integrated loudness of `measure_loudness` is
+ITU-R BS.1770-4 (K-weighting, 400 ms blocks, absolute and relative gates), computed
+in Rust by `kadr_engine::loudness` on the sound decoded at 48 kHz, so it works
+without FFmpeg (Android).
 
 ### Export
 
@@ -469,7 +478,15 @@ A size has the project's shape when it matches it to the pixel (decision 0080):
 >
 > **Claude:** `get_timeline` → `split_clip` at 72 → `split_clip` at 80 →
 > `remove_clip` (close_gap) → `add_transition` (edge "end", fade) on the last clip,
-> plus `set_keyframes` on its volume to fade the sound.
+> plus `set_sound_fades` (fade_out_seconds) on it to fade the sound.
+
+> **User:** Keep the speech of the first shot under the next two, fade the music in,
+> and make everything as loud as YouTube wants.
+>
+> **Claude:** `get_timeline` → `extract_audio` (the first shot) → `trim_clip` (the
+> sound clip's end, later) → `set_sound_fades` (music, fade_in_seconds 2) →
+> `normalize_loudness` (target_lufs −14) → `set_clip_volume` (music, lower, so it
+> sits under the speech) → `measure_loudness` to report.
 
 > **User:** Put a short dissolve between all the shots.
 >

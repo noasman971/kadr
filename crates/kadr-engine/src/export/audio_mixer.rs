@@ -3,7 +3,8 @@
 //! Every audible clip (on a track that is not muted) has its range of sound
 //! decoded at its playback speed, at exactly the clip's length, then added into
 //! one stereo buffer at the clip's position with the clip's volume (animated
-//! if it has keyframes).
+//! if it has keyframes) and its sound fades. The preview's mixer
+//! ([`crate::timeline_sound::TimelineSoundMixer`]) uses the same gain.
 
 use kadr_core::clip::{Clip, ClipContent};
 use kadr_core::project::Project;
@@ -82,16 +83,25 @@ fn mix_clip_sound(
     mix.mix_in(clip_sound, first_sample, clip_gain(clip, sample_rate));
 }
 
-/// The clip's volume at each of its samples (sample 0 is the clip's start).
+/// The clip's gain at each of its samples (sample 0 is the clip's start): its
+/// volume, animated or not, times its sound fades.
 pub(crate) fn clip_gain(clip: &Clip, sample_rate: u32) -> impl Fn(usize) -> f32 + '_ {
     let volume = &clip.volume_multiplier;
     let is_animated = volume.is_animated();
     let constant_volume = volume.constant_value;
+    let fades = clip.sound_fades.gain_curve(clip.timeline_duration());
+    let has_fades = !fades.is_flat();
+    let sample_rate_in_hertz = f64::from(sample_rate);
     move |sample_index| {
-        if is_animated {
+        let volume_gain = if is_animated {
             volume.value_at(span_of_sample_count(sample_index, sample_rate))
         } else {
             constant_volume
+        };
+        if has_fades {
+            volume_gain * fades.gain_at_seconds(sample_index as f64 / sample_rate_in_hertz)
+        } else {
+            volume_gain
         }
     }
 }

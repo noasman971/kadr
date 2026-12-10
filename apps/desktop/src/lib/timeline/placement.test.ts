@@ -23,6 +23,7 @@ function clip(id: number, startSeconds: number, durationSeconds: number, overrid
     hasPicture: true,
     hasSound: true,
     volume: property,
+    soundFades: { fadeInTicks: 0, fadeOutTicks: 0 },
     opacity: property,
     positionX: { value: 0, keyframes: [] },
     positionY: { value: 0, keyframes: [] },
@@ -55,7 +56,7 @@ function clip(id: number, startSeconds: number, durationSeconds: number, overrid
 }
 
 function track(clips: ClipView[], kind: TrackView["kind"] = "video"): TrackView {
-  return { id: 1, kind, name: "Video 1", isMuted: false, isHidden: false, subtitleStyle: null, clips };
+  return { id: 1, kind, name: "Video 1", isMuted: false, hasSound: false, isHidden: false, subtitleStyle: null, clips };
 }
 
 describe("snapping", () => {
@@ -93,6 +94,13 @@ describe("overlaps", () => {
     expect(trackAcceptsClip(track([], "audio"), "audio")).toBe(true);
     expect(trackAcceptsClip(track([], "audio"), "text")).toBe(false);
     expect(trackAcceptsClip(track([], "video"), "image")).toBe(true);
+  });
+
+  it("keeps a video's extracted sound on audio tracks", () => {
+    // The view gives a video on an audio track the kind "audio".
+    const extracted = clip(1, 0, 2, { kind: "audio", hasPicture: false, hasSound: true });
+    expect(trackAcceptsClip(track([], "audio"), extracted.kind)).toBe(true);
+    expect(trackAcceptsClip(track([], "video"), extracted.kind)).toBe(false);
   });
 
   it("keeps subtitle cues on subtitle tracks, and nothing else there", () => {

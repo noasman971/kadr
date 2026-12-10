@@ -29,7 +29,7 @@ key must not depend on how bright the screen is (screens are never evenly lit).
 - An effect `EffectKind::ChromaKey(ChromaKey)` (`kadr-core/src/effect.rs`), one per clip,
   videos and images only (`validation.rs`), settings from 0 to 1: `key_color`,
   `similarity` (default 0.2), `softness` (0.1), `spill_suppression` (0.5). `.kadr`
-  format 8. The defaults keep greys opaque (about 0.36 from a green screen's chroma).
+  format 9. The defaults keep greys opaque (about 0.36 from a green screen's chroma).
 - For each pixel (`kadr-render/src/picture_effects.rs`, `keyed` in `layers.wgsl`), with
   `Cb = (B − Y) / 1.8556`, `Cr = (R − Y) / 1.5748` on gamma-encoded R'G'B':
   - `distance` = the Euclidean distance between the pixel's and the key's (Cb, Cr);

@@ -28,6 +28,7 @@ mod compositing;
 mod keyframes;
 mod project_settings;
 mod silences;
+mod sound;
 mod stabilization_settings;
 mod subtitles;
 mod text_animations;
@@ -48,6 +49,7 @@ pub use compositing::{
 pub use keyframes::KeyframeCurve;
 pub use project_settings::{FrameRateChoice, ProjectSettingsChanges};
 pub use silences::TickRange;
+pub use sound::SoundFadeChanges;
 pub use stabilization_settings::StabilizationChanges;
 pub use subtitles::{
     BackdropChoice, CueChanges, NEW_CUE_DURATION, PlacementChoice, SUBTITLES_TRACK_NAME,
@@ -153,6 +155,26 @@ pub enum EditRequest {
         track_id: TrackId,
         /// `true` to hide.
         is_hidden: bool,
+    },
+    /// Mutes or unmutes every track that plays sound, in one step.
+    SetAllTracksMuted {
+        /// `true` to mute.
+        is_muted: bool,
+    },
+    /// Changes how a clip's sound fades in and out: the fades given change,
+    /// the other keeps the length it has in the project when the request is
+    /// applied.
+    SetSoundFades {
+        /// The clip.
+        clip_id: ClipId,
+        /// The fades that change.
+        changes: SoundFadeChanges,
+    },
+    /// Moves a video's sound to a sound clip on an audio track (a new track if
+    /// none is free there) and silences the video.
+    ExtractAudio {
+        /// The video clip.
+        clip_id: ClipId,
     },
     /// Removes an empty track.
     RemoveTrack {
@@ -609,6 +631,13 @@ pub fn apply_edit_request(
             track_id,
             is_hidden,
         } => arrangement::set_track_hidden(session, *track_id, *is_hidden),
+        EditRequest::SetAllTracksMuted { is_muted } => {
+            sound::set_all_tracks_muted(session, *is_muted)
+        }
+        EditRequest::SetSoundFades { clip_id, changes } => {
+            sound::set_sound_fades(session, *clip_id, *changes)
+        }
+        EditRequest::ExtractAudio { clip_id } => sound::extract_audio(session, *clip_id),
         EditRequest::RemoveTrack { track_id } => arrangement::remove_track(session, *track_id),
         EditRequest::SetClipValue {
             clip_id,
@@ -1619,6 +1648,119 @@ mod tests {
         assert_eq!(session.project().timeline().tracks().len(), 1);
         session.undo().unwrap();
         assert_eq!(session.project().timeline().all_clips().count(), 3);
+    }
+
+    #[test]
+    fn sound_fades_extraction_and_mute_all_are_one_step_each() {
+        let (mut session, clip_ids) = arranged_session();
+        let (first_video, music) = (clip_ids[0], clip_ids[2]);
+        let fades = |session: &EditSession, clip_id| clip_of(session, clip_id).sound_fades;
+
+        apply(
+            &mut session,
+            EditRequest::SetSoundFades {
+                clip_id: music,
+                changes: SoundFadeChanges {
+                    fade_in_ticks: Some(seconds(1)),
+                    fade_out_ticks: None,
+                },
+            },
+        )
+        .unwrap();
+        apply(
+            &mut session,
+            EditRequest::SetSoundFades {
+                clip_id: music,
+                changes: SoundFadeChanges {
+                    fade_in_ticks: None,
+                    fade_out_ticks: Some(seconds(2)),
+                },
+            },
+        )
+        .unwrap();
+        assert_eq!(session.next_undo_label(), Some("setSoundFades"));
+        assert_eq!(fades(&session, music).fade_in.ticks(), seconds(1));
+        assert_eq!(fades(&session, music).fade_out.ticks(), seconds(2));
+        let undo_count = session.undo_history_labels().len();
+        // The same fades again change nothing and add no step.
+        apply(
+            &mut session,
+            EditRequest::SetSoundFades {
+                clip_id: music,
+                changes: SoundFadeChanges {
+                    fade_in_ticks: Some(seconds(1)),
+                    fade_out_ticks: None,
+                },
+            },
+        )
+        .unwrap();
+        assert_eq!(session.undo_history_labels().len(), undo_count);
+
+        let outcome = apply(
+            &mut session,
+            EditRequest::ExtractAudio {
+                clip_id: first_video,
+            },
+        )
+        .unwrap();
+        assert_eq!(session.next_undo_label(), Some("extractAudio"));
+        let sound_clip = outcome.created_clip_ids[0];
+        let (sound_track, extracted) = session.project().require_clip(sound_clip).unwrap();
+        assert_eq!(sound_track.kind, TrackKind::Audio);
+        assert_eq!(
+            (extracted.timeline_start, extracted.timeline_end()),
+            clip_start_and_end(&session, first_video)
+        );
+        assert_eq!(
+            clip_of(&session, first_video)
+                .volume_multiplier
+                .constant_value,
+            0.0
+        );
+        assert!(
+            apply(
+                &mut session,
+                EditRequest::ExtractAudio {
+                    clip_id: first_video
+                }
+            )
+            .is_err()
+        );
+
+        apply(
+            &mut session,
+            EditRequest::SetAllTracksMuted { is_muted: true },
+        )
+        .unwrap();
+        assert_eq!(session.next_undo_label(), Some("muteAllTracks"));
+        // The video track and both audio tracks.
+        let muted_count = |session: &EditSession| {
+            session
+                .project()
+                .timeline()
+                .tracks()
+                .iter()
+                .filter(|track| track.is_muted)
+                .count()
+        };
+        assert_eq!(muted_count(&session), 3);
+        let undo_count = session.undo_history_labels().len();
+        apply(
+            &mut session,
+            EditRequest::SetAllTracksMuted { is_muted: true },
+        )
+        .unwrap();
+        assert_eq!(session.undo_history_labels().len(), undo_count);
+        session.undo().unwrap();
+        assert_eq!(muted_count(&session), 0);
+        session.undo().unwrap();
+        assert!(session.project().require_clip(sound_clip).is_err());
+        assert_eq!(
+            clip_of(&session, first_video)
+                .volume_multiplier
+                .constant_value,
+            1.0
+        );
     }
 
     #[test]
@@ -2757,6 +2899,10 @@ mod tests {
             r#"{ "type": "setTrackMuted", "trackId": 3, "isMuted": true }"#,
             r#"{ "type": "setTrackHidden", "trackId": 3, "isHidden": false }"#,
             r#"{ "type": "removeTrack", "trackId": 3 }"#,
+            r#"{ "type": "setAllTracksMuted", "isMuted": true }"#,
+            r#"{ "type": "setSoundFades", "clipId": 2, "changes": { "fadeInTicks": 10 } }"#,
+            r#"{ "type": "setSoundFades", "clipId": 2, "changes": { "fadeInTicks": 0, "fadeOutTicks": 20 } }"#,
+            r#"{ "type": "extractAudio", "clipId": 2 }"#,
             r#"{ "type": "setCanvasSize", "width": 1080, "height": 1920 }"#,
             r#"{ "type": "setClipValue", "clipId": 2, "value": "positionX", "amount": -40.5 }"#,
             r#"{ "type": "setClipCrop", "clipId": 2, "changes": { "left": 0.1, "bottom": 0.2 } }"#,
@@ -2840,6 +2986,7 @@ mod tests {
             r#"{ "type": "setTextAnimation", "clipId": 2, "edge": "start", "changes": { "style": "fade" } }"#,
             r#"{ "type": "setProjectSettings", "changes": { "frameRate": "120" } }"#,
             r#"{ "type": "setProjectSettings", "changes": { "canvasWidth": 1280 } }"#,
+            r#"{ "type": "setSoundFades", "clipId": 2, "changes": { "fadeIn": 10 } }"#,
         ] {
             assert!(
                 serde_json::from_str::<EditRequest>(json).is_err(),

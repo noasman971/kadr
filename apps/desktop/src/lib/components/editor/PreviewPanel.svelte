@@ -211,6 +211,25 @@
       >
         <Icon name="scanFace" />
       </IconButton>
+      <div class="preview-volume">
+        <IconButton
+          label={preferences.isPreviewMuted ? t("preview.unmute") : t("preview.mute")}
+          pressed={preferences.isPreviewMuted}
+          onclick={() => playback.setPreviewVolume({ isPreviewMuted: !preferences.isPreviewMuted })}
+        >
+          <Icon name={preferences.isPreviewMuted || preferences.previewVolume === 0 ? "volumeOff" : "volume"} />
+        </IconButton>
+        <input
+          type="range"
+          min="0"
+          max="100"
+          step="1"
+          aria-label={t("preview.volume")}
+          title={t("preview.volumeHint")}
+          value={Math.round(preferences.previewVolume * 100)}
+          oninput={(event) => playback.setPreviewVolume({ previewVolume: Number(event.currentTarget.value) / 100, isPreviewMuted: false })}
+        />
+      </div>
       <select aria-label={t("preview.quality")} value={preferences.previewQuality} onchange={changeQuality}>
         <option value="auto">{t("preview.quality.auto")}</option>
         <option value="full">{t("preview.quality.full")}</option>
@@ -324,6 +343,14 @@
     justify-content: flex-end;
     align-items: center;
     gap: var(--space-2);
+  }
+  .preview-volume {
+    display: flex;
+    align-items: center;
+  }
+  .preview-volume input {
+    width: 72px;
+    accent-color: var(--color-accent);
   }
   .speed {
     font-size: var(--font-size-sm);

@@ -40,7 +40,7 @@ For the GPU:
 ## Decision
 
 - `Clip::blend_mode` (`kadr-core/src/compositing.rs`), `BlendMode::Normal` by default,
-  saved in the `.kadr` file (format 8). Command `SetClipBlendMode`; videos, images and
+  saved in the `.kadr` file (format 9). Command `SetClipBlendMode`; videos, images and
   titles take one, sound clips and subtitle cues are refused (`validation.rs`). Subtitles
   and background fills (decision 0106) are always drawn normally.
 - The formulas are the W3C's "Compositing and Blending Level 1", channel by channel, on
