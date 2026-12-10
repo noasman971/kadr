@@ -10,6 +10,7 @@
 //! - [`timeline`]: tracks stacked from bottom to top;
 //! - [`clip`]: media or text placed on a track, with volume, opacity, position…;
 //! - [`animation`]: keyframes that animate clip properties;
+//! - [`speed_ramp`]: speed curves and the exact time mapping they give;
 //! - [`effect`]: colour adjustment, colour LUT, tracked blur and stabilisation;
 //! - [`transition`]: how videos and images enter and leave the picture;
 //! - [`text_animation`]: how texts appear and disappear;
@@ -46,6 +47,7 @@ pub mod media_asset;
 pub mod picture_orientation;
 pub mod project;
 pub mod project_file;
+pub mod speed_ramp;
 pub mod srt;
 pub mod subtitle;
 pub mod text_animation;

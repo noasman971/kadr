@@ -9,7 +9,8 @@ use std::collections::HashSet;
 
 use crate::animation::Interpolation;
 use crate::clip::{
-    AnimatableProperty, Clip, ClipContent, CropInsets, MediaSegment, TextContent, TextStyle,
+    AnimatableProperty, Clip, ClipContent, CropInsets, MediaSegment, PlaybackSpeed, TextContent,
+    TextStyle,
 };
 use crate::effect::{
     BlurStyle, ColorAdjustment, ColorLut, Effect, EffectKind, Stabilization, TrackedBlur,
@@ -17,6 +18,7 @@ use crate::effect::{
 use crate::ids::{ClipId, EffectId, MediaAssetId, TrackId};
 use crate::media_asset::{MediaAsset, MediaKind};
 use crate::project::{Project, ProjectSettings};
+use crate::speed_ramp::LATEST_CURVE_TIME;
 use crate::subtitle::{SubtitleBackdrop, SubtitleCue, SubtitleStyle};
 use crate::text_animation::TextAnimation;
 use crate::text_style::{
@@ -110,6 +112,15 @@ pub enum ValidationError {
     /// A clip's range of its media file is impossible.
     #[error("clip {clip_id} has an invalid media range: {reason}")]
     InvalidMediaRange {
+        /// The clip.
+        clip_id: ClipId,
+        /// What is wrong.
+        reason: String,
+    },
+
+    /// A clip's way of playing (direction, speed curve) is impossible.
+    #[error("clip {clip_id} cannot play this way: {reason}")]
+    InvalidTimeMapping {
         /// The clip.
         clip_id: ClipId,
         /// What is wrong.
@@ -499,6 +510,50 @@ fn validate_media_segment(
                 segment.source_end, segment.media_asset_id, media_duration
             ));
         }
+    }
+    validate_time_mapping(clip_id, segment, description.kind)
+}
+
+/// The rules of a clip's direction and speed curve (decision records 0115 and
+/// 0116).
+fn validate_time_mapping(
+    clip_id: ClipId,
+    segment: &MediaSegment,
+    media_kind: MediaKind,
+) -> Result<(), ValidationError> {
+    let invalid = |reason: String| Err(ValidationError::InvalidTimeMapping { clip_id, reason });
+    let is_retimed = segment.direction.is_reversed() || segment.speed_ramp.is_some();
+    if media_kind == MediaKind::Image && is_retimed {
+        return invalid(
+            "a still image has no motion to play backwards or along a speed curve".to_string(),
+        );
+    }
+    let Some(ramp) = &segment.speed_ramp else {
+        return Ok(());
+    };
+    if segment.speed != PlaybackSpeed::NORMAL {
+        return invalid(format!(
+            "it follows a speed curve, so its constant speed must be 1, not {}",
+            segment.speed
+        ));
+    }
+    if let Some(problem) = ramp.curve.problem() {
+        return invalid(problem);
+    }
+    if ramp.timeline_duration.is_zero() {
+        return invalid("its speed curve lasts no time at all".to_string());
+    }
+    if ramp.curve_time_at_clip_start + ramp.timeline_duration > LATEST_CURVE_TIME {
+        return invalid(format!(
+            "it reaches past the {LATEST_CURVE_TIME} a speed curve covers"
+        ));
+    }
+    let played = ramp.source_span();
+    if played != segment.source_span() {
+        return invalid(format!(
+            "its speed curve plays {played} of its file, but its range lasts {}",
+            segment.source_span()
+        ));
     }
     Ok(())
 }

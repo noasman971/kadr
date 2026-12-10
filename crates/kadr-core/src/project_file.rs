@@ -35,7 +35,8 @@ use crate::validation::{ValidationError, validate_project};
 /// | 5 | Subtitle tracks, with their style, and subtitle cues (phase 8g) |
 /// | 6 | Stabilisation effects on clips (phase 8d) |
 /// | 7 | Title styling: bold, italic, underline, case, spacing, outline, shadow, glow and box; shadow, glow, italics, case and spacing on subtitle tracks (phase 8l) |
-pub const CURRENT_FORMAT_VERSION: u32 = 7;
+/// | 8 | Media clips played backwards and speed curves (phase 8q) |
+pub const CURRENT_FORMAT_VERSION: u32 = 8;
 
 /// The recommended file extension, without the dot.
 pub const PROJECT_FILE_EXTENSION: &str = "kadr";
@@ -122,6 +123,10 @@ pub const MIGRATIONS: &[Migration] = &[
     Migration {
         from_version: 6,
         upgrade_document: add_text_styling,
+    },
+    Migration {
+        from_version: 7,
+        upgrade_document: add_direction_and_speed_ramp_to_media_clips,
     },
 ];
 
@@ -239,6 +244,34 @@ fn add_text_styling(document: &mut Value) -> Result<(), String> {
             ] {
                 style.insert(name.to_string(), value);
             }
+        }
+    }
+    Ok(())
+}
+
+/// Version 7 → 8: media clips played backwards and speed curves (decision
+/// records 0115 and 0116). Every media clip gets `"direction": "forward"` and
+/// `"speed_ramp": null`: every project plays exactly as before.
+fn add_direction_and_speed_ramp_to_media_clips(document: &mut Value) -> Result<(), String> {
+    let tracks = document
+        .pointer_mut("/project/timeline/tracks")
+        .and_then(Value::as_array_mut)
+        .ok_or("the project has no list of tracks")?;
+    for track in tracks {
+        let clips = track
+            .get_mut("clips")
+            .and_then(Value::as_array_mut)
+            .ok_or("a track has no list of clips")?;
+        for clip in clips {
+            let content = clip
+                .get_mut("content")
+                .and_then(Value::as_object_mut)
+                .ok_or("a clip has no content")?;
+            if content.get("type").and_then(Value::as_str) != Some("media") {
+                continue;
+            }
+            content.insert("direction".to_string(), Value::from("forward"));
+            content.insert("speed_ramp".to_string(), Value::Null);
         }
     }
     Ok(())

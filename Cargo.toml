@@ -58,6 +58,11 @@ ndk = { version = "0.9.0", default-features = false, features = ["media", "api-l
 ndk-sys = { version = "0.6.0", features = ["media"] }
 pollster = "1.0.3"
 rayon = "1.12.0"
+# Exact integrals of speed curves (decision record 0115): their eased stretches give
+# polynomials too large for 128-bit integers.
+num-bigint = "0.4.6"
+num-integer = "0.1.47"
+num-traits = "0.2.19"
 # The official Rust SDK of the Model Context Protocol (see decision record 0010).
 rmcp = { version = "3.11.0", default-features = false, features = ["server", "transport-io"] }
 rustfft = "6.4.1"

@@ -219,6 +219,25 @@ pub enum EditError {
         clip_id: ClipId,
     },
 
+    /// Playing backwards and speed curves need a video or a sound, not a still
+    /// image.
+    #[error(
+        "clip {clip_id} shows a still image: it has no motion to play backwards or along a speed curve"
+    )]
+    StillImageHasNoMotion {
+        /// The clip.
+        clip_id: ClipId,
+    },
+
+    /// The speed curve asked for breaks a rule.
+    #[error("this speed curve cannot go on clip {clip_id}: {reason}")]
+    InvalidSpeedCurve {
+        /// The clip.
+        clip_id: ClipId,
+        /// What is wrong.
+        reason: String,
+    },
+
     /// The operation only applies to text clips.
     #[error("clip {clip_id} is not a text clip")]
     NotATextClip {

@@ -27,8 +27,8 @@ mod transition_commands;
 use std::fmt;
 
 pub use clip_commands::{
-    AddClip, ClipEdge, MoveClip, RemoveClip, SetClipCrop, SetClipPropertyValue, SetClipSpeed,
-    SetClipText, SplitClip, TrimClip,
+    AddClip, ClipEdge, MoveClip, RemoveClip, SetClipCrop, SetClipDirection, SetClipPropertyValue,
+    SetClipSpeed, SetClipSpeedRamp, SetClipText, SplitClip, TrimClip,
 };
 pub use clip_part_commands::RemoveClipParts;
 pub use effect_commands::{AddEffect, RemoveEffect, ReplaceEffect, SetEffectEnabled};
