@@ -261,9 +261,11 @@ away. Titles take animations, never transitions (decision 0050).
 
 ### 8. Export
 
-**Export** (Ctrl+E) opens a dialog:
+**Export** (Ctrl+E) opens a dialog. At its top, **what to export** (phase 8n):
+*Video*, *GIF*, *Sound* or *Picture*. The left column, the settings and the file
+name's extension follow the choice.
 
-- **Presets** on the left, in two groups (phase 8j):
+- **Presets** on the left (Video and Picture), in two groups (phase 8j):
   - *In the project's shape*: *Project format* (suggested), then *480p*, *720p · HD*,
     *1080p · Full HD*, *1440p · 2K* and *4K*: the shorter side at that many pixels,
     the other in proportion, rounded to an even number (854 × 480 for a 16:9 project,
@@ -278,17 +280,45 @@ away. Titles take animations, never transitions (decision 0050).
   A size counts as the project's shape when it matches it to the pixel (decision
   0080): 854 × 480 is 16:9, although 480 × 16 / 9 is 853.3.
 - **File name** (the project name) and **folder** (the Videos folder, or the last one
-  used), with *Choose…*. An existing file is never replaced without a confirmation.
-- **Quality**: *High* (suggested) or *Fast (larger file)*. *Advanced*: hardware
-  encoder when possible, or software only.
-- A summary: length, estimated size, MP4 · H.264 · AAC.
+  used), with *Choose…*. The extension (`.mp4`, `.gif`, `.m4a`, `.wav`, `.mp3`,
+  `.png`, `.jpg`) is shown after the name. An existing file is never replaced
+  without a confirmation.
+- **Video**:
+  - **Compression**: *H.264* (default, *"plays everywhere"*) or *HEVC · H.265*
+    (*"smaller file, recent devices"*). When nothing on this computer
+    writes HEVC, it is greyed out, *"Not available on this computer"*, with the
+    reason as its tooltip (no hardware HEVC encoder works, and this FFmpeg has
+    no libx265). When only the software encoder works, a note says it is slow.
+  - **Quality**: *Smaller file*, *Recommended* (default), *Higher quality*,
+    *Draft (fast, larger file)* or *Bit rate*, which shows a field in Mb/s (0.1 to
+    200).
+  - *Advanced*: hardware encoder when possible, or software only.
+- **GIF** (decision 0101): the size on the left (*Small*, *Medium*, *Large*: the
+  shorter side at 240, 320 or 480 pixels, sizes a small project cannot reach left
+  out), the frame rate (10, 15, 20 or 25 per second), and *Whole timeline* or
+  *A part*, from and to in seconds (starting at the playhead; a timeline longer
+  than 60 seconds starts with *A part*). More than 60 seconds,
+  or an empty part, is explained under the fields and the export is disabled. A
+  hint says GIFs have no sound and grow fast.
+- **Sound** (decision 0102): the format on the left, *M4A · AAC* (default,
+  *"small, plays everywhere"*), *WAV* (*"uncompressed, to edit elsewhere"*), *MP3*
+  (*"for older players"*).
+  MP3 is greyed out when Kadr's FFmpeg has no MP3 encoder, and always on
+  Android.
+- **Picture**: the size presets on the left, *PNG* (lossless) or *JPEG* (smaller),
+  and the moment: the playhead's timecode.
+- A summary: length (the part's, for a GIF), estimated size (it follows the codec,
+  the quality, the custom rate, the GIF's size and frame rate, the sound format),
+  and the format (*MP4 · HEVC · AAC*, *GIF · 256 colours · no sound*, *M4A · AAC · 192 kb/s*,
+  *WAV · 16-bit · 48 kHz*, *PNG*).
 
-Then **progress**: percentage, frame count, elapsed and remaining time, the encoder
-used, *Cancel export*, and *Keep editing* (the dialog folds into a progress pill in
-the top bar; the export uses the project as it was when it started).
+Then **progress**: percentage, frame count (videos), elapsed and remaining time,
+*Cancel export*, and *Keep editing* (the dialog folds into a progress pill in the
+top bar; the export uses the project as it was when it started).
 
-Then **done**: the file with its size and export time, *Show in folder*, *Play the
-video*. Or a **human error**: what happened, why, what to do (*"The disk is full…
+Then **done**: *Your video is ready* (or GIF, sound, picture), the
+file with its size and export time, the encoder used, *Show in folder*, *Play the
+video* (or *Open*). Or a **human error**: what happened, why, what to do (*"The disk is full…
 Free some space or pick another folder, then try again. Your previous file was not
 touched."*), with *Try again* and *Copy the details*.
 
