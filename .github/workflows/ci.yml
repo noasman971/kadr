@@ -178,7 +178,8 @@ jobs:
           npm test
           npm run build
 
-  # The engine crates must build for Android phones (see docs/android.md). This job is
+  # The engine crates and the mobile app's back end must build for Android phones
+  # (see docs/android.md). This job is
   # not a required check of `main` while the Android port is in progress; making it
   # one is the owner's decision (CLAUDE.md, "main is protected").
   # The test programs are built and linked here, not run: they run on a phone or the
@@ -190,9 +191,12 @@ jobs:
     env:
       # Oldest Android version Kadr supports: API 28, Android 9 (decision record 0041).
       ANDROID_API_LEVEL: 28
-      # The crates the Android app will use, with the MediaCodec backend (decision
-      # record 0042). FFmpeg and speech recognition are left out.
-      ANDROID_CRATES: -p kadr-core -p kadr-vision -p kadr-render -p kadr-media -p kadr-engine
+      # The crates the Android app uses, with the MediaCodec backend (decision
+      # record 0042), and the app's own Rust back end (apps/mobile/src-tauri: its
+      # Android-only code, the system log and Tauri's entry point, builds nowhere
+      # else). FFmpeg and speech recognition are left out. Without Tauri's CLI the
+      # app builds in development mode, which needs no built front end.
+      ANDROID_CRATES: -p kadr-core -p kadr-vision -p kadr-render -p kadr-media -p kadr-engine -p kadr-mobile
       ANDROID_FEATURES: --no-default-features --features kadr-engine/mediacodec
     steps:
       - uses: actions/checkout@v7

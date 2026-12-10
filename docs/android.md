@@ -100,10 +100,12 @@ cargo test -p kadr-media --no-default-features --features mediacodec --lib
 ```
 
 CI runs all of these in the job "Android build (aarch64-linux-android)", with the NDK
-preinstalled on GitHub's Linux runners. It builds the test programs but does not run
-them: an emulator would take minutes to boot on every run and would test Google's
-software codecs rather than a phone's. The job is **not a required check** of `main`
-yet.
+preinstalled on GitHub's Linux runners; its build and lint steps take the mobile app's
+back end too (`-p kadr-mobile`, see "Tauri app (trial)"), whose Android-only code
+builds nowhere else. Without Tauri's CLI it builds in development mode, which needs no
+built front end. The job builds the test programs but does not run them: an emulator
+would take minutes to boot on every run and would test Google's software codecs
+rather than a phone's. The job is **not a required check** of `main` yet.
 
 The engine's own tests decode real files with FFmpeg, so they run on the development
 machine. To check that the engine, its tests and its documentation still build
