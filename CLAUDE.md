@@ -84,6 +84,7 @@ npm ci
 npm run tauri dev
 npm run check
 npm test
+npm run package   # installers, with kadr-mcp next to the app (decision 0032)
 ```
 
 End-of-phase checklist: build without warnings, clippy, fmt, tests, `cargo doc`, docs
@@ -297,6 +298,12 @@ Details: [docs/architecture.md](docs/architecture.md).
 - Tauri: synchronous commands run on the main thread and freeze the window; every
   command is `async`, and heavy work goes to `spawn_blocking` or a worker thread.
   Large data (frames, sound) is answered as `tauri::ipc::Response` bytes, never JSON.
+- Tauri's `bundle.externalBin` is checked **when the desktop crate compiles**
+  (`tauri-build` copies every sidecar into the build folder and fails on a missing
+  one), and so are `tauri.windows.conf.json` and the other platform files. Keep
+  `kadr-mcp`'s sidecar in `src-tauri/tauri.bundle.conf.json`, merged only by
+  `npm run package` (decision 0032), or every `cargo` command and CI break on a
+  fresh checkout. `npm run tauri build` alone makes installers without `kadr-mcp`.
 - Tauri's file drop (`dragDropEnabled`, needed to get dropped file paths) disables
   HTML5 drag and drop inside the page on Windows: in-app drags (library → timeline,
   clips) use pointer events.

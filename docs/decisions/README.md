@@ -21,6 +21,7 @@ rewritten: if a decision changes, a new record supersedes the old one.
 | [0022](0022-front-end-and-engine-communication.md) | The back end owns the project; preview frames and sound rendered by the engine, sent as binary | Accepted |
 | [0030](0030-claude-edits-the-open-app-through-a-local-pipe.md) | Claude edits the project open in the app, through a local pipe; file mode when the app is closed | Accepted |
 | [0031](0031-claude-access-settings-file.md) | The folders Claude may use are kept in Kadr's settings, read by `kadr-mcp` before every call | Accepted |
+| [0032](0032-installer-ships-kadr-mcp-as-a-sidecar.md) | The installer ships `kadr-mcp` next to the app as a Tauri sidecar, added by a configuration used only to package | Accepted |
 | [0040](0040-media-backend-features.md) | The media backend is chosen with Cargo features (FFmpeg by default, none on Android) | Accepted |
 | [0041](0041-minimum-android-api-level.md) | Android 9 (API level 28) is the oldest supported Android | Accepted |
 | [0042](0042-mediacodec-through-the-ndk.md) | MediaCodec through the NDK media API, with the `ndk` crate | Accepted |

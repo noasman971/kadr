@@ -30,7 +30,7 @@ a change in Rust rebuilds and restarts the app.
 | Command (in `apps/desktop/`) | What it does |
 |---|---|
 | `npm run tauri dev` | The app with live reloading |
-| `npm run tauri build` | An optimised app and its installer (`target/release/bundle/`) |
+| `npm run package` | An optimised app and its installers, with `kadr-mcp` next to the app (`target/release/bundle/`) |
 | `npm run check` | Type check of the front end (`svelte-check`, no warning allowed) |
 | `npm test` | Front-end unit tests (`vitest`) |
 | `npm run build` | Builds the front end alone into `dist/` |
@@ -736,8 +736,29 @@ view in [ux.md](ux.md#connecting-claude-settings--claude).
     valid JSON.
 - `commands/claude_commands.rs` exposes it to `ClaudeDialog.svelte` (Settings →
   *Connecter à Claude…*).
-- Not done yet: the installer does not ship `kadr-mcp` next to the app (Tauri
-  `externalBin`).
+
+### Shipping `kadr-mcp` with the app
+
+Decision record [0032](decisions/0032-installer-ships-kadr-mcp-as-a-sidecar.md).
+The installers put `kadr-mcp` next to the app's program (`kadr-mcp.exe` beside
+`kadr.exe` on Windows), so *Connect to Claude* works right after a normal install.
+
+- `npm run package` is `tauri build --config src-tauri/tauri.bundle.conf.json`. That
+  configuration is used only to package: it adds `kadr-mcp` as a Tauri sidecar
+  (`bundle.externalBin`) and, before the app is built,
+  `scripts/prepare-kadr-mcp-sidecar.mjs` (`npm run build:kadr-mcp`) builds `kadr-mcp`
+  for Tauri's target and profile and copies it to
+  `src-tauri/binaries/kadr-mcp-<target triple>[.exe]` (ignored by git). The
+  installers drop the triple.
+- `externalBin` stays out of `tauri.conf.json`: `tauri-build` checks and copies every
+  sidecar when the crate compiles, so plain `cargo` commands, CI and `tauri dev`
+  would fail on a fresh checkout. `npm run tauri build` without that configuration
+  makes installers **without** `kadr-mcp`.
+- Quit Claude Desktop before packaging or updating Kadr: a running `kadr-mcp` cannot
+  be replaced.
+- To check an installer without installing it, unpack the MSI into a temporary
+  folder: `msiexec /a <file>.msi /qn TARGETDIR=<folder>`; `kadr-mcp.exe` is next to
+  `kadr.exe`.
 
 ## Adding an edit
 
