@@ -93,13 +93,13 @@ async fn an_export_runs_in_the_background_and_produces_the_video() {
         .call_ok(
             "export",
             json!({ "output_path": output, "preset": "custom", "width_in_pixels": 640,
-                    "height_in_pixels": 360, "quality": "fast" }),
+                    "height_in_pixels": 360, "quality": "draft" }),
         )
         .await;
     let task_id = task_id_in(&started);
     let status = wait_for_export(&server, &task_id).await;
     assert_eq!(status["state"], "finished", "{status}");
-    assert_eq!(status["video_duration_in_seconds"], 2.0);
+    assert_eq!(status["duration_in_seconds"], 2.0);
 
     let exported = server.allowed_folder.path().join("final.mp4");
     let description = FfmpegBackend::new().unwrap().probe(&exported).unwrap();
@@ -170,4 +170,125 @@ async fn a_cancelled_export_leaves_no_file() {
     } else {
         assert_eq!(status["state"], "finished", "{status}");
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_formats_tool_says_what_can_be_written_here() {
+    let server = TestServer::start().await;
+    let formats = json_details(&server.call_ok("get_export_formats", json!({})).await);
+
+    let codecs: Vec<&str> = formats["video"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|codec| codec["video_codec"].as_str().unwrap())
+        .collect();
+    assert_eq!(codecs, ["h264", "hevc"]);
+    assert_eq!(formats["video"][0]["is_default"], true);
+    assert_eq!(formats["video"][0]["available"], true);
+    // HEVC is either written here, with its encoders, or says why not.
+    let hevc = &formats["video"][1];
+    if hevc["available"] == true {
+        assert!(!hevc["encoders"].as_array().unwrap().is_empty(), "{hevc}");
+    } else {
+        assert!(
+            hevc["unavailable_reason"]
+                .as_str()
+                .unwrap()
+                .contains("HEVC")
+        );
+    }
+    let sound: Vec<&str> = formats["sound"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|format| format["format"].as_str().unwrap())
+        .collect();
+    assert_eq!(sound, ["m4a", "wav", "mp3"]);
+    assert_eq!(formats["sound"][0]["available"], true);
+    assert_eq!(formats["sound"][1]["available"], true);
+    assert_eq!(formats["gif"]["default_size"], 320);
+    assert_eq!(formats["gif"]["longest_seconds"], 60.0);
+    assert_eq!(formats["picture"], json!(["png", "jpeg"]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_gif_the_sound_and_a_picture_are_exported_by_extension() {
+    wait_for_a_turn_on_the_gpu();
+    let server = TestServer::start().await;
+    let video = write_beeping_video(server.allowed_folder.path(), "source.mp4", 320, 240, 2);
+    server
+        .create_project(json!({ "width_in_pixels": 320, "height_in_pixels": 240 }))
+        .await;
+    let media_id = server.import(&video).await;
+    server
+        .call_ok("add_clip", json!({ "media_id": media_id }))
+        .await;
+
+    // A GIF of one second, 120 pixels high.
+    let started = server
+        .call_ok(
+            "export",
+            json!({ "output_path": server.allowed_path("moment.gif"), "gif_size": 120,
+                    "frames_per_second": 10, "start_time_in_seconds": 0.5,
+                    "end_time_in_seconds": 1.5 }),
+        )
+        .await;
+    let status = wait_for_export(&server, &task_id_in(&started)).await;
+    assert_eq!(status["state"], "finished", "{status}");
+    assert_eq!(status["duration_in_seconds"], 1.0);
+    let gif = std::fs::read(server.allowed_folder.path().join("moment.gif")).unwrap();
+    assert_eq!(&gif[..6], b"GIF89a");
+    let (width, height) = (
+        u16::from_le_bytes([gif[6], gif[7]]),
+        u16::from_le_bytes([gif[8], gif[9]]),
+    );
+    assert_eq!((width, height), (160, 120));
+
+    // The sound alone, as M4A: two seconds of it, and no picture.
+    let started = server
+        .call_ok(
+            "export",
+            json!({ "output_path": server.allowed_path("voice.m4a") }),
+        )
+        .await;
+    let status = wait_for_export(&server, &task_id_in(&started)).await;
+    assert_eq!(status["state"], "finished", "{status}");
+    let description = FfmpegBackend::new()
+        .unwrap()
+        .probe(&server.allowed_folder.path().join("voice.m4a"))
+        .unwrap();
+    assert!(description.has_audio());
+    assert!(description.picture_size.is_none(), "{description:?}");
+    let seconds = description.duration.unwrap().as_seconds();
+    assert!((seconds - 2.0).abs() < 0.05, "{seconds}");
+
+    // The picture at one moment, at the 480p preset's size.
+    let started = server
+        .call_ok(
+            "export",
+            json!({ "output_path": server.allowed_path("still"), "format": "png",
+                    "time_in_seconds": 1.2, "preset": "480p" }),
+        )
+        .await;
+    let status = wait_for_export(&server, &task_id_in(&started)).await;
+    assert_eq!(status["state"], "finished", "{status}");
+    let picture = image::open(server.allowed_folder.path().join("still.png")).unwrap();
+    assert_eq!((picture.width(), picture.height()), (640, 480));
+
+    // Settings of another format are refused, with what applies.
+    let error = server
+        .call_error(
+            "export",
+            json!({ "output_path": server.allowed_path("voice.wav"), "video_codec": "hevc" }),
+        )
+        .await;
+    assert!(error.contains("video_codec"), "{error}");
+    let error = server
+        .call_error(
+            "export",
+            json!({ "output_path": server.allowed_path("late.png"), "time_in_seconds": 9 }),
+        )
+        .await;
+    assert!(error.contains("after the timeline"), "{error}");
 }
