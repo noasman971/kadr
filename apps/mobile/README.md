@@ -5,8 +5,9 @@ Android, with a Svelte 5 + TypeScript front end (`src/`) and a Rust back end, th
 crate `kadr-mobile` (`src-tauri/`), which runs the engine with the phone's own codecs
 (MediaCodec). Package `org.kadr.mobile`, Android 9 (API 28) and later.
 
-**Today it is the trial** that decides whether the mobile interface stays on Tauri:
-it opens a video as a one-clip project and shows the engine's preview frames, with
+**Today it is the trial** that decided the mobile interface stays on Tauri
+([decision 0044](../../docs/decisions/0044-mobile-interface-in-tauri.md)), and it
+grows into the mobile editor: it opens a video as a one-clip project and shows the engine's preview frames, with
 play/pause, a scrub bar, a timeline strip that zooms with two fingers, and a
 *Measure* button that times every frame. How to build it, run it and read its
 measurements: [docs/android.md](../../docs/android.md), "Tauri app (trial)".

@@ -221,8 +221,9 @@ device: its assertion is left out on Android, the rest of the test runs.
 `apps/mobile` is the start of the Android app: a Tauri 2 app (`org.kadr.mobile`,
 product name "Kadr", Android 9 / API 28 and later) with a Svelte 5 front end built
 for touch and a Rust back end, the crate `kadr-mobile`. Today it is the **trial**
-that decides whether the mobile interface can stay on Tauri's web view: it opens a
-video as a one-clip project (`assemble_project_from_files`) and shows the engine's
+that decided the mobile interface stays on Tauri's web view
+([decision 0044](decisions/0044-mobile-interface-in-tauri.md)), and it grows into
+the mobile editor: it opens a video as a one-clip project (`assemble_project_from_files`) and shows the engine's
 preview frames (`PreviewRenderer`, MediaCodec on Android, FFmpeg on a computer),
 with:
 
@@ -265,6 +266,16 @@ device's screen must be on and unlocked when the script starts: the web view onl
 draws while it is shown. The app then keeps the screen on while it is shown, so a
 phone's screen timeout cannot stop a measurement halfway. The script's own help
 (`Get-Help ./scripts/run-android-trial.ps1 -Detailed`) lists every option.
+
+**On a phone over USB** (the owner's Samsung, 2026-12-10): USB debugging must be on
+in the developer options, and Samsung's *Auto Blocker* (Settings, Security and
+privacy) off, or the phone refuses USB debugging and Windows sees only a media
+device. The USB link dropped several times during that run: the phone vanished
+from Windows, or stayed there as a media device without its debugging interface.
+A drop fails the measurement under way and every one after it in the same call.
+Measure one at a time instead (`-SkipInstall -Video <one> -FramesAhead <n> -Runs 1
+-CoolDownSeconds 0`), each once `adb devices` shows the phone again, or use
+wireless debugging (`adb pair`, then `adb connect`, with the address as `-Serial`).
 
 What the script does, to do it by hand:
 
@@ -444,10 +455,12 @@ Reading the verdicts:
 ### Measurements
 
 Made on 2026-12-04 on the Android emulator, and on Windows for comparison, then
-again on the emulator on 2026-12-10 after a review ("Review round" below); no phone
-yet. They show where the time goes and which transport is cheaper; **the phone run
-decides** ([decision 0044](decisions/0044-mobile-interface-in-tauri.md)), with the
-same command.
+again on the emulator on 2026-12-10 after a review ("Review round" below), and on
+the owner's phone that night ("On a phone" at the end of this section), which
+decided: the mobile interface stays in Tauri
+([decision 0044](decisions/0044-mobile-interface-in-tauri.md), accepted on
+2026-12-11). The emulator's rounds show where the time goes and which transport is
+cheaper; the phone's numbers are the ones that count.
 
 Conditions:
 
@@ -675,8 +688,95 @@ What the emulator can tell, and what it cannot:
   settings suit it), the start time (SwiftShader
   compiles the web view's shaders on the processor), how fast a phone copies the
   bytes (its fastest cores are somewhat slower than the PC's, the others much
-  slower, and it heats up), or a 90 or 120 Hz screen. Its IPC numbers are probably
-  optimistic for a phone, its drawing and start numbers pessimistic.
+  slower, and it heats up), or a 90 or 120 Hz screen. Its IPC numbers were expected
+  to be optimistic for a phone, but the owner's phone moved the bytes three times
+  faster ("On a phone" below); its drawing and start numbers were pessimistic.
+
+**On a phone (2026-12-10, late evening).** The run that decided
+[decision 0044](decisions/0044-mobile-interface-in-tauri.md). Conditions:
+
+- The owner's Samsung Galaxy S26 Ultra (SM-S948B), Android 17 (API 37), plugged
+  into the desktop PC by USB; Android System WebView 158; a 1080 × 2340 screen at
+  2.8125 device pixels per CSS pixel. The preview area is 384 × 439 CSS px, so
+  frames are asked at 1080 × 1236 device pixels (the area's size, which decides)
+  and at 540 × 618 (half).
+- The release APK built for `arm64-v8a` by the script, 20.7 MB installed
+  (20,683,126 bytes). The engine decoded through MediaCodec and rendered with its
+  GPU renderer, on the phone's Adreno 840 through Vulkan (the report's
+  `renderer`). Frames went through the frame protocol.
+- The script's two videos, at 2, 3 and 4 frames ahead, each from a cold start, with
+  150 frames of playback and 100 jumps at each size: **one run per video and depth**
+  (6 measurements). The USB link kept dropping (see "Building and running it"),
+  so the protocol's two other runs were left out. The six (each a different
+  video and depth, not repeats) give the same overall verdict, and what decides
+  it agrees closely: every frame on time in all six, scrubbing p95 370 to 390 ms.
+  The step times vary more (see below).
+- Rests between measurements: 30 s before the second (the cool-down), then 7 and
+  2 minutes while the USB link came back, then 16 to 18 s before the last two.
+
+At the preview area's size:
+
+| Video (frame drawn) | Ahead | fps (of 30) | On time | Interval p95 | Scrubbing p95 | Tauri cost p95, playback / scrubbing | Engine p50, playback / per jump |
+|---|---|---|---|---|---|---|---|
+| 1080p (1080 × 606, 0.98 MB) | 2 | 30.0 | 100 % | 33.4 ms | 374 ms | 9.6 / 14.6 ms | 7.4 / 214 ms |
+| | 3 | 30.0 | 100 % | 33.4 ms | 373 ms | 10.9 / 14.4 ms | 11.9 / 193 ms |
+| | 4 | 30.0 | 100 % | 33.4 ms | 370 ms | 10.5 / 13.9 ms | 10.5 / 204 ms |
+| Vertical (694 × 1236, 1.29 MB) | 2 | 30.0 | 100 % | 33.4 ms | 382 ms | 10.3 / 14.6 ms | 13.1 / 214 ms |
+| | 3 | 30.0 | 100 % | 33.4 ms | 388 ms | 11.3 / 15.3 ms | 10.7 / 191 ms |
+| | 4 | 30.0 | 100 % | 33.4 ms | 380 ms | 15.8 / 14.4 ms | 13.0 / 203 ms |
+
+At half the preview area (1080p 540 × 302, 0.24 MB; vertical 346 × 618, 0.32 MB),
+playback was the same (30.0 fps, every frame on time, interval p95 33.4 ms),
+scrubbing p95 370 to 390 ms, and Tauri's cost p95 7.0 to 8.3 ms in playback and
+12.5 to 13.8 ms in scrubbing.
+
+- **Playback is smooth, at every depth**: every frame of every run shown in its
+  slot, for both videos and at both sizes. At the preview size the engine takes 7
+  to 13 ms per frame (median; p95 11 to 19 ms) and the round trip 11 to 17 ms
+  (median); at half, 11 to 16 ms (p95 14 to 23 ms) and 14 to 19 ms. So two frames
+  ahead are enough, with room to spare. The app keeps asking two.
+- **Scrubbing misses, and the engine is the reason**: a jump takes 191 to 214 ms
+  in the engine alone (median), 355 to 374 ms at p95, for 370 to 390 ms (p95) from
+  request to frame displayed (both sizes). In every series about 70 of the 100
+  jumps took longer than 150 ms, and in 63 to 66 of them the engine alone did;
+  without any of Tauri's cost, only 1 to 5 more would have made it. That is decoding from the keyframe before (up to 2 s,
+  60 frames, in these videos) through MediaCodec; Tauri adds 12 to 15 ms (p95) to
+  a jump. No interface would bring it under 150 ms: the engine has to jump faster
+  (proxies on the phone, see "What is left").
+- **Moving the bytes is cheap**: a request reaches the back end in 0.6 to 1.4 ms
+  (median) and a frame alone comes back in about 1.5 ms + 1.4 ms per MB (answer
+  leg medians while scrubbing: 1.8 ms for 0.24 MB, 3.2 ms for 1.29 MB). That is a
+  seventh of Windows' WebView2 per byte, and a third of the emulator's best
+  sitting: the emulator was pessimistic there, not optimistic. The medians are
+  about the same during playback, but its slowest transfers are not: with four
+  frames in flight the vertical video's transfers (both legs) reached 9.9 ms at
+  p95 and 22 ms at most, against 5.3 and 6.0 ms while scrubbing.
+- **Tauri's cost is half transfer, half drawing in playback, and mostly drawing
+  while scrubbing**: at the preview size the WebGL upload and draw takes 4.0 to
+  5.4 ms (median) in playback, beside 3.6 to 4.4 ms for the transfer; while
+  scrubbing it takes 3.6 to 7.8 ms (median), 58 to 74 % of the cost. Its p95
+  stayed within the 10 ms limit in one run of six at the preview size (1080p, two
+  ahead, 9.6 ms; 10.3 to 15.8 ms in the others) and in every run at half (7.0 to
+  8.3 ms), and in none while scrubbing (12.5 to 15.3 ms). The highest, 15.8 ms
+  (vertical, four ahead), came from slow transfers, not from drawing. If it ever
+  weighs, look at both: the renderer settings the emulator could not judge (see
+  "Review round"), and fewer frames in flight.
+- **Start**: 0.38 to 0.71 s from `am start` to the first frame drawn (2.8 to 6.0 s
+  on the emulator); the activity is displayed after 81 to 134 ms, and the first
+  frame is drawn 0.21 to 0.46 s after the page starts.
+- **Memory**: 560 to 585 MiB after a measurement (total PSS: the app 480 to
+  499 MiB, the web view's renderer 71 to 92 MiB), about twice the emulator's. Not
+  looked into yet; the GPU renderer and the hardware decoder's buffers, which the
+  emulator's CPU path did not have, are the likely difference.
+- **Heat**: no throttling: thermal status 0 (none) and the processor's frequency
+  caps at their maximum before and after every measurement, the processor at 32.5
+  to 35.2 °C and the skin at 32.1 to 33.5 °C (it charged over USB meanwhile). The
+  last two measurements, started 16 to 18 s after the one before, began within the
+  others' range and measured like them: on this phone, one-minute measurements
+  need no cool-down. Longer use was not measured.
+- One phone, and a recent high-end one: a mid-range phone (slower cores, another
+  GPU) may play less smoothly. Measure one with the same command before the
+  mobile editor ships.
 
 ## Speech recognition
 
@@ -702,10 +802,14 @@ and the measurements to make on a phone (model size, threads, memory).
   Android 9 and 10 themselves have not run it. Run the tests on an API 28 and an
   API 30 emulator or phone, and on a real phone (hardware codecs, vendor colour
   formats), the engine's included, with `-KeepExportsIn` to check the exports.
-- **Proxies on Android**: only the FFmpeg backend makes them (decision 0055), so
+- **Faster jumps on Android, proxies first**: on the owner's phone a jump took
+  191 to 214 ms in the engine alone (median), 355 to 374 ms at p95, against the
+  150 ms scrubbing limit ("On a phone" above): decoding from the keyframe before
+  through MediaCodec. Only the FFmpeg backend makes proxies (decision 0055), so
   the MediaCodec backend previews from the originals and `proxies.rs` is a
-  desktop test. A phone previewing 4K may need them: MediaCodec can write the
-  small all-keyframe video they are.
+  desktop test. MediaCodec can write the small all-keyframe video a proxy is;
+  then, if jumps are still slow, the nearest keyframe shown first while the
+  playhead is dragged, and decoders kept open. Measure with the trial's harness.
 - **Videos without sound** (the tracking debug video): the MediaCodec sink writes
   an empty AAC track, where the FFmpeg sink writes none. FFmpeg reads the file
   without an error, but the sink could leave the track out: its AAC encoder
@@ -715,18 +819,17 @@ and the measurements to make on a phone (model size, threads, memory).
   limits (no compute shaders) opened the emulator's OpenGL ES, but every GPU
   comparison then failed (mean Y difference 50 to 95): find out on a real phone
   whether Kadr's shaders or the emulator's translator are at fault before allowing
-  it. The GPU comparisons have not run on Android's Vulkan either (see above).
+  it. The GPU comparisons have not run on Android's Vulkan either (see above),
+  though the trial's preview used the GPU renderer on the owner's phone (Adreno
+  840, Vulkan): run the device tests there.
 - **Speech recognition on the phone**: whisper.cpp built with the NDK (see
   "Speech recognition" above), then the `speech` feature turned on for Android.
-- **The Android app**: the trial (`apps/mobile`, "Tauri app (trial)" above) shows
-  preview frames, but on the emulator no pass criterion was met. First the same
-  measurement on a phone (2, 3 and 4 frames ahead, with its heat recorded; if the
-  upload and draw weighs in its verdict, the renderer settings the emulator could
-  not judge, see "Review round"), then the owner's choice of interface
-  ([decision 0044](decisions/0044-mobile-interface-in-tauri.md)); unless the phone
-  plays smoothly with frames through the web view, the engine must draw the preview
-  into a native `Surface` rather than send its bytes to the web view. The editor itself is left: touch timeline, gallery
-  import (the system's photo picker), export to the gallery, permissions, sound, a
-  release key.
+- **The Android app**: the interface stays in Tauri, frames through the web view
+  ([decision 0044](decisions/0044-mobile-interface-in-tauri.md), accepted on
+  2026-12-11 after the phone played every frame on time). The trial
+  (`apps/mobile`, "Tauri app (trial)" above) grows into the editor: touch
+  timeline, gallery import (the system's photo picker), export to the gallery,
+  permissions, sound, a release key. Its scrubbing waits for faster jumps (above).
+  A mid-range phone should be measured too before it ships.
 - **Claude on the phone**: a local MCP server cannot be reached from the phone's
   Claude app. The options will be studied and presented to the owner later.

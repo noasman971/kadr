@@ -24,8 +24,8 @@ at once (memory), each ending in its own pull request into `main`:
 | 8p–8q, the rest of phase 8, part 2 | Waiting for a free slot: see "Phase 8, part 2" |
 
 **Waiting for the owner:** the end test of phase 7 (then `v0.8.0`), the checks of
-8h and 8i before phase 8 is validated (then `v0.9.0`), and the phone run of the
-Tauri trial, which decides decision 0044 (see "Phase 9").
+8h and 8i before phase 8 is validated (then `v0.9.0`). The phone run of the Tauri
+trial is done: the owner accepted decision 0044 on 2026-12-11 (see "Phase 9").
 
 **The owner's decisions of 2026-12-10:**
 
@@ -131,7 +131,7 @@ folder is deleted as soon as its pull request is merged, without asking the owne
 | 6. Desktop app | Done, tagged `v0.7.0` | `main` (#6, #10, #14, #15, #16; fix #18 after the tag) | — (owner's edit-and-export test still to do) |
 | 7. Blur and Claude in the app | 7a–7e merged (#17, #19, #20, #21, #24), blur inspector fix merged (#25); review fixes of phases 7 and 8 in #36 | `main`, `fix/phase-7-8-review` (#36) | The owner's end test, once #36 is merged |
 | 8. Features | 8a–8i merged (#11, #23, #27, #30, #28, #31, #29, #34, #38); review fixes of phases 7 and 8 merged (#36). Part 2 (CapCut-level features, started 2026-12-10): 8j (title animations, project format, export sizes, `set_track`) merged (#43), 8k (sound basics) merged (#46), 8l (title styling) merged (#44), 8n (export formats) merged (#47), 8m (clip operations) merged (#49), 8o (picture) in its pull request (#50), 8p–8q to come | `main`; one branch and pull request per part 2 sub-phase | Owner: check 8h and 8i. Part 2: see "Phase 8, part 2". The owner decides whether `v0.9.0` waits for part 2 |
-| 9. Android | **In progress again** (resumed by the owner on 2026-12-04). 9a (refreshed after the phase 8 merge: speech left out of Android, decision 0043) and 9b (passes its device tests on the API 36 emulator) merged (#12); 9c, the Tauri trial, measured on the emulator and reviewed: playback and scrubbing not smooth there, Tauri's cost is the frame's bytes (decision 0044, proposed); 9d, the engine's tests (export, tracked blur, preview, rotation) pass on the API 36 emulator through MediaCodec (decision 0045) | `main` ([#12](https://github.com/noasman971/kadr/pull/12), [#39](https://github.com/noasman971/kadr/pull/39), [#42](https://github.com/noasman971/kadr/pull/42)) | The owner's phone: `scripts/run-android-trial.ps1 -Serial <phone> -Abi arm64-v8a`, then the owner decides decision 0044, and `scripts/run-android-tests.ps1 -Abi arm64-v8a`; 9b and 9d on Android 9 and 10 (docs/android.md, "What is left") |
+| 9. Android | **In progress again** (resumed by the owner on 2026-12-04). 9a (refreshed after the phase 8 merge: speech left out of Android, decision 0043) and 9b (passes its device tests on the API 36 emulator) merged (#12); 9c, the Tauri trial, measured on the emulator, then on the owner's phone: playback smooth at every depth, scrubbing too slow because of the engine's jumps; decision 0044 accepted on 2026-12-11, the interface stays in Tauri; 9d, the engine's tests (export, tracked blur, preview, rotation) pass on the API 36 emulator through MediaCodec (decision 0045) | `main` ([#12](https://github.com/noasman971/kadr/pull/12), [#39](https://github.com/noasman971/kadr/pull/39), [#42](https://github.com/noasman971/kadr/pull/42)) | Faster jumps on Android (proxies with MediaCodec), the mobile editor in `apps/mobile`, `scripts/run-android-tests.ps1 -Abi arm64-v8a` on the phone; 9b and 9d on Android 9 and 10 (docs/android.md, "What is left") |
 | 10. iOS | Needs a Mac | — | — |
 
 Versions are tagged in phase order, each after the owner validates the phase:
@@ -535,8 +535,8 @@ Rules for these sessions:
 ## Phase 9: Android (in progress)
 
 - Paused at the owner's request on 2026-11-26, **resumed at the owner's request on
-  2026-12-04** on the desktop PC. The owner chose the emulator only for now; the
-  phone test comes later.
+  2026-12-04** on the desktop PC. The owner chose the emulator first; the trial
+  was measured on the owner's phone on 2026-12-10 (see 9c below).
 - 9a and 9b are merged into `main` (#12):
   - 9a, the engine building for Android without FFmpeg, is done and checked
     locally. Merging phase 8 broke it (the engine needed whisper.cpp, which does
@@ -553,7 +553,7 @@ Rules for these sessions:
     Tauri 2 Android app (`apps/mobile`, crate `kadr-mobile`) showing the engine's
     preview frames, with play/pause, scrubbing, a pinch-zoom timeline strip and a
     measurement harness with pass criteria set after a first exploratory round
-    (docs/android.md, "Pass criteria"). **Measured on the API 36 emulator only**
+    (docs/android.md, "Pass criteria"). **First measured on the API 36 emulator**
     (2026-12-04, docs/android.md, "Measurements"): three runs of two videos for
     each of three variants, and **no criterion was met in any run**. At the
     preview area's size (1080 × 1475 device pixels) playback reached 11 to 22 of
@@ -575,13 +575,19 @@ Rules for these sessions:
     ("Review round"): still no criterion met, the engine limits playback there
     at every depth, and a frame's transfer cost a third of the first round's
     per byte, so those figures were that day's conditions. Decision 0044
-    (proposed) records the data and the options (Tauri as is, Tauri with the
-    engine drawing into a native surface under the web view, Flutter with
-    `flutter_rust_bridge`, Kotlin). **Next: the owner's phone**, which decides:
-    `./scripts/run-android-trial.ps1 -Serial <phone> -Abi arm64-v8a` with the
-    phone plugged in, USB debugging on and its screen unlocked (18
-    measurements, about half an hour after the build); then the owner chooses
-    in decision 0044, judging smoothness at the depth that plays best.
+    records the data and the options (Tauri as is, Tauri with the engine
+    drawing into a native surface under the web view, Flutter with
+    `flutter_rust_bridge`, Kotlin). **Measured on the owner's phone on
+    2026-12-10** (Samsung Galaxy S26 Ultra, Android 17; docs/android.md, "On a
+    phone"; one run per video and depth, the USB link kept dropping): playback
+    is smooth at 2, 3 and 4 frames ahead (30 of 30 fps, every frame on time),
+    a frame's bytes cost about 3 ms, and the app starts in 0.4 to 0.7 s; a jump
+    takes 370 to 390 ms (p95), against 150 ms, because the engine's own jump
+    through MediaCodec takes 355 to 374 ms (p95). **The owner accepted decision 0044
+    on 2026-12-11: the mobile interface stays in Tauri**, frames through the
+    web view, two frames ahead. Next: faster jumps on Android (proxies made
+    with MediaCodec first), then the mobile editor in `apps/mobile`, and a
+    mid-range phone measured before it ships.
 - 9d, the engine's tests on Android, is merged into `main` (#42): `kadr-engine`'s
   tests take the platform's backend (decision 0045) and pass on the API 36
   emulator through MediaCodec (2026-12-10, `scripts/run-android-tests.ps1`):
@@ -601,5 +607,6 @@ Rules for these sessions:
   plus an emulator image for the device tests. docs/android.md, "Setting up the
   toolchain", gives the versions and how they were installed.
 - **Resume with:** *"Resume phase 9 of Kadr: read CLAUDE.md, docs/status.md and
-  docs/android.md, start from `main`, then continue with the next step: the
-  owner's phone (the trial, then the device tests)."*
+  docs/android.md, start from `main`, then continue with the next step: faster
+  jumps on Android (proxies with MediaCodec), the device tests on the owner's
+  phone, then the mobile editor in Tauri (decision 0044)."*
