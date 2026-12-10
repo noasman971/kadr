@@ -28,6 +28,7 @@ mod keyframes;
 mod silences;
 mod stabilization_settings;
 mod subtitles;
+mod title_style_settings;
 mod titles;
 mod transitions;
 
@@ -44,6 +45,11 @@ pub use stabilization_settings::StabilizationChanges;
 pub use subtitles::{
     BackdropChoice, CueChanges, NEW_CUE_DURATION, PlacementChoice, SUBTITLES_TRACK_NAME,
     SubtitleStyleChanges, add_transcribed_subtitles, import_subtitles,
+};
+pub use title_style_settings::{
+    APPLY_TITLE_STYLE_UNDO_LABEL, BackgroundChange, BackgroundView, GlowChange, GlowView,
+    LetterCaseChoice, OutlineChange, OutlineView, ShadowChange, ShadowView,
+    apply_title_style_preset,
 };
 pub use titles::{TITLE_DURATION, TITLES_TRACK_NAME, TitleStyle};
 pub use transitions::{
@@ -1831,6 +1837,7 @@ mod tests {
                     font_size: Some(72.0),
                     color: Some("not a colour".to_string()),
                     alignment: Some(TextAlignmentChoice::Left),
+                    ..TextChanges::default()
                 },
             },
         )
@@ -1929,6 +1936,121 @@ mod tests {
         assert_eq!(text.style, style_before);
         session.undo().unwrap();
         assert_eq!(text_of(&session, title).text, "Titre");
+    }
+
+    /// A request as the front end sends it.
+    fn request_from(json: serde_json::Value) -> EditRequest {
+        serde_json::from_value(json).unwrap()
+    }
+
+    // Effects are objects: settings given change them (turning them on with
+    // defaults suited to the size), `enabled: false` removes them, and each
+    // change keeps the settings it does not name.
+    #[test]
+    fn title_effects_turn_on_change_and_go_away_one_setting_at_a_time() {
+        let (mut session, title) = session_with_a_title();
+        let id = title.raw();
+        let font_size = text_of(&session, title).style.font_size_in_pixels;
+        apply(
+            &mut session,
+            request_from(serde_json::json!({
+                "type": "setClipText", "clipId": id,
+                "changes": { "shadow": { "softness": 12 }, "background": { "enabled": true } }
+            })),
+        )
+        .unwrap();
+        let style = text_of(&session, title).style;
+        let shadow = style.shadow.unwrap();
+        assert!((shadow.softness_in_pixels - 12.0).abs() < 1e-4);
+        // Defaults are rounded to a tenth of a pixel.
+        assert!((shadow.offset_y_in_pixels - font_size * 0.04).abs() <= 0.05 + 1e-4);
+        assert!(style.background.is_some());
+
+        apply(
+            &mut session,
+            request_from(serde_json::json!({
+                "type": "setClipText", "clipId": id,
+                "changes": { "shadow": { "offsetX": 3, "color": "#FF000080" },
+                             "background": { "enabled": false } }
+            })),
+        )
+        .unwrap();
+        let style = text_of(&session, title).style;
+        let shadow = style.shadow.unwrap();
+        assert!((shadow.softness_in_pixels - 12.0).abs() < 1e-4);
+        assert!((shadow.offset_x_in_pixels - 3.0).abs() < 1e-4);
+        assert_eq!(shadow.color.alpha, 128);
+        assert_eq!(style.background, None);
+
+        // A misspelt setting is refused, not ignored.
+        let misspelt: Result<EditRequest, _> = serde_json::from_value(serde_json::json!({
+            "type": "setClipText", "clipId": id, "changes": { "shadow": { "blur": 3 } }
+        }));
+        assert!(misspelt.is_err());
+    }
+
+    #[test]
+    fn bold_case_and_spacing_are_one_undo_step_each() {
+        let (mut session, title) = session_with_a_title();
+        let style_before = text_of(&session, title).style;
+        apply(
+            &mut session,
+            request_from(serde_json::json!({
+                "type": "setClipText", "clipId": title.raw(),
+                "changes": { "bold": true, "italic": true, "underline": true,
+                             "letterCase": "titleCase", "letterSpacing": 6, "lineSpacing": 1.5 }
+            })),
+        )
+        .unwrap();
+        let style = text_of(&session, title).style;
+        assert!(style.is_bold && style.is_italic && style.is_underlined);
+        assert_eq!(
+            style.letter_case,
+            kadr_core::text_style::LetterCase::TitleCase
+        );
+        assert!((style.letter_spacing_in_pixels - 6.0).abs() < 1e-4);
+        assert!((style.line_spacing - 1.5).abs() < 1e-4);
+        assert_eq!(
+            text_of(&session, title).text,
+            "Hello",
+            "the words stay as typed"
+        );
+        session.undo().unwrap();
+        assert_eq!(text_of(&session, title).style, style_before);
+    }
+
+    #[test]
+    fn a_named_look_keeps_the_titles_words_size_and_alignment() {
+        let (mut session, title) = session_with_a_title();
+        apply(
+            &mut session,
+            EditRequest::SetClipText {
+                clip_id: title,
+                changes: TextChanges {
+                    alignment: Some(TextAlignmentChoice::Right),
+                    ..TextChanges::default()
+                },
+            },
+        )
+        .unwrap();
+        let before = text_of(&session, title);
+        let neon = kadr_core::text_style::built_in_preset_named("neon").unwrap();
+        apply_title_style_preset(&mut session, title, &neon).unwrap();
+        assert_eq!(
+            session.next_undo_label(),
+            Some(APPLY_TITLE_STYLE_UNDO_LABEL)
+        );
+        let after = text_of(&session, title);
+        assert_eq!(after.text, before.text);
+        assert_eq!(after.style, neon.applied_to(&before.style));
+        assert_eq!(
+            after.style.font_size_in_pixels,
+            before.style.font_size_in_pixels
+        );
+        assert_eq!(after.style.alignment, kadr_core::clip::TextAlignment::Right);
+        assert!(after.style.glow.is_some());
+        session.undo().unwrap();
+        assert_eq!(text_of(&session, title), before);
     }
 
     #[test]

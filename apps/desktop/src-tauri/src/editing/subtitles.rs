@@ -15,6 +15,7 @@ use kadr_core::history::{EditSession, Transaction};
 use kadr_core::ids::{ClipId, TrackId};
 use kadr_core::project::Project;
 use kadr_core::subtitle::{SubtitleBackdrop, SubtitlePlacement, SubtitleStyle, TimedSubtitleCue};
+use kadr_core::text_style::{LetterCase, changed_glow, changed_shadow};
 use kadr_core::time::{TimeRange, TimeSpan, Timestamp};
 use kadr_core::timeline::TrackKind;
 use kadr_engine::automatic_subtitles::{
@@ -23,6 +24,7 @@ use kadr_engine::automatic_subtitles::{
 use kadr_engine::subtitle_files::add_subtitle_track_with_cues;
 use serde::{Deserialize, Serialize};
 
+use super::title_style_settings::{GlowChange, LetterCaseChoice, ShadowChange};
 use super::{EditNotice, EditOutcome, TickRange, missing_created_object};
 use crate::speech_jobs::TranscribedCue;
 
@@ -90,6 +92,12 @@ pub struct SubtitleStyleChanges {
     pub font_size: Option<f32>,
     /// Every word bold.
     pub is_bold: Option<bool>,
+    /// Every word in italics.
+    pub is_italic: Option<bool>,
+    /// How the letters are shown (the words stay as typed).
+    pub letter_case: Option<LetterCaseChoice>,
+    /// Extra space between letters, in canvas pixels.
+    pub letter_spacing: Option<f32>,
     /// `#RRGGBB` or `#RRGGBBAA`.
     pub text_color: Option<String>,
     /// Outline, box or nothing.
@@ -104,6 +112,10 @@ pub struct SubtitleStyleChanges {
     pub margin: Option<f32>,
     /// The widest line, as a fraction of the canvas width (0.2 to 1).
     pub maximum_line_width: Option<f32>,
+    /// A shadow under the letters, as titles have.
+    pub shadow: Option<ShadowChange>,
+    /// A soft light around the letters, as titles have.
+    pub glow: Option<GlowChange>,
 }
 
 impl SubtitleStyleChanges {
@@ -123,6 +135,15 @@ impl SubtitleStyleChanges {
         if let Some(is_bold) = self.is_bold {
             changed.is_bold = is_bold;
         }
+        if let Some(is_italic) = self.is_italic {
+            changed.is_italic = is_italic;
+        }
+        if let Some(letter_case) = self.letter_case {
+            changed.letter_case = LetterCase::from(letter_case);
+        }
+        if let Some(letter_spacing) = self.letter_spacing {
+            changed.letter_spacing_in_pixels = letter_spacing;
+        }
         if let Some(text_color) = &self.text_color {
             changed.text_color = color_from(text_color)?;
         }
@@ -140,6 +161,17 @@ impl SubtitleStyleChanges {
         if let Some(maximum_line_width) = self.maximum_line_width {
             changed.maximum_line_width_fraction = maximum_line_width;
         }
+        changed.shadow = changed_shadow(
+            changed.shadow,
+            self.shadow.as_ref().map(ShadowChange::change).as_ref(),
+            changed.font_size_in_pixels,
+        );
+        changed.glow = changed_glow(
+            changed.glow,
+            self.glow.as_ref().map(GlowChange::change).as_ref(),
+            changed.font_size_in_pixels,
+            changed.text_color,
+        );
         Ok(changed)
     }
 
@@ -605,6 +637,47 @@ mod tests {
             },
         );
         assert!(refused.is_err());
+    }
+
+    #[test]
+    fn subtitle_tracks_take_the_shadow_glow_italics_and_case_of_titles() {
+        let (mut session, _) = session_with_cues();
+        let track_id = session
+            .project()
+            .timeline()
+            .subtitle_tracks()
+            .next()
+            .unwrap()
+            .id;
+        let style_of = |session: &EditSession| {
+            session
+                .project()
+                .timeline()
+                .track(track_id)
+                .unwrap()
+                .subtitle_style
+                .clone()
+                .unwrap()
+        };
+        let changes: SubtitleStyleChanges = serde_json::from_value(serde_json::json!({
+            "isItalic": true, "letterCase": "uppercase", "letterSpacing": 2,
+            "shadow": { "softness": 5 }, "glow": { "color": "#00FFFF" }
+        }))
+        .unwrap();
+        set_subtitle_style(&mut session, track_id, &changes).unwrap();
+        let style = style_of(&session);
+        assert!(style.is_italic);
+        assert_eq!(style.letter_case, LetterCase::Uppercase);
+        assert!((style.letter_spacing_in_pixels - 2.0).abs() < 1e-4);
+        assert!((style.shadow.unwrap().softness_in_pixels - 5.0).abs() < 1e-4);
+        assert_eq!(style.glow.unwrap().color, Color::from_rgb(0, 255, 255));
+
+        let without_glow: SubtitleStyleChanges =
+            serde_json::from_value(serde_json::json!({ "glow": { "enabled": false } })).unwrap();
+        set_subtitle_style(&mut session, track_id, &without_glow).unwrap();
+        let style = style_of(&session);
+        assert_eq!(style.glow, None);
+        assert!(style.shadow.is_some(), "unchanged");
     }
 
     fn transcribed(start_milliseconds: u64, end_milliseconds: u64, text: &str) -> TranscribedCue {
