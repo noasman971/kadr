@@ -11,7 +11,10 @@ use kadr_core::project::{Project, ProjectSettings};
 use kadr_core::time::{TimeSpan, Timestamp};
 use kadr_core::timeline::TrackKind;
 use kadr_engine::{ExportCancellation, ExportRequest, RendererPreference, export_project};
-use kadr_media::{EncodingSpeed, FfmpegBackend, MediaBackend, VideoEncoderPreference, VideoFrame};
+use kadr_media::{EncodingSpeed, MediaBackend, VideoEncoderPreference, VideoFrame};
+
+mod support;
+use support::test_media_backend;
 
 const CANVAS_WIDTH: u32 = 320;
 const CANVAS_HEIGHT: u32 = 240;
@@ -58,7 +61,7 @@ fn brightness_values(
 
 fn export_title(renderer_preference: RendererPreference) {
     let directory = tempfile::tempdir().unwrap();
-    let backend = FfmpegBackend::new().unwrap();
+    let backend = test_media_backend();
     let output_path = directory.path().join("title.mp4");
     let report = export_project(
         &title_project(),

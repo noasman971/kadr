@@ -31,9 +31,11 @@ use kadr_engine::{
 };
 use kadr_media::test_patterns::{BeepPattern, TestVideoDescription, write_test_video};
 use kadr_media::{
-    EncodingSpeed, ExportSinkSettings, FfmpegBackend, MediaBackend, VideoEncoderPreference,
-    VideoFrame,
+    EncodingSpeed, ExportSinkSettings, MediaBackend, VideoEncoderPreference, VideoFrame,
 };
+
+mod support;
+use support::test_media_backend;
 
 const WIDTH: u32 = 320;
 const HEIGHT: u32 = 240;
@@ -72,7 +74,7 @@ fn small_settings() -> ProjectSettings {
 fn barcode_video(directory: &Path) -> PathBuf {
     let path = directory.join("barcode.mp4");
     write_test_video(
-        &FfmpegBackend::new().unwrap(),
+        &test_media_backend(),
         &TestVideoDescription {
             output_path: path.clone(),
             width_in_pixels: WIDTH,
@@ -90,7 +92,7 @@ fn barcode_video(directory: &Path) -> PathBuf {
 /// A 1-second video that is entirely pure red.
 fn red_video(directory: &Path) -> PathBuf {
     let path = directory.join("red.mp4");
-    let backend = FfmpegBackend::new().unwrap();
+    let backend = test_media_backend();
     let mut sink = backend
         .create_export_sink(&ExportSinkSettings {
             output_path: path.clone(),
@@ -112,7 +114,7 @@ fn red_video(directory: &Path) -> PathBuf {
 
 /// A project showing `video` from 0 to `seconds`, with `effects` on the clip.
 fn project_with_effects(video: &Path, seconds: u64, effects: Vec<EffectKind>) -> Project {
-    let backend = FfmpegBackend::new().unwrap();
+    let backend = test_media_backend();
     let mut session = EditSession::new(Project::new(small_settings())).unwrap();
     let media_id = session
         .execute(ImportMedia::new(backend.probe(video).unwrap()))
@@ -151,7 +153,7 @@ fn export(
     let output_path = directory.join(format!("export-{renderer_preference:?}.mp4"));
     let report = export_project(
         project,
-        &FfmpegBackend::new().unwrap(),
+        &test_media_backend(),
         &ExportRequest {
             output_path: output_path.clone(),
             video_encoder_preference: VideoEncoderPreference::SoftwareOnly,
@@ -166,8 +168,7 @@ fn export(
 }
 
 fn frame_at(video: &Path, milliseconds: u64) -> VideoFrame {
-    FfmpegBackend::new()
-        .unwrap()
+    test_media_backend()
         .open_video_source(video)
         .unwrap()
         .frame_at(Timestamp::from_milliseconds(milliseconds))
@@ -284,7 +285,7 @@ fn frames_a_blur_never_analysed_are_hidden_with_the_margin_of_lost_frames() {
         vec![white_box_analysed_on_the_first_second()],
     );
     let clip_id = project.timeline().clip_ids()[0];
-    let backend = FfmpegBackend::new().unwrap();
+    let backend = test_media_backend();
     // 0.5 s was analysed, and so was 1.02 s, inside the last sample's frame
     // (30); 1.5 s was not (what a transition set later, or a longer clip, shows).
     let times = [500, 1_020, 1_500].map(Timestamp::from_milliseconds);
@@ -567,7 +568,7 @@ fn a_second_lut_on_a_clip_is_reported_and_ignored() {
 #[test]
 fn the_preview_follows_a_lut_file_written_again() {
     let directory = tempfile::tempdir().unwrap();
-    let backend = FfmpegBackend::new().unwrap();
+    let backend = test_media_backend();
     let red = red_video(directory.path());
     let look = write_cube(directory.path(), "look.cube", INVERTING_CUBE);
     let project = project_with_effects(&red, 1, vec![color_lut(&look, 1.0)]);

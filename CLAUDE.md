@@ -28,9 +28,9 @@ It is the source of truth for scope, phases and rules.
   small PRs whose description starts with "Status for resuming". **Phase 9 (Android)
   resumed at the owner's request on 2026-12-04**: 9a (the engine without FFmpeg,
   and since the phase 8 merge without speech recognition, decision 0043) and 9b
-  (the MediaCodec backend) are merged into `main` (#12); 9c (the Tauri Android
-  trial, `apps/mobile`, decision 0044 proposed) is on its own branch
-  `feature/phase-9c-tauri-android-trial`, for its own pull request into `main`.
+  (the MediaCodec backend) are merged into `main` (#12), then 9c (the Tauri
+  Android trial, `apps/mobile`, decision 0044 proposed, #39) and 9d (the engine's
+  tests on the emulator, decision 0045).
   Phase 10 (iOS) needs a Mac.
 - **[docs/status.md](docs/status.md) says where each phase stands, how to resume on
   another computer, and the prompt to start each session with: read it first.**
@@ -90,6 +90,7 @@ npm ci
 npm run tauri dev
 npm run check
 npm test
+npm run package   # installers, with kadr-mcp next to the app (decision 0032)
 ```
 
 End-of-phase checklist: build without warnings, clippy, fmt, tests, `cargo doc`, docs
@@ -306,6 +307,12 @@ Details: [docs/architecture.md](docs/architecture.md).
 - Tauri: synchronous commands run on the main thread and freeze the window; every
   command is `async`, and heavy work goes to `spawn_blocking` or a worker thread.
   Large data (frames, sound) is answered as `tauri::ipc::Response` bytes, never JSON.
+- Tauri's `bundle.externalBin` is checked **when the desktop crate compiles**
+  (`tauri-build` copies every sidecar into the build folder and fails on a missing
+  one), and so are `tauri.windows.conf.json` and the other platform files. Keep
+  `kadr-mcp`'s sidecar in `src-tauri/tauri.bundle.conf.json`, merged only by
+  `npm run package` (decision 0032), or every `cargo` command and CI break on a
+  fresh checkout. `npm run tauri build` alone makes installers without `kadr-mcp`.
 - Tauri's file drop (`dragDropEnabled`, needed to get dropped file paths) disables
   HTML5 drag and drop inside the page on Windows: in-app drags (library → timeline,
   clips) use pointer events.
@@ -566,6 +573,28 @@ Details: [docs/architecture.md](docs/architecture.md).
   `encoder-delay` wherever it starts (128 ms at 16 kHz): start reading that much
   before the margin (`decoding_start_in_microseconds`).
 - fontdb loads no system fonts on Android: `TextRasterizer` reads `/system/fonts`.
+- **Engine tests run on Android too** (decision 0045): they take their backend from
+  `crates/kadr-engine/tests/support/mod.rs` (`mod support;`,
+  `test_media_backend()`; unit tests: `crate::test_media`), FFmpeg on the computer
+  and MediaCodec on Android. Never name `FfmpegBackend` in a new engine test; a
+  test needing what only FFmpeg does (proxies) is
+  `#[cfg(not(target_os = "android"))]`, or the device run fails. Engine examples
+  use `create_platform_media_backend()`, or `required-features = ["ffmpeg"]`.
+  What differs between backends goes through the helper too: a report's encoder
+  is `libx264` on the computer, `c2.android.avc.encoder` on Android
+  (`is_software_h264_encoder`). To look at what a phone exported, run the script
+  with `-KeepExportsIn <folder>` (tests call `keep_export_for_inspection`).
+- MediaCodec: **never `flush` a decoder before its first output** (a picture or a
+  format change): it forgets its SPS and PPS and gives flexible YUV with no layout
+  ("colour format 0x7f420888"). The first frame a preview or blur asks for is rarely
+  the first one: kadr-media's round trip only read from the start and missed it.
+- MediaCodec exports leave out the sound's partial last AAC frame when it would
+  end after the pictures (`final_samples_to_encode`): Android's MP4 writer cannot
+  mark the padding, and files lasted up to 21 ms longer than their pictures.
+- Windows PowerShell 5.1: running `run-android-tests.ps1` with `*>` (or `2>&1`)
+  turns cargo's progress on stderr into an error that stops the script
+  (`$ErrorActionPreference = 'Stop'`). Run it without redirection, or as
+  `powershell -File …` from Git Bash with the redirection outside.
 - **Tauri Android app** (`apps/mobile`, docs/android.md "Tauri app (trial)"):
   Tauri's CLI puts the Rust library into `gen/android/app/src/main/jniLibs` with a
   **symbolic link**, which Windows refuses without Developer Mode (the owner's

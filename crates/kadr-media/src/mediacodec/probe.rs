@@ -1,5 +1,6 @@
 //! Describing a media file on Android: kind, duration, picture size, frame
-//! rate, sound format.
+//! rate, sound format; and how a video's pictures are stored
+//! ([`describe_video_stream`]).
 //!
 //! The picture size is the upright one: a phone's video filmed vertically is
 //! described as it is shown, not as it is stored (decision record 0070).
@@ -12,14 +13,17 @@ use kadr_core::time::{FrameRate, Timestamp};
 use ndk::media::media_format::MediaFormat;
 
 use super::codec_support::{
-    KEY_CHANNEL_COUNT, KEY_DURATION, KEY_ENCODER_DELAY, KEY_FRAME_RATE, KEY_HEIGHT, KEY_ROTATION,
-    KEY_SAMPLE_RATE, KEY_WIDTH, mime_type_of,
+    KEY_BIT_RATE, KEY_CHANNEL_COUNT, KEY_COLOR_TRANSFER, KEY_DURATION, KEY_ENCODER_DELAY,
+    KEY_FRAME_RATE, KEY_HEIGHT, KEY_PROFILE, KEY_ROTATION, KEY_SAMPLE_RATE, KEY_WIDTH,
+    mime_type_of,
 };
 use super::extractor::MediaExtractor;
 use super::frame_rate::{FRAMES_MEASURED_FOR_FRAME_RATE, measure_frame_rate};
 use super::media_time::timestamp_from_microseconds;
 use super::rotation::picture_orientation_for;
+use super::stream_details::{average_bit_rate, codec_name_for, sample_layout_for};
 use super::{display_name_of, still_image};
+use crate::backend::VideoStreamDetails;
 use crate::error::MediaError;
 
 /// The kind of a track, from the start of its codec type.
@@ -103,6 +107,51 @@ pub(crate) fn probe_media_file(file_path: &Path) -> Result<MediaAssetDescription
         picture_size,
         frame_rate,
         audio_format,
+    })
+}
+
+/// Describes how the pictures of the video at `file_path` are stored (decision
+/// record 0055), and how they are turned upright (decision record 0070).
+///
+/// # Errors
+///
+/// Fails when the file cannot be opened or has no pictures.
+pub(crate) fn describe_video_stream(file_path: &Path) -> Result<VideoStreamDetails, MediaError> {
+    let extractor = MediaExtractor::open(file_path)?;
+    let (track_index, mut format) =
+        find_track(&extractor, TrackKind::Video).ok_or_else(|| MediaError::NoVideoStream {
+            file_path: file_path.to_path_buf(),
+        })?;
+    let mime_type = mime_type_of(&mut format).unwrap_or_default();
+    let stored_size = read_stored_picture_size(&format);
+    let orientation = picture_orientation_of(&format, stored_size);
+    let (bits_per_sample, chroma_subsampling) = sample_layout_for(
+        &mime_type,
+        format.i32(KEY_PROFILE),
+        format.i32(KEY_COLOR_TRANSFER),
+    );
+    Ok(VideoStreamDetails {
+        codec_name: codec_name_for(&mime_type),
+        picture_size: orientation.turned_size(stored_size),
+        orientation,
+        frame_rate: read_frame_rate(file_path, track_index, &format)?,
+        bits_per_sample,
+        chroma_subsampling,
+        bit_rate_in_bits_per_second: read_bit_rate(file_path, &format),
+        // Android's decoders give no transparency.
+        has_transparency: false,
+    })
+}
+
+/// The video track's bit rate, or the whole file's when the track does not say.
+fn read_bit_rate(file_path: &Path, format: &MediaFormat) -> Option<u64> {
+    let track_bit_rate = format
+        .i32(KEY_BIT_RATE)
+        .and_then(|bit_rate| u64::try_from(bit_rate).ok())
+        .filter(|bit_rate| *bit_rate > 0);
+    track_bit_rate.or_else(|| {
+        let file_size = std::fs::metadata(file_path).ok()?.len();
+        average_bit_rate(file_size, format.i64(KEY_DURATION)?)
     })
 }
 

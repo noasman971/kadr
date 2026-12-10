@@ -117,10 +117,10 @@ pub fn find_silent_parts_with_progress(
 #[cfg(test)]
 mod tests {
     use kadr_core::time::FrameRate;
-    use kadr_media::FfmpegBackend;
     use kadr_media::test_patterns::{BeepPattern, TestVideoDescription, write_test_video};
 
     use super::*;
+    use crate::test_media::test_media_backend;
 
     /// Encoding and decoding sound shifts edges by a few milliseconds.
     const EDGE_TOLERANCE: TimeSpan = TimeSpan::from_milliseconds(30);
@@ -137,7 +137,7 @@ mod tests {
     fn the_silences_between_beeps_are_found_in_file_time() {
         let folder = tempfile::tempdir().unwrap();
         let file_path = folder.path().join("beeps.mp4");
-        let backend = FfmpegBackend::new().unwrap();
+        let backend = test_media_backend();
         let duration = TimeSpan::from_whole_seconds(3);
         write_test_video(
             &backend,

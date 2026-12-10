@@ -208,17 +208,17 @@ mod tests {
     use crate::export::ExportCancellation;
     use crate::export::audio_mixer::mix_timeline_sound;
     use crate::quick_assembly::assemble_project_from_files;
+    use crate::test_media::{TestMediaBackend, test_media_backend};
     use kadr_core::clip::{AnimatableProperty, PlaybackSpeed};
     use kadr_core::commands::{SetClipPropertyValue, SetClipSpeed};
     use kadr_core::history::EditSession;
     use kadr_core::media_asset::PictureSize;
     use kadr_core::project::ProjectSettings;
     use kadr_core::time::{FrameRate, TimeSpan};
-    use kadr_media::FfmpegBackend;
     use kadr_media::test_patterns::{BeepPattern, TestVideoDescription, write_test_video};
 
     /// Two beeping videos end to end, the second at 1.5× and half volume.
-    fn two_clip_project(backend: &FfmpegBackend, directory: &std::path::Path) -> Project {
+    fn two_clip_project(backend: &TestMediaBackend, directory: &std::path::Path) -> Project {
         let duration = TimeSpan::from_whole_seconds(2);
         let video = directory.join("beeps.mp4");
         write_test_video(
@@ -273,7 +273,7 @@ mod tests {
     #[test]
     fn ranges_mixed_one_after_another_equal_the_export_mix() {
         let directory = tempfile::tempdir().unwrap();
-        let backend = FfmpegBackend::new().unwrap();
+        let backend = test_media_backend();
         let project = two_clip_project(&backend, directory.path());
         let export_mix =
             mix_timeline_sound(&project, &backend, &ExportCancellation::new()).unwrap();
@@ -299,7 +299,7 @@ mod tests {
 
     /// A backend that counts the sounds it decodes.
     struct CountingBackend {
-        inner: FfmpegBackend,
+        inner: TestMediaBackend,
         decoded_sounds: std::sync::atomic::AtomicUsize,
     }
 
@@ -339,7 +339,7 @@ mod tests {
     fn a_mixer_without_limit_decodes_each_clip_once_and_forgets_it_after_its_end() {
         let directory = tempfile::tempdir().unwrap();
         let backend = CountingBackend {
-            inner: FfmpegBackend::new().unwrap(),
+            inner: test_media_backend(),
             decoded_sounds: std::sync::atomic::AtomicUsize::new(0),
         };
         let project = two_clip_project(&backend.inner, directory.path());
@@ -398,7 +398,7 @@ mod tests {
     #[test]
     fn past_the_end_is_silence_and_muted_tracks_are_silent() {
         let directory = tempfile::tempdir().unwrap();
-        let backend = FfmpegBackend::new().unwrap();
+        let backend = test_media_backend();
         let project = two_clip_project(&backend, directory.path());
         let mut mixer = TimelineSoundMixer::new();
 

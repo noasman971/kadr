@@ -6,8 +6,10 @@ tools on their computer. **No API key, no extra cost**: a regular Claude
 subscription is enough, and Kadr never talks to Anthropic
 ([decision 0004](decisions/0004-claude-through-local-mcp-only.md)).
 
-Setup for users is in the [README](../README.md#editing-with-claude). This page is
-the reference: how the server works, every tool and its rules.
+Setup for users is in the [README](../README.md#editing-with-claude). The desktop
+app's installer puts `kadr-mcp` next to the app, where its *Connect to Claude* screen
+finds it ([decision 0032](decisions/0032-installer-ships-kadr-mcp-as-a-sidecar.md)).
+This page is the reference: how the server works, every tool and its rules.
 
 ## How it fits together
 
@@ -110,7 +112,7 @@ key only the user can read: `claude-link.key` in the app's local data folder
   administrator) or stays busy: nothing is sent either, and the call runs on the
   file with *"Note: the Kadr app's address could not be opened…"*.
 - An older `kadr-mcp` with a newer app (or the reverse): the call runs on the file
-  with a note asking to update both.
+  with a note asking to update both. The installer updates both together.
 - Nothing to configure: the app and `kadr-mcp` find the key file themselves.
 
 ## Rules every tool follows

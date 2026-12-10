@@ -19,8 +19,8 @@ Phase 8 (8a to 8i) is merged. One pull request is open:
 **Next:** once #36 is merged, the owner's end test of phase 7 (then `v0.8.0`), and
 the checks of 8h and 8i before phase 8 is validated (then `v0.9.0`). Meanwhile
 #36 was merged, and **phase 9 (Android) resumed on 2026-12-04** at the owner's
-request: 9a and 9b are merged (#12), 9c (the Tauri trial) is on its own branch for
-its own pull request into `main`; see "Phase 9" below.
+request: 9a and 9b (#12), 9c (the Tauri trial, #39) and 9d (the engine's tests on
+the emulator, #42) are merged; see "Phase 9" below.
 
 **The owner's decisions of 2026-11-27 that are written nowhere else:**
 
@@ -110,7 +110,7 @@ once merged) can be deleted with the owner's OK; nothing builds until then.
 | 6. Desktop app | Done, tagged `v0.7.0` | `main` (#6, #10, #14, #15, #16; fix #18 after the tag) | — (owner's edit-and-export test still to do) |
 | 7. Blur and Claude in the app | 7a–7e merged (#17, #19, #20, #21, #24), blur inspector fix merged (#25); review fixes of phases 7 and 8 in #36 | `main`, `fix/phase-7-8-review` (#36) | The owner's end test, once #36 is merged |
 | 8. Features | 8a–8i merged (#11, #23, #27, #30, #28, #31, #29, #34, #38); review fixes of phases 7 and 8 in #36; 8j (title animations, project format, export sizes, `set_track`) in #43; 8l (title styling) in #44; 8k and 8m–8q to come | `main`, `fix/phase-7-8-review` (#36) | Owner: check 8h and 8i, then validate phase 8 once #36 is merged |
-| 9. Android | **In progress again** (resumed by the owner on 2026-12-04). 9a (refreshed after the phase 8 merge: speech left out of Android, decision 0043) and 9b (passes its device tests on the API 36 emulator) merged (#12); 9c, the Tauri trial, measured on the emulator and reviewed: playback and scrubbing not smooth there, Tauri's cost is the frame's bytes (decision 0044, proposed) | `main` ([#12](https://github.com/noasman971/kadr/pull/12)); `feature/phase-9c-tauri-android-trial`, for its own pull request into `main` | Open 9c's pull request; the owner's phone: `scripts/run-android-trial.ps1 -Serial <phone> -Abi arm64-v8a`, then the owner decides decision 0044; 9b on Android 9 and 10 and on a real phone (docs/android.md, "What is left") |
+| 9. Android | **In progress again** (resumed by the owner on 2026-12-04). 9a (refreshed after the phase 8 merge: speech left out of Android, decision 0043) and 9b (passes its device tests on the API 36 emulator) merged (#12); 9c, the Tauri trial, measured on the emulator and reviewed: playback and scrubbing not smooth there, Tauri's cost is the frame's bytes (decision 0044, proposed); 9d, the engine's tests (export, tracked blur, preview, rotation) pass on the API 36 emulator through MediaCodec (decision 0045) | `main` ([#12](https://github.com/noasman971/kadr/pull/12), [#39](https://github.com/noasman971/kadr/pull/39), [#42](https://github.com/noasman971/kadr/pull/42)) | The owner's phone: `scripts/run-android-trial.ps1 -Serial <phone> -Abi arm64-v8a`, then the owner decides decision 0044, and `scripts/run-android-tests.ps1 -Abi arm64-v8a`; 9b and 9d on Android 9 and 10 (docs/android.md, "What is left") |
 | 10. iOS | Needs a Mac | — | — |
 
 Versions are tagged in phase order, each after the owner validates the phase:
@@ -180,17 +180,19 @@ in `v0.7.0`), quick inspector changes undoing each other (#18, after it).
     as lost, in the app, to Claude and in the export.
 - **Next step: the owner's end test**, once #36 is merged. Its steps, in French, are
   below. After it, the owner validates phase 7, and it is tagged `v0.8.0`.
-- **Not done yet (not blocking):** the installer does not ship `kadr-mcp` next to the
-  app (Tauri `externalBin`); the Connect screen's native pickers were not clicked by
-  a person; macOS / Linux configuration paths are untested.
+- **Installer** (decision record 0032): `npm run package` (in `apps/desktop`) makes
+  installers that put `kadr-mcp` next to the app, so *Connect to Claude* works after
+  a normal install. Checked by unpacking the MSI, not by installing it.
+- **Not done yet (not blocking):** the Connect screen's native pickers were not
+  clicked by a person; macOS / Linux configuration paths are untested.
 
 ### End test of phase 7 (for the owner, in French)
 
-1. Construire l'app et le serveur côte à côte, depuis le dossier du projet :
-   `cargo build --release -p kadr-mcp`, puis depuis `apps/desktop` :
-   `npx tauri build --no-bundle`. Les deux programmes sont alors dans
-   `target\release\`.
-2. Lancer `target\release\kadr.exe`, ouvrir **Paramètres → Claude →
+1. Quitter Claude Desktop, puis construire l'installateur depuis `apps/desktop` :
+   `npm ci`, puis `npm run package` (il construit `kadr-mcp` avec l'app). Installer
+   Kadr avec `release\bundle\nsis\Kadr_0.1.0_x64-setup.exe`, dans le dossier de
+   compilation : `kadr-mcp.exe` est installé à côté de `kadr.exe`.
+2. Lancer Kadr installé, ouvrir **Paramètres → Claude →
    Connecter à Claude…**, ajouter le dossier qui contient `interview.mp4` (une vidéo
    avec deux personnes) et celui des exports, puis **Connecter Kadr à Claude
    Desktop**.
@@ -387,9 +389,7 @@ in `v0.7.0`), quick inspector changes undoing each other (#18, after it).
     without the AAC priming, since their MP4 writer would stop the app on a
     negative time: decision 0042), a real phone (hardware codecs), and the GPU
     renderer on OpenGL ES 3.0 (docs/android.md, "What is left").
-  - 9c, the half-day trial, is on its own branch
-    `feature/phase-9c-tauri-android-trial` (started from #12's branch, `main`
-    merged in since), for its own pull request into `main`: a minimal
+  - 9c, the half-day trial, is merged into `main` (#39): a minimal
     Tauri 2 Android app (`apps/mobile`, crate `kadr-mobile`) showing the engine's
     preview frames, with play/pause, scrubbing, a pinch-zoom timeline strip and a
     measurement harness with pass criteria set after a first exploratory round
@@ -422,11 +422,24 @@ in `v0.7.0`), quick inspector changes undoing each other (#18, after it).
     phone plugged in, USB debugging on and its screen unlocked (18
     measurements, about half an hour after the build); then the owner chooses
     in decision 0044, judging smoothness at the depth that plays best.
+- 9d, the engine's tests on Android, is merged into `main` (#42): `kadr-engine`'s
+  tests take the platform's backend (decision 0045) and pass on the API 36
+  emulator through MediaCodec (2026-12-10, `scripts/run-android-tests.ps1`):
+  exports with cuts, a speed change and music in sync, text, subtitles,
+  transitions, colour effects; the tracked blur's analysis, correction and
+  blurred export; stabilisation; silence removal; the preview and thumbnails; a
+  phone video exported upright. Only proxies (FFmpeg makes them) and automatic
+  subtitles (no speech recognition on Android) stay desktop tests. The files
+  exported on the device were checked on the computer with FFmpeg
+  (`-KeepExportsIn`, docs/android.md). Running them found and fixed two
+  MediaCodec bugs: a decoder flushed before its first output lost its set-up
+  (every read not starting at frame 0 failed), and exports outlasted their
+  pictures by up to one AAC frame. Left: the same run on a real phone and on
+  Android 9 and 10.
 - The computer needs the Android SDK, an NDK (r30 on the laptop, 27.1 from Android
   Studio on the desktop PC), `cargo-ndk` and the `aarch64-linux-android` target,
   plus an emulator image for the device tests. docs/android.md, "Setting up the
   toolchain", gives the versions and how they were installed.
 - **Resume with:** *"Resume phase 9 of Kadr: read CLAUDE.md, docs/status.md and
-  docs/android.md, check out `feature/phase-9c-tauri-android-trial` (or its pull
-  request's 'Status for resuming' section, once opened), then continue with its next
-  step."*
+  docs/android.md, start from `main`, then continue with the next step: the
+  owner's phone (the trial, then the device tests)."*

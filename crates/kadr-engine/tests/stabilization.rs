@@ -33,13 +33,15 @@ use kadr_engine::{
     stabilization_summary,
 };
 use kadr_media::{
-    EncodingSpeed, ExportSinkSettings, FfmpegBackend, MediaBackend, VideoEncoderPreference,
-    VideoFrame,
+    EncodingSpeed, ExportSinkSettings, MediaBackend, VideoEncoderPreference, VideoFrame,
 };
 use kadr_vision::camera_motion::CameraMotionEstimator;
 use kadr_vision::camera_path::CameraPose;
 use kadr_vision::synthetic_scenes::ShakenCameraFrame;
 use kadr_vision::{GreyImage, Point, SimilarityTransform};
+
+mod support;
+use support::test_media_backend;
 
 const WIDTH: u32 = 640;
 const HEIGHT: u32 = 360;
@@ -69,7 +71,7 @@ fn shaky_video() -> &'static Path {
     let (_, path) = VIDEO.get_or_init(|| {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("shaky.mp4");
-        let backend = FfmpegBackend::new().unwrap();
+        let backend = test_media_backend();
         let mut sink = backend
             .create_export_sink(&ExportSinkSettings {
                 output_path: path.clone(),
@@ -118,7 +120,7 @@ fn project_settings() -> ProjectSettings {
 /// A project showing the video `file` from the start of the timeline.
 fn project_with(file: &Path) -> Project {
     assemble_project_from_files(
-        &FfmpegBackend::new().unwrap(),
+        &test_media_backend(),
         &[file.to_path_buf()],
         project_settings(),
         TimeSpan::from_whole_seconds(2),
@@ -135,7 +137,7 @@ fn the_camera_path_follows_a_known_shake() {
 
     let mut last_progress = None;
     let report = analyse_camera_path(
-        &FfmpegBackend::new().unwrap(),
+        &test_media_backend(),
         &request,
         &mut |progress| last_progress = Some(progress),
         &TrackingCancellation::new(),
@@ -250,12 +252,7 @@ fn cancelling_stops_the_analysis() {
         StabilizationRequest::for_clip(&project, project.timeline().clip_ids()[0]).unwrap();
     let cancellation = TrackingCancellation::new();
     cancellation.cancel();
-    let result = analyse_camera_path(
-        &FfmpegBackend::new().unwrap(),
-        &request,
-        &mut |_| {},
-        &cancellation,
-    );
+    let result = analyse_camera_path(&test_media_backend(), &request, &mut |_| {}, &cancellation);
     assert!(matches!(result, Err(StabilizationError::Cancelled)));
 }
 
@@ -348,7 +345,7 @@ fn stabilized_project() -> (Project, ClipId) {
 fn stabilization_of(project: &Project, clip_id: ClipId) -> Stabilization {
     let request = StabilizationRequest::for_clip(project, clip_id).unwrap();
     analyse_camera_path(
-        &FfmpegBackend::new().unwrap(),
+        &test_media_backend(),
         &request,
         &mut |_| {},
         &TrackingCancellation::new(),
@@ -364,7 +361,7 @@ fn timeline_frames(project: &Project, frame_indices: impl Iterator<Item = u64>) 
         .collect();
     timeline_pictures_at(
         project,
-        &FfmpegBackend::new().unwrap(),
+        &test_media_backend(),
         RendererPreference::CpuOnly,
         &times,
     )
@@ -568,15 +565,10 @@ fn clip_source_placement_matches_the_rendered_picture() {
         .unwrap()
         .unwrap();
     assert_eq!(placement.source_time, timeline_time);
-    let source = clip_pictures_at(
-        &project,
-        &FfmpegBackend::new().unwrap(),
-        clip_id,
-        &[timeline_time],
-    )
-    .unwrap()
-    .remove(0)
-    .picture;
+    let source = clip_pictures_at(&project, &test_media_backend(), clip_id, &[timeline_time])
+        .unwrap()
+        .remove(0)
+        .picture;
     let drawn = timeline_frames(&project, [frame_index].into_iter()).remove(0);
     let steadied_difference = mean_difference_through(&placement.mapping, &source, &drawn);
     // Without its correction, the mapping misses the drawn picture.
@@ -686,7 +678,7 @@ fn exported_warnings(project: &Project) -> Vec<String> {
     let directory = tempfile::tempdir().unwrap();
     export_project(
         project,
-        &FfmpegBackend::new().unwrap(),
+        &test_media_backend(),
         &ExportRequest {
             output_path: directory.path().join("steady.mp4"),
             video_encoder_preference: VideoEncoderPreference::SoftwareOnly,
@@ -707,7 +699,7 @@ fn cpu_and_gpu_pictures_of_a_stabilized_clip_agree() {
         .into_iter()
         .map(|frame_index| FRAME_RATE.timestamp_of_frame(frame_index))
         .collect();
-    let backend = FfmpegBackend::new().unwrap();
+    let backend = test_media_backend();
     let by_the_cpu =
         timeline_pictures_at(&project, &backend, RendererPreference::CpuOnly, &times).unwrap();
     // Without a GPU this draws on the CPU again, and agrees trivially.

@@ -138,10 +138,11 @@ jobs:
       - run: cargo test --workspace
       - run: cargo doc --workspace --no-deps
       # Android builds leave out the engine's default features: FFmpeg and speech
-      # recognition (decision records 0040 and 0043). The Android job only builds
-      # the library; here its tests and docs must build without them too, and its
-      # unit tests run (the answer of a build without media backend is tested only
-      # there). Once, on Linux: the features are the same on every system.
+      # recognition (decision records 0040 and 0043). Here the engine's tests and
+      # docs must build without them on the desktop too (the tests then still use
+      # FFmpeg, decision record 0045), and its unit tests run (the answer of a build
+      # without media backend is tested only there). Once, on Linux: the features
+      # are the same on every system.
       - name: Engine without its default features (as Android builds it)
         if: runner.os == 'Linux'
         run: |
@@ -218,14 +219,15 @@ jobs:
         run: cargo ndk --target arm64-v8a --platform "$ANDROID_API_LEVEL" build $ANDROID_CRATES $ANDROID_FEATURES --lib
       - name: Lint for Android
         run: cargo ndk --target arm64-v8a --platform "$ANDROID_API_LEVEL" clippy $ANDROID_CRATES $ANDROID_FEATURES --lib -- -D warnings
-      # kadr-media's device tests too (the engine's own tests use FFmpeg and stay on
-      # desktop).
+      # The device tests too: kadr-media's, and the engine's, which use the
+      # MediaCodec backend on Android (decision record 0045).
       - name: Lint the device tests for Android
-        run: cargo ndk --target arm64-v8a --platform "$ANDROID_API_LEVEL" clippy -p kadr-media --no-default-features --features mediacodec --all-targets -- -D warnings
+        run: cargo ndk --target arm64-v8a --platform "$ANDROID_API_LEVEL" clippy -p kadr-media -p kadr-engine $ANDROID_FEATURES --all-targets -- -D warnings
       # Linking the test programs checks that every system library the code needs
-      # exists on Android. The same programs as scripts/run-android-tests.ps1.
+      # exists on Android. The same programs as scripts/run-android-tests.ps1 (the
+      # mobile app's back end has none to run there).
       - name: Link the test programs for Android
-        run: cargo ndk --target arm64-v8a --platform "$ANDROID_API_LEVEL" test --no-run -p kadr-core -p kadr-vision -p kadr-render -p kadr-media --no-default-features --features kadr-media/mediacodec
+        run: cargo ndk --target arm64-v8a --platform "$ANDROID_API_LEVEL" test --no-run -p kadr-core -p kadr-vision -p kadr-render -p kadr-media -p kadr-engine $ANDROID_FEATURES
       - name: Document for Android
         run: cargo ndk --target arm64-v8a --platform "$ANDROID_API_LEVEL" doc -p kadr-media -p kadr-engine $ANDROID_FEATURES --no-deps
 

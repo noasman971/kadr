@@ -16,7 +16,10 @@ use kadr_core::subtitle::{SubtitleStyle, TimedSubtitleCue};
 use kadr_core::time::Timestamp;
 use kadr_core::timeline::TrackKind;
 use kadr_engine::{ExportCancellation, ExportRequest, RendererPreference, export_project};
-use kadr_media::{EncodingSpeed, FfmpegBackend, MediaBackend, VideoEncoderPreference, VideoFrame};
+use kadr_media::{EncodingSpeed, MediaBackend, VideoEncoderPreference, VideoFrame};
+
+mod support;
+use support::test_media_backend;
 
 const CANVAS: PictureSize = PictureSize {
     width_in_pixels: 360,
@@ -90,7 +93,7 @@ fn bright_rows(frame: &VideoFrame) -> Vec<u32> {
 fn export_and_read_frames(renderer_preference: RendererPreference) -> (VideoFrame, VideoFrame) {
     wait_for_a_turn_on_the_gpu();
     let directory = tempfile::tempdir().unwrap();
-    let backend = FfmpegBackend::new().unwrap();
+    let backend = test_media_backend();
     let output_path = directory.path().join("subtitled.mp4");
     let report = export_project(
         &subtitled_project(),

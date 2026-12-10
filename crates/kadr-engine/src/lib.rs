@@ -72,6 +72,8 @@ pub mod silence_removal;
 pub mod stabilization;
 pub mod still_frames;
 pub mod subtitle_files;
+#[cfg(test)]
+mod test_media;
 pub mod timeline_sound;
 pub mod title_style_presets;
 
