@@ -27,7 +27,9 @@ use kadr_media::test_patterns::{
     BARCODE_BIT_COUNT, BeepPattern, TestVideoDescription, read_frame_index_barcode,
     write_test_video,
 };
-use kadr_media::{EncodingSpeed, MediaBackend, VideoEncoderPreference, VideoFrame};
+use kadr_media::{
+    EncodingSpeed, MediaBackend, VideoCodec, VideoEncoderPreference, VideoFrame, VideoQuality,
+};
 
 mod support;
 use support::{keep_export_for_inspection, test_media_backend};
@@ -150,6 +152,8 @@ fn export(project: &Project, directory: &Path, renderer_preference: RendererPref
         &test_media_backend(),
         &ExportRequest {
             output_path: output_path.clone(),
+            video_codec: VideoCodec::H264,
+            video_quality: VideoQuality::Recommended,
             video_encoder_preference: VideoEncoderPreference::SoftwareOnly,
             encoding_speed: EncodingSpeed::Fast,
             renderer_preference,
