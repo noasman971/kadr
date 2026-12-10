@@ -1,12 +1,11 @@
 //! Projects with a video filmed by a phone held vertically (decision record 0070).
-//! A project saved before rotations were applied must hide the same face whether it
-//! could be corrected at opening or not.
+//! The video is exported upright, and a project saved before rotations were
+//! applied must hide the same face whether it could be corrected at opening or not.
 
 // Test helpers panic with the error on failure, which is how a test should fail.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::fs;
-use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 
 use image::{Rgba, RgbaImage};
@@ -25,12 +24,14 @@ use kadr_core::project::{Project, ProjectSettings};
 use kadr_core::time::{FrameRate, Timestamp};
 use kadr_core::timeline::TrackKind;
 use kadr_engine::project_files::turn_sideways_media_upright;
-use kadr_engine::proxies::{ProxyCache, ProxyMakingOutcome};
 use kadr_engine::still_frames::clip_pictures_at;
+use kadr_engine::{ExportCancellation, ExportRequest, RendererPreference, export_project};
 use kadr_media::{
-    EncodingSpeed, ExportSinkSettings, FfmpegBackend, MediaBackend, VideoEncoderPreference,
-    VideoFrame,
+    EncodingSpeed, ExportSinkSettings, MediaBackend, VideoEncoderPreference, VideoFrame,
 };
+
+mod support;
+use support::{TestMediaBackend, keep_export_for_inspection, test_media_backend};
 
 const STORED: PictureSize = PictureSize {
     width_in_pixels: 320,
@@ -51,7 +52,7 @@ const FACE: PixelRegion = PixelRegion {
 /// A half-second video with a face, stored lying, with a quarter turn clockwise.
 fn write_phone_video(directory: &Path) -> PathBuf {
     let path = directory.join("phone.mp4");
-    let backend = FfmpegBackend::new().unwrap();
+    let backend = test_media_backend();
     let mut sink = backend
         .create_export_sink(&ExportSinkSettings {
             output_path: path.clone(),
@@ -106,7 +107,7 @@ fn write_phone_rotation(path: &Path) {
 }
 
 /// What a version of Kadr that ignored rotations described.
-fn lying_description(backend: &FfmpegBackend, video: &Path) -> MediaAssetDescription {
+fn lying_description(backend: &TestMediaBackend, video: &Path) -> MediaAssetDescription {
     MediaAssetDescription {
         picture_size: Some(STORED),
         ..backend.probe(video).unwrap()
@@ -163,7 +164,7 @@ fn old_project(description: MediaAssetDescription) -> (Project, ClipId) {
 /// middle of the mask.
 fn picture_facts(
     project: &Project,
-    backend: &FfmpegBackend,
+    backend: &TestMediaBackend,
     clip_id: ClipId,
 ) -> (PictureSize, usize, (u32, u32)) {
     let picture = clip_pictures_at(
@@ -193,11 +194,94 @@ fn picture_facts(
     (size, face_pixels, middle)
 }
 
+/// The middle of a picture's face (its bright pixels).
+fn middle_of_face(picture: &RgbaImage) -> (u32, u32) {
+    let face: Vec<(u32, u32)> = picture
+        .enumerate_pixels()
+        .filter(|(_, _, pixel)| pixel.0[0] > 190)
+        .map(|(x, y, _)| (x, y))
+        .collect();
+    let count = face.len().max(1) as u32;
+    (
+        face.iter().map(|(x, _)| x).sum::<u32>() / count,
+        face.iter().map(|(_, y)| y).sum::<u32>() / count,
+    )
+}
+
+#[test]
+fn a_phone_video_is_exported_upright() {
+    let directory = tempfile::tempdir().unwrap();
+    let video = write_phone_video(directory.path());
+    let backend = test_media_backend();
+    let description = backend.probe(&video).unwrap();
+    assert_eq!(description.picture_size, Some(UPRIGHT));
+    let settings = ProjectSettings {
+        canvas_size: UPRIGHT,
+        frame_rate: FrameRate::FPS_30,
+        ..ProjectSettings::vertical_1080x1920()
+    };
+    let mut session = EditSession::new(Project::new(settings)).unwrap();
+    let media_id = session
+        .execute(ImportMedia::new(description))
+        .unwrap()
+        .first_media_asset_id()
+        .unwrap();
+    let track_id = session
+        .execute(AddTrack::new(TrackKind::Video, TrackPosition::Top))
+        .unwrap()
+        .first_track_id()
+        .unwrap();
+    session
+        .execute(AddClip::media(
+            track_id,
+            media_id,
+            Timestamp::ZERO,
+            Timestamp::from_milliseconds(400),
+            Timestamp::ZERO,
+        ))
+        .unwrap();
+    let output_path = directory.path().join("export.mp4");
+    export_project(
+        session.project(),
+        &backend,
+        &ExportRequest {
+            output_path: output_path.clone(),
+            video_encoder_preference: VideoEncoderPreference::SoftwareOnly,
+            encoding_speed: EncodingSpeed::Fast,
+            renderer_preference: RendererPreference::CpuOnly,
+        },
+        &mut |_| {},
+        &ExportCancellation::new(),
+    )
+    .unwrap();
+    keep_export_for_inspection(&output_path, "phone_upright.mp4");
+
+    // Upright pictures, stored upright: the stored picture's top-left corner is
+    // the upright one's top-right corner.
+    assert_eq!(
+        backend.probe(&output_path).unwrap().picture_size,
+        Some(UPRIGHT)
+    );
+    let picture = backend
+        .open_video_source(&output_path)
+        .unwrap()
+        .frame_at(Timestamp::from_milliseconds(100))
+        .unwrap()
+        .to_rgba()
+        .into_owned();
+    assert_eq!(picture.dimensions(), (192, 320));
+    let middle = middle_of_face(&picture);
+    assert!(
+        middle.0.abs_diff(192 - 56) <= 2 && middle.1.abs_diff(64) <= 2,
+        "the face is at {middle:?}"
+    );
+}
+
 #[test]
 fn an_old_blur_hides_the_same_face_before_and_after_the_correction() {
     let directory = tempfile::tempdir().unwrap();
     let video = write_phone_video(directory.path());
-    let backend = FfmpegBackend::new().unwrap();
+    let backend = test_media_backend();
     let (mut project, clip_id) = old_project(lying_description(&backend, &video));
 
     // The video could not be described at opening (unplugged drive, folder not
@@ -223,11 +307,16 @@ fn an_old_blur_hides_the_same_face_before_and_after_the_correction() {
     );
 }
 
+/// Desktop only: the MediaCodec backend makes no proxies yet.
+#[cfg(not(target_os = "android"))]
 #[test]
 fn a_proxy_has_the_files_upright_shape_whatever_the_project_describes() {
+    use kadr_engine::proxies::{ProxyCache, ProxyMakingOutcome};
+    use std::ops::ControlFlow;
+
     let directory = tempfile::tempdir().unwrap();
     let video = write_phone_video(directory.path());
-    let backend = FfmpegBackend::new().unwrap();
+    let backend = test_media_backend();
     let cache = ProxyCache::new(directory.path().join("proxies"));
 
     let made = cache

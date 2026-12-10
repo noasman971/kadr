@@ -20,7 +20,7 @@ use ndk::media::media_codec::{
 };
 use ndk::media::media_format::MediaFormat;
 
-use super::aac_timing::AacPriming;
+use super::aac_timing::{AacPriming, final_samples_to_encode};
 use super::codec_support::{
     BUFFER_FLAG_CODEC_CONFIG, BUFFER_FLAG_END_OF_STREAM, CODEC_POLL_TIMEOUT, COLOR_RANGE_LIMITED,
     COLOR_STANDARD_BT709, COLOR_TRANSFER_SDR_VIDEO, CodecOutput, KEY_AAC_PROFILE, KEY_BIT_RATE,
@@ -32,7 +32,7 @@ use super::media_time::{frame_start_in_microseconds, sample_start_in_microsecond
 use super::muxer::Mp4Muxer;
 use super::pcm::encode_signed_16_bit;
 use super::picture_layout::{COLOR_FORMAT_YUV420_FLEXIBLE, PictureBufferLayout};
-use crate::audio_buffer::{AudioBuffer, STEREO_CHANNEL_COUNT};
+use crate::audio_buffer::{AudioBuffer, STEREO_CHANNEL_COUNT, sample_index_at};
 use crate::backend::{ExportSink, ExportSinkSettings, VideoEncoderPreference};
 use crate::error::MediaError;
 use crate::video_frame::{VideoFrame, YuvColorSpace};
@@ -419,7 +419,17 @@ impl ExportSink for MediaCodecExportSink {
     }
 
     fn finish(mut self: Box<Self>) -> Result<(), MediaError> {
-        let remaining_samples = self.pending_interleaved_samples.len() / STEREO_CHANNEL_COUNT;
+        // The sound must not outlast the pictures by its last frame's padding
+        // (`aac_timing`).
+        let pictures_end_in_samples = (self.written_frame_count > 0).then(|| {
+            let pictures_end = self.frame_rate.timestamp_of_frame(self.written_frame_count);
+            sample_index_at(pictures_end, self.audio_sample_rate_in_hertz) as u64
+        });
+        let remaining_samples = final_samples_to_encode(
+            self.written_sample_count,
+            (self.pending_interleaved_samples.len() / STEREO_CHANNEL_COUNT) as u64,
+            pictures_end_in_samples,
+        ) as usize;
         self.encode_audio_piece(remaining_samples, true)?;
         self.end_video_input()?;
         let mut stall_watch = StallWatch::new();

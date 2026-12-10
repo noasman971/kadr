@@ -30,9 +30,11 @@ use kadr_media::test_patterns::{
     BeepPattern, TestVideoDescription, find_beep_starts, tone_strength, write_test_video,
 };
 use kadr_media::{
-    AudioBuffer, AudioSegmentRequest, EncodingSpeed, FfmpegBackend, MediaBackend,
-    VideoEncoderPreference,
+    AudioBuffer, AudioSegmentRequest, EncodingSpeed, MediaBackend, VideoEncoderPreference,
 };
+
+mod support;
+use support::{TestMediaBackend, keep_export_for_inspection, test_media_backend};
 
 const SAMPLE_RATE: u32 = 48_000;
 const BEEP_FREQUENCY: f32 = 1_000.0;
@@ -55,7 +57,7 @@ fn write_source(
 ) -> PathBuf {
     let output_path = directory.join(file_name);
     write_test_video(
-        &FfmpegBackend::new().unwrap(),
+        &test_media_backend(),
         &TestVideoDescription {
             output_path: output_path.clone(),
             width_in_pixels: 160,
@@ -152,7 +154,7 @@ fn build_edit(backend: &dyn MediaBackend, interview_path: &Path, music_path: &Pa
     }
 }
 
-fn export_sound(project: &Project, backend: &FfmpegBackend, output_path: &Path) -> AudioBuffer {
+fn export_sound(project: &Project, backend: &TestMediaBackend, output_path: &Path) -> AudioBuffer {
     export_project(
         project,
         backend,
@@ -166,6 +168,9 @@ fn export_sound(project: &Project, backend: &FfmpegBackend, output_path: &Path) 
         &ExportCancellation::new(),
     )
     .unwrap();
+    if let Some(file_name) = output_path.file_name().and_then(|name| name.to_str()) {
+        keep_export_for_inspection(output_path, &format!("sound_basics_{file_name}"));
+    }
     let samples_per_channel = (4 * SAMPLE_RATE) as usize;
     backend
         .decode_audio_segment(&AudioSegmentRequest {
@@ -196,7 +201,7 @@ fn music_strength_at(sound: &[f32], seconds: f32) -> f32 {
 #[test]
 fn extracted_sound_fades_and_normalised_loudness_reach_the_exported_file() {
     let directory = tempfile::tempdir().unwrap();
-    let backend = FfmpegBackend::new().unwrap();
+    let backend = test_media_backend();
     let interview_path = write_source(
         directory.path(),
         "interview.mp4",

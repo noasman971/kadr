@@ -34,16 +34,24 @@ serde_json.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
-# The tests decode and encode real files on the development machine, so they
-# always use FFmpeg, whatever features the library is built with. Android builds
-# check the library alone (`--lib`).
-kadr-media = { workspace = true, features = ["ffmpeg"] }
 tempfile.workspace = true
+
+# The tests decode and encode real files with the platform's backend
+# (`tests/support/mod.rs`, decision 0045): on the development machine always
+# FFmpeg, whatever features the library is built with; on Android MediaCodec,
+# from the `mediacodec` feature (`scripts/run-android-tests.ps1`).
+[target.'cfg(not(target_os = "android"))'.dev-dependencies]
+kadr-media = { workspace = true, features = ["ffmpeg"] }
 
 # Transcribes speech with whisper.cpp.
 [[test]]
 name = "automatic_subtitles"
 required-features = ["speech"]
+
+# Measures the preview with proxies, which only the FFmpeg backend makes.
+[[example]]
+name = "preview_frame_times"
+required-features = ["ffmpeg"]
 
 [lints]
 workspace = true
