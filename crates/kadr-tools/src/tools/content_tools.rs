@@ -615,11 +615,15 @@ fn edit_text(
 const ADD_COLOR_ADJUSTMENT_DESCRIPTION: &str = "\
 Adjusts the colours of a video or image clip: exposure in photographic stops (+1 twice as \
 bright, −1 half), contrast and saturation as multipliers (1 unchanged, 0 flat grey / black and \
-white, 2 strong), temperature from −1 (cooler, bluer) to 1 (warmer, more orange). Omitted \
-values stay neutral. Give effect_id to change an existing colour adjustment instead of adding \
-one (see get_clip). Check with get_frame without clip_id (a clip's own pictures are shown \
-before colour). \
-Example: {\"clip_id\": 3, \"exposure_in_stops\": 0.3, \"saturation\": 1.2, \"temperature\": 0.1}";
+white, 2 strong), highlights and shadows from −1 (darker) to 1 (brighter) for the light or dark \
+tones only, hue_in_degrees from −180 to 180 (turns every colour around the colour wheel: 120 \
+makes red green), temperature from −1 (cooler, bluer) to 1 (warmer, more orange), tint from −1 \
+(greener) to 1 (more magenta). Applied in that order: exposure, contrast, highlights and \
+shadows, saturation, hue, temperature, tint. Omitted values stay neutral. Give effect_id to \
+change an existing colour adjustment instead of adding one (see get_clip). Check with get_frame \
+without clip_id (a clip's own pictures are shown before colour). \
+Example: {\"clip_id\": 3, \"exposure_in_stops\": 0.3, \"shadows\": 0.2, \"saturation\": 1.2, \
+\"temperature\": 0.1}";
 
 /// Parameters of `add_color_adjustment`.
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -635,6 +639,14 @@ struct AddColorAdjustmentParameters {
     saturation: Option<f32>,
     /// White balance from −1 (cooler) to 1 (warmer). Default 0.
     temperature: Option<f32>,
+    /// Green–magenta balance from −1 (greener) to 1 (more magenta). Default 0.
+    tint: Option<f32>,
+    /// Turns every colour around the colour wheel, from −180 to 180 degrees. Default 0.
+    hue_in_degrees: Option<f32>,
+    /// Brightens (positive) or darkens the light tones, from −1 to 1. Default 0.
+    highlights: Option<f32>,
+    /// Brightens (positive) or darkens the dark tones, from −1 to 1. Default 0.
+    shadows: Option<f32>,
     /// An existing colour adjustment of this clip to change instead of adding a new one.
     effect_id: Option<u64>,
 }
@@ -660,6 +672,12 @@ fn add_color_adjustment(
         contrast_multiplier: parameters.contrast.unwrap_or(base.contrast_multiplier),
         saturation_multiplier: parameters.saturation.unwrap_or(base.saturation_multiplier),
         temperature_shift: parameters.temperature.unwrap_or(base.temperature_shift),
+        tint_shift: parameters.tint.unwrap_or(base.tint_shift),
+        hue_shift_in_degrees: parameters
+            .hue_in_degrees
+            .unwrap_or(base.hue_shift_in_degrees),
+        highlights_shift: parameters.highlights.unwrap_or(base.highlights_shift),
+        shadows_shift: parameters.shadows.unwrap_or(base.shadows_shift),
     };
     let kind = EffectKind::ColorAdjustment(adjustment);
     let effect_id = toolbox.change_project(
@@ -718,9 +736,12 @@ fn existing_color_adjustment(
     let effect = existing_effect(clip, effect_id)?;
     match &effect.kind {
         EffectKind::ColorAdjustment(adjustment) => Ok((effect_id, *adjustment)),
-        EffectKind::ColorLut(_) | EffectKind::TrackedBlur(_) | EffectKind::Stabilization(_) => {
-            Err(not_an_effect_of_kind(clip, effect, "colour adjustment"))
-        }
+        EffectKind::ColorLut(_)
+        | EffectKind::TrackedBlur(_)
+        | EffectKind::Stabilization(_)
+        | EffectKind::ChromaKey(_)
+        | EffectKind::Sharpen(_)
+        | EffectKind::Vignette(_) => Err(not_an_effect_of_kind(clip, effect, "colour adjustment")),
     }
 }
 
@@ -835,7 +856,10 @@ fn existing_color_lut(clip: &Clip, effect_id: EffectId) -> Result<(EffectId, Col
         EffectKind::ColorLut(color_lut) => Ok((effect_id, color_lut.clone())),
         EffectKind::ColorAdjustment(_)
         | EffectKind::TrackedBlur(_)
-        | EffectKind::Stabilization(_) => Err(not_an_effect_of_kind(clip, effect, "colour LUT")),
+        | EffectKind::Stabilization(_)
+        | EffectKind::ChromaKey(_)
+        | EffectKind::Sharpen(_)
+        | EffectKind::Vignette(_) => Err(not_an_effect_of_kind(clip, effect, "colour LUT")),
     }
 }
 
@@ -876,8 +900,8 @@ fn checked_color_lut_file(toolbox: &ToolCall<'_>, file_path: &Path) -> Result<Pa
 // ----- remove_effect -----
 
 const REMOVE_EFFECT_DESCRIPTION: &str = "\
-Removes one effect (colour adjustment, colour LUT, blur or stabilisation) from a clip. Find the \
-effect_id with get_clip. \
+Removes one effect (colour adjustment, colour LUT, chroma key, sharpening, vignette, blur or \
+stabilisation) from a clip. Find the effect_id with get_clip. \
 Example: {\"clip_id\": 3, \"effect_id\": 12}";
 
 /// Parameters of `remove_effect`.

@@ -14,6 +14,7 @@ use std::path::Path;
 
 use kadr_core::animation::AnimatedValue;
 use kadr_core::clip::{Clip, ClipContent, TextAlignment, TextContent};
+use kadr_core::compositing::BackgroundFill;
 use kadr_core::cuts::{Cut, TransitionSelection, find_cuts};
 use kadr_core::effect::{EffectKind, RegionSampleOrigin, TrackingConfidence, UnsureRange};
 use kadr_core::ids::{ClipId, EffectId, MediaAssetId, TrackId};
@@ -32,8 +33,9 @@ use serde::Serialize;
 
 use crate::blur_overlay::ConfidenceView;
 use crate::editing::{
-    BackdropChoice, BackgroundView, BlurSettings, GlowView, KeyframeCurve, LetterCaseChoice,
-    OutlineView, PlacementChoice, ShadowView, TextAnimationsView, TransitionView,
+    BackdropChoice, BackgroundFillKindChoice, BackgroundView, BlendModeChoice, BlurSettings,
+    GlowView, KeyframeCurve, LetterCaseChoice, OutlineView, PlacementChoice, ShadowView,
+    TextAnimationsView, TransitionView,
 };
 
 /// Everything the interface shows about the open project.
@@ -364,6 +366,54 @@ pub struct ColorAdjustmentView {
     pub saturation: f32,
     /// −1 (cooler) to 1 (warmer).
     pub temperature: f32,
+    /// −1 (greener) to 1 (more magenta).
+    pub tint: f32,
+    /// −180 to 180 degrees around the colour wheel.
+    pub hue: f32,
+    /// −1 (darker) to 1 (brighter) light tones.
+    pub highlights: f32,
+    /// −1 (darker) to 1 (brighter) dark tones.
+    pub shadows: f32,
+}
+
+/// What fills the canvas behind a clip (decision record 0106).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackgroundFillView {
+    /// A blurred copy or a colour.
+    pub kind: BackgroundFillKindChoice,
+    /// From 0 to 1, for a blurred copy.
+    pub blur_strength: Option<f32>,
+    /// `#RRGGBB`, for a colour.
+    pub color: Option<String>,
+}
+
+/// The chroma key of a clip (decision record 0107).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChromaKeyView {
+    /// The effect holding it.
+    pub effect_id: EffectId,
+    /// Whether it is applied.
+    pub is_enabled: bool,
+    /// `#RRGGBB`: the colour made transparent.
+    pub key_color: String,
+    /// 0 to 1.
+    pub similarity: f32,
+    /// 0 to 1.
+    pub softness: f32,
+    /// 0 to 1.
+    pub spill_suppression: f32,
+}
+
+/// The vignette of a clip.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VignetteView {
+    /// 0 to 1: how dark the corners get.
+    pub amount: f32,
+    /// 0 (a sharp ring) to 1 (gradual).
+    pub softness: f32,
 }
 
 /// The first colour LUT of a clip.
@@ -545,6 +595,16 @@ pub struct ClipView {
     pub color_adjustment: Option<ColorAdjustmentView>,
     /// The colour LUT, if the clip has one.
     pub color_lut: Option<ColorLutView>,
+    /// How its colours combine with what is below.
+    pub blend_mode: BlendModeChoice,
+    /// What fills the canvas behind it, if anything.
+    pub background_fill: Option<BackgroundFillView>,
+    /// The chroma key, if the clip has one.
+    pub chroma_key: Option<ChromaKeyView>,
+    /// The sharpening amount (0 to 1), if the clip is sharpened.
+    pub sharpen: Option<f32>,
+    /// The vignette, if the clip has one.
+    pub vignette: Option<VignetteView>,
     /// The tracked blurs, in the order they are applied.
     pub tracked_blurs: Vec<TrackedBlurView>,
     /// The stabilisation, if the clip has one.
@@ -879,6 +939,20 @@ fn clip_view_of(project: &Project, track: &Track, clip: &Clip, cut_index: &CutIn
         cue_text,
         color_adjustment: first_color_adjustment_of(clip),
         color_lut: first_color_lut_of(clip),
+        blend_mode: clip.blend_mode.into(),
+        background_fill: clip.background_fill.map(background_fill_view_of),
+        chroma_key: chroma_key_of(clip),
+        sharpen: clip.effects.iter().find_map(|effect| match effect.kind {
+            EffectKind::Sharpen(sharpen) => Some(sharpen.amount),
+            _ => None,
+        }),
+        vignette: clip.effects.iter().find_map(|effect| match effect.kind {
+            EffectKind::Vignette(vignette) => Some(VignetteView {
+                amount: vignette.amount,
+                softness: vignette.softness,
+            }),
+            _ => None,
+        }),
         tracked_blurs: tracked_blurs_of(project, clip),
         stabilization: stabilization_of(project, clip),
         effect_count: clip.effects.len(),
@@ -937,7 +1011,10 @@ fn tracked_blurs_of(project: &Project, clip: &Clip) -> Vec<TrackedBlurView> {
             }),
             EffectKind::ColorAdjustment(_)
             | EffectKind::ColorLut(_)
-            | EffectKind::Stabilization(_) => None,
+            | EffectKind::Stabilization(_)
+            | EffectKind::ChromaKey(_)
+            | EffectKind::Sharpen(_)
+            | EffectKind::Vignette(_) => None,
         })
         .collect()
 }
@@ -945,9 +1022,12 @@ fn tracked_blurs_of(project: &Project, clip: &Clip) -> Vec<TrackedBlurView> {
 fn stabilization_of(project: &Project, clip: &Clip) -> Option<StabilizationView> {
     let (effect, stabilization) = clip.effects.iter().find_map(|effect| match &effect.kind {
         EffectKind::Stabilization(stabilization) => Some((effect, stabilization)),
-        EffectKind::ColorAdjustment(_) | EffectKind::ColorLut(_) | EffectKind::TrackedBlur(_) => {
-            None
-        }
+        EffectKind::ColorAdjustment(_)
+        | EffectKind::ColorLut(_)
+        | EffectKind::TrackedBlur(_)
+        | EffectKind::ChromaKey(_)
+        | EffectKind::Sharpen(_)
+        | EffectKind::Vignette(_) => None,
     })?;
     Some(StabilizationView {
         effect_id: effect.id,
@@ -1042,8 +1122,51 @@ fn first_color_adjustment_of(clip: &Clip) -> Option<ColorAdjustmentView> {
             contrast: adjustment.contrast_multiplier,
             saturation: adjustment.saturation_multiplier,
             temperature: adjustment.temperature_shift,
+            tint: adjustment.tint_shift,
+            hue: adjustment.hue_shift_in_degrees,
+            highlights: adjustment.highlights_shift,
+            shadows: adjustment.shadows_shift,
         }),
-        EffectKind::ColorLut(_) | EffectKind::TrackedBlur(_) | EffectKind::Stabilization(_) => None,
+        EffectKind::ColorLut(_)
+        | EffectKind::TrackedBlur(_)
+        | EffectKind::Stabilization(_)
+        | EffectKind::ChromaKey(_)
+        | EffectKind::Sharpen(_)
+        | EffectKind::Vignette(_) => None,
+    })
+}
+
+fn background_fill_view_of(fill: BackgroundFill) -> BackgroundFillView {
+    match fill {
+        BackgroundFill::BlurredCopy { blur_strength } => BackgroundFillView {
+            kind: BackgroundFillKindChoice::BlurredCopy,
+            blur_strength: Some(blur_strength),
+            color: None,
+        },
+        BackgroundFill::Color { color } => BackgroundFillView {
+            kind: BackgroundFillKindChoice::Color,
+            blur_strength: None,
+            color: Some(rgb_hex_of(color)),
+        },
+    }
+}
+
+/// `#RRGGBB`: the colour without its transparency, as colour fields take it.
+fn rgb_hex_of(color: kadr_core::color::Color) -> String {
+    format!("#{:02X}{:02X}{:02X}", color.red, color.green, color.blue)
+}
+
+fn chroma_key_of(clip: &Clip) -> Option<ChromaKeyView> {
+    clip.effects.iter().find_map(|effect| match effect.kind {
+        EffectKind::ChromaKey(chroma_key) => Some(ChromaKeyView {
+            effect_id: effect.id,
+            is_enabled: effect.is_enabled,
+            key_color: rgb_hex_of(chroma_key.key_color),
+            similarity: chroma_key.similarity,
+            softness: chroma_key.softness,
+            spill_suppression: chroma_key.spill_suppression,
+        }),
+        _ => None,
     })
 }
 
@@ -1062,6 +1185,9 @@ fn first_color_lut_of(clip: &Clip) -> Option<ColorLutView> {
         }),
         EffectKind::ColorAdjustment(_)
         | EffectKind::TrackedBlur(_)
-        | EffectKind::Stabilization(_) => None,
+        | EffectKind::Stabilization(_)
+        | EffectKind::ChromaKey(_)
+        | EffectKind::Sharpen(_)
+        | EffectKind::Vignette(_) => None,
     })
 }

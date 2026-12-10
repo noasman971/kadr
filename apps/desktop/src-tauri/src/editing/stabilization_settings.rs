@@ -54,13 +54,16 @@ pub fn stabilization_of_clip(
         })?;
     match &effect.kind {
         EffectKind::Stabilization(stabilization) => Ok(stabilization),
-        EffectKind::ColorAdjustment(_) | EffectKind::ColorLut(_) | EffectKind::TrackedBlur(_) => {
-            Err(invalid_stabilization(
-                clip_id,
-                effect_id,
-                "it is not a stabilisation".to_string(),
-            ))
-        }
+        EffectKind::ColorAdjustment(_)
+        | EffectKind::ColorLut(_)
+        | EffectKind::TrackedBlur(_)
+        | EffectKind::ChromaKey(_)
+        | EffectKind::Sharpen(_)
+        | EffectKind::Vignette(_) => Err(invalid_stabilization(
+            clip_id,
+            effect_id,
+            "it is not a stabilisation".to_string(),
+        )),
     }
 }
 

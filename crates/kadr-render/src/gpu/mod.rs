@@ -5,7 +5,9 @@
 //! 1. every layer's picture is uploaded as is — YUV pictures as three planes, so
 //!    the colour conversion happens on the GPU, in the shader;
 //! 2. layers are drawn onto an RGBA canvas, each as a quad placed by the same
-//!    geometry as the CPU renderer, blended with straight alpha;
+//!    geometry as the CPU renderer, blended with straight alpha; a layer in
+//!    another blend mode reads a copy of the canvas made just before it (the
+//!    pass ends, the canvas is copied, a new pass starts);
 //! 3. two passes convert the canvas into the Y, U and V planes the encoder takes
 //!    (BT.709, limited range);
 //! 4. the three planes are copied back to the CPU.
@@ -31,11 +33,12 @@ use resources::{
     create_color_lut_texture, create_texture, floats_as_bytes,
 };
 
+use crate::blend_modes::shader_index;
 use crate::color_adjustment::{MAXIMUM_COLOR_ADJUSTMENTS_PER_LAYER, shader_values};
 use crate::color_lookup_table::{LayerColorLut, NO_LUT_SHADER_ROWS};
-use crate::layers::{CanvasDescription, LayerGeometry, VisualLayer};
+use crate::layers::{COVERED_EDGE_MARGIN_IN_PIXELS, CanvasDescription, LayerGeometry, VisualLayer};
 use crate::renderer::{FrameRenderer, RenderError, pass_through_frame};
-use kadr_core::effect::ColorAdjustment;
+use kadr_core::compositing::BlendMode;
 
 /// Renders frames on the GPU.
 pub struct GpuRenderer {
@@ -58,6 +61,8 @@ pub struct GpuRenderer {
 /// A layer ready to draw: which program, with which bindings.
 struct PreparedLayer {
     is_yuv: bool,
+    /// Whether the layer's blend mode reads the backdrop (any but normal).
+    reads_backdrop: bool,
     bind_group: wgpu::BindGroup,
 }
 
@@ -152,14 +157,7 @@ impl GpuRenderer {
         if let Some(color_lut) = color_lut {
             self.upload_color_lut(color_lut);
         }
-        let uniforms = layer_uniforms(
-            canvas,
-            &geometry,
-            picture,
-            opacity,
-            layer.color_adjustments,
-            color_lut,
-        );
+        let uniforms = layer_uniforms(canvas, &geometry, layer, opacity, color_lut);
         self.layer_slots[slot_index].upload_picture(&self.device, &self.queue, picture);
         let slot = &self.layer_slots[slot_index];
         self.queue
@@ -181,6 +179,7 @@ impl GpuRenderer {
         let color_lut_view = color_lut
             .and_then(|color_lut| self.color_lut_textures.get(&color_lut.table.fingerprint()))
             .map_or(&self.placeholder_color_lut.view, |texture| &texture.view);
+        let backdrop_view = &self.output_targets.as_ref()?.backdrop.view;
         let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Kadr layer bindings"),
             layout: &self.pipelines.layer_bind_group_layout,
@@ -209,9 +208,17 @@ impl GpuRenderer {
                     binding: 5,
                     resource: wgpu::BindingResource::TextureView(color_lut_view),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: wgpu::BindingResource::TextureView(backdrop_view),
+                },
             ],
         });
-        Some(PreparedLayer { is_yuv, bind_group })
+        Some(PreparedLayer {
+            is_yuv,
+            reads_backdrop: layer.placement.blend_mode != BlendMode::Normal,
+            bind_group,
+        })
     }
 
     /// Uploads the LUT's table, unless a layer already did.
@@ -260,20 +267,28 @@ impl GpuRenderer {
             b: f64::from(background.blue) / 255.0,
             a: 1.0,
         };
-        {
-            let mut canvas_pass = begin_pass(
-                &mut encoder,
-                "Kadr layers",
-                &[&targets.canvas.view],
-                wgpu::LoadOp::Clear(clear_color),
-            );
-            for prepared_layer in prepared_layers {
-                let pipeline = if prepared_layer.is_yuv {
-                    &self.pipelines.yuv_layer
-                } else {
-                    &self.pipelines.rgba_layer
-                };
-                canvas_pass.set_pipeline(pipeline);
+        // A layer reading the backdrop starts a new pass, after the canvas is
+        // copied; the first pass clears the canvas, even when it draws nothing.
+        let mut pass_starts = vec![0];
+        pass_starts.extend(
+            prepared_layers
+                .iter()
+                .enumerate()
+                .filter(|(_, prepared_layer)| prepared_layer.reads_backdrop)
+                .map(|(index, _)| index),
+        );
+        pass_starts.push(prepared_layers.len());
+        for (pass_index, bounds) in pass_starts.windows(2).enumerate() {
+            let load = if pass_index == 0 {
+                wgpu::LoadOp::Clear(clear_color)
+            } else {
+                copy_canvas_to_backdrop(&mut encoder, targets);
+                wgpu::LoadOp::Load
+            };
+            let mut canvas_pass =
+                begin_pass(&mut encoder, "Kadr layers", &[&targets.canvas.view], load);
+            for prepared_layer in &prepared_layers[bounds[0]..bounds[1]] {
+                canvas_pass.set_pipeline(self.pipeline_of(prepared_layer));
                 canvas_pass.set_bind_group(0, &prepared_layer.bind_group, &[]);
                 canvas_pass.draw(0..4, 0..1);
             }
@@ -306,6 +321,30 @@ impl GpuRenderer {
         }
         encoder.finish()
     }
+
+    /// The program drawing `prepared_layer`.
+    fn pipeline_of(&self, prepared_layer: &PreparedLayer) -> &wgpu::RenderPipeline {
+        match (prepared_layer.is_yuv, prepared_layer.reads_backdrop) {
+            (false, false) => &self.pipelines.rgba_layer,
+            (true, false) => &self.pipelines.yuv_layer,
+            (false, true) => &self.pipelines.rgba_blended_layer,
+            (true, true) => &self.pipelines.yuv_blended_layer,
+        }
+    }
+}
+
+/// Copies the canvas, as drawn so far, into the backdrop texture.
+fn copy_canvas_to_backdrop(encoder: &mut wgpu::CommandEncoder, targets: &OutputTargets) {
+    let (width, height) = targets.canvas_size;
+    encoder.copy_texture_to_texture(
+        targets.canvas.texture.as_image_copy(),
+        targets.backdrop.texture.as_image_copy(),
+        wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+    );
 }
 
 /// Starts a render pass drawing into `views`.
@@ -343,11 +382,12 @@ fn begin_pass<'encoder>(
 fn layer_uniforms(
     canvas: &CanvasDescription,
     geometry: &LayerGeometry,
-    picture: &VideoFrame,
+    layer: &VisualLayer<'_>,
     opacity: f32,
-    color_adjustments: &[ColorAdjustment],
     color_lut: Option<LayerColorLut<'_>>,
 ) -> Vec<f32> {
+    let picture = layer.picture;
+    let color_adjustments = layer.color_adjustments;
     let (canvas_width, canvas_height) = (
         canvas.size.width_in_pixels as f32,
         canvas.size.height_in_pixels as f32,
@@ -370,7 +410,7 @@ fn layer_uniforms(
         VideoFrame::Rgba(_) => [[0.0; 4]; 3],
     };
     uniforms.extend(yuv_to_rgb_rows.as_flattened());
-    uniforms.extend([opacity, 0.0, 0.0, 0.0]);
+    uniforms.extend([opacity, shader_index(layer.placement.blend_mode), 0.0, 0.0]);
     let adjustment_count = color_adjustments
         .len()
         .min(MAXIMUM_COLOR_ADJUSTMENTS_PER_LAYER);
@@ -378,14 +418,29 @@ fn layer_uniforms(
         let values = color_adjustments
             .get(slot)
             .filter(|_| slot < adjustment_count)
-            .map_or([0.0; 4], shader_values);
-        uniforms.extend(values);
+            .map_or([[0.0; 4]; 3], shader_values);
+        uniforms.extend(values.as_flattened());
     }
     uniforms.extend([adjustment_count as f32, 0.0, 0.0, 0.0]);
     let color_lut_rows = color_lut.map_or(NO_LUT_SHADER_ROWS, |color_lut| {
         color_lut.table.shader_rows(color_lut.strength_fraction)
     });
     uniforms.extend(color_lut_rows.as_flattened());
+    let mut effect_rows = layer.picture_effects.shader_rows();
+    // Sharpening reads the neighbours one source pixel away.
+    effect_rows[2][1] = 1.0 / picture.width().max(1) as f32;
+    effect_rows[2][2] = 1.0 / picture.height().max(1) as f32;
+    uniforms.extend(effect_rows.as_flattened());
+    let covering_corners = layer
+        .covered_by
+        .and_then(|window| window.corners_around(canvas.size));
+    match covering_corners {
+        Some(corners) => {
+            uniforms.extend(corners.iter().flat_map(|&(x, y)| [x, y]));
+            uniforms.extend([1.0, COVERED_EDGE_MARGIN_IN_PIXELS, 0.0, 0.0]);
+        }
+        None => uniforms.extend([0.0; 12]),
+    }
     uniforms
 }
 
