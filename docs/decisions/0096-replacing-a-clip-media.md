@@ -44,7 +44,8 @@ For the analyses:
 - **Tracked blurs and stabilisations are removed**, and the app's notice and
   Claude's answer say how many (`MediaReplacement::plan` works this out before the
   change, so both can tell). A file without pictures (sound on an audio track) also
-  drops the picture-only effects, the transitions and the flips.
+  drops the picture-only effects, the transitions and the flips; a file without
+  sound (a picture) drops the sound fades.
 - The new file must fit the clip's track: pictures on a video track, sound on an
   audio track. Titles, subtitles and freeze frames have nothing to replace; the same
   file is refused. One undo step (`ReplaceClipMedia`).
