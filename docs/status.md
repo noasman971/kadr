@@ -20,7 +20,7 @@ Phase 8 (8a to 8i) is merged. One pull request is open:
 the checks of 8h and 8i before phase 8 is validated (then `v0.9.0`). Meanwhile
 #36 was merged, and **phase 9 (Android) resumed on 2026-12-04** at the owner's
 request: 9a and 9b (#12), 9c (the Tauri trial, #39) and 9d (the engine's tests on
-the emulator, #PR9D) are merged; see "Phase 9" below.
+the emulator, #42) are merged; see "Phase 9" below.
 
 **The owner's decisions of 2026-11-27 that are written nowhere else:**
 
@@ -110,7 +110,7 @@ once merged) can be deleted with the owner's OK; nothing builds until then.
 | 6. Desktop app | Done, tagged `v0.7.0` | `main` (#6, #10, #14, #15, #16; fix #18 after the tag) | — (owner's edit-and-export test still to do) |
 | 7. Blur and Claude in the app | 7a–7e merged (#17, #19, #20, #21, #24), blur inspector fix merged (#25); review fixes of phases 7 and 8 in #36 | `main`, `fix/phase-7-8-review` (#36) | The owner's end test, once #36 is merged |
 | 8. Features | 8a–8i merged (#11, #23, #27, #30, #28, #31, #29, #34, #38); review fixes of phases 7 and 8 in #36 | `main`, `fix/phase-7-8-review` (#36) | Owner: check 8h and 8i, then validate phase 8 once #36 is merged |
-| 9. Android | **In progress again** (resumed by the owner on 2026-12-04). 9a (refreshed after the phase 8 merge: speech left out of Android, decision 0043) and 9b (passes its device tests on the API 36 emulator) merged (#12); 9c, the Tauri trial, measured on the emulator and reviewed: playback and scrubbing not smooth there, Tauri's cost is the frame's bytes (decision 0044, proposed); 9d, the engine's tests (export, tracked blur, preview, rotation) pass on the API 36 emulator through MediaCodec (decision 0045) | `main` ([#12](https://github.com/noasman971/kadr/pull/12), [#39](https://github.com/noasman971/kadr/pull/39), [#PR9D](https://github.com/noasman971/kadr/pull/PR9D)) | The owner's phone: `scripts/run-android-trial.ps1 -Serial <phone> -Abi arm64-v8a`, then the owner decides decision 0044, and `scripts/run-android-tests.ps1 -Abi arm64-v8a`; 9b and 9d on Android 9 and 10 (docs/android.md, "What is left") |
+| 9. Android | **In progress again** (resumed by the owner on 2026-12-04). 9a (refreshed after the phase 8 merge: speech left out of Android, decision 0043) and 9b (passes its device tests on the API 36 emulator) merged (#12); 9c, the Tauri trial, measured on the emulator and reviewed: playback and scrubbing not smooth there, Tauri's cost is the frame's bytes (decision 0044, proposed); 9d, the engine's tests (export, tracked blur, preview, rotation) pass on the API 36 emulator through MediaCodec (decision 0045) | `main` ([#12](https://github.com/noasman971/kadr/pull/12), [#39](https://github.com/noasman971/kadr/pull/39), [#42](https://github.com/noasman971/kadr/pull/42)) | The owner's phone: `scripts/run-android-trial.ps1 -Serial <phone> -Abi arm64-v8a`, then the owner decides decision 0044, and `scripts/run-android-tests.ps1 -Abi arm64-v8a`; 9b and 9d on Android 9 and 10 (docs/android.md, "What is left") |
 | 10. iOS | Needs a Mac | — | — |
 
 Versions are tagged in phase order, each after the owner validates the phase:
@@ -384,7 +384,7 @@ in `v0.7.0`), quick inspector changes undoing each other (#18, after it).
     phone plugged in, USB debugging on and its screen unlocked (18
     measurements, about half an hour after the build); then the owner chooses
     in decision 0044, judging smoothness at the depth that plays best.
-- 9d, the engine's tests on Android, is merged into `main` (#PR9D): `kadr-engine`'s
+- 9d, the engine's tests on Android, is merged into `main` (#42): `kadr-engine`'s
   tests take the platform's backend (decision 0045) and pass on the API 36
   emulator through MediaCodec (2026-12-10, `scripts/run-android-tests.ps1`):
   exports with cuts, a speed change and music in sync, text, subtitles,
