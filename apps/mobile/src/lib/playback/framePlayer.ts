@@ -187,8 +187,10 @@ export async function playFrames(plan: PlaybackPlan, dependencies: PlayerDepende
   const waiting: AskedFrame[] = [];
   const gpuAnswers: Array<Promise<void>> = [];
   let nextSlot = 0;
+  // Once playback is stopped, nothing more is asked: the back end answers every
+  // request in order, so a frame asked now would delay the seek that follows.
   const askAhead = () => {
-    while (waiting.length < plan.framesAhead && nextSlot < plan.frameCount) {
+    while (!isStopRequested() && waiting.length < plan.framesAhead && nextSlot < plan.frameCount) {
       const slot = nextSlot;
       nextSlot += 1;
       const frameIndex = plan.firstFrameIndex + slot;

@@ -171,6 +171,31 @@ describe("playFrames", () => {
     expect(record.shown).toHaveLength(10);
   });
 
+  it("asks for no more frames once stopped, so a seek does not wait behind them", async () => {
+    // Frames 0 and 1 are asked at once; frame 0's answer comes at 10 ms.
+    const app = simulatedApp(5, 5);
+    const asked: number[] = [];
+    let stopped = false;
+
+    const playing = playFrames(plan({ framesAhead: 2, shouldStop: () => stopped }), {
+      ...app.dependencies,
+      requestFrame: (timeTicks, size) => {
+        asked.push(timeTicks);
+        return app.dependencies.requestFrame(timeTicks, size);
+      },
+    });
+    // The pause comes while frame 0 is on its way.
+    setTimeout(() => {
+      stopped = true;
+    }, 8);
+    await vi.runAllTimersAsync();
+    const record = await playing;
+
+    expect(record.stopped).toBe(true);
+    expect(record.shown).toEqual([]);
+    expect(asked).toHaveLength(2);
+  });
+
   it("records the frames the back end could not make", async () => {
     const app = simulatedApp(5, 5);
     const failing: PlayerDependencies = {
