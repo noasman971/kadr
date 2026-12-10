@@ -19,6 +19,7 @@ use kadr_engine::project_files::save_project_file;
 use kadr_engine::quick_assembly::assemble_project_from_files;
 use kadr_engine::silence_removal::{SilenceRemovalSettings, plan_silence_removal_with_progress};
 use kadr_engine::{ExportCancellation, ExportRequest, RendererPreference, export_project};
+use kadr_engine::{VideoCodec, VideoQuality};
 use kadr_media::{EncodingSpeed, FfmpegBackend, MediaBackend, VideoEncoderPreference};
 
 use crate::blur::even_size;
@@ -126,6 +127,8 @@ pub fn remove_silences(
 
     let export_request = ExportRequest {
         output_path: command.output.clone(),
+        video_codec: VideoCodec::H264,
+        video_quality: VideoQuality::Recommended,
         video_encoder_preference: if command.software_encoder {
             VideoEncoderPreference::SoftwareOnly
         } else {

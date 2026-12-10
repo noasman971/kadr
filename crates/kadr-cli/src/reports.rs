@@ -89,7 +89,7 @@ pub fn describe_export(report: &ExportReport, elapsed: Duration) -> String {
         report.frame_count,
         report.duration,
         report.renderer_description,
-        report.video_encoder_name,
+        report.encoder_name,
         elapsed.as_secs_f64(),
         speed_compared_to_real_time
     )];
@@ -312,7 +312,7 @@ mod tests {
             output_path: PathBuf::from("out.mp4"),
             frame_count: 150,
             duration: TimeSpan::from_whole_seconds(5),
-            video_encoder_name: "libx264".to_string(),
+            encoder_name: "libx264".to_string(),
             renderer_description: "CPU".to_string(),
             warnings: vec!["text clip 4 was not drawn".to_string()],
         };

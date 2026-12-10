@@ -12,7 +12,8 @@ use kadr_core::clip::{TextAlignment, TextStyle};
 use kadr_core::color::Color;
 use kadr_core::effect::{PixelRegion, RegionSampleOrigin, TrackingConfidence};
 use kadr_media::{
-    EncodingSpeed, ExportSinkSettings, MediaBackend, VideoEncoderPreference, VideoFrame,
+    EncodingSpeed, ExportSinkSettings, MediaBackend, VideoCodec, VideoEncoderPreference,
+    VideoFrame, VideoQuality,
 };
 use kadr_render::TextRasterizer;
 
@@ -112,6 +113,8 @@ fn write_debug_video(
         height_in_pixels: height,
         frame_rate: tracking.frame_rate,
         audio_sample_rate_in_hertz: DEBUG_VIDEO_AUDIO_SAMPLE_RATE_IN_HERTZ,
+        video_codec: VideoCodec::H264,
+        video_quality: VideoQuality::Recommended,
         video_encoder_preference: request.video_encoder_preference,
         encoding_speed: request.encoding_speed,
     })?;

@@ -20,6 +20,7 @@ use kadr_engine::silence_removal::{
     plan_silence_removal_with_progress,
 };
 use kadr_engine::{ExportCancellation, ExportRequest, RendererPreference, export_project};
+use kadr_engine::{VideoCodec, VideoQuality};
 use kadr_media::test_patterns::{BeepPattern, TestVideoDescription, write_test_video};
 use kadr_media::{EncodingSpeed, MediaBackend, VideoEncoderPreference};
 
@@ -169,6 +170,8 @@ fn the_silences_of_a_clip_are_shortened_in_one_undoable_change() {
         &backend,
         &ExportRequest {
             output_path: output.clone(),
+            video_codec: VideoCodec::H264,
+            video_quality: VideoQuality::Recommended,
             video_encoder_preference: VideoEncoderPreference::SoftwareOnly,
             encoding_speed: EncodingSpeed::Fast,
             renderer_preference: RendererPreference::CpuOnly,

@@ -30,7 +30,8 @@ use kadr_engine::{
     export_project, track_region,
 };
 use kadr_media::{
-    EncodingSpeed, ExportSinkSettings, MediaBackend, VideoEncoderPreference, VideoFrame,
+    EncodingSpeed, ExportSinkSettings, MediaBackend, VideoCodec, VideoEncoderPreference,
+    VideoFrame, VideoQuality,
 };
 use kadr_vision::Region;
 use kadr_vision::synthetic_scenes::{SceneFrame, SceneObject};
@@ -61,6 +62,8 @@ fn write_scene_video(directory: &Path, name: &str, hidden_frames: std::ops::Rang
             height_in_pixels: HEIGHT,
             frame_rate: FRAME_RATE,
             audio_sample_rate_in_hertz: 48_000,
+            video_codec: VideoCodec::H264,
+            video_quality: VideoQuality::Recommended,
             video_encoder_preference: VideoEncoderPreference::SoftwareOnly,
             encoding_speed: EncodingSpeed::Balanced,
         })
@@ -544,6 +547,8 @@ fn the_tracked_region_is_blurred_in_the_export() {
         &backend,
         &ExportRequest {
             output_path: output_path.clone(),
+            video_codec: VideoCodec::H264,
+            video_quality: VideoQuality::Recommended,
             video_encoder_preference: VideoEncoderPreference::SoftwareOnly,
             encoding_speed: EncodingSpeed::Fast,
             renderer_preference: RendererPreference::GpuIfAvailable,
