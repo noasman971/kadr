@@ -599,7 +599,8 @@ keeping the pitch) and 0112 (beats).
   detection goes on when another clip is selected. The section then shows the
   number of beats and the tempo (as the clip plays it), and the clip on the
   timeline gets a thin line at each beat (taller for marked beats) and a tempo
-  badge. Dragged edges of other clips snap to the beats. The markers belong to
+  badge. Dragged edges of other clips snap to the beats (on the frame where the
+  beat sounds, since edges fall on frames). The markers belong to
   the clip's sound: they follow it when it is moved, trimmed, split or sped up. A
   notice offers *Undo*; the bin removes the markers. If the clip was deleted or
   plays another file by the time the detection ends, nothing is added and a
