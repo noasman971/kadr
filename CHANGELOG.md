@@ -386,6 +386,37 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   - `export` takes the presets `480p`, `720p`, `1080p`, `1440p` and `4k`.
 - No file format change.
 
+### Added (phase 8l: title styling)
+
+- Titles get the styling of modern editors (decision record 0090):
+  - an **outline** (colour with transparency, width), a **shadow** (colour, offset,
+    softness), a soft **glow** (colour, reach, strength) and a **box** behind the
+    lines (colour, padding, rounded corners);
+  - **bold**, **italic** and **underline**: the font's own bold and italic faces
+    where it has them (Inter's weight axis gives it a real bold), thickened or
+    slanted letters otherwise, and the app and Claude are told which;
+  - **case** (as typed, UPPERCASE, lowercase, Title Case), shown without changing
+    the stored words;
+  - **letter spacing** and **line spacing**.
+- `kadr-render` draws the effects on the CPU into the text's picture
+  (`text_effects.rs`: exact distance transform, three box blurs, rounded box), so the
+  GPU and CPU show the same title; a test compares them with every effect at once.
+- Subtitle tracks share italics, case, letter spacing, shadow and glow.
+- Named looks (decision record 0091): seven built into Kadr (*Soft shadow*, *Bold
+  outline*, *Caption box*, *Highlighter*, *Neon*, *Cinematic*, *Pop*) and those the
+  user saves, in `title-style-presets.json` in the app's settings folder (never in
+  projects). Applying one copies it and keeps the title's words, size and alignment,
+  scaling the look's lengths to the size.
+- File format 7: older projects open unchanged (every new setting off).
+- Desktop app: the inspector's *Style* section under *Text*, with the looks, *Save
+  this look…*, the saved looks (delete), B / I / U with what the font provides, case,
+  spacing, and each effect with its colour, opacity and settings.
+- Claude: `add_text` and `edit_text` take a nested `style` object and a `preset`;
+  `list_title_styles` lists the looks; `get_clip` says whether bold and italic use the
+  font's faces, and when the font is not installed; `set_subtitle_style` takes italic,
+  case, letter spacing, shadow and glow. `kadr-mcp` reads the saved looks next to its
+  `--kadr-settings` file.
+
 ### Added (phase 8n: export formats)
 
 - **HEVC (H.265)** beside H.264 in MP4, about 40 % smaller for the same pictures:
@@ -419,6 +450,8 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
 
 ### Fixed
 
+- A title or subtitle in a half-transparent colour was drawn opaque: `cosmic-text`
+  gives mask glyphs the colour without its alpha, which is now applied (phase 8l).
 - Videos filmed with a phone held vertically were shown lying on their side: the
   rotation written in the file is now applied as pictures are decoded, in the
   preview, thumbnails, proxies, exports, blurs and Claude's pictures (decision record
@@ -765,6 +798,11 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   step was undone. The button now undoes that edit only, and disappears once
   another step is on top or another project is open, like the Undo of Claude's
   notices.
+- Continuous integration: the desktop app's unit tests sometimes crashed on
+  Linux after every test had passed (SIGSEGV or SIGABRT), failing the job. Their
+  preview threads were still opening the software GPU when the test program
+  exited. Tests now preview with the CPU, and the preview and thumbnail threads
+  are waited for when the app's state is dropped.
 
 ### Security
 

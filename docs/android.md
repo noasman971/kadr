@@ -170,6 +170,14 @@ the device, so the test fails rather than skipping if the video does not reach i
    turned upright), to check them on the computer with FFmpeg, a decoder
    independent of the phone's: `ffprobe -count_frames -show_streams`, and a frame
    with `ffmpeg -i tracked_blur.mp4 -vf "select='eq(n\,37)'" -frames:v 1 frame.png`.
+
+   The script copies every test program before running any. Debug programs are
+   large: on 2026-12-10, `kadr-engine`'s alone no longer fitted in the 1.7 GB an
+   emulator started with `-read-only` had free ("remote write failed: No space
+   left on device"; the programs not copied are reported as failed). Run one
+   package at a time, and push what is left one program at a time
+   (`adb push`, then `TMPDIR=<folder> ./<program> --test-threads=1` in
+   `adb shell`, then delete it), or use `-Release`.
    The tests keep them when `KADR_KEEP_TEST_EXPORTS` names a folder, on the
    computer too.
 3. **Stop the emulator** you started, and only that one:

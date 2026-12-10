@@ -12,11 +12,14 @@
 //! Both read the proxies of heavy videos when they are ready (decision record
 //! 0055), listed in [`ReadyProxies`]. Both can be asked to close every file
 //! they hold, so the proxy cache can be cleared.
+//!
+//! Dropping a worker ends its thread and waits for it: nothing the thread holds
+//! (decoders, a GPU device) outlives its owner.
 
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::thread;
+use std::thread::{self, JoinHandle};
 
 use kadr_core::media_asset::PictureSize;
 use kadr_core::project::Project;
@@ -69,22 +72,61 @@ enum WorkerRequest<Job> {
 /// wait for the thread, which may be busy with a picture.
 const CLOSE_FILES_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// Asks a picture thread to close its files and waits for it.
-fn ask_to_close_files<Job>(jobs: &Sender<WorkerRequest<Job>>) {
-    let (answer, answered) = mpsc::channel();
-    if jobs.send(WorkerRequest::CloseFiles(answer)).is_ok() {
-        let _ = answered.recv_timeout(CLOSE_FILES_TIMEOUT);
+/// A picture thread and where its requests go.
+struct WorkerThread<Job> {
+    jobs: Sender<WorkerRequest<Job>>,
+    /// `None` once joined.
+    thread: Option<JoinHandle<()>>,
+}
+
+impl<Job: Send + 'static> WorkerThread<Job> {
+    /// Starts the thread `name`, which runs `work` on the requests sent to it.
+    fn start(
+        name: &str,
+        work: impl FnOnce(&Receiver<WorkerRequest<Job>>) + Send + 'static,
+    ) -> std::io::Result<Self> {
+        let (jobs, received_jobs) = mpsc::channel();
+        let thread = thread::Builder::new()
+            .name(name.to_string())
+            .spawn(move || work(&received_jobs))?;
+        Ok(Self {
+            jobs,
+            thread: Some(thread),
+        })
+    }
+
+    /// Asks the thread to close its files and waits for it.
+    fn close_files(&self) {
+        let (answer, answered) = mpsc::channel();
+        if self.jobs.send(WorkerRequest::CloseFiles(answer)).is_ok() {
+            let _ = answered.recv_timeout(CLOSE_FILES_TIMEOUT);
+        }
+    }
+}
+
+impl<Job> Drop for WorkerThread<Job> {
+    /// Ends the thread, which stops once no request can come, and waits for it
+    /// (it may be finishing a picture, or still opening the GPU). A thread left
+    /// running crashed a test program, which exited while lavapipe was still
+    /// compiling the preview's shaders (CLAUDE.md, "Pitfalls").
+    fn drop(&mut self) {
+        let (no_more_jobs, _) = mpsc::channel();
+        drop(std::mem::replace(&mut self.jobs, no_more_jobs));
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
     }
 }
 
 /// Sends jobs to the preview thread.
 pub struct PreviewWorker {
-    jobs: Sender<WorkerRequest<PreviewJob>>,
+    worker: WorkerThread<PreviewJob>,
 }
 
 impl PreviewWorker {
-    /// Starts the preview thread, which shows videos from the proxies listed in
-    /// `proxies` when there are some.
+    /// Starts the preview thread, which draws with the GPU or the CPU as
+    /// `renderer` says, and shows videos from the proxies listed in `proxies`
+    /// when there are some.
     ///
     /// # Errors
     ///
@@ -92,18 +134,18 @@ impl PreviewWorker {
     pub fn start(
         backend: Arc<dyn MediaBackend>,
         proxies: Arc<ReadyProxies>,
+        renderer: RendererPreference,
     ) -> std::io::Result<Self> {
-        let (jobs, received_jobs) = mpsc::channel();
-        thread::Builder::new()
-            .name("kadr-preview".to_string())
-            .spawn(move || run_preview_thread(backend.as_ref(), proxies, &received_jobs))?;
-        Ok(Self { jobs })
+        let worker = WorkerThread::start("kadr-preview", move |jobs| {
+            run_preview_thread(backend.as_ref(), renderer, proxies, jobs);
+        })?;
+        Ok(Self { worker })
     }
 
     /// Closes every file the preview holds open (they reopen on the next frame).
     /// Blocks for a moment: call it off the interface's thread.
     pub fn close_files(&self) {
-        ask_to_close_files(&self.jobs);
+        self.worker.close_files();
     }
 
     /// Asks for a frame; the answer arrives on the returned channel.
@@ -121,7 +163,7 @@ impl PreviewWorker {
             reply,
         };
         if let Err(mpsc::SendError(WorkerRequest::Picture(job))) =
-            self.jobs.send(WorkerRequest::Picture(job))
+            self.worker.jobs.send(WorkerRequest::Picture(job))
         {
             let _ = job.reply.send(Err(worker_stopped("preview")));
         }
@@ -131,7 +173,7 @@ impl PreviewWorker {
 
 /// Sends jobs to the thumbnail thread.
 pub struct ThumbnailWorker {
-    jobs: Sender<WorkerRequest<ThumbnailJob>>,
+    worker: WorkerThread<ThumbnailJob>,
 }
 
 impl ThumbnailWorker {
@@ -145,17 +187,16 @@ impl ThumbnailWorker {
         backend: Arc<dyn MediaBackend>,
         proxies: Arc<ReadyProxies>,
     ) -> std::io::Result<Self> {
-        let (jobs, received_jobs) = mpsc::channel();
-        thread::Builder::new()
-            .name("kadr-thumbnails".to_string())
-            .spawn(move || run_thumbnail_thread(backend.as_ref(), proxies, &received_jobs))?;
-        Ok(Self { jobs })
+        let worker = WorkerThread::start("kadr-thumbnails", move |jobs| {
+            run_thumbnail_thread(backend.as_ref(), proxies, jobs);
+        })?;
+        Ok(Self { worker })
     }
 
     /// Closes every file the thumbnail thread holds open. Blocks for a moment:
     /// call it off the interface's thread.
     pub fn close_files(&self) {
-        ask_to_close_files(&self.jobs);
+        self.worker.close_files();
     }
 
     /// Asks for a thumbnail; the answer arrives on the returned channel.
@@ -173,7 +214,7 @@ impl ThumbnailWorker {
             reply,
         };
         if let Err(mpsc::SendError(WorkerRequest::Picture(job))) =
-            self.jobs.send(WorkerRequest::Picture(job))
+            self.worker.jobs.send(WorkerRequest::Picture(job))
         {
             let _ = job.reply.send(Err(worker_stopped("thumbnail")));
         }
@@ -187,11 +228,12 @@ fn worker_stopped(worker_name: &str) -> CommandError {
 
 fn run_preview_thread(
     backend: &dyn MediaBackend,
+    renderer: RendererPreference,
     proxies: Arc<ReadyProxies>,
     jobs: &Receiver<WorkerRequest<PreviewJob>>,
 ) {
     // `GpuIfAvailable` falls back to the CPU instead of failing.
-    let mut renderer = match PreviewRenderer::new(RendererPreference::GpuIfAvailable) {
+    let mut renderer = match PreviewRenderer::new(renderer) {
         Ok(renderer) => renderer,
         Err(error) => {
             answer_every_job_with_error(jobs, &error.to_string());
@@ -271,5 +313,31 @@ fn run_thumbnail_thread(
                 CommandError::new(ErrorCode::PreviewFailed, error).about_file(&job.file_path)
             });
         let _ = job.reply.send(result);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    use super::*;
+
+    #[test]
+    fn dropping_a_worker_waits_for_its_thread_to_end() {
+        let has_ended = Arc::new(AtomicBool::new(false));
+        let thread_has_ended = Arc::clone(&has_ended);
+        let worker = WorkerThread::<ThumbnailJob>::start("kadr-test-worker", move |jobs| {
+            while jobs.recv().is_ok() {}
+            // Still busy (opening the GPU, say) when its owner goes.
+            thread::sleep(Duration::from_millis(100));
+            thread_has_ended.store(true, Ordering::SeqCst);
+        })
+        .unwrap();
+        drop(worker);
+        assert!(
+            has_ended.load(Ordering::SeqCst),
+            "the thread outlived its worker"
+        );
     }
 }

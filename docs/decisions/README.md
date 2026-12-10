@@ -40,6 +40,8 @@ rewritten: if a decision changes, a new record supersedes the old one.
 | [0070](0070-pictures-are-upright-from-the-decoder-on.md) | Pictures are upright from the decoder on: a phone's rotation is applied by the media backend, old projects are corrected when opened | Accepted |
 | [0071](0071-the-app-proves-itself-to-kadr-mcp.md) | The app proves itself to `kadr-mcp` with a key only the user can read before any call goes to it | Accepted |
 | [0080](0080-export-resolutions-keep-the-shape-to-the-pixel.md) | Export resolutions (480p to 4K) keep the project's shape to the pixel: even sides, and a size within one pixel of the shape counts as the same shape | Accepted |
+| [0090](0090-title-styling-drawn-on-the-text-picture.md) | Title styling: one style model shared with subtitle tracks, effects drawn on the text's picture by the CPU, real or made bold and italic | Accepted |
+| [0091](0091-title-style-presets-in-the-app-settings.md) | Title style presets: built into Kadr or saved in the app's settings (shared with `kadr-mcp`), copied into titles when applied | Accepted |
 | [0100](0100-hevc-and-quality-levels.md) | HEVC beside H.264 (hardware first, then libx265 or Android's own), named quality levels and a custom bit rate, and which encoders work measured once per program | Accepted |
 | [0101](0101-animated-gifs-written-in-rust.md) | Animated GIFs written in Rust on every platform, Android included: one NeuQuant palette, ordered dithering, only changed rectangles written | Accepted |
 | [0102](0102-sound-alone-and-still-pictures.md) | The sound alone as M4A, WAV (in Rust) or MP3 (only with libmp3lame), and the picture at the playhead as PNG or JPEG, through one `export_file` | Accepted |

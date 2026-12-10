@@ -116,6 +116,14 @@ pub enum ErrorCode {
     ClaudeConfigUnreadable,
     /// Claude Desktop's configuration could not be written.
     ClaudeConfigNotSaved,
+    /// A title style cannot be saved under this name (empty, too long, or a
+    /// built-in style's), or with this look.
+    TitleStyleRefused,
+    /// No title style has this name (deleted meanwhile, by Claude or in another
+    /// window).
+    TitleStyleNotFound,
+    /// The saved title styles could not be read or written.
+    TitleStylesUnusable,
     /// Something that should not happen; the details say what.
     Internal,
 }

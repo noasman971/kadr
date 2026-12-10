@@ -8,6 +8,9 @@ function style(changes: Partial<SubtitleStyleView>): SubtitleStyleView {
     fontFamily: "Inter",
     fontSize: 48,
     isBold: false,
+    isItalic: false,
+    letterCase: "asTyped",
+    letterSpacing: 0,
     textColor: "#FFFFFFFF",
     backdrop: "box",
     backdropColor: "#000000B3",
@@ -15,6 +18,8 @@ function style(changes: Partial<SubtitleStyleView>): SubtitleStyleView {
     placement: "bottom",
     margin: 60,
     maximumLineWidth: 0.8,
+    shadow: null,
+    glow: null,
     ...changes,
   };
 }
