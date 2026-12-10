@@ -133,12 +133,18 @@
       {/each}
     </div>
     {#if clip.speedCurve}
+      <div class="points-heading" aria-hidden="true">
+        <span></span>
+        <span>{t("inspector.speedPointsPositionHeading")}</span>
+        <span>{t("inspector.speedPointsSpeedHeading")}</span>
+      </div>
       <ol class="points" aria-label={t("inspector.speedCurve")}>
         {#each clip.speedCurve.points as point, index (index)}
           {@const isLast = index === (clip.speedCurve?.points.length ?? 0) - 1}
           <li class="point">
             <span class="point-number tabular">{index + 1}</span>
             <NumberField
+              hideLabel
               label={t("inspector.speedPointPosition")}
               unit="%"
               step={1}
@@ -149,6 +155,7 @@
               onCommit={(percent) => setPoint(index, { position: percent / 100 })}
             />
             <NumberField
+              hideLabel
               label={t("inspector.speedPointSpeed")}
               unit="×"
               step={0.05}
@@ -158,17 +165,6 @@
               value={point.speed}
               onCommit={(speed) => setPoint(index, { speed })}
             />
-            <select
-              aria-label={t("inspector.speedPointCurve")}
-              title={t("inspector.speedPointCurve")}
-              value={point.curve}
-              disabled={isLast}
-              onchange={(event) => setPoint(index, { curve: event.currentTarget.value as SpeedCurveShape })}
-            >
-              {#each CURVES as curve (curve.value)}
-                <option value={curve.value}>{t(curve.label)}</option>
-              {/each}
-            </select>
             <IconButton
               size="small"
               label={t("inspector.speedPointRemove")}
@@ -177,6 +173,20 @@
             >
               <Icon name="trash" size={14} />
             </IconButton>
+            <!-- The last point has no next point for its curve to lead to. -->
+            {#if !isLast}
+              <select
+                class="point-curve"
+                aria-label={t("inspector.speedPointCurve")}
+                title={t("inspector.speedPointCurve")}
+                value={point.curve}
+                onchange={(event) => setPoint(index, { curve: event.currentTarget.value as SpeedCurveShape })}
+              >
+                {#each CURVES as curve (curve.value)}
+                  <option value={curve.value}>{t(curve.label)}</option>
+                {/each}
+              </select>
+            {/if}
           </li>
         {/each}
       </ol>
@@ -259,19 +269,30 @@
     flex-wrap: wrap;
     gap: var(--space-1);
   }
+  /* Each point: its place and speed on one line under the headings, and the
+     curve to the next point on its own line, wide enough for its name. */
+  .points-heading,
+  .point {
+    display: grid;
+    grid-template-columns: 16px minmax(0, 1fr) minmax(0, 1fr) 28px;
+    align-items: center;
+    gap: var(--space-1);
+  }
+  .points-heading {
+    font-size: var(--font-size-xs);
+    color: var(--color-text-muted);
+    margin-bottom: calc(-1 * var(--space-1));
+  }
   .points {
     margin: 0;
     padding: 0;
     list-style: none;
     display: flex;
     flex-direction: column;
-    gap: var(--space-1);
+    gap: var(--space-2);
   }
-  .point {
-    display: grid;
-    grid-template-columns: 16px minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr) auto;
-    align-items: center;
-    gap: var(--space-1);
+  .point-curve {
+    grid-column: 2 / -1;
   }
   .point-number {
     font-size: var(--font-size-xs);

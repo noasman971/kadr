@@ -22,6 +22,12 @@
     isAnimated?: boolean;
     /** Shown, not changed; `disabledReason` is the tooltip that says why. */
     disabled?: boolean;
+    /**
+     * Leaves the label out of sight, for a row of fields under shared headings:
+     * it stays the field's accessible name and tooltip, and the input takes
+     * the whole width.
+     */
+    hideLabel?: boolean;
     disabledReason?: string;
     onCommit: (value: number) => void;
   }
@@ -37,6 +43,7 @@
     isAnimated = false,
     disabled = false,
     disabledReason,
+    hideLabel = false,
     onCommit,
   }: Props = $props();
 
@@ -147,9 +154,11 @@
   }
 </script>
 
-<div class="number-field" title={disabled ? disabledReason : undefined}>
-  <!-- svelte-ignore a11y_no_static_element_interactions -->
-  <span class="label" class:draggable={!disabled} onpointerdown={startDrag} title={disabled ? disabledReason : label}>{label}</span>
+<div class="number-field" class:without-label={hideLabel} title={disabled ? disabledReason : hideLabel ? label : undefined}>
+  {#if !hideLabel}
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
+    <span class="label" class:draggable={!disabled} onpointerdown={startDrag} title={disabled ? disabledReason : label}>{label}</span>
+  {/if}
   <span class="input" class:animated={isAnimated} class:disabled>
     <input
       type="text"
@@ -173,6 +182,9 @@
     align-items: center;
     gap: var(--space-2);
     font-size: var(--font-size-sm);
+  }
+  .number-field.without-label {
+    grid-template-columns: minmax(0, 1fr);
   }
   .label {
     color: var(--color-text-secondary);

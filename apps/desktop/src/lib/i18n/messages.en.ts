@@ -147,6 +147,8 @@ export const englishMessages = {
   "inspector.speedPointPosition": "Where in the clip",
   "inspector.speedPointSpeed": "Speed there",
   "inspector.speedPointCurve": "How the speed goes to the next point",
+  "inspector.speedPointsPositionHeading": "Where",
+  "inspector.speedPointsSpeedHeading": "Speed",
   "inspector.speedPointRemove": "Remove this point",
   "inspector.speedPointAdd": "Add a point",
   "inspector.speedCurveStart": "Draw a curve point by point",
