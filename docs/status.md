@@ -310,6 +310,29 @@ in `v0.7.0`), quick inspector changes undoing each other (#18, after it).
      background; undo the three changes one by one.
   3. Export at 720p; then ask Claude: "mute the music track and make the title pop
      in".
+- **8n, export formats** (PR_NUMBER, branch `claude/silly-hofstadter-5ba70c`, decision
+  records 0100–0102):
+  - HEVC beside H.264 (hardware first, then libx265; MediaCodec's HEVC on
+    Android), refused with the reason where nothing writes it;
+  - quality levels (smaller, recommended, higher, draft) and a custom bit rate in
+    Mb/s, with the estimate following;
+  - animated GIFs of the timeline or a part, written in Rust, Android included;
+  - the sound alone as M4A, WAV or MP3 (MP3 only with libmp3lame, never on
+    Android), and the picture at the playhead as PNG or JPEG;
+  - the app's dialog asks *Video*, *GIF*, *Sound* or *Picture* first; Claude's
+    `export` takes `format` and the new settings, and `get_export_formats` says
+    what this computer writes;
+  - no file format change.
+
+  Owner's check:
+  1. Export the same project as H.264 and as HEVC at *Recommended*: compare the
+     sizes, play the HEVC file.
+  2. Choose *Bit rate*, type 2, export: the file is about 2 Mb/s.
+  3. GIF tab: a 3-second part at *Medium*, 15 fps; open it in a browser.
+  4. Sound tab: M4A, then MP3 (greyed out if Kadr's FFmpeg has no MP3 encoder).
+  5. Move the playhead, Picture tab, PNG: the picture is that frame.
+  6. Ask Claude: "make a GIF of the first three seconds and send me the sound as
+     an mp3".
 - **8i, transitions in the app and at every cut at once** (issue #37, decision
   record 0058, #38):
   - `SetTransitionsAtCuts` and `RemoveTransitions`, one undo step each, over the

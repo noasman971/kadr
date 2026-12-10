@@ -57,5 +57,7 @@ Option 2. `kadr-engine` writes GIFs itself (`export/animated_gif.rs`,
   `sierra2_4a` error diffusion would look finer on gradients, at the cost of
   larger files. Changing the dithering means checking file sizes again.
 - The app's size estimate uses a bytes-per-pixel-per-frame figure measured on a
-  detailed, moving picture (`GIF_BYTES_PER_PIXEL_PER_FRAME` in
-  `exportSizes.ts`); still pictures make much smaller GIFs.
+  picture where every pixel changes every frame (`GIF_BYTES_PER_PIXEL_PER_FRAME`
+  in `exportSizes.ts`, 0.6: FFmpeg's zooming `mandelbrot` source gave 0.58 at
+  568 × 320 and 15 fps, 0.68 at 426 × 240 and 10 fps); a still camera makes
+  smaller GIFs.
