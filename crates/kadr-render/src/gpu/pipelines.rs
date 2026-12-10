@@ -1,8 +1,10 @@
 //! The GPU programs (pipelines) and the layout of what they read.
 
-/// Size of the layer uniforms, 4 floats each: 4 corners, 3 conversion rows,
-/// opacity, 4 colour adjustments and their count, 3 colour LUT rows.
-pub(crate) const LAYER_UNIFORM_SIZE_IN_BYTES: u64 = 16 * 16;
+/// Size of the layer uniforms, rows of 4 floats: 4 corners, 3 conversion
+/// rows, opacity and blend mode, 4 colour adjustments of 3 rows and their
+/// count, 3 colour LUT rows, 4 rows of picture effects and 3 of the covering
+/// window.
+pub(crate) const LAYER_UNIFORM_SIZE_IN_BYTES: u64 = 31 * 16;
 /// Format of colour LUT textures: RGBA 32-bit floats, read with `textureLoad`.
 pub(crate) const COLOR_LUT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
 /// Size of the output conversion uniforms: 3 rows of 4 floats.
@@ -19,6 +21,10 @@ pub(crate) struct Pipelines {
     pub(crate) layer_bind_group_layout: wgpu::BindGroupLayout,
     pub(crate) rgba_layer: wgpu::RenderPipeline,
     pub(crate) yuv_layer: wgpu::RenderPipeline,
+    /// The same, for blend modes other than normal: they read the backdrop
+    /// and write the finished pixel, without the pipeline's blending.
+    pub(crate) rgba_blended_layer: wgpu::RenderPipeline,
+    pub(crate) yuv_blended_layer: wgpu::RenderPipeline,
     pub(crate) output_bind_group_layout: wgpu::BindGroupLayout,
     pub(crate) luma_output: wgpu::RenderPipeline,
     pub(crate) chroma_output: wgpu::RenderPipeline,
@@ -137,6 +143,7 @@ impl Pipelines {
                         },
                         count: None,
                     },
+                    texture_entry(6, false),
                 ],
             });
         let layer_pipeline_layout =
@@ -168,6 +175,29 @@ impl Pipelines {
             ("layer_vertex", "yuv_layer_fragment"),
             strip,
             &canvas_target,
+        );
+        let replacing_canvas_target = [Some(wgpu::ColorTargetState {
+            format: CANVAS_FORMAT,
+            blend: None,
+            write_mask: wgpu::ColorWrites::ALL,
+        })];
+        let rgba_blended_layer = create_pipeline(
+            device,
+            "Kadr RGBA layer in a blend mode",
+            &layer_pipeline_layout,
+            &layer_module,
+            ("layer_vertex", "rgba_blended_layer_fragment"),
+            strip,
+            &replacing_canvas_target,
+        );
+        let yuv_blended_layer = create_pipeline(
+            device,
+            "Kadr YUV layer in a blend mode",
+            &layer_pipeline_layout,
+            &layer_module,
+            ("layer_vertex", "yuv_blended_layer_fragment"),
+            strip,
+            &replacing_canvas_target,
         );
 
         let output_bind_group_layout =
@@ -210,6 +240,8 @@ impl Pipelines {
             layer_bind_group_layout,
             rgba_layer,
             yuv_layer,
+            rgba_blended_layer,
+            yuv_blended_layer,
             output_bind_group_layout,
             luma_output,
             chroma_output,

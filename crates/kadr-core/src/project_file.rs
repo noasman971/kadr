@@ -37,7 +37,8 @@ use crate::validation::{ValidationError, validate_project};
 /// | 7 | Title styling: bold, italic, underline, case, spacing, outline, shadow, glow and box; shadow, glow, italics, case and spacing on subtitle tracks (phase 8l) |
 /// | 8 | Sound fades on clips (phase 8k) |
 /// | 9 | Mirrored pictures (`is_flipped_horizontally`, `is_flipped_vertically` in every clip's transform) and freeze frames (phase 8m) |
-pub const CURRENT_FORMAT_VERSION: u32 = 9;
+/// | 10 | Blend modes and background fills on clips; tint, hue, highlights and shadows in colour adjustments; chroma key, sharpening and vignette effects (phase 8o) |
+pub const CURRENT_FORMAT_VERSION: u32 = 10;
 
 /// The recommended file extension, without the dot.
 pub const PROJECT_FILE_EXTENSION: &str = "kadr";
@@ -132,6 +133,10 @@ pub const MIGRATIONS: &[Migration] = &[
     Migration {
         from_version: 8,
         upgrade_document: add_flips_to_clip_transforms,
+    },
+    Migration {
+        from_version: 9,
+        upgrade_document: add_picture_compositing,
     },
 ];
 
@@ -248,6 +253,52 @@ fn add_text_styling(document: &mut Value) -> Result<(), String> {
                 ("background", Value::Null),
             ] {
                 style.insert(name.to_string(), value);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Version 9 → 10: picture compositing and more colour settings (phase 8o,
+/// decision records 0105 to 0108). Every clip gets `"blend_mode": "normal"`
+/// and `"background_fill": null`; every colour adjustment gets its tint, hue,
+/// highlights and shadows at 0. The new effects (chroma key, sharpening,
+/// vignette) need nothing: a version 9 file has none. Every project looks
+/// exactly as before.
+fn add_picture_compositing(document: &mut Value) -> Result<(), String> {
+    let tracks = document
+        .pointer_mut("/project/timeline/tracks")
+        .and_then(Value::as_array_mut)
+        .ok_or("the project has no list of tracks")?;
+    for track in tracks {
+        let clips = track
+            .get_mut("clips")
+            .and_then(Value::as_array_mut)
+            .ok_or("a track has no list of clips")?;
+        for clip in clips {
+            let clip_fields = clip.as_object_mut().ok_or("a clip is not an object")?;
+            clip_fields.insert("blend_mode".to_string(), Value::from("normal"));
+            clip_fields.insert("background_fill".to_string(), Value::Null);
+            let effects = clip_fields
+                .get_mut("effects")
+                .and_then(Value::as_array_mut)
+                .ok_or("a clip has no list of effects")?;
+            for effect in effects {
+                let kind = effect
+                    .get_mut("kind")
+                    .and_then(Value::as_object_mut)
+                    .ok_or("an effect has no kind")?;
+                if kind.get("type").and_then(Value::as_str) != Some("color_adjustment") {
+                    continue;
+                }
+                for name in [
+                    "tint_shift",
+                    "hue_shift_in_degrees",
+                    "highlights_shift",
+                    "shadows_shift",
+                ] {
+                    kind.insert(name.to_string(), Value::from(0.0));
+                }
             }
         }
     }
@@ -613,6 +664,46 @@ mod tests {
         let saved_again = save_project_to_json(&project).unwrap();
         assert!(saved_again.contains(&format!("\"format_version\": {CURRENT_FORMAT_VERSION}")));
         assert!(saved_again.contains("\"is_flipped_horizontally\": false"));
+        assert_eq!(load_project_from_json(&saved_again).unwrap(), project);
+    }
+
+    /// A version 9 file (phase 8m), kept from the editing scenario's snapshot
+    /// before picture compositing changed the format.
+    const VERSION_9_FILE: &str = include_str!("../tests/fixtures/vertical_interview_format_9.kadr");
+
+    #[test]
+    fn version_9_files_are_upgraded_with_normal_blending_and_neutral_new_colours() {
+        use crate::compositing::BlendMode;
+        use crate::effect::{ColorAdjustment, EffectKind};
+
+        let project = load_project_from_json(VERSION_9_FILE).unwrap();
+        let clips: Vec<_> = project
+            .timeline()
+            .all_clips()
+            .map(|(_, clip)| clip)
+            .collect();
+        assert!(!clips.is_empty());
+        for clip in &clips {
+            assert_eq!(clip.blend_mode, BlendMode::Normal);
+            assert_eq!(clip.background_fill, None);
+        }
+        let adjustments: Vec<ColorAdjustment> = clips
+            .iter()
+            .flat_map(|clip| clip.effects.iter())
+            .filter_map(|effect| match effect.kind {
+                EffectKind::ColorAdjustment(adjustment) => Some(adjustment),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            adjustments,
+            [ColorAdjustment {
+                saturation_multiplier: 1.2,
+                ..ColorAdjustment::NEUTRAL
+            }]
+        );
+        let saved_again = save_project_to_json(&project).unwrap();
+        assert!(saved_again.contains("\"blend_mode\": \"normal\""));
         assert_eq!(load_project_from_json(&saved_again).unwrap(), project);
     }
 

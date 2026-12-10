@@ -19,7 +19,7 @@ use kadr_core::commands::{
 use kadr_core::text_style::{LetterCase, TextStyleChanges};
 use std::path::PathBuf;
 
-use kadr_core::effect::{ColorAdjustment, ColorLut, EffectKind};
+use kadr_core::effect::{ColorAdjustment, ColorLut, EffectKind, Sharpen, Vignette};
 use kadr_core::error::EditError;
 use kadr_core::history::EditSession;
 use kadr_core::ids::{ClipId, EffectId};
@@ -106,6 +106,9 @@ impl CropChanges {
 
 /// The colour settings to change. A setting left out keeps its current value, or
 /// its neutral one when the clip has no colour adjustment yet.
+///
+/// Sharpening and the vignette are effects of their own (decision record
+/// 0108): an amount of 0 removes them.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ColorChanges {
@@ -117,16 +120,63 @@ pub struct ColorChanges {
     pub saturation: Option<f32>,
     /// −1 (cooler) to 1 (warmer).
     pub temperature: Option<f32>,
+    /// −1 (greener) to 1 (more magenta).
+    pub tint: Option<f32>,
+    /// −180 to 180 degrees around the colour wheel.
+    pub hue: Option<f32>,
+    /// −1 (darker) to 1 (brighter) light tones.
+    pub highlights: Option<f32>,
+    /// −1 (darker) to 1 (brighter) dark tones.
+    pub shadows: Option<f32>,
+    /// 0 (none) to 1.
+    pub sharpen: Option<f32>,
+    /// 0 (none) to 1: how dark the corners get.
+    pub vignette: Option<f32>,
+    /// 0 (a sharp ring) to 1 (gradual).
+    pub vignette_softness: Option<f32>,
 }
 
 impl ColorChanges {
+    /// Whether the change touches the colour adjustment (not only sharpening
+    /// or the vignette).
+    fn changes_adjustment(self) -> bool {
+        [
+            self.exposure,
+            self.contrast,
+            self.saturation,
+            self.temperature,
+            self.tint,
+            self.hue,
+            self.highlights,
+            self.shadows,
+        ]
+        .iter()
+        .any(Option::is_some)
+    }
+
     fn applied_to(self, adjustment: ColorAdjustment) -> ColorAdjustment {
         ColorAdjustment {
             exposure_in_stops: self.exposure.unwrap_or(adjustment.exposure_in_stops),
             contrast_multiplier: self.contrast.unwrap_or(adjustment.contrast_multiplier),
             saturation_multiplier: self.saturation.unwrap_or(adjustment.saturation_multiplier),
             temperature_shift: self.temperature.unwrap_or(adjustment.temperature_shift),
+            tint_shift: self.tint.unwrap_or(adjustment.tint_shift),
+            hue_shift_in_degrees: self.hue.unwrap_or(adjustment.hue_shift_in_degrees),
+            highlights_shift: self.highlights.unwrap_or(adjustment.highlights_shift),
+            shadows_shift: self.shadows.unwrap_or(adjustment.shadows_shift),
         }
+    }
+
+    /// The vignette once this change is made to `current`: `None` when its
+    /// amount is (or stays) 0.
+    fn vignette_applied_to(self, current: Option<Vignette>) -> Option<Vignette> {
+        let amount = self
+            .vignette
+            .unwrap_or_else(|| current.map_or(0.0, |vignette| vignette.amount));
+        let softness = self.vignette_softness.unwrap_or_else(|| {
+            current.map_or(Vignette::DEFAULT_SOFTNESS, |vignette| vignette.softness)
+        });
+        (amount != 0.0).then_some(Vignette { amount, softness })
     }
 }
 
@@ -361,33 +411,87 @@ pub fn set_clip_speed(
     })
 }
 
-/// Changes the clip's colour adjustment, adding one on the first change: the
-/// settings given change, the others stay as they are.
+/// Changes the clip's colour adjustment (added on the first change), its
+/// sharpening and its vignette: the settings given change, the others stay as
+/// they are.
 ///
 /// # Errors
 ///
-/// When the clip does not exist.
+/// When the clip does not exist, or a setting is out of range.
 pub fn set_clip_color(
     session: &mut EditSession,
     clip_id: ClipId,
     changes: ColorChanges,
 ) -> Result<EditOutcome, EditError> {
     session.transaction("changeColor", |transaction| {
-        let existing = color_adjustment_of(transaction.project(), clip_id)?;
-        let current = existing.map_or(ColorAdjustment::NEUTRAL, |(_, adjustment)| adjustment);
-        let kind = EffectKind::ColorAdjustment(changes.applied_to(current));
-        match existing {
-            Some((effect_id, _)) => {
-                transaction.execute(ReplaceEffect::new(clip_id, effect_id, kind))?
-            }
-            None => transaction.execute(AddEffect::new(clip_id, kind))?,
-        };
+        if changes.changes_adjustment() {
+            let existing = color_adjustment_of(transaction.project(), clip_id)?;
+            let current = existing.map_or(ColorAdjustment::NEUTRAL, |(_, adjustment)| adjustment);
+            let kind = EffectKind::ColorAdjustment(changes.applied_to(current));
+            replace_or_add(transaction, clip_id, existing.map(|(id, _)| id), Some(kind))?;
+        }
+        if let Some(amount) = changes.sharpen {
+            let existing = picture_effect_of(transaction.project(), clip_id, |kind| {
+                matches!(kind, EffectKind::Sharpen(_))
+            })?;
+            let kind = (amount != 0.0).then_some(EffectKind::Sharpen(Sharpen { amount }));
+            replace_or_add(transaction, clip_id, existing, kind)?;
+        }
+        if changes.vignette.is_some() || changes.vignette_softness.is_some() {
+            let (_, clip) = find_clip(transaction.project(), clip_id)?;
+            let existing = clip.effects.iter().find_map(|effect| match effect.kind {
+                EffectKind::Vignette(vignette) => Some((effect.id, vignette)),
+                _ => None,
+            });
+            let kind = changes
+                .vignette_applied_to(existing.map(|(_, vignette)| vignette))
+                .map(EffectKind::Vignette);
+            replace_or_add(transaction, clip_id, existing.map(|(id, _)| id), kind)?;
+        }
         Ok(EditOutcome::default())
     })
 }
 
-/// Removes the clip's colour adjustment and its colour LUT: back to the picture
-/// as it was ("off until first touched").
+/// Gives the clip `kind` in place of the effect `existing` (adding it when
+/// there is none), or removes `existing` when `kind` is `None`.
+fn replace_or_add(
+    transaction: &mut kadr_core::history::Transaction<'_>,
+    clip_id: ClipId,
+    existing: Option<EffectId>,
+    kind: Option<EffectKind>,
+) -> Result<(), EditError> {
+    match (existing, kind) {
+        (Some(effect_id), Some(kind)) => {
+            transaction.execute(ReplaceEffect::new(clip_id, effect_id, kind))?;
+        }
+        (None, Some(kind)) => {
+            transaction.execute(AddEffect::new(clip_id, kind))?;
+        }
+        (Some(effect_id), None) => {
+            transaction.execute(RemoveEffect::new(clip_id, effect_id))?;
+        }
+        (None, None) => {}
+    }
+    Ok(())
+}
+
+/// The clip's first effect of the kind `is_wanted` recognises.
+fn picture_effect_of(
+    project: &Project,
+    clip_id: ClipId,
+    is_wanted: impl Fn(&EffectKind) -> bool,
+) -> Result<Option<EffectId>, EditError> {
+    let (_, clip) = find_clip(project, clip_id)?;
+    Ok(clip
+        .effects
+        .iter()
+        .find(|effect| is_wanted(&effect.kind))
+        .map(|effect| effect.id))
+}
+
+/// Removes the clip's colour adjustment, colour LUT, sharpening and vignette:
+/// back to the picture as it was ("off until first touched"). Its chroma key
+/// stays: it is not a colour setting.
 ///
 /// # Errors
 ///
@@ -398,11 +502,19 @@ pub fn reset_clip_color(
 ) -> Result<EditOutcome, EditError> {
     let adjustment = color_adjustment_of(session.project(), clip_id)?;
     let lut = color_lut_of(session.project(), clip_id)?;
+    let sharpen = picture_effect_of(session.project(), clip_id, |kind| {
+        matches!(kind, EffectKind::Sharpen(_))
+    })?;
+    let vignette = picture_effect_of(session.project(), clip_id, |kind| {
+        matches!(kind, EffectKind::Vignette(_))
+    })?;
     session.transaction("resetColor", |transaction| {
         let effect_ids = adjustment
             .map(|(effect_id, _)| effect_id)
             .into_iter()
-            .chain(lut.map(|(effect_id, _)| effect_id));
+            .chain(lut.map(|(effect_id, _)| effect_id))
+            .chain(sharpen)
+            .chain(vignette);
         for effect_id in effect_ids {
             transaction.execute(RemoveEffect::new(clip_id, effect_id))?;
         }
@@ -502,7 +614,10 @@ fn color_lut_of(
         EffectKind::ColorLut(color_lut) => Some((effect.id, color_lut.clone())),
         EffectKind::ColorAdjustment(_)
         | EffectKind::TrackedBlur(_)
-        | EffectKind::Stabilization(_) => None,
+        | EffectKind::Stabilization(_)
+        | EffectKind::ChromaKey(_)
+        | EffectKind::Sharpen(_)
+        | EffectKind::Vignette(_) => None,
     }))
 }
 

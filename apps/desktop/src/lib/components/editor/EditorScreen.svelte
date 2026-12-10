@@ -9,6 +9,7 @@
   import { t } from "../../i18n/i18n.svelte";
   import { editor } from "../../state/editor.svelte";
   import { blurTool } from "../../state/blurTool.svelte";
+  import { keyColorPicker } from "../../state/keyColorPicker.svelte";
   import { exportJob } from "../../state/exportJob.svelte";
   import ExportDialog from "../export/ExportDialog.svelte";
   import { mediaDrag } from "../../state/mediaDrag.svelte";
@@ -163,6 +164,12 @@
         const dy = event.key === "ArrowUp" ? -step : event.key === "ArrowDown" ? step : 0;
         blurTool.nudge(dx, dy);
       }
+      event.preventDefault();
+      return;
+    }
+    // Escape leaves the chroma key's eyedropper.
+    if (keyColorPicker.isActive && event.key === "Escape") {
+      keyColorPicker.cancel();
       event.preventDefault();
       return;
     }

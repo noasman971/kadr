@@ -372,11 +372,15 @@ impl OutputPlane {
     }
 }
 
-/// Everything sized after the canvas: the canvas itself, the three output planes,
-/// and the bindings of the YUV conversion passes.
+/// Everything sized after the canvas: the canvas itself, the copy of it that
+/// blend modes read, the three output planes, and the bindings of the YUV
+/// conversion passes.
 pub(crate) struct OutputTargets {
     pub(crate) canvas_size: (u32, u32),
     pub(crate) canvas: TextureWithView,
+    /// The canvas as it was before a layer in a blend mode other than normal
+    /// (copied just before it is drawn).
+    pub(crate) backdrop: TextureWithView,
     pub(crate) luma: OutputPlane,
     pub(crate) chroma_u: OutputPlane,
     pub(crate) chroma_v: OutputPlane,
@@ -396,7 +400,16 @@ impl OutputTargets {
             "Kadr canvas",
             canvas_size,
             CANVAS_FORMAT,
-            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_SRC,
+        );
+        let backdrop = create_texture(
+            device,
+            "Kadr backdrop",
+            canvas_size,
+            CANVAS_FORMAT,
+            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         );
         let chroma_size = (
             YuvPicture::chroma_width(canvas_size.0),
@@ -430,6 +443,7 @@ impl OutputTargets {
         Self {
             canvas_size,
             canvas,
+            backdrop,
             luma: OutputPlane::new(device, "Kadr output Y", canvas_size),
             chroma_u: OutputPlane::new(device, "Kadr output U", chroma_size),
             chroma_v: OutputPlane::new(device, "Kadr output V", chroma_size),

@@ -24,6 +24,7 @@ use cosmic_text::{
 use image::{Rgba, RgbaImage};
 use kadr_core::clip::CropInsets;
 use kadr_core::color::Color;
+use kadr_core::compositing::BlendMode;
 use kadr_core::media_asset::PictureSize;
 use kadr_core::subtitle::{SubtitleBackdrop, SubtitlePlacement, SubtitleStyle, parse_cue_markup};
 
@@ -298,6 +299,7 @@ fn subtitle_placement(
         crop: CropInsets::default(),
         flip: PictureFlip::NONE,
         opacity: 1.0,
+        blend_mode: BlendMode::Normal,
         source_correction: SourceCorrection::IDENTITY,
     }
 }

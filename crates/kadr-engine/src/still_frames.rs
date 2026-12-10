@@ -78,6 +78,20 @@ pub enum StillFrameError {
         /// The missing media.
         media_asset_id: MediaAssetId,
     },
+    /// A point to read a colour at is outside the picture.
+    #[error(
+        "the point ({x_in_pixels}, {y_in_pixels}) is outside the clip's source picture, which is {width_in_pixels} × {height_in_pixels} pixels"
+    )]
+    PointOutsidePicture {
+        /// The rejected point's horizontal position, in source pixels.
+        x_in_pixels: f32,
+        /// The rejected point's vertical position, in source pixels.
+        y_in_pixels: f32,
+        /// The picture's width.
+        width_in_pixels: u32,
+        /// The picture's height.
+        height_in_pixels: u32,
+    },
 }
 
 impl From<ExportError> for StillFrameError {
@@ -225,6 +239,81 @@ pub fn clip_pictures_at(
         });
     }
     Ok(pictures)
+}
+
+/// How far around a point its colour is averaged to pick a chroma key's
+/// colour: 5 × 5 pixels, so that one noisy pixel does not decide the key.
+const KEY_COLOR_SAMPLE_RADIUS_IN_PIXELS: i64 = 2;
+
+/// The colour clip `clip_id`'s source picture shows at `timeline_time` around
+/// source point (`x_in_pixels`, `y_in_pixels`), in the pixels of the picture
+/// [`clip_pictures_at`] gives (tracked blurs applied, not cropped nor
+/// steadied): the average of the 5 × 5 pixels around it, to pick a chroma
+/// key's colour (decision record 0107). The colour is opaque.
+///
+/// # Errors
+///
+/// Fails like [`clip_pictures_at`], and when the point is outside the picture.
+pub fn clip_color_around(
+    project: &Project,
+    backend: &dyn MediaBackend,
+    clip_id: ClipId,
+    timeline_time: Timestamp,
+    (x_in_pixels, y_in_pixels): (f32, f32),
+) -> Result<Color, StillFrameError> {
+    let clip_picture = clip_pictures_at(project, backend, clip_id, &[timeline_time])?
+        .into_iter()
+        .next()
+        .ok_or(StillFrameError::ClipHasNoPicture { clip_id })?;
+    average_color_around(&clip_picture.picture, x_in_pixels, y_in_pixels)
+}
+
+/// The average colour of the pixels within the key colour's sample radius of
+/// point (x, y) of `picture` (those inside the picture), made opaque.
+fn average_color_around(
+    picture: &RgbaImage,
+    x_in_pixels: f32,
+    y_in_pixels: f32,
+) -> Result<Color, StillFrameError> {
+    let (width, height) = picture.dimensions();
+    let is_inside =
+        (0.0..width as f32).contains(&x_in_pixels) && (0.0..height as f32).contains(&y_in_pixels);
+    if !is_inside {
+        return Err(StillFrameError::PointOutsidePicture {
+            x_in_pixels,
+            y_in_pixels,
+            width_in_pixels: width,
+            height_in_pixels: height,
+        });
+    }
+    let (center_column, center_row) = (x_in_pixels.floor() as i64, y_in_pixels.floor() as i64);
+    let mut sums = [0_u64; 3];
+    let mut count = 0_u64;
+    for row in center_row - KEY_COLOR_SAMPLE_RADIUS_IN_PIXELS
+        ..=center_row + KEY_COLOR_SAMPLE_RADIUS_IN_PIXELS
+    {
+        for column in center_column - KEY_COLOR_SAMPLE_RADIUS_IN_PIXELS
+            ..=center_column + KEY_COLOR_SAMPLE_RADIUS_IN_PIXELS
+        {
+            let (Ok(column), Ok(row)) = (u32::try_from(column), u32::try_from(row)) else {
+                continue;
+            };
+            if column >= width || row >= height {
+                continue;
+            }
+            let Rgba([red, green, blue, _]) = *picture.get_pixel(column, row);
+            for (sum, channel) in sums.iter_mut().zip([red, green, blue]) {
+                *sum += u64::from(channel);
+            }
+            count += 1;
+        }
+    }
+    let average = |sum: u64| ((sum + count / 2) / count.max(1)) as u8;
+    Ok(Color::from_rgb(
+        average(sums[0]),
+        average(sums[1]),
+        average(sums[2]),
+    ))
 }
 
 /// The finished pictures of the timeline at each of `timeline_times`, exactly as
@@ -438,6 +527,35 @@ fn draw_label(sheet: &mut RgbaImage, label_picture: &RgbaImage, left: u32, top: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_key_colour_is_the_average_around_the_point() {
+        let picture = RgbaImage::from_fn(20, 10, |column, _| {
+            if column < 10 {
+                Rgba([0, 200, 60, 255])
+            } else {
+                Rgba([200, 0, 0, 255])
+            }
+        });
+        assert_eq!(
+            average_color_around(&picture, 3.5, 5.0).unwrap(),
+            Color::from_rgb(0, 200, 60)
+        );
+        // Near the border, one column of five is red.
+        assert_eq!(
+            average_color_around(&picture, 8.2, 5.0).unwrap(),
+            Color::from_rgb(40, 160, 48)
+        );
+        // In a corner, only the pixels inside count.
+        assert_eq!(
+            average_color_around(&picture, 0.0, 0.0).unwrap(),
+            Color::from_rgb(0, 200, 60)
+        );
+        assert!(matches!(
+            average_color_around(&picture, 20.0, 5.0),
+            Err(StillFrameError::PointOutsidePicture { .. })
+        ));
+    }
 
     #[test]
     fn the_grid_giving_the_largest_landscape_thumbnails_is_chosen() {

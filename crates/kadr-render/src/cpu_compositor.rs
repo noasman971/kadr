@@ -4,8 +4,11 @@
 //! Each layer is drawn by **inverse mapping**: for every canvas pixel the layer
 //! may cover, the compositor computes which point of the source picture lands
 //! there (undoing position, rotation, scale, crop and the source correction),
-//! reads that point with bilinear interpolation, and blends it over what is
-//! already on the canvas. Rows are processed in parallel. The result is
+//! reads that point with bilinear interpolation (and its four neighbours when
+//! sharpening), applies the layer's effects in the order of
+//! `docs/rendering.md` (sharpening, chroma key, colour adjustments, LUT,
+//! vignette), and blends it over what is already on the canvas with the
+//! layer's blend mode. Rows are processed in parallel. The result is
 //! converted to BT.709 YUV 4:2:0.
 
 use std::borrow::Cow;
@@ -14,9 +17,13 @@ use image::{Rgba, RgbaImage};
 use kadr_media::{VideoFrame, YuvColorSpace, YuvPicture};
 use rayon::prelude::*;
 
+use kadr_core::compositing::BlendMode;
+
+use crate::blend_modes::blend_onto;
 use crate::color_adjustment::adjust_color_in_sequence;
 use crate::color_lookup_table::LayerColorLut;
-use crate::layers::{CanvasDescription, LayerGeometry, VisualLayer};
+use crate::layers::{CanvasDescription, LayerGeometry, VisualLayer, WindowPoint, is_well_inside};
+use crate::picture_effects::{apply_chroma_key, sharpened, vignette_factor};
 use crate::renderer::{FrameRenderer, RenderError, pass_through_frame};
 
 /// Bytes in one RGBA pixel.
@@ -73,11 +80,11 @@ pub fn composite_layers_to_rgba(
 /// The visible part of the source picture as whole pixel indexes (both ends
 /// included), used to keep interpolation inside it.
 #[derive(Debug, Clone, Copy)]
-struct VisiblePixels {
-    first_column: i64,
-    last_column: i64,
-    first_row: i64,
-    last_row: i64,
+pub(crate) struct VisiblePixels {
+    pub(crate) first_column: i64,
+    pub(crate) last_column: i64,
+    pub(crate) first_row: i64,
+    pub(crate) last_row: i64,
 }
 
 impl VisiblePixels {
@@ -85,7 +92,7 @@ impl VisiblePixels {
     /// moves the picture inside the window: the window may then show pixels
     /// beyond the crop, and points beyond the picture repeat its edge pixels,
     /// like the GPU's clamp-to-edge sampler.
-    fn of(geometry: &LayerGeometry) -> Self {
+    pub(crate) fn of(geometry: &LayerGeometry) -> Self {
         if geometry.has_source_correction {
             return Self {
                 first_column: 0,
@@ -144,6 +151,20 @@ fn sample_bilinear(
     sampled
 }
 
+/// Applies the layer's colour adjustments, then its colour LUT, to a colour
+/// (0–1 channels).
+fn graded_rgb(rgb: [f32; 3], layer: &VisualLayer<'_>) -> [f32; 3] {
+    let adjusted = if layer.color_adjustments.is_empty() {
+        rgb
+    } else {
+        adjust_color_in_sequence(rgb, layer.color_adjustments)
+    };
+    match layer.color_lut.filter(LayerColorLut::is_visible) {
+        Some(color_lut) => color_lut.apply(adjusted),
+        None => adjusted,
+    }
+}
+
 /// Applies the layer's colour adjustments, then its colour LUT, to a sampled
 /// colour (0–255 channels). Alpha is left as it is.
 fn graded(sampled: [f32; 4], layer: &VisualLayer<'_>) -> [f32; 4] {
@@ -151,31 +172,60 @@ fn graded(sampled: [f32; 4], layer: &VisualLayer<'_>) -> [f32; 4] {
         return sampled;
     }
     let rgb = [sampled[0], sampled[1], sampled[2]].map(|channel| channel / FULL_CHANNEL);
-    let adjusted = if layer.color_adjustments.is_empty() {
-        rgb
-    } else {
-        adjust_color_in_sequence(rgb, layer.color_adjustments)
-    };
-    let looked_up = match layer.color_lut.filter(LayerColorLut::is_visible) {
-        Some(color_lut) => color_lut.apply(adjusted),
-        None => adjusted,
-    };
-    let [red, green, blue] = looked_up.map(|channel| channel * FULL_CHANNEL);
+    let [red, green, blue] = graded_rgb(rgb, layer).map(|channel| channel * FULL_CHANNEL);
     [red, green, blue, sampled[3]]
 }
 
-/// Blends a straight-alpha colour over an opaque canvas pixel.
-fn blend_over(destination: &mut [u8], source: [f32; 4], opacity: f32) {
+/// The colour a layer draws at a window point (0–255 channels, straight
+/// alpha): the picture sampled there, sharpened, keyed, graded and vignetted,
+/// in that order. `sample_at` reads the picture at a source point.
+fn shaded(
+    point: WindowPoint,
+    layer: &VisualLayer<'_>,
+    sample_at: impl Fn(f32, f32) -> [f32; 4],
+) -> [f32; 4] {
+    let (source_x, source_y) = point.source;
+    let sampled = sample_at(source_x, source_y);
+    let effects = &layer.picture_effects;
+    if !effects.changes_picture() {
+        return graded(sampled, layer);
+    }
+    let to_unit =
+        |pixel: [f32; 4]| [pixel[0], pixel[1], pixel[2]].map(|value| value / FULL_CHANNEL);
+    let mut rgb = to_unit(sampled);
+    let mut alpha = sampled[3] / FULL_CHANNEL;
+    let sharpen_amount = effects.sharpen_amount();
+    if sharpen_amount > 0.0 {
+        let neighbours = [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0)]
+            .map(|(step_x, step_y)| to_unit(sample_at(source_x + step_x, source_y + step_y)));
+        let strength = effects.shader_rows()[2][0];
+        rgb = sharpened(rgb, neighbours, strength);
+    }
+    if let Some(chroma_key) = &effects.chroma_key {
+        let (keyed, kept) = apply_chroma_key(rgb, chroma_key);
+        rgb = keyed;
+        alpha *= kept;
+    }
+    rgb = graded_rgb(rgb, layer);
+    if let Some(vignette) = effects.vignette.filter(|vignette| vignette.amount > 0.0) {
+        let (horizontal, vertical) = point.across_window;
+        let kept = vignette_factor(&vignette, horizontal, vertical);
+        rgb = rgb.map(|channel| channel * kept);
+    }
+    let [red, green, blue] = rgb.map(|channel| channel * FULL_CHANNEL);
+    [red, green, blue, alpha * FULL_CHANNEL]
+}
+
+/// Blends a straight-alpha colour (0–255 channels) onto an opaque canvas
+/// pixel, with the layer's opacity and blend mode.
+fn blend_over(destination: &mut [u8], source: [f32; 4], opacity: f32, mode: BlendMode) {
     let coverage = (source[3] / FULL_CHANNEL) * opacity;
-    if coverage <= 0.0 {
-        return;
-    }
-    for channel in 0..3 {
-        let blended =
-            source[channel] * coverage + f32::from(destination[channel]) * (1.0 - coverage);
-        destination[channel] = blended.round().clamp(0.0, FULL_CHANNEL) as u8;
-    }
-    destination[3] = 255;
+    blend_onto(
+        destination,
+        [source[0], source[1], source[2]],
+        coverage,
+        mode,
+    );
 }
 
 fn draw_layer(
@@ -194,13 +244,28 @@ fn draw_layer(
     else {
         return;
     };
-    if geometry.maps_pixels_one_to_one(canvas.size, picture.width(), picture.height(), placement) {
+    let covering_corners = layer
+        .covered_by
+        .and_then(|window| window.corners_around(canvas.size));
+    let is_plain_copy = covering_corners.is_none()
+        && !layer.picture_effects.changes_picture()
+        && placement.blend_mode == BlendMode::Normal;
+    if is_plain_copy
+        && geometry.maps_pixels_one_to_one(
+            canvas.size,
+            picture.width(),
+            picture.height(),
+            placement,
+        )
+    {
         draw_one_to_one(canvas_pixels, picture, opacity, layer);
         return;
     }
     let visible = VisiblePixels::of(&geometry);
     let (first_column, end_column, first_row, end_row) = geometry.covered_canvas_area(canvas.size);
     let row_length = canvas_pixels.width() as usize * BYTES_PER_PIXEL;
+    let sample_at =
+        |source_x: f32, source_y: f32| sample_bilinear(picture, visible, source_x, source_y);
     canvas_pixels
         .as_mut()
         .par_chunks_exact_mut(row_length)
@@ -209,16 +274,20 @@ fn draw_layer(
         .take(end_row.saturating_sub(first_row) as usize)
         .for_each(|(row_index, row_bytes)| {
             for column in first_column..end_column {
-                if let Some((source_x, source_y)) =
-                    geometry.source_point_for(column, row_index as u32)
-                {
-                    let sampled =
-                        graded(sample_bilinear(picture, visible, source_x, source_y), layer);
+                let is_covered = covering_corners.is_some_and(|corners| {
+                    is_well_inside(&corners, column as f32 + 0.5, row_index as f32 + 0.5)
+                });
+                if is_covered {
+                    continue;
+                }
+                if let Some(point) = geometry.window_point_for(column, row_index as u32) {
+                    let color = shaded(point, layer, sample_at);
                     let pixel_start = column as usize * BYTES_PER_PIXEL;
                     blend_over(
                         &mut row_bytes[pixel_start..pixel_start + BYTES_PER_PIXEL],
-                        sampled,
+                        color,
                         opacity,
+                        placement.blend_mode,
                     );
                 }
             }
@@ -249,7 +318,12 @@ fn draw_one_to_one(
             }
             let (destination_pixels, _) = destination_row.as_chunks_mut::<BYTES_PER_PIXEL>();
             for (destination, source) in destination_pixels.iter_mut().zip(source_pixels) {
-                blend_over(destination, graded(source.map(f32::from), layer), opacity);
+                blend_over(
+                    destination,
+                    graded(source.map(f32::from), layer),
+                    opacity,
+                    BlendMode::Normal,
+                );
             }
         });
 }
@@ -258,6 +332,7 @@ fn draw_one_to_one(
 mod tests {
     use super::*;
     use crate::layers::{LayerPlacement, PictureFlip, SourceCorrection};
+    use crate::picture_effects::PictureEffects;
     use kadr_core::clip::CropInsets;
     use kadr_core::color::Color;
     use kadr_core::media_asset::PictureSize;
@@ -297,6 +372,8 @@ mod tests {
             placement,
             color_adjustments: &[],
             color_lut: None,
+            picture_effects: PictureEffects::NONE,
+            covered_by: None,
         }
     }
 
