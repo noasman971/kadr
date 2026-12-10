@@ -34,7 +34,8 @@ use crate::validation::{ValidationError, validate_project};
 /// | 4 | Keyframe curves: ease in, ease out and cubic Bézier (phase 8e) |
 /// | 5 | Subtitle tracks, with their style, and subtitle cues (phase 8g) |
 /// | 6 | Stabilisation effects on clips (phase 8d) |
-pub const CURRENT_FORMAT_VERSION: u32 = 6;
+/// | 7 | Sound fades on clips (phase 8k) |
+pub const CURRENT_FORMAT_VERSION: u32 = 7;
 
 /// The recommended file extension, without the dot.
 pub const PROJECT_FILE_EXTENSION: &str = "kadr";
@@ -118,6 +119,10 @@ pub const MIGRATIONS: &[Migration] = &[
         from_version: 5,
         upgrade_document: allow_stabilization,
     },
+    Migration {
+        from_version: 6,
+        upgrade_document: add_sound_fades_to_clips,
+    },
 ];
 
 /// Version 1 → 2: every clip gets `entry_transition` and `exit_transition`, and
@@ -186,6 +191,30 @@ fn add_subtitle_styles_to_tracks(document: &mut Value) -> Result<(), String> {
 /// with a stabilisation says "please update Kadr" instead of "the file is
 /// damaged".
 fn allow_stabilization(_document: &mut Value) -> Result<(), String> {
+    Ok(())
+}
+
+/// Version 6 → 7: every clip gets `sound_fades` with no fade at either edge
+/// (`{"fade_in": 0, "fade_out": 0}`).
+fn add_sound_fades_to_clips(document: &mut Value) -> Result<(), String> {
+    let tracks = document
+        .pointer_mut("/project/timeline/tracks")
+        .and_then(Value::as_array_mut)
+        .ok_or("the project has no list of tracks")?;
+    for track in tracks {
+        let clips = track
+            .get_mut("clips")
+            .and_then(Value::as_array_mut)
+            .ok_or("a track has no list of clips")?;
+        for clip in clips {
+            clip.as_object_mut()
+                .ok_or("a clip is not an object")?
+                .insert(
+                    "sound_fades".to_string(),
+                    serde_json::json!({ "fade_in": 0, "fade_out": 0 }),
+                );
+        }
+    }
     Ok(())
 }
 
@@ -279,7 +308,7 @@ mod tests {
     fn an_empty_project_round_trips() {
         let project = Project::new(ProjectSettings::vertical_1080x1920());
         let json_text = save_project_to_json(&project).unwrap();
-        assert!(json_text.contains("\"format_version\": 6"));
+        assert!(json_text.contains("\"format_version\": 7"));
         assert_eq!(load_project_from_json(&json_text).unwrap(), project);
     }
 
@@ -332,7 +361,7 @@ mod tests {
         });
         assert!(!has_a_lut);
         let saved_again = save_project_to_json(&project).unwrap();
-        assert!(saved_again.contains("\"format_version\": 6"));
+        assert!(saved_again.contains("\"format_version\": 7"));
         assert_eq!(load_project_from_json(&saved_again).unwrap(), project);
     }
 
@@ -353,7 +382,7 @@ mod tests {
             .collect();
         assert_eq!(curves, [Interpolation::EaseInOut, Interpolation::EaseInOut]);
         let saved_again = save_project_to_json(&project).unwrap();
-        assert!(saved_again.contains("\"format_version\": 6"));
+        assert!(saved_again.contains("\"format_version\": 7"));
         assert_eq!(load_project_from_json(&saved_again).unwrap(), project);
     }
 
@@ -395,7 +424,26 @@ mod tests {
             ["tracked blur", "colour adjustment", "colour LUT"]
         );
         let saved_again = save_project_to_json(&project).unwrap();
-        assert!(saved_again.contains("\"format_version\": 6"));
+        assert!(saved_again.contains("\"format_version\": 7"));
+        assert_eq!(load_project_from_json(&saved_again).unwrap(), project);
+    }
+
+    /// A version 6 file (phase 8d), kept from the editing scenario's snapshot
+    /// before sound fades changed the format.
+    const VERSION_6_FILE: &str = include_str!("../tests/fixtures/vertical_interview_format_6.kadr");
+
+    #[test]
+    fn version_6_files_are_upgraded_without_sound_fades() {
+        let project = load_project_from_json(VERSION_6_FILE).unwrap();
+        assert!(
+            project
+                .timeline()
+                .all_clips()
+                .all(|(_, clip)| clip.sound_fades.is_none())
+        );
+        let saved_again = save_project_to_json(&project).unwrap();
+        assert!(saved_again.contains("\"format_version\": 7"));
+        assert!(saved_again.contains("\"sound_fades\""));
         assert_eq!(load_project_from_json(&saved_again).unwrap(), project);
     }
 

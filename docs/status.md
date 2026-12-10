@@ -109,7 +109,7 @@ once merged) can be deleted with the owner's OK; nothing builds until then.
 | 5. MCP server | Done, tagged `v0.6.0` | `main` (#9) | — (owner's Claude Desktop test still to do) |
 | 6. Desktop app | Done, tagged `v0.7.0` | `main` (#6, #10, #14, #15, #16; fix #18 after the tag) | — (owner's edit-and-export test still to do) |
 | 7. Blur and Claude in the app | 7a–7e merged (#17, #19, #20, #21, #24), blur inspector fix merged (#25); review fixes of phases 7 and 8 in #36 | `main`, `fix/phase-7-8-review` (#36) | The owner's end test, once #36 is merged |
-| 8. Features | 8a–8i merged (#11, #23, #27, #30, #28, #31, #29, #34, #38); review fixes of phases 7 and 8 in #36; 8j (title animations, project format, export sizes, `set_track`) in #43; 8k–8q to come | `main`, `fix/phase-7-8-review` (#36) | Owner: check 8h and 8i, then validate phase 8 once #36 is merged |
+| 8. Features | 8a–8i merged (#11, #23, #27, #30, #28, #31, #29, #34, #38); review fixes of phases 7 and 8 in #36; 8j (title animations, project format, export sizes, `set_track`) in #43; 8k (sound basics: mute all, fades, extracted sound, loudness) in its pull request; 8l–8q to come | `main`, `fix/phase-7-8-review` (#36) | Owner: check 8h and 8i, then validate phase 8 once #36 is merged |
 | 9. Android | **In progress again** (resumed by the owner on 2026-12-04). 9a (refreshed after the phase 8 merge: speech left out of Android, decision 0043) and 9b (passes its device tests on the API 36 emulator) merged (#12); 9c, the Tauri trial, measured on the emulator and reviewed: playback and scrubbing not smooth there, Tauri's cost is the frame's bytes (decision 0044, proposed) | `main` ([#12](https://github.com/noasman971/kadr/pull/12)); `feature/phase-9c-tauri-android-trial`, for its own pull request into `main` | Open 9c's pull request; the owner's phone: `scripts/run-android-trial.ps1 -Serial <phone> -Abi arm64-v8a`, then the owner decides decision 0044; 9b on Android 9 and 10 and on a real phone (docs/android.md, "What is left") |
 | 10. iOS | Needs a Mac | — | — |
 
@@ -308,6 +308,36 @@ in `v0.7.0`), quick inspector changes undoing each other (#18, after it).
      background; undo the three changes one by one.
   3. Export at 720p; then ask Claude: "mute the music track and make the title pop
      in".
+- **8k, sound basics** (branch `claude/gracious-booth-7996f9`, decision records
+  0085 to 0087), in the app and for Claude:
+  - **mute all sound** in one undo step (timeline toolbar, project inspector,
+    `set_all_tracks_muted`), and the preview's own volume and mute, kept in the
+    app's preferences, never in the project or the export;
+  - **sound fades** (`Clip::sound_fades`, file format 7): fade in and out lengths
+    on the clip, multiplying its volume (keyframes included), kept at the edges by
+    trims and splits, played the same by the export and the preview
+    (`clip_gain`), shown as ramps on the timeline; `set_sound_fades`;
+  - **extract audio**: the video's sound as a clip of the same file on an audio
+    track (a new one if none is free), the video silenced, one undo step
+    (`ExtractClipSound`, inspector button, `extract_audio`); a video on an audio
+    track has no picture (`validation.rs`), and every view calls it `audio`;
+  - **loudness**: EBU R128 integrated loudness measured in Rust
+    (`kadr-engine/src/loudness.rs`, works on Android), and normalising to a
+    target (−14 LUFS by default) by scaling each clip's volume curve, one undo
+    step, for a clip or every clip (`measure_loudness`, `normalize_loudness`;
+    the inspector's *Measure* and *Normalise*, measured in the background).
+
+  Owner's check:
+  1. Put a video with speech and a music file on the timeline. In the music's
+     *Sound* section, set *Fade in* to 2 s and *Fade out* to 3 s; play it, trim
+     the music's start, play again.
+  2. Select the video, *Extract audio*; move the new sound clip, then undo.
+  3. In the project inspector, *Normalise every clip*; export, and check with
+     `ffmpeg -i out.mp4 -af ebur128 -f null -` (about −14 LUFS when one clip plays
+     at a time).
+  4. Press *Mute all sound* in the timeline's toolbar, then lower the preview's
+     own volume; ask Claude: "fade out the music over 4 seconds and bring
+     everything to -16 LUFS".
 - **8i, transitions in the app and at every cut at once** (issue #37, decision
   record 0058, #38):
   - `SetTransitionsAtCuts` and `RemoveTransitions`, one undo step each, over the

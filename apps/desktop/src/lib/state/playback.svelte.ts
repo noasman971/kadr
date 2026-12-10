@@ -11,6 +11,7 @@
 import { backend } from "../api/backend";
 import { TICKS_PER_SECOND, frameIndexAt, ticksOfFrame } from "../time/ticks";
 import { editor } from "./editor.svelte";
+import { preferences } from "./preferences.svelte";
 
 /** Sound is fetched this many seconds at a time. */
 const SOUND_CHUNK_IN_SECONDS = 1;
@@ -21,6 +22,14 @@ const START_DELAY_IN_SECONDS = 0.06;
 /** Shuttle speeds of J and L, pressed repeatedly. */
 const SHUTTLE_SPEEDS = [1, 2, 4];
 
+/** How long the preview volume takes to settle after a change (time constant). */
+const PREVIEW_GAIN_GLIDE_IN_SECONDS = 0.015;
+
+/** The gain the preview plays at: its volume, 0 to 1, or silence when muted. */
+export function previewGainOf(volume: number, isMuted: boolean): number {
+  return isMuted ? 0 : Math.min(1, Math.max(0, volume));
+}
+
 class Playback {
   isPlaying = $state(false);
   /** Positive forwards, negative backwards; 1 is normal speed. */
@@ -29,6 +38,8 @@ class Playback {
   isStarting = $state(false);
 
   private audioContext: AudioContext | null = null;
+  /** The preview's own volume (`previewGainOf`), between the sound and the speakers. */
+  private previewGain: GainNode | null = null;
   /** The clock time (seconds) at which the playhead was at `startTicks`. */
   private clockStartInSeconds = 0;
   private startTicks = 0;
@@ -47,6 +58,23 @@ class Playback {
         void this.play(this.speed);
       }
     });
+  }
+
+  /**
+   * Changes how loud the preview plays (docs/ux.md, "Sound"): heard at once,
+   * remembered on this computer, never in the project or the export.
+   */
+  setPreviewVolume(changes: { previewVolume?: number; isPreviewMuted?: boolean }): void {
+    preferences.update(changes);
+    const gain = this.previewGain;
+    if (gain && this.audioContext) {
+      // A short glide: an instant jump clicks.
+      gain.gain.setTargetAtTime(
+        previewGainOf(preferences.previewVolume, preferences.isPreviewMuted),
+        this.audioContext.currentTime,
+        PREVIEW_GAIN_GLIDE_IN_SECONDS,
+      );
+    }
   }
 
   toggle(): void {
@@ -150,6 +178,9 @@ class Playback {
     }
     if (!this.audioContext) {
       this.audioContext = new AudioContext({ sampleRate, latencyHint: "interactive" });
+      this.previewGain = this.audioContext.createGain();
+      this.previewGain.gain.value = previewGainOf(preferences.previewVolume, preferences.isPreviewMuted);
+      this.previewGain.connect(this.audioContext.destination);
     }
     await this.audioContext.resume();
     return this.audioContext;
@@ -252,7 +283,7 @@ class Playback {
     const source = context.createBufferSource();
     source.buffer = buffer;
     source.playbackRate.value = this.speed;
-    source.connect(context.destination);
+    source.connect(this.previewGain ?? context.destination);
     // A chunk that arrives late starts part-way through, so it stays in sync.
     const startTime = this.clockTimeOfSample(firstSample, context.sampleRate);
     const lateness = Math.max(0, context.currentTime - startTime);

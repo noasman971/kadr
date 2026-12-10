@@ -21,7 +21,7 @@
   import AnimatableField from "./AnimatableField.svelte";
   import BlurInspector from "./BlurInspector.svelte";
   import StabilizationInspector from "./StabilizationInspector.svelte";
-  import SilenceRemovalDialog from "./SilenceRemovalDialog.svelte";
+  import SoundInspector from "./SoundInspector.svelte";
   import TextAnimationInspector from "./TextAnimationInspector.svelte";
   import TransitionInspector from "./TransitionInspector.svelte";
 
@@ -73,8 +73,6 @@
   ];
   const NEUTRAL_COLOR: ColorSettings = { exposure: 0, contrast: 1, saturation: 1, temperature: 0 };
 
-  let isSilenceDialogOpen = $state(false);
-
   const hasPictureSettings = $derived(clip.kind !== "audio");
   const hasSpeed = $derived(clip.kind === "video" || clip.kind === "audio");
   const hasColor = $derived(clip.kind === "video" || clip.kind === "image");
@@ -114,11 +112,6 @@
 
   function edit(request: EditRequest): void {
     void editor.edit(request, openingIdentity);
-  }
-
-  /** The volume of a clip that is not animated (the slider and Reset). */
-  function setVolume(amount: number): void {
-    edit({ type: "setClipValue", clipId, value: "volume", amount, timeTicks: editor.playheadTicks });
   }
 
   // Crop, colour and text changes name only what changed. The project here can
@@ -239,31 +232,7 @@
 {/if}
 
 {#if clip.hasSound}
-  <section class="section">
-    <div class="section-head">
-      <h3>{t("inspector.sound")}</h3>
-      <IconButton size="small" label={t("inspector.reset")} disabled={clip.volume.keyframes.length > 0} onclick={() => setVolume(1)}>
-        <Icon name="undo" size={14} />
-      </IconButton>
-    </div>
-    <AnimatableField {clip} value="volume" label={t("inspector.volume")} unit="%" min={0} max={400} fieldFactor={100} />
-    {#if clip.volume.keyframes.length === 0}
-      <input
-        class="slider"
-        type="range"
-        min="0"
-        max="400"
-        step="1"
-        aria-label={t("inspector.volume")}
-        value={clip.volume.value * 100}
-        onchange={(event) => setVolume(Number(event.currentTarget.value) / 100)}
-      />
-    {/if}
-    <Button onclick={() => (isSilenceDialogOpen = true)}><Icon name="scissors" size={14} />{t("inspector.removeSilences")}</Button>
-  </section>
-  {#if isSilenceDialogOpen}
-    <SilenceRemovalDialog {clip} onClose={() => (isSilenceDialogOpen = false)} />
-  {/if}
+  <SoundInspector {clip} />
 {/if}
 
 {#if hasSpeed}

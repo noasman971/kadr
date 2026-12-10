@@ -12,6 +12,7 @@
 //! - [`animation`]: keyframes that animate clip properties;
 //! - [`effect`]: colour adjustment, colour LUT, tracked blur and stabilisation;
 //! - [`transition`]: how videos and images enter and leave the picture;
+//! - [`sound_fades`]: how a clip's sound rises at its start and falls at its end;
 //! - [`text_animation`]: how texts appear and disappear;
 //! - [`subtitle`]: subtitle cues and the style a subtitle track gives them;
 //! - [`srt`]: reading and writing `.srt` subtitle files;
@@ -44,6 +45,7 @@ pub mod media_asset;
 pub mod picture_orientation;
 pub mod project;
 pub mod project_file;
+pub mod sound_fades;
 pub mod srt;
 pub mod subtitle;
 pub mod text_animation;

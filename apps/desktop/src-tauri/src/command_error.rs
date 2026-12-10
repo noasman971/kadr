@@ -99,6 +99,11 @@ pub enum ErrorCode {
     /// The clip was cut or trimmed, or its video described again, while the
     /// camera's motion was being measured: nothing was added.
     StabilizationClipChanged,
+    /// A clip's loudness could not be measured: its sound could not be read.
+    LoudnessMeasureFailed,
+    /// A clip was changed (or removed) while its loudness was measured:
+    /// nothing was changed, measure again.
+    LoudnessClipChanged,
     /// A folder chosen for Claude is not a folder.
     ClaudeFolderUnusable,
     /// The folders allowed to Claude could not be saved.

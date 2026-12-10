@@ -482,6 +482,20 @@ Details: [docs/architecture.md](docs/architecture.md).
 - Subtitles follow the timeline, but `RemoveClipParts` (and Claude's `remove_clip`
   with `close_gap`) removes the same moments from the subtitle tracks. A new command
   that removes time from the edit must do the same (`RemoveTimeFromSubtitleTracks`).
+- **Sound** (phase 8k, decisions 0085 to 0087): everything that changes how a clip
+  sounds (volume, fades) goes through `clip_gain` in `export/audio_mixer.rs`,
+  which the export and the preview's `TimelineSoundMixer` share, and the loudness
+  measure too: never in one mixer only, or the preview stops playing what the
+  export writes.
+- A video on an audio track is an **extracted sound**: it plays only its sound,
+  shows no picture and takes no transition. Ask whether a clip shows a picture
+  with its track (`validation.rs`, `clip_shows_picture(project, track, clip)`),
+  never from its media's kind alone; the desktop's view and Claude's views call it
+  `audio`, so `placement.ts` keeps it on audio tracks.
+- Sound tests: `find_beep_starts` (kadr-media's test patterns) uses a threshold
+  relative to the loudest window, so it "finds" beeps in the noise of a muted
+  export. Check that something is silent by comparing a tone's absolute strength
+  with an export where it plays.
 - Python patch scripts on Windows: `open(path, "w")` writes `\r\n`, and the
   repository stores LF (`.gitattributes`). Open files with `newline=""` to keep their
   line endings, or every touched file shows as rewritten.

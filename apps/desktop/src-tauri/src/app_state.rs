@@ -10,6 +10,7 @@ use kadr_media::{FfmpegBackend, MediaBackend};
 use crate::claude_link::ClaudeToolbox;
 use crate::command_error::{CommandError, CommandResult};
 use crate::export_job::ExportJobs;
+use crate::loudness_jobs::LoudnessMeasures;
 use crate::media_workers::{PreviewWorker, ThumbnailWorker};
 use crate::open_project::OpenProject;
 use crate::proxy_jobs::{ProxyJobs, ProxyStatusSender};
@@ -47,6 +48,8 @@ pub struct AppState {
     /// The automatic-subtitles dialog's transcriptions, so a newer one stops
     /// an older one.
     pub transcriptions: Transcriptions,
+    /// The inspectors' loudness measures, so a newer one stops an older one.
+    pub loudness_measures: LoudnessMeasures,
     /// Runs Claude's tool calls on the open project (decision record 0030).
     pub claude: ClaudeToolbox,
     /// Proxies of heavy videos, made in the background (decision record 0055).
@@ -92,12 +95,14 @@ impl AppState {
             stabilization: StabilizationJobs::default(),
             silence_searches: SilenceSearches::default(),
             transcriptions: Transcriptions::default(),
+            loudness_measures: LoudnessMeasures::default(),
             proxies,
         })
     }
 
     /// Stops the background analyses of the open project (the blur's, the
-    /// stabilisation's and the automatic subtitles' transcription), which is
+    /// stabilisation's, the automatic subtitles' transcription and the
+    /// loudness measure), which is
     /// being closed or replaced, by the user or by Claude: their results could
     /// not be added to it any more, and the next project's clip or track of the
     /// same id is another one. A new kind of analysis running on the open
@@ -106,6 +111,7 @@ impl AppState {
         self.tracking.cancel();
         self.stabilization.cancel();
         self.transcriptions.stop_all();
+        self.loudness_measures.stop_all();
     }
 
     /// Looks for videos of the open project that need a proxy (after opening a

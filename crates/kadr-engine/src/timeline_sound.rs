@@ -3,7 +3,8 @@
 //! The export mixes the whole timeline at once. Playback needs a few seconds at a
 //! time, starting anywhere, again and again while the user plays, stops and edits.
 //! [`TimelineSoundMixer`] mixes any range **exactly like the export** (same
-//! decoding request per clip, same sample positions, same volumes), and keeps the
+//! decoding request per clip, same sample positions, same volumes and sound
+//! fades), and keeps the
 //! decoded sound of recent clips so playing again does not decode again.
 //!
 //! Each clip's sound is decoded whole the first time it is heard: decoding a range
@@ -209,15 +210,17 @@ mod tests {
     use crate::export::audio_mixer::mix_timeline_sound;
     use crate::quick_assembly::assemble_project_from_files;
     use kadr_core::clip::{AnimatableProperty, PlaybackSpeed};
-    use kadr_core::commands::{SetClipPropertyValue, SetClipSpeed};
+    use kadr_core::commands::{SetClipPropertyValue, SetClipSpeed, SetSoundFades};
     use kadr_core::history::EditSession;
     use kadr_core::media_asset::PictureSize;
     use kadr_core::project::ProjectSettings;
+    use kadr_core::sound_fades::SoundFades;
     use kadr_core::time::{FrameRate, TimeSpan};
     use kadr_media::FfmpegBackend;
     use kadr_media::test_patterns::{BeepPattern, TestVideoDescription, write_test_video};
 
-    /// Two beeping videos end to end, the second at 1.5× and half volume.
+    /// Two beeping videos end to end, the second at 1.5× and half volume, each
+    /// with sound fades.
     fn two_clip_project(backend: &FfmpegBackend, directory: &std::path::Path) -> Project {
         let duration = TimeSpan::from_whole_seconds(2);
         let video = directory.join("beeps.mp4");
@@ -253,7 +256,26 @@ mod tests {
         )
         .unwrap();
         let mut session = EditSession::new(project).unwrap();
+        let first_clip = session.project().timeline().clip_ids()[0];
         let second_clip = session.project().timeline().clip_ids()[1];
+        session
+            .execute(SetSoundFades::new(
+                first_clip,
+                SoundFades {
+                    fade_in: TimeSpan::from_milliseconds(300),
+                    fade_out: TimeSpan::from_whole_seconds(1),
+                },
+            ))
+            .unwrap();
+        session
+            .execute(SetSoundFades::new(
+                second_clip,
+                SoundFades {
+                    fade_in: TimeSpan::ZERO,
+                    fade_out: TimeSpan::from_milliseconds(400),
+                },
+            ))
+            .unwrap();
         session
             .execute(SetClipSpeed::new(
                 second_clip,
@@ -295,6 +317,46 @@ mod tests {
         assert_eq!(playback_samples, export_mix.interleaved_samples());
         // Every clip was decoded once and kept.
         assert_eq!(mixer.clip_sounds.len(), 2);
+    }
+
+    #[test]
+    fn fades_multiply_the_sound_from_and_to_silence() {
+        let directory = tempfile::tempdir().unwrap();
+        let backend = FfmpegBackend::new().unwrap();
+        let project = two_clip_project(&backend, directory.path());
+        let mut without_fades = EditSession::new(project.clone()).unwrap();
+        for clip_id in project.timeline().clip_ids() {
+            without_fades
+                .execute(SetSoundFades::new(clip_id, SoundFades::NONE))
+                .unwrap();
+        }
+        let cancellation = ExportCancellation::new();
+        let faded = mix_timeline_sound(&project, &backend, &cancellation).unwrap();
+        let plain = mix_timeline_sound(without_fades.project(), &backend, &cancellation).unwrap();
+        let sample_rate = 48_000.0_f32;
+        let gain_at = |seconds: f32| {
+            let frame = (seconds * sample_rate) as usize;
+            // The beep's samples cross zero: compare the frame with the most sound.
+            let (faded_value, plain_value) = (frame..frame + 48)
+                .map(|index| {
+                    (
+                        faded.interleaved_samples()[index * 2],
+                        plain.interleaved_samples()[index * 2],
+                    )
+                })
+                .max_by(|first, second| first.1.abs().total_cmp(&second.1.abs()))
+                .unwrap();
+            faded_value / plain_value
+        };
+        // The first clip fades in over 0.3 s and out over its last second (it
+        // ends at 2 s); its beeps sound from 0 to 0.3 s and from 1 to 1.3 s.
+        assert_eq!(faded.interleaved_samples()[0], 0.0);
+        for (seconds, expected_gain) in
+            [(0.15, 0.5), (0.25, 0.25 / 0.3), (1.15, 0.85), (1.25, 0.75)]
+        {
+            let gain = gain_at(seconds);
+            assert!((gain - expected_gain).abs() < 0.01, "{gain} at {seconds} s");
+        }
     }
 
     /// A backend that counts the sounds it decodes.
