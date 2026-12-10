@@ -74,6 +74,16 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   first, and by hand second.
 - Decision record 0031.
 
+### Added (phase 7: `kadr-mcp` in the installer)
+
+- The desktop app's installers put `kadr-mcp` next to the app (`kadr-mcp.exe` beside
+  `kadr.exe` on Windows), so Settings → *Connect to Claude…* works after a normal
+  install, without building it by hand. Make them with `npm run package` in
+  `apps/desktop`: it builds `kadr-mcp` for the same target and profile and adds it as
+  a Tauri sidecar through `src-tauri/tauri.bundle.conf.json`, a configuration used
+  only to package, so plain `cargo` builds, CI and `npm run tauri dev` never need it.
+- Decision record 0032.
+
 ### Added (phase 8a: transitions and text animations)
 
 - `kadr-core`: entry and exit **transitions** on videos and images (`fade`, `slide`

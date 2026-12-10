@@ -272,15 +272,24 @@ fn connection_of(
     }
 }
 
+/// `kadr-mcp`'s file name. The installer ships it under this name, next to the
+/// app's program: Tauri's sidecar, `kadr-mcp-<target triple>` in
+/// `src-tauri/binaries/`, loses its triple when installed (decision record 0032).
+const KADR_MCP_FILE_NAME: &str = if cfg!(windows) {
+    "kadr-mcp.exe"
+} else {
+    "kadr-mcp"
+};
+
 /// `kadr-mcp` next to the running program, if it is there.
 fn kadr_mcp_next_to_this_program() -> Option<PathBuf> {
-    let program = std::env::current_exe().ok()?;
-    let name = if cfg!(windows) {
-        "kadr-mcp.exe"
-    } else {
-        "kadr-mcp"
-    };
-    let candidate = program.with_file_name(name);
+    kadr_mcp_next_to(&std::env::current_exe().ok()?)
+}
+
+/// `kadr-mcp` next to `program` (a build folder, or where Kadr is installed), if
+/// it is there.
+fn kadr_mcp_next_to(program: &Path) -> Option<PathBuf> {
+    let candidate = program.with_file_name(KADR_MCP_FILE_NAME);
     candidate.is_file().then_some(candidate)
 }
 
@@ -446,6 +455,26 @@ mod tests {
             claude_setup_view(&paths).connection,
             ClaudeDesktopConnection::OtherKadr
         );
+    }
+
+    #[test]
+    fn kadr_mcp_is_found_under_its_installed_name() {
+        let folder = tempfile::tempdir().unwrap();
+        let program = folder.path().join("kadr.exe");
+        fs::write(&program, "").unwrap();
+        // Before installing, the sidecar carries its target triple: that name is
+        // not the installed one.
+        fs::write(
+            folder.path().join("kadr-mcp-x86_64-pc-windows-msvc.exe"),
+            "",
+        )
+        .unwrap();
+        fs::write(folder.path().join("kadr-mcp-x86_64-unknown-linux-gnu"), "").unwrap();
+        assert_eq!(kadr_mcp_next_to(&program), None);
+
+        let installed = folder.path().join(KADR_MCP_FILE_NAME);
+        fs::write(&installed, "").unwrap();
+        assert_eq!(kadr_mcp_next_to(&program), Some(installed));
     }
 
     #[test]

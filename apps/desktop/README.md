@@ -37,8 +37,17 @@ The Rust side is checked with the rest of the workspace (`cargo clippy --workspa
 ## Package it
 
 ```powershell
-npm run tauri build
+npm run package
 ```
 
-The installer goes to `target/release/bundle/` at the repository root. FFmpeg's DLLs
-must sit next to `kadr.exe` (or on the `PATH`) for the app to start.
+The installers go to `release/bundle/` in cargo's build folder (`msi/` and `nsis/`
+on Windows): `target/` at the repository root, unless a `.cargo/config.toml` puts it
+elsewhere. They put `kadr-mcp`, Claude's server, next to the app, so
+Settings → Claude works after a normal install: the command builds it in release
+before the app (decision record
+[0032](../../docs/decisions/0032-installer-ships-kadr-mcp-as-a-sidecar.md)). Quit
+Claude Desktop first if it runs a `kadr-mcp` from the build folder. `npm run tauri
+build` alone makes installers without `kadr-mcp`.
+
+FFmpeg's DLLs must sit next to `kadr.exe` (or on the `PATH`) for the app and
+`kadr-mcp` to start.

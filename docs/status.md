@@ -180,17 +180,19 @@ in `v0.7.0`), quick inspector changes undoing each other (#18, after it).
     as lost, in the app, to Claude and in the export.
 - **Next step: the owner's end test**, once #36 is merged. Its steps, in French, are
   below. After it, the owner validates phase 7, and it is tagged `v0.8.0`.
-- **Not done yet (not blocking):** the installer does not ship `kadr-mcp` next to the
-  app (Tauri `externalBin`); the Connect screen's native pickers were not clicked by
-  a person; macOS / Linux configuration paths are untested.
+- **Installer** (decision record 0032): `npm run package` (in `apps/desktop`) makes
+  installers that put `kadr-mcp` next to the app, so *Connect to Claude* works after
+  a normal install. Checked by unpacking the MSI, not by installing it.
+- **Not done yet (not blocking):** the Connect screen's native pickers were not
+  clicked by a person; macOS / Linux configuration paths are untested.
 
 ### End test of phase 7 (for the owner, in French)
 
-1. Construire l'app et le serveur côte à côte, depuis le dossier du projet :
-   `cargo build --release -p kadr-mcp`, puis depuis `apps/desktop` :
-   `npx tauri build --no-bundle`. Les deux programmes sont alors dans
-   `target\release\`.
-2. Lancer `target\release\kadr.exe`, ouvrir **Paramètres → Claude →
+1. Quitter Claude Desktop, puis construire l'installateur depuis `apps/desktop` :
+   `npm ci`, puis `npm run package` (il construit `kadr-mcp` avec l'app). Installer
+   Kadr avec `release\bundle\nsis\Kadr_0.1.0_x64-setup.exe`, dans le dossier de
+   compilation : `kadr-mcp.exe` est installé à côté de `kadr.exe`.
+2. Lancer Kadr installé, ouvrir **Paramètres → Claude →
    Connecter à Claude…**, ajouter le dossier qui contient `interview.mp4` (une vidéo
    avec deux personnes) et celui des exports, puis **Connecter Kadr à Claude
    Desktop**.
