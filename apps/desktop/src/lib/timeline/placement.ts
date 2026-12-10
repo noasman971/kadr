@@ -83,7 +83,9 @@ export function findOverlappingClip(
 
 /**
  * Which tracks a clip can go on: same kind as its own track (videos, pictures and
- * titles on video tracks, sounds on audio tracks, cues on subtitle tracks).
+ * titles on video tracks, sounds on audio tracks, cues on subtitle tracks). A
+ * video's extracted sound plays a video file but is of kind `audio` in the
+ * view (`project_view.rs`): it stays on audio tracks, where only its sound plays.
  */
 export function trackAcceptsClip(track: TrackView, clipKind: ClipView["kind"]): boolean {
   if (clipKind === "audio") {

@@ -34,7 +34,7 @@ For the timeline:
 
 ## Decision
 
-- Model: option 3, `ClipContent::FrozenFrame` (file format 8). Its source time
+- Model: option 3, `ClipContent::FrozenFrame` (file format 9). Its source time
   never changes with the timeline time (`source_time_continued_at` returns it), so
   the frame composer, transition handles and the clip geometry show that picture
   everywhere its track draws it. It has no sound, no speed (refused), and can be

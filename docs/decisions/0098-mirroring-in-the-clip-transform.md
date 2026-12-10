@@ -23,7 +23,7 @@ the same part of the picture.
 
 ## Decision
 
-- Option 3, file format 8 (a migration adds `false` to every clip).
+- Option 3, file format 9 (a migration adds `false` to every clip).
 - The renderer (`kadr-render`, `PictureFlip` in `LayerPlacement`) mirrors the
   **cropped and corrected source window around its own centre**, before fitting,
   scaling and rotation. The **crop stays on the source**: a crop of the left side

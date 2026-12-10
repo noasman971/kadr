@@ -323,6 +323,8 @@ export interface ClipView {
   hasPicture: boolean;
   hasSound: boolean;
   volume: PropertyView;
+  /** How its sound rises at its start and falls at its end (0: no fade); a shorter clip plays them shortened. */
+  soundFades: SoundFadesView;
   opacity: PropertyView;
   positionX: PropertyView;
   positionY: PropertyView;
@@ -345,6 +347,38 @@ export interface ClipView {
   transitions: ClipTransitionsView;
   /** How a title appears and disappears; `null` for other clips. */
   textAnimations: TextAnimationsView | null;
+}
+
+/** How a clip's sound fades in and out (`project_view.rs`, decision record 0085). */
+export interface SoundFadesView {
+  fadeInTicks: number;
+  fadeOutTicks: number;
+}
+
+/** One clip's loudness (`loudness_jobs.rs`, decision record 0086). */
+export interface ClipLoudnessView {
+  clipId: number;
+  /** Integrated loudness in LUFS with the clip's volume and fades; `null` when silent. */
+  loudnessLufs: number | null;
+  /** After normalising: what the volume was multiplied by. */
+  volumeFactor: number | null;
+  /** After normalising: the loudness now. */
+  loudnessAfterLufs: number | null;
+  /** After normalising: the volume reached its maximum (400 %) before the target. */
+  isLimitedByMaximumVolume: boolean;
+}
+
+/** The answer to a loudness measure or normalisation. */
+export interface LoudnessReport {
+  clips: ClipLoudnessView[];
+  /** After normalising: how many clips changed volume. */
+  changedClipCount: number;
+}
+
+/** The answer to a normalisation: the project after it, and each clip's loudness. */
+export interface NormalizeLoudnessResponse {
+  view: ProjectView;
+  report: LoudnessReport;
 }
 
 export type TextAnimationKind = "fade" | "slide" | "pop" | "typeOn" | "wordByWord";
@@ -418,6 +452,8 @@ export interface TrackView {
   kind: TrackKind;
   name: string;
   isMuted: boolean;
+  /** Whether it plays sound: an audio track, or a video track holding a video with sound ("mute all" mutes these). */
+  hasSound: boolean;
   isHidden: boolean;
   /** How the cues of a subtitle track look; `null` on other tracks. */
   subtitleStyle: SubtitleStyleView | null;
@@ -541,6 +577,12 @@ export type EditRequest =
   | { type: "setClipFlip"; clipId: number; horizontally?: boolean; vertically?: boolean }
   | { type: "setTrackMuted"; trackId: number; isMuted: boolean }
   | { type: "setTrackHidden"; trackId: number; isHidden: boolean }
+  /** Mutes or unmutes every track with sound in one undo step (none when nothing changes). */
+  | { type: "setAllTracksMuted"; isMuted: boolean }
+  /** Only the fades that change (0 removes one); the other keeps its length in the project. */
+  | { type: "setSoundFades"; clipId: number; changes: { fadeInTicks?: number; fadeOutTicks?: number } }
+  /** Moves a video's sound to a sound clip on an audio track and silences the video; the sound clip is the created clip. */
+  | { type: "extractAudio"; clipId: number }
   | { type: "removeTrack"; trackId: number }
   /**
    * The project inspector's format, or an export preset of another shape (one
@@ -894,6 +936,8 @@ export type ErrorCode =
   | "stabilizationFailed"
   | "stabilizationProjectClosed"
   | "stabilizationClipChanged"
+  | "loudnessMeasureFailed"
+  | "loudnessClipChanged"
   | "claudeFolderUnusable"
   | "claudeSettingsNotSaved"
   | "kadrMcpMissing"

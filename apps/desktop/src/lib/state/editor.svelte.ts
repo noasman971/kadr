@@ -247,6 +247,14 @@ class EditorState {
   }
 
   /**
+   * Resolves once every change asked so far has been answered: background work
+   * started then (a loudness measure) sees them in the project.
+   */
+  changesAskedSoFar(): Promise<void> {
+    return this.inOrder(async () => undefined);
+  }
+
+  /**
    * Clip `clipId` of the project shown, if that is still the opening
    * `openingIdentity`: the same id in a project opened since is another clip.
    */

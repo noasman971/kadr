@@ -35,8 +35,9 @@ use crate::validation::{ValidationError, validate_project};
 /// | 5 | Subtitle tracks, with their style, and subtitle cues (phase 8g) |
 /// | 6 | Stabilisation effects on clips (phase 8d) |
 /// | 7 | Title styling: bold, italic, underline, case, spacing, outline, shadow, glow and box; shadow, glow, italics, case and spacing on subtitle tracks (phase 8l) |
-/// | 8 | Mirrored pictures (`is_flipped_horizontally`, `is_flipped_vertically` in every clip's transform) and freeze frames (phase 8m) |
-pub const CURRENT_FORMAT_VERSION: u32 = 8;
+/// | 8 | Sound fades on clips (phase 8k) |
+/// | 9 | Mirrored pictures (`is_flipped_horizontally`, `is_flipped_vertically` in every clip's transform) and freeze frames (phase 8m) |
+pub const CURRENT_FORMAT_VERSION: u32 = 9;
 
 /// The recommended file extension, without the dot.
 pub const PROJECT_FILE_EXTENSION: &str = "kadr";
@@ -126,6 +127,10 @@ pub const MIGRATIONS: &[Migration] = &[
     },
     Migration {
         from_version: 7,
+        upgrade_document: add_sound_fades_to_clips,
+    },
+    Migration {
+        from_version: 8,
         upgrade_document: add_flips_to_clip_transforms,
     },
 ];
@@ -262,10 +267,34 @@ fn add_shared_text_settings(style: &mut serde_json::Map<String, Value>) {
     }
 }
 
-/// Version 7 → 8: every clip's transform gets `is_flipped_horizontally` and
-/// `is_flipped_vertically`, both `false`: a version 7 file mirrors nothing. The
+/// Version 7 → 8: every clip gets `sound_fades` with no fade at either edge
+/// (`{"fade_in": 0, "fade_out": 0}`).
+fn add_sound_fades_to_clips(document: &mut Value) -> Result<(), String> {
+    let tracks = document
+        .pointer_mut("/project/timeline/tracks")
+        .and_then(Value::as_array_mut)
+        .ok_or("the project has no list of tracks")?;
+    for track in tracks {
+        let clips = track
+            .get_mut("clips")
+            .and_then(Value::as_array_mut)
+            .ok_or("a track has no list of clips")?;
+        for clip in clips {
+            clip.as_object_mut()
+                .ok_or("a clip is not an object")?
+                .insert(
+                    "sound_fades".to_string(),
+                    serde_json::json!({ "fade_in": 0, "fade_out": 0 }),
+                );
+        }
+    }
+    Ok(())
+}
+
+/// Version 8 → 9: every clip's transform gets `is_flipped_horizontally` and
+/// `is_flipped_vertically`, both `false`: a version 8 file mirrors nothing. The
 /// new content, the freeze frame (`"type": "frozen_frame"`), needs no
-/// conversion: a version 7 file has none.
+/// conversion: a version 8 file has none.
 fn add_flips_to_clip_transforms(document: &mut Value) -> Result<(), String> {
     let tracks = document
         .pointer_mut("/project/timeline/tracks")
@@ -549,13 +578,32 @@ mod tests {
     }
 
     /// A version 7 file (phase 8l), kept from the editing scenario's snapshot
-    /// before mirrored pictures and freeze frames changed the format.
+    /// before sound fades changed the format.
     const VERSION_7_FILE: &str = include_str!("../tests/fixtures/vertical_interview_format_7.kadr");
 
     #[test]
-    fn version_7_files_are_upgraded_without_flips() {
-        assert!(!VERSION_7_FILE.contains("is_flipped"));
+    fn version_7_files_are_upgraded_without_sound_fades() {
         let project = load_project_from_json(VERSION_7_FILE).unwrap();
+        assert!(
+            project
+                .timeline()
+                .all_clips()
+                .all(|(_, clip)| clip.sound_fades.is_none())
+        );
+        let saved_again = save_project_to_json(&project).unwrap();
+        assert!(saved_again.contains(&format!("\"format_version\": {CURRENT_FORMAT_VERSION}")));
+        assert!(saved_again.contains("\"sound_fades\""));
+        assert_eq!(load_project_from_json(&saved_again).unwrap(), project);
+    }
+
+    /// A version 8 file (phase 8k), kept from the editing scenario's snapshot
+    /// before mirrored pictures and freeze frames changed the format.
+    const VERSION_8_FILE: &str = include_str!("../tests/fixtures/vertical_interview_format_8.kadr");
+
+    #[test]
+    fn version_8_files_are_upgraded_without_flips() {
+        assert!(!VERSION_8_FILE.contains("is_flipped"));
+        let project = load_project_from_json(VERSION_8_FILE).unwrap();
         assert!(
             project
                 .timeline()

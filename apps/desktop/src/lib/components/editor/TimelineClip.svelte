@@ -3,7 +3,8 @@
   changed speed or volume, thumbnails along pictures, a waveform along sound, its
   keyframes as diamonds along the bottom (click: go there; drag: move every
   keyframe at that moment), its transitions as ramps over its edges (a "+" at a
-  cut adds one), and trim handles on its edges when it is selected.
+  cut adds one), its sound fades as ramps over its waveform, and trim handles
+  on its edges when it is selected.
   Never colour alone: every clip has an icon and a name (docs/ux.md).
 -->
 <script lang="ts">
@@ -13,6 +14,7 @@
   import type { MessageKey } from "../../i18n/messages.en";
   import { transitionMarksOf } from "../../transitions/transitions";
   import { keyframeOffsetsOf } from "../../keyframes/keyframes";
+  import { soundFadeMarksOf } from "../../sound/soundFades";
   import { pixelsToTicks, ticksToPixels } from "../../timeline/timelineGeometry";
   import { pointerOffsetX } from "../../ui/pointer";
   import Icon from "../../ui/Icon.svelte";
@@ -216,6 +218,7 @@
   }
 
   const transitionMarks = $derived(isGhost ? [] : transitionMarksOf(clip, pixelsPerSecond / TICKS_PER_SECOND));
+  const soundFadeMarks = $derived(isGhost ? [] : soundFadeMarksOf(clip, pixelsPerSecond / TICKS_PER_SECOND));
   /** Narrower clips keep their few pixels for selecting and trimming. */
   const SMALLEST_WIDTH_FOR_CUT_BUTTON = 36;
   /** A cut without a transition yet, at this clip's start. */
@@ -297,6 +300,19 @@
         visibleWidthInPixels={visibleEnd - visibleStart}
         heightInPixels={waveformHeight}
       />
+      {#each soundFadeMarks as mark (mark.edge)}
+        <svg
+          class="sound-fade"
+          style:left="{mark.left}px"
+          style:width="{mark.width}px"
+          viewBox="0 0 1 1"
+          preserveAspectRatio="none"
+          aria-hidden="true"
+        >
+          <polygon points={mark.edge === "start" ? "0,0 1,0 0,1" : "0,0 1,0 1,1"} />
+          <line x1="0" y1={mark.edge === "start" ? 1 : 0} x2="1" y2={mark.edge === "start" ? 0 : 1} vector-effect="non-scaling-stroke" />
+        </svg>
+      {/each}
     </div>
   {/if}
   {#each unsureBands as band (band.key)}
@@ -586,6 +602,20 @@
     position: relative;
     flex: none;
     overflow: hidden;
+  }
+  /* A sound fade: the part above its ramp is shaded (the sound rises from silence). */
+  .sound-fade {
+    position: absolute;
+    top: 0;
+    height: 100%;
+    pointer-events: none;
+  }
+  .sound-fade polygon {
+    fill: rgba(0, 0, 0, 0.35);
+  }
+  .sound-fade line {
+    stroke: var(--color-over-video);
+    stroke-width: 1.5;
   }
   .handle {
     position: absolute;

@@ -21,6 +21,7 @@ mod effect_commands;
 mod keyframe_commands;
 mod media_commands;
 mod project_commands;
+mod sound_commands;
 mod subtitle_commands;
 mod track_commands;
 mod transition_commands;
@@ -40,6 +41,7 @@ pub use effect_commands::{AddEffect, RemoveEffect, ReplaceEffect, SetEffectEnabl
 pub use keyframe_commands::{MoveKeyframe, RemoveKeyframe, SetKeyframe};
 pub use media_commands::{ImportMedia, RemoveMedia};
 pub use project_commands::ChangeProjectSettings;
+pub use sound_commands::{ExtractClipSound, ScaleClipVolume, SetSoundFades, SetTracksMuted};
 pub use subtitle_commands::{
     AddSubtitleCues, MergeSubtitleCues, RemoveTimeFromSubtitleTracks, ReplaceSubtitleCues,
     SetSubtitleCueText, SetSubtitleCueTiming, SetSubtitleStyle,

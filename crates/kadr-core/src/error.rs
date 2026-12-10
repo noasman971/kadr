@@ -335,6 +335,24 @@ pub enum EditError {
         selection: String,
     },
 
+    /// The clip plays no sound, so sound settings do not apply to it.
+    #[error("clip {clip_id} plays no sound: {reason}")]
+    ClipHasNoSound {
+        /// The clip.
+        clip_id: ClipId,
+        /// Why, for example that it is a text.
+        reason: String,
+    },
+
+    /// The sound of a clip cannot be extracted to an audio track.
+    #[error("the sound of clip {clip_id} cannot be extracted: {reason}")]
+    SoundCannotBeExtracted {
+        /// The clip.
+        clip_id: ClipId,
+        /// Why, for example that it is already on an audio track.
+        reason: String,
+    },
+
     /// The change was applied, but the resulting project would be invalid, so it
     /// was undone.
     #[error("the change was refused: {0}")]

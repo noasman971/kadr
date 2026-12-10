@@ -154,8 +154,9 @@ fn shifted_start(start: Timestamp, old_end: Timestamp, new_end: Timestamp) -> Ti
 
 const SET_CLIP_VOLUME_DESCRIPTION: &str = "\
 Sets the sound level of a clip as a multiplier: 1 unchanged, 0 silent (mute), 0.5 about half as \
-loud (−6 dB), 2 about twice as loud (+6 dB), at most 4. If the volume is animated (a \
-sound fade made with set_keyframes), the animation is kept and its level scaled. \
+loud (−6 dB), 2 about twice as loud (+6 dB), at most 4. If the volume is animated (with \
+set_keyframes), the animation is kept and its level scaled. Sound fades (set_sound_fades) \
+multiply the volume and stay as they are; to reach a loudness target use normalize_loudness. \
 Example: {\"clip_id\": 6, \"volume\": 0.3}";
 
 /// Parameters of `set_clip_volume`.

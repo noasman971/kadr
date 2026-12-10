@@ -18,6 +18,7 @@ use crate::effect::{
 use crate::ids::{ClipId, EffectId, MediaAssetId, TrackId};
 use crate::media_asset::{MediaAsset, MediaKind};
 use crate::project::{Project, ProjectSettings};
+use crate::sound_fades::MAXIMUM_SOUND_FADE_DURATION;
 use crate::subtitle::{SubtitleBackdrop, SubtitleCue, SubtitleStyle};
 use crate::text_animation::TextAnimation;
 use crate::text_style::{
@@ -259,6 +260,17 @@ pub enum ValidationError {
         reason: String,
     },
 
+    /// A clip's sound fades are invalid, or on a clip that plays no sound.
+    #[error("the sound fade at the {edge_name} of clip {clip_id} is invalid: {reason}")]
+    InvalidSoundFade {
+        /// The clip.
+        clip_id: ClipId,
+        /// `"start"` or `"end"`.
+        edge_name: &'static str,
+        /// What is wrong.
+        reason: String,
+    },
+
     /// A text animation is invalid.
     #[error("the animation at the {edge_name} of text clip {clip_id} is invalid: {reason}")]
     InvalidTextAnimation {
@@ -452,7 +464,7 @@ fn validate_clip(project: &Project, track: &Track, clip: &Clip) -> Result<(), Va
     }
     validate_animated_properties(clip)?;
     validate_crop(clip.id, &clip.transform.crop)?;
-    let clip_has_picture = clip_shows_picture(project, clip);
+    let clip_has_picture = clip_shows_picture(project, track, clip);
     if clip.transform.is_flipped() && !clip_has_picture {
         return Err(ValidationError::InvalidFlip {
             clip_id: clip.id,
@@ -463,13 +475,61 @@ fn validate_clip(project: &Project, track: &Track, clip: &Clip) -> Result<(), Va
         validate_effect(clip, clip_has_picture, effect)?;
     }
     validate_at_most_one_stabilization(clip)?;
-    validate_transitions(clip, clip_has_picture)
+    validate_transitions(clip, clip_has_picture)?;
+    validate_sound_fades(project, clip)
 }
 
-/// Whether the clip shows pictures (a text, a video or an image).
-fn clip_shows_picture(project: &Project, clip: &Clip) -> bool {
+/// Fades need sound, and last at most [`MAXIMUM_SOUND_FADE_DURATION`].
+fn validate_sound_fades(project: &Project, clip: &Clip) -> Result<(), ValidationError> {
+    let edges = [
+        ("start", clip.sound_fades.fade_in),
+        ("end", clip.sound_fades.fade_out),
+    ];
+    for (edge_name, duration) in edges {
+        if duration.is_zero() {
+            continue;
+        }
+        let problem = reason_clip_has_no_sound(project, clip).or_else(|| {
+            (duration > MAXIMUM_SOUND_FADE_DURATION).then(|| {
+                format!(
+                    "it lasts {duration}, longer than the maximum of {MAXIMUM_SOUND_FADE_DURATION}"
+                )
+            })
+        });
+        if let Some(reason) = problem {
+            return Err(ValidationError::InvalidSoundFade {
+                clip_id: clip.id,
+                edge_name,
+                reason,
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Why `clip` plays no sound (a text, a picture, a file without sound), or
+/// `None` when it does. Its volume and its track's mute do not count: a clip at
+/// volume 0 still has sound to turn up.
+pub fn reason_clip_has_no_sound(project: &Project, clip: &Clip) -> Option<String> {
+    match &clip.content {
+        ClipContent::Text(_) => Some("it is a text".to_string()),
+        ClipContent::Subtitle(_) => Some("it is a subtitle cue".to_string()),
+        ClipContent::FrozenFrame(_) => Some("it is a freeze frame: a still picture".to_string()),
+        ClipContent::Media(segment) => {
+            let has_audio = project
+                .media_asset(segment.media_asset_id)
+                .is_some_and(|asset| asset.description.has_audio());
+            (!has_audio).then(|| "its file has no sound".to_string())
+        }
+    }
+}
+
+/// Whether the clip shows pictures (a text, a video or an image). A video on an
+/// audio track (its sound, extracted) shows none: audio tracks only play sound.
+fn clip_shows_picture(project: &Project, track: &Track, clip: &Clip) -> bool {
     match &clip.content {
         ClipContent::Text(_) | ClipContent::Subtitle(_) | ClipContent::FrozenFrame(_) => true,
+        ClipContent::Media(_) if track.kind == TrackKind::Audio => false,
         ClipContent::Media(segment) => project
             .media_asset(segment.media_asset_id)
             .is_some_and(|asset| asset.description.has_picture()),
@@ -862,12 +922,17 @@ fn validate_transitions(clip: &Clip, clip_has_picture: bool) -> Result<(), Valid
     Ok(())
 }
 
-/// Why `clip` can take no transition at all, or `None` when it can (a video or a
-/// still image). Commands that pick the clips to give a transition, such as
+/// Why `clip`, on `track`, can take no transition at all, or `None` when it can
+/// (a video or a still image on a video track). Commands that pick the clips to
+/// give a transition, such as
 /// [`SetTransitionsAtCuts`](crate::commands::SetTransitionsAtCuts), ask this
 /// rather than repeating it.
-pub fn reason_clip_takes_no_transition(project: &Project, clip: &Clip) -> Option<String> {
-    find_reason_for_no_transition(clip, clip_shows_picture(project, clip))
+pub fn reason_clip_takes_no_transition(
+    project: &Project,
+    track: &Track,
+    clip: &Clip,
+) -> Option<String> {
+    find_reason_for_no_transition(clip, clip_shows_picture(project, track, clip))
 }
 
 fn find_reason_for_no_transition(clip: &Clip, clip_has_picture: bool) -> Option<String> {

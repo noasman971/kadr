@@ -45,6 +45,7 @@ function clip(id: number, trackedBlurs: TrackedBlurView[]): ClipView {
     hasPicture: true,
     hasSound: false,
     volume: property,
+    soundFades: { fadeInTicks: 0, fadeOutTicks: 0 },
     opacity: property,
     positionX: { value: 0, keyframes: [] },
     positionY: { value: 0, keyframes: [] },
@@ -90,7 +91,7 @@ function project(clips: ClipView[]): ProjectView {
     adoptsFirstVideoFormat: false,
     durationTicks: 20 * SECOND,
     media: [],
-    tracks: [{ id: 1, kind: "video", name: "Video 1", isMuted: false, isHidden: false, subtitleStyle: null, clips }],
+    tracks: [{ id: 1, kind: "video", name: "Video 1", isMuted: false, hasSound: false, isHidden: false, subtitleStyle: null, clips }],
     undoLabel: null,
     redoLabel: null,
   };

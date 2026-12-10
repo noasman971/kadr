@@ -22,6 +22,7 @@ function clip(id: number, kind: ClipView["kind"], startSeconds: number, duration
     hasPicture: kind !== "audio",
     hasSound: true,
     volume: property,
+    soundFades: { fadeInTicks: 0, fadeOutTicks: 0 },
     opacity: property,
     positionX: { value: 0, keyframes: [] },
     positionY: { value: 0, keyframes: [] },
@@ -50,7 +51,7 @@ function clip(id: number, kind: ClipView["kind"], startSeconds: number, duration
 }
 
 function track(id: number, clips: ClipView[], overrides: Partial<TrackView> = {}): TrackView {
-  return { id, kind: "video", name: `Video ${id}`, isMuted: false, isHidden: false, subtitleStyle: null, clips, ...overrides };
+  return { id, kind: "video", name: `Video ${id}`, isMuted: false, hasSound: false, isHidden: false, subtitleStyle: null, clips, ...overrides };
 }
 
 function project(tracks: TrackView[]): ProjectView {

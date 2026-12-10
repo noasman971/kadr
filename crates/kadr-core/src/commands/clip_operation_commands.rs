@@ -18,6 +18,7 @@ use crate::error::EditError;
 use crate::ids::{ClipId, MediaAssetId, TrackId};
 use crate::media_asset::MediaKind;
 use crate::project::Project;
+use crate::sound_fades::SoundFades;
 use crate::time::{TimeRange, TimeSpan, Timestamp};
 use crate::timeline::{Track, TrackKind};
 
@@ -113,8 +114,8 @@ impl EditCommand for DuplicateClip {
 /// gets shorter: its end moves earlier, nothing else moves. Tracked blurs and
 /// stabilisations are **removed**: they were measured on the old pictures and
 /// would hide or steady the wrong places. A new media without a picture (a
-/// sound on an audio track) also drops the effects and transitions that need
-/// one.
+/// sound on an audio track) also drops the effects, transitions and flips that
+/// need one; a new media without sound (a picture) drops the sound fades.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MediaReplacement {
     /// The clip as it will be.
@@ -222,6 +223,10 @@ impl MediaReplacement {
             new_version.exit_transition = None;
             new_version.transform.is_flipped_horizontally = false;
             new_version.transform.is_flipped_vertically = false;
+        }
+        if !description.has_audio() {
+            // A picture plays no sound: nothing to fade.
+            new_version.sound_fades = SoundFades::NONE;
         }
         let shortened_from = (new_version.timeline_duration() < clip.timeline_duration())
             .then(|| clip.timeline_duration());
@@ -534,7 +539,7 @@ mod tests {
     use crate::commands::test_support::{apply_and_check_revert, apply_expecting_error};
     use crate::commands::{
         AddClip, AddEffect, AddSubtitleCues, AddTrack, ClipEdge, CreatedObjectsExt, ImportMedia,
-        SetClipFlip, SetClipSpeed, SetClipTransition, SetKeyframe, TrackPosition,
+        SetClipFlip, SetClipSpeed, SetClipTransition, SetKeyframe, SetSoundFades, TrackPosition,
     };
     use crate::effect::{
         CameraPathSample, ColorAdjustment, PixelRegion, RegionSample, RegionSampleOrigin,
@@ -919,6 +924,56 @@ mod tests {
         assert_eq!(
             clip_ranges(&project, fixture.video_track_id)[0],
             (seconds(0), seconds(4))
+        );
+    }
+
+    /// The video clip with a one-second fade at each end.
+    fn with_sound_fades(fixture: &Fixture) -> Project {
+        let fades = SoundFades {
+            fade_in: span_of_seconds(1),
+            fade_out: span_of_seconds(1),
+        };
+        run(
+            &fixture.project,
+            SetSoundFades::new(fixture.video_clip_id, fades),
+        )
+        .0
+    }
+
+    #[test]
+    fn a_picture_replacing_a_faded_video_drops_the_sound_fades() {
+        let fixture = fixture();
+        let (project, _) = run(
+            &with_sound_fades(&fixture),
+            ReplaceClipMedia::new(fixture.video_clip_id, fixture.logo_id),
+        );
+        assert!(clip(&project, fixture.video_clip_id).sound_fades.is_none());
+    }
+
+    #[test]
+    fn a_freeze_frame_has_no_sound_fades_and_the_pieces_keep_theirs() {
+        let fixture = fixture();
+        let (project, created) = run(
+            &with_sound_fades(&fixture),
+            FreezeFrame::new(fixture.video_clip_id, seconds(2), span_of_seconds(1)),
+        );
+        let [
+            CreatedObject::Clip(still_id),
+            CreatedObject::Clip(second_part_id),
+        ] = created.as_slice()
+        else {
+            panic!("expected the still and the second part, got {created:?}");
+        };
+        assert!(clip(&project, *still_id).sound_fades.is_none());
+        let first_part = clip(&project, fixture.video_clip_id).sound_fades;
+        let second_part = clip(&project, *second_part_id).sound_fades;
+        assert_eq!(
+            (first_part.fade_in, first_part.fade_out),
+            (span_of_seconds(1), TimeSpan::ZERO)
+        );
+        assert_eq!(
+            (second_part.fade_in, second_part.fade_out),
+            (TimeSpan::ZERO, span_of_seconds(1))
         );
     }
 
