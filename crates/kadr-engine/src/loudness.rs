@@ -152,7 +152,8 @@ impl LoudnessMeter {
         interleaved_samples: &[f32],
         gain_of_frame: impl Fn(usize) -> f32,
     ) {
-        for (frame_index, frame) in interleaved_samples.chunks_exact(2).enumerate() {
+        let (frames, _) = interleaved_samples.as_chunks::<2>();
+        for (frame_index, frame) in frames.iter().enumerate() {
             let gain = f64::from(gain_of_frame(frame_index));
             let mut frame_power = 0.0;
             for (channel, &sample) in frame.iter().enumerate() {

@@ -25,9 +25,15 @@ const SHUTTLE_SPEEDS = [1, 2, 4];
 /** How long the preview volume takes to settle after a change (time constant). */
 const PREVIEW_GAIN_GLIDE_IN_SECONDS = 0.015;
 
-/** The gain the preview plays at: its volume, 0 to 1, or silence when muted. */
+/**
+ * The gain the preview plays at: its volume, 0 to 1, or silence when muted. A
+ * damaged stored volume plays at full volume (an audio gain refuses NaN).
+ */
 export function previewGainOf(volume: number, isMuted: boolean): number {
-  return isMuted ? 0 : Math.min(1, Math.max(0, volume));
+  if (isMuted) {
+    return 0;
+  }
+  return Number.isFinite(volume) ? Math.min(1, Math.max(0, volume)) : 1;
 }
 
 class Playback {

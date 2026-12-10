@@ -55,5 +55,5 @@ and from Claude, and must not change the sound in any other way than its level.
 - The exported file's loudness matches the target within about 0.5 LU when one
   clip plays at a time (`sound_basics_export.rs`); overlapping clips add up.
   A mix-level normaliser (a master gain) could come later on top of this measure.
-- Measuring decodes all the sound of the clips: about real time divided by 50 on
-  the owner's laptop, so the app shows progress and can stop.
+- Measuring decodes all the sound of the clips, so the app shows progress and can
+  stop.
