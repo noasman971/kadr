@@ -6,7 +6,7 @@
 //! versions of `add_transition` are opacity keyframes: they keep playing, and
 //! `remove_transitions` points at `set_keyframes` to remove them.
 
-use kadr_core::clip::{AnimatableProperty, Clip};
+use kadr_core::clip::{AnimatableProperty, Clip, ClipContent};
 use kadr_core::commands::{ClipEdge, RemoveTransitions, SetClipTransition, SetTransitionsAtCuts};
 use kadr_core::cuts::{Cut, TransitionSelection, edge_holding_transition, find_cuts};
 use kadr_core::ids::{ClipId, TrackId};
@@ -184,8 +184,8 @@ into) what is below it, black by default. The answer says where the clip before 
 video left past it: its last frame is then held during the transition, and which tracked \
 blurs now show frames they never analysed (to check and correct with blur_region). \
 Transitions change the picture only: animate the volume with set_keyframes to fade the sound. \
-For every cut at \
-once use add_transitions_at_cuts. Check with get_frame inside the transition. \
+Texts take animations instead (edit_text's entry_animation and exit_animation). For every cut \
+at once use add_transitions_at_cuts. Check with get_frame inside the transition. \
 Example: {\"clip_id\": 5, \"style\": \"slide\", \"direction\": \"left\", \"duration_in_seconds\": 0.5}";
 
 /// Parameters of `add_transition`.
@@ -210,6 +210,15 @@ fn add_transition(
     parameters: AddTransitionParameters,
 ) -> Result<ToolOutput, ToolError> {
     let clip_id = ClipId::from_raw(parameters.clip_id);
+    let (_, clip) = toolbox.require_project()?.require_clip(clip_id)?;
+    if matches!(clip.content, ClipContent::Text(_)) {
+        return Err(ToolError::new(format!(
+            "clip {clip_id} is a text: texts take animations instead of transitions. Call \
+             edit_text with entry_animation (how it appears) or exit_animation (how it \
+             disappears), for example {{\"clip_id\": {clip_id}, \"entry_animation\": \
+             {{\"style\": \"fade\"}}}}"
+        )));
+    }
     let transition = transition_from(
         parameters.style,
         parameters.direction,

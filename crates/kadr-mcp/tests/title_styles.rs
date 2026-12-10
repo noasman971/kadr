@@ -111,7 +111,8 @@ async fn a_title_takes_a_whole_style_and_says_how_bold_and_italic_are_drawn() {
                 json!({ "clip_id": clip_id,
                         "style": { "background": { "enabled": false },
                                    "shadow": { "offset_x_in_pixels": 3 },
-                                   "case": "as_typed" } }),
+                                   "case": "as_typed" },
+                        "entry_animation": { "style": "pop" } }),
             )
             .await,
     );
@@ -121,6 +122,8 @@ async fn a_title_takes_a_whole_style_and_says_how_bold_and_italic_are_drawn() {
     assert_eq!(style["shadow"]["softness_in_pixels"], 6.0);
     assert_eq!(style["case"], "as_typed");
     assert_eq!(style["glow"]["color"], "#00FFFFFF");
+    // A look and an animation change together, in one undo step.
+    assert_eq!(edited["entry_animation"]["style"], "pop");
     assert_eq!(pixels_near(&server, 1.0, [143, 16, 16]).await, 0);
 
     // A font the computer lacks is said, not silently replaced.

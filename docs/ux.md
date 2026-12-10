@@ -185,6 +185,7 @@ value typed) is one undo step.
 | **Colour** | Exposure, contrast, saturation, temperature; off until first touched. Then a **LUT**: *Choose a .cube file…* (DaVinci Resolve, Premiere…), its strength (0–100 %, field and slider), *Choose another LUT*, *Remove the LUT*. The LUT applies after the four settings. *Reset* removes both | Videos and pictures |
 | **Text** | Words, font, size, colour, alignment, duration | Titles |
 | **Style** | A ready-made or saved look, *Save this look…*; bold, italic, underline, case, letter and line spacing; outline, shadow, glow and box, each with its settings (see [Style a title](#style-a-title-phase-8l)) | Titles |
+| **Animation** | *Entry* and *Exit*, each: kind (none, fade, slide, pop, type on, word by word), direction for a slide (up, down, left, right), duration (0.04–60 s), *Remove*. The exit plays its kind backwards. Entry and exit longer than the title together are shortened in proportion when drawn, and the section says so | Titles |
 | **Stabilise** | *Stabilise* measures the camera's motion; then the smoothing, the enlargement, on / off, delete, *Analyse again* (see [Steadying a shaky clip](#steadying-a-shaky-clip-phase-8d)) | Videos |
 | **Blur** | Each tracked blur: style, strength, shape, margin, on / off, delete; *Add* starts the blur tool (see [Blurring a face](#blurring-a-face-phase-7)) | Videos |
 
@@ -194,8 +195,22 @@ sideways on the field. Each section has a *Reset*.
 Position, scale, rotation, opacity and volume can be **animated with keyframes**
 (phase 8e, see [Animate a clip](#animate-a-clip-keyframes-phase-8e)).
 
-With nothing selected, the inspector shows the **project**: format (16:9, 9:16, 1:1
-or a custom size), frame rate, background colour, and the project's length.
+With nothing selected, the inspector shows the **project** (phase 8j):
+
+- **Shape**: *16:9 · Landscape*, *9:16 · Vertical*, *1:1 · Square*, *4:5 · Portrait*,
+  *4:3 · Classic*, *21:9 · Cinema* (2560 × 1080). A new shape keeps the length of the
+  canvas's shorter side (1920 × 1080 becomes 1080 × 1350 in 4:5); a side that would
+  pass 8192 pixels is 8192. A size of no listed shape shows *Custom size*.
+- **Width** and **Height**: any even size from 16 to 8192 pixels, each field changing
+  only its own side (an odd number is rounded to the even one below).
+- **Frame rate**: 23.976, 24, 25, 29.97, 30, 50, 59.94 or 60 fps; a rate taken from a
+  video that is none of these shows as *"… fps (current)"* until another is chosen.
+- **Background**: the colour shown where no clip covers the picture.
+- The project's length, media and clip counts.
+
+Each change is one undo step. Choosing a shape, a size or a frame rate ends the
+*automatic* format (the project no longer takes the first video's format). Titles
+keep their place on the picture; videos are fitted to the new canvas.
 
 ### Animate a clip (keyframes, phase 8e)
 
@@ -240,6 +255,11 @@ phase 8i) show and change the same way.
 the inspector's text field focused. The *Text* tab offers a few ready-made styles
 (title, subtitle at the bottom, big centred word).
 
+The inspector's **Animation** section (phase 8j) sets how the title appears and
+disappears: choosing a kind starts a 0.8-second animation (a slide goes up), whose
+direction and duration can then be changed; *Remove* (or the kind *None*) takes it
+away. Titles take animations, never transitions (decision 0050).
+
 ### Style a title (phase 8l)
 
 What the person wants: a title that reads on any video and looks like the ones of
@@ -265,11 +285,20 @@ show it. Subtitle tracks share italic, case, letter spacing, shadow and glow (th
 
 **Export** (Ctrl+E) opens a dialog:
 
-- **Presets** on the left: *Project format* (suggested), *YouTube 1080p*, *YouTube 4K*,
-  *TikTok · Reels · Shorts* (1080 × 1920), *Square*. A preset whose shape differs from
-  the project (vertical for a horizontal project) shows: *"This preset is vertical;
-  your project is horizontal. Kadr will switch the project to vertical and refit the
-  clips. You can undo it with Ctrl+Z."*
+- **Presets** on the left, in two groups (phase 8j):
+  - *In the project's shape*: *Project format* (suggested), then *480p*, *720p · HD*,
+    *1080p · Full HD*, *1440p · 2K* and *4K*: the shorter side at that many pixels,
+    the other in proportion, rounded to an even number (854 × 480 for a 16:9 project,
+    720 × 1280 at 720p for a vertical one). The project's own size is not listed
+    twice, and a size whose longer side would pass 8192 pixels is not offered.
+  - *Another shape*: the fixed presets *YouTube 1080p*, *YouTube 4K*,
+    *TikTok · Reels · Shorts* (1080 × 1920) and *Square*, each only when its shape
+    is not the project's. Choosing one shows: *"This preset is vertical; your project
+    is horizontal. Kadr will switch the project to vertical and refit the clips. You
+    can undo it with Ctrl+Z."*
+
+  A size counts as the project's shape when it matches it to the pixel (decision
+  0080): 854 × 480 is 16:9, although 480 × 16 / 9 is 853.3.
 - **File name** (the project name) and **folder** (the Videos folder, or the last one
   used), with *Choose…*. An existing file is never replaced without a confirmation.
 - **Quality**: *High* (suggested) or *Fast (larger file)*. *Advanced*: hardware

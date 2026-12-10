@@ -349,6 +349,33 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   CMake.
 - Decision record 0057.
 
+### Added (phase 8j: title animations, project format and export sizes in the app; Claude's track switches)
+
+- Desktop app:
+  - a title's **Animation** section: entry and exit, each a kind (fade, slide,
+    pop, type on, word by word), a direction for slides and a duration, one undo
+    step per change (`setTextAnimation`, `removeTextAnimation`);
+  - the **project inspector** changes the format: shape (16:9, 9:16, 1:1, 4:5, 4:3,
+    21:9) keeping the shorter side, or a custom even width and height (each field
+    changes its own side only); frame rate (23.976, 24, 25, 29.97, 30, 50, 59.94 or
+    60 fps); background colour. Each change is one undo step
+    (`setCanvasSize` with optional sides, `setProjectSettings`);
+  - the **export dialog** lists 480p, 720p, 1080p, 1440p (2K) and 4K in the
+    project's shape, then the fixed presets of another shape only.
+- `kadr-engine`: `ExportResolution` (480p to 4K) sizes an export in the project's
+  shape, its longer side rounded to an even number; `has_shape_of` accepts a size
+  that matches the project's shape to the pixel, and `project_at_export_size` uses
+  it (decision record 0080).
+- `kadr-core`: `FrameRate::FPS_23_976` and `FrameRate::FPS_59_94`.
+- Claude's tools:
+  - `set_track` mutes or unmutes, hides or shows a track, in one undo step;
+  - `add_text` and `edit_text` take `entry_animation` and `exit_animation`
+    (`style`, `direction`, `duration_in_seconds`; `"none"` removes one), and
+    `get_clip` and `get_timeline` show them; `add_transition` on a text points to
+    them;
+  - `export` takes the presets `480p`, `720p`, `1080p`, `1440p` and `4k`.
+- No file format change.
+
 ### Added (phase 8l: title styling)
 
 - Titles get the styling of modern editors (decision record 0090):

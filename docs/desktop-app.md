@@ -319,6 +319,26 @@ Titles (`editing/titles.rs`) are text clips added at the playhead, 3 s long, on 
 first *Titles* track free at that time (a new one on top otherwise), in one of three
 styles sized from the canvas height. The inspector then focuses their words.
 
+A title's **Animation** section (phase 8j, `TextAnimationInspector.svelte`) sets its
+entry and exit: kind, slide direction, duration (`setTextAnimation`, with only what
+changes, and `removeTextAnimation`; back end `editing/text_animations.rs`). The view
+gives each text clip `textAnimations` (`entry`, `exit`). Like the other sections, it
+keeps the clip's id and the project's opening from its creation.
+
+The **project inspector** (phase 8j, `ProjectFormatInspector.svelte`, created again
+for each opening) changes the format:
+
+- *Shape* (16:9, 9:16, 1:1, 4:5, 4:3, 21:9) computes a size keeping the canvas's
+  shorter side (`components/editor/projectShapes.ts`) and sends `setCanvasSize`
+  with both sides; *Width* and *Height* send `setCanvasSize` with **one side only**,
+  the back end keeping the other as the project has it then.
+- *Frame rate* sends `setProjectSettings { changes: { frameRate: "29.97" } }`: one of
+  eight named rates (`editing/project_settings.rs`, `FrameRateChoice`), so the
+  request cannot carry a rate the engine refuses. *Background* sends
+  `setProjectSettings { changes: { backgroundColor } }`.
+- Each is one undo step, and each ends the automatic format
+  (`adoptsFirstVideoFormat`).
+
 ![The inspector of a video clip](screenshots/desktop-inspector.jpg)
 
 ![Titles from the Text tab](screenshots/desktop-titles.jpg)
@@ -494,6 +514,10 @@ end:
   tools. A preset of the project's shape exports a scaled copy of the project; one of
   another shape first changes the project's format as an undoable step
   (`setCanvasSize`), which also refits titles (`refit_clips_to_canvas`).
+  Since phase 8j the dialog lists the project's format and the resolutions in its
+  shape (`resolution480p` … `resolution2160p`, `ExportResolution` in the engine),
+  then the fixed presets of another shape (`export/exportSizes.ts` mirrors the
+  engine's sizes and its to-the-pixel shape rule, decision 0080).
 - **Running.** `start_export` takes a snapshot of the project, so editing during the
   export changes nothing in the file, and runs the engine's `export_project` on its
   own thread. Progress (a few times a second) and the result come back through a

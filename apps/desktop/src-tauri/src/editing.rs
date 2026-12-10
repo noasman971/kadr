@@ -25,9 +25,11 @@ mod arrangement;
 mod blur_settings;
 mod clip_settings;
 mod keyframes;
+mod project_settings;
 mod silences;
 mod stabilization_settings;
 mod subtitles;
+mod text_animations;
 mod title_style_settings;
 mod titles;
 mod transitions;
@@ -40,11 +42,16 @@ pub use clip_settings::{
     ClipValue, ColorChanges, CropChanges, LutChanges, TextAlignmentChoice, TextChanges,
 };
 pub use keyframes::KeyframeCurve;
+pub use project_settings::{FrameRateChoice, ProjectSettingsChanges};
 pub use silences::TickRange;
 pub use stabilization_settings::StabilizationChanges;
 pub use subtitles::{
     BackdropChoice, CueChanges, NEW_CUE_DURATION, PlacementChoice, SUBTITLES_TRACK_NAME,
     SubtitleStyleChanges, add_transcribed_subtitles, import_subtitles,
+};
+pub use text_animations::{
+    NEW_TEXT_ANIMATION_DURATION, TextAnimationChanges, TextAnimationKindChoice, TextAnimationView,
+    TextAnimationsView, TextSlideDirectionChoice,
 };
 pub use title_style_settings::{
     APPLY_TITLE_STYLE_UNDO_LABEL, BackgroundChange, BackgroundView, GlowChange, GlowView,
@@ -261,6 +268,24 @@ pub enum EditRequest {
         /// The settings to change.
         changes: TextChanges,
     },
+    /// Sets or changes how a title appears (`start`) or disappears (`end`): the
+    /// settings given change, the others keep the value they have in the project
+    /// when the request is applied (a fade of 0.8 s when there is none).
+    SetTextAnimation {
+        /// The title.
+        clip_id: ClipId,
+        /// Its start (entry) or its end (exit).
+        edge: EdgeChoice,
+        /// The settings that change.
+        changes: TextAnimationChanges,
+    },
+    /// Removes how a title appears or disappears: it then does so at once.
+    RemoveTextAnimation {
+        /// The title.
+        clip_id: ClipId,
+        /// Its start (entry) or its end (exit).
+        edge: EdgeChoice,
+    },
     /// Adds a title at `start_ticks` on a *Titles* track.
     AddTitle {
         /// Where it starts.
@@ -308,13 +333,20 @@ pub enum EditRequest {
         /// The parts to cut, on the timeline as the clip is now.
         cuts: Vec<TickRange>,
     },
-    /// Changes the canvas size (an export preset of another shape, for example).
-    /// The format is no longer automatic afterwards.
+    /// Changes the canvas size (the project inspector's format, an export preset
+    /// of another shape). The format is no longer automatic afterwards.
     SetCanvasSize {
-        /// New width in pixels (made even, within the engine's limits).
-        width: u32,
-        /// New height in pixels (made even, within the engine's limits).
-        height: u32,
+        /// New width in pixels (made even, within the engine's limits); the
+        /// project's width when the request is applied if `None`.
+        width: Option<u32>,
+        /// New height in pixels (made even, within the engine's limits); the
+        /// project's height when the request is applied if `None`.
+        height: Option<u32>,
+    },
+    /// Changes the frame rate or the background colour: only the settings named.
+    SetProjectSettings {
+        /// The settings that change.
+        changes: ProjectSettingsChanges,
     },
     /// Changes some of a tracked blur's settings (style, strength, mask colour,
     /// shape, margin): only the ones named.
@@ -652,6 +684,17 @@ pub fn apply_edit_request(
         EditRequest::SetCanvasSize { width, height } => {
             set_canvas_size(session, adopts_first_video_format, *width, *height)
         }
+        EditRequest::SetProjectSettings { changes } => {
+            project_settings::set_project_settings(session, adopts_first_video_format, changes)
+        }
+        EditRequest::SetTextAnimation {
+            clip_id,
+            edge,
+            changes,
+        } => text_animations::set_text_animation(session, *clip_id, *edge, *changes),
+        EditRequest::RemoveTextAnimation { clip_id, edge } => {
+            text_animations::remove_text_animation(session, *clip_id, *edge)
+        }
         EditRequest::SetBlurSettings {
             clip_id,
             effect_id,
@@ -852,17 +895,18 @@ fn first_track_of_kind_or_new(
 }
 
 /// Changes the canvas size as one undo step ("changeFormat"), refitting titles.
+/// A side not given keeps its value.
 fn set_canvas_size(
     session: &mut EditSession,
     adopts_first_video_format: &mut bool,
-    width: u32,
-    height: u32,
+    width: Option<u32>,
+    height: Option<u32>,
 ) -> Result<EditOutcome, EditError> {
     let mut settings = *session.project().settings();
     let old_size = settings.canvas_size;
     settings.canvas_size = PictureSize {
-        width_in_pixels: usable_canvas_side(width),
-        height_in_pixels: usable_canvas_side(height),
+        width_in_pixels: usable_canvas_side(width.unwrap_or(old_size.width_in_pixels)),
+        height_in_pixels: usable_canvas_side(height.unwrap_or(old_size.height_in_pixels)),
     };
     session.transaction("changeFormat", |transaction| {
         transaction.execute(ChangeProjectSettings::new(settings))?;
@@ -1538,8 +1582,8 @@ mod tests {
             &mut session,
             &mut adopts,
             &EditRequest::SetCanvasSize {
-                width: 1080,
-                height: 1921,
+                width: Some(1080),
+                height: Some(1921),
             },
         )
         .unwrap();
@@ -1554,6 +1598,29 @@ mod tests {
         assert_eq!(
             session.project().settings(),
             &ProjectSettings::landscape_1080p()
+        );
+    }
+
+    #[test]
+    fn a_custom_side_changes_alone_and_keeps_the_other_as_the_project_has_it() {
+        let (mut session, _) = arranged_session();
+        let mut adopts = false;
+        let width_only: EditRequest =
+            serde_json::from_str(r#"{ "type": "setCanvasSize", "width": 1001 }"#).unwrap();
+        apply_edit_request(&mut session, &mut adopts, &width_only).unwrap();
+        let canvas_size = session.project().settings().canvas_size;
+        // Made even; the height is the project's.
+        assert_eq!(
+            (canvas_size.width_in_pixels, canvas_size.height_in_pixels),
+            (1000, 1080)
+        );
+        let height_only: EditRequest =
+            serde_json::from_str(r#"{ "type": "setCanvasSize", "height": 700 }"#).unwrap();
+        apply_edit_request(&mut session, &mut adopts, &height_only).unwrap();
+        let canvas_size = session.project().settings().canvas_size;
+        assert_eq!(
+            (canvas_size.width_in_pixels, canvas_size.height_in_pixels),
+            (1000, 700)
         );
     }
 
@@ -2507,6 +2574,12 @@ mod tests {
             r#"{ "type": "setKeyframeCurve", "clipId": 2, "value": "positionX", "offsetTicks": 0, "curve": { "type": "easeOut" } }"#,
             r#"{ "type": "setKeyframeCurve", "clipId": 2, "value": "positionX", "offsetTicks": 0, "curve": { "type": "bezier", "x1": 0.2, "y1": 0, "x2": 0, "y2": 1 } }"#,
             r#"{ "type": "removeKeyframe", "clipId": 2, "values": ["opacity"], "offsetTicks": 0 }"#,
+            r#"{ "type": "setTextAnimation", "clipId": 2, "edge": "start", "changes": { "kind": "typeOn" } }"#,
+            r#"{ "type": "setTextAnimation", "clipId": 2, "edge": "end", "changes": { "kind": "slide", "direction": "up", "durationTicks": 10 } }"#,
+            r#"{ "type": "setTextAnimation", "clipId": 2, "edge": "end", "changes": { "kind": "wordByWord" } }"#,
+            r#"{ "type": "removeTextAnimation", "clipId": 2, "edge": "end" }"#,
+            r#"{ "type": "setProjectSettings", "changes": { "frameRate": "23.976" } }"#,
+            r##"{ "type": "setProjectSettings", "changes": { "backgroundColor": "#102030" } }"##,
         ];
         for json in requests {
             assert!(
@@ -2549,6 +2622,9 @@ mod tests {
             r#"{ "type": "setClipLut", "clipId": 2, "changes": { "filePath": "C:/x.cube" } }"#,
             r#"{ "type": "setSubtitleCue", "clipId": 2, "changes": { "words": "Hi" } }"#,
             r#"{ "type": "setSubtitleStyle", "trackId": 3, "changes": { "backdrop": "shadow" } }"#,
+            r#"{ "type": "setTextAnimation", "clipId": 2, "edge": "start", "changes": { "style": "fade" } }"#,
+            r#"{ "type": "setProjectSettings", "changes": { "frameRate": "120" } }"#,
+            r#"{ "type": "setProjectSettings", "changes": { "canvasWidth": 1280 } }"#,
         ] {
             assert!(
                 serde_json::from_str::<EditRequest>(json).is_err(),

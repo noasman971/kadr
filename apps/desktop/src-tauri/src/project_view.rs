@@ -33,7 +33,7 @@ use serde::Serialize;
 use crate::blur_overlay::ConfidenceView;
 use crate::editing::{
     BackdropChoice, BackgroundView, BlurSettings, GlowView, KeyframeCurve, LetterCaseChoice,
-    OutlineView, PlacementChoice, ShadowView, TransitionView,
+    OutlineView, PlacementChoice, ShadowView, TextAnimationsView, TransitionView,
 };
 
 /// Everything the interface shows about the open project.
@@ -539,6 +539,8 @@ pub struct ClipView {
     pub effect_count: usize,
     /// The transitions at the clip's edges.
     pub transitions: ClipTransitionsView,
+    /// How a title appears and disappears; `None` for other clips.
+    pub text_animations: Option<TextAnimationsView>,
 }
 
 /// The transitions at a clip's edges (decision records 0050 and 0058).
@@ -818,6 +820,10 @@ fn clip_view_of(project: &Project, track: &Track, clip: &Clip, cut_index: &CutIn
         stabilization: stabilization_of(project, clip),
         effect_count: clip.effects.len(),
         transitions: cut_index.transitions_of(project, clip),
+        text_animations: match &clip.content {
+            ClipContent::Text(text_content) => Some(TextAnimationsView::of(text_content)),
+            ClipContent::Media(_) | ClipContent::Subtitle(_) => None,
+        },
     }
 }
 

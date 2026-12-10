@@ -338,7 +338,30 @@ export interface ClipView {
   effectCount: number;
   /** The transitions at the clip's edges. */
   transitions: ClipTransitionsView;
+  /** How a title appears and disappears; `null` for other clips. */
+  textAnimations: TextAnimationsView | null;
 }
+
+export type TextAnimationKind = "fade" | "slide" | "pop" | "typeOn" | "wordByWord";
+/** Which way a sliding title moves. */
+export type TextSlideDirection = "up" | "down" | "left" | "right";
+
+/** How a title appears or disappears (`editing/text_animations.rs`). */
+export interface TextAnimationView {
+  kind: TextAnimationKind;
+  /** `null` except for a slide. */
+  direction: TextSlideDirection | null;
+  durationTicks: number;
+}
+
+/** A title's entry (over its first moments) and exit (over its last ones). */
+export interface TextAnimationsView {
+  entry: TextAnimationView | null;
+  exit: TextAnimationView | null;
+}
+
+/** The frame rates the project inspector offers. */
+export type FrameRateChoice = "23.976" | "24" | "25" | "29.97" | "30" | "50" | "59.94" | "60";
 
 export type TransitionKind = "fade" | "slide" | "zoom";
 /** `left`, `right`, `up`, `down` for a slide; `in`, `out` for a zoom. */
@@ -505,8 +528,13 @@ export type EditRequest =
   | { type: "setTrackMuted"; trackId: number; isMuted: boolean }
   | { type: "setTrackHidden"; trackId: number; isHidden: boolean }
   | { type: "removeTrack"; trackId: number }
-  /** An export preset of another shape changes the project first (one undo step). */
-  | { type: "setCanvasSize"; width: number; height: number }
+  /**
+   * The project inspector's format, or an export preset of another shape (one
+   * undo step, titles refitted). A side left out keeps the project's value.
+   */
+  | { type: "setCanvasSize"; width?: number; height?: number }
+  /** Only the settings that change; a frame rate ends the "Automatic" format. */
+  | { type: "setProjectSettings"; changes: { frameRate?: FrameRateChoice; backgroundColor?: string } }
   /**
    * Units: volume and scale are multipliers, opacity 0–1, positions pixels from
    * the centre, rotation degrees. An animated value (as the back end has it)
@@ -537,6 +565,9 @@ export type EditRequest =
   | { type: "removeClipLut"; clipId: number }
   | { type: "setClipText"; clipId: number; changes: TextChanges }
   | { type: "addTitle"; startTicks: number; text: string; style: TitleStyle }
+  /** How a title appears (`start`) or disappears (`end`): only what changes; a new one starts as a 0.8 s fade. */
+  | { type: "setTextAnimation"; clipId: number; edge: ClipEdgeName; changes: Partial<TextAnimationView> }
+  | { type: "removeTextAnimation"; clipId: number; edge: ClipEdgeName }
   | { type: "setBlurSettings"; clipId: number; effectId: number; changes: Partial<BlurSettings> }
   | { type: "setBlurEnabled"; clipId: number; effectId: number; isEnabled: boolean }
   | { type: "removeBlur"; clipId: number; effectId: number }
@@ -852,7 +883,19 @@ export type ErrorCode =
   | "internal";
 
 /** The size of an exported video (`export_job.rs`). */
-export type ExportSize = "project" | "youtube1080p" | "youtube4k" | "verticalReelsShorts" | "square1080";
+export type ExportSize =
+  | "project"
+  /** The project's shape, its shorter side at 480 to 2160 pixels (`kadr_engine::export_presets::ExportResolution`). */
+  | "resolution480p"
+  | "resolution720p"
+  | "resolution1080p"
+  | "resolution1440p"
+  | "resolution2160p"
+  /** Fixed sizes: one of another shape switches the project's format first. */
+  | "youtube1080p"
+  | "youtube4k"
+  | "verticalReelsShorts"
+  | "square1080";
 
 /** What the export dialog asks the back end for. */
 export interface ExportSettings {
