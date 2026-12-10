@@ -15,8 +15,8 @@ use kadr_core::clip::{AnimatableProperty, ClipContent, PlaybackSpeed};
 use kadr_core::color::Color;
 use kadr_core::commands::{
     AddClip, AddEffect, AddTrack, ClipEdge, CreatedObjectsExt, EditCommand, ImportMedia, MoveClip,
-    RemoveClip, ReplaceEffect, SetClipPropertyValue, SetClipSpeed, SetClipTransition, SetKeyframe,
-    SetClipText, SetTextAnimation, SplitClip, TrackPosition, TrimClip,
+    RemoveClip, ReplaceEffect, SetClipPropertyValue, SetClipSpeed, SetClipText, SetClipTransition,
+    SetKeyframe, SetTextAnimation, SplitClip, TrackPosition, TrimClip,
 };
 use kadr_core::commands::{AddSubtitleCues, SetSubtitleStyle};
 use kadr_core::effect::{

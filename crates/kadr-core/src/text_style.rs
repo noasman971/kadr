@@ -40,11 +40,18 @@ impl LetterCase {
     /// assert_eq!(LetterCase::TitleCase.applied_to("JEAN-LUC's café"), "Jean-Luc's Café");
     /// ```
     pub fn applied_to(self, text: &str) -> String {
+        self.applied_after(text, None)
+    }
+
+    /// Like [`LetterCase::applied_to`], for a piece of text shown right after
+    /// `previous_character` (a subtitle's italic word, say), so that a word
+    /// split across pieces is cased as one word.
+    pub fn applied_after(self, text: &str, previous_character: Option<char>) -> String {
         match self {
             LetterCase::AsTyped => text.to_string(),
             LetterCase::Uppercase => text.to_uppercase(),
             LetterCase::Lowercase => text.to_lowercase(),
-            LetterCase::TitleCase => title_case_of(text),
+            LetterCase::TitleCase => title_case_of(text, previous_character),
         }
     }
 
@@ -61,9 +68,9 @@ impl LetterCase {
 
 /// A letter starts a word unless it follows a letter, a digit or an
 /// apostrophe ("don't" keeps its small t, "Jean-Luc" gets two capitals).
-fn title_case_of(text: &str) -> String {
+fn title_case_of(text: &str, previous_character: Option<char>) -> String {
     let mut shown = String::with_capacity(text.len());
-    let mut previous: Option<char> = None;
+    let mut previous = previous_character;
     for character in text.chars() {
         let starts_word = previous
             .is_none_or(|before| !(before.is_alphanumeric() || before == '\'' || before == '’'));
@@ -267,7 +274,9 @@ impl TextStyle {
             outline: self.outline.map(|outline| outline.scaled_by(factor)),
             shadow: self.shadow.map(|shadow| shadow.scaled_by(factor)),
             glow: self.glow.map(|glow| glow.scaled_by(factor)),
-            background: self.background.map(|background| background.scaled_by(factor)),
+            background: self
+                .background
+                .map(|background| background.scaled_by(factor)),
             ..self.clone()
         }
     }
@@ -391,6 +400,53 @@ fn changed_effect<Effect, Settings>(
     }
 }
 
+/// A shadow once `change` is applied to `current`: what titles and subtitle
+/// tracks share. A shadow turned on gets defaults suited to `font_size`.
+pub fn changed_shadow(
+    current: Option<TextShadow>,
+    change: Option<&EffectChange<ShadowChanges>>,
+    font_size_in_pixels: f32,
+) -> Option<TextShadow> {
+    changed_effect(
+        current,
+        change,
+        || TextShadow::default_for_font_size(font_size_in_pixels),
+        |shadow, changes: &ShadowChanges| {
+            shadow.color = changes.color.unwrap_or(shadow.color);
+            shadow.offset_x_in_pixels = changes
+                .offset_x_in_pixels
+                .unwrap_or(shadow.offset_x_in_pixels);
+            shadow.offset_y_in_pixels = changes
+                .offset_y_in_pixels
+                .unwrap_or(shadow.offset_y_in_pixels);
+            shadow.softness_in_pixels = changes
+                .softness_in_pixels
+                .unwrap_or(shadow.softness_in_pixels);
+        },
+    )
+}
+
+/// A glow once `change` is applied to `current`: what titles and subtitle
+/// tracks share. A glow turned on gets defaults suited to `font_size`, in
+/// `letters_color`.
+pub fn changed_glow(
+    current: Option<TextGlow>,
+    change: Option<&EffectChange<GlowChanges>>,
+    font_size_in_pixels: f32,
+    letters_color: Color,
+) -> Option<TextGlow> {
+    changed_effect(
+        current,
+        change,
+        || TextGlow::default_for_font_size(font_size_in_pixels, letters_color),
+        |glow, changes: &GlowChanges| {
+            glow.color = changes.color.unwrap_or(glow.color);
+            glow.radius_in_pixels = changes.radius_in_pixels.unwrap_or(glow.radius_in_pixels);
+            glow.strength = changes.strength.unwrap_or(glow.strength);
+        },
+    )
+}
+
 impl TextStyleChanges {
     /// Whether nothing changes.
     pub fn is_empty(&self) -> bool {
@@ -431,33 +487,8 @@ impl TextStyleChanges {
                         changes.width_in_pixels.unwrap_or(outline.width_in_pixels);
                 },
             ),
-            shadow: changed_effect(
-                style.shadow,
-                self.shadow.as_ref(),
-                || TextShadow::default_for_font_size(font_size),
-                |shadow, changes: &ShadowChanges| {
-                    shadow.color = changes.color.unwrap_or(shadow.color);
-                    shadow.offset_x_in_pixels = changes
-                        .offset_x_in_pixels
-                        .unwrap_or(shadow.offset_x_in_pixels);
-                    shadow.offset_y_in_pixels = changes
-                        .offset_y_in_pixels
-                        .unwrap_or(shadow.offset_y_in_pixels);
-                    shadow.softness_in_pixels = changes
-                        .softness_in_pixels
-                        .unwrap_or(shadow.softness_in_pixels);
-                },
-            ),
-            glow: changed_effect(
-                style.glow,
-                self.glow.as_ref(),
-                || TextGlow::default_for_font_size(font_size, color),
-                |glow, changes: &GlowChanges| {
-                    glow.color = changes.color.unwrap_or(glow.color);
-                    glow.radius_in_pixels = changes.radius_in_pixels.unwrap_or(glow.radius_in_pixels);
-                    glow.strength = changes.strength.unwrap_or(glow.strength);
-                },
-            ),
+            shadow: changed_shadow(style.shadow, self.shadow.as_ref(), font_size),
+            glow: changed_glow(style.glow, self.glow.as_ref(), font_size, color),
             background: changed_effect(
                 style.background,
                 self.background.as_ref(),
@@ -563,7 +594,10 @@ pub fn built_in_title_style_presets() -> Vec<TitleStylePreset> {
             "soft_shadow",
             TextStyle {
                 shadow: Some(TextShadow {
-                    color: Color { alpha: 140, ..Color::BLACK },
+                    color: Color {
+                        alpha: 140,
+                        ..Color::BLACK
+                    },
                     offset_x_in_pixels: 0.0,
                     offset_y_in_pixels: 4.0,
                     softness_in_pixels: 12.0,
@@ -586,7 +620,10 @@ pub fn built_in_title_style_presets() -> Vec<TitleStylePreset> {
             "caption_box",
             TextStyle {
                 background: Some(TextBackground {
-                    color: Color { alpha: 179, ..Color::BLACK },
+                    color: Color {
+                        alpha: 179,
+                        ..Color::BLACK
+                    },
                     padding_in_pixels: 22.0,
                     corner_radius_in_pixels: 14.0,
                 }),
@@ -625,7 +662,10 @@ pub fn built_in_title_style_presets() -> Vec<TitleStylePreset> {
                 letter_case: LetterCase::Uppercase,
                 letter_spacing_in_pixels: 24.0,
                 shadow: Some(TextShadow {
-                    color: Color { alpha: 153, ..Color::BLACK },
+                    color: Color {
+                        alpha: 153,
+                        ..Color::BLACK
+                    },
                     offset_x_in_pixels: 0.0,
                     offset_y_in_pixels: 2.0,
                     softness_in_pixels: 14.0,
@@ -679,6 +719,10 @@ mod tests {
             "Jean-Luc (Paris)\nNew Line"
         );
         assert_eq!(LetterCase::Uppercase.applied_to("straße"), "STRASSE");
+        assert_eq!(
+            LetterCase::TitleCase.applied_after("LLO world", Some('e')),
+            "llo World"
+        );
     }
 
     #[test]
@@ -718,7 +762,10 @@ mod tests {
         assert_eq!(outline.color, Color::from_rgb(255, 0, 0));
         assert_eq!(outline.width_in_pixels, 12.0);
         let glow = changed.glow.unwrap();
-        assert_eq!(glow.color, style.color, "a new glow takes the letters' colour");
+        assert_eq!(
+            glow.color, style.color,
+            "a new glow takes the letters' colour"
+        );
         assert_eq!(glow.radius_in_pixels, 50.0);
 
         let removed = TextStyleChanges {

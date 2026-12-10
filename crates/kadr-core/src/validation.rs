@@ -22,8 +22,8 @@ use crate::text_animation::TextAnimation;
 use crate::text_style::{
     MAXIMUM_BACKGROUND_LENGTH_IN_PIXELS, MAXIMUM_BLUR_IN_PIXELS, MAXIMUM_LETTER_SPACING_IN_PIXELS,
     MAXIMUM_LINE_SPACING, MAXIMUM_OUTLINE_WIDTH_IN_PIXELS, MAXIMUM_SHADOW_OFFSET_IN_PIXELS,
-    MINIMUM_GLOW_RADIUS_IN_PIXELS, MINIMUM_LINE_SPACING, MINIMUM_OUTLINE_WIDTH_IN_PIXELS,
-    TextGlow, TextShadow,
+    MINIMUM_GLOW_RADIUS_IN_PIXELS, MINIMUM_LINE_SPACING, MINIMUM_OUTLINE_WIDTH_IN_PIXELS, TextGlow,
+    TextShadow,
 };
 use crate::time::{TimeSpan, Timestamp};
 use crate::timeline::{Track, TrackKind};
@@ -520,23 +520,29 @@ fn validate_text(
     if text.text.trim().is_empty() {
         return invalid("the text is empty".to_string());
     }
-    if text.style.font_family.trim().is_empty() {
-        return invalid("the font name is empty".to_string());
-    }
-    let font_size = text.style.font_size_in_pixels;
-    if !font_size.is_finite() || !(1.0..=MAXIMUM_FONT_SIZE_IN_PIXELS).contains(&font_size) {
-        return invalid(format!(
-            "the font size must be between 1 and {MAXIMUM_FONT_SIZE_IN_PIXELS} pixels, but is {font_size}"
-        ));
-    }
-    if let Some(reason) = find_text_style_problem(&text.style) {
+    if let Some(reason) = find_title_style_problem(&text.style) {
         return invalid(reason);
     }
     validate_text_animations(clip_id, text)
 }
 
+/// Why a title style breaks a rule, or `None` when it is valid: what a text
+/// clip's style is checked against, and saved style presets too.
+pub fn find_title_style_problem(style: &TextStyle) -> Option<String> {
+    if style.font_family.trim().is_empty() {
+        return Some("the font name is empty".to_string());
+    }
+    let font_size = style.font_size_in_pixels;
+    if !font_size.is_finite() || !(1.0..=MAXIMUM_FONT_SIZE_IN_PIXELS).contains(&font_size) {
+        return Some(format!(
+            "the font size must be between 1 and {MAXIMUM_FONT_SIZE_IN_PIXELS} pixels, but is {font_size}"
+        ));
+    }
+    find_text_effect_problem(style)
+}
+
 /// The settings of a title's style beyond its font, size and colour.
-fn find_text_style_problem(style: &TextStyle) -> Option<String> {
+fn find_text_effect_problem(style: &TextStyle) -> Option<String> {
     let mut checks = vec![(
         "line spacing",
         style.line_spacing,

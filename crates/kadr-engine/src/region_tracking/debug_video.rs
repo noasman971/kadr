@@ -158,6 +158,7 @@ fn draw_tracked_frame(
             font_size_in_pixels: (picture_height * LABEL_FONT_SIZE_FRACTION).max(12.0),
             color: Color::WHITE,
             alignment: TextAlignment::Left,
+            ..TextStyle::default()
         },
     );
     // Above the box, or inside it when the box touches the top of the picture.
