@@ -28,9 +28,9 @@ It is the source of truth for scope, phases and rules.
   small PRs whose description starts with "Status for resuming". **Phase 9 (Android)
   resumed at the owner's request on 2026-12-04**: 9a (the engine without FFmpeg,
   and since the phase 8 merge without speech recognition, decision 0043) and 9b
-  (the MediaCodec backend) are merged into `main` (#12); 9c (the Tauri Android
-  trial, `apps/mobile`, decision 0044 proposed) is on its own branch
-  `feature/phase-9c-tauri-android-trial`, for its own pull request into `main`.
+  (the MediaCodec backend) are merged into `main` (#12), then 9c (the Tauri
+  Android trial, `apps/mobile`, decision 0044 proposed, #39) and 9d (the engine's
+  tests on the emulator, decision 0045).
   Phase 10 (iOS) needs a Mac.
 - **[docs/status.md](docs/status.md) says where each phase stands, how to resume on
   another computer, and the prompt to start each session with: read it first.**
@@ -572,6 +572,10 @@ Details: [docs/architecture.md](docs/architecture.md).
   test needing what only FFmpeg does (proxies) is
   `#[cfg(not(target_os = "android"))]`, or the device run fails. Engine examples
   use `create_platform_media_backend()`, or `required-features = ["ffmpeg"]`.
+  What differs between backends goes through the helper too: a report's encoder
+  is `libx264` on the computer, `c2.android.avc.encoder` on Android
+  (`is_software_h264_encoder`). To look at what a phone exported, run the script
+  with `-KeepExportsIn <folder>` (tests call `keep_export_for_inspection`).
 - MediaCodec: **never `flush` a decoder before its first output** (a picture or a
   format change): it forgets its SPS and PPS and gives flexible YUV with no layout
   ("colour format 0x7f420888"). The first frame a preview or blur asks for is rarely

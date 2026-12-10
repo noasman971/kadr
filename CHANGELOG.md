@@ -852,6 +852,41 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
 - Decision 0044 (proposed): the mobile interface, from the emulator's data; the
   owner decides after the same measurement on a phone.
 
+### Added (phase 9d: the engine's tests on Android)
+
+- `kadr-engine`'s tests run on Android with the MediaCodec backend (decision record
+  0045), and pass on the Android 16 emulator: exports with cuts, a speed change
+  and music in sync, text, subtitles, transitions, colour effects and LUTs; the
+  tracked blur's analysis, correction, debug video and blurred export;
+  stabilisation; silence removal; the preview, thumbnails and waveforms; a phone
+  video's rotation. The tests write their videos on the device with its own
+  encoders. Proxies (made by FFmpeg only) and automatic subtitles (no speech
+  recognition on Android yet) stay desktop tests.
+- `scripts/run-android-tests.ps1` runs `kadr-engine`'s tests too (one of its
+  default crates); CI's Android job lints and links them. `-KeepExportsIn <folder>`
+  brings back the files some tests export on the device (`KADR_KEEP_TEST_EXPORTS`),
+  to check them on the computer with FFmpeg.
+- Engine tests: a tracked region blurred in the export (tracking, then the blur
+  on the exported pictures), and a phone video exported upright.
+- MediaCodec backend: `describe_video_stream` (codec, upright size, orientation,
+  frame rate, bit depth and colour detail from the track's profile, bit rate;
+  still pictures with their transparency). Opening an old project on Android
+  turns its sideways phone videos upright, as on the desktop.
+- The `track_video` and `stabilize_video` examples use the platform's media
+  backend, so they can measure on a phone too.
+- Decision record 0045 (the engine's tests run with the platform's backend).
+
+### Fixed (phase 9d: the engine's tests on Android)
+
+- MediaCodec decoding: a video whose first frame asked for was not its first one
+  (the preview at the playhead, a blur from its selection, a thumbnail, an export
+  starting inside a clip) failed with "colour format 0x7f420888". The decoder was
+  emptied before its first output, which makes MediaCodec forget its set-up.
+- MediaCodec export: files lasted up to one AAC frame longer than their pictures
+  (2.005 s for 2 s at 48 kHz), so clips made of them held their last picture at
+  every cut. The sound's padded last frame is now left out when it would end after
+  the pictures (at most 21 ms of sound at the very end).
+
 ## [0.7.0] — Phase 6: desktop app
 
 ### Added (phase 6a: desktop app design)

@@ -159,11 +159,19 @@ the device, so the test fails rather than skipping if the video does not reach i
    ./scripts/run-android-tests.ps1 -Abi arm64-v8a                 # a phone
    ./scripts/run-android-tests.ps1 -Packages kadr-media -TestArguments "beep --nocapture"
    ./scripts/run-android-tests.ps1 -Packages kadr-media -Release -TestArguments "decoding_speed --ignored --nocapture"
+   ./scripts/run-android-tests.ps1 -Packages kadr-engine -KeepExportsIn exports-from-the-phone
    ```
 
    `-Serial` is needed when several devices are connected. `-TestArguments` is one
    string, split on spaces on the device (`powershell -File` cannot pass an array).
-   The last line measures 1080p encoding and decoding speed.
+   The fourth line measures 1080p encoding and decoding speed. The last one brings
+   back the files some engine tests export on the device (a cut edit with music
+   and a speed change, a tracked blur, the tracking debug video, a phone video
+   turned upright), to check them on the computer with FFmpeg, a decoder
+   independent of the phone's: `ffprobe -count_frames -show_streams`, and a frame
+   with `ffmpeg -i tracked_blur.mp4 -vf "select='eq(n\,37)'" -frames:v 1 frame.png`.
+   The tests keep them when `KADR_KEEP_TEST_EXPORTS` names a folder, on the
+   computer too.
 3. **Stop the emulator** you started, and only that one:
    `adb -s emulator-5560 emu kill`.
 
@@ -172,6 +180,28 @@ GPU comparisons skipped as said above; the 1080p measurement gave 106 frames per
 software) and 153 decoding and converting to Kadr's YUV pictures. A phone's hardware
 codecs will differ: measure there before relying on these numbers. Nothing has been
 run on API 28 to 30 yet (see "What is left").
+
+The engine's tests passed there on 2026-12-10, 144 tests in 12 programs (about
+four minutes, stabilisation the longest): exports with cuts, a speed change and
+music, text, subtitles, transitions, colour effects and LUTs; the tracked blur's
+analysis, correction, debug video and blurred export; stabilisation; silence
+removal; the preview, thumbnails and waveforms; a phone video's rotation. Their
+exports, checked on the computer with FFmpeg 9.1:
+
+- the cut edit: 150 pictures, exactly 5.000 s, the sound starting at 0 (the AAC
+  priming in an edit list) and ending 8 ms before the pictures (its partial last
+  frame left out); the beeps at 1.000 and 4.000 s exactly, and 9 to 15 ms late in
+  the 1.5 × stretch, where the desktop's `atempo` also shifts up to 15 ms;
+- the phone video: stored 192 × 320 with no rotation tag, the face in the
+  top-right corner as the phone held it;
+- the tracked blur: an elliptical blur over the moving object at frames 5, 37
+  and 70, the background sharp;
+- every file decodes without an error.
+
+Running them found two MediaCodec bugs that `kadr-media`'s round trip missed
+(decision 0042, "Lessons"): a decoder flushed before its first output lost its
+set-up, so every read not starting at the video's first frame failed, and
+exports outlasted their pictures by up to one AAC frame.
 
 `cargo-ndk` reads cargo's messages itself and prints no test program paths; the
 script asks cargo again in `cargo ndk-env`'s environment. The snapshot test of
@@ -663,7 +693,11 @@ and the measurements to make on a phone (model size, threads, memory).
   that path is tested on API 36 with the writer told to refuse negative times, but
   Android 9 and 10 themselves have not run it. Run the tests on an API 28 and an
   API 30 emulator or phone, and on a real phone (hardware codecs, vendor colour
-  formats).
+  formats), the engine's included, with `-KeepExportsIn` to check the exports.
+- **Proxies on Android**: only the FFmpeg backend makes them (decision 0055), so
+  the MediaCodec backend previews from the originals and `proxies.rs` is a
+  desktop test. A phone previewing 4K may need them: MediaCodec can write the
+  small all-keyframe video they are.
 - **The GPU renderer on OpenGL ES 3.0** (phones without a usable Vulkan driver): it
   refuses such adapters, so they get the CPU renderer. Asking them for WebGL 2's
   limits (no compute shaders) opened the emulator's OpenGL ES, but every GPU
