@@ -331,7 +331,7 @@ fn draw_one_to_one(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::layers::{LayerPlacement, SourceCorrection};
+    use crate::layers::{LayerPlacement, PictureFlip, SourceCorrection};
     use crate::picture_effects::PictureEffects;
     use kadr_core::clip::CropInsets;
     use kadr_core::color::Color;
@@ -468,6 +468,41 @@ mod tests {
         );
         assert_eq!(result.get_pixel(2, 10).0, [0, 0, 255, 255]);
         assert_eq!(result.get_pixel(17, 10).0, [255, 0, 0, 255]);
+    }
+
+    #[test]
+    fn a_horizontal_flip_mirrors_the_picture_and_its_crop() {
+        let picture = red_left_blue_right(20, 20);
+        let mirrored = LayerPlacement {
+            flip: PictureFlip {
+                horizontally: true,
+                vertically: false,
+            },
+            ..LayerPlacement::FITTED
+        };
+        let result =
+            composite_layers_to_rgba(&canvas(20, 20, Color::BLACK), &[layer(&picture, mirrored)]);
+        assert_eq!(result.get_pixel(2, 10).0, [0, 0, 255, 255]);
+        assert_eq!(result.get_pixel(17, 10).0, [255, 0, 0, 255]);
+        // Cropping the source's left quarter removes red from the right: the
+        // crop follows the picture.
+        let cropped_and_mirrored = LayerPlacement {
+            crop: CropInsets {
+                left_fraction: 0.25,
+                ..CropInsets::default()
+            },
+            ..mirrored
+        };
+        let result = composite_layers_to_rgba(
+            &canvas(15, 20, Color::BLACK),
+            &[layer(&picture, cropped_and_mirrored)],
+        );
+        assert_eq!(result.get_pixel(2, 10).0, [0, 0, 255, 255]);
+        assert_eq!(result.get_pixel(12, 10).0, [255, 0, 0, 255]);
+        let red_columns = (0..15)
+            .filter(|column| result.get_pixel(*column, 10).0 == [255, 0, 0, 255])
+            .count();
+        assert_eq!(red_columns, 5);
     }
 
     #[test]

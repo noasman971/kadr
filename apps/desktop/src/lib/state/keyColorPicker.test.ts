@@ -40,6 +40,8 @@ function videoClip(id: number): ClipView {
     scale: property,
     rotation: { value: 0, keyframes: [] },
     crop: { left: 0, top: 0, right: 0, bottom: 0 },
+    isFlippedHorizontally: false,
+    isFlippedVertically: false,
     text: null,
     cueText: null,
     colorAdjustment: null,

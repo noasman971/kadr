@@ -73,15 +73,15 @@ A `Clip` has:
 
 | Field | Meaning |
 |---|---|
-| `content` | `Media(MediaSegment)`: a range of a source file (`source_start`–`source_end`) played at a `PlaybackSpeed`; `Text(TextContent)`: words, duration and style; or `Subtitle(SubtitleCue)`: words (with `<i>`, `<b>` and line breaks) and duration, styled by the track |
+| `content` | `Media(MediaSegment)`: a range of a source file (`source_start`–`source_end`) played at a `PlaybackSpeed`; `Text(TextContent)`: words, duration and style; `Subtitle(SubtitleCue)`: words (with `<i>`, `<b>` and line breaks) and duration, styled by the track; or `FrozenFrame(FrozenFrame)`: one moment of a video (`source_time`) held for a `duration`, with no sound (a freeze frame, decision record 0097) |
 | `timeline_start` | Where the clip starts on the timeline |
 | `volume_multiplier`, `opacity` | Animatable values |
 | `sound_fades` | `fade_in` and `fade_out` lengths (zero: none, at most 60 s): the sound rises from silence and falls back to it at the clip's edges, multiplying the volume. Only on clips with sound; kept at the edges by trims and splits (decision 0085) |
-| `transform` | Position (from the canvas centre), scale (1 = fits the canvas), rotation, crop |
+| `transform` | Position (from the canvas centre), scale (1 = fits the canvas), rotation, crop, and since format 9 `is_flipped_horizontally` and `is_flipped_vertically` (mirroring the cropped picture around its centre, before scale and rotation; crop and blur regions stay in the source's pixels, decision record 0098) |
 | `effects` | Applied in a fixed order (see [Effects](#effects)) |
 | `entry_transition`, `exit_transition` | How a video or image enters and leaves the picture (fade, slide, zoom) |
-| `blend_mode` | How its picture combines with what is below: `normal` (default), `multiply`, `screen`, `overlay`, `add`, `darken`, `lighten`, `soft_light`, `difference` (format 9, decision record 0105). Videos, images and texts |
-| `background_fill` | `None`, or what fills the canvas around a video or image that does not cover it: `{"type": "blurred_copy", "blur_strength": 0–1}` or `{"type": "color", "color": …}` (format 9, decision record 0106) |
+| `blend_mode` | How its picture combines with what is below: `normal` (default), `multiply`, `screen`, `overlay`, `add`, `darken`, `lighten`, `soft_light`, `difference` (format 10, decision record 0105). Videos, images and texts |
+| `background_fill` | `None`, or what fills the canvas around a video or image that does not cover it: `{"type": "blurred_copy", "blur_strength": 0–1}` or `{"type": "color", "color": …}` (format 10, decision record 0106) |
 
 A text's `TextStyle` holds its font, size, colour and alignment, and since format 7
 (phase 8l, decision record 0090) `is_bold`, `is_italic`, `is_underlined`,
@@ -100,7 +100,10 @@ pop, type-on, word by word). Both are explained in
 [transitions-and-text-animations.md](transitions-and-text-animations.md).
 
 The duration of a media clip is computed, not stored: source range ÷ speed. Speeds are
-exact fractions too (1.5× is stored as 3/2).
+exact fractions too (1.5× is stored as 3/2). A freeze frame's duration is stored, like
+a text's; its source time never changes with the timeline time, so everything that
+decodes its picture reads that one moment. Code that needs a clip's file, whatever its
+content, asks `Clip::media_asset_id` (media clips and freeze frames).
 
 ## Animation
 
@@ -137,10 +140,10 @@ animation. Between two keyframes the value follows the first keyframe's
 
 | Effect | What it stores |
 |---|---|
-| `ColorAdjustment` | Exposure (stops), contrast, saturation, temperature, and since format 9 tint, hue (degrees, ±180), highlights and shadows (±1) |
-| `ChromaKey` | The key colour, similarity, softness and spill suppression, each 0 to 1 (format 9, decision record 0107). At most one per clip |
-| `Sharpen` | An amount from 0 to 1 (format 9). At most one per clip |
-| `Vignette` | An amount and a softness from 0 to 1 (format 9). At most one per clip |
+| `ColorAdjustment` | Exposure (stops), contrast, saturation, temperature, and since format 10 tint, hue (degrees, ±180), highlights and shadows (±1) |
+| `ChromaKey` | The key colour, similarity, softness and spill suppression, each 0 to 1 (format 10, decision record 0107). At most one per clip |
+| `Sharpen` | An amount from 0 to 1 (format 10). At most one per clip |
+| `Vignette` | An amount and a softness from 0 to 1 (format 10). At most one per clip |
 | `ColorLut` | The path of a `.cube` file and a strength from 0 to 1. Only the path is stored, never the table; the rules check only that it names a `.cube` file, never that it exists (a moved LUT must not make the project impossible to open). Reading it is the engine's job ([rendering.md](rendering.md#colour-luts), decision record 0052) |
 | `TrackedBlur` | Style (gaussian, pixelate, solid fill), shape (rectangle, ellipse), margin, edge softness, and `RegionSample`s: where the hidden region is, **indexed by source time** so the blur stays on the face after trims and splits, with the tracker's confidence (confident, uncertain, lost) and who placed it (user, tracker, manual correction) |
 | `Stabilization` | The smoothing (seconds of the source file, 0.1 to 10, 0.5 by default), the zoom that keeps the moving edges outside the frame (1 to 1.2, derived from the path by the engine), the picture size the path was measured in, and the camera's **raw measured path**: one `CameraPathSample` per analysed frame, **indexed by source time** (shift in pixels, clockwise rotation in degrees and scale since the path's first frame, and whether the motion from the previous frame was measured). The path is smoothed when the clip is drawn, so a new smoothing needs no new analysis and a split or trim never changes a frame's correction. It is kept as an `Arc<[CameraPathSample]>`: splits, undo records and smoothing changes share one path instead of copying it |
@@ -174,7 +177,8 @@ a small struct implementing `EditCommand`:
 | Project | `ChangeProjectSettings` |
 | Media | `ImportMedia`, `RemoveMedia` (refused while clips use it) |
 | Tracks | `AddTrack`, `RemoveTrack`, `SetTrackMuted`, `SetTrackHidden`, `SetTracksMuted` (many tracks, one step: "mute all") |
-| Clips | `AddClip`, `RemoveClip`, `MoveClip`, `TrimClip`, `SplitClip`, `RemoveClipParts` (cut ranges out and close the gaps on the clip's track and on the subtitle tracks: silence removal), `SetClipSpeed`, `SetClipPropertyValue`, `SetClipCrop`, `SetClipText`, `SetClipBlendMode`, `SetClipBackgroundFill` |
+| Clips | `AddClip`, `RemoveClip`, `MoveClip`, `TrimClip`, `SplitClip`, `RemoveClipParts` (cut ranges out and close the gaps on the clip's track and on the subtitle tracks: silence removal), `SetClipSpeed`, `SetClipPropertyValue`, `SetClipCrop`, `SetClipFlip`, `SetClipText`, `SetClipBlendMode`, `SetClipBackgroundFill` |
+| Clip operations (phase 8m) | `DuplicateClip` (everything copied with new identifiers, on the same track at the first free place from the original's end, decision record 0095), `ReplaceClipMedia` (same place and settings; `MediaReplacement::plan` says beforehand which analyses go and whether the clip gets shorter, decision record 0096), `FreezeFrame` (cut, insert a `FrozenFrame`, push the rest of the track and the subtitles, decision record 0097), `RemoveClipsAndCloseGaps` (ripple delete, decision record 0099) |
 | Subtitles | `AddSubtitleCues`, `SetSubtitleStyle`, `SetSubtitleCueText`, `SetSubtitleCueTiming`, `MergeSubtitleCues`, `RemoveTimeFromSubtitleTracks` (cues follow the timeline; `SplitClip` shares a cue's words) |
 | Keyframes | `SetKeyframe` (add, or replace the one at that moment), `MoveKeyframe` (keeps its value and curve; may pass others, never lands on one), `RemoveKeyframe` (`.keeping_the_value_when_last()` keeps the last keyframe's value instead of the value from before the animation) |
 | Effects | `AddEffect`, `RemoveEffect`, `ReplaceEffect`, `SetEffectEnabled` |
@@ -209,7 +213,8 @@ command and on every loaded file.
 - Identifiers: unique, and all smaller than the counter's next value.
 - Media descriptions consistent with their kind.
 - Clips: on a track of the right kind, showing an existing media file, inside the
-  file's duration, not empty, not overlapping.
+  file's duration, not empty, not overlapping. A freeze frame holds a moment inside a
+  video's duration, on a video track.
 - Texts: not empty, a font name, a size between 1 and 2000 pixels; letter spacing
   within ±1000 pixels, line spacing from 0.5 to 4; an outline 0.1–200 pixels wide, a
   shadow's offsets within ±1000 and softness 0–500, a glow's radius 0.5–500 and
@@ -246,7 +251,7 @@ A `.kadr` file is indented JSON:
 
 ```json
 {
-  "format_version": 9,
+  "format_version": 10,
   "project": {
     "settings": { "canvas_size": { "width_in_pixels": 1080, "height_in_pixels": 1920 }, … },
     "media_assets": [ … ],
@@ -274,11 +279,12 @@ is kept as a snapshot test in
   | 6 | The `stabilization` effect (phase 8d). Nothing to convert, for the same reason |
   | 7 | Title styling (phase 8l): every text style gets `is_bold`, `is_italic`, `is_underlined`, `letter_case`, `letter_spacing_in_pixels`, `line_spacing` and `outline`, `shadow`, `glow`, `background` (all off); every subtitle style gets `is_italic`, `letter_case`, `letter_spacing_in_pixels`, `shadow`, `glow` (off) |
   | 8 | `sound_fades` on every clip (phase 8k). Older clips get no fades |
-  | 9 | Picture (phase 8o): every clip gets `"blend_mode": "normal"` and `"background_fill": null`, every colour adjustment `tint_shift`, `hue_shift_in_degrees`, `highlights_shift`, `shadows_shift` (0); the `chroma_key`, `sharpen` and `vignette` effects |
+  | 9 | Clip operations (phase 8m): every clip transform gets `is_flipped_horizontally` and `is_flipped_vertically` (off); freeze frames (`"type": "frozen_frame"`) |
+  | 10 | Picture (phase 8o): every clip gets `"blend_mode": "normal"` and `"background_fill": null`, every colour adjustment `tint_shift`, `hue_shift_in_degrees`, `highlights_shift`, `shadows_shift` (0); the `chroma_key`, `sharpen` and `vignette` effects |
 
-  The snapshots of versions 1 to 8 are kept as
+  The snapshots of versions 1 to 9 are kept as
   `crates/kadr-core/tests/fixtures/vertical_interview_format_1.kadr` to
-  `…_format_8.kadr`; tests check they still open as the same project.
+  `…_format_9.kadr`; tests check they still open as the same project.
 - `kadr_core::srt` reads and writes `.srt` subtitle files (text to cues and back);
   reading them from disk is `kadr_engine::subtitle_files`.
 - A file from a **newer** Kadr is refused with a message asking to update, rather than

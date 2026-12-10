@@ -45,6 +45,11 @@ rewritten: if a decision changes, a new record supersedes the old one.
 | [0087](0087-extracted-sound-and-mute-all.md) | Extracting a video's sound: the same file on an audio track, the video silenced; "mute all" mutes the tracks with sound | Accepted |
 | [0090](0090-title-styling-drawn-on-the-text-picture.md) | Title styling: one style model shared with subtitle tracks, effects drawn on the text's picture by the CPU, real or made bold and italic | Accepted |
 | [0091](0091-title-style-presets-in-the-app-settings.md) | Title style presets: built into Kadr or saved in the app's settings (shared with `kadr-mcp`), copied into titles when applied | Accepted |
+| [0095](0095-duplicate-after-the-original-on-its-track.md) | Duplicating a clip copies everything, on its own track after itself (or at the first free place after it); nothing moves | Accepted |
+| [0096](0096-replacing-a-clip-media.md) | Replacing a clip's media keeps its place and settings, shortens it if the file is shorter, and removes blur and stabilisation analyses | Accepted |
+| [0097](0097-freeze-frames-as-their-own-clip-content.md) | Freeze frames are a clip content of their own (`FrozenFrame`), inserted at a cut, pushing the rest of the track and the subtitles | Accepted |
+| [0098](0098-mirroring-in-the-clip-transform.md) | Mirroring is two flags in the clip's transform, applied to the cropped picture; crop and blur regions stay on the source | Accepted |
+| [0099](0099-delete-and-close-the-gap.md) | Delete and close the gap: one command, each track closes up, subtitle tracks lose the same moments | Accepted |
 | [0100](0100-hevc-and-quality-levels.md) | HEVC beside H.264 (hardware first, then libx265 or Android's own), named quality levels and a custom bit rate, and which encoders work measured once per program | Accepted |
 | [0101](0101-animated-gifs-written-in-rust.md) | Animated GIFs written in Rust on every platform, Android included: one NeuQuant palette, ordered dithering, only changed rectangles written | Accepted |
 | [0102](0102-sound-alone-and-still-pictures.md) | The sound alone as M4A, WAV (in Rust) or MP3 (only with libmp3lame), and the picture at the playhead as PNG or JPEG, through one `export_file` | Accepted |

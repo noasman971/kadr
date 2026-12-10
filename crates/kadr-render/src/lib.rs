@@ -61,7 +61,7 @@ pub use color_lookup_table::{
 pub use cpu_compositor::{CpuRenderer, composite_layers_to_rgba};
 pub use gpu::GpuRenderer;
 pub use layers::{
-    CanvasDescription, CoveringWindow, LayerPlacement, LayerSizing, SourceCorrection,
+    CanvasDescription, CoveringWindow, LayerPlacement, LayerSizing, PictureFlip, SourceCorrection,
     SourceToCanvasMapping, VisualLayer,
 };
 pub use picture_effects::{PictureEffects, apply_chroma_key};

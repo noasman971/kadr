@@ -122,6 +122,41 @@ impl SourceCorrection {
     }
 }
 
+/// Whether a picture is mirrored around its own centre (a clip's flips,
+/// decision record 0098). The flip turns the layer's window (the cropped,
+/// corrected picture) over before it is scaled, rotated and moved, so what is
+/// drawn on the source picture (a blur, the crop) follows it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct PictureFlip {
+    /// Mirrored left to right.
+    pub horizontally: bool,
+    /// Mirrored top to bottom.
+    pub vertically: bool,
+}
+
+impl PictureFlip {
+    /// Not mirrored.
+    pub const NONE: Self = Self {
+        horizontally: false,
+        vertically: false,
+    };
+
+    /// Whether the picture is mirrored in either direction.
+    pub fn is_flipped(self) -> bool {
+        self.horizontally || self.vertically
+    }
+
+    /// −1 when mirrored left to right, 1 otherwise.
+    fn horizontal_sign(self) -> f32 {
+        if self.horizontally { -1.0 } else { 1.0 }
+    }
+
+    /// −1 when mirrored top to bottom, 1 otherwise.
+    fn vertical_sign(self) -> f32 {
+        if self.vertically { -1.0 } else { 1.0 }
+    }
+}
+
 /// An affine map in the order of SVG's `matrix(a, b, c, d, e, f)`:
 /// `x′ = a·x + c·y + e` and `y′ = b·x + d·y + f`.
 pub(crate) type AffineMatrix = [f32; 6];
@@ -164,6 +199,8 @@ pub struct LayerPlacement {
     pub rotation_in_degrees: f32,
     /// Edges removed from the source picture before fitting: the layer's window.
     pub crop: CropInsets,
+    /// Whether the window is mirrored, before it is scaled, rotated and moved.
+    pub flip: PictureFlip,
     /// 0 invisible to 1 opaque.
     pub opacity: f32,
     /// How the picture's colours combine with the canvas below it.
@@ -187,6 +224,7 @@ impl LayerPlacement {
             right_fraction: 0.0,
             bottom_fraction: 0.0,
         },
+        flip: PictureFlip::NONE,
         opacity: 1.0,
         blend_mode: BlendMode::Normal,
         source_correction: SourceCorrection::IDENTITY,
@@ -204,7 +242,7 @@ impl LayerPlacement {
         let value_of = |property| clip.animated_property(property).value_at(time_offset);
         let sizing = match clip.content {
             ClipContent::Text(_) | ClipContent::Subtitle(_) => LayerSizing::NativePixels,
-            ClipContent::Media(_) => LayerSizing::FitInsideCanvas,
+            ClipContent::Media(_) | ClipContent::FrozenFrame(_) => LayerSizing::FitInsideCanvas,
         };
         Self {
             offset_x_in_pixels: value_of(AnimatableProperty::PositionX),
@@ -213,6 +251,10 @@ impl LayerPlacement {
             scale_factor: value_of(AnimatableProperty::Scale),
             rotation_in_degrees: value_of(AnimatableProperty::Rotation),
             crop: clip.transform.crop,
+            flip: PictureFlip {
+                horizontally: clip.transform.is_flipped_horizontally,
+                vertically: clip.transform.is_flipped_vertically,
+            },
             opacity: value_of(AnimatableProperty::Opacity),
             blend_mode: clip.blend_mode,
             source_correction: SourceCorrection::IDENTITY,
@@ -241,11 +283,17 @@ impl LayerPlacement {
             self,
         )?;
         let scale = 1.0 / geometry.source_pixels_per_canvas_pixel;
+        // Window to canvas: mirror, scale, rotate clockwise, then move.
+        let (horizontal_sign, vertical_sign) =
+            (self.flip.horizontal_sign(), self.flip.vertical_sign());
         let (a, b) = (
-            scale * geometry.rotation_cosine,
-            scale * geometry.rotation_sine,
+            horizontal_sign * scale * geometry.rotation_cosine,
+            horizontal_sign * scale * geometry.rotation_sine,
         );
-        let (c, d) = (-b, a);
+        let (c, d) = (
+            -vertical_sign * scale * geometry.rotation_sine,
+            vertical_sign * scale * geometry.rotation_cosine,
+        );
         let e = geometry.canvas_center_x
             - (a * geometry.source_center_x + c * geometry.source_center_y);
         let f = geometry.canvas_center_y
@@ -262,8 +310,9 @@ impl LayerPlacement {
 }
 
 /// How a layer's source pixels map onto the canvas: the source correction moves
-/// the picture inside the layer's window (its crop), then the window is fitted,
-/// scaled, rotated clockwise around its centre, and moved.
+/// the picture inside the layer's window (its crop), then the window is
+/// mirrored (its flips), fitted, scaled, rotated clockwise around its centre,
+/// and moved.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SourceToCanvasMapping {
     /// The affine map in the order of SVG's `matrix(a, b, c, d, e, f)`:
@@ -340,9 +389,9 @@ pub struct CoveringWindow {
 pub(crate) const COVERED_EDGE_MARGIN_IN_PIXELS: f32 = 0.5;
 
 impl CoveringWindow {
-    /// The window's corners on `canvas_size`, in the order top-left,
-    /// top-right, bottom-right, bottom-left (going round), or `None` when the
-    /// covering layer shows nothing.
+    /// The window's corners on `canvas_size`, going round clockwise on screen
+    /// (y down) whatever the mirror, as `is_well_inside` reads them, or `None`
+    /// when the covering layer shows nothing.
     pub(crate) fn corners_around(&self, canvas_size: PictureSize) -> Option<[(f32, f32); 4]> {
         let geometry = LayerGeometry::new(
             canvas_size,
@@ -351,7 +400,12 @@ impl CoveringWindow {
             &self.placement,
         )?;
         let [top_left, top_right, bottom_left, bottom_right] = geometry.canvas_corners();
-        Some([top_left, top_right, bottom_right, bottom_left])
+        let mut outline = [top_left, top_right, bottom_right, bottom_left];
+        // A picture mirrored on one axis has its corners the other way round.
+        if geometry.horizontal_flip_sign * geometry.vertical_flip_sign < 0.0 {
+            outline.reverse();
+        }
+        Some(outline)
     }
 
     /// Whether the window covers every pixel of a canvas of `canvas_size`: a
@@ -410,6 +464,10 @@ pub(crate) struct LayerGeometry {
     pub(crate) displayed_height: f32,
     pub(crate) rotation_cosine: f32,
     pub(crate) rotation_sine: f32,
+    /// −1 when the window is mirrored left to right, 1 otherwise.
+    pub(crate) horizontal_flip_sign: f32,
+    /// −1 when the window is mirrored top to bottom, 1 otherwise.
+    pub(crate) vertical_flip_sign: f32,
     /// The map from window points to the source points they show: the inverse
     /// of the source correction (the identity without one).
     pub(crate) window_to_source: AffineMatrix,
@@ -474,6 +532,8 @@ impl LayerGeometry {
             displayed_height: visible_height * total_scale,
             rotation_cosine: rotation_in_radians.cos(),
             rotation_sine: rotation_in_radians.sin(),
+            horizontal_flip_sign: placement.flip.horizontal_sign(),
+            vertical_flip_sign: placement.flip.vertical_sign(),
             window_to_source: correction.window_to_source_matrix(picture_width, picture_height),
             picture_width,
             picture_height,
@@ -496,6 +556,7 @@ impl LayerGeometry {
             && placement.offset_x_in_pixels == 0.0
             && placement.offset_y_in_pixels == 0.0
             && placement.rotation_in_degrees == 0.0
+            && !placement.flip.is_flipped()
             && self.source_pixels_per_canvas_pixel == 1.0
             && placement.source_correction.is_identity()
     }
@@ -544,9 +605,12 @@ impl LayerGeometry {
     }
 
     /// Canvas positions of the corners of the visible part, in the order
-    /// top-left, top-right, bottom-left, bottom-right (of the unrotated picture).
+    /// top-left, top-right, bottom-left, bottom-right (of the unrotated,
+    /// unmirrored picture: a mirrored picture's top-left corner lands on the
+    /// right).
     pub(crate) fn canvas_corners(&self) -> [(f32, f32); 4] {
-        let (half_width, half_height) = (self.displayed_width / 2.0, self.displayed_height / 2.0);
+        let half_width = self.horizontal_flip_sign * self.displayed_width / 2.0;
+        let half_height = self.vertical_flip_sign * self.displayed_height / 2.0;
         [
             (-half_width, -half_height),
             (half_width, -half_height),
@@ -629,10 +693,14 @@ impl LayerGeometry {
     fn window_point_at(&self, canvas_x: f32, canvas_y: f32) -> (f32, f32) {
         let from_center_x = canvas_x - self.canvas_center_x;
         let from_center_y = canvas_y - self.canvas_center_y;
-        // Undo the clockwise rotation (y points down), then the scaling.
-        let unrotated_x = from_center_x * self.rotation_cosine + from_center_y * self.rotation_sine;
-        let unrotated_y =
-            -from_center_x * self.rotation_sine + from_center_y * self.rotation_cosine;
+        // Undo the clockwise rotation (y points down), the mirror, then the
+        // scaling.
+        let unrotated_x = (from_center_x * self.rotation_cosine
+            + from_center_y * self.rotation_sine)
+            * self.horizontal_flip_sign;
+        let unrotated_y = (-from_center_x * self.rotation_sine
+            + from_center_y * self.rotation_cosine)
+            * self.vertical_flip_sign;
         (
             self.source_center_x + unrotated_x * self.source_pixels_per_canvas_pixel,
             self.source_center_y + unrotated_y * self.source_pixels_per_canvas_pixel,
@@ -672,14 +740,16 @@ pub(crate) struct WindowPoint {
     pub(crate) across_window: (f32, f32),
 }
 
-/// Whether point (x, y) is inside the quadrilateral `outline` (going round
-/// clockwise on screen) or on its edges, within a thousandth of a pixel.
+/// Whether point (x, y) is inside the convex quadrilateral `outline` or on its
+/// edges, within a thousandth of a pixel. The outline may go round either way:
+/// a picture mirrored on one axis has its corners the other way round.
 fn is_inside_or_on(outline: &[(f32, f32); 4], x: f32, y: f32) -> bool {
-    (0..4).all(|index| {
+    let sides: [f32; 4] = std::array::from_fn(|index| {
         let (start_x, start_y) = outline[index];
         let (end_x, end_y) = outline[(index + 1) % 4];
-        (end_x - start_x) * (y - start_y) - (end_y - start_y) * (x - start_x) >= -1e-3
-    })
+        (end_x - start_x) * (y - start_y) - (end_y - start_y) * (x - start_x)
+    });
+    sides.iter().all(|side| *side >= -1e-3) || sides.iter().all(|side| *side <= 1e-3)
 }
 
 #[cfg(test)]
@@ -838,6 +908,76 @@ mod tests {
             ..uncorrected
         };
         assert_eq!(visible_source_of(far_right), [0.0, 0.0, 1324.0, 864.0]);
+    }
+
+    #[test]
+    fn a_flip_mirrors_the_cropped_picture_around_its_centre() {
+        let picture = landscape_picture();
+        // The left quarter is cropped away; the rest fits a 1440 × 1080 canvas.
+        let canvas = PictureSize {
+            width_in_pixels: 1440,
+            height_in_pixels: 1080,
+        };
+        let cropped = LayerPlacement {
+            crop: CropInsets {
+                left_fraction: 0.25,
+                ..CropInsets::default()
+            },
+            ..LayerPlacement::FITTED
+        };
+        let mirrored = LayerPlacement {
+            flip: PictureFlip {
+                horizontally: true,
+                vertically: false,
+            },
+            ..cropped
+        };
+        let mapping = mirrored.source_to_canvas_mapping(canvas, picture).unwrap();
+        // The crop follows the picture: its left edge (source x 480) is on the
+        // right of the canvas, the source's right edge on the left.
+        assert_eq!(mapping.canvas_point_of(480.0, 100.0), (1440.0, 100.0));
+        assert_eq!(mapping.canvas_point_of(1920.0, 100.0), (0.0, 100.0));
+        assert_eq!(mapping.visible_source, [480.0, 0.0, 1920.0, 1080.0]);
+        let geometry = LayerGeometry::new(canvas, 1920, 1080, &mirrored).unwrap();
+        assert_eq!(geometry.source_point_for(0, 10), Some((1919.5, 10.5)));
+        assert_eq!(geometry.source_point_for(1439, 10), Some((480.5, 10.5)));
+        assert!(!geometry.maps_pixels_one_to_one(canvas, 1440, 1080, &mirrored));
+        // The texture's left corners land on the right of the canvas.
+        assert_eq!(geometry.canvas_corners()[0], (1440.0, 0.0));
+        assert_eq!(geometry.texture_corners()[0], (0.25, 0.0));
+    }
+
+    #[test]
+    fn flipped_layers_map_both_ways_alike() {
+        let (canvas, picture) = (portrait_canvas(), landscape_picture());
+        for (horizontally, vertically) in [(true, false), (false, true), (true, true)] {
+            let flip = PictureFlip {
+                horizontally,
+                vertically,
+            };
+            for base in [
+                moved_and_cropped(),
+                LayerPlacement {
+                    source_correction: SHAKE_CORRECTION,
+                    ..moved_and_cropped()
+                },
+            ] {
+                let placement = LayerPlacement { flip, ..base };
+                let mapping = placement.source_to_canvas_mapping(canvas, picture).unwrap();
+                let geometry = LayerGeometry::new(canvas, 1920, 1080, &placement).unwrap();
+                for (source_x, source_y) in [(400.0, 300.0), (960.0, 540.0), (1500.0, 800.0)] {
+                    let (canvas_x, canvas_y) = mapping.canvas_point_of(source_x, source_y);
+                    let pixel = (canvas_x.floor() as u32, canvas_y.floor() as u32);
+                    let (back_x, back_y) = geometry.source_point_for(pixel.0, pixel.1).unwrap();
+                    let pixel_in_source = geometry.source_pixels_per_canvas_pixel;
+                    assert!(
+                        (back_x - source_x).abs() <= pixel_in_source * 1.5
+                            && (back_y - source_y).abs() <= pixel_in_source * 1.5,
+                        "{flip:?}: ({back_x}, {back_y}) vs ({source_x}, {source_y})"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
@@ -1027,5 +1167,43 @@ mod tests {
         let geometry = LayerGeometry::new(canvas, 100, 100, &quarter_turn).unwrap();
         let (x, y) = geometry.canvas_corners()[0];
         assert!((x - 100.0).abs() < 1e-3 && y.abs() < 1e-3, "({x}, {y})");
+    }
+
+    #[test]
+    fn a_mirrored_clip_covers_what_it_covers_unmirrored() {
+        let canvas = PictureSize {
+            width_in_pixels: 160,
+            height_in_pixels: 90,
+        };
+        for (horizontally, vertically) in
+            [(false, false), (true, false), (false, true), (true, true)]
+        {
+            let flip = PictureFlip {
+                horizontally,
+                vertically,
+            };
+            let smaller = CoveringWindow {
+                placement: LayerPlacement {
+                    flip,
+                    scale_factor: 0.5,
+                    rotation_in_degrees: 10.0,
+                    ..LayerPlacement::FITTED
+                },
+                picture_width: 320,
+                picture_height: 180,
+            };
+            let corners = smaller.corners_around(canvas).unwrap();
+            assert!(is_well_inside(&corners, 80.0, 45.0), "{flip:?}: the centre");
+            assert!(!is_well_inside(&corners, 2.0, 2.0), "{flip:?}: a corner");
+            assert!(!smaller.covers_canvas(canvas), "{flip:?}");
+            let whole = CoveringWindow {
+                placement: LayerPlacement {
+                    flip,
+                    ..LayerPlacement::FITTED
+                },
+                ..smaller
+            };
+            assert!(whole.covers_canvas(canvas), "{flip:?}");
+        }
     }
 }

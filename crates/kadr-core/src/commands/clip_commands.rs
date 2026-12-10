@@ -83,6 +83,9 @@ impl EditCommand for AddClip {
             ClipContent::Media(segment) => format!("media {}", segment.media_asset_id),
             ClipContent::Text(_) => "text".to_string(),
             ClipContent::Subtitle(_) => "subtitle cue".to_string(),
+            ClipContent::FrozenFrame(frozen_frame) => {
+                format!("a freeze frame of media {}", frozen_frame.media_asset_id)
+            }
         };
         format!(
             "Add {what} to track {} at {}",
@@ -92,8 +95,12 @@ impl EditCommand for AddClip {
 
     fn apply(&mut self, project: &mut Project) -> Result<Vec<CreatedObject>, EditError> {
         project.require_track(self.track_id)?;
-        if let ClipContent::Media(segment) = &self.content {
-            project.require_media_asset(segment.media_asset_id)?;
+        if let Some(media_asset_id) = match &self.content {
+            ClipContent::Media(segment) => Some(segment.media_asset_id),
+            ClipContent::FrozenFrame(frozen_frame) => Some(frozen_frame.media_asset_id),
+            ClipContent::Text(_) | ClipContent::Subtitle(_) => None,
+        } {
+            project.require_media_asset(media_asset_id)?;
         }
         self.id_allocator_record.remember(project);
         let clip_id = ClipId::from_raw(project.id_allocator_mut().allocate_raw_id());
@@ -119,7 +126,7 @@ impl EditCommand for AddClip {
 }
 
 /// Removes a clip from wherever it is and returns it with its track.
-fn remove_clip_from_its_track(
+pub(super) fn remove_clip_from_its_track(
     project: &mut Project,
     clip_id: ClipId,
 ) -> Result<(TrackId, Clip), EditError> {
@@ -135,7 +142,7 @@ fn remove_clip_from_its_track(
 }
 
 /// Puts a clip on a track.
-fn insert_clip_on_track(
+pub(super) fn insert_clip_on_track(
     project: &mut Project,
     track_id: TrackId,
     clip: Clip,
@@ -407,6 +414,9 @@ impl EditCommand for SetClipSpeed {
                 let mut new_version = clip.clone();
                 match &mut new_version.content {
                     ClipContent::Media(segment) => segment.speed = new_speed,
+                    ClipContent::FrozenFrame(_) => {
+                        return Err(EditError::FrozenFrameHasNoSpeed { clip_id: clip.id });
+                    }
                     ClipContent::Text(_) | ClipContent::Subtitle(_) => {
                         return Err(EditError::NotAMediaClip { clip_id: clip.id });
                     }
@@ -505,6 +515,68 @@ impl EditCommand for SetClipCrop {
             .replace_clip(project, self.clip_id, |clip| {
                 let mut new_version = clip.clone();
                 new_version.transform.crop = crop;
+                Ok(new_version)
+            })?;
+        Ok(Vec::new())
+    }
+
+    fn revert(&mut self, project: &mut Project) -> Result<(), EditError> {
+        let label = self.label();
+        self.change_record.restore_previous_version(project, &label)
+    }
+}
+
+/// Mirrors a clip's picture left to right, top to bottom, or back (decision
+/// record 0098). Only the directions given change.
+#[derive(Debug)]
+pub struct SetClipFlip {
+    clip_id: ClipId,
+    horizontally: Option<bool>,
+    vertically: Option<bool>,
+    change_record: ClipChangeRecord,
+}
+
+impl SetClipFlip {
+    /// Prepares a change of nothing yet: name the directions with
+    /// [`Self::horizontally`] and [`Self::vertically`].
+    pub fn new(clip_id: ClipId) -> Self {
+        Self {
+            clip_id,
+            horizontally: None,
+            vertically: None,
+            change_record: ClipChangeRecord::default(),
+        }
+    }
+
+    /// Mirrors the picture left to right (`true`) or not (`false`).
+    pub fn horizontally(mut self, is_flipped: bool) -> Self {
+        self.horizontally = Some(is_flipped);
+        self
+    }
+
+    /// Mirrors the picture top to bottom (`true`) or not (`false`).
+    pub fn vertically(mut self, is_flipped: bool) -> Self {
+        self.vertically = Some(is_flipped);
+        self
+    }
+}
+
+impl EditCommand for SetClipFlip {
+    fn label(&self) -> String {
+        format!("Flip clip {}", self.clip_id)
+    }
+
+    fn apply(&mut self, project: &mut Project) -> Result<Vec<CreatedObject>, EditError> {
+        let (horizontally, vertically) = (self.horizontally, self.vertically);
+        self.change_record
+            .replace_clip(project, self.clip_id, |clip| {
+                let mut new_version = clip.clone();
+                if let Some(is_flipped) = horizontally {
+                    new_version.transform.is_flipped_horizontally = is_flipped;
+                }
+                if let Some(is_flipped) = vertically {
+                    new_version.transform.is_flipped_vertically = is_flipped;
+                }
                 Ok(new_version)
             })?;
         Ok(Vec::new())

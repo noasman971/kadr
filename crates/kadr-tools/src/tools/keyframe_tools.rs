@@ -190,7 +190,8 @@ fn ensure_property_applies(
     property: AnimatableProperty,
 ) -> Result<(), ToolError> {
     let (has_picture, has_sound) = match &clip.content {
-        ClipContent::Text(_) => (true, false),
+        // A freeze frame holds a picture, without its sound.
+        ClipContent::Text(_) | ClipContent::FrozenFrame(_) => (true, false),
         ClipContent::Subtitle(_) => {
             return Err(ToolError::new(format!(
                 "clip {} is a subtitle cue: cues are not animated, their track's style places                  them (set_subtitle_style)",

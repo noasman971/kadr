@@ -39,6 +39,9 @@
       shortcuts: [
         { action: "shortcuts.split", keys: ["S"] },
         { action: "shortcuts.delete", keys: ["key.delete"] },
+        { action: "shortcuts.deleteAndCloseGap", keys: ["key.shift", "key.delete"] },
+        { action: "shortcuts.duplicate", keys: ["Ctrl", "D"] },
+        { action: "shortcuts.replaceMedia", keys: ["Ctrl"] },
         { action: "shortcuts.addTitle", keys: ["T"] },
         { action: "shortcuts.blur", keys: ["B"] },
         { action: "shortcuts.nextMomentToCheck", keys: ["key.shift", "B"] },

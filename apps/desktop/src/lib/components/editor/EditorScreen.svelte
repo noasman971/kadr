@@ -86,8 +86,9 @@
   }
 
   /** Delete: removes the selected clips, leaving the gaps; the notice offers Undo. */
-  async function deleteSelection(): Promise<void> {
-    await editor.deleteClips(editor.selectedClipIds);
+  /** Delete: the gaps stay. Shift+Delete: they close, later clips of their tracks moving earlier. */
+  async function deleteSelection(closeGaps = false): Promise<void> {
+    await editor.deleteClips(editor.selectedClipIds, closeGaps);
   }
 
   /** Shift+B: the playhead goes to the next moment a blur's tracker was unsure about. */
@@ -181,6 +182,8 @@
       openExport();
     } else if (isCommand && key === "i") {
       void importFromDialog();
+    } else if (isCommand && key === "d") {
+      void editor.duplicateClips(editor.selectedClipIds);
     } else if (isCommand && key === "s") {
       void backend.saveProject().then((saved) => editor.acceptView(saved), (error: unknown) => editor.showError(error));
     } else if (isCommand) {
@@ -214,7 +217,7 @@
     } else if (key === "s" && !event.shiftKey) {
       void splitAtPlayhead();
     } else if (event.key === "Delete" || event.key === "Backspace") {
-      void deleteSelection();
+      void deleteSelection(event.shiftKey);
     } else if (key === "t") {
       void editor.addTitle("title");
     } else if (key === "b" && !event.shiftKey) {
@@ -253,7 +256,7 @@
   <LibraryPanel {view} onImport={importFromDialog} onMediaPointerDown={(event, media) => mediaDrag.press(event, media)} />
   <PreviewPanel {view} />
   <InspectorPanel {view} />
-  <TimelinePanel {view} bind:this={timeline} onSplit={splitAtPlayhead} onDelete={deleteSelection} />
+  <TimelinePanel {view} bind:this={timeline} onSplit={splitAtPlayhead} onDelete={() => deleteSelection()} />
 </div>
 
 {#if exportJob.isDialogOpen}

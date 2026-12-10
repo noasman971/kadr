@@ -132,11 +132,8 @@ fn clip_frame(
     time: Timestamp,
 ) -> Result<(RgbaImage, String), ToolError> {
     let (_, clip) = project.require_clip(clip_id)?;
-    if let ClipContent::Media(segment) = &clip.content {
-        ensure_media_readable(
-            toolbox,
-            project.require_media_asset(segment.media_asset_id)?,
-        )?;
+    if let Some(media_asset_id) = clip.media_asset_id() {
+        ensure_media_readable(toolbox, project.require_media_asset(media_asset_id)?)?;
     }
     let clip_picture = clip_pictures_at(project, toolbox.backend(), clip_id, &[time])?
         .into_iter()
@@ -147,6 +144,11 @@ fn clip_frame(
             " ({} s into media {})",
             seconds_of(source_time),
             segment.media_asset_id
+        ),
+        (ClipContent::FrozenFrame(frozen_frame), Some(source_time)) => format!(
+            " (a freeze frame holding {} s of media {})",
+            seconds_of(source_time),
+            frozen_frame.media_asset_id
         ),
         _ => String::new(),
     };
@@ -417,11 +419,8 @@ fn clip_thumbnails(
     count: u32,
 ) -> Result<Thumbnails, ToolError> {
     let (_, clip) = project.require_clip(clip_id)?;
-    if let ClipContent::Media(segment) = &clip.content {
-        ensure_media_readable(
-            toolbox,
-            project.require_media_asset(segment.media_asset_id)?,
-        )?;
+    if let Some(media_asset_id) = clip.media_asset_id() {
+        ensure_media_readable(toolbox, project.require_media_asset(media_asset_id)?)?;
     }
     let times = evenly_spaced_times(clip.timeline_start, clip.timeline_duration(), count);
     let pictures = clip_pictures_at(project, toolbox.backend(), clip_id, &times)?

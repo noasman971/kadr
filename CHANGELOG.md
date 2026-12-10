@@ -481,6 +481,39 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   checked first by `check_file_export`; `kadr-media`: `VideoCodec`,
   `VideoQuality`, `SoundExportSink`, `ExportCapabilities`.
 
+### Added (phase 8m: clip operations)
+
+- **Duplicate a clip** with everything it has: settings, keyframes, colour, LUT,
+  speed, volume, effects with their analyses (tracked blurs, stabilisation), with new
+  ids, transitions, a title's words and style. The copy goes on the same track, right
+  after the original or at the first free place after it; nothing moves (decision
+  record 0095). App: Ctrl+D and the clip's menu, on the whole selection. Claude:
+  `duplicate_clip`, whose answer says which placement rule applied.
+- **Replace a clip's media**: the clip keeps its place, settings and transitions and
+  shows another file from its beginning. A shorter file makes the clip shorter;
+  tracked blurs and stabilisations, measured on the old pictures, are removed and
+  reported (decision record 0096). App: the clip's menu, or a library file dropped
+  on a clip with Ctrl held. Claude: `replace_clip_media`.
+- **Freeze frame**: a new clip content, `FrozenFrame`, holds one moment of a video.
+  Freezing cuts the clip at the playhead, inserts the still and moves the rest of
+  the clip, the later clips of its track and the subtitles later; at the clip's end
+  it holds the last picture (decision record 0097). The still keeps the clip's look
+  at that moment, blurs included. Preview, export (GPU and CPU) and Android draw it
+  through the same decoding path. App: the clip's menu (*Freeze frame…*) and an
+  inspector section. Claude: `freeze_frame`.
+- **Mirror** a clip left to right and top to bottom, in its transform: the cropped
+  picture is mirrored around its centre before scale and rotation, the same on the
+  GPU and the CPU; crops and blur boxes stay on the same part of the picture
+  (decision record 0098). App: the inspector's *Mirror* toggles (*Reset* turns them
+  off) and the clip's menu. Claude: `set_transform`'s `flip_horizontally` and
+  `flip_vertically`.
+- **Delete and close the gap** in the app: Shift+Delete and the clip's menu remove
+  the selection and move the later clips of their tracks earlier, subtitle cues
+  losing the same moments, as one undo step (`RemoveClipsAndCloseGaps`, decision
+  record 0099). Claude's `remove_clip` with `close_gap` uses the same command.
+- The clip's menu (right click on a timeline clip), with keyboard navigation.
+- File format 9: older projects open unchanged (every clip unmirrored).
+
 ### Added (phase 8o: picture)
 
 - **Blend modes** per clip (decision record 0105): multiply, screen, overlay, add,
@@ -492,8 +525,9 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   0106): a **blurred**, enlarged copy of the clip (the vertical-video look, blur 0 to
   1, keeping the clip's crop, stabilisation and colour settings) or a **colour**
   (drawn as chosen). It fades and moves with the clip's transitions, and is not drawn
-  inside an opaque clip, so a dissolve looks the same with or without it. The blurred copy is made small on the
-  CPU and drawn by both renderers.
+  inside an opaque clip, so a dissolve looks the same with or without it. The
+  blurred copy is made small on the CPU and drawn by both renderers; it is mirrored
+  with a mirrored clip, and freeze frames take a fill too.
 - **Chroma key** (decision record 0107): classic keying by distance in BT.709 chroma,
   with similarity, softness and spill removal; no AI. In the app, the key colour is
   picked on the preview with an eyedropper (Escape leaves it), or typed.
@@ -503,7 +537,7 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   of their own. One documented order for all of a clip's picture effects (decision
   record 0108): blurs, steadying, sharpening, key, colour settings, LUT, vignette,
   opacity, blend mode.
-- File format 9: older projects open unchanged (normal blend, no fill, the new
+- File format 10: older projects open unchanged (normal blend, no fill, the new
   colour settings neutral).
 - Desktop app: the *Colour* section's new settings (its *Reset* removes sharpening
   and the vignette too), a *Blending* section (blend mode, background) and a

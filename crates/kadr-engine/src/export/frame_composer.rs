@@ -343,8 +343,10 @@ impl FrameComposer {
         timeline_time: Timestamp,
         text_reveal: TextReveal,
     ) -> Result<Option<SourcePicture>, MediaError> {
-        let segment = match &clip.content {
-            ClipContent::Media(segment) => segment,
+        let media_asset_id = match &clip.content {
+            ClipContent::Media(segment) => segment.media_asset_id,
+            // Decided by `Clip::source_time_continued_at`: always its moment.
+            ClipContent::FrozenFrame(frozen_frame) => frozen_frame.media_asset_id,
             ClipContent::Text(text_content) => {
                 return Ok(Some(SourcePicture::as_it_is(self.text_picture_of(
                     clip.id,
@@ -355,7 +357,7 @@ impl FrameComposer {
             // Drawn by `subtitle_layer_of`, with their track's style.
             ClipContent::Subtitle(_) => return Ok(None),
         };
-        let Some(media_asset) = project.media_asset(segment.media_asset_id) else {
+        let Some(media_asset) = project.media_asset(media_asset_id) else {
             return Ok(None);
         };
         if !media_asset.description.has_picture() {

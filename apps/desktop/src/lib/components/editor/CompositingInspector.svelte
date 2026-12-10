@@ -57,8 +57,8 @@
   ];
 
   const fillKind = $derived<BackgroundFillKind>(clip.backgroundFill?.kind ?? "none");
-  /** A video or an image: a title takes a blend mode, but no fill nor key. */
-  const hasPictureOfItsOwn = $derived(clip.kind === "video" || clip.kind === "image");
+  /** A video, an image or a freeze frame: a title takes a blend mode, but no fill nor key. */
+  const hasPictureOfItsOwn = $derived(clip.kind === "video" || clip.kind === "image" || clip.kind === "freezeFrame");
   const isPickingHere = $derived(keyColorPicker.clipId === clip.id);
 
   function setBlendMode(blendMode: BlendModeName): void {

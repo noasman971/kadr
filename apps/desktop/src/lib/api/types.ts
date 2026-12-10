@@ -6,7 +6,8 @@
 
 export type MediaKind = "video" | "audio" | "image";
 export type TrackKind = "video" | "audio" | "subtitle";
-export type ClipKind = "video" | "audio" | "image" | "text" | "subtitle";
+/** `freezeFrame`: one picture of a video, held (decision record 0097). */
+export type ClipKind = "video" | "audio" | "image" | "freezeFrame" | "text" | "subtitle";
 export type TextAlignment = "left" | "center" | "right";
 
 export interface SettingsView {
@@ -382,6 +383,10 @@ export interface ClipView {
   scale: PropertyView;
   rotation: PropertyView;
   crop: CropView;
+  /** Mirrored left to right; the crop and blurs stay on the same part of the picture. */
+  isFlippedHorizontally: boolean;
+  /** Mirrored top to bottom. */
+  isFlippedVertically: boolean;
   text: TextView | null;
   /** The words of a subtitle cue (line breaks, `<i>`, `<b>`); its look is its track's `subtitleStyle`. */
   cueText: string | null;
@@ -618,7 +623,16 @@ export type EditRequest =
   | { type: "trimClip"; clipId: number; edge: "start" | "end"; timeTicks: number }
   /** An empty `clipIds` cuts every clip under `timeTicks`. */
   | { type: "splitClips"; clipIds: number[]; timeTicks: number }
-  | { type: "removeClips"; clipIds: number[] }
+  /** `closeGaps` (Shift+Delete): later clips of their tracks move earlier, subtitle cues follow. */
+  | { type: "removeClips"; clipIds: number[]; closeGaps?: boolean }
+  /** Copies, each after its original on its track or at the first free place after it (Ctrl+D). */
+  | { type: "duplicateClips"; clipIds: number[] }
+  /** The clip shows `mediaId` from its beginning, keeping its place and settings. */
+  | { type: "replaceClipMedia"; clipId: number; mediaId: number }
+  /** Holds the picture at `timeTicks` (inside the clip, or its end) and pushes the rest of the track. */
+  | { type: "freezeFrame"; clipId: number; timeTicks: number; durationTicks: number }
+  /** A side left out keeps the value the project has. */
+  | { type: "setClipFlip"; clipId: number; horizontally?: boolean; vertically?: boolean }
   | { type: "setTrackMuted"; trackId: number; isMuted: boolean }
   | { type: "setTrackHidden"; trackId: number; isHidden: boolean }
   /** Mutes or unmutes every track with sound in one undo step (none when nothing changes). */
@@ -928,6 +942,14 @@ export type EditNotice =
       cueCount: number;
       /** What was changed to read the file, in English (from the engine). */
       warnings: string[];
+    }
+  | {
+      /** A clip shows another media: what it lost (`editing/clip_operations.rs`). */
+      type: "mediaReplaced";
+      /** Tracked blurs and stabilisations, measured on the old pictures. */
+      removedEffectCount: number;
+      /** The new media ended sooner: the clip got shorter. */
+      wasShortened: boolean;
     }
   | {
       type: "subtitlesTranscribed";

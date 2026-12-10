@@ -43,7 +43,7 @@ For dissolves (the clip fading in over the previous clip):
 - `Clip::background_fill: Option<BackgroundFill>` (`kadr-core/src/compositing.rs`):
   `BlurredCopy { blur_strength }` (0 to 1, default 0.5) or `Color { color }` (opaque).
   Videos and images only (`validation.rs`); command `SetClipBackgroundFill`; `.kadr`
-  format 9.
+  format 10.
 - The fill is a layer of its own, drawn just under its clip (`frame_composer.rs`,
   `background_fill_under`), sized to cover the whole canvas
   (`LayerSizing::FillCanvas`, centred, cropped to the canvas). It hides the tracks below,

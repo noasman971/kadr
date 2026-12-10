@@ -22,8 +22,8 @@ use kadr_media::{VideoFrame, YuvColorSpace, YuvMatrix, YuvPicture, YuvRange};
 use kadr_render::{
     BackgroundFillPicture, CanvasDescription, ColorLookupTable, CoveringWindow, CpuRenderer,
     FrameRenderer, GpuRenderer, LayerColorLut, LayerMotion, LayerPlacement, LayerSizing,
-    LookupTableShape, PictureEffects, SourceCorrection, TextRasterizer, TransitionRole,
-    VisualLayer, background_fill_layer, text_animation_frame, transition_motion,
+    LookupTableShape, PictureEffects, PictureFlip, SourceCorrection, TextRasterizer,
+    TransitionRole, VisualLayer, background_fill_layer, text_animation_frame, transition_motion,
 };
 
 /// Makes the tests of this file render one at a time: the calling test waits for
@@ -247,6 +247,92 @@ fn a_rotated_cropped_semi_transparent_stack_matches() {
         },
     ];
     assert_gpu_matches_cpu("rotated stack", &canvas(400, 300), &layers);
+}
+
+#[test]
+fn mirrored_layers_match() {
+    let video = gradient_video_picture(320, 240, YuvColorSpace::BT709_LIMITED);
+    let canvas_sized_video = gradient_video_picture(400, 300, YuvColorSpace::BT709_LIMITED);
+    let logo = transparent_logo(64);
+    let flip = |horizontally, vertically| PictureFlip {
+        horizontally,
+        vertically,
+    };
+    let layers = [
+        // Canvas-sized and mirrored: never copied as it is.
+        VisualLayer {
+            picture: &canvas_sized_video,
+            placement: LayerPlacement {
+                flip: flip(true, false),
+                ..LayerPlacement::FITTED
+            },
+            color_adjustments: &[],
+            color_lut: None,
+            picture_effects: PictureEffects::NONE,
+            covered_by: None,
+        },
+        VisualLayer {
+            picture: &video,
+            placement: LayerPlacement {
+                crop: CropInsets {
+                    left_fraction: 0.3,
+                    top_fraction: 0.05,
+                    right_fraction: 0.0,
+                    bottom_fraction: 0.1,
+                },
+                rotation_in_degrees: 12.0,
+                scale_factor: 0.6,
+                offset_x_in_pixels: -40.0,
+                flip: flip(true, true),
+                ..LayerPlacement::FITTED
+            },
+            color_adjustments: &[],
+            color_lut: None,
+            picture_effects: PictureEffects {
+                sharpen: Some(Sharpen { amount: 0.5 }),
+                vignette: Some(Vignette {
+                    amount: 0.6,
+                    softness: 0.5,
+                }),
+                ..PictureEffects::NONE
+            },
+            covered_by: None,
+        },
+        VisualLayer {
+            picture: &logo,
+            placement: LayerPlacement {
+                scale_factor: 0.3,
+                offset_x_in_pixels: 90.0,
+                offset_y_in_pixels: -60.0,
+                rotation_in_degrees: -30.0,
+                flip: flip(false, true),
+                opacity: 0.7,
+                ..LayerPlacement::FITTED
+            },
+            color_adjustments: &[],
+            color_lut: None,
+            picture_effects: PictureEffects::NONE,
+            covered_by: None,
+        },
+    ];
+    assert_gpu_matches_cpu("mirrored stack", &canvas(400, 300), &layers);
+
+    // And the GPU really mirrors: the white square, in the left half of the
+    // picture, is drawn in the right half.
+    let Some(mut gpu_renderer) = gpu_renderer() else {
+        return;
+    };
+    let mirrored_alone = [layers[0]];
+    let VideoFrame::Yuv420(picture) = gpu_renderer
+        .render_frame(&canvas(400, 300), &mirrored_alone)
+        .unwrap()
+    else {
+        panic!("expected YUV");
+    };
+    let luma_at = |x: usize, y: usize| picture.y_plane()[y * picture.width() as usize + x];
+    // The square covers columns 133–199 of the picture: 200–266 once mirrored.
+    assert!(luma_at(233, 120) > 200, "{}", luma_at(233, 120));
+    assert!(luma_at(166, 120) < 200, "{}", luma_at(166, 120));
 }
 
 #[test]
@@ -1198,13 +1284,29 @@ fn background_fills_match() {
             },
         ),
     ];
-    for (scene_name, fill) in fills {
+    // A mirrored clip's blurred copy is mirrored too.
+    let mirrored_placement = LayerPlacement {
+        flip: PictureFlip {
+            horizontally: true,
+            vertically: false,
+        },
+        ..clip_placement
+    };
+    let scenes = fills
+        .into_iter()
+        .map(|(scene_name, fill)| (scene_name, fill, clip_placement))
+        .chain([(
+            "blurred copy of a mirrored clip",
+            BackgroundFill::BlurredCopy { blur_strength: 0.5 },
+            mirrored_placement,
+        )]);
+    for (scene_name, fill, placement) in scenes {
         let (made, fill_placement) =
-            fill_picture_and_placement(&fill, &video, &clip_placement, LayerMotion::NONE, &canvas);
+            fill_picture_and_placement(&fill, &video, &placement, LayerMotion::NONE, &canvas);
         let fill_picture = made.as_ref().unwrap_or(&video);
         let layers = [
             plain_layer(fill_picture, fill_placement),
-            plain_layer(&video, clip_placement),
+            plain_layer(&video, placement),
         ];
         assert_renderers_agree(&mut gpu_renderer, scene_name, &canvas, &layers);
     }
@@ -1225,35 +1327,40 @@ fn a_fill_hidden_under_its_clip_matches_through_a_dissolve() {
         opacity_multiplier: 0.5,
         ..LayerMotion::NONE
     };
-    let clip_placement = LayerPlacement {
-        opacity: 0.5,
-        rotation_in_degrees: 3.0,
-        ..LayerPlacement::FITTED
-    };
-    let (made, fill_placement) = fill_picture_and_placement(
-        &BackgroundFill::BlurredCopy { blur_strength: 0.4 },
-        &video,
-        &LayerPlacement::FITTED,
-        motion,
-        &canvas,
-    );
-    let fill_picture = made.expect("a blurred copy");
-    let layers = [
-        plain_layer(&outgoing, LayerPlacement::FITTED),
-        VisualLayer {
-            covered_by: Some(CoveringWindow {
-                placement: clip_placement,
-                picture_width: 320,
-                picture_height: 180,
-            }),
-            ..plain_layer(&fill_picture, fill_placement)
-        },
-        plain_layer(&video, clip_placement),
-    ];
-    assert_renderers_agree(
-        &mut gpu_renderer,
-        "dissolving clip and fill",
-        &canvas,
-        &layers,
-    );
+    // Unmirrored, then mirrored (its corners go round the other way).
+    for (scene_name, horizontally) in [
+        ("dissolving clip and fill", false),
+        ("dissolving mirrored clip and fill", true),
+    ] {
+        let clip_placement = LayerPlacement {
+            opacity: 0.5,
+            rotation_in_degrees: 3.0,
+            flip: PictureFlip {
+                horizontally,
+                vertically: false,
+            },
+            ..LayerPlacement::FITTED
+        };
+        let (made, fill_placement) = fill_picture_and_placement(
+            &BackgroundFill::BlurredCopy { blur_strength: 0.4 },
+            &video,
+            &clip_placement,
+            motion,
+            &canvas,
+        );
+        let fill_picture = made.expect("a blurred copy");
+        let layers = [
+            plain_layer(&outgoing, LayerPlacement::FITTED),
+            VisualLayer {
+                covered_by: Some(CoveringWindow {
+                    placement: clip_placement,
+                    picture_width: 320,
+                    picture_height: 180,
+                }),
+                ..plain_layer(&fill_picture, fill_placement)
+            },
+            plain_layer(&video, clip_placement),
+        ];
+        assert_renderers_agree(&mut gpu_renderer, scene_name, &canvas, &layers);
+    }
 }

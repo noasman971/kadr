@@ -73,6 +73,28 @@ describe("editor changes", () => {
     editor.showProject(viewAt(1));
   });
 
+  it("selects the copies of duplicated clips, and the freeze frame made", async () => {
+    backend.applyEdit
+      .mockResolvedValueOnce({ view: viewAt(2), outcome: { createdClipIds: [11, 12], notices: [] } })
+      .mockResolvedValueOnce({ view: viewAt(3), outcome: { createdClipIds: [13], notices: [] } });
+
+    await editor.duplicateClips([7, 8]);
+    expect(backend.applyEdit).toHaveBeenLastCalledWith({ type: "duplicateClips", clipIds: [7, 8] }, OPENING);
+    expect(editor.selectedClipIds).toEqual([11, 12]);
+
+    await editor.freezeFrame(7, 1000, 2000, OPENING);
+    expect(backend.applyEdit).toHaveBeenLastCalledWith(
+      { type: "freezeFrame", clipId: 7, timeTicks: 1000, durationTicks: 2000 },
+      OPENING,
+    );
+    expect(editor.selectedClipIds).toEqual([13]);
+  });
+
+  it("asks for a selection before duplicating nothing", async () => {
+    await editor.duplicateClips([]);
+    expect(backend.applyEdit).not.toHaveBeenCalled();
+  });
+
   it("sends an edit only once the one before it is answered", async () => {
     const first = pendingAnswer<EditResponse>();
     const second = pendingAnswer<EditResponse>();
@@ -359,7 +381,16 @@ describe("the Undo of a notice announcing the user's own step", () => {
 
     await editor.deleteClips([7]);
 
-    expect(backend.applyEdit).toHaveBeenCalledWith({ type: "removeClips", clipIds: [7] }, OPENING);
+    expect(backend.applyEdit).toHaveBeenCalledWith({ type: "removeClips", clipIds: [7], closeGaps: false }, OPENING);
+    await expectToUndoOnlyTheStepAtRevision2(lastNoticeUndo());
+  });
+
+  it("'Clips deleted and gaps closed' (Shift+Delete) undoes that step only", async () => {
+    backend.applyEdit.mockResolvedValueOnce(answer(viewAt(2, "removeClipsAndCloseGaps")));
+
+    await editor.deleteClips([7], true);
+
+    expect(backend.applyEdit).toHaveBeenCalledWith({ type: "removeClips", clipIds: [7], closeGaps: true }, OPENING);
     await expectToUndoOnlyTheStepAtRevision2(lastNoticeUndo());
   });
 
@@ -402,6 +433,13 @@ describe("the Undo of a notice announcing the user's own step", () => {
           source: { type: "edge", clipId: 7, edge: "end" },
           scope: { type: "wholeTimeline" },
         });
+      },
+    },
+    {
+      notice: { type: "mediaReplaced", removedEffectCount: 1, wasShortened: true },
+      send: (response) => {
+        backend.applyEdit.mockResolvedValueOnce(response);
+        return editor.edit({ type: "replaceClipMedia", clipId: 7, mediaId: 2 });
       },
     },
     {
