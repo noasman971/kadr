@@ -18,17 +18,18 @@
        videos into the app's trial folder,
        /sdcard/Android/data/org.kadr.mobile/files/Movies. `adb push` reaches it on
        any phone, with release builds too.
-    4. For each run and each video, writes measure-request.json into that folder
-       and starts the app cold (stopped first), which runs the measurement and
-       saves measurements/<name>.json there (or, if it fails, <name>.failed
-       saying why: the script warns, goes on and fails at the end); the script
-       waits for it, copies it to -ReportFolder, reads the app's memory
-       (dumpsys meminfo, total PSS of the app and of the web view's renderer)
-       and the cold start time (from `am start` to the GPU having drawn the
-       first frame, both on the device's clock), saves them next to the report
-       as <name>.device.json and prints the report with its verdicts. At the
-       end it prints one line per run and preview size, against the pass
-       criteria (docs/android.md, "Pass criteria").
+    4. For each run, each video and each -FramesAhead, writes
+       measure-request.json into that folder and starts the app cold (stopped
+       first), which runs the measurement and saves measurements/<name>.json
+       there (or, if it fails, <name>.failed saying why: the script warns, goes
+       on and fails at the end); the script waits for it, copies it to
+       -ReportFolder, reads the app's memory (dumpsys meminfo, total PSS of the
+       app and of the web view's renderer) and the cold start time (from
+       `am start` to the GPU having drawn the first frame, both on the device's
+       clock), saves them next to the report as <name>.device.json and prints
+       the report with its verdicts. At the end it prints one line per
+       measurement and preview size, against the pass criteria (docs/android.md,
+       "Pass criteria").
 
     Without -Video, the script makes two test videos with the FFmpeg command line
     (once, kept in -ReportFolder\videos): 20 s of 1080p at 30 fps (H.264 with
@@ -59,7 +60,11 @@
     95th, not the second-worst of 30).
 
 .PARAMETER FramesAhead
-    Frame requests waiting at the back end during playback (default 2).
+    How many frame requests wait at the back end during playback; each value is
+    measured in turn (default 2, 3 and 4, also written "2,3,4"). Playback shows
+    at most that many frames per round trip, so a round trip longer than that
+    many slots (67 ms at 30 fps for 2) makes every frame late: the depth that
+    plays best is the one an app would use (docs/android.md, "Pass criteria").
 
 .PARAMETER Runs
     How many times each video is measured, each from a cold start (default 3).
@@ -111,8 +116,7 @@ param(
     [int] $PlaybackFrames = 150,
     [ValidateRange(1, 1000)]
     [int] $ScrubJumps = 100,
-    [ValidateRange(1, 8)]
-    [int] $FramesAhead = 2,
+    [string[]] $FramesAhead = @('2', '3', '4'),
     [ValidateRange(1, 20)]
     [int] $Runs = 3,
     [ValidateSet('invoke', 'protocol')]
@@ -141,6 +145,15 @@ $tauriTargets = @{ 'x86_64' = 'x86_64'; 'arm64-v8a' = 'aarch64' }
 
 # `powershell -File` passes an array as one string: accept "a,b" too.
 $Video = @($Video | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+$FramesAhead = @($FramesAhead | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+$framesAheadValues = @(foreach ($value in $FramesAhead) {
+        $number = 0
+        if (-not [int]::TryParse($value, [ref]$number) -or $number -lt 1 -or $number -gt 8) {
+            throw "-FramesAhead takes whole numbers from 1 to 8 (got '$value')."
+        }
+        $number
+    })
+if ($framesAheadValues.Count -eq 0) { throw '-FramesAhead needs at least one value.' }
 if ($SkipInstall) { $SkipBuild = $true }
 
 function Find-SdkRoot {
@@ -496,7 +509,8 @@ function Format-Verdict($passed) {
 function Show-Report($report, $deviceFacts) {
     $video = $report.video
     Write-Host ''
-    Write-Host "$($video.name): $($video.widthInPixels)x$($video.heightInPixels) at $($video.framesPerSecond) fps, renderer $($video.renderer), decoding with $($video.mediaBackend)"
+    Write-Host ("$($video.name): $($video.widthInPixels)x$($video.heightInPixels) at $($video.framesPerSecond) fps, renderer " +
+        "$($video.renderer), decoding with $($video.mediaBackend); $($report.request.framesAhead) frames asked ahead")
     Write-Host "Preview area: $([math]::Round($report.previewArea.cssWidth))x$([math]::Round($report.previewArea.cssHeight)) CSS px at $($report.previewArea.devicePixelRatio) device px per CSS px"
     Write-Host ("Cold start to the first frame: $($deviceFacts.coldStartToFirstFrameMilliseconds) ms (activity displayed: " +
         "$($deviceFacts.activityDisplayedMilliseconds) ms); memory after the measurement: app $($deviceFacts.appPssKilobytes) KB, " +
@@ -571,8 +585,10 @@ function Get-SummaryRows($report, $deviceFacts, [int] $run) {
             ($deviceFacts.appPssKilobytes + $deviceFacts.rendererPssKilobytes) / 1024
         } else { $null }
         [pscustomobject]@{
-            Video                   = "$($report.video.name) #$run"
+            Video                   = $report.video.name
             Size                    = "$($verdict.size.width)x$($verdict.size.height)"
+            Ahead                   = $report.request.framesAhead
+            Run                     = $run
             'fps'                   = Format-Number $playback.summary.achievedFramesPerSecond
             'On time %'             = if ($null -eq $onTime) { '-' } else { Format-Number (100 * $onTime) }
             'Interval p95'          = Format-Number $values['playback: p95 interval between frames (ms)']
@@ -619,14 +635,20 @@ try {
     $reports = @()
     $summaryRows = @()
     $failures = @()
+    # Every video at every depth, in each run.
+    $measurements = @(foreach ($ahead in $framesAheadValues) {
+            foreach ($name in $names) { [pscustomobject]@{ Video = $name; FramesAhead = $ahead } }
+        })
     for ($run = 1; $run -le $Runs; $run++) {
-        foreach ($name in $names) {
-            $reportName = Get-ReportName $name "run$run"
+        foreach ($measurement in $measurements) {
+            $name = $measurement.Video
+            $ahead = $measurement.FramesAhead
+            $reportName = Get-ReportName $name "ahead$ahead-run$run"
             $request = [ordered]@{
                 video          = $name
                 playbackFrames = $PlaybackFrames
                 scrubJumps     = $ScrubJumps
-                framesAhead    = $FramesAhead
+                framesAhead    = $ahead
                 transport      = $Transport
                 label          = $Label
                 reportName     = $reportName
@@ -635,14 +657,15 @@ try {
             # UTF-8 without a byte order mark: Windows PowerShell 5's `Set-Content` would add one.
             [System.IO.File]::WriteAllText($requestFile, ($request | ConvertTo-Json), (New-Object System.Text.UTF8Encoding $false))
             Invoke-Adb $adb @('push', $requestFile, "$deviceFolder/measure-request.json") | Out-Null
-            Write-Host "Run $run of ${Runs}: measuring $name ($PlaybackFrames frames of playback and $ScrubJumps jumps at two sizes, frames through $Transport)..."
+            Write-Host ("Run $run of ${Runs}: measuring $name ($PlaybackFrames frames of playback with $ahead asked ahead and " +
+                "$ScrubJumps jumps at two sizes, frames through $Transport)...")
             $start = Start-App $adb
             $remoteReport = "$deviceFolder/measurements/$reportName.json"
             $ending = Wait-ForMeasurement $adb $reportName $TimeoutSeconds
             if ($ending -eq 'failed') {
                 $reason = (& $adb shell "cat '$deviceFolder/measurements/$reportName.failed'" | Out-String).Trim()
-                Write-Warning "Run $run, ${name}: the measurement failed: $reason"
-                $failures += "$name, run ${run}: $reason"
+                Write-Warning "Run $run, $name, $ahead ahead: the measurement failed: $reason"
+                $failures += "$name, $ahead ahead, run ${run}: $reason"
                 continue
             }
             if (-not $ending) {
@@ -657,6 +680,7 @@ try {
                 device                            = $deviceDescription
                 run                               = $run
                 transport                         = $Transport
+                framesAhead                       = $ahead
                 startedAtEpochMilliseconds        = $start.StartedAtEpochMilliseconds
                 activityDisplayedMilliseconds     = $start.ActivityDisplayedMilliseconds
                 coldStartToFirstFrameMilliseconds = if ($null -ne $firstFrameAt -and $null -ne $start.StartedAtEpochMilliseconds) {
@@ -683,7 +707,7 @@ try {
         'jumps slower than that), Tauri cost p95 <= 10 ms; the preview area''s own size decides. "Smooth": the first three ' +
         'alone. The Tauri cost is each frame''s delay, not throughput: see docs/android.md, "Pass criteria".')
     # Every column: without -Property, Format-Table shows the first ten only.
-    $summaryRows | Format-Table -Property * -AutoSize | Out-String -Width 300 | Write-Host
+    $summaryRows | Sort-Object Video, Size, Ahead, Run | Format-Table -Property * -AutoSize | Out-String -Width 300 | Write-Host
     Write-Host "Done: $($reports.Count) report(s) in $ReportFolder."
     if ($failures.Count -gt 0) {
         throw "$($failures.Count) measurement(s) failed:`n$($failures -join "`n")"
