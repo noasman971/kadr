@@ -12,9 +12,9 @@
   import { backend } from "../../api/backend";
   import type { ExportSize, ProjectView } from "../../api/types";
   import {
-    PRESET_SIZES,
     estimatedFileSizeInBytes,
-    haveSameShape,
+    exportChoicesFor,
+    hasShapeOf,
     pictureSizeOf,
     shapeOf,
     type PictureSize,
@@ -40,6 +40,11 @@
 
   const PRESET_LABELS: Record<ExportSize, MessageKey> = {
     project: "export.preset.project",
+    resolution480p: "export.preset.resolution480p",
+    resolution720p: "export.preset.resolution720p",
+    resolution1080p: "export.preset.resolution1080p",
+    resolution1440p: "export.preset.resolution1440p",
+    resolution2160p: "export.preset.resolution2160p",
     youtube1080p: "export.preset.youtube1080p",
     youtube4k: "export.preset.youtube4k",
     verticalReelsShorts: "export.preset.verticalReelsShorts",
@@ -63,8 +68,9 @@
   let quality = $state<"high" | "fast">("high");
   let usesHardwareEncoder = $state(true);
 
+  const choices = $derived(exportChoicesFor(canvas));
   const picture = $derived(pictureSizeOf(size, canvas));
-  const changesShape = $derived(!haveSameShape(picture, canvas));
+  const changesShape = $derived(!hasShapeOf(picture, canvas));
   const cleanFileName = $derived(fileName.replace(FORBIDDEN_FILE_NAME_CHARACTERS, "").trim());
   const canStart = $derived(cleanFileName !== "" && folder !== "" && view.durationTicks > 0);
 
@@ -129,27 +135,38 @@
   }
 </script>
 
+{#snippet presetChoice(presetSize: ExportSize, presetPicture: PictureSize)}
+  <label class="preset" class:selected={size === presetSize}>
+    <input type="radio" name="preset" value={presetSize} bind:group={size} />
+    <span class="preset-icon"><Icon name={SHAPE_ICONS[shapeOf(presetPicture)]} size={18} /></span>
+    <span class="preset-text">
+      <strong>{t(PRESET_LABELS[presetSize])}</strong>
+      <small class="tabular">
+        {presetPicture.width} × {presetPicture.height}{presetSize === "project"
+          ? ` · ${formatFrameRate(view.settings)} ${t("export.fps")}`
+          : ""}{!hasShapeOf(presetPicture, canvas) ? ` · ${shapeName(shapeOf(presetPicture))}` : ""}
+      </small>
+    </span>
+    {#if presetSize === "project"}<span class="suggested">{t("export.suggested")}</span>{/if}
+  </label>
+{/snippet}
+
 <Dialog title={t("export.title")} widthInPixels={760} onClose={() => exportJob.closeDialog()}>
   {#if exportJob.phase === "setup"}
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <div class="setup" onkeydown={handleKeydown}>
       <fieldset class="presets">
         <legend class="visually-hidden">{t("export.presets")}</legend>
-        {#each [{ size: "project" as ExportSize, picture: canvas }, ...PRESET_SIZES] as preset (preset.size)}
-          <label class="preset" class:selected={size === preset.size}>
-            <input type="radio" name="preset" value={preset.size} bind:group={size} />
-            <span class="preset-icon"><Icon name={SHAPE_ICONS[shapeOf(preset.picture)]} size={18} /></span>
-            <span class="preset-text">
-              <strong>{t(PRESET_LABELS[preset.size])}</strong>
-              <small class="tabular">
-                {preset.picture.width} × {preset.picture.height}{preset.size === "project"
-                  ? ` · ${formatFrameRate(view.settings)} ${t("export.fps")}`
-                  : ""}{!haveSameShape(preset.picture, canvas) ? ` · ${shapeName(shapeOf(preset.picture))}` : ""}
-              </small>
-            </span>
-            {#if preset.size === "project"}<span class="suggested">{t("export.suggested")}</span>{/if}
-          </label>
+        <span class="group-name">{t("export.group.projectShape")}</span>
+        {#each choices.projectShape as preset (preset.size)}
+          {@render presetChoice(preset.size, preset.picture)}
         {/each}
+        {#if choices.otherShapes.length > 0}
+          <span class="group-name">{t("export.group.otherShapes")}</span>
+          {#each choices.otherShapes as preset (preset.size)}
+            {@render presetChoice(preset.size, preset.picture)}
+          {/each}
+        {/if}
       </fieldset>
 
       <div class="settings">
@@ -300,6 +317,14 @@
     display: flex;
     flex-direction: column;
     gap: var(--space-2);
+  }
+  .group-name {
+    margin-top: var(--space-2);
+    font-size: var(--font-size-xs);
+    color: var(--color-text-muted);
+  }
+  .group-name:first-of-type {
+    margin-top: 0;
   }
   .preset {
     position: relative;

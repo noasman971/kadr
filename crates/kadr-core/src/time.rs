@@ -342,6 +342,8 @@ impl From<FrameRate> for FrameRateFields {
 }
 
 impl FrameRate {
+    /// 24000/1001 ≈ 23.976 frames per second (cinema in NTSC countries).
+    pub const FPS_23_976: Self = Self::from_valid_fraction(24_000, 1_001);
     /// 24 frames per second (cinema).
     pub const FPS_24: Self = Self::from_valid_fraction(24, 1);
     /// 25 frames per second (PAL).
@@ -352,6 +354,8 @@ impl FrameRate {
     pub const FPS_29_97: Self = Self::from_valid_fraction(30_000, 1_001);
     /// 50 frames per second.
     pub const FPS_50: Self = Self::from_valid_fraction(50, 1);
+    /// 60000/1001 ≈ 59.94 frames per second (NTSC).
+    pub const FPS_59_94: Self = Self::from_valid_fraction(60_000, 1_001);
     /// 60 frames per second.
     pub const FPS_60: Self = Self::from_valid_fraction(60, 1);
 
@@ -577,8 +581,10 @@ mod tests {
         // 11 fps: one frame does not last a whole number of ticks.
         let unusual_rate = FrameRate::new(11, 1).unwrap();
         for frame_rate in [
+            FrameRate::FPS_23_976,
             FrameRate::FPS_24,
             FrameRate::FPS_29_97,
+            FrameRate::FPS_59_94,
             FrameRate::FPS_60,
             unusual_rate,
         ] {

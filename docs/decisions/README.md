@@ -38,6 +38,7 @@ rewritten: if a decision changes, a new record supersedes the old one.
 | [0058](0058-transitions-at-every-cut.md) | Transitions at every cut: one command, one transition per cut (the later clip's entry), the last frame held where the source ends | Accepted |
 | [0070](0070-pictures-are-upright-from-the-decoder-on.md) | Pictures are upright from the decoder on: a phone's rotation is applied by the media backend, old projects are corrected when opened | Accepted |
 | [0071](0071-the-app-proves-itself-to-kadr-mcp.md) | The app proves itself to `kadr-mcp` with a key only the user can read before any call goes to it | Accepted |
+| [0080](0080-export-resolutions-keep-the-shape-to-the-pixel.md) | Export resolutions (480p to 4K) keep the project's shape to the pixel: even sides, and a size within one pixel of the shape counts as the same shape | Accepted |
 
 ## Template
 

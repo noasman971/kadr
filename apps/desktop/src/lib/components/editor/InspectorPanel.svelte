@@ -5,12 +5,11 @@
 <script lang="ts">
   import type { ProjectView } from "../../api/types";
   import { t } from "../../i18n/i18n.svelte";
-  import { formatTimecode } from "../../time/ticks";
   import { editor } from "../../state/editor.svelte";
   import ClipInspector from "./ClipInspector.svelte";
+  import ProjectFormatInspector from "./ProjectFormatInspector.svelte";
   import ProjectTransitions from "./ProjectTransitions.svelte";
   import SubtitleInspector from "./SubtitleInspector.svelte";
-  import { aspectRatioName, formatFrameRate } from "./projectFormat";
 
   interface Props {
     view: ProjectView;
@@ -18,7 +17,6 @@
 
   let { view }: Props = $props();
 
-  const clipCount = $derived(view.tracks.reduce((count, track) => count + track.clips.length, 0));
   const hasVideoClips = $derived(
     view.tracks.some((track) => track.kind === "video" && track.clips.some((clip) => clip.transitions.canHaveTransitions)),
   );
@@ -46,27 +44,9 @@
     {#if editor.selectedClipIds.length > 1}
       <section class="section"><p class="hint">{t("inspector.severalClips", { count: editor.selectedClipIds.length })}</p></section>
     {/if}
-    <section class="section">
-      <h3>{t("inspector.format")}</h3>
-      {#if view.adoptsFirstVideoFormat}
-        <p class="hint">{t("inspector.formatAutomatic")}</p>
-      {/if}
-      <dl>
-        <dt>{t("inspector.canvas")}</dt>
-        <dd class="tabular">
-          {aspectRatioName(view.settings.canvasWidth, view.settings.canvasHeight)} · {view.settings.canvasWidth} × {view
-            .settings.canvasHeight}
-        </dd>
-        <dt>{t("inspector.frameRate")}</dt>
-        <dd class="tabular">{formatFrameRate(view.settings)}</dd>
-        <dt>{t("inspector.length")}</dt>
-        <dd class="tabular">{formatTimecode(view.durationTicks, editor.frameRate)}</dd>
-        <dt>{t("inspector.media")}</dt>
-        <dd class="tabular">{view.media.length}</dd>
-        <dt>{t("inspector.clips")}</dt>
-        <dd class="tabular">{clipCount}</dd>
-      </dl>
-    </section>
+    {#key view.openingIdentity}
+      <ProjectFormatInspector {view} />
+    {/key}
     {#if hasVideoClips}
       <ProjectTransitions {view} />
     {/if}
@@ -106,28 +86,10 @@
     flex-direction: column;
     gap: var(--space-3);
   }
-  h3 {
-    margin: 0;
-    font-size: var(--font-size-md);
-    font-weight: var(--font-weight-semibold);
-  }
   .hint {
     margin: 0;
     font-size: var(--font-size-xs);
     color: var(--color-text-muted);
     line-height: 1.45;
-  }
-  dl {
-    margin: 0;
-    display: grid;
-    grid-template-columns: 92px 1fr;
-    gap: var(--space-2);
-    font-size: var(--font-size-sm);
-  }
-  dt {
-    color: var(--color-text-secondary);
-  }
-  dd {
-    margin: 0;
   }
 </style>

@@ -3,7 +3,8 @@
 
 use kadr_core::commands::{
     AddClip, AddTrack, ClipEdge, CreatedObjectsExt, MoveClip, RemoveClip,
-    RemoveTimeFromSubtitleTracks, RemoveTrack, SplitClip, TrackPosition, TrimClip,
+    RemoveTimeFromSubtitleTracks, RemoveTrack, SetTrackHidden, SetTrackMuted, SplitClip,
+    TrackPosition, TrimClip,
 };
 use kadr_core::error::EditError;
 use kadr_core::history::Transaction;
@@ -54,6 +55,13 @@ pub(crate) fn timeline_tools() -> Vec<ToolEntry> {
             REMOVE_TRACK_DESCRIPTION,
             ToolEffect::ChangesProject,
             remove_track,
+        ),
+        declare_tool(
+            "set_track",
+            "Mute, unmute, hide or show a track",
+            SET_TRACK_DESCRIPTION,
+            ToolEffect::ChangesProject,
+            set_track,
         ),
         declare_tool(
             "add_clip",
@@ -294,6 +302,87 @@ fn remove_track(
     Ok(ToolOutput::text(format!(
         "Removed track {track_id} and its {clip_count} clip(s). undo would bring them back."
     )))
+}
+
+// ----- set_track -----
+
+const SET_TRACK_DESCRIPTION: &str = "\
+Mutes or unmutes a track, hides or shows it, like the speaker and eye buttons of the editor. A \
+muted track is not heard in the preview or the export (on a video track, the sound of its \
+videos); a hidden track's pictures, texts or subtitles are not drawn. Its clips stay where they \
+are, with their settings. get_timeline shows is_muted and is_hidden. One undo step. \
+Example: {\"track_id\": 2, \"muted\": true} or {\"track_id\": 3, \"hidden\": false}";
+
+/// Parameters of `set_track`.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct SetTrackParameters {
+    /// The track, from get_timeline. Example: 2.
+    track_id: u64,
+    /// true mutes the track, false unmutes it. Video and audio tracks (subtitles have no sound).
+    muted: Option<bool>,
+    /// true hides the track, false shows it again. Video and subtitle tracks (audio tracks have
+    /// no picture).
+    hidden: Option<bool>,
+}
+
+fn set_track(
+    toolbox: &mut ToolCall<'_>,
+    parameters: SetTrackParameters,
+) -> Result<ToolOutput, ToolError> {
+    let track_id = TrackId::from_raw(parameters.track_id);
+    let track = toolbox.require_project()?.require_track(track_id)?;
+    let kind_name = track_kind_name(track.kind);
+    if parameters.muted.is_none() && parameters.hidden.is_none() {
+        return Err(ToolError::new(
+            "nothing to change: give muted (true or false), hidden (true or false), or both",
+        ));
+    }
+    if parameters.muted.is_some() && track.kind == TrackKind::Subtitle {
+        return Err(ToolError::new(format!(
+            "track {track_id} is a subtitle track: it has no sound to mute. Hide it with \
+             \"hidden\": true"
+        )));
+    }
+    if parameters.hidden.is_some() && track.kind == TrackKind::Audio {
+        return Err(ToolError::new(format!(
+            "track {track_id} is an audio track: it has no picture to hide. Mute it with \
+             \"muted\": true"
+        )));
+    }
+    let muted_change = parameters.muted.filter(|&muted| muted != track.is_muted);
+    let hidden_change = parameters
+        .hidden
+        .filter(|&hidden| hidden != track.is_hidden);
+    let new_states: Vec<&str> = [
+        muted_change.map(|muted| if muted { "muted" } else { "unmuted" }),
+        hidden_change.map(|hidden| if hidden { "hidden" } else { "shown" }),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let message = if new_states.is_empty() {
+        format!("The {kind_name} track {track_id} was already like that: nothing changed.")
+    } else {
+        let new_state = new_states.join(" and ");
+        toolbox.change_project(&format!("Track {track_id} {new_state}"), |transaction| {
+            if let Some(muted) = muted_change {
+                transaction.execute(SetTrackMuted::new(track_id, muted))?;
+            }
+            if let Some(hidden) = hidden_change {
+                transaction.execute(SetTrackHidden::new(track_id, hidden))?;
+            }
+            Ok(())
+        })?;
+        format!("The {kind_name} track {track_id} is {new_state}. undo would change it back.")
+    };
+    let project = toolbox.require_project()?;
+    let track = project.require_track(track_id)?;
+    let position_from_bottom = project.timeline().track_index(track_id).unwrap_or(0);
+    Ok(ToolOutput::message_with_details(
+        message,
+        &TrackView::of(project, track, position_from_bottom),
+    ))
 }
 
 // ----- add_clip -----
