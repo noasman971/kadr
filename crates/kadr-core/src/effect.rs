@@ -253,8 +253,8 @@ impl TrackedBlur {
         let index_of_next = samples.partition_point(|sample| sample.source_time <= source_time);
         let kept = index_of_next.saturating_sub(1)..(index_of_next + 1).min(samples.len());
         TrackedBlur {
-            style: self.style.clone(),
-            shape: self.shape.clone(),
+            style: self.style,
+            shape: self.shape,
             margin_in_percent: self.margin_in_percent,
             edge_softness_in_pixels: self.edge_softness_in_pixels,
             region_samples: samples[kept].to_vec(),
