@@ -1,4 +1,6 @@
-//! The export running in the background (docs/ux.md, "Export").
+//! The export running in the background (docs/ux.md, "Export"): a video, an
+//! animated GIF, the sound alone or a still picture (decision records 0100 to
+//! 0102).
 //!
 //! One export at a time. It renders the project **as it was when it started**
 //! (a snapshot), on its own thread, and reports to the front end through a
@@ -15,12 +17,15 @@ use std::time::{Duration, Instant};
 
 use kadr_core::media_asset::PictureSize;
 use kadr_core::project::Project;
+use kadr_core::time::{TimeRange, Timestamp};
 use kadr_engine::export_presets::{
     ExportPreset, ExportResolution, ExportSizeError, project_at_export_size,
 };
 use kadr_engine::{
-    EncodingSpeed, ExportCancellation, ExportError, ExportProgress, ExportRequest,
-    RendererPreference, VideoEncoderPreference, export_project,
+    EncodingSpeed, ExportCancellation, ExportError, ExportProgress, ExportRequest, FileExport,
+    GifExportRequest, PictureFileFormat, RendererPreference, SoundExportRequest, SoundFileFormat,
+    StillPictureRequest, VideoCodec, VideoEncoderPreference, VideoQuality, check_file_export,
+    export_file, gif_picture_size,
 };
 use kadr_media::MediaBackend;
 use serde::{Deserialize, Serialize};
@@ -78,30 +83,174 @@ impl ExportSize {
     }
 }
 
-/// Speed / quality trade-off, in the dialog's words.
+/// The file the dialog makes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ExportFileFormat {
+    /// An MP4 video.
+    Mp4,
+    /// An animated GIF, without sound.
+    Gif,
+    /// The sound alone, AAC in M4A.
+    M4a,
+    /// The sound alone, uncompressed.
+    Wav,
+    /// The sound alone, MP3 (only with an MP3 encoder).
+    Mp3,
+    /// The picture at the playhead, lossless.
+    Png,
+    /// The picture at the playhead, compressed.
+    Jpeg,
+}
+
+/// A video's compression format.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ExportVideoCodec {
+    /// H.264, the default.
+    H264,
+    /// HEVC (H.265).
+    Hevc,
+}
+
+/// A video's quality, in the dialog's words.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ExportQuality {
-    /// Good quality for the final video.
-    High,
-    /// Faster, larger file.
-    Fast,
+    /// A smaller file, softer pictures.
+    Smaller,
+    /// The balance most videos need.
+    Recommended,
+    /// Sharper pictures, a larger file.
+    Higher,
+    /// Encodes faster, a larger file.
+    Draft,
+    /// The bit rate in `custom_megabits_per_second`.
+    Custom,
+}
+
+/// A stretch of the timeline, in ticks: start included, end excluded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TickRange {
+    /// Where it starts.
+    pub start_ticks: u64,
+    /// Where it ends.
+    pub end_ticks: u64,
 }
 
 /// What the export dialog asks for.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExportSettings {
-    /// The MP4 file to write.
+    /// The file to write.
     pub file_path: PathBuf,
-    /// Its size.
+    /// What it is.
+    pub format: ExportFileFormat,
+    /// A video's or a picture's size.
     pub size: ExportSize,
-    /// Speed / quality.
+    /// A video's compression format.
+    pub video_codec: ExportVideoCodec,
+    /// A video's quality.
     pub quality: ExportQuality,
+    /// A video's bit rate with [`ExportQuality::Custom`], in megabits per second.
+    pub custom_megabits_per_second: f64,
+    /// A GIF's shorter side, in pixels.
+    pub gif_shorter_side_in_pixels: u32,
+    /// A GIF's frames per second.
+    pub gif_frames_per_second: u32,
+    /// The part of the timeline a GIF shows; `None` for all of it.
+    pub gif_range: Option<TickRange>,
+    /// The moment a picture shows (the playhead), in ticks.
+    pub picture_time_ticks: u64,
     /// `false` to use the software encoder even when a hardware one exists.
     pub uses_hardware_encoder: bool,
     /// Replace the file if it exists (the user confirmed).
     pub replaces_existing_file: bool,
+}
+
+/// One video codec, as the dialog offers it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VideoCodecAvailability {
+    /// `"h264"` or `"hevc"`.
+    pub codec: &'static str,
+    /// Whether it can be written with the hardware encoder or the software one.
+    pub is_available: bool,
+    /// Whether only the software encoder works (the "Software only" choice
+    /// is then the only one).
+    pub has_hardware_encoder: bool,
+    /// Why not, in English, when it cannot be written.
+    pub unavailable_reason: Option<String>,
+}
+
+/// One sound format, as the dialog offers it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SoundFormatAvailability {
+    /// `"m4a"`, `"wav"` or `"mp3"`.
+    pub format: &'static str,
+    /// Whether it can be written here.
+    pub is_available: bool,
+    /// Why not, in English, when it cannot be written.
+    pub unavailable_reason: Option<String>,
+}
+
+/// What this computer can export (`get_export_formats`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportFormats {
+    /// H.264, then HEVC.
+    pub video_codecs: Vec<VideoCodecAvailability>,
+    /// M4A, WAV, MP3.
+    pub sound_formats: Vec<SoundFormatAvailability>,
+}
+
+/// What `backend` can export. The first call starts each encoder once
+/// (about a second); the media backend keeps the answer.
+pub fn export_formats_of(backend: &dyn MediaBackend) -> ExportFormats {
+    let capabilities = backend.export_capabilities();
+    let video_codecs = [(VideoCodec::H264, "h264"), (VideoCodec::Hevc, "hevc")]
+        .into_iter()
+        .map(|(codec, name)| {
+            let unavailable_reason = capabilities
+                .video_unavailability_reason(codec, VideoEncoderPreference::HardwareFirst);
+            let has_hardware_encoder =
+                capabilities
+                    .video_encoder_support(codec)
+                    .is_some_and(|support| {
+                        support
+                            .working_encoder_names
+                            .iter()
+                            .any(|encoder| Some(encoder) != support.software_encoder_name.as_ref())
+                    });
+            VideoCodecAvailability {
+                codec: name,
+                is_available: unavailable_reason.is_none(),
+                has_hardware_encoder,
+                unavailable_reason,
+            }
+        })
+        .collect();
+    let sound_formats = [
+        (SoundFileFormat::AacInM4a, "m4a"),
+        (SoundFileFormat::Wav, "wav"),
+        (SoundFileFormat::Mp3, "mp3"),
+    ]
+    .into_iter()
+    .map(|(format, name)| {
+        let unavailable_reason = capabilities.sound_unavailability_reason(format);
+        SoundFormatAvailability {
+            format: name,
+            is_available: unavailable_reason.is_none(),
+            unavailable_reason,
+        }
+    })
+    .collect();
+    ExportFormats {
+        video_codecs,
+        sound_formats,
+    }
 }
 
 /// What the front end hears about a running export.
@@ -112,11 +261,11 @@ pub struct ExportSettings {
     rename_all_fields = "camelCase"
 )]
 pub enum ExportEvent {
-    /// Frames written so far.
+    /// How far it has gone.
     Progress {
-        /// Frames written.
+        /// Steps done so far (frames for a video or a GIF).
         encoded_frame_count: u64,
-        /// Frames in the whole video.
+        /// Steps in the whole export.
         total_frame_count: u64,
         /// Seconds since the export started.
         elapsed_seconds: f64,
@@ -127,15 +276,15 @@ pub enum ExportEvent {
         file_path: String,
         /// Its size on disk.
         file_size_in_bytes: u64,
-        /// Length of the video.
+        /// Length of the video, GIF or sound; zero for a picture.
         duration_seconds: f64,
-        /// Frames written.
+        /// Frames written; zero for the sound alone.
         frame_count: u64,
         /// Seconds the export took.
         elapsed_seconds: f64,
-        /// The encoder used (`h264_nvenc`, `libx264`…).
-        video_encoder_name: String,
-        /// What drew the frames.
+        /// The encoder used (`h264_nvenc`, `libx265`, `gif`, `aac`, `png`…).
+        encoder_name: String,
+        /// What drew the frames; empty for the sound alone.
         renderer_description: String,
         /// Parts of the project not rendered yet, in English.
         warnings: Vec<String>,
@@ -155,10 +304,10 @@ pub enum ExportEvent {
 pub struct ExportStarted {
     /// The file being written.
     pub file_path: String,
-    /// Width of the video.
-    pub width: u32,
-    /// Height of the video.
-    pub height: u32,
+    /// Width of the pictures; `None` for the sound alone.
+    pub width: Option<u32>,
+    /// Height of the pictures; `None` for the sound alone.
+    pub height: Option<u32>,
 }
 
 /// The export slot and the files exports wrote.
@@ -174,8 +323,9 @@ impl ExportJobs {
     /// # Errors
     ///
     /// When an export is already running, the file exists and may not be
-    /// replaced, the size has another shape than the project, or the folder
-    /// cannot be created.
+    /// replaced, the size has another shape than the project, the settings
+    /// cannot be used (a GIF too long, a format this computer cannot write,
+    /// the sound of a silent timeline), or the folder cannot be created.
     pub fn start(
         &self,
         project: &Project,
@@ -198,29 +348,15 @@ impl ExportJobs {
             )
             .about_file(&file_path));
         }
-        let canvas_size = project.settings().canvas_size;
-        let size = settings.size.picture_size(canvas_size).ok_or_else(|| {
-            CommandError::new(
-                ErrorCode::ExportFailed,
-                format!(
-                    "{:?} of a {}×{} project would be wider than the engine's 8192 pixels",
-                    settings.size, canvas_size.width_in_pixels, canvas_size.height_in_pixels
-                ),
-            )
-        })?;
-        let exported_project =
-            project_at_export_size(project, size).map_err(|error| match error {
-                ExportSizeError::OtherShape { .. } => {
-                    CommandError::new(ErrorCode::ExportOtherShape, error)
-                }
-                ExportSizeError::Edit(edit_error) => CommandError::from(edit_error),
-            })?;
+        let (exported_project, picture_size) = project_to_export(project, settings)?;
+        let request = file_export_of(settings);
+        check_file_export(&exported_project, backend.as_ref(), &request)
+            .map_err(|error| command_error_of(&error).about_file(&file_path))?;
         if let Some(folder) = file_path.parent() {
             fs::create_dir_all(folder).map_err(|error| {
                 CommandError::new(ErrorCode::ExportFailed, error).about_file(&file_path)
             })?;
         }
-        let request = export_request(settings);
         let cancellation = ExportCancellation::new();
         *running = Some(cancellation.clone());
         drop(running);
@@ -238,7 +374,7 @@ impl ExportJobs {
                     &report,
                 );
                 if let ExportEvent::Finished { .. } = event {
-                    lock_shared(&written_files).insert(request.output_path.clone());
+                    lock_shared(&written_files).insert(request.output_path().to_path_buf());
                 }
                 *lock_shared(&running_slot) = None;
                 report(event);
@@ -249,8 +385,8 @@ impl ExportJobs {
         }
         Ok(ExportStarted {
             file_path: file_path.display().to_string(),
-            width: size.width_in_pixels,
-            height: size.height_in_pixels,
+            width: picture_size.map(|size| size.width_in_pixels),
+            height: picture_size.map(|size| size.height_in_pixels),
         })
     }
 
@@ -267,28 +403,137 @@ impl ExportJobs {
     }
 }
 
-/// The engine's request for the dialog's settings.
-fn export_request(settings: &ExportSettings) -> ExportRequest {
-    ExportRequest {
-        output_path: settings.file_path.clone(),
-        video_encoder_preference: if settings.uses_hardware_encoder {
-            VideoEncoderPreference::HardwareFirst
-        } else {
-            VideoEncoderPreference::SoftwareOnly
-        },
-        encoding_speed: match settings.quality {
-            ExportQuality::High => EncodingSpeed::Balanced,
-            ExportQuality::Fast => EncodingSpeed::Fast,
-        },
-        renderer_preference: RendererPreference::GpuIfAvailable,
+/// The project to export, at the size of a video or a picture, and the size
+/// of the pictures written (`None` for the sound alone).
+fn project_to_export(
+    project: &Project,
+    settings: &ExportSettings,
+) -> CommandResult<(Project, Option<PictureSize>)> {
+    let canvas_size = project.settings().canvas_size;
+    match settings.format {
+        ExportFileFormat::Gif => Ok((
+            project.clone(),
+            Some(gif_picture_size(
+                canvas_size,
+                settings.gif_shorter_side_in_pixels,
+            )),
+        )),
+        ExportFileFormat::M4a | ExportFileFormat::Wav | ExportFileFormat::Mp3 => {
+            Ok((project.clone(), None))
+        }
+        ExportFileFormat::Mp4 | ExportFileFormat::Png | ExportFileFormat::Jpeg => {
+            let size = settings.size.picture_size(canvas_size).ok_or_else(|| {
+                CommandError::new(
+                    ErrorCode::ExportFailed,
+                    format!(
+                        "{:?} of a {}×{} project would be wider than the engine's 8192 pixels",
+                        settings.size, canvas_size.width_in_pixels, canvas_size.height_in_pixels
+                    ),
+                )
+            })?;
+            let exported_project =
+                project_at_export_size(project, size).map_err(|error| match error {
+                    ExportSizeError::OtherShape { .. } => {
+                        CommandError::new(ErrorCode::ExportOtherShape, error)
+                    }
+                    ExportSizeError::Edit(edit_error) => CommandError::from(edit_error),
+                })?;
+            Ok((exported_project, Some(size)))
+        }
     }
+}
+
+const BITS_PER_MEGABIT: f64 = 1_000_000.0;
+
+/// The engine's export for the dialog's settings.
+fn file_export_of(settings: &ExportSettings) -> FileExport {
+    let output_path = settings.file_path.clone();
+    let renderer_preference = RendererPreference::GpuIfAvailable;
+    match settings.format {
+        ExportFileFormat::Mp4 => {
+            let (video_quality, encoding_speed) = match settings.quality {
+                ExportQuality::Smaller => (VideoQuality::Smaller, EncodingSpeed::Balanced),
+                ExportQuality::Recommended => (VideoQuality::Recommended, EncodingSpeed::Balanced),
+                ExportQuality::Higher => (VideoQuality::Higher, EncodingSpeed::Balanced),
+                ExportQuality::Draft => (VideoQuality::Recommended, EncodingSpeed::Fast),
+                ExportQuality::Custom => (
+                    VideoQuality::CustomBitRate {
+                        bits_per_second: (settings.custom_megabits_per_second.max(0.0)
+                            * BITS_PER_MEGABIT)
+                            .round() as u64,
+                    },
+                    EncodingSpeed::Balanced,
+                ),
+            };
+            FileExport::Video(ExportRequest {
+                output_path,
+                video_codec: match settings.video_codec {
+                    ExportVideoCodec::H264 => VideoCodec::H264,
+                    ExportVideoCodec::Hevc => VideoCodec::Hevc,
+                },
+                video_quality,
+                video_encoder_preference: if settings.uses_hardware_encoder {
+                    VideoEncoderPreference::HardwareFirst
+                } else {
+                    VideoEncoderPreference::SoftwareOnly
+                },
+                encoding_speed,
+                renderer_preference,
+            })
+        }
+        ExportFileFormat::Gif => FileExport::AnimatedGif(GifExportRequest {
+            output_path,
+            shorter_side_in_pixels: settings.gif_shorter_side_in_pixels,
+            frames_per_second: settings.gif_frames_per_second,
+            range: settings.gif_range.and_then(|range| {
+                TimeRange::new(
+                    Timestamp::from_ticks(range.start_ticks),
+                    Timestamp::from_ticks(range.end_ticks),
+                )
+            }),
+            renderer_preference,
+        }),
+        ExportFileFormat::M4a | ExportFileFormat::Wav | ExportFileFormat::Mp3 => {
+            FileExport::Sound(SoundExportRequest {
+                output_path,
+                format: match settings.format {
+                    ExportFileFormat::Wav => SoundFileFormat::Wav,
+                    ExportFileFormat::Mp3 => SoundFileFormat::Mp3,
+                    _ => SoundFileFormat::AacInM4a,
+                },
+            })
+        }
+        ExportFileFormat::Png | ExportFileFormat::Jpeg => {
+            FileExport::StillPicture(StillPictureRequest {
+                output_path,
+                format: if settings.format == ExportFileFormat::Jpeg {
+                    PictureFileFormat::Jpeg
+                } else {
+                    PictureFileFormat::Png
+                },
+                time: Timestamp::from_ticks(settings.picture_time_ticks),
+                renderer_preference,
+            })
+        }
+    }
+}
+
+/// The error the dialog shows for an export refused before it started.
+fn command_error_of(error: &ExportError) -> CommandError {
+    let code = match error {
+        ExportError::FormatUnavailable { .. } => ErrorCode::ExportFormatUnavailable,
+        ExportError::NoSound => ErrorCode::ExportNoSound,
+        ExportError::InvalidSettings { .. } => ErrorCode::ExportInvalidSettings,
+        _ => ErrorCode::ExportFailed,
+    };
+    CommandError::new(code, error)
 }
 
 /// Runs the export to the end and says how it ended.
 fn run_export(
     project: &Project,
     backend: &dyn MediaBackend,
-    request: &ExportRequest,
+    request: &FileExport,
     cancellation: &ExportCancellation,
     report: &impl Fn(ExportEvent),
 ) -> ExportEvent {
@@ -305,7 +550,7 @@ fn run_export(
             });
         }
     };
-    match export_project(project, backend, request, &mut on_progress, cancellation) {
+    match export_file(project, backend, request, &mut on_progress, cancellation) {
         Ok(export_report) => ExportEvent::Finished {
             file_path: export_report.output_path.display().to_string(),
             file_size_in_bytes: fs::metadata(&export_report.output_path)
@@ -314,7 +559,7 @@ fn run_export(
             duration_seconds: export_report.duration.as_seconds(),
             frame_count: export_report.frame_count,
             elapsed_seconds: started_at.elapsed().as_secs_f64(),
-            video_encoder_name: export_report.video_encoder_name,
+            encoder_name: export_report.encoder_name,
             renderer_description: export_report.renderer_description,
             warnings: export_report.warnings,
         },

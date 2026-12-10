@@ -5,7 +5,7 @@
 import { ask } from "@tauri-apps/plugin-dialog";
 
 import { backend } from "../api/backend";
-import { isCommandError, type ExportEvent, type ExportSettings } from "../api/types";
+import { isCommandError, type ExportEvent, type ExportFileFormat, type ExportSettings } from "../api/types";
 import { quoted, t } from "../i18n/i18n.svelte";
 import { describeError } from "./errors";
 import { toasts } from "./toasts.svelte";
@@ -35,6 +35,8 @@ class ExportJob {
   isDialogOpen = $state(false);
   /** The file being written, or written. */
   filePath = $state("");
+  /** What it is: a video, a GIF, the sound alone or a picture. */
+  format = $state<ExportFileFormat>("mp4");
   progress = $state<ExportProgressView>({ encodedFrameCount: 0, totalFrameCount: 0, elapsedSeconds: 0 });
   finished = $state<FinishedExport | null>(null);
   failure = $state<{ message: string; details: string } | null>(null);
@@ -77,6 +79,7 @@ class ExportJob {
   async start(settings: ExportSettings): Promise<void> {
     this.lastSettings = settings;
     this.filePath = settings.filePath;
+    this.format = settings.format;
     this.progress = { encodedFrameCount: 0, totalFrameCount: 0, elapsedSeconds: 0 };
     this.finished = null;
     this.failure = null;
