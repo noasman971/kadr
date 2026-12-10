@@ -557,3 +557,21 @@ Details: [docs/architecture.md](docs/architecture.md).
   `encoder-delay` wherever it starts (128 ms at 16 kHz): start reading that much
   before the margin (`decoding_start_in_microseconds`).
 - fontdb loads no system fonts on Android: `TextRasterizer` reads `/system/fonts`.
+- **Engine tests run on Android too** (decision 0045): they take their backend from
+  `crates/kadr-engine/tests/support/mod.rs` (`mod support;`,
+  `test_media_backend()`; unit tests: `crate::test_media`), FFmpeg on the computer
+  and MediaCodec on Android. Never name `FfmpegBackend` in a new engine test; a
+  test needing what only FFmpeg does (proxies) is
+  `#[cfg(not(target_os = "android"))]`, or the device run fails. Engine examples
+  use `create_platform_media_backend()`, or `required-features = ["ffmpeg"]`.
+- MediaCodec: **never `flush` a decoder before its first output** (a picture or a
+  format change): it forgets its SPS and PPS and gives flexible YUV with no layout
+  ("colour format 0x7f420888"). The first frame a preview or blur asks for is rarely
+  the first one: kadr-media's round trip only read from the start and missed it.
+- MediaCodec exports leave out the sound's partial last AAC frame when it would
+  end after the pictures (`final_samples_to_encode`): Android's MP4 writer cannot
+  mark the padding, and files lasted up to 21 ms longer than their pictures.
+- Windows PowerShell 5.1: running `run-android-tests.ps1` with `*>` (or `2>&1`)
+  turns cargo's progress on stderr into an error that stops the script
+  (`$ErrorActionPreference = 'Stop'`). Run it without redirection, or as
+  `powershell -File …` from Git Bash with the redirection outside.

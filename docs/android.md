@@ -13,7 +13,7 @@ the desktop app of phase 6.
 | `kadr-vision` | Builds and runs as is: plain Rust arithmetic |
 | `kadr-render` | `wgpu` picks Vulkan, or OpenGL ES when the phone has no usable Vulkan driver; the CPU renderer is the fallback |
 | `kadr-media` | The MediaCodec backend (`mediacodec` feature, [decision 0042](decisions/0042-mediacodec-through-the-ndk.md)) instead of FFmpeg: probing, hardware decoding, sound at any speed, H.264 and AAC export, still pictures. Its tests run on the emulator (see "Running the tests on the emulator or a phone") |
-| `kadr-engine` | Builds without FFmpeg and without speech recognition, with the `mediacodec` feature (`--no-default-features --features mediacodec`); `create_platform_media_backend()` then gives the MediaCodec backend. The rest builds as is (export, preview, proxies, blur tracking, stabilisation, silence removal, subtitle files): it reads and writes media only through the `MediaBackend` traits |
+| `kadr-engine` | Builds without FFmpeg and without speech recognition, with the `mediacodec` feature (`--no-default-features --features mediacodec`); `create_platform_media_backend()` then gives the MediaCodec backend. The rest builds as is (export, preview, proxies, blur tracking, stabilisation, silence removal, subtitle files): it reads and writes media only through the `MediaBackend` traits. Its tests run on the emulator with the MediaCodec backend ([decision 0045](decisions/0045-engine-tests-run-on-the-platforms-backend.md)), except proxies (the MediaCodec backend makes none yet) and speech |
 | `kadr-speech` | Not built yet: whisper.cpp does not build for Android as is (see "Speech recognition" below) |
 | `kadr-cli`, `kadr-mcp`, `kadr-tools` | Desktop only |
 
@@ -78,17 +78,16 @@ cargo ndk --target arm64-v8a --platform 28 build -p kadr-core -p kadr-vision -p 
   `libclang`, `stdbool.h` or CMake that does not mention Android.
 - `--features kadr-engine/mediacodec`: the MediaCodec backend. Without it the engine
   builds, but `create_platform_media_backend()` answers that no backend was built in.
-- `--lib`: the engine's tests decode and encode real files with FFmpeg on the
-  development machine, so they are not built for Android.
+- `--lib`: the library only. The test programs are built by the commands below.
 
 Lint, document and link the test programs (linking checks that every system library
 the code needs exists on Android):
 
 ```powershell
 cargo ndk --target arm64-v8a --platform 28 clippy -p kadr-core -p kadr-vision -p kadr-render -p kadr-media -p kadr-engine --no-default-features --features kadr-engine/mediacodec --lib -- -D warnings
-cargo ndk --target arm64-v8a --platform 28 clippy -p kadr-media --no-default-features --features mediacodec --all-targets -- -D warnings
+cargo ndk --target arm64-v8a --platform 28 clippy -p kadr-media -p kadr-engine --no-default-features --features kadr-engine/mediacodec --all-targets -- -D warnings
 cargo ndk --target arm64-v8a --platform 28 doc -p kadr-media -p kadr-engine --no-default-features --features kadr-engine/mediacodec --no-deps
-cargo ndk --target arm64-v8a --platform 28 test --no-run -p kadr-core -p kadr-vision -p kadr-render -p kadr-media --no-default-features --features kadr-media/mediacodec
+cargo ndk --target arm64-v8a --platform 28 test --no-run -p kadr-core -p kadr-vision -p kadr-render -p kadr-media -p kadr-engine --no-default-features --features kadr-engine/mediacodec
 ```
 
 The MediaCodec backend's arithmetic (picture layouts, resampling, time stretch,
@@ -105,10 +104,13 @@ them: an emulator would take minutes to boot on every run and would test Google'
 software codecs rather than a phone's. The job is **not a required check** of `main`
 yet.
 
-The engine's own tests decode real files with FFmpeg, so they run on the development
-machine. To check that the engine, its tests and its documentation still build
-without the default features, as Android builds it (CI's Linux "Build, lint, test and
-docs" job does it too):
+The engine's tests read and write files with the platform's backend
+(`crates/kadr-engine/tests/support/mod.rs`,
+[decision 0045](decisions/0045-engine-tests-run-on-the-platforms-backend.md)): FFmpeg
+on the development machine, whatever features the engine is built with, and
+MediaCodec on Android. To check that the engine, its tests and its documentation
+still build without the default features (CI's Linux "Build, lint, test and docs"
+job does it too):
 
 ```powershell
 cargo clippy -p kadr-engine --no-default-features --all-targets -- -D warnings
@@ -121,8 +123,12 @@ cargo doc -p kadr-engine -p kadr-media --no-deps --no-default-features
 Rust test programs are ordinary command-line programs: built for Android, they run
 in `adb shell` with the device's real codecs and GPU drivers.
 `scripts/run-android-tests.ps1` builds the test programs of `kadr-core`,
-`kadr-vision`, `kadr-render` and `kadr-media` (MediaCodec backend), copies them to
-`/data/local/tmp/kadr-tests`, runs them one at a time and deletes them. With
+`kadr-vision`, `kadr-render`, `kadr-media` and `kadr-engine` (MediaCodec backend),
+copies them to `/data/local/tmp/kadr-tests`, runs them one at a time and deletes
+them. The engine's tests write their videos on the device with its own encoders
+(barcodes, beeps, synthetic scenes with a known object or camera shake), then
+export, track, stabilise and preview them there, and read the results back:
+nothing is copied from the computer for them. With
 `kadr-media`, it also writes a video with the desktop backend (B-frames, AAC encoder
 delay) and checks that the phone reads it exactly: this needs FFmpeg set up for the
 desktop build. Without it the script stops; `-WithoutDesktopMadeVideo` runs the
