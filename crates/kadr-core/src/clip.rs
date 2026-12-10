@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::animation::AnimatedValue;
 use crate::color::Color;
-use crate::effect::Effect;
+use crate::effect::{Effect, EffectKind};
 use crate::error::EditError;
 use crate::ids::{ClipId, EffectId, IdAllocator, MediaAssetId};
 use crate::subtitle::{SubtitleCue, split_cue_text_at_fraction};
@@ -174,6 +174,20 @@ impl MediaSegment {
     }
 }
 
+/// One picture of a video held for some time: a freeze frame (decision record
+/// 0097). It is drawn like the video at `source_time`, with the clip's effects
+/// (a tracked blur hides the region it has at that moment, a stabilisation
+/// corrects that frame), and plays no sound.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FrozenFrame {
+    /// The video.
+    pub media_asset_id: MediaAssetId,
+    /// The moment of the video whose picture is held.
+    pub source_time: Timestamp,
+    /// How long the picture is held on the timeline.
+    pub duration: TimeSpan,
+}
+
 /// Horizontal alignment of text lines.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -264,6 +278,8 @@ pub enum ClipContent {
     Text(TextContent),
     /// A subtitle cue, on a subtitle track (which gives its style).
     Subtitle(SubtitleCue),
+    /// One picture of a video, held: a freeze frame.
+    FrozenFrame(FrozenFrame),
 }
 
 /// Part of the picture removed from each edge of a clip, as a fraction of the
@@ -293,6 +309,21 @@ pub struct ClipTransform {
     pub rotation_in_degrees: AnimatedValue,
     /// Edges removed from the source picture.
     pub crop: CropInsets,
+    /// Whether the picture is mirrored left to right (decision record 0098).
+    /// The flip turns the cropped picture over around its own centre, before
+    /// the scale, rotation and position: the crop and the tracked blurs, given
+    /// on the source picture, follow what they cover.
+    pub is_flipped_horizontally: bool,
+    /// Whether the picture is mirrored top to bottom, like
+    /// `is_flipped_horizontally`.
+    pub is_flipped_vertically: bool,
+}
+
+impl ClipTransform {
+    /// Whether the picture is mirrored in either direction.
+    pub fn is_flipped(&self) -> bool {
+        self.is_flipped_horizontally || self.is_flipped_vertically
+    }
 }
 
 impl Default for ClipTransform {
@@ -303,6 +334,8 @@ impl Default for ClipTransform {
             scale_factor: AnimatedValue::constant(1.0),
             rotation_in_degrees: AnimatedValue::constant(0.0),
             crop: CropInsets::default(),
+            is_flipped_horizontally: false,
+            is_flipped_vertically: false,
         }
     }
 }
@@ -438,6 +471,7 @@ impl Clip {
                 .timeline_span_for_source_span(segment.source_span()),
             ClipContent::Text(text) => text.duration,
             ClipContent::Subtitle(cue) => cue.duration,
+            ClipContent::FrozenFrame(frozen_frame) => frozen_frame.duration,
         }
     }
 
@@ -455,13 +489,24 @@ impl Clip {
     pub fn media_asset_id(&self) -> Option<MediaAssetId> {
         match &self.content {
             ClipContent::Media(segment) => Some(segment.media_asset_id),
+            ClipContent::FrozenFrame(frozen_frame) => Some(frozen_frame.media_asset_id),
             ClipContent::Text(_) | ClipContent::Subtitle(_) => None,
         }
     }
 
+    /// Whether the clip is a freeze frame (one picture of a video, held).
+    pub fn is_frozen_frame(&self) -> bool {
+        matches!(self.content, ClipContent::FrozenFrame(_))
+    }
+
     /// The moment of the source file shown at `timeline_time`, for media clips
-    /// whose range contains that time.
+    /// whose range contains that time (for a freeze frame, its held moment).
     pub fn source_time_at(&self, timeline_time: Timestamp) -> Option<Timestamp> {
+        if let ClipContent::FrozenFrame(frozen_frame) = &self.content {
+            return self
+                .contains_timeline_time(timeline_time)
+                .then_some(frozen_frame.source_time);
+        }
         let ClipContent::Media(segment) = &self.content else {
             return None;
         };
@@ -479,8 +524,12 @@ impl Clip {
 
     /// The timeline moment showing `source_time` of the media file, for media
     /// clips whose source range contains it: the reverse of
-    /// [`Clip::source_time_at`] (rounded down to a tick with speed changes).
+    /// [`Clip::source_time_at`] (rounded down to a tick with speed changes). A
+    /// freeze frame shows its held moment from its start.
     pub fn timeline_time_showing(&self, source_time: Timestamp) -> Option<Timestamp> {
+        if let ClipContent::FrozenFrame(frozen_frame) = &self.content {
+            return (frozen_frame.source_time == source_time).then_some(self.timeline_start);
+        }
         let ClipContent::Media(segment) = &self.content else {
             return None;
         };
@@ -501,9 +550,12 @@ impl Clip {
     /// as [`Clip::source_time_at`]; before its start, earlier in the file (never
     /// before the file's beginning); after its end, later in the file. Used to
     /// show a clip under a transition of the clip touching it. Keeping the time
-    /// inside the file's length is left to the caller, which knows it. `None` for
-    /// text clips.
+    /// inside the file's length is left to the caller, which knows it. A freeze
+    /// frame holds its moment there too. `None` for text clips.
     pub fn source_time_continued_at(&self, timeline_time: Timestamp) -> Option<Timestamp> {
+        if let ClipContent::FrozenFrame(frozen_frame) = &self.content {
+            return Some(frozen_frame.source_time);
+        }
         let ClipContent::Media(segment) = &self.content else {
             return None;
         };
@@ -674,6 +726,22 @@ impl Clip {
                     ClipContent::Subtitle(SubtitleCue::new(second_words, second_duration)),
                 )
             }
+            ClipContent::FrozenFrame(frozen_frame) => {
+                let second_duration = frozen_frame
+                    .duration
+                    .checked_sub(offset_from_start)
+                    .unwrap_or(TimeSpan::ZERO);
+                (
+                    ClipContent::FrozenFrame(FrozenFrame {
+                        duration: offset_from_start,
+                        ..frozen_frame.clone()
+                    }),
+                    ClipContent::FrozenFrame(FrozenFrame {
+                        duration: second_duration,
+                        ..frozen_frame.clone()
+                    }),
+                )
+            }
         }
     }
 
@@ -724,6 +792,12 @@ impl Clip {
                     .checked_sub(removed_span)
                     .unwrap_or(TimeSpan::ZERO);
             }
+            ClipContent::FrozenFrame(frozen_frame) => {
+                frozen_frame.duration = frozen_frame
+                    .duration
+                    .checked_sub(removed_span)
+                    .unwrap_or(TimeSpan::ZERO);
+            }
         }
         trimmed_clip.transform_every_animated_property(|animation| {
             animation.after_removing_start(removed_span)
@@ -746,6 +820,9 @@ impl Clip {
             }
             ClipContent::Text(text) => text.duration = text.duration + added_span,
             ClipContent::Subtitle(cue) => cue.duration = cue.duration + added_span,
+            ClipContent::FrozenFrame(frozen_frame) => {
+                frozen_frame.duration = frozen_frame.duration + added_span;
+            }
         }
         trimmed_clip.transform_every_animated_property(|animation| {
             animation.after_extending_start(added_span)
@@ -778,8 +855,79 @@ impl Clip {
             }
             ClipContent::Text(text) => text.duration = new_duration,
             ClipContent::Subtitle(cue) => cue.duration = new_duration,
+            ClipContent::FrozenFrame(frozen_frame) => frozen_frame.duration = new_duration,
         }
         Ok(trimmed_clip)
+    }
+
+    /// An exact copy of the clip placed at `timeline_start`: same content,
+    /// settings, keyframes, effects and transitions, with a new identifier for
+    /// the copy and for each of its effects, from `id_allocator`.
+    pub fn copy_with_new_identifiers(
+        &self,
+        timeline_start: Timestamp,
+        id_allocator: &mut IdAllocator,
+    ) -> Clip {
+        let mut copy = self.clone();
+        copy.id = ClipId::from_raw(id_allocator.allocate_raw_id());
+        copy.timeline_start = timeline_start;
+        for effect in &mut copy.effects {
+            effect.id = EffectId::from_raw(id_allocator.allocate_raw_id());
+        }
+        copy
+    }
+
+    /// A freeze frame of this video clip: the picture it shows at
+    /// `timeline_time`, held for `duration` from that moment, as a new clip (with
+    /// new identifiers from `id_allocator`, for it and its effects).
+    ///
+    /// The still keeps the clip's look at that moment: its crop, flips and
+    /// effects (a tracked blur hides the region it has then, a stabilisation
+    /// corrects that frame), and its animated values as they are then, held
+    /// still. It has no transition: the caller places it.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the clip is not a video clip (a freeze frame is already
+    /// still), or `timeline_time` is not inside it.
+    pub fn frozen_at(
+        &self,
+        timeline_time: Timestamp,
+        duration: TimeSpan,
+        id_allocator: &mut IdAllocator,
+    ) -> Result<Clip, EditError> {
+        let ClipContent::Media(segment) = &self.content else {
+            return Err(EditError::NotAVideoClip { clip_id: self.id });
+        };
+        let source_time = self
+            .source_time_at(timeline_time)
+            .ok_or(EditError::TimeOutsideClip {
+                clip_id: self.id,
+                requested_time: timeline_time,
+                clip_start: self.timeline_start,
+                clip_end: self.timeline_end(),
+            })?;
+        let time_in_clip = timeline_time
+            .span_since(self.timeline_start)
+            .unwrap_or(TimeSpan::ZERO);
+        let mut still = self.copy_with_new_identifiers(timeline_time, id_allocator);
+        still.content = ClipContent::FrozenFrame(FrozenFrame {
+            media_asset_id: segment.media_asset_id,
+            source_time,
+            duration,
+        });
+        still.entry_transition = None;
+        still.exit_transition = None;
+        for property in AnimatableProperty::ALL {
+            let value_then = self.animated_property(property).value_at(time_in_clip);
+            *still.animated_property_mut(property) = AnimatedValue::constant(value_then);
+        }
+        for effect in &mut still.effects {
+            if let EffectKind::TrackedBlur(blur) = &mut effect.kind {
+                *blur = blur.reduced_to_moment(source_time);
+            }
+        }
+        Ok(still)
     }
 
     /// The parts of the clip left once `removed_parts` (timeline times) are cut
@@ -921,7 +1069,9 @@ mod tests {
     fn segment_of(clip: &Clip) -> &MediaSegment {
         match &clip.content {
             ClipContent::Media(segment) => segment,
-            ClipContent::Text(_) | ClipContent::Subtitle(_) => panic!("expected a media clip"),
+            ClipContent::Text(_) | ClipContent::Subtitle(_) | ClipContent::FrozenFrame(_) => {
+                panic!("expected a media clip")
+            }
         }
     }
 

@@ -15,6 +15,7 @@
 //! - `apply` may be called again after `revert` (that is what redo does).
 
 mod clip_commands;
+mod clip_operation_commands;
 mod clip_part_commands;
 mod effect_commands;
 mod keyframe_commands;
@@ -27,8 +28,12 @@ mod transition_commands;
 use std::fmt;
 
 pub use clip_commands::{
-    AddClip, ClipEdge, MoveClip, RemoveClip, SetClipCrop, SetClipPropertyValue, SetClipSpeed,
-    SetClipText, SplitClip, TrimClip,
+    AddClip, ClipEdge, MoveClip, RemoveClip, SetClipCrop, SetClipFlip, SetClipPropertyValue,
+    SetClipSpeed, SetClipText, SplitClip, TrimClip,
+};
+pub use clip_operation_commands::{
+    DuplicateClip, FreezeFrame, MediaReplacement, RemoveClipsAndCloseGaps, ReplaceClipMedia,
+    first_free_start_on_track,
 };
 pub use clip_part_commands::RemoveClipParts;
 pub use effect_commands::{AddEffect, RemoveEffect, ReplaceEffect, SetEffectEnabled};

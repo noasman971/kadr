@@ -1,9 +1,10 @@
-//! Arranging clips on the timeline: moving, trimming, splitting, deleting, and
-//! muting, hiding or removing tracks. Each function is one undo step.
+//! Arranging clips on the timeline: moving, trimming, splitting, and muting,
+//! hiding or removing tracks (deleting clips is in `clip_operations.rs`). Each
+//! function is one undo step.
 
 use kadr_core::commands::{
-    ClipEdge, CreatedObjectsExt, MoveClip, RemoveClip, RemoveTrack, SetTrackHidden, SetTrackMuted,
-    SplitClip, TrimClip,
+    ClipEdge, CreatedObjectsExt, MoveClip, RemoveTrack, SetTrackHidden, SetTrackMuted, SplitClip,
+    TrimClip,
 };
 use kadr_core::error::EditError;
 use kadr_core::history::EditSession;
@@ -103,23 +104,6 @@ pub fn split_clips(
             created_clip_ids,
             notices: Vec::new(),
         })
-    })
-}
-
-/// Deletes clips (the gaps they leave stay).
-///
-/// # Errors
-///
-/// When a clip does not exist; nothing is deleted then.
-pub fn remove_clips(
-    session: &mut EditSession,
-    clip_ids: &[ClipId],
-) -> Result<EditOutcome, EditError> {
-    session.transaction("removeClips", |transaction| {
-        for clip_id in clip_ids {
-            transaction.execute(RemoveClip::new(*clip_id))?;
-        }
-        Ok(EditOutcome::default())
     })
 }
 

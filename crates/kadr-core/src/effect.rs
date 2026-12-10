@@ -242,6 +242,25 @@ impl TrackedBlur {
         Some(region.grown_by_percent(margin_in_percent))
     }
 
+    /// The blur reduced to the samples [`TrackedBlur::region_shown_at`] reads
+    /// at `source_time`: the last one at or before it and the first one after
+    /// it (a sample's own time takes the less sure of it and the next one). A
+    /// freeze frame, which shows only that moment, keeps this copy (decision
+    /// record 0097): it draws and hides exactly the same there, without the
+    /// rest of the clip's ranges to check.
+    pub fn reduced_to_moment(&self, source_time: Timestamp) -> TrackedBlur {
+        let samples = &self.region_samples;
+        let index_of_next = samples.partition_point(|sample| sample.source_time <= source_time);
+        let kept = index_of_next.saturating_sub(1)..(index_of_next + 1).min(samples.len());
+        TrackedBlur {
+            style: self.style.clone(),
+            shape: self.shape.clone(),
+            margin_in_percent: self.margin_in_percent,
+            edge_softness_in_pixels: self.edge_softness_in_pixels,
+            region_samples: samples[kept].to_vec(),
+        }
+    }
+
     /// The stretches of samples where the tracker was not confident, in time
     /// order: what the timeline highlights and what Claude checks.
     pub fn unsure_ranges(&self) -> Vec<UnsureRange> {
@@ -728,6 +747,53 @@ mod tests {
         let (halfway, confidence) = blur.region_at(Timestamp::from_whole_seconds(2)).unwrap();
         assert_eq!(halfway, region(150.0, 100.0, 60.0, 50.0));
         assert_eq!(confidence, TrackingConfidence::Uncertain);
+    }
+
+    #[test]
+    fn a_blur_reduced_to_a_moment_hides_the_same_area_there() {
+        use TrackingConfidence::{Confident, Lost, Uncertain};
+        let blur = blur_with_samples(
+            [Confident, Uncertain, Lost, Confident]
+                .into_iter()
+                .enumerate()
+                .map(|(index, confidence)| {
+                    let left = 100.0 * (index + 1) as f32;
+                    sample(
+                        2 * index as u64 + 1,
+                        region(left, 0.0, 50.0, 50.0),
+                        confidence,
+                    )
+                })
+                .collect(),
+        );
+        let kept_seconds = |at: Timestamp| -> Vec<u64> {
+            blur.reduced_to_moment(at)
+                .region_samples
+                .iter()
+                .map(|sample| sample.source_time.ticks() / Timestamp::from_whole_seconds(1).ticks())
+                .collect()
+        };
+        let at = Timestamp::from_whole_seconds;
+        let between = Timestamp::from_milliseconds(4_500);
+        // On a sample, between two, before the first and after the last.
+        assert_eq!(kept_seconds(at(3)), vec![3, 5]);
+        assert_eq!(kept_seconds(between), vec![3, 5]);
+        assert_eq!(kept_seconds(at(0)), vec![1]);
+        assert_eq!(kept_seconds(at(9)), vec![7]);
+        for moment in [at(0), at(3), between, at(9)] {
+            let frame_rate = Some(FrameRate::FPS_30);
+            assert_eq!(
+                blur.reduced_to_moment(moment)
+                    .region_shown_at(moment, frame_rate),
+                blur.region_shown_at(moment, frame_rate)
+            );
+        }
+        assert!(
+            TrackedBlur::with_default_style()
+                .reduced_to_moment(at(1))
+                .region_samples
+                .is_empty()
+        );
     }
 
     #[test]

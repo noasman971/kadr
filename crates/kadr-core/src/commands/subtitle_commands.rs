@@ -48,7 +48,9 @@ fn require_cue(
     let (track, clip) = project.require_clip(clip_id)?;
     match &clip.content {
         ClipContent::Subtitle(cue) => Ok((track, clip, cue)),
-        ClipContent::Media(_) | ClipContent::Text(_) => Err(EditError::NotASubtitleCue { clip_id }),
+        ClipContent::Media(_) | ClipContent::Text(_) | ClipContent::FrozenFrame(_) => {
+            Err(EditError::NotASubtitleCue { clip_id })
+        }
     }
 }
 
@@ -589,6 +591,46 @@ pub(super) fn subtitle_cues_without_time(
         if is_changed {
             changed_tracks.push((track.id, new_clips));
         }
+    }
+    changed_tracks
+}
+
+/// The cues of every subtitle track touched by inserting `inserted` of time
+/// at `at` (a freeze frame pushing the later clips of its track), by track
+/// (tracks left unchanged are not listed).
+///
+/// Cues starting at or after `at` move later by `inserted`; a cue on screen at
+/// `at` stays on screen that much longer, so its words are not cut. The
+/// reverse of [`subtitle_cues_without_time`] for one range.
+pub(super) fn subtitle_cues_with_time_inserted(
+    project: &Project,
+    at: Timestamp,
+    inserted: TimeSpan,
+) -> Vec<(TrackId, Vec<Clip>)> {
+    if inserted.is_zero() {
+        return Vec::new();
+    }
+    let mut changed_tracks = Vec::new();
+    for track in project.timeline().subtitle_tracks() {
+        if track.end() <= at {
+            continue;
+        }
+        let new_clips = track
+            .clips()
+            .iter()
+            .map(|clip| {
+                let mut moved_clip = clip.clone();
+                if clip.timeline_start >= at {
+                    moved_clip.timeline_start = clip.timeline_start + inserted;
+                } else if clip.timeline_end() > at
+                    && let ClipContent::Subtitle(cue) = &mut moved_clip.content
+                {
+                    cue.duration = cue.duration + inserted;
+                }
+                moved_clip
+            })
+            .collect();
+        changed_tracks.push((track.id, new_clips));
     }
     changed_tracks
 }

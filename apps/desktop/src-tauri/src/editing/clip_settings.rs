@@ -13,8 +13,8 @@ use kadr_core::clip::{
 };
 use kadr_core::color::Color;
 use kadr_core::commands::{
-    AddEffect, RemoveEffect, ReplaceEffect, SetClipCrop, SetClipPropertyValue, SetClipSpeed,
-    SetClipText, SetKeyframe,
+    AddEffect, RemoveEffect, ReplaceEffect, SetClipCrop, SetClipFlip, SetClipPropertyValue,
+    SetClipSpeed, SetClipText, SetKeyframe,
 };
 use std::path::PathBuf;
 
@@ -260,7 +260,8 @@ pub fn set_clip_crop(
     })
 }
 
-/// Puts the picture settings back: centred, full size, upright, opaque, uncropped.
+/// Puts the picture settings back: centred, full size, upright, opaque, uncropped,
+/// not mirrored.
 /// Animated values are left as they are.
 ///
 /// # Errors
@@ -271,6 +272,12 @@ pub fn reset_clip_picture(
     clip_id: ClipId,
 ) -> Result<EditOutcome, EditError> {
     let animated = animated_properties(session.project(), clip_id)?;
+    let is_flipped = session
+        .project()
+        .require_clip(clip_id)?
+        .1
+        .transform
+        .is_flipped();
     session.transaction("resetPicture", |transaction| {
         let defaults = [
             (AnimatableProperty::PositionX, 0.0),
@@ -285,6 +292,13 @@ pub fn reset_clip_picture(
             }
         }
         transaction.execute(SetClipCrop::new(clip_id, CropInsets::default()))?;
+        if is_flipped {
+            transaction.execute(
+                SetClipFlip::new(clip_id)
+                    .horizontally(false)
+                    .vertically(false),
+            )?;
+        }
         Ok(EditOutcome::default())
     })
 }
@@ -489,7 +503,7 @@ fn text_of(project: &Project, clip_id: ClipId) -> Result<&TextContent, EditError
     let (_, clip) = find_clip(project, clip_id)?;
     match &clip.content {
         ClipContent::Text(text) => Ok(text),
-        ClipContent::Media(_) | ClipContent::Subtitle(_) => {
+        ClipContent::Media(_) | ClipContent::FrozenFrame(_) | ClipContent::Subtitle(_) => {
             Err(EditError::NotATextClip { clip_id })
         }
     }

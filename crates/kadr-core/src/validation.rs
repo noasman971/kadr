@@ -8,7 +8,9 @@
 use std::collections::HashSet;
 
 use crate::animation::Interpolation;
-use crate::clip::{AnimatableProperty, Clip, ClipContent, CropInsets, MediaSegment, TextContent};
+use crate::clip::{
+    AnimatableProperty, Clip, ClipContent, CropInsets, FrozenFrame, MediaSegment, TextContent,
+};
 use crate::effect::{
     BlurStyle, ColorAdjustment, ColorLut, Effect, EffectKind, Stabilization, TrackedBlur,
 };
@@ -204,6 +206,24 @@ pub enum ValidationError {
     /// A clip's crop is impossible.
     #[error("the crop of clip {clip_id} is invalid: {reason}")]
     InvalidCrop {
+        /// The clip.
+        clip_id: ClipId,
+        /// What is wrong.
+        reason: String,
+    },
+
+    /// A clip is flipped, but has no picture to flip.
+    #[error("clip {clip_id} cannot be flipped: {reason}")]
+    InvalidFlip {
+        /// The clip.
+        clip_id: ClipId,
+        /// What is wrong.
+        reason: String,
+    },
+
+    /// A freeze frame is impossible.
+    #[error("the freeze frame {clip_id} is invalid: {reason}")]
+    InvalidFrozenFrame {
         /// The clip.
         clip_id: ClipId,
         /// What is wrong.
@@ -416,6 +436,9 @@ fn validate_clip(project: &Project, track: &Track, clip: &Clip) -> Result<(), Va
         ClipContent::Media(segment) => validate_media_segment(project, track, clip.id, segment)?,
         ClipContent::Text(text) => validate_text(track, clip.id, text)?,
         ClipContent::Subtitle(cue) => validate_subtitle_cue(track, clip, cue)?,
+        ClipContent::FrozenFrame(frozen_frame) => {
+            validate_frozen_frame(project, track, clip.id, frozen_frame)?;
+        }
     }
     if clip.timeline_duration().is_zero() {
         return Err(ValidationError::EmptyClip { clip_id: clip.id });
@@ -423,6 +446,12 @@ fn validate_clip(project: &Project, track: &Track, clip: &Clip) -> Result<(), Va
     validate_animated_properties(clip)?;
     validate_crop(clip.id, &clip.transform.crop)?;
     let clip_has_picture = clip_shows_picture(project, clip);
+    if clip.transform.is_flipped() && !clip_has_picture {
+        return Err(ValidationError::InvalidFlip {
+            clip_id: clip.id,
+            reason: "it only has sound".to_string(),
+        });
+    }
     for effect in &clip.effects {
         validate_effect(clip, clip_has_picture, effect)?;
     }
@@ -433,11 +462,52 @@ fn validate_clip(project: &Project, track: &Track, clip: &Clip) -> Result<(), Va
 /// Whether the clip shows pictures (a text, a video or an image).
 fn clip_shows_picture(project: &Project, clip: &Clip) -> bool {
     match &clip.content {
-        ClipContent::Text(_) | ClipContent::Subtitle(_) => true,
+        ClipContent::Text(_) | ClipContent::Subtitle(_) | ClipContent::FrozenFrame(_) => true,
         ClipContent::Media(segment) => project
             .media_asset(segment.media_asset_id)
             .is_some_and(|asset| asset.description.has_picture()),
     }
+}
+
+/// A freeze frame holds a moment of a video, on a video track.
+fn validate_frozen_frame(
+    project: &Project,
+    track: &Track,
+    clip_id: ClipId,
+    frozen_frame: &FrozenFrame,
+) -> Result<(), ValidationError> {
+    let media_asset = project.media_asset(frozen_frame.media_asset_id).ok_or(
+        ValidationError::MissingMediaAsset {
+            clip_id,
+            media_asset_id: frozen_frame.media_asset_id,
+        },
+    )?;
+    if track.kind != TrackKind::Video {
+        return Err(ValidationError::ClipNotAllowedOnTrack {
+            clip_id,
+            track_id: track.id,
+            track_kind_name: track.kind.display_name(),
+            reason: "a freeze frame is a picture: it goes on a video track".to_string(),
+        });
+    }
+    let invalid = |reason: String| Err(ValidationError::InvalidFrozenFrame { clip_id, reason });
+    let description = &media_asset.description;
+    let Some(media_duration) = description
+        .duration
+        .filter(|_| description.kind == MediaKind::Video)
+    else {
+        return invalid(format!(
+            "media {} is not a video: only a video's picture can be frozen",
+            frozen_frame.media_asset_id
+        ));
+    };
+    if frozen_frame.source_time >= Timestamp::ZERO + media_duration {
+        return invalid(format!(
+            "it holds the picture at {}, but media {} only lasts {}",
+            frozen_frame.source_time, frozen_frame.media_asset_id, media_duration
+        ));
+    }
+    Ok(())
 }
 
 fn validate_media_segment(
@@ -619,10 +689,11 @@ fn validate_subtitle_cue(
     let has_own_placement = AnimatableProperty::ALL.iter().any(|property| {
         let value = clip.animated_property(*property);
         value.is_animated() || value.constant_value != default_value_of(*property)
-    }) || clip.transform.crop != CropInsets::default();
+    }) || clip.transform.crop != CropInsets::default()
+        || clip.transform.is_flipped();
     if has_own_placement {
         return invalid(
-            "a cue has no position, size, opacity or crop of its own: change the style of its subtitle track instead",
+            "a cue has no position, size, opacity, crop or flip of its own: change the style of its subtitle track instead",
         );
     }
     if !clip.effects.is_empty() {
@@ -708,7 +779,7 @@ fn find_reason_for_no_transition(clip: &Clip, clip_has_picture: bool) -> Option<
         ClipContent::Media(_) if !clip_has_picture => {
             Some("a transition needs a picture, and this clip only has sound".to_string())
         }
-        ClipContent::Media(_) => None,
+        ClipContent::Media(_) | ClipContent::FrozenFrame(_) => None,
     }
 }
 
@@ -813,14 +884,20 @@ fn validate_effect(
         EffectKind::ColorAdjustment(adjustment) => find_color_adjustment_problem(adjustment),
         EffectKind::ColorLut(color_lut) => find_color_lut_problem(color_lut),
         EffectKind::TrackedBlur(tracked_blur) => {
-            if !matches!(clip.content, ClipContent::Media(_)) {
+            if !matches!(
+                clip.content,
+                ClipContent::Media(_) | ClipContent::FrozenFrame(_)
+            ) {
                 Some("a tracked blur only applies to a video or an image".to_string())
             } else {
                 find_tracked_blur_problem(tracked_blur)
             }
         }
         EffectKind::Stabilization(stabilization) => {
-            if !matches!(clip.content, ClipContent::Media(_)) {
+            if !matches!(
+                clip.content,
+                ClipContent::Media(_) | ClipContent::FrozenFrame(_)
+            ) {
                 Some("a stabilisation only applies to a video".to_string())
             } else {
                 find_stabilization_problem(stabilization)

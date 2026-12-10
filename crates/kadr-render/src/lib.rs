@@ -49,8 +49,8 @@ pub use color_lookup_table::{
 pub use cpu_compositor::{CpuRenderer, composite_layers_to_rgba};
 pub use gpu::GpuRenderer;
 pub use layers::{
-    CanvasDescription, LayerPlacement, LayerSizing, SourceCorrection, SourceToCanvasMapping,
-    VisualLayer,
+    CanvasDescription, LayerPlacement, LayerSizing, PictureFlip, SourceCorrection,
+    SourceToCanvasMapping, VisualLayer,
 };
 pub use region_effects::{HiddenRegion, hide_regions};
 pub use renderer::{

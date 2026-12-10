@@ -36,6 +36,9 @@
     visibleWidthInPixels: number;
     onBodyPointerDown?: (event: PointerEvent, clip: ClipView) => void;
     onEdgePointerDown?: (event: PointerEvent, clip: ClipView, edge: "start" | "end") => void;
+    onContextMenu?: (event: MouseEvent, clip: ClipView) => void;
+    /** A library file dropped now (Ctrl held) would replace this clip's media. */
+    isReplaceTarget?: boolean;
   }
 
   let {
@@ -49,12 +52,15 @@
     visibleWidthInPixels,
     onBodyPointerDown,
     onEdgePointerDown,
+    onContextMenu,
+    isReplaceTarget = false,
   }: Props = $props();
 
   const ICONS: Record<ClipView["kind"], IconName> = {
     video: "film",
     audio: "music",
     image: "image",
+    freezeFrame: "snowflake",
     text: "type",
     subtitle: "captions",
   };
@@ -75,7 +81,8 @@
   const isOnScreen = $derived(visibleEnd > visibleStart);
   const innerHeight = $derived(heightInPixels - 6);
   const showsPictures = $derived(
-    !isGhost && media !== undefined && !media.isMissing && media.hasPicture && (clip.kind === "video" || clip.kind === "image"),
+    !isGhost && media !== undefined && !media.isMissing && media.hasPicture &&
+      (clip.kind === "video" || clip.kind === "image" || clip.kind === "freezeFrame"),
   );
   const showsWaveform = $derived(!isGhost && media !== undefined && !media.isMissing && clip.hasSound);
   const waveformHeight = $derived(
@@ -240,7 +247,9 @@
   class:selected={isSelected}
   class:ghost={isGhost}
   class:changed-by-claude={claudeActivity.highlightedClipIds.includes(clip.id)}
+  class:replace-target={isReplaceTarget}
   bind:this={clipElement}
+  data-clip-id={clip.id}
   style:left="{left}px"
   style:width="{width}px"
   role="button"
@@ -248,6 +257,7 @@
   aria-pressed={isSelected}
   aria-label={clip.name}
   onpointerdown={(event) => onBodyPointerDown?.(event, clip)}
+  oncontextmenu={(event) => onContextMenu?.(event, clip)}
 >
   <div class="label" style:padding-left="{Math.max(6, visibleStart + 6)}px">
     <Icon name={ICONS[clip.kind]} size={12} />
@@ -263,7 +273,7 @@
       <ClipFilmstrip
         mediaId={media.id}
         filePath={media.filePath}
-        isStill={clip.kind === "image"}
+        isStill={clip.kind === "image" || clip.kind === "freezeFrame"}
         sourceStartTicks={clip.sourceStartTicks ?? 0}
         sourceEndTicks={clip.sourceEndTicks ?? 0}
         speed={clip.speed}
@@ -405,6 +415,17 @@
   .clip.subtitle {
     background: var(--color-clip-subtitle);
     border-color: var(--color-clip-subtitle-edge);
+  }
+  /* A held picture of a video: the video's colours, a dashed edge and its own icon. */
+  .clip.freezeFrame {
+    background: var(--color-clip-video);
+    border-color: var(--color-clip-video-edge);
+    border-style: dashed;
+  }
+  /* The clip whose media a library file dropped now would replace. */
+  .clip.replace-target {
+    outline: 2px dashed var(--color-accent);
+    outline-offset: 1px;
   }
   .clip.selected {
     box-shadow:

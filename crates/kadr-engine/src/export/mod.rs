@@ -273,8 +273,14 @@ fn stabilization_warnings(
     effect_id: EffectId,
     stabilization: &Stabilization,
 ) -> Vec<String> {
-    let ClipContent::Media(segment) = &clip.content else {
-        return Vec::new();
+    // A freeze frame shows one moment, steadied as its original showed it.
+    let (source_start, source_end) = match &clip.content {
+        ClipContent::Media(segment) => (segment.source_start, segment.source_end),
+        ClipContent::FrozenFrame(frozen_frame) => (
+            frozen_frame.source_time,
+            frozen_frame.source_time + TimeSpan::from_ticks(1),
+        ),
+        ClipContent::Text(_) | ClipContent::Subtitle(_) => return Vec::new(),
     };
     let mut warnings = Vec::new();
     if !stabilization_covers_clip(project, clip.id, stabilization) {
@@ -288,11 +294,8 @@ fn stabilization_warnings(
             last_time.as_seconds()
         ));
     }
-    let partly_corrected = partly_corrected_frame_count_between(
-        stabilization,
-        segment.source_start,
-        segment.source_end,
-    );
+    let partly_corrected =
+        partly_corrected_frame_count_between(stabilization, source_start, source_end);
     if partly_corrected > 0 {
         warnings.push(format!(
             "clip {}'s shake is larger than its stabilisation's {:.0} % enlargement hides at \

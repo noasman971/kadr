@@ -72,7 +72,7 @@ pub fn timed_cues_of(track: &Track) -> Vec<TimedSubtitleCue> {
                 end: clip.timeline_end(),
                 text: cue.text.clone(),
             }),
-            ClipContent::Media(_) | ClipContent::Text(_) => None,
+            ClipContent::Media(_) | ClipContent::Text(_) | ClipContent::FrozenFrame(_) => None,
         })
         .collect()
 }

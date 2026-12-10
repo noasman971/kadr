@@ -2,16 +2,15 @@
 //! split and remove clips.
 
 use kadr_core::commands::{
-    AddClip, AddTrack, ClipEdge, CreatedObjectsExt, MoveClip, RemoveClip,
-    RemoveTimeFromSubtitleTracks, RemoveTrack, SetTrackHidden, SetTrackMuted, SplitClip,
-    TrackPosition, TrimClip,
+    AddClip, AddTrack, ClipEdge, CreatedObjectsExt, MoveClip, RemoveClip, RemoveClipsAndCloseGaps,
+    RemoveTrack, SetTrackHidden, SetTrackMuted, SplitClip, TrackPosition, TrimClip,
 };
 use kadr_core::error::EditError;
 use kadr_core::history::Transaction;
 use kadr_core::ids::{ClipId, MediaAssetId, TrackId};
 use kadr_core::media_asset::MediaKind;
 use kadr_core::project::Project;
-use kadr_core::time::{TimeRange, TimeSpan, Timestamp};
+use kadr_core::time::{TimeSpan, Timestamp};
 use kadr_core::timeline::{Track, TrackKind};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -627,20 +626,14 @@ fn remove_clip(
     let (track, clip) = project.require_clip(clip_id)?;
     let removed_length = clip.timeline_duration();
     let removed_end = clip.timeline_end();
-    // Subtitles describe what the other tracks show: they close up too.
-    let removed_time_for_subtitles = (parameters.close_gap && track.kind != TrackKind::Subtitle)
-        .then(|| TimeRange::new(clip.timeline_start, removed_end))
-        .flatten();
-    let tolerance = snapping_tolerance(project);
-    let later_clips: Vec<(ClipId, Timestamp)> = if parameters.close_gap {
+    let later_clip_count = if parameters.close_gap {
         track
             .clips()
             .iter()
-            .filter(|other| other.id != clip_id && other.timeline_start + tolerance >= removed_end)
-            .map(|other| (other.id, other.timeline_start))
-            .collect()
+            .filter(|other| other.id != clip_id && other.timeline_start >= removed_end)
+            .count()
     } else {
-        Vec::new()
+        0
     };
     let label = if parameters.close_gap {
         format!("Remove clip {clip_id} and close the gap")
@@ -648,23 +641,19 @@ fn remove_clip(
         format!("Remove clip {clip_id}")
     };
     toolbox.change_project(&label, |transaction| {
-        transaction.execute(RemoveClip::new(clip_id))?;
-        for (later_clip_id, later_start) in &later_clips {
-            let new_start = later_start
-                .checked_sub(removed_length)
-                .unwrap_or(Timestamp::ZERO);
-            transaction.execute(MoveClip::along_track(*later_clip_id, new_start))?;
-        }
-        if let Some(removed_time) = removed_time_for_subtitles {
-            transaction.execute(RemoveTimeFromSubtitleTracks::new(vec![removed_time]))?;
+        // Closing up moves the later clips and the subtitles in one command
+        // (decision record 0099), like the app's ripple delete.
+        if parameters.close_gap {
+            transaction.execute(RemoveClipsAndCloseGaps::new(vec![clip_id]))?;
+        } else {
+            transaction.execute(RemoveClip::new(clip_id))?;
         }
         Ok(())
     })?;
     let mut message = format!("Removed clip {clip_id}.");
-    if !later_clips.is_empty() {
+    if later_clip_count > 0 {
         message.push_str(&format!(
-            " {} later clip(s) moved {} s earlier.",
-            later_clips.len(),
+            " {later_clip_count} later clip(s) moved {} s earlier.",
             seconds_in(removed_length)
         ));
     }
@@ -762,8 +751,8 @@ const TRIM_CLIP_DESCRIPTION: &str = "\
 Moves the start and/or the end of a clip on the timeline (in seconds), making it shorter or \
 longer. Moving the start of a media clip also moves where it starts reading the file, so the \
 picture stays in sync: trimming the start from 10 s to 12 s skips the first 2 s of what the clip \
-showed. A media clip cannot extend beyond its file. To remove a part in the middle, use \
-split_clip twice and remove_clip. \
+showed. A media clip cannot extend beyond its file; a freeze frame can be made as long as \
+needed. To remove a part in the middle, use split_clip twice and remove_clip. \
 Example: {\"clip_id\": 5, \"end_time_in_seconds\": 18.5}";
 
 /// Parameters of `trim_clip`.

@@ -29,6 +29,8 @@ function clip(id: number, startSeconds: number, durationSeconds: number, overrid
     scale: property,
     rotation: { value: 0, keyframes: [] },
     crop: { left: 0, top: 0, right: 0, bottom: 0 },
+    isFlippedHorizontally: false,
+    isFlippedVertically: false,
     text: null,
     cueText: null,
     colorAdjustment: null,
@@ -125,6 +127,12 @@ describe("trimming", () => {
     const picture = clip(1, 3, 5, { kind: "image", sourceStartTicks: 0 });
     expect(trimLimits(picture, "start", track([picture]), FRAME).earliestTicks).toBe(0);
     expect(trimLimits(picture, "end", track([picture]), FRAME).latestTicks).toBe(Number.POSITIVE_INFINITY);
+  });
+
+  it("lets freeze frames grow freely, though they hold one moment of a file", () => {
+    const frozen = clip(1, 3, 2, { kind: "freezeFrame", sourceStartTicks: 50 * SECOND, sourceEndTicks: 50 * SECOND + 1 });
+    expect(trimLimits(frozen, "start", track([frozen]), FRAME).earliestTicks).toBe(0);
+    expect(trimLimits(frozen, "end", track([frozen]), FRAME).latestTicks).toBe(Number.POSITIVE_INFINITY);
   });
 });
 

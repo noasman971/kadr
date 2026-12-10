@@ -20,7 +20,7 @@ use kadr_core::transition::{EdgePhase, SlideDirection, TransitionStyle, ZoomDire
 use kadr_media::{VideoFrame, YuvColorSpace, YuvMatrix, YuvPicture, YuvRange};
 use kadr_render::{
     CanvasDescription, ColorLookupTable, CpuRenderer, FrameRenderer, GpuRenderer, LayerColorLut,
-    LayerPlacement, LayerSizing, LookupTableShape, SourceCorrection, TextRasterizer,
+    LayerPlacement, LayerSizing, LookupTableShape, PictureFlip, SourceCorrection, TextRasterizer,
     TransitionRole, VisualLayer, text_animation_frame, transition_motion,
 };
 
@@ -226,6 +226,79 @@ fn a_rotated_cropped_semi_transparent_stack_matches() {
         },
     ];
     assert_gpu_matches_cpu("rotated stack", &canvas(400, 300), &layers);
+}
+
+#[test]
+fn mirrored_layers_match() {
+    let video = gradient_video_picture(320, 240, YuvColorSpace::BT709_LIMITED);
+    let canvas_sized_video = gradient_video_picture(400, 300, YuvColorSpace::BT709_LIMITED);
+    let logo = transparent_logo(64);
+    let flip = |horizontally, vertically| PictureFlip {
+        horizontally,
+        vertically,
+    };
+    let layers = [
+        // Canvas-sized and mirrored: never copied as it is.
+        VisualLayer {
+            picture: &canvas_sized_video,
+            placement: LayerPlacement {
+                flip: flip(true, false),
+                ..LayerPlacement::FITTED
+            },
+            color_adjustments: &[],
+            color_lut: None,
+        },
+        VisualLayer {
+            picture: &video,
+            placement: LayerPlacement {
+                crop: CropInsets {
+                    left_fraction: 0.3,
+                    top_fraction: 0.05,
+                    right_fraction: 0.0,
+                    bottom_fraction: 0.1,
+                },
+                rotation_in_degrees: 12.0,
+                scale_factor: 0.6,
+                offset_x_in_pixels: -40.0,
+                flip: flip(true, true),
+                ..LayerPlacement::FITTED
+            },
+            color_adjustments: &[],
+            color_lut: None,
+        },
+        VisualLayer {
+            picture: &logo,
+            placement: LayerPlacement {
+                scale_factor: 0.3,
+                offset_x_in_pixels: 90.0,
+                offset_y_in_pixels: -60.0,
+                rotation_in_degrees: -30.0,
+                flip: flip(false, true),
+                opacity: 0.7,
+                ..LayerPlacement::FITTED
+            },
+            color_adjustments: &[],
+            color_lut: None,
+        },
+    ];
+    assert_gpu_matches_cpu("mirrored stack", &canvas(400, 300), &layers);
+
+    // And the GPU really mirrors: the white square, in the left half of the
+    // picture, is drawn in the right half.
+    let Some(mut gpu_renderer) = gpu_renderer() else {
+        return;
+    };
+    let mirrored_alone = [layers[0]];
+    let VideoFrame::Yuv420(picture) = gpu_renderer
+        .render_frame(&canvas(400, 300), &mirrored_alone)
+        .unwrap()
+    else {
+        panic!("expected YUV");
+    };
+    let luma_at = |x: usize, y: usize| picture.y_plane()[y * picture.width() as usize + x];
+    // The square covers columns 133–199 of the picture: 200–266 once mirrored.
+    assert!(luma_at(233, 120) > 200, "{}", luma_at(233, 120));
+    assert!(luma_at(166, 120) < 200, "{}", luma_at(166, 120));
 }
 
 #[test]

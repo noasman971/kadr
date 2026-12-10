@@ -147,15 +147,19 @@ class EditorState {
   }
 
   /**
-   * Removes clips and leaves their gaps (Delete), as one undo step. Once they
-   * are gone, a notice offers to undo that step only (`undoActionFor`).
+   * Removes clips and leaves their gaps (Delete), or closes the gaps too
+   * (`closeGaps`, Shift+Delete: later clips of their tracks move earlier), as
+   * one undo step. Once they are gone, a notice offers to undo that step only
+   * (`undoActionFor`).
    */
-  async deleteClips(clipIds: number[]): Promise<void> {
+  async deleteClips(clipIds: number[], closeGaps = false): Promise<void> {
     if (clipIds.length === 0) {
       return;
     }
     const openingIdentity = this.shownOpeningIdentity();
-    const response = await this.applyChange(() => backend.applyEdit({ type: "removeClips", clipIds }, openingIdentity));
+    const response = await this.applyChange(() =>
+      backend.applyEdit({ type: "removeClips", clipIds, closeGaps }, openingIdentity),
+    );
     if (!response) {
       return;
     }
@@ -163,7 +167,7 @@ class EditorState {
     if (clipIds.every((clipId) => !remainingClipIds.has(clipId))) {
       toasts.show({
         tone: "info",
-        message: t("toast.clipsDeleted", { count: clipIds.length }),
+        message: t(closeGaps ? "toast.clipsDeletedAndGapsClosed" : "toast.clipsDeleted", { count: clipIds.length }),
         action: this.undoActionFor(response.view),
       });
     }
@@ -297,6 +301,35 @@ class EditorState {
         return null;
       }
     });
+  }
+
+  /** Ctrl+D: copies the clips with everything they have, each after itself; the copies get selected. */
+  async duplicateClips(clipIds: number[]): Promise<void> {
+    if (clipIds.length === 0) {
+      toasts.show({ tone: "info", message: t("clipMenu.nothingToDuplicate") });
+      return;
+    }
+    const createdClipIds = await this.edit({ type: "duplicateClips", clipIds });
+    if (createdClipIds.length > 0) {
+      this.selectedClipIds = createdClipIds;
+    }
+  }
+
+  /**
+   * Holds the picture video clip `clipId` shows at `timeTicks` for
+   * `durationTicks`, pushing the rest of its track later, in the project of
+   * `openingIdentity` (the dialog's). The freeze frame gets selected.
+   */
+  async freezeFrame(
+    clipId: number,
+    timeTicks: number,
+    durationTicks: number,
+    openingIdentity: number | null,
+  ): Promise<void> {
+    const createdClipIds = await this.edit({ type: "freezeFrame", clipId, timeTicks, durationTicks }, openingIdentity);
+    if (createdClipIds.length > 0) {
+      this.selectedClipIds = createdClipIds;
+    }
   }
 
   /** Adds a title at the playhead (T, the toolbar, the Text tab), selected, its words focused. */
@@ -468,6 +501,19 @@ class EditorState {
           tone: "success",
           message: t("toast.subtitlesImported", { count: notice.cueCount }),
           details: notice.warnings.length > 0 ? notice.warnings.join("\n") : undefined,
+          action: this.undoActionFor(view),
+        });
+      } else if (notice.type === "mediaReplaced") {
+        // Said, as the clip looks the same on the timeline: a blur gone would
+        // show the face it hid.
+        const changes = [
+          ...(notice.wasShortened ? [t("toast.mediaReplacedShorter")] : []),
+          ...(notice.removedEffectCount > 0 ? [t("toast.mediaReplacedEffectsRemoved", { count: notice.removedEffectCount })] : []),
+        ];
+        toasts.show({
+          tone: "info",
+          message: t("toast.mediaReplaced"),
+          details: changes.length > 0 ? changes.join("\n") : undefined,
           action: this.undoActionFor(view),
         });
       } else if (notice.type === "subtitlesTranscribed") {

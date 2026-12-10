@@ -24,6 +24,7 @@
     trackAcceptsClip,
     trimLimits,
   } from "../../timeline/placement";
+  import { replacementRefusal } from "../../timeline/replaceMedia";
   import {
     DEFAULT_PIXELS_PER_SECOND,
     clampZoom,
@@ -36,7 +37,10 @@
   import type { IconName } from "../../ui/icons";
   import IconButton from "../../ui/IconButton.svelte";
   import TimelineClip from "./TimelineClip.svelte";
-  import { pointerOffsetX } from "../../ui/pointer";
+  import { pointerOffsetX, unzoomedClientPosition } from "../../ui/pointer";
+  import ClipMenu from "./ClipMenu.svelte";
+  import FreezeFrameDialog from "./FreezeFrameDialog.svelte";
+  import ReplaceMediaDialog from "./ReplaceMediaDialog.svelte";
   import TimelineRuler from "./TimelineRuler.svelte";
 
   interface Props {
@@ -135,6 +139,12 @@
 
   let gesture = $state<MoveGesture | TrimGesture | null>(null);
   let mediaPreview = $state<DropPreview | null>(null);
+  /** The clip whose media a library file dropped now would replace (Ctrl held). */
+  let replaceTargetClipId = $state<number | null>(null);
+  /** The clip menu (right click), where it opens. */
+  let clipMenu = $state<{ clip: ClipView; x: number; y: number } | null>(null);
+  let freezeFrameClip = $state<ClipView | null>(null);
+  let replaceMediaClip = $state<ClipView | null>(null);
 
   /** The content's x coordinate (pixels from time 0) under a pointer. */
   function contentX(clientX: number): number {
@@ -337,7 +347,25 @@
     }
   }
 
+  // ---------- The clip menu ----------
+
+  function openClipMenu(event: MouseEvent, clip: ClipView): void {
+    event.preventDefault();
+    if (!selected.has(clip.id)) {
+      editor.selectedClipIds = [clip.id];
+    }
+    const position = unzoomedClientPosition(event.clientX, event.clientY);
+    clipMenu = { clip, x: position.x, y: position.y };
+  }
+
   // ---------- Media dragged from the library ----------
+
+  /** The clip under a pointer, if any. */
+  function clipUnder(clientX: number, clientY: number): ClipView | undefined {
+    const element = document.elementFromPoint(clientX, clientY)?.closest<HTMLElement>("[data-clip-id]");
+    const clipId = element ? Number(element.dataset.clipId) : null;
+    return clipId === null ? undefined : view.tracks.flatMap((track) => track.clips).find((clip) => clip.id === clipId);
+  }
 
   function mediaClipKind(media: MediaView): ClipKind {
     return media.kind;
@@ -353,6 +381,17 @@
       mediaPreview = null;
       return;
     }
+    // Ctrl held over a clip: the drop would replace its media.
+    const target = mediaDrag.replacesMedia ? clipUnder(mediaDrag.clientX, mediaDrag.clientY) : undefined;
+    if (target) {
+      const refusal = replacementRefusal(target, media);
+      mediaPreview = null;
+      replaceTargetClipId = refusal === null ? target.id : null;
+      mediaDrag.dropLabel = t(refusal ?? "timeline.replaceMediaOf", { name: quoted(target.name) });
+      mediaDrag.isDropRefused = refusal !== null;
+      return;
+    }
+    replaceTargetClipId = null;
     const pointer = { clientX: mediaDrag.clientX, clientY: mediaDrag.clientY, altKey: false } as PointerEvent;
     // A local copy: reading `mediaPreview` back here would make the effect depend
     // on what it writes, and loop.
@@ -363,7 +402,16 @@
   });
 
   onMount(() =>
-    mediaDrag.onDrop((media, clientX, clientY) => {
+    mediaDrag.onDrop((media, clientX, clientY, replacesMedia) => {
+      replaceTargetClipId = null;
+      const target = replacesMedia ? clipUnder(clientX, clientY) : undefined;
+      if (target) {
+        if (replacementRefusal(target, media) === null) {
+          void editor.edit({ type: "replaceClipMedia", clipId: target.id, mediaId: media.id });
+        }
+        mediaPreview = null;
+        return;
+      }
       const pointer = { clientX, clientY, altKey: false } as PointerEvent;
       const preview = previewDrop(pointer, mediaClipKind(media), media.name, mediaDurationTicks(media), 0, null);
       mediaPreview = null;
@@ -586,6 +634,8 @@
               visibleWidthInPixels={viewportWidth}
               onBodyPointerDown={pressClip}
               onEdgePointerDown={pressEdge}
+              onContextMenu={openClipMenu}
+              isReplaceTarget={replaceTargetClipId === clip.id}
             />
           {/each}
           {#if activePreview && activePreview.trackId === track.id}
@@ -638,6 +688,23 @@
     <div class="gesture-label refused"><Icon name="alert" size={14} />{activePreview.refusal}</div>
   {/if}
 </section>
+
+{#if clipMenu}
+  <ClipMenu
+    clip={clipMenu.clip}
+    x={clipMenu.x}
+    y={clipMenu.y}
+    onClose={() => (clipMenu = null)}
+    onFreezeFrame={(clip) => (freezeFrameClip = clip)}
+    onReplaceMedia={(clip) => (replaceMediaClip = clip)}
+  />
+{/if}
+{#if freezeFrameClip}
+  <FreezeFrameDialog clip={freezeFrameClip} onClose={() => (freezeFrameClip = null)} />
+{/if}
+{#if replaceMediaClip}
+  <ReplaceMediaDialog clip={replaceMediaClip} onClose={() => (replaceMediaClip = null)} />
+{/if}
 
 <style>
   .timeline {

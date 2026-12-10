@@ -160,7 +160,7 @@ pub fn clip_pictures_at(
             });
         }
     }
-    let segment = match &clip.content {
+    let media_asset_id = match &clip.content {
         ClipContent::Text(text_content) => {
             let picture = TextRasterizer::new().rasterize(&text_content.text, &text_content.style);
             let pictures = timeline_times.iter().map(|_| ClipPicture {
@@ -184,15 +184,16 @@ pub fn clip_pictures_at(
             });
             return Ok(pictures.collect());
         }
-        ClipContent::Media(segment) => segment,
+        ClipContent::Media(segment) => segment.media_asset_id,
+        // Its moment comes from `clip_source_time_shown_at`, like a video's.
+        ClipContent::FrozenFrame(frozen_frame) => frozen_frame.media_asset_id,
     };
-    let media_asset =
-        project
-            .media_asset(segment.media_asset_id)
-            .ok_or(StillFrameError::MissingMedia {
-                clip_id,
-                media_asset_id: segment.media_asset_id,
-            })?;
+    let media_asset = project
+        .media_asset(media_asset_id)
+        .ok_or(StillFrameError::MissingMedia {
+            clip_id,
+            media_asset_id,
+        })?;
     if !media_asset.description.has_picture() {
         return Err(StillFrameError::ClipHasNoPicture { clip_id });
     }

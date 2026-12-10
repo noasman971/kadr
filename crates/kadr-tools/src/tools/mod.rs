@@ -2,6 +2,7 @@
 //! descriptions and parameter types, next to the code that runs them.
 
 pub(crate) mod blur_tools;
+mod clip_operation_tools;
 mod clip_property_tools;
 mod common;
 mod content_tools;
@@ -20,12 +21,13 @@ mod transition_tools;
 use crate::catalog::ToolEntry;
 
 /// Every tool, in the order they are listed to Claude: project, media, timeline,
-/// clip properties, keyframes, content, transitions, subtitles, speech, pictures,
-/// blur, stabilisation, sound, export.
+/// clip operations, clip properties, keyframes, content, transitions, subtitles,
+/// speech, pictures, blur, stabilisation, sound, export.
 pub(crate) fn all_tools() -> Vec<ToolEntry> {
     let mut tools = project_tools::project_tools();
     tools.extend(media_tools::media_tools());
     tools.extend(timeline_tools::timeline_tools());
+    tools.extend(clip_operation_tools::clip_operation_tools());
     tools.extend(clip_property_tools::clip_property_tools());
     tools.extend(keyframe_tools::keyframe_tools());
     tools.extend(content_tools::content_tools());

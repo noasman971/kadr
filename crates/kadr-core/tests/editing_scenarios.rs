@@ -11,12 +11,12 @@
 use std::path::PathBuf;
 
 use kadr_core::animation::{BezierCurve, BezierHandle, Interpolation, Keyframe};
-use kadr_core::clip::{AnimatableProperty, PlaybackSpeed};
+use kadr_core::clip::{AnimatableProperty, ClipContent, FrozenFrame, PlaybackSpeed};
 use kadr_core::color::Color;
 use kadr_core::commands::{
     AddClip, AddEffect, AddTrack, ClipEdge, CreatedObjectsExt, EditCommand, ImportMedia, MoveClip,
-    RemoveClip, ReplaceEffect, SetClipPropertyValue, SetClipSpeed, SetClipTransition, SetKeyframe,
-    SetTextAnimation, SplitClip, TrackPosition, TrimClip,
+    RemoveClip, ReplaceEffect, SetClipFlip, SetClipPropertyValue, SetClipSpeed, SetClipTransition,
+    SetKeyframe, SetTextAnimation, SplitClip, TrackPosition, TrimClip,
 };
 use kadr_core::commands::{AddSubtitleCues, SetSubtitleStyle};
 use kadr_core::effect::{
@@ -75,8 +75,44 @@ fn background_music() -> MediaAssetDescription {
 /// Builds a short vertical video the way a user (or Claude) would:
 /// two cuts of an interview, a speed-up, a blurred face, a fading title and music,
 /// then (with phase 8) transitions, a text animation, a colour LUT, a title
-/// sliding in on eased keyframes, subtitles and a stabilisation.
+/// sliding in on eased keyframes, subtitles, a stabilisation and a mirrored
+/// freeze frame.
 fn edit_a_vertical_interview(session: &mut EditSession) {
+    edit_a_vertical_interview_before_phase_8m(session);
+    // A small mirrored still of the interview above everything, from 1 s to
+    // 3 s: a freeze frame of its fifth second on a track of its own.
+    let interview_id = session.project().timeline().tracks()[0].clips()[0]
+        .media_asset_id()
+        .unwrap();
+    let still_track_id = add_track(session, TrackKind::Video);
+    let still_id = session
+        .execute(AddClip::new(
+            still_track_id,
+            ClipContent::FrozenFrame(FrozenFrame {
+                media_asset_id: interview_id,
+                source_time: seconds(5),
+                duration: TimeSpan::from_whole_seconds(2),
+            }),
+            seconds(1),
+        ))
+        .unwrap()
+        .first_clip_id()
+        .unwrap();
+    session
+        .execute(SetClipPropertyValue::new(
+            still_id,
+            AnimatableProperty::Scale,
+            0.4,
+        ))
+        .unwrap();
+    session
+        .execute(SetClipFlip::new(still_id).horizontally(true))
+        .unwrap();
+}
+
+/// The same edit as it was possible before phase 8m (format 6): with a
+/// stabilisation.
+fn edit_a_vertical_interview_before_phase_8m(session: &mut EditSession) {
     edit_a_vertical_interview_before_phase_8d(session);
     // The first part of the interview was filmed by hand: steady it. A real
     // analysis stores one sample per frame of the clip and a second around it;
@@ -466,8 +502,9 @@ fn a_full_edit_can_be_undone_and_redone_step_by_step() {
     // 2 imports, 3 tracks, 1 clip, 2 splits, 1 removal, 1 move, 1 speed change,
     // 3 effect changes, 1 grouped title (with its 2 keyframes), 1 music clip, 1 volume,
     // 3 transitions, 1 text animation, 1 colour LUT, 1 grouped slide-in (4 keyframes),
-    // 1 subtitle track, its 2 cues (one step) and its style, 1 stabilisation.
-    assert_eq!(undone_step_count, 27);
+    // 1 subtitle track, its 2 cues (one step) and its style, 1 stabilisation,
+    // 1 track with a freeze frame, its scale and its flip.
+    assert_eq!(undone_step_count, 31);
 
     while session.can_redo() {
         session.redo().unwrap();
@@ -548,6 +585,21 @@ fn a_format_3_file_is_upgraded_to_the_same_project() {
     assert!(format_3_file.contains("\"format_version\": 3"));
     assert_eq!(
         &load_project_from_json(format_3_file).unwrap(),
+        session.project()
+    );
+}
+
+#[test]
+fn a_format_6_file_is_upgraded_to_the_same_project() {
+    let mut session =
+        EditSession::new(Project::new(ProjectSettings::vertical_1080x1920())).unwrap();
+    edit_a_vertical_interview_before_phase_8m(&mut session);
+
+    // The snapshot of this edit saved before phase 8m changed the format.
+    let format_6_file = include_str!("fixtures/vertical_interview_format_6.kadr");
+    assert!(format_6_file.contains("\"format_version\": 6"));
+    assert_eq!(
+        &load_project_from_json(format_6_file).unwrap(),
         session.project()
     );
 }

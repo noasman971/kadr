@@ -170,9 +170,10 @@ pub enum StabilizationError {
     /// The clip does not exist.
     #[error(transparent)]
     Edit(#[from] EditError),
-    /// The clip shows a text, a sound or a still image, or is on an audio track.
+    /// The clip shows a text, a sound, a still image or a freeze frame, or is
+    /// on an audio track.
     #[error(
-        "clip {clip_id} does not show a video: only video clips on a video track can be stabilised"
+        "clip {clip_id} does not show a video: only video clips on a video track can be stabilised, not a text, a sound, a still image or a freeze frame (a freeze frame keeps the blurs and the stabilisation of the clip it was taken from)"
     )]
     NotAVideoClip {
         /// The clip asked for.

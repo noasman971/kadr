@@ -1,8 +1,11 @@
-//! Clip property tools: speed, volume, position, scale, rotation, opacity, crop.
+//! Clip property tools: speed, volume, position, scale, rotation, opacity, crop,
+//! mirroring.
 
 use kadr_core::animation::Keyframe;
 use kadr_core::clip::{AnimatableProperty, Clip, ClipContent, CropInsets, PlaybackSpeed};
-use kadr_core::commands::{MoveClip, SetClipCrop, SetClipPropertyValue, SetClipSpeed, SetKeyframe};
+use kadr_core::commands::{
+    MoveClip, SetClipCrop, SetClipFlip, SetClipPropertyValue, SetClipSpeed, SetKeyframe,
+};
 use kadr_core::history::Transaction;
 use kadr_core::ids::ClipId;
 use kadr_core::project::Project;
@@ -74,10 +77,19 @@ fn set_clip_speed(
     let speed = PlaybackSpeed::from_multiplier(parameters.speed)?;
     let project = toolbox.require_project()?;
     let (track, clip) = project.require_clip(clip_id)?;
-    let ClipContent::Media(segment) = &clip.content else {
-        return Err(ToolError::new(format!(
-            "clip {clip_id} is a text: only video and sound clips have a speed"
-        )));
+    let segment = match &clip.content {
+        ClipContent::Media(segment) => segment,
+        ClipContent::FrozenFrame(_) => {
+            return Err(ToolError::new(format!(
+                "clip {clip_id} is a freeze frame: it has no speed; change how long it lasts \
+                 with trim_clip"
+            )));
+        }
+        ClipContent::Text(_) | ClipContent::Subtitle(_) => {
+            return Err(ToolError::new(format!(
+                "clip {clip_id} is a text: only video and sound clips have a speed"
+            )));
+        }
     };
     let old_end = clip.timeline_end();
     let new_end = clip.timeline_start + speed.timeline_span_for_source_span(segment.source_span());
@@ -222,7 +234,10 @@ top-left corner, x to the right, y down: the canvas centre of a 1080×1920 proje
 960). center_x/center_y place the clip's centre. scale 1 makes the picture fit entirely inside \
 the canvas; \"fit\": \"fill_canvas\" computes the scale that covers the whole canvas (cutting \
 the edges), for example a landscape video in a vertical project. Crop values remove a fraction \
-(0 to 1) of the source picture from each edge. Omitted values are unchanged. A position, scale \
+(0 to 1) of the source picture from each edge. flip_horizontally / flip_vertically mirror the \
+picture (true) or put it back (false); the crop and blurs stay on the same part of the picture, \
+so a crop_left of a picture flipped left to right shows on its right. Omitted values are \
+unchanged. A position, scale \
 or rotation animated with keyframes (null in get_clip's transform) is changed with \
 set_keyframes instead; an animated opacity is scaled, keeping its shape. Check the result with \
 get_frame (without clip_id).
@@ -267,6 +282,10 @@ struct SetTransformParameters {
     crop_right: Option<f32>,
     /// Fraction removed from the bottom edge, 0 to below 1.
     crop_bottom: Option<f32>,
+    /// Mirror the picture left to right (true) or show it as filmed (false).
+    flip_horizontally: Option<bool>,
+    /// Mirror the picture top to bottom (true) or show it as filmed (false).
+    flip_vertically: Option<bool>,
 }
 
 impl SetTransformParameters {
@@ -275,6 +294,10 @@ impl SetTransformParameters {
             || self.crop_top.is_some()
             || self.crop_right.is_some()
             || self.crop_bottom.is_some()
+    }
+
+    fn changes_flip(&self) -> bool {
+        self.flip_horizontally.is_some() || self.flip_vertically.is_some()
     }
 }
 
@@ -325,10 +348,12 @@ fn set_transform(
     if constant_changes.iter().all(|(_, value)| value.is_none())
         && parameters.opacity.is_none()
         && !parameters.changes_crop()
+        && !parameters.changes_flip()
     {
         return Err(ToolError::new(
             "nothing to change: give at least one of center_x_in_pixels, center_y_in_pixels, \
-             scale, fit, rotation_in_degrees, opacity or a crop value",
+             scale, fit, rotation_in_degrees, opacity, a crop value, flip_horizontally or \
+             flip_vertically",
         ));
     }
     let changes_crop = parameters.changes_crop();
@@ -351,6 +376,16 @@ fn set_transform(
             if changes_crop {
                 transaction.execute(SetClipCrop::new(clip_id, crop))?;
             }
+            if parameters.changes_flip() {
+                let mut flip = SetClipFlip::new(clip_id);
+                if let Some(horizontally) = parameters.flip_horizontally {
+                    flip = flip.horizontally(horizontally);
+                }
+                if let Some(vertically) = parameters.flip_vertically {
+                    flip = flip.vertically(vertically);
+                }
+                transaction.execute(flip)?;
+            }
             Ok(())
         },
     )?;
@@ -371,14 +406,14 @@ fn scale_filling_canvas(
     clip: &Clip,
     crop: &CropInsets,
 ) -> Result<f32, ToolError> {
-    let picture_size = match &clip.content {
-        ClipContent::Media(segment) => {
+    let picture_size = match clip.media_asset_id() {
+        Some(media_asset_id) => {
             project
-                .require_media_asset(segment.media_asset_id)?
+                .require_media_asset(media_asset_id)?
                 .description
                 .picture_size
         }
-        ClipContent::Text(_) | ClipContent::Subtitle(_) => None,
+        None => None,
     };
     let Some(picture_size) = picture_size else {
         return Err(ToolError::new(format!(
