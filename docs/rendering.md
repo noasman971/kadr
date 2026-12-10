@@ -93,15 +93,50 @@ before the clip's own scale. Videos and images keep `FitInsideCanvas`.
 - The export rasterises each text clip once and reuses the picture while its words and
   style stay the same.
 
+### Title styling (phase 8l)
+
+Decision record 0090. Everything a style adds is drawn **on the CPU into the text's
+picture** (`text_effects.rs`), so both renderers show the same pixels:
+
+- **Effects** are computed from a coverage plane of the letters (how much of each
+  pixel they cover) and painted under them, bottom to top: box, shadow, glow,
+  outline, letters.
+  - The outline is the exact Euclidean distance to the ink (Felzenszwalb and
+    Huttenlocher), anti-aliased over one pixel.
+  - The shadow and the glow blur the letters with their outline by three box
+    blurs (close to a Gaussian, in a time that does not depend on the radius). The
+    glow is brightened as `1 − (1 − blurred)^n`, with `n` growing with its strength:
+    strong near the letters and fading smoothly, never a hard halo.
+  - The box is a rounded rectangle around the lines, anti-aliased by its exact
+    distance.
+- The picture grows by the effects' reach **equally on both sides**, so its centre
+  stays the letters' centre: adding a shadow never moves a title.
+- **Bold** uses the font's own bold face, or its weight axis (Inter Variable reaches
+  600 and more); otherwise the ink is thickened by a thirty-sixth of the font size on
+  each side, with as much extra letter spacing so letters do not touch. **Italic**
+  uses the italic face, otherwise `cosmic-text` slants the letters.
+  `TextRasterizer::font_face_support` tells which happens.
+- **Underline** follows the font's own position and thickness, joined across a line
+  (but not under the spacing after its last letter).
+- **Letter case** is applied when drawing; the words stay as typed.
+- **Letter spacing** is `cosmic-text`'s, which also adds it after each line's last
+  letter: the measured width leaves that out, so alignment is not shifted.
+- Letters drawn in a half-transparent colour keep their transparency: `cosmic-text`'s
+  `with_pixels` gives mask glyphs the colour's alpha unchanged, so
+  `TextRasterizer::draw_glyph` multiplies it in (before phase 8l, a 50 % white
+  title was drawn opaque).
+
 ### Subtitles
 
 Subtitle cues use the same font system (`TextRasterizer::rasterize_subtitle`), with
 their track's style:
 
 - lines wrap at the style's widest line and are centred;
-- `<i>` words are slanted (Inter has no italic face), `<b>` words bold;
+- `<i>` words are slanted (Inter has no italic face), `<b>` words bold; the track's
+  italic, case and letter spacing apply to every word (phase 8l);
 - an outline comes from an exact distance transform of the letters' ink, a box is
-  drawn behind each line;
+  drawn behind each line; a shadow and a glow are drawn as on titles, under the
+  outline or over the box;
 - the picture is placed on whole pixels at the style's margin, so both renderers
   copy it exactly.
 
@@ -258,8 +293,8 @@ underneath, its picture continuing past its cut. Details:
 `crates/kadr-render/tests/gpu_matches_cpu.rs` renders the same scenes on both and
 compares the Y, U and V planes: mean difference under 1.5 and fewer than 2 % of values
 off by more than 10. Scenes include colour adjustments, colour LUTs, dissolves,
-pushes, zooms, animated texts, subtitles with an outline or a box and stabilised
-videos. Two stricter tests draw a smooth RGBA gradient of the canvas size with a
+pushes, zooms, animated texts, a title with every style effect at once, subtitles
+with an outline or a box, a shadow and a glow, and stabilised videos. Two stricter tests draw a smooth RGBA gradient of the canvas size with a
 LUT, one of them stabilised, and allow a difference of at most 2. Remaining
 differences are expected: the GPU
 interpolates colour planes smoothly where the CPU reuses each 2×2 block's colour, and

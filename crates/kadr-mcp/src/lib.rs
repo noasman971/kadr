@@ -39,6 +39,7 @@ use kadr_app_link::LinkEndpoint;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
+use kadr_engine::title_style_presets::TITLE_STYLE_PRESETS_FILE_NAME;
 use kadr_tools::{
     AllowedFolders, KadrToolbox, ToolContent, ToolDefinition, ToolEffect, ToolOutput,
     combined_allowed_folders,
@@ -211,6 +212,14 @@ impl KadrMcpServer {
                     &sources.argument_folders,
                     Some(&sources.settings_file),
                 )));
+                // The user's saved title styles sit next to the settings file
+                // (decision record 0091).
+                toolbox.set_title_style_presets_file(
+                    sources
+                        .settings_file
+                        .parent()
+                        .map(|folder| folder.join(TITLE_STYLE_PRESETS_FILE_NAME)),
+                );
             }
             let mut relay = relay.lock().unwrap_or_else(PoisonError::into_inner);
             relay.run(&mut toolbox, &tool_name, arguments)

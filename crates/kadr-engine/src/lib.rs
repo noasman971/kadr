@@ -9,6 +9,8 @@
 //! - [`clip_geometry`]: where a clip's source picture is on the canvas, for
 //!   interfaces drawing on top of the preview;
 //! - [`export_presets`]: the export sizes, and a project scaled to another size;
+//! - [`fonts`]: whether a font is installed, and whether its bold and italic
+//!   are its own faces or made by Kadr;
 //! - [`quick_assembly`]: build a simple project from a list of files;
 //! - [`platform_media`]: the media backend this build was made with (FFmpeg on
 //!   desktop, MediaCodec on Android);
@@ -29,6 +31,8 @@
 //!   one undoable change;
 //! - [`subtitle_files`]: `.srt` files read into a subtitle track, and subtitle
 //!   tracks written back;
+//! - [`title_style_presets`]: the built-in title looks and those the user
+//!   saved, kept in the app's settings;
 //! - `automatic_subtitles` (feature `speech`, on by default): subtitles made
 //!   from the speech in the timeline's sound, on the computer (whisper.cpp, the
 //!   model downloaded on demand).
@@ -53,6 +57,7 @@ pub mod clip_geometry;
 pub mod color_grading;
 pub mod export;
 pub mod export_presets;
+pub mod fonts;
 mod frame_reading;
 pub mod media_overview;
 pub mod picture_scaling;
@@ -70,6 +75,7 @@ pub mod subtitle_files;
 #[cfg(test)]
 mod test_media;
 pub mod timeline_sound;
+pub mod title_style_presets;
 
 pub use export::{
     ExportCancellation, ExportError, ExportProgress, ExportReport, ExportRequest, export_project,
