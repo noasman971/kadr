@@ -11,6 +11,7 @@ import {
   listTrialVideos,
   openTrialVideo,
   requestTimedPreviewFrame,
+  saveMeasurementFailure,
   saveMeasurementReport,
   takeMeasurementRequest,
   type FrameTransport,
@@ -23,6 +24,7 @@ import {
   measuredSizes,
   parseMeasurementRequest,
   reportNameFor,
+  reportNameIn,
   runMeasurement,
   summaryLinesOf,
   type MeasurementReport,
@@ -102,7 +104,14 @@ export class TrialSession {
       try {
         await this.measure(parseMeasurementRequest(requestText));
       } catch (error) {
-        this.measurement = { phase: "failed", message: describeFailure(error) };
+        const message = describeFailure(error);
+        this.measurement = { phase: "failed", message };
+        // The script that asked waits for the report: tell it why none comes.
+        try {
+          await saveMeasurementFailure(reportNameIn(requestText), message);
+        } catch (saveError) {
+          this.failure = `${message} (and the failure could not be saved: ${describeFailure(saveError)})`;
+        }
       }
     } else if (!this.video && this.listing?.videos[0]) {
       await this.open(this.listing.videos[0].name);

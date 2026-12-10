@@ -70,6 +70,7 @@ fn start() -> Result<(), tauri::Error> {
             commands::render_timed_preview_frame,
             commands::take_measurement_request,
             commands::save_measurement_report,
+            commands::save_measurement_failure,
         ])
         .run(tauri::generate_context!())
 }

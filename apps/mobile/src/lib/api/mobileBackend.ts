@@ -109,3 +109,12 @@ export function takeMeasurementRequest(): Promise<string | null> {
 export function saveMeasurementReport(reportName: string, report: string, summary: string): Promise<string> {
   return invoke("save_measurement_report", { reportName, report, summary });
 }
+
+/**
+ * Logs that a measurement failed and, when its report's name is known, saves
+ * why as `measurements/<reportName>.failed` (a waiting script reads it);
+ * answers that file's path.
+ */
+export function saveMeasurementFailure(reportName: string | null, message: string): Promise<string | null> {
+  return invoke("save_measurement_failure", { reportName, message });
+}

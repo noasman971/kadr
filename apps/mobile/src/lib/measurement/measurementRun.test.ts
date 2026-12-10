@@ -6,6 +6,7 @@ import {
   parseMeasurementRequest,
   playbackSummaryOf,
   reportNameFor,
+  reportNameIn,
   scatteredFrameIndices,
 } from "./measurementRun";
 
@@ -109,5 +110,14 @@ describe("playbackSummaryOf", () => {
 describe("reportNameFor", () => {
   it("is a file name the back end accepts", () => {
     expect(reportNameFor(new Date("2026-12-04T11:30:05.123Z"))).toBe("trial-2026-12-04T11-30-05");
+  });
+});
+
+describe("reportNameIn", () => {
+  it("finds the report's name even in a request that is wrong otherwise", () => {
+    expect(reportNameIn('{"reportName":"run-1","framesAhead":0}')).toBe("run-1");
+    expect(reportNameIn('{"video":"a.mp4"}')).toBeNull();
+    expect(reportNameIn('{"reportName":3}')).toBeNull();
+    expect(reportNameIn("not JSON")).toBeNull();
   });
 });

@@ -16,6 +16,15 @@ pub fn log_measurement_summary(report_path: &str, summary: &str) {
     log_text(summary);
 }
 
+/// Logs that a measurement failed (`report_name`: the report it would have
+/// written, when known) and why.
+pub fn log_measurement_failure(report_name: Option<&str>, message: &str) {
+    match report_name {
+        Some(report_name) => log_text(&format!("measurement {report_name} failed: {message}")),
+        None => log_text(&format!("measurement failed: {message}")),
+    }
+}
+
 /// Logs `text`, line by line.
 pub fn log_text(text: &str) {
     for line in text.lines() {

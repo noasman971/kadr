@@ -95,6 +95,24 @@ export function parseMeasurementRequest(text: string): MeasurementRequest {
   return request;
 }
 
+/**
+ * The report name a request's text asks for, even when the rest of the request
+ * is wrong (`null`: none, or not even JSON), so its failure can be reported
+ * under the name a script waits for.
+ */
+export function reportNameIn(requestText: string): string | null {
+  try {
+    const parsed: unknown = JSON.parse(requestText);
+    if (typeof parsed === "object" && parsed !== null && "reportName" in parsed) {
+      const reportName = (parsed as { reportName: unknown }).reportName;
+      return typeof reportName === "string" ? reportName : null;
+    }
+  } catch {
+    // Not JSON: no name to report under.
+  }
+  return null;
+}
+
 /** Where the preview is drawn, as the measurement saw it. */
 export interface PreviewArea {
   cssWidth: number;

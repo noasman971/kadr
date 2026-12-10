@@ -20,14 +20,15 @@
        any phone, with release builds too.
     4. For each run and each video, writes measure-request.json into that folder
        and starts the app cold (stopped first), which runs the measurement and
-       saves measurements/<name>.json there; the script waits for it, copies it
-       to -ReportFolder, reads the app's memory (dumpsys meminfo, total PSS of
-       the app and of the web view's renderer) and the cold start time (from
-       `am start` to the GPU having drawn the first frame, both on the device's
-       clock), saves them next to the report as <name>.device.json and prints
-       the report with its verdicts. At the end it prints one line per run and
-       preview size, against the pass criteria (docs/android.md, "Pass
-       criteria").
+       saves measurements/<name>.json there (or, if it fails, <name>.failed
+       saying why: the script warns, goes on and fails at the end); the script
+       waits for it, copies it to -ReportFolder, reads the app's memory
+       (dumpsys meminfo, total PSS of the app and of the web view's renderer)
+       and the cold start time (from `am start` to the GPU having drawn the
+       first frame, both on the device's clock), saves them next to the report
+       as <name>.device.json and prints the report with its verdicts. At the
+       end it prints one line per run and preview size, against the pass
+       criteria (docs/android.md, "Pass criteria").
 
     Without -Video, the script makes two test videos with the FFmpeg command line
     (once, kept in -ReportFolder\videos): 20 s of 1080p at 30 fps (H.264 with
@@ -130,6 +131,8 @@ $activity = "$packageName/.MainActivity"
 # The app's trial folder: what `getExternalFilesDir(DIRECTORY_MOVIES)` gives
 # (apps/mobile/src-tauri/src/trial_folder.rs).
 $deviceFolder = "/sdcard/Android/data/$packageName/files/Movies"
+# The longest report name the app accepts (LONGEST_REPORT_NAME in trial_folder.rs).
+$longestReportName = 100
 $repositoryRoot = Split-Path -Parent $PSScriptRoot
 $mobileApp = Join-Path $repositoryRoot 'apps/mobile'
 $androidProject = Join-Path $mobileApp 'src-tauri/gen/android'
@@ -434,6 +437,32 @@ function Wait-ForDeviceFile([string] $adb, [string] $path, [int] $seconds) {
     return $false
 }
 
+# Waits for the measurement `$reportName` to end: answers 'report' when its
+# report is saved, 'failed' when the app saved why it failed instead
+# (`<name>.failed`), or $null after `$seconds`.
+function Wait-ForMeasurement([string] $adb, [string] $reportName, [int] $seconds) {
+    $folder = "$deviceFolder/measurements"
+    $deadline = (Get-Date).AddSeconds($seconds)
+    while ((Get-Date) -lt $deadline) {
+        $answer = (& $adb shell "if [ -e '$folder/$reportName.json' ]; then echo KADR_REPORT; elif [ -e '$folder/$reportName.failed' ]; then echo KADR_FAILED; fi" | Out-String)
+        if ($answer -match 'KADR_REPORT') { return 'report' }
+        if ($answer -match 'KADR_FAILED') { return 'failed' }
+        Start-Sleep -Seconds 2
+    }
+    return $null
+}
+
+# A report name the app accepts (trial_folder.rs: at most 100 letters, digits,
+# '-', '_' or '.'): the video's name is shortened to fit.
+function Get-ReportName([string] $videoName, [string] $variant) {
+    $prefix = "trial-$(Get-Date -Format 'yyyy-MM-ddTHH-mm-ss')-"
+    $suffix = "-$variant"
+    $baseName = [System.IO.Path]::GetFileNameWithoutExtension($videoName)
+    $longestBaseName = $longestReportName - $prefix.Length - $suffix.Length
+    if ($baseName.Length -gt $longestBaseName) { $baseName = $baseName.Substring(0, $longestBaseName) }
+    return "$prefix$baseName$suffix"
+}
+
 function Copy-VideosToDevice([string] $adb, [string[]] $videos) {
     $names = @()
     foreach ($path in $videos) {
@@ -577,9 +606,10 @@ try {
     New-Item -ItemType Directory -Force $temporaryFolder | Out-Null
     $reports = @()
     $summaryRows = @()
+    $failures = @()
     for ($run = 1; $run -le $Runs; $run++) {
         foreach ($name in $names) {
-            $reportName = "trial-$(Get-Date -Format 'yyyy-MM-ddTHH-mm-ss')-$([System.IO.Path]::GetFileNameWithoutExtension($name))-run$run"
+            $reportName = Get-ReportName $name "run$run"
             $request = [ordered]@{
                 video          = $name
                 playbackFrames = $PlaybackFrames
@@ -596,8 +626,15 @@ try {
             Write-Host "Run $run of ${Runs}: measuring $name ($PlaybackFrames frames of playback and $ScrubJumps jumps at two sizes, frames through $Transport)..."
             $start = Start-App $adb
             $remoteReport = "$deviceFolder/measurements/$reportName.json"
-            if (-not (Wait-ForDeviceFile $adb $remoteReport $TimeoutSeconds)) {
-                throw "No report after $TimeoutSeconds s ($remoteReport). Is the screen on? See 'adb logcat -s Kadr'."
+            $ending = Wait-ForMeasurement $adb $reportName $TimeoutSeconds
+            if ($ending -eq 'failed') {
+                $reason = (& $adb shell "cat '$deviceFolder/measurements/$reportName.failed'" | Out-String).Trim()
+                Write-Warning "Run $run, ${name}: the measurement failed: $reason"
+                $failures += "$name, run ${run}: $reason"
+                continue
+            }
+            if (-not $ending) {
+                throw "No report after $TimeoutSeconds s ($remoteReport): was the screen unlocked? The app logs what it does: 'adb logcat -s Kadr'."
             }
             $memory = Get-AppMemory $adb
             $localReport = Join-Path $ReportFolder "$reportName.json"
@@ -633,6 +670,9 @@ try {
     Write-Host 'Pass criteria: on time >= 95 %, interval p95 <= 1.2 slots (40 ms at 30 fps), scrub p95 <= 150 ms, Tauri cost p95 <= 10 ms; the preview area''s own size decides.'
     $summaryRows | Format-Table -AutoSize | Out-String -Width 260 | Write-Host
     Write-Host "Done: $($reports.Count) report(s) in $ReportFolder."
+    if ($failures.Count -gt 0) {
+        throw "$($failures.Count) measurement(s) failed:`n$($failures -join "`n")"
+    }
 }
 finally {
     $env:ANDROID_SERIAL = $previousSerial

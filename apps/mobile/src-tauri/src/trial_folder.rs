@@ -13,6 +13,7 @@
 //! | `*.mp4`, `*.mov`, … | The videos listed by the app |
 //! | `measure-request.json` | A measurement to run when the app starts (taken, then deleted) |
 //! | `measurements/<name>.json` | The measurement reports |
+//! | `measurements/<name>.failed` | Why the measurement `<name>` failed (text), so a waiting script stops waiting |
 //!
 //! The front end only ever names files: a name with a folder in it is refused,
 //! so nothing outside this folder can be read or written.
@@ -31,8 +32,13 @@ pub const MEASUREMENT_REQUEST_FILE_NAME: &str = "measure-request.json";
 pub const MEASUREMENTS_FOLDER_NAME: &str = "measurements";
 /// File extensions listed as videos (compared without case).
 const VIDEO_EXTENSIONS: [&str; 7] = ["mp4", "m4v", "mov", "mkv", "webm", "3gp", "avi"];
-/// The longest name accepted for a report.
-const LONGEST_REPORT_NAME: usize = 100;
+/// The longest name accepted for a report (`scripts/run-android-trial.ps1`
+/// shortens the names it makes to fit).
+pub const LONGEST_REPORT_NAME: usize = 100;
+/// A report's file extension.
+const REPORT_EXTENSION: &str = "json";
+/// The file extension saying a measurement failed.
+const FAILURE_EXTENSION: &str = "failed";
 
 /// A video of the trial folder, as the front end lists it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -155,12 +161,38 @@ impl TrialFolder {
         report_name: &str,
         report_text: &str,
     ) -> CommandResult<PathBuf> {
+        self.write_measurement_file(report_name, REPORT_EXTENSION, report_text)
+    }
+
+    /// Writes why the measurement `report_name` failed as
+    /// `measurements/<report_name>.failed` and returns its path: a script waiting
+    /// for the report finds it instead of waiting until it gives up.
+    ///
+    /// # Errors
+    ///
+    /// When `report_name` is not a plain name, or the file cannot be written.
+    pub fn save_measurement_failure(
+        &self,
+        report_name: &str,
+        message: &str,
+    ) -> CommandResult<PathBuf> {
+        self.write_measurement_file(report_name, FAILURE_EXTENSION, message)
+    }
+
+    /// Writes `measurements/<report_name>.<extension>` through a partial file,
+    /// renamed once complete.
+    fn write_measurement_file(
+        &self,
+        report_name: &str,
+        extension: &str,
+        text: &str,
+    ) -> CommandResult<PathBuf> {
         check_report_name(report_name)?;
         let folder = self.root.join(MEASUREMENTS_FOLDER_NAME);
         fs::create_dir_all(&folder).map_err(files_failed)?;
-        let path = folder.join(format!("{report_name}.json"));
-        let partial_path = folder.join(format!("{report_name}.json.partial"));
-        fs::write(&partial_path, report_text).map_err(files_failed)?;
+        let path = folder.join(format!("{report_name}.{extension}"));
+        let partial_path = folder.join(format!("{report_name}.{extension}.partial"));
+        fs::write(&partial_path, text).map_err(files_failed)?;
         fs::rename(&partial_path, &path).map_err(files_failed)?;
         Ok(path)
     }
@@ -302,7 +334,8 @@ mod tests {
                 .join("run-2026-12-04_12.00.json")
         );
         assert_eq!(fs::read_to_string(&path).unwrap(), "{}");
-        for refused in ["../escape", "a/b", ".hidden", "", "with space"] {
+        let too_long = "a".repeat(LONGEST_REPORT_NAME + 1);
+        for refused in ["../escape", "a/b", ".hidden", "", "with space", &too_long] {
             assert_eq!(
                 folder
                     .save_measurement_report(refused, "{}")
@@ -312,5 +345,30 @@ mod tests {
                 "{refused}"
             );
         }
+    }
+
+    #[test]
+    fn a_failed_measurement_leaves_its_reason_beside_where_its_report_would_be() {
+        let (_temporary, folder) = folder_with(&[]);
+
+        let path = folder
+            .save_measurement_failure("run-1", "no video called a.mp4")
+            .unwrap();
+
+        assert_eq!(
+            path,
+            folder
+                .root()
+                .join(MEASUREMENTS_FOLDER_NAME)
+                .join("run-1.failed")
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), "no video called a.mp4");
+        assert_eq!(
+            folder
+                .save_measurement_failure("../escape", "")
+                .unwrap_err()
+                .code,
+            ErrorCode::InvalidName
+        );
     }
 }

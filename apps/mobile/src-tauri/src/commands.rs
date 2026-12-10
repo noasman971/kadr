@@ -11,7 +11,7 @@ use tauri::ipc::Response;
 
 use crate::command_error::{CommandError, CommandResult};
 use crate::preview_engine::{OpenedVideo, PreviewEngine};
-use crate::report_log::log_measurement_summary;
+use crate::report_log::{log_measurement_failure, log_measurement_summary};
 use crate::timed_frame::RequestArrival;
 use crate::trial_folder::{TrialFolder, TrialFolderListing};
 
@@ -94,6 +94,28 @@ pub async fn save_measurement_report(
         let path_text = path.display().to_string();
         log_measurement_summary(&path_text, &summary);
         Ok(path_text)
+    })
+    .await
+}
+
+/// Says that a measurement failed and why: in the system log, and, when the
+/// report's name is known, as `measurements/<report_name>.failed`, whose path
+/// it returns (a script waiting for the report stops waiting).
+#[tauri::command]
+pub async fn save_measurement_failure(
+    state: State<'_, TrialState>,
+    report_name: Option<String>,
+    message: String,
+) -> CommandResult<Option<String>> {
+    let folder = state.folder.clone();
+    run_blocking(move || {
+        // Logged first: a name the folder refuses still leaves a trace.
+        log_measurement_failure(report_name.as_deref(), &message);
+        let Some(report_name) = report_name else {
+            return Ok(None);
+        };
+        let path = folder.save_measurement_failure(&report_name, &message)?;
+        Ok(Some(path.display().to_string()))
     })
     .await
 }
