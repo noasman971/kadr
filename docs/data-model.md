@@ -78,6 +78,18 @@ A `Clip` has:
 | `effects` | Applied in order |
 | `entry_transition`, `exit_transition` | How a video or image enters and leaves the picture (fade, slide, zoom) |
 
+A text's `TextStyle` holds its font, size, colour and alignment, and since format 7
+(phase 8l, decision record 0090) `is_bold`, `is_italic`, `is_underlined`,
+`letter_case` (`as_typed`, `uppercase`, `lowercase`, `title_case`: shown, never
+applied to the stored words), `letter_spacing_in_pixels`, `line_spacing` (a multiple
+of the usual distance), and four optional effects: `outline` (colour, width), `shadow`
+(colour, offsets, softness), `glow` (colour, radius, strength) and `background` (a box:
+colour, padding, corner radius). `None` means off. `SubtitleStyle` shares the italics,
+case, letter spacing, shadow and glow. `TextStyleChanges` describes a change to part of
+a style (each field optional, each effect removed or changed); the app and Claude's
+tools both read their requests into it. Named looks (`TitleStylePreset`, decision
+record 0091) are copied into a title, never referenced.
+
 A text's content also holds its `entry_animation` and `exit_animation` (fade, slide,
 pop, type-on, word by word). Both are explained in
 [transitions-and-text-animations.md](transitions-and-text-animations.md).
@@ -187,7 +199,12 @@ command and on every loaded file.
 - Media descriptions consistent with their kind.
 - Clips: on a track of the right kind, showing an existing media file, inside the
   file's duration, not empty, not overlapping.
-- Texts: not empty, a font name, a size between 1 and 2000 pixels.
+- Texts: not empty, a font name, a size between 1 and 2000 pixels; letter spacing
+  within ±1000 pixels, line spacing from 0.5 to 4; an outline 0.1–200 pixels wide, a
+  shadow's offsets within ±1000 and softness 0–500, a glow's radius 0.5–500 and
+  strength 0–1, a box's padding and corners 0–1000 (`find_title_style_problem`, also
+  used for saved looks). Subtitle styles share the letter spacing, shadow and glow
+  rules.
 - Subtitles: a subtitle track has a style, other tracks none; cues only on subtitle
   tracks, which hold nothing else; a cue has words (tags aside) and no placement,
   opacity, crop, effect or transition of its own; the style's font size (1–2000),
@@ -212,7 +229,7 @@ A `.kadr` file is indented JSON:
 
 ```json
 {
-  "format_version": 6,
+  "format_version": 7,
   "project": {
     "settings": { "canvas_size": { "width_in_pixels": 1080, "height_in_pixels": 1920 }, … },
     "media_assets": [ … ],
@@ -238,10 +255,11 @@ is kept as a snapshot test in
   | 4 | The keyframe curves `ease_in`, `ease_out` and `{"cubic_bezier": {…}}` (phase 8e). Nothing to convert, for the same reason |
   | 5 | Subtitle tracks (`"kind": "subtitle"`) with their `subtitle_style`, subtitle cues (`"type": "subtitle"`) (phase 8g). Every track gets `"subtitle_style": null` |
   | 6 | The `stabilization` effect (phase 8d). Nothing to convert, for the same reason |
+  | 7 | Title styling (phase 8l): every text style gets `is_bold`, `is_italic`, `is_underlined`, `letter_case`, `letter_spacing_in_pixels`, `line_spacing` and `outline`, `shadow`, `glow`, `background` (all off); every subtitle style gets `is_italic`, `letter_case`, `letter_spacing_in_pixels`, `shadow`, `glow` (off) |
 
-  The snapshots of versions 1 to 5 are kept as
+  The snapshots of versions 1 to 6 are kept as
   `crates/kadr-core/tests/fixtures/vertical_interview_format_1.kadr` to
-  `…_format_5.kadr`; tests check they still open as the same project.
+  `…_format_6.kadr`; tests check they still open as the same project.
 - `kadr_core::srt` reads and writes `.srt` subtitle files (text to cues and back);
   reading them from disk is `kadr_engine::subtitle_files`.
 - A file from a **newer** Kadr is refused with a message asking to update, rather than

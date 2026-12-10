@@ -349,8 +349,41 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   CMake.
 - Decision record 0057.
 
+### Added (phase 8l: title styling)
+
+- Titles get the styling of modern editors (decision record 0090):
+  - an **outline** (colour with transparency, width), a **shadow** (colour, offset,
+    softness), a soft **glow** (colour, reach, strength) and a **box** behind the
+    lines (colour, padding, rounded corners);
+  - **bold**, **italic** and **underline**: the font's own bold and italic faces
+    where it has them (Inter's weight axis gives it a real bold), thickened or
+    slanted letters otherwise, and the app and Claude are told which;
+  - **case** (as typed, UPPERCASE, lowercase, Title Case), shown without changing
+    the stored words;
+  - **letter spacing** and **line spacing**.
+- `kadr-render` draws the effects on the CPU into the text's picture
+  (`text_effects.rs`: exact distance transform, three box blurs, rounded box), so the
+  GPU and CPU show the same title; a test compares them with every effect at once.
+- Subtitle tracks share italics, case, letter spacing, shadow and glow.
+- Named looks (decision record 0091): seven built into Kadr (*Soft shadow*, *Bold
+  outline*, *Caption box*, *Highlighter*, *Neon*, *Cinematic*, *Pop*) and those the
+  user saves, in `title-style-presets.json` in the app's settings folder (never in
+  projects). Applying one copies it and keeps the title's words, size and alignment,
+  scaling the look's lengths to the size.
+- File format 7: older projects open unchanged (every new setting off).
+- Desktop app: the inspector's *Style* section under *Text*, with the looks, *Save
+  this look…*, the saved looks (delete), B / I / U with what the font provides, case,
+  spacing, and each effect with its colour, opacity and settings.
+- Claude: `add_text` and `edit_text` take a nested `style` object and a `preset`;
+  `list_title_styles` lists the looks; `get_clip` says whether bold and italic use the
+  font's faces, and when the font is not installed; `set_subtitle_style` takes italic,
+  case, letter spacing, shadow and glow. `kadr-mcp` reads the saved looks next to its
+  `--kadr-settings` file.
+
 ### Fixed
 
+- A title or subtitle in a half-transparent colour was drawn opaque: `cosmic-text`
+  gives mask glyphs the colour without its alpha, which is now applied (phase 8l).
 - Videos filmed with a phone held vertically were shown lying on their side: the
   rotation written in the file is now applied as pictures are decoded, in the
   preview, thumbnails, proxies, exports, blurs and Claude's pictures (decision record

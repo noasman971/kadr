@@ -327,9 +327,25 @@ in `v0.7.0`), quick inspector changes undoing each other (#18, after it).
      French.
   2. Accept the download of the *Balanced* model (190 MB, once).
   3. Read the cues, fix a few, export.
+- **8l, title styling** (branch `feature/phase-8l-title-styling`, decision
+  records 0090 and 0091, file format 7):
+  - outline, shadow, soft glow and box; bold, italic and underline from the font's
+    faces or made; case shown without changing the words; letter and line spacing;
+    all drawn on the CPU into the text's picture (`kadr-render/src/text_effects.rs`);
+  - subtitle tracks share italics, case, letter spacing, shadow and glow;
+  - seven built-in looks and looks the user saves in the app's settings
+    (`title-style-presets.json`), which Claude lists and applies too;
+  - the app's *Style* section; Claude's `style` object, `preset` and
+    `list_title_styles`.
+
+  Owner's check:
+  1. Add a title, open *Style*, choose *Neon*, then *Caption box*; undo each.
+  2. Turn on a shadow and make it softer; set the case to UPPERCASE.
+  3. *Save this look…* as "Ma chaîne", then apply it to another title.
+  4. Ask Claude: "make the title bold with a yellow outline, in my look Ma chaîne".
 - **Next step:** the owner chooses the next feature (8d stabilisation was merged
   in #30).
-- Decision records 0050–0059.
+- Decision records 0050–0059, and 0090–0094 for 8l.
 - **Resume with:** *"Resume phase 8 of Kadr: read CLAUDE.md, docs/status.md and the
   'Status for resuming' section of the open phase 8 pull request, then continue with
   its next step."*
