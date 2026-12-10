@@ -25,7 +25,9 @@ use kadr_core::sound_effect::{Echo, PitchShift, VoicePreset};
 use kadr_core::time::{FrameRate, TimeSpan, Timestamp};
 use kadr_core::timeline::TrackKind;
 use kadr_engine::loudness::measure_clips_loudness;
-use kadr_engine::{ExportCancellation, ExportRequest, RendererPreference, export_project};
+use kadr_engine::{
+    ExportCancellation, ExportRequest, RendererPreference, VideoCodec, VideoQuality, export_project,
+};
 use kadr_media::test_patterns::{
     BeepPattern, TestVideoDescription, tone_strength, write_test_video,
 };
@@ -198,6 +200,8 @@ fn export_mono_sound(project: &Project, output_path: &Path) -> Vec<f32> {
             video_encoder_preference: VideoEncoderPreference::SoftwareOnly,
             encoding_speed: EncodingSpeed::Fast,
             renderer_preference: RendererPreference::CpuOnly,
+            video_codec: VideoCodec::H264,
+            video_quality: VideoQuality::Recommended,
         },
         &mut |_| {},
         &ExportCancellation::new(),
