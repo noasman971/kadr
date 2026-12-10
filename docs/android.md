@@ -208,9 +208,10 @@ It needs what "Setting up the toolchain" lists (SDK, NDK in `NDK_HOME` or
 `jbr` folder), Node.js 20.19+ and, without `-Video`, FFmpeg's command line for the
 two test videos it makes (20 s of detailed 1080p at 30 fps with B-frames and AAC,
 and a vertical 1080 × 1920 one stored lying with a rotation, as phones record). The
-device's screen must be on and unlocked: the web view only draws while it is shown.
-The script's own help (`Get-Help ./scripts/run-android-trial.ps1 -Detailed`) lists
-every option.
+device's screen must be on and unlocked when the script starts: the web view only
+draws while it is shown. The app then keeps the screen on while it is shown, so a
+phone's screen timeout cannot stop a measurement halfway. The script's own help
+(`Get-Help ./scripts/run-android-trial.ps1 -Detailed`) lists every option.
 
 What the script does, to do it by hand:
 
