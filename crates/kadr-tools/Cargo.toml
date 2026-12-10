@@ -14,7 +14,7 @@ dunce.workspace = true
 image = { workspace = true, features = ["jpeg"] }
 kadr-core.workspace = true
 # Claude's automatic subtitles tools need speech recognition (decision 0043).
-kadr-engine = { workspace = true, features = ["speech"] }
+kadr-engine = { workspace = true, features = ["ffmpeg", "speech"] }
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true

@@ -16,7 +16,7 @@ path = "src/main.rs"
 base64.workspace = true
 clap.workspace = true
 kadr-app-link.workspace = true
-kadr-engine.workspace = true
+kadr-engine = { workspace = true, features = ["ffmpeg"] }
 kadr-tools.workspace = true
 rmcp.workspace = true
 serde_json.workspace = true

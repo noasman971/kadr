@@ -26,9 +26,12 @@ It is the source of truth for scope, phases and rules.
   tagged `v0.5.0`, `v0.6.0` and `v0.7.0` at the owner's request on 2026-11-27.
 - **Phases 7 (blur and Claude in the app) and 8 (features) are in progress**, each in
   small PRs whose description starts with "Status for resuming". **Phase 9 (Android)
-  resumed at the owner's request on 2026-12-04**, in draft PR #12: 9a (the engine
-  without FFmpeg, and since the phase 8 merge without speech recognition, decision
-  0043) and 9b (the MediaCodec backend). Phase 10 (iOS) needs a Mac.
+  resumed at the owner's request on 2026-12-04**: 9a (the engine without FFmpeg,
+  and since the phase 8 merge without speech recognition, decision 0043) and 9b
+  (the MediaCodec backend) are merged into `main` (#12); 9c (the Tauri Android
+  trial, `apps/mobile`, decision 0044 proposed) is on its own branch
+  `feature/phase-9c-tauri-android-trial`, for its own pull request into `main`.
+  Phase 10 (iOS) needs a Mac.
 - **[docs/status.md](docs/status.md) says where each phase stands, how to resume on
   another computer, and the prompt to start each session with: read it first.**
   Versions are tagged in phase order (`v0.8.0` = phase 7, `v0.9.0` = phase 8, …),
@@ -75,6 +78,8 @@ powershell -ExecutionPolicy Bypass -File scripts/generate-test-fixtures.ps1
 cargo ndk --target arm64-v8a --platform 28 build -p kadr-core -p kadr-vision -p kadr-render -p kadr-media -p kadr-engine --no-default-features --features kadr-engine/mediacodec --lib
 cargo test -p kadr-media --no-default-features --features mediacodec --lib
 powershell -ExecutionPolicy Bypass -File scripts/run-android-tests.ps1 -Serial emulator-5560
+# The Tauri Android trial (apps/mobile): build, sign, install, measure
+powershell -ExecutionPolicy Bypass -File scripts/run-android-trial.ps1 -Serial emulator-5560
 ```
 
 Desktop app, from `apps/desktop/` (Node.js 20.19+):
@@ -106,6 +111,9 @@ to the open desktop app, which runs them on its own project (decision 0030).
 subtitles (decision 0057). `kadr-cli` is for testing. The desktop app `apps/desktop` (Tauri 2) has a Svelte front
 end and a Rust back end, the crate `kadr-desktop`, which owns the project and answers
 with project views, frames and sound ([docs/desktop-app.md](docs/desktop-app.md)).
+The Android app `apps/mobile` (Tauri 2, crate `kadr-mobile`, today the phase 9
+trial) shows the engine's preview frames with MediaCodec (docs/android.md, "Tauri
+app (trial)"); its front end imports the desktop's code as `$desktop/...`.
 Details: [docs/architecture.md](docs/architecture.md).
 
 ## Conventions (short version — full version in docs/contributing.md)
@@ -557,3 +565,84 @@ Details: [docs/architecture.md](docs/architecture.md).
   `encoder-delay` wherever it starts (128 ms at 16 kHz): start reading that much
   before the margin (`decoding_start_in_microseconds`).
 - fontdb loads no system fonts on Android: `TextRasterizer` reads `/system/fonts`.
+- **Tauri Android app** (`apps/mobile`, docs/android.md "Tauri app (trial)"):
+  Tauri's CLI puts the Rust library into `gen/android/app/src/main/jniLibs` with a
+  **symbolic link**, which Windows refuses without Developer Mode (the owner's
+  computers): `tauri android build` stops after the 10-minute Rust build with
+  "Creation symbolic link is not allowed". `scripts/run-android-trial.ps1` then
+  copies the library itself, writes `assets/tauri.conf.json` (what the CLI's
+  `inject_resources` writes) and runs Gradle without the task that would link it
+  again (`assembleUniversalRelease -PtargetList=… -PabiList=… -ParchList=… -x
+  rustBuildUniversalRelease`). Never turn Developer Mode on without the owner.
+- `cmd` started by Claude's tools does not look for programs in the current folder
+  (`NoDefaultCurrentDirectoryInExePath=1`): run `.\gradlew.bat`, not `gradlew.bat`.
+- Windows PowerShell 5 scripts: everything a native program prints inside a
+  function becomes part of the function's return value (`$apk` became Gradle's
+  whole log plus the path, and `adb install` "succeeded" on `BUILD SUCCESSFUL`):
+  pipe such calls to `Out-Host`. `& program 2>&1` under `$ErrorActionPreference =
+  'Stop'` turns the program's first error-output line into a fatal error (adb
+  writes progress there): lower the preference inside the function. A variable
+  followed by a colon in a string (`"$outputs:"`) is a parse error: `${outputs}:`.
+  Check a script with `[System.Management.Automation.Language.Parser]::ParseFile`.
+- `gen/android` is in the repository (the root `.gitignore` leaves out only
+  `gen/schemas`); its own `.gitignore` files leave out `build`, `local.properties`,
+  keystores, the copied `jniLibs/**/*.so`, the generated `java/.../generated` and
+  `assets/tauri.conf.json`. The first Gradle build downloads Gradle, the Android
+  Gradle plugin and AndroidX, and installs SDK platform 37 (`compileSdk`) by itself.
+  `JAVA_HOME` is Android Studio's `jbr` folder.
+- The trial APK is a release build: not debuggable, so `adb shell run-as` cannot
+  reach the app's private folder. Its files live in its external folder,
+  `/sdcard/Android/data/org.kadr.mobile/files/Movies` (Tauri's `video_dir()`),
+  which `adb push`, `ls` and `cat` reach. wry copies the web console to logcat only
+  in debug builds: `kadr-mobile` logs through `__android_log_write` (tag `Kadr`),
+  and the `web-inspector` feature (`tauri/devtools`) opens the web view to Chrome
+  DevTools: `adb forward tcp:9333 localabstract:webview_devtools_remote_<pid>`.
+  DevTools' `Input.dispatchTouchEvent` gives the page real touch pointer events.
+- The mobile front end imports the desktop's code as `$desktop/...` (tsconfig
+  `paths`, Vite `resolve.tsconfigPaths`), with `tsconfig: "./tsconfig.json"` in
+  `vite.config.ts`, or Vite reads the desktop's tsconfig and fails without the
+  desktop's packages. Import only `.ts` and `.css` files from the desktop, and keep
+  those free of package imports: a desktop `.svelte` file made svelte-check load the
+  desktop's `svelte.config.js`. A new `npm install` crashed npm 10.9 ("reading
+  'edgesOut'"): the mobile lock file was started from the desktop's.
+- Git Bash rewrites arguments that start with `/` (`adb shell screencap -p
+  /sdcard/x.png` got a Windows path): run such adb commands from PowerShell, or set
+  `MSYS_NO_PATHCONV=1`. Screenshots: `screencap` to the device, then `adb pull`
+  (a redirected `exec-out` in PowerShell 5 writes UTF-16 and breaks the PNG).
+- The headless emulator (`-no-window`) runs the web view, WebGL and
+  `requestAnimationFrame` normally: the trial measures there without a screen.
+- `MainActivity` handles `uiMode` changes itself (Tauri's manifest), so switching
+  the system to dark does not recreate it: it calls `enableEdgeToEdge()` again in
+  `onConfigurationChanged`, or the status bar icons stay dark on dark.
+- **Measuring on the emulator** (docs/android.md, "Measurements"): its H.264
+  decoder is `c2.goldfish.h264.decoder`, which decodes on the PC with FFmpeg, and
+  with `-gpu swiftshader_indirect` the web view's WebGL runs on the PC's processor
+  (SwiftShader). Engine, drawing and start times there say nothing about a phone;
+  the cost of copying bytes through the web view is the part that carries over.
+  Its numbers also move with the PC's load and are worse right after it boots (a
+  second sitting on a busier PC was slower in every step, engine included):
+  compare variants within one sitting, after a first run to warm it up, and
+  interleave them (it drifts within a sitting too). Even the bytes' cost moves:
+  a frame's transfer cost 15 ms per MB on 2026-12-04 and 5 on 2026-12-10, with
+  only one emulator running. There the engine is the limit at every pipeline
+  depth, so the emulator cannot tell how many frames ahead a phone needs.
+- The trial app takes `measure-request.json` when it starts, and deletes it: stop
+  the app before leaving one (`run-android-trial.ps1` does), or an app still
+  starting takes it, gets stopped, and the script waits its whole timeout.
+- Renderer settings that should help on a real GPU (`preserveDrawingBuffer:
+  false`, `texSubImage2D` into the same textures) made the upload and draw slower
+  on SwiftShader: measure such changes before keeping them, on the device that
+  decides.
+- WebGL calls return before the GPU has worked, and Chromium's `gl.finish` is only
+  a flush: time an upload and draw with a fence (`apps/mobile/src/lib/preview/gpuCompletion.ts`).
+- Tauri on Android: an `invoke` answer of 1 KB or more comes back in two steps (an
+  `eval`, then a fetch through `shouldInterceptRequest`). A URI scheme protocol
+  (`register_asynchronous_uri_scheme_protocol`) is one fetch, served at
+  `http://<scheme>.localhost/` on Android and Windows, another origin than the
+  page's (`http://tauri.localhost`): its answers need `Access-Control-Allow-Origin`
+  and the CSP's `connect-src` must name the scheme. Release builds forbid
+  cleartext traffic (`usesCleartextTraffic=false`), so a localhost HTTP server is
+  no way around it.
+- Emulators can vanish mid-session (both did on 2026-12-04, with nothing in
+  Windows' logs): when adb says the device is not found, look for `qemu`
+  processes, and restart only your own emulator on its own port.
