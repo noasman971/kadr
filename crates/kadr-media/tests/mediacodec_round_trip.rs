@@ -172,7 +172,9 @@ fn probing_describes_the_written_video() {
         ),
         (SAMPLE_RATE, 2)
     );
-    assert_duration_is_about_four_seconds(description.duration.unwrap());
+    // Exactly the pictures' length: the sound's padded last AAC frame, which
+    // would end 10.7 ms after them, is left out.
+    assert_eq!(description.duration, Some(TimeSpan::from_whole_seconds(4)));
 }
 
 /// The sound may end up to one AAC frame (21 ms) after the pictures.
@@ -202,6 +204,30 @@ fn every_frame_is_read_back_exactly_in_order_and_out_of_order() {
     let video_path = write_barcode_video(directory.path(), FrameRate::FPS_30, 4);
 
     check_every_frame(&video_path, FrameRate::FPS_30, 120);
+}
+
+#[test]
+fn the_first_frame_asked_for_can_be_anywhere() {
+    // The preview opens a video at the playhead, the blur analysis at the
+    // selection: the first request jumps. A decoder emptied before its first
+    // output forgot its set-up and gave pictures in an unknown layout.
+    let directory = tempfile::tempdir().unwrap();
+    let video_path = write_barcode_video(directory.path(), FrameRate::FPS_30, 4);
+    let backend = MediaCodecBackend::new();
+
+    for first_frame_index in [45, 119, 1] {
+        let mut source = backend.open_video_source(&video_path).unwrap();
+        for frame_index in [first_frame_index, first_frame_index - 1, 0] {
+            let frame = source
+                .frame_at(FrameRate::FPS_30.timestamp_of_frame(frame_index))
+                .unwrap();
+            assert_eq!(
+                u64::from(read_frame_index_barcode(&frame)),
+                frame_index,
+                "frame {frame_index}, first asked for {first_frame_index}"
+            );
+        }
+    }
 }
 
 #[test]

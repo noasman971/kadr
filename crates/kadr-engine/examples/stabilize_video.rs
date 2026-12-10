@@ -17,10 +17,9 @@ use std::time::Instant;
 use kadr_core::effect::Stabilization;
 use kadr_core::time::Timestamp;
 use kadr_engine::{
-    StabilizationRequest, TrackingCancellation, analyse_camera_path, stabilization_correction_at,
-    stabilization_summary,
+    StabilizationRequest, TrackingCancellation, analyse_camera_path, create_platform_media_backend,
+    stabilization_correction_at, stabilization_summary,
 };
-use kadr_media::{FfmpegBackend, MediaBackend};
 
 fn main() -> Result<(), Box<dyn Error>> {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
@@ -29,7 +28,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         [video, smoothing] => (video, smoothing.parse()?),
         _ => return Err("usage: stabilize_video <video> [smoothing_in_seconds]".into()),
     };
-    let backend = FfmpegBackend::new()?;
+    let backend = create_platform_media_backend()?;
     let video_path = PathBuf::from(video);
     let description = backend.probe(&video_path)?;
     let (Some(picture_size), Some(frame_rate), Some(duration)) = (
@@ -49,7 +48,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     let started_at = Instant::now();
     let report = analyse_camera_path(
-        &backend,
+        backend.as_ref(),
         &request,
         &mut |_| {},
         &TrackingCancellation::new(),

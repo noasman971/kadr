@@ -8,8 +8,11 @@
     cargo-ndk, they run in `adb shell` like on a desktop, with the phone's real
     codecs (MediaCodec) and GPU drivers (Vulkan or OpenGL ES).
 
-    1. Builds the test programs of kadr-core, kadr-vision, kadr-render and kadr-media
-       (MediaCodec backend, without FFmpeg) for the chosen ABI, with cargo-ndk.
+    1. Builds the test programs of kadr-core, kadr-vision, kadr-render, kadr-media
+       and kadr-engine (MediaCodec backend, without FFmpeg nor speech recognition)
+       for the chosen ABI, with cargo-ndk. The engine's tests write their videos on
+       the device with its own encoders, then export, track and check them there
+       (decision record 0045).
     2. When kadr-media is tested, writes a video with the desktop backend (B-frames,
        AAC encoder delay) so the phone checks it reads such files exactly. This needs
        FFmpeg set up for the desktop build: without it the script stops, unless
@@ -29,8 +32,9 @@
     Needed only when several devices are connected.
 
 .PARAMETER Packages
-    The crates whose tests run (default: kadr-core, kadr-vision, kadr-render and
-    kadr-media), for example `kadr-media` alone, or "kadr-render kadr-vision".
+    The crates whose tests run (default: kadr-core, kadr-vision, kadr-render,
+    kadr-media and kadr-engine), for example `kadr-engine` alone, or
+    "kadr-render kadr-vision".
 
 .PARAMETER TestArguments
     More arguments for every test program, for example a test name to run only the
@@ -45,6 +49,12 @@
     set up: its test is then skipped. Without this switch, the script stops when it
     cannot write that video, and the test fails if the video does not reach it.
 
+.PARAMETER KeepExportsIn
+    A folder on the computer where the files some tests export on the device are
+    brought back (a cut edit with music, a tracked blur, a phone video turned
+    upright...), to check them with ffprobe or by eye. The tests keep them only
+    when this is given (`KADR_KEEP_TEST_EXPORTS`, decision record 0045).
+
 .EXAMPLE
     ./scripts/run-android-tests.ps1
 
@@ -58,17 +68,24 @@
     ./scripts/run-android-tests.ps1 -Packages kadr-media
 
 .EXAMPLE
+    ./scripts/run-android-tests.ps1 -Packages kadr-engine -TestArguments "tracked --nocapture"
+
+.EXAMPLE
     ./scripts/run-android-tests.ps1 -Release -TestArguments "decoding_speed --ignored --nocapture"
+
+.EXAMPLE
+    ./scripts/run-android-tests.ps1 -Packages kadr-engine -KeepExportsIn exports-from-the-phone
 #>
 
 param(
     [ValidateSet('x86_64', 'arm64-v8a')]
     [string] $Abi = 'x86_64',
     [string] $Serial = '',
-    [string[]] $Packages = @('kadr-core', 'kadr-vision', 'kadr-render', 'kadr-media'),
+    [string[]] $Packages = @('kadr-core', 'kadr-vision', 'kadr-render', 'kadr-media', 'kadr-engine'),
     [string[]] $TestArguments = @(),
     [switch] $Release,
-    [switch] $WithoutDesktopMadeVideo
+    [switch] $WithoutDesktopMadeVideo,
+    [string] $KeepExportsIn = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -117,9 +134,14 @@ function Build-TestPrograms {
     $ndkArguments = @('--target', $Abi, '--platform', $minimumApiLevel)
     $testArguments = @('test', '--no-run')
     foreach ($package in $Packages) { $testArguments += @('-p', $package) }
-    # kadr-media's MediaCodec backend, without FFmpeg (decision records 0040, 0042).
+    # The MediaCodec backend, without FFmpeg nor speech recognition (decision
+    # records 0040, 0042, 0043). The engine's tests take it from the engine's
+    # feature (decision record 0045).
     $testArguments += @('--no-default-features')
-    if ($Packages -contains 'kadr-media') { $testArguments += @('--features', 'kadr-media/mediacodec') }
+    $features = @()
+    if ($Packages -contains 'kadr-media') { $features += 'kadr-media/mediacodec' }
+    if ($Packages -contains 'kadr-engine') { $features += 'kadr-engine/mediacodec' }
+    if ($features.Count -gt 0) { $testArguments += @('--features', ($features -join ',')) }
     if ($Release) { $testArguments += '--release' }
     & cargo ndk @ndkArguments @testArguments
     if ($LASTEXITCODE -ne 0) { throw 'Building the test programs failed (see above).' }
@@ -186,6 +208,8 @@ try {
         # The test fails, rather than skipping, if the video does not reach it.
         $environment = "KADR_DESKTOP_MADE_VIDEO=$deviceDirectory/desktop_made.mp4 KADR_REQUIRE_DESKTOP_MADE_VIDEO=1 "
     }
+    $deviceExportsDirectory = "$deviceDirectory/kept-exports"
+    if ($KeepExportsIn) { $environment += "KADR_KEEP_TEST_EXPORTS=$deviceExportsDirectory " }
 
     $failedPrograms = @()
     foreach ($program in $programs) {
@@ -196,6 +220,13 @@ try {
         & $adb shell "cd $deviceDirectory && chmod +x ./$name && ${environment}TMPDIR=$deviceDirectory ./$name --test-threads=1 $extraArguments; echo KADR_EXIT_CODE=`$?" |
             Tee-Object -Variable output | Write-Host
         if (-not ($output -match 'KADR_EXIT_CODE=0')) { $failedPrograms += $name }
+    }
+    if ($KeepExportsIn) {
+        New-Item -ItemType Directory -Force $KeepExportsIn | Out-Null
+        # `adb pull` of a folder puts the folder itself inside the destination.
+        & $adb pull "$deviceExportsDirectory/." $KeepExportsIn | Out-Null
+        if ($LASTEXITCODE -ne 0) { Write-Warning "No exported file was kept on the device (none of the tests run keeps one)." }
+        else { Write-Host "`nExported files kept in $(Resolve-Path $KeepExportsIn)." }
     }
     & $adb shell "rm -rf $deviceDirectory" | Out-Null
     Remove-Item -Recurse -Force $temporaryDirectory
