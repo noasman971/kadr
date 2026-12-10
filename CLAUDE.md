@@ -752,6 +752,29 @@ Details: [docs/architecture.md](docs/architecture.md).
   `KadrToolbox` has no presets file unless the host sets one
   (`set_title_style_presets_file`): tests give one in a temporary folder, never the
   user's.
+- **Export formats** (phase 8n, decisions 0100–0102): every export goes through
+  `kadr_engine::export_file` with a `FileExport`, and interfaces call
+  `check_file_export` before starting one, so bad settings and missing encoders
+  are refused at once, not in the background task. What a backend writes comes
+  from `MediaBackend::export_capabilities()`, measured **once per program** by
+  starting each encoder (a `OnceLock`): tests that need HEVC or MP3 ask it and
+  accept the unavailable answer (CI has no NVENC; an FFmpeg build may lack
+  libx265 or libmp3lame), and a graphics driver changed while Kadr runs is seen
+  only after a restart.
+- HEVC in MP4 must be tagged `hvc1` (FFmpeg writes `hev1`, which Apple's players
+  refuse): `ffmpeg/stream_tag.rs` sets it; Android's MP4 writer writes `hvc1`
+  itself. libx265 writes its settings on the error output unless
+  `x265-params=log-level=error`, and is slow (137 s for 10 s of 1080p at
+  `superfast` on the desktop PC): never a slower preset, hardware HEVC first.
+- The `gif` crate's encoder writes the file's end in `Drop` and panics when that
+  fails (a full disk, a cancelled export) unless the `raii_no_panic` feature is
+  on: keep it.
+- `cargo ndk` passes its own `--message-format`: adding one fails with "cannot
+  specify two kinds of `message-format` arguments".
+- The device test script copies every test program first: on a `-read-only`
+  emulator, `kadr-engine`'s debug programs alone no longer fit ("No space left on
+  device", the ones not copied reported as failed). Run one `-Packages` at a time
+  and push the rest one by one (docs/android.md).
 - Emulators can vanish mid-session (both did on 2026-12-04, with nothing in
   Windows' logs): when adb says the device is not found, look for `qemu`
   processes, and restart only your own emulator on its own port.

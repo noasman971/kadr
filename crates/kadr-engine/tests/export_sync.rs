@@ -24,6 +24,7 @@ use kadr_engine::quick_assembly::assemble_project_from_files;
 use kadr_engine::{
     ExportCancellation, ExportError, ExportRequest, RendererPreference, export_project,
 };
+use kadr_engine::{VideoCodec, VideoQuality};
 use kadr_media::test_patterns::{
     BeepPattern, TestVideoDescription, find_beep_starts, read_frame_index_barcode, tone_strength,
     write_test_video,
@@ -182,6 +183,8 @@ fn expected_source_time(timeline_time: Timestamp) -> Timestamp {
 fn software_export_request(output_path: PathBuf) -> ExportRequest {
     ExportRequest {
         output_path,
+        video_codec: VideoCodec::H264,
+        video_quality: VideoQuality::Recommended,
         video_encoder_preference: VideoEncoderPreference::SoftwareOnly,
         encoding_speed: EncodingSpeed::Fast,
         renderer_preference: RendererPreference::GpuIfAvailable,
@@ -225,9 +228,9 @@ fn three_cuts_a_speed_change_and_music_export_in_sync() {
     // The report.
     assert_eq!(report.frame_count, 150);
     assert!(
-        is_software_h264_encoder(&report.video_encoder_name),
+        is_software_h264_encoder(&report.encoder_name),
         "{}",
-        report.video_encoder_name
+        report.encoder_name
     );
     assert!(report.warnings.is_empty(), "{:?}", report.warnings);
     assert_eq!(last_progress.unwrap().fraction(), 1.0);

@@ -11,16 +11,16 @@ which is more detailed and is the reference for its phase.
 
 ## Work in progress on 2026-12-10 (read this first)
 
-Phases 8a–8j, 8l and 9a–9d are merged, and so is `kadr-mcp` in the desktop installers
+Phases 8a–8l, 8n and 9a–9d are merged, and so is `kadr-mcp` in the desktop installers
 (#40, phase 7's last piece). Work runs in parallel sessions, at most three building
 at once (memory), each ending in its own pull request into `main`:
 
 | Work | State |
 |---|---|
-| 8k, sound basics | Done, in #46: merged once CI is green |
+| 8k, sound basics | Merged (#46) |
 | 8m, clip operations | In progress |
-| 8n, export formats | In progress |
-| 8p, audio effects and rhythm | Done, in its pull request (branch `claude/clever-cray-bca32c`): merged once CI is green |
+| 8n, export formats | Merged (#47); owner's check below |
+| 8p, audio effects and rhythm | Done, in #48: merged once CI is green |
 | 8o, 8q, the rest of phase 8, part 2 | Waiting for a free slot: see "Phase 8, part 2" |
 
 **Waiting for the owner:** the end test of phase 7 (then `v0.8.0`), the checks of
@@ -130,7 +130,7 @@ folder is deleted as soon as its pull request is merged, without asking the owne
 | 5. MCP server | Done, tagged `v0.6.0` | `main` (#9) | — (owner's Claude Desktop test still to do) |
 | 6. Desktop app | Done, tagged `v0.7.0` | `main` (#6, #10, #14, #15, #16; fix #18 after the tag) | — (owner's edit-and-export test still to do) |
 | 7. Blur and Claude in the app | 7a–7e merged (#17, #19, #20, #21, #24), blur inspector fix merged (#25); review fixes of phases 7 and 8 in #36 | `main`, `fix/phase-7-8-review` (#36) | The owner's end test, once #36 is merged |
-| 8. Features | 8a–8i merged (#11, #23, #27, #30, #28, #31, #29, #34, #38); review fixes of phases 7 and 8 merged (#36). Part 2 (CapCut-level features, started 2026-12-10): 8j (title animations, project format, export sizes, `set_track`) merged (#43), 8l (title styling) merged (#44), 8k (sound basics) in #46, 8m and 8n in progress, 8o–8q to come | `main`; one branch and pull request per part 2 sub-phase | Owner: check 8h and 8i. Part 2: see "Phase 8, part 2". The owner decides whether `v0.9.0` waits for part 2 |
+| 8. Features | 8a–8i merged (#11, #23, #27, #30, #28, #31, #29, #34, #38); review fixes of phases 7 and 8 merged (#36). Part 2 (CapCut-level features, started 2026-12-10): 8j (title animations, project format, export sizes, `set_track`) merged (#43), 8k (sound basics) merged (#46), 8l (title styling) merged (#44), 8n (export formats) merged (#47), 8m in progress, 8o–8q to come | `main`; one branch and pull request per part 2 sub-phase | Owner: check 8h and 8i. Part 2: see "Phase 8, part 2". The owner decides whether `v0.9.0` waits for part 2 |
 | 9. Android | **In progress again** (resumed by the owner on 2026-12-04). 9a (refreshed after the phase 8 merge: speech left out of Android, decision 0043) and 9b (passes its device tests on the API 36 emulator) merged (#12); 9c, the Tauri trial, measured on the emulator and reviewed: playback and scrubbing not smooth there, Tauri's cost is the frame's bytes (decision 0044, proposed); 9d, the engine's tests (export, tracked blur, preview, rotation) pass on the API 36 emulator through MediaCodec (decision 0045) | `main` ([#12](https://github.com/noasman971/kadr/pull/12), [#39](https://github.com/noasman971/kadr/pull/39), [#42](https://github.com/noasman971/kadr/pull/42)) | The owner's phone: `scripts/run-android-trial.ps1 -Serial <phone> -Abi arm64-v8a`, then the owner decides decision 0044, and `scripts/run-android-tests.ps1 -Abi arm64-v8a`; 9b and 9d on Android 9 and 10 (docs/android.md, "What is left") |
 | 10. iOS | Needs a Mac | — | — |
 
@@ -361,7 +361,7 @@ in `v0.7.0`), quick inspector changes undoing each other (#18, after it).
   4. Press *Mute all sound* in the timeline's toolbar, then lower the preview's
      own volume; ask Claude: "fade out the music over 4 seconds and bring
      everything to -16 LUFS".
-- **8p, audio effects and rhythm** (branch `claude/clever-cray-bca32c`, decision
+- **8p, audio effects and rhythm** (#48, branch `claude/clever-cray-bca32c`, decision
   records 0110 to 0112, file format 9), in the app and for Claude:
   - **sound effects** on clips: equaliser (three bands, low and high cuts),
     echo, reverb (Freeverb), pitch shift keeping the length, and five voice
@@ -449,9 +449,32 @@ in `v0.7.0`), quick inspector changes undoing each other (#18, after it).
   2. Turn on a shadow and make it softer; set the case to UPPERCASE.
   3. *Save this look…* as "Ma chaîne", then apply it to another title.
   4. Ask Claude: "make the title bold with a yellow outline, in my look Ma chaîne".
+- **8n, export formats** (#47, branch `claude/silly-hofstadter-5ba70c`, decision
+  records 0100–0102):
+  - HEVC beside H.264 (hardware first, then libx265; MediaCodec's HEVC on
+    Android), refused with the reason where nothing writes it;
+  - quality levels (smaller, recommended, higher, draft) and a custom bit rate in
+    Mb/s, with the estimate following;
+  - animated GIFs of the timeline or a part, written in Rust, Android included;
+  - the sound alone as M4A, WAV or MP3 (MP3 only with libmp3lame, never on
+    Android), and the picture at the playhead as PNG or JPEG;
+  - the app's dialog asks *Video*, *GIF*, *Sound* or *Picture* first; Claude's
+    `export` takes `format` and the new settings, and `get_export_formats` says
+    what this computer writes;
+  - no file format change.
+
+  Owner's check:
+  1. Export the same project as H.264 and as HEVC at *Recommended*: compare the
+     sizes, play the HEVC file.
+  2. Choose *Bit rate*, type 2, export: the file is about 2 Mb/s.
+  3. GIF tab: a 3-second part at *Medium*, 15 fps; open it in a browser.
+  4. Sound tab: M4A, then MP3 (greyed out if Kadr's FFmpeg has no MP3 encoder).
+  5. Move the playhead, Picture tab, PNG: the picture is that frame.
+  6. Ask Claude: "make a GIF of the first three seconds and send me the sound as
+     an mp3".
 - **Next step:** the owner chooses the next feature (8d stabilisation was merged
   in #30).
-- Decision records 0050–0059, and 0090–0094 for 8l.
+- Decision records 0050–0059, 0090–0094 for 8l and 0100–0104 for 8n.
 - **Resume with:** *"Resume phase 8 of Kadr: read CLAUDE.md, docs/status.md and the
   'Status for resuming' section of the open phase 8 pull request, then continue with
   its next step."*
@@ -472,9 +495,9 @@ at once:
 | 8k, sound basics | Mute every track at once; one-click sound fades in and out; detach a video's sound to its own audio clip; loudness normalisation (the sound alone is exported by 8n) | 0085–0089 (0085–0087 used) | #46 |
 | 8l, title styling | On titles: outline, shadow, glow, background box (padding, rounded corners), bold, italic, underline, case, letter and line spacing; saved style presets | 0090–0094 | Merged (#44) |
 | 8m, clip operations | Duplicate a clip with its settings, replace a clip's media, freeze frame, mirror (flip), close the gap on delete in the app | 0095–0099 | In progress |
-| 8n, export formats | HEVC, GIF, the sound alone, a still picture, a quality or bitrate choice, on FFmpeg and MediaCodec | 0100–0104 | In progress |
+| 8n, export formats | HEVC, GIF, the sound alone, a still picture, a quality or bitrate choice, on FFmpeg and MediaCodec | 0100–0104 | Merged (#47) |
 | 8o, picture | Blend modes, blurred background behind a smaller video, chroma key (green screen), more colour settings (tint, hue, highlights and shadows, sharpen, vignette), on GPU and CPU alike | 0105–0109 | Waiting |
-| 8p, audio effects and rhythm | Equaliser, echo, reverb, pitch shift and speed without keeping pitch, computed in Rust so the preview, the export and Android sound the same; beat detection (classic onset detection) with markers on the timeline | 0110–0114 (0110–0112 used) | Pull request of branch `claude/clever-cray-bca32c` |
+| 8p, audio effects and rhythm | Equaliser, echo, reverb, pitch shift and speed without keeping pitch, computed in Rust so the preview, the export and Android sound the same; beat detection (classic onset detection) with markers on the timeline | 0110–0114 (0110–0112 used) | #48 |
 | 8q, time | Reverse a clip, speed curves (ramps), with the sound, blur samples, stabilisation and transitions following | 0115–0119 | Waiting |
 
 Rules for these sessions:

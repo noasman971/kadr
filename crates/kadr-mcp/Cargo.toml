@@ -27,7 +27,7 @@ tracing-subscriber.workspace = true
 [dev-dependencies]
 # A fake app on its own pipe, for the relay test.
 kadr-app-link = { workspace = true, features = ["server"] }
-image = { workspace = true, features = ["jpeg"] }
+image = { workspace = true, features = ["jpeg", "png"] }
 kadr-core.workspace = true
 kadr-media = { workspace = true, features = ["ffmpeg"] }
 # Synthetic scenes with a known true position, for the blur tests.

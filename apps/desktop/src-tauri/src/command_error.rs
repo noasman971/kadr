@@ -66,6 +66,13 @@ pub enum ErrorCode {
     ExportFileExists,
     /// The export size has another shape than the project (change the project first).
     ExportOtherShape,
+    /// This computer cannot write the format asked for (HEVC without an
+    /// encoder, MP3 without LAME).
+    ExportFormatUnavailable,
+    /// The sound alone was asked for, but nothing in the timeline is heard.
+    ExportNoSound,
+    /// The settings are outside what the format takes (a GIF too long…).
+    ExportInvalidSettings,
     /// The box drawn to blur is too small to follow.
     BlurRegionTooSmall,
     /// The box drawn to blur is outside the video's picture.

@@ -2,13 +2,21 @@
 //!
 //! Built on the `ffmpeg-next` crate, which links to the FFmpeg libraries
 //! (version 7 or newer). See README.md for how to install them.
+//!
+//! Only `stream_tag` contains `unsafe` code: one field `ffmpeg-next` cannot set
+//! (decision record 0100).
 
 mod audio_segment;
+mod audio_track;
 mod display_matrix;
+mod export_capabilities;
 mod mp4_sink;
 mod picture_conversion;
 mod probe;
+mod sound_sink;
+mod stream_tag;
 mod time_conversion;
+mod video_encoding;
 mod video_proxy;
 mod video_source;
 
@@ -23,10 +31,13 @@ use kadr_core::time::Timestamp;
 
 use crate::audio_buffer::AudioBuffer;
 use crate::backend::{
-    AudioSegmentRequest, ExportSink, ExportSinkSettings, MediaBackend, VideoFrameSource,
-    VideoProxyOutcome, VideoProxySettings, VideoStreamDetails,
+    AudioSegmentRequest, ExportSink, ExportSinkSettings, MediaBackend, SoundExportSink,
+    SoundExportSinkSettings, VideoFrameSource, VideoProxyOutcome, VideoProxySettings,
+    VideoStreamDetails,
 };
 use crate::error::MediaError;
+use crate::export_formats::{ExportCapabilities, SoundFileFormat};
+use crate::wav_sink::WavSoundSink;
 
 /// Reads and writes media files with FFmpeg.
 #[derive(Debug)]
@@ -103,6 +114,26 @@ impl MediaBackend for FfmpegBackend {
         settings: &ExportSinkSettings,
     ) -> Result<Box<dyn ExportSink>, MediaError> {
         Ok(Box::new(mp4_sink::Mp4ExportSink::create(settings)?))
+    }
+
+    fn create_sound_export_sink(
+        &self,
+        settings: &SoundExportSinkSettings,
+    ) -> Result<Box<dyn SoundExportSink>, MediaError> {
+        if let Some(reason) = self
+            .export_capabilities()
+            .sound_unavailability_reason(settings.format)
+        {
+            return Err(MediaError::InvalidRequest { reason });
+        }
+        match settings.format {
+            SoundFileFormat::Wav => Ok(Box::new(WavSoundSink::create(settings)?)),
+            _ => Ok(Box::new(sound_sink::FfmpegSoundSink::create(settings)?)),
+        }
+    }
+
+    fn export_capabilities(&self) -> ExportCapabilities {
+        export_capabilities::export_capabilities()
     }
 
     fn describe_video_stream(&self, file_path: &Path) -> Result<VideoStreamDetails, MediaError> {

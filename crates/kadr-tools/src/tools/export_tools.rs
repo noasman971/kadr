@@ -1,22 +1,24 @@
-//! Export tools: start an export in the background, follow it, cancel it.
+//! Export tools: start an export in the background (a video, a GIF, the sound
+//! alone or a still picture), follow it, cancel it, and list the formats this
+//! computer writes.
 
-use std::path::PathBuf;
-
-use kadr_core::media_asset::PictureSize;
-use kadr_core::project::Project;
-use kadr_engine::export_presets::{
-    ExportPreset as EnginePreset, ExportResolution, ExportSizeError, project_at_export_size,
+use kadr_engine::{
+    DEFAULT_GIF_FRAMES_PER_SECOND, DEFAULT_GIF_SHORTER_SIDE_IN_PIXELS, GIF_FRAME_RATE_CHOICES,
+    GIF_SHORTER_SIDE_CHOICES, MAXIMUM_GIF_DURATION, MAXIMUM_GIF_FRAMES_PER_SECOND,
+    MAXIMUM_GIF_SHORTER_SIDE_IN_PIXELS, MINIMUM_GIF_SHORTER_SIDE_IN_PIXELS, PictureFileFormat,
+    SoundFileFormat, VideoCodec, VideoEncoderPreference, VideoQuality, check_file_export,
 };
-use kadr_engine::{EncodingSpeed, ExportRequest, RendererPreference, VideoEncoderPreference};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::catalog::{ToolEffect, ToolEntry, declare_tool};
+use crate::catalog::{NoParameters, ToolEffect, ToolEntry, declare_tool};
 use crate::export_tasks::{ExportTaskState, ExportTaskStatus};
 use crate::output::{ToolError, ToolOutput};
 use crate::time_input::seconds_in;
 use crate::toolbox::ToolCall;
-use crate::tools::common::with_extension;
+use crate::tools::export_requests::{
+    ExportKind, ExportParameters, output_file_and_format, plan_export, refuse_parameters_not_for,
+};
 use crate::tools::picture_tools::{
     ensure_project_color_luts_readable, ensure_project_media_readable,
 };
@@ -25,8 +27,15 @@ use crate::tools::picture_tools::{
 pub(crate) fn export_tools() -> Vec<ToolEntry> {
     vec![
         declare_tool(
+            "get_export_formats",
+            "List the export formats",
+            GET_EXPORT_FORMATS_DESCRIPTION,
+            ToolEffect::ReadsOnly,
+            get_export_formats,
+        ),
+        declare_tool(
             "export",
-            "Export the video",
+            "Export a video, GIF, sound or picture",
             EXPORT_DESCRIPTION,
             ToolEffect::WritesFiles,
             export,
@@ -51,91 +60,38 @@ pub(crate) fn export_tools() -> Vec<ToolEntry> {
 // ----- export -----
 
 const EXPORT_DESCRIPTION: &str = "\
-Exports the open project to an MP4 video file (H.264 video, AAC sound) on the user's computer. \
-The export runs in the background: this tool answers at once with a task_id; then call \
-get_export_status every few seconds until it says finished, and tell the user where the file is. \
-The export renders the project as it is now; later edits do not change it.
+Exports the open project to a file on the user's computer: an MP4 video (default), an animated \
+GIF, the sound alone (M4A, WAV, MP3) or the picture at one moment (PNG, JPEG). The format comes \
+from output_path's extension, or from \"format\". The export runs in the background: this tool \
+answers at once with a task_id; then call get_export_status every few seconds until it says \
+finished, and tell the user where the file is. The export renders the project as it is now; \
+later edits do not change it.
 
-Presets: \"project\" (default) uses the project's own size. \"480p\", \"720p\", \"1080p\", \
-\"1440p\" and \"4k\" keep the project's shape with its shorter side at 480, 720, 1080, 1440 or \
-2160 pixels (720p is 1280×720 for a 16:9 project, 720×1280 for a vertical one, 720×900 for a \
-4:5 one; sides are even, so 480p of 16:9 is 854×480). \"tiktok_reels_shorts\" is 1080×1920, \
-\"youtube_1080p\" 1920×1080, \"youtube_4k\" 3840×2160, \"custom\" takes width_in_pixels and \
-height_in_pixels. A preset of the same shape as the project but another size scales everything \
-(texts included). A preset of another shape is refused: first change the project with \
-set_project_settings (for example canvas vertical_1080x1920), check the framing with \
-get_frame, then export. Never replaces an existing file unless \"overwrite\": true (ask the \
-user first).
+MP4: H.264 by default (plays everywhere); video_codec \"hevc\" makes a file about 40 % smaller \
+at the same quality for recent devices, when this computer has an HEVC encoder (call \
+get_export_formats first). quality \"recommended\" (default), \"smaller\", \"higher\" or \
+\"draft\" (faster, larger), or bit_rate_in_megabits_per_second (0.1 to 200) instead.
 
-Example: {\"output_path\": \"C:\\\\Users\\\\sam\\\\Videos\\\\holiday-tiktok.mp4\", \"preset\": \
-\"tiktok_reels_shorts\"}";
+Sizes (MP4, PNG, JPEG): preset \"project\" (default) uses the project's own size. \"480p\", \
+\"720p\", \"1080p\", \"1440p\" and \"4k\" keep the project's shape with its shorter side at 480, \
+720, 1080, 1440 or 2160 pixels (720p is 1280×720 for a 16:9 project, 720×1280 for a vertical \
+one, 720×900 for a 4:5 one; sides are even, so 480p of 16:9 is 854×480). \
+\"tiktok_reels_shorts\" is 1080×1920, \"youtube_1080p\" 1920×1080, \"youtube_4k\" 3840×2160, \
+\"custom\" takes width_in_pixels and height_in_pixels. A preset of the same shape as the \
+project but another size scales everything (texts included). A preset of another shape is \
+refused: first change the project with set_project_settings (for example canvas \
+vertical_1080x1920), check the framing with get_frame, then export.
 
-/// The export sizes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-enum ExportPreset {
-    /// The project's own canvas size.
-    #[default]
-    Project,
-    /// The project's shape, its shorter side 480 pixels.
-    #[serde(rename = "480p")]
-    Resolution480p,
-    /// The project's shape, its shorter side 720 pixels.
-    #[serde(rename = "720p")]
-    Resolution720p,
-    /// The project's shape, its shorter side 1080 pixels.
-    #[serde(rename = "1080p")]
-    Resolution1080p,
-    /// The project's shape, its shorter side 1440 pixels ("2K").
-    #[serde(rename = "1440p")]
-    Resolution1440p,
-    /// The project's shape, its shorter side 2160 pixels.
-    #[serde(rename = "4k")]
-    Resolution4k,
-    /// 1080 × 1920 vertical: TikTok, Instagram Reels, YouTube Shorts.
-    TiktokReelsShorts,
-    /// 1920 × 1080 landscape.
-    #[serde(rename = "youtube_1080p")]
-    Youtube1080p,
-    /// 3840 × 2160 landscape.
-    #[serde(rename = "youtube_4k")]
-    Youtube4k,
-    /// width_in_pixels × height_in_pixels.
-    Custom,
-}
+GIF: the whole timeline, or start_time_in_seconds to end_time_in_seconds (60 s at most), \
+without sound; gif_size is its shorter side (240, 320 or 480 pixels; default 320) and \
+frames_per_second 10, 15, 20 or 25 (default 15). Keep GIFs short and small: they are large \
+files. Picture: time_in_seconds is the moment (default 0). Never replaces an existing file \
+unless \"overwrite\": true (ask the user first).
 
-/// Speed / quality trade-off.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-enum ExportQuality {
-    /// Good quality for the final video.
-    #[default]
-    Balanced,
-    /// Faster, larger file: for a quick draft.
-    Fast,
-}
-
-/// Parameters of `export`.
-#[derive(Debug, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct ExportParameters {
-    /// Full path of the MP4 file to create, inside a folder the user allowed (".mp4" added if
-    /// missing). Example: "C:\\Users\\sam\\Videos\\holiday.mp4".
-    output_path: PathBuf,
-    /// Video size preset. Default "project".
-    #[serde(default)]
-    preset: ExportPreset,
-    /// With preset "custom": width in pixels (even number).
-    width_in_pixels: Option<u32>,
-    /// With preset "custom": height in pixels (even number).
-    height_in_pixels: Option<u32>,
-    /// "balanced" (default) or "fast".
-    #[serde(default)]
-    quality: ExportQuality,
-    /// Replace output_path if it already exists. Only true if the user agreed. Default false.
-    #[serde(default)]
-    overwrite: bool,
-}
+Examples: {\"output_path\": \"C:\\\\Users\\\\sam\\\\Videos\\\\holiday-tiktok.mp4\", \"preset\": \
+\"tiktok_reels_shorts\"}; {\"output_path\": \"C:\\\\Users\\\\sam\\\\Videos\\\\jump.gif\", \
+\"start_time_in_seconds\": 12, \"end_time_in_seconds\": 15}; {\"output_path\": \
+\"C:\\\\Users\\\\sam\\\\Music\\\\interview.m4a\"}";
 
 fn export(
     toolbox: &mut ToolCall<'_>,
@@ -147,107 +103,188 @@ fn export(
             "the timeline is empty: add clips before exporting",
         ));
     }
-    let output_path = with_extension(&parameters.output_path, "mp4")?;
+    let (output_path, format) = output_file_and_format(&parameters.output_path, parameters.format)?;
+    refuse_parameters_not_for(format, &parameters)?;
     let output_path = toolbox
         .allowed_folders()
         .check_file_to_write(&output_path, parameters.overwrite)?;
     ensure_project_media_readable(toolbox, project)?;
-    ensure_project_color_luts_readable(toolbox, project)?;
-    let target_size = target_size_of(&parameters, project.settings().canvas_size)?;
-    let exported_project = project_at_size(project, target_size)?;
-    let request = ExportRequest {
-        output_path: output_path.clone(),
-        video_encoder_preference: VideoEncoderPreference::HardwareFirst,
-        encoding_speed: match parameters.quality {
-            ExportQuality::Balanced => EncodingSpeed::Balanced,
-            ExportQuality::Fast => EncodingSpeed::Fast,
-        },
-        renderer_preference: RendererPreference::GpuIfAvailable,
-    };
-    let duration = exported_project.timeline().duration();
+    if !matches!(format.kind(), ExportKind::Sound(_)) {
+        ensure_project_color_luts_readable(toolbox, project)?;
+    }
+    let planned = plan_export(&parameters, format, project, output_path.clone())?;
     let backend = toolbox.shared_backend();
+    check_file_export(&planned.project, backend.as_ref(), &planned.export)?;
     let task_id = toolbox
         .export_tasks()
-        .start(exported_project, backend, request)?;
+        .start(planned.project, backend, planned.export)?;
     Ok(ToolOutput::text(format!(
-        "Export {task_id} started: {} s of video at {}×{} pixels into \"{}\". Call \
-         get_export_status with {{\"task_id\": \"{task_id}\"}} every few seconds until it is \
-         finished.",
-        seconds_in(duration),
-        target_size.width_in_pixels,
-        target_size.height_in_pixels,
+        "Export {task_id} started: {} into \"{}\". Call get_export_status with \
+         {{\"task_id\": \"{task_id}\"}} every few seconds until it is finished.",
+        planned.description,
         output_path.display()
     )))
 }
 
-/// The picture size the preset asks for.
-fn target_size_of(
-    parameters: &ExportParameters,
-    canvas_size: PictureSize,
-) -> Result<PictureSize, ToolError> {
-    let size = |width_in_pixels, height_in_pixels| PictureSize {
-        width_in_pixels,
-        height_in_pixels,
-    };
-    let resolution = |resolution: ExportResolution| {
-        resolution.picture_size_for(canvas_size).ok_or_else(|| {
-            ToolError::new(format!(
-                "{}p of this {}×{} project would be wider than the 8192 pixels Kadr can export: \
-                 choose a smaller resolution",
-                resolution.shorter_side_in_pixels(),
-                canvas_size.width_in_pixels,
-                canvas_size.height_in_pixels
-            ))
-        })
-    };
-    Ok(match parameters.preset {
-        ExportPreset::Project => canvas_size,
-        ExportPreset::Resolution480p => resolution(ExportResolution::P480)?,
-        ExportPreset::Resolution720p => resolution(ExportResolution::P720)?,
-        ExportPreset::Resolution1080p => resolution(ExportResolution::P1080)?,
-        ExportPreset::Resolution1440p => resolution(ExportResolution::P1440)?,
-        ExportPreset::Resolution4k => resolution(ExportResolution::P2160)?,
-        ExportPreset::TiktokReelsShorts => EnginePreset::VerticalReelsShorts.picture_size(),
-        ExportPreset::Youtube1080p => EnginePreset::Youtube1080p.picture_size(),
-        ExportPreset::Youtube4k => EnginePreset::Youtube4k.picture_size(),
-        ExportPreset::Custom => match (parameters.width_in_pixels, parameters.height_in_pixels) {
-            (Some(width), Some(height)) => size(width, height),
-            _ => {
-                return Err(ToolError::new(
-                    "the custom preset needs width_in_pixels and height_in_pixels",
-                ));
-            }
-        },
-    })
+// ----- get_export_formats -----
+
+const GET_EXPORT_FORMATS_DESCRIPTION: &str = "\
+Lists what export can write on this computer: MP4 video in H.264 and HEVC (with the encoders \
+that work, or why HEVC cannot be written here), the quality levels and the custom bit rate's \
+bounds, the GIF sizes, frame rates and longest duration, the sound formats (M4A and WAV \
+always; MP3 only when Kadr's FFmpeg has an MP3 encoder) and the picture formats. Call it before \
+offering the user HEVC or MP3.";
+
+#[derive(Debug, Serialize)]
+struct VideoCodecView {
+    video_codec: &'static str,
+    is_default: bool,
+    available: bool,
+    /// The encoders that work, the one used first.
+    encoders: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    unavailable_reason: Option<String>,
 }
 
-/// The project to export at `target_size`: the project itself at its own size,
-/// or a scaled copy for another size of the same shape (`kadr_engine::export_presets`).
-fn project_at_size(project: &Project, target_size: PictureSize) -> Result<Project, ToolError> {
-    project_at_export_size(project, target_size).map_err(|error| match error {
-        ExportSizeError::OtherShape {
-            project_size,
-            export_size,
-        } => ToolError::new(format!(
-            "the project is {}×{} but this export is {}×{}, another shape: the picture would be \
-             distorted or badly framed. First call set_project_settings with the new size (for \
-             example canvas vertical_1080x1920), check the framing with get_frame (set_transform \
-             with fit \"fill_canvas\" fills the canvas), then export with preset \"project\", or \
-             with a resolution preset (\"720p\", \"1080p\"…) that keeps the project's shape",
-            project_size.width_in_pixels,
-            project_size.height_in_pixels,
-            export_size.width_in_pixels,
-            export_size.height_in_pixels
-        )),
-        ExportSizeError::Edit(edit_error) => ToolError::from(edit_error),
-    })
+#[derive(Debug, Serialize)]
+struct SoundFormatView {
+    format: &'static str,
+    available: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    unavailable_reason: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct BitRateBoundsView {
+    minimum: f64,
+    maximum: f64,
+}
+
+#[derive(Debug, Serialize)]
+struct GifLimitsView {
+    usual_sizes: Vec<u32>,
+    smallest_size: u32,
+    largest_size: u32,
+    default_size: u32,
+    usual_frames_per_second: Vec<u32>,
+    highest_frames_per_second: u32,
+    default_frames_per_second: u32,
+    longest_seconds: f64,
+}
+
+#[derive(Debug, Serialize)]
+struct ExportFormatsView {
+    video: Vec<VideoCodecView>,
+    quality_levels: [&'static str; 4],
+    custom_bit_rate_in_megabits_per_second: BitRateBoundsView,
+    gif: GifLimitsView,
+    sound: Vec<SoundFormatView>,
+    picture: Vec<&'static str>,
+}
+
+fn video_codec_name(codec: VideoCodec) -> &'static str {
+    match codec {
+        VideoCodec::H264 => "h264",
+        VideoCodec::Hevc => "hevc",
+    }
+}
+
+fn sound_format_name(format: SoundFileFormat) -> &'static str {
+    match format {
+        SoundFileFormat::AacInM4a => "m4a",
+        SoundFileFormat::Wav => "wav",
+        SoundFileFormat::Mp3 => "mp3",
+    }
+}
+
+fn picture_format_name(format: PictureFileFormat) -> &'static str {
+    match format {
+        PictureFileFormat::Png => "png",
+        PictureFileFormat::Jpeg => "jpeg",
+    }
+}
+
+const BITS_PER_MEGABIT: f64 = 1_000_000.0;
+
+fn get_export_formats(
+    toolbox: &mut ToolCall<'_>,
+    _parameters: NoParameters,
+) -> Result<ToolOutput, ToolError> {
+    let capabilities = toolbox.shared_backend().export_capabilities();
+    let video: Vec<VideoCodecView> = VideoCodec::ALL
+        .into_iter()
+        .map(|codec| {
+            let reason = capabilities
+                .video_unavailability_reason(codec, VideoEncoderPreference::HardwareFirst);
+            VideoCodecView {
+                video_codec: video_codec_name(codec),
+                is_default: codec == VideoCodec::default(),
+                available: reason.is_none(),
+                encoders: capabilities
+                    .video_encoder_support(codec)
+                    .map(|support| support.working_encoder_names.clone())
+                    .unwrap_or_default(),
+                unavailable_reason: reason,
+            }
+        })
+        .collect();
+    let sound: Vec<SoundFormatView> = SoundFileFormat::ALL
+        .into_iter()
+        .map(|format| {
+            let reason = capabilities.sound_unavailability_reason(format);
+            SoundFormatView {
+                format: sound_format_name(format),
+                available: reason.is_none(),
+                unavailable_reason: reason,
+            }
+        })
+        .collect();
+    let unavailable: Vec<String> = video
+        .iter()
+        .filter_map(|codec| codec.unavailable_reason.clone())
+        .chain(
+            sound
+                .iter()
+                .filter_map(|format| format.unavailable_reason.clone()),
+        )
+        .collect();
+    let message = if unavailable.is_empty() {
+        "Every export format can be written here.".to_string()
+    } else {
+        format!("Not available here: {}.", unavailable.join("; "))
+    };
+    let view = ExportFormatsView {
+        video,
+        quality_levels: ["recommended", "smaller", "higher", "draft"],
+        custom_bit_rate_in_megabits_per_second: BitRateBoundsView {
+            minimum: VideoQuality::MINIMUM_CUSTOM_BITS_PER_SECOND as f64 / BITS_PER_MEGABIT,
+            maximum: VideoQuality::MAXIMUM_CUSTOM_BITS_PER_SECOND as f64 / BITS_PER_MEGABIT,
+        },
+        gif: GifLimitsView {
+            usual_sizes: GIF_SHORTER_SIDE_CHOICES.to_vec(),
+            smallest_size: MINIMUM_GIF_SHORTER_SIDE_IN_PIXELS,
+            largest_size: MAXIMUM_GIF_SHORTER_SIDE_IN_PIXELS,
+            default_size: DEFAULT_GIF_SHORTER_SIDE_IN_PIXELS,
+            usual_frames_per_second: GIF_FRAME_RATE_CHOICES.to_vec(),
+            highest_frames_per_second: MAXIMUM_GIF_FRAMES_PER_SECOND,
+            default_frames_per_second: DEFAULT_GIF_FRAMES_PER_SECOND,
+            longest_seconds: seconds_in(MAXIMUM_GIF_DURATION),
+        },
+        sound,
+        picture: PictureFileFormat::ALL
+            .into_iter()
+            .map(picture_format_name)
+            .collect(),
+    };
+    Ok(ToolOutput::message_with_details(message, &view))
 }
 
 // ----- get_export_status -----
 
 const GET_EXPORT_STATUS_DESCRIPTION: &str = "\
 Tells how an export is going: running (with the percentage done and the estimated time left), \
-finished (with the file path, duration and any warning), failed (with the reason) or \
+finished (with the file path, its duration, the encoder and any warning), failed (with the \
+reason) or \
 cancelled. Without task_id, lists every export started since Kadr started. \
 Example: {\"task_id\": \"export-1\"}";
 
@@ -270,9 +307,9 @@ struct ExportStatusView {
     #[serde(skip_serializing_if = "Option::is_none")]
     estimated_seconds_left: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    video_duration_in_seconds: Option<f64>,
+    duration_in_seconds: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    video_encoder: Option<String>,
+    encoder: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     renderer: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -291,8 +328,8 @@ impl ExportStatusView {
             elapsed_seconds,
             percent_done: None,
             estimated_seconds_left: None,
-            video_duration_in_seconds: None,
-            video_encoder: None,
+            duration_in_seconds: None,
+            encoder: None,
             renderer: None,
             warnings: Vec::new(),
             failure_reason: None,
@@ -310,9 +347,11 @@ impl ExportStatusView {
             ExportTaskState::Finished { report, .. } => {
                 view.state = "finished";
                 view.percent_done = Some(100.0);
-                view.video_duration_in_seconds = Some(seconds_in(report.duration));
-                view.video_encoder = Some(report.video_encoder_name.clone());
-                view.renderer = Some(report.renderer_description.clone());
+                view.duration_in_seconds = Some(seconds_in(report.duration));
+                view.encoder = Some(report.encoder_name.clone());
+                if !report.renderer_description.is_empty() {
+                    view.renderer = Some(report.renderer_description.clone());
+                }
                 view.warnings = report.warnings.clone();
             }
             ExportTaskState::Failed { reason } => {
@@ -327,8 +366,8 @@ impl ExportStatusView {
     fn sentence(&self) -> String {
         match self.state {
             "running" if self.percent_done.unwrap_or(0.0) == 0.0 => format!(
-                "{} is preparing: mixing the sound and starting the encoder, before the \
-                 first frame. Ask again in a few seconds.",
+                "{} is preparing: mixing the sound and starting the encoder. Ask again in a \
+                 few seconds.",
                 self.task_id
             ),
             "running" => format!(
@@ -337,7 +376,7 @@ impl ExportStatusView {
                 self.percent_done.unwrap_or(0.0)
             ),
             "finished" => format!(
-                "{} is finished: the video is \"{}\".",
+                "{} is finished: the file is \"{}\".",
                 self.task_id, self.output_path
             ),
             "failed" => format!(
@@ -410,61 +449,4 @@ fn cancel_export(
         _ => format!("{} had already ended.", status.task_id),
     };
     Ok(ToolOutput::text(message))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn size(width_in_pixels: u32, height_in_pixels: u32) -> PictureSize {
-        PictureSize {
-            width_in_pixels,
-            height_in_pixels,
-        }
-    }
-
-    fn target_size(preset: &str, canvas: PictureSize) -> Result<PictureSize, ToolError> {
-        let parameters: ExportParameters = serde_json::from_value(serde_json::json!({
-            "output_path": "out.mp4",
-            "preset": preset,
-        }))
-        .unwrap();
-        target_size_of(&parameters, canvas)
-    }
-
-    #[test]
-    fn resolution_presets_keep_the_project_shape() {
-        let landscape = size(1920, 1080);
-        assert_eq!(target_size("480p", landscape).unwrap(), size(854, 480));
-        assert_eq!(target_size("720p", landscape).unwrap(), size(1280, 720));
-        assert_eq!(target_size("1080p", landscape).unwrap(), landscape);
-        assert_eq!(target_size("1440p", landscape).unwrap(), size(2560, 1440));
-        assert_eq!(target_size("4k", landscape).unwrap(), size(3840, 2160));
-        assert_eq!(
-            target_size("720p", size(1080, 1920)).unwrap(),
-            size(720, 1280)
-        );
-        assert_eq!(
-            target_size("1440p", size(1080, 1350)).unwrap(),
-            size(1440, 1800)
-        );
-    }
-
-    #[test]
-    fn a_resolution_past_8192_pixels_is_refused_with_a_way_out() {
-        let error = target_size("4k", size(8192, 1080)).unwrap_err();
-        assert!(error.to_string().contains("smaller resolution"), "{error}");
-    }
-
-    #[test]
-    fn every_resolution_preset_exports_a_project_without_changing_its_shape() {
-        let project = Project::new(kadr_core::project::ProjectSettings::vertical_1080x1920());
-        for preset in ["480p", "720p", "1080p", "1440p", "4k"] {
-            let target = target_size(preset, project.settings().canvas_size).unwrap();
-            let exported = project_at_size(&project, target).unwrap();
-            assert_eq!(exported.settings().canvas_size, target, "{preset}");
-        }
-        let refused = project_at_size(&project, size(1920, 1080)).unwrap_err();
-        assert!(refused.to_string().contains("\"720p\""), "{refused}");
-    }
 }
