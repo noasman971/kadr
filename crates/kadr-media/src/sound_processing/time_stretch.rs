@@ -1,6 +1,7 @@
 //! Playing stereo sound faster or slower **without changing its pitch**.
 //!
-//! FFmpeg's `atempo` does this on desktop; on Android, Kadr uses the classic
+//! FFmpeg's `atempo` does this on desktop for speed changes; on Android, and for
+//! every pitch shift (`super::pitch_shift`), Kadr uses the classic
 //! **WSOLA** algorithm (Waveform Similarity Overlap-Add; W. Verhelst and M. Roelands,
 //! "An overlap-add technique based on waveform similarity (WSOLA) for high quality
 //! time-scale modification of speech", ICASSP 1993):
@@ -33,7 +34,7 @@ const SPEED_TOLERANCE: f64 = 1e-6;
 
 /// Changes the duration of interleaved stereo sound by `1 / speed`, keeping its
 /// pitch. `speed` above 1 makes it shorter and faster.
-pub(crate) fn stretch_stereo(
+pub fn stretch_stereo(
     interleaved_input: &[f32],
     sample_rate_in_hertz: u32,
     speed: f64,

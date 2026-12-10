@@ -1,14 +1,17 @@
 //! Effects applied to a clip: colour adjustment, colour LUT, tracked blur and
-//! stabilisation.
+//! stabilisation on its picture; equaliser, echo, reverb and pitch shift on its
+//! sound ([`crate::sound_effect`]).
 //!
 //! Effects only *describe* what to do. Rendering them is the job of
-//! `kadr-render`, reading LUT files the job of `kadr-engine`, and computing the
-//! tracked regions and the camera's path the job of `kadr-vision`.
+//! `kadr-render`, reading LUT files the job of `kadr-engine`, computing the
+//! tracked regions and the camera's path the job of `kadr-vision`, and computing
+//! the sound effects the job of `kadr-media`'s `sound_processing`.
 //!
 //! Whatever the order of a clip's effects list, they apply in a fixed order:
 //! tracked blurs hide their areas on the source picture, then the stabilisation
 //! moves the picture inside the layer's window, then the colour adjustments
-//! apply (in list order), then the colour LUT.
+//! apply (in list order), then the colour LUT. The sound effects apply in their
+//! own fixed order (see [`crate::sound_effect`]).
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -18,6 +21,7 @@ use serde::{Deserialize, Serialize};
 use crate::color::Color;
 use crate::ids::EffectId;
 use crate::media_asset::PictureSize;
+use crate::sound_effect::{Echo, Equalizer, PitchShift, Reverb};
 use crate::time::{FrameRate, TimeSpan, Timestamp};
 
 /// An effect attached to a clip.
@@ -43,6 +47,14 @@ pub enum EffectKind {
     TrackedBlur(TrackedBlur),
     /// Steadies a shaky camera: its measured path, smoothed when the clip is drawn.
     Stabilization(Stabilization),
+    /// Boosts or cuts the sound's lows, middle and highs.
+    Equalizer(Equalizer),
+    /// Repeats the sound after a delay.
+    Echo(Echo),
+    /// Gives the sound a room.
+    Reverb(Reverb),
+    /// Raises or lowers the sound's pitch, keeping its length.
+    PitchShift(PitchShift),
 }
 
 impl EffectKind {
@@ -53,6 +65,10 @@ impl EffectKind {
             EffectKind::ColorLut(_) => "colour LUT",
             EffectKind::TrackedBlur(_) => "tracked blur",
             EffectKind::Stabilization(_) => "stabilisation",
+            EffectKind::Equalizer(_) => "equaliser",
+            EffectKind::Echo(_) => "echo",
+            EffectKind::Reverb(_) => "reverb",
+            EffectKind::PitchShift(_) => "pitch shift",
         }
     }
 
@@ -63,6 +79,24 @@ impl EffectKind {
             | EffectKind::ColorLut(_)
             | EffectKind::TrackedBlur(_)
             | EffectKind::Stabilization(_) => true,
+            EffectKind::Equalizer(_)
+            | EffectKind::Echo(_)
+            | EffectKind::Reverb(_)
+            | EffectKind::PitchShift(_) => false,
+        }
+    }
+
+    /// Whether the effect changes the sound (it needs a clip with sound).
+    pub fn is_sound_effect(&self) -> bool {
+        match self {
+            EffectKind::Equalizer(_)
+            | EffectKind::Echo(_)
+            | EffectKind::Reverb(_)
+            | EffectKind::PitchShift(_) => true,
+            EffectKind::ColorAdjustment(_)
+            | EffectKind::ColorLut(_)
+            | EffectKind::TrackedBlur(_)
+            | EffectKind::Stabilization(_) => false,
         }
     }
 }

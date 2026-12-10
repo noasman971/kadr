@@ -11,6 +11,8 @@
 //! - [`clip`]: media or text placed on a track, with volume, opacity, position…;
 //! - [`animation`]: keyframes that animate clip properties;
 //! - [`effect`]: colour adjustment, colour LUT, tracked blur and stabilisation;
+//! - [`sound_effect`]: equaliser, echo, reverb, pitch shift and voice presets;
+//! - [`beat_markers`]: the beats found in a clip's sound, by source time;
 //! - [`transition`]: how videos and images enter and leave the picture;
 //! - [`text_animation`]: how texts appear and disappear;
 //! - [`text_style`]: outline, shadow, glow, box, case and spacing of texts,
@@ -34,6 +36,7 @@
 //! See `docs/data-model.md` for a guided tour.
 
 pub mod animation;
+pub mod beat_markers;
 pub mod clip;
 pub mod color;
 pub mod commands;
@@ -46,6 +49,7 @@ pub mod media_asset;
 pub mod picture_orientation;
 pub mod project;
 pub mod project_file;
+pub mod sound_effect;
 pub mod srt;
 pub mod subtitle;
 pub mod text_animation;
