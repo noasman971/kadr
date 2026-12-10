@@ -3,14 +3,15 @@
 //!
 //! It implements the same [`MediaBackend`](crate::MediaBackend) traits as the
 //! FFmpeg backend, with the same guarantees: exact frames at any time, sound of
-//! the exact requested length at any speed, MP4 files in H.264 + AAC, BT.709.
+//! the exact requested length at any speed, MP4 files in H.264 or HEVC + AAC,
+//! BT.709.
 //!
 //! | Job | How |
 //! |---|---|
 //! | Probing | `MediaExtractor` track formats; the frame rate is measured from the first frames (`frame_rate`); pictures by the `image` crate (`still_image`) |
 //! | Pictures | hardware decoder in byte-buffer mode, frames copied out in their codec layout (`picture_layout`), turned upright (`rotation`), seeking as on desktop (`media_time`) |
 //! | Sound | decoder → stereo floats (`pcm`) → pitch-keeping speed change (`time_stretch`, WSOLA) → sample-rate conversion (`resampler`, windowed sinc) |
-//! | Export | H.264 and AAC encoders, `MediaMuxer`; sound frames stamped with the encoder's delay (`aac_timing`) |
+//! | Export | H.264 or HEVC and AAC encoders, `MediaMuxer`; sound frames stamped with the encoder's delay (`aac_timing`); the sound alone as M4A (same AAC path) or WAV (Rust); which encoders work is measured once (`export_capabilities`) |
 //! | Describing pictures | codec, upright size and frame rate as probing, bit depth and colour detail from the track's profile (`stream_details`) |
 //! | Proxies | none yet: [`MediaBackend::make_video_proxy`](crate::MediaBackend::make_video_proxy) answers that this backend cannot make them |
 //!
@@ -53,6 +54,8 @@ mod audio_segment;
 #[cfg(target_os = "android")]
 mod codec_support;
 #[cfg(target_os = "android")]
+mod export_capabilities;
+#[cfg(target_os = "android")]
 mod extractor;
 #[cfg(target_os = "android")]
 mod mp4_sink;
@@ -81,13 +84,15 @@ mod android_backend {
 
     use kadr_core::media_asset::{MediaAssetDescription, PictureSize};
 
-    use super::{audio_segment, mp4_sink, probe, still_image, video_source};
+    use super::{audio_segment, export_capabilities, mp4_sink, probe, still_image, video_source};
     use crate::audio_buffer::AudioBuffer;
     use crate::backend::{
-        AudioSegmentRequest, ExportSink, ExportSinkSettings, MediaBackend, VideoFrameSource,
-        VideoStreamDetails,
+        AudioSegmentRequest, ExportSink, ExportSinkSettings, MediaBackend, SoundExportSink,
+        SoundExportSinkSettings, VideoFrameSource, VideoStreamDetails,
     };
     use crate::error::MediaError;
+    use crate::export_formats::{ExportCapabilities, SoundFileFormat};
+    use crate::wav_sink::WavSoundSink;
 
     /// Reads and writes media files with the phone's own codecs.
     ///
@@ -143,6 +148,26 @@ mod android_backend {
             settings: &ExportSinkSettings,
         ) -> Result<Box<dyn ExportSink>, MediaError> {
             Ok(Box::new(mp4_sink::MediaCodecExportSink::create(settings)?))
+        }
+
+        fn create_sound_export_sink(
+            &self,
+            settings: &SoundExportSinkSettings,
+        ) -> Result<Box<dyn SoundExportSink>, MediaError> {
+            if let Some(reason) = self
+                .export_capabilities()
+                .sound_unavailability_reason(settings.format)
+            {
+                return Err(MediaError::InvalidRequest { reason });
+            }
+            match settings.format {
+                SoundFileFormat::Wav => Ok(Box::new(WavSoundSink::create(settings)?)),
+                _ => Ok(Box::new(mp4_sink::MediaCodecSoundSink::create(settings)?)),
+            }
+        }
+
+        fn export_capabilities(&self) -> ExportCapabilities {
+            export_capabilities::export_capabilities()
         }
 
         fn describe_video_stream(
