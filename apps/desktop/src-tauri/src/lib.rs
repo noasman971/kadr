@@ -126,6 +126,7 @@ pub fn run() -> Result<(), tauri::Error> {
             picture_and_sound_commands::get_waveform,
             picture_and_sound_commands::get_timeline_sound,
             picture_and_sound_commands::pick_clip_color,
+            export_commands::get_export_formats,
             export_commands::start_export,
             export_commands::cancel_export,
             export_commands::reveal_exported_file,

@@ -8,8 +8,11 @@
 //! - [`MediaBackend::open_video_source`]: read the exact picture shown at any time;
 //! - [`MediaBackend::decode_audio_segment`]: decode a range of sound, at any
 //!   speed, as stereo;
-//! - [`MediaBackend::create_export_sink`]: write an MP4 file (H.264 + AAC), with a
-//!   hardware encoder when one is available;
+//! - [`MediaBackend::create_export_sink`]: write an MP4 file (H.264 or HEVC, with
+//!   AAC sound), with a hardware encoder when one is available;
+//! - [`MediaBackend::create_sound_export_sink`]: write the sound alone (AAC in
+//!   M4A, WAV, MP3 when FFmpeg has an MP3 encoder), and
+//!   [`MediaBackend::export_capabilities`]: what can be exported on this machine;
 //! - [`MediaBackend::describe_video_stream`] and [`MediaBackend::make_video_proxy`]:
 //!   judge how heavy a video is to decode, and write a small, easy-to-decode copy
 //!   of its pictures for the preview (decision record 0055).
@@ -37,6 +40,7 @@
 pub mod audio_buffer;
 pub mod backend;
 pub mod error;
+pub mod export_formats;
 #[cfg(feature = "ffmpeg")]
 mod ffmpeg;
 #[cfg(feature = "mediacodec")]
@@ -45,14 +49,18 @@ mod mediacodec;
 mod picture_turning;
 pub mod test_patterns;
 pub mod video_frame;
+mod wav_sink;
 
 pub use audio_buffer::AudioBuffer;
 pub use backend::{
     AudioSegmentRequest, ChromaSubsampling, EncodingSpeed, ExportSink, ExportSinkSettings,
-    MediaBackend, VideoEncoderPreference, VideoFrameSource, VideoProxyOutcome, VideoProxySettings,
-    VideoStreamDetails,
+    MediaBackend, SoundExportSink, SoundExportSinkSettings, VideoEncoderPreference,
+    VideoFrameSource, VideoProxyOutcome, VideoProxySettings, VideoStreamDetails,
 };
 pub use error::MediaError;
+pub use export_formats::{
+    ExportCapabilities, SoundFileFormat, VideoCodec, VideoEncoderSupport, VideoQuality,
+};
 #[cfg(feature = "ffmpeg")]
 pub use ffmpeg::FfmpegBackend;
 #[cfg(all(feature = "mediacodec", target_os = "android"))]

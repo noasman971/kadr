@@ -14,7 +14,7 @@ use kadr_media::test_patterns::{
 };
 use kadr_media::{
     AudioSegmentRequest, EncodingSpeed, ExportSinkSettings, FfmpegBackend, MediaBackend,
-    MediaError, VideoEncoderPreference,
+    MediaError, VideoCodec, VideoEncoderPreference, VideoQuality,
 };
 
 const SAMPLE_RATE: u32 = 48_000;
@@ -193,6 +193,8 @@ fn the_automatic_encoder_choice_always_produces_a_playable_file() {
             height_in_pixels: 240,
             frame_rate: FrameRate::FPS_25,
             audio_sample_rate_in_hertz: SAMPLE_RATE,
+            video_codec: VideoCodec::H264,
+            video_quality: VideoQuality::Recommended,
             video_encoder_preference: VideoEncoderPreference::HardwareFirst,
             encoding_speed: EncodingSpeed::Fast,
         })

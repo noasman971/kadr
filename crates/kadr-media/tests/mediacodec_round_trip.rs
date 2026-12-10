@@ -27,7 +27,8 @@ use kadr_media::test_patterns::{
 };
 use kadr_media::{
     AudioBuffer, AudioSegmentRequest, EncodingSpeed, ExportSinkSettings, MediaBackend,
-    MediaCodecBackend, MediaError, VideoEncoderPreference, VideoFrame, YuvColorSpace, YuvPicture,
+    MediaCodecBackend, MediaError, SoundExportSinkSettings, SoundFileFormat, VideoCodec,
+    VideoEncoderPreference, VideoFrame, VideoQuality, YuvColorSpace, YuvPicture,
 };
 
 const SAMPLE_RATE: u32 = 48_000;
@@ -317,6 +318,8 @@ fn the_hardware_encoder_produces_a_playable_file() {
             height_in_pixels: 720,
             frame_rate: FrameRate::FPS_25,
             audio_sample_rate_in_hertz: SAMPLE_RATE,
+            video_codec: VideoCodec::H264,
+            video_quality: VideoQuality::Recommended,
             video_encoder_preference: VideoEncoderPreference::HardwareFirst,
             encoding_speed: EncodingSpeed::Balanced,
         })
@@ -333,6 +336,148 @@ fn the_hardware_encoder_produces_a_playable_file() {
     assert_eq!(description.kind, MediaKind::Video, "encoder {encoder_name}");
     check_every_frame(&output_path, FrameRate::FPS_25, 50);
     println!("automatic encoder choice on this device: {encoder_name}");
+}
+
+#[test]
+fn the_export_formats_name_the_phones_encoders() {
+    let capabilities = MediaCodecBackend::new().export_capabilities();
+
+    let h264 = capabilities
+        .video_encoder_support(VideoCodec::H264)
+        .unwrap();
+    assert!(!h264.working_encoder_names.is_empty(), "{h264:?}");
+    assert!(h264.software_encoder_name.is_some(), "{h264:?}");
+    // HEVC is either written, or says why not.
+    match capabilities
+        .video_unavailability_reason(VideoCodec::Hevc, VideoEncoderPreference::HardwareFirst)
+    {
+        Some(reason) => assert!(reason.contains("HEVC"), "{reason}"),
+        None => println!(
+            "HEVC encoders on this device: {:?}",
+            capabilities
+                .video_encoder_support(VideoCodec::Hevc)
+                .unwrap()
+                .working_encoder_names
+        ),
+    }
+    assert_eq!(
+        capabilities.sound_file_formats,
+        [SoundFileFormat::AacInM4a, SoundFileFormat::Wav]
+    );
+    let mp3 = capabilities
+        .sound_unavailability_reason(SoundFileFormat::Mp3)
+        .unwrap();
+    assert!(mp3.contains("Android"), "{mp3}");
+}
+
+#[test]
+fn an_hevc_video_is_read_back_exactly() {
+    let backend = MediaCodecBackend::new();
+    let capabilities = backend.export_capabilities();
+    let Some(hevc) = capabilities.video_encoder_support(VideoCodec::Hevc) else {
+        panic!("no HEVC entry in {capabilities:?}");
+    };
+    let preference = if hevc.software_encoder_name.is_some() {
+        VideoEncoderPreference::SoftwareOnly
+    } else if !hevc.working_encoder_names.is_empty() {
+        VideoEncoderPreference::HardwareFirst
+    } else {
+        println!("skipped: this device has no HEVC encoder ({hevc:?})");
+        return;
+    };
+    let directory = tempfile::tempdir().unwrap();
+    let output_path = directory.path().join("hevc.mp4");
+    let duration = TimeSpan::from_whole_seconds(4);
+    let mut sink = backend
+        .create_export_sink(&ExportSinkSettings {
+            output_path: output_path.clone(),
+            width_in_pixels: 320,
+            height_in_pixels: 240,
+            frame_rate: FrameRate::FPS_30,
+            audio_sample_rate_in_hertz: SAMPLE_RATE,
+            video_codec: VideoCodec::Hevc,
+            video_quality: VideoQuality::Recommended,
+            video_encoder_preference: preference,
+            encoding_speed: EncodingSpeed::Fast,
+        })
+        .unwrap();
+    let encoder_name = sink.video_encoder_name().to_string();
+    for frame_index in 0..120 {
+        sink.write_video_frame(&frame_index_barcode_yuv(320, 240, frame_index))
+            .unwrap();
+    }
+    sink.write_audio(&beeps_every_second(duration).render(SAMPLE_RATE, duration))
+        .unwrap();
+    sink.finish().unwrap();
+
+    let details = backend.describe_video_stream(&output_path).unwrap();
+    assert_eq!(details.codec_name, "hevc", "encoder {encoder_name}");
+    check_every_frame(&output_path, FrameRate::FPS_30, 120);
+    check_sound_range(&output_path);
+    println!("HEVC encoder used: {encoder_name}");
+}
+
+/// A beep at every whole second of `duration`.
+fn beeps_every_second(duration: TimeSpan) -> BeepPattern {
+    BeepPattern::every_second(
+        BEEP_FREQUENCY,
+        0.5,
+        duration,
+        TimeSpan::from_milliseconds(100),
+    )
+}
+
+#[test]
+fn the_sound_alone_is_written_as_m4a_and_wav() {
+    let backend = MediaCodecBackend::new();
+    let directory = tempfile::tempdir().unwrap();
+    let duration = TimeSpan::from_whole_seconds(4);
+    let sound = beeps_every_second(duration).render(SAMPLE_RATE, duration);
+    for format in [SoundFileFormat::AacInM4a, SoundFileFormat::Wav] {
+        let output_path = directory
+            .path()
+            .join(format!("sound.{}", format.file_extension()));
+        let mut sink = backend
+            .create_sound_export_sink(&SoundExportSinkSettings {
+                output_path: output_path.clone(),
+                audio_sample_rate_in_hertz: SAMPLE_RATE,
+                format,
+            })
+            .unwrap();
+        let encoder_name = sink.encoder_name().to_string();
+        // In pieces, as the export writes it.
+        for piece in sound.interleaved_samples().chunks(2 * 1_600) {
+            sink.write_audio(&AudioBuffer::from_interleaved_stereo(
+                SAMPLE_RATE,
+                piece.to_vec(),
+            ))
+            .unwrap();
+        }
+        sink.finish().unwrap();
+
+        let description = backend.probe(&output_path).unwrap();
+        assert_eq!(
+            description.kind,
+            MediaKind::Audio,
+            "{format:?} ({encoder_name})"
+        );
+        assert!(description.picture_size.is_none());
+        assert_duration_is_about_four_seconds(description.duration.unwrap());
+        check_sound_range(&output_path);
+        println!("{format:?} written by {encoder_name}");
+    }
+    // MP3 is refused with the reason, before any file is made.
+    let mp3_path = directory.path().join("sound.mp3");
+    let refusal = backend
+        .create_sound_export_sink(&SoundExportSinkSettings {
+            output_path: mp3_path.clone(),
+            audio_sample_rate_in_hertz: SAMPLE_RATE,
+            format: SoundFileFormat::Mp3,
+        })
+        .err()
+        .unwrap();
+    assert!(refusal.to_string().contains("MP3"), "{refusal}");
+    assert!(!mp3_path.exists());
 }
 
 #[test]
@@ -409,6 +554,8 @@ fn write_rotated_video(path: &Path, [a, b, c, d]: [i32; 4]) {
             height_in_pixels: STORED_SIZE.height_in_pixels,
             frame_rate: FrameRate::FPS_30,
             audio_sample_rate_in_hertz: SAMPLE_RATE,
+            video_codec: VideoCodec::H264,
+            video_quality: VideoQuality::Recommended,
             video_encoder_preference: VideoEncoderPreference::HardwareFirst,
             encoding_speed: EncodingSpeed::Fast,
         })
@@ -607,6 +754,8 @@ fn decoding_speed_at_1080p() {
             height_in_pixels: height,
             frame_rate: FrameRate::FPS_30,
             audio_sample_rate_in_hertz: SAMPLE_RATE,
+            video_codec: VideoCodec::H264,
+            video_quality: VideoQuality::Recommended,
             video_encoder_preference: VideoEncoderPreference::HardwareFirst,
             encoding_speed: EncodingSpeed::Balanced,
         })

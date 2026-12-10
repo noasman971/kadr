@@ -15,6 +15,7 @@ use kadr_core::time::{FrameRate, TimeSpan, Timestamp};
 use crate::audio_buffer::{AudioBuffer, sample_index_at, span_of_sample_count};
 use crate::backend::{EncodingSpeed, ExportSinkSettings, MediaBackend, VideoEncoderPreference};
 use crate::error::MediaError;
+use crate::export_formats::{VideoCodec, VideoQuality};
 use crate::video_frame::{VideoFrame, YuvColorSpace, YuvPicture, YuvRange};
 
 /// Number of bars of the barcode: frame numbers up to 1023.
@@ -296,6 +297,8 @@ pub fn write_test_video(
         height_in_pixels: description.height_in_pixels,
         frame_rate: description.frame_rate,
         audio_sample_rate_in_hertz: description.audio_sample_rate_in_hertz,
+        video_codec: VideoCodec::H264,
+        video_quality: VideoQuality::Recommended,
         video_encoder_preference: VideoEncoderPreference::SoftwareOnly,
         encoding_speed: EncodingSpeed::Fast,
     })?;

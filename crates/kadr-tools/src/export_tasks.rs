@@ -1,6 +1,7 @@
 //! Exports running in the background, followed by a task identifier.
 //!
-//! An export can take minutes, far longer than a tool call should. The `export`
+//! An export (a video, a GIF, the sound alone or a still picture) can take
+//! minutes, far longer than a tool call should. The `export`
 //! tool starts one of these tasks and answers at once with its identifier
 //! (`"export-1"`); `get_export_status` reads its progress, and `cancel_export`
 //! stops it. Each export renders a **copy** of the project taken when it
@@ -14,8 +15,8 @@ use std::time::{Duration, Instant};
 
 use kadr_core::project::Project;
 use kadr_engine::{
-    ExportCancellation, ExportError, ExportProgress, ExportReport, ExportRequest, MediaBackend,
-    export_project,
+    ExportCancellation, ExportError, ExportProgress, ExportReport, FileExport, MediaBackend,
+    export_file,
 };
 
 use crate::output::ToolError;
@@ -25,7 +26,7 @@ use crate::output::ToolError;
 pub enum ExportTaskState {
     /// Still rendering.
     Running {
-        /// Frames written so far, and in total.
+        /// Steps done so far, and in total (frames for a video or a GIF).
         progress: ExportProgress,
     },
     /// The file is complete.
@@ -84,31 +85,28 @@ impl ExportTasks {
         &mut self,
         project: Project,
         backend: Arc<dyn MediaBackend>,
-        request: ExportRequest,
+        export: FileExport,
     ) -> Result<String, ToolError> {
-        if let Some(task_id) = self.running_task_writing(&request.output_path) {
+        let output_path = export.output_path().to_path_buf();
+        if let Some(task_id) = self.running_task_writing(&output_path) {
             return Err(ToolError::new(format!(
                 "{task_id} is already exporting to \"{}\": wait for it (get_export_status) or \
                  cancel it (cancel_export) first",
-                request.output_path.display()
+                output_path.display()
             )));
         }
         let state = Arc::new(Mutex::new(ExportTaskState::Running {
             progress: ExportProgress {
                 encoded_frame_count: 0,
-                total_frame_count: project
-                    .settings()
-                    .frame_rate
-                    .frame_count_covering(project.timeline().duration()),
+                total_frame_count: export.total_step_count(&project),
             },
         }));
         let cancellation = ExportCancellation::new();
-        let output_path = request.output_path.clone();
         let started_at = Instant::now();
         spawn_export_thread(
             project,
             backend,
-            request,
+            export,
             Arc::clone(&state),
             cancellation.clone(),
             started_at,
@@ -145,7 +143,8 @@ impl ExportTasks {
             .collect()
     }
 
-    /// Asks a running export to stop. Stopping takes at most one frame.
+    /// Asks a running export to stop. Stopping takes at most one frame (or
+    /// one second of sound).
     ///
     /// # Errors
     ///
@@ -221,7 +220,7 @@ fn task_identifier(task_number: u64) -> String {
 fn spawn_export_thread(
     project: Project,
     backend: Arc<dyn MediaBackend>,
-    request: ExportRequest,
+    export: FileExport,
     state: Arc<Mutex<ExportTaskState>>,
     cancellation: ExportCancellation,
     started_at: Instant,
@@ -236,10 +235,10 @@ fn spawn_export_thread(
                     .unwrap_or_else(PoisonError::into_inner) =
                     ExportTaskState::Running { progress };
             };
-            let result = export_project(
+            let result = export_file(
                 &project,
                 backend.as_ref(),
-                &request,
+                &export,
                 &mut record_progress,
                 &cancellation,
             );
