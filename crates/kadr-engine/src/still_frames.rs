@@ -419,6 +419,7 @@ fn label_style_for(cell_height_in_pixels: u32) -> TextStyle {
         font_size_in_pixels: font_size,
         color: Color::WHITE,
         alignment: TextAlignment::Left,
+        ..TextStyle::default()
     }
 }
 

@@ -14,6 +14,8 @@
 //! - [`transition`]: how videos and images enter and leave the picture;
 //! - [`sound_fades`]: how a clip's sound rises at its start and falls at its end;
 //! - [`text_animation`]: how texts appear and disappear;
+//! - [`text_style`]: outline, shadow, glow, box, case and spacing of texts,
+//!   and title style presets;
 //! - [`subtitle`]: subtitle cues and the style a subtitle track gives them;
 //! - [`srt`]: reading and writing `.srt` subtitle files;
 //! - [`commands`]: every change, as a reversible command;
@@ -49,6 +51,7 @@ pub mod sound_fades;
 pub mod srt;
 pub mod subtitle;
 pub mod text_animation;
+pub mod text_style;
 pub mod time;
 pub mod timeline;
 pub mod transition;

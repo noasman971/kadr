@@ -62,7 +62,8 @@ It is the source of truth for scope, phases and rules.
 - Architecture decisions are recorded in [docs/decisions/](docs/decisions/). While
   phases run in parallel, record numbers are reserved to avoid clashes: phase 4 uses
   0007–0009, phase 5 0010–0019, phase 6 0020–0029, phase 7 0030–0039, phase 9
-  0040–0049, phase 8 0050–0059, phase 10 0060–0069, fixes outside a phase 0070–0079.
+  0040–0049, phase 8 0050–0059, phase 10 0060–0069, fixes outside a phase 0070–0079,
+  phase 8k (sound basics) 0085–0089, phase 8l (title styling) 0090–0094.
 
 ## Commands
 
@@ -89,6 +90,7 @@ npm ci
 npm run tauri dev
 npm run check
 npm test
+npm run package   # installers, with kadr-mcp next to the app (decision 0032)
 ```
 
 End-of-phase checklist: build without warnings, clippy, fmt, tests, `cargo doc`, docs
@@ -305,6 +307,12 @@ Details: [docs/architecture.md](docs/architecture.md).
 - Tauri: synchronous commands run on the main thread and freeze the window; every
   command is `async`, and heavy work goes to `spawn_blocking` or a worker thread.
   Large data (frames, sound) is answered as `tauri::ipc::Response` bytes, never JSON.
+- Tauri's `bundle.externalBin` is checked **when the desktop crate compiles**
+  (`tauri-build` copies every sidecar into the build folder and fails on a missing
+  one), and so are `tauri.windows.conf.json` and the other platform files. Keep
+  `kadr-mcp`'s sidecar in `src-tauri/tauri.bundle.conf.json`, merged only by
+  `npm run package` (decision 0032), or every `cargo` command and CI break on a
+  fresh checkout. `npm run tauri build` alone makes installers without `kadr-mcp`.
 - Tauri's file drop (`dragDropEnabled`, needed to get dropped file paths) disables
   HTML5 drag and drop inside the page on Windows: in-app drags (library → timeline,
   clips) use pointer events.
@@ -679,6 +687,24 @@ Details: [docs/architecture.md](docs/architecture.md).
   and the CSP's `connect-src` must name the scheme. Release builds forbid
   cleartext traffic (`usesCleartextTraffic=false`), so a localhost HTTP server is
   no way around it.
+- **Title styling** (phase 8l, decision 0090): outline, shadow, glow and box are
+  drawn on the CPU into the text's picture (`kadr-render/src/text_effects.rs`), never
+  in the shaders, so both renderers agree by construction. A new effect needs a
+  field in `TextStyle` (and `SubtitleStyle` if subtitles share it), a format bump and
+  migration, its limits in `validation.rs` (`find_title_style_problem`), a
+  `TextStyleChanges` entry and a layer in `text_effects.rs`. The picture grows by the
+  effects' reach equally on both sides: keep it so, or adding a shadow moves the
+  title.
+- `cosmic-text`'s `with_pixels` gives mask glyphs the colour **without its alpha**:
+  a 50 % white title was drawn opaque. Draw glyphs through
+  `TextRasterizer::draw_glyph`, which applies it.
+- `cosmic-text`'s letter spacing is also added after each line's last letter: the
+  measured width and the underline leave it out, or alignment shifts.
+- Saved title looks (decision 0091) live in `title-style-presets.json` in the app's
+  configuration folder; `kadr-mcp` finds it next to its `--kadr-settings` file. A
+  `KadrToolbox` has no presets file unless the host sets one
+  (`set_title_style_presets_file`): tests give one in a temporary folder, never the
+  user's.
 - Emulators can vanish mid-session (both did on 2026-12-04, with nothing in
   Windows' logs): when adb says the device is not found, look for `qemu`
   processes, and restart only your own emulator on its own port.

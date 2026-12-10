@@ -56,7 +56,7 @@ use crate::app_state::AppState;
 use crate::commands::{
     blur_commands, claude_commands, editing_commands, export_commands, loudness_commands,
     picture_and_sound_commands, project_commands, proxy_commands, silence_commands,
-    speech_commands, stabilization_commands,
+    speech_commands, stabilization_commands, title_style_commands,
 };
 
 /// Name of the folder, in the user's documents, where new projects are created.
@@ -116,6 +116,11 @@ pub fn run() -> Result<(), tauri::Error> {
             editing_commands::choose_clip_lut_file,
             editing_commands::import_subtitle_file,
             editing_commands::export_subtitle_file,
+            title_style_commands::list_title_styles,
+            title_style_commands::apply_title_style,
+            title_style_commands::save_title_style,
+            title_style_commands::delete_title_style,
+            title_style_commands::font_faces,
             picture_and_sound_commands::render_preview_frame,
             picture_and_sound_commands::get_thumbnail,
             picture_and_sound_commands::get_waveform,

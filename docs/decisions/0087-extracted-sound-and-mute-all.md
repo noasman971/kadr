@@ -48,7 +48,7 @@ muting every track that plays sound with one command.
 ## Consequences
 
 - No new file, no format change for the extraction: a project with extracted
-  sound opens in any Kadr of format 7.
+  sound opens in any Kadr of format 8.
 - The extracted sound and the picture stay in sync only until one of them is
   moved: clips have no links between tracks (decision 0051 noted the same).
 - Analyses that look for pictures (blur, stabilisation) must keep ignoring

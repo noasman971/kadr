@@ -109,7 +109,7 @@ once merged) can be deleted with the owner's OK; nothing builds until then.
 | 5. MCP server | Done, tagged `v0.6.0` | `main` (#9) | — (owner's Claude Desktop test still to do) |
 | 6. Desktop app | Done, tagged `v0.7.0` | `main` (#6, #10, #14, #15, #16; fix #18 after the tag) | — (owner's edit-and-export test still to do) |
 | 7. Blur and Claude in the app | 7a–7e merged (#17, #19, #20, #21, #24), blur inspector fix merged (#25); review fixes of phases 7 and 8 in #36 | `main`, `fix/phase-7-8-review` (#36) | The owner's end test, once #36 is merged |
-| 8. Features | 8a–8i merged (#11, #23, #27, #30, #28, #31, #29, #34, #38); review fixes of phases 7 and 8 in #36; 8j (title animations, project format, export sizes, `set_track`) in #43; 8k (sound basics: mute all, fades, extracted sound, loudness) in its pull request; 8l–8q to come | `main`, `fix/phase-7-8-review` (#36) | Owner: check 8h and 8i, then validate phase 8 once #36 is merged |
+| 8. Features | 8a–8i merged (#11, #23, #27, #30, #28, #31, #29, #34, #38); review fixes of phases 7 and 8 in #36; 8j (title animations, project format, export sizes, `set_track`) in #43; 8l (title styling) in #44; 8k (sound basics: mute all, fades, extracted sound, loudness) in its pull request; 8m–8q to come | `main`, `fix/phase-7-8-review` (#36) | Owner: check 8h and 8i, then validate phase 8 once #36 is merged |
 | 9. Android | **In progress again** (resumed by the owner on 2026-12-04). 9a (refreshed after the phase 8 merge: speech left out of Android, decision 0043) and 9b (passes its device tests on the API 36 emulator) merged (#12); 9c, the Tauri trial, measured on the emulator and reviewed: playback and scrubbing not smooth there, Tauri's cost is the frame's bytes (decision 0044, proposed); 9d, the engine's tests (export, tracked blur, preview, rotation) pass on the API 36 emulator through MediaCodec (decision 0045) | `main` ([#12](https://github.com/noasman971/kadr/pull/12), [#39](https://github.com/noasman971/kadr/pull/39), [#42](https://github.com/noasman971/kadr/pull/42)) | The owner's phone: `scripts/run-android-trial.ps1 -Serial <phone> -Abi arm64-v8a`, then the owner decides decision 0044, and `scripts/run-android-tests.ps1 -Abi arm64-v8a`; 9b and 9d on Android 9 and 10 (docs/android.md, "What is left") |
 | 10. iOS | Needs a Mac | — | — |
 
@@ -180,17 +180,19 @@ in `v0.7.0`), quick inspector changes undoing each other (#18, after it).
     as lost, in the app, to Claude and in the export.
 - **Next step: the owner's end test**, once #36 is merged. Its steps, in French, are
   below. After it, the owner validates phase 7, and it is tagged `v0.8.0`.
-- **Not done yet (not blocking):** the installer does not ship `kadr-mcp` next to the
-  app (Tauri `externalBin`); the Connect screen's native pickers were not clicked by
-  a person; macOS / Linux configuration paths are untested.
+- **Installer** (decision record 0032): `npm run package` (in `apps/desktop`) makes
+  installers that put `kadr-mcp` next to the app, so *Connect to Claude* works after
+  a normal install. Checked by unpacking the MSI, not by installing it.
+- **Not done yet (not blocking):** the Connect screen's native pickers were not
+  clicked by a person; macOS / Linux configuration paths are untested.
 
 ### End test of phase 7 (for the owner, in French)
 
-1. Construire l'app et le serveur côte à côte, depuis le dossier du projet :
-   `cargo build --release -p kadr-mcp`, puis depuis `apps/desktop` :
-   `npx tauri build --no-bundle`. Les deux programmes sont alors dans
-   `target\release\`.
-2. Lancer `target\release\kadr.exe`, ouvrir **Paramètres → Claude →
+1. Quitter Claude Desktop, puis construire l'installateur depuis `apps/desktop` :
+   `npm ci`, puis `npm run package` (il construit `kadr-mcp` avec l'app). Installer
+   Kadr avec `release\bundle\nsis\Kadr_0.1.0_x64-setup.exe`, dans le dossier de
+   compilation : `kadr-mcp.exe` est installé à côté de `kadr.exe`.
+2. Lancer Kadr installé, ouvrir **Paramètres → Claude →
    Connecter à Claude…**, ajouter le dossier qui contient `interview.mp4` (une vidéo
    avec deux personnes) et celui des exports, puis **Connecter Kadr à Claude
    Desktop**.
@@ -313,7 +315,7 @@ in `v0.7.0`), quick inspector changes undoing each other (#18, after it).
   - **mute all sound** in one undo step (timeline toolbar, project inspector,
     `set_all_tracks_muted`), and the preview's own volume and mute, kept in the
     app's preferences, never in the project or the export;
-  - **sound fades** (`Clip::sound_fades`, file format 7): fade in and out lengths
+  - **sound fades** (`Clip::sound_fades`, file format 8): fade in and out lengths
     on the clip, multiplying its volume (keyframes included), kept at the edges by
     trims and splits, played the same by the export and the preview
     (`clip_gain`), shown as ramps on the timeline; `set_sound_fades`;
@@ -377,9 +379,25 @@ in `v0.7.0`), quick inspector changes undoing each other (#18, after it).
      French.
   2. Accept the download of the *Balanced* model (190 MB, once).
   3. Read the cues, fix a few, export.
+- **8l, title styling** (#44, branch `feature/phase-8l-title-styling`, decision
+  records 0090 and 0091, file format 7):
+  - outline, shadow, soft glow and box; bold, italic and underline from the font's
+    faces or made; case shown without changing the words; letter and line spacing;
+    all drawn on the CPU into the text's picture (`kadr-render/src/text_effects.rs`);
+  - subtitle tracks share italics, case, letter spacing, shadow and glow;
+  - seven built-in looks and looks the user saves in the app's settings
+    (`title-style-presets.json`), which Claude lists and applies too;
+  - the app's *Style* section; Claude's `style` object, `preset` and
+    `list_title_styles`.
+
+  Owner's check:
+  1. Add a title, open *Style*, choose *Neon*, then *Caption box*; undo each.
+  2. Turn on a shadow and make it softer; set the case to UPPERCASE.
+  3. *Save this look…* as "Ma chaîne", then apply it to another title.
+  4. Ask Claude: "make the title bold with a yellow outline, in my look Ma chaîne".
 - **Next step:** the owner chooses the next feature (8d stabilisation was merged
   in #30).
-- Decision records 0050–0059.
+- Decision records 0050–0059, and 0090–0094 for 8l.
 - **Resume with:** *"Resume phase 8 of Kadr: read CLAUDE.md, docs/status.md and the
   'Status for resuming' section of the open phase 8 pull request, then continue with
   its next step."*

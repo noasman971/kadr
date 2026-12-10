@@ -48,7 +48,7 @@ Option 3.
 - One function, `SoundFades::gain_curve`, is used by `clip_gain`, which both
   mixers already share: the preview plays exactly what the export writes
   (`timeline_sound.rs` tests compare them).
-- File format 7 adds `sound_fades` to every clip; older files get none.
+- File format 8 adds `sound_fades` to every clip; older files get none.
 - `SetSoundFades` sets both lengths in one undo step. The desktop app sends only
   the fade that changed (`changes`), Claude's `set_sound_fades` likewise.
 

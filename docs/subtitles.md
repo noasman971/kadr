@@ -59,13 +59,15 @@ Only these four tags are tags, in any case. Anything else is shown as it is writ
 | Position | Bottom (or top) |
 | Margin | From that edge of the canvas to the nearest line: **25 % of the height on vertical canvases**, which keeps subtitles clear of the captions and buttons TikTok, Reels and Shorts draw over the bottom fifth; 8 % on landscape and square ones (inside television's title-safe area) |
 | Widest line | 80 % of the canvas width; longer lines wrap between words. Lines are centred |
+| Italic, case, letter spacing | Off, as typed, none: the whole track in italics, UPPERCASE (or lowercase, Title Case) shown without changing the words, extra space between letters (phase 8l) |
+| Shadow, glow | None: the same effects as titles' (decision record 0090), drawn under the outline or over the box |
 
 The margin is measured to the lines' full height, so a cue with descenders
 ("jumping") sits exactly where one without ("ABC") does.
 
 When the canvas changes (an export size of the same shape, or a new format in the app),
 the style follows: size, outline and margin keep their proportion to the new canvas's
-defaults. A landscape project turned vertical moves its subtitles up, clear of the
+defaults, and the letter spacing, shadow and glow follow the font size. A landscape project turned vertical moves its subtitles up, clear of the
 apps' buttons.
 
 ## Time: subtitles follow the timeline
@@ -295,7 +297,9 @@ inaugural address, public domain. The test checks:
 3. The backdrop is drawn behind the letters:
    - **outline**: an exact Euclidean distance transform of the letters' ink, giving
      an anti-aliased disc of the outline's width around every pixel of ink;
-   - **box**: a rectangle behind each line, the lines' boxes touching.
+   - **box**: a rectangle behind each line, the lines' boxes touching;
+   - then the **shadow** and **glow**, from the letters with their outline, as for
+     titles ([rendering.md](rendering.md), "Title styling").
 4. The picture is placed on whole pixels, centred, at the margin.
 5. Both renderers only copy it. The GPU and the CPU show the same subtitles
    (`gpu_matches_cpu`, `subtitles_export`).

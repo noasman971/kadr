@@ -34,8 +34,9 @@ use crate::validation::{ValidationError, validate_project};
 /// | 4 | Keyframe curves: ease in, ease out and cubic Bézier (phase 8e) |
 /// | 5 | Subtitle tracks, with their style, and subtitle cues (phase 8g) |
 /// | 6 | Stabilisation effects on clips (phase 8d) |
-/// | 7 | Sound fades on clips (phase 8k) |
-pub const CURRENT_FORMAT_VERSION: u32 = 7;
+/// | 7 | Title styling: bold, italic, underline, case, spacing, outline, shadow, glow and box; shadow, glow, italics, case and spacing on subtitle tracks (phase 8l) |
+/// | 8 | Sound fades on clips (phase 8k) |
+pub const CURRENT_FORMAT_VERSION: u32 = 8;
 
 /// The recommended file extension, without the dot.
 pub const PROJECT_FILE_EXTENSION: &str = "kadr";
@@ -121,6 +122,10 @@ pub const MIGRATIONS: &[Migration] = &[
     },
     Migration {
         from_version: 6,
+        upgrade_document: add_text_styling,
+    },
+    Migration {
+        from_version: 7,
         upgrade_document: add_sound_fades_to_clips,
     },
 ];
@@ -194,7 +199,70 @@ fn allow_stabilization(_document: &mut Value) -> Result<(), String> {
     Ok(())
 }
 
-/// Version 6 → 7: every clip gets `sound_fades` with no fade at either edge
+/// Version 6 → 7: title styling (decision record 0090). Every text style gets
+/// its new settings, all off (`is_bold`, `is_italic` and `is_underlined` false,
+/// `letter_case` `"as_typed"`, no letter spacing, a line spacing of 1, and no
+/// outline, shadow, glow or background); every subtitle style gets
+/// `is_italic` false, `letter_case` `"as_typed"`, no letter spacing, and no
+/// shadow or glow. Every project looks exactly as before.
+fn add_text_styling(document: &mut Value) -> Result<(), String> {
+    let tracks = document
+        .pointer_mut("/project/timeline/tracks")
+        .and_then(Value::as_array_mut)
+        .ok_or("the project has no list of tracks")?;
+    for track in tracks {
+        let track_fields = track.as_object_mut().ok_or("a track is not an object")?;
+        if let Some(subtitle_style) = track_fields
+            .get_mut("subtitle_style")
+            .and_then(Value::as_object_mut)
+        {
+            add_shared_text_settings(subtitle_style);
+        }
+        let clips = track_fields
+            .get_mut("clips")
+            .and_then(Value::as_array_mut)
+            .ok_or("a track has no list of clips")?;
+        for clip in clips {
+            let content = clip
+                .get_mut("content")
+                .and_then(Value::as_object_mut)
+                .ok_or("a clip has no content")?;
+            if content.get("type").and_then(Value::as_str) != Some("text") {
+                continue;
+            }
+            let style = content
+                .get_mut("style")
+                .and_then(Value::as_object_mut)
+                .ok_or("a text has no style")?;
+            add_shared_text_settings(style);
+            for (name, value) in [
+                ("is_bold", Value::Bool(false)),
+                ("is_underlined", Value::Bool(false)),
+                ("line_spacing", Value::from(1.0)),
+                ("outline", Value::Null),
+                ("background", Value::Null),
+            ] {
+                style.insert(name.to_string(), value);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The settings titles and subtitle tracks share, all off.
+fn add_shared_text_settings(style: &mut serde_json::Map<String, Value>) {
+    for (name, value) in [
+        ("is_italic", Value::Bool(false)),
+        ("letter_case", Value::from("as_typed")),
+        ("letter_spacing_in_pixels", Value::from(0.0)),
+        ("shadow", Value::Null),
+        ("glow", Value::Null),
+    ] {
+        style.insert(name.to_string(), value);
+    }
+}
+
+/// Version 7 → 8: every clip gets `sound_fades` with no fade at either edge
 /// (`{"fade_in": 0, "fade_out": 0}`).
 fn add_sound_fades_to_clips(document: &mut Value) -> Result<(), String> {
     let tracks = document
@@ -308,7 +376,7 @@ mod tests {
     fn an_empty_project_round_trips() {
         let project = Project::new(ProjectSettings::vertical_1080x1920());
         let json_text = save_project_to_json(&project).unwrap();
-        assert!(json_text.contains("\"format_version\": 7"));
+        assert!(json_text.contains(&format!("\"format_version\": {CURRENT_FORMAT_VERSION}")));
         assert_eq!(load_project_from_json(&json_text).unwrap(), project);
     }
 
@@ -361,7 +429,7 @@ mod tests {
         });
         assert!(!has_a_lut);
         let saved_again = save_project_to_json(&project).unwrap();
-        assert!(saved_again.contains("\"format_version\": 7"));
+        assert!(saved_again.contains(&format!("\"format_version\": {CURRENT_FORMAT_VERSION}")));
         assert_eq!(load_project_from_json(&saved_again).unwrap(), project);
     }
 
@@ -382,7 +450,7 @@ mod tests {
             .collect();
         assert_eq!(curves, [Interpolation::EaseInOut, Interpolation::EaseInOut]);
         let saved_again = save_project_to_json(&project).unwrap();
-        assert!(saved_again.contains("\"format_version\": 7"));
+        assert!(saved_again.contains(&format!("\"format_version\": {CURRENT_FORMAT_VERSION}")));
         assert_eq!(load_project_from_json(&saved_again).unwrap(), project);
     }
 
@@ -424,17 +492,63 @@ mod tests {
             ["tracked blur", "colour adjustment", "colour LUT"]
         );
         let saved_again = save_project_to_json(&project).unwrap();
-        assert!(saved_again.contains("\"format_version\": 7"));
+        assert!(saved_again.contains(&format!("\"format_version\": {CURRENT_FORMAT_VERSION}")));
         assert_eq!(load_project_from_json(&saved_again).unwrap(), project);
     }
 
     /// A version 6 file (phase 8d), kept from the editing scenario's snapshot
-    /// before sound fades changed the format.
+    /// before title styling changed the format.
     const VERSION_6_FILE: &str = include_str!("../tests/fixtures/vertical_interview_format_6.kadr");
 
     #[test]
-    fn version_6_files_are_upgraded_without_sound_fades() {
+    fn version_6_files_are_upgraded_with_plain_titles_and_subtitles() {
+        use crate::clip::{ClipContent, TextStyle};
+        use crate::text_style::LetterCase;
+
         let project = load_project_from_json(VERSION_6_FILE).unwrap();
+        let styles: Vec<&TextStyle> = project
+            .timeline()
+            .all_clips()
+            .filter_map(|(_, clip)| match &clip.content {
+                ClipContent::Text(text) => Some(&text.style),
+                ClipContent::Media(_) | ClipContent::Subtitle(_) => None,
+            })
+            .collect();
+        assert!(!styles.is_empty());
+        for style in styles {
+            let plain = TextStyle {
+                font_family: style.font_family.clone(),
+                font_size_in_pixels: style.font_size_in_pixels,
+                color: style.color,
+                alignment: style.alignment,
+                ..TextStyle::default()
+            };
+            assert_eq!(*style, plain);
+        }
+        let subtitle_styles: Vec<_> = project
+            .timeline()
+            .tracks()
+            .iter()
+            .filter_map(|track| track.subtitle_style.as_ref())
+            .collect();
+        assert_eq!(subtitle_styles.len(), 1);
+        let subtitle_style = subtitle_styles[0];
+        assert!(!subtitle_style.is_italic);
+        assert_eq!(subtitle_style.letter_case, LetterCase::AsTyped);
+        assert_eq!(subtitle_style.letter_spacing_in_pixels, 0.0);
+        assert_eq!((subtitle_style.shadow, subtitle_style.glow), (None, None));
+        let saved_again = save_project_to_json(&project).unwrap();
+        assert!(saved_again.contains("\"letter_case\": \"as_typed\""));
+        assert_eq!(load_project_from_json(&saved_again).unwrap(), project);
+    }
+
+    /// A version 7 file (phase 8l), kept from the editing scenario's snapshot
+    /// before sound fades changed the format.
+    const VERSION_7_FILE: &str = include_str!("../tests/fixtures/vertical_interview_format_7.kadr");
+
+    #[test]
+    fn version_7_files_are_upgraded_without_sound_fades() {
+        let project = load_project_from_json(VERSION_7_FILE).unwrap();
         assert!(
             project
                 .timeline()
@@ -442,7 +556,7 @@ mod tests {
                 .all(|(_, clip)| clip.sound_fades.is_none())
         );
         let saved_again = save_project_to_json(&project).unwrap();
-        assert!(saved_again.contains("\"format_version\": 7"));
+        assert!(saved_again.contains(&format!("\"format_version\": {CURRENT_FORMAT_VERSION}")));
         assert!(saved_again.contains("\"sound_fades\""));
         assert_eq!(load_project_from_json(&saved_again).unwrap(), project);
     }

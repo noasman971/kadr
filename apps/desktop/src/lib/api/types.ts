@@ -104,7 +104,70 @@ export interface TextView {
   fontSize: number;
   color: string;
   alignment: TextAlignment;
+  isBold: boolean;
+  isItalic: boolean;
+  isUnderlined: boolean;
+  /** How the letters are shown; the words stay as typed. */
+  letterCase: LetterCase;
+  /** Extra space between letters, in canvas pixels. */
+  letterSpacing: number;
+  /** Distance between lines, as a multiple of the usual one. */
+  lineSpacing: number;
+  outline: TextOutlineView | null;
+  shadow: TextShadowView | null;
+  glow: TextGlowView | null;
+  background: TextBackgroundView | null;
 }
+
+/** How a text's letters are shown (`title_style_settings.rs`). */
+export type LetterCase = "asTyped" | "uppercase" | "lowercase" | "titleCase";
+
+/** A title's outline. Colours are `#RRGGBBAA`, lengths canvas pixels. */
+export interface TextOutlineView {
+  color: string;
+  width: number;
+}
+
+/** A shadow (titles and subtitle tracks). */
+export interface TextShadowView {
+  color: string;
+  /** Right positive. */
+  offsetX: number;
+  /** Down positive. */
+  offsetY: number;
+  softness: number;
+}
+
+/** A soft light around the letters (titles and subtitle tracks). */
+export interface TextGlowView {
+  color: string;
+  radius: number;
+  /** 0 to 1. */
+  strength: number;
+}
+
+/** A box behind a title's lines. */
+export interface TextBackgroundView {
+  color: string;
+  padding: number;
+  cornerRadius: number;
+}
+
+/**
+ * A change to one effect: `{ enabled: false }` removes it; other settings
+ * change it, turning it on (with defaults suited to the size) when it was off.
+ */
+export type EffectChange<View> = Partial<View> & { enabled?: boolean };
+
+/** The effects of a title's style, by name. */
+export interface TextEffectViews {
+  outline: TextOutlineView;
+  shadow: TextShadowView;
+  glow: TextGlowView;
+  background: TextBackgroundView;
+}
+
+export type TextEffectName = keyof TextEffectViews;
 
 export interface ColorAdjustmentView {
   effectId: number;
@@ -401,6 +464,10 @@ export interface SubtitleStyleView {
   /** Canvas pixels. */
   fontSize: number;
   isBold: boolean;
+  isItalic: boolean;
+  letterCase: LetterCase;
+  /** Extra space between letters, in canvas pixels. */
+  letterSpacing: number;
   /** `#RRGGBBAA`. */
   textColor: string;
   backdrop: SubtitleBackdrop;
@@ -413,12 +480,18 @@ export interface SubtitleStyleView {
   margin: number;
   /** The widest line, as a fraction of the canvas width (0.2 to 1). */
   maximumLineWidth: number;
+  shadow: TextShadowView | null;
+  glow: TextGlowView | null;
 }
 
 /** The settings of a subtitle style a request may change. */
-export type SubtitleStyleChanges = Partial<Omit<SubtitleStyleView, "backdropColor" | "outlineWidth">> & {
+export type SubtitleStyleChanges = Partial<
+  Omit<SubtitleStyleView, "backdropColor" | "outlineWidth" | "shadow" | "glow">
+> & {
   backdropColor?: string;
   outlineWidth?: number;
+  shadow?: EffectChange<TextShadowView>;
+  glow?: EffectChange<TextGlowView>;
 };
 
 /** The words or times of a cue a request may change. */
@@ -532,7 +605,7 @@ export type EditRequest =
   /** Only the strength: a file is chosen with `backend.chooseClipLutFile`, which reads it first. */
   | { type: "setClipLut"; clipId: number; changes: { strength?: number } }
   | { type: "removeClipLut"; clipId: number }
-  | { type: "setClipText"; clipId: number; changes: Partial<TextSettings> }
+  | { type: "setClipText"; clipId: number; changes: TextChanges }
   | { type: "addTitle"; startTicks: number; text: string; style: TitleStyle }
   /** How a title appears (`start`) or disappears (`end`): only what changes; a new one starts as a 0.8 s fade. */
   | { type: "setTextAnimation"; clipId: number; edge: ClipEdgeName; changes: Partial<TextAnimationView> }
@@ -693,6 +766,51 @@ export interface TextSettings {
   alignment: TextAlignment;
 }
 
+/** The settings of a title a request may change (`TextChanges`). */
+export type TextChanges = Partial<TextSettings> & {
+  bold?: boolean;
+  italic?: boolean;
+  underline?: boolean;
+  letterCase?: LetterCase;
+  letterSpacing?: number;
+  lineSpacing?: number;
+  outline?: EffectChange<TextOutlineView>;
+  shadow?: EffectChange<TextShadowView>;
+  glow?: EffectChange<TextGlowView>;
+  background?: EffectChange<TextBackgroundView>;
+};
+
+/** One named title style (`title_style_commands.rs`). */
+export interface TitleStyleEntry {
+  /** A built-in style's id (`bold_outline`), or the name the user gave. */
+  name: string;
+  isBuiltIn: boolean;
+}
+
+/** The named title styles on offer. */
+export interface TitleStylesView {
+  /** The built-in styles, then the saved ones. */
+  styles: TitleStyleEntry[];
+  /** Saved styles written by a newer Kadr, left out. */
+  unreadableCount: number;
+  /** Why the saved styles are left out, when their file cannot be read. */
+  problem: string | null;
+}
+
+/** The answer to saving a title style. */
+export interface SavedTitleStyleResponse {
+  styles: TitleStylesView;
+  /** Whether a saved style of that name was replaced. */
+  replaced: boolean;
+}
+
+/** Which faces a font has: bold and italic are otherwise made by Kadr. */
+export interface FontFacesView {
+  isInstalled: boolean;
+  hasBoldFace: boolean;
+  hasItalicFace: boolean;
+}
+
 export type TitleStyle = "title" | "subtitle" | "bigWord";
 
 /** One tracked blur of a clip, named in a notice. */
@@ -803,6 +921,9 @@ export type ErrorCode =
   | "kadrMcpMissing"
   | "claudeConfigUnreadable"
   | "claudeConfigNotSaved"
+  | "titleStyleRefused"
+  | "titleStyleNotFound"
+  | "titleStylesUnusable"
   | "internal";
 
 /** The size of an exported video (`export_job.rs`). */
