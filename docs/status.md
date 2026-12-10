@@ -1,26 +1,40 @@
 # Status, and how to resume
 
-Last updated: **2026-12-04**, on the desktop PC: all of phase 8 is merged, and the
-review fixes of phases 7 and 8 (#36) are the last open pull request. Before that:
-2026-12-03, with phase 8i (transitions in the app) in #38.
+Last updated: **2026-12-10**, on the desktop PC: phase 9c (the Tauri Android trial)
+is merged (#39), and phase 8, part 2 (CapCut-level features) has started in
+parallel sessions. Before that: 2026-12-04, with the review fixes of phases 7 and 8
+(#36).
 
 This page says where every phase stands and how to pick the work up on another
 computer. Each open pull request starts with a **"Status for resuming"** section,
 which is more detailed and is the reference for its phase.
 
-## Work in progress on 2026-12-04 (read this first)
+## Work in progress on 2026-12-10 (read this first)
 
-Phase 8 (8a to 8i) is merged. One pull request is open:
+Phases 8a–8i, 9a, 9b and 9c are merged. Work runs in parallel sessions, at most
+three at once (memory and disk), each ending in its own pull request into `main`:
 
-| Work | Where | State |
-|---|---|---|
-| Review fixes of phases 7 and 8 | #36, branch `fix/phase-7-8-review` | The 26 findings of the review of phases 7 and 8 are fixed, then what independent reviews of each round and of the merges with 8d, 8h and 8i found. Stabilisation and the automatic subtitles' transcription now follow the blur's rules for background analyses. Frames a blur never analysed are drawn, hidden and reported as lost. A stopped speech model download is kept and continued. Waits for green CI and the owner's OK to merge |
+| Work | State |
+|---|---|
+| Ship `kadr-mcp` in the desktop installer (phase 7's last piece) | In progress |
+| Run `kadr-engine`'s tests on the Android emulator: export and blur through MediaCodec (phase 9) | In progress |
+| 8j, engine features the app and Claude cannot reach yet | In progress |
+| 8k–8q, the rest of phase 8, part 2 | Waiting for a free slot: see "Phase 8, part 2" |
 
-**Next:** once #36 is merged, the owner's end test of phase 7 (then `v0.8.0`), and
-the checks of 8h and 8i before phase 8 is validated (then `v0.9.0`). Meanwhile
-#36 was merged, and **phase 9 (Android) resumed on 2026-12-04** at the owner's
-request: 9a and 9b are merged (#12), 9c (the Tauri trial) is on its own branch for
-its own pull request into `main`; see "Phase 9" below.
+**Waiting for the owner:** the end test of phase 7 (then `v0.8.0`), the checks of
+8h and 8i before phase 8 is validated (then `v0.9.0`), and the phone run of the
+Tauri trial, which decides decision 0044 (see "Phase 9").
+
+**The owner's decisions of 2026-12-10:**
+
+- **CapCut-level features, lots 1 and 2, are approved** (phase 8, part 2, below):
+  features without AI, after an inventory of what Kadr already had.
+- **Lot 3, the features that need AI** (voice isolation and enhancement,
+  background removal, automatic reframe, video quality enhancement, text to
+  speech), waits for the owner's choice, feature by feature. If approved, each runs
+  on the computer with a model downloaded once with consent, like the automatic
+  subtitles; nothing goes to a cloud service. Cloud projects and generative AI are
+  ruled out by the specification's principles (everything local, nothing sent).
 
 **The owner's decisions of 2026-11-27 that are written nowhere else:**
 
@@ -50,10 +64,12 @@ its own pull request into `main`; see "Phase 9" below.
 - **Auto-merge is allowed on the repository** (`gh pr merge --auto --merge`), for
   the pull requests Claude opened with the owner.
 
-**The laptop's disk is nearly full** (about 8 GB free on 2026-11-27). The build
-folders take about 150 GB: `target/` of the main checkout (68 GB) and of each
-worktree under `.claude/worktrees/`. Those of finished sessions (8e, then 8f and 8g
-once merged) can be deleted with the owner's OK; nothing builds until then.
+**Disk space limits parallel work.** The laptop's disk was nearly full on
+2026-11-27 (about 8 GB free, build folders taking about 150 GB). On the desktop PC
+on 2026-12-10, C: had 23 GB free before the owner allowed deleting the main
+checkout's debug build (39 GB). Each session's build folder
+(`C:/Users/noasman/kadr-build/<session>`) grows to 10–30 GB: those of finished
+sessions can be deleted with the owner's OK, never one a running session uses.
 
 ## Resuming on another computer
 
@@ -109,8 +125,8 @@ once merged) can be deleted with the owner's OK; nothing builds until then.
 | 5. MCP server | Done, tagged `v0.6.0` | `main` (#9) | — (owner's Claude Desktop test still to do) |
 | 6. Desktop app | Done, tagged `v0.7.0` | `main` (#6, #10, #14, #15, #16; fix #18 after the tag) | — (owner's edit-and-export test still to do) |
 | 7. Blur and Claude in the app | 7a–7e merged (#17, #19, #20, #21, #24), blur inspector fix merged (#25); review fixes of phases 7 and 8 in #36 | `main`, `fix/phase-7-8-review` (#36) | The owner's end test, once #36 is merged |
-| 8. Features | 8a–8i merged (#11, #23, #27, #30, #28, #31, #29, #34, #38); review fixes of phases 7 and 8 in #36 | `main`, `fix/phase-7-8-review` (#36) | Owner: check 8h and 8i, then validate phase 8 once #36 is merged |
-| 9. Android | **In progress again** (resumed by the owner on 2026-12-04). 9a (refreshed after the phase 8 merge: speech left out of Android, decision 0043) and 9b (passes its device tests on the API 36 emulator) merged (#12); 9c, the Tauri trial, measured on the emulator and reviewed: playback and scrubbing not smooth there, Tauri's cost is the frame's bytes (decision 0044, proposed) | `main` ([#12](https://github.com/noasman971/kadr/pull/12)); `feature/phase-9c-tauri-android-trial`, for its own pull request into `main` | Open 9c's pull request; the owner's phone: `scripts/run-android-trial.ps1 -Serial <phone> -Abi arm64-v8a`, then the owner decides decision 0044; 9b on Android 9 and 10 and on a real phone (docs/android.md, "What is left") |
+| 8. Features | 8a–8i merged (#11, #23, #27, #30, #28, #31, #29, #34, #38); review fixes of phases 7 and 8 merged (#36). Part 2 (8j–8q, CapCut-level features) started on 2026-12-10 | `main`; one branch and pull request per part 2 sub-phase | Owner: check 8h and 8i. Part 2: see "Phase 8, part 2". The owner decides whether `v0.9.0` waits for part 2 |
+| 9. Android | **In progress again** (resumed by the owner on 2026-12-04). 9a (refreshed after the phase 8 merge: speech left out of Android, decision 0043) and 9b (passes its device tests on the API 36 emulator) merged (#12); 9c, the Tauri trial, measured on the emulator and reviewed: playback and scrubbing not smooth there, Tauri's cost is the frame's bytes (decision 0044, proposed) | `main` ([#12](https://github.com/noasman971/kadr/pull/12), [#39](https://github.com/noasman971/kadr/pull/39)); the engine's device tests in their own session | The owner's phone: `scripts/run-android-trial.ps1 -Serial <phone> -Abi arm64-v8a`, then the owner decides decision 0044; 9b on Android 9 and 10 and on a real phone (docs/android.md, "What is left") |
 | 10. iOS | Needs a Mac | — | — |
 
 Versions are tagged in phase order, each after the owner validates the phase:
@@ -334,6 +350,38 @@ in `v0.7.0`), quick inspector changes undoing each other (#18, after it).
   'Status for resuming' section of the open phase 8 pull request, then continue with
   its next step."*
 
+## Phase 8, part 2: CapCut-level features (lots 1 and 2)
+
+The owner asked on 2026-12-10 for the choice of features CapCut offers. An
+inventory of the code (audio, text, video editing, advanced video and export, each
+checked twice) found about a third present, a third partly there and a third
+missing, and several features that the engine has but neither the app nor Claude can
+reach. The owner approved lots 1 and 2, the features without AI, split into
+sub-phases of one session and one pull request each, started at most three sessions
+at once:
+
+| Sub-phase | Content | Decision records | State |
+|---|---|---|---|
+| 8j, lot 1 | What the engine has but the app or Claude cannot reach: title animations (fade, slide, pop, type-on, word by word) in the app and for Claude; the project's frame rate, background colour and more canvas shapes (4:5, 4:3, 21:9, custom) in the app; 480p, 720p and 1440p exports in the app; muting and hiding a track for Claude | 0080–0084 | In progress |
+| 8k, sound basics | Mute every track at once; one-click sound fades in and out; detach a video's sound to its own linked audio clip; loudness normalisation; export the sound alone | 0085–0089 | Waiting |
+| 8l, title styling | On titles: outline, shadow, glow, background box (padding, rounded corners), bold, italic, underline, case, letter and line spacing; saved style presets | 0090–0094 | Waiting |
+| 8m, clip operations | Duplicate a clip with its settings, replace a clip's media, freeze frame, mirror (flip), close the gap on delete in the app | 0095–0099 | Waiting |
+| 8n, export formats | HEVC, GIF, the sound alone, a still picture, a quality or bitrate choice, on FFmpeg and MediaCodec | 0100–0104 | Waiting |
+| 8o, picture | Blend modes, blurred background behind a smaller video, chroma key (green screen), more colour settings (tint, hue, highlights and shadows, sharpen, vignette), on GPU and CPU alike | 0105–0109 | Waiting |
+| 8p, audio effects and rhythm | Equaliser, echo, reverb, pitch shift and speed without keeping pitch, computed in Rust so the preview, the export and Android sound the same; beat detection (classic onset detection) with markers on the timeline | 0110–0114 | Waiting |
+| 8q, time | Reverse a clip, speed curves (ramps), with the sound, blur samples, stabilisation and transitions following | 0115–0119 | Waiting |
+
+Rules for these sessions:
+
+- Each starts from `main` in its own worktree and build folder, merges `main` again
+  before its pull request (the CHANGELOG, this page, `docs/mcp-server.md`, the
+  clip inspector and the tool catalog are shared), and is merged by Claude once CI
+  is green.
+- A file format change takes the version after `main`'s when it merges; the
+  second to merge renumbers (CLAUDE.md, "File format changes").
+- Every feature reaches the app and Claude, with docs (`docs/ux.md`,
+  `docs/mcp-server.md`) and a check in the running app.
+
 ## Phase 9: Android (in progress)
 
 - Paused at the owner's request on 2026-11-26, **resumed at the owner's request on
@@ -351,9 +399,7 @@ in `v0.7.0`), quick inspector changes undoing each other (#18, after it).
     without the AAC priming, since their MP4 writer would stop the app on a
     negative time: decision 0042), a real phone (hardware codecs), and the GPU
     renderer on OpenGL ES 3.0 (docs/android.md, "What is left").
-  - 9c, the half-day trial, is on its own branch
-    `feature/phase-9c-tauri-android-trial` (started from #12's branch, `main`
-    merged in since), for its own pull request into `main`: a minimal
+  - 9c, the half-day trial, is merged into `main` (#39): a minimal
     Tauri 2 Android app (`apps/mobile`, crate `kadr-mobile`) showing the engine's
     preview frames, with play/pause, scrubbing, a pinch-zoom timeline strip and a
     measurement harness with pass criteria set after a first exploratory round
@@ -390,7 +436,9 @@ in `v0.7.0`), quick inspector changes undoing each other (#18, after it).
   Studio on the desktop PC), `cargo-ndk` and the `aarch64-linux-android` target,
   plus an emulator image for the device tests. docs/android.md, "Setting up the
   toolchain", gives the versions and how they were installed.
-- **Resume with:** *"Resume phase 9 of Kadr: read CLAUDE.md, docs/status.md and
-  docs/android.md, check out `feature/phase-9c-tauri-android-trial` (or its pull
-  request's 'Status for resuming' section, once opened), then continue with its next
-  step."*
+- Meanwhile, a session makes `kadr-engine`'s own tests (export, blur analysis,
+  preview) run on the emulator through MediaCodec: the engine side that every
+  mobile interface needs.
+- **Resume with:** *"Resume phase 9 of Kadr: read CLAUDE.md, docs/status.md,
+  docs/android.md and decision 0044, then continue with the next step: the owner's
+  phone run of the Tauri trial."*

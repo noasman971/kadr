@@ -25,13 +25,14 @@ It is the source of truth for scope, phases and rules.
 - **Phases 4 (face blur by tracking), 5 (MCP server) and 6 (desktop app): done**,
   tagged `v0.5.0`, `v0.6.0` and `v0.7.0` at the owner's request on 2026-11-27.
 - **Phases 7 (blur and Claude in the app) and 8 (features) are in progress**, each in
-  small PRs whose description starts with "Status for resuming". **Phase 9 (Android)
-  resumed at the owner's request on 2026-12-04**: 9a (the engine without FFmpeg,
-  and since the phase 8 merge without speech recognition, decision 0043) and 9b
-  (the MediaCodec backend) are merged into `main` (#12); 9c (the Tauri Android
-  trial, `apps/mobile`, decision 0044 proposed) is on its own branch
-  `feature/phase-9c-tauri-android-trial`, for its own pull request into `main`.
-  Phase 10 (iOS) needs a Mac.
+  small PRs whose description starts with "Status for resuming". **Phase 8, part 2
+  (8j–8q, CapCut-level features, the owner's request of 2026-12-10)** runs in
+  parallel sessions, one pull request each: see docs/status.md, "Phase 8, part 2".
+  **Phase 9 (Android) resumed at the owner's request on 2026-12-04**: 9a (the engine
+  without FFmpeg, and since the phase 8 merge without speech recognition, decision
+  0043), 9b (the MediaCodec backend, #12) and 9c (the Tauri Android trial,
+  `apps/mobile`, #39) are merged into `main`; decision 0044 waits for the owner's
+  phone measurement. Phase 10 (iOS) needs a Mac.
 - **[docs/status.md](docs/status.md) says where each phase stands, how to resume on
   another computer, and the prompt to start each session with: read it first.**
   Versions are tagged in phase order (`v0.8.0` = phase 7, `v0.9.0` = phase 8, …),
@@ -62,7 +63,9 @@ It is the source of truth for scope, phases and rules.
 - Architecture decisions are recorded in [docs/decisions/](docs/decisions/). While
   phases run in parallel, record numbers are reserved to avoid clashes: phase 4 uses
   0007–0009, phase 5 0010–0019, phase 6 0020–0029, phase 7 0030–0039, phase 9
-  0040–0049, phase 8 0050–0059, phase 10 0060–0069, fixes outside a phase 0070–0079.
+  0040–0049, phase 8 0050–0059, phase 10 0060–0069, fixes outside a phase 0070–0079,
+  phase 8 part 2 0080–0119 in blocks of five (8j 0080, 8k 0085, 8l 0090, 8m 0095,
+  8n 0100, 8o 0105, 8p 0110, 8q 0115).
 
 ## Commands
 
@@ -422,6 +425,10 @@ Details: [docs/architecture.md](docs/architecture.md).
   `vertical_interview_format_1.kadr`) with a test that it still opens. A new enum
   variant (effect kind…) needs a version bump too, even with a no-op migration: an
   older Kadr must say "newer version" rather than "damaged file".
+  Sessions running in parallel (phase 8, part 2) may each change the format: each
+  takes the version after `main`'s when it merges, and the one merging second
+  merges `main` and renumbers its version, migration, fixture and snapshot. Two
+  pull requests never ship the same version number.
 - Desktop edit requests must never carry settings the user did not change: the view
   the front end draws can be behind the back end (an earlier change not answered
   yet, or Claude's change). Crop, colour, text and blur requests take `changes`
