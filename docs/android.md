@@ -698,6 +698,10 @@ and the measurements to make on a phone (model size, threads, memory).
   the MediaCodec backend previews from the originals and `proxies.rs` is a
   desktop test. A phone previewing 4K may need them: MediaCodec can write the
   small all-keyframe video they are.
+- **Videos without sound** (the tracking debug video): the MediaCodec sink writes
+  an empty AAC track, where the FFmpeg sink writes none. FFmpeg reads the file
+  without an error, but the sink could leave the track out: its AAC encoder
+  describes its output when it ends, so the track is added with no samples.
 - **The GPU renderer on OpenGL ES 3.0** (phones without a usable Vulkan driver): it
   refuses such adapters, so they get the CPU renderer. Asking them for WebGL 2's
   limits (no compute shaders) opened the emulator's OpenGL ES, but every GPU
