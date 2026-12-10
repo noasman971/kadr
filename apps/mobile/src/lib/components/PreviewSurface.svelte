@@ -18,9 +18,7 @@
 
   onMount(() => {
     if (canvas) {
-      // Nothing reads the canvas back: the web view need not copy its drawing
-      // buffer after every frame (docs/android.md, "Measurements").
-      const renderer = createFrameRenderer(canvas, { preserveDrawingBuffer: false });
+      const renderer = createFrameRenderer(canvas);
       // The renderer's own context (a canvas has one): null if it fell back
       // to drawing with JavaScript.
       session.attachRenderer(renderer, canvas.getContext("webgl2"));

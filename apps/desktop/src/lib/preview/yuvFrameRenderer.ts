@@ -49,24 +49,9 @@ export interface FrameRenderer {
   dispose(): void;
 }
 
-/** How a renderer draws. */
-export interface FrameRendererOptions {
-  /**
-   * Whether the canvas keeps its pixels once they are on the screen (WebGL's
-   * `preserveDrawingBuffer`, the default). Without it the browser may hand the
-   * drawing buffer to the screen instead of copying it after every frame; the
-   * canvas then cannot be read back after the frame is shown.
-   */
-  preserveDrawingBuffer?: boolean;
-}
-
 /** A renderer for `canvas`: WebGL 2 when possible, JavaScript otherwise. */
-export function createFrameRenderer(canvas: HTMLCanvasElement, options: FrameRendererOptions = {}): FrameRenderer {
-  const gl = canvas.getContext("webgl2", {
-    alpha: false,
-    antialias: false,
-    preserveDrawingBuffer: options.preserveDrawingBuffer ?? true,
-  });
+export function createFrameRenderer(canvas: HTMLCanvasElement): FrameRenderer {
+  const gl = canvas.getContext("webgl2", { alpha: false, antialias: false, preserveDrawingBuffer: true });
   if (gl) {
     try {
       return new WebGlFrameRenderer(canvas, gl);
@@ -92,8 +77,6 @@ function compileShader(gl: WebGL2RenderingContext, type: number, source: string)
 
 class WebGlFrameRenderer implements FrameRenderer {
   private readonly textures: WebGLTexture[];
-  /** The size each texture was allocated at (none before the first frame). */
-  private readonly textureSizes: Array<{ width: number; height: number } | undefined> = [];
 
   constructor(
     private readonly canvas: HTMLCanvasElement,
@@ -146,15 +129,7 @@ class WebGlFrameRenderer implements FrameRenderer {
     planes.forEach(([plane, width, height], unit) => {
       gl.activeTexture(gl.TEXTURE0 + unit);
       gl.bindTexture(gl.TEXTURE_2D, this.textures[unit] ?? null);
-      const allocated = this.textureSizes[unit];
-      if (allocated?.width === width && allocated.height === height) {
-        // Same size as the last frame: only the pixels change, the texture is
-        // not allocated again.
-        gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, width, height, gl.RED, gl.UNSIGNED_BYTE, plane);
-      } else {
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, width, height, 0, gl.RED, gl.UNSIGNED_BYTE, plane);
-        this.textureSizes[unit] = { width, height };
-      }
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, width, height, 0, gl.RED, gl.UNSIGNED_BYTE, plane);
     });
     gl.viewport(0, 0, frame.width, frame.height);
     gl.drawArrays(gl.TRIANGLES, 0, 6);
