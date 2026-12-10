@@ -147,6 +147,10 @@ Playback plays sound in sync and drops frames rather than slowing down when the
 computer cannot keep up. The preview shows exactly what the export will produce:
 both use the same renderer.
 
+The preview's own **volume** (🔊 and a slider beside the quality menu) sets how loud
+playback sounds on this computer only: it is remembered in the app's preferences,
+never in the project, and the export is unchanged (phase 8k).
+
 ### 5. Cut and arrange
 
 - **Select**: click a clip (it gets a bright outline and edge handles); click an
@@ -164,13 +168,16 @@ both use the same renderer.
   within 8 screen pixels. On by default.
 - **Zoom**: slider, + / −, Ctrl + mouse wheel (centred on the mouse), *Fit* (Shift+Z).
 - **Tracks**: hide a video track (👁), mute any track with sound (🔊). An empty
-  track can be removed from its header's menu.
+  track can be removed from its header's menu. *Mute all sound* (🔊 in the
+  timeline's toolbar, and in the project inspector) mutes every track with sound
+  at once, in one undo step; pressed again, it turns them all back on.
 - **Undo / redo**: Ctrl+Z / Ctrl+Y (also Ctrl+Shift+Z), or the top-bar arrows whose
   tooltips name the step.
 
 Clips show what they contain, never by colour alone: an icon and the file name on
 every clip; thumbnails along video clips; a waveform along anything with sound; the
-speed (*1.5×*) and a changed volume (*60 %*) as badges.
+speed (*1.5×*) and a changed volume (*60 %*) as badges; sound fades as ramps over
+the waveform (the shaded part is the fade).
 
 ### 6. Adjust a clip (inspector)
 
@@ -180,7 +187,7 @@ value typed) is one undo step.
 | Section | Settings | Shown for |
 |---|---|---|
 | **Picture** | Position X/Y (pixels), scale (%), rotation (°), opacity (%). *Advanced: crop* (left, top, right, bottom) | Videos, pictures, titles |
-| **Sound** | Volume (0–400 %) | Clips with sound |
+| **Sound** | Volume (0–400 %), *Fade in* and *Fade out* (0–60 s), *Loudness* (*Measure*, a target in LUFS, *Normalise to the target*), *Extract audio* (videos), *Remove silences…* (see [Sound](#sound-phase-8k)) | Clips with sound |
 | **Speed** | 0.5×, 1×, 1.5×, 2×, or a custom value. Voices keep their pitch; the clip's length changes, later clips do not move (a longer clip that would overlap is refused with a message) | Videos and sounds |
 | **Colour** | Exposure, contrast, saturation, temperature; off until first touched. Then a **LUT**: *Choose a .cube file…* (DaVinci Resolve, Premiere…), its strength (0–100 %, field and slider), *Choose another LUT*, *Remove the LUT*. The LUT applies after the four settings. *Reset* removes both | Videos and pictures |
 | **Text** | Words, font, size, colour, alignment, duration | Titles |
@@ -207,6 +214,8 @@ With nothing selected, the inspector shows the **project** (phase 8j):
   video that is none of these shows as *"… fps (current)"* until another is chosen.
 - **Background**: the colour shown where no clip covers the picture.
 - The project's length, media and clip counts.
+- **Sound** (phase 8k): *Mute all sound* / *Turn all sound back on*, and
+  *Normalise every clip* to the loudness target (see [Sound](#sound-phase-8k)).
 
 Each change is one undo step. Choosing a shape, a size or a frame rate ends the
 *automatic* format (the project no longer takes the first video's format). Titles
@@ -508,6 +517,35 @@ The model and the drawing are in [subtitles.md](subtitles.md).
 
 Removing silences also removes the same moments from the subtitles, so they stay on
 the voice. A subtitle track can be hidden (eye), not muted.
+
+## Sound (phase 8k)
+
+The model is in decision records 0085 (fades), 0086 (loudness) and 0087
+(extracted sound, mute all).
+
+- **Fades.** *Fade in* and *Fade out* in the inspector's *Sound* section: the sound
+  rises from silence over the clip's first seconds and falls to silence over its
+  last ones, on top of its volume (keyframes included). They stay at the clip's
+  edges when it is trimmed; a split gives the fade-in to the first part and the
+  fade-out to the second. Fades longer than the clip together play shortened, and
+  the section says so. Each change is one undo step; 0 removes a fade.
+- **Extract audio** (videos): the video's sound becomes a clip of its own on an
+  audio track (the lowest one free at that time, or a new *Audio* track), in sync,
+  with the video's volume and fades; the video becomes silent (volume 0). The new
+  sound clip is selected: move it, cut it, fade it or mute its track apart from the
+  picture. One undo step puts the sound back in the video. A silent video (its sound
+  extracted already) cannot be extracted again until its volume is raised.
+- **Loudness.** *Measure* shows how loud the clip sounds, in LUFS (EBU R128, what
+  YouTube, Spotify and TikTok measure), with its volume and fades. *Normalise to the
+  target* measures, then sets the volume so the clip sounds as loud as the target
+  (−14 LUFS by default; −16 for podcasts, −23 for broadcast). In the project
+  inspector, *Normalise every clip* does it for each clip with sound, each on its own
+  (lower the music afterwards if it should sit under a voice). Measuring runs in the
+  background with progress and *Stop*; editing goes on. A clip changed meanwhile
+  makes the normalisation change nothing, with a message to measure again. One undo
+  step; the notice offers *Undo* and says when a clip stays too quiet even at 400 %.
+- **Mute all sound**: see [Cut and arrange](#5-cut-and-arrange). The preview's own
+  volume and mute: see [Watch and move around](#4-watch-and-move-around).
 
 ## Claude in the app (phase 7)
 

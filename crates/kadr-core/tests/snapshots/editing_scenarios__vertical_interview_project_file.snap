@@ -3,7 +3,7 @@ source: crates/kadr-core/tests/editing_scenarios.rs
 expression: json_text
 ---
 {
-  "format_version": 7,
+  "format_version": 8,
   "project": {
     "settings": {
       "canvas_size": {
@@ -202,7 +202,11 @@ expression: json_text
                 },
                 "duration": 352800000
               },
-              "exit_transition": null
+              "exit_transition": null,
+              "sound_fades": {
+                "fade_in": 0,
+                "fade_out": 0
+              }
             },
             {
               "id": 8,
@@ -284,6 +288,10 @@ expression: json_text
                   "direction": "out"
                 },
                 "duration": 705600000
+              },
+              "sound_fades": {
+                "fade_in": 0,
+                "fade_out": 0
               }
             }
           ]
@@ -414,7 +422,11 @@ expression: json_text
               },
               "effects": [],
               "entry_transition": null,
-              "exit_transition": null
+              "exit_transition": null,
+              "sound_fades": {
+                "fade_in": 0,
+                "fade_out": 0
+              }
             }
           ]
         },
@@ -473,7 +485,11 @@ expression: json_text
               },
               "effects": [],
               "entry_transition": null,
-              "exit_transition": null
+              "exit_transition": null,
+              "sound_fades": {
+                "fade_in": 705600000,
+                "fade_out": 1411200000
+              }
             }
           ]
         },
@@ -549,7 +565,11 @@ expression: json_text
               },
               "effects": [],
               "entry_transition": null,
-              "exit_transition": null
+              "exit_transition": null,
+              "sound_fades": {
+                "fade_in": 0,
+                "fade_out": 0
+              }
             },
             {
               "id": 16,
@@ -593,7 +613,11 @@ expression: json_text
               },
               "effects": [],
               "entry_transition": null,
-              "exit_transition": null
+              "exit_transition": null,
+              "sound_fades": {
+                "fade_in": 0,
+                "fade_out": 0
+              }
             }
           ]
         }

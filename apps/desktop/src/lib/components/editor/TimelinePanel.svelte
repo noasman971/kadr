@@ -13,6 +13,7 @@
   import type { ClipKind, ClipView, MediaView, ProjectView, TrackView } from "../../api/types";
   import { quoted, t, trackDisplayName } from "../../i18n/i18n.svelte";
   import { editor } from "../../state/editor.svelte";
+  import { muteAllStateOf } from "../../sound/muteAll";
   import { mediaDrag } from "../../state/mediaDrag.svelte";
   import { playback } from "../../state/playback.svelte";
   import { preferences } from "../../state/preferences.svelte";
@@ -443,6 +444,8 @@
     }
   }
 
+  const muteAll = $derived(muteAllStateOf(view.tracks));
+
   function toggleMuted(track: TrackView): void {
     void editor.edit({ type: "setTrackMuted", trackId: track.id, isMuted: !track.isMuted });
   }
@@ -481,6 +484,14 @@
     </IconButton>
     <IconButton label={t("subtitles.addCue")} onclick={() => void editor.addSubtitleCue(null)}>
       <Icon name="captions" />
+    </IconButton>
+    <IconButton
+      label={muteAll.isAllMuted ? t("sound.unmuteAll") : t("sound.muteAll")}
+      pressed={muteAll.isAllMuted}
+      disabled={!muteAll.hasSound}
+      onclick={() => void editor.edit({ type: "setAllTracksMuted", isMuted: !muteAll.isAllMuted })}
+    >
+      <Icon name={muteAll.isAllMuted ? "volumeOff" : "volume"} />
     </IconButton>
     <span class="spacer"></span>
     <IconButton

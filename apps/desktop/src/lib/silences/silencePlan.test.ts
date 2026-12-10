@@ -30,6 +30,7 @@ function audioClip(startSeconds: number): ClipView {
     hasPicture: false,
     hasSound: true,
     volume: property,
+    soundFades: { fadeInTicks: 0, fadeOutTicks: 0 },
     opacity: property,
     positionX: { value: 0, keyframes: [] },
     positionY: { value: 0, keyframes: [] },

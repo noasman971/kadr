@@ -16,6 +16,7 @@ use crate::color::Color;
 use crate::effect::Effect;
 use crate::error::EditError;
 use crate::ids::{ClipId, EffectId, IdAllocator, MediaAssetId};
+use crate::sound_fades::SoundFades;
 use crate::subtitle::{SubtitleCue, split_cue_text_at_fraction};
 use crate::text_animation::{TextAnimation, TextAnimationStyle};
 use crate::text_style::{LetterCase, TextBackground, TextGlow, TextOutline, TextShadow};
@@ -429,11 +430,14 @@ pub struct Clip {
     pub entry_transition: Option<Transition>,
     /// How the picture leaves, over the clip's last moments (videos and images).
     pub exit_transition: Option<Transition>,
+    /// How the sound rises at the clip's start and falls at its end (clips with
+    /// sound). Multiplies [`Clip::volume_multiplier`].
+    pub sound_fades: SoundFades,
 }
 
 impl Clip {
     /// A clip with default properties: full volume, opaque, centred, no effect,
-    /// no transition.
+    /// no transition, no sound fade.
     pub fn new(id: ClipId, content: ClipContent, timeline_start: Timestamp) -> Self {
         Self {
             id,
@@ -445,6 +449,7 @@ impl Clip {
             effects: Vec::new(),
             entry_transition: None,
             exit_transition: None,
+            sound_fades: SoundFades::NONE,
         }
     }
 
@@ -627,15 +632,17 @@ impl Clip {
 
         let (first_content, second_content) = self.split_content_at(offset_from_start);
 
-        // The entry stays at the start of the first part, the exit at the end of
-        // the second part.
+        // The entry and the fade-in stay at the start of the first part, the
+        // exit and the fade-out at the end of the second part.
         let mut first_part = self.clone();
         first_part.content = first_content;
         first_part.exit_transition = None;
+        first_part.sound_fades.fade_out = TimeSpan::ZERO;
 
         let mut second_part = self.clone();
         second_part.content = second_content;
         second_part.entry_transition = None;
+        second_part.sound_fades.fade_in = TimeSpan::ZERO;
         second_part.id = ClipId::from_raw(id_allocator.allocate_raw_id());
         second_part.timeline_start = split_time;
         for effect in &mut second_part.effects {
@@ -819,8 +826,8 @@ impl Clip {
     /// out, placed end to end from the clip's start.
     ///
     /// The parts may come in any order and overlap. The first part kept keeps
-    /// the clip's identifier and its entry transition, the last one its exit
-    /// transition; the others get new identifiers (and new effect identifiers)
+    /// the clip's identifier, its entry transition and its fade-in, the last one
+    /// its exit transition and its fade-out; the others get new identifiers (and new effect identifiers)
     /// from `id_allocator`. Keyframes stay on the moments of the content they
     /// were on.
     ///
