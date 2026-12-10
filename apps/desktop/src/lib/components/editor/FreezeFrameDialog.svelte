@@ -1,8 +1,8 @@
 <!--
   Freeze frame (docs/ux.md, "Cut and arrange"): holds the picture a video clip
-  shows at the playhead for the length chosen here. The rest of the clip and
-  the clips after it on its track move later (decision record 0097), as one
-  undo step.
+  shows at the playhead for the length chosen here. The rest of the clip, the
+  clips after it on its track and the subtitles move later (decision record
+  0097), as one undo step.
 -->
 <script lang="ts">
   import { untrack } from "svelte";

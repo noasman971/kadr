@@ -222,10 +222,12 @@
   }
 
   function pressClip(event: PointerEvent, clip: ClipView): void {
+    // Not to the lane, which would clear the selection: a right click opens
+    // the clip menu on the selection as it is.
+    event.stopPropagation();
     if (event.button !== 0) {
       return;
     }
-    event.stopPropagation();
     if (event.shiftKey) {
       editor.selectedClipIds = selected.has(clip.id)
         ? editor.selectedClipIds.filter((clipId) => clipId !== clip.id)

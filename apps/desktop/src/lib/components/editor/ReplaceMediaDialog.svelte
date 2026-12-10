@@ -25,12 +25,14 @@
 
   const MEDIA_ICONS: Record<MediaView["kind"], IconName> = { video: "film", audio: "music", image: "image" };
 
-  // The clip and its project are the ones the dialog opened on (see ClipInspector).
-  const clipId = untrack(() => clip.id);
-  const clipName = untrack(() => clip.name);
+  // The clip and its project are the ones the dialog opened on (see
+  // ClipInspector); closing clears the parent's state its prop reads.
+  const opened = untrack(() => clip);
+  const clipId = opened.id;
+  const clipName = opened.name;
   const openingIdentity = untrack(() => editor.view?.openingIdentity ?? null);
 
-  const choices = $derived(editor.view ? replacementMediaFor(clip, editor.view.media) : []);
+  const choices = $derived(editor.view ? replacementMediaFor(opened, editor.view.media) : []);
 
   $effect(() => editor.onProjectLeft(onClose));
 

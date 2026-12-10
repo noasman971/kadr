@@ -39,8 +39,11 @@
   /** How far the menu keeps from the window's edges. */
   const EDGE_MARGIN_IN_PIXELS = 8;
 
-  // The menu acts on the clip and the project it was opened on.
-  const clipId = untrack(() => clip.id);
+  // The menu acts on the clip and the project it was opened on. It never reads
+  // its `clip` prop again: closing it clears the parent's state, which the prop
+  // reads (an action run as it closes would get `null`).
+  const opened = untrack(() => clip);
+  const clipId = opened.id;
   const openingIdentity = untrack(() => editor.view?.openingIdentity ?? null);
   const selection = untrack(() => (editor.selectedClipIds.includes(clipId) ? [...editor.selectedClipIds] : [clipId]));
 
@@ -48,9 +51,9 @@
   let position = $state(untrack(() => ({ left: x, top: y })));
 
   const isPlayheadOnClip = $derived(
-    clip.startTicks <= editor.playheadTicks && editor.playheadTicks <= clip.startTicks + clip.durationTicks,
+    opened.startTicks <= editor.playheadTicks && editor.playheadTicks <= opened.startTicks + opened.durationTicks,
   );
-  const showsPicture = $derived(clip.kind !== "audio" && clip.kind !== "subtitle");
+  const showsPicture = opened.kind !== "audio" && opened.kind !== "subtitle";
 
   /** Mirrors the clip on one side, from the value the project has now. */
   function toggleFlip(side: "horizontally" | "vertically"): void {
@@ -69,16 +72,16 @@
     const making: MenuAction[] = [
       { label: t("clipMenu.duplicate"), icon: "copy", shortcut: "Ctrl+D", run: () => void editor.duplicateClips(selection) },
     ];
-    if (clip.kind === "video") {
+    if (opened.kind === "video") {
       making.push({
         label: t("clipMenu.freezeFrame"),
         icon: "snowflake",
         disabledReason: isPlayheadOnClip ? undefined : t("clipMenu.freezeFrameNeedsPlayhead"),
-        run: () => onFreezeFrame(clip),
+        run: () => onFreezeFrame(opened),
       });
     }
-    if (canReplaceMediaOf(clip)) {
-      making.push({ label: t("clipMenu.replaceMedia"), icon: "arrowLeftRight", run: () => onReplaceMedia(clip) });
+    if (canReplaceMediaOf(opened)) {
+      making.push({ label: t("clipMenu.replaceMedia"), icon: "arrowLeftRight", run: () => onReplaceMedia(opened) });
     }
     const mirroring: MenuAction[] = showsPicture
       ? [
@@ -102,8 +105,8 @@
     if (action.disabledReason) {
       return;
     }
-    onClose();
     action.run();
+    onClose();
   }
 
   function menuItems(): HTMLButtonElement[] {
@@ -160,7 +163,7 @@
   bind:this={menu}
   class="menu"
   role="menu"
-  aria-label={t("clipMenu.label", { name: clip.name })}
+  aria-label={t("clipMenu.label", { name: opened.name })}
   style:left="{position.left}px"
   style:top="{position.top}px"
   onkeydown={handleKeydown}

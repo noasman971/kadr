@@ -471,7 +471,7 @@ export const frenchMessages: Messages = {
   "clipMenu.deleteAndCloseGap": "Supprimer et refermer le vide",
   "clipMenu.nothingToDuplicate": "Sélectionnez les clips à dupliquer",
   "freezeFrame.title": "Arrêt sur image",
-  "freezeFrame.explanation": "Fige l'image à {time} de {name}. La suite du clip et les clips suivants de sa piste sont décalés ; les sous-titres ne bougent pas.",
+  "freezeFrame.explanation": "Fige l'image à {time} de {name}. La suite du clip et les clips suivants de sa piste sont décalés, ainsi que les sous-titres.",
   "freezeFrame.duration": "Durée",
   "freezeFrame.confirm": "Figer",
   "replaceMedia.title": "Remplacer le média de {name}",

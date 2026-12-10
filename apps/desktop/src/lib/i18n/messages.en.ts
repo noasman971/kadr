@@ -471,7 +471,7 @@ export const englishMessages = {
   "clipMenu.deleteAndCloseGap": "Delete and close the gap",
   "clipMenu.nothingToDuplicate": "Select the clips to duplicate",
   "freezeFrame.title": "Freeze frame",
-  "freezeFrame.explanation": "Holds the picture at {time} of {name}. The rest of the clip and the clips after it on its track move later; subtitles stay where they are.",
+  "freezeFrame.explanation": "Holds the picture at {time} of {name}. The rest of the clip and the clips after it on its track move later, and so do the subtitles.",
   "freezeFrame.duration": "Length",
   "freezeFrame.confirm": "Freeze",
   "replaceMedia.title": "Replace the media of {name}",
