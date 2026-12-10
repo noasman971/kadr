@@ -16,6 +16,21 @@ import {
 const BOUNDS: [number, number, number, number] = [0, 0, 1920, 1080];
 
 describe("source mapping", () => {
+  it("keeps a box on the same part of a mirrored picture, drawn and drawn back", () => {
+    // A 1920 × 1080 source on a 1920 × 1080 canvas, mirrored left to right
+    // (decision record 0098): source x goes to 1920 − x.
+    const mirrored: AffineMatrix = [-1, 0, 0, 1, 1920, 0];
+    const face = { left: 100, top: 200, width: 300, height: 400 };
+    const shown = regionCorners(face, mirrored);
+    expect(Math.min(...shown.map((corner) => corner.x))).toBe(1520);
+    expect(Math.max(...shown.map((corner) => corner.x))).toBe(1820);
+    // A box drawn on the preview from (1520, 200) to (1820, 600) is the same
+    // source box.
+    const inverse = invertMatrix(mirrored)!;
+    const drawn = regionBetween(applyMatrix(inverse, { x: 1820, y: 200 }), applyMatrix(inverse, { x: 1520, y: 600 }), BOUNDS);
+    expect(drawn).toEqual(face);
+  });
+
   it("goes from source to display and back", () => {
     // A 1920 × 1080 source fitted in a 1080 × 1920 canvas, rotated 30°, moved.
     const scale = 1080 / 1920;

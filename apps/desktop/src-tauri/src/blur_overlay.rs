@@ -6,7 +6,7 @@
 //! stored in; the front end draws them through `source_to_canvas`, and turns a
 //! box the user draws back into source pixels with its inverse.
 
-use kadr_core::clip::{Clip, ClipContent};
+use kadr_core::clip::Clip;
 use kadr_core::effect::{EffectKind, PixelRegion, TrackingConfidence};
 use kadr_core::ids::{ClipId, EffectId};
 use kadr_core::project::Project;
@@ -170,13 +170,11 @@ pub fn clip_overlay_at(
     }))
 }
 
-/// The frame rate of the video `clip` shows, when its file gave one.
+/// The frame rate of the video `clip` shows (or a freeze frame holds), when
+/// its file gave one.
 fn video_frame_rate_of(project: &Project, clip: &Clip) -> Option<FrameRate> {
-    let ClipContent::Media(segment) = &clip.content else {
-        return None;
-    };
     project
-        .media_asset(segment.media_asset_id)?
+        .media_asset(clip.media_asset_id()?)?
         .description
         .frame_rate
 }

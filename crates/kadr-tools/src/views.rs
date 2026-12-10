@@ -215,6 +215,9 @@ pub(crate) struct ClipSummaryView {
     pub(crate) source_end_in_seconds: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) speed: Option<f64>,
+    /// The moment of its video a freeze frame holds, in the file's time.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) holds_source_time_in_seconds: Option<f64>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) effects: Vec<&'static str>,
     /// The transition over the clip's first moments (at a cut: from the clip before).
@@ -312,6 +315,7 @@ impl ClipSummaryView {
             source_start_in_seconds: None,
             source_end_in_seconds: None,
             speed: None,
+            holds_source_time_in_seconds: None,
             effects: clip
                 .effects
                 .iter()
@@ -333,6 +337,14 @@ impl ClipSummaryView {
                 summary.source_end_in_seconds = Some(seconds_of(segment.source_end));
                 summary.speed = Some(segment.speed.as_multiplier());
             }
+            ClipContent::FrozenFrame(frozen_frame) => {
+                summary.shows = project
+                    .media_asset(frozen_frame.media_asset_id)
+                    .map(|asset| asset.description.display_name.clone())
+                    .unwrap_or_default();
+                summary.media_id = Some(frozen_frame.media_asset_id.raw());
+                summary.holds_source_time_in_seconds = Some(seconds_of(frozen_frame.source_time));
+            }
             ClipContent::Text(text_content) => {
                 summary.shows = text_content.text.clone();
                 summary.entry_animation = text_content.entry_animation.map(TextAnimationView::of);
@@ -344,12 +356,13 @@ impl ClipSummaryView {
     }
 }
 
-/// "video", "audio", "image", "text" or "subtitle". A video on an audio track
-/// (its sound, extracted) is "audio": only its sound plays.
+/// "video", "audio", "image", "freeze_frame", "text" or "subtitle". A video on
+/// an audio track (its sound, extracted) is "audio": only its sound plays.
 pub(crate) fn clip_kind_name(project: &Project, clip: &Clip) -> &'static str {
     match &clip.content {
         ClipContent::Text(_) => "text",
         ClipContent::Subtitle(_) => "subtitle",
+        ClipContent::FrozenFrame(_) => "freeze_frame",
         ClipContent::Media(_) if is_on_an_audio_track(project, clip) => "audio",
         ClipContent::Media(segment) => project
             .media_asset(segment.media_asset_id)
@@ -394,7 +407,7 @@ impl ClipView {
             ClipContent::Text(text_content) => {
                 Some(TextStyleView::of(&text_content.style).with_font_faces())
             }
-            ClipContent::Media(_) | ClipContent::Subtitle(_) => None,
+            ClipContent::Media(_) | ClipContent::FrozenFrame(_) | ClipContent::Subtitle(_) => None,
         };
         Self {
             summary,
@@ -611,6 +624,10 @@ pub(crate) struct TransformView {
     pub(crate) crop_top: f32,
     pub(crate) crop_right: f32,
     pub(crate) crop_bottom: f32,
+    /// Mirrored left to right (its crop and blurs follow the picture).
+    pub(crate) flipped_horizontally: bool,
+    /// Mirrored top to bottom.
+    pub(crate) flipped_vertically: bool,
 }
 
 impl TransformView {
@@ -629,6 +646,8 @@ impl TransformView {
             crop_top: transform.crop.top_fraction,
             crop_right: transform.crop.right_fraction,
             crop_bottom: transform.crop.bottom_fraction,
+            flipped_horizontally: transform.is_flipped_horizontally,
+            flipped_vertically: transform.is_flipped_vertically,
         }
     }
 }

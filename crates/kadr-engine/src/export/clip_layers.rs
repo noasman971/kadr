@@ -92,7 +92,7 @@ pub(crate) fn plan_clip_layer(
             },
         ),
         ClipContent::Subtitle(_) => (LayerMotion::NONE, TextReveal::Everything),
-        ClipContent::Media(_) => {
+        ClipContent::Media(_) | ClipContent::FrozenFrame(_) => {
             let motion =
                 clip.transition_at(time_in_clip)
                     .map_or(LayerMotion::NONE, |(style, phase)| {

@@ -52,8 +52,9 @@
       const x = index * thumbnailWidth;
       const sourceSeconds = sourceStartTicks / TICKS_PER_SECOND + (x / pixelsPerSecond) * speed;
       const roundedSeconds = Math.round(sourceSeconds / step) * step;
+      // A picture shows its only frame, a freeze frame the moment it holds.
       const sourceTimeTicks = isStill
-        ? 0
+        ? sourceStartTicks
         : Math.min(Math.max(0, Math.round(roundedSeconds * TICKS_PER_SECOND)), Math.max(0, sourceEndTicks - 1));
       result.push({ x, sourceTimeTicks });
     }
