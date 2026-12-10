@@ -752,6 +752,10 @@ try {
             $requestFile = Join-Path $temporaryFolder 'measure-request.json'
             # UTF-8 without a byte order mark: Windows PowerShell 5's `Set-Content` would add one.
             [System.IO.File]::WriteAllText($requestFile, ($request | ConvertTo-Json), (New-Object System.Text.UTF8Encoding $false))
+            # Stop the app first: one still starting (the first start above) would
+            # take the request, then be stopped by Start-App, and the measurement
+            # would never run.
+            Invoke-Adb $adb @('shell', 'am', 'force-stop', $packageName) | Out-Null
             Invoke-Adb $adb @('push', $requestFile, "$deviceFolder/measure-request.json") | Out-Null
             Write-Host ("Run $run of ${Runs}: measuring $name ($PlaybackFrames frames of playback with $ahead asked ahead and " +
                 "$ScrubJumps jumps at two sizes, frames through $Transport)...")
