@@ -1,5 +1,6 @@
-//! Export sizes: the presets every interface offers, and drawing a project at
-//! another size of the same shape.
+//! Export sizes: the presets every interface offers, the usual resolutions
+//! (480p to 4K) in a project's own shape, and drawing a project at another size
+//! of the same shape.
 //!
 //! An export at another size of the **same shape** (a 1280 × 720 project
 //! exported in 1920 × 1080) renders a scaled copy of the project: positions and
@@ -7,6 +8,11 @@
 //! (a vertical export of a horizontal project) is refused here: it changes the
 //! framing, so the interface first changes the project itself, as an edit the
 //! user can see and undo.
+//!
+//! "The same shape" is to the pixel (decision record 0080): sides are even
+//! numbers, so 480p of a 16:9 project is 854 × 480, a third of a pixel wider
+//! than the exact 853.3. A size whose width or height is within one pixel of
+//! the exact one for the other side has the project's shape.
 
 use kadr_core::animation::Keyframe;
 use kadr_core::clip::{AnimatableProperty, ClipContent};
@@ -55,6 +61,84 @@ impl ExportPreset {
     }
 }
 
+/// The largest canvas side the engine accepts (`kadr_core::validation`).
+const MAXIMUM_SIDE_IN_PIXELS: u32 = 8192;
+
+/// A usual video resolution, named after its shorter side ("720p"), for a
+/// project of any shape: 720p is 1280 × 720 for a 16:9 project, 720 × 1280
+/// for a vertical one and 720 × 900 for a 4:5 one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ExportResolution {
+    /// The shorter side is 480 pixels ("SD").
+    P480,
+    /// 720 pixels ("HD").
+    P720,
+    /// 1080 pixels ("Full HD").
+    P1080,
+    /// 1440 pixels ("2K", "QHD").
+    P1440,
+    /// 2160 pixels ("4K", "UHD").
+    P2160,
+}
+
+impl ExportResolution {
+    /// Every resolution, from the smallest.
+    pub const ALL: [Self; 5] = [
+        Self::P480,
+        Self::P720,
+        Self::P1080,
+        Self::P1440,
+        Self::P2160,
+    ];
+
+    /// The length of the shorter side, in pixels.
+    pub const fn shorter_side_in_pixels(self) -> u32 {
+        match self {
+            Self::P480 => 480,
+            Self::P720 => 720,
+            Self::P1080 => 1080,
+            Self::P1440 => 1440,
+            Self::P2160 => 2160,
+        }
+    }
+
+    /// The picture size of this resolution in the shape of `canvas_size`: its
+    /// shorter side at [`shorter_side_in_pixels`](Self::shorter_side_in_pixels),
+    /// its longer side in proportion, rounded to the nearest even number.
+    /// `None` when the longer side would pass the engine's limit (8192 pixels:
+    /// 4K of a very wide project).
+    pub fn picture_size_for(self, canvas_size: PictureSize) -> Option<PictureSize> {
+        let shorter = self.shorter_side_in_pixels();
+        let (width, height) = (canvas_size.width_in_pixels, canvas_size.height_in_pixels);
+        if width == 0 || height == 0 {
+            return None;
+        }
+        let picture = if width >= height {
+            PictureSize {
+                width_in_pixels: nearest_even_proportion(shorter, width, height),
+                height_in_pixels: shorter,
+            }
+        } else {
+            PictureSize {
+                width_in_pixels: shorter,
+                height_in_pixels: nearest_even_proportion(shorter, height, width),
+            }
+        };
+        let longer = picture.width_in_pixels.max(picture.height_in_pixels);
+        (longer <= MAXIMUM_SIDE_IN_PIXELS).then_some(picture)
+    }
+}
+
+/// `side × numerator / denominator`, rounded to the nearest even number (half
+/// up), in exact integers.
+fn nearest_even_proportion(side: u32, numerator: u32, denominator: u32) -> u32 {
+    let product = u64::from(side) * u64::from(numerator);
+    let denominator = u64::from(denominator);
+    // round(product / (2 × denominator)) × 2
+    let halves = (product + denominator) / (2 * denominator);
+    u32::try_from(halves * 2).unwrap_or(u32::MAX)
+}
+
 /// Why a project cannot be exported at a size.
 #[derive(Debug, thiserror::Error)]
 pub enum ExportSizeError {
@@ -83,8 +167,29 @@ pub fn have_same_shape(first: PictureSize, second: PictureSize) -> bool {
         == u64::from(first.height_in_pixels) * u64::from(second.width_in_pixels)
 }
 
+/// Whether `size` has the shape of `reference` to the pixel: its width is
+/// within one pixel of the exact width for its height, or its height within
+/// one pixel of the exact height for its width (854 × 480 has the shape of
+/// 1920 × 1080; 854 × 482 does not). Sides being even numbers, the usual
+/// resolutions of most shapes cannot be exact (decision record 0080).
+pub fn has_shape_of(size: PictureSize, reference: PictureSize) -> bool {
+    let (width, height) = (
+        i128::from(size.width_in_pixels),
+        i128::from(size.height_in_pixels),
+    );
+    let (reference_width, reference_height) = (
+        i128::from(reference.width_in_pixels),
+        i128::from(reference.height_in_pixels),
+    );
+    // |width − height × rw / rh| ≤ 1, or |height − width × rh / rw| ≤ 1,
+    // multiplied through by rh (or rw) to stay in integers.
+    let cross_difference = (width * reference_height - height * reference_width).abs();
+    cross_difference <= reference_height || cross_difference <= reference_width
+}
+
 /// The project to export at `export_size`: the project itself at its own size, or
-/// a copy scaled to a bigger or smaller canvas of the same shape.
+/// a copy scaled to a bigger or smaller canvas of the same shape (to the pixel:
+/// [`has_shape_of`]).
 ///
 /// # Errors
 ///
@@ -98,7 +203,7 @@ pub fn project_at_export_size(
     if export_size == project_size {
         return Ok(project.clone());
     }
-    if !have_same_shape(export_size, project_size) {
+    if !has_shape_of(export_size, project_size) {
         return Err(ExportSizeError::OtherShape {
             project_size,
             export_size,
@@ -254,6 +359,124 @@ mod tests {
             ExportPreset::VerticalReelsShorts.picture_size()
         ));
         assert_eq!(ExportPreset::ALL.len(), 4);
+    }
+
+    fn size(width_in_pixels: u32, height_in_pixels: u32) -> PictureSize {
+        PictureSize {
+            width_in_pixels,
+            height_in_pixels,
+        }
+    }
+
+    #[test]
+    fn resolutions_follow_the_project_shape_with_even_sides() {
+        let landscape = size(1920, 1080);
+        let sizes: Vec<_> = ExportResolution::ALL
+            .iter()
+            .map(|resolution| resolution.picture_size_for(landscape).unwrap())
+            .collect();
+        assert_eq!(
+            sizes,
+            vec![
+                size(854, 480),
+                size(1280, 720),
+                size(1920, 1080),
+                size(2560, 1440),
+                size(3840, 2160)
+            ]
+        );
+        let vertical = size(1080, 1920);
+        assert_eq!(
+            ExportResolution::P720.picture_size_for(vertical),
+            Some(size(720, 1280))
+        );
+        assert_eq!(
+            ExportResolution::P480.picture_size_for(vertical),
+            Some(size(480, 854))
+        );
+        assert_eq!(
+            ExportResolution::P1440.picture_size_for(size(1080, 1350)),
+            Some(size(1440, 1800))
+        );
+        assert_eq!(
+            ExportResolution::P480.picture_size_for(size(1440, 1080)),
+            Some(size(640, 480))
+        );
+        assert_eq!(
+            ExportResolution::P2160.picture_size_for(size(2560, 1080)),
+            Some(size(5120, 2160))
+        );
+        assert_eq!(
+            ExportResolution::P1080.picture_size_for(size(1080, 1080)),
+            Some(size(1080, 1080))
+        );
+        // A custom shape: 1000 × 700 at 480p is 685.7 × 480, rounded to 686.
+        assert_eq!(
+            ExportResolution::P480.picture_size_for(size(1000, 700)),
+            Some(size(686, 480))
+        );
+        // 4K of a very wide project would pass the engine's 8192 pixels.
+        assert_eq!(
+            ExportResolution::P2160.picture_size_for(size(8192, 1080)),
+            None
+        );
+    }
+
+    #[test]
+    fn every_resolution_has_the_shape_of_its_project() {
+        for canvas in [
+            size(1920, 1080),
+            size(1080, 1920),
+            size(1080, 1080),
+            size(1080, 1350),
+            size(1440, 1080),
+            size(2560, 1080),
+            size(1000, 700),
+            size(1366, 768),
+        ] {
+            for resolution in ExportResolution::ALL {
+                let picture = resolution.picture_size_for(canvas).unwrap();
+                assert!(
+                    has_shape_of(picture, canvas),
+                    "{resolution:?} of {canvas:?} gives {picture:?}"
+                );
+                assert_eq!(picture.width_in_pixels % 2, 0);
+                assert_eq!(picture.height_in_pixels % 2, 0);
+            }
+        }
+    }
+
+    #[test]
+    fn the_shape_is_kept_to_the_pixel() {
+        let landscape = size(1920, 1080);
+        assert!(has_shape_of(size(3840, 2160), landscape));
+        assert!(has_shape_of(size(854, 480), landscape));
+        assert!(has_shape_of(size(852, 480), landscape));
+        assert!(!has_shape_of(size(856, 480), landscape));
+        assert!(!has_shape_of(size(854, 482), landscape));
+        assert!(!has_shape_of(size(1080, 1920), landscape));
+        assert!(!has_shape_of(size(1080, 1080), landscape));
+        assert!(has_shape_of(size(480, 854), size(1080, 1920)));
+    }
+
+    #[test]
+    fn a_resolution_of_rounded_shape_scales_the_project() {
+        let (project, clip_id) = project_with_a_title();
+        let picture = ExportResolution::P480
+            .picture_size_for(project.settings().canvas_size)
+            .unwrap();
+        assert_eq!(picture, size(854, 480));
+        let exported = project_at_export_size(&project, picture).unwrap();
+        assert_eq!(exported.settings().canvas_size, picture);
+        let (_, clip) = exported.timeline().find_clip(clip_id).unwrap();
+        // 1280 → 854 wide: 100 px right becomes 66.7 px; the text follows the
+        // smaller change, 720 → 480.
+        let position_x = clip.animated_property(AnimatableProperty::PositionX);
+        assert!((position_x.constant_value - 100.0 * 854.0 / 1280.0).abs() < 0.001);
+        let ClipContent::Text(text) = &clip.content else {
+            panic!("the title is still a text clip");
+        };
+        assert!((text.style.font_size_in_pixels - 40.0 * 480.0 / 720.0).abs() < 0.001);
     }
 
     #[test]

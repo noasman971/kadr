@@ -101,6 +101,20 @@ The text is always laid out whole, so letters already visible never move while
 others appear. The letter (or word) being revealed fades in rather than popping.
 Line breaks start a new word.
 
+Since phase 8j they are set from the app and by Claude:
+
+- **In the app**, the title inspector's *Animation* section
+  (`TextAnimationInspector.svelte`, its edits in `state/textAnimationEdits.ts`, back
+  end `editing/text_animations.rs`): for the entry and the exit, a kind, a direction
+  for a slide and a duration. Each change is one `setTextAnimation` request naming
+  only what changes (`{ kind: "pop" }` keeps the duration); a new animation is a
+  0.8-second fade (or slide up). `removeTextAnimation` removes one edge.
+- **By Claude**, `add_text` and `edit_text`'s `entry_animation` and
+  `exit_animation` (`{ "style", "direction", "duration_in_seconds" }`, `"none"`
+  removes), in the same undo step as the text's other changes; see
+  [mcp-server.md](mcp-server.md), "Content". `add_transition` on a text is refused
+  with a pointer to them.
+
 ## Commands
 
 | Command | Does |

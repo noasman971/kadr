@@ -57,6 +57,7 @@ function clip(id: number, trackedBlurs: TrackedBlurView[]): ClipView {
     colorLut: null,
     trackedBlurs,
     stabilization: null,
+    textAnimations: null,
     effectCount: trackedBlurs.length,
     transitions: {
       canHaveTransitions: false,

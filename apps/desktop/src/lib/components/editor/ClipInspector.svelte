@@ -22,6 +22,7 @@
   import BlurInspector from "./BlurInspector.svelte";
   import StabilizationInspector from "./StabilizationInspector.svelte";
   import SilenceRemovalDialog from "./SilenceRemovalDialog.svelte";
+  import TextAnimationInspector from "./TextAnimationInspector.svelte";
   import TransitionInspector from "./TransitionInspector.svelte";
 
   interface Props {
@@ -385,6 +386,7 @@
     </div>
     <NumberField label={t("inspector.duration")} unit="s" step={0.5} decimals={2} min={0.1} max={3600} value={clip.durationTicks / TICKS_PER_SECOND} onCommit={setTextDuration} />
   </section>
+  <TextAnimationInspector {clip} />
 {/if}
 
 <style>

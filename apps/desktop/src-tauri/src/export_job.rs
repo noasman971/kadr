@@ -15,7 +15,9 @@ use std::time::{Duration, Instant};
 
 use kadr_core::media_asset::PictureSize;
 use kadr_core::project::Project;
-use kadr_engine::export_presets::{ExportPreset, ExportSizeError, project_at_export_size};
+use kadr_engine::export_presets::{
+    ExportPreset, ExportResolution, ExportSizeError, project_at_export_size,
+};
 use kadr_engine::{
     EncodingSpeed, ExportCancellation, ExportError, ExportProgress, ExportRequest,
     RendererPreference, VideoEncoderPreference, export_project,
@@ -43,17 +45,35 @@ pub enum ExportSize {
     VerticalReelsShorts,
     /// 1080 × 1080.
     Square1080,
+    /// The project's shape, its shorter side 480 pixels.
+    Resolution480p,
+    /// The project's shape, its shorter side 720 pixels.
+    Resolution720p,
+    /// The project's shape, its shorter side 1080 pixels.
+    Resolution1080p,
+    /// The project's shape, its shorter side 1440 pixels ("2K").
+    Resolution1440p,
+    /// The project's shape, its shorter side 2160 pixels ("4K").
+    Resolution2160p,
 }
 
 impl ExportSize {
-    /// The picture size, for a project whose canvas is `canvas_size`.
-    pub fn picture_size(self, canvas_size: PictureSize) -> PictureSize {
+    /// The picture size, for a project whose canvas is `canvas_size`; `None`
+    /// for a resolution whose longer side would pass the engine's limit.
+    pub fn picture_size(self, canvas_size: PictureSize) -> Option<PictureSize> {
+        let in_project_shape =
+            |resolution: ExportResolution| resolution.picture_size_for(canvas_size);
         match self {
-            Self::Project => canvas_size,
-            Self::Youtube1080p => ExportPreset::Youtube1080p.picture_size(),
-            Self::Youtube4k => ExportPreset::Youtube4k.picture_size(),
-            Self::VerticalReelsShorts => ExportPreset::VerticalReelsShorts.picture_size(),
-            Self::Square1080 => ExportPreset::Square1080.picture_size(),
+            Self::Project => Some(canvas_size),
+            Self::Youtube1080p => Some(ExportPreset::Youtube1080p.picture_size()),
+            Self::Youtube4k => Some(ExportPreset::Youtube4k.picture_size()),
+            Self::VerticalReelsShorts => Some(ExportPreset::VerticalReelsShorts.picture_size()),
+            Self::Square1080 => Some(ExportPreset::Square1080.picture_size()),
+            Self::Resolution480p => in_project_shape(ExportResolution::P480),
+            Self::Resolution720p => in_project_shape(ExportResolution::P720),
+            Self::Resolution1080p => in_project_shape(ExportResolution::P1080),
+            Self::Resolution1440p => in_project_shape(ExportResolution::P1440),
+            Self::Resolution2160p => in_project_shape(ExportResolution::P2160),
         }
     }
 }
@@ -178,7 +198,16 @@ impl ExportJobs {
             )
             .about_file(&file_path));
         }
-        let size = settings.size.picture_size(project.settings().canvas_size);
+        let canvas_size = project.settings().canvas_size;
+        let size = settings.size.picture_size(canvas_size).ok_or_else(|| {
+            CommandError::new(
+                ErrorCode::ExportFailed,
+                format!(
+                    "{:?} of a {}×{} project would be wider than the engine's 8192 pixels",
+                    settings.size, canvas_size.width_in_pixels, canvas_size.height_in_pixels
+                ),
+            )
+        })?;
         let exported_project =
             project_at_export_size(project, size).map_err(|error| match error {
                 ExportSizeError::OtherShape { .. } => {

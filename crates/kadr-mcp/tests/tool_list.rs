@@ -34,6 +34,7 @@ const REQUIRED_TOOLS: &[&str] = &[
     "set_transform",
     "add_track",
     "remove_track",
+    "set_track",
     "add_text",
     "edit_text",
     "add_transition",

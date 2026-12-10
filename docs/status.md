@@ -109,7 +109,7 @@ once merged) can be deleted with the owner's OK; nothing builds until then.
 | 5. MCP server | Done, tagged `v0.6.0` | `main` (#9) | — (owner's Claude Desktop test still to do) |
 | 6. Desktop app | Done, tagged `v0.7.0` | `main` (#6, #10, #14, #15, #16; fix #18 after the tag) | — (owner's edit-and-export test still to do) |
 | 7. Blur and Claude in the app | 7a–7e merged (#17, #19, #20, #21, #24), blur inspector fix merged (#25); review fixes of phases 7 and 8 in #36 | `main`, `fix/phase-7-8-review` (#36) | The owner's end test, once #36 is merged |
-| 8. Features | 8a–8i merged (#11, #23, #27, #30, #28, #31, #29, #34, #38); review fixes of phases 7 and 8 in #36 | `main`, `fix/phase-7-8-review` (#36) | Owner: check 8h and 8i, then validate phase 8 once #36 is merged |
+| 8. Features | 8a–8i merged (#11, #23, #27, #30, #28, #31, #29, #34, #38); review fixes of phases 7 and 8 in #36; 8j (title animations, project format, export sizes, `set_track`) in #43; 8k–8q to come | `main`, `fix/phase-7-8-review` (#36) | Owner: check 8h and 8i, then validate phase 8 once #36 is merged |
 | 9. Android | **In progress again** (resumed by the owner on 2026-12-04). 9a (refreshed after the phase 8 merge: speech left out of Android, decision 0043) and 9b (passes its device tests on the API 36 emulator) merged (#12); 9c, the Tauri trial, measured on the emulator and reviewed: playback and scrubbing not smooth there, Tauri's cost is the frame's bytes (decision 0044, proposed) | `main` ([#12](https://github.com/noasman971/kadr/pull/12)); `feature/phase-9c-tauri-android-trial`, for its own pull request into `main` | Open 9c's pull request; the owner's phone: `scripts/run-android-trial.ps1 -Serial <phone> -Abi arm64-v8a`, then the owner decides decision 0044; 9b on Android 9 and 10 and on a real phone (docs/android.md, "What is left") |
 | 10. iOS | Needs a Mac | — | — |
 
@@ -288,6 +288,26 @@ in `v0.7.0`), quick inspector changes undoing each other (#18, after it).
   rules for background analyses: they record the project's opening and what the
   clip shows, stop when the project changes, and stop on the file when Claude's
   calls go to the app. A stopped speech model download is kept and continued.
+- **8j, title animations, project format and export sizes in the app; Claude's
+  track switches** (#43, branch `feature/phase-8j-app-format-and-titles`, decision
+  record 0080). The first lot of the CapCut-level features the owner asked for on
+  2026-12-10 (8k to 8q follow, each in its own session and pull request):
+  - the title inspector's *Animation* section (entry and exit: kind, slide
+    direction, duration);
+  - the project inspector: shape (16:9, 9:16, 1:1, 4:5, 4:3, 21:9) or a custom
+    even size, frame rate (23.976 to 60 fps), background colour;
+  - the export dialog's 480p, 720p, 1080p, 1440p (2K) and 4K in the project's
+    shape, sized to the pixel (decision 0080), for Claude too (`export` presets);
+  - Claude's `set_track` (mute, hide) and title animations through `add_text` /
+    `edit_text`;
+  - no file format change.
+
+  Owner's check:
+  1. Add a title, choose *Slide* (left) as its entry and *Fade* as its exit; play it.
+  2. With nothing selected, choose the 4:5 shape, then 25 fps and a dark blue
+     background; undo the three changes one by one.
+  3. Export at 720p; then ask Claude: "mute the music track and make the title pop
+     in".
 - **8i, transitions in the app and at every cut at once** (issue #37, decision
   record 0058, #38):
   - `SetTransitionsAtCuts` and `RemoveTransitions`, one undo step each, over the
