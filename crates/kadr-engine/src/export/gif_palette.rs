@@ -68,13 +68,7 @@ impl GifPalette {
             .flat_map(|[red, green, blue, _]| [*red, *green, *blue, u8::MAX])
             .collect();
         let quantizer = NeuQuant::new(NEUQUANT_SAMPLING_FACTOR, GIF_PALETTE_COLOR_COUNT, &opaque);
-        let colors = quantizer
-            .color_map_rgb()
-            .as_chunks::<3>()
-            .0
-            .iter()
-            .copied()
-            .collect();
+        let colors = quantizer.color_map_rgb().as_chunks::<3>().0.to_vec();
         Self::with_colors(colors)
     }
 
