@@ -40,10 +40,19 @@ describe("verdictsAtSize", () => {
     ]);
   });
 
+  it("tells smooth playback and scrubbing apart from Tauri's cost", () => {
+    const tooCostly = verdictsAtSize("preview area", SIZE, { ...justSmoothEnough(), playbackTauriCost: spread(18) });
+    expect(tooCostly).toMatchObject({ passed: false, playbackAndScrubbingPassed: true });
+
+    const late = verdictsAtSize("preview area", SIZE, { ...justSmoothEnough(), onTimeFrames: 80 });
+    expect(late).toMatchObject({ passed: false, playbackAndScrubbingPassed: false });
+  });
+
   it("says unknown, not passed, when something could not be measured", () => {
     const verdict = verdictsAtSize("preview area", SIZE, { ...justSmoothEnough(), scrubbingLatency: null });
 
     expect(verdict.passed).toBeNull();
+    expect(verdict.playbackAndScrubbingPassed).toBeNull();
     expect(verdict.criteria[2]).toMatchObject({ measured: null, passed: null });
   });
 

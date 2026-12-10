@@ -55,7 +55,8 @@
     Frames played at each preview size (default 150: 5 s at 30 fps).
 
 .PARAMETER ScrubJumps
-    Jumps to scattered times at each preview size (default 30).
+    Jumps to scattered times at each preview size (default 100: their p95 is the
+    95th, not the second-worst of 30).
 
 .PARAMETER FramesAhead
     Frame requests waiting at the back end during playback (default 2).
@@ -109,7 +110,7 @@ param(
     [ValidateRange(1, 10000)]
     [int] $PlaybackFrames = 150,
     [ValidateRange(1, 1000)]
-    [int] $ScrubJumps = 30,
+    [int] $ScrubJumps = 100,
     [ValidateRange(1, 8)]
     [int] $FramesAhead = 2,
     [ValidateRange(1, 20)]
@@ -532,7 +533,8 @@ function Show-Report($report, $deviceFacts) {
     }
     $rows | Format-Table -AutoSize | Out-String -Width 260 | Write-Host
     foreach ($verdict in $report.verdicts) {
-        Write-Host "Verdict at $($verdict.sizeName) ($($verdict.size.width)x$($verdict.size.height)): $(Format-Verdict $verdict.passed)"
+        Write-Host ("Verdict at $($verdict.sizeName) ($($verdict.size.width)x$($verdict.size.height)): $(Format-Verdict $verdict.passed); " +
+            "playback and scrubbing alone: $(Format-Verdict $verdict.playbackAndScrubbingPassed)")
         foreach ($criterion in $verdict.criteria) {
             $sign = if ($criterion.comparison -eq 'atLeast') { '>=' } else { '<=' }
             Write-Host "  $(Format-Verdict $criterion.passed): $($criterion.criterion) = $($criterion.measured) (needs $sign $($criterion.limit))"
@@ -551,10 +553,20 @@ function Get-SummaryRows($report, $deviceFacts, [int] $run) {
     $index = 0
     foreach ($verdict in $report.verdicts) {
         $playback = @($report.runs | Where-Object { $_.kind -eq 'playback' })[$index]
+        $scrubbing = @($report.runs | Where-Object { $_.kind -eq 'scrubbing' })[$index]
         $index += 1
         $values = @{}
-        foreach ($criterion in $verdict.criteria) { $values[$criterion.criterion] = $criterion.measured }
+        $limits = @{}
+        foreach ($criterion in $verdict.criteria) {
+            $values[$criterion.criterion] = $criterion.measured
+            $limits[$criterion.criterion] = $criterion.limit
+        }
         $onTime = $values['playback: share of frames shown in their slot']
+        # The margin of the scrubbing verdict: a jump's latency moves in screen
+        # refreshes (16.7 ms at 60 Hz), so one jump can tip a p95 near the limit.
+        $scrubbingCriterion = 'scrubbing: p95 request to displayed (ms)'
+        $slowJumps = @($scrubbing.jumps | Where-Object {
+                $null -ne $_.latencyMilliseconds -and $_.latencyMilliseconds -gt $limits[$scrubbingCriterion] }).Count
         $memory = if ($null -ne $deviceFacts.appPssKilobytes -and $null -ne $deviceFacts.rendererPssKilobytes) {
             ($deviceFacts.appPssKilobytes + $deviceFacts.rendererPssKilobytes) / 1024
         } else { $null }
@@ -564,11 +576,11 @@ function Get-SummaryRows($report, $deviceFacts, [int] $run) {
             'fps'                   = Format-Number $playback.summary.achievedFramesPerSecond
             'On time %'             = if ($null -eq $onTime) { '-' } else { Format-Number (100 * $onTime) }
             'Interval p95'          = Format-Number $values['playback: p95 interval between frames (ms)']
-            'Scrub p95'             = Format-Number $values['scrubbing: p95 request to displayed (ms)'] 0
+            'Scrub p95 (slower)'    = "$(Format-Number $values[$scrubbingCriterion] 0) ($slowJumps/$(@($scrubbing.jumps).Count))"
             'Tauri p95 play/scrub'  = "$(Format-Number $values['playback: p95 cost Tauri adds (ms)']) / $(Format-Number $values['scrubbing: p95 cost Tauri adds (ms)'])"
             'Cold start ms'         = Format-Number $deviceFacts.coldStartToFirstFrameMilliseconds 0
             'PSS MiB'               = Format-Number $memory 0
-            Verdict                 = Format-Verdict $verdict.passed
+            'Smooth / all criteria' = "$(Format-Verdict $verdict.playbackAndScrubbingPassed) / $(Format-Verdict $verdict.passed)"
         }
     }
 }
@@ -667,8 +679,11 @@ try {
     # The APK in MB (10^6 bytes, as docs/android.md gives it), memory in MiB (dumpsys counts KiB).
     $apkSize = if ($null -eq $apkBytes) { '-' } else { Format-Number ($apkBytes / 1e6) }
     Write-Host "Summary: $deviceDescription, frames through $Transport, APK $apkSize MB installed, PSS = app + web view renderer."
-    Write-Host 'Pass criteria: on time >= 95 %, interval p95 <= 1.2 slots (40 ms at 30 fps), scrub p95 <= 150 ms, Tauri cost p95 <= 10 ms; the preview area''s own size decides.'
-    $summaryRows | Format-Table -AutoSize | Out-String -Width 260 | Write-Host
+    Write-Host ('Pass criteria: on time >= 95 %, interval p95 <= 1.2 slots (40 ms at 30 fps), scrub p95 <= 150 ms (in brackets: ' +
+        'jumps slower than that), Tauri cost p95 <= 10 ms; the preview area''s own size decides. "Smooth": the first three ' +
+        'alone. The Tauri cost is each frame''s delay, not throughput: see docs/android.md, "Pass criteria".')
+    # Every column: without -Property, Format-Table shows the first ten only.
+    $summaryRows | Format-Table -Property * -AutoSize | Out-String -Width 300 | Write-Host
     Write-Host "Done: $($reports.Count) report(s) in $ReportFolder."
     if ($failures.Count -gt 0) {
         throw "$($failures.Count) measurement(s) failed:`n$($failures -join "`n")"

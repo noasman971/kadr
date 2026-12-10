@@ -44,14 +44,21 @@ export interface MeasurementRequest {
 }
 
 export const DEFAULT_PLAYBACK_FRAMES = 150;
-export const DEFAULT_SCRUB_JUMPS = 30;
+/**
+ * Enough jumps that their p95 is not the second-worst one (nearest rank: the
+ * 95th of 100), since a jump's latency moves in screen refreshes (16.7 ms at
+ * 60 Hz).
+ */
+export const DEFAULT_SCRUB_JUMPS = 100;
 export const DEFAULT_FRAMES_AHEAD = 2;
 /**
  * Version of the report's layout; change it when fields change meaning. 2: the
  * draw time waits for the GPU, scrubbing latency runs to the frame displayed,
  * the trip's two legs, the cost Tauri adds, the verdicts and the startup times.
+ * 3: each size's verdict also says whether playback and scrubbing passed apart
+ * from Tauri's cost (`playbackAndScrubbingPassed`).
  */
-export const REPORT_FORMAT_VERSION = 2;
+export const REPORT_FORMAT_VERSION = 3;
 
 /** The request a script wrote, checked. */
 export function parseMeasurementRequest(text: string): MeasurementRequest {
@@ -527,6 +534,7 @@ export function summaryLinesOf(report: MeasurementReport): string[] {
     const failed = verdict.criteria.filter((criterion) => criterion.passed !== true).map((criterion) => criterion.criterion);
     lines.push(
       `verdict at ${verdict.sizeName} (${verdict.size.width}×${verdict.size.height}): ${describeVerdict(verdict.passed)}` +
+        `, playback and scrubbing ${describeVerdict(verdict.playbackAndScrubbingPassed)}` +
         (failed.length > 0 ? ` (not met: ${failed.join("; ")})` : ""),
     );
   }

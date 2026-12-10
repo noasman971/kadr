@@ -86,6 +86,7 @@
       {#each measurement.report.verdicts as verdict (verdict.sizeName)}
         <li>
           {verdict.size.width}×{verdict.size.height}: <strong>{describeVerdict(verdict.passed)}</strong>
+          (playback and scrubbing {describeVerdict(verdict.playbackAndScrubbingPassed)})
           {#each verdict.criteria.filter((criterion) => criterion.passed !== true) as criterion (criterion.criterion)}
             <br /><small>{criterion.criterion}: {criterion.measured ?? "–"} (limit {criterion.limit})</small>
           {/each}
