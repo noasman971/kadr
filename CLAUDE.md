@@ -253,7 +253,10 @@ Details: [docs/architecture.md](docs/architecture.md).
 - **Disk:** each session's build folder grows to 10–30 GB (debug, release, Tauri).
   On 2026-11-27 five of them filled the desktop PC's disk and builds failed with
   `link.exe` error 1318. Delete a finished session's build folder, with the owner's
-  OK; never one that a running session uses.
+  OK; never one that a running session uses. On 2026-12-10 a session that runs the
+  desktop app reached 40 GB in an hour. **On the desktop PC, build folders go on D:**
+  (`D:/kadr-build/<session>`, the owner's choice of 2026-12-10, 220 GB free then):
+  C: had under 17 GB left with three sessions building.
 - **Repository inside OneDrive** (the desktop PC's `Bureau` folder): keep the build
   output out of it, or OneDrive syncs gigabytes and can lock files mid-build. Each
   checkout or worktree gets a machine-local `.cargo/config.toml` with

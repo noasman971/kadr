@@ -66,9 +66,9 @@ Tauri trial, which decides decision 0044 (see "Phase 9").
 
 **Disk space limits parallel work.** The laptop's disk was nearly full on
 2026-11-27 (about 8 GB free, build folders taking about 150 GB). On the desktop PC
-on 2026-12-10, C: had 23 GB free before the owner allowed deleting the main
-checkout's debug build (39 GB). Each session's build folder
-(`C:/Users/noasman/kadr-build/<session>`) grows to 10–30 GB: those of finished
+on 2026-12-10, C: fell to 14 GB free with three sessions building, one of them
+reaching 40 GB in an hour. **Build folders on the desktop PC now go on D:**
+(`D:/kadr-build/<session>`, the owner's choice, 220 GB free). Those of finished
 sessions can be deleted with the owner's OK, never one a running session uses.
 
 ## Resuming on another computer
