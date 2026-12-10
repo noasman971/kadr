@@ -7,8 +7,10 @@
 //!
 //! - [`create_renderer`] picks the [`GpuRenderer`] (wgpu) when a GPU works, the
 //!   [`CpuRenderer`] otherwise; both implement [`FrameRenderer`].
-//! - [`TextRasterizer`] draws text clips with the bundled Inter font, and
-//!   subtitle cues with their outline or box ([`TextRasterizer::rasterize_subtitle`]).
+//! - [`TextRasterizer`] draws text clips with the bundled Inter font and their
+//!   style (bold, italic, underline, case, spacing, outline, shadow, glow and
+//!   box), and subtitle cues with their outline or box, shadow and glow
+//!   ([`TextRasterizer::rasterize_subtitle`]).
 //! - [`LayerPlacement::of_clip_at`] reads a clip's (possibly animated)
 //!   placement at a given moment.
 //! - [`transition_motion`] and [`text_animation_frame`] move layers during
@@ -39,6 +41,7 @@ pub mod region_effects;
 pub mod renderer;
 pub mod subtitles;
 pub mod text;
+mod text_effects;
 pub mod transitions;
 
 pub use color_adjustment::{MAXIMUM_COLOR_ADJUSTMENTS_PER_LAYER, adjust_color};
@@ -57,7 +60,7 @@ pub use renderer::{
     FrameRenderer, RenderError, RendererPreference, create_renderer, is_drawn_as_it_is,
 };
 pub use subtitles::SubtitlePicture;
-pub use text::{BUNDLED_FONT_FAMILY, TextRasterizer};
+pub use text::{BUNDLED_FONT_FAMILY, FontFaceSupport, TextRasterizer};
 pub use transitions::{
     LayerMotion, TextReveal, TransitionRole, text_animation_frame, transition_motion,
 };

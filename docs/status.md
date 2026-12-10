@@ -109,7 +109,7 @@ once merged) can be deleted with the owner's OK; nothing builds until then.
 | 5. MCP server | Done, tagged `v0.6.0` | `main` (#9) | — (owner's Claude Desktop test still to do) |
 | 6. Desktop app | Done, tagged `v0.7.0` | `main` (#6, #10, #14, #15, #16; fix #18 after the tag) | — (owner's edit-and-export test still to do) |
 | 7. Blur and Claude in the app | 7a–7e merged (#17, #19, #20, #21, #24), blur inspector fix merged (#25); review fixes of phases 7 and 8 in #36 | `main`, `fix/phase-7-8-review` (#36) | The owner's end test, once #36 is merged |
-| 8. Features | 8a–8i merged (#11, #23, #27, #30, #28, #31, #29, #34, #38); review fixes of phases 7 and 8 in #36; 8j (title animations, project format, export sizes, `set_track`) in #43; 8k–8q to come | `main`, `fix/phase-7-8-review` (#36) | Owner: check 8h and 8i, then validate phase 8 once #36 is merged |
+| 8. Features | 8a–8i merged (#11, #23, #27, #30, #28, #31, #29, #34, #38); review fixes of phases 7 and 8 in #36; 8j (title animations, project format, export sizes, `set_track`) in #43; 8l (title styling) in #44; 8k and 8m–8q to come | `main`, `fix/phase-7-8-review` (#36) | Owner: check 8h and 8i, then validate phase 8 once #36 is merged |
 | 9. Android | **In progress again** (resumed by the owner on 2026-12-04). 9a (refreshed after the phase 8 merge: speech left out of Android, decision 0043) and 9b (passes its device tests on the API 36 emulator) merged (#12); 9c, the Tauri trial, measured on the emulator and reviewed: playback and scrubbing not smooth there, Tauri's cost is the frame's bytes (decision 0044, proposed); 9d, the engine's tests (export, tracked blur, preview, rotation) pass on the API 36 emulator through MediaCodec (decision 0045) | `main` ([#12](https://github.com/noasman971/kadr/pull/12), [#39](https://github.com/noasman971/kadr/pull/39), [#42](https://github.com/noasman971/kadr/pull/42)) | The owner's phone: `scripts/run-android-trial.ps1 -Serial <phone> -Abi arm64-v8a`, then the owner decides decision 0044, and `scripts/run-android-tests.ps1 -Abi arm64-v8a`; 9b and 9d on Android 9 and 10 (docs/android.md, "What is left") |
 | 10. iOS | Needs a Mac | — | — |
 
@@ -349,9 +349,25 @@ in `v0.7.0`), quick inspector changes undoing each other (#18, after it).
      French.
   2. Accept the download of the *Balanced* model (190 MB, once).
   3. Read the cues, fix a few, export.
+- **8l, title styling** (#44, branch `feature/phase-8l-title-styling`, decision
+  records 0090 and 0091, file format 7):
+  - outline, shadow, soft glow and box; bold, italic and underline from the font's
+    faces or made; case shown without changing the words; letter and line spacing;
+    all drawn on the CPU into the text's picture (`kadr-render/src/text_effects.rs`);
+  - subtitle tracks share italics, case, letter spacing, shadow and glow;
+  - seven built-in looks and looks the user saves in the app's settings
+    (`title-style-presets.json`), which Claude lists and applies too;
+  - the app's *Style* section; Claude's `style` object, `preset` and
+    `list_title_styles`.
+
+  Owner's check:
+  1. Add a title, open *Style*, choose *Neon*, then *Caption box*; undo each.
+  2. Turn on a shadow and make it softer; set the case to UPPERCASE.
+  3. *Save this look…* as "Ma chaîne", then apply it to another title.
+  4. Ask Claude: "make the title bold with a yellow outline, in my look Ma chaîne".
 - **Next step:** the owner chooses the next feature (8d stabilisation was merged
   in #30).
-- Decision records 0050–0059.
+- Decision records 0050–0059, and 0090–0094 for 8l.
 - **Resume with:** *"Resume phase 8 of Kadr: read CLAUDE.md, docs/status.md and the
   'Status for resuming' section of the open phase 8 pull request, then continue with
   its next step."*

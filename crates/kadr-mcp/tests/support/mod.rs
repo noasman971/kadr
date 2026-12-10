@@ -36,12 +36,19 @@ pub struct TestServer {
 impl TestServer {
     /// Starts a server allowed to use a new temporary folder, and connects to it.
     pub async fn start() -> Self {
+        Self::start_with(|_| {}).await
+    }
+
+    /// Starts a server whose toolbox `configure` set up first (a saved title
+    /// styles file in a temporary folder, say: never the user's).
+    pub async fn start_with(configure: impl FnOnce(&mut KadrToolbox)) -> Self {
         let allowed_folder = tempfile::tempdir().unwrap();
         let outside_folder = tempfile::tempdir().unwrap();
-        let toolbox = KadrToolbox::new(
+        let mut toolbox = KadrToolbox::new(
             AllowedFolders::new([allowed_folder.path().to_path_buf()]),
             Arc::new(FfmpegBackend::new().unwrap()),
         );
+        configure(&mut toolbox);
         let (client_end, server_end) = tokio::io::duplex(PIPE_BUFFER_IN_BYTES);
         tokio::spawn(async move {
             let running = KadrMcpServer::new(toolbox).serve(server_end).await.unwrap();
