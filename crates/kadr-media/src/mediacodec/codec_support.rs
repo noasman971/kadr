@@ -67,6 +67,8 @@ pub(crate) const KEY_BIT_RATE: &str = "bitrate";
 pub(crate) const KEY_KEYFRAME_INTERVAL: &str = "i-frame-interval";
 /// Format entry: AAC profile (`MediaCodecInfo.CodecProfileLevel.AACObject*`).
 pub(crate) const KEY_AAC_PROFILE: &str = "aac-profile";
+/// Format entry: a video track's profile (`MediaCodecInfo.CodecProfileLevel`).
+pub(crate) const KEY_PROFILE: &str = "profile";
 /// Format entry: largest input buffer an encoder must accept.
 pub(crate) const KEY_MAXIMUM_INPUT_SIZE: &str = "max-input-size";
 
