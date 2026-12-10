@@ -56,6 +56,7 @@
 #[cfg(feature = "speech")]
 pub mod automatic_subtitles;
 pub mod clip_geometry;
+mod clip_sound;
 pub mod color_grading;
 pub mod export;
 pub mod export_presets;

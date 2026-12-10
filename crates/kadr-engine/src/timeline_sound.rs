@@ -3,30 +3,48 @@
 //! The export mixes the whole timeline at once. Playback needs a few seconds at a
 //! time, starting anywhere, again and again while the user plays, stops and edits.
 //! [`TimelineSoundMixer`] mixes any range **exactly like the export** (same
-//! decoding request per clip, same sample positions, same volumes and sound
-//! fades), and keeps the
-//! decoded sound of recent clips so playing again does not decode again.
+//! recipe per clip: decoding, speed and sound effects; same sample positions,
+//! same volumes and sound fades), and keeps the sound of recent clips so
+//! playing again does not decode again.
 //!
-//! Each clip's sound is decoded whole the first time it is heard: decoding a range
+//! Each clip's sound is made whole the first time it is heard: decoding a range
 //! in the middle of a clip would restart the time-stretching filter at every chunk
-//! and could click at the joins.
+//! and could click at the joins, and an echo or a reverb needs what came before.
+//! When only a clip's effects change, its decoded sound is kept and processed
+//! again: trying settings does not decode the file again.
 
 use std::sync::Arc;
 
 use kadr_core::project::Project;
 use kadr_media::audio_buffer::sample_index_at;
-use kadr_media::{AudioBuffer, AudioSegmentRequest, MediaBackend, MediaError};
+use kadr_media::{AudioBuffer, MediaBackend, MediaError};
 
-use crate::export::audio_mixer::{clip_gain, sound_request_for};
+use crate::clip_sound::{ClipSoundRecipe, clip_sound_recipe};
+use crate::export::audio_mixer::clip_gain;
 
 /// Samples per channel of decoded sound a mixer keeps: ten minutes at 48 kHz,
 /// about 230 MB. Enough for every clip of a typical short edit.
 const MAXIMUM_CACHED_SAMPLES_PER_CHANNEL: usize = 48_000 * 60 * 10;
 
-/// The decoded sound of one clip, and the request that produced it.
+/// The sound of one clip, and the recipe that made it.
 struct CachedClipSound {
-    request: AudioSegmentRequest,
+    recipe: ClipSoundRecipe,
+    /// The sound as decoded, before any processing (the same as `sound` when
+    /// the recipe processes nothing).
+    decoded: Arc<AudioBuffer>,
+    /// The clip's sound.
     sound: Arc<AudioBuffer>,
+}
+
+impl CachedClipSound {
+    /// Samples per channel kept in memory.
+    fn kept_samples_per_channel(&self) -> usize {
+        if Arc::ptr_eq(&self.decoded, &self.sound) {
+            self.sound.samples_per_channel()
+        } else {
+            self.decoded.samples_per_channel() + self.sound.samples_per_channel()
+        }
+    }
 }
 
 /// Mixes ranges of a project's sound, keeping recently decoded clips.
@@ -73,20 +91,20 @@ impl TimelineSoundMixer {
         sample_rate: u32,
         sample: usize,
     ) {
-        let still_heard: Vec<AudioSegmentRequest> = project
+        let still_heard: Vec<ClipSoundRecipe> = project
             .timeline()
             .tracks()
             .iter()
             .flat_map(|track| track.clips())
             .filter_map(|clip| {
-                let request = sound_request_for(project, clip, sample_rate)?;
+                let recipe = clip_sound_recipe(project, clip, sample_rate)?;
                 let clip_end_sample = sample_index_at(clip.timeline_start, sample_rate)
-                    + request.output_samples_per_channel;
-                (clip_end_sample > sample).then_some(request)
+                    + recipe.samples_per_channel();
+                (clip_end_sample > sample).then_some(recipe)
             })
             .collect();
         self.clip_sounds
-            .retain(|cached| still_heard.contains(&cached.request));
+            .retain(|cached| still_heard.contains(&cached.recipe));
     }
 
     /// The sound of `project`'s timeline from sample `first_sample` (at the
@@ -131,15 +149,15 @@ impl TimelineSoundMixer {
             .filter(|track| !track.is_muted);
         for track in audible_tracks {
             for clip in track.clips() {
-                let Some(request) = sound_request_for(project, clip, sample_rate) else {
+                let Some(recipe) = clip_sound_recipe(project, clip, sample_rate) else {
                     continue;
                 };
                 let clip_first_sample = sample_index_at(clip.timeline_start, sample_rate);
-                let clip_end_sample = clip_first_sample + request.output_samples_per_channel;
+                let clip_end_sample = clip_first_sample + recipe.samples_per_channel();
                 if clip_end_sample <= first_sample || clip_first_sample >= end_sample {
                     continue;
                 }
-                let clip_sound = self.clip_sound(backend, request)?;
+                let clip_sound = self.clip_sound(backend, recipe)?;
                 let first_sample_in_clip = first_sample.saturating_sub(clip_first_sample);
                 let first_sample_in_mix = clip_first_sample.saturating_sub(first_sample);
                 let mixed_sample_count =
@@ -160,25 +178,40 @@ impl TimelineSoundMixer {
         Ok(mix)
     }
 
-    /// The decoded sound for `request`, decoded now if it is not kept already.
+    /// The sound made by `recipe`, made now if it is not kept already. When a
+    /// kept sound was decoded the same way (only the effects differ), its decoded
+    /// sound is processed again and replaces it.
     fn clip_sound(
         &mut self,
         backend: &dyn MediaBackend,
-        request: AudioSegmentRequest,
+        recipe: ClipSoundRecipe,
     ) -> Result<Arc<AudioBuffer>, MediaError> {
         if let Some(position) = self
             .clip_sounds
             .iter()
-            .position(|cached| cached.request == request)
+            .position(|cached| cached.recipe == recipe)
         {
             let cached = self.clip_sounds.remove(position);
             let sound = Arc::clone(&cached.sound);
             self.clip_sounds.push(cached);
             return Ok(sound);
         }
-        let sound = Arc::new(backend.decode_audio_segment(&request)?);
+        let same_decoding = self
+            .clip_sounds
+            .iter()
+            .position(|cached| cached.recipe.decoding == recipe.decoding);
+        let decoded = match same_decoding {
+            Some(position) => self.clip_sounds.remove(position).decoded,
+            None => Arc::new(backend.decode_audio_segment(&recipe.decoding)?),
+        };
+        let sound = if recipe.processes_the_decoded_sound() {
+            Arc::new(recipe.process(AudioBuffer::clone(&decoded)))
+        } else {
+            Arc::clone(&decoded)
+        };
         self.clip_sounds.push(CachedClipSound {
-            request,
+            recipe,
+            decoded,
             sound: Arc::clone(&sound),
         });
         self.forget_oldest_sounds_beyond_the_limit();
@@ -194,11 +227,11 @@ impl TimelineSoundMixer {
         let mut cached_sample_count: usize = self
             .clip_sounds
             .iter()
-            .map(|cached| cached.sound.samples_per_channel())
+            .map(CachedClipSound::kept_samples_per_channel)
             .sum();
         while cached_sample_count > maximum_sample_count && self.clip_sounds.len() > 1 {
             let forgotten = self.clip_sounds.remove(0);
-            cached_sample_count -= forgotten.sound.samples_per_channel();
+            cached_sample_count -= forgotten.kept_samples_per_channel();
         }
     }
 }
@@ -217,6 +250,7 @@ mod tests {
     use kadr_core::project::ProjectSettings;
     use kadr_core::sound_fades::SoundFades;
     use kadr_core::time::{FrameRate, TimeSpan};
+    use kadr_media::AudioSegmentRequest;
     use kadr_media::test_patterns::{BeepPattern, TestVideoDescription, write_test_video};
 
     /// Two beeping videos end to end, the second at 1.5× and half volume, each
@@ -317,6 +351,123 @@ mod tests {
         assert_eq!(playback_samples, export_mix.interleaved_samples());
         // Every clip was decoded once and kept.
         assert_eq!(mixer.clip_sounds.len(), 2);
+    }
+
+    /// The two-clip project with sound effects on both clips, and the second
+    /// clip's pitch following its speed.
+    fn two_clip_project_with_effects(
+        backend: &TestMediaBackend,
+        directory: &std::path::Path,
+    ) -> Project {
+        use kadr_core::commands::{SetSoundEffects, SetSpeedKeepsPitch};
+        use kadr_core::effect::EffectKind;
+        use kadr_core::sound_effect::{Reverb, VoicePreset};
+
+        let project = two_clip_project(backend, directory);
+        let clip_ids = project.timeline().clip_ids();
+        let mut session = EditSession::new(project).unwrap();
+        session
+            .execute(SetSoundEffects::new(
+                clip_ids[0],
+                VoicePreset::Robot.sound_effects(),
+            ))
+            .unwrap();
+        session
+            .execute(SetSoundEffects::new(
+                clip_ids[1],
+                vec![EffectKind::Reverb(Reverb::DEFAULT)],
+            ))
+            .unwrap();
+        session
+            .execute(SetSpeedKeepsPitch::new(clip_ids[1], false))
+            .unwrap();
+        session.into_project()
+    }
+
+    /// The whole timeline mixed in uneven chunks, as playback asks for it.
+    fn mixed_in_chunks(
+        mixer: &mut TimelineSoundMixer,
+        project: &Project,
+        backend: &dyn MediaBackend,
+        total_samples: usize,
+    ) -> Vec<f32> {
+        let chunk_length = 7_919;
+        let mut samples = Vec::new();
+        let mut first_sample = 0;
+        while first_sample < total_samples {
+            let chunk = mixer
+                .mix_range(project, backend, first_sample, chunk_length)
+                .unwrap();
+            samples.extend_from_slice(chunk.interleaved_samples());
+            first_sample += chunk_length;
+        }
+        samples.truncate(total_samples * 2);
+        samples
+    }
+
+    #[test]
+    fn with_sound_effects_and_a_pitch_following_the_speed_playback_equals_the_export() {
+        let directory = tempfile::tempdir().unwrap();
+        let backend = test_media_backend();
+        let project = two_clip_project_with_effects(&backend, directory.path());
+        let export_mix =
+            mix_timeline_sound(&project, &backend, &ExportCancellation::new()).unwrap();
+        let plain_mix = mix_timeline_sound(
+            &two_clip_project(&backend, directory.path()),
+            &backend,
+            &ExportCancellation::new(),
+        )
+        .unwrap();
+
+        let mut mixer = TimelineSoundMixer::new();
+        let playback =
+            mixed_in_chunks(&mut mixer, &project, &backend, export_mix.samples_per_channel());
+
+        assert_eq!(playback, export_mix.interleaved_samples());
+        assert_eq!(export_mix.samples_per_channel(), plain_mix.samples_per_channel());
+        assert_ne!(export_mix, plain_mix, "the effects change the sound");
+    }
+
+    #[test]
+    fn changing_only_an_effect_processes_the_kept_sound_again_without_decoding() {
+        use kadr_core::commands::SetSoundEffects;
+        use kadr_core::effect::EffectKind;
+        use kadr_core::sound_effect::Echo;
+
+        let directory = tempfile::tempdir().unwrap();
+        let backend = CountingBackend {
+            inner: test_media_backend(),
+            decoded_sounds: std::sync::atomic::AtomicUsize::new(0),
+        };
+        let project = two_clip_project(&backend.inner, directory.path());
+        let total = 48_000 * 2 + 64_000;
+        let mut mixer = TimelineSoundMixer::new();
+        mixed_in_chunks(&mut mixer, &project, &backend, total);
+        let decoded_before = backend
+            .decoded_sounds
+            .load(std::sync::atomic::Ordering::SeqCst);
+
+        let mut session = EditSession::new(project).unwrap();
+        let first_clip = session.project().timeline().clip_ids()[0];
+        session
+            .execute(SetSoundEffects::new(
+                first_clip,
+                vec![EffectKind::Echo(Echo::DEFAULT)],
+            ))
+            .unwrap();
+        let with_echo = mixed_in_chunks(&mut mixer, session.project(), &backend, total);
+
+        assert_eq!(
+            backend
+                .decoded_sounds
+                .load(std::sync::atomic::Ordering::SeqCst),
+            decoded_before
+        );
+        assert_eq!(mixer.clip_sounds.len(), 2, "the echo's sound replaced the plain one");
+        let exported =
+            mix_timeline_sound(session.project(), &backend.inner, &ExportCancellation::new())
+                .unwrap();
+        assert_eq!(with_echo, exported.interleaved_samples()[..total * 2]);
     }
 
     #[test]

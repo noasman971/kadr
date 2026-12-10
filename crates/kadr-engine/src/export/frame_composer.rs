@@ -582,9 +582,13 @@ fn enabled_color_adjustments(clip: &Clip) -> Vec<ColorAdjustment> {
         .filter(|effect| effect.is_enabled)
         .filter_map(|effect| match &effect.kind {
             EffectKind::ColorAdjustment(adjustment) => Some(*adjustment),
-            EffectKind::ColorLut(_) | EffectKind::TrackedBlur(_) | EffectKind::Stabilization(_) => {
-                None
-            }
+            EffectKind::ColorLut(_)
+            | EffectKind::TrackedBlur(_)
+            | EffectKind::Stabilization(_)
+            | EffectKind::Equalizer(_)
+            | EffectKind::Echo(_)
+            | EffectKind::Reverb(_)
+            | EffectKind::PitchShift(_) => None,
         })
         .collect()
 }
@@ -611,7 +615,11 @@ pub(crate) fn hidden_regions_of(
                 }),
             EffectKind::ColorAdjustment(_)
             | EffectKind::ColorLut(_)
-            | EffectKind::Stabilization(_) => None,
+            | EffectKind::Stabilization(_)
+            | EffectKind::Equalizer(_)
+            | EffectKind::Echo(_)
+            | EffectKind::Reverb(_)
+            | EffectKind::PitchShift(_) => None,
         })
         .collect()
 }

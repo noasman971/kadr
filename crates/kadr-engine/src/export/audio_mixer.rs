@@ -1,18 +1,20 @@
 //! Mixing the sound of the whole timeline.
 //!
-//! Every audible clip (on a track that is not muted) has its range of sound
-//! decoded at its playback speed, at exactly the clip's length, then added into
-//! one stereo buffer at the clip's position with the clip's volume (animated
-//! if it has keyframes) and its sound fades. The preview's mixer
-//! ([`crate::timeline_sound::TimelineSoundMixer`]) uses the same gain.
+//! Every audible clip (on a track that is not muted) has its sound made from
+//! its [`ClipSoundRecipe`](crate::clip_sound::ClipSoundRecipe) (its range decoded at its playback speed, at exactly
+//! the clip's length, then its sound effects), then added into one stereo buffer
+//! at the clip's position with the clip's volume (animated if it has keyframes)
+//! and its sound fades. The preview's mixer
+//! ([`crate::timeline_sound::TimelineSoundMixer`]) uses the same recipes and gain.
 
-use kadr_core::clip::{Clip, ClipContent};
+use kadr_core::clip::Clip;
 use kadr_core::project::Project;
 use kadr_core::time::Timestamp;
 use kadr_media::audio_buffer::{sample_index_at, span_of_sample_count};
-use kadr_media::{AudioBuffer, AudioSegmentRequest, MediaBackend};
+use kadr_media::{AudioBuffer, MediaBackend};
 
 use super::{ExportCancellation, ExportError};
+use crate::clip_sound::clip_sound_recipe;
 
 /// The mixed sound of the whole timeline, at the project's sample rate.
 pub(crate) fn mix_timeline_sound(
@@ -34,42 +36,15 @@ pub(crate) fn mix_timeline_sound(
             if cancellation.is_cancelled() {
                 return Err(ExportError::Cancelled);
             }
-            if let Some(request) = sound_request_for(project, clip, sample_rate) {
+            if let Some(recipe) = clip_sound_recipe(project, clip, sample_rate) {
                 let first_sample = sample_index_at(clip.timeline_start, sample_rate);
-                let clip_sound = backend.decode_audio_segment(&request)?;
+                let clip_sound = recipe.render(backend)?;
                 mix_clip_sound(&mut mix, &clip_sound, first_sample, clip);
             }
         }
     }
     mix.clamp_to_full_scale();
     Ok(mix)
-}
-
-/// What to decode for this clip, or `None` if the clip has no sound.
-pub(crate) fn sound_request_for(
-    project: &Project,
-    clip: &Clip,
-    sample_rate: u32,
-) -> Option<AudioSegmentRequest> {
-    let ClipContent::Media(segment) = &clip.content else {
-        return None;
-    };
-    let media_asset = project.media_asset(segment.media_asset_id)?;
-    if !media_asset.description.has_audio() {
-        return None;
-    }
-    // Start and end positions are rounded the same way for every clip, so two
-    // clips placed end to end leave no gap and no overlap between their sounds.
-    let first_sample = sample_index_at(clip.timeline_start, sample_rate);
-    let end_sample = sample_index_at(clip.timeline_end(), sample_rate);
-    Some(AudioSegmentRequest {
-        file_path: media_asset.description.file_path.clone(),
-        source_start: segment.source_start,
-        source_end: segment.source_end,
-        speed: segment.speed,
-        output_sample_rate_in_hertz: sample_rate,
-        output_samples_per_channel: end_sample.saturating_sub(first_sample),
-    })
 }
 
 /// Adds the clip's sound into the mix with its (possibly animated) volume.

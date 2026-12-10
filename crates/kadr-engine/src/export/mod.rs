@@ -413,6 +413,12 @@ fn describe_unrendered_parts(project: &Project, composer: &mut FrameComposer) ->
                         tracked_blur,
                     ));
                 }
+                // Sound effects are computed in Rust whatever the platform:
+                // nothing can fail to apply.
+                EffectKind::Equalizer(_)
+                | EffectKind::Echo(_)
+                | EffectKind::Reverb(_)
+                | EffectKind::PitchShift(_) => {}
             }
         }
         if color_adjustment_count > MAXIMUM_COLOR_ADJUSTMENTS_PER_LAYER {
