@@ -1554,10 +1554,7 @@ mod tests {
             clip_start_and_end(&session, clip_ids[1]).0,
             Timestamp::from_whole_seconds(5)
         );
-        assert_eq!(
-            clip_start_and_end(&session, clip_ids[2]).0,
-            Timestamp::ZERO
-        );
+        assert_eq!(clip_start_and_end(&session, clip_ids[2]).0, Timestamp::ZERO);
         let view = crate::project_view::build_project_view(
             session.project(),
             &crate::project_view::ViewContext {
@@ -1576,10 +1573,7 @@ mod tests {
             .flat_map(|track| &track.clips)
             .find(|clip| clip.id == *still_id)
             .unwrap();
-        assert_eq!(
-            still.kind,
-            crate::project_view::ClipKindView::FreezeFrame
-        );
+        assert_eq!(still.kind, crate::project_view::ClipKindView::FreezeFrame);
         assert!(!still.has_sound);
     }
 

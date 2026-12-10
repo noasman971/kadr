@@ -165,9 +165,9 @@ pub async fn save_title_style(
             ClipContent::Text(text) => Ok(text.style.clone()),
             ClipContent::Media(_) | ClipContent::FrozenFrame(_) | ClipContent::Subtitle(_) => {
                 Err(CommandError::new(
-                ErrorCode::TitleStyleRefused,
-                format!("clip {clip_id} is not a title"),
-            ))
+                    ErrorCode::TitleStyleRefused,
+                    format!("clip {clip_id} is not a title"),
+                ))
             }
         }
     })?;

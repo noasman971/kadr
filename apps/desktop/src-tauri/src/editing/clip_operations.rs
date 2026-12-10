@@ -66,7 +66,8 @@ pub fn replace_clip_media(
     clip_id: ClipId,
     media_id: MediaAssetId,
 ) -> Result<EditOutcome, EditError> {
-    let replacement = MediaReplacement::plan(session.project(), clip_id, media_id, Timestamp::ZERO)?;
+    let replacement =
+        MediaReplacement::plan(session.project(), clip_id, media_id, Timestamp::ZERO)?;
     session.transaction("replaceClipMedia", |transaction| {
         transaction.execute(ReplaceClipMedia::new(clip_id, media_id))?;
         Ok(())
