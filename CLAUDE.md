@@ -25,13 +25,15 @@ It is the source of truth for scope, phases and rules.
 - **Phases 4 (face blur by tracking), 5 (MCP server) and 6 (desktop app): done**,
   tagged `v0.5.0`, `v0.6.0` and `v0.7.0` at the owner's request on 2026-11-27.
 - **Phases 7 (blur and Claude in the app) and 8 (features) are in progress**, each in
-  small PRs whose description starts with "Status for resuming". **Phase 9 (Android)
-  resumed at the owner's request on 2026-12-04**: 9a (the engine without FFmpeg,
-  and since the phase 8 merge without speech recognition, decision 0043) and 9b
-  (the MediaCodec backend) are merged into `main` (#12), then 9c (the Tauri
-  Android trial, `apps/mobile`, decision 0044 proposed, #39) and 9d (the engine's
-  tests on the emulator, decision 0045).
-  Phase 10 (iOS) needs a Mac.
+  small PRs whose description starts with "Status for resuming". **Phase 8, part 2
+  (8j–8q, CapCut-level features, the owner's request of 2026-12-10)** runs in
+  parallel sessions, one pull request each: see docs/status.md, "Phase 8, part 2".
+  **Phase 9 (Android) resumed at the owner's request on 2026-12-04**: 9a (the engine
+  without FFmpeg, and since the phase 8 merge without speech recognition, decision
+  0043) and 9b (the MediaCodec backend) are merged into `main` (#12), then 9c (the
+  Tauri Android trial, `apps/mobile`, decision 0044 proposed, #39) and 9d (the
+  engine's tests on the emulator, decision 0045, #42); decision 0044 waits for the
+  owner's phone measurement. Phase 10 (iOS) needs a Mac.
 - **[docs/status.md](docs/status.md) says where each phase stands, how to resume on
   another computer, and the prompt to start each session with: read it first.**
   Versions are tagged in phase order (`v0.8.0` = phase 7, `v0.9.0` = phase 8, …),
@@ -50,7 +52,10 @@ It is the source of truth for scope, phases and rules.
   opened while working with the owner, once CI is green and there is no conflict.
   Never merge pull requests from other contributors. Merging does not replace phase
   validation: at the end of a phase, still stop and wait for the owner's OK before
-  tagging the version and starting the next phase.
+  tagging the version and starting the next phase. **Auto-merge (owner's
+  instruction, 2026-12-10):** turn on GitHub auto-merge with a merge commit
+  (`gh pr merge <n> --auto --merge`) on every pull request Claude opens, as soon as
+  it is open, **without asking the owner**.
 - **`main` is protected on GitHub** (owner's request, 2026-11-26), administrators
   included: pull request required (0 approvals), the six CI checks required
   ("Formatting", the three "Build, lint, test and docs (…)" jobs, "Test video fixtures
@@ -63,7 +68,8 @@ It is the source of truth for scope, phases and rules.
   phases run in parallel, record numbers are reserved to avoid clashes: phase 4 uses
   0007–0009, phase 5 0010–0019, phase 6 0020–0029, phase 7 0030–0039, phase 9
   0040–0049, phase 8 0050–0059, phase 10 0060–0069, fixes outside a phase 0070–0079,
-  phase 8k (sound basics) 0085–0089, phase 8l (title styling) 0090–0094.
+  phase 8 part 2 0080–0119 in blocks of five (8j 0080, 8k 0085, 8l 0090, 8m 0095,
+  8n 0100, 8o 0105, 8p 0110, 8q 0115).
 
 ## Commands
 
@@ -251,8 +257,13 @@ Details: [docs/architecture.md](docs/architecture.md).
   `CARGO_BUILD_JOBS=4`.
 - **Disk:** each session's build folder grows to 10–30 GB (debug, release, Tauri).
   On 2026-11-27 five of them filled the desktop PC's disk and builds failed with
-  `link.exe` error 1318. Delete a finished session's build folder, with the owner's
-  OK; never one that a running session uses.
+  `link.exe` error 1318. **Delete a session's build folder (and its WebView2 data
+  folder) as soon as its pull request is merged, without asking** (the owner's
+  instruction of 2026-12-10), after checking that no process uses it; never one that
+  a running session still needs, nor the main checkout's. On 2026-12-10 a session that runs the
+  desktop app reached 40 GB in an hour. **On the desktop PC, build folders go on D:**
+  (`D:/kadr-build/<session>`, the owner's choice of 2026-12-10, 220 GB free then):
+  C: had under 17 GB left with three sessions building.
 - **Repository inside OneDrive** (the desktop PC's `Bureau` folder): keep the build
   output out of it, or OneDrive syncs gigabytes and can lock files mid-build. Each
   checkout or worktree gets a machine-local `.cargo/config.toml` with
@@ -430,6 +441,10 @@ Details: [docs/architecture.md](docs/architecture.md).
   `vertical_interview_format_1.kadr`) with a test that it still opens. A new enum
   variant (effect kind…) needs a version bump too, even with a no-op migration: an
   older Kadr must say "newer version" rather than "damaged file".
+  Sessions running in parallel (phase 8, part 2) may each change the format: each
+  takes the version after `main`'s when it merges, and the one merging second
+  merges `main` and renumbers its version, migration, fixture and snapshot. Two
+  pull requests never ship the same version number.
 - Desktop edit requests must never carry settings the user did not change: the view
   the front end draws can be behind the back end (an earlier change not answered
   yet, or Claude's change). Crop, colour, text and blur requests take `changes`
