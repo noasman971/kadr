@@ -649,7 +649,11 @@ fn blur_views_of_clip(project: &Project, clip: &Clip) -> Vec<TrackedBlurView> {
             }),
             EffectKind::ColorAdjustment(_)
             | EffectKind::ColorLut(_)
-            | EffectKind::Stabilization(_) => None,
+            | EffectKind::Stabilization(_)
+            | EffectKind::Equalizer(_)
+            | EffectKind::Echo(_)
+            | EffectKind::Reverb(_)
+            | EffectKind::PitchShift(_) => None,
         })
         .collect()
 }

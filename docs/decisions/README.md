@@ -45,6 +45,9 @@ rewritten: if a decision changes, a new record supersedes the old one.
 | [0087](0087-extracted-sound-and-mute-all.md) | Extracting a video's sound: the same file on an audio track, the video silenced; "mute all" mutes the tracks with sound | Accepted |
 | [0090](0090-title-styling-drawn-on-the-text-picture.md) | Title styling: one style model shared with subtitle tracks, effects drawn on the text's picture by the CPU, real or made bold and italic | Accepted |
 | [0091](0091-title-style-presets-in-the-app-settings.md) | Title style presets: built into Kadr or saved in the app's settings (shared with `kadr-mcp`), copied into titles when applied | Accepted |
+| [0110](0110-sound-effects-computed-in-rust-in-the-shared-mix.md) | Sound effects (equaliser, echo, reverb, pitch shift, voice presets): clip effects computed in Rust, in the sound recipe the export, the preview and Android share | Accepted |
+| [0111](0111-speed-changes-that-let-the-pitch-follow.md) | Speed without keeping the pitch: a flag beside the speed, the sound stretched like a tape in Rust | Accepted |
+| [0112](0112-beat-markers-on-the-clip-in-source-time.md) | Beat detection by spectral flux and dynamic programming; beat markers stored on the clip in source time | Accepted |
 
 ## Template
 

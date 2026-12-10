@@ -251,9 +251,9 @@ mod tests {
             for (index, effect) in effects.iter().enumerate() {
                 assert!(effect.is_sound_effect());
                 assert!(
-                    effects[index + 1..]
-                        .iter()
-                        .all(|other| std::mem::discriminant(other) != std::mem::discriminant(effect)),
+                    effects[index + 1..].iter().all(
+                        |other| std::mem::discriminant(other) != std::mem::discriminant(effect)
+                    ),
                     "{preset:?} uses a {} twice",
                     effect.display_name()
                 );

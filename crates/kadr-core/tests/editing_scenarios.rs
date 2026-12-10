@@ -10,14 +10,14 @@
 
 use std::path::PathBuf;
 
-use kadr_core::beat_markers::{BeatMarker, BeatMarkers};
 use kadr_core::animation::{BezierCurve, BezierHandle, Interpolation, Keyframe};
+use kadr_core::beat_markers::{BeatMarker, BeatMarkers};
 use kadr_core::clip::{AnimatableProperty, ClipContent, PlaybackSpeed};
 use kadr_core::color::Color;
 use kadr_core::commands::{
     AddClip, AddEffect, AddTrack, ClipEdge, CreatedObjectsExt, EditCommand, ImportMedia, MoveClip,
-    RemoveClip, ReplaceEffect, SetClipPropertyValue, SetClipSpeed, SetClipText, SetClipTransition,
-    SetBeatMarkers, SetKeyframe, SetSoundEffects, SetSoundFades, SetSpeedKeepsPitch,
+    RemoveClip, ReplaceEffect, SetBeatMarkers, SetClipPropertyValue, SetClipSpeed, SetClipText,
+    SetClipTransition, SetKeyframe, SetSoundEffects, SetSoundFades, SetSpeedKeepsPitch,
     SetTextAnimation, SplitClip, TrackPosition, TrimClip,
 };
 use kadr_core::commands::{AddSubtitleCues, SetSubtitleStyle};
@@ -100,7 +100,10 @@ fn edit_a_vertical_interview(session: &mut EditSession) {
         ))
         .unwrap();
     session
-        .execute(AddEffect::new(sped_up_clip_id, EffectKind::Echo(Echo::DEFAULT)))
+        .execute(AddEffect::new(
+            sped_up_clip_id,
+            EffectKind::Echo(Echo::DEFAULT),
+        ))
         .unwrap();
     session
         .execute(SetSpeedKeepsPitch::new(sped_up_clip_id, false))

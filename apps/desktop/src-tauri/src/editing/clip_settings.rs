@@ -488,7 +488,11 @@ fn color_lut_of(
         EffectKind::ColorLut(color_lut) => Some((effect.id, color_lut.clone())),
         EffectKind::ColorAdjustment(_)
         | EffectKind::TrackedBlur(_)
-        | EffectKind::Stabilization(_) => None,
+        | EffectKind::Stabilization(_)
+        | EffectKind::Equalizer(_)
+        | EffectKind::Echo(_)
+        | EffectKind::Reverb(_)
+        | EffectKind::PitchShift(_) => None,
     }))
 }
 

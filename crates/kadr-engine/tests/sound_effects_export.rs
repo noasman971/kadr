@@ -241,7 +241,10 @@ fn sound_effects_and_the_pitch_choice_are_in_the_exported_file() {
             strength_at(&sound, at, TONE_FREQUENCY),
             strength_at(&sound, at, OCTAVE_UP),
         );
-        assert!(octave > 5.0 * tone, "at {at} s: {octave} at 880 Hz, {tone} at 440 Hz");
+        assert!(
+            octave > 5.0 * tone,
+            "at {at} s: {octave} at 880 Hz, {tone} at 440 Hz"
+        );
     }
     // The same speed keeping the pitch stays at 440 Hz.
     for at in [4.5, 5.5] {
@@ -249,7 +252,10 @@ fn sound_effects_and_the_pitch_choice_are_in_the_exported_file() {
             strength_at(&sound, at, TONE_FREQUENCY),
             strength_at(&sound, at, OCTAVE_UP),
         );
-        assert!(tone > 5.0 * octave, "at {at} s: {tone} at 440 Hz, {octave} at 880 Hz");
+        assert!(
+            tone > 5.0 * octave,
+            "at {at} s: {tone} at 440 Hz, {octave} at 880 Hz"
+        );
     }
 
     // The echo repeats each beep 0.3 s later at half its amplitude (a quarter

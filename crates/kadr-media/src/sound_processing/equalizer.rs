@@ -15,7 +15,8 @@ use crate::audio_buffer::STEREO_CHANNEL_COUNT;
 /// Width of the middle band: Q = 1 is about an octave and a half.
 const MIDDLE_BAND_QUALITY: f64 = 1.0;
 /// The two Q factors of a fourth-order Butterworth filter.
-const BUTTERWORTH_FOURTH_ORDER_QUALITIES: [f64; 2] = [0.541_196_100_146_197, 1.306_562_964_876_376_6];
+const BUTTERWORTH_FOURTH_ORDER_QUALITIES: [f64; 2] =
+    [0.541_196_100_146_197, 1.306_562_964_876_376_6];
 /// Frequencies are kept below this fraction of the sample rate (just under the
 /// Nyquist frequency, where the cookbook's formulas break down).
 const HIGHEST_FREQUENCY_FRACTION_OF_SAMPLE_RATE: f64 = 0.45;
@@ -49,10 +50,14 @@ pub(crate) enum BiquadShape {
 
 impl BiquadCoefficients {
     /// The cookbook filter of `shape` at `frequency_in_hertz`.
-    pub(crate) fn new(shape: BiquadShape, frequency_in_hertz: f64, sample_rate_in_hertz: u32) -> Self {
+    pub(crate) fn new(
+        shape: BiquadShape,
+        frequency_in_hertz: f64,
+        sample_rate_in_hertz: u32,
+    ) -> Self {
         let sample_rate = f64::from(sample_rate_in_hertz.max(1));
-        let frequency = frequency_in_hertz
-            .clamp(1.0, sample_rate * HIGHEST_FREQUENCY_FRACTION_OF_SAMPLE_RATE);
+        let frequency =
+            frequency_in_hertz.clamp(1.0, sample_rate * HIGHEST_FREQUENCY_FRACTION_OF_SAMPLE_RATE);
         let angle = 2.0 * PI * frequency / sample_rate;
         let (sine, cosine) = angle.sin_cos();
         let [b0, b1, b2, a0, a1, a2] = match shape {
@@ -188,8 +193,9 @@ pub(crate) fn equalizer_filters(
     sample_rate_in_hertz: u32,
 ) -> Vec<BiquadCoefficients> {
     let mut filters = Vec::new();
-    let filter =
-        |shape, frequency: f32| BiquadCoefficients::new(shape, f64::from(frequency), sample_rate_in_hertz);
+    let filter = |shape, frequency: f32| {
+        BiquadCoefficients::new(shape, f64::from(frequency), sample_rate_in_hertz)
+    };
     if let Some(low_cut) = equalizer.low_cut_in_hertz {
         for quality in BUTTERWORTH_FOURTH_ORDER_QUALITIES {
             filters.push(filter(BiquadShape::HighPass { quality }, low_cut));
@@ -268,8 +274,8 @@ mod tests {
         (0..sample_count)
             .flat_map(|index| {
                 let value = (0.25
-                    * (2.0 * PI * frequency_in_hertz * index as f64 / f64::from(SAMPLE_RATE))
-                        .sin()) as f32;
+                    * (2.0 * PI * frequency_in_hertz * index as f64 / f64::from(SAMPLE_RATE)).sin())
+                    as f32;
                 [value, value]
             })
             .collect()
@@ -321,7 +327,11 @@ mod tests {
             equalizer_response_in_decibels(equalizer, SAMPLE_RATE, frequency)
         };
         // Deep in its band, a shelf reaches its full gain; far away, nothing.
-        assert!((response(&low, 30.0) - 12.0).abs() < 0.3, "{}", response(&low, 30.0));
+        assert!(
+            (response(&low, 30.0) - 12.0).abs() < 0.3,
+            "{}",
+            response(&low, 30.0)
+        );
         assert!(response(&low, 4_000.0).abs() < 0.3);
         // A bell reaches its gain at its centre.
         assert!((response(&mid, 1_000.0) + 12.0).abs() < 0.01);
@@ -330,7 +340,11 @@ mod tests {
         assert!((response(&high, 16_000.0) - 9.0).abs() < 0.5);
         assert!(response(&high, 100.0).abs() < 0.1);
         // At the shelf's own frequency, half the gain.
-        assert!((response(&low, 250.0) - 6.0).abs() < 0.3, "{}", response(&low, 250.0));
+        assert!(
+            (response(&low, 250.0) - 6.0).abs() < 0.3,
+            "{}",
+            response(&low, 250.0)
+        );
     }
 
     #[test]
@@ -358,10 +372,15 @@ mod tests {
             high_cut_in_hertz: Some(3_400.0),
             ..Equalizer::FLAT
         };
-        let response = |frequency| equalizer_response_in_decibels(&telephone, SAMPLE_RATE, frequency);
+        let response =
+            |frequency| equalizer_response_in_decibels(&telephone, SAMPLE_RATE, frequency);
         // A Butterworth filter is 3 dB down at its frequency, 24 dB per octave beyond.
         assert!((response(300.0) + 3.0).abs() < 0.3, "{}", response(300.0));
-        assert!((response(3_400.0) + 3.0).abs() < 0.3, "{}", response(3_400.0));
+        assert!(
+            (response(3_400.0) + 3.0).abs() < 0.3,
+            "{}",
+            response(3_400.0)
+        );
         assert!(response(1_000.0).abs() < 0.2);
         assert!(response(75.0) < -45.0, "{}", response(75.0));
         assert!(response(13_600.0) < -45.0, "{}", response(13_600.0));

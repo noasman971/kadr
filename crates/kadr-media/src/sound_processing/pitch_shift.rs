@@ -50,8 +50,8 @@ mod tests {
         (0..frame_count)
             .flat_map(|index| {
                 let value = (0.5
-                    * (2.0 * PI * frequency_in_hertz * index as f64 / f64::from(SAMPLE_RATE))
-                        .sin()) as f32;
+                    * (2.0 * PI * frequency_in_hertz * index as f64 / f64::from(SAMPLE_RATE)).sin())
+                    as f32;
                 [value, value]
             })
             .collect()
@@ -75,7 +75,10 @@ mod tests {
         FftPlanner::new()
             .plan_fft_forward(length)
             .process(&mut spectrum);
-        let magnitudes: Vec<f64> = spectrum[..length / 2].iter().map(|bin| bin.norm()).collect();
+        let magnitudes: Vec<f64> = spectrum[..length / 2]
+            .iter()
+            .map(|bin| bin.norm())
+            .collect();
         let peak = (1..magnitudes.len() - 1)
             .max_by(|&first, &second| magnitudes[first].total_cmp(&magnitudes[second]))
             .unwrap_or(1);
@@ -91,7 +94,10 @@ mod tests {
     #[test]
     fn no_shift_changes_nothing() {
         let sound = stereo_sine(440.0, 4_800);
-        assert_eq!(shift_pitch(&sound, SAMPLE_RATE, &PitchShift { semitones: 0.0 }), sound);
+        assert_eq!(
+            shift_pitch(&sound, SAMPLE_RATE, &PitchShift { semitones: 0.0 }),
+            sound
+        );
     }
 
     #[test]
@@ -112,7 +118,8 @@ mod tests {
             );
             // The original pitch is gone.
             assert!(
-                tone_strength(middle, SAMPLE_RATE, 440.0) < tone_strength(middle, SAMPLE_RATE, expected as f32) / 20.0,
+                tone_strength(middle, SAMPLE_RATE, 440.0)
+                    < tone_strength(middle, SAMPLE_RATE, expected as f32) / 20.0,
                 "{semitones} semitones keeps 440 Hz"
             );
         }

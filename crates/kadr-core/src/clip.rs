@@ -11,8 +11,8 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use crate::beat_markers::BeatMarkers;
 use crate::animation::AnimatedValue;
+use crate::beat_markers::BeatMarkers;
 use crate::color::Color;
 use crate::effect::Effect;
 use crate::error::EditError;

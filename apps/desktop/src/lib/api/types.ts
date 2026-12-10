@@ -319,11 +319,17 @@ export interface ClipView {
   sourceEndTicks: number | null;
   sourceDurationTicks: number | null;
   speed: number;
+  /** Whether its sound keeps its pitch at that speed; `false`: it rises and falls with it, like a tape (decision record 0111). */
+  keepsPitch: boolean;
   hasPicture: boolean;
   hasSound: boolean;
   volume: PropertyView;
   /** How its sound rises at its start and falls at its end (0: no fade); a shorter clip plays them shortened. */
   soundFades: SoundFadesView;
+  /** Its sound effects, in the order the sound goes through them (decision record 0110). */
+  soundEffects: SoundEffectView[];
+  /** The beat markers it plays, if its beats were found (decision record 0112). */
+  beats: BeatsView | null;
   opacity: PropertyView;
   positionX: PropertyView;
   positionY: PropertyView;
@@ -342,6 +348,63 @@ export interface ClipView {
   transitions: ClipTransitionsView;
   /** How a title appears and disappears; `null` for other clips. */
   textAnimations: TextAnimationsView | null;
+}
+
+/** A sound effect's settings (`sound_view.rs`); a cut of `null` is off. */
+export type SoundEffectSettings =
+  | {
+      kind: "equalizer";
+      lowCutHertz: number | null;
+      lowGainDecibels: number;
+      lowFrequencyHertz: number;
+      midGainDecibels: number;
+      midFrequencyHertz: number;
+      highGainDecibels: number;
+      highFrequencyHertz: number;
+      highCutHertz: number | null;
+    }
+  | { kind: "echo"; delaySeconds: number; feedback: number; volume: number }
+  | { kind: "reverb"; roomSize: number; damping: number; mix: number }
+  | { kind: "pitchShift"; semitones: number };
+
+/** The kinds of sound effect. */
+export type SoundEffectKind = SoundEffectSettings["kind"];
+
+/** One sound effect of a clip; turned off, it is kept but not heard. */
+export type SoundEffectView = SoundEffectSettings & { effectId: number; isEnabled: boolean };
+
+/**
+ * The settings of one sound effect that change (`SoundEffectChanges`): the
+ * others keep their value in the project (their defaults for a new effect). A
+ * cut of 0 turns it off.
+ */
+export type SoundEffectChanges =
+  | {
+      kind: "equalizer";
+      lowCutHertz?: number;
+      lowGainDecibels?: number;
+      lowFrequencyHertz?: number;
+      midGainDecibels?: number;
+      midFrequencyHertz?: number;
+      highGainDecibels?: number;
+      highFrequencyHertz?: number;
+      highCutHertz?: number;
+    }
+  | { kind: "echo"; delaySeconds?: number; feedback?: number; volume?: number }
+  | { kind: "reverb"; roomSize?: number; damping?: number; mix?: number }
+  | { kind: "pitchShift"; semitones?: number };
+
+/** The voice presets (`VoicePresetChoice`). */
+export type VoicePresetChoice = "deeper" | "higher" | "robot" | "telephone" | "radio";
+
+/** The beat markers a clip plays (`sound_view.rs`, decision record 0112). */
+export interface BeatsView {
+  /** The tempo as the clip plays it, in beats per minute; `null` without a steady tempo. */
+  tempoBpm: number | null;
+  /** Where each beat falls on the timeline, in order. */
+  beatTicks: number[];
+  /** How marked each beat is, from 0 to 1, in the same order. */
+  strengths: number[];
 }
 
 /** How a clip's sound fades in and out (`project_view.rs`, decision record 0085). */
@@ -621,6 +684,14 @@ export type EditRequest =
     }
   | { type: "setStabilizationEnabled"; clipId: number; effectId: number; isEnabled: boolean }
   | { type: "removeStabilization"; clipId: number; effectId: number }
+  /** Adds the effect of `changes.kind`, or changes the clip's one (decision record 0110). */
+  | { type: "setSoundEffect"; clipId: number; changes: SoundEffectChanges }
+  | { type: "setSoundEffectEnabled"; clipId: number; effectId: number; isEnabled: boolean }
+  | { type: "removeSoundEffect"; clipId: number; effectId: number }
+  /** Replaces the clip's sound effects with a preset's; `null` removes them all. */
+  | { type: "applyVoicePreset"; clipId: number; preset: VoicePresetChoice | null }
+  | { type: "setSpeedKeepsPitch"; clipId: number; keepsPitch: boolean }
+  | { type: "removeBeats"; clipId: number }
   /** Cuts the parts the silence dialog found and closes the gaps on the clip's track (and the subtitle tracks). */
   | { type: "removeSilences"; clipId: number; cuts: TickRange[] }
   /** Subtitle cues and styles name only what changes, like titles. */
@@ -916,6 +987,8 @@ export type ErrorCode =
   | "stabilizationClipChanged"
   | "loudnessMeasureFailed"
   | "loudnessClipChanged"
+  | "beatDetectionFailed"
+  | "beatClipChanged"
   | "claudeFolderUnusable"
   | "claudeSettingsNotSaved"
   | "kadrMcpMissing"

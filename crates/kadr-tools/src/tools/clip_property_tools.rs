@@ -2,7 +2,9 @@
 
 use kadr_core::animation::Keyframe;
 use kadr_core::clip::{AnimatableProperty, Clip, ClipContent, CropInsets, PlaybackSpeed};
-use kadr_core::commands::{MoveClip, SetClipCrop, SetClipPropertyValue, SetClipSpeed, SetKeyframe};
+use kadr_core::commands::{
+    MoveClip, SetClipCrop, SetClipPropertyValue, SetClipSpeed, SetKeyframe, SetSpeedKeepsPitch,
+};
 use kadr_core::history::Transaction;
 use kadr_core::ids::ClipId;
 use kadr_core::project::Project;
@@ -47,10 +49,13 @@ pub(crate) fn clip_property_tools() -> Vec<ToolEntry> {
 
 const SET_CLIP_SPEED_DESCRIPTION: &str = "\
 Changes how fast a video or sound clip plays: 2 is twice as fast (the clip becomes half as \
-long), 0.5 is slow motion (twice as long). From 0.1 to 16. Sound keeps its pitch. The clip's \
-start stays in place and its end moves; if the longer clip would overlap the next one, set \
-\"shift_later_clips\": true to move the later clips of the same track along. \
-Example: {\"clip_id\": 4, \"speed\": 1.5}";
+long), 0.5 is slow motion (twice as long). From 0.1 to 16. Sound keeps its pitch unless \
+\"keeps_pitch\": false, which makes it rise when faster and fall when slower, like a tape (the \
+choice is kept for later speed changes). The clip's start stays in place and its end moves; if \
+the longer clip would overlap the next one, set \"shift_later_clips\": true to move the later \
+clips of the same track along. \
+Example: {\"clip_id\": 4, \"speed\": 1.5} or {\"clip_id\": 4, \"speed\": 2, \"keeps_pitch\": \
+false}";
 
 /// Parameters of `set_clip_speed`.
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -60,6 +65,9 @@ struct SetClipSpeedParameters {
     clip_id: u64,
     /// Speed multiplier from 0.1 to 16: 1 normal, 2 twice as fast, 0.5 half speed.
     speed: f64,
+    /// Whether the sound keeps its pitch at this speed (true) or rises and falls with it like a
+    /// tape (false). Unchanged when left out (true for a new clip).
+    keeps_pitch: Option<bool>,
     /// Move the later clips of the same track by the change in length, so they stay right
     /// after this clip. Default false.
     #[serde(default)]
@@ -97,8 +105,14 @@ fn set_clip_speed(
     if is_getting_longer {
         later_clips.reverse();
     }
+    let pitch_change = parameters
+        .keeps_pitch
+        .filter(|&keeps_pitch| keeps_pitch != segment.keeps_pitch);
     let label = format!("Set the speed of clip {clip_id} to {speed}");
     toolbox.change_project(&label, |transaction| {
+        if let Some(keeps_pitch) = pitch_change {
+            transaction.execute(SetSpeedKeepsPitch::new(clip_id, keeps_pitch))?;
+        }
         if !is_getting_longer {
             transaction.execute(SetClipSpeed::new(clip_id, speed))?;
         }
@@ -123,6 +137,11 @@ fn set_clip_speed(
             " {} later clip(s) moved along.",
             later_clips.len()
         ));
+    }
+    match pitch_change {
+        Some(true) => message.push_str(" Its sound keeps its pitch now."),
+        Some(false) => message.push_str(" Its pitch now follows the speed, like a tape."),
+        None => {}
     }
     Ok(ToolOutput::message_with_details(message, &view))
 }

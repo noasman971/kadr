@@ -533,6 +533,24 @@ Details: [docs/architecture.md](docs/architecture.md).
   relative to the loudest window, so it "finds" beeps in the noise of a muted
   export. Check that something is silent by comparing a tone's absolute strength
   with an export where it plays.
+- `tone_strength` (kadr-media's test patterns) measures **power** (about the
+  amplitude squared): an echo at half the volume reads 0.25, not 0.5. Compare
+  ratios as squares.
+- **Sound effects and the pitch choice** (phase 8p, decisions 0110 and 0111): a
+  clip's sound before its volume is one `ClipSoundRecipe`
+  (`kadr-engine/src/clip_sound.rs`), used by the export's mixer, the preview's
+  `TimelineSoundMixer` and the loudness measure. A new way of changing a clip's
+  sound goes there, in plain Rust (`kadr-media/src/sound_processing/`), never in
+  an FFmpeg filter or one mixer only, or Android and the preview stop sounding
+  like the export. A processed sound is made whole from the clip's start (an
+  echo needs the sound before it): never process a piece decoded mid-clip.
+- **Beat markers** are in the clip's **source time** (decision 0112): place them
+  with `Clip::timeline_time_showing` (speed, trims and handles included), never
+  with the clip's start plus an offset. A beat analysis result lands only while
+  `BeatAnalysisRequest::still_fits` (same clip, media and file) in the same
+  opening. In onset detection, a spectral flux frame shows an onset that
+  happened before its end: its time is the frame's end minus one hop, or every
+  beat comes about 20 ms early.
 - Python patch scripts on Windows: `open(path, "w")` writes `\r\n`, and the
   repository stores LF (`.gitattributes`). Open files with `newline=""` to keep their
   line endings, or every touched file shows as rewritten.

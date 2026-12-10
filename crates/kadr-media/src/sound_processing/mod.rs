@@ -128,12 +128,18 @@ mod tests {
     fn the_chain_keeps_the_length_and_an_empty_chain_the_sound() {
         let sound = AudioBuffer::from_interleaved_stereo(
             48_000,
-            (0..9_600).map(|index| ((index as f32) * 0.05).sin() * 0.3).collect(),
+            (0..9_600)
+                .map(|index| ((index as f32) * 0.05).sin() * 0.3)
+                .collect(),
         );
         assert_eq!(SoundEffectChain::default().apply(sound.clone()), sound);
 
         let effects = [
-            effect(1, true, EffectKind::PitchShift(PitchShift { semitones: 3.0 })),
+            effect(
+                1,
+                true,
+                EffectKind::PitchShift(PitchShift { semitones: 3.0 }),
+            ),
             effect(2, true, EffectKind::Equalizer(Equalizer::FLAT)),
             effect(3, true, EffectKind::Echo(Echo::DEFAULT)),
             effect(4, true, EffectKind::Reverb(Reverb::DEFAULT)),

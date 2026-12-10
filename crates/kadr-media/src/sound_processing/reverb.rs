@@ -221,9 +221,15 @@ mod tests {
         let (large_start, large_later) = tail_after(0.95);
         // The room answers at once, then fades.
         assert!(small_start > 1e-3 && large_start > 1e-3);
-        assert!(small_later < small_start / 100.0, "{small_later} vs {small_start}");
+        assert!(
+            small_later < small_start / 100.0,
+            "{small_later} vs {small_start}"
+        );
         // A larger room rings much longer.
-        assert!(large_later > small_later * 10.0, "{large_later} vs {small_later}");
+        assert!(
+            large_later > small_later * 10.0,
+            "{large_later} vs {small_later}"
+        );
         assert!(large_later < large_start);
     }
 

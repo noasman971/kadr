@@ -28,6 +28,7 @@ mod keyframes;
 mod project_settings;
 mod silences;
 mod sound;
+mod sound_effects;
 mod stabilization_settings;
 mod subtitles;
 mod text_animations;
@@ -46,6 +47,7 @@ pub use keyframes::KeyframeCurve;
 pub use project_settings::{FrameRateChoice, ProjectSettingsChanges};
 pub use silences::TickRange;
 pub use sound::SoundFadeChanges;
+pub use sound_effects::{SoundEffectChanges, VoicePresetChoice};
 pub use stabilization_settings::StabilizationChanges;
 pub use subtitles::{
     BackdropChoice, CueChanges, NEW_CUE_DURATION, PlacementChoice, SUBTITLES_TRACK_NAME,
@@ -455,6 +457,52 @@ pub enum EditRequest {
         /// The stabilisation.
         effect_id: EffectId,
     },
+    /// Adds a sound effect (equaliser, echo, reverb, pitch shift) to a clip, or
+    /// changes the one it has of that kind: the settings given change, the
+    /// others keep the value they have in the project when the request is
+    /// applied.
+    SetSoundEffect {
+        /// The clip.
+        clip_id: ClipId,
+        /// The kind of effect and the settings that change.
+        changes: SoundEffectChanges,
+    },
+    /// Turns a sound effect off (kept, not heard) or back on.
+    SetSoundEffectEnabled {
+        /// The clip.
+        clip_id: ClipId,
+        /// The effect.
+        effect_id: EffectId,
+        /// `false` to turn it off.
+        is_enabled: bool,
+    },
+    /// Removes a sound effect.
+    RemoveSoundEffect {
+        /// The clip.
+        clip_id: ClipId,
+        /// The effect.
+        effect_id: EffectId,
+    },
+    /// Replaces a clip's sound effects with a voice preset's, or removes them
+    /// all (`None`).
+    ApplyVoicePreset {
+        /// The clip.
+        clip_id: ClipId,
+        /// The preset, or none.
+        preset: Option<VoicePresetChoice>,
+    },
+    /// Chooses whether a clip's sound keeps its pitch at its speed.
+    SetSpeedKeepsPitch {
+        /// The clip.
+        clip_id: ClipId,
+        /// `false`: the pitch rises and falls with the speed, like a tape.
+        keeps_pitch: bool,
+    },
+    /// Forgets a clip's beat markers (found by `detect_clip_beats`).
+    RemoveBeats {
+        /// The clip.
+        clip_id: ClipId,
+    },
 }
 
 /// Where a media file goes on the timeline.
@@ -769,6 +817,25 @@ pub fn apply_edit_request(
         EditRequest::RemoveStabilization { clip_id, effect_id } => {
             stabilization_settings::remove_stabilization(session, *clip_id, *effect_id)
         }
+        EditRequest::SetSoundEffect { clip_id, changes } => {
+            sound_effects::set_sound_effect(session, *clip_id, *changes)
+        }
+        EditRequest::SetSoundEffectEnabled {
+            clip_id,
+            effect_id,
+            is_enabled,
+        } => sound_effects::set_sound_effect_enabled(session, *clip_id, *effect_id, *is_enabled),
+        EditRequest::RemoveSoundEffect { clip_id, effect_id } => {
+            sound_effects::remove_sound_effect(session, *clip_id, *effect_id)
+        }
+        EditRequest::ApplyVoicePreset { clip_id, preset } => {
+            sound_effects::apply_voice_preset(session, *clip_id, *preset)
+        }
+        EditRequest::SetSpeedKeepsPitch {
+            clip_id,
+            keeps_pitch,
+        } => sound_effects::set_speed_keeps_pitch(session, *clip_id, *keeps_pitch),
+        EditRequest::RemoveBeats { clip_id } => crate::beat_jobs::remove_beats(session, *clip_id),
     }
 }
 

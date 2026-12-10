@@ -237,8 +237,8 @@ fn beats_from_onset_strengths(
         .iter()
         .map(|&(_, strength)| strength)
         .fold(0.0_f32, f32::max);
-    let average = refined.iter().map(|&(_, strength)| strength).sum::<f32>()
-        / refined.len().max(1) as f32;
+    let average =
+        refined.iter().map(|&(_, strength)| strength).sum::<f32>() / refined.len().max(1) as f32;
     let weakest_kept_at_edges = average * WEAKEST_EDGE_BEAT_FRACTION;
     let first_kept = refined
         .iter()
@@ -262,8 +262,7 @@ fn beats_from_onset_strengths(
         })
         .collect();
     BeatDetection {
-        tempo_in_beats_per_minute: period_in_frames
-            .map(|period| 60.0 * frames_per_second / period),
+        tempo_in_beats_per_minute: period_in_frames.map(|period| 60.0 * frames_per_second / period),
         beats,
     }
 }
@@ -315,7 +314,8 @@ fn steady_period_in_frames(envelope: &[f32], frames_per_second: f64) -> Option<f
     let preferred_period = frames_per_second * 60.0 / PREFERRED_TEMPO_IN_BEATS_PER_MINUTE;
     let correlations: Vec<f64> = (shortest - 1..=longest + 1).map(autocorrelation).collect();
     let weighted = |lag: usize| {
-        let octaves_away = (lag as f64 / preferred_period).log2() / TEMPO_PREFERENCE_WIDTH_IN_OCTAVES;
+        let octaves_away =
+            (lag as f64 / preferred_period).log2() / TEMPO_PREFERENCE_WIDTH_IN_OCTAVES;
         correlations[lag + 1 - shortest] * (-0.5 * octaves_away * octaves_away).exp()
     };
     let best_lag = (shortest..=longest)
@@ -424,7 +424,11 @@ fn clear_onset_peaks(
                 other < onset_strengths[frame]
                     || (other == onset_strengths[frame] && other_frame >= frame)
             });
-        if is_highest && peaks.last().is_none_or(|&last| frame - last >= shortest_gap) {
+        if is_highest
+            && peaks
+                .last()
+                .is_none_or(|&last| frame - last >= shortest_gap)
+        {
             peaks.push(frame);
         }
     }
@@ -542,7 +546,10 @@ mod tests {
             hit as f64 >= share * expected_times.len() as f64,
             "{hit} of {} expected beats found: {:?}",
             expected_times.len(),
-            beats.iter().map(|beat| beat.time_in_seconds).collect::<Vec<_>>()
+            beats
+                .iter()
+                .map(|beat| beat.time_in_seconds)
+                .collect::<Vec<_>>()
         );
     }
 
@@ -622,7 +629,12 @@ mod tests {
             .count();
         assert!(on_off_beats <= 2, "{on_off_beats} beats on off-beats");
         // The strongest beats are kicks with snares (beats 2 and 4).
-        assert!(detection.beats.iter().all(|beat| (0.0..=1.0).contains(&beat.strength_fraction)));
+        assert!(
+            detection
+                .beats
+                .iter()
+                .all(|beat| (0.0..=1.0).contains(&beat.strength_fraction))
+        );
     }
 
     #[test]
@@ -640,12 +652,19 @@ mod tests {
 
         assert_eq!(detection.tempo_in_beats_per_minute, None);
         assert_beats_on(&detection.beats, &times, 0.02, 1.0);
-        assert!(detection.beats.len() <= times.len() + 1, "{:?}", detection.beats);
+        assert!(
+            detection.beats.len() <= times.len() + 1,
+            "{:?}",
+            detection.beats
+        );
     }
 
     #[test]
     fn silence_has_no_beat_and_pieces_give_the_same_answer() {
-        assert_eq!(detect_beats(&silence(3.0), SAMPLE_RATE), BeatDetection::default());
+        assert_eq!(
+            detect_beats(&silence(3.0), SAMPLE_RATE),
+            BeatDetection::default()
+        );
         assert_eq!(detect_beats(&[], SAMPLE_RATE), BeatDetection::default());
 
         let mut track = silence(8.0);

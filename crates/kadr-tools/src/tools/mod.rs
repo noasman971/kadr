@@ -1,6 +1,7 @@
 //! Every tool, grouped by subject. Each submodule declares its tools with their
 //! descriptions and parameter types, next to the code that runs them.
 
+pub(crate) mod beat_tools;
 pub(crate) mod blur_tools;
 mod clip_property_tools;
 mod common;
@@ -10,6 +11,7 @@ mod keyframe_tools;
 mod media_tools;
 mod picture_tools;
 pub(crate) mod project_tools;
+pub(crate) mod sound_effect_tools;
 mod sound_mix_tools;
 mod sound_tools;
 pub(crate) mod speech_tools;
@@ -24,7 +26,7 @@ use crate::catalog::ToolEntry;
 
 /// Every tool, in the order they are listed to Claude: project, media, timeline,
 /// clip properties, keyframes, content, transitions, subtitles, speech, pictures,
-/// blur, stabilisation, sound, export.
+/// blur, stabilisation, sound, sound effects, beats, export.
 pub(crate) fn all_tools() -> Vec<ToolEntry> {
     let mut tools = project_tools::project_tools();
     tools.extend(media_tools::media_tools());
@@ -41,6 +43,8 @@ pub(crate) fn all_tools() -> Vec<ToolEntry> {
     tools.extend(stabilization_tools::stabilization_tools());
     tools.extend(sound_tools::sound_tools());
     tools.extend(sound_mix_tools::sound_mix_tools());
+    tools.extend(sound_effect_tools::sound_effect_tools());
+    tools.extend(beat_tools::beat_tools());
     tools.extend(export_tools::export_tools());
     tools
 }

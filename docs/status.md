@@ -20,7 +20,8 @@ at once (memory), each ending in its own pull request into `main`:
 | 8k, sound basics | Done, in #46: merged once CI is green |
 | 8m, clip operations | In progress |
 | 8n, export formats | In progress |
-| 8o–8q, the rest of phase 8, part 2 | Waiting for a free slot: see "Phase 8, part 2" |
+| 8p, audio effects and rhythm | Done, in its pull request (branch `claude/clever-cray-bca32c`): merged once CI is green |
+| 8o, 8q, the rest of phase 8, part 2 | Waiting for a free slot: see "Phase 8, part 2" |
 
 **Waiting for the owner:** the end test of phase 7 (then `v0.8.0`), the checks of
 8h and 8i before phase 8 is validated (then `v0.9.0`), and the phone run of the
@@ -360,6 +361,39 @@ in `v0.7.0`), quick inspector changes undoing each other (#18, after it).
   4. Press *Mute all sound* in the timeline's toolbar, then lower the preview's
      own volume; ask Claude: "fade out the music over 4 seconds and bring
      everything to -16 LUFS".
+- **8p, audio effects and rhythm** (branch `claude/clever-cray-bca32c`, decision
+  records 0110 to 0112, file format 9), in the app and for Claude:
+  - **sound effects** on clips: equaliser (three bands, low and high cuts),
+    echo, reverb (Freeverb), pitch shift keeping the length, and five voice
+    presets (deeper, higher, robot, telephone, radio); each can be turned off
+    without losing its settings. They are computed in Rust
+    (`kadr-media/src/sound_processing/`) in the clip sound recipe that the
+    export, the preview's mixer and the loudness measure share
+    (`kadr-engine/src/clip_sound.rs`), so Android sounds the same;
+  - **speed without keeping the pitch** (`MediaSegment::keeps_pitch`): the sound
+    decoded at normal speed, then stretched to the clip's length like a tape;
+    the resampler and WSOLA moved from the MediaCodec backend to
+    `sound_processing`, which every platform uses;
+  - **beats**: spectral flux, a tempo from its autocorrelation and beats by
+    dynamic programming (`kadr-vision/src/beat_detection.rs`), kept on the clip
+    in its file's time (`Clip::beat_markers`), so they follow moves, trims,
+    splits and speed changes; drawn on the timeline, where edges snap to them;
+    found in the background in the app (`beat_jobs.rs`, the store
+    `beats.svelte.ts`), during the call for Claude;
+  - Claude: `set_sound_effects`, `detect_beats`, `get_beats`, `remove_beats`,
+    `set_clip_speed`'s `keeps_pitch`; `get_clip` shows the effects, the pitch
+    choice and the beats.
+
+  Owner's check:
+  1. Put a music file and a video with speech on the timeline. In the video's
+     *Sound effects* section, choose the *Telephone* voice, play, then turn its
+     equaliser off with the eye and on again; add an *Echo*.
+  2. Set the music's speed to 1.5× and untick *Keep the pitch*: it plays higher.
+  3. In the music's *Beats* section, *Detect beats*: lines appear on the clip;
+     drag the video's end near one, it snaps. Trim the music's start: the lines
+     stay on the same notes.
+  4. Export, and listen: the effects and the higher music are there. Ask Claude:
+     "cut the video on the strong beats of the music".
 - **8i, transitions in the app and at every cut at once** (issue #37, decision
   record 0058, #38):
   - `SetTransitionsAtCuts` and `RemoveTransitions`, one undo step each, over the
@@ -440,7 +474,7 @@ at once:
 | 8m, clip operations | Duplicate a clip with its settings, replace a clip's media, freeze frame, mirror (flip), close the gap on delete in the app | 0095–0099 | In progress |
 | 8n, export formats | HEVC, GIF, the sound alone, a still picture, a quality or bitrate choice, on FFmpeg and MediaCodec | 0100–0104 | In progress |
 | 8o, picture | Blend modes, blurred background behind a smaller video, chroma key (green screen), more colour settings (tint, hue, highlights and shadows, sharpen, vignette), on GPU and CPU alike | 0105–0109 | Waiting |
-| 8p, audio effects and rhythm | Equaliser, echo, reverb, pitch shift and speed without keeping pitch, computed in Rust so the preview, the export and Android sound the same; beat detection (classic onset detection) with markers on the timeline | 0110–0114 | Waiting |
+| 8p, audio effects and rhythm | Equaliser, echo, reverb, pitch shift and speed without keeping pitch, computed in Rust so the preview, the export and Android sound the same; beat detection (classic onset detection) with markers on the timeline | 0110–0114 (0110–0112 used) | Pull request of branch `claude/clever-cray-bca32c` |
 | 8q, time | Reverse a clip, speed curves (ramps), with the sound, blur samples, stabilisation and transitions following | 0115–0119 | Waiting |
 
 Rules for these sessions:

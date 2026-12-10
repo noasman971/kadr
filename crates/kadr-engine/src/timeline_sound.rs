@@ -420,11 +420,18 @@ mod tests {
         .unwrap();
 
         let mut mixer = TimelineSoundMixer::new();
-        let playback =
-            mixed_in_chunks(&mut mixer, &project, &backend, export_mix.samples_per_channel());
+        let playback = mixed_in_chunks(
+            &mut mixer,
+            &project,
+            &backend,
+            export_mix.samples_per_channel(),
+        );
 
         assert_eq!(playback, export_mix.interleaved_samples());
-        assert_eq!(export_mix.samples_per_channel(), plain_mix.samples_per_channel());
+        assert_eq!(
+            export_mix.samples_per_channel(),
+            plain_mix.samples_per_channel()
+        );
         assert_ne!(export_mix, plain_mix, "the effects change the sound");
     }
 
@@ -463,10 +470,17 @@ mod tests {
                 .load(std::sync::atomic::Ordering::SeqCst),
             decoded_before
         );
-        assert_eq!(mixer.clip_sounds.len(), 2, "the echo's sound replaced the plain one");
-        let exported =
-            mix_timeline_sound(session.project(), &backend.inner, &ExportCancellation::new())
-                .unwrap();
+        assert_eq!(
+            mixer.clip_sounds.len(),
+            2,
+            "the echo's sound replaced the plain one"
+        );
+        let exported = mix_timeline_sound(
+            session.project(),
+            &backend.inner,
+            &ExportCancellation::new(),
+        )
+        .unwrap();
         assert_eq!(with_echo, exported.interleaved_samples()[..total * 2]);
     }
 

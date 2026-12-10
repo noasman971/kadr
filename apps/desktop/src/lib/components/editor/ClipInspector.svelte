@@ -22,6 +22,8 @@
   import BlurInspector from "./BlurInspector.svelte";
   import StabilizationInspector from "./StabilizationInspector.svelte";
   import SoundInspector from "./SoundInspector.svelte";
+  import SoundEffectsInspector from "./SoundEffectsInspector.svelte";
+  import BeatInspector from "./BeatInspector.svelte";
   import TitleStyleInspector from "./TitleStyleInspector.svelte";
   import TextAnimationInspector from "./TextAnimationInspector.svelte";
   import TransitionInspector from "./TransitionInspector.svelte";
@@ -234,6 +236,8 @@
 
 {#if clip.hasSound}
   <SoundInspector {clip} />
+  <SoundEffectsInspector {clip} />
+  <BeatInspector {clip} />
 {/if}
 
 {#if hasSpeed}
@@ -257,7 +261,13 @@
     {#if customSpeed || !SPEED_CHOICES.includes(clip.speed)}
       <NumberField label={t("inspector.speedValue")} unit="×" step={0.05} decimals={2} min={0.1} max={16} value={clip.speed} onCommit={(speed) => edit({ type: "setClipSpeed", clipId, speed })} />
     {/if}
-    <p class="hint">{t("inspector.speedHint")}</p>
+    {#if clip.hasSound}
+      <label class="check-row" title={t("inspector.keepPitchHint")}>
+        <input type="checkbox" checked={clip.keepsPitch} onchange={(event) => edit({ type: "setSpeedKeepsPitch", clipId, keepsPitch: event.currentTarget.checked })} />
+        <span>{t("inspector.keepPitch")}</span>
+      </label>
+    {/if}
+    <p class="hint">{clip.hasSound && !clip.keepsPitch ? t("inspector.speedHintPitchFollows") : t("inspector.speedHint")}</p>
   </section>
 {/if}
 
@@ -399,6 +409,15 @@
     font-size: var(--font-size-xs);
     color: var(--color-text-muted);
     line-height: 1.45;
+  }
+  .check-row {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    font-size: var(--font-size-sm);
+  }
+  .check-row input {
+    accent-color: var(--color-accent);
   }
   details summary {
     cursor: pointer;

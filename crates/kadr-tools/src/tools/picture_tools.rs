@@ -256,7 +256,11 @@ pub(crate) fn enabled_color_luts(
             EffectKind::ColorLut(color_lut) => Some((clip_id, effect.id, color_lut)),
             EffectKind::ColorAdjustment(_)
             | EffectKind::TrackedBlur(_)
-            | EffectKind::Stabilization(_) => None,
+            | EffectKind::Stabilization(_)
+            | EffectKind::Equalizer(_)
+            | EffectKind::Echo(_)
+            | EffectKind::Reverb(_)
+            | EffectKind::PitchShift(_) => None,
         })
 }
 

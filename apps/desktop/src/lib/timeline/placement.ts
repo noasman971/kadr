@@ -13,7 +13,10 @@ export interface SnapPoint {
   ticks: number;
 }
 
-/** Every clip edge (except those of `ignoredClipIds`), the playhead and the start. */
+/**
+ * Every clip edge and beat marker (except those of `ignoredClipIds`, whose
+ * beats move with them), the playhead and the start.
+ */
 export function collectSnapPoints(
   tracks: TrackView[],
   playheadTicks: number,
@@ -24,6 +27,9 @@ export function collectSnapPoints(
     for (const clip of track.clips) {
       if (!ignoredClipIds.has(clip.id)) {
         points.push({ ticks: clip.startTicks }, { ticks: clip.startTicks + clip.durationTicks });
+        for (const beatTicks of clip.beats?.beatTicks ?? []) {
+          points.push({ ticks: beatTicks });
+        }
       }
     }
   }

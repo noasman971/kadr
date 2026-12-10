@@ -104,6 +104,11 @@ pub enum ErrorCode {
     /// A clip was changed (or removed) while its loudness was measured:
     /// nothing was changed, measure again.
     LoudnessClipChanged,
+    /// A clip's beats could not be found: its sound could not be read.
+    BeatDetectionFailed,
+    /// A clip was removed, or now plays another file, while its beats were
+    /// being found: they were not kept, detect them again.
+    BeatClipChanged,
     /// A folder chosen for Claude is not a folder.
     ClaudeFolderUnusable,
     /// The folders allowed to Claude could not be saved.

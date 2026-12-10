@@ -137,7 +137,11 @@ mod tests {
 
     /// A two-second video playing a continuous 1 kHz tone, at `speed`, keeping
     /// its pitch or not.
-    fn tone_project(directory: &std::path::Path, speed: PlaybackSpeed, keeps_pitch: bool) -> Project {
+    fn tone_project(
+        directory: &std::path::Path,
+        speed: PlaybackSpeed,
+        keeps_pitch: bool,
+    ) -> Project {
         let backend = test_media_backend();
         let duration = TimeSpan::from_whole_seconds(2);
         let video = directory.join("tone.mp4");
@@ -187,12 +191,19 @@ mod tests {
     #[test]
     fn a_speed_that_keeps_the_pitch_is_decoded_at_that_speed() {
         let directory = tempfile::tempdir().unwrap();
-        let project = tone_project(directory.path(), PlaybackSpeed::from_fraction(3, 2).unwrap(), true);
+        let project = tone_project(
+            directory.path(),
+            PlaybackSpeed::from_fraction(3, 2).unwrap(),
+            true,
+        );
 
         let (recipe, mono) = rendered(&project);
 
         assert_eq!(recipe.varispeed_samples_per_channel, None);
-        assert_eq!(recipe.decoding.speed, PlaybackSpeed::from_fraction(3, 2).unwrap());
+        assert_eq!(
+            recipe.decoding.speed,
+            PlaybackSpeed::from_fraction(3, 2).unwrap()
+        );
         assert_eq!(mono.len(), 64_000);
         let middle = &mono[16_000..48_000];
         assert!(tone_strength(middle, 48_000, 1_000.0) > 0.1);
@@ -201,8 +212,11 @@ mod tests {
     #[test]
     fn a_speed_whose_pitch_follows_plays_higher_at_the_clip_length() {
         let directory = tempfile::tempdir().unwrap();
-        let project =
-            tone_project(directory.path(), PlaybackSpeed::from_fraction(3, 2).unwrap(), false);
+        let project = tone_project(
+            directory.path(),
+            PlaybackSpeed::from_fraction(3, 2).unwrap(),
+            false,
+        );
 
         let (recipe, mono) = rendered(&project);
 

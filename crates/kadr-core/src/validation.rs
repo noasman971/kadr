@@ -8,10 +8,10 @@
 use std::collections::HashSet;
 
 use crate::animation::Interpolation;
+use crate::beat_markers::BeatMarkers;
 use crate::clip::{
     AnimatableProperty, Clip, ClipContent, CropInsets, MediaSegment, TextContent, TextStyle,
 };
-use crate::beat_markers::BeatMarkers;
 use crate::effect::{
     BlurStyle, ColorAdjustment, ColorLut, Effect, EffectKind, Stabilization, TrackedBlur,
 };
@@ -1041,7 +1041,6 @@ fn validate_at_most_one_stabilization(clip: &Clip) -> Result<(), ValidationError
     })
 }
 
-/// Describes the first value out of range, if any.
 // ----- Sound effects and beat markers -----
 
 /// Sound effects need sound, and a clip has at most one of each kind: they
@@ -1087,12 +1086,42 @@ fn find_equalizer_problem(equalizer: &Equalizer) -> Option<String> {
     let largest_gain = Equalizer::LARGEST_GAIN_IN_DECIBELS;
     let (lowest, highest) = (LOWEST_FREQUENCY_IN_HERTZ, HIGHEST_FREQUENCY_IN_HERTZ);
     let mut checks = vec![
-        ("low band gain in dB", equalizer.low_gain_in_decibels, -largest_gain, largest_gain),
-        ("low band frequency in Hz", equalizer.low_frequency_in_hertz, lowest, highest),
-        ("middle band gain in dB", equalizer.mid_gain_in_decibels, -largest_gain, largest_gain),
-        ("middle band frequency in Hz", equalizer.mid_frequency_in_hertz, lowest, highest),
-        ("high band gain in dB", equalizer.high_gain_in_decibels, -largest_gain, largest_gain),
-        ("high band frequency in Hz", equalizer.high_frequency_in_hertz, lowest, highest),
+        (
+            "low band gain in dB",
+            equalizer.low_gain_in_decibels,
+            -largest_gain,
+            largest_gain,
+        ),
+        (
+            "low band frequency in Hz",
+            equalizer.low_frequency_in_hertz,
+            lowest,
+            highest,
+        ),
+        (
+            "middle band gain in dB",
+            equalizer.mid_gain_in_decibels,
+            -largest_gain,
+            largest_gain,
+        ),
+        (
+            "middle band frequency in Hz",
+            equalizer.mid_frequency_in_hertz,
+            lowest,
+            highest,
+        ),
+        (
+            "high band gain in dB",
+            equalizer.high_gain_in_decibels,
+            -largest_gain,
+            largest_gain,
+        ),
+        (
+            "high band frequency in Hz",
+            equalizer.high_frequency_in_hertz,
+            lowest,
+            highest,
+        ),
     ];
     if let Some(low_cut) = equalizer.low_cut_in_hertz {
         checks.push(("low cut in Hz", low_cut, lowest, highest));
@@ -1139,7 +1168,12 @@ fn find_reverb_problem(reverb: &Reverb) -> Option<String> {
 
 fn find_pitch_shift_problem(pitch_shift: &PitchShift) -> Option<String> {
     let largest = PitchShift::LARGEST_SHIFT_IN_SEMITONES;
-    first_out_of_range(&[("shift in semitones", pitch_shift.semitones, -largest, largest)])
+    first_out_of_range(&[(
+        "shift in semitones",
+        pitch_shift.semitones,
+        -largest,
+        largest,
+    )])
 }
 
 /// Beat markers need sound, and are sorted beats inside the analysed part.
@@ -1186,7 +1220,10 @@ fn find_beat_markers_problem(markers: &BeatMarkers) -> Option<String> {
             ));
         }
         if index > 0 && markers.beats[index - 1].source_time >= beat.source_time {
-            return Some(format!("beat {index} at {} is out of order", beat.source_time));
+            return Some(format!(
+                "beat {index} at {} is out of order",
+                beat.source_time
+            ));
         }
         let problem = first_out_of_range(&[("strength", beat.strength_fraction, 0.0, 1.0)]);
         if problem.is_some() {
@@ -1196,6 +1233,8 @@ fn find_beat_markers_problem(markers: &BeatMarkers) -> Option<String> {
     None
 }
 
+/// Describes the first value out of range, if any: each check is a name, a
+/// value, and its lowest and highest allowed values.
 fn first_out_of_range(checks: &[(&str, f32, f32, f32)]) -> Option<String> {
     checks.iter().find_map(|&(name, value, minimum, maximum)| {
         let is_valid = value.is_finite() && (minimum..=maximum).contains(&value);

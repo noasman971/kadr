@@ -718,7 +718,13 @@ fn existing_color_adjustment(
     let effect = existing_effect(clip, effect_id)?;
     match &effect.kind {
         EffectKind::ColorAdjustment(adjustment) => Ok((effect_id, *adjustment)),
-        EffectKind::ColorLut(_) | EffectKind::TrackedBlur(_) | EffectKind::Stabilization(_) => {
+        EffectKind::ColorLut(_)
+        | EffectKind::TrackedBlur(_)
+        | EffectKind::Stabilization(_)
+        | EffectKind::Equalizer(_)
+        | EffectKind::Echo(_)
+        | EffectKind::Reverb(_)
+        | EffectKind::PitchShift(_) => {
             Err(not_an_effect_of_kind(clip, effect, "colour adjustment"))
         }
     }
@@ -835,7 +841,11 @@ fn existing_color_lut(clip: &Clip, effect_id: EffectId) -> Result<(EffectId, Col
         EffectKind::ColorLut(color_lut) => Ok((effect_id, color_lut.clone())),
         EffectKind::ColorAdjustment(_)
         | EffectKind::TrackedBlur(_)
-        | EffectKind::Stabilization(_) => Err(not_an_effect_of_kind(clip, effect, "colour LUT")),
+        | EffectKind::Stabilization(_)
+        | EffectKind::Equalizer(_)
+        | EffectKind::Echo(_)
+        | EffectKind::Reverb(_)
+        | EffectKind::PitchShift(_) => Err(not_an_effect_of_kind(clip, effect, "colour LUT")),
     }
 }
 

@@ -293,7 +293,8 @@ mod tests {
         assert_eq!(created.len(), sound_kinds.len());
         assert!(effects.iter().all(|effect| effect.is_enabled));
 
-        let (cleared, _) = apply_and_check_revert(&robot, SetSoundEffects::new(clip_id, Vec::new()));
+        let (cleared, _) =
+            apply_and_check_revert(&robot, SetSoundEffects::new(clip_id, Vec::new()));
         assert_eq!(effects_of(&cleared, clip_id).len(), 1);
     }
 
@@ -332,7 +333,10 @@ mod tests {
                 ],
             ))
             .unwrap_err();
-        assert!(error.to_string().contains("at most one pitch shift"), "{error}");
+        assert!(
+            error.to_string().contains("at most one pitch shift"),
+            "{error}"
+        );
         session
             .execute(AddEffect::new(clip_id, EffectKind::Echo(Echo::DEFAULT)))
             .unwrap();
@@ -346,7 +350,10 @@ mod tests {
             ..Echo::DEFAULT
         };
         let error = session
-            .execute(SetSoundEffects::new(clip_id, vec![EffectKind::Echo(out_of_range)]))
+            .execute(SetSoundEffects::new(
+                clip_id,
+                vec![EffectKind::Echo(out_of_range)],
+            ))
             .unwrap_err();
         assert!(error.to_string().contains("feedback"), "{error}");
     }
@@ -392,7 +399,10 @@ mod tests {
         let (cleared, _) = apply_and_check_revert(&marked, SetBeatMarkers::new(clip_id, None));
         assert_eq!(cleared.require_clip(clip_id).unwrap().1.beat_markers, None);
         assert!(matches!(
-            apply_expecting_error(project, SetBeatMarkers::new(title_clip_id, Some(markers.clone()))),
+            apply_expecting_error(
+                project,
+                SetBeatMarkers::new(title_clip_id, Some(markers.clone()))
+            ),
             EditError::ClipHasNoSound { .. }
         ));
 

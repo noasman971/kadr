@@ -69,10 +69,10 @@ impl StereoResampler {
         let cut_off = cut_off_between(input_units, output_units);
         let output_per_input = output_units as f64 / input_units.max(1) as f64;
         // A lower cut-off needs a proportionally longer filter for the same sharpness.
-        let half_width_in_input_samples =
-            (KERNEL_HALF_WIDTH_IN_SAMPLES as f64 / output_per_input.clamp(f64::MIN_POSITIVE, 1.0))
-                .ceil()
-                .min(f64::from(u16::MAX)) as usize;
+        let half_width_in_input_samples = (KERNEL_HALF_WIDTH_IN_SAMPLES as f64
+            / output_per_input.clamp(f64::MIN_POSITIVE, 1.0))
+        .ceil()
+        .min(f64::from(u16::MAX)) as usize;
         let table_length = half_width_in_input_samples * KERNEL_STEPS_PER_SAMPLE + 1;
         let kernel_table = (0..table_length)
             .map(|step| {
@@ -103,8 +103,8 @@ impl StereoResampler {
             // Exact position in the input, as a whole part and a fraction.
             let scaled_position = output_index as u128 * u128::from(self.input_units);
             let whole_position = (scaled_position / u128::from(self.output_units)) as usize;
-            let fraction = (scaled_position % u128::from(self.output_units)) as f64
-                / self.output_units as f64;
+            let fraction =
+                (scaled_position % u128::from(self.output_units)) as f64 / self.output_units as f64;
             output.extend(self.interpolate_at(interleaved_input, whole_position, fraction));
         }
         output
@@ -312,7 +312,9 @@ mod tests {
         let output = left_channel(&resample_to_length(&input, 12_000));
         let middle = &output[1_000..11_000];
 
-        let loudest = middle.iter().fold(0.0_f32, |loudest, value| loudest.max(value.abs()));
+        let loudest = middle
+            .iter()
+            .fold(0.0_f32, |loudest, value| loudest.max(value.abs()));
         assert!(loudest < 0.01, "{loudest}");
     }
 }

@@ -169,7 +169,7 @@ key only the user can read: `claude-link.key` in the app's local data folder
 
 | Tool | What it does |
 |---|---|
-| `set_clip_speed` | 0.1× to 16×, sound keeps its pitch; `shift_later_clips` moves the following clips along. |
+| `set_clip_speed` | 0.1× to 16×, sound keeps its pitch; `shift_later_clips` moves the following clips along. `keeps_pitch: false` plays the sound faster or slower as a whole, its pitch following the speed like a tape (decision record 0111); `get_clip` shows `pitch_follows_speed`. |
 | `set_clip_volume` | Multiplier 0 to 4. An animated volume keeps its shape, scaled; sound fades (`set_sound_fades`) multiply it and stay as they are. |
 | `set_transform` | Centre on the canvas, `scale` (1 = fits inside), `fit` `fit_inside` / `fill_canvas` (computes the covering scale, for example a landscape video in a vertical project), rotation, opacity, crop fractions. An animated position, scale or rotation is refused there: use `set_keyframes`. |
 
@@ -422,13 +422,25 @@ is left, a larger one. `remove_effect` removes it.
 | `set_all_tracks_muted` | `muted` true or false for every track that plays sound (audio tracks, and video tracks holding a video with sound), in one undo step; a call that changes nothing says so. One track: `set_track`. |
 | `measure_loudness` | Integrated loudness in LUFS (EBU R128) of `clip_ids`, or of every clip with sound when left out, as heard: with each clip's volume and fades, not its track's mute. Silent clips (or shorter than 0.4 s) are `silent`. Changes nothing. |
 | `normalize_loudness` | Measures, then multiplies each clip's volume (its whole curve, keeping its shape) so it sounds as loud as `target_lufs` (−40 to −5, default −14), in one undo step. Each clip is brought to the target on its own. The volume stops at 4: a clip still too quiet is reported (`limited_by_maximum_volume`). Answers each clip's loudness before and after and the factor. Decision record 0086. |
+| `set_sound_effects` | A clip's sound effects, in one undo step: `voice_preset` (`deeper`, `higher`, `robot`, `telephone`, `radio`) replaces them all with a ready-made voice, applied first; `equalizer` (`low_cut_hz`, `low_gain_db`, `low_frequency_hz`, `mid_gain_db`, `mid_frequency_hz`, `high_gain_db`, `high_frequency_hz`, `high_cut_hz`; gains ±24 dB, a cut of 0 removes it), `echo` (`delay_seconds` 0.001 to 2, `feedback` 0 to 0.9, `volume` 0 to 1), `reverb` (`room_size`, `damping`, `mix`, 0 to 1) and `pitch_shift` (`semitones`, ±12, keeping the length) change only the fields given (defaults for a new effect); `"enabled": false` turns one off without losing its settings; `remove` deletes some (`"all"`). One of each per clip, applied in the order pitch shift, equaliser, echo, reverb. `get_clip` lists them. Decision record 0110. |
+| `detect_beats` | Finds the beats of a clip's sound (onset detection, no AI) and keeps them on the clip as beat markers, in its file's time: they stay on the same notes when the clip is moved, trimmed, split or sped up. Answers the tempo (as played, the clip's speed included; none without a steady tempo) and the beats as `get_beats` does. Analysing again replaces them; one undo step. Decision record 0112. |
+| `get_beats` | The beat markers as timeline times, for one clip or every clip with some: `timeline_seconds`, `source_seconds` and `strength` (0 to 1, the clip's strongest is 1), `from_seconds` / `to_seconds` to keep a part, `min_strength` for the marked beats only. At most 400 per answer (`more_from_seconds`). Changes nothing. Cut on them with `split_clip`. |
+| `remove_beats` | Forgets a clip's beat markers (one undo step). |
 
 The silence loudness is the RMS level of 10 ms windows, computed by
 `kadr_vision::silence_detection` on the sound decoded piece by piece at 16 kHz by
 `kadr_engine::silence_analysis`. The integrated loudness of `measure_loudness` is
 ITU-R BS.1770-4 (K-weighting, 400 ms blocks, absolute and relative gates), computed
 in Rust by `kadr_engine::loudness` on the sound decoded at 48 kHz, so it works
-without FFmpeg (Android).
+without FFmpeg (Android); a clip with sound effects or a pitch that follows its
+speed is measured as it is heard, effects included.
+
+Sound effects and speeds that let the pitch follow are computed in Rust
+(`kadr_media::sound_processing`) in the clip sound recipe the export, the
+preview and Android share (`kadr_engine`'s `clip_sound.rs`). Beats come from
+`kadr_vision::beat_detection` (spectral flux, a tempo from its autocorrelation,
+beats by dynamic programming) on the clip's sound decoded at 16 kHz by
+`kadr_engine::beat_analysis`.
 
 ### Export
 
@@ -471,6 +483,13 @@ A size has the project's shape when it matches it to the pixel (decision 0080):
 > sound clip's end, later) → `set_sound_fades` (music, fade_in_seconds 2) →
 > `normalize_loudness` (target_lufs −14) → `set_clip_volume` (music, lower, so it
 > sits under the speech) → `measure_loudness` to report.
+
+> **User:** Cut the video to the beat of the music, and make my voice sound like
+> it's on the phone in the intro.
+>
+> **Claude:** `get_timeline` → `detect_beats` (the music clip) → `get_beats`
+> (min_strength 0.8, the strong beats) → `split_clip` at the beats → `remove_clip`
+> of the parts to drop → `set_sound_effects` (the intro, voice_preset "telephone").
 
 > **User:** Put a short dissolve between all the shots.
 >

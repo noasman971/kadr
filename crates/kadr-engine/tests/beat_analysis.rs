@@ -106,14 +106,23 @@ fn the_beats_of_a_clip_land_on_its_clicks_in_source_time() {
     let (mut session, clip_id) = project_with_part_of(&video);
     // Played twice as fast: the beats stay on the same moments of the file.
     session
-        .execute(SetClipSpeed::new(clip_id, PlaybackSpeed::from_fraction(2, 1).unwrap()))
+        .execute(SetClipSpeed::new(
+            clip_id,
+            PlaybackSpeed::from_fraction(2, 1).unwrap(),
+        ))
         .unwrap();
 
     let request = BeatAnalysisRequest::for_clip(session.project(), clip_id).unwrap();
     let markers = request.run(&test_media_backend()).unwrap();
 
-    assert_eq!(markers.analysed_source_start, Timestamp::from_whole_seconds(1));
-    assert_eq!(markers.analysed_source_end, Timestamp::from_whole_seconds(9));
+    assert_eq!(
+        markers.analysed_source_start,
+        Timestamp::from_whole_seconds(1)
+    );
+    assert_eq!(
+        markers.analysed_source_end,
+        Timestamp::from_whole_seconds(9)
+    );
     let tempo = f64::from(markers.tempo_in_beats_per_minute.unwrap());
     assert!(
         (tempo - TEMPO_IN_BEATS_PER_MINUTE).abs() < 3.0,
@@ -129,12 +138,17 @@ fn the_beats_of_a_clip_land_on_its_clicks_in_source_time() {
             markers
                 .beats
                 .iter()
-                .any(|beat| (beat.source_time.as_seconds() - time).abs() <= BEAT_TOLERANCE_IN_SECONDS),
+                .any(|beat| (beat.source_time.as_seconds() - time).abs()
+                    <= BEAT_TOLERANCE_IN_SECONDS),
             "no beat at {time} s: {:?}",
             markers.beats
         );
     }
-    assert!(markers.beats.len() <= expected.len() + 2, "{:?}", markers.beats);
+    assert!(
+        markers.beats.len() <= expected.len() + 2,
+        "{:?}",
+        markers.beats
+    );
 
     // Stored on the clip, they show on the timeline where the clip plays them.
     session
