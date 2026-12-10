@@ -24,7 +24,7 @@ Android. Phase 8q (reverse, speed curves) changes speeds at the same time.
 Option 3.
 
 - `MediaSegment::keeps_pitch: bool`, true by default and for every older file
-  (format 9 migration). `SetSpeedKeepsPitch` changes it in one undo step;
+  (format 10 migration). `SetSpeedKeepsPitch` changes it in one undo step;
   `SetClipSpeed` leaves it alone, so the choice survives speed changes.
 - When the pitch follows the speed, `ClipSoundRecipe` decodes the clip's source
   range **at normal speed**, then squeezes or stretches it to the clip's exact

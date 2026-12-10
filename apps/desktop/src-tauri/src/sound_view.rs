@@ -140,7 +140,7 @@ pub fn sound_effects_of(clip: &Clip) -> Vec<SoundEffectView> {
 pub fn keeps_pitch_of(clip: &Clip) -> bool {
     match &clip.content {
         ClipContent::Media(segment) => segment.keeps_pitch,
-        ClipContent::Text(_) | ClipContent::Subtitle(_) => true,
+        ClipContent::Text(_) | ClipContent::Subtitle(_) | ClipContent::FrozenFrame(_) => true,
     }
 }
 

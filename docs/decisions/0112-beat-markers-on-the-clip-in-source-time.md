@@ -60,7 +60,10 @@ Option 3, with spectral flux and dynamic programming.
 
 - Beats stay right through editing, and Claude can cut on the beat with the
   times `get_beats` gives.
-- File format 9 adds `beat_markers` to clips (older files: none).
+- File format 10 adds `beat_markers` to clips (older files: none).
+- Replacing a clip's media (`ReplaceClipMedia`, phase 8m) drops its beats: they
+  were found in the old file. A freeze frame plays no sound, so it gets no beats
+  (nor sound effects) from the clip it holds; a duplicated clip keeps them.
 - Detection accuracy is measured on click tracks at several tempos (every click
   within 20 ms, the tempo within 2 %) and a synthetic music-like track with
   eighth notes (90 % of the beats within 30 ms, not the off-beats)

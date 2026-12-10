@@ -160,10 +160,13 @@ key only the user can read: `claude-link.key` in the app's local data folder
 | `add_track` / `remove_track` | `kind` video or audio, `name`, `position` top or bottom. Removing a track removes its clips (undoable). |
 | `set_track` | Mutes or unmutes (`muted`), hides or shows (`hidden`) a `track_id`, both in one undo step (phase 8j). A muted track is not heard, a hidden one not drawn, in the preview and the export; its clips stay. Muting a subtitle track (no sound) or hiding an audio track (no picture) is refused with the way forward; a call that changes nothing says so and adds no undo step. `get_timeline` shows `is_muted` and `is_hidden` for each track. |
 | `add_clip` | Places a media: whole file by default, or `source_start_in_seconds`–`source_end_in_seconds`; at the end of the first track of the right kind (created if needed) or at `start_time_in_seconds` / on `track_id`; `duration_in_seconds` for still images (default 5). |
-| `remove_clip` | With `close_gap`, later clips of the same track move earlier (ripple delete). |
+| `remove_clip` | With `close_gap`, later clips of the same track move earlier (ripple delete) and subtitle tracks lose the same moment, one undo step (`RemoveClipsAndCloseGaps`, decision record 0099). |
 | `move_clip` | New start, optionally another track. |
 | `trim_clip` | New start and/or end on the timeline; moving the start also moves the source start, so the picture stays in sync. |
 | `split_clip` | Cuts at a timeline time; the second part gets a new `clip_id`. |
+| `duplicate_clip` | Copies a clip with everything it has (placement, crop, flips, keyframes, speed, volume, colour, LUT, blurs and stabilisation with their analyses, transitions, a text's words and style), with new ids, on the same track: right after the original when free, otherwise at the first free place after it; nothing else moves. The answer says which rule applied. Decision record 0095 (phase 8m). |
+| `replace_clip_media` | Makes a video, image or sound clip show another imported `media_id` (from its start, or `source_start_in_seconds`), keeping its place, settings and transitions. A shorter media makes the clip shorter (its end moves earlier); tracked blurs and stabilisations are removed and listed in the answer. A video track takes anything with a picture, an audio track anything with sound; the same media, a text, a subtitle or a freeze frame is refused. Decision record 0096. |
+| `freeze_frame` | Holds the picture a video clip shows at `time_in_seconds` (inside it, or its end for its last picture) for `duration_in_seconds`: the clip is cut there, a freeze frame clip (kind `freeze_frame`, `holds_source_time_in_seconds`) is inserted, and the rest of the clip, the later clips of its track and the subtitle cues move later. The still keeps the clip's look at that moment, has no sound, and takes no blur or stabilisation analysis. One undo step. Decision record 0097. |
 
 ### Clip properties
 
@@ -171,7 +174,7 @@ key only the user can read: `claude-link.key` in the app's local data folder
 |---|---|
 | `set_clip_speed` | 0.1× to 16×, sound keeps its pitch; `shift_later_clips` moves the following clips along. `keeps_pitch: false` plays the sound faster or slower as a whole, its pitch following the speed like a tape (decision record 0111); `get_clip` shows `pitch_follows_speed`. |
 | `set_clip_volume` | Multiplier 0 to 4. An animated volume keeps its shape, scaled; sound fades (`set_sound_fades`) multiply it and stay as they are. |
-| `set_transform` | Centre on the canvas, `scale` (1 = fits inside), `fit` `fit_inside` / `fill_canvas` (computes the covering scale, for example a landscape video in a vertical project), rotation, opacity, crop fractions. An animated position, scale or rotation is refused there: use `set_keyframes`. |
+| `set_transform` | Centre on the canvas, `scale` (1 = fits inside), `fit` `fit_inside` / `fill_canvas` (computes the covering scale, for example a landscape video in a vertical project), rotation, opacity, crop fractions, and `flip_horizontally` / `flip_vertically` (mirror the picture; the crop and blur rectangles stay in source pixels, so they follow the flip; decision record 0098). An animated position, scale or rotation is refused there: use `set_keyframes`. |
 
 ### Keyframes
 

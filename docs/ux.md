@@ -127,7 +127,11 @@ Two ways, from simplest to most precise:
   - on a free spot of a track of the right kind → the clip goes there;
   - on a spot that is taken → the ghost is red and says why (*"Overlaps
     tram-28.mp4: drop next to it or on another track"*); releasing does nothing;
-  - in the *"new track"* area below the tracks → a new track is created for it.
+  - in the *"new track"* area below the tracks → a new track is created for it;
+  - on a clip with **Ctrl** held (phase 8m) → the clip shows that file instead
+    (*Replace media*, below): the clip gets a dashed outline and the badge says
+    *"Replace the media of « tram-28.mp4 »"*, or why it cannot (the same file, a
+    sound on a video clip, a title).
 
 With the *Automatic* format, the first video placed sets the project's size and
 frame rate; a notification says so and offers to undo.
@@ -159,6 +163,29 @@ never in the project, and the export is unchanged (phase 8k).
   selected, cuts every clip under the playhead.
 - **Delete** (Del or 🗑): removes the selected clips and leaves the gap. A
   notification offers *Undo*.
+- **Delete and close the gap** (Shift+Del, phase 8m): removes the selected clips
+  and moves the later clips of their tracks earlier; subtitle cues lose the same
+  moments so the words stay on the voice; other tracks do not move. One undo step
+  (decision record 0099).
+- **Duplicate** (Ctrl+D, phase 8m): copies the selected clips with everything they
+  have (settings, keyframes, effects and their analyses, transitions, a title's
+  style). Each copy goes on its own track right after the original, or at the first
+  free place after it; nothing moves. The copies are selected (decision record 0095).
+- **The clip's menu** (right click on a clip, phase 8m): *Duplicate*, *Freeze
+  frame…* (videos, with the playhead on the clip), *Replace media…* (videos,
+  pictures, sounds), *Mirror left to right*, *Mirror top to bottom* (anything with
+  a picture), *Delete*, *Delete and close the gap*. Arrow keys move in it, Enter
+  chooses, Esc closes. Duplicate and the deletes act on the whole selection when the
+  clip is part of it.
+- **Freeze frame** (phase 8m): holds the picture at the playhead for a length chosen
+  in a small dialog (3 s by default). The clip is cut there, a freeze frame (a
+  snowflake icon, dashed border) is inserted, and the rest of the clip, the later
+  clips of its track and the subtitles move later. The freeze frame is selected; its
+  inspector says which moment it holds and sets its length (decision record 0097).
+- **Replace media** (phase 8m): the menu's dialog lists the library files that fit
+  (pictures for a video clip, sounds for an audio clip). The clip keeps its place
+  and settings; a shorter file makes it shorter, and its blurs and stabilisation are
+  removed, which a notification says, with *Undo* (decision record 0096).
 - **Move**: drag a clip along its track or to another track of the same kind. Same
   ghost, snapping and refusal rules as when dropping from the library. Alt while
   dragging turns snapping off for that gesture.
@@ -186,10 +213,11 @@ value typed) is one undo step.
 
 | Section | Settings | Shown for |
 |---|---|---|
-| **Picture** | Position X/Y (pixels), scale (%), rotation (°), opacity (%). *Advanced: crop* (left, top, right, bottom) | Videos, pictures, titles |
+| **Picture** | Position X/Y (pixels), scale (%), rotation (°), opacity (%), *Mirror* (left to right, top to bottom: two toggles; the crop and blur boxes stay on the same part of the picture, decision record 0098). *Advanced: crop* (left, top, right, bottom). *Reset* also turns the mirror off | Videos, pictures, freeze frames, titles |
+| **Freeze frame** | Which moment of which video it holds, and its length | Freeze frames |
 | **Sound** | Volume (0–400 %), *Fade in* and *Fade out* (0–60 s), *Loudness* (*Measure*, a target in LUFS, *Normalise to the target*), *Extract audio* (videos), *Remove silences…* (see [Sound](#sound-phase-8k)) | Clips with sound |
 | **Speed** | 0.5×, 1×, 1.5×, 2×, or a custom value. Voices keep their pitch; the clip's length changes, later clips do not move (a longer clip that would overlap is refused with a message) | Videos and sounds |
-| **Colour** | Exposure, contrast, saturation, temperature; off until first touched. Then a **LUT**: *Choose a .cube file…* (DaVinci Resolve, Premiere…), its strength (0–100 %, field and slider), *Choose another LUT*, *Remove the LUT*. The LUT applies after the four settings. *Reset* removes both | Videos and pictures |
+| **Colour** | Exposure, contrast, saturation, temperature; off until first touched. Then a **LUT**: *Choose a .cube file…* (DaVinci Resolve, Premiere…), its strength (0–100 %, field and slider), *Choose another LUT*, *Remove the LUT*. The LUT applies after the four settings. *Reset* removes both | Videos, pictures and freeze frames |
 | **Text** | Words, font, size, colour, alignment, duration | Titles |
 | **Style** | A ready-made or saved look, *Save this look…*; bold, italic, underline, case, letter and line spacing; outline, shadow, glow and box, each with its settings (see [Style a title](#style-a-title-phase-8l)) | Titles |
 | **Animation** | *Entry* and *Exit*, each: kind (none, fade, slide, pop, type on, word by word), direction for a slide (up, down, left, right), duration (0.04–60 s), *Remove*. The exit plays its kind backwards. Entry and exit longer than the title together are shortened in proportion when drawn, and the section says so | Titles |
@@ -681,6 +709,10 @@ The full list is also in the app (`?`). Shortcuts do not fire while typing in a 
 | | Start / end | Home / End |
 | Editing | Split at the playhead | S |
 | | Delete the selection | Delete, Backspace |
+| | Delete and close the gap | Shift+Delete |
+| | Duplicate the selection | Ctrl+D |
+| | Replace a clip's media (while dropping a library file on it) | Ctrl (held) |
+| | The clip's menu | Right click |
 | | Undo / redo | Ctrl+Z / Ctrl+Y, Ctrl+Shift+Z |
 | | Deselect | Esc |
 | | Add a title at the playhead | T |

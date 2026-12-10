@@ -131,7 +131,8 @@ export function trimLimits(
     Number.POSITIVE_INFINITY,
     ...track.clips.filter((other) => other.id !== clip.id && other.startTicks >= clipEnd).map((other) => other.startTicks),
   );
-  const isStill = clip.kind === "image" || clip.kind === "text" || clip.kind === "subtitle";
+  // A freeze frame holds one moment of its file, for as long as wanted.
+  const isStill = clip.kind === "image" || clip.kind === "freezeFrame" || clip.kind === "text" || clip.kind === "subtitle";
   if (edge === "start") {
     // Source time available before the clip's current start, at the clip's speed.
     const roomInSource = isStill ? Number.POSITIVE_INFINITY : (clip.sourceStartTicks ?? 0) / clip.speed;

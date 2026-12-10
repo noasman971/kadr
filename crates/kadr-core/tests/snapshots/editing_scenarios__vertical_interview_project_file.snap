@@ -3,7 +3,7 @@ source: crates/kadr-core/tests/editing_scenarios.rs
 expression: json_text
 ---
 {
-  "format_version": 9,
+  "format_version": 10,
   "project": {
     "settings": {
       "canvas_size": {
@@ -105,7 +105,9 @@ expression: json_text
                   "top_fraction": 0.0,
                   "right_fraction": 0.0,
                   "bottom_fraction": 0.0
-                }
+                },
+                "is_flipped_horizontally": false,
+                "is_flipped_vertically": false
               },
               "effects": [
                 {
@@ -254,7 +256,9 @@ expression: json_text
                   "top_fraction": 0.0,
                   "right_fraction": 0.0,
                   "bottom_fraction": 0.0
-                }
+                },
+                "is_flipped_horizontally": false,
+                "is_flipped_vertically": false
               },
               "effects": [
                 {
@@ -278,7 +282,7 @@ expression: json_text
                   }
                 },
                 {
-                  "id": 18,
+                  "id": 20,
                   "is_enabled": true,
                   "kind": {
                     "type": "equalizer",
@@ -293,7 +297,7 @@ expression: json_text
                   }
                 },
                 {
-                  "id": 19,
+                  "id": 21,
                   "is_enabled": true,
                   "kind": {
                     "type": "echo",
@@ -447,7 +451,9 @@ expression: json_text
                   "top_fraction": 0.0,
                   "right_fraction": 0.0,
                   "bottom_fraction": 0.0
-                }
+                },
+                "is_flipped_horizontally": false,
+                "is_flipped_vertically": false
               },
               "effects": [],
               "entry_transition": null,
@@ -512,7 +518,9 @@ expression: json_text
                   "top_fraction": 0.0,
                   "right_fraction": 0.0,
                   "bottom_fraction": 0.0
-                }
+                },
+                "is_flipped_horizontally": false,
+                "is_flipped_vertically": false
               },
               "effects": [],
               "entry_transition": null,
@@ -631,7 +639,9 @@ expression: json_text
                   "top_fraction": 0.0,
                   "right_fraction": 0.0,
                   "bottom_fraction": 0.0
-                }
+                },
+                "is_flipped_horizontally": false,
+                "is_flipped_vertically": false
               },
               "effects": [],
               "entry_transition": null,
@@ -680,7 +690,71 @@ expression: json_text
                   "top_fraction": 0.0,
                   "right_fraction": 0.0,
                   "bottom_fraction": 0.0
-                }
+                },
+                "is_flipped_horizontally": false,
+                "is_flipped_vertically": false
+              },
+              "effects": [],
+              "entry_transition": null,
+              "exit_transition": null,
+              "sound_fades": {
+                "fade_in": 0,
+                "fade_out": 0
+              },
+              "beat_markers": null
+            }
+          ]
+        },
+        {
+          "id": 18,
+          "kind": "video",
+          "name": "Video 3",
+          "is_muted": false,
+          "is_hidden": false,
+          "subtitle_style": null,
+          "clips": [
+            {
+              "id": 19,
+              "content": {
+                "type": "frozen_frame",
+                "media_asset_id": 1,
+                "source_time": 3528000000,
+                "duration": 1411200000
+              },
+              "timeline_start": 705600000,
+              "volume_multiplier": {
+                "constant_value": 1.0,
+                "keyframes": []
+              },
+              "opacity": {
+                "constant_value": 1.0,
+                "keyframes": []
+              },
+              "transform": {
+                "position_x_in_pixels": {
+                  "constant_value": 0.0,
+                  "keyframes": []
+                },
+                "position_y_in_pixels": {
+                  "constant_value": 0.0,
+                  "keyframes": []
+                },
+                "scale_factor": {
+                  "constant_value": 0.4,
+                  "keyframes": []
+                },
+                "rotation_in_degrees": {
+                  "constant_value": 0.0,
+                  "keyframes": []
+                },
+                "crop": {
+                  "left_fraction": 0.0,
+                  "top_fraction": 0.0,
+                  "right_fraction": 0.0,
+                  "bottom_fraction": 0.0
+                },
+                "is_flipped_horizontally": true,
+                "is_flipped_vertically": false
               },
               "effects": [],
               "entry_transition": null,
@@ -696,7 +770,7 @@ expression: json_text
       ]
     },
     "id_allocator": {
-      "next_raw_id": 20
+      "next_raw_id": 22
     }
   }
 }

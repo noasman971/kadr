@@ -36,8 +36,9 @@ use crate::validation::{ValidationError, validate_project};
 /// | 6 | Stabilisation effects on clips (phase 8d) |
 /// | 7 | Title styling: bold, italic, underline, case, spacing, outline, shadow, glow and box; shadow, glow, italics, case and spacing on subtitle tracks (phase 8l) |
 /// | 8 | Sound fades on clips (phase 8k) |
-/// | 9 | Sound effects (equaliser, echo, reverb, pitch shift), the pitch choice of a speed change, and beat markers on clips (phase 8p) |
-pub const CURRENT_FORMAT_VERSION: u32 = 9;
+/// | 9 | Mirrored pictures (`is_flipped_horizontally`, `is_flipped_vertically` in every clip's transform) and freeze frames (phase 8m) |
+/// | 10 | Sound effects (equaliser, echo, reverb, pitch shift), the pitch choice of a speed change, and beat markers on clips (phase 8p) |
+pub const CURRENT_FORMAT_VERSION: u32 = 10;
 
 /// The recommended file extension, without the dot.
 pub const PROJECT_FILE_EXTENSION: &str = "kadr";
@@ -131,6 +132,10 @@ pub const MIGRATIONS: &[Migration] = &[
     },
     Migration {
         from_version: 8,
+        upgrade_document: add_flips_to_clip_transforms,
+    },
+    Migration {
+        from_version: 9,
         upgrade_document: add_pitch_choice_and_beat_markers,
     },
 ];
@@ -291,7 +296,33 @@ fn add_sound_fades_to_clips(document: &mut Value) -> Result<(), String> {
     Ok(())
 }
 
-/// Version 8 → 9: every media clip keeps its pitch at any speed, as before
+/// Version 8 → 9: every clip's transform gets `is_flipped_horizontally` and
+/// `is_flipped_vertically`, both `false`: a version 8 file mirrors nothing. The
+/// new content, the freeze frame (`"type": "frozen_frame"`), needs no
+/// conversion: a version 8 file has none.
+fn add_flips_to_clip_transforms(document: &mut Value) -> Result<(), String> {
+    let tracks = document
+        .pointer_mut("/project/timeline/tracks")
+        .and_then(Value::as_array_mut)
+        .ok_or("the project has no list of tracks")?;
+    for track in tracks {
+        let clips = track
+            .get_mut("clips")
+            .and_then(Value::as_array_mut)
+            .ok_or("a track has no list of clips")?;
+        for clip in clips {
+            let transform = clip
+                .get_mut("transform")
+                .and_then(Value::as_object_mut)
+                .ok_or("a clip has no transform")?;
+            transform.insert("is_flipped_horizontally".to_string(), Value::Bool(false));
+            transform.insert("is_flipped_vertically".to_string(), Value::Bool(false));
+        }
+    }
+    Ok(())
+}
+
+/// Version 9 → 10: every media clip keeps its pitch at any speed, as before
 /// (`keeps_pitch`), and no clip has beat markers yet. The new sound effect kinds
 /// need nothing: older files have none.
 fn add_pitch_choice_and_beat_markers(document: &mut Value) -> Result<(), String> {
@@ -437,7 +468,9 @@ mod tests {
             .iter()
             .filter_map(|clip| match &clip.content {
                 ClipContent::Text(text_content) => Some(text_content),
-                ClipContent::Media(_) | ClipContent::Subtitle(_) => None,
+                ClipContent::Media(_) | ClipContent::Subtitle(_) | ClipContent::FrozenFrame(_) => {
+                    None
+                }
             })
             .collect();
         assert_eq!(texts.len(), 1);
@@ -544,7 +577,9 @@ mod tests {
             .all_clips()
             .filter_map(|(_, clip)| match &clip.content {
                 ClipContent::Text(text) => Some(&text.style),
-                ClipContent::Media(_) | ClipContent::Subtitle(_) => None,
+                ClipContent::Media(_) | ClipContent::FrozenFrame(_) | ClipContent::Subtitle(_) => {
+                    None
+                }
             })
             .collect();
         assert!(!styles.is_empty());
@@ -579,13 +614,14 @@ mod tests {
     /// before sound fades changed the format.
     const VERSION_7_FILE: &str = include_str!("../tests/fixtures/vertical_interview_format_7.kadr");
 
-    /// A version 8 file (phase 8k), kept from the editing scenario's snapshot
+    /// A version 9 file (phase 8m), kept from the editing scenario's snapshot
     /// before sound effects, the pitch choice and beat markers changed the format.
-    const VERSION_8_FILE: &str = include_str!("../tests/fixtures/vertical_interview_format_8.kadr");
+    const VERSION_9_FILE: &str = include_str!("../tests/fixtures/vertical_interview_format_9.kadr");
 
     #[test]
-    fn version_8_files_are_upgraded_keeping_the_pitch_without_beats() {
-        let project = load_project_from_json(VERSION_8_FILE).unwrap();
+    fn version_9_files_are_upgraded_keeping_the_pitch_without_beats() {
+        assert!(!VERSION_9_FILE.contains("keeps_pitch"));
+        let project = load_project_from_json(VERSION_9_FILE).unwrap();
         let mut media_clip_count = 0;
         for (_, clip) in project.timeline().all_clips() {
             assert_eq!(clip.beat_markers, None);
@@ -613,6 +649,26 @@ mod tests {
         let saved_again = save_project_to_json(&project).unwrap();
         assert!(saved_again.contains(&format!("\"format_version\": {CURRENT_FORMAT_VERSION}")));
         assert!(saved_again.contains("\"sound_fades\""));
+        assert_eq!(load_project_from_json(&saved_again).unwrap(), project);
+    }
+
+    /// A version 8 file (phase 8k), kept from the editing scenario's snapshot
+    /// before mirrored pictures and freeze frames changed the format.
+    const VERSION_8_FILE: &str = include_str!("../tests/fixtures/vertical_interview_format_8.kadr");
+
+    #[test]
+    fn version_8_files_are_upgraded_without_flips() {
+        assert!(!VERSION_8_FILE.contains("is_flipped"));
+        let project = load_project_from_json(VERSION_8_FILE).unwrap();
+        assert!(
+            project
+                .timeline()
+                .all_clips()
+                .all(|(_, clip)| !clip.transform.is_flipped())
+        );
+        let saved_again = save_project_to_json(&project).unwrap();
+        assert!(saved_again.contains(&format!("\"format_version\": {CURRENT_FORMAT_VERSION}")));
+        assert!(saved_again.contains("\"is_flipped_horizontally\": false"));
         assert_eq!(load_project_from_json(&saved_again).unwrap(), project);
     }
 

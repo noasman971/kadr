@@ -72,13 +72,13 @@ A `Clip` has:
 
 | Field | Meaning |
 |---|---|
-| `content` | `Media(MediaSegment)`: a range of a source file (`source_start`–`source_end`) played at a `PlaybackSpeed`, its sound keeping its pitch or not (`keeps_pitch`, decision 0111); `Text(TextContent)`: words, duration and style; or `Subtitle(SubtitleCue)`: words (with `<i>`, `<b>` and line breaks) and duration, styled by the track |
+| `content` | `Media(MediaSegment)`: a range of a source file (`source_start`–`source_end`) played at a `PlaybackSpeed`, its sound keeping its pitch or not (`keeps_pitch`, decision 0111); `Text(TextContent)`: words, duration and style; `Subtitle(SubtitleCue)`: words (with `<i>`, `<b>` and line breaks) and duration, styled by the track; or `FrozenFrame(FrozenFrame)`: one moment of a video (`source_time`) held for a `duration`, with no sound (a freeze frame, decision record 0097) |
 | `timeline_start` | Where the clip starts on the timeline |
 | `volume_multiplier`, `opacity` | Animatable values |
 | `sound_fades` | `fade_in` and `fade_out` lengths (zero: none, at most 60 s): the sound rises from silence and falls back to it at the clip's edges, multiplying the volume. Only on clips with sound; kept at the edges by trims and splits (decision 0085) |
-| `transform` | Position (from the canvas centre), scale (1 = fits the canvas), rotation, crop |
-| `effects` | Picture effects and sound effects (see [Effects](#effects)) |
-| `beat_markers` | The beats found in the clip's sound, or none: the part of the file analysed, the tempo in beats per minute (the file's; none without a steady tempo) and each beat's **source time** and strength (0 to 1). In source time, they follow moves, trims, splits and speed changes; `Clip::timeline_time_showing` places them (decision 0112) |
+| `transform` | Position (from the canvas centre), scale (1 = fits the canvas), rotation, crop, and since format 9 `is_flipped_horizontally` and `is_flipped_vertically` (mirroring the cropped picture around its centre, before scale and rotation; crop and blur regions stay in the source's pixels, decision record 0098) |
+| `effects` | Picture effects, applied in order, and sound effects (see [Effects](#effects)) |
+| `beat_markers` | The beats found in the clip's sound, or none: the part of the file analysed, the tempo in beats per minute (the file's; none without a steady tempo) and each beat's **source time** and strength (0 to 1). In source time, they follow moves, trims, splits and speed changes; `Clip::timeline_time_showing` places them. Replacing the clip's media drops them; a freeze frame has none (decision 0112) |
 | `entry_transition`, `exit_transition` | How a video or image enters and leaves the picture (fade, slide, zoom) |
 
 A text's `TextStyle` holds its font, size, colour and alignment, and since format 7
@@ -98,7 +98,10 @@ pop, type-on, word by word). Both are explained in
 [transitions-and-text-animations.md](transitions-and-text-animations.md).
 
 The duration of a media clip is computed, not stored: source range ÷ speed. Speeds are
-exact fractions too (1.5× is stored as 3/2).
+exact fractions too (1.5× is stored as 3/2). A freeze frame's duration is stored, like
+a text's; its source time never changes with the timeline time, so everything that
+decodes its picture reads that one moment. Code that needs a clip's file, whatever its
+content, asks `Clip::media_asset_id` (media clips and freeze frames).
 
 ## Animation
 
@@ -181,7 +184,8 @@ a small struct implementing `EditCommand`:
 | Project | `ChangeProjectSettings` |
 | Media | `ImportMedia`, `RemoveMedia` (refused while clips use it) |
 | Tracks | `AddTrack`, `RemoveTrack`, `SetTrackMuted`, `SetTrackHidden`, `SetTracksMuted` (many tracks, one step: "mute all") |
-| Clips | `AddClip`, `RemoveClip`, `MoveClip`, `TrimClip`, `SplitClip`, `RemoveClipParts` (cut ranges out and close the gaps on the clip's track and on the subtitle tracks: silence removal), `SetClipSpeed`, `SetClipPropertyValue`, `SetClipCrop`, `SetClipText` |
+| Clips | `AddClip`, `RemoveClip`, `MoveClip`, `TrimClip`, `SplitClip`, `RemoveClipParts` (cut ranges out and close the gaps on the clip's track and on the subtitle tracks: silence removal), `SetClipSpeed`, `SetClipPropertyValue`, `SetClipCrop`, `SetClipFlip`, `SetClipText` |
+| Clip operations (phase 8m) | `DuplicateClip` (everything copied with new identifiers, on the same track at the first free place from the original's end, decision record 0095), `ReplaceClipMedia` (same place and settings; `MediaReplacement::plan` says beforehand which analyses go and whether the clip gets shorter, decision record 0096), `FreezeFrame` (cut, insert a `FrozenFrame`, push the rest of the track and the subtitles, decision record 0097), `RemoveClipsAndCloseGaps` (ripple delete, decision record 0099) |
 | Subtitles | `AddSubtitleCues`, `SetSubtitleStyle`, `SetSubtitleCueText`, `SetSubtitleCueTiming`, `MergeSubtitleCues`, `RemoveTimeFromSubtitleTracks` (cues follow the timeline; `SplitClip` shares a cue's words) |
 | Keyframes | `SetKeyframe` (add, or replace the one at that moment), `MoveKeyframe` (keeps its value and curve; may pass others, never lands on one), `RemoveKeyframe` (`.keeping_the_value_when_last()` keeps the last keyframe's value instead of the value from before the animation) |
 | Effects | `AddEffect`, `RemoveEffect`, `ReplaceEffect`, `SetEffectEnabled` |
@@ -216,7 +220,8 @@ command and on every loaded file.
 - Identifiers: unique, and all smaller than the counter's next value.
 - Media descriptions consistent with their kind.
 - Clips: on a track of the right kind, showing an existing media file, inside the
-  file's duration, not empty, not overlapping.
+  file's duration, not empty, not overlapping. A freeze frame holds a moment inside a
+  video's duration, on a video track.
 - Texts: not empty, a font name, a size between 1 and 2000 pixels; letter spacing
   within ±1000 pixels, line spacing from 0.5 to 4; an outline 0.1–200 pixels wide, a
   shadow's offsets within ±1000 and softness 0–500, a glow's radius 0.5–500 and
@@ -277,11 +282,12 @@ is kept as a snapshot test in
   | 6 | The `stabilization` effect (phase 8d). Nothing to convert, for the same reason |
   | 7 | Title styling (phase 8l): every text style gets `is_bold`, `is_italic`, `is_underlined`, `letter_case`, `letter_spacing_in_pixels`, `line_spacing` and `outline`, `shadow`, `glow`, `background` (all off); every subtitle style gets `is_italic`, `letter_case`, `letter_spacing_in_pixels`, `shadow`, `glow` (off) |
   | 8 | `sound_fades` on every clip (phase 8k). Older clips get no fades |
-  | 9 | Sound effects (`equalizer`, `echo`, `reverb`, `pitch_shift` effects), `keeps_pitch` on media segments (true: older clips keep their pitch) and `beat_markers` on every clip (none) (phase 8p) |
+  | 9 | Clip operations (phase 8m): every clip transform gets `is_flipped_horizontally` and `is_flipped_vertically` (off); freeze frames (`"type": "frozen_frame"`) |
+  | 10 | Sound effects (`equalizer`, `echo`, `reverb`, `pitch_shift` effects), `keeps_pitch` on media segments (true: older clips keep their pitch) and `beat_markers` on every clip (none) (phase 8p) |
 
-  The snapshots of versions 1 to 8 are kept as
+  The snapshots of versions 1 to 9 are kept as
   `crates/kadr-core/tests/fixtures/vertical_interview_format_1.kadr` to
-  `…_format_8.kadr`; tests check they still open as the same project.
+  `…_format_9.kadr`; tests check they still open as the same project.
 - `kadr_core::srt` reads and writes `.srt` subtitle files (text to cues and back);
   reading them from disk is `kadr_engine::subtitle_files`.
 - A file from a **newer** Kadr is refused with a message asking to update, rather than

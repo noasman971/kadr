@@ -1,6 +1,7 @@
 <!--
-  The settings of one selected clip (docs/ux.md, "Adjust a clip"): picture,
-  sound, speed, colour (with a colour LUT), transitions and text, each shown only for the
+  The settings of one selected clip (docs/ux.md, "Adjust a clip"): picture (with
+  the mirror), sound, speed, colour (with a colour LUT), transitions, the moment a
+  freeze frame holds and text, each shown only for the
   clips it applies to, each with a Reset. Position, scale, rotation, opacity and
   volume can be animated with keyframes (`AnimatableField`). Every finished
   change is one edit, so one undo step.
@@ -12,7 +13,7 @@
   import type { ClipView, ColorSettings, CropView, EditRequest, TextAlignment, TextSettings } from "../../api/types";
   import { quoted, t, translations } from "../../i18n/i18n.svelte";
   import { editor } from "../../state/editor.svelte";
-  import { TICKS_PER_SECOND } from "../../time/ticks";
+  import { TICKS_PER_SECOND, formatTimecode } from "../../time/ticks";
   import Button from "../../ui/Button.svelte";
   import Icon from "../../ui/Icon.svelte";
   import IconButton from "../../ui/IconButton.svelte";
@@ -64,6 +65,7 @@
     video: "film",
     audio: "music",
     image: "image",
+    freezeFrame: "snowflake",
     text: "type",
     subtitle: "captions",
   };
@@ -78,7 +80,7 @@
 
   const hasPictureSettings = $derived(clip.kind !== "audio");
   const hasSpeed = $derived(clip.kind === "video" || clip.kind === "audio");
-  const hasColor = $derived(clip.kind === "video" || clip.kind === "image");
+  const hasColor = $derived(clip.kind === "video" || clip.kind === "image" || clip.kind === "freezeFrame");
   const colorSettings: ColorSettings = $derived(colorSettingsOf(clip));
 
   let textArea: HTMLTextAreaElement | undefined = $state();
@@ -157,6 +159,18 @@
     }
   }
 
+  /** Mirrors the picture on one side, from the value the project has now. */
+  function toggleFlip(side: "horizontally" | "vertically"): void {
+    const current = currentClip();
+    if (current) {
+      edit(
+        side === "horizontally"
+          ? { type: "setClipFlip", clipId, horizontally: !current.isFlippedHorizontally }
+          : { type: "setClipFlip", clipId, vertically: !current.isFlippedVertically },
+      );
+    }
+  }
+
   function setText(changes: Partial<TextSettings>): void {
     if (currentClip()?.text) {
       edit({ type: "setClipText", clipId, changes });
@@ -194,7 +208,8 @@
     }
   }
 
-  function setTextDuration(seconds: number): void {
+  /** A title's or a freeze frame's length: its end moves, its start stays. */
+  function setLength(seconds: number): void {
     const current = currentClip();
     if (current) {
       edit({ type: "trimClip", clipId, edge: "end", timeTicks: current.startTicks + Math.round(seconds * TICKS_PER_SECOND) });
@@ -220,6 +235,29 @@
     <AnimatableField {clip} value="scale" label={t("inspector.scale")} unit="%" min={1} max={1000} fieldFactor={100} />
     <AnimatableField {clip} value="rotation" label={t("inspector.rotation")} unit="°" min={-360} max={360} />
     <AnimatableField {clip} value="opacity" label={t("inspector.opacity")} unit="%" min={0} max={100} fieldFactor={100} />
+    <div class="row">
+      <span>{t("inspector.mirror")}</span>
+      <div class="segmented" role="group" aria-label={t("inspector.mirror")}>
+        <button
+          type="button"
+          aria-pressed={clip.isFlippedHorizontally}
+          aria-label={t("inspector.flipHorizontally")}
+          title={t("inspector.flipHorizontally")}
+          onclick={() => toggleFlip("horizontally")}
+        >
+          <Icon name="flipHorizontal" size={14} />
+        </button>
+        <button
+          type="button"
+          aria-pressed={clip.isFlippedVertically}
+          aria-label={t("inspector.flipVertically")}
+          title={t("inspector.flipVertically")}
+          onclick={() => toggleFlip("vertically")}
+        >
+          <Icon name="flipVertical" size={14} />
+        </button>
+      </div>
+    </div>
     {#if clip.kind !== "text"}
       <details>
         <summary>{t("inspector.crop")}</summary>
@@ -328,6 +366,19 @@
   <BlurInspector {clip} />
 {/if}
 
+{#if clip.kind === "freezeFrame"}
+  <section class="section">
+    <div class="section-head"><h3>{t("inspector.freezeFrame")}</h3></div>
+    <p class="hint">
+      {t("inspector.freezeFrameHolds", {
+        time: formatTimecode(clip.sourceStartTicks ?? 0, editor.frameRate),
+        name: quoted(clip.name),
+      })}
+    </p>
+    <NumberField label={t("inspector.duration")} unit="s" step={0.5} decimals={2} min={0.1} max={3600} value={clip.durationTicks / TICKS_PER_SECOND} onCommit={setLength} />
+  </section>
+{/if}
+
 {#if clip.text}
   {@const text = clip.text}
   <section class="section">
@@ -364,7 +415,7 @@
         {/each}
       </div>
     </div>
-    <NumberField label={t("inspector.duration")} unit="s" step={0.5} decimals={2} min={0.1} max={3600} value={clip.durationTicks / TICKS_PER_SECOND} onCommit={setTextDuration} />
+    <NumberField label={t("inspector.duration")} unit="s" step={0.5} decimals={2} min={0.1} max={3600} value={clip.durationTicks / TICKS_PER_SECOND} onCommit={setLength} />
   </section>
   <TitleStyleInspector {clip} />
   <TextAnimationInspector {clip} />
