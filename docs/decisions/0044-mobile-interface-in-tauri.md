@@ -1,8 +1,9 @@
-# 0044. Mobile interface: Tauri's preview frames, measured on the emulator; the phone decides
+# 0044. Mobile interface: Tauri, with the preview's frames through the web view
 
-- Status: Proposed: the owner decides, after the same measurement on a phone
+- Status: Accepted by the owner on 2026-12-11, after the measurement on a phone:
+  option 1, Tauri as is (see "Decision")
 - Date: 2026-12-04, revised 2026-12-10 after a review (pipeline depth, what the
-  Tauri cost criterion measures, the phone run's conditions)
+  Tauri cost criterion measures, the phone run's conditions), decided 2026-12-11
 
 ## Context
 
@@ -26,7 +27,7 @@ emulator and before the recorded rounds (docs/android.md, "Pass criteria"):
 | The cost Tauri adds (IPC both ways, decoding the bytes, WebGL upload and draw), p95, in playback and in scrubbing | ≤ 10 ms |
 
 The preview area's own size decides: 1080 × 1475 device pixels on the emulator's
-1080 × 2400 screen.
+1080 × 2400 screen, 1080 × 1236 on the phone's 1080 × 2340 screen.
 
 The first three criteria are what the user sees: the report calls them **smooth**
 (playback and scrubbing). The fourth is different. Tauri's cost is each frame's
@@ -47,7 +48,8 @@ Tauri. The harness measures 2, 3 and 4 ahead, and the depth that plays best coun
 
 ## Data
 
-On the Android emulator, in two rounds (2026-12-04, and 2026-12-10 after a review),
+The phone's numbers, which decided, are in "The phone" below. Before them, on the
+Android emulator, in two rounds (2026-12-04, and 2026-12-10 after a review),
 and the same app on Windows for comparison (docs/android.md, "Measurements", has
 the conditions and every number). The emulator: an x86_64 Android 16 image with 6
 virtual CPUs on an Intel Core i5-12400, H.264 decoded by the emulator's virtual
@@ -106,7 +108,44 @@ What the emulator cannot tell: the engine's time on a phone, the WebGL upload on
 real GPU (and which renderer settings suit it), the start time, how fast a phone's
 processor copies the bytes (its fastest cores are somewhat slower than the PC's,
 the others much slower, and it heats up), and how many frames ahead a phone should
-ask for. The phone run, with the same command, decides.
+ask for. The phone run, with the same command, decided (see "The phone").
+
+## The phone (2026-12-10)
+
+The owner's Samsung Galaxy S26 Ultra (Android 17), plugged into the desktop PC by
+USB, with the release APK built for `arm64-v8a` (20.7 MB installed): the engine
+decoding through MediaCodec and rendering on the GPU (Adreno 840, Vulkan), Android
+System WebView 158, frames through the frame protocol (docs/android.md, "On a
+phone", has the conditions and every number). One cold-start run per video at 2, 3
+and 4 frames ahead, 150 frames of playback and 100 jumps per size: the USB link
+kept dropping, so the protocol's two other runs were left out. The six (not
+repeats of one another) give the same overall verdict: every frame on time in all
+six, scrubbing p95 370 to 390 ms. The step times vary more (the engine 7 to 13 ms
+a frame in playback, Tauri's cost p95 9.6 to 15.8 ms).
+
+- **Playback is smooth at every depth**, for both videos and at both sizes: 30 of
+  30 fps, every frame shown in its slot, p95 interval 33.4 ms. The engine takes 7
+  to 13 ms per frame (median) at the preview size and the round trip 11 to 17 ms,
+  so two frames ahead are enough.
+- **Scrubbing misses: 370 to 390 ms (p95)**, against 150 ms. The engine alone
+  takes 191 to 214 ms per jump (median) and 355 to 374 ms at p95, decoding from
+  the keyframe before through MediaCodec; Tauri adds 12 to 15 ms (p95). This is
+  the recommendation's third case for scrubbing: no interface fixes it.
+- **The bytes are cheap on the phone**: a frame alone comes back in about
+  1.5 ms + 1.4 ms per MB (3.2 ms for the 1.29 MB vertical frame), a seventh of
+  Windows' WebView2 per byte; a request takes 0.6 to 1.4 ms. Tauri's cost (p95) is
+  9.6 to 15.8 ms in playback at the preview size (under 10 ms in one run of six),
+  7.0 to 8.3 ms at half, and 12.5 to 15.3 ms while scrubbing. In playback it is
+  half transfer, half WebGL upload and draw (medians 3.6 to 4.4 and 4.0 to 5.4 ms
+  at the preview size), and the highest p95 came from slow transfers with four
+  frames in flight; while scrubbing it is mostly the upload and draw (3.6 to
+  7.8 ms median).
+- **Start** 0.38 to 0.71 s from `am start` to the first frame drawn; **memory** 560
+  to 585 MiB (total PSS), about twice the emulator's, not looked into yet; **no
+  throttling**: thermal status 0 and the processor at 32.5 to 35.2 °C throughout
+  six one-minute measurements.
+
+One phone, a recent high-end one: a mid-range phone may play less smoothly.
 
 ## Options considered
 
@@ -142,6 +181,7 @@ Android `Surface`. It is independent of the interface chosen.
 
 ## Recommendation
 
+Written before the phone run, which used one cold start each (see "The phone").
 Run the phone measurement first (`scripts/run-android-trial.ps1 -Serial <phone>
 -Abi arm64-v8a`: 2, 3 and 4 frames ahead, three cold starts each, with a pause
 between measurements and the phone's heat recorded). Judge each preview size at the
@@ -172,28 +212,52 @@ depth that plays best. Then:
   150 ms: the transfer is to blame (it adds directly to a jump), as in the second
   case.
 
+## Decision
+
+The owner chose **option 1, Tauri as is**, on 2026-12-11. The mobile interface is
+written in Svelte in the web view, like the desktop's, and the preview's frames
+come through the frame protocol (`frame_protocol.rs`), two frames ahead. On the
+phone playback was smooth at every depth with room to spare, and moving the bytes
+cost about 3 ms a frame: neither a native surface under the web view (option 2) nor
+another interface language (options 3 and 4) is needed for it.
+
+Scrubbing misses because of the engine, which no interface changes: before the
+mobile editor's scrubbing is smooth, Android jumps have to get faster, proxies made
+with MediaCodec first (decision 0055 has only FFmpeg make them), then if needed the
+nearest keyframe shown first while dragging and decoders kept open.
+
+Tauri's cost on the phone (p95 10 to 16 ms at the preview size in playback, half
+transfer and half WebGL upload and draw) is the headroom to watch: option 2 stays the known way out if
+effects, several tracks, 60 fps or a tablet's larger preview later stop playback
+being smooth.
+
 ## What would change it
 
-- The phone keeping Tauri's cost under 10 ms (p95) at the preview size, which
-  Windows did not: option 1 with room for heavier previews.
-- The phone smooth only when hot or cool, or at one depth only by a hair: measure
-  again (the script records the heat of every measurement) before choosing.
+- A mid-range phone (slower cores, another GPU) not playing smoothly with the
+  same harness while its engine alone keeps up (under 33 ms a frame): option 2 for
+  the preview, the interface staying in Tauri. If the engine is the limit there,
+  engine work first, as in the Recommendation's third case.
+- Heavier previews (effects, several tracks, 60 fps, a tablet) stopping the
+  phone's playback being smooth: option 2.
 - A Tauri or Android web view version that hands binary data to the page without
   copying it through Java (a shared buffer, or a transferable from the app): measure
   again with the same harness.
-- The native surface under Tauri's web view proving fragile (gaps while scrolling,
-  touches lost, z-order bugs on some phones): option 3 directly.
+- If option 2 is ever needed and the native surface under Tauri's web view proves
+  fragile (gaps while scrolling, touches lost, z-order bugs on some phones):
+  option 3 directly.
 - The owner preferring one interface for Android and iOS over keeping Svelte:
   option 3 directly.
 
 ## Consequences
 
-- `apps/mobile` stays a trial until the owner decides; its frame protocol
-  (`frame_protocol.rs`) is the default transport, `invoke` stays measurable
-  (`-Transport invoke`).
-- Unless the phone plays smoothly with frames through the web view, phase 9 needs
-  the engine to draw into an Android `Surface` (Rust, JNI, `ANativeWindow`) before
-  the mobile interface can show the preview smoothly, whichever interface is
-  chosen.
+- `apps/mobile` grows from the trial into the mobile editor (touch timeline, the
+  system's photo picker, export to the gallery, permissions, sound, a release
+  key), with the front end importing the desktop's code as it does now. The frame
+  protocol stays the default transport, two frames ahead; `invoke` stays
+  measurable (`-Transport invoke`), and the harness stays to measure changes.
+- No native preview surface is needed for now.
 - The scrubbing criterion depends on the engine (decoding from the previous
-  keyframe), not on the interface: it has to be met on the phone in every option.
+  keyframe), not on the interface: faster jumps on Android, proxies with
+  MediaCodec first, come before the mobile editor's scrubbing is smooth.
+- Before the mobile editor ships, a mid-range phone is measured with the same
+  command.

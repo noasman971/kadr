@@ -1011,7 +1011,14 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   transfer cost a third of the first round's per byte (about 1.7 ms + 4.8 ms per
   MB alone). Letting the web view drop the drawing buffer and updating textures
   with `texSubImage2D` made drawing slower there and was not kept. Decision 0044
-  (proposed) lays out the options; the phone run decides.
+  lays out the options; the phone run decided (below).
+- Measured on the owner's phone (Samsung Galaxy S26 Ultra, Android 17, 2026-12-10;
+  docs/android.md, "On a phone"): playback is smooth at 2, 3 and 4 frames ahead
+  (30 of 30 fps, every frame on time, for both videos and both sizes), and a
+  frame's bytes cost about 1.5 ms + 1.4 ms per MB. Scrubbing takes 370 to 390 ms
+  (p95) because the engine's jumps through MediaCodec take 355 to 374 ms (p95).
+  The app starts in 0.4 to 0.7 s, and the phone stayed at thermal status 0 (no
+  throttling) through six one-minute measurements.
 - The desktop front end's frame decoder reads a frame that starts further into a
   buffer (`decodeYuvFrame(buffer, byteOffset)`), for the mobile app's timed frames.
 - CI's "Desktop front end" job also type-checks, tests and builds the mobile app's
@@ -1021,8 +1028,10 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   every crate names the ones it needs (`ffmpeg`, `speech`, or `mediacodec`).
 - `docs/android.md`: "Tauri app (trial)", with "Measuring", "Pass criteria" and
   "Measurements".
-- Decision 0044 (proposed): the mobile interface, from the emulator's data; the
-  owner decides after the same measurement on a phone.
+- Decision 0044, accepted by the owner on 2026-12-11 after the phone run: the
+  mobile interface stays in Tauri, with the preview's frames through the web view;
+  Android needs faster jumps (proxies with MediaCodec first) before scrubbing is
+  smooth.
 
 ### Added (phase 9d: the engine's tests on Android)
 
