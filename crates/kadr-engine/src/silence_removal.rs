@@ -221,6 +221,7 @@ mod tests {
             source_start: Timestamp::ZERO,
             source_end: Timestamp::from_whole_seconds(10),
             speed,
+            keeps_pitch: true,
         };
         let clip = Clip::new(
             ClipId::from_raw(2),

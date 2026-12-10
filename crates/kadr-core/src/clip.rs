@@ -11,6 +11,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use crate::beat_markers::BeatMarkers;
 use crate::animation::AnimatedValue;
 use crate::color::Color;
 use crate::effect::Effect;
@@ -165,6 +166,10 @@ pub struct MediaSegment {
     pub source_end: Timestamp,
     /// How fast it plays.
     pub speed: PlaybackSpeed,
+    /// Whether the sound keeps its pitch when the speed changes (the default),
+    /// or plays higher when faster and lower when slower, like a tape (decision
+    /// record 0111).
+    pub keeps_pitch: bool,
 }
 
 impl MediaSegment {
@@ -433,6 +438,9 @@ pub struct Clip {
     /// How the sound rises at the clip's start and falls at its end (clips with
     /// sound). Multiplies [`Clip::volume_multiplier`].
     pub sound_fades: SoundFades,
+    /// The beats found in the clip's sound, by source time (decision record
+    /// 0112), or `None` before any analysis.
+    pub beat_markers: Option<BeatMarkers>,
 }
 
 impl Clip {
@@ -450,6 +458,7 @@ impl Clip {
             entry_transition: None,
             exit_transition: None,
             sound_fades: SoundFades::NONE,
+            beat_markers: None,
         }
     }
 
@@ -925,6 +934,7 @@ pub(crate) mod test_samples {
                 source_start: Timestamp::from_whole_seconds(source_start_seconds),
                 source_end: Timestamp::from_whole_seconds(source_end_seconds),
                 speed: PlaybackSpeed::NORMAL,
+                keeps_pitch: true,
             }),
             Timestamp::from_whole_seconds(timeline_start_seconds),
         )

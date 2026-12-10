@@ -36,7 +36,8 @@ use crate::validation::{ValidationError, validate_project};
 /// | 6 | Stabilisation effects on clips (phase 8d) |
 /// | 7 | Title styling: bold, italic, underline, case, spacing, outline, shadow, glow and box; shadow, glow, italics, case and spacing on subtitle tracks (phase 8l) |
 /// | 8 | Sound fades on clips (phase 8k) |
-pub const CURRENT_FORMAT_VERSION: u32 = 8;
+/// | 9 | Sound effects (equaliser, echo, reverb, pitch shift), the pitch choice of a speed change, and beat markers on clips (phase 8p) |
+pub const CURRENT_FORMAT_VERSION: u32 = 9;
 
 /// The recommended file extension, without the dot.
 pub const PROJECT_FILE_EXTENSION: &str = "kadr";
@@ -127,6 +128,10 @@ pub const MIGRATIONS: &[Migration] = &[
     Migration {
         from_version: 7,
         upgrade_document: add_sound_fades_to_clips,
+    },
+    Migration {
+        from_version: 8,
+        upgrade_document: add_pitch_choice_and_beat_markers,
     },
 ];
 
@@ -281,6 +286,34 @@ fn add_sound_fades_to_clips(document: &mut Value) -> Result<(), String> {
                     "sound_fades".to_string(),
                     serde_json::json!({ "fade_in": 0, "fade_out": 0 }),
                 );
+        }
+    }
+    Ok(())
+}
+
+/// Version 8 → 9: every media clip keeps its pitch at any speed, as before
+/// (`keeps_pitch`), and no clip has beat markers yet. The new sound effect kinds
+/// need nothing: older files have none.
+fn add_pitch_choice_and_beat_markers(document: &mut Value) -> Result<(), String> {
+    let tracks = document
+        .pointer_mut("/project/timeline/tracks")
+        .and_then(Value::as_array_mut)
+        .ok_or("the project has no list of tracks")?;
+    for track in tracks {
+        let clips = track
+            .get_mut("clips")
+            .and_then(Value::as_array_mut)
+            .ok_or("a track has no list of clips")?;
+        for clip in clips {
+            let clip = clip.as_object_mut().ok_or("a clip is not an object")?;
+            clip.insert("beat_markers".to_string(), Value::Null);
+            let content = clip
+                .get_mut("content")
+                .and_then(Value::as_object_mut)
+                .ok_or("a clip has no content")?;
+            if content.get("type").and_then(Value::as_str) == Some("media") {
+                content.insert("keeps_pitch".to_string(), Value::Bool(true));
+            }
         }
     }
     Ok(())
@@ -545,6 +578,28 @@ mod tests {
     /// A version 7 file (phase 8l), kept from the editing scenario's snapshot
     /// before sound fades changed the format.
     const VERSION_7_FILE: &str = include_str!("../tests/fixtures/vertical_interview_format_7.kadr");
+
+    /// A version 8 file (phase 8k), kept from the editing scenario's snapshot
+    /// before sound effects, the pitch choice and beat markers changed the format.
+    const VERSION_8_FILE: &str = include_str!("../tests/fixtures/vertical_interview_format_8.kadr");
+
+    #[test]
+    fn version_8_files_are_upgraded_keeping_the_pitch_without_beats() {
+        let project = load_project_from_json(VERSION_8_FILE).unwrap();
+        let mut media_clip_count = 0;
+        for (_, clip) in project.timeline().all_clips() {
+            assert_eq!(clip.beat_markers, None);
+            if let crate::clip::ClipContent::Media(segment) = &clip.content {
+                assert!(segment.keeps_pitch);
+                media_clip_count += 1;
+            }
+        }
+        assert!(media_clip_count > 0);
+        let saved_again = save_project_to_json(&project).unwrap();
+        assert!(saved_again.contains(&format!("\"format_version\": {CURRENT_FORMAT_VERSION}")));
+        assert!(saved_again.contains("\"keeps_pitch\": true"));
+        assert_eq!(load_project_from_json(&saved_again).unwrap(), project);
+    }
 
     #[test]
     fn version_7_files_are_upgraded_without_sound_fades() {

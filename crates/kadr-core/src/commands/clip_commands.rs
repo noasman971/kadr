@@ -50,6 +50,7 @@ impl AddClip {
             source_start,
             source_end,
             speed: PlaybackSpeed::NORMAL,
+            keeps_pitch: true,
         };
         Self::new(track_id, ClipContent::Media(segment), timeline_start)
     }
