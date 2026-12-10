@@ -189,15 +189,16 @@ Details: [docs/architecture.md](docs/architecture.md).
 - **A test program must not exit while one of its threads still works in a
   native library.** On 2026-12-10 the `kadr-desktop` unit tests crashed CI's
   Linux job after every test had passed ("test result: ok", then SIGSEGV or
-  SIGABRT about a second later; one run in 25 when run alone). Each `AppState`
+  SIGABRT about a second later; 5 runs in 230 when run alone). Each `AppState`
   they built started the preview thread, which opened a lavapipe device and
   compiled its shaders in the background, and the last tests ended before it
-  did: the core dumps showed preview threads in `vkCreateDevice`, naga and
-  `vkDestroyDevice` while the process exited. Tests build the state with
-  `AppState::for_tests` (CPU preview, no GPU), and the picture workers join
-  their thread when dropped. A test that needs no GPU opens none, and one that
-  starts a thread stops and joins it before it ends. To find such a crash, run
-  the test program alone in a loop on CI with core dumps and read every
+  did. The core dumps showed the main thread aborting in `exit()`, in libEGL's
+  destructor (wgpu loads libEGL for its GL backend), while preview threads were
+  still in `vkCreateDevice`, naga or `vkDestroyDevice`. Tests build the state
+  with `AppState::for_tests` (CPU preview, no GPU), and the picture workers
+  join their thread when dropped. A test that needs no GPU opens none, and one
+  that starts a thread stops and joins it before it ends. To find such a crash,
+  run the test program alone in a loop on CI with core dumps and read every
   thread's backtrace with gdb (the workflow is in the fix's pull request).
 - Comparing with `main` by building an extracted copy with the same
   `CARGO_TARGET_DIR` overwrites the branch's artifacts (same package hash), and the
