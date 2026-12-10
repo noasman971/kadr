@@ -30,8 +30,7 @@ use kadr_engine::{
     export_project, track_region,
 };
 use kadr_media::{
-    EncodingSpeed, ExportSinkSettings, MediaBackend, VideoEncoderPreference,
-    VideoFrame,
+    EncodingSpeed, ExportSinkSettings, MediaBackend, VideoEncoderPreference, VideoFrame,
 };
 use kadr_vision::Region;
 use kadr_vision::synthetic_scenes::{SceneFrame, SceneObject};
@@ -436,12 +435,7 @@ fn cancelling_stops_the_analysis() {
     .unwrap();
     let cancellation = TrackingCancellation::new();
     cancellation.cancel();
-    let result = track_region(
-        &test_media_backend(),
-        &request,
-        &mut |_| {},
-        &cancellation,
-    );
+    let result = track_region(&test_media_backend(), &request, &mut |_| {}, &cancellation);
     assert!(matches!(result, Err(RegionTrackingError::Cancelled)));
 }
 

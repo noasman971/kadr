@@ -27,8 +27,7 @@ use kadr_engine::project_files::turn_sideways_media_upright;
 use kadr_engine::still_frames::clip_pictures_at;
 use kadr_engine::{ExportCancellation, ExportRequest, RendererPreference, export_project};
 use kadr_media::{
-    EncodingSpeed, ExportSinkSettings, MediaBackend, VideoEncoderPreference,
-    VideoFrame,
+    EncodingSpeed, ExportSinkSettings, MediaBackend, VideoEncoderPreference, VideoFrame,
 };
 
 mod support;

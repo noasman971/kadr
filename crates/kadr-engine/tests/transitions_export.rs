@@ -24,8 +24,7 @@ use kadr_core::timeline::TrackKind;
 use kadr_core::transition::{SlideDirection, Transition, TransitionStyle};
 use kadr_engine::{ExportCancellation, ExportRequest, RendererPreference, export_project};
 use kadr_media::{
-    EncodingSpeed, ExportSinkSettings, MediaBackend, VideoEncoderPreference,
-    VideoFrame,
+    EncodingSpeed, ExportSinkSettings, MediaBackend, VideoEncoderPreference, VideoFrame,
 };
 
 mod support;

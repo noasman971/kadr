@@ -96,8 +96,8 @@ pub(crate) fn average_bit_rate(
     let duration = u128::try_from(duration_in_microseconds)
         .ok()
         .filter(|duration| *duration > 0)?;
-    let bits_per_second = u128::from(file_size_in_bytes) * BITS_PER_BYTE * MICROSECONDS_PER_SECOND
-        / duration;
+    let bits_per_second =
+        u128::from(file_size_in_bytes) * BITS_PER_BYTE * MICROSECONDS_PER_SECOND / duration;
     u64::try_from(bits_per_second).ok()
 }
 
@@ -139,7 +139,10 @@ mod tests {
         // The same number means another profile for another codec: AV1's
         // Main 8 is 0x1, H.264's Baseline is 0x1, VP9's Profile 1 (8-bit) is 0x2.
         assert_eq!(sample_layout_for("video/av01", Some(0x1), None).0, 8);
-        assert_eq!(sample_layout_for("video/x-vnd.on2.vp9", Some(0x2), None).0, 8);
+        assert_eq!(
+            sample_layout_for("video/x-vnd.on2.vp9", Some(0x2), None).0,
+            8
+        );
     }
 
     #[test]

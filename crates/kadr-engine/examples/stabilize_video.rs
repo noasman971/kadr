@@ -17,8 +17,8 @@ use std::time::Instant;
 use kadr_core::effect::Stabilization;
 use kadr_core::time::Timestamp;
 use kadr_engine::{
-    StabilizationRequest, TrackingCancellation, analyse_camera_path,
-    create_platform_media_backend, stabilization_correction_at, stabilization_summary,
+    StabilizationRequest, TrackingCancellation, analyse_camera_path, create_platform_media_backend,
+    stabilization_correction_at, stabilization_summary,
 };
 
 fn main() -> Result<(), Box<dyn Error>> {

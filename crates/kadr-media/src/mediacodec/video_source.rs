@@ -173,10 +173,12 @@ impl MediaCodecVideoFrameSource {
                 decoding_failure(&self.file_path, format!("emptying the decoder: {error}"))
             })?;
         } else if self.has_been_fed {
-            let mut track_format = self
-                .extractor
-                .track_format(self.track_index)
-                .ok_or_else(|| decoding_failure(&self.file_path, "reading the video track again"))?;
+            let mut track_format =
+                self.extractor
+                    .track_format(self.track_index)
+                    .ok_or_else(|| {
+                        decoding_failure(&self.file_path, "reading the video track again")
+                    })?;
             self.decoder = start_picture_decoder(&mut track_format)
                 .map_err(|reason| decoding_failure(&self.file_path, reason))?;
             self.picture_format = None;

@@ -31,8 +31,7 @@ use kadr_engine::{
 };
 use kadr_media::test_patterns::{BeepPattern, TestVideoDescription, write_test_video};
 use kadr_media::{
-    EncodingSpeed, ExportSinkSettings, MediaBackend, VideoEncoderPreference,
-    VideoFrame,
+    EncodingSpeed, ExportSinkSettings, MediaBackend, VideoEncoderPreference, VideoFrame,
 };
 
 mod support;

@@ -33,8 +33,7 @@ use kadr_engine::{
     stabilization_summary,
 };
 use kadr_media::{
-    EncodingSpeed, ExportSinkSettings, MediaBackend, VideoEncoderPreference,
-    VideoFrame,
+    EncodingSpeed, ExportSinkSettings, MediaBackend, VideoEncoderPreference, VideoFrame,
 };
 use kadr_vision::camera_motion::CameraMotionEstimator;
 use kadr_vision::camera_path::CameraPose;
@@ -253,12 +252,7 @@ fn cancelling_stops_the_analysis() {
         StabilizationRequest::for_clip(&project, project.timeline().clip_ids()[0]).unwrap();
     let cancellation = TrackingCancellation::new();
     cancellation.cancel();
-    let result = analyse_camera_path(
-        &test_media_backend(),
-        &request,
-        &mut |_| {},
-        &cancellation,
-    );
+    let result = analyse_camera_path(&test_media_backend(), &request, &mut |_| {}, &cancellation);
     assert!(matches!(result, Err(StabilizationError::Cancelled)));
 }
 
@@ -571,15 +565,10 @@ fn clip_source_placement_matches_the_rendered_picture() {
         .unwrap()
         .unwrap();
     assert_eq!(placement.source_time, timeline_time);
-    let source = clip_pictures_at(
-        &project,
-        &test_media_backend(),
-        clip_id,
-        &[timeline_time],
-    )
-    .unwrap()
-    .remove(0)
-    .picture;
+    let source = clip_pictures_at(&project, &test_media_backend(), clip_id, &[timeline_time])
+        .unwrap()
+        .remove(0)
+        .picture;
     let drawn = timeline_frames(&project, [frame_index].into_iter()).remove(0);
     let steadied_difference = mean_difference_through(&placement.mapping, &source, &drawn);
     // Without its correction, the mapping misses the drawn picture.

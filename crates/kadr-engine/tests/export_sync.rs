@@ -28,9 +28,7 @@ use kadr_media::test_patterns::{
     BeepPattern, TestVideoDescription, find_beep_starts, read_frame_index_barcode, tone_strength,
     write_test_video,
 };
-use kadr_media::{
-    AudioSegmentRequest, EncodingSpeed, MediaBackend, VideoEncoderPreference,
-};
+use kadr_media::{AudioSegmentRequest, EncodingSpeed, MediaBackend, VideoEncoderPreference};
 
 mod support;
 use support::{is_software_h264_encoder, keep_export_for_inspection, test_media_backend};
