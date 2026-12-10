@@ -356,7 +356,7 @@ in `v0.7.0`), quick inspector changes undoing each other (#18, after it).
     merged in since), for its own pull request into `main`: a minimal
     Tauri 2 Android app (`apps/mobile`, crate `kadr-mobile`) showing the engine's
     preview frames, with play/pause, scrubbing, a pinch-zoom timeline strip and a
-    measurement harness with pass criteria set before measuring
+    measurement harness with pass criteria set after a first exploratory round
     (docs/android.md, "Pass criteria"). **Measured on the API 36 emulator only**
     (2026-12-04, docs/android.md, "Measurements"): three runs of two videos for
     each of three variants, and **no criterion was met in any run**. At the
@@ -368,15 +368,24 @@ in `v0.7.0`), quick inspector changes undoing each other (#18, after it).
     bytes crossing the web view: about 3 ms + 15 ms per MB alone, two to three
     times that in playback. Of two cheap variants, frames fetched from the
     app's own URI scheme (`frame_protocol.rs`) are faster than `invoke` and are
-    now the default; asking three frames ahead made it worse. The same app on
-    Windows (release, WebView2, GPU renderer) plays 30 of 30 fps and scrubs
-    within 150 ms, though Tauri's cost is 11 to 25 ms there too. Decision 0044
+    now the default; asking three frames ahead did not help there. The same app
+    on Windows (release, WebView2, GPU renderer) plays 30 of 30 fps and scrubs
+    within 150 ms, though Tauri's cost is 11 to 25 ms there too. A review on
+    2026-12-10 led to fixes (the screen kept on, a failed measurement reported
+    at once, smoothness judged apart from Tauri's cost, which is each frame's
+    delay and failed on Windows too, 100 jumps, 2, 3 and 4 frames ahead, a
+    cool-down and the phone's heat recorded, `kadr-mobile` built for Android in
+    CI, playback stopping cleanly) and a second round on the emulator
+    ("Review round"): still no criterion met, the engine limits playback there
+    at every depth, and a frame's transfer cost a third of the first round's
+    per byte, so those figures were that day's conditions. Decision 0044
     (proposed) records the data and the options (Tauri as is, Tauri with the
     engine drawing into a native surface under the web view, Flutter with
     `flutter_rust_bridge`, Kotlin). **Next: the owner's phone**, which decides:
     `./scripts/run-android-trial.ps1 -Serial <phone> -Abi arm64-v8a` with the
-    phone plugged in, USB debugging on and its screen unlocked (about 10
-    minutes after the build); then the owner chooses in decision 0044.
+    phone plugged in, USB debugging on and its screen unlocked (18
+    measurements, about half an hour after the build); then the owner chooses
+    in decision 0044, judging smoothness at the depth that plays best.
 - The computer needs the Android SDK, an NDK (r30 on the laptop, 27.1 from Android
   Studio on the desktop PC), `cargo-ndk` and the `aarch64-linux-android` target,
   plus an emulator image for the device tests. docs/android.md, "Setting up the

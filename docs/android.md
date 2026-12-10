@@ -202,8 +202,15 @@ on a phone:
 ./scripts/run-android-trial.ps1 -Abi arm64-v8a -BuildOnly             # only the APK, no device
 ```
 
-Each video is measured `-Runs` times (3 by default), each time from a cold start;
-`-Transport invoke` measures the other way frames can travel (see "Measuring").
+Each video is measured at 2, 3 and 4 frames asked ahead (`-FramesAhead`, see "Pass
+criteria"), `-Runs` times each (3 by default), each time from a cold start, with a
+pause of `-CoolDownSeconds` (30 by default; `0` on the emulator) before each
+measurement but the first and the order reversed every other run, so a phone
+heating up does not always slow down the same videos. The script records the
+device's thermal status, temperatures and processor frequency caps before and after
+each measurement. `-Transport invoke` measures the other way frames can travel (see
+"Measuring"). With the defaults that is 18 measurements: count about half an hour on
+a phone after the build.
 
 It needs what "Setting up the toolchain" lists (SDK, NDK in `NDK_HOME` or
 `ANDROID_NDK_HOME`, the Rust target of the ABI), `JAVA_HOME` (Android Studio's
@@ -268,7 +275,7 @@ at half of it. It starts:
 The request (every field optional):
 
 ```json
-{ "video": "trial-1080p30.mp4", "playbackFrames": 150, "scrubJumps": 30,
+{ "video": "trial-1080p30.mp4", "playbackFrames": 150, "scrubJumps": 100,
   "framesAhead": 2, "transport": "protocol", "reportName": "emulator-1080p",
   "label": "Pixel 9, Android 16" }
 ```
@@ -279,13 +286,16 @@ app uses outside measurements, since it measured faster) or `invoke` (Tauri's
 command); see "How a frame travels" below. The report's `request` names the one
 used.
 
-The report (format 2) is saved as `measurements/<reportName>.json` in the app's
+The report (format 3) is saved as `measurements/<reportName>.json` in the app's
 folder (written to a `.partial` file, then renamed: a file with the final name is
 complete) and its summary is logged: `adb logcat -s Kadr`. `adb shell cat` or
-`adb pull` reads it. The script copies it to `-ReportFolder` (default
+`adb pull` reads it. A measurement that fails (a video the phone cannot open, an
+error during the run) is logged too and leaves `measurements/<reportName>.failed`
+with the reason: the script warns, goes on with the next measurement and fails at
+the end. The script copies each report to `-ReportFolder` (default
 `%TEMP%\kadr-android-trial`), adds `<reportName>.device.json` (cold start, memory,
-APK size), prints a table with the verdicts, and ends with one line per run and
-preview size.
+APK size, frames ahead, heat before and after), prints a table with the verdicts,
+and ends with one line per measurement and preview size.
 
 What is measured, for every frame (all in milliseconds unless said):
 
@@ -311,9 +321,12 @@ in an animation frame after its slot, or when the GPU finishes it after its slot
 (it would reach the screen with the next frame, or after it); a frame whose slot is
 over before its turn comes is **skipped** (never asked for). **On time** = shown
 and not late; **dropped** = skipped + late. Once playback falls behind, every frame
-counts as late. The frame rate reached is the frames shown, late ones included, per
-second between the first and the last. Summaries give the median (p50), 95th
-percentile, maximum and mean.
+counts as late: slots are never moved, as a player keeping time with the sound would
+not move them. With `framesAhead` = N, at most N frames are shown per round trip, so
+a round trip longer than N slots means falling behind (see "Pass criteria"). The
+frame rate reached is the frames shown, late ones included, per second between the
+first and the last. Summaries give the median (p50), 95th percentile, maximum and
+mean.
 
 The report's `startup` gives, on the device's clock, when the page started
 (`performance.timeOrigin`), when the GPU had drawn the first frame, and the steps in
@@ -339,24 +352,55 @@ same copies.
 
 ### Pass criteria
 
-Set before the measurements below, in `src/lib/measurement/passCriteria.ts`; every
-report gives a verdict per preview size, and **the preview area's own size
-decides** (half the size is a fallback, shown for information):
+In `src/lib/measurement/passCriteria.ts`. They were set after a first exploratory
+round (2026-12-04: on the emulator, where a preview-size frame's transfer was then
+known to take 57 to 81 ms and the draw was still timed by its WebGL calls alone,
+and a first try on Windows) and before the recorded rounds below; the limits have
+not changed since. Every report gives a verdict per preview size, and **the preview
+area's own size decides** (half the size is a fallback, shown for information):
 
 | Criterion | Limit | Why |
 |---|---|---|
 | Playback: share of frames shown in their slot | ≥ 95 % | At 30 fps, one dropped frame in 20 is already visible as a stutter |
 | Playback: p95 interval between frames shown | ≤ 40 ms at 30 fps (1.2 slots) | A frame held for two slots (67 ms) more than once in 20 frames reads as jerky |
 | Scrubbing: p95 from request to frame displayed | ≤ 150 ms | Beyond that a dragged playhead visibly lags the finger |
-| The cost Tauri adds (`tauriCost`), p95, during playback and while scrubbing | ≤ 10 ms | A third of a 30 fps frame: enough left for the engine on a phone |
+| The cost Tauri adds (`tauriCost`), p95, during playback and while scrubbing | ≤ 10 ms | A third of a 30 fps frame: headroom (see below) |
 
 The interval limit scales with the clip's frame rate (1.2 slots), so a 60 fps clip
-is held to 20 ms. The Tauri cost is judged during playback (two frames in flight,
-the page busy) and while scrubbing (one frame at a time); both must pass.
+is held to 20 ms. The Tauri cost is judged during playback (frames in flight, the
+page busy) and while scrubbing (one frame at a time).
+
+Reading the verdicts:
+
+- **Smooth** (`playbackAndScrubbingPassed` in the report, "Smooth" in the script's
+  summary) is the first three criteria: what the user sees. **All criteria** adds
+  the Tauri cost.
+- **The Tauri cost is each frame's delay, not throughput taken from the engine.** It
+  counts both legs of the IPC, reading the answer, the GPU's upload and draw, and in
+  playback whatever else the page does meanwhile. During playback the transfer runs
+  on the web view's threads while the preview thread renders the next frame, so it
+  only slows playback down when the round trip outgrows the frames asked ahead, or
+  when the processor is saturated; it adds directly to a scrubbing jump, which waits
+  for one frame. At preview-size frames (0.6 to 1.8 MB) it failed even on Windows
+  with an RTX 4060, at 11 to 25 ms, while every frame there was on time: **a phone
+  is not expected to meet it**, so "all criteria" is out of reach at these frame
+  sizes. Read it as the headroom left for heavier previews (effects, several
+  tracks, 60 fps), and judge smoothness by the first three.
+- **On time depends on the frames asked ahead.** With N frames asked ahead,
+  playback shows at most N frames per round trip, and once the round trip passes N
+  slots (67 ms at 30 fps for 2) every frame is late: the share on time falls from
+  most frames to almost none within a few milliseconds of round trip. The script
+  measures 2, 3 and 4 ahead (`-FramesAhead`), and the depth that plays best counts:
+  it is the one an app would use.
+- **Scrubbing's p95 is taken by nearest rank** over 100 jumps per size (the 95th),
+  and a jump's latency moves in screen refreshes (16.7 ms at 60 Hz): a p95 within a
+  refresh of 150 ms is a draw. The script shows how many jumps were slower beside
+  it. (Until 2026-12-10, 30 jumps: the p95 was the second-worst.)
 
 ### Measurements
 
-Made on 2026-12-04 on the Android emulator, and on Windows for comparison; no phone
+Made on 2026-12-04 on the Android emulator, and on Windows for comparison, then
+again on the emulator on 2026-12-10 after a review ("Review round" below); no phone
 yet. They show where the time goes and which transport is cheaper; **the phone run
 decides** ([decision 0044](decisions/0044-mobile-interface-in-tauri.md)), with the
 same command.
@@ -437,7 +481,8 @@ What they say:
 - **Tauri's cost is the bytes.** A request reaches the back end in 2 to 5 ms
   (median). The frame coming back, alone (scrubbing, one at a time), costs about
   3 ms + 15 ms per MB with the frame protocol and 6 ms + 18 ms per MB with
-  `invoke` (fitted on the medians of the four frame sizes), so 18 to 32 ms for the
+  `invoke` (fitted on the medians of the four frame sizes; a third of that per MB
+  in the quieter sitting of 2026-12-10, see "Review round"), so 18 to 32 ms for the
   preview area's frame. During playback it costs two to three times as much: two
   frames on their way, the page busy, and Java's garbage collector (wry copies
   each answer into a Java array for the web view, about 1 MB a frame; in the final
@@ -454,8 +499,11 @@ What they say:
   is now the default; `-Transport invoke` measures the other.
 - **Variant 2, three frames ahead** (`-FramesAhead 3`, frame protocol): each
   transfer takes longer (answer leg 75 to 87 ms instead of 47 to 55 for the 1080p
-  frame) and playback is no faster. The path is limited by throughput, not by
-  latency: not kept, two frames ahead stays the default.
+  frame) and playback is no faster. That emulator's processor was already
+  saturated (the engine, the web view and SwiftShader share it), so more frames in
+  flight only made each one slower: this says nothing about a phone, where the
+  depth can decide whether frames are on time (see "Pass criteria"). The script
+  now measures 2, 3 and 4 ahead ("Review round" below).
 - **Start**: 3.6 to 4.8 s from `am start` to the first frame drawn. The activity is
   displayed after 0.8 to 1.4 s. From the page's start, the videos are listed at 0.3
   to 0.8 s, the video is open at 1.2 to 1.8 s, the first frame's bytes arrive at 1.4
@@ -484,6 +532,62 @@ cost about what it did in the afternoon: answer leg 20 to 22 ms (median) for the
 compare variants measured in one sitting, and read a sitting's absolute numbers as
 that sitting's, not the app's.
 
+**Review round (2026-12-10).** A review of the trial questioned the pipeline depth,
+the Tauri cost criterion and the renderer's settings; the harness changed (100
+jumps instead of 30, `playbackAndScrubbingPassed`, 2, 3 and 4 frames ahead, the
+device's heat) and the emulator measured again, in one sitting: the same PC and
+emulator, freshly booted, **only this emulator running**, one warm-up measurement
+first, no cool-down (the emulator does not heat: thermal status 0 and a fixed
+30.1 °C throughout). In order: the 12-04 final build (two frames ahead, three runs
+per video), the review's build at 2, 3 and 4 ahead (three runs each, the order
+reversed every other run), the 12-04 build once more (the emulator had drifted
+slower meanwhile, the engine included), then the review's build against the same
+build with the earlier renderer settings, interleaved (three rounds, 30 jumps).
+That last build is the committed one. At the preview area's size (range over the
+runs):
+
+| Video (frame drawn) | Build | Ahead | fps (of 30) | On time | Interval p95 | Scrubbing p95 | Tauri cost p95, playback / scrubbing | Engine, playback p50 | Round trip p50 |
+|---|---|---|---|---|---|---|---|---|---|
+| 1080p (1080 × 606, 0.98 MB) | 12-04 | 2 | 13.1–17.2 | 0 % | 67–117 ms | 898–1032 ms | 25–46 / 17–29 ms | 31–43 ms | 42–56 ms |
+| | review | 2 | 11.5–15.0 | 0 % | 117–133 ms | 999–1015 ms | 56–70 / 24–28 ms | 33–51 ms | 47–72 ms |
+| | review | 3 | 8.5–17.0 | 0–1 % | 83–167 ms | 966–1068 ms | 38–212 / 20–26 ms | 32–77 ms | 46–110 ms |
+| | review | 4 | 9.5–11.8 | 0 % | 117–250 ms | 948–1249 ms | 77–107 / 21–38 ms | 43–50 ms | 70–85 ms |
+| | committed | 2 | 11.9–14.5 | 0 % | 100–117 ms | 1032–1817 ms | 45–55 / 21–63 ms | 36–52 ms | 49–66 ms |
+| Vertical (828 × 1474, 1.83 MB) | 12-04 | 2 | 15.2–17.8 | 0–1 % | 83–100 ms | 648–682 ms | 36–61 / 22–27 ms | 33–36 ms | 44–51 ms |
+| | review | 2 | 12.2–12.9 | 0 % | 100–117 ms | 715–865 ms | 69–92 / 32–36 ms | 43–50 ms | 66–71 ms |
+| | review | 3 | 11.0–14.8 | 0–1 % | 100–133 ms | 665–1679 ms | 73–83 / 28–134 ms | 39–49 ms | 60–69 ms |
+| | review | 4 | 12.4–15.8 | 0 % | 83–150 ms | 666–1164 ms | 47–94 / 25–54 ms | 34–39 ms | 53–63 ms |
+| | committed | 2 | 10.6–16.2 | 0–1 % | 83–167 ms | 765–881 ms | 47–94 / 29–45 ms | 33–63 ms | 52–92 ms |
+
+- **Still no criterion met**, in any run, build or depth, at either size, and no
+  run was smooth (half the size: 6.6 to 20.7 fps, at most 4 % of frames on time).
+  83 to 99 % of the jumps took longer than 150 ms.
+- **The engine is the limit on the emulator**: 31 to 77 ms per frame (median)
+  during playback at the preview size, on one preview thread, against a 33 ms
+  slot. Asking 3 or 4 frames ahead did not raise the frame rate (8.5 to 17.0 fps
+  against 10.6 to 17.8 at 2): the round trip and the engine's own time grew with
+  the frames in flight, since the engine, the web view and SwiftShader share the
+  PC's processor. The depth stays 2 by default in the app; the phone run measures
+  all three.
+- **The transfer cost a third of 12-04's per byte**: a frame alone (scrubbing)
+  came back in about 1.7 ms + 4.8 ms per MB (answer leg medians 2.7 to 2.9 ms for
+  0.24 MB, 9.9 to 10.8 ms for 1.83 MB, the 12-04 build), against 3 ms + 15 ms per
+  MB on 12-04, and about 2 to 3 ms + 5 to 6 ms per MB later in the sitting, as
+  the emulator drifted. That is half of Windows' WebView2 on the same PC. The
+  12-04 figures were those sittings' conditions, not a property of the web view.
+  Tauri's cost (p95) still stayed above 10 ms in every run, 11 ms at the least (a
+  half-size frame alone).
+- **Renderer settings** (the review's suggestion): letting the web view drop the
+  drawing buffer after each frame (`preserveDrawingBuffer: false`) and updating
+  the textures with `texSubImage2D` made the upload and draw slower on
+  SwiftShader, not faster: for the 1.83 MB frame, 11.5 to 14.2 ms (median) in
+  playback and 5.0 to 7.4 ms alone, against 7.8 to 10.2 and 3.4 to 5.3 ms with the
+  earlier settings, interleaved; the 0.98 MB frame about the same. Not kept; the
+  phone report gives the upload and draw apart, to try it there if it weighs.
+- **Start and size**: 2.8 to 6.0 s from `am start` to the first frame drawn, 226
+  to 292 MiB after a measurement (total PSS), an installed APK of 20.5 MB
+  (20,535,667 bytes).
+
 **Windows, for comparison**: the same app and harness, built for the PC
 (`npx tauri build --no-bundle` in `apps/mobile`, a release build) and run on the
 same PC, three runs per video and transport, each started cold with a
@@ -504,10 +608,10 @@ size (824 × 1212):
   engine takes 3 to 6 ms a frame.
 - **Tauri's cost fails even there** at the preview area's size: alone, a frame
   costs about 1.4 ms + 10 ms per MB with the frame protocol (1.5 ms + 9 ms per MB
-  with `invoke`). The emulator's web view, on the same processor, costs 1.5 to 2
-  times that per byte. At half the size (412 × 230 and 340 × 606), 9 of the 12
-  runs passed every criterion (two jump series at 166 ms, one Tauri cost at
-  10.02 ms).
+  with `invoke`). The emulator's web view, on the same processor, cost 1.5 to 2
+  times that per byte on 2026-12-04, and half of it on 2026-12-10 (see "Review
+  round"). At half the size (412 × 230 and 340 × 606), 9 of the 12 runs passed
+  every criterion (two jump series at 166 ms, one Tauri cost at 10.02 ms).
 - The two transports cost about the same on Windows (WebView2's `invoke` is
   already one request): the frame protocol's gain is Android's.
 - Start: 1.5 to 3.1 s from starting the program to the first frame drawn (the GPU
@@ -516,11 +620,15 @@ size (824 × 1212):
 
 What the emulator can tell, and what it cannot:
 
-- It can tell that the path works end to end, how Tauri's cost grows with the
-  bytes, which transport is cheaper, that asking more frames ahead does not help,
-  and the order of magnitude of memory and APK size.
+- It can tell that the path works end to end, that Tauri's cost grows with the
+  bytes (by how much moves threefold between sittings), which transport is
+  cheaper, and the order of magnitude of memory and APK size.
+- It cannot tell how many frames ahead a phone should ask for: on the emulator
+  the engine, the web view and SwiftShader share the PC's processor, so playback
+  is limited by the engine at every depth.
 - It cannot tell the engine's time on a phone (hardware decoder, GPU renderer where
-  Vulkan works), WebGL's upload and draw on a real GPU, the start time (SwiftShader
+  Vulkan works), WebGL's upload and draw on a real GPU (nor which renderer
+  settings suit it), the start time (SwiftShader
   compiles the web view's shaders on the processor), how fast a phone copies the
   bytes (its fastest cores are somewhat slower than the PC's, the others much
   slower, and it heats up), or a 90 or 120 Hz screen. Its IPC numbers are probably
@@ -560,7 +668,9 @@ and the measurements to make on a phone (model size, threads, memory).
   "Speech recognition" above), then the `speech` feature turned on for Android.
 - **The Android app**: the trial (`apps/mobile`, "Tauri app (trial)" above) shows
   preview frames, but on the emulator no pass criterion was met. First the same
-  measurement on a phone, then the owner's choice of interface
+  measurement on a phone (2, 3 and 4 frames ahead, with its heat recorded; if the
+  upload and draw weighs in its verdict, the renderer settings the emulator could
+  not judge, see "Review round"), then the owner's choice of interface
   ([decision 0044](decisions/0044-mobile-interface-in-tauri.md)); unless the phone
   plays smoothly with frames through the web view, the engine must draw the preview
   into a native `Surface` rather than send its bytes to the web view. The editor itself is left: touch timeline, gallery

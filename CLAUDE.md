@@ -621,7 +621,18 @@ Details: [docs/architecture.md](docs/architecture.md).
   the cost of copying bytes through the web view is the part that carries over.
   Its numbers also move with the PC's load and are worse right after it boots (a
   second sitting on a busier PC was slower in every step, engine included):
-  compare variants within one sitting, after a first run to warm it up.
+  compare variants within one sitting, after a first run to warm it up, and
+  interleave them (it drifts within a sitting too). Even the bytes' cost moves:
+  a frame's transfer cost 15 ms per MB on 2026-12-04 and 5 on 2026-12-10, with
+  only one emulator running. There the engine is the limit at every pipeline
+  depth, so the emulator cannot tell how many frames ahead a phone needs.
+- The trial app takes `measure-request.json` when it starts, and deletes it: stop
+  the app before leaving one (`run-android-trial.ps1` does), or an app still
+  starting takes it, gets stopped, and the script waits its whole timeout.
+- Renderer settings that should help on a real GPU (`preserveDrawingBuffer:
+  false`, `texSubImage2D` into the same textures) made the upload and draw slower
+  on SwiftShader: measure such changes before keeping them, on the device that
+  decides.
 - WebGL calls return before the GPU has worked, and Chromium's `gl.finish` is only
   a flush: time an upload and draw with a fence (`apps/mobile/src/lib/preview/gpuCompletion.ts`).
 - Tauri on Android: an `invoke` answer of 1 KB or more comes back in two steps (an
