@@ -226,13 +226,7 @@ mod tests {
 
     /// The app's state, with a new project, `Interview.kadr`, open.
     fn app_state_with_a_project(folder: &Path) -> AppState {
-        let state = AppState::new(
-            folder.join("configuration"),
-            folder.join("projects"),
-            folder.join("proxies"),
-            Box::new(|_| {}),
-        )
-        .unwrap();
+        let state = AppState::for_tests(folder);
         *state.lock_open_project() = Some(new_project(folder, "Interview.kadr"));
         state
     }

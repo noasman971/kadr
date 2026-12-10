@@ -734,6 +734,11 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   step was undone. The button now undoes that edit only, and disappears once
   another step is on top or another project is open, like the Undo of Claude's
   notices.
+- Continuous integration: the desktop app's unit tests sometimes crashed on
+  Linux after every test had passed (SIGSEGV or SIGABRT), failing the job. Their
+  preview threads were still opening the software GPU when the test program
+  exited. Tests now preview with the CPU, and the preview and thumbnail threads
+  are waited for when the app's state is dropped.
 
 ### Security
 
