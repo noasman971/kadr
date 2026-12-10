@@ -440,7 +440,7 @@ export const frenchMessages: Messages = {
   "export.done.readySound": "Votre son est prêt",
   "export.done.readyPicture": "Votre image est prête",
   "export.done.pictureSummary": "{folder} · {size} · exportée en {time}",
-  "export.done.summary": "{folder} · {length} · {size} · exportée en {time}",
+  "export.done.summary": "{folder} · {length} · {size} · export en {time}",
   "export.warnings": "Pas encore rendu dans cet export :",
   "export.showInFolder": "Afficher dans le dossier",
   "export.play": "Lire la vidéo",

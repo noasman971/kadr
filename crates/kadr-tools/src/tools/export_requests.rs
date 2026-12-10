@@ -632,9 +632,9 @@ mod tests {
         let path = "C:/videos/a.mp4";
         let balanced =
             parameters(serde_json::json!({ "output_path": path, "quality": "balanced" }));
-        assert_eq!(balanced.quality, ExportQuality::Recommended);
+        assert_eq!(balanced.quality, Some(ExportQuality::Recommended));
         let fast = parameters(serde_json::json!({ "output_path": path, "quality": "fast" }));
-        assert_eq!(fast.quality, ExportQuality::Draft);
+        assert_eq!(fast.quality, Some(ExportQuality::Draft));
     }
 
     fn target_size(preset: &str, canvas: PictureSize) -> Result<PictureSize, ToolError> {

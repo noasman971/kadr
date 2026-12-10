@@ -150,10 +150,12 @@ export const DEFAULT_GIF_FRAME_RATE = 15;
 /** The longest GIF (`MAXIMUM_GIF_DURATION`). */
 export const MAXIMUM_GIF_SECONDS = 60;
 /**
- * What a GIF of a filmed video weighs per pixel and frame, about: measured on
- * a 1080p camera video at 320 pixels and 15 fps (docs/media-and-export.md).
+ * What a GIF weighs per pixel and frame when every pixel changes every frame:
+ * measured on FFmpeg's zooming `mandelbrot` source, 0.58 at 568 × 320 and
+ * 15 fps, 0.68 at 426 × 240 and 10 fps. A still camera makes smaller GIFs
+ * (only the changed part of each frame is written), so this is near the top.
  */
-const GIF_BYTES_PER_PIXEL_PER_FRAME = 0.5;
+const GIF_BYTES_PER_PIXEL_PER_FRAME = 0.6;
 
 /** A GIF's size: the project's shape with `shorterSide`, never larger than the project (`gif_picture_size`). */
 export function gifPictureSize(canvas: PictureSize, shorterSide: number): PictureSize {
