@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use kadr_engine::RendererPreference;
 use kadr_engine::timeline_sound::TimelineSoundMixer;
 use kadr_media::{FfmpegBackend, MediaBackend};
 
@@ -54,8 +55,9 @@ pub struct AppState {
 }
 
 impl AppState {
-    /// Starts the media backend and the worker threads. Proxies go in
-    /// `proxy_cache_folder`; their states are sent through `send_proxy_status`.
+    /// Starts the media backend and the worker threads; the preview draws on
+    /// the GPU when there is one. Proxies go in `proxy_cache_folder`; their
+    /// states are sent through `send_proxy_status`.
     ///
     /// # Errors
     ///
@@ -65,6 +67,37 @@ impl AppState {
         projects_folder: PathBuf,
         proxy_cache_folder: PathBuf,
         send_proxy_status: ProxyStatusSender,
+    ) -> CommandResult<Self> {
+        Self::with_preview_renderer(
+            configuration_folder,
+            projects_folder,
+            proxy_cache_folder,
+            send_proxy_status,
+            RendererPreference::GpuIfAvailable,
+        )
+    }
+
+    /// The state of a test, in `folder`, with no project open. Its preview draws
+    /// on the CPU: tests draw no frame, and a GPU opened for nothing slowed
+    /// them down and crashed their program on CI's Linux (CLAUDE.md, "Pitfalls").
+    #[cfg(test)]
+    pub fn for_tests(folder: &std::path::Path) -> Self {
+        let state = Self::with_preview_renderer(
+            folder.join("configuration"),
+            folder.join("projects"),
+            folder.join("proxies"),
+            Box::new(|_| {}),
+            RendererPreference::CpuOnly,
+        );
+        state.unwrap_or_else(|error| panic!("the app's state could not start: {error:?}"))
+    }
+
+    fn with_preview_renderer(
+        configuration_folder: PathBuf,
+        projects_folder: PathBuf,
+        proxy_cache_folder: PathBuf,
+        send_proxy_status: ProxyStatusSender,
+        preview_renderer: RendererPreference,
     ) -> CommandResult<Self> {
         let backend: Arc<dyn MediaBackend> =
             Arc::new(FfmpegBackend::new().map_err(CommandError::internal)?);
@@ -76,8 +109,12 @@ impl AppState {
         )
         .map_err(CommandError::internal)?;
         Ok(Self {
-            preview: PreviewWorker::start(Arc::clone(&backend), proxies.ready_proxies())
-                .map_err(CommandError::internal)?,
+            preview: PreviewWorker::start(
+                Arc::clone(&backend),
+                proxies.ready_proxies(),
+                preview_renderer,
+            )
+            .map_err(CommandError::internal)?,
             thumbnails: ThumbnailWorker::start(Arc::clone(&backend), proxies.ready_proxies())
                 .map_err(CommandError::internal)?,
             claude: ClaudeToolbox::new(Arc::clone(&backend)),
@@ -152,13 +189,7 @@ mod tests {
     #[test]
     fn leaving_the_project_stops_its_transcription() {
         let folder = tempfile::tempdir().unwrap();
-        let state = AppState::new(
-            folder.path().join("configuration"),
-            folder.path().join("projects"),
-            folder.path().join("proxies"),
-            Box::new(|_| {}),
-        )
-        .unwrap();
+        let state = AppState::for_tests(folder.path());
         // The automatic-subtitles dialog transcribes the open project, then
         // Claude opens another one (or the user closes it): the cues found
         // could not be added to it, and its track of the same id is another.
