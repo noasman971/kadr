@@ -11,8 +11,10 @@ use crate::animation::Interpolation;
 use crate::clip::{
     AnimatableProperty, Clip, ClipContent, CropInsets, MediaSegment, TextContent, TextStyle,
 };
+use crate::compositing::{BackgroundFill, BlendMode};
 use crate::effect::{
-    BlurStyle, ColorAdjustment, ColorLut, Effect, EffectKind, Stabilization, TrackedBlur,
+    BlurStyle, ChromaKey, ColorAdjustment, ColorLut, Effect, EffectKind, Sharpen, Stabilization,
+    TrackedBlur, Vignette,
 };
 use crate::ids::{ClipId, EffectId, MediaAssetId, TrackId};
 use crate::media_asset::{MediaAsset, MediaKind};
@@ -212,6 +214,16 @@ pub enum ValidationError {
     /// A clip's crop is impossible.
     #[error("the crop of clip {clip_id} is invalid: {reason}")]
     InvalidCrop {
+        /// The clip.
+        clip_id: ClipId,
+        /// What is wrong.
+        reason: String,
+    },
+
+    /// A clip's blend mode or background fill is invalid, or the clip cannot
+    /// have it.
+    #[error("the blend mode or background fill of clip {clip_id} is invalid: {reason}")]
+    InvalidCompositing {
         /// The clip.
         clip_id: ClipId,
         /// What is wrong.
@@ -431,11 +443,86 @@ fn validate_clip(project: &Project, track: &Track, clip: &Clip) -> Result<(), Va
     validate_animated_properties(clip)?;
     validate_crop(clip.id, &clip.transform.crop)?;
     let clip_has_picture = clip_shows_picture(project, clip);
+    validate_compositing(clip, clip_has_picture)?;
     for effect in &clip.effects {
         validate_effect(clip, clip_has_picture, effect)?;
     }
     validate_at_most_one_stabilization(clip)?;
+    validate_at_most_one_of_each_picture_effect(clip)?;
     validate_transitions(clip, clip_has_picture)
+}
+
+/// Blend modes apply to pictures drawn over others (videos, images, texts);
+/// background fills to videos and images, whose picture can be smaller than
+/// the canvas (decision records 0105 and 0106).
+fn validate_compositing(clip: &Clip, clip_has_picture: bool) -> Result<(), ValidationError> {
+    let invalid = |reason: String| {
+        Err(ValidationError::InvalidCompositing {
+            clip_id: clip.id,
+            reason,
+        })
+    };
+    if clip.blend_mode != BlendMode::Normal {
+        if !clip_has_picture {
+            return invalid("a blend mode needs a picture, and this clip only has sound".into());
+        }
+        if matches!(clip.content, ClipContent::Subtitle(_)) {
+            return invalid(
+                "subtitle cues are always drawn normally: their track's style sets their look"
+                    .into(),
+            );
+        }
+    }
+    let Some(background_fill) = clip.background_fill else {
+        return Ok(());
+    };
+    if !clip_has_picture || !matches!(clip.content, ClipContent::Media(_)) {
+        return invalid(format!(
+            "a background fill only goes behind a video or an image, not behind {}",
+            match clip.content {
+                ClipContent::Media(_) => "a sound",
+                ClipContent::Text(_) => "a text",
+                ClipContent::Subtitle(_) => "a subtitle cue",
+            }
+        ));
+    }
+    let problem = match background_fill {
+        BackgroundFill::BlurredCopy { blur_strength } => {
+            first_out_of_range(&[("blur strength", blur_strength, 0.0, 1.0)])
+        }
+        BackgroundFill::Color { .. } => None,
+    };
+    match problem {
+        Some(reason) => invalid(reason),
+        None => Ok(()),
+    }
+}
+
+/// A second chroma key, sharpening or vignette on one clip would not be drawn
+/// (the renderer applies one of each): the second is refused, which also
+/// settles a race between the user and Claude adding the same effect.
+fn validate_at_most_one_of_each_picture_effect(clip: &Clip) -> Result<(), ValidationError> {
+    let mut first_of_kind: Vec<(&'static str, EffectId)> = Vec::new();
+    for effect in &clip.effects {
+        if !matches!(
+            effect.kind,
+            EffectKind::ChromaKey(_) | EffectKind::Sharpen(_) | EffectKind::Vignette(_)
+        ) {
+            continue;
+        }
+        let kind_name = effect.kind.display_name();
+        if let Some((_, first_id)) = first_of_kind.iter().find(|(name, _)| *name == kind_name) {
+            return Err(ValidationError::InvalidEffect {
+                clip_id: clip.id,
+                effect_id: effect.id,
+                reason: format!(
+                    "a clip has at most one {kind_name}, and effect {first_id} is already its {kind_name}: change that one instead"
+                ),
+            });
+        }
+        first_of_kind.push((kind_name, effect.id));
+    }
+    Ok(())
 }
 
 /// Whether the clip shows pictures (a text, a video or an image).
@@ -930,6 +1017,9 @@ fn validate_effect(
                 find_stabilization_problem(stabilization)
             }
         }
+        EffectKind::ChromaKey(chroma_key) => find_chroma_key_problem(chroma_key),
+        EffectKind::Sharpen(sharpen) => find_sharpen_problem(sharpen),
+        EffectKind::Vignette(vignette) => find_vignette_problem(vignette),
     };
     match problem {
         Some(reason) => invalid(reason),
@@ -973,6 +1063,29 @@ fn find_color_adjustment_problem(adjustment: &ColorAdjustment) -> Option<String>
         ("contrast", adjustment.contrast_multiplier, 0.0, 4.0),
         ("saturation", adjustment.saturation_multiplier, 0.0, 4.0),
         ("temperature", adjustment.temperature_shift, -1.0, 1.0),
+        ("tint", adjustment.tint_shift, -1.0, 1.0),
+        ("hue shift", adjustment.hue_shift_in_degrees, -180.0, 180.0),
+        ("highlights", adjustment.highlights_shift, -1.0, 1.0),
+        ("shadows", adjustment.shadows_shift, -1.0, 1.0),
+    ])
+}
+
+fn find_chroma_key_problem(chroma_key: &ChromaKey) -> Option<String> {
+    first_out_of_range(&[
+        ("similarity", chroma_key.similarity, 0.0, 1.0),
+        ("softness", chroma_key.softness, 0.0, 1.0),
+        ("spill suppression", chroma_key.spill_suppression, 0.0, 1.0),
+    ])
+}
+
+fn find_sharpen_problem(sharpen: &Sharpen) -> Option<String> {
+    first_out_of_range(&[("sharpening amount", sharpen.amount, 0.0, 1.0)])
+}
+
+fn find_vignette_problem(vignette: &Vignette) -> Option<String> {
+    first_out_of_range(&[
+        ("vignette amount", vignette.amount, 0.0, 1.0),
+        ("vignette softness", vignette.softness, 0.0, 1.0),
     ])
 }
 

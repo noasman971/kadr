@@ -20,6 +20,7 @@
   import NumberField from "../../ui/NumberField.svelte";
   import AnimatableField from "./AnimatableField.svelte";
   import BlurInspector from "./BlurInspector.svelte";
+  import CompositingInspector from "./CompositingInspector.svelte";
   import StabilizationInspector from "./StabilizationInspector.svelte";
   import SilenceRemovalDialog from "./SilenceRemovalDialog.svelte";
   import TitleStyleInspector from "./TitleStyleInspector.svelte";
@@ -48,14 +49,25 @@
   }
 
   function colorSettingsOf(view: ClipView): ColorSettings {
-    return view.colorAdjustment
-      ? {
-          exposure: view.colorAdjustment.exposure,
-          contrast: view.colorAdjustment.contrast,
-          saturation: view.colorAdjustment.saturation,
-          temperature: view.colorAdjustment.temperature,
-        }
-      : NEUTRAL_COLOR;
+    const adjustment = view.colorAdjustment;
+    return {
+      ...NEUTRAL_COLOR,
+      ...(adjustment
+        ? {
+            exposure: adjustment.exposure,
+            contrast: adjustment.contrast,
+            saturation: adjustment.saturation,
+            temperature: adjustment.temperature,
+            tint: adjustment.tint,
+            hue: adjustment.hue,
+            highlights: adjustment.highlights,
+            shadows: adjustment.shadows,
+          }
+        : {}),
+      sharpen: view.sharpen ?? 0,
+      vignette: view.vignette?.amount ?? 0,
+      vignetteSoftness: view.vignette?.softness ?? NEUTRAL_COLOR.vignetteSoftness,
+    };
   }
 
   const KIND_ICONS: Record<ClipView["kind"], IconName> = {
@@ -72,7 +84,19 @@
     { value: "center", icon: "alignCenter", label: "inspector.alignCenter" },
     { value: "right", icon: "alignRight", label: "inspector.alignRight" },
   ];
-  const NEUTRAL_COLOR: ColorSettings = { exposure: 0, contrast: 1, saturation: 1, temperature: 0 };
+  const NEUTRAL_COLOR: ColorSettings = {
+    exposure: 0,
+    contrast: 1,
+    saturation: 1,
+    temperature: 0,
+    tint: 0,
+    hue: 0,
+    highlights: 0,
+    shadows: 0,
+    sharpen: 0,
+    vignette: 0,
+    vignetteSoftness: 0.5,
+  };
 
   let isSilenceDialogOpen = $state(false);
 
@@ -80,6 +104,10 @@
   const hasSpeed = $derived(clip.kind === "video" || clip.kind === "audio");
   const hasColor = $derived(clip.kind === "video" || clip.kind === "image");
   const colorSettings: ColorSettings = $derived(colorSettingsOf(clip));
+  /** Whether any colour setting is on (Reset turns them all off). */
+  const isColorTouched = $derived(
+    clip.colorAdjustment !== null || clip.colorLut !== null || clip.sharpen !== null || clip.vignette !== null,
+  );
 
   let textArea: HTMLTextAreaElement | undefined = $state();
   let draftText = $state("");
@@ -296,15 +324,24 @@
   <section class="section">
     <div class="section-head">
       <h3>{t("inspector.color")}</h3>
-      <IconButton size="small" label={t("inspector.reset")} disabled={clip.colorAdjustment === null && clip.colorLut === null} onclick={() => edit({ type: "resetClipColor", clipId })}>
+      <IconButton size="small" label={t("inspector.reset")} disabled={!isColorTouched} onclick={() => edit({ type: "resetClipColor", clipId })}>
         <Icon name="undo" size={14} />
       </IconButton>
     </div>
-    {#if clip.colorAdjustment === null && clip.colorLut === null}<p class="hint">{t("inspector.colorOff")}</p>{/if}
+    {#if !isColorTouched}<p class="hint">{t("inspector.colorOff")}</p>{/if}
     <NumberField label={t("inspector.exposure")} step={0.1} decimals={1} min={-4} max={4} value={colorSettings.exposure} onCommit={(exposure) => setColor({ exposure })} />
     <NumberField label={t("inspector.contrast")} unit="%" min={0} max={200} value={colorSettings.contrast * 100} onCommit={(value) => setColor({ contrast: value / 100 })} />
+    <NumberField label={t("inspector.highlights")} min={-100} max={100} value={colorSettings.highlights * 100} onCommit={(value) => setColor({ highlights: value / 100 })} />
+    <NumberField label={t("inspector.shadows")} min={-100} max={100} value={colorSettings.shadows * 100} onCommit={(value) => setColor({ shadows: value / 100 })} />
     <NumberField label={t("inspector.saturation")} unit="%" min={0} max={200} value={colorSettings.saturation * 100} onCommit={(value) => setColor({ saturation: value / 100 })} />
+    <NumberField label={t("inspector.hue")} unit="°" min={-180} max={180} value={colorSettings.hue} onCommit={(hue) => setColor({ hue })} />
     <NumberField label={t("inspector.temperature")} min={-100} max={100} value={colorSettings.temperature * 100} onCommit={(value) => setColor({ temperature: value / 100 })} />
+    <NumberField label={t("inspector.tint")} min={-100} max={100} value={colorSettings.tint * 100} onCommit={(value) => setColor({ tint: value / 100 })} />
+    <NumberField label={t("inspector.sharpen")} unit="%" min={0} max={100} value={colorSettings.sharpen * 100} onCommit={(value) => setColor({ sharpen: value / 100 })} />
+    <NumberField label={t("inspector.vignette")} unit="%" min={0} max={100} value={colorSettings.vignette * 100} onCommit={(value) => setColor({ vignette: value / 100 })} />
+    {#if clip.vignette}
+      <NumberField label={t("inspector.vignetteSoftness")} unit="%" min={0} max={100} value={colorSettings.vignetteSoftness * 100} onCommit={(value) => setColor({ vignetteSoftness: value / 100 })} />
+    {/if}
     <div class="lut-row">
       <span class="lut-label">{t("inspector.lut")}</span>
       {#if clip.colorLut}
@@ -338,6 +375,10 @@
       <p class="hint">{t("inspector.lutHint")}</p>
     {/if}
   </section>
+{/if}
+
+{#if hasColor || clip.kind === "text"}
+  <CompositingInspector {clip} />
 {/if}
 
 {#if clip.transitions.canHaveTransitions}

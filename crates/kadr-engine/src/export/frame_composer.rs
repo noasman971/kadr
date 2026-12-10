@@ -14,10 +14,17 @@
 //! edit. Its caches check that what they hold still matches the clip.
 //!
 //! Effects: tracked blurs hide their region in the source picture (at the clip's
-//! source time) before it is drawn; colour adjustments and the colour LUT are
-//! handed to the renderer with the layer, which applies them in that order. LUT
+//! source time) before it is drawn; the chroma key, sharpening, colour
+//! adjustments, the colour LUT and the vignette are handed to the renderer with
+//! the layer, which applies them in the order of decision record 0108. LUT
 //! files are read once and kept ([`crate::color_grading`]); one that cannot be read
 //! is skipped (the export report says so), so the clip is drawn without its look.
+//!
+//! A clip's background fill (decision record 0106) is a layer of its own, drawn
+//! just under the clip and covering the canvas ([`background_fill_layer`]): it
+//! gets the clip's colour adjustments and LUT, its transition motion, and a hole
+//! where the clip is opaque, so the two fade as one. A clip covering the whole
+//! canvas opaquely gets no fill: nothing of it would show.
 //!
 //! Transitions and text animations move layers (see [`super::clip_layers`]); a
 //! clip shown under its neighbour's transition reads its source past its cut,
@@ -39,6 +46,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use kadr_core::clip::{Clip, ClipContent, TextContent};
+use kadr_core::compositing::BlendMode;
 use kadr_core::effect::{ColorAdjustment, EffectKind};
 use kadr_core::ids::ClipId;
 use kadr_core::media_asset::{MediaAssetDescription, MediaKind, PictureSize};
@@ -48,12 +56,13 @@ use kadr_core::time::{FrameRate, TimeSpan, Timestamp};
 use kadr_core::timeline::{Track, TrackKind};
 use kadr_media::{MediaBackend, MediaError, VideoFrame, VideoFrameSource};
 use kadr_render::{
-    CanvasDescription, ColorLookupTable, FrameRenderer, HiddenRegion, LayerColorLut,
-    LayerPlacement, LayerSizing, RenderError, SourceCorrection, TextRasterizer, TextReveal,
-    VisualLayer, hide_regions, is_drawn_as_it_is,
+    BackgroundFillPicture, CanvasDescription, ColorLookupTable, CoveringWindow, FrameRenderer,
+    HiddenRegion, LayerColorLut, LayerPlacement, LayerSizing, PictureEffects, RenderError,
+    SourceCorrection, TextRasterizer, TextReveal, VisualLayer, background_fill_layer, hide_regions,
+    is_drawn_as_it_is,
 };
 
-use super::clip_layers::{clip_under_playhead, plan_track_layers};
+use super::clip_layers::{PlannedClipLayer, clip_under_playhead, plan_track_layers};
 use crate::color_grading::{ColorTableError, ColorTableLibrary, applied_color_lut_of};
 use crate::proxies::{ReadyProxies, hidden_region_for_picture_size};
 use crate::stabilization::{applied_stabilization_of, stabilization_correction_at};
@@ -74,6 +83,9 @@ struct PreparedLayer {
     color_adjustments: Vec<ColorAdjustment>,
     /// The table and its strength.
     color_lut: Option<(Arc<ColorLookupTable>, f32)>,
+    picture_effects: PictureEffects,
+    /// Where the clip above hides this layer (a background fill under its clip).
+    covered_by: Option<CoveringWindow>,
 }
 
 /// Renders timeline pictures, keeping decoders, text pictures and LUTs between frames.
@@ -189,12 +201,20 @@ impl FrameComposer {
                 {
                     let mut placement = planned_layer.placement();
                     placement.source_correction = source_correction;
-                    prepared_layers.push(PreparedLayer {
+                    let clip_layer = PreparedLayer {
                         picture,
                         placement,
                         color_adjustments: enabled_color_adjustments(clip),
                         color_lut: self.color_lut_of(clip),
-                    });
+                        picture_effects: enabled_picture_effects(clip),
+                        covered_by: None,
+                    };
+                    prepared_layers.extend(background_fill_under(
+                        &planned_layer,
+                        &clip_layer,
+                        settings.canvas_size,
+                    ));
+                    prepared_layers.push(clip_layer);
                 }
             }
         }
@@ -224,6 +244,8 @@ impl FrameComposer {
                         strength_fraction: *strength_fraction,
                     }
                 }),
+                picture_effects: layer.picture_effects,
+                covered_by: layer.covered_by,
             })
             .collect();
         if drawn_size == settings.canvas_size || is_drawn_as_it_is(&full_canvas, &layers) {
@@ -232,6 +254,9 @@ impl FrameComposer {
         let canvas_scale = CanvasScale::between(settings.canvas_size, drawn_size);
         for layer in &mut layers {
             layer.placement = canvas_scale.applied_to(layer.placement);
+            if let Some(window) = &mut layer.covered_by {
+                window.placement = canvas_scale.applied_to(window.placement);
+            }
         }
         let drawn_canvas = CanvasDescription {
             size: drawn_size,
@@ -276,6 +301,8 @@ impl FrameComposer {
             placement,
             color_adjustments: Vec::new(),
             color_lut: None,
+            picture_effects: PictureEffects::NONE,
+            covered_by: None,
         })
     }
 
@@ -544,8 +571,8 @@ impl CanvasScale {
             return placement;
         }
         let scale_factor = match placement.sizing {
-            // Fitted pictures follow the canvas by themselves.
-            LayerSizing::FitInsideCanvas => placement.scale_factor,
+            // Fitted and filling pictures follow the canvas by themselves.
+            LayerSizing::FitInsideCanvas | LayerSizing::FillCanvas => placement.scale_factor,
             LayerSizing::NativePixels => {
                 placement.scale_factor * self.horizontal.min(self.vertical)
             }
@@ -582,11 +609,94 @@ fn enabled_color_adjustments(clip: &Clip) -> Vec<ColorAdjustment> {
         .filter(|effect| effect.is_enabled)
         .filter_map(|effect| match &effect.kind {
             EffectKind::ColorAdjustment(adjustment) => Some(*adjustment),
-            EffectKind::ColorLut(_) | EffectKind::TrackedBlur(_) | EffectKind::Stabilization(_) => {
-                None
-            }
+            EffectKind::ColorLut(_)
+            | EffectKind::TrackedBlur(_)
+            | EffectKind::Stabilization(_)
+            | EffectKind::ChromaKey(_)
+            | EffectKind::Sharpen(_)
+            | EffectKind::Vignette(_) => None,
         })
         .collect()
+}
+
+/// The clip's enabled chroma key, sharpening and vignette (the first of each:
+/// validation allows only one).
+fn enabled_picture_effects(clip: &Clip) -> PictureEffects {
+    let mut picture_effects = PictureEffects::NONE;
+    for effect in clip.effects.iter().filter(|effect| effect.is_enabled) {
+        match &effect.kind {
+            EffectKind::ChromaKey(chroma_key) => {
+                picture_effects.chroma_key.get_or_insert(*chroma_key);
+            }
+            EffectKind::Sharpen(sharpen) => {
+                picture_effects.sharpen.get_or_insert(*sharpen);
+            }
+            EffectKind::Vignette(vignette) => {
+                picture_effects.vignette.get_or_insert(*vignette);
+            }
+            EffectKind::ColorAdjustment(_)
+            | EffectKind::ColorLut(_)
+            | EffectKind::TrackedBlur(_)
+            | EffectKind::Stabilization(_) => {}
+        }
+    }
+    picture_effects
+}
+
+/// The background fill drawn under `clip_layer`, the layer of
+/// `planned_layer`'s clip, if the clip has one and some of it shows: it gets
+/// the clip's colour adjustments and LUT (not its key, sharpening or
+/// vignette), and is not drawn where the clip is opaque.
+fn background_fill_under(
+    planned_layer: &PlannedClipLayer<'_>,
+    clip_layer: &PreparedLayer,
+    canvas_size: PictureSize,
+) -> Option<PreparedLayer> {
+    let clip = planned_layer.clip;
+    let fill = clip.background_fill?;
+    let covered_by = covering_window_of(planned_layer, clip_layer);
+    if covered_by.is_some_and(|window| window.covers_canvas(canvas_size)) {
+        return None;
+    }
+    let fill_layer = background_fill_layer(
+        &fill,
+        &clip_layer.picture,
+        &clip_layer.placement,
+        planned_layer.motion,
+        canvas_size,
+    )?;
+    let picture = match fill_layer.picture {
+        BackgroundFillPicture::ClipPicture => Arc::clone(&clip_layer.picture),
+        BackgroundFillPicture::Made(picture) => Arc::new(picture),
+    };
+    Some(PreparedLayer {
+        picture,
+        placement: fill_layer.placement,
+        color_adjustments: clip_layer.color_adjustments.clone(),
+        color_lut: clip_layer.color_lut.clone(),
+        picture_effects: PictureEffects::NONE,
+        covered_by,
+    })
+}
+
+/// The window of `clip_layer` when the clip hides what is under it there: an
+/// opaque picture (YUV), at full opacity by its keyframes (a transition's
+/// fade is shared with its fill), not keyed, in the normal blend mode.
+fn covering_window_of(
+    planned_layer: &PlannedClipLayer<'_>,
+    clip_layer: &PreparedLayer,
+) -> Option<CoveringWindow> {
+    let clip = planned_layer.clip;
+    let own_opacity = LayerPlacement::of_clip_at(clip, planned_layer.time_in_clip).opacity;
+    let is_opaque = matches!(clip_layer.picture.as_ref(), VideoFrame::Yuv420(_))
+        && own_opacity >= 1.0
+        && clip_layer.picture_effects.chroma_key.is_none()
+        && clip.blend_mode == BlendMode::Normal;
+    is_opaque.then(|| CoveringWindow {
+        placement: clip_layer.placement,
+        picture_width: clip_layer.picture.width(),
+        picture_height: clip_layer.picture.height(),
+    })
 }
 
 /// The areas the clip's enabled tracked blurs hide on the frame of its video
@@ -611,7 +721,10 @@ pub(crate) fn hidden_regions_of(
                 }),
             EffectKind::ColorAdjustment(_)
             | EffectKind::ColorLut(_)
-            | EffectKind::Stabilization(_) => None,
+            | EffectKind::Stabilization(_)
+            | EffectKind::ChromaKey(_)
+            | EffectKind::Sharpen(_)
+            | EffectKind::Vignette(_) => None,
         })
         .collect()
 }

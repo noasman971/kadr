@@ -3,12 +3,14 @@
 
 use kadr_core::clip::{AnimatableProperty, Clip, ClipContent, CropInsets};
 use kadr_core::color::Color;
+use kadr_core::compositing::BlendMode;
 use kadr_core::effect::ColorAdjustment;
 use kadr_core::media_asset::PictureSize;
 use kadr_core::time::TimeSpan;
 use kadr_media::VideoFrame;
 
 use crate::color_lookup_table::LayerColorLut;
+use crate::picture_effects::PictureEffects;
 
 /// The picture being drawn into.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -27,6 +29,9 @@ pub enum LayerSizing {
     FitInsideCanvas,
     /// One picture pixel per canvas pixel (texts, whose size is set in canvas pixels).
     NativePixels,
+    /// As small as possible while covering the whole canvas (a clip's
+    /// background fill); what passes the canvas is not seen.
+    FillCanvas,
 }
 
 /// How the source picture moves inside its layer's window (video
@@ -161,6 +166,8 @@ pub struct LayerPlacement {
     pub crop: CropInsets,
     /// 0 invisible to 1 opaque.
     pub opacity: f32,
+    /// How the picture's colours combine with the canvas below it.
+    pub blend_mode: BlendMode,
     /// How the source picture moves inside the window, before the window is
     /// fitted, scaled, rotated and moved (video stabilisation).
     pub source_correction: SourceCorrection,
@@ -181,6 +188,7 @@ impl LayerPlacement {
             bottom_fraction: 0.0,
         },
         opacity: 1.0,
+        blend_mode: BlendMode::Normal,
         source_correction: SourceCorrection::IDENTITY,
     };
 
@@ -206,6 +214,7 @@ impl LayerPlacement {
             rotation_in_degrees: value_of(AnimatableProperty::Rotation),
             crop: clip.transform.crop,
             opacity: value_of(AnimatableProperty::Opacity),
+            blend_mode: clip.blend_mode,
             source_correction: SourceCorrection::IDENTITY,
         }
     }
@@ -291,15 +300,88 @@ pub struct VisualLayer<'picture> {
     pub color_adjustments: &'picture [ColorAdjustment],
     /// A colour LUT applied after the colour adjustments.
     pub color_lut: Option<LayerColorLut<'picture>>,
+    /// The chroma key, sharpening and vignette (see `picture_effects.rs`).
+    pub picture_effects: PictureEffects,
+    /// The window of an opaque layer drawn just above this one, where this one
+    /// is not drawn: a clip's background fill is not drawn under its clip, so
+    /// that the two fade as one during a dissolve (decision record 0106).
+    pub covered_by: Option<CoveringWindow>,
 }
 
 impl VisualLayer<'_> {
-    /// Whether drawing the layer changes its colours (colour adjustments, or a
-    /// LUT with some strength). A layer that changes none may be copied as it is:
-    /// every shortcut that copies pictures must ask this.
+    /// Whether drawing the layer changes the colours it shows (colour
+    /// adjustments, a LUT with some strength, a chroma key, sharpening, a
+    /// vignette, or a blend mode other than normal). A layer that changes none
+    /// may be copied as it is: every shortcut that copies pictures must ask
+    /// this.
     pub fn changes_colors(&self) -> bool {
-        !self.color_adjustments.is_empty() || self.color_lut.is_some_and(|lut| lut.is_visible())
+        !self.color_adjustments.is_empty()
+            || self.color_lut.is_some_and(|lut| lut.is_visible())
+            || self.picture_effects.changes_picture()
+            || self.placement.blend_mode != BlendMode::Normal
     }
+}
+
+/// The window of a layer, as [`VisualLayer::covered_by`] gives it: the layer's
+/// placement and its picture's size.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CoveringWindow {
+    /// Where the covering layer is drawn.
+    pub placement: LayerPlacement,
+    /// The covering layer's picture width, in pixels.
+    pub picture_width: u32,
+    /// The covering layer's picture height, in pixels.
+    pub picture_height: u32,
+}
+
+/// How far inside a covering window's edges a pixel centre must be for the
+/// layer below not to be drawn there: half a pixel, so that the two layers
+/// overlap by a sliver rather than leave a gap where they meet.
+pub(crate) const COVERED_EDGE_MARGIN_IN_PIXELS: f32 = 0.5;
+
+impl CoveringWindow {
+    /// The window's corners on `canvas_size`, in the order top-left,
+    /// top-right, bottom-right, bottom-left (going round), or `None` when the
+    /// covering layer shows nothing.
+    pub(crate) fn corners_around(&self, canvas_size: PictureSize) -> Option<[(f32, f32); 4]> {
+        let geometry = LayerGeometry::new(
+            canvas_size,
+            self.picture_width,
+            self.picture_height,
+            &self.placement,
+        )?;
+        let [top_left, top_right, bottom_left, bottom_right] = geometry.canvas_corners();
+        Some([top_left, top_right, bottom_right, bottom_left])
+    }
+
+    /// Whether the window covers every pixel of a canvas of `canvas_size`: a
+    /// layer it covers would not show at all.
+    pub fn covers_canvas(&self, canvas_size: PictureSize) -> bool {
+        LayerGeometry::new(
+            canvas_size,
+            self.picture_width,
+            self.picture_height,
+            &self.placement,
+        )
+        .is_some_and(|geometry| geometry.covers_canvas(canvas_size))
+    }
+}
+
+/// Whether point (x, y) is inside the quadrilateral `corners` (going round
+/// clockwise on screen, y down) by at least the covered edge margin.
+pub(crate) fn is_well_inside(corners: &[(f32, f32); 4], x: f32, y: f32) -> bool {
+    (0..4).all(|index| {
+        let (start_x, start_y) = corners[index];
+        let (end_x, end_y) = corners[(index + 1) % 4];
+        let (edge_x, edge_y) = (end_x - start_x, end_y - start_y);
+        let length = edge_x.hypot(edge_y);
+        if length <= 0.0 {
+            return false;
+        }
+        // Positive on the inner side of a clockwise outline, with y down.
+        let signed_distance = (edge_x * (y - start_y) - edge_y * (x - start_x)) / length;
+        signed_distance >= COVERED_EDGE_MARGIN_IN_PIXELS
+    })
 }
 
 /// The mapping between canvas pixels and source pixels for one layer.
@@ -372,6 +454,9 @@ impl LayerGeometry {
                 (canvas_width / visible_width).min(canvas_height / visible_height)
             }
             LayerSizing::NativePixels => 1.0,
+            LayerSizing::FillCanvas => {
+                (canvas_width / visible_width).max(canvas_height / visible_height)
+            }
         };
         let total_scale = sizing_scale * placement.scale_factor;
         let rotation_in_radians = placement.rotation_in_degrees.to_radians();
@@ -515,22 +600,86 @@ impl LayerGeometry {
 
     /// The source point shown at the centre of canvas pixel (x, y), or `None` if
     /// it falls outside the layer's window.
+    #[cfg(test)]
     pub(crate) fn source_point_for(&self, canvas_x: u32, canvas_y: u32) -> Option<(f32, f32)> {
-        let from_center_x = canvas_x as f32 + 0.5 - self.canvas_center_x;
-        let from_center_y = canvas_y as f32 + 0.5 - self.canvas_center_y;
-        // Undo the clockwise rotation (y points down), then the scaling.
-        let unrotated_x = from_center_x * self.rotation_cosine + from_center_y * self.rotation_sine;
-        let unrotated_y =
-            -from_center_x * self.rotation_sine + from_center_y * self.rotation_cosine;
-        let window_x = self.source_center_x + unrotated_x * self.source_pixels_per_canvas_pixel;
-        let window_y = self.source_center_y + unrotated_y * self.source_pixels_per_canvas_pixel;
+        self.window_point_for(canvas_x, canvas_y)
+            .map(|point| point.source)
+    }
+
+    /// Where the centre of canvas pixel (x, y) falls in the layer's window and
+    /// its source picture, or `None` if it falls outside the window.
+    pub(crate) fn window_point_for(&self, canvas_x: u32, canvas_y: u32) -> Option<WindowPoint> {
+        let (window_x, window_y) =
+            self.window_point_at(canvas_x as f32 + 0.5, canvas_y as f32 + 0.5);
         let is_inside = window_x >= self.crop_left
             && window_x < self.crop_right
             && window_y >= self.crop_top
             && window_y < self.crop_bottom;
-        // Then undo the source correction.
-        is_inside.then(|| self.source_point_of_window_point(window_x, window_y))
+        is_inside.then(|| WindowPoint {
+            // Undo the source correction.
+            source: self.source_point_of_window_point(window_x, window_y),
+            across_window: (
+                (window_x - self.source_center_x) / ((self.crop_right - self.crop_left) / 2.0),
+                (window_y - self.source_center_y) / ((self.crop_bottom - self.crop_top) / 2.0),
+            ),
+        })
     }
+
+    /// The window point shown at canvas point (x, y), inside the window or not.
+    fn window_point_at(&self, canvas_x: f32, canvas_y: f32) -> (f32, f32) {
+        let from_center_x = canvas_x - self.canvas_center_x;
+        let from_center_y = canvas_y - self.canvas_center_y;
+        // Undo the clockwise rotation (y points down), then the scaling.
+        let unrotated_x = from_center_x * self.rotation_cosine + from_center_y * self.rotation_sine;
+        let unrotated_y =
+            -from_center_x * self.rotation_sine + from_center_y * self.rotation_cosine;
+        (
+            self.source_center_x + unrotated_x * self.source_pixels_per_canvas_pixel,
+            self.source_center_y + unrotated_y * self.source_pixels_per_canvas_pixel,
+        )
+    }
+
+    /// The source point shown at canvas point (x, y), even outside the window
+    /// (the picture's edge pixels repeat there when it is sampled).
+    pub(crate) fn source_point_at(&self, canvas_x: f32, canvas_y: f32) -> (f32, f32) {
+        let (window_x, window_y) = self.window_point_at(canvas_x, canvas_y);
+        self.source_point_of_window_point(window_x, window_y)
+    }
+
+    /// Whether the layer covers every pixel of a canvas of `canvas_size`.
+    pub(crate) fn covers_canvas(&self, canvas_size: PictureSize) -> bool {
+        let corners = self.canvas_corners();
+        let [top_left, top_right, bottom_left, bottom_right] = corners;
+        let outline = [top_left, top_right, bottom_right, bottom_left];
+        let (width, height) = (
+            canvas_size.width_in_pixels as f32,
+            canvas_size.height_in_pixels as f32,
+        );
+        // Inside a convex outline, the canvas's corners are enough.
+        [(0.0, 0.0), (width, 0.0), (width, height), (0.0, height)]
+            .into_iter()
+            .all(|(x, y)| is_inside_or_on(&outline, x, y))
+    }
+}
+
+/// Where a canvas pixel's centre falls in a layer.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct WindowPoint {
+    /// The source point shown there, in source pixels.
+    pub(crate) source: (f32, f32),
+    /// Its position across the window, each from −1 (left or top edge) to 1
+    /// (right or bottom edge): what a vignette reads.
+    pub(crate) across_window: (f32, f32),
+}
+
+/// Whether point (x, y) is inside the quadrilateral `outline` (going round
+/// clockwise on screen) or on its edges, within a thousandth of a pixel.
+fn is_inside_or_on(outline: &[(f32, f32); 4], x: f32, y: f32) -> bool {
+    (0..4).all(|index| {
+        let (start_x, start_y) = outline[index];
+        let (end_x, end_y) = outline[(index + 1) % 4];
+        (end_x - start_x) * (y - start_y) - (end_y - start_y) * (x - start_x) >= -1e-3
+    })
 }
 
 #[cfg(test)]

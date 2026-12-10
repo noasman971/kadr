@@ -413,6 +413,8 @@ fn describe_unrendered_parts(project: &Project, composer: &mut FrameComposer) ->
                         tracked_blur,
                     ));
                 }
+                // One of each at most (validation.rs), always drawn.
+                EffectKind::ChromaKey(_) | EffectKind::Sharpen(_) | EffectKind::Vignette(_) => {}
             }
         }
         if color_adjustment_count > MAXIMUM_COLOR_ADJUSTMENTS_PER_LAYER {

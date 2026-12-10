@@ -19,7 +19,8 @@ flowchart TD
     clips --> content[ClipContent<br/>MediaSegment, TextContent or SubtitleCue]
     clips --> properties[Volume, opacity, position, scale, rotation<br/>AnimatedValue with keyframes]
     clips --> crop[Crop]
-    clips --> effects[Effects<br/>colour adjustment, colour LUT,<br/>tracked blur, stabilisation]
+    clips --> effects[Effects<br/>colour adjustment, colour LUT, chroma key,<br/>sharpening, vignette, tracked blur, stabilisation]
+    clips --> compositing[Blend mode, background fill]
     clips --> transitions[Entry and exit transitions<br/>videos and images]
     content --> animations[Entry and exit animations<br/>texts]
 ```
@@ -75,8 +76,10 @@ A `Clip` has:
 | `timeline_start` | Where the clip starts on the timeline |
 | `volume_multiplier`, `opacity` | Animatable values |
 | `transform` | Position (from the canvas centre), scale (1 = fits the canvas), rotation, crop |
-| `effects` | Applied in order |
+| `effects` | Applied in a fixed order (see [Effects](#effects)) |
 | `entry_transition`, `exit_transition` | How a video or image enters and leaves the picture (fade, slide, zoom) |
+| `blend_mode` | How its picture combines with what is below: `normal` (default), `multiply`, `screen`, `overlay`, `add`, `darken`, `lighten`, `soft_light`, `difference` (format 8, decision record 0105). Videos, images and texts |
+| `background_fill` | `None`, or what fills the canvas around a video or image that does not cover it: `{"type": "blurred_copy", "blur_strength": 0–1}` or `{"type": "color", "color": …}` (format 8, decision record 0106) |
 
 A text's `TextStyle` holds its font, size, colour and alignment, and since format 7
 (phase 8l, decision record 0090) `is_bold`, `is_italic`, `is_underlined`,
@@ -132,14 +135,19 @@ animation. Between two keyframes the value follows the first keyframe's
 
 | Effect | What it stores |
 |---|---|
-| `ColorAdjustment` | Exposure (stops), contrast, saturation, temperature |
+| `ColorAdjustment` | Exposure (stops), contrast, saturation, temperature, and since format 8 tint, hue (degrees, ±180), highlights and shadows (±1) |
+| `ChromaKey` | The key colour, similarity, softness and spill suppression, each 0 to 1 (format 8, decision record 0107). At most one per clip |
+| `Sharpen` | An amount from 0 to 1 (format 8). At most one per clip |
+| `Vignette` | An amount and a softness from 0 to 1 (format 8). At most one per clip |
 | `ColorLut` | The path of a `.cube` file and a strength from 0 to 1. Only the path is stored, never the table; the rules check only that it names a `.cube` file, never that it exists (a moved LUT must not make the project impossible to open). Reading it is the engine's job ([rendering.md](rendering.md#colour-luts), decision record 0052) |
 | `TrackedBlur` | Style (gaussian, pixelate, solid fill), shape (rectangle, ellipse), margin, edge softness, and `RegionSample`s: where the hidden region is, **indexed by source time** so the blur stays on the face after trims and splits, with the tracker's confidence (confident, uncertain, lost) and who placed it (user, tracker, manual correction) |
 | `Stabilization` | The smoothing (seconds of the source file, 0.1 to 10, 0.5 by default), the zoom that keeps the moving edges outside the frame (1 to 1.2, derived from the path by the engine), the picture size the path was measured in, and the camera's **raw measured path**: one `CameraPathSample` per analysed frame, **indexed by source time** (shift in pixels, clockwise rotation in degrees and scale since the path's first frame, and whether the motion from the previous frame was measured). The path is smoothed when the clip is drawn, so a new smoothing needs no new analysis and a split or trim never changes a frame's correction. It is kept as an `Arc<[CameraPathSample]>`: splits, undo records and smoothing changes share one path instead of copying it |
 
-Whatever the order of a clip's effects list, they apply in a fixed order: tracked
-blurs on the source picture, then the stabilisation (it moves the picture inside the
-layer's window), then the colour adjustments (in list order), then the colour LUT.
+Whatever the order of a clip's effects list, they apply in a fixed order (decision
+record 0108): tracked blurs on the source picture, then the stabilisation (it moves
+the picture inside the layer's window), the sharpening, the chroma key, the colour
+adjustments (in list order), the colour LUT and the vignette; then the clip's opacity
+and its blend mode.
 
 A stabilisation's lookups all follow the decoder's rule, the last sample at or before
 a time, and never interpolate: `sample_index_at` finds the sample whose frame shows
@@ -164,7 +172,7 @@ a small struct implementing `EditCommand`:
 | Project | `ChangeProjectSettings` |
 | Media | `ImportMedia`, `RemoveMedia` (refused while clips use it) |
 | Tracks | `AddTrack`, `RemoveTrack`, `SetTrackMuted`, `SetTrackHidden` |
-| Clips | `AddClip`, `RemoveClip`, `MoveClip`, `TrimClip`, `SplitClip`, `RemoveClipParts` (cut ranges out and close the gaps on the clip's track and on the subtitle tracks: silence removal), `SetClipSpeed`, `SetClipPropertyValue`, `SetClipCrop`, `SetClipText` |
+| Clips | `AddClip`, `RemoveClip`, `MoveClip`, `TrimClip`, `SplitClip`, `RemoveClipParts` (cut ranges out and close the gaps on the clip's track and on the subtitle tracks: silence removal), `SetClipSpeed`, `SetClipPropertyValue`, `SetClipCrop`, `SetClipText`, `SetClipBlendMode`, `SetClipBackgroundFill` |
 | Subtitles | `AddSubtitleCues`, `SetSubtitleStyle`, `SetSubtitleCueText`, `SetSubtitleCueTiming`, `MergeSubtitleCues`, `RemoveTimeFromSubtitleTracks` (cues follow the timeline; `SplitClip` shares a cue's words) |
 | Keyframes | `SetKeyframe` (add, or replace the one at that moment), `MoveKeyframe` (keeps its value and curve; may pass others, never lands on one), `RemoveKeyframe` (`.keeping_the_value_when_last()` keeps the last keyframe's value instead of the value from before the animation) |
 | Effects | `AddEffect`, `RemoveEffect`, `ReplaceEffect`, `SetEffectEnabled` |
@@ -215,7 +223,11 @@ command and on every loaded file.
 - Crop: each edge from 0 to below 1, opposite edges not removing the whole picture.
 - Effects: picture effects only on clips with a picture, tracked blur and
   stabilisation only on media clips, settings in range, region samples sorted and
-  well formed. A stabilisation's camera path is not empty, in strictly increasing
+  well formed. A chroma key, sharpening or vignette only on videos and images, at
+  most one of each per clip.
+- Compositing: a blend mode other than normal only on a clip with a picture (never a
+  subtitle cue); a background fill only on a video or image, its blur strength from
+  0 to 1. A stabilisation's camera path is not empty, in strictly increasing
   time order, with finite values and a scale from 0.25 to 4; its analysed picture
   size is not zero. A clip has **at most one stabilisation** (two would correct the
   shake twice); the rule also settles a race between the user and Claude.
@@ -229,7 +241,7 @@ A `.kadr` file is indented JSON:
 
 ```json
 {
-  "format_version": 7,
+  "format_version": 8,
   "project": {
     "settings": { "canvas_size": { "width_in_pixels": 1080, "height_in_pixels": 1920 }, … },
     "media_assets": [ … ],
@@ -256,10 +268,11 @@ is kept as a snapshot test in
   | 5 | Subtitle tracks (`"kind": "subtitle"`) with their `subtitle_style`, subtitle cues (`"type": "subtitle"`) (phase 8g). Every track gets `"subtitle_style": null` |
   | 6 | The `stabilization` effect (phase 8d). Nothing to convert, for the same reason |
   | 7 | Title styling (phase 8l): every text style gets `is_bold`, `is_italic`, `is_underlined`, `letter_case`, `letter_spacing_in_pixels`, `line_spacing` and `outline`, `shadow`, `glow`, `background` (all off); every subtitle style gets `is_italic`, `letter_case`, `letter_spacing_in_pixels`, `shadow`, `glow` (off) |
+  | 8 | Picture (phase 8o): every clip gets `"blend_mode": "normal"` and `"background_fill": null`, every colour adjustment `tint_shift`, `hue_shift_in_degrees`, `highlights_shift`, `shadows_shift` (0); the `chroma_key`, `sharpen` and `vignette` effects |
 
-  The snapshots of versions 1 to 6 are kept as
+  The snapshots of versions 1 to 7 are kept as
   `crates/kadr-core/tests/fixtures/vertical_interview_format_1.kadr` to
-  `…_format_6.kadr`; tests check they still open as the same project.
+  `…_format_7.kadr`; tests check they still open as the same project.
 - `kadr_core::srt` reads and writes `.srt` subtitle files (text to cues and back);
   reading them from disk is `kadr_engine::subtitle_files`.
 - A file from a **newer** Kadr is refused with a message asking to update, rather than

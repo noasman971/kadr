@@ -20,7 +20,8 @@ at once (memory), each ending in its own pull request into `main`:
 | 8k, sound basics | In progress |
 | 8m, clip operations | In progress |
 | 8n, export formats | In progress |
-| 8o–8q, the rest of phase 8, part 2 | Waiting for a free slot: see "Phase 8, part 2" |
+| 8o, picture | In progress: blend modes, background fill, chroma key, more colour settings |
+| 8p–8q, the rest of phase 8, part 2 | Waiting for a free slot: see "Phase 8, part 2" |
 
 **Waiting for the owner:** the end test of phase 7 (then `v0.8.0`), the checks of
 8h and 8i before phase 8 is validated (then `v0.9.0`), and the phone run of the
@@ -409,7 +410,7 @@ at once:
 | 8l, title styling | On titles: outline, shadow, glow, background box (padding, rounded corners), bold, italic, underline, case, letter and line spacing; saved style presets | 0090–0094 | Merged (#44) |
 | 8m, clip operations | Duplicate a clip with its settings, replace a clip's media, freeze frame, mirror (flip), close the gap on delete in the app | 0095–0099 | In progress |
 | 8n, export formats | HEVC, GIF, the sound alone, a still picture, a quality or bitrate choice, on FFmpeg and MediaCodec | 0100–0104 | In progress |
-| 8o, picture | Blend modes, blurred background behind a smaller video, chroma key (green screen), more colour settings (tint, hue, highlights and shadows, sharpen, vignette), on GPU and CPU alike | 0105–0109 | Waiting |
+| 8o, picture | Blend modes, blurred background behind a smaller video, chroma key (green screen), more colour settings (tint, hue, highlights and shadows, sharpen, vignette), on GPU and CPU alike | 0105–0108 | In progress |
 | 8p, audio effects and rhythm | Equaliser, echo, reverb, pitch shift and speed without keeping pitch, computed in Rust so the preview, the export and Android sound the same; beat detection (classic onset detection) with markers on the timeline | 0110–0114 | Waiting |
 | 8q, time | Reverse a clip, speed curves (ramps), with the sound, blur samples, stabilisation and transitions following | 0115–0119 | Waiting |
 

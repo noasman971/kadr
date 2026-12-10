@@ -16,6 +16,7 @@
 
 mod clip_commands;
 mod clip_part_commands;
+mod compositing_commands;
 mod effect_commands;
 mod keyframe_commands;
 mod media_commands;
@@ -31,6 +32,7 @@ pub use clip_commands::{
     SetClipText, SplitClip, TrimClip,
 };
 pub use clip_part_commands::RemoveClipParts;
+pub use compositing_commands::{SetClipBackgroundFill, SetClipBlendMode};
 pub use effect_commands::{AddEffect, RemoveEffect, ReplaceEffect, SetEffectEnabled};
 pub use keyframe_commands::{MoveKeyframe, RemoveKeyframe, SetKeyframe};
 pub use media_commands::{ImportMedia, RemoveMedia};

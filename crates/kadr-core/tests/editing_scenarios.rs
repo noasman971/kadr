@@ -18,10 +18,14 @@ use kadr_core::commands::{
     RemoveClip, ReplaceEffect, SetClipPropertyValue, SetClipSpeed, SetClipText, SetClipTransition,
     SetKeyframe, SetTextAnimation, SplitClip, TrackPosition, TrimClip,
 };
-use kadr_core::commands::{AddSubtitleCues, SetSubtitleStyle};
+use kadr_core::commands::{
+    AddSubtitleCues, SetClipBackgroundFill, SetClipBlendMode, SetSubtitleStyle,
+};
+use kadr_core::compositing::{BackgroundFill, BlendMode};
 use kadr_core::effect::{
     BlurShape, BlurStyle, CameraPathSample, ColorAdjustment, ColorLut, EffectKind, PixelRegion,
-    RegionSample, RegionSampleOrigin, Stabilization, TrackedBlur, TrackingConfidence,
+    RegionSample, RegionSampleOrigin, Sharpen, Stabilization, TrackedBlur, TrackingConfidence,
+    Vignette,
 };
 use kadr_core::history::EditSession;
 use kadr_core::ids::{ClipId, TrackId};
@@ -81,6 +85,46 @@ fn background_music() -> MediaAssetDescription {
 /// sliding in on eased keyframes, subtitles, a stabilisation and a styled
 /// title.
 fn edit_a_vertical_interview(session: &mut EditSession) {
+    edit_a_vertical_interview_before_phase_8o(session);
+    // The landscape interview fills the vertical canvas with a blurred copy
+    // of itself, sharpened a little, with a vignette; the title is screened
+    // over it.
+    let interview_clip_ids: Vec<ClipId> = session.project().timeline().tracks()[0]
+        .clips()
+        .iter()
+        .map(|clip| clip.id)
+        .collect();
+    let second_interview_clip_id = interview_clip_ids[1];
+    session
+        .execute(SetClipBackgroundFill::new(
+            second_interview_clip_id,
+            Some(BackgroundFill::BlurredCopy { blur_strength: 0.6 }),
+        ))
+        .unwrap();
+    session
+        .execute(AddEffect::new(
+            second_interview_clip_id,
+            EffectKind::Sharpen(Sharpen { amount: 0.25 }),
+        ))
+        .unwrap();
+    session
+        .execute(AddEffect::new(
+            second_interview_clip_id,
+            EffectKind::Vignette(Vignette {
+                amount: 0.4,
+                softness: Vignette::DEFAULT_SOFTNESS,
+            }),
+        ))
+        .unwrap();
+    let title_id = session.project().timeline().tracks()[1].clips()[0].id;
+    session
+        .execute(SetClipBlendMode::new(title_id, BlendMode::Screen))
+        .unwrap();
+}
+
+/// The same edit as it was possible before phase 8o (format 7): with title
+/// styles.
+fn edit_a_vertical_interview_before_phase_8o(session: &mut EditSession) {
     edit_a_vertical_interview_before_phase_8l(session);
     // The title gets a look: bold capitals on a rounded box with a soft
     // shadow; the subtitles a shadow and a little letter spacing.
@@ -518,8 +562,9 @@ fn a_full_edit_can_be_undone_and_redone_step_by_step() {
     // 3 effect changes, 1 grouped title (with its 2 keyframes), 1 music clip, 1 volume,
     // 3 transitions, 1 text animation, 1 colour LUT, 1 grouped slide-in (4 keyframes),
     // 1 subtitle track, its 2 cues (one step) and its style, 1 stabilisation,
-    // 1 title style and 1 subtitle style.
-    assert_eq!(undone_step_count, 29);
+    // 1 title style and 1 subtitle style, 1 background fill, 1 sharpening,
+    // 1 vignette and 1 blend mode.
+    assert_eq!(undone_step_count, 33);
 
     while session.can_redo() {
         session.redo().unwrap();
@@ -615,6 +660,21 @@ fn a_format_6_file_is_upgraded_to_the_same_project() {
     assert!(format_6_file.contains("\"format_version\": 6"));
     assert_eq!(
         &load_project_from_json(format_6_file).unwrap(),
+        session.project()
+    );
+}
+
+#[test]
+fn a_format_7_file_is_upgraded_to_the_same_project() {
+    let mut session =
+        EditSession::new(Project::new(ProjectSettings::vertical_1080x1920())).unwrap();
+    edit_a_vertical_interview_before_phase_8o(&mut session);
+
+    // The snapshot of this edit saved before phase 8o changed the format.
+    let format_7_file = include_str!("fixtures/vertical_interview_format_7.kadr");
+    assert!(format_7_file.contains("\"format_version\": 7"));
+    assert_eq!(
+        &load_project_from_json(format_7_file).unwrap(),
         session.project()
     );
 }

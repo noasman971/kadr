@@ -23,6 +23,7 @@
   import IconButton from "../../ui/IconButton.svelte";
   import ToastStack from "../../ui/ToastStack.svelte";
   import BlurOverlay from "./BlurOverlay.svelte";
+  import KeyColorPickerOverlay from "./KeyColorPickerOverlay.svelte";
 
   interface Props {
     view: ProjectView;
@@ -141,6 +142,7 @@
       <canvas bind:this={canvas} class:visible={hasFrame}></canvas>
       {#if hasContent}
         <BlurOverlay {view} displayWidth={displaySize.width} displayHeight={displaySize.height} />
+        <KeyColorPickerOverlay {view} displayWidth={displaySize.width} displayHeight={displaySize.height} />
       {/if}
       {#if failure}
         <div class="failure" title={failure}>

@@ -42,6 +42,10 @@ rewritten: if a decision changes, a new record supersedes the old one.
 | [0080](0080-export-resolutions-keep-the-shape-to-the-pixel.md) | Export resolutions (480p to 4K) keep the project's shape to the pixel: even sides, and a size within one pixel of the shape counts as the same shape | Accepted |
 | [0090](0090-title-styling-drawn-on-the-text-picture.md) | Title styling: one style model shared with subtitle tracks, effects drawn on the text's picture by the CPU, real or made bold and italic | Accepted |
 | [0091](0091-title-style-presets-in-the-app-settings.md) | Title style presets: built into Kadr or saved in the app's settings (shared with `kadr-mcp`), copied into titles when applied | Accepted |
+| [0105](0105-blend-modes-per-clip.md) | Blend modes: a clip setting, the W3C's formulas on gamma-encoded colours, the GPU reads a copy of the canvas for blended layers | Accepted |
+| [0106](0106-background-fill-behind-a-clip.md) | Background fill: a layer under the clip covering the canvas, its blurred copy made small on the CPU, not drawn inside an opaque clip | Accepted |
+| [0107](0107-chroma-key-by-chroma-distance.md) | Chroma key: distance in BT.709 chroma, spill removed along the key's direction, colour picked on the clip's source picture | Accepted |
+| [0108](0108-order-of-a-clips-picture-effects.md) | One fixed order for a clip's picture effects: blurs, steadying, sharpening, key, colour settings, LUT, vignette, opacity, blend | Accepted |
 
 ## Template
 

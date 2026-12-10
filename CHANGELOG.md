@@ -417,6 +417,42 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   case, letter spacing, shadow and glow. `kadr-mcp` reads the saved looks next to its
   `--kadr-settings` file.
 
+### Added (phase 8o: picture)
+
+- **Blend modes** per clip (decision record 0105): multiply, screen, overlay, add,
+  darken, lighten, soft light and difference, besides normal, for videos, pictures
+  and titles. The W3C's formulas on gamma-encoded colours, mixed by the clip's
+  opacity, transparency, keyframes and transitions. The GPU draws a blended layer in
+  a pass of its own that reads a copy of the canvas below.
+- **Background fill** behind a clip that does not cover the canvas (decision record
+  0106): a **blurred**, enlarged copy of the clip (the vertical-video look, blur 0 to
+  1) or a **colour**. It keeps the clip's crop, stabilisation and colour settings,
+  fades and moves with its transitions, and is not drawn inside an opaque clip, so a
+  dissolve looks the same with or without it. The blurred copy is made small on the
+  CPU and drawn by both renderers.
+- **Chroma key** (decision record 0107): classic keying by distance in BT.709 chroma,
+  with similarity, softness and spill removal; no AI. In the app, the key colour is
+  picked on the preview with an eyedropper (Escape leaves it), or typed.
+- **More colour settings**: tint (green ↔ magenta), hue (±180°), highlights and
+  shadows in the colour adjustment; **sharpening** (an unsharp mask on brightness)
+  and a **vignette** (amount and softness, following the clip's window) as effects
+  of their own. One documented order for all of a clip's picture effects (decision
+  record 0108): blurs, steadying, sharpening, key, colour settings, LUT, vignette,
+  opacity, blend mode.
+- File format 8: older projects open unchanged (normal blend, no fill, the new
+  colour settings neutral).
+- Desktop app: the *Colour* section's new settings (its *Reset* removes sharpening
+  and the vignette too), a *Blending* section (blend mode, background) and a
+  *Chroma key* section (colour, eyedropper, similarity, softness, spill removal).
+- Claude: `set_blend_mode`, `set_background_fill`, `set_chroma_key` (with a colour,
+  or `pick_color_at` a point of the clip's picture), `set_sharpening`,
+  `set_vignette`; `add_color_adjustment` takes `tint`, `hue_in_degrees`,
+  `highlights` and `shadows`; `get_clip` shows them all.
+- Tests: the GPU matches the CPU for every blend mode, two keys, sharpening and a
+  vignette on a transformed layer, the new colour settings, every kind of fill and a
+  clip dissolving over its fill; exports check a vertical project's fill, a
+  dissolve, a keyed green screen and blend modes on both renderers.
+
 ### Fixed
 
 - A title or subtitle in a half-transparent colour was drawn opaque: `cosmic-text`

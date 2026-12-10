@@ -6,10 +6,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 
-use kadr_core::ids::MediaAssetId;
+use kadr_core::ids::{ClipId, MediaAssetId};
 use kadr_core::media_asset::{MediaAssetDescription, PictureSize};
 use kadr_core::time::Timestamp;
 use kadr_engine::media_overview::compute_waveform_peaks;
+use kadr_engine::still_frames::clip_color_around;
 use tauri::State;
 use tauri::ipc::Response;
 
@@ -60,6 +61,35 @@ pub async fn get_thumbnail(
         bounded_size(max_width, max_height, LARGEST_THUMBNAIL_SIDE_IN_PIXELS),
     );
     wait_for_picture(answer).await
+}
+
+/// The colour clip `clip_id` shows at `time_ticks` around source point
+/// (`source_x`, `source_y`), as `#RRGGBB`: the chroma key's eyedropper
+/// (decision record 0107). The point is in the source picture's pixels, as the
+/// blur overlay gives them.
+#[tauri::command]
+pub async fn pick_clip_color(
+    state: State<'_, AppState>,
+    clip_id: ClipId,
+    time_ticks: u64,
+    source_x: f32,
+    source_y: f32,
+) -> CommandResult<String> {
+    let project = state.with_open_project(|open_project| Ok(open_project.snapshot()))?;
+    let backend = Arc::clone(&state.backend);
+    tauri::async_runtime::spawn_blocking(move || {
+        clip_color_around(
+            &project,
+            backend.as_ref(),
+            clip_id,
+            Timestamp::from_ticks(time_ticks),
+            (source_x, source_y),
+        )
+        .map(|color| format!("#{:02X}{:02X}{:02X}", color.red, color.green, color.blue))
+        .map_err(|error| CommandError::new(ErrorCode::PreviewFailed, error))
+    })
+    .await
+    .map_err(CommandError::internal)?
 }
 
 /// The waveform of an imported file with sound (computed once, then kept).

@@ -17,6 +17,10 @@
 //!   transitions and text animations.
 //! - [`ColorLookupTable`] reads `.cube` colour LUTs; a layer applies one after its
 //!   colour adjustments ([`LayerColorLut`]).
+//! - [`PictureEffects`]: a layer's chroma key, sharpening and vignette; its
+//!   placement carries its blend mode ([`blend_channel`]).
+//! - [`background_fill_layer`] makes the picture that fills the canvas behind a
+//!   clip smaller than it: a blurred, enlarged copy of it, or a colour.
 //! - A [`SourceCorrection`] moves, turns and enlarges the source picture inside
 //!   its layer's window (video stabilisation), before the window is placed.
 //! - A single video that already fills the canvas is passed through untouched.
@@ -32,11 +36,14 @@
 //!
 //! See `docs/rendering.md`.
 
+pub mod background_fill;
+pub mod blend_modes;
 pub mod color_adjustment;
 pub mod color_lookup_table;
 pub mod cpu_compositor;
 pub mod gpu;
 pub mod layers;
+pub mod picture_effects;
 pub mod region_effects;
 pub mod renderer;
 pub mod subtitles;
@@ -44,6 +51,8 @@ pub mod text;
 mod text_effects;
 pub mod transitions;
 
+pub use background_fill::{BackgroundFillLayer, BackgroundFillPicture, background_fill_layer};
+pub use blend_modes::blend_channel;
 pub use color_adjustment::{MAXIMUM_COLOR_ADJUSTMENTS_PER_LAYER, adjust_color};
 pub use color_lookup_table::{
     ColorLookupTable, CubeFileError, LayerColorLut, LookupTableShape, MAXIMUM_1D_SIZE,
@@ -52,9 +61,10 @@ pub use color_lookup_table::{
 pub use cpu_compositor::{CpuRenderer, composite_layers_to_rgba};
 pub use gpu::GpuRenderer;
 pub use layers::{
-    CanvasDescription, LayerPlacement, LayerSizing, SourceCorrection, SourceToCanvasMapping,
-    VisualLayer,
+    CanvasDescription, CoveringWindow, LayerPlacement, LayerSizing, SourceCorrection,
+    SourceToCanvasMapping, VisualLayer,
 };
+pub use picture_effects::{PictureEffects, apply_chroma_key};
 pub use region_effects::{HiddenRegion, hide_regions};
 pub use renderer::{
     FrameRenderer, RenderError, RendererPreference, create_renderer, is_drawn_as_it_is,

@@ -7,6 +7,7 @@
 
 use kadr_core::animation::{AnimatedValue, Interpolation};
 use kadr_core::clip::{AnimatableProperty, Clip, ClipContent, TextAlignment, TextStyle};
+use kadr_core::compositing::{BackgroundFill, BlendMode};
 use kadr_core::effect::{BlurShape, BlurStyle, Effect, EffectKind};
 use kadr_core::media_asset::{MediaAsset, MediaAssetDescription, MediaKind, PictureSize};
 use kadr_core::project::{Project, ProjectSettings};
@@ -369,10 +370,31 @@ pub(crate) struct ClipView {
     /// Null when animated (see `animations`).
     pub(crate) opacity: Option<f32>,
     pub(crate) transform: TransformView,
+    /// How the clip's colours combine with what is below (see
+    /// `set_blend_mode`); left out when normal.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) blend_mode: Option<&'static str>,
+    /// What fills the canvas behind the clip (see `set_background_fill`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) background_fill: Option<serde_json::Value>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) animations: Vec<AnimationView>,
     #[serde(rename = "effects")]
     pub(crate) effect_details: Vec<EffectView>,
+}
+
+/// A clip's background fill, as Claude reads and gives it.
+pub(crate) fn background_fill_view(fill: BackgroundFill) -> serde_json::Value {
+    match fill {
+        BackgroundFill::BlurredCopy { blur_strength } => serde_json::json!({
+            "kind": "blurred_copy",
+            "blur_strength": blur_strength,
+        }),
+        BackgroundFill::Color { color } => serde_json::json!({
+            "kind": "color",
+            "color": color.to_hex(),
+        }),
+    }
 }
 
 impl ClipView {
@@ -393,6 +415,8 @@ impl ClipView {
             volume: constant_or_none(&clip.volume_multiplier),
             opacity: constant_or_none(&clip.opacity),
             transform: TransformView::of(project.settings(), clip),
+            blend_mode: (clip.blend_mode != BlendMode::Normal).then(|| clip.blend_mode.name()),
+            background_fill: clip.background_fill.map(background_fill_view),
             animations: animations_of(project.settings(), clip),
             effect_details: clip
                 .effects
@@ -742,8 +766,32 @@ impl EffectView {
                 serde_json::json!({
                     "exposure_in_stops": adjustment.exposure_in_stops,
                     "contrast": adjustment.contrast_multiplier,
+                    "highlights": adjustment.highlights_shift,
+                    "shadows": adjustment.shadows_shift,
                     "saturation": adjustment.saturation_multiplier,
+                    "hue_in_degrees": adjustment.hue_shift_in_degrees,
                     "temperature": adjustment.temperature_shift,
+                    "tint": adjustment.tint_shift,
+                }),
+            ),
+            EffectKind::ChromaKey(chroma_key) => (
+                "chroma_key",
+                serde_json::json!({
+                    "key_color": chroma_key.key_color.to_hex(),
+                    "similarity": chroma_key.similarity,
+                    "softness": chroma_key.softness,
+                    "spill_suppression": chroma_key.spill_suppression,
+                }),
+            ),
+            EffectKind::Sharpen(sharpen) => (
+                "sharpening",
+                serde_json::json!({ "amount": sharpen.amount }),
+            ),
+            EffectKind::Vignette(vignette) => (
+                "vignette",
+                serde_json::json!({
+                    "amount": vignette.amount,
+                    "softness": vignette.softness,
                 }),
             ),
             EffectKind::ColorLut(color_lut) => (
