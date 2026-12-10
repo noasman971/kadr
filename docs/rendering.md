@@ -56,7 +56,10 @@ Runs on Vulkan, DirectX 12, Metal or OpenGL ES, chosen by `wgpu`.
 2. Each layer is drawn onto an RGBA canvas as a quad. Its four corners come from the
    same `LayerGeometry` as the CPU renderer (fit, scale, rotation, position), the crop
    moved through the inverse of the source correction gives the texture coordinates,
-   and straight-alpha blending does the rest.
+   and straight-alpha blending does the rest. A layer with another blend mode than
+   normal (decision record 0105) ends the render pass: the canvas is copied into a
+   "backdrop" texture, a new pass keeps the canvas, and the layer is drawn without
+   hardware blending by a shader that reads the backdrop at its own pixel.
 3. Two passes turn the canvas into the Y plane and, with two render targets at once,
    the U and V planes (each from the average colour of its 2×2 block).
 4. The three planes are copied back to the CPU for the encoder.
@@ -156,23 +159,37 @@ the clip's effects list:
 3. The stabilisation's correction and zoom move the picture inside the layer's window.
 4. The window (the crop) is fitted, scaled, rotated and moved, keyframes included.
 5. Transition motion moves the layer on the canvas.
-6. The picture is sampled (bilinear interpolation).
-7. Colour adjustments, then the LUT.
-8. Opacity and blending.
+6. The picture is sampled (bilinear interpolation), and sharpened.
+7. The chroma key makes the screen's colour transparent and removes its spill.
+8. Colour adjustments, in list order, then the LUT.
+9. The vignette darkens the window's corners.
+10. Opacity, then the blend mode with the canvas below.
 
-Steps 3 to 5 are one affine map from canvas pixels to source pixels.
+Steps 3 to 5 are one affine map from canvas pixels to source pixels. Steps 6 to 10
+are decision record 0108; the same order runs in `layers.wgsl` and on the CPU
+(`picture_effects.rs`, `color_adjustment.rs`, `color_lookup_table.rs`,
+`blend_modes.rs`).
 
 ### Colour adjustment
 
-Exposure, contrast, saturation and temperature, applied to each layer after its
-picture is sampled and before it is blended, with the same formula on both renderers
-(`color_adjustment.rs` and `adjust_color` in `layers.wgsl`), on colours from 0 to 1:
+Exposure, contrast, highlights and shadows, saturation, hue, temperature and tint,
+applied to each layer after its picture is sampled and keyed and before the LUT, with
+the same formula on both renderers (`color_adjustment.rs` and `adjust_color` in
+`layers.wgsl`), on colours from 0 to 1:
 
 1. exposure: multiply by 2^stops;
 2. contrast: stretch around mid-grey (0.5);
-3. saturation: move away from (or towards) the pixel's BT.709 brightness;
-4. temperature: add red and remove blue (×0.1 at +1), or the reverse;
-5. clamp to 0–1.
+3. highlights and shadows: add `0.25 × shift × w(Y)` to every channel, `w` peaking
+   at 1 in the light (Y = 2/3) or dark (Y = 1/3) tones and zero at black and white;
+4. saturation: move away from (or towards) the pixel's BT.709 brightness;
+5. hue: turn the BT.709 chroma (Cb, Cr) around grey by the angle, keeping Y;
+6. temperature: add red and remove blue (×0.1 at +1), or the reverse;
+7. tint: remove green and add half as much red and blue (×0.1 at +1, magenta), or
+   the reverse;
+8. clamp to 0–1.
+
+On the GPU each adjustment is three uniform rows: `[2^stops, contrast, saturation,
+temperature]`, `[tint, cos hue, sin hue, 0]`, `[shadows, highlights, 0, 0]`.
 
 A layer takes up to four adjustments, in order; the export report mentions any
 further ones it ignored.
@@ -220,6 +237,46 @@ code is in `color_lookup_table.rs`, and `look_up_color` in `layers.wgsl`.
 - **Single pictures.** The timeline's pictures (`get_frame` without a clip) show
   LUTs. A clip's own source picture (`clip_pictures_at`) shows the picture before
   colour.
+
+### Sharpening, chroma key and vignette
+
+One of each per clip (`EffectKind::Sharpen`, `ChromaKey`, `Vignette`), in
+`picture_effects.rs` and `layers.wgsl` (`shaded`, `keyed`):
+
+- **Sharpening** (an unsharp mask on brightness): the difference between the
+  pixel's BT.709 brightness and the mean brightness of the four source pixels one
+  pixel away is added, × 2 × amount, to every channel. Brightness only, so colours do
+  not fringe and the key reads the same chroma.
+- **Chroma key** (decision record 0107): opacity = `clamp((d − similarity) /
+  softness)`, `d` the distance between the pixel's and the key's BT.709 (Cb, Cr);
+  within `0.5 × spill_suppression` past that, the chroma along the key's direction is
+  removed, keeping the brightness. The key colour is picked on the clip's source
+  picture (`kadr_engine::still_frames::clip_color_around`, 5 × 5 pixels).
+- **Vignette**: × `1 − amount × smoothstep(1 − softness, √2, d)`, `d` the distance from
+  the window's centre with its edges' middles at 1 (its corners at √2). It follows the
+  window: crop, position, scale, rotation.
+
+### Background fill
+
+A video or image smaller than the canvas can fill it (decision record 0106,
+`background_fill.rs`): a layer of its own drawn just under the clip, sized to cover
+the canvas (`LayerSizing::FillCanvas`), with the clip's crop, source correction and
+transition motion, but not its position, scale, rotation, opacity, key, sharpening or
+vignette. A blurred copy also gets the clip's colour adjustments and LUT; a colour is
+drawn as chosen.
+
+- A **blurred copy** is made once per frame on the CPU, small: the blur radius is
+  `strength × 0.1 ×` the canvas's shorter side, the canvas is cut into cells of a
+  third of it, each cell is the premultiplied average of up to 8 × 8 points of the
+  clip's picture, and three box blurs of three cells follow. Both renderers draw that
+  small picture enlarged, so they agree by construction. Under a one-pixel radius,
+  the clip's own picture is drawn enlarged.
+- A **colour** is a one-pixel opaque picture.
+- When the clip is opaque (YUV, opacity 1, no key, normal blend) the fill gets the
+  clip's window as `VisualLayer::covered_by` and is not drawn inside it (the GPU
+  discards those pixels with half a pixel of overlap): a dissolving clip does not
+  show its fill through itself. When that window covers the canvas, there is no fill
+  layer at all.
 
 ### Tracked blur
 
@@ -294,7 +351,10 @@ underneath, its picture continuing past its cut. Details:
 compares the Y, U and V planes: mean difference under 1.5 and fewer than 2 % of values
 off by more than 10. Scenes include colour adjustments, colour LUTs, dissolves,
 pushes, zooms, animated texts, a title with every style effect at once, subtitles
-with an outline or a box, a shadow and a glow, and stabilised videos. Two stricter tests draw a smooth RGBA gradient of the canvas size with a
+with an outline or a box, a shadow and a glow, stabilised videos, every blend mode
+(a blended layer between normal ones), two chroma keys, sharpening and a vignette on
+a transformed layer, tint, hue, highlights and shadows, the four kinds of background
+fill and a clip dissolving in over its own fill. Two stricter tests draw a smooth RGBA gradient of the canvas size with a
 LUT, one of them stabilised, and allow a difference of at most 2. Remaining
 differences are expected: the GPU
 interpolates colour planes smoothly where the CPU reuses each 2×2 block's colour, and

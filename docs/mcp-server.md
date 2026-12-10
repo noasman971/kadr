@@ -191,9 +191,9 @@ key only the user can read: `claude-link.key` in the app's local data folder
 | `add_text` | A text from `start_time_in_seconds` for `duration_in_seconds`, on a "Texts" track above the videos; size (default canvas height ÷ 16), colour, font, alignment, centre position, `entry_animation` and `exit_animation` (below), and its look: a `preset` (a named look from `list_title_styles`) and/or a `style` object (below). |
 | `edit_text` | Words, style, look (`preset`, `style`) and animations of a text clip; only what is given changes, in one undo step. |
 | `list_title_styles` | The named looks: Kadr's seven (`soft_shadow`, `bold_outline`, `caption_box`, `highlight`, `neon`, `cinematic`, `pop`, each with a one-line description), then those the user saved in the app, each with its whole style at the size it was made for. Decision record 0091. |
-| `add_color_adjustment` | Exposure (stops), contrast, saturation, temperature; with `effect_id`, changes an existing one. |
+| `add_color_adjustment` | Exposure (stops), contrast, `highlights` and `shadows` (−1 to 1), saturation, `hue_in_degrees` (−180 to 180), temperature, `tint` (−1 green to 1 magenta); with `effect_id`, changes an existing one. Applied after sharpening and the chroma key, before the LUT and the vignette (decision record 0108). |
 | `add_color_lut` | The look of a `.cube` file (`lut_file_path`), at a `strength` from 0 to 1, applied after the colour adjustments. The file must be inside the allowed folders and named `.cube`; it is read before the project changes, so a wrong file is reported with its line number. One per clip: with `effect_id`, changes the file or the strength. Answers the LUT's title and size. |
-| `remove_effect` | Removes one effect (colour adjustment, colour LUT, blur or stabilisation). |
+| `remove_effect` | Removes one effect (colour adjustment, colour LUT, chroma key, sharpening, vignette, blur or stabilisation). |
 
 Text animations (phase 8j, model in
 [transitions-and-text-animations.md](transitions-and-text-animations.md)):
@@ -235,6 +235,22 @@ for. The user's saved looks are in `title-style-presets.json` next to
 `claude-access.json`; `kadr-mcp` finds it next to its `--kadr-settings` file, and the
 app gives its own to the calls it runs. Without one (tests, a bare `kadr-mcp`), only
 Kadr's looks are offered.
+
+### Compositing and picture effects (phase 8o)
+
+| Tool | What it does |
+|---|---|
+| `set_blend_mode` | `blend_mode` of a video, image or text clip: `normal`, `multiply`, `screen`, `overlay`, `add`, `darken`, `lighten`, `soft_light`, `difference` (decision record 0105). `get_clip` shows `blend_mode` unless it is normal. |
+| `set_background_fill` | `kind`: `blurred_copy` (with `blur_strength`, 0 to 1, default 0.5 or the current value), `color` (with `color`, `#RRGGBB`, default black or the current colour) or `none`, for a video or image clip that does not cover the canvas (decision record 0106). `get_clip` shows `background_fill` when there is one. |
+| `set_chroma_key` | Makes a colour of a video or image transparent (decision record 0107): `key_color` (`#RRGGBB`) or `pick_color_at` (`x_in_pixels`, `y_in_pixels` in the clip's source picture as `get_frame` with `clip_id` shows it, and `time_in_seconds` on the timeline; the 5 × 5 pixels around are averaged), then `similarity` (default 0.2), `softness` (0.1), `spill_suppression` (0.5). One per clip: calling again changes it, without a colour it keeps the current one; giving both a colour and a point, or neither on a clip without a key, is refused. |
+| `set_sharpening` | `amount` from 0 to 1 (0 removes it): an unsharp mask on brightness. |
+| `set_vignette` | `amount` from 0 to 1 (0 removes it) and `softness` (0 sharp ring to 1 gradual, default 0.5 or the current value), relative to the clip's window. |
+
+Each is one undo step and answers the clip's details (or its effects), with a pointer
+to `get_frame` without `clip_id` to look at the result. `get_clip` lists the effects
+`chroma_key` (`key_color`, `similarity`, `softness`, `spill_suppression`), `sharpening`
+(`amount`) and `vignette` (`amount`, `softness`), and colour adjustments with their
+`highlights`, `shadows`, `hue_in_degrees` and `tint`.
 
 ### Transitions
 

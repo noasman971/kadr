@@ -24,7 +24,8 @@ use kadr_core::color::Color;
 use kadr_core::media_asset::PictureSize;
 use kadr_media::{VideoFrame, YuvColorSpace, YuvPicture};
 use kadr_render::{
-    CanvasDescription, CpuRenderer, FrameRenderer, GpuRenderer, LayerPlacement, VisualLayer,
+    CanvasDescription, CpuRenderer, FrameRenderer, GpuRenderer, LayerPlacement, PictureEffects,
+    VisualLayer,
 };
 
 fn video_picture(width: u32, height: u32) -> VideoFrame {
@@ -62,6 +63,8 @@ fn render_frames(criterion: &mut Criterion) {
         picture: &video,
         placement: LayerPlacement::FITTED,
         color_adjustments: &[],
+        picture_effects: PictureEffects::NONE,
+        covered_by: None,
         color_lut: None,
     }];
     let video_with_logo = [
@@ -77,6 +80,8 @@ fn render_frames(criterion: &mut Criterion) {
                 ..LayerPlacement::FITTED
             },
             color_adjustments: &[],
+            picture_effects: PictureEffects::NONE,
+            covered_by: None,
             color_lut: None,
         },
     ];

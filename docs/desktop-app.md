@@ -297,7 +297,11 @@ undo step:
   focus: an answer arriving then (to a font size change, say) must not replace what
   is being typed. Leaving the field sends the words only if the user changed them.
 - The colour adjustment is an effect added on the first change, replaced afterwards,
-  and removed by *Reset*.
+  and removed by *Reset*. Since phase 8o the same `setClipColor` request also carries
+  `sharpen`, `vignette` and `vignetteSoftness`: sharpening and the vignette are
+  effects of their own (decision record 0108), added, changed or removed (amount 0)
+  in the same undo step as the adjustment. *Reset* removes them too, never the
+  chroma key.
 - The Colour section's **LUT** row:
   - Choosing a `.cube` file (the native picker, filtered on `.cube`) calls its own
     command, `choose_clip_lut_file`. It reads and parses the file in the
@@ -314,6 +318,22 @@ undo step:
     without its look.
 - A speed change keeps the clip's start; a clip that would then overlap the next one
   is refused by the engine.
+- The **Blending** and **Chroma key** sections (phase 8o,
+  `CompositingInspector.svelte`, back end `editing/compositing.rs`):
+  `setClipBlendMode`, `setClipBackgroundFill { changes: { kind, blurStrength,
+  color } }` and `setClipChromaKey { changes: { keyColor, similarity, softness,
+  spillSuppression } }` each name only what changes; `removeClipChromaKey` removes
+  the key. The view gives each clip `blendMode`, `backgroundFill`, `chromaKey`,
+  `sharpen` and `vignette`.
+- The **eyedropper** (`state/keyColorPicker.svelte.ts`,
+  `KeyColorPickerOverlay.svelte`) pauses playback and lays a surface over the
+  preview, like the blur tool. It asks `get_clip_overlay` for the clip's mapping at
+  the playhead, turns a click into the clip's source pixels with the inverse of
+  `sourceToDisplayMatrix`, refuses a click outside `visibleSource`, and calls
+  `pick_clip_color` (the 5 × 5 average of the clip's source picture there,
+  `kadr_engine::still_frames::clip_color_around`, in `spawn_blocking`), then sends
+  `setClipChromaKey` with that colour only, with the opening it started on.
+  Escape, *Cancel*, selecting another clip or leaving the project stops it.
 
 Titles (`editing/titles.rs`) are text clips added at the playhead, 3 s long, on the
 first *Titles* track free at that time (a new one on top otherwise), in one of three

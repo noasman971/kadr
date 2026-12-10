@@ -21,10 +21,14 @@ use kadr_core::commands::{
     SetClipSpeedRamp, SetClipText, SetClipTransition, SetKeyframe, SetSoundFades, SetTextAnimation,
     SplitClip, TrackPosition, TrimClip,
 };
-use kadr_core::commands::{AddSubtitleCues, SetSubtitleStyle};
+use kadr_core::commands::{
+    AddSubtitleCues, SetClipBackgroundFill, SetClipBlendMode, SetSubtitleStyle,
+};
+use kadr_core::compositing::{BackgroundFill, BlendMode};
 use kadr_core::effect::{
     BlurShape, BlurStyle, CameraPathSample, ColorAdjustment, ColorLut, EffectKind, PixelRegion,
-    RegionSample, RegionSampleOrigin, Stabilization, TrackedBlur, TrackingConfidence,
+    RegionSample, RegionSampleOrigin, Sharpen, Stabilization, TrackedBlur, TrackingConfidence,
+    Vignette,
 };
 use kadr_core::history::EditSession;
 use kadr_core::ids::{ClipId, TrackId};
@@ -84,8 +88,9 @@ fn background_music() -> MediaAssetDescription {
 /// two cuts of an interview, a speed-up, a blurred face, a fading title and music,
 /// then (with phase 8) transitions, a text animation, a colour LUT, a title
 /// sliding in on eased keyframes, subtitles, a stabilisation, a styled title,
-/// sound fades on the music, a mirrored freeze frame, a clip played backwards
-/// and a speed curve.
+/// sound fades on the music, a mirrored freeze frame, a blurred background
+/// fill, sharpening, a vignette, a blend mode, a clip played backwards and a
+/// speed curve.
 fn edit_a_vertical_interview(session: &mut EditSession) {
     edit_a_vertical_interview_before_phase_8q(session);
     let interview_clip_ids: Vec<ClipId> = session.project().timeline().tracks()[0]
@@ -109,9 +114,50 @@ fn edit_a_vertical_interview(session: &mut EditSession) {
         .unwrap();
 }
 
-/// The same edit as it was possible before phase 8q (format 9): with sound
-/// fades on the music and a mirrored freeze frame.
+/// The same edit as it was possible before phase 8q (format 10): with sound
+/// fades on the music, a mirrored freeze frame, and a blurred background fill,
+/// sharpening, a vignette and a blend mode.
 fn edit_a_vertical_interview_before_phase_8q(session: &mut EditSession) {
+    edit_a_vertical_interview_before_phase_8o(session);
+    // The landscape interview fills the vertical canvas with a blurred copy
+    // of itself, sharpened a little, with a vignette; the title is screened
+    // over it.
+    let interview_clip_ids: Vec<ClipId> = session.project().timeline().tracks()[0]
+        .clips()
+        .iter()
+        .map(|clip| clip.id)
+        .collect();
+    let second_interview_clip_id = interview_clip_ids[1];
+    session
+        .execute(SetClipBackgroundFill::new(
+            second_interview_clip_id,
+            Some(BackgroundFill::BlurredCopy { blur_strength: 0.6 }),
+        ))
+        .unwrap();
+    session
+        .execute(AddEffect::new(
+            second_interview_clip_id,
+            EffectKind::Sharpen(Sharpen { amount: 0.25 }),
+        ))
+        .unwrap();
+    session
+        .execute(AddEffect::new(
+            second_interview_clip_id,
+            EffectKind::Vignette(Vignette {
+                amount: 0.4,
+                softness: Vignette::DEFAULT_SOFTNESS,
+            }),
+        ))
+        .unwrap();
+    let title_id = session.project().timeline().tracks()[1].clips()[0].id;
+    session
+        .execute(SetClipBlendMode::new(title_id, BlendMode::Screen))
+        .unwrap();
+}
+
+/// The same edit as it was possible before phase 8o (format 9): with sound
+/// fades on the music and a mirrored freeze frame.
+fn edit_a_vertical_interview_before_phase_8o(session: &mut EditSession) {
     edit_a_vertical_interview_before_phase_8m(session);
     // A small mirrored still of the interview above everything, from 1 s to
     // 3 s: a freeze frame of its fifth second on a track of its own.
@@ -602,8 +648,9 @@ fn a_full_edit_can_be_undone_and_redone_step_by_step() {
     // 3 transitions, 1 text animation, 1 colour LUT, 1 grouped slide-in (4 keyframes),
     // 1 subtitle track, its 2 cues (one step) and its style, 1 stabilisation,
     // 1 pair of sound fades, 1 title style and 1 subtitle style, 1 track, a
-    // freeze frame on it, its scale and its flip, 1 reversal and 1 speed curve.
-    assert_eq!(undone_step_count, 36);
+    // freeze frame on it, its scale and its flip, 1 background fill, 1
+    // sharpening, 1 vignette, 1 blend mode, 1 reversal and 1 speed curve.
+    assert_eq!(undone_step_count, 40);
 
     while session.can_redo() {
         session.redo().unwrap();
@@ -726,12 +773,27 @@ fn a_format_6_file_is_upgraded_to_the_same_project() {
 }
 
 #[test]
-fn a_format_9_file_is_upgraded_to_the_same_project() {
+fn a_format_10_file_is_upgraded_to_the_same_project() {
     let mut session =
         EditSession::new(Project::new(ProjectSettings::vertical_1080x1920())).unwrap();
     edit_a_vertical_interview_before_phase_8q(&mut session);
 
     // The snapshot of this edit saved before phase 8q changed the format.
+    let format_10_file = include_str!("fixtures/vertical_interview_format_10.kadr");
+    assert!(format_10_file.contains("\"format_version\": 10"));
+    assert_eq!(
+        &load_project_from_json(format_10_file).unwrap(),
+        session.project()
+    );
+}
+
+#[test]
+fn a_format_9_file_is_upgraded_to_the_same_project() {
+    let mut session =
+        EditSession::new(Project::new(ProjectSettings::vertical_1080x1920())).unwrap();
+    edit_a_vertical_interview_before_phase_8o(&mut session);
+
+    // The snapshot of this edit saved before phase 8o changed the format.
     let format_9_file = include_str!("fixtures/vertical_interview_format_9.kadr");
     assert!(format_9_file.contains("\"format_version\": 9"));
     assert_eq!(

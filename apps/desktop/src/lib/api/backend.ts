@@ -219,6 +219,18 @@ export const backend = {
   revealExportedFile: (filePath: string) => invoke<void>("reveal_exported_file", { filePath }),
   openExportedFile: (filePath: string) => invoke<void>("open_exported_file", { filePath }),
 
+  /**
+   * The colour clip `clipId` shows at `timeTicks` around source point
+   * (`sourceX`, `sourceY`), as `#RRGGBB`: the chroma key's eyedropper.
+   */
+  pickClipColor: (clipId: number, timeTicks: number, sourceX: number, sourceY: number) =>
+    invoke<string>("pick_clip_color", {
+      clipId,
+      timeTicks: Math.max(0, Math.round(timeTicks)),
+      sourceX,
+      sourceY,
+    }),
+
   /** Where a clip's picture is on the canvas at `timeTicks`, and its blurs' boxes; `null` without a picture then. */
   getClipOverlay: (clipId: number, timeTicks: number) =>
     invoke<ClipOverlay | null>("get_clip_overlay", { clipId, timeTicks: Math.max(0, Math.round(timeTicks)) }),

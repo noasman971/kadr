@@ -3,7 +3,7 @@ source: crates/kadr-core/tests/editing_scenarios.rs
 expression: json_text
 ---
 {
-  "format_version": 10,
+  "format_version": 11,
   "project": {
     "settings": {
       "canvas_size": {
@@ -84,6 +84,8 @@ expression: json_text
                 "constant_value": 1.0,
                 "keyframes": []
               },
+              "blend_mode": "normal",
+              "background_fill": null,
               "transform": {
                 "position_x_in_pixels": {
                   "constant_value": 0.0,
@@ -266,6 +268,11 @@ expression: json_text
                 "constant_value": 1.0,
                 "keyframes": []
               },
+              "blend_mode": "normal",
+              "background_fill": {
+                "type": "blurred_copy",
+                "blur_strength": 0.6
+              },
               "transform": {
                 "position_x_in_pixels": {
                   "constant_value": 0.0,
@@ -301,7 +308,11 @@ expression: json_text
                     "exposure_in_stops": 0.0,
                     "contrast_multiplier": 1.0,
                     "saturation_multiplier": 1.2,
-                    "temperature_shift": 0.0
+                    "temperature_shift": 0.0,
+                    "tint_shift": 0.0,
+                    "hue_shift_in_degrees": 0.0,
+                    "highlights_shift": 0.0,
+                    "shadows_shift": 0.0
                   }
                 },
                 {
@@ -311,6 +322,23 @@ expression: json_text
                     "type": "color_lut",
                     "file_path": "looks/teal_orange.cube",
                     "strength_fraction": 0.8
+                  }
+                },
+                {
+                  "id": 20,
+                  "is_enabled": true,
+                  "kind": {
+                    "type": "sharpen",
+                    "amount": 0.25
+                  }
+                },
+                {
+                  "id": 21,
+                  "is_enabled": true,
+                  "kind": {
+                    "type": "vignette",
+                    "amount": 0.4,
+                    "softness": 0.5
                   }
                 }
               ],
@@ -402,6 +430,8 @@ expression: json_text
                   }
                 ]
               },
+              "blend_mode": "screen",
+              "background_fill": null,
               "transform": {
                 "position_x_in_pixels": {
                   "constant_value": 0.0,
@@ -502,6 +532,8 @@ expression: json_text
                 "constant_value": 1.0,
                 "keyframes": []
               },
+              "blend_mode": "normal",
+              "background_fill": null,
               "transform": {
                 "position_x_in_pixels": {
                   "constant_value": 0.0,
@@ -584,6 +616,8 @@ expression: json_text
                 "constant_value": 1.0,
                 "keyframes": []
               },
+              "blend_mode": "normal",
+              "background_fill": null,
               "transform": {
                 "position_x_in_pixels": {
                   "constant_value": 0.0,
@@ -634,6 +668,8 @@ expression: json_text
                 "constant_value": 1.0,
                 "keyframes": []
               },
+              "blend_mode": "normal",
+              "background_fill": null,
               "transform": {
                 "position_x_in_pixels": {
                   "constant_value": 0.0,
@@ -695,6 +731,8 @@ expression: json_text
                 "constant_value": 1.0,
                 "keyframes": []
               },
+              "blend_mode": "normal",
+              "background_fill": null,
               "transform": {
                 "position_x_in_pixels": {
                   "constant_value": 0.0,
@@ -734,7 +772,7 @@ expression: json_text
       ]
     },
     "id_allocator": {
-      "next_raw_id": 20
+      "next_raw_id": 22
     }
   }
 }

@@ -10,8 +10,11 @@
 //! - [`timeline`]: tracks stacked from bottom to top;
 //! - [`clip`]: media or text placed on a track, with volume, opacity, position…;
 //! - [`animation`]: keyframes that animate clip properties;
+//! - [`compositing`]: blend modes, and what fills the canvas around a smaller
+//!   picture;
 //! - [`speed_ramp`]: speed curves and the exact time mapping they give;
-//! - [`effect`]: colour adjustment, colour LUT, tracked blur and stabilisation;
+//! - [`effect`]: colour adjustment, colour LUT, chroma key, sharpening,
+//!   vignette, tracked blur and stabilisation;
 //! - [`transition`]: how videos and images enter and leave the picture;
 //! - [`sound_fades`]: how a clip's sound rises at its start and falls at its end;
 //! - [`text_animation`]: how texts appear and disappear;
@@ -39,6 +42,7 @@ pub mod animation;
 pub mod clip;
 pub mod color;
 pub mod commands;
+pub mod compositing;
 pub mod cuts;
 pub mod effect;
 pub mod error;

@@ -78,9 +78,12 @@ pub fn add_analysis_to_project(
 pub fn stabilization_of(clip: &Clip) -> Option<(EffectId, &Stabilization)> {
     clip.effects.iter().find_map(|effect| match &effect.kind {
         EffectKind::Stabilization(stabilization) => Some((effect.id, stabilization)),
-        EffectKind::ColorAdjustment(_) | EffectKind::ColorLut(_) | EffectKind::TrackedBlur(_) => {
-            None
-        }
+        EffectKind::ColorAdjustment(_)
+        | EffectKind::ColorLut(_)
+        | EffectKind::TrackedBlur(_)
+        | EffectKind::ChromaKey(_)
+        | EffectKind::Sharpen(_)
+        | EffectKind::Vignette(_) => None,
     })
 }
 

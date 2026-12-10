@@ -43,7 +43,7 @@ or muted by choice. Three things are hard:
 
 ## Decision
 
-- Media clips carry a **direction** (`MediaSegment::direction`, format 10).
+- Media clips carry a **direction** (`MediaSegment::direction`, format 11).
   `SetClipDirection` changes it in one undo step; still images are refused.
 - The mapping is mirrored: the clip's start shows the end of its range. With
   `played(τ)` the source played since the clip's start (one speed or a speed
