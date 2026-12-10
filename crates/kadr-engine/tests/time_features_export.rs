@@ -30,7 +30,8 @@ use kadr_media::test_patterns::{
     write_test_video,
 };
 use kadr_media::{
-    AudioBuffer, AudioSegmentRequest, EncodingSpeed, MediaBackend, VideoEncoderPreference,
+    AudioBuffer, AudioSegmentRequest, EncodingSpeed, MediaBackend, VideoCodec,
+    VideoEncoderPreference, VideoQuality,
 };
 
 mod support;
@@ -138,6 +139,8 @@ fn export(project: &Project, directory: &Path, file_name: &str) -> PathBuf {
             video_encoder_preference: VideoEncoderPreference::SoftwareOnly,
             encoding_speed: EncodingSpeed::Fast,
             renderer_preference: RendererPreference::CpuOnly,
+            video_codec: VideoCodec::H264,
+            video_quality: VideoQuality::Recommended,
         },
         &mut |_| {},
         &ExportCancellation::new(),

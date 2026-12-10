@@ -140,7 +140,8 @@ impl PlaybackSpeed {
     /// The speed in thousandths (1.5 gives 1500), or `None` when it is not a
     /// whole number of thousandths (a speed built from another fraction).
     pub fn in_thousandths(self) -> Option<u32> {
-        (SPEED_MULTIPLIER_PRECISION % self.denominator == 0)
+        SPEED_MULTIPLIER_PRECISION
+            .is_multiple_of(self.denominator)
             .then(|| self.numerator * (SPEED_MULTIPLIER_PRECISION / self.denominator))
     }
 
