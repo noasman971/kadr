@@ -12,8 +12,10 @@
 node_modules/
 /apps/*/dist/
 /apps/*/src-tauri/target/
-# Schemas Tauri regenerates at every build
-/apps/*/src-tauri/gen/
+# Schemas Tauri regenerates at every build. The Android project next to them
+# (gen/android) is kept: Tauri generates it once, then it is ours; its own
+# .gitignore files leave out build outputs, local.properties and jniLibs copies.
+/apps/*/src-tauri/gen/schemas/
 # kadr-mcp copied for the installer by `npm run package` (decision record 0032)
 /apps/*/src-tauri/binaries/
 

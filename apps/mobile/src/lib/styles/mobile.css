@@ -1,0 +1,62 @@
+/*
+ * The mobile app's own sizes, on top of the desktop's colour tokens
+ * ($desktop/styles/tokens.css): touch targets of 44 px at least, larger text,
+ * the main tools at the bottom within thumb reach (specification, "Mobile").
+ */
+:root {
+  --font-ui: system-ui, "Roboto", "Segoe UI", sans-serif;
+  --touch-target: 48px;
+  --touch-target-small: 44px;
+  --touch-target-large: 64px;
+  --font-size-label: 13px;
+  --font-size-body: 15px;
+  --font-size-title: 17px;
+  --strip-height: 72px;
+  --sheet-radius: 18px;
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+  background: var(--color-bg-app);
+  color: var(--color-text);
+  font-family: var(--font-ui);
+  font-size: var(--font-size-body);
+  -webkit-tap-highlight-color: transparent;
+  -webkit-user-select: none;
+  user-select: none;
+  overscroll-behavior: none;
+}
+
+#app {
+  height: 100%;
+}
+
+button {
+  font: inherit;
+  color: inherit;
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0ms !important;
+    animation-duration: 0ms !important;
+  }
+}

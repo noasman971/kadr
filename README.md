@@ -370,6 +370,7 @@ crates/
   kadr-cli      command-line binary for testing
 apps/
   desktop       desktop app: Svelte front end, Tauri back end (crate kadr-desktop)
+  mobile        Android app (trial): touch front end, Tauri back end (crate kadr-mobile)
 docs/           architecture, decisions, guides
 scripts/        environment check and test video generation
 tests/fixtures/ test video descriptions (videos are generated, not committed)

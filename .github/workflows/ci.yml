@@ -149,6 +149,8 @@ jobs:
           cargo test -p kadr-engine --no-default-features --lib
           cargo doc -p kadr-engine -p kadr-media --no-deps --no-default-features
 
+  # Also checks the mobile app's front end (apps/mobile), which shares code with
+  # the desktop's. The job keeps its name: it is a required check of `main`.
   desktop-front-end:
     name: Desktop front end (types, tests, build)
     runs-on: ubuntu-latest
@@ -161,13 +163,23 @@ jobs:
         with:
           node-version: 22
           cache: npm
-          cache-dependency-path: apps/desktop/package-lock.json
+          cache-dependency-path: |
+            apps/desktop/package-lock.json
+            apps/mobile/package-lock.json
       - run: npm ci
       - run: npm run check
       - run: npm test
       - run: npm run build
+      - name: Mobile front end (types, tests, build)
+        working-directory: apps/mobile
+        run: |
+          npm ci
+          npm run check
+          npm test
+          npm run build
 
-  # The engine crates must build for Android phones (see docs/android.md). This job is
+  # The engine crates and the mobile app's back end must build for Android phones
+  # (see docs/android.md). This job is
   # not a required check of `main` while the Android port is in progress; making it
   # one is the owner's decision (CLAUDE.md, "main is protected").
   # The test programs are built and linked here, not run: they run on a phone or the
@@ -179,9 +191,12 @@ jobs:
     env:
       # Oldest Android version Kadr supports: API 28, Android 9 (decision record 0041).
       ANDROID_API_LEVEL: 28
-      # The crates the Android app will use, with the MediaCodec backend (decision
-      # record 0042). FFmpeg and speech recognition are left out.
-      ANDROID_CRATES: -p kadr-core -p kadr-vision -p kadr-render -p kadr-media -p kadr-engine
+      # The crates the Android app uses, with the MediaCodec backend (decision
+      # record 0042), and the app's own Rust back end (apps/mobile/src-tauri: its
+      # Android-only code, the system log and Tauri's entry point, builds nowhere
+      # else). FFmpeg and speech recognition are left out. Without Tauri's CLI the
+      # app builds in development mode, which needs no built front end.
+      ANDROID_CRATES: -p kadr-core -p kadr-vision -p kadr-render -p kadr-media -p kadr-engine -p kadr-mobile
       ANDROID_FEATURES: --no-default-features --features kadr-engine/mediacodec
     steps:
       - uses: actions/checkout@v7

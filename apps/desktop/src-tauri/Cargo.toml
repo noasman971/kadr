@@ -27,7 +27,7 @@ tauri-build.workspace = true
 kadr-app-link = { workspace = true, features = ["server"] }
 kadr-core.workspace = true
 # The automatic subtitles need speech recognition (decision 0043).
-kadr-engine = { workspace = true, features = ["speech"] }
+kadr-engine = { workspace = true, features = ["ffmpeg", "speech"] }
 kadr-media = { workspace = true, features = ["ffmpeg"] }
 kadr-tools.workspace = true
 serde.workspace = true

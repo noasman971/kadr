@@ -1,0 +1,31 @@
+{
+  "name": "kadr-mobile",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Kadr mobile app front end (Svelte 5, TypeScript, Vite, Tauri 2): the phase 9 trial.",
+  "license": "GPL-3.0-or-later",
+  "type": "module",
+  "engines": {
+    "node": ">=20.19.0"
+  },
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "check": "svelte-check --tsconfig ./tsconfig.json --fail-on-warnings",
+    "test": "vitest run",
+    "tauri": "tauri"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "2.12.5"
+  },
+  "devDependencies": {
+    "@sveltejs/vite-plugin-svelte": "7.3.2",
+    "@tauri-apps/cli": "2.12.6",
+    "@tsconfig/svelte": "5.0.9",
+    "svelte": "5.59.2",
+    "svelte-check": "4.7.8",
+    "typescript": "6.0.3",
+    "vite": "8.4.0",
+    "vitest": "4.1.12"
+  }
+}

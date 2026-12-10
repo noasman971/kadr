@@ -1,5 +1,9 @@
 # Store text files with LF line endings in the repository, whatever the OS.
 * text=auto eol=lf
+# Windows batch files need CRLF in the working tree: cmd misreads labels in
+# LF-only files (Gradle's wrapper, gradlew.bat, jumps to labels).
+*.bat text eol=crlf
+*.cmd text eol=crlf
 
 # Binary media must never be converted.
 *.mp4 binary
@@ -13,3 +17,4 @@
 *.ico binary
 *.ttf binary
 *.otf binary
+*.jar binary

@@ -26,8 +26,8 @@ export interface Waveform {
   peaks: Uint8Array;
 }
 
-function readSize(buffer: ArrayBuffer): { width: number; height: number } {
-  const header = new DataView(buffer, 0, SIZE_HEADER_LENGTH);
+function readSize(buffer: ArrayBuffer, byteOffset = 0): { width: number; height: number } {
+  const header = new DataView(buffer, byteOffset, SIZE_HEADER_LENGTH);
   return { width: header.getUint32(0, true), height: header.getUint32(4, true) };
 }
 
@@ -36,15 +36,20 @@ export function chromaLength(side: number): number {
   return Math.ceil(side / 2);
 }
 
-export function decodeYuvFrame(buffer: ArrayBuffer): YuvFrame {
-  const { width, height } = readSize(buffer);
+/**
+ * A preview frame filling `buffer` from `byteOffset` to its end (the mobile app
+ * puts its timings before the frame). The planes are views into `buffer`.
+ */
+export function decodeYuvFrame(buffer: ArrayBuffer, byteOffset = 0): YuvFrame {
+  const { width, height } = readSize(buffer, byteOffset);
   const lumaLength = width * height;
   const chromaPlaneLength = chromaLength(width) * chromaLength(height);
   const expectedLength = SIZE_HEADER_LENGTH + lumaLength + 2 * chromaPlaneLength;
-  if (buffer.byteLength !== expectedLength) {
-    throw new Error(`a ${width}×${height} frame needs ${expectedLength} bytes, got ${buffer.byteLength}`);
+  const actualLength = buffer.byteLength - byteOffset;
+  if (actualLength !== expectedLength) {
+    throw new Error(`a ${width}×${height} frame needs ${expectedLength} bytes, got ${actualLength}`);
   }
-  let offset = SIZE_HEADER_LENGTH;
+  let offset = byteOffset + SIZE_HEADER_LENGTH;
   const yPlane = new Uint8Array(buffer, offset, lumaLength);
   offset += lumaLength;
   const uPlane = new Uint8Array(buffer, offset, chromaPlaneLength);

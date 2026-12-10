@@ -19,7 +19,8 @@ Phase 8 (8a to 8i) is merged. One pull request is open:
 **Next:** once #36 is merged, the owner's end test of phase 7 (then `v0.8.0`), and
 the checks of 8h and 8i before phase 8 is validated (then `v0.9.0`). Meanwhile
 #36 was merged, and **phase 9 (Android) resumed on 2026-12-04** at the owner's
-request, in draft PR #12: see "Phase 9" below.
+request: 9a and 9b are merged (#12), 9c (the Tauri trial) is on its own branch for
+its own pull request into `main`; see "Phase 9" below.
 
 **The owner's decisions of 2026-11-27 that are written nowhere else:**
 
@@ -109,7 +110,7 @@ once merged) can be deleted with the owner's OK; nothing builds until then.
 | 6. Desktop app | Done, tagged `v0.7.0` | `main` (#6, #10, #14, #15, #16; fix #18 after the tag) | — (owner's edit-and-export test still to do) |
 | 7. Blur and Claude in the app | 7a–7e merged (#17, #19, #20, #21, #24), blur inspector fix merged (#25); review fixes of phases 7 and 8 in #36 | `main`, `fix/phase-7-8-review` (#36) | The owner's end test, once #36 is merged |
 | 8. Features | 8a–8i merged (#11, #23, #27, #30, #28, #31, #29, #34, #38); review fixes of phases 7 and 8 in #36 | `main`, `fix/phase-7-8-review` (#36) | Owner: check 8h and 8i, then validate phase 8 once #36 is merged |
-| 9. Android | **In progress again** (resumed by the owner on 2026-12-04). 9a done, refreshed after the phase 8 merge (speech left out of Android, decision 0043); 9b passes its device tests on the API 36 emulator (draft #12) | `feature/phase-9a-android-build`, [#12](https://github.com/noasman971/kadr/pull/12) | Finish 9b, split 9a and 9b into PRs, then the half-day Tauri trial on the emulator |
+| 9. Android | **In progress again** (resumed by the owner on 2026-12-04). 9a (refreshed after the phase 8 merge: speech left out of Android, decision 0043) and 9b (passes its device tests on the API 36 emulator) merged (#12); 9c, the Tauri trial, measured on the emulator and reviewed: playback and scrubbing not smooth there, Tauri's cost is the frame's bytes (decision 0044, proposed) | `main` ([#12](https://github.com/noasman971/kadr/pull/12)); `feature/phase-9c-tauri-android-trial`, for its own pull request into `main` | Open 9c's pull request; the owner's phone: `scripts/run-android-trial.ps1 -Serial <phone> -Abi arm64-v8a`, then the owner decides decision 0044; 9b on Android 9 and 10 and on a real phone (docs/android.md, "What is left") |
 | 10. iOS | Needs a Mac | — | — |
 
 Versions are tagged in phase order, each after the owner validates the phase:
@@ -340,7 +341,7 @@ in `v0.7.0`), quick inspector changes undoing each other (#18, after it).
 - Paused at the owner's request on 2026-11-26, **resumed at the owner's request on
   2026-12-04** on the desktop PC. The owner chose the emulator only for now; the
   phone test comes later.
-- Both are in draft PR #12:
+- 9a and 9b are merged into `main` (#12):
   - 9a, the engine building for Android without FFmpeg, is done and checked
     locally. Merging phase 8 broke it (the engine needed whisper.cpp, which does
     not build for Android as is): speech recognition is now the engine's `speech`
@@ -352,11 +353,46 @@ in `v0.7.0`), quick inspector changes undoing each other (#18, after it).
     without the AAC priming, since their MP4 writer would stop the app on a
     negative time: decision 0042), a real phone (hardware codecs), and the GPU
     renderer on OpenGL ES 3.0 (docs/android.md, "What is left").
-  - Then the half-day trial: a minimal Tauri 2 Android app showing the engine's
-    preview frames.
+  - 9c, the half-day trial, is on its own branch
+    `feature/phase-9c-tauri-android-trial` (started from #12's branch, `main`
+    merged in since), for its own pull request into `main`: a minimal
+    Tauri 2 Android app (`apps/mobile`, crate `kadr-mobile`) showing the engine's
+    preview frames, with play/pause, scrubbing, a pinch-zoom timeline strip and a
+    measurement harness with pass criteria set after a first exploratory round
+    (docs/android.md, "Pass criteria"). **Measured on the API 36 emulator only**
+    (2026-12-04, docs/android.md, "Measurements"): three runs of two videos for
+    each of three variants, and **no criterion was met in any run**. At the
+    preview area's size (1080 × 1475 device pixels) playback reached 11 to 22 of
+    30 fps with almost no frame on time, a jump took 0.7 to 1.2 s (p95), and the
+    cost Tauri adds was 92 to 235 ms (p95) in playback, 28 to 92 ms alone,
+    against a 10 ms limit. The engine alone misses on the emulator too (its
+    virtual decoder, the CPU renderer), but Tauri's own cost is the frame's
+    bytes crossing the web view: about 3 ms + 15 ms per MB alone, two to three
+    times that in playback. Of two cheap variants, frames fetched from the
+    app's own URI scheme (`frame_protocol.rs`) are faster than `invoke` and are
+    now the default; asking three frames ahead did not help there. The same app
+    on Windows (release, WebView2, GPU renderer) plays 30 of 30 fps and scrubs
+    within 150 ms, though Tauri's cost is 11 to 25 ms there too. A review on
+    2026-12-10 led to fixes (the screen kept on, a failed measurement reported
+    at once, smoothness judged apart from Tauri's cost, which is each frame's
+    delay and failed on Windows too, 100 jumps, 2, 3 and 4 frames ahead, a
+    cool-down and the phone's heat recorded, `kadr-mobile` built for Android in
+    CI, playback stopping cleanly) and a second round on the emulator
+    ("Review round"): still no criterion met, the engine limits playback there
+    at every depth, and a frame's transfer cost a third of the first round's
+    per byte, so those figures were that day's conditions. Decision 0044
+    (proposed) records the data and the options (Tauri as is, Tauri with the
+    engine drawing into a native surface under the web view, Flutter with
+    `flutter_rust_bridge`, Kotlin). **Next: the owner's phone**, which decides:
+    `./scripts/run-android-trial.ps1 -Serial <phone> -Abi arm64-v8a` with the
+    phone plugged in, USB debugging on and its screen unlocked (18
+    measurements, about half an hour after the build); then the owner chooses
+    in decision 0044, judging smoothness at the depth that plays best.
 - The computer needs the Android SDK, an NDK (r30 on the laptop, 27.1 from Android
   Studio on the desktop PC), `cargo-ndk` and the `aarch64-linux-android` target,
-  plus an emulator image for the device tests. PR #12 gives the versions and how
-  they were installed.
-- **Resume with:** *"Resume phase 9 of Kadr: read CLAUDE.md, docs/status.md and the
-  'Status for resuming' section of PR #12, then continue with its next step."*
+  plus an emulator image for the device tests. docs/android.md, "Setting up the
+  toolchain", gives the versions and how they were installed.
+- **Resume with:** *"Resume phase 9 of Kadr: read CLAUDE.md, docs/status.md and
+  docs/android.md, check out `feature/phase-9c-tauri-android-trial` (or its pull
+  request's 'Status for resuming' section, once opened), then continue with its next
+  step."*
