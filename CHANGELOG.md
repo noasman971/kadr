@@ -417,6 +417,39 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   case, letter spacing, shadow and glow. `kadr-mcp` reads the saved looks next to its
   `--kadr-settings` file.
 
+### Added (phase 8k: sound basics)
+
+- `kadr-core`:
+  - **sound fades** on clips (`Clip::sound_fades`, `SoundFades`, up to 60 s each):
+    linear, multiplying the volume, kept at the edges by trims, splits and
+    `RemoveClipParts`; `SetSoundFades` (decision record 0085);
+  - `SetTracksMuted` mutes or unmutes many tracks in one undo step, and
+    `Project::track_ids_with_sound` lists the tracks that play sound;
+  - `ExtractClipSound` puts a video's sound on an audio track (the lowest one free,
+    or a new one) and silences the video, one undo step; a video on an audio track
+    shows no picture and takes no transition (decision record 0087);
+  - `ScaleClipVolume` multiplies a clip's volume curve, keeping its shape;
+  - file format 8 (adds `sound_fades`), migrated from format 7.
+- `kadr-engine`:
+  - the export and the preview mixers apply sound fades through the shared
+    `clip_gain`;
+  - `loudness`: EBU R128 / ITU-R BS.1770-4 integrated loudness measured in Rust
+    (also on Android), and the volume corrections that bring clips to a target,
+    stopping at volume 4 (decision record 0086).
+- Desktop app:
+  - *Mute all sound* in the timeline's toolbar and the project inspector, one undo
+    step; the preview's own volume and mute (preferences only, the export is
+    unchanged);
+  - the inspector's *Sound* section: *Fade in*, *Fade out*, *Extract audio*,
+    *Measure* the loudness and *Normalise to the target*; the project inspector's
+    *Normalise every clip*; measures run in the background with progress and
+    *Stop*, and apply only to the same, unchanged clips;
+  - sound fades drawn as ramps over the clips' waveforms; an extracted sound is a
+    sound clip.
+- Claude's tools: `set_sound_fades`, `extract_audio`, `set_all_tracks_muted`,
+  `measure_loudness` and `normalize_loudness`; `get_clip` shows `sound_fades`, and
+  calls a video on an audio track `audio`.
+
 ### Fixed
 
 - A title or subtitle in a half-transparent colour was drawn opaque: `cosmic-text`

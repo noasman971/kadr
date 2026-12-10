@@ -8,6 +8,7 @@
   import { editor } from "../../state/editor.svelte";
   import ClipInspector from "./ClipInspector.svelte";
   import ProjectFormatInspector from "./ProjectFormatInspector.svelte";
+  import ProjectSound from "./ProjectSound.svelte";
   import ProjectTransitions from "./ProjectTransitions.svelte";
   import SubtitleInspector from "./SubtitleInspector.svelte";
 
@@ -50,6 +51,9 @@
     {#if hasVideoClips}
       <ProjectTransitions {view} />
     {/if}
+    {#key view.openingIdentity}
+      <ProjectSound {view} />
+    {/key}
     {/if}
   </div>
 </aside>

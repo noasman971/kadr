@@ -10,6 +10,7 @@ mod keyframe_tools;
 mod media_tools;
 mod picture_tools;
 pub(crate) mod project_tools;
+mod sound_mix_tools;
 mod sound_tools;
 pub(crate) mod speech_tools;
 pub(crate) mod stabilization_tools;
@@ -39,6 +40,7 @@ pub(crate) fn all_tools() -> Vec<ToolEntry> {
     tools.extend(blur_tools::blur_tools());
     tools.extend(stabilization_tools::stabilization_tools());
     tools.extend(sound_tools::sound_tools());
+    tools.extend(sound_mix_tools::sound_mix_tools());
     tools.extend(export_tools::export_tools());
     tools
 }

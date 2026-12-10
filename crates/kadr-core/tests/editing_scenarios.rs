@@ -16,7 +16,7 @@ use kadr_core::color::Color;
 use kadr_core::commands::{
     AddClip, AddEffect, AddTrack, ClipEdge, CreatedObjectsExt, EditCommand, ImportMedia, MoveClip,
     RemoveClip, ReplaceEffect, SetClipPropertyValue, SetClipSpeed, SetClipText, SetClipTransition,
-    SetKeyframe, SetTextAnimation, SplitClip, TrackPosition, TrimClip,
+    SetKeyframe, SetSoundFades, SetTextAnimation, SplitClip, TrackPosition, TrimClip,
 };
 use kadr_core::commands::{AddSubtitleCues, SetSubtitleStyle};
 use kadr_core::effect::{
@@ -28,6 +28,7 @@ use kadr_core::ids::{ClipId, TrackId};
 use kadr_core::media_asset::{AudioFormat, MediaAssetDescription, MediaKind, PictureSize};
 use kadr_core::project::{Project, ProjectSettings};
 use kadr_core::project_file::{load_project_from_json, save_project_to_json};
+use kadr_core::sound_fades::SoundFades;
 use kadr_core::subtitle::{SubtitleBackdrop, SubtitleStyle, TimedSubtitleCue};
 use kadr_core::text_animation::{TextAnimation, TextAnimationStyle};
 use kadr_core::text_style::{
@@ -78,9 +79,26 @@ fn background_music() -> MediaAssetDescription {
 /// Builds a short vertical video the way a user (or Claude) would:
 /// two cuts of an interview, a speed-up, a blurred face, a fading title and music,
 /// then (with phase 8) transitions, a text animation, a colour LUT, a title
-/// sliding in on eased keyframes, subtitles, a stabilisation and a styled
-/// title.
+/// sliding in on eased keyframes, subtitles, a stabilisation, a styled title and
+/// sound fades on the music.
 fn edit_a_vertical_interview(session: &mut EditSession) {
+    edit_a_vertical_interview_before_phase_8k(session);
+    // The music rises over its first second and fades out over its last two.
+    let music_clip_id = session.project().timeline().tracks()[2].clips()[0].id;
+    session
+        .execute(SetSoundFades::new(
+            music_clip_id,
+            SoundFades {
+                fade_in: TimeSpan::from_whole_seconds(1),
+                fade_out: TimeSpan::from_whole_seconds(2),
+            },
+        ))
+        .unwrap();
+}
+
+/// The same edit as it was possible before phase 8k (format 7): with a styled
+/// title.
+fn edit_a_vertical_interview_before_phase_8k(session: &mut EditSession) {
     edit_a_vertical_interview_before_phase_8l(session);
     // The title gets a look: bold capitals on a rounded box with a soft
     // shadow; the subtitles a shadow and a little letter spacing.
@@ -518,8 +536,8 @@ fn a_full_edit_can_be_undone_and_redone_step_by_step() {
     // 3 effect changes, 1 grouped title (with its 2 keyframes), 1 music clip, 1 volume,
     // 3 transitions, 1 text animation, 1 colour LUT, 1 grouped slide-in (4 keyframes),
     // 1 subtitle track, its 2 cues (one step) and its style, 1 stabilisation,
-    // 1 title style and 1 subtitle style.
-    assert_eq!(undone_step_count, 29);
+    // 1 pair of sound fades, 1 title style and 1 subtitle style.
+    assert_eq!(undone_step_count, 30);
 
     while session.can_redo() {
         session.redo().unwrap();
@@ -630,6 +648,21 @@ fn a_format_5_file_is_upgraded_to_the_same_project() {
     assert!(format_5_file.contains("\"format_version\": 5"));
     assert_eq!(
         &load_project_from_json(format_5_file).unwrap(),
+        session.project()
+    );
+}
+
+#[test]
+fn a_format_7_file_is_upgraded_to_the_same_project() {
+    let mut session =
+        EditSession::new(Project::new(ProjectSettings::vertical_1080x1920())).unwrap();
+    edit_a_vertical_interview_before_phase_8k(&mut session);
+
+    // The snapshot of this edit saved before phase 8k changed the format.
+    let format_7_file = include_str!("fixtures/vertical_interview_format_7.kadr");
+    assert!(format_7_file.contains("\"format_version\": 7"));
+    assert_eq!(
+        &load_project_from_json(format_7_file).unwrap(),
         session.project()
     );
 }

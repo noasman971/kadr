@@ -15,7 +15,8 @@ use crate::ids::{ClipId, IdAllocator, MediaAssetId, TrackId};
 use crate::media_asset::{MediaAsset, PictureSize};
 use crate::picture_orientation::PictureOrientation;
 use crate::time::FrameRate;
-use crate::timeline::{Timeline, Track};
+use crate::timeline::{Timeline, Track, TrackKind};
+use crate::validation::reason_clip_has_no_sound;
 
 /// The output format of the project.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -117,6 +118,25 @@ impl Project {
             .collect();
         clip_ids.sort();
         clip_ids
+    }
+
+    /// The tracks that play sound, from bottom to top: every audio track, and
+    /// the video tracks holding a clip with sound (a track of titles has none).
+    /// Muting them all silences the project.
+    pub fn track_ids_with_sound(&self) -> Vec<TrackId> {
+        self.timeline
+            .tracks()
+            .iter()
+            .filter(|track| match track.kind {
+                TrackKind::Audio => true,
+                TrackKind::Video => track
+                    .clips()
+                    .iter()
+                    .any(|clip| reason_clip_has_no_sound(self, clip).is_none()),
+                TrackKind::Subtitle => false,
+            })
+            .map(|track| track.id)
+            .collect()
     }
 
     // ----- Lookups that explain what exists when something is missing -----
