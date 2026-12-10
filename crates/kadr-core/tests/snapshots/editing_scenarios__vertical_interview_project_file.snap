@@ -3,7 +3,7 @@ source: crates/kadr-core/tests/editing_scenarios.rs
 expression: json_text
 ---
 {
-  "format_version": 7,
+  "format_version": 8,
   "project": {
     "settings": {
       "canvas_size": {
@@ -310,7 +310,26 @@ expression: json_text
                   "font_family": "Inter",
                   "font_size_in_pixels": 64.0,
                   "color": "#FFFFFFFF",
-                  "alignment": "center"
+                  "alignment": "center",
+                  "is_bold": true,
+                  "is_italic": false,
+                  "is_underlined": false,
+                  "letter_case": "uppercase",
+                  "letter_spacing_in_pixels": 2.5,
+                  "line_spacing": 1.0,
+                  "outline": null,
+                  "shadow": {
+                    "color": "#00000099",
+                    "offset_x_in_pixels": 0.0,
+                    "offset_y_in_pixels": 2.6,
+                    "softness_in_pixels": 5.1
+                  },
+                  "glow": null,
+                  "background": {
+                    "color": "#1E1E1ECC",
+                    "padding_in_pixels": 16.0,
+                    "corner_radius_in_pixels": 9.6
+                  }
                 },
                 "entry_animation": null,
                 "exit_animation": {
@@ -476,11 +495,21 @@ expression: json_text
             "font_family": "Inter",
             "font_size_in_pixels": 60.0,
             "is_bold": true,
+            "is_italic": false,
+            "letter_case": "as_typed",
+            "letter_spacing_in_pixels": 1.0,
             "text_color": "#FFFFFFFF",
             "backdrop": {
               "type": "box",
               "color": "#000000B3"
             },
+            "shadow": {
+              "color": "#00000099",
+              "offset_x_in_pixels": 0.0,
+              "offset_y_in_pixels": 2.4,
+              "softness_in_pixels": 4.8
+            },
+            "glow": null,
             "placement": "bottom",
             "margin_in_pixels": 480.0,
             "maximum_line_width_fraction": 0.8

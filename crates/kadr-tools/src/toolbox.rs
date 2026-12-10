@@ -8,7 +8,7 @@
 //! ([`KadrToolbox::call_tool_on`]). During a call, the tools see both through a
 //! [`ToolCall`].
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 
 use kadr_core::history::Transaction;
@@ -63,6 +63,9 @@ pub struct KadrToolbox {
 /// What the tools use besides the project.
 struct ToolServices {
     allowed_folders: AllowedFolders,
+    /// Where the user's saved title styles are (`title-style-presets.json`);
+    /// without one, only the built-in styles are offered and none can be saved.
+    title_style_presets_file: Option<PathBuf>,
     backend: Arc<dyn MediaBackend>,
     export_tasks: ExportTasks,
     blur_tasks: BlurTasks,
@@ -89,6 +92,7 @@ impl KadrToolbox {
         Self {
             services: ToolServices {
                 allowed_folders,
+                title_style_presets_file: None,
                 backend,
                 export_tasks: ExportTasks::default(),
                 blur_tasks: BlurTasks::default(),
@@ -130,6 +134,18 @@ impl KadrToolbox {
     /// folders of each call's client).
     pub fn set_allowed_folders(&mut self, allowed_folders: AllowedFolders) {
         self.services.allowed_folders = allowed_folders;
+    }
+
+    /// The file of the user's saved title styles, if any.
+    pub fn title_style_presets_file(&self) -> Option<&Path> {
+        self.services.title_style_presets_file.as_deref()
+    }
+
+    /// Sets where the user's saved title styles are: the app's
+    /// `title-style-presets.json` (decision record 0091). Tests give a file
+    /// in a temporary folder, never the user's.
+    pub fn set_title_style_presets_file(&mut self, file_path: Option<PathBuf>) {
+        self.services.title_style_presets_file = file_path;
     }
 
     /// In file mode, the open project's file.
@@ -322,6 +338,11 @@ impl ToolCall<'_> {
     /// The folders the user allowed.
     pub(crate) fn allowed_folders(&self) -> &AllowedFolders {
         &self.services.allowed_folders
+    }
+
+    /// The file of the user's saved title styles, if any.
+    pub(crate) fn title_style_presets_file(&self) -> Option<&Path> {
+        self.services.title_style_presets_file.as_deref()
     }
 
     /// The media backend (FFmpeg on desktop).

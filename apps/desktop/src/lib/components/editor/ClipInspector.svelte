@@ -23,6 +23,7 @@
   import BlurInspector from "./BlurInspector.svelte";
   import StabilizationInspector from "./StabilizationInspector.svelte";
   import SilenceRemovalDialog from "./SilenceRemovalDialog.svelte";
+  import TitleStyleInspector from "./TitleStyleInspector.svelte";
   import TextAnimationInspector from "./TextAnimationInspector.svelte";
   import TransitionInspector from "./TransitionInspector.svelte";
 
@@ -437,6 +438,7 @@
     </div>
     <NumberField label={t("inspector.duration")} unit="s" step={0.5} decimals={2} min={0.1} max={3600} value={clip.durationTicks / TICKS_PER_SECOND} onCommit={setLength} />
   </section>
+  <TitleStyleInspector {clip} />
   <TextAnimationInspector {clip} />
 {/if}
 

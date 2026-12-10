@@ -16,6 +16,7 @@ use kadr_core::commands::{
     AddEffect, RemoveEffect, ReplaceEffect, SetClipCrop, SetClipFlip, SetClipPropertyValue,
     SetClipSpeed, SetClipText, SetKeyframe,
 };
+use kadr_core::text_style::{LetterCase, TextStyleChanges};
 use std::path::PathBuf;
 
 use kadr_core::effect::{ColorAdjustment, ColorLut, EffectKind};
@@ -26,6 +27,9 @@ use kadr_core::project::Project;
 use kadr_core::time::Timestamp;
 use serde::Deserialize;
 
+use super::title_style_settings::{
+    BackgroundChange, GlowChange, LetterCaseChoice, OutlineChange, ShadowChange,
+};
 use super::{EditOutcome, keyframes};
 
 /// A value of a clip the inspector changes with a number field or a slider.
@@ -156,27 +160,55 @@ pub struct TextChanges {
     pub color: Option<String>,
     /// Alignment of the lines.
     pub alignment: Option<TextAlignmentChoice>,
+    /// Bold letters.
+    pub bold: Option<bool>,
+    /// Slanted letters.
+    pub italic: Option<bool>,
+    /// A line under the words.
+    pub underline: Option<bool>,
+    /// How the letters are shown (the words stay as typed).
+    pub letter_case: Option<LetterCaseChoice>,
+    /// Extra space between letters, in canvas pixels.
+    pub letter_spacing: Option<f32>,
+    /// Distance between lines, as a multiple of the usual one.
+    pub line_spacing: Option<f32>,
+    /// The outline.
+    pub outline: Option<OutlineChange>,
+    /// The shadow.
+    pub shadow: Option<ShadowChange>,
+    /// The glow.
+    pub glow: Option<GlowChange>,
+    /// The background box.
+    pub background: Option<BackgroundChange>,
 }
 
 impl TextChanges {
-    /// The title's words and style once these changes are made.
-    fn applied_to(&self, current: &TextContent) -> (String, TextStyle) {
-        let style = &current.style;
-        let changed_style = TextStyle {
-            font_family: self
-                .font_family
-                .clone()
-                .unwrap_or_else(|| style.font_family.clone()),
-            font_size_in_pixels: self.font_size.unwrap_or(style.font_size_in_pixels),
+    /// The style settings to change, as the style model has them.
+    fn style_changes(&self) -> TextStyleChanges {
+        TextStyleChanges {
+            font_family: self.font_family.clone(),
+            font_size_in_pixels: self.font_size,
             color: self
                 .color
                 .as_deref()
-                .and_then(|hex| Color::from_hex(hex).ok())
-                .unwrap_or(style.color),
-            alignment: self
-                .alignment
-                .map_or(style.alignment, TextAlignmentChoice::alignment),
-        };
+                .and_then(|hex| Color::from_hex(hex).ok()),
+            alignment: self.alignment.map(TextAlignmentChoice::alignment),
+            is_bold: self.bold,
+            is_italic: self.italic,
+            is_underlined: self.underline,
+            letter_case: self.letter_case.map(LetterCase::from),
+            letter_spacing_in_pixels: self.letter_spacing,
+            line_spacing: self.line_spacing,
+            outline: self.outline.as_ref().map(OutlineChange::change),
+            shadow: self.shadow.as_ref().map(ShadowChange::change),
+            glow: self.glow.as_ref().map(GlowChange::change),
+            background: self.background.as_ref().map(BackgroundChange::change),
+        }
+    }
+
+    /// The title's words and style once these changes are made.
+    fn applied_to(&self, current: &TextContent) -> (String, TextStyle) {
+        let changed_style = self.style_changes().applied_to(&current.style);
         let words = self.text.clone().unwrap_or_else(|| current.text.clone());
         (words, changed_style)
     }
@@ -499,7 +531,7 @@ fn animated_properties(
 }
 
 /// A title's words and style.
-fn text_of(project: &Project, clip_id: ClipId) -> Result<&TextContent, EditError> {
+pub(super) fn text_of(project: &Project, clip_id: ClipId) -> Result<&TextContent, EditError> {
     let (_, clip) = find_clip(project, clip_id)?;
     match &clip.content {
         ClipContent::Text(text) => Ok(text),

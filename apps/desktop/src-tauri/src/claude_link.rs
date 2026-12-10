@@ -31,6 +31,7 @@ use kadr_core::ids::ClipId;
 use kadr_core::project::Project;
 use kadr_engine::MediaBackend;
 use kadr_engine::project_files::{PictureDescriber, save_project_file};
+use kadr_engine::title_style_presets::TITLE_STYLE_PRESETS_FILE_NAME;
 use kadr_tools::{
     AllowedFolders, CLAUDE_ACCESS_FILE_NAME, CLAUDE_UNDO_LABEL_PREFIX, EditableProject,
     KadrToolbox, ProjectHost, ToolContent, ToolError, ToolOutput, ToolSteps,
@@ -135,6 +136,11 @@ fn run_call(app: &AppHandle, request: LinkRequest) -> LinkResponse {
         &request.allowed_folders,
         Some(&state.configuration_folder.join(CLAUDE_ACCESS_FILE_NAME)),
     )));
+    toolbox.set_title_style_presets_file(Some(
+        state
+            .configuration_folder
+            .join(TITLE_STYLE_PRESETS_FILE_NAME),
+    ));
     if KadrToolbox::only_reads_the_open_project(&request.tool_name) {
         let mut host = SnapshotHost {
             project: state.lock_open_project().as_ref().map(SnapshotProject::of),

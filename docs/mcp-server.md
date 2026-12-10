@@ -183,8 +183,12 @@ key only the user can read: `claude-link.key` in the app's local data folder
 
 | Tool | What it does |
 |---|---|
-| `add_text` | A text from `start_time_in_seconds` for `duration_in_seconds`, on a "Texts" track above the videos; size (default canvas height ÷ 16), colour, font, alignment, centre position, `entry_animation` and `exit_animation` (below). |
-| `edit_text` | Words, style and animations of a text clip; only what is given changes, in one undo step. |
+| `add_text` | A text from `start_time_in_seconds` for `duration_in_seconds`, on a "Texts" track above the videos; size (default canvas height ÷ 16), colour, font, alignment, centre position, `entry_animation` and `exit_animation` (below), and its look: a `preset` (a named look from `list_title_styles`) and/or a `style` object (below). |
+| `edit_text` | Words, style, look (`preset`, `style`) and animations of a text clip; only what is given changes, in one undo step. |
+| `list_title_styles` | The named looks: Kadr's seven (`soft_shadow`, `bold_outline`, `caption_box`, `highlight`, `neon`, `cinematic`, `pop`, each with a one-line description), then those the user saved in the app, each with its whole style at the size it was made for. Decision record 0091. |
+| `add_color_adjustment` | Exposure (stops), contrast, saturation, temperature; with `effect_id`, changes an existing one. |
+| `add_color_lut` | The look of a `.cube` file (`lut_file_path`), at a `strength` from 0 to 1, applied after the colour adjustments. The file must be inside the allowed folders and named `.cube`; it is read before the project changes, so a wrong file is reported with its line number. One per clip: with `effect_id`, changes the file or the strength. Answers the LUT's title and size. |
+| `remove_effect` | Removes one effect (colour adjustment, colour LUT, blur or stabilisation). |
 
 Text animations (phase 8j, model in
 [transitions-and-text-animations.md](transitions-and-text-animations.md)):
@@ -198,9 +202,34 @@ style, or `none` with a direction or duration, is refused with the parameter nam
 `get_clip` and `get_timeline` show a text's `entry_animation` and `exit_animation`.
 `add_transition` on a text is refused with a pointer to these parameters: texts
 take animations, never transitions.
-| `add_color_adjustment` | Exposure (stops), contrast, saturation, temperature; with `effect_id`, changes an existing one. |
-| `add_color_lut` | The look of a `.cube` file (`lut_file_path`), at a `strength` from 0 to 1, applied after the colour adjustments. The file must be inside the allowed folders and named `.cube`; it is read before the project changes, so a wrong file is reported with its line number. One per clip: with `effect_id`, changes the file or the strength. Answers the LUT's title and size. |
-| `remove_effect` | Removes one effect (colour adjustment, colour LUT, blur or stabilisation). |
+
+**Title styles** (phase 8l, decision records 0090 and 0091). `style` is a nested
+object (`serde`'s `flatten` does not work with `deny_unknown_fields`, which reports a
+misspelt setting to Claude):
+
+| `style` value | Meaning |
+|---|---|
+| `bold`, `italic`, `underline` | `true` / `false`. Bold and italic use the font's own face when it has one; otherwise Kadr thickens or slants the letters. `get_clip` says which (`bold_drawn_with`, `italic_drawn_with`) and notes a font the computer does not have (`font_note`). |
+| `case` | `as_typed` (default), `uppercase`, `lowercase`, `title_case`: how the letters are shown; the words stay as typed. |
+| `letter_spacing_in_pixels`, `line_spacing` | Extra space between letters (negative tightens, ±1000); distance between lines as a multiple of the usual one (0.5 to 4). |
+| `outline` | `color`, `width_in_pixels` (0.1 to 200). |
+| `shadow` | `color`, `offset_x_in_pixels`, `offset_y_in_pixels` (±1000), `softness_in_pixels` (0 = hard, up to 500). |
+| `glow` | `color` (default the letters'), `radius_in_pixels` (0.5 to 500), `strength` (0 to 1). |
+| `background` | A box behind the lines: `color`, `padding_in_pixels`, `corner_radius_in_pixels` (0 to 1000). |
+
+An effect object with `"enabled": false` removes the effect (with no other setting, or
+it is refused); any other value turns it on, with defaults suited to the font size for
+what is left out (outline 6 % of the size, black; shadow 60 % black, 4 % down, 8 %
+soft; glow 25 % of the size at strength 0.6; box 60 % black, padding 25 %, corners
+15 %). Colours are `#RRGGBB` or `#RRGGBBAA`.
+
+`preset` takes a built-in id or a saved name, in any case. It is applied first, then
+the other values given: the text keeps its own size (or the `font_size_in_pixels`
+given) and alignment, and the preset's lengths are scaled from the size it was made
+for. The user's saved looks are in `title-style-presets.json` next to
+`claude-access.json`; `kadr-mcp` finds it next to its `--kadr-settings` file, and the
+app gives its own to the calls it runs. Without one (tests, a bare `kadr-mcp`), only
+Kadr's looks are offered.
 
 ### Transitions
 
@@ -230,7 +259,7 @@ Decision record 0056; the model, the `.srt` reader and the drawing are in
 | `import_subtitles` | Reads an `.srt` file (`file_path`, inside the allowed folders) and adds its cues on a new subtitle track on top, in the canvas's default style (a black outline, centred, a quarter of the height above the bottom on vertical canvases) or with `style` changes. `start_time_in_seconds` moves every cue later; `track_name`. A broken file is reported with its line number and nothing changes. Answers the track, the cue count, the warnings (cues shortened, codes removed…) and the first cues. One undo step. |
 | `list_subtitles` | Cues with `clip_id`, start, end (seconds) and text, and their track's style; `track_id`, a time window (`start_time_in_seconds` / `end_time_in_seconds`), `text_contains`, `maximum_cues` (default 200). |
 | `edit_subtitles` | A list of `changes`, applied in order as **one** undo step, all or nothing: `edit` (text, start, end), `add` (on `track_id`, the only subtitle track, or a new one), `remove`, `split` (at `time_in_seconds`, the words shared or given as `first_text` / `second_text`), `merge` (with `next_clip_id`). Edges within half a frame of a neighbour snap onto it. Answers the new cues' ids. |
-| `set_subtitle_style` | `style` changes for a subtitle track: `font_family`, `font_size_in_pixels`, `bold`, `text_color`, `backdrop` (`outline`, `box`, `none`), `backdrop_color`, `outline_width_in_pixels`, `position` (`bottom`, `top`), `margin_in_pixels`, `maximum_line_width_percent`. |
+| `set_subtitle_style` | `style` changes for a subtitle track: `font_family`, `font_size_in_pixels`, `bold`, `italic`, `case`, `letter_spacing_in_pixels`, `text_color`, `backdrop` (`outline`, `box`, `none`), `backdrop_color`, `outline_width_in_pixels`, `position` (`bottom`, `top`), `margin_in_pixels`, `maximum_line_width_percent`, and the `shadow` and `glow` objects of titles' `style` (`"enabled": false` removes them). |
 | `export_subtitles` | Writes a subtitle track to an `.srt` file (`file_path`, `.srt` added if missing, `overwrite`). |
 | `transcribe_speech` | Starts recognising the speech of the timeline **on this computer** (decision record 0057) and answers at once with a task id (`speech-1`). The cues are added when it finishes, as one undo step, on a new subtitle track, or in place of `track_id`'s cues over the range (that track must still be there then, and its cues edited meanwhile over the range are replaced too: the description says to leave them), to the same opening of the project only (`EditableProject::opening_identity`, recorded when it starts: a project renamed or saved under another name meanwhile keeps them, one closed, opened again or replaced by `create_project` fails with the reason); if the sound heard moved meanwhile (`SoundLayout`: a clip with sound, on a track that is not muted, moved, cut, trimmed, added, removed or given another speed, or a track holding such clips muted or unmuted, by Claude or by the user in the app, undo and redo included), nothing is added and the task fails, asking to transcribe again. The description lists these changes for Claude. `language` (`fr`, `en`…, detected otherwise), `model` (`fast` 60 MB, `balanced` 190 MB, `accurate` 574 MB), `start_time_in_seconds` / `end_time_in_seconds`, `maximum_characters_per_cue` (10–200). Refused while another transcription runs; when that one belongs to a project closed or opened again since, whose cues can never be added, the refusal says to cancel it rather than wait. When the model is not on the computer, it refuses and names its size and source: Claude must ask the user, then call again with `allow_model_download: true`. |
 | `get_transcription_status` | Every transcription's stage (downloading the model, loading it, mixing the sound, recognising), its progress, then the track and cue count, the language and how long it took, or why it failed. |

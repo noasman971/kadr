@@ -184,6 +184,7 @@ value typed) is one undo step.
 | **Speed** | 0.5×, 1×, 1.5×, 2×, or a custom value. Voices keep their pitch; the clip's length changes, later clips do not move (a longer clip that would overlap is refused with a message) | Videos and sounds |
 | **Colour** | Exposure, contrast, saturation, temperature; off until first touched. Then a **LUT**: *Choose a .cube file…* (DaVinci Resolve, Premiere…), its strength (0–100 %, field and slider), *Choose another LUT*, *Remove the LUT*. The LUT applies after the four settings. *Reset* removes both | Videos and pictures |
 | **Text** | Words, font, size, colour, alignment, duration | Titles |
+| **Style** | A ready-made or saved look, *Save this look…*; bold, italic, underline, case, letter and line spacing; outline, shadow, glow and box, each with its settings (see [Style a title](#style-a-title-phase-8l)) | Titles |
 | **Animation** | *Entry* and *Exit*, each: kind (none, fade, slide, pop, type on, word by word), direction for a slide (up, down, left, right), duration (0.04–60 s), *Remove*. The exit plays its kind backwards. Entry and exit longer than the title together are shortened in proportion when drawn, and the section says so | Titles |
 | **Stabilise** | *Stabilise* measures the camera's motion; then the smoothing, the enlargement, on / off, delete, *Analyse again* (see [Steadying a shaky clip](#steadying-a-shaky-clip-phase-8d)) | Videos |
 | **Blur** | Each tracked blur: style, strength, shape, margin, on / off, delete; *Add* starts the blur tool (see [Blurring a face](#blurring-a-face-phase-7)) | Videos |
@@ -258,6 +259,27 @@ The inspector's **Animation** section (phase 8j) sets how the title appears and
 disappears: choosing a kind starts a 0.8-second animation (a slide goes up), whose
 direction and duration can then be changed; *Remove* (or the kind *None*) takes it
 away. Titles take animations, never transitions (decision 0050).
+
+### Style a title (phase 8l)
+
+What the person wants: a title that reads on any video and looks like the ones of
+their channel, set in a few clicks and reused on the next video.
+
+The inspector's **Style** section, under *Text* (decision records 0090 and 0091):
+
+| Element | What it does |
+|---|---|
+| *Look* | A list of Kadr's looks (*Soft shadow*, *Bold outline*, *Caption box*, *Highlighter*, *Neon*, *Cinematic*, *Pop*) and, under *Saved*, the user's. Choosing one gives the title that look at once (one undo step), keeping its words, size, alignment, position and animations; the look's sizes follow the title's size |
+| *Save this look…* | A name field: *Save* keeps the title's whole look under that name, offered from then on for every title, in every project (and to Claude). A name already saved shows *Replace* and says so; a built-in look's name, an empty name or one over 60 characters is refused with the reason |
+| *Saved looks (n)* | The saved looks, each with a bin to delete it (titles already styled with it keep their look) |
+| **B** / *I* / U | Bold, italic, underline. The tooltip says whether the font's own bold or italic is used or Kadr makes it (thickened or slanted letters); a line under the buttons says so too, and when the font is not on this computer |
+| *Case* | *As typed*, *UPPERCASE*, *lowercase*, *Title Case*: only what is shown changes, the words stay as typed |
+| *Letter spacing*, *Line spacing* | Pixels between letters (negative tightens); lines as a multiple of the usual distance |
+| *Outline*, *Shadow*, *Glow*, *Box* | A box each to turn the effect on (with settings suited to the size) or off; when on: colour and opacity, then width (outline), offset right and down and softness (shadow), reach and strength (glow), padding and rounded corners (box) |
+
+Every change is one undo step and shows in the preview at once, as the export will
+show it. Subtitle tracks share italic, case, letter spacing, shadow and glow (the
+*Style of the track* of a cue).
 
 ### 8. Export
 
@@ -449,7 +471,8 @@ The model and the drawing are in [subtitles.md](subtitles.md).
    *Text* tab and the timeline's toolbar) adds a two-second cue and focuses its words.
 4. **Style** (inspector, *Style of the track*, shared by every cue of the track):
    font, size, bold, colour, outline / box / nothing and its colour, outline width,
-   bottom or top, margin, widest line.
+   bottom or top, margin, widest line. Claude can also set italic, case, letter
+   spacing, a shadow and a glow, drawn as on titles (phase 8l).
 5. **Export.** The video export burns them in. *Export as .srt…* writes the corrected
    file.
 

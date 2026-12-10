@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use kadr_core::animation::AnimatedValue;
-use kadr_core::clip::{Clip, ClipContent, TextAlignment};
+use kadr_core::clip::{Clip, ClipContent, TextAlignment, TextContent};
 use kadr_core::cuts::{Cut, TransitionSelection, find_cuts};
 use kadr_core::effect::{EffectKind, RegionSampleOrigin, TrackingConfidence, UnsureRange};
 use kadr_core::ids::{ClipId, EffectId, MediaAssetId, TrackId};
@@ -32,8 +32,8 @@ use serde::Serialize;
 
 use crate::blur_overlay::ConfidenceView;
 use crate::editing::{
-    BackdropChoice, BlurSettings, KeyframeCurve, PlacementChoice, TextAnimationsView,
-    TransitionView,
+    BackdropChoice, BackgroundView, BlurSettings, GlowView, KeyframeCurve, LetterCaseChoice,
+    OutlineView, PlacementChoice, ShadowView, TextAnimationsView, TransitionView,
 };
 
 /// Everything the interface shows about the open project.
@@ -157,6 +157,12 @@ pub struct SubtitleStyleView {
     pub font_size: f32,
     /// Every word bold.
     pub is_bold: bool,
+    /// Every word in italics.
+    pub is_italic: bool,
+    /// How the letters are shown.
+    pub letter_case: LetterCaseChoice,
+    /// Extra space between letters, in canvas pixels.
+    pub letter_spacing: f32,
     /// `#RRGGBBAA`.
     pub text_color: String,
     /// Outline, box or nothing.
@@ -171,6 +177,10 @@ pub struct SubtitleStyleView {
     pub margin: f32,
     /// The widest line, as a fraction of the canvas width.
     pub maximum_line_width: f32,
+    /// The shadow under the letters, if any.
+    pub shadow: Option<ShadowView>,
+    /// The light around the letters, if any.
+    pub glow: Option<GlowView>,
 }
 
 impl SubtitleStyleView {
@@ -191,6 +201,9 @@ impl SubtitleStyleView {
             font_family: style.font_family.clone(),
             font_size: style.font_size_in_pixels,
             is_bold: style.is_bold,
+            is_italic: style.is_italic,
+            letter_case: style.letter_case.into(),
+            letter_spacing: style.letter_spacing_in_pixels,
             text_color: style.text_color.to_hex(),
             backdrop,
             backdrop_color,
@@ -201,6 +214,8 @@ impl SubtitleStyleView {
             },
             margin: style.margin_in_pixels,
             maximum_line_width: style.maximum_line_width_fraction,
+            shadow: style.shadow.map(ShadowView::from),
+            glow: style.glow.map(GlowView::from),
         }
     }
 }
@@ -285,6 +300,49 @@ pub struct TextView {
     pub color: String,
     /// `left`, `center` or `right`.
     pub alignment: TextAlignment,
+    /// Bold letters.
+    pub is_bold: bool,
+    /// Slanted letters.
+    pub is_italic: bool,
+    /// A line under the words.
+    pub is_underlined: bool,
+    /// How the letters are shown (the words stay as typed).
+    pub letter_case: LetterCaseChoice,
+    /// Extra space between letters, in canvas pixels.
+    pub letter_spacing: f32,
+    /// Distance between lines, as a multiple of the usual one.
+    pub line_spacing: f32,
+    /// The outline, if any.
+    pub outline: Option<OutlineView>,
+    /// The shadow, if any.
+    pub shadow: Option<ShadowView>,
+    /// The glow, if any.
+    pub glow: Option<GlowView>,
+    /// The background box, if any.
+    pub background: Option<BackgroundView>,
+}
+
+impl TextView {
+    fn of(text_content: &TextContent) -> Self {
+        let style = &text_content.style;
+        Self {
+            text: text_content.text.clone(),
+            font_family: style.font_family.clone(),
+            font_size: style.font_size_in_pixels,
+            color: style.color.to_hex(),
+            alignment: style.alignment,
+            is_bold: style.is_bold,
+            is_italic: style.is_italic,
+            is_underlined: style.is_underlined,
+            letter_case: style.letter_case.into(),
+            letter_spacing: style.letter_spacing_in_pixels,
+            line_spacing: style.line_spacing,
+            outline: style.outline.map(OutlineView::from),
+            shadow: style.shadow.map(ShadowView::from),
+            glow: style.glow.map(GlowView::from),
+            background: style.background.map(BackgroundView::from),
+        }
+    }
 }
 
 /// The first colour adjustment of a clip.
@@ -736,13 +794,7 @@ fn clip_view_of(project: &Project, track: &Track, clip: &Clip, cut_index: &CutIn
         }
         ClipContent::Text(text_content) => {
             let first_line = text_content.text.lines().next().unwrap_or_default();
-            let text = TextView {
-                text: text_content.text.clone(),
-                font_family: text_content.style.font_family.clone(),
-                font_size: text_content.style.font_size_in_pixels,
-                color: text_content.style.color.to_hex(),
-                alignment: text_content.style.alignment,
-            };
+            let text = TextView::of(text_content);
             (
                 ClipKindView::Text,
                 first_line.to_string(),

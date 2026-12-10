@@ -22,17 +22,20 @@ import type {
   ExportEvent,
   ExportSettings,
   ExportStarted,
+  FontFacesView,
   ImportResponse,
   ProjectFormatChoice,
   ProjectView,
   ProxyCacheCleared,
   ProxyOverview,
   RecentProject,
+  SavedTitleStyleResponse,
   SilencePlan,
   SilenceSearchSettings,
   SpeechModelsView,
   SourceRegion,
   StabilizationEvent,
+  TitleStylesView,
   TrackingEvent,
   TranscribedSubtitles,
   Transcript,
@@ -74,6 +77,18 @@ export const backend = {
   /** Writes a subtitle track's cues to an `.srt` file; answers how many. */
   exportSubtitleFile: (trackId: number, filePath: string) =>
     invoke<number>("export_subtitle_file", { trackId, filePath }),
+  /** The named title styles: Kadr's, then those the user saved. */
+  listTitleStyles: () => invoke<TitleStylesView>("list_title_styles"),
+  /** Gives a title a named style's look (one undo step), in the project of `openingIdentity` only. */
+  applyTitleStyle: (clipId: number, name: string, openingIdentity: number | null) =>
+    invoke<EditResponse>("apply_title_style", { clipId, name, openingIdentity }),
+  /** Saves a title's look (as the project has it) under `name`, replacing the saved style of that name. */
+  saveTitleStyle: (clipId: number, name: string, openingIdentity: number | null) =>
+    invoke<SavedTitleStyleResponse>("save_title_style", { clipId, name, openingIdentity }),
+  /** Deletes a saved title style. */
+  deleteTitleStyle: (name: string) => invoke<TitleStylesView>("delete_title_style", { name }),
+  /** Whether a font is installed, and whether its bold and italic are its own. */
+  fontFaces: (family: string) => invoke<FontFacesView>("font_faces", { family }),
 
   async renderPreviewFrame(timeTicks: number, maxWidth: number, maxHeight: number): Promise<YuvFrame> {
     const buffer = await invoke<ArrayBuffer>("render_preview_frame", {

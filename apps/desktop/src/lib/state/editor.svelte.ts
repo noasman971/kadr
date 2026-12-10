@@ -15,6 +15,7 @@ import type {
   ImportFailure,
   ProjectFormatChoice,
   ProjectView,
+  SavedTitleStyleResponse,
   TickRange,
   TitleStyle,
   TranscribedSubtitles,
@@ -214,6 +215,35 @@ class EditorState {
     openingIdentity: number | null = this.shownOpeningIdentity(),
   ): Promise<void> {
     await this.applyChange(() => backend.chooseClipLutFile(clipId, filePath, openingIdentity));
+  }
+
+  /** Gives a title a named style's look (one undo step), in the project of `openingIdentity` only. */
+  async applyTitleStyle(
+    clipId: number,
+    name: string,
+    openingIdentity: number | null = this.shownOpeningIdentity(),
+  ): Promise<void> {
+    await this.applyChange(() => backend.applyTitleStyle(clipId, name, openingIdentity));
+  }
+
+  /**
+   * Saves a title's look under `name` once the changes asked before it are
+   * applied, so the look saved is the one shown. `null` when refused
+   * (explained to the user).
+   */
+  saveTitleStyle(
+    clipId: number,
+    name: string,
+    openingIdentity: number | null = this.shownOpeningIdentity(),
+  ): Promise<SavedTitleStyleResponse | null> {
+    return this.inOrder(async () => {
+      try {
+        return await backend.saveTitleStyle(clipId, name, openingIdentity);
+      } catch (error) {
+        this.showError(error);
+        return null;
+      }
+    });
   }
 
   /**

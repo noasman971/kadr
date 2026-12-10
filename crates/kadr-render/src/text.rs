@@ -2,25 +2,40 @@
 //!
 //! Text is laid out and rasterised by `cosmic-text` (shaping with HarfBuzz rules,
 //! anti-aliased glyphs), into a transparent RGBA picture just large enough for
-//! the text. The picture is then drawn like any other layer, at its native size
-//! (one picture pixel per canvas pixel, before the clip's own scale).
+//! the text and its effects. The picture is then drawn like any other layer, at
+//! its native size (one picture pixel per canvas pixel, before the clip's own
+//! scale), its centre on the text's centre whatever effects surround it.
 //!
 //! Kadr bundles the **Inter** font (SIL Open Font License 1.1, see
 //! `assets/fonts/Inter-LICENSE.txt`), so the default style looks the same on
 //! every machine. System fonts are loaded too: they serve other families the
 //! user picks, and characters Inter lacks (emoji, many scripts).
 //!
+//! The style's letter case changes only what is drawn. **Bold** and
+//! **italic** use the font's own faces when it has them (Inter's weight axis
+//! gives it a real bold); otherwise `cosmic-text` slants the letters for
+//! italics, and the letters are thickened here for bold
+//! ([`TextRasterizer::font_face_support`] tells which). The outline, shadow,
+//! glow and background box are drawn under the letters (see `text_effects.rs`).
+//!
 //! Type-on and word-by-word animations draw only part of the text
 //! ([`TextReveal`]), on a picture the size of the whole text, so the visible
-//! letters never move while the others appear.
+//! letters never move while the others appear; the effects follow the letters
+//! shown.
+
+use std::collections::HashMap;
 
 use cosmic_text::{
     Align, Attrs, Buffer, Color as TextColor, Family, FontSystem, LayoutRun, Metrics, Shaping,
-    SwashCache,
+    Style, SwashCache, UnderlineStyle, Weight, fontdb,
 };
 use image::{Rgba, RgbaImage};
 use kadr_core::clip::{TextAlignment, TextStyle};
 
+use crate::text_effects::{
+    CoveragePlane, blurred, draw_picture_over, glow_coverage, outline_coverage, paint_over,
+    rounded_box_coverage,
+};
 use crate::transitions::TextReveal;
 
 /// The family name of the bundled font, the default for new text clips.
@@ -38,12 +53,37 @@ pub(crate) const LINE_HEIGHT_RATIO: f32 = 1.2;
 /// Empty space around the text, as a fraction of the font size, so glyphs that
 /// overhang their advance (italics, accents) are not cut.
 pub(crate) const MARGIN_RATIO: f32 = 0.15;
+/// How much a synthesised bold thickens each side of a letter, as a fraction
+/// of the font size (about what browsers do for fonts without a bold face).
+const SYNTHESIZED_BOLD_THICKENING_PER_FONT_SIZE: f32 = 1.0 / 36.0;
+/// The weight from which a face counts as bold.
+const BOLD_WEIGHT: u16 = 600;
+/// The OpenType tag of the weight axis of variable fonts.
+const WEIGHT_AXIS_TAG: [u8; 4] = *b"wght";
+/// An underline's thickness when the font gives none, as a fraction of its size.
+const FALLBACK_UNDERLINE_THICKNESS_PER_FONT_SIZE: f32 = 0.06;
+
+/// Which faces a font family has, so bold and italic can say whether they are
+/// the font's own or made by Kadr.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FontFaceSupport {
+    /// Whether the family is installed (or bundled). Otherwise another font
+    /// draws the text, with its own faces.
+    pub is_installed: bool,
+    /// Whether bold uses a bold face (or a variable font's weight axis);
+    /// otherwise the letters are thickened.
+    pub has_bold_face: bool,
+    /// Whether italic uses an italic face; otherwise the letters are slanted.
+    pub has_italic_face: bool,
+}
 
 /// Lays out and rasterises texts. Creating one loads the fonts (system fonts
 /// included), so keep it and reuse it.
 pub struct TextRasterizer {
     pub(crate) font_system: FontSystem,
     pub(crate) glyph_cache: SwashCache,
+    /// What [`TextRasterizer::font_face_support`] found, by lower-case family.
+    font_faces: HashMap<String, FontFaceSupport>,
 }
 
 impl Default for TextRasterizer {
@@ -62,6 +102,27 @@ impl std::fmt::Debug for TextRasterizer {
 #[cfg(target_os = "android")]
 const ANDROID_SYSTEM_FONT_FOLDER: &str = "/system/fonts";
 
+/// The text's size once laid out, and the space around it on its picture.
+struct TextBlock {
+    /// Width of the lines, from the first letter's start to the last's end.
+    content_width: f32,
+    /// Height of the lines.
+    content_height: f32,
+    /// Space left and right of the lines.
+    margin_x: f32,
+    /// Space above and below the lines.
+    margin_y: f32,
+}
+
+impl TextBlock {
+    fn picture_size(&self) -> (u32, u32) {
+        (
+            (self.content_width + 2.0 * self.margin_x).ceil().max(1.0) as u32,
+            (self.content_height + 2.0 * self.margin_y).ceil().max(1.0) as u32,
+        )
+    }
+}
+
 impl TextRasterizer {
     /// Loads the system fonts and the bundled Inter font.
     pub fn new() -> Self {
@@ -77,6 +138,7 @@ impl TextRasterizer {
         Self {
             font_system,
             glyph_cache: SwashCache::new(),
+            font_faces: HashMap::new(),
         }
     }
 
@@ -90,9 +152,63 @@ impl TextRasterizer {
         })
     }
 
+    /// Which faces `family` has: whether bold and italic are the font's own
+    /// or made by Kadr. A family that is not installed is drawn with another
+    /// font, whose faces are used: nothing is made then.
+    pub fn font_face_support(&mut self, family: &str) -> FontFaceSupport {
+        let key = family.trim().to_lowercase();
+        if let Some(support) = self.font_faces.get(&key) {
+            return *support;
+        }
+        let requested_family = font_file_family_for(family.trim());
+        let faces: Vec<(fontdb::ID, fontdb::Weight, fontdb::Style)> = self
+            .font_system
+            .db()
+            .faces()
+            .filter(|face| {
+                face.families
+                    .iter()
+                    .any(|(face_family, _)| face_family.eq_ignore_ascii_case(requested_family))
+            })
+            .map(|face| (face.id, face.weight, face.style))
+            .collect();
+        let support = if faces.is_empty() {
+            FontFaceSupport {
+                is_installed: false,
+                has_bold_face: true,
+                has_italic_face: true,
+            }
+        } else {
+            let has_static_bold = faces.iter().any(|(_, weight, _)| weight.0 >= BOLD_WEIGHT);
+            let has_bold_face = has_static_bold
+                || faces
+                    .iter()
+                    .any(|(id, weight, _)| self.has_weight_axis_reaching_bold(*id, *weight));
+            FontFaceSupport {
+                is_installed: true,
+                has_bold_face,
+                has_italic_face: faces
+                    .iter()
+                    .any(|(_, _, style)| *style != fontdb::Style::Normal),
+            }
+        };
+        self.font_faces.insert(key, support);
+        support
+    }
+
+    /// Whether the face is a variable font whose weight axis reaches bold.
+    fn has_weight_axis_reaching_bold(&mut self, id: fontdb::ID, weight: fontdb::Weight) -> bool {
+        self.font_system.get_font(id, weight).is_some_and(|font| {
+            font.as_swash()
+                .variations()
+                .find_by_tag(u32::from_be_bytes(WEIGHT_AXIS_TAG))
+                .is_some_and(|axis| axis.max_value() >= f32::from(BOLD_WEIGHT))
+        })
+    }
+
     /// Draws `text` in `style` on a transparent picture just large enough for it
-    /// (plus a small margin). Line breaks in `text` start new lines; lines are not
-    /// wrapped.
+    /// and its effects (plus a small margin). Line breaks in `text` start new
+    /// lines; lines are not wrapped.
     pub fn rasterize(&mut self, text: &str, style: &TextStyle) -> RgbaImage {
         self.rasterize_revealed(text, style, TextReveal::Everything)
     }
@@ -106,13 +222,39 @@ impl TextRasterizer {
         style: &TextStyle,
         reveal: TextReveal,
     ) -> RgbaImage {
+        let shown_text = style.letter_case.applied_to(text);
         let font_size = style.font_size_in_pixels.max(1.0);
+        let bold_thickening =
+            if style.is_bold && !self.font_face_support(&style.font_family).has_bold_face {
+                font_size * SYNTHESIZED_BOLD_THICKENING_PER_FONT_SIZE
+            } else {
+                0.0
+            };
+        // A thickened letter keeps the same space to its neighbours.
+        let letter_spacing = finite_or_zero(style.letter_spacing_in_pixels) + 2.0 * bold_thickening;
+        let line_spacing = if style.line_spacing.is_finite() && style.line_spacing > 0.0 {
+            style.line_spacing
+        } else {
+            1.0
+        };
         let mut buffer = Buffer::new(
             &mut self.font_system,
-            Metrics::new(font_size, font_size * LINE_HEIGHT_RATIO),
+            Metrics::new(font_size, font_size * LINE_HEIGHT_RATIO * line_spacing),
         );
-        let attributes =
+        let mut attributes =
             Attrs::new().family(Family::Name(font_file_family_for(&style.font_family)));
+        if style.is_bold {
+            attributes = attributes.weight(Weight::BOLD);
+        }
+        if style.is_italic {
+            attributes = attributes.style(Style::Italic);
+        }
+        if letter_spacing != 0.0 {
+            attributes = attributes.letter_spacing(letter_spacing / font_size);
+        }
+        if style.is_underlined {
+            attributes = attributes.underline(UnderlineStyle::Single);
+        }
         let alignment = match style.alignment {
             TextAlignment::Left => Align::Left,
             TextAlignment::Center => Align::Center,
@@ -122,20 +264,36 @@ impl TextRasterizer {
         // First lay out without a width to measure the widest line, then again
         // with that width so centred and right-aligned lines line up with it.
         buffer.set_size(None, None);
-        buffer.set_text(text, &attributes, Shaping::Advanced, Some(alignment));
+        buffer.set_text(&shown_text, &attributes, Shaping::Advanced, Some(alignment));
         buffer.shape_until_scroll(&mut self.font_system, false);
         let (text_width, text_height) = measure(&buffer);
         buffer.set_size(Some(text_width), None);
         buffer.shape_until_scroll(&mut self.font_system, false);
 
-        let margin = (font_size * MARGIN_RATIO).ceil();
-        let picture_width = (text_width + 2.0 * margin).ceil().max(1.0) as u32;
-        let picture_height = (text_height + 2.0 * margin).ceil().max(1.0) as u32;
-        let mut picture = RgbaImage::new(picture_width, picture_height);
+        // Every line ends with the spacing after its last letter, which is
+        // not part of the text.
+        let content_width = if text_width > 0.0 {
+            (text_width - letter_spacing).max(0.0)
+        } else {
+            0.0
+        };
+        let (reach_x, reach_y) = effect_reach(style, bold_thickening);
+        let block = TextBlock {
+            content_width,
+            content_height: text_height,
+            margin_x: (font_size * MARGIN_RATIO + reach_x).ceil(),
+            margin_y: (font_size * MARGIN_RATIO + reach_y).ceil(),
+        };
+        let (picture_width, picture_height) = block.picture_size();
+        let needs_shape = style.has_effects() || bold_thickening > 0.0;
+
+        let mut letters = RgbaImage::new(picture_width, picture_height);
+        let mut shape = needs_shape.then(|| CoveragePlane::empty(picture_width, picture_height));
         let color = style.color;
         let text_color = TextColor::rgba(color.red, color.green, color.blue, color.alpha);
-        let margin_in_pixels = margin as i32;
+        let origin = (block.margin_x as i32, block.margin_y as i32);
         let character_opacities = CharacterOpacities::of_laid_out_text(&buffer, reveal);
+        let mut underlines = Vec::new();
         for run in buffer.layout_runs() {
             for glyph in run.glyphs {
                 let opacity = character_opacities.of_glyph_starting_at(&run, glyph.start);
@@ -143,24 +301,289 @@ impl TextRasterizer {
                     continue;
                 }
                 let physical_glyph = glyph.physical((0.0, run.line_y), 1.0);
-                let glyph_color = faded(glyph.color_opt.unwrap_or(text_color), opacity);
-                self.glyph_cache.with_pixels(
-                    &mut self.font_system,
+                let glyph_color = glyph.color_opt.unwrap_or(text_color);
+                let (glyph_x, glyph_y) = (physical_glyph.x + origin.0, physical_glyph.y + origin.1);
+                self.draw_glyph(
                     physical_glyph.cache_key,
                     glyph_color,
-                    |x, y, drawn_color| {
-                        blend_glyph_pixel(
-                            &mut picture,
-                            physical_glyph.x + x + margin_in_pixels,
-                            physical_glyph.y + y + margin_in_pixels,
-                            drawn_color,
-                        );
+                    opacity,
+                    |x, y, drawn| {
+                        blend_glyph_pixel(&mut letters, glyph_x + x, glyph_y + y, drawn);
                     },
                 );
+                if let Some(shape) = &mut shape {
+                    let opaque = TextColor::rgba(255, 255, 255, 255);
+                    self.draw_glyph(physical_glyph.cache_key, opaque, opacity, |x, y, drawn| {
+                        shape.add_at(glyph_x + x, glyph_y + y, f32::from(drawn.a()) / 255.0);
+                    });
+                }
+            }
+            underlines.extend(underline_segments(
+                &run,
+                &character_opacities,
+                letter_spacing,
+                font_size,
+            ));
+        }
+        for segment in merged_segments(underlines) {
+            draw_underline(&mut letters, shape.as_mut(), &segment, origin, color);
+        }
+        let Some(mut shape) = shape else {
+            return letters;
+        };
+        if bold_thickening > 0.0 {
+            letters = thickened_letters(&letters, &mut shape, bold_thickening, color);
+        }
+        if !style.has_effects() {
+            return letters;
+        }
+        draw_effects_under_letters(style, &block, &shape, &letters)
+    }
+
+    /// Draws one glyph in `color`, its alpha and `opacity` included
+    /// (`cosmic-text` passes only the glyph's coverage), calling `plot` with
+    /// each pixel relative to the glyph's position.
+    pub(crate) fn draw_glyph(
+        &mut self,
+        cache_key: cosmic_text::CacheKey,
+        color: TextColor,
+        opacity: f32,
+        mut plot: impl FnMut(i32, i32, TextColor),
+    ) {
+        let alpha_factor = f32::from(color.a()) / 255.0 * opacity.clamp(0.0, 1.0);
+        self.glyph_cache
+            .with_pixels(&mut self.font_system, cache_key, color, |x, y, drawn| {
+                let alpha = (f32::from(drawn.a()) * alpha_factor).round() as u8;
+                plot(
+                    x,
+                    y,
+                    TextColor::rgba(drawn.r(), drawn.g(), drawn.b(), alpha),
+                );
+            });
+    }
+}
+
+/// `value`, or 0 when it is not a number.
+fn finite_or_zero(value: f32) -> f32 {
+    if value.is_finite() { value } else { 0.0 }
+}
+
+/// How far the effects reach beyond the letters, horizontally and vertically.
+fn effect_reach(style: &TextStyle, bold_thickening: f32) -> (f32, f32) {
+    let outline_width = style.outline.map_or(0.0, |outline| {
+        finite_or_zero(outline.width_in_pixels).max(0.0)
+    });
+    let body = bold_thickening + outline_width;
+    let (mut reach_x, mut reach_y) = (body, body);
+    if let Some(glow) = style.glow {
+        let glow_reach = body + finite_or_zero(glow.radius_in_pixels).max(0.0);
+        reach_x = reach_x.max(glow_reach);
+        reach_y = reach_y.max(glow_reach);
+    }
+    if let Some(shadow) = style.shadow {
+        let softness = finite_or_zero(shadow.softness_in_pixels).max(0.0);
+        reach_x = reach_x.max(body + finite_or_zero(shadow.offset_x_in_pixels).abs() + softness);
+        reach_y = reach_y.max(body + finite_or_zero(shadow.offset_y_in_pixels).abs() + softness);
+    }
+    if let Some(background) = style.background {
+        // One more pixel for the box's anti-aliased edge.
+        let padding = finite_or_zero(background.padding_in_pixels).max(0.0) + 1.0;
+        reach_x = reach_x.max(padding);
+        reach_y = reach_y.max(padding);
+    }
+    (reach_x, reach_y)
+}
+
+/// Part of an underline: from `left` to `right` on the layout, `top` to
+/// `bottom`, at `opacity`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct UnderlineSegment {
+    left: f32,
+    right: f32,
+    top: f32,
+    bottom: f32,
+    opacity: f32,
+}
+
+/// The underline under each glyph of `run` that `cosmic-text` marked as
+/// underlined, at the font's own position and thickness.
+fn underline_segments(
+    run: &LayoutRun<'_>,
+    character_opacities: &CharacterOpacities,
+    letter_spacing: f32,
+    font_size: f32,
+) -> Vec<UnderlineSegment> {
+    let mut segments = Vec::new();
+    for decoration in run.decorations {
+        if decoration.data.text_decoration.underline == UnderlineStyle::None {
+            continue;
+        }
+        let metrics = decoration.data.underline_metrics;
+        let thickness = if metrics.thickness > 0.0 {
+            metrics.thickness * decoration.font_size
+        } else {
+            font_size * FALLBACK_UNDERLINE_THICKNESS_PER_FONT_SIZE
+        }
+        .max(1.0);
+        let top = run.line_y - metrics.offset * decoration.font_size;
+        for index in decoration.glyph_range.clone() {
+            let Some(glyph) = run.glyphs.get(index) else {
+                continue;
+            };
+            let opacity = character_opacities.of_glyph_starting_at(run, glyph.start);
+            let is_last_of_line = index + 1 == run.glyphs.len();
+            let trailing_spacing = if is_last_of_line { letter_spacing } else { 0.0 };
+            segments.push(UnderlineSegment {
+                left: glyph.x,
+                right: glyph.x + glyph.w - trailing_spacing,
+                top,
+                bottom: top + thickness,
+                opacity,
+            });
+        }
+    }
+    segments
+}
+
+/// Joins segments that touch and have the same opacity, so their shared edge
+/// is not drawn twice.
+fn merged_segments(segments: Vec<UnderlineSegment>) -> Vec<UnderlineSegment> {
+    /// Segments closer than this (in pixels) touch.
+    const TOUCHING_DISTANCE: f32 = 0.01;
+    let mut merged: Vec<UnderlineSegment> = Vec::with_capacity(segments.len());
+    for segment in segments {
+        if segment.opacity <= 0.0 || segment.right <= segment.left {
+            continue;
+        }
+        match merged.last_mut() {
+            Some(last)
+                if last.top == segment.top
+                    && last.opacity == segment.opacity
+                    && (segment.left - last.right).abs() < TOUCHING_DISTANCE =>
+            {
+                last.right = segment.right;
+            }
+            _ => merged.push(segment),
+        }
+    }
+    merged
+}
+
+/// Draws an underline segment in `color`, anti-aliased on its four edges, on
+/// the letters and on their coverage.
+fn draw_underline(
+    letters: &mut RgbaImage,
+    mut shape: Option<&mut CoveragePlane>,
+    segment: &UnderlineSegment,
+    origin: (i32, i32),
+    color: kadr_core::color::Color,
+) {
+    let (left, right) = (
+        segment.left + origin.0 as f32,
+        segment.right + origin.0 as f32,
+    );
+    let (top, bottom) = (
+        segment.top + origin.1 as f32,
+        segment.bottom + origin.1 as f32,
+    );
+    let overlap = |start: f32, end: f32, pixel: f32| {
+        (end.min(pixel + 1.0) - start.max(pixel)).clamp(0.0, 1.0)
+    };
+    for row in top.floor() as i32..bottom.ceil() as i32 {
+        let vertical = overlap(top, bottom, row as f32);
+        for column in left.floor() as i32..right.ceil() as i32 {
+            let coverage = vertical * overlap(left, right, column as f32) * segment.opacity;
+            let alpha = (f32::from(color.alpha) * coverage).round() as u8;
+            blend_glyph_pixel(
+                letters,
+                column,
+                row,
+                TextColor::rgba(color.red, color.green, color.blue, alpha),
+            );
+            if let Some(shape) = shape.as_deref_mut() {
+                shape.add_at(column, row, coverage);
             }
         }
-        picture
     }
+}
+
+/// The letters thickened by `thickening` on each side, for a font without a
+/// bold face: the ring added is drawn in the text's colour under the letters
+/// (which keep their own colours), and `shape` becomes the thickened shape.
+fn thickened_letters(
+    letters: &RgbaImage,
+    shape: &mut CoveragePlane,
+    thickening: f32,
+    color: kadr_core::color::Color,
+) -> RgbaImage {
+    let thickened = outline_coverage(shape, thickening);
+    let ring = CoveragePlane {
+        values: thickened
+            .values
+            .iter()
+            .zip(&shape.values)
+            .map(|(thick, thin)| (thick - thin).max(0.0))
+            .collect(),
+        ..*shape
+    };
+    let mut drawn = RgbaImage::new(letters.width(), letters.height());
+    paint_over(&mut drawn, &ring, color);
+    draw_picture_over(&mut drawn, letters);
+    *shape = thickened;
+    drawn
+}
+
+/// The picture of the letters over their effects, from the bottom: box,
+/// shadow, glow, outline.
+fn draw_effects_under_letters(
+    style: &TextStyle,
+    block: &TextBlock,
+    shape: &CoveragePlane,
+    letters: &RgbaImage,
+) -> RgbaImage {
+    let (width, height) = letters.dimensions();
+    let body = match style.outline {
+        Some(outline) => outline_coverage(shape, finite_or_zero(outline.width_in_pixels)),
+        None => shape.clone(),
+    };
+    let mut picture = RgbaImage::new(width, height);
+    if let Some(background) = style.background {
+        let padding = finite_or_zero(background.padding_in_pixels).max(0.0);
+        let bounds = (
+            block.margin_x - padding,
+            block.margin_y - padding,
+            block.margin_x + block.content_width + padding,
+            block.margin_y + block.content_height + padding,
+        );
+        let coverage = rounded_box_coverage(
+            width,
+            height,
+            bounds,
+            finite_or_zero(background.corner_radius_in_pixels),
+        );
+        paint_over(&mut picture, &coverage, background.color);
+    }
+    if let Some(shadow) = style.shadow {
+        let moved = body.shifted_by(
+            finite_or_zero(shadow.offset_x_in_pixels),
+            finite_or_zero(shadow.offset_y_in_pixels),
+        );
+        let coverage = blurred(&moved, finite_or_zero(shadow.softness_in_pixels));
+        paint_over(&mut picture, &coverage, shadow.color);
+    }
+    if let Some(glow) = style.glow {
+        let light = blurred(&body, finite_or_zero(glow.radius_in_pixels));
+        paint_over(
+            &mut picture,
+            &glow_coverage(&light, glow.strength),
+            glow.color,
+        );
+    }
+    if let Some(outline) = style.outline {
+        paint_over(&mut picture, &body, outline.color);
+    }
+    draw_picture_over(&mut picture, letters);
+    picture
 }
 
 /// The opacity of every character of a laid-out text under a [`TextReveal`].
@@ -273,12 +696,6 @@ fn opacities_by_word(
         .collect()
 }
 
-/// `color` with its alpha multiplied by `opacity`.
-fn faded(color: TextColor, opacity: f32) -> TextColor {
-    let alpha = (f32::from(color.a()) * opacity.clamp(0.0, 1.0)).round() as u8;
-    TextColor::rgba(color.r(), color.g(), color.b(), alpha)
-}
-
 /// The family to ask the font database for: the bundled file's own name when
 /// the style asks for Inter.
 pub(crate) fn font_file_family_for(requested_family: &str) -> &str {
@@ -338,6 +755,7 @@ mod tests {
             font_size_in_pixels: 64.0,
             color: Color::WHITE,
             alignment,
+            ..TextStyle::default()
         }
     }
 
@@ -500,6 +918,245 @@ three four",
         let fallback =
             rasterizer.rasterize("Kadr", &style("No Such Font Family", TextAlignment::Left));
         assert_ne!(inter, fallback);
+    }
+
+    fn styled(change: impl FnOnce(&mut TextStyle)) -> TextStyle {
+        let mut text_style = style(BUNDLED_FONT_FAMILY, TextAlignment::Center);
+        change(&mut text_style);
+        text_style
+    }
+
+    /// The mean column and row of the pixels `wanted` picks.
+    fn centroid(picture: &RgbaImage, wanted: impl Fn(&Rgba<u8>) -> bool) -> (f32, f32) {
+        let (mut sum_x, mut sum_y, mut count) = (0.0, 0.0, 0.0);
+        for (column, row, pixel) in picture.enumerate_pixels() {
+            if wanted(pixel) {
+                sum_x += column as f32;
+                sum_y += row as f32;
+                count += 1.0;
+            }
+        }
+        (sum_x / count, sum_y / count)
+    }
+
+    fn is_white(pixel: &Rgba<u8>) -> bool {
+        pixel[3] == 255 && pixel[0] > 240 && pixel[1] > 240
+    }
+
+    fn is_dark(pixel: &Rgba<u8>) -> bool {
+        pixel[3] > 200 && pixel[0] < 40 && pixel[1] < 40 && pixel[2] < 40
+    }
+
+    #[test]
+    fn effects_surround_the_letters_and_keep_them_centred() {
+        use kadr_core::text_style::{TextBackground, TextGlow, TextOutline, TextShadow};
+        let mut rasterizer = TextRasterizer::new();
+        let plain = rasterizer.rasterize("Kadr", &styled(|_| {}));
+        let everything = styled(|text_style| {
+            text_style.outline = Some(TextOutline {
+                color: Color::BLACK,
+                width_in_pixels: 4.0,
+            });
+            text_style.shadow = Some(TextShadow {
+                color: Color::from_rgb(0, 0, 0),
+                offset_x_in_pixels: 12.0,
+                offset_y_in_pixels: 12.0,
+                softness_in_pixels: 0.0,
+            });
+            text_style.glow = Some(TextGlow {
+                color: Color::from_rgb(0, 200, 255),
+                radius_in_pixels: 20.0,
+                strength: 1.0,
+            });
+            text_style.background = Some(TextBackground {
+                color: Color::from_hex("#20202080").unwrap(),
+                padding_in_pixels: 10.0,
+                corner_radius_in_pixels: 12.0,
+            });
+        });
+        let picture = rasterizer.rasterize("Kadr", &everything);
+        assert!(picture.width() >= plain.width() + 2 * 20);
+        // The white letters stay in the middle of the picture: the effects add
+        // the same margin on both sides.
+        let (plain_x, plain_y) = centroid(&plain, is_white);
+        let (styled_x, styled_y) = centroid(&picture, is_white);
+        let picture_middle = (picture.width() as f32 / 2.0, picture.height() as f32 / 2.0);
+        let plain_middle = (plain.width() as f32 / 2.0, plain.height() as f32 / 2.0);
+        assert!((styled_x - picture_middle.0 - (plain_x - plain_middle.0)).abs() < 1.0);
+        assert!((styled_y - picture_middle.1 - (plain_y - plain_middle.1)).abs() < 1.0);
+        // The glow's colour is there, fading: many levels of it.
+        let glow_levels: std::collections::BTreeSet<u8> = picture
+            .pixels()
+            .filter(|pixel| u16::from(pixel[2]) > u16::from(pixel[0]) + 50)
+            .map(|pixel| pixel[3])
+            .collect();
+        assert!(glow_levels.len() > 30, "{} levels", glow_levels.len());
+        // The rounded box leaves the corners of the picture empty.
+        assert_eq!(picture.get_pixel(0, 0)[3], 0);
+    }
+
+    #[test]
+    fn a_hard_shadow_falls_where_its_offset_says() {
+        use kadr_core::text_style::TextShadow;
+        let mut rasterizer = TextRasterizer::new();
+        let picture = rasterizer.rasterize(
+            "Kadr",
+            &styled(|text_style| {
+                text_style.shadow = Some(TextShadow {
+                    color: Color::BLACK,
+                    offset_x_in_pixels: 10.0,
+                    offset_y_in_pixels: -6.0,
+                    softness_in_pixels: 0.0,
+                });
+            }),
+        );
+        let (letters_x, letters_y) = centroid(&picture, is_white);
+        let shadow = centroid(&picture, |pixel| pixel[3] > 128 && pixel[0] < 100);
+        // The visible shadow is the part the letters do not cover: its middle
+        // is pushed further than the offset, in the same direction.
+        assert!(shadow.0 > letters_x + 5.0, "{shadow:?} vs {letters_x}");
+        assert!(shadow.1 < letters_y - 2.0, "{shadow:?} vs {letters_y}");
+    }
+
+    #[test]
+    fn bold_italic_underline_and_case_change_the_letters() {
+        let mut rasterizer = TextRasterizer::new();
+        let ink = |picture: &RgbaImage| picture.pixels().filter(|pixel| pixel[3] > 128).count();
+        let plain = rasterizer.rasterize("Kadr", &styled(|_| {}));
+        let bold = rasterizer.rasterize("Kadr", &styled(|text_style| text_style.is_bold = true));
+        let italic =
+            rasterizer.rasterize("Kadr", &styled(|text_style| text_style.is_italic = true));
+        assert!(
+            ink(&bold) > ink(&plain) * 11 / 10,
+            "{} vs {}",
+            ink(&bold),
+            ink(&plain)
+        );
+        assert_ne!(italic, plain);
+        let support = rasterizer.font_face_support(BUNDLED_FONT_FAMILY);
+        assert!(support.is_installed && support.has_bold_face && !support.has_italic_face);
+        assert!(
+            !rasterizer
+                .font_face_support("No Such Font Family")
+                .is_installed
+        );
+
+        let shouted = rasterizer.rasterize(
+            "kadr",
+            &styled(|text_style| {
+                text_style.letter_case = kadr_core::text_style::LetterCase::Uppercase
+            }),
+        );
+        assert_eq!(shouted, rasterizer.rasterize("KADR", &styled(|_| {})));
+
+        let underlined = rasterizer.rasterize(
+            "Kadr is here",
+            &styled(|text_style| text_style.is_underlined = true),
+        );
+        // One row under the letters is inked across most of the text.
+        let longest_run = (0..underlined.height())
+            .map(|row| {
+                (0..underlined.width())
+                    .filter(|column| underlined.get_pixel(*column, row)[3] > 200)
+                    .count()
+            })
+            .max()
+            .unwrap();
+        assert!(
+            longest_run as u32 > underlined.width() * 6 / 10,
+            "{longest_run}"
+        );
+    }
+
+    #[test]
+    fn a_font_without_a_bold_face_is_thickened() {
+        let mut rasterizer = TextRasterizer::new();
+        let bold_style = styled(|text_style| text_style.is_bold = true);
+        let real_bold = rasterizer.rasterize("Kadr", &bold_style);
+        // Pretend Inter has no bold face: its letters are then thickened too.
+        rasterizer.font_faces.insert(
+            "inter".to_string(),
+            FontFaceSupport {
+                is_installed: true,
+                has_bold_face: false,
+                has_italic_face: false,
+            },
+        );
+        let thickened = rasterizer.rasterize("Kadr", &bold_style);
+        let ink = |picture: &RgbaImage| picture.pixels().filter(|pixel| pixel[3] > 128).count();
+        assert!(ink(&thickened) > ink(&real_bold));
+        assert!(
+            thickened.width() > real_bold.width(),
+            "letters keep their space"
+        );
+    }
+
+    #[test]
+    fn spacing_moves_letters_and_lines_apart() {
+        let mut rasterizer = TextRasterizer::new();
+        let plain = rasterizer.rasterize("Kadr\nKadr", &styled(|_| {}));
+        let spaced = rasterizer.rasterize(
+            "Kadr\nKadr",
+            &styled(|text_style| {
+                text_style.letter_spacing_in_pixels = 20.0;
+                text_style.line_spacing = 2.0;
+            }),
+        );
+        // Three gaps between four letters, and twice the line height.
+        assert_eq!(spaced.width(), plain.width() + 60);
+        let extra_height = spaced.height() - plain.height();
+        assert!(
+            extra_height.abs_diff((2.0 * 64.0 * LINE_HEIGHT_RATIO) as u32) <= 2,
+            "{extra_height}"
+        );
+        // Still centred: the room left and right of the ink differs only by
+        // the letters' own side bearings, as without spacing.
+        let lopsidedness = |picture: &RgbaImage| {
+            let (left, right, _, _) = visible_bounds(picture, 0..picture.height()).unwrap();
+            i64::from(left) - i64::from(picture.width() - 1 - right)
+        };
+        assert!(
+            (lopsidedness(&spaced) - lopsidedness(&plain)).abs() <= 1,
+            "{} vs {}",
+            lopsidedness(&spaced),
+            lopsidedness(&plain)
+        );
+    }
+
+    #[test]
+    fn a_partly_transparent_colour_stays_partly_transparent() {
+        let mut rasterizer = TextRasterizer::new();
+        let picture = rasterizer.rasterize(
+            "Kadr",
+            &styled(|text_style| text_style.color = Color::from_hex("#FFFFFF80").unwrap()),
+        );
+        let most_opaque = picture.pixels().map(|pixel| pixel[3]).max().unwrap();
+        assert!((127..=129).contains(&most_opaque), "{most_opaque}");
+    }
+
+    #[test]
+    fn a_typed_on_outlined_text_outlines_only_the_letters_shown() {
+        use kadr_core::text_style::TextOutline;
+        let mut rasterizer = TextRasterizer::new();
+        let outlined = styled(|text_style| {
+            text_style.alignment = TextAlignment::Left;
+            text_style.outline = Some(TextOutline {
+                color: Color::BLACK,
+                width_in_pixels: 5.0,
+            });
+        });
+        let half = rasterizer.rasterize_revealed(
+            "AAAA",
+            &outlined,
+            TextReveal::Characters {
+                shown_fraction: 0.5,
+            },
+        );
+        let right_half_has_ink = half
+            .enumerate_pixels()
+            .any(|(column, _, pixel)| column > half.width() * 7 / 10 && pixel[3] > 0);
+        assert!(!right_half_has_ink);
+        assert!(half.pixels().any(is_dark));
     }
 
     #[test]

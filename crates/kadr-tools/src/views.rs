@@ -6,14 +6,16 @@
 //! picture coordinates.
 
 use kadr_core::animation::{AnimatedValue, Interpolation};
-use kadr_core::clip::{AnimatableProperty, Clip, ClipContent, TextAlignment};
+use kadr_core::clip::{AnimatableProperty, Clip, ClipContent, TextAlignment, TextStyle};
 use kadr_core::effect::{BlurShape, BlurStyle, Effect, EffectKind};
 use kadr_core::media_asset::{MediaAsset, MediaAssetDescription, MediaKind, PictureSize};
 use kadr_core::project::{Project, ProjectSettings};
 use kadr_core::text_animation::{TextAnimation, TextAnimationStyle};
+use kadr_core::text_style::{LetterCase, TextBackground, TextGlow, TextOutline, TextShadow};
 use kadr_core::time::FrameRate;
 use kadr_core::timeline::{Track, TrackKind};
 use kadr_core::transition::{SlideDirection, Transition, TransitionStyle, ZoomDirection};
+use kadr_engine::fonts::font_face_support;
 use kadr_engine::tracked_blur_frame_counts;
 use serde::Serialize;
 
@@ -391,12 +393,9 @@ impl ClipView {
         let mut summary = ClipSummaryView::of(project, clip);
         summary.effects = Vec::new();
         let text_style = match &clip.content {
-            ClipContent::Text(text_content) => Some(TextStyleView {
-                font_family: text_content.style.font_family.clone(),
-                font_size_in_pixels: text_content.style.font_size_in_pixels,
-                color: text_content.style.color.to_hex(),
-                alignment: alignment_name(text_content.style.alignment),
-            }),
+            ClipContent::Text(text_content) => {
+                Some(TextStyleView::of(&text_content.style).with_font_faces())
+            }
             ClipContent::Media(_) | ClipContent::FrozenFrame(_) | ClipContent::Subtitle(_) => None,
         };
         Self {
@@ -417,12 +416,167 @@ impl ClipView {
     }
 }
 
+/// A title's style, for Claude: the same names as `add_text`'s parameters.
 #[derive(Debug, Serialize)]
 pub(crate) struct TextStyleView {
     pub(crate) font_family: String,
     pub(crate) font_size_in_pixels: f32,
     pub(crate) color: String,
     pub(crate) alignment: &'static str,
+    bold: bool,
+    italic: bool,
+    underline: bool,
+    case: &'static str,
+    letter_spacing_in_pixels: f32,
+    line_spacing: f32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    outline: Option<OutlineView>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    shadow: Option<ShadowView>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    glow: Option<GlowView>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    background: Option<BackgroundView>,
+    /// How bold is drawn, when it is on: the font's face or thickened letters.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bold_drawn_with: Option<&'static str>,
+    /// How italic is drawn, when it is on: the font's face or slanted letters.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    italic_drawn_with: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    font_note: Option<String>,
+}
+
+impl TextStyleView {
+    /// The style's settings.
+    pub(crate) fn of(style: &TextStyle) -> Self {
+        Self {
+            font_family: style.font_family.clone(),
+            font_size_in_pixels: style.font_size_in_pixels,
+            color: style.color.to_hex(),
+            alignment: alignment_name(style.alignment),
+            bold: style.is_bold,
+            italic: style.is_italic,
+            underline: style.is_underlined,
+            case: letter_case_name(style.letter_case),
+            letter_spacing_in_pixels: style.letter_spacing_in_pixels,
+            line_spacing: style.line_spacing,
+            outline: style.outline.map(OutlineView::of),
+            shadow: style.shadow.map(ShadowView::of),
+            glow: style.glow.map(GlowView::of),
+            background: style.background.map(BackgroundView::of),
+            bold_drawn_with: None,
+            italic_drawn_with: None,
+            font_note: None,
+        }
+    }
+
+    /// With how the computer's fonts draw bold and italic, and a note when
+    /// the font is not installed.
+    pub(crate) fn with_font_faces(mut self) -> Self {
+        let faces = font_face_support(&self.font_family);
+        if !faces.is_installed {
+            self.font_note = Some(format!(
+                "\"{}\" is not installed on this computer: the text is drawn with another font",
+                self.font_family
+            ));
+        }
+        if self.bold {
+            self.bold_drawn_with = Some(if faces.has_bold_face {
+                "the font's bold face"
+            } else {
+                "thickened letters: the font has no bold face"
+            });
+        }
+        if self.italic {
+            self.italic_drawn_with = Some(if faces.has_italic_face {
+                "the font's italic face"
+            } else {
+                "slanted letters: the font has no italic face"
+            });
+        }
+        self
+    }
+}
+
+/// The name of a letter case for Claude, as `add_text` takes it.
+pub(crate) fn letter_case_name(letter_case: LetterCase) -> &'static str {
+    match letter_case {
+        LetterCase::AsTyped => "as_typed",
+        LetterCase::Uppercase => "uppercase",
+        LetterCase::Lowercase => "lowercase",
+        LetterCase::TitleCase => "title_case",
+    }
+}
+
+#[derive(Debug, Serialize)]
+struct OutlineView {
+    color: String,
+    width_in_pixels: f32,
+}
+
+impl OutlineView {
+    fn of(outline: TextOutline) -> Self {
+        Self {
+            color: outline.color.to_hex(),
+            width_in_pixels: outline.width_in_pixels,
+        }
+    }
+}
+
+/// A shadow, for Claude (titles and subtitle tracks).
+#[derive(Debug, Serialize)]
+pub(crate) struct ShadowView {
+    color: String,
+    offset_x_in_pixels: f32,
+    offset_y_in_pixels: f32,
+    softness_in_pixels: f32,
+}
+
+impl ShadowView {
+    pub(crate) fn of(shadow: TextShadow) -> Self {
+        Self {
+            color: shadow.color.to_hex(),
+            offset_x_in_pixels: shadow.offset_x_in_pixels,
+            offset_y_in_pixels: shadow.offset_y_in_pixels,
+            softness_in_pixels: shadow.softness_in_pixels,
+        }
+    }
+}
+
+/// A glow, for Claude (titles and subtitle tracks).
+#[derive(Debug, Serialize)]
+pub(crate) struct GlowView {
+    color: String,
+    radius_in_pixels: f32,
+    strength: f32,
+}
+
+impl GlowView {
+    pub(crate) fn of(glow: TextGlow) -> Self {
+        Self {
+            color: glow.color.to_hex(),
+            radius_in_pixels: glow.radius_in_pixels,
+            strength: glow.strength,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+struct BackgroundView {
+    color: String,
+    padding_in_pixels: f32,
+    corner_radius_in_pixels: f32,
+}
+
+impl BackgroundView {
+    fn of(background: TextBackground) -> Self {
+        Self {
+            color: background.color.to_hex(),
+            padding_in_pixels: background.padding_in_pixels,
+            corner_radius_in_pixels: background.corner_radius_in_pixels,
+        }
+    }
 }
 
 /// The name of an alignment for Claude.

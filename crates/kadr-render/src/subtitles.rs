@@ -6,11 +6,13 @@
 //!   line is centred;
 //! - `<i>` and `<b>` words are drawn italic (Inter has no italic face: the
 //!   letters are slanted) and bold (Inter's weight axis; `<b>` in a bold style
-//!   is black);
+//!   is black); an italic style slants every word;
 //! - the style's backdrop is drawn behind the letters: a box behind each line,
 //!   or an outline around every letter, computed from the letters' exact
 //!   distance (an anti-aliased disc of the outline's width around each pixel of
-//!   ink).
+//!   ink);
+//! - the style's shadow and glow are those of titles (`text_effects.rs`), over
+//!   the box and under the outline.
 //!
 //! The picture is made here, on the CPU, then drawn as a layer at one picture
 //! pixel per canvas pixel and at a whole-pixel position, so the GPU and CPU
@@ -29,6 +31,9 @@ use crate::layers::{LayerPlacement, LayerSizing, PictureFlip, SourceCorrection};
 use crate::text::{
     LINE_HEIGHT_RATIO, MARGIN_RATIO, TextRasterizer, blend_glyph_pixel, font_file_family_for,
     measure,
+};
+use crate::text_effects::{
+    CoveragePlane, blurred, draw_picture_over, glow_coverage, outline_coverage, paint_over,
 };
 
 /// Space left of and right of each line inside its box, as a fraction of the
@@ -77,11 +82,30 @@ impl TextRasterizer {
         } else {
             Weight::NORMAL
         };
-        let base_attributes = Attrs::new()
+        let mut base_attributes = Attrs::new()
             .family(Family::Name(font_file_family_for(&style.font_family)))
             .weight(base_weight)
             .color(text_color);
-        let runs = parse_cue_markup(cue_text);
+        if style.is_italic {
+            base_attributes = base_attributes.style(Style::Italic);
+        }
+        let letter_spacing = if style.letter_spacing_in_pixels.is_finite() {
+            style.letter_spacing_in_pixels
+        } else {
+            0.0
+        };
+        if letter_spacing != 0.0 {
+            base_attributes = base_attributes.letter_spacing(letter_spacing / font_size);
+        }
+        let mut runs = parse_cue_markup(cue_text);
+        let mut previous_character = None;
+        for run in &mut runs {
+            let shown = style
+                .letter_case
+                .applied_after(&run.text, previous_character);
+            previous_character = run.text.chars().last().or(previous_character);
+            run.text = shown;
+        }
         let spans: Vec<(&str, Attrs<'_>)> = runs
             .iter()
             .map(|run| {
@@ -117,18 +141,16 @@ impl TextRasterizer {
         buffer.shape_until_scroll(&mut self.font_system, false);
         let (layout_width, layout_height) = measure(&buffer);
 
-        let backdrop_reach = match style.backdrop {
-            SubtitleBackdrop::None => 0.0,
-            SubtitleBackdrop::Outline {
-                width_in_pixels, ..
-            } => width_in_pixels.max(0.0),
-            SubtitleBackdrop::Box { .. } => font_size * BOX_HORIZONTAL_PADDING_RATIO,
-        };
-        let padding = (font_size * MARGIN_RATIO + backdrop_reach).ceil() as u32;
+        let padding =
+            (font_size * MARGIN_RATIO + subtitle_effect_reach(style, font_size)).ceil() as u32;
         let picture_width = layout_width.ceil().max(1.0) as u32 + 2 * padding;
         let picture_height = layout_height.ceil().max(1.0) as u32 + 2 * padding;
 
         let mut letters = RgbaImage::new(picture_width, picture_height);
+        let needs_shape = matches!(style.backdrop, SubtitleBackdrop::Outline { .. })
+            || style.shadow.is_some()
+            || style.glow.is_some();
+        let mut shape = needs_shape.then(|| CoveragePlane::empty(picture_width, picture_height));
         let mut lines = Vec::new();
         let offset = padding as i32;
         for run in buffer.layout_runs() {
@@ -147,24 +169,20 @@ impl TextRasterizer {
             for glyph in run.glyphs {
                 let physical_glyph = glyph.physical((0.0, run.line_y), 1.0);
                 let glyph_color = glyph.color_opt.unwrap_or(text_color);
-                self.glyph_cache.with_pixels(
-                    &mut self.font_system,
-                    physical_glyph.cache_key,
-                    glyph_color,
-                    |x, y, drawn_color| {
-                        blend_glyph_pixel(
-                            &mut letters,
-                            physical_glyph.x + x + offset,
-                            physical_glyph.y + y + offset,
-                            drawn_color,
-                        );
-                    },
-                );
+                let (glyph_x, glyph_y) = (physical_glyph.x + offset, physical_glyph.y + offset);
+                self.draw_glyph(physical_glyph.cache_key, glyph_color, 1.0, |x, y, drawn| {
+                    blend_glyph_pixel(&mut letters, glyph_x + x, glyph_y + y, drawn);
+                });
+                if let Some(shape) = &mut shape {
+                    let opaque = TextColor::rgba(255, 255, 255, 255);
+                    self.draw_glyph(physical_glyph.cache_key, opaque, 1.0, |x, y, drawn| {
+                        shape.add_at(glyph_x + x, glyph_y + y, f32::from(drawn.a()) / 255.0);
+                    });
+                }
             }
         }
 
         let mut picture = match style.backdrop {
-            SubtitleBackdrop::None => RgbaImage::new(picture_width, picture_height),
             SubtitleBackdrop::Box { color } => line_boxes(
                 &lines,
                 picture_width,
@@ -173,17 +191,74 @@ impl TextRasterizer {
                 font_size * BOX_HORIZONTAL_PADDING_RATIO,
                 color,
             ),
-            SubtitleBackdrop::Outline {
-                color,
-                width_in_pixels,
-            } => outline_around(&letters, width_in_pixels, color),
+            SubtitleBackdrop::None | SubtitleBackdrop::Outline { .. } => {
+                RgbaImage::new(picture_width, picture_height)
+            }
         };
-        for (destination, source) in picture.pixels_mut().zip(letters.pixels()) {
-            *destination = over(*source, *destination);
+        if let Some(shape) = shape {
+            draw_subtitle_effects(&mut picture, style, &shape);
         }
+        draw_picture_over(&mut picture, &letters);
         let placement =
             subtitle_placement(picture_width, picture_height, padding, style, canvas_size);
         SubtitlePicture { picture, placement }
+    }
+}
+
+/// How far the backdrop, shadow and glow reach beyond the letters.
+fn subtitle_effect_reach(style: &SubtitleStyle, font_size: f32) -> f32 {
+    let finite = |value: f32| {
+        if value.is_finite() {
+            value.max(0.0)
+        } else {
+            0.0
+        }
+    };
+    let (backdrop_reach, outline_width) = match style.backdrop {
+        SubtitleBackdrop::None => (0.0, 0.0),
+        SubtitleBackdrop::Outline {
+            width_in_pixels, ..
+        } => (finite(width_in_pixels), finite(width_in_pixels)),
+        SubtitleBackdrop::Box { .. } => (font_size * BOX_HORIZONTAL_PADDING_RATIO, 0.0),
+    };
+    let shadow_reach = style.shadow.map_or(0.0, |shadow| {
+        outline_width
+            + finite(shadow.offset_x_in_pixels.abs()).max(finite(shadow.offset_y_in_pixels.abs()))
+            + finite(shadow.softness_in_pixels)
+    });
+    let glow_reach = style
+        .glow
+        .map_or(0.0, |glow| outline_width + finite(glow.radius_in_pixels));
+    backdrop_reach.max(shadow_reach).max(glow_reach)
+}
+
+/// Draws the shadow, the glow and the outline of the letters whose coverage is
+/// `shape`, over the box (if any) and under the letters.
+fn draw_subtitle_effects(picture: &mut RgbaImage, style: &SubtitleStyle, shape: &CoveragePlane) {
+    let finite = |value: f32| if value.is_finite() { value } else { 0.0 };
+    let body = match style.backdrop {
+        SubtitleBackdrop::Outline {
+            width_in_pixels, ..
+        } => outline_coverage(shape, finite(width_in_pixels)),
+        SubtitleBackdrop::None | SubtitleBackdrop::Box { .. } => shape.clone(),
+    };
+    if let Some(shadow) = style.shadow {
+        let moved = body.shifted_by(
+            finite(shadow.offset_x_in_pixels),
+            finite(shadow.offset_y_in_pixels),
+        );
+        paint_over(
+            picture,
+            &blurred(&moved, finite(shadow.softness_in_pixels)),
+            shadow.color,
+        );
+    }
+    if let Some(glow) = style.glow {
+        let light = blurred(&body, finite(glow.radius_in_pixels));
+        paint_over(picture, &glow_coverage(&light, glow.strength), glow.color);
+    }
+    if let SubtitleBackdrop::Outline { color, .. } = style.backdrop {
+        paint_over(picture, &body, color);
     }
 }
 
@@ -252,133 +327,6 @@ fn line_boxes(
         }
     }
     picture
-}
-
-/// A line of `color` reaching `width_in_pixels` beyond the letters' ink, with
-/// anti-aliased edges, under every letter.
-fn outline_around(letters: &RgbaImage, width_in_pixels: f32, color: Color) -> RgbaImage {
-    let (width, height) = letters.dimensions();
-    let is_ink: Vec<bool> = letters.pixels().map(|pixel| pixel[3] >= 128).collect();
-    let squared_distances = squared_distances_to_ink(&is_ink, width as usize, height as usize);
-    let mut outline = RgbaImage::new(width, height);
-    for ((outline_pixel, letter_pixel), squared_distance) in outline
-        .pixels_mut()
-        .zip(letters.pixels())
-        .zip(squared_distances)
-    {
-        let reach = (width_in_pixels + 0.5 - squared_distance.sqrt() as f32).clamp(0.0, 1.0);
-        let coverage = reach.max(f32::from(letter_pixel[3]) / 255.0);
-        let alpha = (f32::from(color.alpha) * coverage).round() as u8;
-        *outline_pixel = Rgba([color.red, color.green, color.blue, alpha]);
-    }
-    outline
-}
-
-/// For every pixel, the squared distance to the nearest ink pixel (exact
-/// Euclidean distance transform of Felzenszwalb and Huttenlocher, one pass per
-/// column then one per row).
-fn squared_distances_to_ink(is_ink: &[bool], width: usize, height: usize) -> Vec<f64> {
-    /// Stands for "no ink on this line" (large but finite, so differences stay numbers).
-    const FAR: f64 = 1e20;
-    let mut distances: Vec<f64> = is_ink
-        .iter()
-        .map(|&ink| if ink { 0.0 } else { FAR })
-        .collect();
-    let longest_side = width.max(height);
-    let mut line = vec![0.0; longest_side];
-    let mut transformed = vec![0.0; longest_side];
-    let mut parabola_vertices = vec![0_usize; longest_side];
-    let mut boundaries = vec![0.0; longest_side + 1];
-    for column in 0..width {
-        for row in 0..height {
-            line[row] = distances[row * width + column];
-        }
-        distance_transform_of_line(
-            &line[..height],
-            &mut transformed[..height],
-            &mut parabola_vertices,
-            &mut boundaries,
-        );
-        for row in 0..height {
-            distances[row * width + column] = transformed[row];
-        }
-    }
-    for row in 0..height {
-        let row_values = &mut distances[row * width..(row + 1) * width];
-        line[..width].copy_from_slice(row_values);
-        distance_transform_of_line(
-            &line[..width],
-            &mut transformed[..width],
-            &mut parabola_vertices,
-            &mut boundaries,
-        );
-        row_values.copy_from_slice(&transformed[..width]);
-    }
-    distances
-}
-
-/// The 1D squared distance transform of `values` into `result`: the lower
-/// envelope of the parabolas `(q − p)² + values[p]`.
-fn distance_transform_of_line(
-    values: &[f64],
-    result: &mut [f64],
-    parabola_vertices: &mut [usize],
-    boundaries: &mut [f64],
-) {
-    let count = values.len();
-    if count == 0 {
-        return;
-    }
-    let intersection = |p: usize, q: usize| {
-        let (p_float, q_float) = (p as f64, q as f64);
-        ((values[q] + q_float * q_float) - (values[p] + p_float * p_float))
-            / (2.0 * q_float - 2.0 * p_float)
-    };
-    let mut envelope_size = 0;
-    parabola_vertices[0] = 0;
-    boundaries[0] = f64::NEG_INFINITY;
-    boundaries[1] = f64::INFINITY;
-    for q in 1..count {
-        let mut crossing = intersection(parabola_vertices[envelope_size], q);
-        while crossing <= boundaries[envelope_size] && envelope_size > 0 {
-            envelope_size -= 1;
-            crossing = intersection(parabola_vertices[envelope_size], q);
-        }
-        envelope_size += 1;
-        parabola_vertices[envelope_size] = q;
-        boundaries[envelope_size] = crossing;
-        boundaries[envelope_size + 1] = f64::INFINITY;
-    }
-    let mut segment = 0;
-    for (q, value) in result.iter_mut().enumerate() {
-        while boundaries[segment + 1] < q as f64 {
-            segment += 1;
-        }
-        let vertex = parabola_vertices[segment];
-        let offset = q as f64 - vertex as f64;
-        *value = offset * offset + values[vertex];
-    }
-}
-
-/// `source` drawn over `destination` (straight alpha).
-fn over(source: Rgba<u8>, destination: Rgba<u8>) -> Rgba<u8> {
-    let source_alpha = f32::from(source[3]) / 255.0;
-    if source_alpha <= 0.0 {
-        return destination;
-    }
-    let destination_alpha = f32::from(destination[3]) / 255.0;
-    let result_alpha = source_alpha + destination_alpha * (1.0 - source_alpha);
-    let mix = |source_channel: u8, destination_channel: u8| {
-        let mixed = f32::from(source_channel) * source_alpha
-            + f32::from(destination_channel) * destination_alpha * (1.0 - source_alpha);
-        (mixed / result_alpha).round().clamp(0.0, 255.0) as u8
-    };
-    Rgba([
-        mix(source[0], destination[0]),
-        mix(source[1], destination[1]),
-        mix(source[2], destination[2]),
-        (result_alpha * 255.0).round() as u8,
-    ])
 }
 
 #[cfg(test)]
@@ -472,6 +420,65 @@ mod tests {
     }
 
     #[test]
+    fn subtitles_share_the_shadow_glow_italics_and_case_of_titles() {
+        use kadr_core::text_style::{LetterCase, TextGlow, TextShadow};
+        let mut rasterizer = TextRasterizer::new();
+        let base = style_with(SubtitleBackdrop::None);
+        let plain = rasterizer.rasterize_subtitle("Hello <i>the</i>re", &base, VERTICAL);
+        let italic = rasterizer.rasterize_subtitle(
+            "Hello <i>the</i>re",
+            &SubtitleStyle {
+                is_italic: true,
+                ..base.clone()
+            },
+            VERTICAL,
+        );
+        assert_ne!(plain.picture, italic.picture);
+        let title_case = rasterizer.rasterize_subtitle(
+            "hello <i>the</i>re",
+            &SubtitleStyle {
+                letter_case: LetterCase::TitleCase,
+                ..base.clone()
+            },
+            VERTICAL,
+        );
+        let typed = rasterizer.rasterize_subtitle("Hello <i>The</i>re", &base, VERTICAL);
+        assert_eq!(title_case.picture, typed.picture);
+
+        let effects = SubtitleStyle {
+            shadow: Some(TextShadow {
+                color: Color::BLACK,
+                offset_x_in_pixels: 0.0,
+                offset_y_in_pixels: 8.0,
+                softness_in_pixels: 4.0,
+            }),
+            glow: Some(TextGlow {
+                color: Color::from_rgb(0, 0, 255),
+                radius_in_pixels: 12.0,
+                strength: 0.8,
+            }),
+            ..base.clone()
+        };
+        let styled = rasterizer.rasterize_subtitle("Hello", &effects, VERTICAL);
+        let plain_hello = rasterizer.rasterize_subtitle("Hello", &base, VERTICAL);
+        assert!(styled.picture.height() >= plain_hello.picture.height() + 2 * 12);
+        let blue = |pixel: &Rgba<u8>| pixel[3] > 30 && pixel[2] > 150 && pixel[0] < 100;
+        assert!(count_pixels(&styled.picture, blue) > 500);
+        // The lines still sit at the margin: the larger picture is placed so.
+        let lines_bottom = |drawn: &SubtitlePicture, padding: f32| {
+            drawn.placement.offset_y_in_pixels + 960.0 + drawn.picture.height() as f32 / 2.0
+                - padding
+        };
+        let styled_padding = (60.0 * MARGIN_RATIO + 12.0_f32).ceil();
+        let plain_padding = (60.0 * MARGIN_RATIO).ceil();
+        assert!(
+            (lines_bottom(&styled, styled_padding) - lines_bottom(&plain_hello, plain_padding))
+                .abs()
+                <= 0.5
+        );
+    }
+
+    #[test]
     fn cues_sit_at_the_margin_on_whole_pixels() {
         let mut rasterizer = TextRasterizer::new();
         let mut style = style_with(SubtitleBackdrop::None);
@@ -494,17 +501,5 @@ mod tests {
         let top = rasterizer.rasterize_subtitle("Hello", &style, VERTICAL);
         let top_y = top.placement.offset_y_in_pixels + 960.0 - top.picture.height() as f32 / 2.0;
         assert_eq!(top_y + padding, 100.0);
-    }
-
-    #[test]
-    fn distances_to_ink_are_exact() {
-        // A single ink pixel in the middle of a 7 × 5 picture.
-        let mut is_ink = vec![false; 35];
-        is_ink[2 * 7 + 3] = true;
-        let distances = squared_distances_to_ink(&is_ink, 7, 5);
-        assert_eq!(distances[2 * 7 + 3], 0.0);
-        assert_eq!(distances[0], 13.0, "3 across and 2 down");
-        assert_eq!(distances[4 * 7 + 6], 13.0);
-        assert_eq!(distances[2 * 7], 9.0);
     }
 }

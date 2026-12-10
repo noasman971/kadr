@@ -640,6 +640,69 @@ fn transitions_between_two_videos_match() {
     }
 }
 
+/// A title with every effect, partly transparent, scaled and turned: the
+/// picture is made on the CPU, and both renderers place it the same way.
+#[test]
+fn a_styled_title_matches() {
+    use kadr_core::text_style::{LetterCase, TextBackground, TextGlow, TextOutline, TextShadow};
+
+    let scene_canvas = canvas(320, 180);
+    let background = gradient_video_picture(320, 180, YuvColorSpace::BT709_LIMITED);
+    let style = TextStyle {
+        font_size_in_pixels: 36.0,
+        color: Color::from_hex("#FFE14DF0").unwrap(),
+        is_bold: true,
+        is_italic: true,
+        is_underlined: true,
+        letter_case: LetterCase::Uppercase,
+        letter_spacing_in_pixels: 2.0,
+        outline: Some(TextOutline {
+            color: Color::from_rgb(26, 26, 26),
+            width_in_pixels: 2.5,
+        }),
+        shadow: Some(TextShadow {
+            color: Color::from_hex("#00000099").unwrap(),
+            offset_x_in_pixels: 3.0,
+            offset_y_in_pixels: 4.0,
+            softness_in_pixels: 6.0,
+        }),
+        glow: Some(TextGlow {
+            color: Color::from_rgb(0, 217, 255),
+            radius_in_pixels: 10.0,
+            strength: 0.7,
+        }),
+        background: Some(TextBackground {
+            color: Color::from_hex("#1E1E1EB3").unwrap(),
+            padding_in_pixels: 8.0,
+            corner_radius_in_pixels: 6.0,
+        }),
+        ..TextStyle::default()
+    };
+    let text_picture = VideoFrame::Rgba(TextRasterizer::new().rasterize("Hello Kadr", &style));
+    let layers = [
+        VisualLayer {
+            picture: &background,
+            placement: LayerPlacement::FITTED,
+            color_adjustments: &[],
+            color_lut: None,
+        },
+        VisualLayer {
+            picture: &text_picture,
+            placement: LayerPlacement {
+                sizing: LayerSizing::NativePixels,
+                scale_factor: 1.2,
+                rotation_in_degrees: -6.0,
+                offset_x_in_pixels: 10.0,
+                offset_y_in_pixels: -8.0,
+                ..LayerPlacement::FITTED
+            },
+            color_adjustments: &[],
+            color_lut: None,
+        },
+    ];
+    assert_gpu_matches_cpu("styled title", &scene_canvas, &layers);
+}
+
 #[test]
 fn an_animated_text_matches() {
     let scene_canvas = canvas(320, 180);
@@ -821,6 +884,17 @@ fn subtitles_with_an_outline_or_a_box_match() {
     ] {
         let style = SubtitleStyle {
             backdrop,
+            is_italic: scene_name == "boxed subtitle",
+            letter_spacing_in_pixels: 1.5,
+            shadow: Some(kadr_core::text_style::TextShadow::default_for_font_size(
+                22.0,
+            )),
+            glow: (scene_name == "outlined subtitle").then(|| {
+                kadr_core::text_style::TextGlow::default_for_font_size(
+                    22.0,
+                    Color::from_rgb(255, 120, 0),
+                )
+            }),
             ..SubtitleStyle::for_canvas(canvas_size)
         };
         let drawn = rasterizer.rasterize_subtitle(

@@ -5,7 +5,9 @@
 //! [`ClipContent::Subtitle`](crate::clip::ClipContent)): a few words shown from a
 //! moment of the timeline for some time. Every cue of a track looks the same: the
 //! track carries one [`SubtitleStyle`] (font, size, colour, outline or box,
-//! position), so changing it restyles all its cues at once.
+//! shadow, glow, position), so changing it restyles all its cues at once. The
+//! shadow, glow, letter case and spacing are those of titles
+//! ([`crate::text_style`]).
 //!
 //! Cues follow the **timeline**, like the times of an `.srt` file: cutting, moving
 //! or trimming a video never moves them. Removing parts of a clip and closing the
@@ -21,6 +23,7 @@ use serde::{Deserialize, Serialize};
 use crate::clip::ClipContent;
 use crate::color::Color;
 use crate::media_asset::PictureSize;
+use crate::text_style::{LetterCase, TextGlow, TextShadow};
 use crate::time::{TimeSpan, Timestamp};
 use crate::timeline::Track;
 
@@ -130,10 +133,20 @@ pub struct SubtitleStyle {
     pub font_size_in_pixels: f32,
     /// Whether every word is bold (`<b>` makes single words bold).
     pub is_bold: bool,
+    /// Whether every word is italic (`<i>` makes single words italic).
+    pub is_italic: bool,
+    /// The case shown (the cues' words stay as written).
+    pub letter_case: LetterCase,
+    /// Space added between letters, in canvas pixels (negative: closer).
+    pub letter_spacing_in_pixels: f32,
     /// The letters' colour.
     pub text_color: Color,
     /// Outline, box, or nothing.
     pub backdrop: SubtitleBackdrop,
+    /// A shadow under the letters (and their outline or box).
+    pub shadow: Option<TextShadow>,
+    /// A soft light around the letters (and their outline).
+    pub glow: Option<TextGlow>,
     /// Bottom or top of the canvas.
     pub placement: SubtitlePlacement,
     /// Distance from that edge of the canvas to the nearest line (its box or
@@ -174,11 +187,16 @@ impl SubtitleStyle {
             font_family: "Inter".to_string(),
             font_size_in_pixels,
             is_bold: is_vertical,
+            is_italic: false,
+            letter_case: LetterCase::AsTyped,
+            letter_spacing_in_pixels: 0.0,
             text_color: Color::WHITE,
             backdrop: SubtitleBackdrop::Outline {
                 color: Color::BLACK,
                 width_in_pixels: default_outline_width_for(font_size_in_pixels),
             },
+            shadow: None,
+            glow: None,
             placement: SubtitlePlacement::Bottom,
             margin_in_pixels: default_margin_for(canvas_size),
             maximum_line_width_fraction: DEFAULT_MAXIMUM_LINE_WIDTH_FRACTION,
@@ -191,6 +209,9 @@ impl SubtitleStyle {
         let mut scaled = self.clone();
         scaled.font_size_in_pixels *= factor;
         scaled.margin_in_pixels *= factor;
+        scaled.letter_spacing_in_pixels *= factor;
+        scaled.shadow = self.shadow.map(|shadow| shadow.scaled_by(factor));
+        scaled.glow = self.glow.map(|glow| glow.scaled_by(factor));
         if let SubtitleBackdrop::Outline {
             width_in_pixels, ..
         } = &mut scaled.backdrop
@@ -203,8 +224,9 @@ impl SubtitleStyle {
     /// The style refitted to a canvas of another shape or size: the font size,
     /// outline width and margin become those of [`SubtitleStyle::for_canvas`]
     /// for the new canvas, in the same proportion to the old canvas's defaults
-    /// (a font made 20 % larger stays 20 % larger). Font, colours, backdrop kind,
-    /// placement and line width stay.
+    /// (a font made 20 % larger stays 20 % larger); the letter spacing, shadow
+    /// and glow follow the font size. Font, colours, backdrop kind, placement
+    /// and line width stay.
     pub fn refitted_from_canvas_to_canvas(
         &self,
         old_canvas_size: PictureSize,
@@ -236,6 +258,14 @@ impl SubtitleStyle {
             *width_in_pixels =
                 default_outline_width_for(refitted.font_size_in_pixels) * outline_ratio;
         }
+        let font_factor = if self.font_size_in_pixels > 0.0 {
+            refitted.font_size_in_pixels / self.font_size_in_pixels
+        } else {
+            1.0
+        };
+        refitted.letter_spacing_in_pixels = self.letter_spacing_in_pixels * font_factor;
+        refitted.shadow = self.shadow.map(|shadow| shadow.scaled_by(font_factor));
+        refitted.glow = self.glow.map(|glow| glow.scaled_by(font_factor));
         refitted
     }
 
