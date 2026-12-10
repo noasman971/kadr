@@ -18,7 +18,10 @@ use kadr_engine::quick_assembly::assemble_project_from_files;
 use kadr_media::test_patterns::{
     BeepPattern, TestVideoDescription, read_frame_index_barcode, write_test_video,
 };
-use kadr_media::{FfmpegBackend, MediaBackend, VideoFrame};
+use kadr_media::{MediaBackend, VideoFrame};
+
+mod support;
+use support::{TestMediaBackend, test_media_backend};
 
 const WIDTH: u32 = 320;
 const HEIGHT: u32 = 240;
@@ -35,7 +38,7 @@ fn barcode_video(directory: &Path) -> PathBuf {
     let path = directory.join("barcode.mp4");
     let duration = TimeSpan::from_whole_seconds(2);
     write_test_video(
-        &FfmpegBackend::new().unwrap(),
+        &test_media_backend(),
         &TestVideoDescription {
             output_path: path.clone(),
             width_in_pixels: WIDTH,
@@ -55,7 +58,7 @@ fn barcode_video(directory: &Path) -> PathBuf {
     path
 }
 
-fn project_with_canvas(backend: &FfmpegBackend, video: &Path, canvas: PictureSize) -> Project {
+fn project_with_canvas(backend: &TestMediaBackend, video: &Path, canvas: PictureSize) -> Project {
     assemble_project_from_files(
         backend,
         &[video.to_path_buf()],
@@ -75,7 +78,7 @@ fn frame_time(frame_index: u64) -> Timestamp {
 fn frame_number_shown(
     renderer: &mut PreviewRenderer,
     project: &Project,
-    backend: &FfmpegBackend,
+    backend: &TestMediaBackend,
     time: Timestamp,
 ) -> u32 {
     let picture = renderer
@@ -87,7 +90,7 @@ fn frame_number_shown(
 #[test]
 fn preview_shows_the_exact_frame_forwards_backwards_and_after_an_edit() {
     let directory = tempfile::tempdir().unwrap();
-    let backend = FfmpegBackend::new().unwrap();
+    let backend = test_media_backend();
     let video = barcode_video(directory.path());
     let project = project_with_canvas(&backend, &video, size(WIDTH, HEIGHT));
     let mut renderer = PreviewRenderer::new(RendererPreference::CpuOnly).unwrap();
@@ -113,7 +116,7 @@ fn preview_shows_the_exact_frame_forwards_backwards_and_after_an_edit() {
 #[test]
 fn preview_frames_fit_the_requested_size() {
     let directory = tempfile::tempdir().unwrap();
-    let backend = FfmpegBackend::new().unwrap();
+    let backend = test_media_backend();
     let video = barcode_video(directory.path());
     // A canvas twice the video size: the picture is drawn, not passed through.
     let project = project_with_canvas(&backend, &video, size(WIDTH * 2, HEIGHT * 2));
@@ -134,7 +137,7 @@ fn preview_frames_fit_the_requested_size() {
 #[test]
 fn thumbnails_fit_their_size_and_follow_the_requested_time() {
     let directory = tempfile::tempdir().unwrap();
-    let backend = FfmpegBackend::new().unwrap();
+    let backend = test_media_backend();
     let video = barcode_video(directory.path());
     let mut thumbnails = ThumbnailMaker::new();
 
@@ -163,7 +166,7 @@ fn thumbnails_fit_their_size_and_follow_the_requested_time() {
 #[test]
 fn waveform_peaks_follow_the_beeps() {
     let directory = tempfile::tempdir().unwrap();
-    let backend = FfmpegBackend::new().unwrap();
+    let backend = test_media_backend();
     let video = barcode_video(directory.path());
     let description = backend.probe(&video).unwrap();
 
@@ -186,7 +189,7 @@ fn waveform_peaks_follow_the_beeps() {
 #[test]
 fn files_without_sound_have_no_waveform() {
     let directory = tempfile::tempdir().unwrap();
-    let backend = FfmpegBackend::new().unwrap();
+    let backend = test_media_backend();
     let video = barcode_video(directory.path());
     let mut description = backend.probe(&video).unwrap();
     description.audio_format = None;

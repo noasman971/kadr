@@ -24,9 +24,12 @@ use kadr_core::timeline::TrackKind;
 use kadr_core::transition::{SlideDirection, Transition, TransitionStyle};
 use kadr_engine::{ExportCancellation, ExportRequest, RendererPreference, export_project};
 use kadr_media::{
-    EncodingSpeed, ExportSinkSettings, FfmpegBackend, MediaBackend, VideoEncoderPreference,
+    EncodingSpeed, ExportSinkSettings, MediaBackend, VideoEncoderPreference,
     VideoFrame,
 };
+
+mod support;
+use support::test_media_backend;
 
 const WIDTH: u32 = 320;
 const HEIGHT: u32 = 240;
@@ -58,7 +61,7 @@ fn wait_for_a_turn_on_the_gpu() {
 
 fn solid_colour_video(directory: &Path, name: &str, color: [u8; 3]) -> PathBuf {
     let path = directory.join(name);
-    let backend = FfmpegBackend::new().unwrap();
+    let backend = test_media_backend();
     let mut sink = backend
         .create_export_sink(&ExportSinkSettings {
             output_path: path.clone(),
@@ -109,7 +112,7 @@ impl EditedProject {
 
     /// Places the whole of a one-second `video` at `start_second`.
     fn add_video(&mut self, video: &Path, start_second: u64) -> ClipId {
-        let backend = FfmpegBackend::new().unwrap();
+        let backend = test_media_backend();
         let media_id = self
             .session
             .execute(ImportMedia::new(backend.probe(video).unwrap()))
@@ -152,7 +155,7 @@ impl EditedProject {
         columns: &[u32],
     ) -> Vec<Vec<[u8; 3]>> {
         let output = export(self.session.project(), directory, renderer_preference);
-        let backend = FfmpegBackend::new().unwrap();
+        let backend = test_media_backend();
         let mut source = backend.open_video_source(&output).unwrap();
         moments_in_milliseconds
             .iter()
@@ -178,7 +181,7 @@ fn export(project: &Project, directory: &Path, renderer_preference: RendererPref
     let output_path = directory.join(format!("export-{renderer_preference:?}.mp4"));
     export_project(
         project,
-        &FfmpegBackend::new().unwrap(),
+        &test_media_backend(),
         &ExportRequest {
             output_path: output_path.clone(),
             video_encoder_preference: VideoEncoderPreference::SoftwareOnly,
@@ -300,7 +303,7 @@ fn a_typed_on_title_shows_its_first_letters_first() {
         RendererPreference::GpuIfAvailable,
     );
 
-    let backend = FfmpegBackend::new().unwrap();
+    let backend = test_media_backend();
     let mut source = backend.open_video_source(&output).unwrap();
     let mut bright_columns_at = |milliseconds| {
         let frame = source

@@ -1,6 +1,6 @@
 //! Tracking a region through a real (encoded) video file: forwards and
 //! backwards from the selection, through an obstacle, with progress,
-//! cancellation and the debug video.
+//! cancellation and the debug video; then the export that blurs it.
 //!
 //! The videos are synthetic scenes from `kadr-vision`, encoded to H.264, so the
 //! true position of the object is known in every frame.
@@ -25,15 +25,19 @@ use kadr_core::transition::{Transition, TransitionStyle};
 use kadr_engine::quick_assembly::assemble_project_from_files;
 use kadr_engine::region_tracking::{DebugVideoRequest, export_tracking_debug_video};
 use kadr_engine::{
-    RegionTrackingError, RegionTrackingReport, RegionTrackingRequest, TrackingCancellation,
-    TrackingProgress, track_region,
+    ExportCancellation, ExportRequest, RegionTrackingError, RegionTrackingReport,
+    RegionTrackingRequest, RendererPreference, TrackingCancellation, TrackingProgress,
+    export_project, track_region,
 };
 use kadr_media::{
-    EncodingSpeed, ExportSinkSettings, FfmpegBackend, MediaBackend, VideoEncoderPreference,
+    EncodingSpeed, ExportSinkSettings, MediaBackend, VideoEncoderPreference,
     VideoFrame,
 };
 use kadr_vision::Region;
 use kadr_vision::synthetic_scenes::{SceneFrame, SceneObject};
+
+mod support;
+use support::{keep_export_for_inspection, test_media_backend};
 
 const WIDTH: u32 = 320;
 const HEIGHT: u32 = 240;
@@ -50,7 +54,7 @@ fn true_region(index: u64) -> Region {
 /// an obstacle.
 fn write_scene_video(directory: &Path, name: &str, hidden_frames: std::ops::Range<u64>) -> PathBuf {
     let path = directory.join(name);
-    let backend = FfmpegBackend::new().unwrap();
+    let backend = test_media_backend();
     let mut sink = backend
         .create_export_sink(&ExportSinkSettings {
             output_path: path.clone(),
@@ -97,7 +101,7 @@ fn project_with(video: &Path) -> Project {
         ..ProjectSettings::landscape_1080p()
     };
     assemble_project_from_files(
-        &FfmpegBackend::new().unwrap(),
+        &test_media_backend(),
         &[video.to_path_buf()],
         settings,
         TimeSpan::from_whole_seconds(5),
@@ -140,7 +144,7 @@ fn track_from(
     .unwrap();
     let mut progress = Vec::new();
     let report = track_region(
-        &FfmpegBackend::new().unwrap(),
+        &test_media_backend(),
         &request,
         &mut |step| progress.push(step),
         &TrackingCancellation::new(),
@@ -242,7 +246,7 @@ fn the_region_is_followed_where_a_transition_shows_the_clip_past_its_cut() {
     )
     .unwrap();
     let report = track_region(
-        &FfmpegBackend::new().unwrap(),
+        &test_media_backend(),
         &request,
         &mut |_| {},
         &TrackingCancellation::new(),
@@ -334,7 +338,7 @@ fn a_correction_retracks_from_the_redrawn_region_up_to_the_selection() {
         RegionSampleOrigin::ManualCorrection
     );
     let correction = track_region(
-        &FfmpegBackend::new().unwrap(),
+        &test_media_backend(),
         &request,
         &mut |_| {},
         &TrackingCancellation::new(),
@@ -433,7 +437,7 @@ fn cancelling_stops_the_analysis() {
     let cancellation = TrackingCancellation::new();
     cancellation.cancel();
     let result = track_region(
-        &FfmpegBackend::new().unwrap(),
+        &test_media_backend(),
         &request,
         &mut |_| {},
         &cancellation,
@@ -460,7 +464,7 @@ fn the_debug_video_shows_the_box_and_its_state() {
     let video = write_scene_video(directory.path(), "debugged.mp4", 0..0);
     let (request, report, _) = track_from(&video, 37);
     let debug_path = directory.path().join("debugged.debug.mp4");
-    let backend = FfmpegBackend::new().unwrap();
+    let backend = test_media_backend();
     export_tracking_debug_video(
         &backend,
         &request,
@@ -474,6 +478,7 @@ fn the_debug_video_shows_the_box_and_its_state() {
         &TrackingCancellation::new(),
     )
     .unwrap();
+    keep_export_for_inspection(&debug_path, "tracking_debug.mp4");
     let description = backend.probe(&debug_path).unwrap();
     let frames_in_file =
         description.duration.unwrap().as_seconds() * FRAME_RATE.as_frames_per_second();
@@ -508,4 +513,89 @@ fn the_debug_video_shows_the_box_and_its_state() {
         green > red + 40.0 && green > blue + 40.0,
         "confident label {red} {green} {blue}"
     );
+}
+
+/// How much neighbouring pixels differ, on average, in a rectangle of a grey
+/// picture: high on the scene's textures, low once blurred.
+fn detail_in(frame: &RgbaImage, left: u32, top: u32, width: u32, height: u32) -> f32 {
+    let mut sum = 0.0;
+    for y in top..top + height {
+        for x in left..left + width {
+            let value = f32::from(frame.get_pixel(x, y).0[0]);
+            let right = f32::from(frame.get_pixel(x + 1, y).0[0]);
+            let below = f32::from(frame.get_pixel(x, y + 1).0[0]);
+            sum += (value - right).abs() + (value - below).abs();
+        }
+    }
+    sum / (2 * width * height) as f32
+}
+
+#[test]
+fn the_tracked_region_is_blurred_in_the_export() {
+    let directory = tempfile::tempdir().unwrap();
+    let video = write_scene_video(directory.path(), "blurred.mp4", 0..0);
+    let (_, report, _) = track_from(&video, 37);
+    let mut session = EditSession::new(project_with(&video)).unwrap();
+    let clip_id = session.project().timeline().clip_ids()[0];
+    session
+        .execute(AddEffect::new(
+            clip_id,
+            EffectKind::TrackedBlur(report.tracked_blur_like(&TrackedBlur::with_default_style())),
+        ))
+        .unwrap();
+    let output_path = directory.path().join("export.mp4");
+    let backend = test_media_backend();
+    let export_report = export_project(
+        session.project(),
+        &backend,
+        &ExportRequest {
+            output_path: output_path.clone(),
+            video_encoder_preference: VideoEncoderPreference::SoftwareOnly,
+            encoding_speed: EncodingSpeed::Fast,
+            renderer_preference: RendererPreference::GpuIfAvailable,
+        },
+        &mut |_| {},
+        &ExportCancellation::new(),
+    )
+    .unwrap();
+    assert!(
+        export_report.warnings.is_empty(),
+        "{:?}",
+        export_report.warnings
+    );
+    keep_export_for_inspection(&output_path, "tracked_blur.mp4");
+
+    // On the object, the texture is gone; far from it, the background keeps its own.
+    let mut source = backend.open_video_source(&video).unwrap();
+    let mut exported = backend.open_video_source(&output_path).unwrap();
+    for frame_index in [5, 37, 70] {
+        let time = FRAME_RATE.timestamp_of_frame(frame_index);
+        let source_frame = source.frame_at(time).unwrap().to_rgba().into_owned();
+        let exported_frame = exported.frame_at(time).unwrap().to_rgba().into_owned();
+        let object = true_region(frame_index);
+        let middle_of_object = |frame: &RgbaImage| {
+            detail_in(
+                frame,
+                (object.center_x - 11.0) as u32,
+                (object.center_y - 13.0) as u32,
+                22,
+                26,
+            )
+        };
+        let far_corner = |frame: &RgbaImage| detail_in(frame, 4, 192, 56, 40);
+        let (object_before, object_after) = (
+            middle_of_object(&source_frame),
+            middle_of_object(&exported_frame),
+        );
+        assert!(
+            object_after < object_before * 0.3,
+            "frame {frame_index}: detail on the object {object_before} before, {object_after} after"
+        );
+        let (corner_before, corner_after) =
+            (far_corner(&source_frame), far_corner(&exported_frame));
+        assert!(
+            corner_after > corner_before * 0.7,
+            "frame {frame_index}: detail far from the object {corner_before} before, {corner_after} after"
+        );
+    }
 }

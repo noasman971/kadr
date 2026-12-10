@@ -2,7 +2,12 @@
 //! video written by FFmpeg for the test, the preview shows them instead of the
 //! original with the same frames and the blurs in the same places, and the
 //! export never reads them.
+//!
+//! Desktop only: proxies are made by the FFmpeg backend, and the MediaCodec
+//! backend makes none yet (`docs/android.md`, "What is left"). On Android this
+//! file compiles to an empty test program.
 
+#![cfg(not(target_os = "android"))]
 // Test helpers panic with the error on failure, which is how a test should fail.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
