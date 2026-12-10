@@ -24,7 +24,8 @@ use kadr_core::timeline::TrackKind;
 use kadr_core::transition::{SlideDirection, Transition, TransitionStyle};
 use kadr_engine::{ExportCancellation, ExportRequest, RendererPreference, export_project};
 use kadr_media::{
-    EncodingSpeed, ExportSinkSettings, MediaBackend, VideoEncoderPreference, VideoFrame,
+    EncodingSpeed, ExportSinkSettings, MediaBackend, VideoCodec, VideoEncoderPreference,
+    VideoFrame, VideoQuality,
 };
 
 mod support;
@@ -68,6 +69,8 @@ fn solid_colour_video(directory: &Path, name: &str, color: [u8; 3]) -> PathBuf {
             height_in_pixels: HEIGHT,
             frame_rate: FrameRate::FPS_25,
             audio_sample_rate_in_hertz: 48_000,
+            video_codec: VideoCodec::H264,
+            video_quality: VideoQuality::Recommended,
             video_encoder_preference: VideoEncoderPreference::SoftwareOnly,
             encoding_speed: EncodingSpeed::Fast,
         })
@@ -183,6 +186,8 @@ fn export(project: &Project, directory: &Path, renderer_preference: RendererPref
         &test_media_backend(),
         &ExportRequest {
             output_path: output_path.clone(),
+            video_codec: VideoCodec::H264,
+            video_quality: VideoQuality::Recommended,
             video_encoder_preference: VideoEncoderPreference::SoftwareOnly,
             encoding_speed: EncodingSpeed::Fast,
             renderer_preference,

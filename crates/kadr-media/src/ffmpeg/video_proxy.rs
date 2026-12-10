@@ -373,7 +373,9 @@ impl ProxyWriter {
         }
         let Some((codec, encoder)) = opened else {
             return Err(MediaError::NoUsableVideoEncoder {
+                codec_name: "H.264".to_string(),
                 tried_encoder_names,
+                hint: "check that FFmpeg was built with libx264".to_string(),
             });
         };
         let mut stream = output

@@ -450,6 +450,37 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   `measure_loudness` and `normalize_loudness`; `get_clip` shows `sound_fades`, and
   calls a video on an audio track `audio`.
 
+### Added (phase 8n: export formats)
+
+- **HEVC (H.265)** beside H.264 in MP4, about 40 % smaller for the same pictures:
+  NVENC, Quick Sync, AMF or VideoToolbox first, then libx265 when the FFmpeg build
+  has it; on Android, the phone's HEVC encoder, then `c2.android.hevc.encoder`.
+  Tagged `hvc1`, which Apple's players need. Where nothing writes HEVC, the export
+  says why before starting (decision record 0100).
+- **Quality**: *Smaller file*, *Recommended*, *Higher quality*, *Draft* and a custom
+  bit rate from 0.1 to 200 Mb/s, the same bit rates on every backend (CRFs for
+  libx264 and libx265); the estimated size follows the codec and the quality.
+- **Animated GIF** of the timeline or a part of it (60 s at most): 240, 320 or 480
+  pixels on the shorter side, 10, 15, 20 or 25 frames per second, one palette
+  learnt from the whole range, ordered dithering, and only the changed part of each
+  frame written. Written in Rust, so Android exports GIFs too (decision record
+  0101).
+- **The sound alone**: M4A (AAC), WAV (16-bit, written in Rust), and MP3 when the
+  FFmpeg build has libmp3lame (it is greyed out, with the reason, when not, and on
+  Android). **The picture at the playhead** as PNG or JPEG, at any export size
+  (decision record 0102).
+- The app's export dialog asks what to export first (*Video*, *GIF*, *Sound*,
+  *Picture*), and its settings, file extension, estimate and finished message
+  follow.
+- Claude: `export` takes `format` (or the file's extension), `video_codec`,
+  `quality` or `bit_rate_in_megabits_per_second`, the GIF's `gif_size`,
+  `frames_per_second` and range, and a picture's `time_in_seconds`; settings that
+  do not apply to the format are refused by name. New `get_export_formats` says
+  what this computer can write, and why not.
+- `kadr-engine`: `export_file` and `FileExport` (video, GIF, sound, picture),
+  checked first by `check_file_export`; `kadr-media`: `VideoCodec`,
+  `VideoQuality`, `SoundExportSink`, `ExportCapabilities`.
+
 ### Fixed
 
 - A title or subtitle in a half-transparent colour was drawn opaque: `cosmic-text`

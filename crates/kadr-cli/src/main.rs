@@ -48,6 +48,7 @@ use arguments::{
     CanvasFormat, Command, CommandLine, SpeechModelChoice, TitleAnimationChoice, TransitionChoice,
 };
 use kadr_engine::automatic_subtitles::SpeechModel;
+use kadr_engine::{VideoCodec, VideoQuality};
 
 fn main() -> ExitCode {
     let command_line = CommandLine::parse();
@@ -335,6 +336,8 @@ fn render(
 
     let request = ExportRequest {
         output_path: output_path.to_path_buf(),
+        video_codec: VideoCodec::H264,
+        video_quality: VideoQuality::Recommended,
         video_encoder_preference: if options.software_encoder {
             VideoEncoderPreference::SoftwareOnly
         } else {

@@ -20,6 +20,7 @@ import type {
   EditRequest,
   EditResponse,
   ExportEvent,
+  ExportFormats,
   ExportSettings,
   ExportStarted,
   FontFacesView,
@@ -126,6 +127,8 @@ export const backend = {
   /** Deletes every proxy; the preview reads the originals until they are made again. */
   clearProxyCache: () => invoke<ProxyCacheCleared>("clear_proxy_cache"),
 
+  /** The video codecs and sound formats this computer can export, and why not the others. */
+  getExportFormats: () => invoke<ExportFormats>("get_export_formats"),
   /** Starts an export; `onEvent` receives its progress, then how it ended. */
   startExport(settings: ExportSettings, onEvent: (event: ExportEvent) => void): Promise<ExportStarted> {
     const channel = new Channel<ExportEvent>();

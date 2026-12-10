@@ -33,7 +33,8 @@ use kadr_engine::{
     stabilization_summary,
 };
 use kadr_media::{
-    EncodingSpeed, ExportSinkSettings, MediaBackend, VideoEncoderPreference, VideoFrame,
+    EncodingSpeed, ExportSinkSettings, MediaBackend, VideoCodec, VideoEncoderPreference,
+    VideoFrame, VideoQuality,
 };
 use kadr_vision::camera_motion::CameraMotionEstimator;
 use kadr_vision::camera_path::CameraPose;
@@ -79,6 +80,8 @@ fn shaky_video() -> &'static Path {
                 height_in_pixels: HEIGHT,
                 frame_rate: FRAME_RATE,
                 audio_sample_rate_in_hertz: 48_000,
+                video_codec: VideoCodec::H264,
+                video_quality: VideoQuality::Recommended,
                 video_encoder_preference: VideoEncoderPreference::SoftwareOnly,
                 encoding_speed: EncodingSpeed::Balanced,
             })
@@ -681,6 +684,8 @@ fn exported_warnings(project: &Project) -> Vec<String> {
         &test_media_backend(),
         &ExportRequest {
             output_path: directory.path().join("steady.mp4"),
+            video_codec: VideoCodec::H264,
+            video_quality: VideoQuality::Recommended,
             video_encoder_preference: VideoEncoderPreference::SoftwareOnly,
             encoding_speed: EncodingSpeed::Fast,
             renderer_preference: RendererPreference::CpuOnly,

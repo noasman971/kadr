@@ -27,7 +27,8 @@ use kadr_engine::project_files::turn_sideways_media_upright;
 use kadr_engine::still_frames::clip_pictures_at;
 use kadr_engine::{ExportCancellation, ExportRequest, RendererPreference, export_project};
 use kadr_media::{
-    EncodingSpeed, ExportSinkSettings, MediaBackend, VideoEncoderPreference, VideoFrame,
+    EncodingSpeed, ExportSinkSettings, MediaBackend, VideoCodec, VideoEncoderPreference,
+    VideoFrame, VideoQuality,
 };
 
 mod support;
@@ -60,6 +61,8 @@ fn write_phone_video(directory: &Path) -> PathBuf {
             height_in_pixels: STORED.height_in_pixels,
             frame_rate: FrameRate::FPS_30,
             audio_sample_rate_in_hertz: 48_000,
+            video_codec: VideoCodec::H264,
+            video_quality: VideoQuality::Recommended,
             video_encoder_preference: VideoEncoderPreference::SoftwareOnly,
             encoding_speed: EncodingSpeed::Balanced,
         })
@@ -246,6 +249,8 @@ fn a_phone_video_is_exported_upright() {
         &backend,
         &ExportRequest {
             output_path: output_path.clone(),
+            video_codec: VideoCodec::H264,
+            video_quality: VideoQuality::Recommended,
             video_encoder_preference: VideoEncoderPreference::SoftwareOnly,
             encoding_speed: EncodingSpeed::Fast,
             renderer_preference: RendererPreference::CpuOnly,

@@ -51,8 +51,10 @@ const REQUIRED_TOOLS: &[&str] = &[
     "redo",
     "save_project",
     "set_project_settings",
+    "get_export_formats",
     "export",
     "get_export_status",
+    "cancel_export",
 ];
 
 #[tokio::test(flavor = "multi_thread")]
