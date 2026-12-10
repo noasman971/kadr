@@ -70,8 +70,9 @@ Tauri trial, which decides decision 0044 (see "Phase 9").
 2026-11-27 (about 8 GB free, build folders taking about 150 GB). On the desktop PC
 on 2026-12-10, C: fell to 14 GB free with three sessions building, one of them
 reaching 40 GB in an hour. **Build folders on the desktop PC now go on D:**
-(`D:/kadr-build/<session>`, the owner's choice, 220 GB free). Those of finished
-sessions can be deleted with the owner's OK, never one a running session uses.
+(`D:/kadr-build/<session>`, the owner's choice, 220 GB free). A session's build
+folder is deleted as soon as its pull request is merged, without asking the owner
+(their instruction of 2026-12-10).
 
 ## Resuming on another computer
 
