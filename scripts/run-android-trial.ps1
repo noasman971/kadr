@@ -67,7 +67,18 @@
     plays best is the one an app would use (docs/android.md, "Pass criteria").
 
 .PARAMETER Runs
-    How many times each video is measured, each from a cold start (default 3).
+    How many times each video is measured at each depth, each from a cold start
+    (default 3). Every other run goes through the videos and depths in the
+    opposite order, so a phone heating up over the runs does not always slow
+    down the same ones.
+
+.PARAMETER CoolDownSeconds
+    Pause before each measurement but the first, the app left on the screen
+    and idle, so a phone heated by the previous measurement cools down (default
+    30; 0 on the emulator, which does not heat up). The script also records the
+    device's thermal status, temperatures and processor frequency caps before
+    and after each measurement (<name>.device.json, and the summary's "Heat"
+    column).
 
 .PARAMETER Transport
     How frames travel from the engine to the web view: `protocol` (a plain
@@ -119,6 +130,8 @@ param(
     [string[]] $FramesAhead = @('2', '3', '4'),
     [ValidateRange(1, 20)]
     [int] $Runs = 3,
+    [ValidateRange(0, 3600)]
+    [int] $CoolDownSeconds = 30,
     [ValidateSet('invoke', 'protocol')]
     [string] $Transport = 'protocol',
     [string] $Label = '',
@@ -431,6 +444,79 @@ function Get-AppMemory([string] $adb) {
     }
 }
 
+# Android's temperature kinds (android.os.Temperature.TYPE_*) the summary shows.
+$cpuTemperatureType = 0
+$skinTemperatureType = 3
+
+# How hot the device is now: Android's thermal status (0 none, 1 light, 2
+# moderate, 3 severe, then critical, emergency, shutdown), the temperatures its
+# thermal HAL reports (degrees Celsius), and each processor cluster's highest
+# frequency against the one the governor now allows (kHz). A phone caps its
+# frequencies as it heats, before its status changes. Fields stay empty when
+# the device does not tell (the emulator tells little).
+function Get-ThermalState([string] $adb) {
+    $ErrorActionPreference = 'Continue'
+    $status = $null
+    $temperatures = @()
+    $inCurrentTemperatures = $false
+    foreach ($line in @(& $adb shell dumpsys thermalservice 2>$null)) {
+        if ($line -match '^\s*Thermal Status:\s*(?<status>[0-9]+)') { $status = [int]$Matches['status'] }
+        # Top-level lines start a section; the HAL's current temperatures are
+        # one, its thresholds and cached values others.
+        if ($line -match '^\S') {
+            $inCurrentTemperatures = $line -match '^Current temperatures from HAL'
+            continue
+        }
+        if ($inCurrentTemperatures -and $line -match 'mValue=(?<value>[-+0-9.eE]+), mType=(?<type>[0-9]+), mName=(?<name>[^,}]+)') {
+            $temperatures += [pscustomobject]@{
+                name    = $Matches['name']
+                type    = [int]$Matches['type']
+                celsius = [double]::Parse($Matches['value'], [Globalization.CultureInfo]::InvariantCulture)
+            }
+        }
+    }
+    # No double quotes in the device command: Windows PowerShell 5 does not
+    # escape them when it passes an argument to adb.
+    $policies = @(& $adb shell 'for p in /sys/devices/system/cpu/cpufreq/policy*; do echo $p $(cat $p/cpuinfo_max_freq) $(cat $p/scaling_max_freq) $(cat $p/scaling_cur_freq); done 2>/dev/null' |
+        ForEach-Object {
+            if ($_ -match '(?<policy>policy[0-9]+) (?<highest>[0-9]+) (?<allowed>[0-9]+) (?<current>[0-9]+)') {
+                [pscustomobject]@{
+                    policy            = $Matches['policy']
+                    highestKilohertz  = [long]$Matches['highest']
+                    allowedKilohertz  = [long]$Matches['allowed']
+                    currentKilohertz  = [long]$Matches['current']
+                }
+            }
+        })
+    return [pscustomobject]@{
+        status       = $status
+        temperatures = $temperatures
+        cpuPolicies  = $policies
+    }
+}
+
+# The hottest temperature of a kind, or $null.
+function Get-HottestCelsius($thermalState, [int] $type) {
+    $values = @($thermalState.temperatures | Where-Object { $_.type -eq $type } | ForEach-Object { $_.celsius })
+    if ($values.Count -eq 0) { return $null }
+    return ($values | Measure-Object -Maximum).Maximum
+}
+
+# "status before>after; CPU before>after C; skin ...; capped" for the summary.
+function Format-Heat($before, $after) {
+    $parts = @("status $(Format-Number $before.status 0)>$(Format-Number $after.status 0)")
+    foreach ($kind in @(@('CPU', $cpuTemperatureType), @('skin', $skinTemperatureType))) {
+        $hotBefore = Get-HottestCelsius $before $kind[1]
+        $hotAfter = Get-HottestCelsius $after $kind[1]
+        if ($null -ne $hotBefore -or $null -ne $hotAfter) {
+            $parts += "$($kind[0]) $(Format-Number $hotBefore 0)>$(Format-Number $hotAfter 0) C"
+        }
+    }
+    $capped = @($after.cpuPolicies | Where-Object { $_.allowedKilohertz -lt $_.highestKilohertz })
+    if ($capped.Count -gt 0) { $parts += "capped: $(($capped | ForEach-Object { $_.policy }) -join ',')" }
+    return $parts -join '; '
+}
+
 # Size in bytes of the APK installed on the device.
 function Get-InstalledApkBytes([string] $adb) {
     $apkPath = ((& $adb shell pm path $packageName | Out-String) -split "`n" | Where-Object { $_ -match '^package:.*base\.apk' } |
@@ -596,6 +682,7 @@ function Get-SummaryRows($report, $deviceFacts, [int] $run) {
             'Tauri p95 play/scrub'  = "$(Format-Number $values['playback: p95 cost Tauri adds (ms)']) / $(Format-Number $values['scrubbing: p95 cost Tauri adds (ms)'])"
             'Cold start ms'         = Format-Number $deviceFacts.coldStartToFirstFrameMilliseconds 0
             'PSS MiB'               = Format-Number $memory 0
+            'Heat'                  = Format-Heat $deviceFacts.thermalBefore $deviceFacts.thermalAfter
             'Smooth / all criteria' = "$(Format-Verdict $verdict.playbackAndScrubbingPassed) / $(Format-Verdict $verdict.passed)"
         }
     }
@@ -639,10 +726,19 @@ try {
     $measurements = @(foreach ($ahead in $framesAheadValues) {
             foreach ($name in $names) { [pscustomobject]@{ Video = $name; FramesAhead = $ahead } }
         })
+    $isFirstMeasurement = $true
     for ($run = 1; $run -le $Runs; $run++) {
-        foreach ($measurement in $measurements) {
+        # Every other run the other way round: a phone heating up over the runs
+        # does not always slow down the same videos and depths.
+        $order = if ($run % 2 -eq 0) { @($measurements)[($measurements.Count - 1)..0] } else { $measurements }
+        foreach ($measurement in $order) {
             $name = $measurement.Video
             $ahead = $measurement.FramesAhead
+            if (-not $isFirstMeasurement -and $CoolDownSeconds -gt 0) {
+                Write-Host "Letting the device cool down for $CoolDownSeconds s..."
+                Start-Sleep -Seconds $CoolDownSeconds
+            }
+            $isFirstMeasurement = $false
             $reportName = Get-ReportName $name "ahead$ahead-run$run"
             $request = [ordered]@{
                 video          = $name
@@ -659,9 +755,11 @@ try {
             Invoke-Adb $adb @('push', $requestFile, "$deviceFolder/measure-request.json") | Out-Null
             Write-Host ("Run $run of ${Runs}: measuring $name ($PlaybackFrames frames of playback with $ahead asked ahead and " +
                 "$ScrubJumps jumps at two sizes, frames through $Transport)...")
+            $thermalBefore = Get-ThermalState $adb
             $start = Start-App $adb
             $remoteReport = "$deviceFolder/measurements/$reportName.json"
             $ending = Wait-ForMeasurement $adb $reportName $TimeoutSeconds
+            $thermalAfter = Get-ThermalState $adb
             if ($ending -eq 'failed') {
                 $reason = (& $adb shell "cat '$deviceFolder/measurements/$reportName.failed'" | Out-String).Trim()
                 Write-Warning "Run $run, $name, $ahead ahead: the measurement failed: $reason"
@@ -689,8 +787,11 @@ try {
                 appPssKilobytes                   = $memory.AppPssKilobytes
                 rendererPssKilobytes              = $memory.RendererPssKilobytes
                 installedApkBytes                 = $apkBytes
+                coolDownSeconds                   = $CoolDownSeconds
+                thermalBefore                     = $thermalBefore
+                thermalAfter                      = $thermalAfter
             }
-            [System.IO.File]::WriteAllText((Join-Path $ReportFolder "$reportName.device.json"), ($deviceFacts | ConvertTo-Json),
+            [System.IO.File]::WriteAllText((Join-Path $ReportFolder "$reportName.device.json"), ($deviceFacts | ConvertTo-Json -Depth 6),
                 (New-Object System.Text.UTF8Encoding $false))
             Show-Report $report ([pscustomobject]$deviceFacts)
             Write-Host "Report: $localReport"
