@@ -10,6 +10,13 @@
 //! buffers) and only rearranged into a [`YuvPicture`](crate::YuvPicture), and
 //! turned upright (decision record 0070), when it is actually shown: after a
 //! jump, the frames decoded on the way are never converted.
+//!
+//! A decoder is never emptied (`flush`) before it has given its first output:
+//! Android's `MediaCodec` then forgets the set-up it was started with (H.264's
+//! SPS and PPS), and gives pictures in a layout it never describes. A jump
+//! before that point (the first frame asked for is not the first one) only
+//! moves the extractor, or starts the decoder again if samples were handed to
+//! it (decision record 0042, "Lessons").
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -18,6 +25,7 @@ use kadr_core::media_asset::PictureSize;
 use kadr_core::picture_orientation::PictureOrientation;
 use kadr_core::time::Timestamp;
 use ndk::media::media_codec::MediaCodec;
+use ndk::media::media_format::MediaFormat;
 
 use super::codec_support::{
     BUFFER_FLAG_END_OF_STREAM, CODEC_POLL_TIMEOUT, CodecOutput, FeedOutcome, KEY_COLOR_FORMAT,
@@ -57,7 +65,15 @@ struct DecodedFrame {
 pub(crate) struct MediaCodecVideoFrameSource {
     file_path: PathBuf,
     extractor: MediaExtractor,
+    /// The video track the extractor reads.
+    track_index: usize,
     decoder: MediaCodec,
+    /// Whether the decoder has given anything (a picture, its format, or the
+    /// end) since it started: only then may it be emptied with `flush`.
+    has_given_output: bool,
+    /// Whether samples were handed to the decoder since it started or was last
+    /// emptied.
+    has_been_fed: bool,
     /// Presentation time of the first frame, subtracted from every frame's time
     /// so that source time 0 is the first frame (like FFmpeg's stream start).
     stream_start_in_microseconds: i64,
@@ -96,15 +112,15 @@ impl MediaCodecVideoFrameSource {
             stored_size,
             described_size,
         );
-        // Every Android decoder can give "flexible" YUV 4:2:0, described exactly by
-        // its `image-data` entry; without asking, some give vendor layouts.
-        track_format.set_i32(KEY_COLOR_FORMAT, COLOR_FORMAT_YUV420_FLEXIBLE);
-        let decoder = start_decoder(&mut track_format)
+        let decoder = start_picture_decoder(&mut track_format)
             .map_err(|reason| decoding_failure(file_path, reason))?;
         Ok(Self {
             file_path: file_path.to_path_buf(),
             extractor,
+            track_index,
             decoder,
+            has_given_output: false,
+            has_been_fed: false,
             stream_start_in_microseconds,
             orientation,
             picture_format: None,
@@ -135,9 +151,7 @@ impl MediaCodecVideoFrameSource {
         self.extractor
             .seek_to_keyframe_before(target)
             .map_err(|reason| decoding_failure(&self.file_path, reason))?;
-        self.decoder.flush().map_err(|error| {
-            decoding_failure(&self.file_path, format!("emptying the decoder: {error}"))
-        })?;
+        self.empty_decoder()?;
         self.input_ended = false;
         self.output_ended = false;
         for frame in [self.current_frame.take(), self.upcoming_frame.take()]
@@ -146,6 +160,28 @@ impl MediaCodecVideoFrameSource {
         {
             self.spare_bytes = frame.raw_bytes;
         }
+        Ok(())
+    }
+
+    /// Empties the decoder of the samples handed to it, before a jump. Before its
+    /// first output, `flush` would also make it forget its set-up: a decoder that
+    /// was given nothing is left as it is, one that was given samples is started
+    /// again.
+    fn empty_decoder(&mut self) -> Result<(), MediaError> {
+        if self.has_given_output {
+            self.decoder.flush().map_err(|error| {
+                decoding_failure(&self.file_path, format!("emptying the decoder: {error}"))
+            })?;
+        } else if self.has_been_fed {
+            let mut track_format = self
+                .extractor
+                .track_format(self.track_index)
+                .ok_or_else(|| decoding_failure(&self.file_path, "reading the video track again"))?;
+            self.decoder = start_picture_decoder(&mut track_format)
+                .map_err(|reason| decoding_failure(&self.file_path, reason))?;
+            self.picture_format = None;
+        }
+        self.has_been_fed = false;
         Ok(())
     }
 
@@ -178,8 +214,14 @@ impl MediaCodecVideoFrameSource {
                 match feed_decoder(&self.decoder, &mut self.extractor)
                     .map_err(|reason| decoding_failure(&self.file_path, reason))?
                 {
-                    FeedOutcome::SampleGiven => stall_watch.record_progress(),
-                    FeedOutcome::EndOfStreamGiven => self.input_ended = true,
+                    FeedOutcome::SampleGiven => {
+                        self.has_been_fed = true;
+                        stall_watch.record_progress();
+                    }
+                    FeedOutcome::EndOfStreamGiven => {
+                        self.has_been_fed = true;
+                        self.input_ended = true;
+                    }
                     FeedOutcome::DecoderBusy => {}
                 }
             }
@@ -201,11 +243,13 @@ impl MediaCodecVideoFrameSource {
         let buffer = match output {
             CodecOutput::Buffer(buffer) => buffer,
             CodecOutput::FormatChanged => {
+                self.has_given_output = true;
                 self.picture_format = Some(self.read_picture_format()?);
                 return Ok(None);
             }
             CodecOutput::NothingYet => return Ok(None),
         };
+        self.has_given_output = true;
         let information = *buffer.info();
         let is_end_of_stream = information.flags() & BUFFER_FLAG_END_OF_STREAM != 0;
         let has_picture = information.size() > 0;
@@ -303,6 +347,14 @@ impl VideoFrameSource for MediaCodecVideoFrameSource {
         }
         self.current_frame_converted(source_time)
     }
+}
+
+/// Creates and starts a decoder for a video track, asking for "flexible" YUV
+/// 4:2:0: every Android decoder can give it, described exactly by its format;
+/// without asking, some give vendor layouts.
+fn start_picture_decoder(track_format: &mut MediaFormat) -> Result<MediaCodec, String> {
+    track_format.set_i32(KEY_COLOR_FORMAT, COLOR_FORMAT_YUV420_FLEXIBLE);
+    start_decoder(track_format)
 }
 
 /// Builds the "could not decode" error for a video.
