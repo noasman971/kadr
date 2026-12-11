@@ -494,6 +494,21 @@ Details: [docs/architecture.md](docs/architecture.md).
   (`VideoStreamDetails::has_transparency`) gets none. swscale turns RGB into YUV
   with BT.601 whatever the tag says: RGB pictures go through
   `YuvPicture::from_rgba` (BT.709, as the export does).
+- **Each platform has its own proxy format** (decision 0046): a phone gives every
+  opaque video a 1280 × 720 proxy whose every frame is a keyframe, the computer
+  only heavy videos a 1080p one. Take the size, rule and keyframe spacing from
+  `ProxyFormat::for_this_platform()` (`ProxyCache::new` does), never from
+  `LARGEST_PROXY_SIZE` or `proxy_picture_size_for`, which are the computer's, or
+  a test passes on the computer and fails on the emulator. A cache only uses
+  proxies whose description says they were made in its format (`madeAs`).
+- Android's MP4 writer stamps the time in the files it writes: two exports of the
+  same project differ byte for byte. Tests comparing exports on Android compare
+  their decoded frames (`proxies.rs`, `same_exports`).
+- MediaCodec times are whole microseconds, rounded down, and its reader takes a
+  frame starting up to a microsecond late as started (`FRAME_START_TOLERANCE`):
+  in a frame's last two microseconds a file may show the next frame. Tests that
+  check the frame shown "just before the next one" stop two tolerances short, not
+  one tick (`video_proxy.rs`, `times_inside_frames`).
 - FFmpeg's frame-threaded decoders hold back the first frame after a jump until one
   frame per thread (up to 16) has been decoded: a 1080p proxy with a keyframe every
   10 frames still took ~50 ms per jump. Proxies are written in 4 slices and read with

@@ -28,6 +28,7 @@ rewritten: if a decision changes, a new record supersedes the old one.
 | [0043](0043-speech-recognition-is-an-engine-feature.md) | Speech recognition is an engine feature (`speech`, on by default), left out of Android builds for now | Accepted |
 | [0044](0044-mobile-interface-in-tauri.md) | Mobile interface: Tauri, the preview's frames through the web view (the phone plays every frame on time; scrubbing needs faster jumps in the engine) | Accepted |
 | [0045](0045-engine-tests-run-on-the-platforms-backend.md) | The engine's tests run with the platform's media backend: FFmpeg on the computer, MediaCodec on Android | Accepted |
+| [0046](0046-all-keyframe-proxies-on-android.md) | Proxies on Android: every opaque video, 1280 × 720, every frame a keyframe, made with MediaCodec | Accepted |
 | [0050](0050-transitions-at-clip-edges.md) | Transitions at clip edges, using the neighbouring clip's handles | Accepted |
 | [0051](0051-silence-removal.md) | Silences shortened to a pause, cut by one command on the clip's track | Accepted |
 | [0052](0052-colour-luts-from-cube-files.md) | Colour LUTs: a path to a `.cube` file, read by the engine, applied after the colour adjustments | Accepted |

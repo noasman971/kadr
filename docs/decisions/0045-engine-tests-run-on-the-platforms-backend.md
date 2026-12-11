@@ -49,8 +49,9 @@ Option 1.
   `mediacodec` feature stops with a `compile_error!` saying which flags to use.
 - Tests that need what only FFmpeg does are desktop only:
   - `proxies.rs` (the whole file) and the proxy test of `phone_rotation.rs`
-    (`#[cfg(not(target_os = "android"))]`): the MediaCodec backend makes no
-    proxies yet;
+    (`#[cfg(not(target_os = "android"))]`): the MediaCodec backend made no
+    proxies yet. Since decision 0046 (2026-12-11) it does, and both run on
+    Android too, checking the phone's proxy format there;
   - `automatic_subtitles.rs` keeps `required-features = ["speech"]` (decision
     0043): no speech recognition on Android yet.
 - Every other engine test runs on Android. The tests write their videos on the

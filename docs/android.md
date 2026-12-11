@@ -12,8 +12,8 @@ trial that shows the engine's preview frames: see "Tauri app (trial)".
 | `kadr-core` | Builds and runs as is: no platform code |
 | `kadr-vision` | Builds and runs as is: plain Rust arithmetic |
 | `kadr-render` | `wgpu` picks Vulkan, or OpenGL ES when the phone has no usable Vulkan driver; the CPU renderer is the fallback |
-| `kadr-media` | The MediaCodec backend (`mediacodec` feature, [decision 0042](decisions/0042-mediacodec-through-the-ndk.md)) instead of FFmpeg: probing, hardware decoding, sound at any speed, H.264 or HEVC and AAC export (phase 8n: the phone's HEVC encoder, then `c2.android.hevc.encoder` from Android 10; which encoders start is measured once), the sound alone as M4A or WAV (no MP3: Android has no MP3 encoder), still pictures. Its tests run on the emulator (see "Running the tests on the emulator or a phone") |
-| `kadr-engine` | Builds without FFmpeg and without speech recognition, with the `mediacodec` feature (`--no-default-features --features mediacodec`); `create_platform_media_backend()` then gives the MediaCodec backend. The rest builds as is (export, animated GIFs and still pictures, which the engine writes in Rust (decisions 0101, 0102), preview, proxies, blur tracking, stabilisation, silence removal, subtitle files): it reads and writes media only through the `MediaBackend` traits. Its tests run on the emulator with the MediaCodec backend ([decision 0045](decisions/0045-engine-tests-run-on-the-platforms-backend.md)), except proxies (the MediaCodec backend makes none yet) and speech |
+| `kadr-media` | The MediaCodec backend (`mediacodec` feature, [decision 0042](decisions/0042-mediacodec-through-the-ndk.md)) instead of FFmpeg: probing, hardware decoding, proxies (decision 0046), sound at any speed, H.264 or HEVC and AAC export (phase 8n: the phone's HEVC encoder, then `c2.android.hevc.encoder` from Android 10; which encoders start is measured once), the sound alone as M4A or WAV (no MP3: Android has no MP3 encoder), still pictures. Its tests run on the emulator (see "Running the tests on the emulator or a phone") |
+| `kadr-engine` | Builds without FFmpeg and without speech recognition, with the `mediacodec` feature (`--no-default-features --features mediacodec`); `create_platform_media_backend()` then gives the MediaCodec backend. The rest builds as is (export, animated GIFs and still pictures, which the engine writes in Rust (decisions 0101, 0102), preview, proxies, blur tracking, stabilisation, silence removal, subtitle files): it reads and writes media only through the `MediaBackend` traits. Its tests run on the emulator with the MediaCodec backend ([decision 0045](decisions/0045-engine-tests-run-on-the-platforms-backend.md)), proxies included, except speech. The MediaCodec backend makes proxies too: small videos whose every frame is a keyframe, for quick jumps ([decision 0046](decisions/0046-all-keyframe-proxies-on-android.md), "Proxies" below) |
 | `kadr-speech` | Not built yet: whisper.cpp does not build for Android as is (see "Speech recognition" below) |
 | `kadr-cli`, `kadr-mcp`, `kadr-tools` | Desktop only |
 
@@ -216,6 +216,58 @@ script asks cargo again in `cargo ndk-env`'s environment. The snapshot test of
 `kadr-core` (`insta`) compares with files in the source folder, which are not on the
 device: its assertion is left out on Android, the rest of the test runs.
 
+## Proxies
+
+A compressed video can only be entered at a keyframe, and phones and cameras put
+them one or two seconds apart: a jump decodes everything from the keyframe before
+the frame asked for, up to 60 frames. On the owner's phone a jump took 191 to 214 ms
+in the engine (median), 355 to 374 ms at p95, against the trial's 150 ms scrubbing
+limit. As on the computer (decision 0055), the preview reads a **proxy** instead:
+on a phone, a small video whose every frame is a keyframe
+([decision 0046](decisions/0046-all-keyframe-proxies-on-android.md)).
+
+- **Which videos, what format**: `ProxyFormat::PHONE` (`kadr_engine::proxies`),
+  which `ProxyFormat::for_this_platform()` and `ProxyCache::new` pick on Android.
+  Every opaque video gets a proxy (`ProxyRule::EveryVideo`, reason `SlowToJump`;
+  never one that may be transparent), at most 1280 × 720 either way round, every
+  frame a keyframe. Each proxy's description (`<key>.json`) records the format it
+  was made in, so a cache never uses a computer's proxy on a phone or the other way
+  round.
+- **How it is made**: `MediaBackend::make_video_proxy` in the MediaCodec backend
+  (`kadr-media/src/mediacodec/video_proxy.rs`). The original is decoded in order by
+  MediaCodec, each picture shrunk on the CPU by Kadr's box filter
+  (`kadr_media::picture_shrinking`: Android has no swscale), encoded by the phone's
+  H.264 encoder (Baseline profile, `i-frame-interval` 0, about 8 Mbit/s at
+  720p30; Android's software encoders if it refuses) and written by Android's MP4
+  writer, at the original's frame times and with its colour matrix and range. No
+  sound. About 60 MB per minute.
+- **How it is read**: `open_video_proxy` gives a MediaCodec source that jumps to
+  the frame asked for unless it is at most 100 ms ahead.
+- **What reads it**: as on the computer, only the preview's frame composer and the
+  thumbnail maker (`ReadyProxies`); never the export, Claude's pictures or the blur
+  analysis. Nothing about proxies goes into `.kadr` files.
+- **The trial app** (`apps/mobile/src-tauri/src/proxy_maker.rs`): opening a video
+  finds its proxy in the trial folder's `proxies` folder or makes it, on a thread of
+  its own; the top bar shows `proxy 40 %`, then `proxy 1280×720`, and the preview
+  reads it from then on. The folder keeps at most 2 GB, least recently used first.
+  A measurement waits until the proxy is made (`Making the proxy… 40 %`), then reads
+  it, or the original with `"proxies": "off"`.
+
+**Measuring the engine alone**, without the app: the `preview_frame_times` example
+times decoding, playback and scrubbing from the original, then makes the proxy and
+times them again from it, with the platform's backend and proxy format. On the
+emulator (x86_64; `aarch64-linux-android` and `arm64-v8a` for a phone):
+
+```powershell
+cargo ndk --target x86_64 --platform 28 build --release -p kadr-engine --no-default-features --features kadr-engine/mediacodec --example preview_frame_times
+adb -s emulator-5560 push <target folder>\x86_64-linux-android\release\examples\preview_frame_times /data/local/tmp/
+adb -s emulator-5560 push trial-1080p30.mp4 /data/local/tmp/
+adb -s emulator-5560 shell "cd /data/local/tmp && chmod +x preview_frame_times && ./preview_frame_times trial-1080p30.mp4 --size 1080x1236"
+```
+
+`--size` is the preview's size in device pixels (the trial's preview area on a
+1080 × 2400 screen); the proxy is made in a temporary folder and deleted at the end.
+
 ## Tauri app (trial)
 
 `apps/mobile` is the start of the Android app: a Tauri 2 app (`org.kadr.mobile`,
@@ -247,15 +299,18 @@ on a phone:
 ./scripts/run-android-trial.ps1 -Abi arm64-v8a -BuildOnly             # only the APK, no device
 ```
 
-Each video is measured at 2, 3 and 4 frames asked ahead (`-FramesAhead`, see "Pass
-criteria"), `-Runs` times each (3 by default), each time from a cold start, with a
-pause of `-CoolDownSeconds` (30 by default; `0` on the emulator) before each
-measurement but the first and the order reversed every other run, so a phone
-heating up does not always slow down the same videos. The script records the
-device's thermal status, temperatures and processor frequency caps before and after
-each measurement. `-Transport invoke` measures the other way frames can travel (see
-"Measuring"). With the defaults that is 18 measurements: count about half an hour on
-a phone after the build.
+Each video is measured with and without its proxy (`-Proxies Both`, the default;
+`Use` or `Off` for one of them; see "Proxies"), two frames asked ahead
+(`-FramesAhead`, what the app uses since decision 0044; `2,3,4` measures each depth,
+see "Pass criteria"), `-Runs` times each (3 by default), each time from a cold
+start, with a pause of `-CoolDownSeconds` (30 by default; `0` on the emulator)
+before each measurement but the first and the order reversed every other run, so a
+phone heating up does not always slow down the same videos and settings. The script
+records the device's thermal status, temperatures and processor frequency caps
+before and after each measurement. `-Transport invoke` measures the other way frames
+can travel (see "Measuring"). With the defaults that is 12 measurements: count about
+half an hour on a phone after the build, plus the time the app takes to make each
+video's proxy at its first measurement.
 
 It needs what "Setting up the toolchain" lists (SDK, NDK in `NDK_HOME` or
 `ANDROID_NDK_HOME`, the Rust target of the ABI), `JAVA_HOME` (Android Studio's
@@ -331,17 +386,21 @@ The request (every field optional):
 
 ```json
 { "video": "trial-1080p30.mp4", "playbackFrames": 150, "scrubJumps": 100,
-  "framesAhead": 2, "transport": "protocol", "reportName": "emulator-1080p",
-  "label": "Pixel 9, Android 16" }
+  "framesAhead": 2, "transport": "protocol", "proxies": "use",
+  "reportName": "emulator-1080p", "label": "Pixel 9, Android 16" }
 ```
 
 `transport` says how frames travel: `protocol` (a plain `fetch` from the app's own
 URI scheme, `kadr-frame`, served by `frame_protocol.rs`; the default, and what the
 app uses outside measurements, since it measured faster) or `invoke` (Tauri's
 command); see "How a frame travels" below. The report's `request` names the one
-used.
+used. `proxies` says whether the preview reads the video's proxy (`use`, the
+default) or the video itself (`off`); either way the app first waits until the
+proxy is made (see "Proxies"), so making it never runs during a measurement, and
+the report's `proxy` says what it was (`ready` with its size, `notNeeded`,
+`failed`).
 
-The report (format 3) is saved as `measurements/<reportName>.json` in the app's
+The report (format 4) is saved as `measurements/<reportName>.json` in the app's
 folder (written to a `.partial` file, then renamed: a file with the final name is
 complete) and its summary is logged: `adb logcat -s Kadr`. `adb shell cat` or
 `adb pull` reads it. A measurement that fails (a video the phone cannot open, an
@@ -778,6 +837,43 @@ scrubbing p95 370 to 390 ms, and Tauri's cost p95 7.0 to 8.3 ms in playback and
   GPU) may play less smoothly. Measure one with the same command before the
   mobile editor ships.
 
+**Proxies on the emulator (2026-12-11).** Phase 9e's comparison
+([decision 0046](decisions/0046-all-keyframe-proxies-on-android.md)), on the
+Android 16 emulator (`emulator-5560`, `-gpu swiftshader_indirect -feature -Vulkan`,
+so the CPU renderer) with one other emulator running on the PC:
+`run-android-trial.ps1 -Serial emulator-5560 -SkipBuild -CoolDownSeconds 0 -Runs 2`,
+both videos, two frames ahead, with and without proxies, interleaved. The first run
+warms the emulator up and is left out. Scrubbing p95, with the jumps over 150 ms in
+brackets, and the engine's own time per jump (median):
+
+| Video, frame size | Original | Proxy | Engine per jump, original / proxy |
+|---|---|---|---|
+| 1080p, preview area (1080 × 1475) | 1 148 ms (99/100) | 176 ms (36/100) | 564 / 89 ms |
+| 1080p, half (540 × 738) | 1 181 ms (96/100) | 115 ms (0/100) | 603 / 57 ms |
+| Vertical, preview area (1080 × 1485) | 1 031 ms (100/100) | 232 ms (57/100) | 509 / 83 ms |
+| Vertical, half (540 × 743) | 1 130 ms (96/100) | 114 ms (0/100) | 537 / 53 ms |
+
+- **Proxies cut scrubbing's p95 by 4 to 10 times** and pass at half the preview
+  area. At the preview area's size the emulator's slow transfers (30 to 46 ms per
+  frame, median) and drawing push it over: Tauri's cost there was 51 and 77 ms
+  (p95), against 12 to 15 ms on the owner's phone. Measure the phone (the command
+  below).
+- Playback failed with and without proxies, as always on the emulator (9 to 17 fps).
+  At the preview area's size the proxy played slower, at half faster: the CPU
+  renderer enlarges a 720p proxy on a 1080p canvas (decision 0046, "To watch").
+  The owner's phone draws with its GPU renderer.
+- The engine alone (`preview_frame_times`, "Proxies" above, 1080p video at the
+  trial's preview size): a jump took 554 ms from the original and 21 ms from the
+  proxy (median; p95 884 and 25 ms), scrubbing 627 and 72 ms. Making the proxy took
+  21 s for the 20 s video.
+
+To measure the phone with and without proxies, in one sitting (two frames ahead,
+the script's defaults):
+
+```powershell
+.\scripts\run-android-trial.ps1 -Serial <phone> -Abi arm64-v8a
+```
+
 ## Speech recognition
 
 The automatic subtitles (`kadr_engine::automatic_subtitles`, whisper.cpp through
@@ -802,14 +898,15 @@ and the measurements to make on a phone (model size, threads, memory).
   Android 9 and 10 themselves have not run it. Run the tests on an API 28 and an
   API 30 emulator or phone, and on a real phone (hardware codecs, vendor colour
   formats), the engine's included, with `-KeepExportsIn` to check the exports.
-- **Faster jumps on Android, proxies first**: on the owner's phone a jump took
-  191 to 214 ms in the engine alone (median), 355 to 374 ms at p95, against the
-  150 ms scrubbing limit ("On a phone" above): decoding from the keyframe before
-  through MediaCodec. Only the FFmpeg backend makes proxies (decision 0055), so
-  the MediaCodec backend previews from the originals and `proxies.rs` is a
-  desktop test. MediaCodec can write the small all-keyframe video a proxy is;
-  then, if jumps are still slow, the nearest keyframe shown first while the
-  playhead is dragged, and decoders kept open. Measure with the trial's harness.
+- **Scrubbing on a phone with proxies**: the MediaCodec backend makes all-keyframe
+  proxies and the trial uses them (decision 0046, "Proxies" above); on the emulator
+  they cut scrubbing's p95 from 1.0 to 1.2 s to 0.11 to 0.23 s ("Proxies on the
+  emulator" above). Measure the owner's phone with
+  `.\scripts\run-android-trial.ps1 -Serial <phone> -Abi arm64-v8a` (with and
+  without proxies, in one sitting). If jumps from a proxy still miss 150 ms there,
+  try MediaCodec's low-latency decoding and dropping the frames asked for while the
+  decoder works, measured the same way. On the CPU renderer, also watch playback
+  from a proxy on a 1080p canvas (decision 0046, "To watch").
 - **Videos without sound** (the tracking debug video): the MediaCodec sink writes
   an empty AAC track, where the FFmpeg sink writes none. FFmpeg reads the file
   without an error, but the sink could leave the track out: its AAC encoder
@@ -829,7 +926,8 @@ and the measurements to make on a phone (model size, threads, memory).
   2026-12-11 after the phone played every frame on time). The trial
   (`apps/mobile`, "Tauri app (trial)" above) grows into the editor: touch
   timeline, gallery import (the system's photo picker), export to the gallery,
-  permissions, sound, a release key. Its scrubbing waits for faster jumps (above).
+  permissions, sound, a release key. Its scrubbing waits for the phone's
+  measurement with proxies (above).
   A mid-range phone should be measured too before it ships.
 - **Claude on the phone**: a local MCP server cannot be reached from the phone's
   Claude app. The options will be studied and presented to the owner later.
