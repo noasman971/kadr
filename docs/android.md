@@ -289,7 +289,10 @@ phone's vertical video gives a vertical project). The **editor** shows:
   middle. One finger slides the timeline (the preview follows), two pinch to zoom,
   a tap selects a clip. The selected clip shows a handle on each edge: dragging one
   shows the new edge's frame, and letting go **trims** it, the rest of the track
-  following (`rippleTrimClip`);
+  following (`rippleTrimClip`). Each clip is tiled with **thumbnails** of the
+  moments of its file it shows (decision 0049: `get_thumbnail`, the desktop's
+  thumbnail thread, reading the proxy once made), its name on a plate at its top
+  left;
 - *Split* at the playhead (`splitClips`), play / pause, and *Delete* the selected
   clip, the gap closing (`removeClips` with `closeGaps`).
 
@@ -411,6 +414,16 @@ share sheet ("Sharing 1 file", the video's name, Quick Share, Drive, Messages,
 Photos). Android 14 and later's sheet does not show the chooser's title. Android
 9's path (the app's `FileProvider`) is not tested: there is no API 28 image on the
 computer.
+
+**Thumbnails** (decision 0049, the same emulator): with the trial's vertical video
+(its proxy made), the timeline's 11 tiles on screen (39 × 70 CSS pixels, 103 ×
+184 asked) are all drawn 0.17 to 0.21 s after the project opens; a thumbnail
+asked alone takes a median 32 to 34 ms, the first of a sitting 60 to 250 ms. They
+show the video's moments (its colour bars and moving line). With them on, the
+flash-and-beep video still plays in sync: every beep on its second, frames drawn
+on time within -12 to +21 ms of their sound, 208 to 232 of 360 frames drawn. That
+video is black between its flashes, and its thumbnails, at whole seconds at the
+starting zoom, are the white flash frames: a test video's look, not a bug.
 
 The trial's measurements still run, now on the *Measure* screen: one run of
 `run-android-trial.ps1 -SkipBuild -SkipInstall -Proxies Use -Runs 1` on the
@@ -1112,11 +1125,11 @@ and the measurements to make on a phone (model size, threads, memory).
   slice (`apps/mobile`, "Mobile editor" above: projects, the photo picker, the
   touch timeline, split, trim, delete, undo, an MP4 export) works on the
   emulator, and its second slice (decision 0049) gives playback its sound, in
-  sync on the emulator, and moves exports into the gallery, with a *Share*
-  button. Next: the editor on the owner's phone (scrubbing with proxies,
-  playback with its sound, an export with the hardware encoder, found in the
-  gallery and shared), thumbnails on the timeline, more tracks (music, text),
-  Android 9's gallery (a storage permission), a release key.
+  sync on the emulator, moves exports into the gallery, with a *Share*
+  button, and tiles the timeline's clips with thumbnails. Next: the editor on
+  the owner's phone (scrubbing with proxies, playback with its sound, an export
+  with the hardware encoder, found in the gallery and shared), more tracks
+  (music, text), Android 9's gallery (a storage permission), a release key.
   A mid-range phone should be measured too before it ships.
 - **Claude on the phone**: a local MCP server cannot be reached from the phone's
   Claude app. The options will be studied and presented to the owner later.
