@@ -11,7 +11,8 @@
 //! - [`MediaBackend::create_export_sink`]: write an MP4 file (H.264 or HEVC, with
 //!   AAC sound), with a hardware encoder when one is available;
 //! - [`MediaBackend::create_sound_export_sink`]: write the sound alone (AAC in
-//!   M4A, WAV, MP3 when FFmpeg has an MP3 encoder), and
+//!   M4A, WAV, MP3 with LAME: FFmpeg's libmp3lame when the build has it, or
+//!   LAME compiled into Kadr on Android, decision record 0126), and
 //!   [`MediaBackend::export_capabilities`]: what can be exported on this machine;
 //! - [`MediaBackend::describe_video_stream`] and [`MediaBackend::make_video_proxy`]:
 //!   judge how heavy a video is to decode, and write a small, easy-to-decode copy
@@ -47,6 +48,8 @@ pub mod error;
 pub mod export_formats;
 #[cfg(feature = "ffmpeg")]
 mod ffmpeg;
+#[cfg(feature = "lame")]
+mod lame_mp3_sink;
 #[cfg(feature = "mediacodec")]
 mod mediacodec;
 pub mod picture_shrinking;

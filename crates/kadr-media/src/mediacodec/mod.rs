@@ -95,6 +95,7 @@ mod android_backend {
     };
     use crate::error::MediaError;
     use crate::export_formats::{ExportCapabilities, SoundFileFormat};
+    use crate::lame_mp3_sink::LameMp3SoundSink;
     use crate::wav_sink::WavSoundSink;
 
     /// Reads and writes media files with the phone's own codecs.
@@ -174,7 +175,11 @@ mod android_backend {
             }
             match settings.format {
                 SoundFileFormat::Wav => Ok(Box::new(WavSoundSink::create(settings)?)),
-                _ => Ok(Box::new(mp4_sink::MediaCodecSoundSink::create(settings)?)),
+                // Android has no MP3 encoder: LAME, compiled into Kadr (decision 0126).
+                SoundFileFormat::Mp3 => Ok(Box::new(LameMp3SoundSink::create(settings)?)),
+                SoundFileFormat::AacInM4a => {
+                    Ok(Box::new(mp4_sink::MediaCodecSoundSink::create(settings)?))
+                }
             }
         }
 

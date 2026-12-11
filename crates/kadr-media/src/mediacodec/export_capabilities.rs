@@ -1,5 +1,6 @@
 //! What the phone can export (decision record 0100): which encoders of each
-//! video codec start, and whether it has an AAC encoder for M4A sound.
+//! video codec start, and whether it has an AAC encoder for M4A sound. WAV and
+//! MP3 are written by Kadr itself (decision records 0102 and 0126).
 //!
 //! An encoder only says whether it works by starting: the one Android prefers
 //! and Android's own software ones are each started once on a small picture
@@ -42,6 +43,7 @@ fn measure_export_capabilities() -> ExportCapabilities {
         sound_file_formats.push(SoundFileFormat::AacInM4a);
     }
     sound_file_formats.push(SoundFileFormat::Wav);
+    sound_file_formats.push(SoundFileFormat::Mp3);
     ExportCapabilities {
         video_encoders: VideoCodec::ALL
             .into_iter()

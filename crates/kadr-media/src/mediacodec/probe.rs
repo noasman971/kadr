@@ -14,12 +14,12 @@ use ndk::media::media_format::MediaFormat;
 
 use super::codec_support::{
     KEY_BIT_RATE, KEY_CHANNEL_COUNT, KEY_COLOR_TRANSFER, KEY_DURATION, KEY_ENCODER_DELAY,
-    KEY_FRAME_RATE, KEY_HEIGHT, KEY_PROFILE, KEY_ROTATION, KEY_SAMPLE_RATE, KEY_WIDTH,
-    mime_type_of,
+    KEY_ENCODER_PADDING, KEY_FRAME_RATE, KEY_HEIGHT, KEY_PROFILE, KEY_ROTATION, KEY_SAMPLE_RATE,
+    KEY_WIDTH, MP3_MIME_TYPE, mime_type_of,
 };
 use super::extractor::MediaExtractor;
 use super::frame_rate::{FRAMES_MEASURED_FOR_FRAME_RATE, measure_frame_rate};
-use super::media_time::timestamp_from_microseconds;
+use super::media_time::{mp3_sound_end_in_microseconds, timestamp_from_microseconds};
 use super::rotation::picture_orientation_for;
 use super::stream_details::{average_bit_rate, codec_name_for, sample_layout_for};
 use super::{display_name_of, still_image};
@@ -59,7 +59,7 @@ pub(crate) fn probe_media_file(file_path: &Path) -> Result<MediaAssetDescription
     }
     let extractor = MediaExtractor::open(file_path)?;
     let video_track = find_track(&extractor, TrackKind::Video);
-    let audio_track = find_track(&extractor, TrackKind::Audio);
+    let mut audio_track = find_track(&extractor, TrackKind::Audio);
     let kind = match (&video_track, &audio_track) {
         (Some(_), _) => MediaKind::Video,
         (None, Some(_)) => MediaKind::Audio,
@@ -85,7 +85,7 @@ pub(crate) fn probe_media_file(file_path: &Path) -> Result<MediaAssetDescription
         .as_ref()
         .and_then(|(_, format)| format.i64(KEY_DURATION));
     let audio_end = audio_track
-        .as_ref()
+        .as_mut()
         .and_then(|(track_index, format)| read_sound_end(file_path, *track_index, format));
     let duration = video_end
         .into_iter()
@@ -216,9 +216,25 @@ fn read_frame_rate(
 /// extractor reports that duration. When the sound has such a delay, its end is
 /// read from its last samples instead: the last one's start plus the gap before
 /// it, never more than the reported duration (FFmpeg's files report the right
-/// one, and their last frame is shorter).
-fn read_sound_end(file_path: &Path, track_index: usize, format: &MediaFormat) -> Option<i64> {
+/// one, and their last frame is shorter). An MP3's end is the reported one less
+/// the encoder's delay and padding its LAME tag names, which the decoder leaves
+/// out.
+fn read_sound_end(file_path: &Path, track_index: usize, format: &mut MediaFormat) -> Option<i64> {
     let reported_end = format.i64(KEY_DURATION)?;
+    if mime_type_of(format).as_deref() == Some(MP3_MIME_TYPE) {
+        let entry = |key| {
+            format
+                .i32(key)
+                .and_then(|value| u32::try_from(value).ok())
+                .unwrap_or(0)
+        };
+        return Some(mp3_sound_end_in_microseconds(
+            reported_end,
+            entry(KEY_ENCODER_DELAY),
+            entry(KEY_ENCODER_PADDING),
+            entry(KEY_SAMPLE_RATE),
+        ));
+    }
     if format.i32(KEY_ENCODER_DELAY).unwrap_or(0) <= 0 {
         return Some(reported_end);
     }

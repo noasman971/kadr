@@ -51,8 +51,13 @@ pub(crate) const KEY_ROTATION: &str = "rotation-degrees";
 /// Format entry: duration of the track, in microseconds.
 pub(crate) const KEY_DURATION: &str = "durationUs";
 /// Format entry: samples the decoder skips at the start (an AAC encoder's priming,
-/// read from the MP4 edit list).
+/// read from the MP4 edit list, or an MP3 encoder's delay, from the LAME tag).
 pub(crate) const KEY_ENCODER_DELAY: &str = "encoder-delay";
+/// Format entry: samples the decoder leaves out at the end (an MP3 encoder's
+/// padding, from the LAME tag).
+pub(crate) const KEY_ENCODER_PADDING: &str = "encoder-padding";
+/// The MIME type of MP3 tracks.
+pub(crate) const MP3_MIME_TYPE: &str = "audio/mpeg";
 /// Format entry: frames per second (a whole number in files, any number for encoders).
 pub(crate) const KEY_FRAME_RATE: &str = "frame-rate";
 /// Format entry: samples per second.
