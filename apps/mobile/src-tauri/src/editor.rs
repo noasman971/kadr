@@ -17,6 +17,7 @@ use kadr_app_backend::export_job::{
 use kadr_app_backend::lock_shared;
 use kadr_app_backend::open_project::OpenProject;
 use kadr_core::history::EditSession;
+use kadr_core::ids::MediaAssetId;
 use kadr_core::media_asset::MediaKind;
 use kadr_core::project::{Project, ProjectSettings};
 use kadr_engine::MediaBackend;
@@ -98,6 +99,25 @@ pub fn create_project_from_video(
         &EditRequest::AddMediaAtEnd { media_id },
     )?;
     OpenProject::create_with_project(project_path, session.project().clone(), false)
+}
+
+/// The file of `project`'s media `media_id`, whose thumbnails the touch
+/// timeline shows (decision 0049).
+///
+/// # Errors
+///
+/// When the project has no such media: a number of another project's, whose
+/// media numbers start again at 1.
+pub fn media_file_path(project: &Project, media_id: MediaAssetId) -> CommandResult<PathBuf> {
+    project
+        .media_asset(media_id)
+        .map(|media_asset| media_asset.description.file_path.clone())
+        .ok_or_else(|| {
+            CommandError::new(
+                ErrorCode::PreviewFailed,
+                format!("media {media_id} does not exist in the open project"),
+            )
+        })
 }
 
 /// The settings of the slice's one export: an MP4 (H.264) at the project's

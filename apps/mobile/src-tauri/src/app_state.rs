@@ -1,8 +1,9 @@
-//! What the app's commands share: its folders, the preview and proxy threads,
-//! the media backend, the project being edited and its sound.
+//! What the app's commands share: its folders, the preview, thumbnail and
+//! proxy threads, the media backend, the project being edited and its sound.
 
 use std::sync::Arc;
 
+use kadr_app_backend::media_workers::ThumbnailWorker;
 use kadr_app_backend::playback_sound::PlaybackSound;
 use kadr_engine::MediaBackend;
 
@@ -29,4 +30,7 @@ pub struct MobileState {
     pub editor: Arc<Editor>,
     /// Mixes the project's sound while it plays (decision 0049).
     pub sound: Arc<PlaybackSound>,
+    /// The thread making the touch timeline's thumbnails (decision 0049), from
+    /// the videos' proxies once made; the desktop's.
+    pub thumbnails: ThumbnailWorker,
 }

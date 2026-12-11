@@ -54,6 +54,8 @@ kadr-engine = { workspace = true, features = ["mediacodec"] }
 kadr-engine = { workspace = true, features = ["ffmpeg"] }
 
 [dev-dependencies]
+# The thumbnail test reads the pictures' barcodes.
+image.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
 
