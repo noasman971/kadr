@@ -38,7 +38,7 @@ pub use clip_operation_commands::{
     DuplicateClip, FreezeFrame, MediaReplacement, RemoveClipsAndCloseGaps, ReplaceClipMedia,
     first_free_start_on_track,
 };
-pub use clip_part_commands::RemoveClipParts;
+pub use clip_part_commands::{RemoveClipParts, RippleTrimClip};
 pub use compositing_commands::{SetClipBackgroundFill, SetClipBlendMode};
 pub use effect_commands::{AddEffect, RemoveEffect, ReplaceEffect, SetEffectEnabled};
 pub use keyframe_commands::{MoveKeyframe, RemoveKeyframe, SetKeyframe};

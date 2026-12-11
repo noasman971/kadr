@@ -24,11 +24,11 @@ use kadr_media::MediaBackend;
 
 use crate::command_error::{CommandError, CommandResult, ErrorCode};
 use crate::editing::EditOutcome;
+// Forgetting beats is an edit both apps share.
+pub use crate::editing::{REMOVE_BEATS_UNDO_LABEL, remove_beats};
 
 /// Undo label of the step that stores a clip's beats.
 pub const DETECT_BEATS_UNDO_LABEL: &str = "detectBeats";
-/// Undo label of the step that forgets them.
-pub const REMOVE_BEATS_UNDO_LABEL: &str = "removeBeats";
 
 /// The beat analyses started, so that a newer one stops an older one.
 #[derive(Debug, Default)]
@@ -162,27 +162,6 @@ pub fn store_found_beats(
     let clip_id = found.request.clip_id;
     session.transaction(DETECT_BEATS_UNDO_LABEL, |transaction| {
         transaction.execute(SetBeatMarkers::new(clip_id, Some(found.markers)))?;
-        Ok(EditOutcome::default())
-    })
-}
-
-/// Forgets a clip's beats, in one undo step (none when it has none).
-///
-/// # Errors
-///
-/// When the clip does not exist or has no sound.
-pub fn remove_beats(session: &mut EditSession, clip_id: ClipId) -> Result<EditOutcome, EditError> {
-    if session
-        .project()
-        .require_clip(clip_id)?
-        .1
-        .beat_markers
-        .is_none()
-    {
-        return Ok(EditOutcome::default());
-    }
-    session.transaction(REMOVE_BEATS_UNDO_LABEL, |transaction| {
-        transaction.execute(SetBeatMarkers::new(clip_id, None))?;
         Ok(EditOutcome::default())
     })
 }

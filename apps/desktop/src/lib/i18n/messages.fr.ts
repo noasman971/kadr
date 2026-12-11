@@ -841,6 +841,7 @@ export const frenchMessages: Messages = {
   "undo.importMedia": "importer des fichiers",
   "undo.moveClip": "déplacer un clip",
   "undo.trimClip": "raccourcir ou allonger un clip",
+  "undo.rippleTrimClip": "raccourcir ou allonger un clip et décaler les suivants",
   "undo.splitClip": "couper le clip",
   "undo.removeClips": "supprimer des clips",
   "undo.removeClipsAndCloseGaps": "supprimer des clips et refermer les vides",

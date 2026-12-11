@@ -841,6 +841,7 @@ export const englishMessages = {
   "undo.importMedia": "import files",
   "undo.moveClip": "move a clip",
   "undo.trimClip": "trim a clip",
+  "undo.rippleTrimClip": "trim a clip and move the next ones",
   "undo.splitClip": "split clip",
   "undo.removeClips": "delete clips",
   "undo.removeClipsAndCloseGaps": "delete clips and close the gaps",

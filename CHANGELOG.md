@@ -1176,6 +1176,25 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   every cut. The sound's padded last frame is now left out when it would end after
   the pictures (at most 21 ms of sound at the very end).
 
+### Added (phase 9f: the mobile editor's first slice, shared editing layer)
+
+- Decision records 0047 (the mobile editor's first slice: a new project from a
+  phone video, a touch timeline with a magnetic main track, split, trim and
+  delete, autosave and an MP4 export; the editing layer shared with the desktop)
+  and 0048 (the phone's video copied into the app's folder from the photo picker,
+  with no storage permission).
+- The crate `kadr-app-backend`: the desktop app's editing layer (the open
+  project, its history and autosave, `EditRequest`, the project view, export
+  jobs, the blur overlay and the commands' errors), moved out of `kadr-desktop`
+  so the mobile app can use it. Claude's side of the open project (`claude`) and
+  the transcribed subtitles (`speech`) are features only the desktop turns on;
+  without them the crate builds for Android, and CI's Android job builds and
+  lints it. The desktop re-exports the modules under their old paths.
+- `RippleTrimClip` (kadr-core) and the `rippleTrimClip` edit request: trims one
+  edge of a clip to a new duration, its start staying in place, and moves the
+  later clips of its track and the subtitle cues by the difference, in one undo
+  step. At the start, the clip begins later or earlier in its file.
+
 ## [0.7.0] — Phase 6: desktop app
 
 ### Added (phase 6a: desktop app design)

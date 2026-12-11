@@ -30,8 +30,8 @@ use kadr_engine::{
 use kadr_media::MediaBackend;
 use serde::{Deserialize, Serialize};
 
-use crate::app_state::lock_shared;
 use crate::command_error::{CommandError, CommandResult, ErrorCode};
+use crate::lock_shared;
 
 /// Progress is sent at most this often.
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(200);

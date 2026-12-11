@@ -2679,6 +2679,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "kadr-app-backend"
+version = "0.1.0"
+dependencies = [
+ "kadr-core",
+ "kadr-engine",
+ "kadr-media",
+ "kadr-tools",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "kadr-app-link"
 version = "0.1.0"
 dependencies = [
@@ -2722,6 +2736,7 @@ dependencies = [
 name = "kadr-desktop"
 version = "0.1.0"
 dependencies = [
+ "kadr-app-backend",
  "kadr-app-link",
  "kadr-core",
  "kadr-engine",
@@ -2734,7 +2749,6 @@ dependencies = [
  "tauri-plugin-dialog",
  "tauri-plugin-opener",
  "tempfile",
- "thiserror 2.0.21",
 ]
 
 [[package]]

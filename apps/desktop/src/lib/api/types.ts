@@ -717,6 +717,11 @@ export type EditRequest =
   | { type: "addMediaAt"; mediaId: number; trackId: number | null; startTicks: number }
   | { type: "moveClip"; clipId: number; trackId: number | null; startTicks: number }
   | { type: "trimClip"; clipId: number; edge: "start" | "end"; timeTicks: number }
+  /**
+   * The clip lasts `durationTicks`, its start staying in place; the later clips
+   * of its track and the subtitles move by the difference (the mobile editor).
+   */
+  | { type: "rippleTrimClip"; clipId: number; edge: "start" | "end"; durationTicks: number }
   /** An empty `clipIds` cuts every clip under `timeTicks`. */
   | { type: "splitClips"; clipIds: number[]; timeTicks: number }
   /** `closeGaps` (Shift+Delete): later clips of their tracks move earlier, subtitle cues follow. */

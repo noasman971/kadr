@@ -1,0 +1,32 @@
+[package]
+name = "kadr-app-backend"
+description = "The back end Kadr's desktop and mobile apps share: the gestures an interface sends, the project view it draws, the open project with its history and file, and exports."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[features]
+# The automatic subtitles' cues (decision 0057), which need the engine's speech
+# recognition: on for the desktop app, off on Android (decision 0043).
+speech = ["kadr-engine/speech"]
+# Claude's tools share the open project's history (decision 0030): the desktop
+# app only. Claude's tools need FFmpeg and speech recognition.
+claude = ["dep:kadr-tools"]
+
+[dependencies]
+kadr-core.workspace = true
+kadr-engine.workspace = true
+kadr-media.workspace = true
+kadr-tools = { workspace = true, optional = true }
+serde.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

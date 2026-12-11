@@ -108,17 +108,25 @@ flowchart LR
 
 ### Back end (`src-tauri/src/`)
 
+The editing layer is shared with the mobile app: since phase 9 it lives in the
+crate `kadr-app-backend` (`crates/kadr-app-backend/src/`, decision record 0047),
+and `kadr-desktop` re-exports its modules under their old names
+(`kadr_desktop::editing`, `open_project`, …). Its `claude` feature brings
+Claude's side of the open project (`impl EditableProject for OpenProject`) and
+its `speech` feature the transcribed subtitles: only the desktop turns them on.
+
 | Module | Role |
 |---|---|
-| `open_project.rs` | The project being edited: `EditSession` (undo / redo), its `.kadr` file, the revision counter, the snapshot shared with the worker threads. **Every change goes through `OpenProject::edit`**, which saves the file afterwards |
-| `editing.rs` | `EditRequest`: what the interface can ask, and the rules each request follows (for example *add at the end of the first track of the right kind*). One request is one undo step; undo labels are keys the front end translates |
-| `project_view.rs` | `ProjectView`: the description the front end draws, rebuilt after every change, with tracks in display order and computed clip lengths |
+| `open_project.rs` (shared) | The project being edited: `EditSession` (undo / redo), its `.kadr` file, the revision counter, the snapshot shared with the worker threads. **Every change goes through `OpenProject::edit`**, which saves the file afterwards |
+| `editing.rs` (shared) | `EditRequest`: what the interface can ask, and the rules each request follows (for example *add at the end of the first track of the right kind*). One request is one undo step; undo labels are keys the front end translates |
+| `project_view.rs` (shared) | `ProjectView`: the description the front end draws, rebuilt after every change, with tracks in display order and computed clip lengths |
 | `media_workers.rs` | The preview and thumbnail threads, which own their decoders (FFmpeg's are not `Send`). The preview thread renders only the newest waiting request. Both read proxies when they are ready, and close their files on request. Dropping a worker ends its thread and waits for it; tests (`AppState::for_tests`) give the preview the CPU renderer, so they open no GPU |
 | `proxy_jobs.rs` | Proxies of heavy videos: the worker thread that checks each new video, makes proxies one at a time, and sends their states (decision record 0055) |
 | `binary_messages.rs` | The byte layouts of frames, thumbnails, waveforms and sound |
 | `commands/` | The Tauri commands, thin calls into the above and `kadr-engine` |
 | `recent_projects.rs` | The home screen's list, in the app's configuration folder |
-| `command_error.rs` | Errors with a stable code the front end translates, plus the engine's details |
+| `command_error.rs` (shared) | Errors with a stable code the front end translates, plus the engine's details |
+| `export_job.rs`, `blur_overlay.rs`, `sound_view.rs` (shared) | The running export (progress, cancellation); the blur regions the preview draws over a clip; a clip's sound effects and beats in the project view |
 | `claude_link.rs` | Serves `kadr-mcp`'s pipe and runs Claude's calls on the open project (phase 7d) |
 | `claude_setup.rs` | The *Connect to Claude* screen: allowed folders, finding and writing Claude Desktop's configuration (phase 7e) |
 
@@ -860,7 +868,8 @@ The installers put `kadr-mcp` next to the app's program (`kadr-mcp.exe` beside
 
 ## Adding an edit
 
-1. Add a variant to `EditRequest` in `editing.rs`, with a test, and a branch in
+1. Add a variant to `EditRequest` in `editing.rs` (`crates/kadr-app-backend`,
+   shared with the mobile app), with a test, and a branch in
    `apply_edit_request` that runs `kadr-core` commands inside one transaction whose
    label is a key (`"splitClip"`).
    A request that changes some settings of a group (a title's style, say) names

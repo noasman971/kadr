@@ -189,10 +189,7 @@ impl AppState {
     }
 }
 
-/// Locks a mutex shared with blocking tasks, taking it over if a task panicked.
-pub fn lock_shared<Value>(mutex: &Mutex<Value>) -> MutexGuard<'_, Value> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
+pub use kadr_app_backend::lock_shared;
 
 #[cfg(test)]
 mod tests {
