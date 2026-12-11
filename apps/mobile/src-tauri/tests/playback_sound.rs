@@ -25,9 +25,11 @@ const BEEP_HERTZ: f32 = 1_000.0;
 
 /// The interleaved stereo samples of an answer.
 fn samples_of(bytes: &[u8]) -> Vec<f32> {
-    bytes
-        .chunks_exact(4)
-        .map(|sample| f32::from_le_bytes(sample.try_into().unwrap()))
+    let (samples, rest) = bytes.as_chunks::<4>();
+    assert!(rest.is_empty(), "a partial sample");
+    samples
+        .iter()
+        .map(|sample| f32::from_le_bytes(*sample))
         .collect()
 }
 
