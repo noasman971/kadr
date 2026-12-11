@@ -53,7 +53,8 @@ as beat markers, shown on the editor's timeline, where edges snap to them. Class
 detection, no AI: the onsets' regularity gives a tempo (beats per minute), and the beats follow \
 it through the strongest onsets; sound without a steady tempo (speech, free rhythm) gets its \
 clearest onsets instead, and no tempo. The markers belong to the file's moments, so they stay on \
-the same notes when the clip is moved, trimmed, split or sped up. One undo step; analysing again \
+the same notes when the clip is moved, trimmed, split, sped up, reversed or given a speed curve \
+(where the tempo changes, so none is given). One undo step; analysing again \
 replaces them. Answers the beats as get_beats does: cut on them with split_clip, or place other \
 clips' edges there. Example: {\"clip_id\": 7}";
 
@@ -115,7 +116,8 @@ struct BeatView {
 struct ClipBeatsView {
     clip_id: u64,
     /// The tempo as the clip plays it (its speed included), in beats per
-    /// minute; left out when the sound has no steady tempo.
+    /// minute; left out when the sound has no steady tempo, and along a speed
+    /// curve, where it changes.
     #[serde(skip_serializing_if = "Option::is_none")]
     tempo_bpm: Option<f64>,
     /// Every beat of the clip's part of the file, whatever the filters.
@@ -231,7 +233,13 @@ fn detect_beats(
             "Found {beat_count} beat(s) in clip {clip_id}, at {played} beats per minute as it \
              plays. They show on the timeline; undo would remove them."
         ),
-        _ => format!(
+        (Some(file_tempo), None) => format!(
+            "Found {beat_count} beat(s) in clip {clip_id}, at {:.1} beats per minute in its file; \
+             along the clip's speed curve their tempo changes, and each beat is placed where the \
+             curve plays it. They show on the timeline; undo would remove them.",
+            f64::from(file_tempo)
+        ),
+        (None, _) => format!(
             "Clip {clip_id}'s sound has no steady tempo: its {beat_count} clearest onset(s) are \
              kept as beats. They show on the timeline; undo would remove them."
         ),

@@ -86,8 +86,10 @@ class BeatDetections {
       return;
     }
     const count = beats.beatTicks.length;
-    const message =
-      beats.tempoBpm === null
+    // Along a speed curve the tempo changes, so the back end gives none.
+    const message = clip.speedCurve
+      ? t("beats.foundAlongCurve", { count })
+      : beats.tempoBpm === null
         ? t("beats.foundWithoutTempo", { count })
         : t("beats.found", { count, tempo: Math.round(beats.tempoBpm) });
     toasts.show({ tone: "success", group: BEATS_TOAST_GROUP, message, action: editor.undoActionFor(view) });

@@ -197,8 +197,9 @@
       <Button onclick={addPoint}><Icon name="plus" size={14} />{t("inspector.speedCurveStart")}</Button>
     {/if}
   {/if}
-  <!-- Along a curve the sound always keeps its pitch (decision record 0111). -->
-  {#if mode !== "curve" && clip.hasSound}
+  <!-- Along a curve the sound always keeps its pitch (decision record 0111): the
+       switch follows the clip, not the tab, which stays on Curve after an undo. -->
+  {#if !clip.speedCurve && clip.hasSound}
     <label class="check-row" title={t("inspector.keepPitchHint")}>
       <input
         type="checkbox"

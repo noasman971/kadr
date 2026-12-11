@@ -1522,6 +1522,104 @@ mod tests {
         );
     }
 
+    /// A clip of seconds 2 to 8 of its file, from second 10 of the timeline,
+    /// with a beat on every whole second of the file from 0 to 9 and a steady
+    /// 60 beats per minute.
+    fn clip_with_a_beat_every_second() -> Clip {
+        let mut clip = media_clip(1, MediaAssetId::from_raw(9), 2, 8, 10);
+        clip.beat_markers = Some(BeatMarkers {
+            analysed_source_start: seconds(0),
+            analysed_source_end: seconds(10),
+            tempo_in_beats_per_minute: Some(60.0),
+            beats: (0..10)
+                .map(|second| BeatMarker {
+                    source_time: seconds(second),
+                    strength_fraction: 1.0,
+                })
+                .collect(),
+        });
+        clip
+    }
+
+    fn beat_times_of(clip: &Clip) -> Vec<(Timestamp, Timestamp)> {
+        clip.beats_on_timeline()
+            .into_iter()
+            .map(|(shown_at, beat)| (shown_at, beat.source_time))
+            .collect()
+    }
+
+    #[test]
+    fn beats_follow_the_speed_and_stay_inside_the_clip() {
+        let mut clip = clip_with_a_beat_every_second();
+        if let ClipContent::Media(segment) = &mut clip.content {
+            segment.speed = PlaybackSpeed::from_fraction(2, 1).unwrap();
+        }
+        let half_second = TimeSpan::from_ticks(crate::time::TICKS_PER_SECOND / 2);
+        let expected: Vec<(Timestamp, Timestamp)> = (2..8)
+            .map(|second| {
+                let offset = TimeSpan::from_whole_seconds(second - 2);
+                (
+                    seconds(10) + TimeSpan::from_ticks(offset.ticks() / 2),
+                    seconds(second),
+                )
+            })
+            .collect();
+        assert_eq!(beat_times_of(&clip), expected);
+        assert_eq!(expected[1].0, seconds(10) + half_second);
+        assert_eq!(clip.beat_tempo_as_played(), Some(120.0));
+    }
+
+    #[test]
+    fn a_reversed_clip_plays_its_last_beats_first() {
+        let mut clip = clip_with_a_beat_every_second();
+        if let ClipContent::Media(segment) = &mut clip.content {
+            segment.direction = PlaybackDirection::Reversed;
+        }
+        let beats = beat_times_of(&clip);
+        let sources: Vec<Timestamp> = beats.iter().map(|(_, source)| *source).collect();
+        assert_eq!(sources, (2..8).rev().map(seconds).collect::<Vec<_>>());
+        assert!(beats.windows(2).all(|pair| pair[0].0 < pair[1].0));
+        // Second 7 of the file plays from just before second 11 of the
+        // timeline: the tick that shows it is the last one of [10 s, 11 s).
+        let one_tick = TimeSpan::from_ticks(1);
+        assert_eq!(beats[0].0, seconds(11).checked_sub(one_tick).unwrap());
+        assert_eq!(clip.beat_tempo_as_played(), Some(60.0));
+    }
+
+    #[test]
+    fn beats_follow_a_speed_curve_without_a_tempo() {
+        let mut clip = clip_with_a_beat_every_second();
+        if let ClipContent::Media(segment) = &mut clip.content {
+            let shape = crate::speed_ramp::SpeedRampPreset::Montage.shape();
+            let curve =
+                crate::speed_ramp::speed_curve_fitting(&shape, segment.source_span()).unwrap();
+            segment.speed_ramp = Some(SpeedRamp::playing_source_span(curve, segment.source_span()));
+        }
+        let beats = beat_times_of(&clip);
+        assert_eq!(beats.len(), 6);
+        assert!(beats.windows(2).all(|pair| pair[0].0 < pair[1].0));
+        let ClipContent::Media(segment) = &clip.content else {
+            unreachable!("a media clip")
+        };
+        for (shown_at, source_time) in beats {
+            let time_in_clip =
+                i128::from(shown_at.span_since(clip.timeline_start).unwrap().ticks());
+            let played = segment.source_time_continued_at(time_in_clip);
+            assert!(
+                source_time
+                    .span_since(played)
+                    .is_some_and(|late| late <= TimeSpan::from_ticks(2)),
+                "a beat at {source_time} shown at {shown_at} plays {played}"
+            );
+        }
+        let gaps: Vec<u64> = beat_times_of(&clip)
+            .windows(2)
+            .map(|pair| pair[1].0.span_since(pair[0].0).unwrap().ticks())
+            .collect();
+        assert!(gaps.iter().min() < gaps.iter().max(), "{gaps:?}");
+        assert_eq!(clip.beat_tempo_as_played(), None);
+    }
+
     #[test]
     fn the_source_continues_past_the_clip_edges() {
         let mut clip = media_clip(1, MediaAssetId::from_raw(9), 2, 8, 10);

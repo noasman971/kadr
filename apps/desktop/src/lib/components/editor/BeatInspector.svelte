@@ -37,6 +37,10 @@
       return null;
     }
     const count = found.beatTicks.length;
+    // Along a speed curve the tempo changes, so the back end gives none.
+    if (clip.speedCurve) {
+      return t("beats.summaryAlongCurve", { count });
+    }
     return found.tempoBpm === null
       ? t("beats.summaryWithoutTempo", { count })
       : t("beats.summary", { count, tempo: translations.formatNumber(found.tempoBpm, 1) });

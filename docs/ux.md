@@ -631,7 +631,8 @@ keeping the pitch) and 0112 (beats).
   by default, voices sound the same at any speed. Off, the sound plays faster or
   slower as a whole, like a tape: faster is higher, slower is lower. The hint
   under the speed says which. A speed curve always keeps the pitch, so the
-  switch is hidden in *Curve*; the choice comes back with one speed.
+  switch is hidden while the clip follows one; the choice comes back with one
+  speed.
 - **Beats.** *Detect beats* in the *Beats* section finds the beats of the clip's
   music in the background, with progress and *Stop*; editing goes on, and the
   detection goes on when another clip is selected. The section then shows the
@@ -639,8 +640,9 @@ keeping the pitch) and 0112 (beats).
   timeline gets a thin line at each beat (taller for marked beats) and a tempo
   badge. Dragged edges of other clips snap to the beats (on the frame where the
   beat sounds, since edges fall on frames). The markers belong to
-  the clip's sound: they follow it when it is moved, trimmed, split or sped up. A
-  notice offers *Undo*; the bin removes the markers. If the clip was deleted or
+  the clip's sound: they follow it when it is moved, trimmed, split, sped up,
+  played backwards or given a speed curve (whose tempo changes, so the section
+  says the beats follow the curve instead of giving one). A notice offers *Undo*; the bin removes the markers. If the clip was deleted or
   plays another file by the time the detection ends, nothing is added and a
   message says to detect again.
 

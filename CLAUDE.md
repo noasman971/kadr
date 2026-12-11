@@ -360,6 +360,11 @@ Details: [docs/architecture.md](docs/architecture.md).
   file drops): see docs/desktop-app.md, "Driving the running app from a script".
   When another session's app is running, start yours on other ports **and** with
   its own `WEBVIEW2_USER_DATA_FOLDER`, or WebView2 fails with `0x8007139F`.
+  After editing while it runs, restart the app before driving it again: `tauri
+  dev` restarts it on a Rust edit, and after Vite's full reload (a `.ts` edit) a
+  script's `import("/src/lib/state/editor.svelte.ts")` gets another copy of the
+  module than the page's, so its edits never show (the page stays on the home
+  screen).
 - In scripts, `.picture` also matches the library's thumbnails: aim at the preview
   through `svg.surface` (the blur overlay) or `section.preview`.
 - Claude's link to the app: tests must never reach a real Kadr open on the
