@@ -1,6 +1,6 @@
 //! The editor's Tauri commands (decision records 0047 and 0049): the projects'
 //! list, a new project from a video, opening and closing, edits, undo and redo,
-//! the sound while it plays, the export.
+//! the sound while it plays, the export, moved into the gallery and shared.
 //!
 //! Like the desktop's, every command is `async` and heavy work (probing a video,
 //! reading a project, picking a video) runs on a blocking task, so the web
@@ -22,6 +22,7 @@ use tauri::{AppHandle, Runtime, State};
 use crate::app_folders::{MediaVideo, ProjectSummary};
 use crate::app_state::MobileState;
 use crate::editor::{create_project_from_video, mp4_export_settings};
+use crate::gallery::{GalleryVideo, SharedVideo};
 
 /// What the front end needs to know about the app.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -30,6 +31,9 @@ pub struct AppFacts {
     /// Whether the system's photo picker can be opened (Android): elsewhere the
     /// app offers the videos of its media folder only (decision 0048).
     pub can_pick_videos: bool,
+    /// Whether exports are moved into the phone's gallery and can be shared
+    /// (Android, decision 0049): elsewhere they stay in the app's folder.
+    pub can_share: bool,
     /// Where the media folder is, to tell the user where videos can be put.
     pub media_folder: String,
 }
@@ -39,6 +43,7 @@ pub struct AppFacts {
 pub async fn app_facts(state: State<'_, MobileState>) -> CommandResult<AppFacts> {
     Ok(AppFacts {
         can_pick_videos: cfg!(target_os = "android"),
+        can_share: crate::gallery::has_gallery(),
         media_folder: state.folders.media_folder().display().to_string(),
     })
 }
@@ -217,6 +222,37 @@ pub async fn get_timeline_sound(
     })
     .await?;
     Ok(Response::new(bytes))
+}
+
+/// Moves the finished export `export_file_name` of the exports' folder into
+/// the phone's gallery (decision 0049) and answers where it went; `None` when
+/// it stays in the app's folder (Android 9, the computer).
+#[tauri::command]
+pub async fn publish_export<R: Runtime>(
+    app: AppHandle<R>,
+    state: State<'_, MobileState>,
+    export_file_name: String,
+) -> CommandResult<Option<GalleryVideo>> {
+    let export_path = state.folders.export_path(&export_file_name)?;
+    run_blocking(move || crate::gallery::publish_video(&app, &export_path)).await
+}
+
+/// Opens the system's share sheet on an export: the gallery's video
+/// `gallery_uri`, or else the exports' folder's `export_file_name`, under the
+/// title `chooser_title`.
+#[tauri::command]
+pub async fn share_export<R: Runtime>(
+    app: AppHandle<R>,
+    state: State<'_, MobileState>,
+    gallery_uri: Option<String>,
+    export_file_name: Option<String>,
+    chooser_title: String,
+) -> CommandResult<()> {
+    let export_path = export_file_name
+        .map(|name| state.folders.export_path(&name))
+        .transpose()?;
+    let video = SharedVideo::chosen(gallery_uri, export_path)?;
+    run_blocking(move || crate::gallery::share_video(&app, &video, &chooser_title)).await
 }
 
 /// Asks the running export to stop.

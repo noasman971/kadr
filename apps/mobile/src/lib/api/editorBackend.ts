@@ -12,8 +12,20 @@ import type { EditRequest, EditResponse, ExportEvent, ExportStarted, ProjectView
 export interface AppFacts {
   /** Whether the system's photo picker can be opened (Android only). */
   canPickVideos: boolean;
+  /** Whether exports go to the gallery and can be shared (Android only). */
+  canShare: boolean;
   /** Where the videos projects start from are: a video put there can start one. */
   mediaFolder: string;
+}
+
+/** An export moved into the phone's gallery (decision record 0049). */
+export interface GalleryVideo {
+  /** The gallery's address of the video, which sharing takes. */
+  uri: string;
+  /** The gallery's folder, as the phone's file apps show it (`Movies/Kadr`). */
+  folder: string;
+  /** The video's name there (the gallery adds a number when it is taken). */
+  name: string;
 }
 
 /** A saved project, as the home screen lists it. */
@@ -70,6 +82,26 @@ export function undo(openingIdentity: number | null): Promise<ProjectView> {
 
 export function redo(openingIdentity: number | null): Promise<ProjectView> {
   return invoke("redo", { openingIdentity });
+}
+
+/**
+ * Moves the finished export `exportFileName` of the exports' folder into the
+ * gallery; `null` when it stays in the app's folder (Android 9, the computer).
+ */
+export function publishExport(exportFileName: string): Promise<GalleryVideo | null> {
+  return invoke("publish_export", { exportFileName });
+}
+
+/** Opens the share sheet on an export: the gallery's video, or else the exports' folder's file. */
+export function shareExport(
+  video: { galleryUri: string } | { exportFileName: string },
+  chooserTitle: string,
+): Promise<void> {
+  return invoke("share_export", {
+    galleryUri: "galleryUri" in video ? video.galleryUri : null,
+    exportFileName: "exportFileName" in video ? video.exportFileName : null,
+    chooserTitle,
+  });
 }
 
 /** Exports the open project to an MP4 in the exports' folder; `onEvent` hears its progress and end. */

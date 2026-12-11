@@ -14,7 +14,7 @@ import type { FrameRenderer } from "$desktop/preview/yuvFrameRenderer";
 import { frameIndexAt, snapToFrame, ticksOfFrame } from "$desktop/time/ticks";
 
 import * as backend from "../api/editorBackend";
-import type { AppFacts, MediaVideo, ProjectSummary } from "../api/editorBackend";
+import type { AppFacts, GalleryVideo, MediaVideo, ProjectSummary } from "../api/editorBackend";
 import { fetchTimedPreviewFrame } from "../api/mobileBackend";
 import { decodeTimedPreviewFrame } from "../api/timedPreviewFrame";
 import {
@@ -32,16 +32,30 @@ import { playFrames, type PlaybackRecord, type PlayerDependencies } from "../pla
 import { SoundPlayer, type SoundDependencies } from "../playback/soundPlayer";
 import { describeEditorFailure, translate, translateUndoLabel } from "../i18n/translate";
 
-/** Where the export stands. */
+/** A finished export, as the export wrote it. */
+export interface ExportedVideo {
+  filePath: string;
+  fileSizeInBytes: number;
+  elapsedSeconds: number;
+  encoderName: string;
+}
+
+/**
+ * Where the export stands. Once written, it is moved into the gallery
+ * (`saving`, decision record 0049); `gallery` says where it went, `null` when
+ * it stayed in the app's folder (Android 9, the computer, or a failure, which
+ * `galleryFailure` explains).
+ */
 export type ExportState =
   | { phase: "idle" }
   | { phase: "running"; fraction: number; filePath: string }
-  | { phase: "finished"; filePath: string; fileSizeInBytes: number; elapsedSeconds: number; encoderName: string }
+  | { phase: "saving"; video: ExportedVideo }
+  | { phase: "finished"; video: ExportedVideo; gallery: GalleryVideo | null; galleryFailure: string | null }
   | { phase: "failed"; details: string }
   | { phase: "cancelled" };
 
 export class EditorSession {
-  facts = $state<AppFacts>({ canPickVideos: false, mediaFolder: "" });
+  facts = $state<AppFacts>({ canPickVideos: false, canShare: false, mediaFolder: "" });
   projects = $state<ProjectSummary[]>([]);
   mediaVideos = $state<MediaVideo[]>([]);
   view = $state<ProjectView | null>(null);
@@ -292,7 +306,7 @@ export class EditorSession {
 
   /** Exports the project to an MP4 in the app's exports' folder. */
   async startExport(): Promise<void> {
-    if (this.exportState.phase === "running") {
+    if (this.exportState.phase === "running" || this.exportState.phase === "saving") {
       return;
     }
     this.pause();
@@ -315,10 +329,44 @@ export class EditorSession {
     }
   }
 
-  /** Forgets a finished, failed or cancelled export. */
+  /** Forgets a finished, failed or cancelled export (not one being moved into the gallery). */
   dismissExport(): void {
-    if (this.exportState.phase !== "running") {
+    if (this.exportState.phase !== "running" && this.exportState.phase !== "saving") {
       this.exportState = { phase: "idle" };
+    }
+  }
+
+  /** Opens the system's share sheet on the finished export. */
+  async shareExport(): Promise<void> {
+    const state = this.exportState;
+    if (state.phase !== "finished") {
+      return;
+    }
+    const video = state.gallery
+      ? { galleryUri: state.gallery.uri }
+      : { exportFileName: fileNameOf(state.video.filePath) };
+    try {
+      await backend.shareExport(video, translate("export.shareTitle"));
+    } catch (error) {
+      this.failure = describeEditorFailure(error);
+    }
+  }
+
+  /**
+   * Moves the finished export into the gallery (decision record 0049); when
+   * that fails, it stays in the app's folder and the sheet says why.
+   */
+  private async moveIntoGallery(video: ExportedVideo): Promise<void> {
+    let gallery: GalleryVideo | null = null;
+    let galleryFailure: string | null = null;
+    try {
+      gallery = await backend.publishExport(fileNameOf(video.filePath));
+    } catch (error) {
+      galleryFailure = describeEditorFailure(error);
+    }
+    // State objects are proxies: compare the export's path, not the object.
+    if (this.exportState.phase === "saving" && this.exportState.video.filePath === video.filePath) {
+      this.exportState = { phase: "finished", video, gallery, galleryFailure };
     }
   }
 
@@ -330,15 +378,17 @@ export class EditorSession {
         this.exportState = { phase: "running", fraction, filePath };
         break;
       }
-      case "finished":
-        this.exportState = {
-          phase: "finished",
+      case "finished": {
+        const video: ExportedVideo = {
           filePath: event.filePath,
           fileSizeInBytes: event.fileSizeInBytes,
           elapsedSeconds: event.elapsedSeconds,
           encoderName: event.encoderName,
         };
+        this.exportState = { phase: "saving", video };
+        void this.moveIntoGallery(video);
         break;
+      }
       case "failed":
         this.exportState = { phase: "failed", details: event.details };
         break;
@@ -512,6 +562,11 @@ export class EditorSession {
     const frameIndex = Math.max(0, frameIndexAt(this.playheadTicks, frameRate) + frames);
     this.seek(ticksOfFrame(frameIndex, frameRate));
   }
+}
+
+/** The file name at the end of `path` (either separator). */
+function fileNameOf(path: string): string {
+  return path.split(/[\\/]/).pop() ?? path;
 }
 
 export const editorSession = new EditorSession();
