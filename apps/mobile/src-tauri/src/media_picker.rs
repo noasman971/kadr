@@ -7,6 +7,7 @@
 use std::path::{Path, PathBuf};
 
 use kadr_app_backend::command_error::{CommandError, CommandResult, ErrorCode};
+use tauri::plugin::{PluginApi, TauriPlugin};
 use tauri::{AppHandle, Runtime};
 
 #[cfg(target_os = "android")]
@@ -37,17 +38,28 @@ struct PickedVideo {
 }
 
 /// The app's plugin, which registers the Kotlin side on Android.
-pub fn plugin<R: Runtime>() -> tauri::plugin::TauriPlugin<R> {
+pub fn plugin<R: Runtime>() -> TauriPlugin<R> {
     tauri::plugin::Builder::new(PLUGIN_NAME)
-        .setup(|_app, _api| {
-            #[cfg(target_os = "android")]
-            {
-                let handle = _api.register_android_plugin(PLUGIN_PACKAGE, PLUGIN_CLASS)?;
-                _app.manage(MediaPicker(handle));
-            }
-            Ok(())
-        })
+        .setup(register_picker)
         .build()
+}
+
+/// What a plugin's set-up answers.
+type SetupResult = Result<(), Box<dyn std::error::Error>>;
+
+#[cfg(target_os = "android")]
+fn register_picker<R: Runtime>(app: &AppHandle<R>, api: PluginApi<R, ()>) -> SetupResult {
+    use tauri::Manager;
+    let handle = api.register_android_plugin(PLUGIN_PACKAGE, PLUGIN_CLASS)?;
+    app.manage(MediaPicker(handle));
+    Ok(())
+}
+
+/// Elsewhere there is no photo picker to register.
+#[cfg(not(target_os = "android"))]
+#[allow(clippy::unnecessary_wraps)] // The plugin's set-up has this signature.
+fn register_picker<R: Runtime>(_app: &AppHandle<R>, _api: PluginApi<R, ()>) -> SetupResult {
+    Ok(())
 }
 
 /// The registered Kotlin plugin.
