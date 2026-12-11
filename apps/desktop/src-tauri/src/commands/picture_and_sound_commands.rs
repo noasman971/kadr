@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 
 use kadr_core::ids::{ClipId, MediaAssetId};
-use kadr_core::media_asset::{MediaAssetDescription, PictureSize};
+use kadr_core::media_asset::MediaAssetDescription;
 use kadr_core::time::Timestamp;
 use kadr_engine::media_overview::compute_waveform_peaks;
 use kadr_engine::still_frames::clip_color_around;
@@ -17,12 +17,10 @@ use tauri::ipc::Response;
 use crate::app_state::{AppState, lock_shared};
 use crate::binary_messages::encode_waveform;
 use crate::command_error::{CommandError, CommandResult, ErrorCode};
-use crate::media_workers::PictureReply;
+use crate::media_workers::{LARGEST_THUMBNAIL_SIDE_IN_PIXELS, PictureReply, bounded_size};
 
 /// Preview frames are never larger than 4K, whatever the interface asks.
 const LARGEST_PREVIEW_SIDE_IN_PIXELS: u32 = 3840;
-/// Thumbnails are never larger than this.
-const LARGEST_THUMBNAIL_SIDE_IN_PIXELS: u32 = 640;
 /// Waveforms describe each second with this many peaks: one per 10 ms.
 const WAVEFORM_PEAKS_PER_SECOND: u32 = 100;
 
@@ -153,15 +151,6 @@ fn media_description(
                 )
             })
     })
-}
-
-/// A size the interface asked for, kept between 16 pixels and `largest_side`.
-fn bounded_size(width: u32, height: u32, largest_side: u32) -> PictureSize {
-    const SMALLEST_SIDE_IN_PIXELS: u32 = 16;
-    PictureSize {
-        width_in_pixels: width.clamp(SMALLEST_SIDE_IN_PIXELS, largest_side),
-        height_in_pixels: height.clamp(SMALLEST_SIDE_IN_PIXELS, largest_side),
-    }
 }
 
 /// Waits (off the interface's thread) for a worker's answer.

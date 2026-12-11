@@ -1,6 +1,7 @@
 //! The editor's Tauri commands (decision records 0047 and 0049): the projects'
 //! list, a new project from a video, opening and closing, edits, undo and redo,
-//! the sound while it plays, the export, moved into the gallery and shared.
+//! the sound while it plays, the timeline's thumbnails, the export, moved into
+//! the gallery and shared.
 //!
 //! Like the desktop's, every command is `async` and heavy work (probing a video,
 //! reading a project, picking a video) runs on a blocking task, so the web
@@ -12,16 +13,19 @@ use std::sync::Arc;
 use kadr_app_backend::command_error::{CommandError, CommandResult, ErrorCode};
 use kadr_app_backend::editing::{EditRequest, EditResponse, apply_edit_request};
 use kadr_app_backend::export_job::{ExportEvent, ExportStarted};
+use kadr_app_backend::media_workers::{LARGEST_THUMBNAIL_SIDE_IN_PIXELS, bounded_size};
 use kadr_app_backend::open_project::OpenProject;
 use kadr_app_backend::project_view::ProjectView;
+use kadr_core::ids::MediaAssetId;
 use kadr_core::media_asset::MediaKind;
+use kadr_core::time::Timestamp;
 use serde::Serialize;
 use tauri::ipc::{Channel, Response};
 use tauri::{AppHandle, Runtime, State};
 
 use crate::app_folders::{MediaVideo, ProjectSummary};
 use crate::app_state::MobileState;
-use crate::editor::{create_project_from_video, mp4_export_settings};
+use crate::editor::{create_project_from_video, media_file_path, mp4_export_settings};
 use crate::gallery::{GalleryVideo, SharedVideo};
 
 /// What the front end needs to know about the app.
@@ -219,6 +223,38 @@ pub async fn get_timeline_sound(
     let sound = Arc::clone(&state.sound);
     let bytes = run_blocking(move || {
         sound.mix_range(&project, backend.as_ref(), first_sample, sample_count)
+    })
+    .await?;
+    Ok(Response::new(bytes))
+}
+
+/// A thumbnail of the open project's media `media_id`, `source_time_ticks`
+/// into its file, within `max_width × max_height`, for the touch timeline
+/// (decision 0049): its size, then RGBA rows. Refused when the project of
+/// `opening_identity` is no longer the open one, whose media numbers name
+/// other files.
+#[tauri::command]
+pub async fn get_thumbnail(
+    state: State<'_, MobileState>,
+    opening_identity: Option<u64>,
+    media_id: MediaAssetId,
+    source_time_ticks: u64,
+    max_width: u32,
+    max_height: u32,
+) -> CommandResult<Response> {
+    let file_path = state.editor.with_open_project(|open_project| {
+        open_project.check_shown_opening(opening_identity)?;
+        media_file_path(open_project.project(), media_id)
+    })?;
+    let answer = state.thumbnails.request_thumbnail(
+        file_path,
+        Timestamp::from_ticks(source_time_ticks),
+        bounded_size(max_width, max_height, LARGEST_THUMBNAIL_SIDE_IN_PIXELS),
+    );
+    let bytes = run_blocking(move || {
+        answer
+            .recv()
+            .map_err(|_| CommandError::internal("the thumbnail thread did not answer"))?
     })
     .await?;
     Ok(Response::new(bytes))

@@ -51,8 +51,9 @@ pub mod trial_folder;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use kadr_app_backend::media_workers::ThumbnailWorker;
 use kadr_app_backend::playback_sound::PlaybackSound;
-use kadr_engine::create_platform_media_backend;
+use kadr_engine::{MediaBackend, create_platform_media_backend};
 use tauri::{App, Manager};
 
 use crate::app_folders::AppFolders;
@@ -86,13 +87,14 @@ fn start() -> Result<(), tauri::Error> {
             let folders = AppFolders::create(app_folder_root(app)?)?;
             let trial = TrialFolder::create(trial_folder_root(app)?)?;
             let proxies = ProxyMaker::start(folders.proxies_folder())?;
-            let backend = create_platform_media_backend()?;
+            let backend: Arc<dyn MediaBackend> = Arc::from(create_platform_media_backend()?);
             app.manage(MobileState {
                 engine: PreviewEngine::start(proxies.ready_proxies())?,
+                thumbnails: ThumbnailWorker::start(Arc::clone(&backend), proxies.ready_proxies())?,
                 folders,
                 trial,
                 proxies,
-                backend: Arc::from(backend),
+                backend,
                 editor: Arc::new(Editor::default()),
                 sound: Arc::new(PlaybackSound::new()),
             });
@@ -107,6 +109,7 @@ fn start() -> Result<(), tauri::Error> {
             editor_commands::list_projects,
             editor_commands::list_media_videos,
             editor_commands::pick_video,
+            editor_commands::get_thumbnail,
             editor_commands::publish_export,
             editor_commands::share_export,
             editor_commands::create_project,
