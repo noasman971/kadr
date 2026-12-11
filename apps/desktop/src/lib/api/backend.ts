@@ -190,6 +190,24 @@ export const backend = {
   },
   stopLoudnessMeasure: () => invoke<void>("stop_loudness_measure"),
 
+  /**
+   * Finds a clip's beats in the project of `openingIdentity` as it is now and
+   * keeps them on the clip (one undo step); answers the project after. Refused
+   * (`beatClipChanged`) when the clip was removed or plays another file
+   * meanwhile. A newer detection, `stopBeatDetection` or the project closing
+   * ends this one with a `superseded` error.
+   */
+  detectClipBeats(
+    clipId: number,
+    openingIdentity: number | null,
+    onProgress: (fraction: number) => void,
+  ): Promise<ProjectView> {
+    const channel = new Channel<number>();
+    channel.onmessage = onProgress;
+    return invoke<ProjectView>("detect_clip_beats", { clipId, openingIdentity, onProgress: channel });
+  },
+  stopBeatDetection: () => invoke<void>("stop_beat_detection"),
+
   /** The speech models, their sizes and which ones are on this computer. */
   listSpeechModels: () => invoke<SpeechModelsView>("list_speech_models"),
   /**

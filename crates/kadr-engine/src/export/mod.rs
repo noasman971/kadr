@@ -601,6 +601,12 @@ pub(crate) fn describe_unrendered_parts(
                 }
                 // One of each at most (validation.rs), always drawn.
                 EffectKind::ChromaKey(_) | EffectKind::Sharpen(_) | EffectKind::Vignette(_) => {}
+                // Sound effects are computed in Rust whatever the platform:
+                // nothing can fail to apply.
+                EffectKind::Equalizer(_)
+                | EffectKind::Echo(_)
+                | EffectKind::Reverb(_)
+                | EffectKind::PitchShift(_) => {}
             }
         }
         if color_adjustment_count > MAXIMUM_COLOR_ADJUSTMENTS_PER_LAYER {

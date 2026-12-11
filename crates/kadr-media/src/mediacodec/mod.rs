@@ -10,14 +10,14 @@
 //! |---|---|
 //! | Probing | `MediaExtractor` track formats; the frame rate is measured from the first frames (`frame_rate`); pictures by the `image` crate (`still_image`) |
 //! | Pictures | hardware decoder in byte-buffer mode, frames copied out in their codec layout (`picture_layout`), turned upright (`rotation`), seeking as on desktop (`media_time`) |
-//! | Sound | decoder → stereo floats (`pcm`) → pitch-keeping speed change (the shared `crate::time_stretch`, WSOLA) → sample-rate conversion (`resampler`, windowed sinc) |
+//! | Sound | decoder → stereo floats (`pcm`) → pitch-keeping speed change (WSOLA) → sample-rate conversion (windowed sinc); both shared with every platform in [`crate::sound_processing`] |
 //! | Export | H.264 or HEVC and AAC encoders, `MediaMuxer`; sound frames stamped with the encoder's delay (`aac_timing`); the sound alone as M4A (same AAC path) or WAV (Rust); which encoders work is measured once (`export_capabilities`) |
 //! | Describing pictures | codec, upright size and frame rate as probing, bit depth and colour detail from the track's profile (`stream_details`) |
 //! | Proxies | decoded in order (`video_source`), shrunk by Kadr's box filter, written as all-keyframe H.264 with the phone's encoder and MP4 writer (`video_proxy`, decision record 0046); read back jumping to the frame asked for |
 //!
 //! The modules that do arithmetic only (`aac_timing`, `frame_rate`, `media_time`,
-//! `pcm`, `picture_layout`, `resampler`, `rotation`, `still_image`,
-//! `stream_details`) are compiled on the development machine too,
+//! `pcm`, `picture_layout`, `rotation`, `still_image`, `stream_details`) are
+//! compiled on the development machine too,
 //! so their tests run without a phone. The others call Android and only exist when
 //! building for it. Only `extractor` and `muxer` contain `unsafe` code (decision
 //! record 0042).
@@ -38,8 +38,6 @@ mod media_time;
 mod pcm;
 #[cfg(any(target_os = "android", test))]
 mod picture_layout;
-#[cfg(any(target_os = "android", test))]
-mod resampler;
 #[cfg(any(target_os = "android", test))]
 mod rotation;
 #[cfg(any(target_os = "android", test))]

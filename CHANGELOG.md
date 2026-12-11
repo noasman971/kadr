@@ -587,6 +587,41 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   the engine's debug test programs (about 250 MB each) no longer fit in an
   emulator's data partition together.
 
+### Added (phase 8p: audio effects and rhythm)
+
+- `kadr-media`: `sound_processing`, sound processed in plain Rust on every
+  platform: windowed-sinc resampling (and stretching to an exact length), WSOLA
+  time stretching, a pitch shift keeping the length, an RBJ equaliser with
+  fourth-order cuts, an echo and a Freeverb reverb; the MediaCodec backend uses
+  the same resampler and WSOLA.
+- `kadr-core`:
+  - sound effects on clips with sound (`Equalizer`, `Echo`, `Reverb`,
+    `PitchShift`), one of each, and five voice presets; `SetSoundEffects`
+    (decision record 0110);
+  - `MediaSegment::keeps_pitch` and `SetSpeedKeepsPitch`: a speed whose pitch
+    follows it, like a tape (decision record 0111);
+  - beat markers on clips, in source time (`Clip::beat_markers`,
+    `SetBeatMarkers`; decision record 0112);
+  - file format 12, migrated from format 11.
+- `kadr-vision`: `beat_detection`, beats by spectral flux, a tempo from its
+  autocorrelation and dynamic programming (no AI).
+- `kadr-engine`:
+  - one clip sound recipe (`clip_sound.rs`) for the export, the preview's mixer
+    and the loudness measure: decoding, then playing backwards, a speed curve
+    (8q) or the pitch choice, then the effects, the same everywhere, Android
+    included; a speed curve always keeps the pitch;
+  - `beat_analysis`: a clip's beats, and whether a result still fits the clip.
+- Desktop app:
+  - the inspector's *Sound effects* section (voice presets, each effect with its
+    settings, turned off or removed) and *Beats* section (detected in the
+    background with progress and *Stop*), and *Keep the pitch* in *Speed*;
+  - beat markers drawn on the timeline's clips, with a tempo badge; dragged
+    edges snap to them. They follow speed changes, speed curves and clips
+    played backwards.
+- Claude's tools: `set_sound_effects`, `detect_beats`, `get_beats` and
+  `remove_beats`, and `keeps_pitch` in `set_clip_speed`; `get_clip` shows the
+  sound effects, `pitch_follows_speed` and the beats.
+
 ### Fixed
 
 - A title or subtitle in a half-transparent colour was drawn opaque: `cosmic-text`
@@ -1169,6 +1204,25 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
 - Measured on the emulator, in one sitting: proxies cut the trial's scrubbing p95
   from 1.0 to 1.2 s to 0.11 to 0.23 s, and a jump in the engine alone from 554 ms
   to 21 ms (median). The owner's phone is still to be measured.
+
+### Added (phase 9f: the mobile editor's first slice, shared editing layer)
+
+- Decision records 0047 (the mobile editor's first slice: a new project from a
+  phone video, a touch timeline with a magnetic main track, split, trim and
+  delete, autosave and an MP4 export; the editing layer shared with the desktop)
+  and 0048 (the phone's video copied into the app's folder from the photo picker,
+  with no storage permission).
+- The crate `kadr-app-backend`: the desktop app's editing layer (the open
+  project, its history and autosave, `EditRequest`, the project view, export
+  jobs, the blur overlay and the commands' errors), moved out of `kadr-desktop`
+  so the mobile app can use it. Claude's side of the open project (`claude`) and
+  the transcribed subtitles (`speech`) are features only the desktop turns on;
+  without them the crate builds for Android, and CI's Android job builds and
+  lints it. The desktop re-exports the modules under their old paths.
+- `RippleTrimClip` (kadr-core) and the `rippleTrimClip` edit request: trims one
+  edge of a clip to a new duration, its start staying in place, and moves the
+  later clips of its track and the subtitle cues by the difference, in one undo
+  step. At the start, the clip begins later or earlier in its file.
 
 ## [0.7.0] — Phase 6: desktop app
 

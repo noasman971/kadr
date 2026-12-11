@@ -29,6 +29,8 @@ rewritten: if a decision changes, a new record supersedes the old one.
 | [0044](0044-mobile-interface-in-tauri.md) | Mobile interface: Tauri, the preview's frames through the web view (the phone plays every frame on time; scrubbing needs faster jumps in the engine) | Accepted |
 | [0045](0045-engine-tests-run-on-the-platforms-backend.md) | The engine's tests run with the platform's media backend: FFmpeg on the computer, MediaCodec on Android | Accepted |
 | [0046](0046-all-keyframe-proxies-on-android.md) | Proxies on Android: every opaque video, 1280 × 720, every frame a keyframe, made with MediaCodec | Accepted |
+| [0047](0047-mobile-editor-first-slice.md) | The mobile editor's first slice: one magnetic track (split, ripple trim, delete), an MP4 export, and the desktop's editing layer shared in `kadr-app-backend` | Accepted |
+| [0048](0048-phone-videos-copied-into-the-app-folder.md) | Videos from the phone: the system's photo picker, the video copied into the app's folder, no storage permission | Accepted |
 | [0050](0050-transitions-at-clip-edges.md) | Transitions at clip edges, using the neighbouring clip's handles | Accepted |
 | [0051](0051-silence-removal.md) | Silences shortened to a pause, cut by one command on the clip's track | Accepted |
 | [0052](0052-colour-luts-from-cube-files.md) | Colour LUTs: a path to a `.cube` file, read by the engine, applied after the colour adjustments | Accepted |
@@ -58,6 +60,9 @@ rewritten: if a decision changes, a new record supersedes the old one.
 | [0106](0106-background-fill-behind-a-clip.md) | Background fill: a layer under the clip covering the canvas, its blurred copy made small on the CPU, not drawn inside an opaque clip | Accepted |
 | [0107](0107-chroma-key-by-chroma-distance.md) | Chroma key: distance in BT.709 chroma, spill removed along the key's direction, colour picked on the clip's source picture | Accepted |
 | [0108](0108-order-of-a-clips-picture-effects.md) | One fixed order for a clip's picture effects: blurs, steadying, sharpening, key, colour settings, LUT, vignette, opacity, blend | Accepted |
+| [0110](0110-sound-effects-computed-in-rust-in-the-shared-mix.md) | Sound effects (equaliser, echo, reverb, pitch shift, voice presets): clip effects computed in Rust, in the sound recipe the export, the preview and Android share | Accepted |
+| [0111](0111-speed-changes-that-let-the-pitch-follow.md) | Speed without keeping the pitch: a flag beside the speed, the sound stretched like a tape in Rust | Accepted |
+| [0112](0112-beat-markers-on-the-clip-in-source-time.md) | Beat detection by spectral flux and dynamic programming; beat markers stored on the clip in source time | Accepted |
 | [0115](0115-speed-curves-as-an-exact-integral.md) | Speed curves: speed keyframes in curve time, the file's moment as their exact integral, later clips kept in place | Accepted |
 | [0116](0116-playing-clips-backwards.md) | Playing clips backwards: a direction on the clip, frames read in forward windows with a bounded cache, handles flipped | Accepted |
 

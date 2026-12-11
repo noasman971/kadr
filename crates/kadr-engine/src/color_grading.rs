@@ -143,7 +143,11 @@ pub(crate) fn applied_color_lut_of(effects: &[kadr_core::effect::Effect]) -> Opt
             | EffectKind::Stabilization(_)
             | EffectKind::ChromaKey(_)
             | EffectKind::Sharpen(_)
-            | EffectKind::Vignette(_) => None,
+            | EffectKind::Vignette(_)
+            | EffectKind::Equalizer(_)
+            | EffectKind::Echo(_)
+            | EffectKind::Reverb(_)
+            | EffectKind::PitchShift(_) => None,
         })
         .filter(|color_lut| color_lut.strength_fraction > 0.0)
 }
@@ -223,7 +227,11 @@ impl ColorTableLibrary {
                 | EffectKind::Stabilization(_)
                 | EffectKind::ChromaKey(_)
                 | EffectKind::Sharpen(_)
-                | EffectKind::Vignette(_) => None,
+                | EffectKind::Vignette(_)
+                | EffectKind::Equalizer(_)
+                | EffectKind::Echo(_)
+                | EffectKind::Reverb(_)
+                | EffectKind::PitchShift(_) => None,
             })
             .collect();
         self.tables

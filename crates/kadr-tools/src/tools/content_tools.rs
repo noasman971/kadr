@@ -741,7 +741,13 @@ fn existing_color_adjustment(
         | EffectKind::Stabilization(_)
         | EffectKind::ChromaKey(_)
         | EffectKind::Sharpen(_)
-        | EffectKind::Vignette(_) => Err(not_an_effect_of_kind(clip, effect, "colour adjustment")),
+        | EffectKind::Vignette(_)
+        | EffectKind::Equalizer(_)
+        | EffectKind::Echo(_)
+        | EffectKind::Reverb(_)
+        | EffectKind::PitchShift(_) => {
+            Err(not_an_effect_of_kind(clip, effect, "colour adjustment"))
+        }
     }
 }
 
@@ -859,7 +865,11 @@ fn existing_color_lut(clip: &Clip, effect_id: EffectId) -> Result<(EffectId, Col
         | EffectKind::Stabilization(_)
         | EffectKind::ChromaKey(_)
         | EffectKind::Sharpen(_)
-        | EffectKind::Vignette(_) => Err(not_an_effect_of_kind(clip, effect, "colour LUT")),
+        | EffectKind::Vignette(_)
+        | EffectKind::Equalizer(_)
+        | EffectKind::Echo(_)
+        | EffectKind::Reverb(_)
+        | EffectKind::PitchShift(_) => Err(not_an_effect_of_kind(clip, effect, "colour LUT")),
     }
 }
 

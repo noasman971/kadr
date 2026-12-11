@@ -22,6 +22,7 @@ mod effect_commands;
 mod keyframe_commands;
 mod media_commands;
 mod project_commands;
+mod rhythm_commands;
 mod sound_commands;
 mod subtitle_commands;
 mod track_commands;
@@ -37,12 +38,13 @@ pub use clip_operation_commands::{
     DuplicateClip, FreezeFrame, MediaReplacement, RemoveClipsAndCloseGaps, ReplaceClipMedia,
     first_free_start_on_track,
 };
-pub use clip_part_commands::RemoveClipParts;
+pub use clip_part_commands::{RemoveClipParts, RippleTrimClip};
 pub use compositing_commands::{SetClipBackgroundFill, SetClipBlendMode};
 pub use effect_commands::{AddEffect, RemoveEffect, ReplaceEffect, SetEffectEnabled};
 pub use keyframe_commands::{MoveKeyframe, RemoveKeyframe, SetKeyframe};
 pub use media_commands::{ImportMedia, RemoveMedia};
 pub use project_commands::ChangeProjectSettings;
+pub use rhythm_commands::{SetBeatMarkers, SetSoundEffects, SetSpeedKeepsPitch};
 pub use sound_commands::{ExtractClipSound, ScaleClipVolume, SetSoundFades, SetTracksMuted};
 pub use subtitle_commands::{
     AddSubtitleCues, MergeSubtitleCues, RemoveTimeFromSubtitleTracks, ReplaceSubtitleCues,

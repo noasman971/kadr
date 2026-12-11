@@ -27,6 +27,8 @@
 //! - [`still_frames`]: single pictures of a file, a clip or the timeline, and
 //!   contact sheets of thumbnails;
 //! - [`silence_analysis`]: the silent parts of a file's sound;
+//! - [`beat_analysis`]: the beats of a clip's sound, kept as markers in source
+//!   time to cut on the beat;
 //! - [`silence_removal`]: the silences of a clip shortened to short pauses, in
 //!   one undoable change;
 //! - [`loudness`]: how loud a clip sounds (EBU R128, in LUFS), and the volume
@@ -55,7 +57,9 @@
 
 #[cfg(feature = "speech")]
 pub mod automatic_subtitles;
+pub mod beat_analysis;
 pub mod clip_geometry;
+mod clip_sound;
 pub mod color_grading;
 pub mod export;
 pub mod export_presets;

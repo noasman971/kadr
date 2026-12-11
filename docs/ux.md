@@ -191,7 +191,7 @@ never in the project, and the export is unchanged (phase 8k).
   dragging turns snapping off for that gesture.
 - **Trim**: drag a selected clip's edge. A bubble shows the new length; the preview
   shows the frame at the edge. A clip cannot be stretched past the end of its file.
-- **Snapping** (🧲 or N): to clip edges, the playhead and the start of the timeline,
+- **Snapping** (🧲 or N): to clip edges, beat markers (decision record 0112), the playhead and the start of the timeline,
   within 8 screen pixels. On by default.
 - **Zoom**: slider, + / −, Ctrl + mouse wheel (centred on the mouse), *Fit* (Shift+Z).
 - **Tracks**: hide a video track (👁), mute any track with sound (🔊). An empty
@@ -611,6 +611,40 @@ The model is in decision records 0085 (fades), 0086 (loudness) and 0087
   step; the notice offers *Undo* and says when a clip stays too quiet even at 400 %.
 - **Mute all sound**: see [Cut and arrange](#5-cut-and-arrange). The preview's own
   volume and mute: see [Watch and move around](#4-watch-and-move-around).
+
+## Sound effects and beats (phase 8p)
+
+The model is in decision records 0110 (sound effects), 0111 (speed without
+keeping the pitch) and 0112 (beats).
+
+- **Sound effects.** The inspector's *Sound effects* section, for clips with
+  sound. *Voice* replaces the clip's effects with a ready-made voice (*Deeper*,
+  *Higher*, *Robot*, *Telephone*, *Radio*; *No effect* removes them all), which
+  stays editable. *Add an effect* offers those the clip does not have yet:
+  *Pitch* (semitones, the length unchanged), *Equaliser* (bass, middle and treble
+  in dB with their frequencies, a low cut and a high cut; 0 turns a cut off),
+  *Echo* (delay, repeats, volume) and *Reverb* (room size, damping, room level).
+  Each effect has an eye that turns it off without losing its settings, and a bin.
+  They apply in a fixed order (pitch, equaliser, echo, reverb), and the preview
+  plays them as the export writes them. Each change is one undo step.
+- **Keep the pitch** (the *Speed* section, clips with sound, at one speed): on
+  by default, voices sound the same at any speed. Off, the sound plays faster or
+  slower as a whole, like a tape: faster is higher, slower is lower. The hint
+  under the speed says which. A speed curve always keeps the pitch, so the
+  switch is hidden while the clip follows one; the choice comes back with one
+  speed.
+- **Beats.** *Detect beats* in the *Beats* section finds the beats of the clip's
+  music in the background, with progress and *Stop*; editing goes on, and the
+  detection goes on when another clip is selected. The section then shows the
+  number of beats and the tempo (as the clip plays it), and the clip on the
+  timeline gets a thin line at each beat (taller for marked beats) and a tempo
+  badge. Dragged edges of other clips snap to the beats (on the frame where the
+  beat sounds, since edges fall on frames). The markers belong to
+  the clip's sound: they follow it when it is moved, trimmed, split, sped up,
+  played backwards or given a speed curve (whose tempo changes, so the section
+  says the beats follow the curve instead of giving one). A notice offers *Undo*; the bin removes the markers. If the clip was deleted or
+  plays another file by the time the detection ends, nothing is added and a
+  message says to detect again.
 
 ## Claude in the app (phase 7)
 

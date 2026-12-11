@@ -15,6 +15,8 @@
 //! - [`speed_ramp`]: speed curves and the exact time mapping they give;
 //! - [`effect`]: colour adjustment, colour LUT, chroma key, sharpening,
 //!   vignette, tracked blur and stabilisation;
+//! - [`sound_effect`]: equaliser, echo, reverb, pitch shift and voice presets;
+//! - [`beat_markers`]: the beats found in a clip's sound, by source time;
 //! - [`transition`]: how videos and images enter and leave the picture;
 //! - [`sound_fades`]: how a clip's sound rises at its start and falls at its end;
 //! - [`text_animation`]: how texts appear and disappear;
@@ -39,6 +41,7 @@
 //! See `docs/data-model.md` for a guided tour.
 
 pub mod animation;
+pub mod beat_markers;
 pub mod clip;
 pub mod color;
 pub mod commands;
@@ -52,6 +55,7 @@ pub mod media_asset;
 pub mod picture_orientation;
 pub mod project;
 pub mod project_file;
+pub mod sound_effect;
 pub mod sound_fades;
 pub mod speed_ramp;
 pub mod srt;

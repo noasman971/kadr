@@ -38,6 +38,8 @@ export function soundStateOf(clip: ClipView): string {
     clip.speed,
     clip.volume,
     clip.soundFades,
+    clip.keepsPitch,
+    clip.soundEffects,
   ]);
 }
 

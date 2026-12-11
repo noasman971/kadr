@@ -25,6 +25,7 @@ use kadr_engine::tracked_blur_frame_counts;
 use serde::Serialize;
 
 use crate::time_input::{seconds_in, seconds_of};
+use crate::tools::sound_effect_tools::{sound_effect_name, sound_effect_settings};
 
 /// A media file, imported or only probed.
 #[derive(Debug, Serialize)]
@@ -227,6 +228,13 @@ pub(crate) struct ClipSummaryView {
     /// The speed changing along the clip (set_speed_curve).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) speed_curve: Option<SpeedCurveView>,
+    /// Set when the clip's sound rises and falls with its speed, like a tape
+    /// (`set_clip_speed`'s `keeps_pitch: false`).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) pitch_follows_speed: bool,
+    /// How many beat markers (`detect_beats`) the clip plays.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) beat_count: Option<usize>,
     /// The moment of its video a freeze frame holds, in the file's time.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) holds_source_time_in_seconds: Option<f64>,
@@ -392,6 +400,11 @@ impl ClipSummaryView {
             speed: None,
             direction: None,
             speed_curve: None,
+            pitch_follows_speed: false,
+            beat_count: clip
+                .beat_markers
+                .as_ref()
+                .map(|_| crate::tools::beat_tools::beats_played_by(clip).len()),
             holds_source_time_in_seconds: None,
             effects: clip
                 .effects
@@ -417,6 +430,7 @@ impl ClipSummaryView {
                     .then(|| segment.speed.as_multiplier());
                 summary.direction = direction_name(segment);
                 summary.speed_curve = segment.speed_ramp.as_ref().map(SpeedCurveView::summary_of);
+                summary.pitch_follows_speed = segment.pitch_follows_speed();
             }
             ClipContent::FrozenFrame(frozen_frame) => {
                 summary.shows = project
@@ -471,6 +485,10 @@ pub(crate) struct ClipView {
     /// Left out when the clip's sound does not fade.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) sound_fades: Option<SoundFadesView>,
+    /// The beat markers found by `detect_beats`, in short (`get_beats` lists
+    /// them).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) beats: Option<BeatsSummaryView>,
     /// Null when animated (see `animations`).
     pub(crate) opacity: Option<f32>,
     pub(crate) transform: TransformView,
@@ -534,6 +552,12 @@ impl ClipView {
                 fade_in_seconds: seconds_in(clip.sound_fades.fade_in),
                 fade_out_seconds: seconds_in(clip.sound_fades.fade_out),
             }),
+            beats: clip.beat_markers.as_ref().map(|markers| BeatsSummaryView {
+                tempo_bpm: crate::tools::beat_tools::tempo_as_played(clip),
+                beat_count: crate::tools::beat_tools::beats_played_by(clip).len(),
+                analysed_from_second_of_the_file: seconds_of(markers.analysed_source_start),
+                analysed_to_second_of_the_file: seconds_of(markers.analysed_source_end),
+            }),
             opacity: constant_or_none(&clip.opacity),
             transform: TransformView::of(project.settings(), clip),
             blend_mode: (clip.blend_mode != BlendMode::Normal).then(|| clip.blend_mode.name()),
@@ -546,6 +570,19 @@ impl ClipView {
                 .collect(),
         }
     }
+}
+
+/// A clip's beat markers, in short.
+#[derive(Debug, Serialize)]
+pub(crate) struct BeatsSummaryView {
+    /// The tempo as the clip plays it, in beats per minute; left out when the
+    /// sound has no steady tempo.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) tempo_bpm: Option<f64>,
+    /// How many beats the clip plays.
+    pub(crate) beat_count: usize,
+    pub(crate) analysed_from_second_of_the_file: f64,
+    pub(crate) analysed_to_second_of_the_file: f64,
 }
 
 /// How a clip's sound fades in and out (`set_sound_fades`).
@@ -972,6 +1009,13 @@ impl EffectView {
                     }),
                 )
             }
+            EffectKind::Equalizer(_)
+            | EffectKind::Echo(_)
+            | EffectKind::Reverb(_)
+            | EffectKind::PitchShift(_) => (
+                sound_effect_name(&effect.kind).unwrap_or("sound_effect"),
+                sound_effect_settings(&effect.kind).unwrap_or_default(),
+            ),
         };
         Self {
             effect_id: effect.id.raw(),

@@ -39,7 +39,8 @@ use crate::validation::{ValidationError, validate_project};
 /// | 9 | Mirrored pictures (`is_flipped_horizontally`, `is_flipped_vertically` in every clip's transform) and freeze frames (phase 8m) |
 /// | 10 | Blend modes and background fills on clips; tint, hue, highlights and shadows in colour adjustments; chroma key, sharpening and vignette effects (phase 8o) |
 /// | 11 | Media clips played backwards and speed curves (phase 8q) |
-pub const CURRENT_FORMAT_VERSION: u32 = 11;
+/// | 12 | Sound effects (equaliser, echo, reverb, pitch shift), the pitch choice of a speed change, and beat markers on clips (phase 8p) |
+pub const CURRENT_FORMAT_VERSION: u32 = 12;
 
 /// The recommended file extension, without the dot.
 pub const PROJECT_FILE_EXTENSION: &str = "kadr";
@@ -142,6 +143,10 @@ pub const MIGRATIONS: &[Migration] = &[
     Migration {
         from_version: 10,
         upgrade_document: add_direction_and_speed_ramp_to_media_clips,
+    },
+    Migration {
+        from_version: 11,
+        upgrade_document: add_pitch_choice_and_beat_markers,
     },
 ];
 
@@ -396,6 +401,34 @@ fn add_flips_to_clip_transforms(document: &mut Value) -> Result<(), String> {
                 .ok_or("a clip has no transform")?;
             transform.insert("is_flipped_horizontally".to_string(), Value::Bool(false));
             transform.insert("is_flipped_vertically".to_string(), Value::Bool(false));
+        }
+    }
+    Ok(())
+}
+
+/// Version 11 → 12: every media clip keeps its pitch at any speed, as before
+/// (`keeps_pitch`), and no clip has beat markers yet. The new sound effect kinds
+/// need nothing: older files have none.
+fn add_pitch_choice_and_beat_markers(document: &mut Value) -> Result<(), String> {
+    let tracks = document
+        .pointer_mut("/project/timeline/tracks")
+        .and_then(Value::as_array_mut)
+        .ok_or("the project has no list of tracks")?;
+    for track in tracks {
+        let clips = track
+            .get_mut("clips")
+            .and_then(Value::as_array_mut)
+            .ok_or("a track has no list of clips")?;
+        for clip in clips {
+            let clip = clip.as_object_mut().ok_or("a clip is not an object")?;
+            clip.insert("beat_markers".to_string(), Value::Null);
+            let content = clip
+                .get_mut("content")
+                .and_then(Value::as_object_mut)
+                .ok_or("a clip has no content")?;
+            if content.get("type").and_then(Value::as_str) == Some("media") {
+                content.insert("keeps_pitch".to_string(), Value::Bool(true));
+            }
         }
     }
     Ok(())
@@ -664,6 +697,30 @@ mod tests {
     /// A version 7 file (phase 8l), kept from the editing scenario's snapshot
     /// before sound fades changed the format.
     const VERSION_7_FILE: &str = include_str!("../tests/fixtures/vertical_interview_format_7.kadr");
+
+    /// A version 11 file (phase 8q), kept from the editing scenario's snapshot
+    /// before sound effects, the pitch choice and beat markers changed the format.
+    const VERSION_11_FILE: &str =
+        include_str!("../tests/fixtures/vertical_interview_format_11.kadr");
+
+    #[test]
+    fn version_11_files_are_upgraded_keeping_the_pitch_without_beats() {
+        assert!(!VERSION_11_FILE.contains("keeps_pitch"));
+        let project = load_project_from_json(VERSION_11_FILE).unwrap();
+        let mut media_clip_count = 0;
+        for (_, clip) in project.timeline().all_clips() {
+            assert_eq!(clip.beat_markers, None);
+            if let crate::clip::ClipContent::Media(segment) = &clip.content {
+                assert!(segment.keeps_pitch);
+                media_clip_count += 1;
+            }
+        }
+        assert!(media_clip_count > 0);
+        let saved_again = save_project_to_json(&project).unwrap();
+        assert!(saved_again.contains(&format!("\"format_version\": {CURRENT_FORMAT_VERSION}")));
+        assert!(saved_again.contains("\"keeps_pitch\": true"));
+        assert_eq!(load_project_from_json(&saved_again).unwrap(), project);
+    }
 
     #[test]
     fn version_7_files_are_upgraded_without_sound_fades() {

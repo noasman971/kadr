@@ -21,7 +21,10 @@ use kadr_core::timeline::TrackKind;
 use kadr_engine::export_presets::refit_clips_to_canvas;
 use serde::{Deserialize, Serialize};
 
+use crate::project_view::ProjectView;
+
 mod arrangement;
+mod beats;
 mod blur_settings;
 mod clip_operations;
 mod clip_settings;
@@ -30,6 +33,7 @@ mod keyframes;
 mod project_settings;
 mod silences;
 mod sound;
+mod sound_effects;
 mod stabilization_settings;
 mod subtitles;
 mod text_animations;
@@ -39,6 +43,7 @@ mod titles;
 mod transitions;
 
 pub use arrangement::TrimEdge;
+pub use beats::{REMOVE_BEATS_UNDO_LABEL, remove_beats};
 pub use blur_settings::{
     BlurChanges, BlurSettings, BlurShapeChoice, BlurStyleChoice, tracked_blur_of,
 };
@@ -52,11 +57,14 @@ pub use keyframes::KeyframeCurve;
 pub use project_settings::{FrameRateChoice, ProjectSettingsChanges};
 pub use silences::TickRange;
 pub use sound::SoundFadeChanges;
+pub use sound_effects::{SoundEffectChanges, VoicePresetChoice};
 pub use stabilization_settings::StabilizationChanges;
 pub use subtitles::{
     BackdropChoice, CueChanges, NEW_CUE_DURATION, PlacementChoice, SUBTITLES_TRACK_NAME,
-    SubtitleStyleChanges, add_transcribed_subtitles, import_subtitles,
+    SubtitleStyleChanges, import_subtitles,
 };
+#[cfg(feature = "speech")]
+pub use subtitles::{TranscribedCue, add_transcribed_subtitles};
 pub use text_animations::{
     NEW_TEXT_ANIMATION_DURATION, TextAnimationChanges, TextAnimationKindChoice, TextAnimationView,
     TextAnimationsView, TextSlideDirectionChoice,
@@ -134,6 +142,18 @@ pub enum EditRequest {
         edge: TrimEdge,
         /// Where that edge goes.
         time_ticks: u64,
+    },
+    /// Trims one edge of a clip so it lasts `duration_ticks`, its start staying
+    /// in place, and moves the later clips of its track by the difference
+    /// (decision record 0047: the mobile editor's magnetic main track).
+    RippleTrimClip {
+        /// The clip to trim.
+        clip_id: ClipId,
+        /// The edge that is cut or uncovered: at the start, the clip begins
+        /// later or earlier in its file.
+        edge: TrimEdge,
+        /// How long the clip lasts after the trim.
+        duration_ticks: u64,
     },
     /// Cuts clips in two at `time_ticks`: the given clips, or every clip under
     /// that time when the list is empty.
@@ -578,6 +598,52 @@ pub enum EditRequest {
         /// The stabilisation.
         effect_id: EffectId,
     },
+    /// Adds a sound effect (equaliser, echo, reverb, pitch shift) to a clip, or
+    /// changes the one it has of that kind: the settings given change, the
+    /// others keep the value they have in the project when the request is
+    /// applied.
+    SetSoundEffect {
+        /// The clip.
+        clip_id: ClipId,
+        /// The kind of effect and the settings that change.
+        changes: SoundEffectChanges,
+    },
+    /// Turns a sound effect off (kept, not heard) or back on.
+    SetSoundEffectEnabled {
+        /// The clip.
+        clip_id: ClipId,
+        /// The effect.
+        effect_id: EffectId,
+        /// `false` to turn it off.
+        is_enabled: bool,
+    },
+    /// Removes a sound effect.
+    RemoveSoundEffect {
+        /// The clip.
+        clip_id: ClipId,
+        /// The effect.
+        effect_id: EffectId,
+    },
+    /// Replaces a clip's sound effects with a voice preset's, or removes them
+    /// all (`None`).
+    ApplyVoicePreset {
+        /// The clip.
+        clip_id: ClipId,
+        /// The preset, or none.
+        preset: Option<VoicePresetChoice>,
+    },
+    /// Chooses whether a clip's sound keeps its pitch at its speed.
+    SetSpeedKeepsPitch {
+        /// The clip.
+        clip_id: ClipId,
+        /// `false`: the pitch rises and falls with the speed, like a tape.
+        keeps_pitch: bool,
+    },
+    /// Forgets a clip's beat markers (found by `detect_clip_beats`).
+    RemoveBeats {
+        /// The clip.
+        clip_id: ClipId,
+    },
 }
 
 /// Where a media file goes on the timeline.
@@ -668,6 +734,16 @@ pub struct EditOutcome {
     pub notices: Vec<EditNotice>,
 }
 
+/// The answer to an edit, as both apps send it to their front ends.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EditResponse {
+    /// The project after the edit.
+    pub view: ProjectView,
+    /// Created clips and messages for the user.
+    pub outcome: EditOutcome,
+}
+
 /// Applies `request` as one undo step.
 ///
 /// `adopts_first_video_format` is the "Automatic format" flag: when set, the first
@@ -716,6 +792,16 @@ pub fn apply_edit_request(
             edge,
             time_ticks,
         } => arrangement::trim_clip(session, *clip_id, *edge, Timestamp::from_ticks(*time_ticks)),
+        EditRequest::RippleTrimClip {
+            clip_id,
+            edge,
+            duration_ticks,
+        } => arrangement::ripple_trim_clip(
+            session,
+            *clip_id,
+            *edge,
+            TimeSpan::from_ticks(*duration_ticks),
+        ),
         EditRequest::SplitClips {
             clip_ids,
             time_ticks,
@@ -956,6 +1042,25 @@ pub fn apply_edit_request(
         EditRequest::RemoveStabilization { clip_id, effect_id } => {
             stabilization_settings::remove_stabilization(session, *clip_id, *effect_id)
         }
+        EditRequest::SetSoundEffect { clip_id, changes } => {
+            sound_effects::set_sound_effect(session, *clip_id, *changes)
+        }
+        EditRequest::SetSoundEffectEnabled {
+            clip_id,
+            effect_id,
+            is_enabled,
+        } => sound_effects::set_sound_effect_enabled(session, *clip_id, *effect_id, *is_enabled),
+        EditRequest::RemoveSoundEffect { clip_id, effect_id } => {
+            sound_effects::remove_sound_effect(session, *clip_id, *effect_id)
+        }
+        EditRequest::ApplyVoicePreset { clip_id, preset } => {
+            sound_effects::apply_voice_preset(session, *clip_id, *preset)
+        }
+        EditRequest::SetSpeedKeepsPitch {
+            clip_id,
+            keeps_pitch,
+        } => sound_effects::set_speed_keeps_pitch(session, *clip_id, *keeps_pitch),
+        EditRequest::RemoveBeats { clip_id } => beats::remove_beats(session, *clip_id),
     }
 }
 
@@ -1632,6 +1737,64 @@ mod tests {
             },
         );
         assert!(too_far.is_err());
+    }
+
+    #[test]
+    fn a_ripple_trim_moves_the_rest_of_the_track_in_one_step() {
+        let (mut session, clip_ids) = arranged_session();
+        let outcome = apply(
+            &mut session,
+            request_from(serde_json::json!({
+                "type": "rippleTrimClip",
+                "clipId": clip_ids[0].raw(),
+                "edge": "start",
+                "durationTicks": seconds(2),
+            })),
+        )
+        .unwrap();
+        assert!(outcome.created_clip_ids.is_empty());
+        // The first clip starts a second later in its file, stays at 0 and lasts
+        // 2 s; the second clip follows it at once.
+        let (_, first) = session.project().timeline().find_clip(clip_ids[0]).unwrap();
+        let ClipContent::Media(segment) = &first.content else {
+            panic!("a video clip shows a media segment");
+        };
+        assert_eq!(segment.source_start, Timestamp::from_whole_seconds(1));
+        assert_eq!(
+            clip_start_and_end(&session, clip_ids[0]),
+            (Timestamp::ZERO, Timestamp::from_whole_seconds(2))
+        );
+        assert_eq!(
+            clip_start_and_end(&session, clip_ids[1]),
+            (
+                Timestamp::from_whole_seconds(2),
+                Timestamp::from_whole_seconds(6)
+            )
+        );
+        // The sound, on its own track, does not move.
+        assert_eq!(
+            clip_start_and_end(&session, clip_ids[2]),
+            (Timestamp::ZERO, Timestamp::from_whole_seconds(9))
+        );
+        assert_eq!(session.next_undo_label(), Some("rippleTrimClip"));
+
+        // The end cannot go past the end of the 3 s file.
+        let too_long = apply(
+            &mut session,
+            EditRequest::RippleTrimClip {
+                clip_id: clip_ids[0],
+                edge: TrimEdge::End,
+                duration_ticks: seconds(30),
+            },
+        );
+        assert!(too_long.is_err());
+        assert_eq!(
+            clip_start_and_end(&session, clip_ids[1]),
+            (
+                Timestamp::from_whole_seconds(2),
+                Timestamp::from_whole_seconds(6)
+            )
+        );
     }
 
     #[test]

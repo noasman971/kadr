@@ -372,6 +372,13 @@ pub enum EditError {
         reason: String,
     },
 
+    /// A list of sound effects named an effect that changes the picture.
+    #[error("a {effect_name} is not a sound effect: add it with its own command")]
+    NotASoundEffect {
+        /// The effect's name, for example `"colour LUT"`.
+        effect_name: &'static str,
+    },
+
     /// The change was applied, but the resulting project would be invalid, so it
     /// was undone.
     #[error("the change was refused: {0}")]

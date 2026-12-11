@@ -16,19 +16,24 @@ use kadr_core::ids::{ClipId, TrackId};
 use kadr_core::project::Project;
 use kadr_core::subtitle::{SubtitleBackdrop, SubtitlePlacement, SubtitleStyle, TimedSubtitleCue};
 use kadr_core::text_style::{LetterCase, changed_glow, changed_shadow};
-use kadr_core::time::{TimeRange, TimeSpan, Timestamp};
+#[cfg(feature = "speech")]
+use kadr_core::time::TimeRange;
+use kadr_core::time::{TimeSpan, Timestamp};
 use kadr_core::timeline::TrackKind;
+#[cfg(feature = "speech")]
 use kadr_engine::automatic_subtitles::{
     Transcript, TranscriptDestination, add_transcript_to_project,
 };
 use kadr_engine::subtitle_files::add_subtitle_track_with_cues;
 use serde::{Deserialize, Serialize};
 
+#[cfg(feature = "speech")]
+use super::TickRange;
 use super::title_style_settings::{GlowChange, LetterCaseChoice, ShadowChange};
-use super::{EditNotice, EditOutcome, TickRange, missing_created_object};
-use crate::speech_jobs::TranscribedCue;
+use super::{EditNotice, EditOutcome, missing_created_object};
 
 /// Undo label of the step that adds transcribed subtitles.
+#[cfg(feature = "speech")]
 const TRANSCRIBE_UNDO_LABEL: &str = "transcribeSpeech";
 
 /// The name of the track cues added by hand go on when there is none (the front
@@ -414,6 +419,20 @@ pub fn import_subtitles(
     })
 }
 
+/// One cue a transcription found, on the timeline.
+#[cfg(feature = "speech")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TranscribedCue {
+    /// When it appears.
+    pub start_ticks: u64,
+    /// When it disappears.
+    pub end_ticks: u64,
+    /// Its words.
+    pub text: String,
+}
+
+#[cfg(feature = "speech")]
 /// Adds the cues a transcription found (decision record 0057): on a new
 /// subtitle track named after `language`, or replacing the cues of `track_id`
 /// over `range`. One undo step; nothing changes when there is no cue.
@@ -680,6 +699,7 @@ mod tests {
         assert!(style.shadow.is_some(), "unchanged");
     }
 
+    #[cfg(feature = "speech")]
     fn transcribed(start_milliseconds: u64, end_milliseconds: u64, text: &str) -> TranscribedCue {
         TranscribedCue {
             start_ticks: Timestamp::from_milliseconds(start_milliseconds).ticks(),
@@ -688,6 +708,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "speech")]
     fn milliseconds_range(start: u64, end: u64) -> TickRange {
         TickRange {
             start_ticks: Timestamp::from_milliseconds(start).ticks(),
@@ -695,6 +716,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "speech")]
     #[test]
     fn transcribed_cues_go_on_a_new_track_named_after_the_language() {
         let (mut session, _) = session_with_cues();
@@ -731,6 +753,7 @@ mod tests {
         assert_eq!(session.next_undo_label(), Some(TRANSCRIBE_UNDO_LABEL));
     }
 
+    #[cfg(feature = "speech")]
     #[test]
     fn transcribed_cues_replace_those_of_a_track_over_the_range_only() {
         let (mut session, cue_ids) = session_with_cues();
@@ -762,6 +785,7 @@ mod tests {
         assert_eq!(cue_text(&session, cue_ids[1]), "Two");
     }
 
+    #[cfg(feature = "speech")]
     #[test]
     fn no_speech_found_changes_nothing() {
         let (mut session, _) = session_with_cues();

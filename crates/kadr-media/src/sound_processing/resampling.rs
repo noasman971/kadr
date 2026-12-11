@@ -1,17 +1,21 @@
-//! Changing the sample rate of stereo sound (for example 44.1 kHz → 48 kHz).
+//! Changing the sample rate of stereo sound (for example 44.1 kHz → 48 kHz), or
+//! squeezing or stretching it to an exact length like a tape played faster or
+//! slower (its pitch follows).
 //!
-//! FFmpeg's `aresample` does this on desktop; on Android, Kadr does it itself with
-//! the classic **windowed-sinc interpolation** (J. O. Smith, "Digital Audio
-//! Resampling", CCRMA, 2002):
+//! FFmpeg's `aresample` changes rates on desktop; on Android, and for every speed
+//! change that does not keep the pitch, Kadr does it itself with the classic
+//! **windowed-sinc interpolation** (J. O. Smith, "Digital Audio Resampling",
+//! CCRMA, 2002):
 //!
 //! 1. Each output sample sits at a fractional position of the input
-//!    (`output_index × input_rate / output_rate`).
+//!    (`output_index × input_units / output_units`, computed exactly with
+//!    integers).
 //! 2. Its value is the sum of the input samples around that position, each
 //!    weighted by the ideal low-pass filter `sinc`, cut to a few samples on each
 //!    side by a Blackman window so that it stays short.
-//! 3. When lowering the rate, the filter's cut-off moves down to the new Nyquist
-//!    frequency, so that frequencies the new rate cannot hold are removed instead of
-//!    folding back as noise (aliasing).
+//! 3. When there are fewer output samples than input samples, the filter's
+//!    cut-off moves down to the new Nyquist frequency, so that frequencies the
+//!    result cannot hold are removed instead of folding back as noise (aliasing).
 //!
 //! The weights are precomputed in a table (`KERNEL_STEPS_PER_SAMPLE` steps per
 //! input sample) and interpolated linearly.
@@ -29,25 +33,46 @@ const KERNEL_STEPS_PER_SAMPLE: usize = 256;
 /// out of the audible top octave's aliases.
 const CUT_OFF_FRACTION_OF_NYQUIST: f64 = 0.95;
 
-/// A sample-rate converter between two fixed rates.
+/// A converter from one fixed number of samples per second (or per sound) to
+/// another.
 #[derive(Debug, Clone)]
-pub(crate) struct StereoResampler {
-    input_rate_in_hertz: u32,
-    output_rate_in_hertz: u32,
-    /// Input samples used on each side, widened when lowering the rate.
+pub struct StereoResampler {
+    /// Input samples for `output_units` output samples: the input rate, or the
+    /// input's length.
+    input_units: u64,
+    /// Output samples for `input_units` input samples.
+    output_units: u64,
+    /// Input samples used on each side, widened when there are fewer output samples.
     half_width_in_input_samples: usize,
     /// The windowed sinc from distance 0 to `half_width_in_input_samples`.
     kernel_table: Vec<f32>,
 }
 
 impl StereoResampler {
-    /// A converter from `input_rate_in_hertz` to `output_rate_in_hertz`.
-    pub(crate) fn new(input_rate_in_hertz: u32, output_rate_in_hertz: u32) -> Self {
-        let rate_ratio = f64::from(output_rate_in_hertz) / f64::from(input_rate_in_hertz.max(1));
-        let cut_off = cut_off_between(input_rate_in_hertz, output_rate_in_hertz);
+    /// A converter from `input_rate_in_hertz` to `output_rate_in_hertz`: the
+    /// sound lasts as long and keeps its pitch.
+    pub fn new(input_rate_in_hertz: u32, output_rate_in_hertz: u32) -> Self {
+        Self::with_ratio(
+            u64::from(input_rate_in_hertz),
+            u64::from(output_rate_in_hertz),
+        )
+    }
+
+    /// A converter turning `input_frame_count` samples per channel into exactly
+    /// `output_frame_count`, played at the same rate: fewer samples play faster
+    /// and higher, more play slower and lower, like a tape.
+    pub fn fitting_length(input_frame_count: usize, output_frame_count: usize) -> Self {
+        Self::with_ratio(input_frame_count as u64, output_frame_count as u64)
+    }
+
+    fn with_ratio(input_units: u64, output_units: u64) -> Self {
+        let cut_off = cut_off_between(input_units, output_units);
+        let output_per_input = output_units as f64 / input_units.max(1) as f64;
         // A lower cut-off needs a proportionally longer filter for the same sharpness.
-        let half_width_in_input_samples =
-            (KERNEL_HALF_WIDTH_IN_SAMPLES as f64 / rate_ratio.min(1.0)).ceil() as usize;
+        let half_width_in_input_samples = (KERNEL_HALF_WIDTH_IN_SAMPLES as f64
+            / output_per_input.clamp(f64::MIN_POSITIVE, 1.0))
+        .ceil()
+        .min(f64::from(u16::MAX)) as usize;
         let table_length = half_width_in_input_samples * KERNEL_STEPS_PER_SAMPLE + 1;
         let kernel_table = (0..table_length)
             .map(|step| {
@@ -56,30 +81,30 @@ impl StereoResampler {
             })
             .collect();
         Self {
-            input_rate_in_hertz,
-            output_rate_in_hertz,
+            input_units,
+            output_units,
             half_width_in_input_samples,
             kernel_table,
         }
     }
 
-    /// Converts interleaved stereo samples. The result lasts as long as the
-    /// input (rounded to whole output samples).
-    pub(crate) fn resample(&self, interleaved_input: &[f32]) -> Vec<f32> {
-        if self.input_rate_in_hertz == self.output_rate_in_hertz || self.input_rate_in_hertz == 0 {
+    /// Converts interleaved stereo samples. With [`Self::new`], the result lasts
+    /// as long as the input (rounded up to whole output samples); with
+    /// [`Self::fitting_length`], it has exactly the length asked for.
+    pub fn resample(&self, interleaved_input: &[f32]) -> Vec<f32> {
+        if self.input_units == self.output_units || self.input_units == 0 {
             return interleaved_input.to_vec();
         }
         let input_frame_count = interleaved_input.len() / STEREO_CHANNEL_COUNT;
-        let output_frame_count = (input_frame_count as u64 * u64::from(self.output_rate_in_hertz))
-            .div_ceil(u64::from(self.input_rate_in_hertz))
-            as usize;
+        let output_frame_count = (input_frame_count as u128 * u128::from(self.output_units))
+            .div_ceil(u128::from(self.input_units)) as usize;
         let mut output = Vec::with_capacity(output_frame_count * STEREO_CHANNEL_COUNT);
         for output_index in 0..output_frame_count {
             // Exact position in the input, as a whole part and a fraction.
-            let scaled_position = output_index as u64 * u64::from(self.input_rate_in_hertz);
-            let whole_position = (scaled_position / u64::from(self.output_rate_in_hertz)) as usize;
-            let fraction = (scaled_position % u64::from(self.output_rate_in_hertz)) as f64
-                / f64::from(self.output_rate_in_hertz);
+            let scaled_position = output_index as u128 * u128::from(self.input_units);
+            let whole_position = (scaled_position / u128::from(self.output_units)) as usize;
+            let fraction =
+                (scaled_position % u128::from(self.output_units)) as f64 / self.output_units as f64;
             output.extend(self.interpolate_at(interleaved_input, whole_position, fraction));
         }
         output
@@ -119,11 +144,25 @@ impl StereoResampler {
     }
 }
 
+/// Squeezes or stretches interleaved stereo sound to exactly
+/// `output_frame_count` samples per channel, played at the same rate: the speed
+/// and the pitch both change by `input length / output length`, like a tape.
+pub fn resample_to_length(interleaved_input: &[f32], output_frame_count: usize) -> Vec<f32> {
+    let input_frame_count = interleaved_input.len() / STEREO_CHANNEL_COUNT;
+    if input_frame_count == 0 {
+        return vec![0.0; output_frame_count * STEREO_CHANNEL_COUNT];
+    }
+    let mut output = StereoResampler::fitting_length(input_frame_count, output_frame_count)
+        .resample(interleaved_input);
+    output.resize(output_frame_count * STEREO_CHANNEL_COUNT, 0.0);
+    output
+}
+
 /// The filter's cut-off, relative to the input Nyquist frequency: just below the
-/// lower of the two rates' Nyquist frequencies.
-fn cut_off_between(input_rate_in_hertz: u32, output_rate_in_hertz: u32) -> f64 {
-    let rate_ratio = f64::from(output_rate_in_hertz) / f64::from(input_rate_in_hertz.max(1));
-    rate_ratio.min(1.0) * CUT_OFF_FRACTION_OF_NYQUIST
+/// lower of the two Nyquist frequencies.
+fn cut_off_between(input_units: u64, output_units: u64) -> f64 {
+    let output_per_input = output_units as f64 / input_units.max(1) as f64;
+    output_per_input.min(1.0) * CUT_OFF_FRACTION_OF_NYQUIST
 }
 
 /// `cut_off · sinc(cut_off · distance)` times a Blackman window reaching zero at
@@ -227,5 +266,55 @@ mod tests {
     fn the_kernel_is_zero_beyond_its_width() {
         assert_eq!(windowed_sinc(16.0, 0.95, 16.0), 0.0);
         assert!((windowed_sinc(0.0, 0.95, 16.0) - 0.95).abs() < 1e-12);
+    }
+
+    #[test]
+    fn fitting_a_length_gives_exactly_that_length() {
+        let input = stereo_sine(440.0, 48_000, 10_007);
+        for output_frame_count in [1, 5_003, 10_007, 33_333] {
+            assert_eq!(
+                resample_to_length(&input, output_frame_count).len(),
+                output_frame_count * 2
+            );
+        }
+        assert_eq!(resample_to_length(&[], 12), vec![0.0; 24]);
+    }
+
+    #[test]
+    fn a_shorter_length_plays_faster_and_higher_like_a_tape() {
+        // One second of 1 kHz squeezed into 2/3 s: 1.5 kHz.
+        let input = stereo_sine(1_000.0, 48_000, 48_000);
+
+        let output = left_channel(&resample_to_length(&input, 32_000));
+        let middle = &output[4_000..28_000];
+
+        assert!(tone_strength(middle, 48_000, 1_500.0) > 0.2);
+        assert!(tone_strength(middle, 48_000, 1_000.0) < 0.001);
+    }
+
+    #[test]
+    fn a_longer_length_plays_slower_and_lower() {
+        let input = stereo_sine(1_000.0, 48_000, 24_000);
+
+        let output = left_channel(&resample_to_length(&input, 48_000));
+        let middle = &output[4_000..44_000];
+
+        assert!(tone_strength(middle, 48_000, 500.0) > 0.2);
+        assert!(tone_strength(middle, 48_000, 1_000.0) < 0.001);
+    }
+
+    #[test]
+    fn squeezing_removes_what_would_fold_back() {
+        // 15 kHz played four times faster would be 60 kHz, above the 24 kHz
+        // Nyquist frequency: it must vanish, not fold back.
+        let input = stereo_sine(15_000.0, 48_000, 48_000);
+
+        let output = left_channel(&resample_to_length(&input, 12_000));
+        let middle = &output[1_000..11_000];
+
+        let loudest = middle
+            .iter()
+            .fold(0.0_f32, |loudest, value| loudest.max(value.abs()));
+        assert!(loudest < 0.01, "{loudest}");
     }
 }

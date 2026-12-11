@@ -108,14 +108,16 @@ impl EditCommand for DuplicateClip {
 /// interfaces can tell the user (decision record 0096).
 ///
 /// The clip keeps its place, its settings (position, scale, rotation, crop,
-/// flips, opacity, volume, keyframes, colour, LUT, speed) and its
-/// transitions. It shows the new media from `source_start` (its beginning by
+/// flips, opacity, volume, keyframes, colour, LUT, speed and its pitch choice,
+/// sound effects) and its transitions. It shows the new media from `source_start` (its beginning by
 /// default) for as long as it lasts; when the new media ends sooner, the clip
 /// gets shorter: its end moves earlier, nothing else moves. Tracked blurs and
 /// stabilisations are **removed**: they were measured on the old pictures and
 /// would hide or steady the wrong places. A new media without a picture (a
 /// sound on an audio track) also drops the effects, transitions and flips that
-/// need one; a new media without sound (a picture) drops the sound fades.
+/// need one; a new media without sound (a picture) drops the sound fades and
+/// sound effects. Beat markers are always dropped: they were found in the old
+/// media's sound.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MediaReplacement {
     /// The clip as it will be.
@@ -216,12 +218,16 @@ impl MediaReplacement {
 
         let mut new_version = clip.clone();
         new_version.content = ClipContent::Media(new_segment);
+        // The beats were found in the old media's sound.
+        new_version.beat_markers = None;
         let keeps_effect = |effect: &Effect| {
             let followed_old_pictures = matches!(
                 effect.kind,
                 EffectKind::TrackedBlur(_) | EffectKind::Stabilization(_)
             );
-            !followed_old_pictures && (description.has_picture() || !effect.kind.needs_picture())
+            !followed_old_pictures
+                && (description.has_picture() || !effect.kind.needs_picture())
+                && (description.has_audio() || !effect.kind.is_sound_effect())
         };
         let (kept_effects, removed_effects): (Vec<Effect>, Vec<Effect>) =
             clip.effects.iter().cloned().partition(keeps_effect);
@@ -543,12 +549,13 @@ impl EditCommand for RemoveClipsAndCloseGaps {
 mod tests {
     use super::*;
     use crate::animation::{AnimatedValue, Interpolation, Keyframe};
+    use crate::beat_markers::{BeatMarker, BeatMarkers};
     use crate::clip::{AnimatableProperty, FrozenFrame, PlaybackDirection, PlaybackSpeed};
     use crate::commands::test_support::{apply_and_check_revert, apply_expecting_error};
     use crate::commands::{
         AddClip, AddEffect, AddSubtitleCues, AddTrack, ClipEdge, CreatedObjectsExt, ImportMedia,
-        SetClipDirection, SetClipFlip, SetClipSpeed, SetClipSpeedRamp, SetClipTransition,
-        SetKeyframe, SetSoundFades, TrackPosition,
+        SetBeatMarkers, SetClipDirection, SetClipFlip, SetClipSpeed, SetClipSpeedRamp,
+        SetClipTransition, SetKeyframe, SetSoundEffects, SetSoundFades, TrackPosition,
     };
     use crate::effect::{
         CameraPathSample, ColorAdjustment, PixelRegion, RegionSample, RegionSampleOrigin,
@@ -557,6 +564,7 @@ mod tests {
     use crate::media_asset::PictureSize;
     use crate::media_asset::test_samples::{logo_image, one_minute_music, ten_second_video};
     use crate::project::ProjectSettings;
+    use crate::sound_effect::VoicePreset;
     use crate::speed_ramp::SpeedRampPreset;
     use crate::subtitle::TimedSubtitleCue;
     use crate::transition::{Transition, TransitionStyle};
@@ -1081,6 +1089,94 @@ mod tests {
             (second_part.fade_in, second_part.fade_out),
             (TimeSpan::ZERO, span_of_seconds(1))
         );
+    }
+
+    /// The video and music clips with a telephone voice and beats every second
+    /// (phase 8p).
+    fn with_sound_effects_and_beats(fixture: &Fixture) -> Project {
+        let mut project = fixture.project.clone();
+        for clip_id in [fixture.video_clip_id, fixture.music_clip_id] {
+            project = run(
+                &project,
+                SetSoundEffects::new(clip_id, VoicePreset::Telephone.sound_effects()),
+            )
+            .0;
+            let beats = BeatMarkers {
+                analysed_source_start: Timestamp::ZERO,
+                analysed_source_end: seconds(4),
+                tempo_in_beats_per_minute: Some(60.0),
+                beats: (1..4)
+                    .map(|second| BeatMarker {
+                        source_time: seconds(second),
+                        strength_fraction: 1.0,
+                    })
+                    .collect(),
+            };
+            project = run(&project, SetBeatMarkers::new(clip_id, Some(beats))).0;
+        }
+        project
+    }
+
+    fn sound_effect_count(project: &Project, clip_id: ClipId) -> usize {
+        clip(project, clip_id)
+            .effects
+            .iter()
+            .filter(|effect| effect.kind.is_sound_effect())
+            .count()
+    }
+
+    #[test]
+    fn a_freeze_frame_has_no_sound_effects_nor_beats_and_the_pieces_keep_theirs() {
+        let fixture = fixture();
+        let project = with_sound_effects_and_beats(&fixture);
+        let effect_count = sound_effect_count(&project, fixture.video_clip_id);
+        assert!(effect_count > 0);
+        let (project, created) = run(
+            &project,
+            FreezeFrame::new(fixture.video_clip_id, seconds(2), span_of_seconds(1)),
+        );
+        let [
+            CreatedObject::Clip(still_id),
+            CreatedObject::Clip(second_part_id),
+        ] = created.as_slice()
+        else {
+            panic!("expected the still and the second part, got {created:?}");
+        };
+        assert_eq!(sound_effect_count(&project, *still_id), 0);
+        assert_eq!(clip(&project, *still_id).beat_markers, None);
+        for piece_id in [fixture.video_clip_id, *second_part_id] {
+            assert_eq!(sound_effect_count(&project, piece_id), effect_count);
+            assert!(clip(&project, piece_id).beat_markers.is_some());
+        }
+    }
+
+    #[test]
+    fn a_replaced_media_drops_the_beats_and_without_sound_the_sound_effects() {
+        let fixture = fixture();
+        let project = with_sound_effects_and_beats(&fixture);
+        let effect_count = sound_effect_count(&project, fixture.video_clip_id);
+
+        // A picture has no sound: no sound effects, no beats.
+        let (with_picture, _) = run(
+            &project,
+            ReplaceClipMedia::new(fixture.video_clip_id, fixture.logo_id),
+        );
+        assert_eq!(sound_effect_count(&with_picture, fixture.video_clip_id), 0);
+        assert_eq!(
+            clip(&with_picture, fixture.video_clip_id).beat_markers,
+            None
+        );
+
+        // A video has sound: the voice stays, the old music's beats go.
+        let (with_video, _) = run(
+            &project,
+            ReplaceClipMedia::new(fixture.music_clip_id, fixture.video_id),
+        );
+        assert_eq!(
+            sound_effect_count(&with_video, fixture.music_clip_id),
+            effect_count
+        );
+        assert_eq!(clip(&with_video, fixture.music_clip_id).beat_markers, None);
     }
 
     #[test]

@@ -122,6 +122,10 @@ to the open desktop app, which runs them on its own project (decision 0030).
 subtitles (decision 0057). `kadr-cli` is for testing. The desktop app `apps/desktop` (Tauri 2) has a Svelte front
 end and a Rust back end, the crate `kadr-desktop`, which owns the project and answers
 with project views, frames and sound ([docs/desktop-app.md](docs/desktop-app.md)).
+Its editing layer (the open project and its history, `EditRequest`, the project
+view, export jobs) is the crate `kadr-app-backend`, shared with the mobile app
+(decision 0047); Claude's side of it and the transcribed subtitles are its
+`claude` and `speech` features, which only the desktop turns on.
 The Android app `apps/mobile` (Tauri 2, crate `kadr-mobile`, today the phase 9
 trial) shows the engine's preview frames with MediaCodec (docs/android.md, "Tauri
 app (trial)"); its front end imports the desktop's code as `$desktop/...`.
@@ -362,6 +366,11 @@ Details: [docs/architecture.md](docs/architecture.md).
   file drops): see docs/desktop-app.md, "Driving the running app from a script".
   When another session's app is running, start yours on other ports **and** with
   its own `WEBVIEW2_USER_DATA_FOLDER`, or WebView2 fails with `0x8007139F`.
+  After editing while it runs, restart the app before driving it again: `tauri
+  dev` restarts it on a Rust edit, and after Vite's full reload (a `.ts` edit) a
+  script's `import("/src/lib/state/editor.svelte.ts")` gets another copy of the
+  module than the page's, so its edits never show (the page stays on the home
+  screen).
 - In scripts, `.picture` also matches the library's thumbnails: aim at the preview
   through `svg.surface` (the blur overlay) or `section.preview`.
 - Claude's link to the app: tests must never reach a real Kadr open on the
@@ -438,6 +447,13 @@ Details: [docs/architecture.md](docs/architecture.md).
 - A LUT file that cannot be read is skipped with an export warning, never an error;
   rules in `validation.rs` check only the path's form, never the disk. Claude's tools
   re-check stored LUT paths against the allowed folders, but let a missing one pass.
+- **The desktop's editing layer lives in `crates/kadr-app-backend`** (decision
+  0047): `EditRequest`, `apply_edit_request`, `OpenProject`, `ProjectView`, export
+  jobs. `kadr-desktop` re-exports them under the old paths. Anything there that
+  names `kadr_tools` or Claude is `#[cfg(feature = "claude")]`, and anything that
+  transcribes `#[cfg(feature = "speech")]`: the mobile app builds the crate
+  without either, on Android (CI's Android job builds and lints it). A desktop
+  pull request that adds an editing module adds it there, not in `src-tauri`.
 - Cutting ranges out of a clip (silences, and later filler words or bad takes):
   `RemoveClipParts`, one command and one undo step, never a loop of `SplitClip` /
   `RemoveClip` / `MoveClip` (decision 0051). It only closes up the clip's own track.
@@ -499,7 +515,7 @@ Details: [docs/architecture.md](docs/architecture.md).
   `handle_holding_first_frame`, never the forward rule. The curve's integral uses
   big integers and its inverse a binary search: map once per frame or block,
   never per sample (the sound stretch takes a closure per output block).
-- The WSOLA (`kadr-media/src/time_stretch.rs`) centres each piece on the input
+- The WSOLA (`kadr-media/src/sound_processing/time_stretch.rs`) centres each piece on the input
   moment the mapping gives for the middle of its place in the output. Placed by
   its start, a piece's content played `d × (1 − 1/speed)` late `d` into it: beeps
   came up to 20 ms late at 2× to 3×, on the edge of the tests' tolerance. Measure
@@ -571,6 +587,25 @@ Details: [docs/architecture.md](docs/architecture.md).
   relative to the loudest window, so it "finds" beeps in the noise of a muted
   export. Check that something is silent by comparing a tone's absolute strength
   with an export where it plays.
+- `tone_strength` (kadr-media's test patterns) measures **power** (about the
+  amplitude squared): an echo at half the volume reads 0.25, not 0.5. Compare
+  ratios as squares.
+- **Sound effects and the pitch choice** (phase 8p, decisions 0110 and 0111): a
+  clip's sound before its volume is one `ClipSoundRecipe`
+  (`kadr-engine/src/clip_sound.rs`), used by the export's mixer, the preview's
+  `TimelineSoundMixer` and the loudness measure. A new way of changing a clip's
+  sound goes there, in plain Rust (`kadr-media/src/sound_processing/`), never in
+  an FFmpeg filter or one mixer only, or Android and the preview stop sounding
+  like the export. A processed sound is made whole from the clip's start (an
+  echo needs the sound before it): never process a piece decoded mid-clip.
+- **Beat markers** are in the clip's **source time** (decision 0112): place them
+  with `Clip::beats_on_timeline` (speed, speed curves, direction, trims and
+  handles included, in timeline order), never with the clip's start plus an
+  offset. A beat analysis result lands only while
+  `BeatAnalysisRequest::still_fits` (same clip, media and file) in the same
+  opening. In onset detection, a spectral flux frame shows an onset that
+  happened before its end: its time is the frame's end minus one hop, or every
+  beat comes about 20 ms early.
 - Python patch scripts on Windows: `open(path, "w")` writes `\r\n`, and the
   repository stores LF (`.gitattributes`). Open files with `newline=""` to keep their
   line endings, or every touched file shows as rewritten.

@@ -25,6 +25,8 @@
   import StabilizationInspector from "./StabilizationInspector.svelte";
   import SoundInspector from "./SoundInspector.svelte";
   import SpeedInspector from "./SpeedInspector.svelte";
+  import SoundEffectsInspector from "./SoundEffectsInspector.svelte";
+  import BeatInspector from "./BeatInspector.svelte";
   import TitleStyleInspector from "./TitleStyleInspector.svelte";
   import TextAnimationInspector from "./TextAnimationInspector.svelte";
   import TransitionInspector from "./TransitionInspector.svelte";
@@ -299,6 +301,8 @@
 
 {#if clip.hasSound}
   <SoundInspector {clip} />
+  <SoundEffectsInspector {clip} />
+  <BeatInspector {clip} />
 {/if}
 
 {#if hasSpeed}

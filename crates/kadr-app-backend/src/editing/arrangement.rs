@@ -3,13 +3,13 @@
 //! function is one undo step.
 
 use kadr_core::commands::{
-    ClipEdge, CreatedObjectsExt, MoveClip, RemoveTrack, SetTrackHidden, SetTrackMuted, SplitClip,
-    TrimClip,
+    ClipEdge, CreatedObjectsExt, MoveClip, RemoveTrack, RippleTrimClip, SetTrackHidden,
+    SetTrackMuted, SplitClip, TrimClip,
 };
 use kadr_core::error::EditError;
 use kadr_core::history::EditSession;
 use kadr_core::ids::{ClipId, TrackId};
-use kadr_core::time::Timestamp;
+use kadr_core::time::{TimeSpan, Timestamp};
 use serde::Deserialize;
 
 use super::{EditOutcome, clip_track_kind, new_track_on_top};
@@ -22,6 +22,16 @@ pub enum TrimEdge {
     Start,
     /// The end (the beginning stays in place).
     End,
+}
+
+impl TrimEdge {
+    /// The same edge, as the core's commands name it.
+    fn clip_edge(self) -> ClipEdge {
+        match self {
+            Self::Start => ClipEdge::Start,
+            Self::End => ClipEdge::End,
+        }
+    }
 }
 
 /// Moves a clip to `start` on `track_id`, or on a new track of its kind added on
@@ -60,12 +70,28 @@ pub fn trim_clip(
     edge: TrimEdge,
     time: Timestamp,
 ) -> Result<EditOutcome, EditError> {
-    let edge = match edge {
-        TrimEdge::Start => ClipEdge::Start,
-        TrimEdge::End => ClipEdge::End,
-    };
     session.transaction("trimClip", |transaction| {
-        transaction.execute(TrimClip::new(clip_id, edge, time))?;
+        transaction.execute(TrimClip::new(clip_id, edge.clip_edge(), time))?;
+        Ok(EditOutcome::default())
+    })
+}
+
+/// Trims one edge of a clip so it lasts `duration`, its start staying in place,
+/// and moves the later clips of its track (and the subtitles) by the difference:
+/// the mobile editor's magnetic main track (decision record 0047).
+///
+/// # Errors
+///
+/// When the clip does not exist, the duration is zero, or the clip would go
+/// past its file.
+pub fn ripple_trim_clip(
+    session: &mut EditSession,
+    clip_id: ClipId,
+    edge: TrimEdge,
+    duration: TimeSpan,
+) -> Result<EditOutcome, EditError> {
+    session.transaction("rippleTrimClip", |transaction| {
+        transaction.execute(RippleTrimClip::new(clip_id, edge.clip_edge(), duration))?;
         Ok(EditOutcome::default())
     })
 }
