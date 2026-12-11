@@ -15,7 +15,7 @@ use tauri::State;
 use tauri::ipc::Response;
 
 use crate::app_state::{AppState, lock_shared};
-use crate::binary_messages::{encode_sound, encode_waveform};
+use crate::binary_messages::encode_waveform;
 use crate::command_error::{CommandError, CommandResult, ErrorCode};
 use crate::media_workers::PictureReply;
 
@@ -25,8 +25,6 @@ const LARGEST_PREVIEW_SIDE_IN_PIXELS: u32 = 3840;
 const LARGEST_THUMBNAIL_SIDE_IN_PIXELS: u32 = 640;
 /// Waveforms describe each second with this many peaks: one per 10 ms.
 const WAVEFORM_PEAKS_PER_SECOND: u32 = 100;
-/// Playback asks for sound a few seconds at a time; this bounds one answer.
-const LONGEST_SOUND_REQUEST_IN_SAMPLES: u32 = 48_000 * 30;
 
 /// The preview frame of the open project at `time_ticks`, fitting `max_width × max_height`.
 #[tauri::command]
@@ -119,7 +117,8 @@ pub async fn get_waveform(
     Ok(Response::new(encoded.as_ref().clone()))
 }
 
-/// `sample_count` samples of the open project's mixed sound from `first_sample`.
+/// `sample_count` samples of the open project's mixed sound from `first_sample`
+/// (`kadr_app_backend::playback_sound`).
 #[tauri::command]
 pub async fn get_timeline_sound(
     state: State<'_, AppState>,
@@ -128,17 +127,13 @@ pub async fn get_timeline_sound(
 ) -> CommandResult<Response> {
     let project = state.with_open_project(|open_project| Ok(open_project.snapshot()))?;
     let backend = Arc::clone(&state.backend);
-    let mixer = Arc::clone(&state.timeline_sound);
-    let first_sample = usize::try_from(first_sample).map_err(CommandError::internal)?;
-    let sample_count = sample_count.min(LONGEST_SOUND_REQUEST_IN_SAMPLES) as usize;
-    let sound = tauri::async_runtime::spawn_blocking(move || {
-        lock_shared(&mixer)
-            .mix_range(&project, backend.as_ref(), first_sample, sample_count)
-            .map_err(|error| CommandError::new(ErrorCode::PreviewFailed, error))
+    let sound = Arc::clone(&state.timeline_sound);
+    let bytes = tauri::async_runtime::spawn_blocking(move || {
+        sound.mix_range(&project, backend.as_ref(), first_sample, sample_count)
     })
     .await
     .map_err(CommandError::internal)??;
-    Ok(Response::new(encode_sound(&sound)))
+    Ok(Response::new(bytes))
 }
 
 /// The description of an imported file of the open project.

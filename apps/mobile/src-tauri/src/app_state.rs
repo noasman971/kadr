@@ -1,8 +1,9 @@
 //! What the app's commands share: its folders, the preview and proxy threads,
-//! the media backend and the project being edited.
+//! the media backend, the project being edited and its sound.
 
 use std::sync::Arc;
 
+use kadr_app_backend::playback_sound::PlaybackSound;
 use kadr_engine::MediaBackend;
 
 use crate::app_folders::AppFolders;
@@ -26,4 +27,6 @@ pub struct MobileState {
     pub backend: Arc<dyn MediaBackend>,
     /// The project being edited and the export slot.
     pub editor: Arc<Editor>,
+    /// Mixes the project's sound while it plays (decision 0049).
+    pub sound: Arc<PlaybackSound>,
 }

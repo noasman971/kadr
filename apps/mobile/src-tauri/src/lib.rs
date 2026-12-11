@@ -12,7 +12,8 @@
 //!
 //! - [`app_folders`]: the projects, their videos and the exports;
 //! - [`editor`] and [`editor_commands`]: the project being edited, through the
-//!   shared editing layer, and the editor's Tauri commands;
+//!   shared editing layer, and the editor's Tauri commands, its sound while it
+//!   plays included (decision record 0049);
 //! - [`media_picker`]: videos from the phone's photo picker (decision 0048);
 //! - [`app_state`]: what the commands share;
 //! - [`trial_folder`]: the videos the trial can open, the measurement a script
@@ -47,6 +48,7 @@ pub mod trial_folder;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use kadr_app_backend::playback_sound::PlaybackSound;
 use kadr_engine::create_platform_media_backend;
 use tauri::{App, Manager};
 
@@ -88,6 +90,7 @@ fn start() -> Result<(), tauri::Error> {
                 proxies,
                 backend: Arc::from(backend),
                 editor: Arc::new(Editor::default()),
+                sound: Arc::new(PlaybackSound::new()),
             });
             Ok(())
         })
@@ -108,6 +111,7 @@ fn start() -> Result<(), tauri::Error> {
             editor_commands::redo,
             editor_commands::start_export,
             editor_commands::cancel_export,
+            editor_commands::get_timeline_sound,
             commands::list_trial_videos,
             commands::open_trial_video,
             commands::render_timed_preview_frame,

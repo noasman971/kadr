@@ -1,6 +1,6 @@
-//! The editor's Tauri commands (decision record 0047): the projects' list, a
-//! new project from a video, opening and closing, edits, undo and redo, the
-//! export.
+//! The editor's Tauri commands (decision records 0047 and 0049): the projects'
+//! list, a new project from a video, opening and closing, edits, undo and redo,
+//! the sound while it plays, the export.
 //!
 //! Like the desktop's, every command is `async` and heavy work (probing a video,
 //! reading a project, picking a video) runs on a blocking task, so the web
@@ -16,7 +16,7 @@ use kadr_app_backend::open_project::OpenProject;
 use kadr_app_backend::project_view::ProjectView;
 use kadr_core::media_asset::MediaKind;
 use serde::Serialize;
-use tauri::ipc::Channel;
+use tauri::ipc::{Channel, Response};
 use tauri::{AppHandle, Runtime, State};
 
 use crate::app_folders::{MediaVideo, ProjectSummary};
@@ -196,6 +196,27 @@ pub async fn start_export(
             })
     })
     .await
+}
+
+/// `sample_count` samples per channel of the open project's mixed sound from
+/// sample `first_sample` (interleaved stereo `f32` at the project's sample
+/// rate): what playback plays, a second at a time (decision 0049).
+#[tauri::command]
+pub async fn get_timeline_sound(
+    state: State<'_, MobileState>,
+    first_sample: u64,
+    sample_count: u32,
+) -> CommandResult<Response> {
+    let project = state
+        .editor
+        .with_open_project(|open_project| Ok(open_project.snapshot()))?;
+    let backend = Arc::clone(&state.backend);
+    let sound = Arc::clone(&state.sound);
+    let bytes = run_blocking(move || {
+        sound.mix_range(&project, backend.as_ref(), first_sample, sample_count)
+    })
+    .await?;
+    Ok(Response::new(bytes))
 }
 
 /// Asks the running export to stop.
