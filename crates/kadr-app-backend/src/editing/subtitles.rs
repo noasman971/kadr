@@ -27,9 +27,9 @@ use kadr_engine::automatic_subtitles::{
 use kadr_engine::subtitle_files::add_subtitle_track_with_cues;
 use serde::{Deserialize, Serialize};
 
-use super::title_style_settings::{GlowChange, LetterCaseChoice, ShadowChange};
 #[cfg(feature = "speech")]
 use super::TickRange;
+use super::title_style_settings::{GlowChange, LetterCaseChoice, ShadowChange};
 use super::{EditNotice, EditOutcome, missing_created_object};
 
 /// Undo label of the step that adds transcribed subtitles.

@@ -17,7 +17,7 @@ use tauri::State;
 use crate::app_state::AppState;
 use crate::command_error::{CommandError, CommandResult, ErrorCode};
 use crate::editing::{
-    EditOutcome, EditRequest, LutChanges, apply_edit_request, import_media_files, import_subtitles,
+    EditRequest, LutChanges, apply_edit_request, import_media_files, import_subtitles,
 };
 use crate::project_view::ProjectView;
 
