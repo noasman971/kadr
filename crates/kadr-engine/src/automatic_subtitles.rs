@@ -334,6 +334,7 @@ pub fn transcribe_timeline(
         maximum_characters_per_segment: request
             .maximum_characters_per_cue
             .unwrap_or_else(|| default_maximum_characters_per_cue(project)),
+        thread_count: None,
     };
     let Some(recognition) = recognizer.recognize(&samples, &settings, |fraction| {
         keep_going(TranscriptionProgress {

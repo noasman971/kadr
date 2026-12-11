@@ -58,6 +58,7 @@ fn stopping_ends_recognition_without_a_result() {
     let settings = RecognitionSettings {
         language: Some("en".to_string()),
         maximum_characters_per_segment: 42,
+        thread_count: None,
     };
     let mut asked = 0;
     let result = recognizer
@@ -79,6 +80,7 @@ fn recognition_reports_progress_and_the_language_asked_for() {
     let settings = RecognitionSettings {
         language: Some("fr".to_string()),
         maximum_characters_per_segment: 42,
+        thread_count: None,
     };
     let mut fractions = Vec::new();
     let recognition = recognizer
@@ -108,6 +110,7 @@ fn an_unknown_language_is_refused_before_recognition() {
     let settings = RecognitionSettings {
         language: Some("xx".to_string()),
         maximum_characters_per_segment: 42,
+        thread_count: None,
     };
     let error = recognizer
         .recognize(&hum(1), &settings, |_| true)
