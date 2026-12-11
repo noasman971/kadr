@@ -38,7 +38,9 @@ It is the source of truth for scope, phases and rules.
   MediaCodec, decision 0046) does that on the emulator; the owner's phone is next.
   9f (decision 0047) turns the trial into the mobile editor: the shared editing
   layer (#54), then the editor's first slice (open a phone video, cut it by
-  touch, export it), checked on the emulator.
+  touch, export it), checked on the emulator. 9g (decision 0049) is its second
+  slice: sound while playing, the export moved into the gallery and shared,
+  thumbnails on the touch timeline, one pull request each.
   Phase 10 (iOS) needs a Mac.
 - **[docs/status.md](docs/status.md) says where each phase stands, how to resume on
   another computer, and the prompt to start each session with: read it first.**
@@ -883,6 +885,29 @@ Details: [docs/architecture.md](docs/architecture.md).
 - Android's photo picker hides the chosen file's name (`OpenableColumns` gives
   its gallery number, `34.mp4`): `MediaPickerPlugin.kt` names such a copy like
   a camera video. Its Kotlin is compiled only by Gradle (the APK build).
+- **Mobile playback's sound** (decision 0049): the back end mixes it with the
+  shared `kadr-app-backend::playback_sound` (the desktop's
+  `TimelineSoundMixer`), and the frame player shows each frame when its sound
+  is heard (`soundPlayer.ts`, `heardAt`, from `AudioContext.getOutputTimestamp`).
+  Never time frames by `performance.now()` alone while sound plays. A new
+  context's clock stands still, then jumps (0.5 to 0.7 s on the emulator) after
+  `resume()`: schedule the first piece only once `currentTime` moves.
+- An emulator started with `-no-audio` has no sound device, and its Web Audio
+  clock crawls (0.18 s per second): playback that follows it runs in slow
+  motion. Start it with sound to check playback, and turn its media volume
+  down with `KEYCODE_VOLUME_DOWN` key events (`cmd media_session volume --set 0`
+  did not stick).
+- **Mobile exports go to the gallery** (decision 0049): from Android 10 on,
+  `GalleryPlugin.kt` moves a finished export into `MediaStore`
+  (`Movies/Kadr`) and deletes the app's copy, so the `Exports` folder is
+  empty after an export. Look for it with `adb shell content query --uri
+  content://media/external/video/media --projection _display_name:relative_path`
+  or in `/sdcard/Movies/Kadr`. `share_export` shares only `content://media/`
+  addresses and plain names of the `Exports` folder, never a path the page
+  sends.
+- Svelte 5's `$state` wraps plain objects in proxies: after `this.state = {
+  video }`, `this.state.video === video` is false. Compare an id or a path
+  (the mobile export's move into the gallery compares its file path).
 - Comparing an export with its source with FFmpeg's `psnr`: FFmpeg 7.1 and later
   convert between the inputs' colour spaces first, and an untagged HD source is
   read as BT.601 there but as BT.709 by Kadr (`YuvMatrix::assumed_for_height`).

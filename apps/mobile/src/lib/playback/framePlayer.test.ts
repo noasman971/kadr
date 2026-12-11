@@ -151,6 +151,26 @@ describe("playFrames", () => {
     expect(lastShown - (record.shown[0]?.shownAt ?? 0)).toBeLessThan(2_200);
   });
 
+  it("skips the frames expected after their slot, so those it shows come on time", async () => {
+    const play = async (skipsFramesExpectedLate: boolean) => {
+      const app = simulatedApp(50, 40);
+      const playing = playFrames(plan({ frameCount: 90, skipsFramesExpectedLate }), app.dependencies);
+      await vi.runAllTimersAsync();
+      const record = await playing;
+      return { shown: record.shown.length, late: record.shown.filter((frame) => frame.late).length };
+    };
+
+    // Each answer takes 90 ms or more: asked when its slot is still to come, a
+    // frame arrives after it has ended unless the player looks a round trip ahead.
+    const asBefore = await play(false);
+    expect(asBefore.late / asBefore.shown).toBeGreaterThan(0.5);
+    const lookingAhead = await play(true);
+    expect(lookingAhead.late / lookingAhead.shown).toBeLessThan(0.1);
+    // As many frames on time as the engine can make (20 a second, of 30).
+    expect(lookingAhead.shown - lookingAhead.late).toBeGreaterThan(asBefore.shown - asBefore.late);
+    expect(lookingAhead.shown).toBeGreaterThan(30);
+  });
+
   it("stops when asked", async () => {
     const app = simulatedApp(5, 5);
     let shownCount = 0;
@@ -194,6 +214,75 @@ describe("playFrames", () => {
     expect(record.stopped).toBe(true);
     expect(record.shown).toEqual([]);
     expect(asked).toHaveLength(2);
+  });
+
+  it("shows each frame in the slot an outside clock gives, not from the first frame drawn", async () => {
+    const app = simulatedApp(10, 5);
+    // The sound starts 200 ms from now: the first frame waits for it.
+    const soundStartsAt = performance.now() + 200;
+
+    const playing = playFrames(plan({ frameCount: 10, slotZeroStartsAt: () => soundStartsAt }), app.dependencies);
+    await vi.runAllTimersAsync();
+    const record = await playing;
+
+    expect(record.shown).toHaveLength(10);
+    expect(record.skippedFrameIndices).toEqual([]);
+    for (const frame of record.shown) {
+      const slotStart = soundStartsAt + (frame.slot * 1_000) / 30;
+      expect(frame.shownAt).toBeGreaterThanOrEqual(slotStart - 4);
+      // Drawn in the first screen refresh of its slot.
+      expect(frame.shownAt - slotStart).toBeLessThan(REFRESH_MILLISECONDS + 1);
+    }
+  });
+
+  it("skips the frames whose sound has already been heard when the outside clock is ahead", async () => {
+    const app = simulatedApp(10, 5);
+    // The sound started 500 ms ago: the first 15 slots are over.
+    const soundStartedAt = performance.now() - 500;
+
+    const playing = playFrames(plan({ frameCount: 30, slotZeroStartsAt: () => soundStartedAt }), app.dependencies);
+    await vi.runAllTimersAsync();
+    const record = await playing;
+
+    expect(record.skippedFrameIndices.slice(0, 15)).toEqual([...Array(15).keys()]);
+    const firstShown = record.shown[0];
+    expect(firstShown?.frameIndex).toBeGreaterThanOrEqual(15);
+    expect(record.shown.filter((frame) => frame.late)).toEqual([]);
+  });
+
+  it("follows the outside clock when it moves, and keeps its last word when it stops knowing", async () => {
+    const app = simulatedApp(10, 5);
+    const soundStartsAt = performance.now() + 50;
+    let shownCount = 0;
+    // After three frames the sound is found 100 ms later than thought (an
+    // output's latency), then the clock stops answering.
+    const slotZeroStartsAt = () => {
+      if (shownCount < 3) {
+        return soundStartsAt;
+      }
+      return shownCount < 6 ? soundStartsAt + 100 : undefined;
+    };
+
+    const playing = playFrames(
+      plan({
+        frameCount: 10,
+        slotZeroStartsAt,
+        onFrameShown: () => {
+          shownCount += 1;
+        },
+      }),
+      app.dependencies,
+    );
+    await vi.runAllTimersAsync();
+    const record = await playing;
+
+    expect(record.shown).toHaveLength(10);
+    const lastFrame = record.shown[9];
+    const fourthFrame = record.shown[3];
+    // The later frames keep to the moved clock.
+    expect(fourthFrame?.shownAt).toBeGreaterThanOrEqual(soundStartsAt + 100 + (3 * 1_000) / 30 - 4);
+    expect(lastFrame?.shownAt).toBeGreaterThanOrEqual(soundStartsAt + 100 + (9 * 1_000) / 30 - 4);
+    expect(lastFrame?.shownAt).toBeLessThan(soundStartsAt + 100 + (10 * 1_000) / 30);
   });
 
   it("records the frames the back end could not make", async () => {

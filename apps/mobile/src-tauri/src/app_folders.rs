@@ -11,7 +11,7 @@
 //! |---|---|
 //! | `Projects/<name>.kadr` | The projects, saved after every change |
 //! | `Media/` | The videos the projects show: copies of the videos picked on the phone (decision 0048), or videos put there by hand (the computer, tests) |
-//! | `Exports/<name>.mp4` | The exported videos |
+//! | `Exports/<name>.mp4` | The exported videos, until they are moved into the phone's gallery (decision 0049) |
 //! | `Proxies/` | The videos' proxies ([`crate::proxy_maker`], decision 0046) |
 //!
 //! The front end names projects and videos by file name only: a name with a
@@ -231,6 +231,31 @@ impl AppFolders {
         Ok(path)
     }
 
+    /// The path of the exports' folder's video called `file_name`.
+    ///
+    /// # Errors
+    ///
+    /// When `file_name` is not a plain MP4 file name, or no such export exists
+    /// (moved into the gallery already, say).
+    pub fn export_path(&self, file_name: &str) -> CommandResult<PathBuf> {
+        if !is_plain_file_name(file_name) || !has_extension(Path::new(file_name), EXPORT_EXTENSION)
+        {
+            return Err(CommandError::new(
+                ErrorCode::ExportFailed,
+                format!("{file_name} is not the name of an export in the app's folder"),
+            ));
+        }
+        let path = self.exports_folder().join(file_name);
+        if !path.is_file() {
+            return Err(CommandError::new(
+                ErrorCode::ExportFailed,
+                format!("no export called {file_name} in the app's folder"),
+            )
+            .about_file(&path));
+        }
+        Ok(path)
+    }
+
     /// A path for the export of the project `project_name`, with a number added
     /// when the name is taken.
     pub fn new_export_path_for(&self, project_name: &str) -> PathBuf {
@@ -363,6 +388,30 @@ mod tests {
             folders.media_video_path("c.mp4").unwrap_err().code,
             ErrorCode::MediaUnreadable
         );
+    }
+
+    #[test]
+    fn exports_are_found_by_plain_name_only() {
+        let (_root, folders) = folders();
+        fs::write(folders.exports_folder().join("Holidays.mp4"), "").unwrap();
+        fs::write(folders.media_folder().join("Clip.mp4"), "").unwrap();
+        assert_eq!(
+            folders.export_path("Holidays.mp4").unwrap(),
+            folders.exports_folder().join("Holidays.mp4")
+        );
+        for name in [
+            "../Media/Clip.mp4",
+            "Holidays",
+            "Holidays.kadr",
+            "Missing.mp4",
+            "",
+        ] {
+            assert_eq!(
+                folders.export_path(name).unwrap_err().code,
+                ErrorCode::ExportFailed,
+                "{name}"
+            );
+        }
     }
 
     #[test]

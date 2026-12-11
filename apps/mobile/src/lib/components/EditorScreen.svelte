@@ -5,6 +5,8 @@
   playhead, play, delete the selected clip.
 -->
 <script lang="ts">
+  import { onMount } from "svelte";
+
   import { formatTimecode } from "$desktop/time/ticks";
 
   import EditorTimeline from "./EditorTimeline.svelte";
@@ -17,6 +19,18 @@
 
   const view = $derived(editorSession.view);
   const frameRate = $derived(view ? frameRateOf(view) : { numerator: 30, denominator: 1 });
+
+  // Leaving the app (home button, another app, the screen turned off) pauses
+  // playback: its sound would otherwise go on in the background.
+  onMount(() => {
+    const pauseWhenHidden = () => {
+      if (document.hidden) {
+        editorSession.pause();
+      }
+    };
+    document.addEventListener("visibilitychange", pauseWhenHidden);
+    return () => document.removeEventListener("visibilitychange", pauseWhenHidden);
+  });
 
   // A notice ("Undone: …") fades after a moment.
   $effect(() => {

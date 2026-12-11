@@ -1247,6 +1247,32 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   video opened, cut (split, delete, both trims, undo, redo) and exported; the
   export is frame-exact against its source (PSNR 41 dB, 26 dB one frame off).
 
+### Added (phase 9g: the mobile editor's second slice)
+
+- Decision record 0049 (the mobile editor's second slice: sound in sync while
+  playing, with Web Audio as the clock and the export's mixer; exports moved into
+  the gallery and shared; thumbnails on the touch timeline).
+- Playback in the mobile editor has its sound. The back end mixes the project's
+  sound a second at a time with the desktop's `TimelineSoundMixer` (the shared
+  `kadr-app-backend::playback_sound`, which the desktop's `get_timeline_sound`
+  uses too), and the front end plays it with Web Audio two seconds ahead. The
+  sound is the clock (decision 0022): each frame is shown when its sound is heard,
+  the output's latency counted, and frames whose answer is expected after their
+  moment are skipped, so a slow device shows fewer frames, with their sound,
+  rather than each one late. A web view whose sound does not start plays silent
+  on the screen's clock. Leaving the app pauses. On the emulator
+  (docs/android.md, "Sound in sync on the emulator"): every beep on its second,
+  frames drawn on time within -15 to +27 ms of their sound.
+- `binary_messages` (the frames, waveforms and sound sent to the front ends) moved
+  from `kadr-desktop` into `kadr-app-backend`; the desktop re-exports it.
+- A finished mobile export is moved into the phone's gallery, in `Movies/Kadr`
+  (the app's Kotlin plugin `GalleryPlugin.kt`, through `MediaStore`, with no
+  permission from Android 10 on), and the export sheet offers *Share*, which opens
+  the system's share sheet on it. On Android 9 the export stays in the app's
+  folder and is shared from there; on the computer it stays in the app's folder.
+  New commands `publish_export` and `share_export`, which only name exports of the
+  app's `Exports` folder and the gallery's own videos.
+
 ## [0.7.0] — Phase 6: desktop app
 
 ### Added (phase 6a: desktop app design)
