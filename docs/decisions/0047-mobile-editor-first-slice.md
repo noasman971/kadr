@@ -68,12 +68,14 @@ Questions:
   trial's measurement harness stays (decision 0044) behind a *Measure* entry.
 - **A shared crate, `kadr-app-backend`** (option 1.3): the desktop's
   `command_error`, `editing` (with its sub-modules), `project_view`,
-  `blur_overlay`, `open_project` and `export_job` move there unchanged. Its
-  `speech` feature adds the automatic subtitles' cues (`add_transcribed_subtitles`),
-  its `claude` feature the history shared with Claude's tools
+  `blur_overlay`, `open_project` and `export_job` move there, with what they used
+  from the rest of the desktop crate (`lock_shared`, the answer to an edit
+  `EditResponse`, a transcribed cue `TranscribedCue`). Its `speech` feature adds
+  the automatic subtitles' cues (`add_transcribed_subtitles`), its `claude`
+  feature the history shared with Claude's tools
   (`impl EditableProject for OpenProject`); the desktop turns both on, the mobile
-  app neither. `kadr-desktop` re-exports the moved modules under their old names,
-  so its code and tests did not change.
+  app neither. `kadr-desktop` re-exports the moved modules and items under their
+  old names, so the rest of its code and its tests did not change.
 - **The main track is magnetic** (option 2.2). Split uses `SplitClips`, delete
   `RemoveClips` with `close_gaps`, and trim a new gesture, `RippleTrimClip`
   (option 3): the edge given moves so the clip lasts the new duration, its start

@@ -186,17 +186,7 @@ pub struct TranscriptionProgressView {
     pub fraction: f64,
 }
 
-/// One cue found, on the timeline.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TranscribedCue {
-    /// When it appears.
-    pub start_ticks: u64,
-    /// When it disappears.
-    pub end_ticks: u64,
-    /// Its words.
-    pub text: String,
-}
+pub use crate::editing::TranscribedCue;
 
 /// What a transcription found.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

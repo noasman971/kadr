@@ -30,7 +30,7 @@ use kadr_engine::{
 use kadr_media::MediaBackend;
 use serde::{Deserialize, Serialize};
 
-use crate::app_state::lock_shared;
+use crate::lock_shared;
 use crate::command_error::{CommandError, CommandResult, ErrorCode};
 
 /// Progress is sent at most this often.

@@ -1,0 +1,37 @@
+//! # kadr-app-backend — the back end Kadr's apps share
+//!
+//! The desktop app (`kadr-desktop`) and the mobile app (`kadr-mobile`) both
+//! **own the project** in their Rust back end and answer their front ends with
+//! project views; the front ends send user gestures back as edit requests
+//! (decision records 0022 and 0047). This crate is that editing layer, written
+//! once for both:
+//!
+//! - [`open_project`]: the project being edited, saved after every change;
+//! - [`editing`]: the edit requests and the rules each one follows, one undo
+//!   step per gesture;
+//! - [`project_view`]: the description of the project a front end draws (the
+//!   desktop's `src/lib/api/types.ts` mirrors it, and the mobile front end
+//!   imports that file);
+//! - [`blur_overlay`]: what the preview draws on top of a blurred clip;
+//! - [`export_job`]: the export running in the background;
+//! - [`command_error`]: failures, as the front ends receive them.
+//!
+//! It depends on the engine only, without a media backend of its own: each app
+//! picks its platform's (FFmpeg on a computer, MediaCodec on Android). The
+//! `speech` feature adds the automatic subtitles' cues, the `claude` feature
+//! the undo history shared with Claude's tools; only the desktop turns them on.
+//! Interface work (windows, dialogs, Tauri commands) stays in the apps.
+
+pub mod blur_overlay;
+pub mod command_error;
+pub mod editing;
+pub mod export_job;
+pub mod open_project;
+pub mod project_view;
+
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+/// Locks a mutex shared with blocking tasks, taking it over if a task panicked.
+pub fn lock_shared<Value>(mutex: &Mutex<Value>) -> MutexGuard<'_, Value> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}

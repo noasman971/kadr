@@ -21,6 +21,8 @@ use kadr_core::timeline::TrackKind;
 use kadr_engine::export_presets::refit_clips_to_canvas;
 use serde::{Deserialize, Serialize};
 
+use crate::project_view::ProjectView;
+
 mod arrangement;
 mod blur_settings;
 mod clip_operations;
@@ -55,8 +57,10 @@ pub use sound::SoundFadeChanges;
 pub use stabilization_settings::StabilizationChanges;
 pub use subtitles::{
     BackdropChoice, CueChanges, NEW_CUE_DURATION, PlacementChoice, SUBTITLES_TRACK_NAME,
-    SubtitleStyleChanges, add_transcribed_subtitles, import_subtitles,
+    SubtitleStyleChanges, import_subtitles,
 };
+#[cfg(feature = "speech")]
+pub use subtitles::{TranscribedCue, add_transcribed_subtitles};
 pub use text_animations::{
     NEW_TEXT_ANIMATION_DURATION, TextAnimationChanges, TextAnimationKindChoice, TextAnimationView,
     TextAnimationsView, TextSlideDirectionChoice,
@@ -134,6 +138,18 @@ pub enum EditRequest {
         edge: TrimEdge,
         /// Where that edge goes.
         time_ticks: u64,
+    },
+    /// Trims one edge of a clip so it lasts `duration_ticks`, its start staying
+    /// in place, and moves the later clips of its track by the difference
+    /// (decision record 0047: the mobile editor's magnetic main track).
+    RippleTrimClip {
+        /// The clip to trim.
+        clip_id: ClipId,
+        /// The edge that is cut or uncovered: at the start, the clip begins
+        /// later or earlier in its file.
+        edge: TrimEdge,
+        /// How long the clip lasts after the trim.
+        duration_ticks: u64,
     },
     /// Cuts clips in two at `time_ticks`: the given clips, or every clip under
     /// that time when the list is empty.
@@ -668,6 +684,16 @@ pub struct EditOutcome {
     pub notices: Vec<EditNotice>,
 }
 
+/// The answer to an edit, as both apps send it to their front ends.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EditResponse {
+    /// The project after the edit.
+    pub view: ProjectView,
+    /// Created clips and messages for the user.
+    pub outcome: EditOutcome,
+}
+
 /// Applies `request` as one undo step.
 ///
 /// `adopts_first_video_format` is the "Automatic format" flag: when set, the first
@@ -716,6 +742,16 @@ pub fn apply_edit_request(
             edge,
             time_ticks,
         } => arrangement::trim_clip(session, *clip_id, *edge, Timestamp::from_ticks(*time_ticks)),
+        EditRequest::RippleTrimClip {
+            clip_id,
+            edge,
+            duration_ticks,
+        } => arrangement::ripple_trim_clip(
+            session,
+            *clip_id,
+            *edge,
+            TimeSpan::from_ticks(*duration_ticks),
+        ),
         EditRequest::SplitClips {
             clip_ids,
             time_ticks,
@@ -1632,6 +1668,64 @@ mod tests {
             },
         );
         assert!(too_far.is_err());
+    }
+
+    #[test]
+    fn a_ripple_trim_moves_the_rest_of_the_track_in_one_step() {
+        let (mut session, clip_ids) = arranged_session();
+        let outcome = apply(
+            &mut session,
+            request_from(serde_json::json!({
+                "type": "rippleTrimClip",
+                "clipId": clip_ids[0].raw(),
+                "edge": "start",
+                "durationTicks": seconds(2),
+            })),
+        )
+        .unwrap();
+        assert!(outcome.created_clip_ids.is_empty());
+        // The first clip starts a second later in its file, stays at 0 and lasts
+        // 2 s; the second clip follows it at once.
+        let (_, first) = session.project().timeline().find_clip(clip_ids[0]).unwrap();
+        let ClipContent::Media(segment) = &first.content else {
+            panic!("a video clip shows a media segment");
+        };
+        assert_eq!(segment.source_start, Timestamp::from_whole_seconds(1));
+        assert_eq!(
+            clip_start_and_end(&session, clip_ids[0]),
+            (Timestamp::ZERO, Timestamp::from_whole_seconds(2))
+        );
+        assert_eq!(
+            clip_start_and_end(&session, clip_ids[1]),
+            (
+                Timestamp::from_whole_seconds(2),
+                Timestamp::from_whole_seconds(6)
+            )
+        );
+        // The sound, on its own track, does not move.
+        assert_eq!(
+            clip_start_and_end(&session, clip_ids[2]),
+            (Timestamp::ZERO, Timestamp::from_whole_seconds(9))
+        );
+        assert_eq!(session.next_undo_label(), Some("rippleTrimClip"));
+
+        // The end cannot go past the end of the 3 s file.
+        let too_long = apply(
+            &mut session,
+            EditRequest::RippleTrimClip {
+                clip_id: clip_ids[0],
+                edge: TrimEdge::End,
+                duration_ticks: seconds(30),
+            },
+        );
+        assert!(too_long.is_err());
+        assert_eq!(
+            clip_start_and_end(&session, clip_ids[1]),
+            (
+                Timestamp::from_whole_seconds(2),
+                Timestamp::from_whole_seconds(6)
+            )
+        );
     }
 
     #[test]

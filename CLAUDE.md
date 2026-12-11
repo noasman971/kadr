@@ -120,6 +120,10 @@ to the open desktop app, which runs them on its own project (decision 0030).
 subtitles (decision 0057). `kadr-cli` is for testing. The desktop app `apps/desktop` (Tauri 2) has a Svelte front
 end and a Rust back end, the crate `kadr-desktop`, which owns the project and answers
 with project views, frames and sound ([docs/desktop-app.md](docs/desktop-app.md)).
+Its editing layer (the open project and its history, `EditRequest`, the project
+view, export jobs) is the crate `kadr-app-backend`, shared with the mobile app
+(decision 0047); Claude's side of it and the transcribed subtitles are its
+`claude` and `speech` features, which only the desktop turns on.
 The Android app `apps/mobile` (Tauri 2, crate `kadr-mobile`, today the phase 9
 trial) shows the engine's preview frames with MediaCodec (docs/android.md, "Tauri
 app (trial)"); its front end imports the desktop's code as `$desktop/...`.
@@ -436,6 +440,13 @@ Details: [docs/architecture.md](docs/architecture.md).
 - A LUT file that cannot be read is skipped with an export warning, never an error;
   rules in `validation.rs` check only the path's form, never the disk. Claude's tools
   re-check stored LUT paths against the allowed folders, but let a missing one pass.
+- **The desktop's editing layer lives in `crates/kadr-app-backend`** (decision
+  0047): `EditRequest`, `apply_edit_request`, `OpenProject`, `ProjectView`, export
+  jobs. `kadr-desktop` re-exports them under the old paths. Anything there that
+  names `kadr_tools` or Claude is `#[cfg(feature = "claude")]`, and anything that
+  transcribes `#[cfg(feature = "speech")]`: the mobile app builds the crate
+  without either, on Android (CI's Android job builds and lints it). A desktop
+  pull request that adds an editing module adds it there, not in `src-tauri`.
 - Cutting ranges out of a clip (silences, and later filler words or bad takes):
   `RemoveClipParts`, one command and one undo step, never a loop of `SplitClip` /
   `RemoveClip` / `MoveClip` (decision 0051). It only closes up the clip's own track.

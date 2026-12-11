@@ -21,15 +21,7 @@ use crate::editing::{
 };
 use crate::project_view::ProjectView;
 
-/// The answer to an edit.
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct EditResponse {
-    /// The project after the edit.
-    pub view: ProjectView,
-    /// Created clips and messages for the user.
-    pub outcome: EditOutcome,
-}
+pub use crate::editing::EditResponse;
 
 /// A file that could not be imported.
 #[derive(Debug, Clone, Serialize)]

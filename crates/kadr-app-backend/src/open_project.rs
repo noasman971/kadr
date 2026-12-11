@@ -14,6 +14,7 @@ use kadr_core::history::EditSession;
 use kadr_core::ids::ClipId;
 use kadr_core::project::{Project, ProjectSettings};
 use kadr_engine::project_files::{PictureDescriber, open_project_file, save_project_file};
+#[cfg(feature = "claude")]
 use kadr_tools::{CLAUDE_UNDO_LABEL_PREFIX, EditableProject, ToolError, ToolSteps, run_tool_steps};
 
 use crate::command_error::{CommandError, CommandResult, ErrorCode};
@@ -327,6 +328,7 @@ impl OpenProject {
     }
 }
 
+#[cfg(feature = "claude")]
 /// The tools Claude calls through the app work on the open project
 /// (decision record 0030). Its steps share the window's undo history, labelled
 /// `"Claude: …"`; Claude may only undo and redo its own steps.
@@ -399,6 +401,7 @@ impl EditableProject for OpenProject {
 }
 
 /// Refuses to undo or redo a step the user made in the app.
+#[cfg(feature = "claude")]
 fn require_claude_step(
     next_label: Option<&str>,
     action: &str,
@@ -416,6 +419,7 @@ fn require_claude_step(
 }
 
 /// The clips of `after` that are new or different from `before`.
+#[cfg(feature = "claude")]
 fn changed_clip_ids(before: &Project, after: &Project) -> Vec<ClipId> {
     after
         .timeline()
@@ -631,6 +635,7 @@ mod tests {
         assert!(open_project.rename("a/b").is_err());
     }
 
+    #[cfg(feature = "claude")]
     #[test]
     fn claude_changes_share_the_history_and_only_undo_claudes_own_steps() {
         use kadr_core::commands::{AddTrack, TrackPosition};
@@ -674,6 +679,7 @@ mod tests {
         assert!(open_project.project().timeline().tracks().is_empty());
     }
 
+    #[cfg(feature = "claude")]
     #[test]
     fn a_failing_claude_step_changes_nothing() {
         let directory = tempfile::tempdir().unwrap();

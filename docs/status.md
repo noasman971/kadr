@@ -603,6 +603,14 @@ Rules for these sessions:
   (every read not starting at frame 0 failed), and exports outlasted their
   pictures by up to one AAC frame. Left: the same run on a real phone and on
   Android 9 and 10.
+- 9f, the mobile editor's first slice, is planned in decision 0047 (with 0048 for
+  picking the phone's videos) and runs in two pull requests. The first moves the
+  desktop's editing layer into the shared crate `kadr-app-backend`, which builds
+  for Android without Claude or speech recognition, and adds the ripple trim
+  (`RippleTrimClip`, the `rippleTrimClip` edit request) the magnetic main track
+  needs. The second builds the editor in `apps/mobile` on top of 9e's proxies: a
+  new project from a picked video, the touch timeline, split, trim, delete, undo,
+  autosave and an MP4 export, checked on the emulator with FFmpeg.
 - The computer needs the Android SDK, an NDK (r30 on the laptop, 27.1 from Android
   Studio on the desktop PC), `cargo-ndk` and the `aarch64-linux-android` target,
   plus an emulator image for the device tests. docs/android.md, "Setting up the

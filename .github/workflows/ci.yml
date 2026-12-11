@@ -193,11 +193,13 @@ jobs:
       # Oldest Android version Kadr supports: API 28, Android 9 (decision record 0041).
       ANDROID_API_LEVEL: 28
       # The crates the Android app uses, with the MediaCodec backend (decision
-      # record 0042), and the app's own Rust back end (apps/mobile/src-tauri: its
+      # record 0042), the editing layer it shares with the desktop app
+      # (kadr-app-backend, without Claude or speech recognition: decision record
+      # 0047), and the app's own Rust back end (apps/mobile/src-tauri: its
       # Android-only code, the system log and Tauri's entry point, builds nowhere
       # else). FFmpeg and speech recognition are left out. Without Tauri's CLI the
       # app builds in development mode, which needs no built front end.
-      ANDROID_CRATES: -p kadr-core -p kadr-vision -p kadr-render -p kadr-media -p kadr-engine -p kadr-mobile
+      ANDROID_CRATES: -p kadr-core -p kadr-vision -p kadr-render -p kadr-media -p kadr-engine -p kadr-app-backend -p kadr-mobile
       ANDROID_FEATURES: --no-default-features --features kadr-engine/mediacodec
     steps:
       - uses: actions/checkout@v7

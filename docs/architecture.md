@@ -18,6 +18,7 @@ app.
 | `kadr-tools` | Editing tools Claude can call: name, description, JSON schema, execution | 5 |
 | `kadr-mcp` | Local MCP server (stdio) exposing `kadr-tools` to Claude Desktop / Claude Code | 5, 7 |
 | `kadr-app-link` | The local pipe between `kadr-mcp` and the open desktop app: one tool call, one answer ([decision 0030](decisions/0030-claude-edits-the-open-app-through-a-local-pipe.md)), once the app has proved itself with a key only the user can read ([decision 0071](decisions/0071-the-app-proves-itself-to-kadr-mcp.md)) | 7 |
+| `kadr-app-backend` | What the desktop and mobile apps' back ends share: the open project with its history and autosave, the edit requests their front ends send, the project view they answer with, export jobs. Claude's link (`claude`) and automatic subtitles (`speech`) are features only the desktop turns on ([decision 0047](decisions/0047-mobile-editor-first-slice.md)) | 9 |
 | `kadr-cli` | Command-line binary to test the engine without an interface | 0 → |
 | `apps/desktop` | Tauri 2 desktop app: Svelte front end, Rust back end (crate `kadr-desktop`) calling the engine. See [desktop-app.md](desktop-app.md) | 6 |
 | `apps/mobile` | Tauri 2 Android app: touch Svelte front end, Rust back end (crate `kadr-mobile`) calling the engine with MediaCodec. Today the phase 9 trial showing preview frames: see [android.md](android.md), "Tauri app (trial)" | 9 |
@@ -33,13 +34,20 @@ too (`kadr-mcp` also uses `kadr-engine` directly, for the FFmpeg backend the eng
 re-exports). Since phase 7, `kadr-mcp` and the desktop app both use `kadr-app-link`
 (`kadr-mcp` passes calls through it, the app answers them with its own `kadr-tools`
 toolbox). Since phase 8, `kadr-engine → kadr-speech`, behind the engine's `speech`
-feature (decision 0043). The others arrive with their phase.
+feature (decision 0043). Since phase 9, both apps' back ends use `kadr-app-backend`
+for their editing layer (decision 0047); only the desktop's turns on its `claude`
+feature (`kadr-app-backend → kadr-tools`) and its `speech` feature. The others
+arrive with their phase.
 
 ```mermaid
 flowchart TD
     cli[kadr-cli] --> engine[kadr-engine]
-    desktop[apps/desktop] --> engine
-    mobile[apps/mobile] --> engine
+    desktop[apps/desktop] --> backend[kadr-app-backend]
+    mobile[apps/mobile] --> backend
+    desktop --> engine
+    mobile --> engine
+    backend --> engine
+    backend -. claude feature .-> tools
     mcp[kadr-mcp] --> tools[kadr-tools]
     mcp --> link[kadr-app-link]
     desktop --> link
@@ -61,8 +69,9 @@ audio buffers, so each one can be tested alone on synthetic data.
 
 ## Rules that keep the Android port possible
 
-- `kadr-core`, `kadr-render`, `kadr-vision`, `kadr-engine` and `kadr-tools` never
-  depend on Tauri, on a UI library or on a Windows-only API.
+- `kadr-core`, `kadr-render`, `kadr-vision`, `kadr-engine`, `kadr-tools` and
+  `kadr-app-backend` never depend on Tauri, on a UI library or on a Windows-only
+  API.
 - Platform-specific media code (FFmpeg, MediaCodec) lives behind traits in `kadr-media`.
 - GPU code uses `wgpu`, which runs on Vulkan, DirectX 12, Metal and OpenGL ES.
 - The media backend is a Cargo feature: `kadr-engine`'s `ffmpeg` feature is on by
