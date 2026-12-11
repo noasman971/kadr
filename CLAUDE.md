@@ -31,9 +31,10 @@ It is the source of truth for scope, phases and rules.
   **Phase 9 (Android) resumed at the owner's request on 2026-12-04**: 9a (the engine
   without FFmpeg, and since the phase 8 merge without speech recognition, decision
   0043) and 9b (the MediaCodec backend) are merged into `main` (#12), then 9c (the
-  Tauri Android trial, `apps/mobile`, decision 0044 proposed, #39) and 9d (the
-  engine's tests on the emulator, decision 0045, #42); decision 0044 waits for the
-  owner's phone measurement. Phase 10 (iOS) needs a Mac.
+  Tauri Android trial, `apps/mobile`, #39) and 9d (the engine's tests on the
+  emulator, decision 0045, #42). After the trial on the owner's phone, the owner
+  accepted decision 0044 on 2026-12-11: the mobile interface stays in Tauri, and
+  Android needs faster jumps before scrubbing is smooth. Phase 10 (iOS) needs a Mac.
 - **[docs/status.md](docs/status.md) says where each phase stands, how to resume on
   another computer, and the prompt to start each session with: read it first.**
   Versions are tagged in phase order (`v0.8.0` = phase 7, `v0.9.0` = phase 8, …),
@@ -710,8 +711,9 @@ Details: [docs/architecture.md](docs/architecture.md).
 - **Measuring on the emulator** (docs/android.md, "Measurements"): its H.264
   decoder is `c2.goldfish.h264.decoder`, which decodes on the PC with FFmpeg, and
   with `-gpu swiftshader_indirect` the web view's WebGL runs on the PC's processor
-  (SwiftShader). Engine, drawing and start times there say nothing about a phone;
-  the cost of copying bytes through the web view is the part that carries over.
+  (SwiftShader). Engine, drawing and start times there say nothing about a phone,
+  and neither does the cost of copying bytes through the web view: the owner's
+  phone moved them three times faster than the emulator's best sitting.
   Its numbers also move with the PC's load and are worse right after it boots (a
   second sitting on a busier PC was slower in every step, engine included):
   compare variants within one sitting, after a first run to warm it up, and
@@ -719,6 +721,14 @@ Details: [docs/architecture.md](docs/architecture.md).
   a frame's transfer cost 15 ms per MB on 2026-12-04 and 5 on 2026-12-10, with
   only one emulator running. There the engine is the limit at every pipeline
   depth, so the emulator cannot tell how many frames ahead a phone needs.
+- **Phones over USB** (docs/android.md, "Building and running it"): Samsung's
+  Auto Blocker refuses USB debugging, and Windows then sees only a media device;
+  the owner turns it off, never Claude. The owner's phone dropped its USB link
+  several times in one run, and a drop fails every measurement left in that call
+  of `run-android-trial.ps1`: measure one at a time (`-SkipInstall -Video …
+  -FramesAhead n -Runs 1`), each once `adb devices` lists the phone. The phone's
+  name in Windows holds the owner's first name: never quote it in docs or pull
+  requests.
 - The trial app takes `measure-request.json` when it starts, and deletes it: stop
   the app before leaving one (`run-android-trial.ps1` does), or an app still
   starting takes it, gets stopped, and the script waits its whole timeout.
