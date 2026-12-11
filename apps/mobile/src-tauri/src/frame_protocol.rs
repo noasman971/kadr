@@ -10,7 +10,9 @@
 //! through `shouldInterceptRequest` on Android, WebView2's resource request
 //! handler on Windows. The answer is the same bytes ([`crate::timed_frame`]).
 //! The page is served from another origin (`http://tauri.localhost`), so the
-//! answer allows every origin: it holds nothing but a picture of the open video.
+//! answer allows every origin: it holds nothing but a picture of the open
+//! project. It is never cached: after an edit, the same time shows another
+//! picture.
 
 use std::collections::HashMap;
 
@@ -19,8 +21,9 @@ use kadr_core::time::Timestamp;
 use tauri::http::{Request, Response, StatusCode, header};
 use tauri::{Manager, Runtime, UriSchemeContext, UriSchemeResponder};
 
+use crate::app_state::MobileState;
 use crate::command_error::{CommandError, CommandResult, ErrorCode};
-use crate::commands::{TrialState, bounded_side, wait_for};
+use crate::commands::{bounded_side, wait_for};
 use crate::timed_frame::RequestArrival;
 
 /// The scheme: `http://kadr-frame.localhost/` on Android and Windows,
@@ -49,7 +52,7 @@ pub fn answer_frame_request<R: Runtime>(
             return;
         }
     };
-    let Some(state) = context.app_handle().try_state::<TrialState>() else {
+    let Some(state) = context.app_handle().try_state::<MobileState>() else {
         let error = CommandError::internal("the app is still starting");
         responder.respond(failure_response(StatusCode::SERVICE_UNAVAILABLE, &error));
         return;
@@ -120,6 +123,10 @@ fn response_with(status: StatusCode, content_type: &str, body: Vec<u8>) -> Respo
         header::ACCESS_CONTROL_ALLOW_ORIGIN,
         header::HeaderValue::from_static("*"),
     );
+    headers.insert(
+        header::CACHE_CONTROL,
+        header::HeaderValue::from_static("no-store"),
+    );
     response
 }
 
@@ -153,6 +160,11 @@ mod tests {
         let response = frame_response(vec![1, 2, 3]);
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(response.headers()[header::ACCESS_CONTROL_ALLOW_ORIGIN], "*");
+        assert_eq!(
+            response.headers()[header::CACHE_CONTROL],
+            "no-store",
+            "the same time shows another picture after an edit"
+        );
         assert_eq!(
             response.headers()[header::CONTENT_TYPE],
             "application/octet-stream"

@@ -115,14 +115,21 @@ export class TrialSession {
     this.gpu = createGpuCompletionWatcher(renderer ? gl : null, () => performance.now());
   }
 
-  /** Lists the videos, then runs the measurement a script asked for, if any. */
-  async start(): Promise<void> {
+  /**
+   * Lists the videos, then runs the measurement a script asked for: the text of
+   * `requestText`, which the app took when it started (`null`: none), or, when
+   * it is left out, the request still waiting in the trial folder. Without one,
+   * opens the first video.
+   */
+  async start(requestText?: string | null): Promise<void> {
     await this.loadVideos();
-    let requestText: string | null = null;
-    try {
-      requestText = await takeMeasurementRequest();
-    } catch (error) {
-      this.failure = describeFailure(error);
+    if (requestText === undefined) {
+      try {
+        requestText = await takeMeasurementRequest();
+      } catch (error) {
+        this.failure = describeFailure(error);
+        requestText = null;
+      }
     }
     if (requestText !== null) {
       try {
@@ -169,6 +176,11 @@ export class TrialSession {
     } finally {
       this.isOpening = false;
     }
+  }
+
+  /** Leaves the measurement screen: playback stops. */
+  leave(): void {
+    this.pause();
   }
 
   /** Moves the playhead and shows its frame; stops playback. */

@@ -1,4 +1,5 @@
-//! The Tauri commands of the trial app. Every command is `async` and does its
+//! The Tauri commands of the phase 9 trial (the measurement screen); the
+//! editor's are in [`crate::editor_commands`]. Every command is `async` and does its
 //! work off the interface's thread; frames are answered as raw bytes
 //! ([`crate::timed_frame`]), never JSON.
 
@@ -9,33 +10,23 @@ use kadr_core::time::Timestamp;
 use tauri::State;
 use tauri::ipc::Response;
 
+use crate::app_state::MobileState;
 use crate::command_error::{CommandError, CommandResult};
-use crate::preview_engine::{OpenedVideo, PreviewEngine};
-use crate::proxy_maker::{ProxyMaker, ProxyStatus};
+use crate::preview_engine::OpenedVideo;
+use crate::proxy_maker::ProxyStatus;
 use crate::report_log::{log_measurement_failure, log_measurement_summary};
 use crate::timed_frame::RequestArrival;
-use crate::trial_folder::{TrialFolder, TrialFolderListing};
+use crate::trial_folder::TrialFolderListing;
 
 /// Preview frames are never larger than 4K, whatever the interface asks.
 const LARGEST_PREVIEW_SIDE_IN_PIXELS: u32 = 3840;
 /// Nor smaller than this.
 const SMALLEST_PREVIEW_SIDE_IN_PIXELS: u32 = 16;
 
-/// What the commands share: the trial folder and the preview and proxy
-/// threads.
-pub struct TrialState {
-    /// Where videos, requests and reports are.
-    pub folder: TrialFolder,
-    /// The thread making frames.
-    pub engine: PreviewEngine,
-    /// The thread making the proxies the preview reads.
-    pub proxies: ProxyMaker,
-}
-
 /// The videos of the trial folder, and where the folder is.
 #[tauri::command]
-pub async fn list_trial_videos(state: State<'_, TrialState>) -> CommandResult<TrialFolderListing> {
-    let folder = state.folder.clone();
+pub async fn list_trial_videos(state: State<'_, MobileState>) -> CommandResult<TrialFolderListing> {
+    let folder = state.trial.clone();
     run_blocking(move || folder.list()).await
 }
 
@@ -43,10 +34,10 @@ pub async fn list_trial_videos(state: State<'_, TrialState>) -> CommandResult<Tr
 /// one, and has its proxy found or made ([`proxy_status`]).
 #[tauri::command]
 pub async fn open_trial_video(
-    state: State<'_, TrialState>,
+    state: State<'_, MobileState>,
     name: String,
 ) -> CommandResult<OpenedVideo> {
-    let file_path = state.folder.video_path(&name)?;
+    let file_path = state.trial.video_path(&name)?;
     let opened = wait_for(state.engine.open_video(file_path.clone())).await?;
     state.proxies.make_proxy_of(file_path);
     Ok(opened)
@@ -55,17 +46,20 @@ pub async fn open_trial_video(
 /// Where the proxy of the video called `name` stands (`null`: never opened).
 #[tauri::command]
 pub async fn proxy_status(
-    state: State<'_, TrialState>,
+    state: State<'_, MobileState>,
     name: String,
 ) -> CommandResult<Option<ProxyStatus>> {
-    let file_path = state.folder.video_path(&name)?;
+    let file_path = state.trial.video_path(&name)?;
     Ok(state.proxies.status_of(&file_path))
 }
 
 /// Turns the preview's use of proxies on or off (to compare); they are still
 /// made.
 #[tauri::command]
-pub async fn set_proxies_enabled(state: State<'_, TrialState>, enabled: bool) -> CommandResult<()> {
+pub async fn set_proxies_enabled(
+    state: State<'_, MobileState>,
+    enabled: bool,
+) -> CommandResult<()> {
     state.proxies.set_enabled(enabled);
     Ok(())
 }
@@ -75,7 +69,7 @@ pub async fn set_proxies_enabled(state: State<'_, TrialState>, enabled: bool) ->
 /// [`crate::timed_frame`]).
 #[tauri::command]
 pub async fn render_timed_preview_frame(
-    state: State<'_, TrialState>,
+    state: State<'_, MobileState>,
     time_ticks: u64,
     max_width: u32,
     max_height: u32,
@@ -96,9 +90,9 @@ pub async fn render_timed_preview_frame(
 /// any. It is taken: the next call answers `null`.
 #[tauri::command]
 pub async fn take_measurement_request(
-    state: State<'_, TrialState>,
+    state: State<'_, MobileState>,
 ) -> CommandResult<Option<String>> {
-    let folder = state.folder.clone();
+    let folder = state.trial.clone();
     run_blocking(move || folder.take_measurement_request()).await
 }
 
@@ -107,12 +101,12 @@ pub async fn take_measurement_request(
 /// path.
 #[tauri::command]
 pub async fn save_measurement_report(
-    state: State<'_, TrialState>,
+    state: State<'_, MobileState>,
     report_name: String,
     report: String,
     summary: String,
 ) -> CommandResult<String> {
-    let folder = state.folder.clone();
+    let folder = state.trial.clone();
     run_blocking(move || {
         let path = folder.save_measurement_report(&report_name, &report)?;
         let path_text = path.display().to_string();
@@ -127,11 +121,11 @@ pub async fn save_measurement_report(
 /// it returns (a script waiting for the report stops waiting).
 #[tauri::command]
 pub async fn save_measurement_failure(
-    state: State<'_, TrialState>,
+    state: State<'_, MobileState>,
     report_name: Option<String>,
     message: String,
 ) -> CommandResult<Option<String>> {
-    let folder = state.folder.clone();
+    let folder = state.trial.clone();
     run_blocking(move || {
         // Logged first: a name the folder refuses still leaves a trace.
         log_measurement_failure(report_name.as_deref(), &message);

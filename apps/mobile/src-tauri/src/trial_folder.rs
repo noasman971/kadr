@@ -31,8 +31,6 @@ use crate::command_error::{CommandError, CommandResult, ErrorCode};
 pub const MEASUREMENT_REQUEST_FILE_NAME: &str = "measure-request.json";
 /// The folder, inside the trial folder, where reports go.
 pub const MEASUREMENTS_FOLDER_NAME: &str = "measurements";
-/// The folder, inside the trial folder, where the videos' proxies go.
-pub const PROXIES_FOLDER_NAME: &str = "proxies";
 /// File extensions listed as videos (compared without case).
 const VIDEO_EXTENSIONS: [&str; 7] = ["mp4", "m4v", "mov", "mkv", "webm", "3gp", "avi"];
 /// The longest name accepted for a report (`scripts/run-android-trial.ps1`
@@ -83,11 +81,6 @@ impl TrialFolder {
     /// Where the folder is.
     pub fn root(&self) -> &Path {
         &self.root
-    }
-
-    /// Where the videos' proxies go (created when the first one is made).
-    pub fn proxies_folder(&self) -> PathBuf {
-        self.root.join(PROXIES_FOLDER_NAME)
     }
 
     /// The videos in the folder, sorted by name.
@@ -207,7 +200,7 @@ impl TrialFolder {
 }
 
 /// Whether `name` ends with a video extension.
-fn is_video_name(name: &str) -> bool {
+pub(crate) fn is_video_name(name: &str) -> bool {
     Path::new(name)
         .extension()
         .and_then(|extension| extension.to_str())

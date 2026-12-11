@@ -1,0 +1,233 @@
+//! The editor's Tauri commands (decision record 0047): the projects' list, a
+//! new project from a video, opening and closing, edits, undo and redo, the
+//! export.
+//!
+//! Like the desktop's, every command is `async` and heavy work (probing a video,
+//! reading a project, picking a video) runs on a blocking task, so the web
+//! view's thread never waits. Edits, undo and redo carry the `openingIdentity`
+//! of the view they were made on, and are refused on another opening.
+
+use std::sync::Arc;
+
+use kadr_app_backend::command_error::{CommandError, CommandResult, ErrorCode};
+use kadr_app_backend::editing::{EditRequest, EditResponse, apply_edit_request};
+use kadr_app_backend::export_job::{ExportEvent, ExportStarted};
+use kadr_app_backend::open_project::OpenProject;
+use kadr_app_backend::project_view::ProjectView;
+use kadr_core::media_asset::MediaKind;
+use serde::Serialize;
+use tauri::ipc::Channel;
+use tauri::{AppHandle, Runtime, State};
+
+use crate::app_folders::{MediaVideo, ProjectSummary};
+use crate::app_state::MobileState;
+use crate::editor::{create_project_from_video, mp4_export_settings};
+
+/// What the front end needs to know about the app.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppFacts {
+    /// Whether the system's photo picker can be opened (Android): elsewhere the
+    /// app offers the videos of its media folder only (decision 0048).
+    pub can_pick_videos: bool,
+    /// Where the media folder is, to tell the user where videos can be put.
+    pub media_folder: String,
+}
+
+/// What the app is and where its folder is.
+#[tauri::command]
+pub async fn app_facts(state: State<'_, MobileState>) -> CommandResult<AppFacts> {
+    Ok(AppFacts {
+        can_pick_videos: cfg!(target_os = "android"),
+        media_folder: state.folders.media_folder().display().to_string(),
+    })
+}
+
+/// The projects, the last saved first.
+#[tauri::command]
+pub async fn list_projects(state: State<'_, MobileState>) -> CommandResult<Vec<ProjectSummary>> {
+    let folders = state.folders.clone();
+    run_blocking(move || folders.list_projects()).await
+}
+
+/// The videos of the app's media folder.
+#[tauri::command]
+pub async fn list_media_videos(state: State<'_, MobileState>) -> CommandResult<Vec<MediaVideo>> {
+    let folders = state.folders.clone();
+    run_blocking(move || folders.list_media_videos()).await
+}
+
+/// Opens the system's photo picker and copies the chosen video into the media
+/// folder (decision 0048); answers the copy's file name, `None` when the user
+/// cancelled.
+#[tauri::command]
+pub async fn pick_video<R: Runtime>(
+    app: AppHandle<R>,
+    state: State<'_, MobileState>,
+) -> CommandResult<Option<String>> {
+    let media_folder = state.folders.media_folder();
+    let picked = run_blocking(move || crate::media_picker::pick_video(&app, &media_folder)).await?;
+    Ok(picked.and_then(|path| {
+        path.file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+    }))
+}
+
+/// Starts a project from the media folder's video `media_file_name` and opens
+/// it (replacing the open one).
+#[tauri::command]
+pub async fn create_project(
+    state: State<'_, MobileState>,
+    media_file_name: String,
+) -> CommandResult<ProjectView> {
+    let video_path = state.folders.media_video_path(&media_file_name)?;
+    let project_path = state.folders.new_project_path_for(&video_path);
+    let backend = Arc::clone(&state.backend);
+    let open_project = run_blocking(move || {
+        create_project_from_video(backend.as_ref(), &video_path, project_path)
+    })
+    .await?;
+    Ok(show_project(&state, open_project))
+}
+
+/// Opens the project file `file_name` of the projects' folder (replacing the
+/// open one).
+#[tauri::command]
+pub async fn open_project(
+    state: State<'_, MobileState>,
+    file_name: String,
+) -> CommandResult<ProjectView> {
+    let project_path = state.folders.project_path(&file_name)?;
+    let backend = Arc::clone(&state.backend);
+    let open_project = run_blocking(move || {
+        OpenProject::open(project_path, &|media_path| {
+            backend.describe_video_stream(media_path).ok()
+        })
+    })
+    .await?;
+    Ok(show_project(&state, open_project))
+}
+
+/// Closes the open project (it is already saved). A running export goes on.
+#[tauri::command]
+pub async fn close_project(state: State<'_, MobileState>) -> CommandResult<()> {
+    state.editor.replace(None);
+    state.engine.show_project(None, true);
+    Ok(())
+}
+
+/// Applies one edit to the project of `opening_identity` (the view it was made
+/// on) and answers the new view.
+#[tauri::command]
+pub async fn apply_edit(
+    state: State<'_, MobileState>,
+    request: EditRequest,
+    opening_identity: Option<u64>,
+) -> CommandResult<EditResponse> {
+    state.editor.with_open_project(|open_project| {
+        open_project.check_shown_opening(opening_identity)?;
+        let outcome = open_project
+            .edit(|session, adopts_format| apply_edit_request(session, adopts_format, &request))?;
+        state
+            .engine
+            .show_project(Some(open_project.snapshot()), false);
+        Ok(EditResponse {
+            view: open_project.view(),
+            outcome,
+        })
+    })
+}
+
+/// Undoes the last step of the project of `opening_identity`.
+#[tauri::command]
+pub async fn undo(
+    state: State<'_, MobileState>,
+    opening_identity: Option<u64>,
+) -> CommandResult<ProjectView> {
+    state.editor.with_open_project(|open_project| {
+        open_project.check_shown_opening(opening_identity)?;
+        open_project.undo()?;
+        state
+            .engine
+            .show_project(Some(open_project.snapshot()), false);
+        Ok(open_project.view())
+    })
+}
+
+/// Redoes the last undone step of the project of `opening_identity`.
+#[tauri::command]
+pub async fn redo(
+    state: State<'_, MobileState>,
+    opening_identity: Option<u64>,
+) -> CommandResult<ProjectView> {
+    state.editor.with_open_project(|open_project| {
+        open_project.check_shown_opening(opening_identity)?;
+        open_project.redo()?;
+        state
+            .engine
+            .show_project(Some(open_project.snapshot()), false);
+        Ok(open_project.view())
+    })
+}
+
+/// Exports the open project to an MP4 named after it in the exports' folder;
+/// `on_event` hears the progress, then the result.
+#[tauri::command]
+pub async fn start_export(
+    state: State<'_, MobileState>,
+    opening_identity: Option<u64>,
+    on_event: Channel<ExportEvent>,
+) -> CommandResult<ExportStarted> {
+    let (project, name) = state.editor.with_open_project(|open_project| {
+        open_project.check_shown_opening(opening_identity)?;
+        Ok((open_project.snapshot(), open_project.view().name))
+    })?;
+    let settings = mp4_export_settings(state.folders.new_export_path_for(&name));
+    let editor = Arc::clone(&state.editor);
+    let backend = Arc::clone(&state.backend);
+    // The first export starts each encoder once to learn what the phone can
+    // write (`MediaBackend::export_capabilities`): off the async threads.
+    run_blocking(move || {
+        editor
+            .exports()
+            .start(&project, backend, &settings, move |event| {
+                // The page may have reloaded meanwhile: nobody is listening then.
+                let _ = on_event.send(event);
+            })
+    })
+    .await
+}
+
+/// Asks the running export to stop.
+#[tauri::command]
+pub async fn cancel_export(state: State<'_, MobileState>) -> CommandResult<()> {
+    state.editor.exports().cancel();
+    Ok(())
+}
+
+/// Makes `open_project` the one edited, drawn by the preview, and its videos'
+/// proxies made; answers its view.
+fn show_project(state: &MobileState, open_project: OpenProject) -> ProjectView {
+    let view = open_project.view();
+    state
+        .engine
+        .show_project(Some(open_project.snapshot()), true);
+    for media_asset in open_project.project().media_assets() {
+        if media_asset.description.kind == MediaKind::Video {
+            state
+                .proxies
+                .make_proxy_of(media_asset.description.file_path.clone());
+        }
+    }
+    state.editor.replace(Some(open_project));
+    view
+}
+
+/// Runs `work` on a blocking task.
+async fn run_blocking<Output: Send + 'static>(
+    work: impl FnOnce() -> CommandResult<Output> + Send + 'static,
+) -> CommandResult<Output> {
+    tauri::async_runtime::spawn_blocking(work)
+        .await
+        .map_err(|error| CommandError::new(ErrorCode::Internal, error))?
+}

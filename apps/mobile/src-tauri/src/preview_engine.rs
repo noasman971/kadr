@@ -10,6 +10,10 @@
 //! decides how many frames it asks for at once (one while scrubbing, a few
 //! ahead while playing).
 //!
+//! The project shown is either a trial video opened as a one-clip project
+//! (the measurement screen) or the project being edited, which the editor
+//! sends again after every change ([`PreviewEngine::show_project`]).
+//!
 //! The renderer reads a video's proxy instead of the video once
 //! [`crate::proxy_maker`] lists it, from the next frame on.
 
@@ -68,6 +72,12 @@ enum EngineRequest {
         file_path: PathBuf,
         reply: Sender<CommandResult<OpenedVideo>>,
     },
+    /// Show `project` from now on (`None`: nothing). `is_another_opening`
+    /// closes the previous project's files.
+    Show {
+        project: Option<Arc<Project>>,
+        is_another_opening: bool,
+    },
     /// Make the open project's frame at a time.
     Render {
         timeline_time: Timestamp,
@@ -108,6 +118,17 @@ impl PreviewEngine {
         answer
     }
 
+    /// Shows `project` from the next frame request on (`None`: nothing), without
+    /// waiting. `is_another_opening` says it is not a change of the project
+    /// shown, whose open files can then be closed.
+    pub fn show_project(&self, project: Option<Arc<Project>>, is_another_opening: bool) {
+        // A stopped thread answers every frame request with an error already.
+        let _ = self.requests.send(EngineRequest::Show {
+            project,
+            is_another_opening,
+        });
+    }
+
     /// Asks for the frame at `timeline_time`, fitting `maximum_size`, received
     /// at `arrival`; the encoded answer ([`crate::timed_frame`]) arrives on the
     /// returned channel.
@@ -141,7 +162,7 @@ fn thread_stopped() -> CommandError {
 struct PreviewThread {
     backend: Box<dyn MediaBackend>,
     renderer: PreviewRenderer,
-    project: Option<Project>,
+    project: Option<Arc<Project>>,
 }
 
 fn run_preview_thread(requests: &Receiver<EngineRequest>, proxies: Arc<ReadyProxies>) {
@@ -181,6 +202,10 @@ fn run_preview_thread(requests: &Receiver<EngineRequest>, proxies: Arc<ReadyProx
             EngineRequest::Open { file_path, reply } => {
                 let _ = reply.send(preview.open(&file_path));
             }
+            EngineRequest::Show {
+                project,
+                is_another_opening,
+            } => preview.show(project, is_another_opening),
             EngineRequest::Render {
                 timeline_time,
                 maximum_size,
@@ -234,13 +259,20 @@ impl PreviewThread {
             renderer: self.renderer.renderer_description(),
             media_backend: MEDIA_BACKEND_NAME.to_string(),
         };
-        self.project = Some(project);
+        self.project = Some(Arc::new(project));
         log_text(&format!(
             "opened {} in {} ms",
             opened.name,
             started.elapsed().as_millis()
         ));
         Ok(opened)
+    }
+
+    fn show(&mut self, project: Option<Arc<Project>>, is_another_opening: bool) {
+        if is_another_opening {
+            self.renderer.close_open_files();
+        }
+        self.project = project;
     }
 
     fn render(
@@ -278,6 +310,7 @@ fn answer_every_request_with(requests: &Receiver<EngineRequest>, error: &Command
             EngineRequest::Render { reply, .. } => {
                 let _ = reply.send(Err(error.clone()));
             }
+            EngineRequest::Show { .. } => {}
         }
     }
 }
