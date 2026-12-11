@@ -73,12 +73,13 @@ A `Clip` has:
 
 | Field | Meaning |
 |---|---|
-| `content` | `Media(MediaSegment)`: a range of a source file (`source_start`–`source_end`) played at a `PlaybackSpeed` or along a `SpeedRamp`, in a `PlaybackDirection`; `Text(TextContent)`: words, duration and style; `Subtitle(SubtitleCue)`: words (with `<i>`, `<b>` and line breaks) and duration, styled by the track; or `FrozenFrame(FrozenFrame)`: one moment of a video (`source_time`) held for a `duration`, with no sound (a freeze frame, decision record 0097) |
+| `content` | `Media(MediaSegment)`: a range of a source file (`source_start`–`source_end`) played at a `PlaybackSpeed` or along a `SpeedRamp`, in a `PlaybackDirection`, its sound keeping its pitch or not at one speed (`keeps_pitch`, decision 0111; a speed curve always keeps it); `Text(TextContent)`: words, duration and style; `Subtitle(SubtitleCue)`: words (with `<i>`, `<b>` and line breaks) and duration, styled by the track; or `FrozenFrame(FrozenFrame)`: one moment of a video (`source_time`) held for a `duration`, with no sound (a freeze frame, decision record 0097) |
 | `timeline_start` | Where the clip starts on the timeline |
 | `volume_multiplier`, `opacity` | Animatable values |
 | `sound_fades` | `fade_in` and `fade_out` lengths (zero: none, at most 60 s): the sound rises from silence and falls back to it at the clip's edges, multiplying the volume. Only on clips with sound; kept at the edges by trims and splits (decision 0085) |
 | `transform` | Position (from the canvas centre), scale (1 = fits the canvas), rotation, crop, and since format 9 `is_flipped_horizontally` and `is_flipped_vertically` (mirroring the cropped picture around its centre, before scale and rotation; crop and blur regions stay in the source's pixels, decision record 0098) |
-| `effects` | Applied in a fixed order (see [Effects](#effects)) |
+| `effects` | Picture effects, applied in a fixed order, and sound effects (see [Effects](#effects)) |
+| `beat_markers` | The beats found in the clip's sound, or none: the part of the file analysed, the tempo in beats per minute (the file's; none without a steady tempo) and each beat's **source time** and strength (0 to 1). In source time, they follow moves, trims, splits, speed changes, speed curves and playing backwards; `Clip::beats_on_timeline` places them, in timeline order. Replacing the clip's media drops them; a freeze frame has none (decision 0112) |
 | `entry_transition`, `exit_transition` | How a video or image enters and leaves the picture (fade, slide, zoom) |
 | `blend_mode` | How its picture combines with what is below: `normal` (default), `multiply`, `screen`, `overlay`, `add`, `darken`, `lighten`, `soft_light`, `difference` (format 10, decision record 0105). Videos, images and texts |
 | `background_fill` | `None`, or what fills the canvas around a video or image that does not cover it: `{"type": "blurred_copy", "blur_strength": 0–1}` or `{"type": "color", "color": …}` (format 10, decision record 0106) |
@@ -187,6 +188,20 @@ record 0108): tracked blurs on the source picture, then the stabilisation (it mo
 the picture inside the layer's window), the sharpening, the chroma key, the colour
 adjustments (in list order), the colour LUT and the vignette; then the clip's opacity
 and its blend mode.
+
+Sound effects (phase 8p, decision 0110) are effects of the same list, on clips with
+sound only, one of each kind per clip, applied to the sound in a fixed order too:
+
+| Effect | What it stores |
+|---|---|
+| `PitchShift` | Semitones (−12 to 12, fractions allowed); the length does not change |
+| `Equalizer` | Low, middle and high gains (±24 dB) and their frequencies (20 Hz to 20 kHz), an optional low cut and high cut |
+| `Echo` | Delay (0.001 to 2 s), feedback (0 to 0.9), the first repeat's volume (0 to 1) |
+| `Reverb` | Room size, damping and mix, each 0 to 1 |
+
+A `VoicePreset` (deeper, higher, robot, telephone, radio) is not stored: it is a list
+of these effects, which `SetSoundEffects` puts on the clip in place of its sound
+effects.
 
 A stabilisation's lookups all follow the decoder's rule, the last sample at or before
 a time, and never interpolate: `sample_index_at` finds the sample whose frame shows
@@ -316,10 +331,11 @@ is kept as a snapshot test in
   | 9 | Clip operations (phase 8m): every clip transform gets `is_flipped_horizontally` and `is_flipped_vertically` (off); freeze frames (`"type": "frozen_frame"`) |
   | 10 | Picture (phase 8o): every clip gets `"blend_mode": "normal"` and `"background_fill": null`, every colour adjustment `tint_shift`, `hue_shift_in_degrees`, `highlights_shift`, `shadows_shift` (0); the `chroma_key`, `sharpen` and `vignette` effects |
   | 11 | `direction` and `speed_ramp` on every media clip (phase 8q, decision records 0115 and 0116). Older clips play forwards, without a speed curve |
+  | 12 | Sound effects (`equalizer`, `echo`, `reverb`, `pitch_shift` effects), `keeps_pitch` on media segments (true: older clips keep their pitch) and `beat_markers` on every clip (none) (phase 8p) |
 
-  The snapshots of versions 1 to 10 are kept as
+  The snapshots of versions 1 to 11 are kept as
   `crates/kadr-core/tests/fixtures/vertical_interview_format_1.kadr` to
-  `…_format_10.kadr`; tests check they still open as the same project.
+  `…_format_11.kadr`; tests check they still open as the same project.
 - `kadr_core::srt` reads and writes `.srt` subtitle files (text to cues and back);
   reading them from disk is `kadr_engine::subtitle_files`.
 - A file from a **newer** Kadr is refused with a message asking to update, rather than

@@ -17,6 +17,10 @@
 //!   judge how heavy a video is to decode, and write a small, easy-to-decode copy
 //!   of its pictures for the preview (decision record 0055).
 //!
+//! [`sound_processing`] changes decoded sound in plain Rust, the same on every
+//! platform: sample rates, speed with or without the pitch, and the clips' sound
+//! effects (equaliser, echo, reverb, pitch shift; decision record 0110).
+//!
 //! Pictures are [`VideoFrame`]s: YUV 4:2:0 planes as videos store them, or RGBA
 //! for images with transparency. Colour conversions are explicit (BT.601 / BT.709,
 //! limited / full range) and exports are always BT.709. Sound is [`AudioBuffer`]s
@@ -47,8 +51,8 @@ mod ffmpeg;
 mod mediacodec;
 #[cfg(any(feature = "ffmpeg", all(feature = "mediacodec", target_os = "android")))]
 mod picture_turning;
+pub mod sound_processing;
 pub mod test_patterns;
-pub mod time_stretch;
 pub mod video_frame;
 mod wav_sink;
 

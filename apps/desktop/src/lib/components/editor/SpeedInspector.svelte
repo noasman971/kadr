@@ -1,7 +1,9 @@
 <!--
   The inspector's Speed section for a video or sound clip (docs/ux.md, "Change
   a clip's speed"): one speed, or a speed curve (ready-made or point by point),
-  and the direction it plays in (phase 8q, decision records 0115 and 0116).
+  and the direction it plays in (phase 8q, decision records 0115 and 0116), and
+  at one speed whether the sound keeps its pitch (phase 8p, decision record
+  0111).
 
   Like `ClipInspector`, it edits one clip for its whole life: changes name the
   clip by the id it had when the section was created, in the project it was
@@ -195,7 +197,27 @@
       <Button onclick={addPoint}><Icon name="plus" size={14} />{t("inspector.speedCurveStart")}</Button>
     {/if}
   {/if}
-  <p class="hint">{t(mode === "curve" ? "inspector.speedCurveHint" : "inspector.speedHint")}</p>
+  <!-- Along a curve the sound always keeps its pitch (decision record 0111): the
+       switch follows the clip, not the tab, which stays on Curve after an undo. -->
+  {#if !clip.speedCurve && clip.hasSound}
+    <label class="check-row" title={t("inspector.keepPitchHint")}>
+      <input
+        type="checkbox"
+        checked={clip.keepsPitch}
+        onchange={(event) => edit({ type: "setSpeedKeepsPitch", clipId, keepsPitch: event.currentTarget.checked })}
+      />
+      <span>{t("inspector.keepPitch")}</span>
+    </label>
+  {/if}
+  <p class="hint">
+    {t(
+      mode === "curve"
+        ? "inspector.speedCurveHint"
+        : clip.hasSound && !clip.keepsPitch
+          ? "inspector.speedHintPitchFollows"
+          : "inspector.speedHint",
+    )}
+  </p>
 
   <div class="direction-row">
     <span class="direction-label">{t("inspector.direction")}</span>
@@ -231,6 +253,15 @@
     margin: 0;
     font-size: var(--font-size-md);
     font-weight: var(--font-weight-semibold);
+  }
+  .check-row {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    font-size: var(--font-size-sm);
+  }
+  .check-row input {
+    accent-color: var(--color-accent);
   }
   .hint {
     margin: 0;

@@ -232,6 +232,7 @@ mod tests {
             speed,
             direction: kadr_core::clip::PlaybackDirection::Forward,
             speed_ramp: None,
+            keeps_pitch: true,
         };
         let clip = Clip::new(
             ClipId::from_raw(2),

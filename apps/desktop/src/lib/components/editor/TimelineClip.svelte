@@ -3,8 +3,9 @@
   changed speed or volume, thumbnails along pictures, a waveform along sound, its
   keyframes as diamonds along the bottom (click: go there; drag: move every
   keyframe at that moment), its transitions as ramps over its edges (a "+" at a
-  cut adds one), its sound fades as ramps over its waveform, and trim handles
-  on its edges when it is selected.
+  cut adds one), its sound fades as ramps over its waveform, its beat markers
+  as thin lines (decision record 0112), and trim handles on its edges when it
+  is selected.
   Never colour alone: every clip has an icon and a name (docs/ux.md).
 -->
 <script lang="ts">
@@ -14,6 +15,7 @@
   import type { MessageKey } from "../../i18n/messages.en";
   import { transitionMarksOf } from "../../transitions/transitions";
   import { keyframeOffsetsOf } from "../../keyframes/keyframes";
+  import { beatMarksOf } from "../../sound/beatMarks";
   import { soundFadeMarksOf } from "../../sound/soundFades";
   import { pixelsToTicks, ticksToPixels } from "../../timeline/timelineGeometry";
   import { pointerOffsetX } from "../../ui/pointer";
@@ -220,6 +222,12 @@
 
   const transitionMarks = $derived(isGhost ? [] : transitionMarksOf(clip, pixelsPerSecond / TICKS_PER_SECOND));
   const soundFadeMarks = $derived(isGhost ? [] : soundFadeMarksOf(clip, pixelsPerSecond / TICKS_PER_SECOND));
+  const beatMarks = $derived(
+    isGhost || !isOnScreen ? [] : beatMarksOf(clip, pixelsPerSecond / TICKS_PER_SECOND, visibleStart, visibleEnd),
+  );
+  const tempoBadge = $derived(
+    clip.beats?.tempoBpm != null ? t("beats.tempoBadge", { tempo: Math.round(clip.beats.tempoBpm) }) : null,
+  );
   /** Narrower clips keep their few pixels for selecting and trimming. */
   const SMALLEST_WIDTH_FOR_CUT_BUTTON = 36;
   /** A cut without a transition yet, at this clip's start. */
@@ -277,6 +285,7 @@
     {/if}
     {#if speedBadge}<span class="badge" title={clip.speedCurve ? t("timeline.speedCurveBadge") : undefined}>{speedBadge}</span>{/if}
     {#if volumeBadge}<span class="badge">{volumeBadge}</span>{/if}
+    {#if tempoBadge}<span class="badge" title={t("beats.timelineHint")}>{tempoBadge}</span>{/if}
     {#if clip.trackedBlurs.length > 0}
       <span class="badge blurred" title={t("blur.clipBadge")} aria-label={t("blur.clipBadge")}><Icon name="scanFace" size={11} /></span>
     {/if}
@@ -325,6 +334,13 @@
           <polygon points={mark.edge === "start" ? "0,0 1,0 0,1" : "0,0 1,0 1,1"} />
           <line x1="0" y1={mark.edge === "start" ? 1 : 0} x2="1" y2={mark.edge === "start" ? 0 : 1} vector-effect="non-scaling-stroke" />
         </svg>
+      {/each}
+    </div>
+  {/if}
+  {#if beatMarks.length > 0}
+    <div class="beats" aria-hidden="true">
+      {#each beatMarks as mark (mark.ticks)}
+        <span class="beat" style:left="{mark.left}px" style:height="{35 + mark.strength * 65}%"></span>
       {/each}
     </div>
   {/if}
@@ -615,6 +631,19 @@
     position: relative;
     flex: none;
     overflow: hidden;
+  }
+  /* Beat markers: thin lines rising from the bottom, taller for marked beats. */
+  .beats {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+  }
+  .beat {
+    position: absolute;
+    bottom: 0;
+    width: 1px;
+    background: var(--color-over-video);
+    opacity: 0.7;
   }
   /* A sound fade: the part above its ramp is shaded (the sound rises from silence). */
   .sound-fade {

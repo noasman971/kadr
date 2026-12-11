@@ -55,6 +55,22 @@ impl OpenProject {
         settings: ProjectSettings,
         adopts_first_video_format: bool,
     ) -> CommandResult<Self> {
+        Self::create_with_project(file_path, Project::new(settings), adopts_first_video_format)
+    }
+
+    /// Saves `project` as a new project file at `file_path` (which must not
+    /// exist) and opens it with an empty history: the mobile app makes a new
+    /// project's first clip this way, so undo cannot take it away (decision
+    /// record 0047).
+    ///
+    /// # Errors
+    ///
+    /// Fails when a file already exists there or the file cannot be written.
+    pub fn create_with_project(
+        file_path: PathBuf,
+        project: Project,
+        adopts_first_video_format: bool,
+    ) -> CommandResult<Self> {
         if file_path.exists() {
             return Err(CommandError::new(
                 ErrorCode::ProjectNameTaken,
@@ -67,7 +83,6 @@ impl OpenProject {
                 CommandError::new(ErrorCode::ProjectFileNotSaved, error).about_file(&file_path)
             })?;
         }
-        let project = Project::new(settings);
         save_project_file(&project, &file_path).map_err(|error| {
             CommandError::new(ErrorCode::ProjectFileNotSaved, error).about_file(&file_path)
         })?;
@@ -466,6 +481,34 @@ mod tests {
         open_project.undo().unwrap();
         assert_eq!(open_project.revision(), 3);
         assert!(open_project.snapshot().timeline().tracks().is_empty());
+    }
+
+    #[test]
+    fn a_project_made_beforehand_opens_with_an_empty_history() {
+        let directory = tempfile::tempdir().unwrap();
+        let file_path = directory.path().join("Made.kadr");
+        let mut session =
+            EditSession::new(Project::new(ProjectSettings::landscape_1080p())).unwrap();
+        session
+            .execute(AddTrack::new(TrackKind::Video, TrackPosition::Top))
+            .unwrap();
+        let made = session.project().clone();
+
+        let mut open_project =
+            OpenProject::create_with_project(file_path.clone(), made.clone(), false).unwrap();
+        assert_eq!(open_project.project(), &made);
+        assert_eq!(
+            open_project.undo().unwrap_err().code,
+            ErrorCode::NothingToUndo
+        );
+        let reopened = OpenProject::open(file_path.clone(), &|_| None).unwrap();
+        assert_eq!(reopened.project(), &made);
+
+        let taken = OpenProject::create_with_project(file_path, made, false);
+        assert_eq!(
+            taken.err().map(|error| error.code),
+            Some(ErrorCode::ProjectNameTaken)
+        );
     }
 
     #[test]

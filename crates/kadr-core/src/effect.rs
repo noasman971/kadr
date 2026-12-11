@@ -1,9 +1,12 @@
 //! Effects applied to a clip: colour adjustment, colour LUT, chroma key,
-//! sharpening, vignette, tracked blur and stabilisation.
+//! sharpening, vignette, tracked blur and stabilisation on its picture;
+//! equaliser, echo, reverb and pitch shift on its sound
+//! ([`crate::sound_effect`]).
 //!
 //! Effects only *describe* what to do. Rendering them is the job of
-//! `kadr-render`, reading LUT files the job of `kadr-engine`, and computing the
-//! tracked regions and the camera's path the job of `kadr-vision`.
+//! `kadr-render`, reading LUT files the job of `kadr-engine`, computing the
+//! tracked regions and the camera's path the job of `kadr-vision`, and computing
+//! the sound effects the job of `kadr-media`'s `sound_processing`.
 //!
 //! Whatever the order of a clip's effects list, they apply in a fixed order
 //! (decision record 0108): tracked blurs hide their areas on the source
@@ -11,6 +14,9 @@
 //! once the picture is sampled, the sharpening, the chroma key, the colour
 //! adjustments (in list order), the colour LUT and the vignette apply, in that
 //! order.
+//!
+//! The sound effects apply in their own fixed order (see
+//! [`crate::sound_effect`]).
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -20,6 +26,7 @@ use serde::{Deserialize, Serialize};
 use crate::color::Color;
 use crate::ids::EffectId;
 use crate::media_asset::PictureSize;
+use crate::sound_effect::{Echo, Equalizer, PitchShift, Reverb};
 use crate::time::{FrameRate, TimeSpan, Timestamp};
 
 /// An effect attached to a clip.
@@ -51,6 +58,14 @@ pub enum EffectKind {
     Sharpen(Sharpen),
     /// Darkens the picture's corners.
     Vignette(Vignette),
+    /// Boosts or cuts the sound's lows, middle and highs.
+    Equalizer(Equalizer),
+    /// Repeats the sound after a delay.
+    Echo(Echo),
+    /// Gives the sound a room.
+    Reverb(Reverb),
+    /// Raises or lowers the sound's pitch, keeping its length.
+    PitchShift(PitchShift),
 }
 
 impl EffectKind {
@@ -64,6 +79,10 @@ impl EffectKind {
             EffectKind::ChromaKey(_) => "chroma key",
             EffectKind::Sharpen(_) => "sharpening",
             EffectKind::Vignette(_) => "vignette",
+            EffectKind::Equalizer(_) => "equaliser",
+            EffectKind::Echo(_) => "echo",
+            EffectKind::Reverb(_) => "reverb",
+            EffectKind::PitchShift(_) => "pitch shift",
         }
     }
 
@@ -77,12 +96,34 @@ impl EffectKind {
             | EffectKind::ChromaKey(_)
             | EffectKind::Sharpen(_)
             | EffectKind::Vignette(_) => true,
+            EffectKind::Equalizer(_)
+            | EffectKind::Echo(_)
+            | EffectKind::Reverb(_)
+            | EffectKind::PitchShift(_) => false,
+        }
+    }
+
+    /// Whether the effect changes the sound (it needs a clip with sound).
+    pub fn is_sound_effect(&self) -> bool {
+        match self {
+            EffectKind::Equalizer(_)
+            | EffectKind::Echo(_)
+            | EffectKind::Reverb(_)
+            | EffectKind::PitchShift(_) => true,
+            EffectKind::ColorAdjustment(_)
+            | EffectKind::ColorLut(_)
+            | EffectKind::TrackedBlur(_)
+            | EffectKind::Stabilization(_)
+            | EffectKind::ChromaKey(_)
+            | EffectKind::Sharpen(_)
+            | EffectKind::Vignette(_) => false,
         }
     }
 
     /// Whether a clip takes at most one effect of this kind: a second
-    /// stabilisation would steady twice, and a second LUT, chroma key,
-    /// sharpening or vignette would not be drawn.
+    /// stabilisation would steady twice, a second LUT, chroma key,
+    /// sharpening or vignette would not be drawn, and a sound effect applies
+    /// once, at its place in the sound effects' order.
     pub fn is_one_per_clip(&self) -> bool {
         match self {
             EffectKind::ColorAdjustment(_) | EffectKind::TrackedBlur(_) => false,
@@ -90,7 +131,11 @@ impl EffectKind {
             | EffectKind::Stabilization(_)
             | EffectKind::ChromaKey(_)
             | EffectKind::Sharpen(_)
-            | EffectKind::Vignette(_) => true,
+            | EffectKind::Vignette(_)
+            | EffectKind::Equalizer(_)
+            | EffectKind::Echo(_)
+            | EffectKind::Reverb(_)
+            | EffectKind::PitchShift(_) => true,
         }
     }
 }

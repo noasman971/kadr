@@ -23,10 +23,13 @@ function clip(id: number, startSeconds: number, durationSeconds: number, overrid
     direction: "forward",
     speedCurve: null,
     sourceTimeMap: null,
+    keepsPitch: true,
     hasPicture: true,
     hasSound: true,
     volume: property,
     soundFades: { fadeInTicks: 0, fadeOutTicks: 0 },
+    soundEffects: [],
+    beats: null,
     opacity: property,
     positionX: { value: 0, keyframes: [] },
     positionY: { value: 0, keyframes: [] },
@@ -80,6 +83,15 @@ describe("snapping", () => {
 
   it("leaves edges alone when nothing is close", () => {
     expect(snapEdges([2 * SECOND], points, 0.2 * SECOND)).toEqual({ shiftTicks: 0, snappedTo: null });
+  });
+
+  it("collects the beats of other clips, not those of the clips moving", () => {
+    const beats = { tempoBpm: 120, beatTicks: [0.5 * SECOND, 1 * SECOND], strengths: [1, 0.5] };
+    const music = clip(3, 0, 2, { kind: "audio", beats });
+    const withBeats = collectSnapPoints([track([clip(1, 2, 4)]), track([music], "audio")], 0, new Set([1]));
+    expect(withBeats.map((point) => point.ticks / SECOND).sort((a, b) => a - b)).toEqual([0, 0, 0, 0.5, 1, 2]);
+    const movingMusic = collectSnapPoints([track([music], "audio")], 0, new Set([3]));
+    expect(movingMusic.map((point) => point.ticks)).toEqual([0, 0]);
   });
 });
 

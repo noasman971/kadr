@@ -677,7 +677,11 @@ fn enabled_color_adjustments(clip: &Clip) -> Vec<ColorAdjustment> {
             | EffectKind::Stabilization(_)
             | EffectKind::ChromaKey(_)
             | EffectKind::Sharpen(_)
-            | EffectKind::Vignette(_) => None,
+            | EffectKind::Vignette(_)
+            | EffectKind::Equalizer(_)
+            | EffectKind::Echo(_)
+            | EffectKind::Reverb(_)
+            | EffectKind::PitchShift(_) => None,
         })
         .collect()
 }
@@ -700,7 +704,11 @@ fn enabled_picture_effects(clip: &Clip) -> PictureEffects {
             EffectKind::ColorAdjustment(_)
             | EffectKind::ColorLut(_)
             | EffectKind::TrackedBlur(_)
-            | EffectKind::Stabilization(_) => {}
+            | EffectKind::Stabilization(_)
+            | EffectKind::Equalizer(_)
+            | EffectKind::Echo(_)
+            | EffectKind::Reverb(_)
+            | EffectKind::PitchShift(_) => {}
         }
     }
     picture_effects
@@ -796,7 +804,11 @@ pub(crate) fn hidden_regions_of(
             | EffectKind::Stabilization(_)
             | EffectKind::ChromaKey(_)
             | EffectKind::Sharpen(_)
-            | EffectKind::Vignette(_) => None,
+            | EffectKind::Vignette(_)
+            | EffectKind::Equalizer(_)
+            | EffectKind::Echo(_)
+            | EffectKind::Reverb(_)
+            | EffectKind::PitchShift(_) => None,
         })
         .collect()
 }

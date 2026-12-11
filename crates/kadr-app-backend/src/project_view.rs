@@ -37,6 +37,7 @@ use crate::editing::{
     DirectionChoice, GlowView, KeyframeCurve, LetterCaseChoice, OutlineView, PlacementChoice,
     ShadowView, SpeedCurveView, TextAnimationsView, TransitionView, source_time_map_of,
 };
+use crate::sound_view::{BeatsView, SoundEffectView, beats_of, keeps_pitch_of, sound_effects_of};
 
 /// Everything the interface shows about the open project.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -568,6 +569,9 @@ pub struct ClipView {
     /// with the moment of the file shown then, `[time in the clip, file time]`
     /// in ticks, for thumbnails and waveforms to interpolate between.
     pub source_time_map: Option<Vec<[u64; 2]>>,
+    /// Whether its sound keeps its pitch at that speed; `false`: the pitch
+    /// rises and falls with it, like a tape (decision record 0111).
+    pub keeps_pitch: bool,
     /// Whether it draws a picture.
     pub has_picture: bool,
     /// Whether it plays sound.
@@ -578,6 +582,12 @@ pub struct ClipView {
     /// to silence at its end (0: no fade), as set: a clip shorter than both
     /// plays them shortened.
     pub sound_fades: SoundFadesView,
+    /// Its sound effects, in the order the sound goes through them (decision
+    /// record 0110).
+    pub sound_effects: Vec<SoundEffectView>,
+    /// The beat markers it plays, if its beats were found (decision record
+    /// 0112).
+    pub beats: Option<BeatsView>,
     /// 0 invisible to 1 opaque.
     pub opacity: PropertyView,
     /// Pixels from the canvas centre, rightwards.
@@ -934,6 +944,7 @@ fn clip_view_of(project: &Project, track: &Track, clip: &Clip, cut_index: &CutIn
         direction: media_fields.direction,
         speed_curve: media_fields.speed_curve,
         source_time_map: media_fields.source_time_map,
+        keeps_pitch: keeps_pitch_of(clip),
         has_picture: media_fields.has_picture,
         has_sound: media_fields.has_sound,
         volume: property_view_of(&clip.volume_multiplier),
@@ -941,6 +952,8 @@ fn clip_view_of(project: &Project, track: &Track, clip: &Clip, cut_index: &CutIn
             fade_in_ticks: clip.sound_fades.fade_in.ticks(),
             fade_out_ticks: clip.sound_fades.fade_out.ticks(),
         },
+        sound_effects: sound_effects_of(clip),
+        beats: beats_of(clip),
         opacity: property_view_of(&clip.opacity),
         position_x: property_view_of(&transform.position_x_in_pixels),
         position_y: property_view_of(&transform.position_y_in_pixels),
@@ -1039,7 +1052,11 @@ fn tracked_blurs_of(project: &Project, clip: &Clip) -> Vec<TrackedBlurView> {
             | EffectKind::Stabilization(_)
             | EffectKind::ChromaKey(_)
             | EffectKind::Sharpen(_)
-            | EffectKind::Vignette(_) => None,
+            | EffectKind::Vignette(_)
+            | EffectKind::Equalizer(_)
+            | EffectKind::Echo(_)
+            | EffectKind::Reverb(_)
+            | EffectKind::PitchShift(_) => None,
         })
         .collect()
 }
@@ -1052,7 +1069,11 @@ fn stabilization_of(project: &Project, clip: &Clip) -> Option<StabilizationView>
         | EffectKind::TrackedBlur(_)
         | EffectKind::ChromaKey(_)
         | EffectKind::Sharpen(_)
-        | EffectKind::Vignette(_) => None,
+        | EffectKind::Vignette(_)
+        | EffectKind::Equalizer(_)
+        | EffectKind::Echo(_)
+        | EffectKind::Reverb(_)
+        | EffectKind::PitchShift(_) => None,
     })?;
     Some(StabilizationView {
         effect_id: effect.id,
@@ -1157,7 +1178,11 @@ fn first_color_adjustment_of(clip: &Clip) -> Option<ColorAdjustmentView> {
         | EffectKind::Stabilization(_)
         | EffectKind::ChromaKey(_)
         | EffectKind::Sharpen(_)
-        | EffectKind::Vignette(_) => None,
+        | EffectKind::Vignette(_)
+        | EffectKind::Equalizer(_)
+        | EffectKind::Echo(_)
+        | EffectKind::Reverb(_)
+        | EffectKind::PitchShift(_) => None,
     })
 }
 
@@ -1213,6 +1238,10 @@ fn first_color_lut_of(clip: &Clip) -> Option<ColorLutView> {
         | EffectKind::Stabilization(_)
         | EffectKind::ChromaKey(_)
         | EffectKind::Sharpen(_)
-        | EffectKind::Vignette(_) => None,
+        | EffectKind::Vignette(_)
+        | EffectKind::Equalizer(_)
+        | EffectKind::Echo(_)
+        | EffectKind::Reverb(_)
+        | EffectKind::PitchShift(_) => None,
     })
 }

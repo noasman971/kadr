@@ -2802,6 +2802,7 @@ dependencies = [
  "ndk",
  "ndk-sys",
  "rayon",
+ "rustfft",
  "tempfile",
  "thiserror 2.0.21",
 ]

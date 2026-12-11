@@ -21,7 +21,9 @@
 //! limits.
 //!
 //! The crate also finds the **silent parts of a sound** ([`silence_detection`]),
-//! for cutting silences: its loudness is measured window by window.
+//! for cutting silences: its loudness is measured window by window; and the
+//! **beats of a sound** ([`beat_detection`]), for cutting on the beat: onsets by
+//! spectral flux, a tempo by autocorrelation and beats by dynamic programming.
 //!
 //! For **video stabilisation**, [`camera_motion`] measures how a shaky camera
 //! moved from each frame to the next (its shift, roll and change of size): Shi and
@@ -41,6 +43,7 @@
 //!
 //! See also `docs/decisions/0003-face-blur-by-classic-tracking.md`.
 
+pub mod beat_detection;
 pub mod camera_motion;
 pub mod camera_path;
 mod correlation_filter;

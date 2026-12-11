@@ -5,6 +5,7 @@
 //! interface's thread. Errors are [`crate::command_error::CommandError`]s the
 //! front end translates.
 
+pub mod beat_commands;
 pub mod blur_commands;
 pub mod claude_commands;
 pub mod editing_commands;

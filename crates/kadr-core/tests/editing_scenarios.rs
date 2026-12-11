@@ -11,15 +11,16 @@
 use std::path::PathBuf;
 
 use kadr_core::animation::{BezierCurve, BezierHandle, Interpolation, Keyframe};
+use kadr_core::beat_markers::{BeatMarker, BeatMarkers};
 use kadr_core::clip::{
     AnimatableProperty, ClipContent, FrozenFrame, PlaybackDirection, PlaybackSpeed,
 };
 use kadr_core::color::Color;
 use kadr_core::commands::{
     AddClip, AddEffect, AddTrack, ClipEdge, CreatedObjectsExt, EditCommand, ImportMedia, MoveClip,
-    RemoveClip, ReplaceEffect, SetClipDirection, SetClipFlip, SetClipPropertyValue, SetClipSpeed,
-    SetClipSpeedRamp, SetClipText, SetClipTransition, SetKeyframe, SetSoundFades, SetTextAnimation,
-    SplitClip, TrackPosition, TrimClip,
+    RemoveClip, ReplaceEffect, SetBeatMarkers, SetClipDirection, SetClipFlip, SetClipPropertyValue,
+    SetClipSpeed, SetClipSpeedRamp, SetClipText, SetClipTransition, SetKeyframe, SetSoundEffects,
+    SetSoundFades, SetSpeedKeepsPitch, SetTextAnimation, SplitClip, TrackPosition, TrimClip,
 };
 use kadr_core::commands::{
     AddSubtitleCues, SetClipBackgroundFill, SetClipBlendMode, SetSubtitleStyle,
@@ -35,6 +36,7 @@ use kadr_core::ids::{ClipId, TrackId};
 use kadr_core::media_asset::{AudioFormat, MediaAssetDescription, MediaKind, PictureSize};
 use kadr_core::project::{Project, ProjectSettings};
 use kadr_core::project_file::{load_project_from_json, save_project_to_json};
+use kadr_core::sound_effect::{Echo, VoicePreset};
 use kadr_core::sound_fades::SoundFades;
 use kadr_core::speed_ramp::SpeedRampPreset;
 use kadr_core::subtitle::{SubtitleBackdrop, SubtitleStyle, TimedSubtitleCue};
@@ -90,8 +92,54 @@ fn background_music() -> MediaAssetDescription {
 /// sliding in on eased keyframes, subtitles, a stabilisation, a styled title,
 /// sound fades on the music, a mirrored freeze frame, a blurred background
 /// fill, sharpening, a vignette, a blend mode, a clip played backwards and a
-/// speed curve.
+/// speed curve, and (phase 8p) a telephone voice with an echo on the curved
+/// cut, its pitch choice off (it applies once the cut plays at one speed
+/// again), and the music's beats.
 fn edit_a_vertical_interview(session: &mut EditSession) {
+    edit_a_vertical_interview_before_phase_8p(session);
+    let interview_clips: Vec<ClipId> = session.project().timeline().tracks()[0]
+        .clips()
+        .iter()
+        .map(|clip| clip.id)
+        .collect();
+    let curved_clip_id = interview_clips[1];
+    session
+        .execute(SetSoundEffects::new(
+            curved_clip_id,
+            VoicePreset::Telephone.sound_effects(),
+        ))
+        .unwrap();
+    session
+        .execute(AddEffect::new(
+            curved_clip_id,
+            EffectKind::Echo(Echo::DEFAULT),
+        ))
+        .unwrap();
+    session
+        .execute(SetSpeedKeepsPitch::new(curved_clip_id, false))
+        .unwrap();
+    let music_clip_id = session.project().timeline().tracks()[2].clips()[0].id;
+    session
+        .execute(SetBeatMarkers::new(
+            music_clip_id,
+            Some(BeatMarkers {
+                analysed_source_start: Timestamp::ZERO,
+                analysed_source_end: seconds(4),
+                tempo_in_beats_per_minute: Some(120.0),
+                beats: (0..8)
+                    .map(|half_seconds| BeatMarker {
+                        source_time: Timestamp::from_milliseconds(500 * half_seconds),
+                        strength_fraction: if half_seconds % 2 == 0 { 1.0 } else { 0.5 },
+                    })
+                    .collect(),
+            }),
+        ))
+        .unwrap();
+}
+
+/// The same edit as it was possible before phase 8p (format 11): with a clip
+/// played backwards and a speed curve.
+fn edit_a_vertical_interview_before_phase_8p(session: &mut EditSession) {
     edit_a_vertical_interview_before_phase_8q(session);
     let interview_clip_ids: Vec<ClipId> = session.project().timeline().tracks()[0]
         .clips()
@@ -649,8 +697,9 @@ fn a_full_edit_can_be_undone_and_redone_step_by_step() {
     // 1 subtitle track, its 2 cues (one step) and its style, 1 stabilisation,
     // 1 pair of sound fades, 1 title style and 1 subtitle style, 1 track, a
     // freeze frame on it, its scale and its flip, 1 background fill, 1
-    // sharpening, 1 vignette, 1 blend mode, 1 reversal and 1 speed curve.
-    assert_eq!(undone_step_count, 40);
+    // sharpening, 1 vignette, 1 blend mode, 1 reversal and 1 speed curve, and
+    // (phase 8p) 1 voice preset, 1 echo, 1 pitch choice and 1 set of beat markers.
+    assert_eq!(undone_step_count, 44);
 
     while session.can_redo() {
         session.redo().unwrap();
@@ -813,6 +862,21 @@ fn a_format_5_file_is_upgraded_to_the_same_project() {
     assert!(format_5_file.contains("\"format_version\": 5"));
     assert_eq!(
         &load_project_from_json(format_5_file).unwrap(),
+        session.project()
+    );
+}
+
+#[test]
+fn a_format_11_file_is_upgraded_to_the_same_project() {
+    let mut session =
+        EditSession::new(Project::new(ProjectSettings::vertical_1080x1920())).unwrap();
+    edit_a_vertical_interview_before_phase_8p(&mut session);
+
+    // The snapshot of this edit saved before phase 8p changed the format.
+    let format_11_file = include_str!("fixtures/vertical_interview_format_11.kadr");
+    assert!(format_11_file.contains("\"format_version\": 11"));
+    assert_eq!(
+        &load_project_from_json(format_11_file).unwrap(),
         session.project()
     );
 }

@@ -19,6 +19,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use crate::animation::AnimatedValue;
+use crate::beat_markers::{BeatMarker, BeatMarkers};
 use crate::color::Color;
 use crate::compositing::{BackgroundFill, BlendMode};
 use crate::effect::{Effect, EffectKind};
@@ -233,6 +234,10 @@ pub struct MediaSegment {
     /// project validation).
     #[serde(default)]
     pub speed_ramp: Option<SpeedRamp>,
+    /// Whether the sound keeps its pitch when the speed changes (the default),
+    /// or plays higher when faster and lower when slower, like a tape (decision
+    /// record 0111).
+    pub keeps_pitch: bool,
 }
 
 impl MediaSegment {
@@ -250,6 +255,7 @@ impl MediaSegment {
             speed: PlaybackSpeed::NORMAL,
             direction: PlaybackDirection::Forward,
             speed_ramp: None,
+            keeps_pitch: true,
         }
     }
 
@@ -271,6 +277,14 @@ impl MediaSegment {
     /// Whether it plays at one speed from start to end (normal or not).
     pub fn has_constant_speed(&self) -> bool {
         self.speed_ramp.is_none()
+    }
+
+    /// Whether its sound's pitch follows its speed, like a tape: the pitch
+    /// choice is off and it plays at one speed other than normal. Along a speed
+    /// curve the sound always keeps its pitch; the choice applies again once
+    /// the clip plays at one speed (decision record 0111).
+    pub fn pitch_follows_speed(&self) -> bool {
+        !self.keeps_pitch && self.has_constant_speed() && self.speed != PlaybackSpeed::NORMAL
     }
 
     /// The speed `time_in_clip` after the clip's start, **for display only**.
@@ -798,6 +812,9 @@ pub struct Clip {
     /// How the sound rises at the clip's start and falls at its end (clips with
     /// sound). Multiplies [`Clip::volume_multiplier`].
     pub sound_fades: SoundFades,
+    /// The beats found in the clip's sound, by source time (decision record
+    /// 0112), or `None` before any analysis.
+    pub beat_markers: Option<BeatMarkers>,
 }
 
 impl Clip {
@@ -817,6 +834,7 @@ impl Clip {
             entry_transition: None,
             exit_transition: None,
             sound_fades: SoundFades::NONE,
+            beat_markers: None,
         }
     }
 
@@ -909,6 +927,41 @@ impl Clip {
             self.timeline_start + span_of_signed_ticks(time_in_clip.clamp(0, duration))
         };
         Some((to_timeline(start_in_clip), to_timeline(end_in_clip)))
+    }
+
+    /// The beats the clip plays (its beat markers inside its range), each with
+    /// the timeline moment it sounds, in timeline order: played backwards, its
+    /// last beats come first; along a speed curve, they follow the curve
+    /// (decision record 0112).
+    pub fn beats_on_timeline(&self) -> Vec<(Timestamp, &BeatMarker)> {
+        let (Some(markers), ClipContent::Media(segment)) = (&self.beat_markers, &self.content)
+        else {
+            return Vec::new();
+        };
+        let mut beats: Vec<(Timestamp, &BeatMarker)> = markers
+            .beats_between(segment.source_start, segment.source_end)
+            .filter_map(|beat| {
+                let next_tick = beat.source_time + TimeSpan::from_ticks(1);
+                let (shown_at, _) =
+                    self.timeline_range_showing_source(beat.source_time, next_tick)?;
+                Some((shown_at, beat))
+            })
+            .collect();
+        beats.sort_by_key(|(shown_at, _)| *shown_at);
+        beats
+    }
+
+    /// The tempo of the clip's beats as it plays them, in beats per minute:
+    /// the file's tempo times the clip's speed. `None` when the sound has no
+    /// steady tempo, and along a speed curve, whose tempo changes.
+    pub fn beat_tempo_as_played(&self) -> Option<f64> {
+        let tempo = self.beat_markers.as_ref()?.tempo_in_beats_per_minute?;
+        let ClipContent::Media(segment) = &self.content else {
+            return None;
+        };
+        segment
+            .has_constant_speed()
+            .then(|| f64::from(tempo) * segment.speed.as_multiplier())
     }
 
     /// The moment of the source file that would play at `timeline_time` if the
@@ -1263,8 +1316,13 @@ impl Clip {
         });
         still.entry_transition = None;
         still.exit_transition = None;
-        // A still plays no sound, so it has nothing to fade.
+        // A still plays no sound, so it has nothing to fade, no sound effects
+        // and no beats.
         still.sound_fades = SoundFades::NONE;
+        still
+            .effects
+            .retain(|effect| !effect.kind.is_sound_effect());
+        still.beat_markers = None;
         for property in AnimatableProperty::ALL {
             let value_then = self.animated_property(property).value_at(time_in_clip);
             *still.animated_property_mut(property) = AnimatedValue::constant(value_then);
@@ -1462,6 +1520,104 @@ mod tests {
             clip.timeline_range_showing_source(seconds(10), seconds(11)),
             None
         );
+    }
+
+    /// A clip of seconds 2 to 8 of its file, from second 10 of the timeline,
+    /// with a beat on every whole second of the file from 0 to 9 and a steady
+    /// 60 beats per minute.
+    fn clip_with_a_beat_every_second() -> Clip {
+        let mut clip = media_clip(1, MediaAssetId::from_raw(9), 2, 8, 10);
+        clip.beat_markers = Some(BeatMarkers {
+            analysed_source_start: seconds(0),
+            analysed_source_end: seconds(10),
+            tempo_in_beats_per_minute: Some(60.0),
+            beats: (0..10)
+                .map(|second| BeatMarker {
+                    source_time: seconds(second),
+                    strength_fraction: 1.0,
+                })
+                .collect(),
+        });
+        clip
+    }
+
+    fn beat_times_of(clip: &Clip) -> Vec<(Timestamp, Timestamp)> {
+        clip.beats_on_timeline()
+            .into_iter()
+            .map(|(shown_at, beat)| (shown_at, beat.source_time))
+            .collect()
+    }
+
+    #[test]
+    fn beats_follow_the_speed_and_stay_inside_the_clip() {
+        let mut clip = clip_with_a_beat_every_second();
+        if let ClipContent::Media(segment) = &mut clip.content {
+            segment.speed = PlaybackSpeed::from_fraction(2, 1).unwrap();
+        }
+        let half_second = TimeSpan::from_ticks(crate::time::TICKS_PER_SECOND / 2);
+        let expected: Vec<(Timestamp, Timestamp)> = (2..8)
+            .map(|second| {
+                let offset = TimeSpan::from_whole_seconds(second - 2);
+                (
+                    seconds(10) + TimeSpan::from_ticks(offset.ticks() / 2),
+                    seconds(second),
+                )
+            })
+            .collect();
+        assert_eq!(beat_times_of(&clip), expected);
+        assert_eq!(expected[1].0, seconds(10) + half_second);
+        assert_eq!(clip.beat_tempo_as_played(), Some(120.0));
+    }
+
+    #[test]
+    fn a_reversed_clip_plays_its_last_beats_first() {
+        let mut clip = clip_with_a_beat_every_second();
+        if let ClipContent::Media(segment) = &mut clip.content {
+            segment.direction = PlaybackDirection::Reversed;
+        }
+        let beats = beat_times_of(&clip);
+        let sources: Vec<Timestamp> = beats.iter().map(|(_, source)| *source).collect();
+        assert_eq!(sources, (2..8).rev().map(seconds).collect::<Vec<_>>());
+        assert!(beats.windows(2).all(|pair| pair[0].0 < pair[1].0));
+        // Second 7 of the file plays from just before second 11 of the
+        // timeline: the tick that shows it is the last one of [10 s, 11 s).
+        let one_tick = TimeSpan::from_ticks(1);
+        assert_eq!(beats[0].0, seconds(11).checked_sub(one_tick).unwrap());
+        assert_eq!(clip.beat_tempo_as_played(), Some(60.0));
+    }
+
+    #[test]
+    fn beats_follow_a_speed_curve_without_a_tempo() {
+        let mut clip = clip_with_a_beat_every_second();
+        if let ClipContent::Media(segment) = &mut clip.content {
+            let shape = crate::speed_ramp::SpeedRampPreset::Montage.shape();
+            let curve =
+                crate::speed_ramp::speed_curve_fitting(&shape, segment.source_span()).unwrap();
+            segment.speed_ramp = Some(SpeedRamp::playing_source_span(curve, segment.source_span()));
+        }
+        let beats = beat_times_of(&clip);
+        assert_eq!(beats.len(), 6);
+        assert!(beats.windows(2).all(|pair| pair[0].0 < pair[1].0));
+        let ClipContent::Media(segment) = &clip.content else {
+            unreachable!("a media clip")
+        };
+        for (shown_at, source_time) in beats {
+            let time_in_clip =
+                i128::from(shown_at.span_since(clip.timeline_start).unwrap().ticks());
+            let played = segment.source_time_continued_at(time_in_clip);
+            assert!(
+                source_time
+                    .span_since(played)
+                    .is_some_and(|late| late <= TimeSpan::from_ticks(2)),
+                "a beat at {source_time} shown at {shown_at} plays {played}"
+            );
+        }
+        let gaps: Vec<u64> = beat_times_of(&clip)
+            .windows(2)
+            .map(|pair| pair[1].0.span_since(pair[0].0).unwrap().ticks())
+            .collect();
+        assert!(gaps.iter().min() < gaps.iter().max(), "{gaps:?}");
+        assert_eq!(clip.beat_tempo_as_played(), None);
     }
 
     #[test]

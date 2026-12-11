@@ -11,7 +11,8 @@
 //!   step per gesture;
 //! - [`project_view`]: the description of the project a front end draws (the
 //!   desktop's `src/lib/api/types.ts` mirrors it, and the mobile front end
-//!   imports that file);
+//!   imports that file), with [`sound_view`] for a clip's sound effects and
+//!   beats;
 //! - [`blur_overlay`]: what the preview draws on top of a blurred clip;
 //! - [`export_job`]: the export running in the background;
 //! - [`command_error`]: failures, as the front ends receive them.
@@ -28,6 +29,7 @@ pub mod editing;
 pub mod export_job;
 pub mod open_project;
 pub mod project_view;
+pub mod sound_view;
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 

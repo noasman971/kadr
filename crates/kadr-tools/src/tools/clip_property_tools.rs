@@ -7,7 +7,7 @@ use kadr_core::clip::{
 };
 use kadr_core::commands::{
     EditCommand, MoveClip, SetClipCrop, SetClipDirection, SetClipFlip, SetClipPropertyValue,
-    SetClipSpeed, SetClipSpeedRamp, SetKeyframe,
+    SetClipSpeed, SetClipSpeedRamp, SetKeyframe, SetSpeedKeepsPitch,
 };
 use kadr_core::history::Transaction;
 use kadr_core::ids::ClipId;
@@ -70,11 +70,14 @@ pub(crate) fn clip_property_tools() -> Vec<ToolEntry> {
 
 const SET_CLIP_SPEED_DESCRIPTION: &str = "\
 Changes how fast a video or sound clip plays: 2 is twice as fast (the clip becomes half as \
-long), 0.5 is slow motion (twice as long). From 0.1 to 16. Sound keeps its pitch. The clip's \
+long), 0.5 is slow motion (twice as long). From 0.1 to 16. Sound keeps its pitch unless \
+\"keeps_pitch\": false, which makes it rise when faster and fall when slower, like a tape (the \
+choice is kept for later speed changes; a speed curve always keeps the pitch). The clip's \
 start stays in place and its end moves; if the longer clip would overlap the next one, set \
 \"shift_later_clips\": true to move the later clips of the same track along. A speed curve \
 (set_speed_curve) is replaced by this one speed. \
-Example: {\"clip_id\": 4, \"speed\": 1.5}";
+Example: {\"clip_id\": 4, \"speed\": 1.5} or {\"clip_id\": 4, \"speed\": 2, \"keeps_pitch\": \
+false}";
 
 /// Parameters of `set_clip_speed`.
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -84,6 +87,9 @@ struct SetClipSpeedParameters {
     clip_id: u64,
     /// Speed multiplier from 0.1 to 16: 1 normal, 2 twice as fast, 0.5 half speed.
     speed: f64,
+    /// Whether the sound keeps its pitch at this speed (true) or rises and falls with it like a
+    /// tape (false). Unchanged when left out (true for a new clip).
+    keeps_pitch: Option<bool>,
     /// Move the later clips of the same track by the change in length, so they stay right
     /// after this clip. Default false.
     #[serde(default)]
@@ -113,14 +119,22 @@ fn set_clip_speed(
         }
     };
     let new_end = clip.timeline_start + speed.timeline_span_for_source_span(segment.source_span());
+    let pitch_change = parameters
+        .keeps_pitch
+        .filter(|&keeps_pitch| keeps_pitch != segment.keeps_pitch);
     let label = format!("Set the speed of clip {clip_id} to {speed}");
+    let mut changes: Vec<Box<dyn EditCommand>> = Vec::new();
+    if let Some(keeps_pitch) = pitch_change {
+        changes.push(Box::new(SetSpeedKeepsPitch::new(clip_id, keeps_pitch)));
+    }
+    changes.push(Box::new(SetClipSpeed::new(clip_id, speed)));
     let moved_clip_count = change_clip_length(
         toolbox,
         clip_id,
         new_end,
         parameters.shift_later_clips,
         &label,
-        SetClipSpeed::new(clip_id, speed),
+        changes,
     )?;
     let view = clip_details(toolbox.require_project()?, clip_id)?;
     let mut message = format!(
@@ -130,6 +144,11 @@ fn set_clip_speed(
         view.summary.timeline_end_in_seconds
     );
     push_moved_clips(&mut message, moved_clip_count);
+    match pitch_change {
+        Some(true) => message.push_str(" Its sound keeps its pitch now."),
+        Some(false) => message.push_str(" Its pitch now follows the speed, like a tape."),
+        None => {}
+    }
     Ok(ToolOutput::message_with_details(message, &view))
 }
 
@@ -140,7 +159,7 @@ fn push_moved_clips(message: &mut String, moved_clip_count: usize) {
     }
 }
 
-/// Runs `change`, which moves clip `clip_id`'s end to `new_end` (its start
+/// Runs `changes`, which move clip `clip_id`'s end to `new_end` (its start
 /// staying), as one undo step labelled `label`. With `shift_later_clips`, the
 /// later clips of its track move by the same amount, so they stay right after
 /// it. Returns how many moved.
@@ -150,7 +169,7 @@ fn change_clip_length(
     new_end: Timestamp,
     shift_later_clips: bool,
     label: &str,
-    change: impl EditCommand + 'static,
+    changes: Vec<Box<dyn EditCommand>>,
 ) -> Result<usize, ToolError> {
     let project = toolbox.require_project()?;
     let (track, clip) = project.require_clip(clip_id)?;
@@ -171,11 +190,11 @@ fn change_clip_length(
     if is_getting_longer {
         later_clips.reverse();
     }
-    let mut change = Some(change);
+    let mut changes = Some(changes);
     toolbox.change_project(label, |transaction| {
         let mut apply_change = |transaction: &mut Transaction<'_>| -> Result<(), ToolError> {
-            if let Some(change) = change.take() {
-                transaction.execute(change)?;
+            for change in changes.take().into_iter().flatten() {
+                transaction.execute_boxed(change)?;
             }
             Ok(())
         };
@@ -361,7 +380,7 @@ fn set_speed_curve(
         new_end,
         parameters.shift_later_clips,
         &label,
-        command,
+        vec![Box::new(command)],
     )?;
     let view = clip_details(toolbox.require_project()?, clip_id)?;
     let mut message = match &view.summary.speed_curve {
