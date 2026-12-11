@@ -371,6 +371,12 @@ cut is frame-exact. Its sound is the source's 660 Hz tone, at the same level
 source (a pure tone cannot show the offset beyond its 1.5 ms period; the engine's
 device tests check sound sync with beeps).
 
+The trial's measurements still run, now on the *Measure* screen: one run of
+`run-android-trial.ps1 -SkipBuild -SkipInstall -Proxies Use -Runs 1` on the
+vertical video measured the same preview area as 9e (1080 × 1485) and a scrubbing
+p95 of 132 ms with the proxy (232 ms in 9e's sitting), playback failing as always
+on the emulator (13.6 fps).
+
 ## Tauri app (trial)
 
 `apps/mobile` is the start of the Android app: a Tauri 2 app (`org.kadr.mobile`,
