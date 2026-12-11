@@ -1,5 +1,6 @@
-// The mobile editor's state (decision record 0047): the projects, the open
-// project's view, the playhead, playback, the selected clip and the export.
+// The mobile editor's state (decision records 0047 and 0049): the projects, the
+// open project's view, the playhead, playback with its sound, the selected
+// clip and the export.
 // Components read it and call its methods; with the trial's measurement
 // session, it is the only place that talks to the back end.
 //
@@ -27,7 +28,8 @@ import {
   type ClipEdge,
 } from "../editing/mainTrack";
 import { DEFAULT_FRAMES_AHEAD, measuredSizes, type PreviewArea } from "../measurement/measurementRun";
-import { playFrames, type PlayerDependencies } from "../playback/framePlayer";
+import { playFrames, type PlaybackRecord, type PlayerDependencies } from "../playback/framePlayer";
+import { SoundPlayer, type SoundDependencies } from "../playback/soundPlayer";
 import { describeEditorFailure, translate, translateUndoLabel } from "../i18n/translate";
 
 /** Where the export stands. */
@@ -55,7 +57,15 @@ export class EditorSession {
   previewArea = $state<PreviewArea>({ cssWidth: 0, cssHeight: 0, devicePixelRatio: 1 });
   exportState = $state<ExportState>({ phase: "idle" });
 
+  /**
+   * What the last playback showed (each frame and when it was drawn), and
+   * whether its sound was the clock: read through DevTools to check the
+   * pictures against the sound (docs/android.md, "Mobile editor").
+   */
+  lastPlayback: { record: PlaybackRecord; hadSound: boolean } | null = null;
+
   private renderer: FrameRenderer | null = null;
+  private readonly sound = new SoundPlayer(this.soundDependencies());
   private lastChange: Promise<unknown> = Promise.resolve();
   private isShowingFrame = false;
   private wantedTicks: number | null = null;
@@ -168,9 +178,14 @@ export class EditorSession {
   pause(): void {
     this.playbackGeneration += 1;
     this.isPlaying = false;
+    this.sound.stop();
   }
 
-  /** Plays from the playhead (from the start when it is at the end), without sound. */
+  /**
+   * Plays from the playhead (from the start when it is at the end) with its
+   * sound, which is the clock: each frame is shown when its sound is heard
+   * (decision 0049). Without a sound output it plays silently.
+   */
   async play(): Promise<void> {
     const view = this.view;
     if (!view || view.durationTicks <= 0) {
@@ -185,6 +200,12 @@ export class EditorSession {
     this.playbackGeneration += 1;
     const generation = this.playbackGeneration;
     this.isPlaying = true;
+    // Started in the tap's own task: the web view lets sound start only there.
+    const startTicks = ticksOfFrame(firstFrame, frameRate);
+    const hasSound = await this.sound.start(startTicks, view.durationTicks, view.settings.audioSampleRate);
+    if (generation !== this.playbackGeneration) {
+      return;
+    }
     const record = await playFrames(
       {
         frameRate,
@@ -193,6 +214,8 @@ export class EditorSession {
         size: this.frameSize(),
         framesAhead: DEFAULT_FRAMES_AHEAD,
         shouldStop: () => generation !== this.playbackGeneration,
+        slotZeroStartsAt: hasSound ? () => this.sound.heardAt(startTicks) : undefined,
+        skipsFramesExpectedLate: true,
         onFrameShown: (_frameIndex, timeTicks) => {
           this.playheadTicks = timeTicks;
           this.hasFrame = true;
@@ -200,11 +223,14 @@ export class EditorSession {
       },
       this.playerDependencies(),
     );
+    this.lastPlayback = { record, hadSound: hasSound };
     if (record.failures[0]) {
       this.failure = record.failures[0].message;
     }
     if (generation === this.playbackGeneration) {
+      // The end: the last frame's sound has been heard, and the output can rest.
       this.isPlaying = false;
+      this.sound.stop();
     }
   }
 
@@ -408,6 +434,23 @@ export class EditorSession {
 
   private nextPaint(): Promise<number> {
     return new Promise((resolve) => requestAnimationFrame(resolve));
+  }
+
+  /** Web Audio, the back end's mix and the page's clock, for the sound player. */
+  private soundDependencies(): SoundDependencies {
+    return {
+      createOutput: (sampleRate) => new AudioContext({ sampleRate, latencyHint: "playback" }),
+      fetchSound: (firstSample, sampleCount) => backend.getTimelineSound(firstSample, sampleCount),
+      now: () => performance.now(),
+      repeat: (callback, milliseconds) => {
+        const timer = setInterval(callback, milliseconds);
+        return () => clearInterval(timer);
+      },
+      wait: (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds)),
+      reportFailure: (error) => {
+        this.failure = describeEditorFailure(error);
+      },
+    };
   }
 
   private playerDependencies(): PlayerDependencies {

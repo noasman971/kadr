@@ -5,6 +5,7 @@
 
 import { Channel, invoke } from "@tauri-apps/api/core";
 
+import { decodeSound } from "$desktop/api/binaryMessages";
 import type { EditRequest, EditResponse, ExportEvent, ExportStarted, ProjectView } from "$desktop/api/types";
 
 /** What the app is and where its folder is. */
@@ -80,4 +81,16 @@ export function startExport(openingIdentity: number | null, onEvent: (event: Exp
 
 export function cancelExport(): Promise<void> {
   return invoke("cancel_export");
+}
+
+/**
+ * `sampleCount` samples per channel of the open project's sound from
+ * `firstSample` (at its sample rate): interleaved stereo, as the export mixes it.
+ */
+export async function getTimelineSound(firstSample: number, sampleCount: number): Promise<Float32Array> {
+  const buffer = await invoke<ArrayBuffer>("get_timeline_sound", {
+    firstSample: Math.max(0, Math.floor(firstSample)),
+    sampleCount: Math.max(0, Math.floor(sampleCount)),
+  });
+  return decodeSound(buffer);
 }
