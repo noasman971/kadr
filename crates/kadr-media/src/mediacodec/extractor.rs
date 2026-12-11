@@ -200,6 +200,15 @@ impl MediaExtractor {
         }))
     }
 
+    /// Whether the current sample is a keyframe (a sync sample): the tests
+    /// check proxies with it.
+    #[cfg(test)]
+    pub(crate) fn sample_is_keyframe(&self) -> bool {
+        // SAFETY: the extractor is valid.
+        let flags = unsafe { ffi::AMediaExtractor_getSampleFlags(self.extractor.as_ptr()) };
+        flags & ffi::AMEDIAEXTRACTOR_SAMPLE_FLAG_SYNC != 0
+    }
+
     /// Moves to the next sample. Returns `false` at the end of the file.
     pub(crate) fn advance(&mut self) -> bool {
         // SAFETY: the extractor is valid.

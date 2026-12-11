@@ -34,7 +34,9 @@ It is the source of truth for scope, phases and rules.
   Tauri Android trial, `apps/mobile`, #39) and 9d (the engine's tests on the
   emulator, decision 0045, #42). After the trial on the owner's phone, the owner
   accepted decision 0044 on 2026-12-11: the mobile interface stays in Tauri, and
-  Android needs faster jumps before scrubbing is smooth. Phase 10 (iOS) needs a Mac.
+  Android needs faster jumps before scrubbing is smooth. 9e (proxies made with
+  MediaCodec, decision 0046) does that on the emulator; the owner's phone is next.
+  Phase 10 (iOS) needs a Mac.
 - **[docs/status.md](docs/status.md) says where each phase stands, how to resume on
   another computer, and the prompt to start each session with: read it first.**
   Versions are tagged in phase order (`v0.8.0` = phase 7, `v0.9.0` = phase 8, …),
@@ -530,6 +532,21 @@ Details: [docs/architecture.md](docs/architecture.md).
   (`VideoStreamDetails::has_transparency`) gets none. swscale turns RGB into YUV
   with BT.601 whatever the tag says: RGB pictures go through
   `YuvPicture::from_rgba` (BT.709, as the export does).
+- **Each platform has its own proxy format** (decision 0046): a phone gives every
+  opaque video a 1280 × 720 proxy whose every frame is a keyframe, the computer
+  only heavy videos a 1080p one. Take the size, rule and keyframe spacing from
+  `ProxyFormat::for_this_platform()` (`ProxyCache::new` does), never from
+  `LARGEST_PROXY_SIZE` or `proxy_picture_size_for`, which are the computer's, or
+  a test passes on the computer and fails on the emulator. A cache only uses
+  proxies whose description says they were made in its format (`madeAs`).
+- Android's MP4 writer stamps the time in the files it writes: two exports of the
+  same project differ byte for byte. Tests comparing exports on Android compare
+  their decoded frames (`proxies.rs`, `same_exports`).
+- MediaCodec times are whole microseconds, rounded down, and its reader takes a
+  frame starting up to a microsecond late as started (`FRAME_START_TOLERANCE`):
+  in a frame's last two microseconds a file may show the next frame. Tests that
+  check the frame shown "just before the next one" stop two tolerances short, not
+  one tick (`video_proxy.rs`, `times_inside_frames`).
 - FFmpeg's frame-threaded decoders hold back the first frame after a jump until one
   frame per thread (up to 16) has been decoded: a 1080p proxy with a keyframe every
   10 frames still took ~50 ms per jump. Proxies are written in 4 slices and read with
@@ -634,6 +651,12 @@ Details: [docs/architecture.md](docs/architecture.md).
   (no NDK toolchain for CMake, MSVC's `/utf-8` on a Windows computer): decision 0043.
 - Rustdoc links to an item that exists only with a feature (`crate::FfmpegBackend`)
   break `cargo doc --no-default-features`: name it in backticks instead.
+- `kadr-media` code that the engine uses outside the backends (`picture_shrinking`)
+  must not depend on a backend feature. CI's Linux job runs `cargo doc -p
+  kadr-engine -p kadr-media --no-deps --no-default-features`, which builds
+  `kadr-media` with neither `ffmpeg` nor `mediacodec` (doc has no
+  dev-dependencies). The engine's tests and clippy get FFmpeg through their
+  dev-dependency and hide it. Run that command before pushing such a change.
 - Android toolchain: SDK in `%LOCALAPPDATA%\Android\Sdk`, with NDK r30
   (`ndk\30.0.16248370`) on the laptop and 27.1 (`ndk\27.1.12297006`, from Android
   Studio) on the desktop PC; Git Bash sessions need `ANDROID_NDK_HOME` exported.

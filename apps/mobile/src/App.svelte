@@ -41,6 +41,7 @@
         /** What the app shows. */
         state: () => ({
           video: session.video,
+          proxy: session.proxy,
           playheadTicks: session.playheadTicks,
           isPlaying: session.isPlaying,
           hasFrame: session.hasFrame,
@@ -65,7 +66,8 @@
     {#if video}
       <span class="facts">
         {video.widthInPixels}×{video.heightInPixels} · {Math.round((video.frameRate.numerator / video.frameRate.denominator) * 100) / 100} fps ·
-        {video.renderer}
+        {video.renderer}{#if session.proxyLabel}
+          · {session.proxyLabel}{/if}
       </span>
     {/if}
   </header>

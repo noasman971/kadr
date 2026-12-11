@@ -1176,6 +1176,35 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   every cut. The sound's padded last frame is now left out when it would end after
   the pictures (at most 21 ms of sound at the very end).
 
+### Added (phase 9e: quick jumps on Android)
+
+- Proxies on Android (decision record 0046): the MediaCodec backend makes them
+  (`make_video_proxy`, `open_video_proxy`), with the phone's H.264 encoder and
+  Android's MP4 writer. On a phone every opaque video gets one, at most
+  1280 × 720 with every frame a keyframe, so a jump decodes one frame instead of
+  everything since the keyframe before it.
+- `kadr-engine`: `ProxyFormat` (`COMPUTER`, `PHONE`, `for_this_platform`),
+  `ProxyRule`, `ProxyReason::SlowToJump` and `ProxyCache::with_format`. Each
+  proxy's description records the format it was made in, so a phone and a computer
+  never read each other's proxies; descriptions written before read as the
+  computer's, whose proxies are unchanged.
+- `kadr-media`: `picture_shrinking`, the box filter the preview shrinks pictures
+  with (moved from the engine), and `VideoProxySettings::check`.
+- The trial app (`apps/mobile`) finds or makes the open video's proxy in the
+  background (the trial folder's `proxies` folder), shows its progress in the top
+  bar, and its preview reads it once ready. Measurements wait for the proxy and
+  take `"proxies": "use"` or `"off"`; reports (format 4) say which proxy was read.
+  `scripts/run-android-trial.ps1 -Proxies Use|Off|Both` (default `Both`) measures
+  with and without proxies in one sitting, and measures two frames ahead unless
+  `-FramesAhead` says otherwise (what the app uses since decision 0044; it was
+  2, 3 and 4).
+- The engine's proxy tests (`proxies.rs`) and the proxy test of `phone_rotation.rs`
+  run on Android too; the `preview_frame_times` example uses the platform's
+  backend and proxy format, so it measures on a phone.
+- Measured on the emulator, in one sitting: proxies cut the trial's scrubbing p95
+  from 1.0 to 1.2 s to 0.11 to 0.23 s, and a jump in the engine alone from 554 ms
+  to 21 ms (median). The owner's phone is still to be measured.
+
 ### Added (phase 9f: the mobile editor's first slice, shared editing layer)
 
 - Decision records 0047 (the mobile editor's first slice: a new project from a

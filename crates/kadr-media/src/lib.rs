@@ -49,6 +49,7 @@ pub mod export_formats;
 mod ffmpeg;
 #[cfg(feature = "mediacodec")]
 mod mediacodec;
+pub mod picture_shrinking;
 #[cfg(any(feature = "ffmpeg", all(feature = "mediacodec", target_os = "android")))]
 mod picture_turning;
 pub mod sound_processing;

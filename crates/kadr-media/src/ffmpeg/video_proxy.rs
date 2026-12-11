@@ -144,7 +144,7 @@ pub(crate) fn make_video_proxy(
     settings: &VideoProxySettings,
     on_progress: &mut dyn FnMut(Timestamp) -> ControlFlow<()>,
 ) -> Result<VideoProxyOutcome, MediaError> {
-    validate_proxy_settings(settings)?;
+    settings.check()?;
     let mut source = ProxySource::open(&settings.source_path)?;
     let mut writer: Option<ProxyWriter> = None;
     // Held back one frame: a later frame at the same time replaces it, as in
@@ -199,24 +199,6 @@ pub(crate) fn make_video_proxy(
     }
     writer.finish()?;
     Ok(VideoProxyOutcome::Finished)
-}
-
-fn validate_proxy_settings(settings: &VideoProxySettings) -> Result<(), MediaError> {
-    let PictureSize {
-        width_in_pixels: width,
-        height_in_pixels: height,
-    } = settings.picture_size;
-    if width == 0 || height == 0 || width % 2 != 0 || height % 2 != 0 {
-        return Err(MediaError::InvalidRequest {
-            reason: format!("a proxy's size must be even and non-zero, but is {width}×{height}"),
-        });
-    }
-    if settings.frames_per_keyframe == 0 {
-        return Err(MediaError::InvalidRequest {
-            reason: "a proxy needs at least one frame per keyframe".to_string(),
-        });
-    }
-    Ok(())
 }
 
 /// A picture with its time, in the source stream's units, from the stream's start.

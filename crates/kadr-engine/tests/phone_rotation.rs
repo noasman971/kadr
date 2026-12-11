@@ -312,8 +312,6 @@ fn an_old_blur_hides_the_same_face_before_and_after_the_correction() {
     );
 }
 
-/// Desktop only: the MediaCodec backend makes no proxies yet.
-#[cfg(not(target_os = "android"))]
 #[test]
 fn a_proxy_has_the_files_upright_shape_whatever_the_project_describes() {
     use kadr_engine::proxies::{ProxyCache, ProxyMakingOutcome};
