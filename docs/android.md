@@ -247,10 +247,10 @@ on a phone, a small video whose every frame is a keyframe
 - **What reads it**: as on the computer, only the preview's frame composer and the
   thumbnail maker (`ReadyProxies`); never the export, Claude's pictures or the blur
   analysis. Nothing about proxies goes into `.kadr` files.
-- **The trial app** (`apps/mobile/src-tauri/src/proxy_maker.rs`): opening a video
-  finds its proxy in the trial folder's `proxies` folder or makes it, on a thread of
-  its own; the top bar shows `proxy 40 %`, then `proxy 1280×720`, and the preview
-  reads it from then on. The folder keeps at most 2 GB, least recently used first.
+- **The app** (`apps/mobile/src-tauri/src/proxy_maker.rs`): opening a project, or
+  a video on the *Measure* screen, finds each video's proxy in the app's `Proxies`
+  folder or makes it, on a thread of its own; the *Measure* screen's top bar shows
+  `proxy 40 %`, then `proxy 1280×720`, and the preview reads it from then on. The folder keeps at most 2 GB, least recently used first.
   A measurement waits until the proxy is made (`Making the proxy… 40 %`), then reads
   it, or the original with `"proxies": "off"`.
 
@@ -269,23 +269,126 @@ adb -s emulator-5560 shell "cd /data/local/tmp && chmod +x preview_frame_times &
 `--size` is the preview's size in device pixels (the trial's preview area on a
 1080 × 2400 screen); the proxy is made in a temporary folder and deleted at the end.
 
+## Mobile editor
+
+`apps/mobile` is the mobile editor's first slice
+([decision 0047](decisions/0047-mobile-editor-first-slice.md)): the trial below
+grew into it, and stays as its *Measure* screen. The app starts on the
+**projects** (the last saved first); *New project* starts one from a video, chosen
+in the system's **photo picker** on a phone ([decision
+0048](decisions/0048-phone-videos-copied-into-the-app-folder.md): the video is
+copied into the app's folder, no permission needed) or among the videos already in
+the app's `Media` folder. The project takes the video's size and frame rate (a
+phone's vertical video gives a vertical project). The **editor** shows:
+
+- the project's name, undo, redo and *Export* on top;
+- the preview, drawn like the trial's (the frame protocol, the desktop's WebGL
+  renderer, two frames ahead while playing, the videos' proxies once made);
+- the playhead's time and the project's length;
+- the **touch timeline**: the main track's clips under a playhead fixed in the
+  middle. One finger slides the timeline (the preview follows), two pinch to zoom,
+  a tap selects a clip. The selected clip shows a handle on each edge: dragging one
+  shows the new edge's frame, and letting go **trims** it, the rest of the track
+  following (`rippleTrimClip`);
+- *Split* at the playhead (`splitClips`), play / pause, and *Delete* the selected
+  clip, the gap closing (`removeClips` with `closeGaps`).
+
+Every change is one undo step, saved at once (the desktop's editing layer,
+`kadr-app-backend`). *Export* writes an MP4 (H.264 and AAC, the project's size,
+the recommended quality, the phone's hardware encoder; `kadr_engine::export_file`
+with MediaCodec) named after the project, with its progress and *Cancel*.
+
+The playhead always stands on a frame's start, and at most on the last frame's
+(`lastFrameStartOf`): one tick before the end, the preview asked the file for a
+time in the last frame's final microsecond, and MediaCodec, which rounds times to
+microseconds and takes a frame starting a microsecond late as started, showed the
+frame after the cut.
+
+Android's photo picker hides the chosen file's own name and gives its number in
+the gallery (`34.mp4`). The plugin (`MediaPickerPlugin.kt`) then names the copy
+the way the phone's camera names videos (`VID_20261211_162503.mp4`), or the
+project would be called "34".
+
+The **app's folder** is `/sdcard/Android/data/org.kadr.mobile/files` on a phone
+(`getExternalFilesDir`: no permission, and `adb` reaches it with a release APK),
+the app's local data folder on a computer (or `KADR_MOBILE_APP_FOLDER`):
+
+| Folder | What |
+|---|---|
+| `Projects/<name>.kadr` | The projects |
+| `Media/` | The videos they show: copies of the videos picked on the phone, or videos put there by hand (`adb push`) |
+| `Exports/<name>.mp4` | The exports (`<name> (2).mp4` when the name is taken) |
+| `Proxies/` | The videos' proxies (decision 0046), at most 2 GB |
+| `Movies/` | The trial's videos, measurement requests and reports ("Tauri app (trial)" below) |
+
+**Trying it on the emulator** (the same steps on a phone, with `-Abi arm64-v8a`):
+
+```powershell
+./scripts/run-android-trial.ps1 -Abi x86_64 -BuildOnly
+adb -s emulator-5560 install -r apps\mobile\src-tauri\gen\android\app\build\outputs\apk\universal\release\kadr-trial-x86_64-debug-signed.apk
+adb -s emulator-5560 shell am start -n org.kadr.mobile/.MainActivity
+adb -s emulator-5560 push video.mp4 /sdcard/Android/data/org.kadr.mobile/files/Media/
+```
+
+The emulator's photo picker shows its own gallery, empty until a video is pushed
+to `/sdcard/Movies` and the media scanner has seen it (`adb shell am broadcast -a
+android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file:///sdcard/Movies/<name>`);
+the `Media` folder is the quicker way. **From a script**, through Chrome DevTools
+as for the trial ("Measuring"), `window.kadrEditor` is the editor's state:
+`createProject(<file name in Media>)`, `openProject(<file name in Projects>)`,
+`seek(<ticks>)`, `splitAtPlayhead()`, `select(<clip id>)`, `deleteSelected()`,
+`trimSelected("start" | "end", <new duration in ticks>)`, `undo()`, `redo()`,
+`togglePlayback()`, `startExport()` and `exportState` (705,600,000 ticks per
+second); DevTools' `Input.dispatchTouchEvent` drives the timeline's gestures with
+real touch events.
+
+### The editor on the emulator
+
+On the API 36 emulator (x86_64, 1080 × 2400, 2026-12-11), driven with touch
+events through DevTools, with the trial's vertical video (20 s, 1080 × 1920 at
+30 fps, stored lying with a rotation, as phones record):
+
+| Step | Result |
+|---|---|
+| Cold start (`am start -W`) | 1.22 s |
+| New project from the video in `Media` | Upright 1080 × 1920 project, 30 fps, 20 s; first frame 2.5 s after the tap, its proxy made in the background within the minute |
+| New project from the photo picker | 37.7 MB video copied and its first frame shown 0.74 s after the pick |
+| Slide the timeline 240 px | Playhead exactly 4 s later (60 px per second) |
+| *Split* at 4 s, select the first clip, *Delete* | 16 s clip at 0, starting 4 s into the file |
+| Drag the start handle 1 s right, the end handle 2 s left | 13 s clip, file 5 s to 18 s; the dragged edge's frame shown during the drag |
+| Undo, redo | The end trim undone and redone, each with its notice |
+| Back to the projects, reopen | The 13 s cut back in 0.35 s, with a new history |
+| Playback | 7.8 of 30 frames per second at the preview's full size (1079 × 1554), as the trial on the emulator ("Proxies on the emulator" below): the phone decides |
+| *Export* | 26.1 s for 13 s (`c2.android.avc.encoder`, the emulator's software encoder), 9.7 MB |
+
+The export, checked with FFmpeg on the computer: H.264 (`avc1`) 1080 × 1920 at
+30 fps, 390 frames, 13.000 s, tagged BT.709 limited range; AAC 48 kHz stereo,
+12.992 s (the sound's partial last AAC frame left out, as said above). Its
+pictures against the source from frame 150 (5 s): PSNR 41.1 dB in Y, 40.3 and
+40.1 in U and V (lowest frame 38.5); one frame earlier or later, 26 to 28 dB: the
+cut is frame-exact. Its sound is the source's 660 Hz tone, at the same level
+(-21.1 dB), with no phase jump in 13 s and a constant phase difference with the
+source (a pure tone cannot show the offset beyond its 1.5 ms period; the engine's
+device tests check sound sync with beeps).
+
 ## Tauri app (trial)
 
 `apps/mobile` is the start of the Android app: a Tauri 2 app (`org.kadr.mobile`,
 product name "Kadr", Android 9 / API 28 and later) with a Svelte 5 front end built
 for touch and a Rust back end, the crate `kadr-mobile`. Today it is the **trial**
 that decided the mobile interface stays on Tauri's web view
-([decision 0044](decisions/0044-mobile-interface-in-tauri.md)), and it grows into
-the mobile editor: it opens a video as a one-clip project (`assemble_project_from_files`) and shows the engine's
-preview frames (`PreviewRenderer`, MediaCodec on Android, FFmpeg on a computer),
-with:
+([decision 0044](decisions/0044-mobile-interface-in-tauri.md)). It grew into the
+mobile editor ("Mobile editor" above), and the trial is its *Measure* screen: it
+opens a video as a one-clip project (`assemble_project_from_files`) and shows the
+engine's preview frames (`PreviewRenderer`, MediaCodec on Android, FFmpeg on a
+computer), with:
 
 - a preview drawn with WebGL from the frame's YUV planes (the desktop app's
   `yuvFrameRenderer`, decoder and icons, imported as `$desktop/...`, not copied);
 - play / pause at the clip's frame rate, previous and next frame;
 - a scrub bar dragged with a finger, and a timeline strip under it that follows the
   finger and zooms with a two-finger pinch;
-- a *Measure* screen, and light and dark themes that follow the system.
+- measurements, and light and dark themes that follow the system.
 
 ### Building and running it
 
@@ -363,8 +466,10 @@ What the script does, to do it by hand:
    and a release APK is not debuggable, so `run-as` (the app's private folder) is no
    option.
 
-The app lists the videos of that folder (the *Videos* button) and opens the first
-one when it starts. On a computer, `npm run tauri dev` in `apps/mobile` (port 1421)
+A measurement request in that folder (the script's) opens the *Measure* screen
+when the app starts; otherwise the app opens on the projects, and *Measure* opens
+that screen, which lists the videos of the folder (the *Videos* button) and opens
+the first one. On a computer, `npm run tauri dev` in `apps/mobile` (port 1421)
 runs the same app with FFmpeg; its folder is `trial` in the app's local data folder,
 or `KADR_MOBILE_TRIAL_FOLDER`.
 
@@ -924,11 +1029,13 @@ and the measurements to make on a phone (model size, threads, memory).
   "Speech recognition" above), then the `speech` feature turned on for Android.
 - **The Android app**: the interface stays in Tauri, frames through the web view
   ([decision 0044](decisions/0044-mobile-interface-in-tauri.md), accepted on
-  2026-12-11 after the phone played every frame on time). The trial
-  (`apps/mobile`, "Tauri app (trial)" above) grows into the editor: touch
-  timeline, gallery import (the system's photo picker), export to the gallery,
-  permissions, sound, a release key. Its scrubbing waits for the phone's
-  measurement with proxies (above).
+  2026-12-11 after the phone played every frame on time). The editor's first
+  slice (`apps/mobile`, "Mobile editor" above: projects, the photo picker, the
+  touch timeline, split, trim, delete, undo, an MP4 export) works on the
+  emulator. Next: the editor on the owner's phone (scrubbing with proxies,
+  playback, an export with the hardware encoder), the export copied into the
+  gallery (MediaStore), sound while playing, thumbnails on the timeline, more
+  tracks (music, text), a release key.
   A mid-range phone should be measured too before it ships.
 - **Claude on the phone**: a local MCP server cannot be reached from the phone's
   Claude app. The options will be studied and presented to the owner later.

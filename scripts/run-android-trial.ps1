@@ -83,7 +83,7 @@
 .PARAMETER Proxies
     Whether the preview reads each video's proxy (decision 0046: a 1280x720 copy
     whose every frame is a keyframe, which the app makes the first time it
-    opens the video and keeps in the trial folder's `proxies` folder): `Use`,
+    opens the video and keeps in the app's `Proxies` folder): `Use`,
     `Off` (the video itself), or `Both` (default), measured in turn in each run
     to compare them in one sitting. The app waits until the proxy is made before
     measuring, whichever is asked, so only a video's first measurement waits.

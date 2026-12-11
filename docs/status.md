@@ -24,6 +24,7 @@ at once (memory), each ending in its own pull request into `main`:
 | 8p, audio effects and rhythm | Done, in #48: merged once CI is green |
 | 8q, time | Merged (#51) |
 | 9e, quick jumps on Android (proxies made with MediaCodec) | Pull request from branch `claude/cranky-satoshi-24c8d0` with auto-merge; then the owner's phone run (see "Phase 9") |
+| 9f, the mobile editor's first slice | Shared editing layer merged (#54); the editor in its pull request (branch `feature/phase-9f-mobile-editor`) with auto-merge; then the owner's phone (see "Phase 9") |
 
 **Waiting for the owner:** the end test of phase 7 (then `v0.8.0`), the checks of
 8h and 8i before phase 8 is validated (then `v0.9.0`). The phone run of the Tauri
@@ -661,19 +662,28 @@ Rules for these sessions:
   without proxies in one sitting); if jumps from a proxy still miss 150 ms
   there, MediaCodec's low-latency decoding next (docs/android.md, "What is
   left").
-- 9f, the mobile editor's first slice, is planned in decision 0047 (with 0048 for
-  picking the phone's videos) and runs in two pull requests. The first moves the
+- 9f, the mobile editor's first slice (decision 0047, with 0048 for picking the
+  phone's videos), in two pull requests. The first (#54, merged) moved the
   desktop's editing layer into the shared crate `kadr-app-backend`, which builds
-  for Android without Claude or speech recognition, and adds the ripple trim
+  for Android without Claude or speech recognition, and added the ripple trim
   (`RippleTrimClip`, the `rippleTrimClip` edit request) the magnetic main track
-  needs. The second builds the editor in `apps/mobile` on top of 9e's proxies: a
-  new project from a picked video, the touch timeline, split, trim, delete, undo,
-  autosave and an MP4 export, checked on the emulator with FFmpeg.
+  needs. The second (branch `feature/phase-9f-mobile-editor`, auto-merge on)
+  builds the editor in `apps/mobile` on top of 9e's proxies: the projects, a new
+  project from a video in the photo picker or the app's `Media` folder, the touch
+  timeline, split, trim, delete, undo, autosave and an MP4 export; the trial
+  became its *Measure* screen. On the API 36 emulator (docs/android.md, "The
+  editor on the emulator"), a phone-style video was opened, cut and exported by
+  touch, and the export checked with FFmpeg: frame-exact (PSNR 41 dB against the
+  source, 26 dB one frame off), sound continuous. **Left:** the editor on the
+  owner's phone (scrubbing with proxies, playback, a hardware export), then the
+  next slice (docs/android.md, "What is left": the export into the gallery,
+  sound while playing, thumbnails, more tracks).
 - The computer needs the Android SDK, an NDK (r30 on the laptop, 27.1 from Android
   Studio on the desktop PC), `cargo-ndk` and the `aarch64-linux-android` target,
   plus an emulator image for the device tests. docs/android.md, "Setting up the
   toolchain", gives the versions and how they were installed.
 - **Resume with:** *"Resume phase 9 of Kadr: read CLAUDE.md, docs/status.md and
   docs/android.md, start from `main`, then continue with the next step: the
-  trial with proxies on the owner's phone (decision 0046), the device tests
-  on the owner's phone, then the mobile editor in Tauri (decision 0044)."*
+  trial with proxies and the mobile editor on the owner's phone (decisions 0046
+  and 0047), the device tests on the owner's phone, then the editor's next
+  slice (docs/android.md, "What is left")."*
