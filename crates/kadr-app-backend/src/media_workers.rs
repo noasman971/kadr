@@ -1,4 +1,6 @@
 //! The threads that own decoders: one for preview frames, one for thumbnails.
+//! The desktop starts both; the mobile app starts the thumbnail thread for its
+//! touch timeline (decision record 0049) and has its own preview thread.
 //!
 //! Video decoders cannot move between threads (see `CLAUDE.md`), so each kind of
 //! picture work has a thread of its own, created once, that keeps its decoders
@@ -35,6 +37,19 @@ use crate::command_error::{CommandError, CommandResult, ErrorCode};
 
 /// The answer to a picture job: the encoded picture.
 pub type PictureReply = CommandResult<Vec<u8>>;
+
+/// The largest side of a thumbnail: the front ends ask for the size they draw.
+pub const LARGEST_THUMBNAIL_SIDE_IN_PIXELS: u32 = 640;
+
+/// A picture size asked by a front end, kept between 16 pixels and
+/// `largest_side` on each side.
+pub fn bounded_size(width: u32, height: u32, largest_side: u32) -> PictureSize {
+    const SMALLEST_SIDE_IN_PIXELS: u32 = 16;
+    PictureSize {
+        width_in_pixels: width.clamp(SMALLEST_SIDE_IN_PIXELS, largest_side),
+        height_in_pixels: height.clamp(SMALLEST_SIDE_IN_PIXELS, largest_side),
+    }
+}
 
 /// A request for a preview frame.
 pub struct PreviewJob {
