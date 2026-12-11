@@ -13,7 +13,7 @@
 //! | Sound | decoder → stereo floats (`pcm`) → pitch-keeping speed change (`time_stretch`, WSOLA) → sample-rate conversion (`resampler`, windowed sinc) |
 //! | Export | H.264 or HEVC and AAC encoders, `MediaMuxer`; sound frames stamped with the encoder's delay (`aac_timing`); the sound alone as M4A (same AAC path) or WAV (Rust); which encoders work is measured once (`export_capabilities`) |
 //! | Describing pictures | codec, upright size and frame rate as probing, bit depth and colour detail from the track's profile (`stream_details`) |
-//! | Proxies | none yet: [`MediaBackend::make_video_proxy`](crate::MediaBackend::make_video_proxy) answers that this backend cannot make them |
+//! | Proxies | decoded in order (`video_source`), shrunk by Kadr's box filter, written as all-keyframe H.264 with the phone's encoder and MP4 writer (`video_proxy`, decision record 0046); read back jumping to the frame asked for |
 //!
 //! The modules that do arithmetic only (`aac_timing`, `frame_rate`, `media_time`,
 //! `pcm`, `picture_layout`, `resampler`, `rotation`, `still_image`,
@@ -64,6 +64,8 @@ mod muxer;
 #[cfg(target_os = "android")]
 mod probe;
 #[cfg(target_os = "android")]
+mod video_proxy;
+#[cfg(target_os = "android")]
 mod video_source;
 
 #[cfg(target_os = "android")]
@@ -80,15 +82,20 @@ fn display_name_of(file_path: &std::path::Path) -> String {
 
 #[cfg(target_os = "android")]
 mod android_backend {
+    use std::ops::ControlFlow;
     use std::path::Path;
 
     use kadr_core::media_asset::{MediaAssetDescription, PictureSize};
+    use kadr_core::time::Timestamp;
 
-    use super::{audio_segment, export_capabilities, mp4_sink, probe, still_image, video_source};
+    use super::{
+        audio_segment, export_capabilities, mp4_sink, probe, still_image, video_proxy, video_source,
+    };
     use crate::audio_buffer::AudioBuffer;
     use crate::backend::{
         AudioSegmentRequest, ExportSink, ExportSinkSettings, MediaBackend, SoundExportSink,
-        SoundExportSinkSettings, VideoFrameSource, VideoStreamDetails,
+        SoundExportSinkSettings, VideoFrameSource, VideoProxyOutcome, VideoProxySettings,
+        VideoStreamDetails,
     };
     use crate::error::MediaError;
     use crate::export_formats::{ExportCapabilities, SoundFileFormat};
@@ -136,6 +143,15 @@ mod android_backend {
             )?))
         }
 
+        fn open_video_proxy(
+            &self,
+            file_path: &Path,
+        ) -> Result<Box<dyn VideoFrameSource>, MediaError> {
+            Ok(Box::new(
+                video_source::MediaCodecVideoFrameSource::open_proxy(file_path)?,
+            ))
+        }
+
         fn decode_audio_segment(
             &self,
             request: &AudioSegmentRequest,
@@ -178,6 +194,14 @@ mod android_backend {
                 return still_image::describe_picture(file_path);
             }
             probe::describe_video_stream(file_path)
+        }
+
+        fn make_video_proxy(
+            &self,
+            settings: &VideoProxySettings,
+            on_progress: &mut dyn FnMut(Timestamp) -> ControlFlow<()>,
+        ) -> Result<VideoProxyOutcome, MediaError> {
+            video_proxy::make_video_proxy(settings, on_progress)
         }
     }
 }

@@ -1,13 +1,11 @@
-//! Proxies in the engine (decision record 0055): the cache makes them from a 4K
-//! video written by FFmpeg for the test, the preview shows them instead of the
-//! original with the same frames and the blurs in the same places, and the
-//! export never reads them.
+//! Proxies in the engine (decision records 0055 and 0046): the cache makes them
+//! from a video larger than the platform's proxies, written for the test with the
+//! platform's backend (4K with FFmpeg on a computer, 1080p with MediaCodec on
+//! Android), the preview shows them instead of the original with the same frames
+//! and the blurs in the same places, and the export never reads them.
 //!
-//! Desktop only: proxies are made by the FFmpeg backend, and the MediaCodec
-//! backend makes none yet (`docs/android.md`, "What is left"). On Android this
-//! file compiles to an empty test program.
+//! On Android, run with `scripts/run-android-tests.ps1` (`docs/android.md`).
 
-#![cfg(not(target_os = "android"))]
 // Test helpers panic with the error on failure, which is how a test should fail.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -31,7 +29,7 @@ use kadr_core::project::{Project, ProjectSettings};
 use kadr_core::time::{FrameRate, TimeSpan, Timestamp};
 use kadr_core::timeline::TrackKind;
 use kadr_engine::preview::PreviewRenderer;
-use kadr_engine::proxies::{ProxyCache, ProxyMakingOutcome, ReadyProxies, ReadyProxy};
+use kadr_engine::proxies::{ProxyCache, ProxyFormat, ProxyMakingOutcome, ReadyProxies, ReadyProxy};
 use kadr_engine::{
     EncodingSpeed, ExportCancellation, ExportRequest, RendererPreference, VideoEncoderPreference,
     export_project,
@@ -40,7 +38,10 @@ use kadr_engine::{VideoCodec, VideoQuality};
 use kadr_media::test_patterns::{
     BeepPattern, TestVideoDescription, read_frame_index_barcode, write_test_video,
 };
-use kadr_media::{FfmpegBackend, MediaBackend, VideoFrame, YuvPicture};
+use kadr_media::{MediaBackend, VideoFrame, YuvPicture};
+
+mod support;
+use support::test_media_backend;
 
 const FRAME_COUNT: u64 = 24;
 
@@ -75,11 +76,34 @@ fn size(width_in_pixels: u32, height_in_pixels: u32) -> PictureSize {
     }
 }
 
+/// A video larger than this platform's proxies: 4K on a computer, whose
+/// proxies are 1080p; 1080p on a phone, whose proxies are 720p (and whose
+/// emulator's software encoder writes no 4K).
+fn video_larger_than_proxies() -> PictureSize {
+    if cfg!(target_os = "android") {
+        size(1920, 1080)
+    } else {
+        size(3840, 2160)
+    }
+}
+
+/// The picture of each frame of an exported file.
+fn exported_frames(path: &Path) -> Vec<VideoFrame> {
+    let backend = test_media_backend();
+    let mut source = backend.open_video_source(path).unwrap();
+    (0..FRAME_COUNT)
+        .map(|frame_index| {
+            let time = FrameRate::FPS_30.timestamp_of_frame(frame_index);
+            source.frame_at(time).unwrap().as_ref().clone()
+        })
+        .collect()
+}
+
 /// A barcode video (each frame shows its number) with a beep, at `picture_size`.
 fn barcode_video(path: &Path, picture_size: PictureSize, frame_count: u64) -> PathBuf {
     let duration = TimeSpan::from_ticks(FrameRate::FPS_30.timestamp_of_frame(frame_count).ticks());
     write_test_video(
-        &FfmpegBackend::new().unwrap(),
+        &test_media_backend(),
         &TestVideoDescription {
             output_path: path.to_path_buf(),
             width_in_pixels: picture_size.width_in_pixels,
@@ -101,7 +125,7 @@ fn barcode_video(path: &Path, picture_size: PictureSize, frame_count: u64) -> Pa
 
 /// A 1920 × 1080 project showing `video` from the start, with `effects` on its clip.
 fn project_showing(video: &Path, effects: Vec<EffectKind>) -> Project {
-    let backend = FfmpegBackend::new().unwrap();
+    let backend = test_media_backend();
     let mut session = EditSession::new(Project::new(ProjectSettings::landscape_1080p())).unwrap();
     let media_id = session
         .execute(ImportMedia::new(backend.probe(video).unwrap()))
@@ -131,7 +155,7 @@ fn project_showing(video: &Path, effects: Vec<EffectKind>) -> Project {
 }
 
 fn make_proxy(cache: &ProxyCache, video: &Path) -> ReadyProxy {
-    let backend = FfmpegBackend::new().unwrap();
+    let backend = test_media_backend();
     let description = backend.probe(video).unwrap();
     match cache
         .make_proxy(&backend, &description, |_| ControlFlow::Continue(()))
@@ -154,15 +178,16 @@ fn preview_renderer(proxies: Option<&Arc<ReadyProxies>>) -> PreviewRenderer {
 fn preview_at(renderer: &mut PreviewRenderer, project: &Project, frame_index: u64) -> YuvPicture {
     let time = FrameRate::FPS_30.timestamp_of_frame(frame_index) + TimeSpan::from_milliseconds(5);
     renderer
-        .render_frame(project, &FfmpegBackend::new().unwrap(), time, PREVIEW_SIZE)
+        .render_frame(project, &test_media_backend(), time, PREVIEW_SIZE)
         .unwrap()
 }
 
-fn exported_bytes(project: &Project, output_path: &Path) -> Vec<u8> {
+/// Exports `project`, and returns the file.
+fn export(project: &Project, output_path: &Path) -> PathBuf {
     wait_for_a_turn_on_the_gpu();
     export_project(
         project,
-        &FfmpegBackend::new().unwrap(),
+        &test_media_backend(),
         &ExportRequest {
             output_path: output_path.to_path_buf(),
             video_codec: VideoCodec::H264,
@@ -175,21 +200,32 @@ fn exported_bytes(project: &Project, output_path: &Path) -> Vec<u8> {
         &ExportCancellation::new(),
     )
     .unwrap();
-    fs::read(output_path).unwrap()
+    output_path.to_path_buf()
+}
+
+/// Whether two exports of the same project are the same. FFmpeg writes the
+/// same bytes. Android's MP4 writer stamps each file with the time it was
+/// written, so there every frame's picture is compared instead.
+fn same_exports(first: &Path, second: &Path) -> bool {
+    if cfg!(target_os = "android") {
+        exported_frames(first) == exported_frames(second)
+    } else {
+        fs::read(first).unwrap() == fs::read(second).unwrap()
+    }
 }
 
 #[test]
 fn the_preview_shows_the_same_frames_from_a_proxy_and_the_export_never_reads_it() {
     let folder = tempfile::tempdir().unwrap();
     let video = barcode_video(
-        &folder.path().join("barcode_4k.mp4"),
-        size(3840, 2160),
+        &folder.path().join("barcode_large.mp4"),
+        video_larger_than_proxies(),
         FRAME_COUNT,
     );
     let project = project_showing(&video, Vec::new());
-    let export_before = exported_bytes(&project, &folder.path().join("before.mp4"));
+    let export_before = export(&project, &folder.path().join("before.mp4"));
 
-    let backend = FfmpegBackend::new().unwrap();
+    let backend = test_media_backend();
     let cache = ProxyCache::new(folder.path().join("proxies"));
     let mut fractions = Vec::new();
     let outcome = cache
@@ -201,7 +237,8 @@ fn the_preview_shows_the_same_frames_from_a_proxy_and_the_export_never_reads_it(
     let ProxyMakingOutcome::Ready(proxy) = outcome else {
         panic!("nothing cancelled the proxy");
     };
-    assert_eq!(proxy.picture_size, size(1920, 1080));
+    let format = ProxyFormat::for_this_platform();
+    assert_eq!(proxy.picture_size, format.largest_size);
     assert!(proxy.proxy_path.starts_with(cache.folder()));
     assert!(
         fractions.windows(2).all(|pair| pair[0] <= pair[1]),
@@ -227,9 +264,9 @@ fn the_preview_shows_the_same_frames_from_a_proxy_and_the_export_never_reads_it(
         );
     }
 
-    let export_after = exported_bytes(&project, &folder.path().join("after.mp4"));
+    let export_after = export(&project, &folder.path().join("after.mp4"));
     assert!(
-        export_before == export_after,
+        same_exports(&export_before, &export_after),
         "the export is the same with a proxy"
     );
 }
@@ -255,12 +292,18 @@ fn bright_area_of(picture: &YuvPicture) -> (u32, u32, u32, u32) {
 #[test]
 fn blurs_are_hidden_in_the_same_place_on_the_proxy() {
     let folder = tempfile::tempdir().unwrap();
+    let original_size = video_larger_than_proxies();
     let video = barcode_video(
-        &folder.path().join("barcode_4k.mp4"),
-        size(3840, 2160),
+        &folder.path().join("barcode_large.mp4"),
+        original_size,
         FRAME_COUNT,
     );
-    // A white box in the original's pixels, on frame 0 (all its bars are black).
+    // A white box in the original's pixels, on frame 0 (all its bars are black):
+    // from 40 % of the picture, a fifth of its width and height.
+    let (width, height) = (
+        original_size.width_in_pixels as f32,
+        original_size.height_in_pixels as f32,
+    );
     let white_box = EffectKind::TrackedBlur(TrackedBlur {
         style: BlurStyle::SolidFill {
             color: Color::WHITE,
@@ -271,10 +314,10 @@ fn blurs_are_hidden_in_the_same_place_on_the_proxy() {
         region_samples: vec![RegionSample {
             source_time: Timestamp::ZERO,
             region: PixelRegion {
-                left_in_pixels: 1536.0,
-                top_in_pixels: 864.0,
-                width_in_pixels: 768.0,
-                height_in_pixels: 432.0,
+                left_in_pixels: width * 0.4,
+                top_in_pixels: height * 0.4,
+                width_in_pixels: width * 0.2,
+                height_in_pixels: height * 0.2,
             },
             confidence: TrackingConfidence::Confident,
             origin: RegionSampleOrigin::Tracker,
@@ -294,7 +337,7 @@ fn blurs_are_hidden_in_the_same_place_on_the_proxy() {
     ));
     let from_original = bright_area_of(&preview_at(&mut preview_renderer(None), &project, 0));
 
-    // The 4K box shrinks by four onto the 960 × 540 preview.
+    // The box keeps its place on the 960 × 540 preview.
     let expected = (384, 216, 575, 323);
     for (found, wanted) in [from_proxy, from_original].into_iter().flat_map(|area| {
         [
@@ -322,7 +365,7 @@ fn a_source_written_again_gets_no_old_proxy_and_a_cancelled_one_leaves_nothing()
     barcode_video(&video, size(640, 360), 12);
     assert_eq!(cache.ready_proxy_of(&video), None);
 
-    let backend = FfmpegBackend::new().unwrap();
+    let backend = test_media_backend();
     let outcome = cache
         .make_proxy(&backend, &backend.probe(&video).unwrap(), |_| {
             ControlFlow::Break(())

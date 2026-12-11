@@ -17,8 +17,14 @@ const MICROSECONDS_PER_SECOND: u128 = 1_000_000;
 pub(crate) const FRAME_START_TOLERANCE: TimeSpan =
     TimeSpan::from_ticks((TICKS_PER_SECOND as u128).div_ceil(MICROSECONDS_PER_SECOND) as u64);
 
-/// Beyond this distance ahead, jumping to a keyframe is faster than decoding forward.
+/// Beyond this distance ahead, jumping to a keyframe is faster than decoding
+/// forward, in a video whose keyframes are a second or two apart.
 pub(crate) const MAXIMUM_FORWARD_DECODING_DISTANCE: TimeSpan = TimeSpan::from_milliseconds(2_000);
+/// The same in a proxy, where every frame is a keyframe (decision record 0046):
+/// a jump decodes the frame asked for alone, so only the next few frames are
+/// cheaper to reach by decoding forward than by emptying the decoder.
+pub(crate) const MAXIMUM_FORWARD_DECODING_DISTANCE_IN_PROXIES: TimeSpan =
+    TimeSpan::from_milliseconds(100);
 
 /// A MediaCodec time as a Kadr timestamp. Negative times become zero.
 pub(crate) fn timestamp_from_microseconds(microseconds: i64) -> Timestamp {
@@ -91,10 +97,12 @@ pub(crate) fn frame_is_on_screen_at(
 
 /// Whether reaching `requested_time` from the frame at `current_frame_start`
 /// (`None`: nothing decoded yet) needs a jump to a keyframe rather than decoding
-/// forward.
+/// forward, when decoding forward is worth it up to
+/// `maximum_forward_decoding_distance`.
 pub(crate) fn needs_jump_to_keyframe(
     current_frame_start: Option<Timestamp>,
     requested_time: Timestamp,
+    maximum_forward_decoding_distance: TimeSpan,
 ) -> bool {
     let Some(current_frame_start) = current_frame_start else {
         return requested_time > Timestamp::ZERO;
@@ -102,7 +110,7 @@ pub(crate) fn needs_jump_to_keyframe(
     let is_backwards = requested_time + FRAME_START_TOLERANCE < current_frame_start;
     let is_far_ahead = requested_time
         .span_since(current_frame_start)
-        .is_some_and(|distance| distance > MAXIMUM_FORWARD_DECODING_DISTANCE);
+        .is_some_and(|distance| distance > maximum_forward_decoding_distance);
     is_backwards || is_far_ahead
 }
 
@@ -207,24 +215,35 @@ mod tests {
     #[test]
     fn jumps_happen_backwards_or_far_ahead_only() {
         let current = Some(Timestamp::from_whole_seconds(5));
+        let needs_jump = |current, requested| {
+            needs_jump_to_keyframe(current, requested, MAXIMUM_FORWARD_DECODING_DISTANCE)
+        };
 
-        assert!(needs_jump_to_keyframe(
-            current,
-            Timestamp::from_whole_seconds(4)
-        ));
-        assert!(needs_jump_to_keyframe(
-            current,
-            Timestamp::from_whole_seconds(8)
-        ));
-        assert!(!needs_jump_to_keyframe(
-            current,
-            Timestamp::from_milliseconds(6_500)
-        ));
-        assert!(!needs_jump_to_keyframe(None, Timestamp::ZERO));
-        assert!(needs_jump_to_keyframe(
-            None,
-            Timestamp::from_whole_seconds(3)
-        ));
+        assert!(needs_jump(current, Timestamp::from_whole_seconds(4)));
+        assert!(needs_jump(current, Timestamp::from_whole_seconds(8)));
+        assert!(!needs_jump(current, Timestamp::from_milliseconds(6_500)));
+        assert!(!needs_jump(None, Timestamp::ZERO));
+        assert!(needs_jump(None, Timestamp::from_whole_seconds(3)));
+    }
+
+    #[test]
+    fn proxies_jump_unless_the_frame_is_one_of_the_next_few() {
+        let current = Some(Timestamp::from_whole_seconds(5));
+        let needs_jump = |requested| {
+            needs_jump_to_keyframe(
+                current,
+                requested,
+                MAXIMUM_FORWARD_DECODING_DISTANCE_IN_PROXIES,
+            )
+        };
+
+        // The next frames at 30 fps are decoded forward, as in playback.
+        assert!(!needs_jump(Timestamp::from_milliseconds(5_033)));
+        assert!(!needs_jump(Timestamp::from_milliseconds(5_100)));
+        // Anything further is a jump: it decodes one frame.
+        assert!(needs_jump(Timestamp::from_milliseconds(5_200)));
+        assert!(needs_jump(Timestamp::from_milliseconds(6_500)));
+        assert!(needs_jump(Timestamp::from_whole_seconds(4)));
     }
 
     #[test]

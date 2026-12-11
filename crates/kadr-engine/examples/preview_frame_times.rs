@@ -1,5 +1,8 @@
 //! Measures preview frame times on one video, without and then with its proxy
-//! (decision record 0055), and prints a Markdown table.
+//! (decision records 0055 and 0046), and prints a Markdown table. It uses the
+//! platform's media backend and proxy format: FFmpeg and the computer's proxies,
+//! or MediaCodec and the phone's on Android (`docs/android.md`, "Measuring the
+//! engine alone").
 //!
 //! ```powershell
 //! cargo run --release -p kadr-engine --example preview_frame_times -- video.mp4
@@ -32,13 +35,10 @@ use std::time::{Duration, Instant};
 use kadr_core::media_asset::PictureSize;
 use kadr_core::project::{Project, ProjectSettings};
 use kadr_core::time::{TimeSpan, Timestamp};
-use kadr_engine::RendererPreference;
 use kadr_engine::preview::PreviewRenderer;
-use kadr_engine::proxies::{
-    ProxyCache, ProxyMakingOutcome, ReadyProxies, proxy_need_of, proxy_picture_size_for,
-};
+use kadr_engine::proxies::{ProxyCache, ProxyFormat, ProxyMakingOutcome, ReadyProxies};
 use kadr_engine::quick_assembly::assemble_project_from_files;
-use kadr_media::{FfmpegBackend, MediaBackend};
+use kadr_engine::{MediaBackend, RendererPreference, create_platform_media_backend};
 
 /// Frames rendered in order, after a warm-up.
 const PLAYBACK_FRAME_COUNT: u64 = 90;
@@ -49,10 +49,12 @@ const WARM_UP_FRAME_COUNT: u64 = 5;
 
 fn main() -> Result<(), Box<dyn Error>> {
     let options = Options::from_arguments()?;
-    let backend = FfmpegBackend::new()?;
+    let backend = create_platform_media_backend()?;
+    let backend = backend.as_ref();
     if options.only_decoding {
-        return print_decoding_times(&backend, &options.video);
+        return print_decoding_times(backend, &options.video);
     }
+    let proxy_format = ProxyFormat::for_this_platform();
     let description = backend.probe(&options.video)?;
     let details = backend.describe_video_stream(&options.video)?;
     let (Some(picture_size), Some(duration)) = (description.picture_size, description.duration)
@@ -70,11 +72,11 @@ fn main() -> Result<(), Box<dyn Error>> {
         details.bit_rate_in_bits_per_second.unwrap_or(0) as f64 / 1e6,
         details.frame_rate.map(|rate| rate.as_frames_per_second()),
     );
-    println!("Proxy rule: {:?}", proxy_need_of(&details));
+    println!("Proxy rule: {:?}", proxy_format.need_of(&details));
 
     let canvas_size = options.canvas_size.unwrap_or(picture_size);
     let project = assemble_project_from_files(
-        &backend,
+        backend,
         std::slice::from_ref(&options.video),
         ProjectSettings {
             canvas_size,
@@ -85,13 +87,13 @@ fn main() -> Result<(), Box<dyn Error>> {
     let positions = Positions::for_project(&project, duration);
 
     let mut rows = vec![measure(
-        "Original", &backend, &project, &options, &positions, None,
+        "Original", backend, &project, &options, &positions, None,
     )?];
 
     let cache_folder = tempfile::tempdir()?;
-    let cache = ProxyCache::new(cache_folder.path().to_path_buf());
+    let cache = ProxyCache::with_format(cache_folder.path().to_path_buf(), proxy_format);
     let started = Instant::now();
-    let outcome = cache.make_proxy(&backend, &description, |_| ControlFlow::Continue(()))?;
+    let outcome = cache.make_proxy(backend, &description, |_| ControlFlow::Continue(()))?;
     let making_time = started.elapsed();
     let ProxyMakingOutcome::Ready(proxy) = outcome else {
         return Err("the proxy was cancelled".into());
@@ -108,14 +110,14 @@ fn main() -> Result<(), Box<dyn Error>> {
     );
     assert_eq!(
         proxy.picture_size,
-        proxy_picture_size_for(picture_size),
+        proxy_format.picture_size_for(picture_size),
         "the proxy has its planned size"
     );
     let ready_proxies = Arc::new(ReadyProxies::new());
     ready_proxies.add(proxy);
     rows.push(measure(
         "Proxy",
-        &backend,
+        backend,
         &project,
         &options,
         &positions,
@@ -243,7 +245,7 @@ struct Row {
 
 fn measure(
     label: &'static str,
-    backend: &FfmpegBackend,
+    backend: &dyn MediaBackend,
     project: &Project,
     options: &Options,
     positions: &Positions,
@@ -292,7 +294,7 @@ fn measure(
 
 /// Times `frame_at` alone on `file`: in order, then at random times.
 fn time_decoding(
-    backend: &FfmpegBackend,
+    backend: &dyn MediaBackend,
     file: &Path,
     opens_proxy: bool,
     positions: &Positions,
@@ -320,7 +322,7 @@ fn time_decoding(
 }
 
 /// `--decoding-only`: decoding times of `file`, opened both ways.
-fn print_decoding_times(backend: &FfmpegBackend, file: &Path) -> Result<(), Box<dyn Error>> {
+fn print_decoding_times(backend: &dyn MediaBackend, file: &Path) -> Result<(), Box<dyn Error>> {
     let description = backend.probe(file)?;
     let duration = description.duration.ok_or("the file has no length")?;
     let project = Project::new(ProjectSettings::landscape_1080p());

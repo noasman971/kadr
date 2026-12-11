@@ -3,7 +3,12 @@
 //! Same strategy as the FFmpeg backend: jump to the keyframe before the requested
 //! time only when going backwards or more than two seconds ahead, then decode
 //! forward, always keeping one decoded frame ahead to know when the current one
-//! stops being on screen.
+//! stops being on screen. A proxy, where every frame is a keyframe (decision
+//! record 0046), is opened with [`MediaCodecVideoFrameSource::open_proxy`]: it
+//! jumps unless the frame asked for is one of the next few.
+//!
+//! The proxy maker reads every frame in order, with its time, through
+//! [`MediaCodecVideoFrameSource::next_frame_in_order`].
 //!
 //! Decoded pictures sit in the decoder's own buffers, which must be handed back
 //! quickly. Each one is copied as raw bytes (a plain memory copy, reusing two
@@ -23,7 +28,7 @@ use std::sync::Arc;
 
 use kadr_core::media_asset::PictureSize;
 use kadr_core::picture_orientation::PictureOrientation;
-use kadr_core::time::Timestamp;
+use kadr_core::time::{TimeSpan, Timestamp};
 use ndk::media::media_codec::MediaCodec;
 use ndk::media::media_format::MediaFormat;
 
@@ -34,8 +39,9 @@ use super::codec_support::{
 };
 use super::extractor::MediaExtractor;
 use super::media_time::{
-    FRAME_START_TOLERANCE, frame_is_on_screen_at, microseconds_from_timestamp,
-    needs_jump_to_keyframe, timestamp_from_microseconds,
+    FRAME_START_TOLERANCE, MAXIMUM_FORWARD_DECODING_DISTANCE,
+    MAXIMUM_FORWARD_DECODING_DISTANCE_IN_PROXIES, frame_is_on_screen_at,
+    microseconds_from_timestamp, needs_jump_to_keyframe, timestamp_from_microseconds,
 };
 use super::picture_layout::{COLOR_FORMAT_YUV420_FLEXIBLE, CropRectangle, PictureBufferLayout};
 use super::probe::{TrackKind, find_track, picture_orientation_of, read_stored_picture_size};
@@ -56,9 +62,19 @@ struct DecodedPictureFormat {
 /// A decoded frame, copied out of the decoder's buffer.
 struct DecodedFrame {
     source_time: Timestamp,
+    /// The same time as the file stores it, from the first frame.
+    time_in_microseconds: i64,
     raw_bytes: Vec<u8>,
     format: DecodedPictureFormat,
     converted_picture: Option<Arc<VideoFrame>>,
+}
+
+/// A frame given by [`MediaCodecVideoFrameSource::next_frame_in_order`].
+pub(crate) struct FrameInOrder {
+    /// Its time from the first frame, in microseconds, as the file stores it.
+    pub(crate) time_in_microseconds: i64,
+    /// Its picture, upright.
+    pub(crate) picture: VideoFrame,
 }
 
 /// Reads the pictures of one file with `MediaCodec`.
@@ -79,6 +95,9 @@ pub(crate) struct MediaCodecVideoFrameSource {
     stream_start_in_microseconds: i64,
     /// How the decoded pictures are turned before they are given.
     orientation: PictureOrientation,
+    /// How far ahead a frame is reached by decoding forward rather than by a
+    /// jump to the keyframe before it.
+    maximum_forward_decoding_distance: TimeSpan,
     picture_format: Option<DecodedPictureFormat>,
     input_ended: bool,
     output_ended: bool,
@@ -95,6 +114,24 @@ impl MediaCodecVideoFrameSource {
     pub(crate) fn open(
         file_path: &Path,
         described_size: Option<PictureSize>,
+    ) -> Result<Self, MediaError> {
+        Self::open_with(file_path, described_size, MAXIMUM_FORWARD_DECODING_DISTANCE)
+    }
+
+    /// Opens a proxy made by `video_proxy`, every frame of which is a keyframe:
+    /// any frame but the next few is reached by a jump, which decodes it alone.
+    pub(crate) fn open_proxy(file_path: &Path) -> Result<Self, MediaError> {
+        Self::open_with(
+            file_path,
+            None,
+            MAXIMUM_FORWARD_DECODING_DISTANCE_IN_PROXIES,
+        )
+    }
+
+    fn open_with(
+        file_path: &Path,
+        described_size: Option<PictureSize>,
+        maximum_forward_decoding_distance: TimeSpan,
     ) -> Result<Self, MediaError> {
         let mut extractor = MediaExtractor::open(file_path)?;
         let (track_index, mut track_format) =
@@ -123,6 +160,7 @@ impl MediaCodecVideoFrameSource {
             has_been_fed: false,
             stream_start_in_microseconds,
             orientation,
+            maximum_forward_decoding_distance,
             picture_format: None,
             input_ended: false,
             output_ended: false,
@@ -271,10 +309,11 @@ impl MediaCodecVideoFrameSource {
                     .get(offset..offset + size)
                     .unwrap_or_default(),
             );
+            let time_in_microseconds =
+                information.presentation_time_us() - self.stream_start_in_microseconds;
             Some(DecodedFrame {
-                source_time: timestamp_from_microseconds(
-                    information.presentation_time_us() - self.stream_start_in_microseconds,
-                ),
+                source_time: timestamp_from_microseconds(time_in_microseconds),
+                time_in_microseconds,
                 raw_bytes,
                 format,
                 converted_picture: None,
@@ -321,28 +360,56 @@ impl MediaCodecVideoFrameSource {
         if let Some(converted_picture) = &current_frame.converted_picture {
             return Ok(Arc::clone(converted_picture));
         }
-        let DecodedPictureFormat {
-            layout,
-            crop,
-            color_space,
-        } = current_frame.format;
-        let picture = layout
-            .read_picture(&current_frame.raw_bytes, crop, color_space)
-            .map_err(|error| decoding_failure(&file_path, error.to_string()))?;
-        let converted_picture = Arc::new(turned_upright(
-            VideoFrame::Yuv420(picture),
-            self.orientation,
-        ));
+        let converted_picture = Arc::new(converted(current_frame, self.orientation, &file_path)?);
         current_frame.converted_picture = Some(Arc::clone(&converted_picture));
         Ok(converted_picture)
     }
+
+    /// The next frame in presentation order, converted and upright, with its
+    /// time; `None` after the last one. For reading a whole file once, in
+    /// order (making a proxy): a source read so is never asked for frames by
+    /// time.
+    pub(crate) fn next_frame_in_order(&mut self) -> Result<Option<FrameInOrder>, MediaError> {
+        let Some(frame) = self.decode_next_frame()? else {
+            return Ok(None);
+        };
+        let picture = converted(&frame, self.orientation, &self.file_path)?;
+        let time_in_microseconds = frame.time_in_microseconds;
+        self.spare_bytes = frame.raw_bytes;
+        Ok(Some(FrameInOrder {
+            time_in_microseconds,
+            picture,
+        }))
+    }
+}
+
+/// The picture of a decoded frame, read from the decoder's layout and turned
+/// upright.
+fn converted(
+    frame: &DecodedFrame,
+    orientation: PictureOrientation,
+    file_path: &Path,
+) -> Result<VideoFrame, MediaError> {
+    let DecodedPictureFormat {
+        layout,
+        crop,
+        color_space,
+    } = frame.format;
+    let picture = layout
+        .read_picture(&frame.raw_bytes, crop, color_space)
+        .map_err(|error| decoding_failure(file_path, error.to_string()))?;
+    Ok(turned_upright(VideoFrame::Yuv420(picture), orientation))
 }
 
 impl VideoFrameSource for MediaCodecVideoFrameSource {
     fn frame_at(&mut self, source_time: Timestamp) -> Result<Arc<VideoFrame>, MediaError> {
         if !self.current_frame_covers(source_time) {
             let current_start = self.current_frame.as_ref().map(|frame| frame.source_time);
-            if needs_jump_to_keyframe(current_start, source_time) {
+            if needs_jump_to_keyframe(
+                current_start,
+                source_time,
+                self.maximum_forward_decoding_distance,
+            ) {
                 self.jump_to_keyframe_before(source_time)?;
             }
             self.decode_forward_to(source_time)?;
