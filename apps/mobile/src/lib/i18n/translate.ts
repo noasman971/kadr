@@ -3,6 +3,7 @@
 // errors take the desktop's (`$desktop/i18n/messages.*.ts`), since both apps
 // share the back end that names them.
 
+import { isCommandError } from "$desktop/api/types";
 import type { MessageKey } from "$desktop/i18n/messages.en";
 import { englishMessages } from "$desktop/i18n/messages.en";
 import { frenchMessages } from "$desktop/i18n/messages.fr";
@@ -34,6 +35,23 @@ export function translateUndoLabel(label: string): string {
 /** A failure's sentence for an error code (`exportFailed`), `null` when unknown. */
 export function translateErrorCode(code: string): string | null {
   return desktopText(`error.${code}`);
+}
+
+/**
+ * A sentence for any failure: the desktop's sentence for a back-end error's
+ * code, with the file's name; the engine's own words when there is none.
+ */
+export function describeEditorFailure(error: unknown): string {
+  if (isCommandError(error)) {
+    const sentence = translateErrorCode(error.code);
+    if (sentence === null) {
+      return error.details;
+    }
+    return fill(sentence, { name: error.fileName ? `“${error.fileName}”` : "" })
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+  return error instanceof Error ? error.message : String(error);
 }
 
 function desktopText(key: string): string | null {

@@ -14,7 +14,7 @@ import { frameIndexAt, snapToFrame, ticksOfFrame } from "$desktop/time/ticks";
 
 import * as backend from "../api/editorBackend";
 import type { AppFacts, MediaVideo, ProjectSummary } from "../api/editorBackend";
-import { describeFailure, fetchTimedPreviewFrame } from "../api/mobileBackend";
+import { fetchTimedPreviewFrame } from "../api/mobileBackend";
 import { decodeTimedPreviewFrame } from "../api/timedPreviewFrame";
 import {
   clipOf,
@@ -27,7 +27,7 @@ import {
 } from "../editing/mainTrack";
 import { DEFAULT_FRAMES_AHEAD, measuredSizes, type PreviewArea } from "../measurement/measurementRun";
 import { playFrames, type PlayerDependencies } from "../playback/framePlayer";
-import { translateUndoLabel, translate } from "../i18n/translate";
+import { describeEditorFailure, translate, translateUndoLabel } from "../i18n/translate";
 
 /** Where the export stands. */
 export type ExportState =
@@ -91,7 +91,7 @@ export class EditorSession {
       this.projects = projects;
       this.mediaVideos = mediaVideos;
     } catch (error) {
-      this.failure = describeFailure(error);
+      this.failure = describeEditorFailure(error);
     }
   }
 
@@ -249,7 +249,7 @@ export class EditorSession {
         this.acceptView(response.view);
         return response.outcome.createdClipIds;
       } catch (error) {
-        this.failure = describeFailure(error);
+        this.failure = describeEditorFailure(error);
         return [];
       }
     });
@@ -275,7 +275,7 @@ export class EditorSession {
         const started = await backend.startExport(openingIdentity, (event) => this.followExport(event));
         this.exportState = { phase: "running", fraction: 0, filePath: started.filePath };
       } catch (error) {
-        this.exportState = { phase: "failed", details: describeFailure(error) };
+        this.exportState = { phase: "failed", details: describeEditorFailure(error) };
       }
     });
   }
@@ -284,7 +284,7 @@ export class EditorSession {
     try {
       await backend.cancelExport();
     } catch (error) {
-      this.failure = describeFailure(error);
+      this.failure = describeEditorFailure(error);
     }
   }
 
@@ -339,7 +339,7 @@ export class EditorSession {
         this.acceptView(await step(openingIdentity));
         this.notice = translate(done === "undone" ? "editor.undone" : "editor.redone", { step: translateUndoLabel(label) });
       } catch (error) {
-        this.failure = describeFailure(error);
+        this.failure = describeEditorFailure(error);
       }
     });
   }
@@ -393,7 +393,7 @@ export class EditorSession {
     try {
       return await work();
     } catch (error) {
-      this.failure = describeFailure(error);
+      this.failure = describeEditorFailure(error);
       return false;
     } finally {
       this.isBusy = false;
@@ -450,7 +450,7 @@ export class EditorSession {
           this.renderer?.draw(decodeTimedPreviewFrame(buffer).frame);
           this.hasFrame = true;
         } catch (error) {
-          this.failure = describeFailure(error);
+          this.failure = describeEditorFailure(error);
         }
       }
     } finally {
