@@ -34,7 +34,9 @@ It is the source of truth for scope, phases and rules.
   Tauri Android trial, `apps/mobile`, #39) and 9d (the engine's tests on the
   emulator, decision 0045, #42). After the trial on the owner's phone, the owner
   accepted decision 0044 on 2026-12-11: the mobile interface stays in Tauri, and
-  Android needs faster jumps before scrubbing is smooth. Phase 10 (iOS) needs a Mac.
+  Android needs faster jumps before scrubbing is smooth. 9e (proxies made with
+  MediaCodec, decision 0046) does that on the emulator; the owner's phone is next.
+  Phase 10 (iOS) needs a Mac.
 - **[docs/status.md](docs/status.md) says where each phase stands, how to resume on
   another computer, and the prompt to start each session with: read it first.**
   Versions are tagged in phase order (`v0.8.0` = phase 7, `v0.9.0` = phase 8, …),
