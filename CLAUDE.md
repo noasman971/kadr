@@ -897,6 +897,17 @@ Details: [docs/architecture.md](docs/architecture.md).
   motion. Start it with sound to check playback, and turn its media volume
   down with `KEYCODE_VOLUME_DOWN` key events (`cmd media_session volume --set 0`
   did not stick).
+- **Mobile exports go to the gallery** (decision 0049): from Android 10 on,
+  `GalleryPlugin.kt` moves a finished export into `MediaStore`
+  (`Movies/Kadr`) and deletes the app's copy, so the `Exports` folder is
+  empty after an export. Look for it with `adb shell content query --uri
+  content://media/external/video/media --projection _display_name:relative_path`
+  or in `/sdcard/Movies/Kadr`. `share_export` shares only `content://media/`
+  addresses and plain names of the `Exports` folder, never a path the page
+  sends.
+- Svelte 5's `$state` wraps plain objects in proxies: after `this.state = {
+  video }`, `this.state.video === video` is false. Compare an id or a path
+  (the mobile export's move into the gallery compares its file path).
 - Comparing an export with its source with FFmpeg's `psnr`: FFmpeg 7.1 and later
   convert between the inputs' colour spaces first, and an untagged HD source is
   read as BT.601 there but as BT.709 by Kadr (`YuvMatrix::assumed_for_height`).

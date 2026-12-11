@@ -306,9 +306,20 @@ sound effects), and the front end plays it with Web Audio two seconds ahead
 (`soundPlayer.ts`). The sound is the clock, as on the computer (decision 0022): the
 frame player shows each frame in the slot in which its sound is heard
 (`AudioContext.getOutputTimestamp`, which counts the output's latency, about 0.3 s
-on the emulator), and skips the frames whose moment has passed. A web view whose
-sound does not start within 1.5 s plays on the screen's clock, silent. Leaving the
-app (the screen turned off, another app) pauses.
+on the emulator), and skips the frames whose answer is expected after their slot
+has begun, so a slow device shows fewer frames rather than each one late. A web
+view whose sound does not start within 1.5 s plays on the screen's clock, silent.
+Leaving the app (the screen turned off, another app) pauses.
+
+**Exports go to the gallery** (decision 0049): once written, the export is moved
+into the phone's gallery, in `Movies/Kadr` (`GalleryPlugin.kt`: a pending
+`MediaStore` entry, filled, published, then the app's copy deleted; Android 10 and
+later need no permission for the app's own videos), and the sheet says where it
+went (`Movies/Kadr/<name>.mp4`; the gallery adds a number when the name is
+taken). *Share* opens the system's share sheet on it. On Android 9, writing there
+needs a storage permission the app does not ask for: the export stays in the
+app's `Exports` folder and *Share* sends it through the app's `FileProvider`. On
+the computer, nothing moves and nothing is shared.
 
 The playhead always stands on a frame's start, and at most on the last frame's
 (`lastFrameStartOf`): one tick before the end, the preview asked the file for a
@@ -329,7 +340,7 @@ the app's local data folder on a computer (or `KADR_MOBILE_APP_FOLDER`):
 |---|---|
 | `Projects/<name>.kadr` | The projects |
 | `Media/` | The videos they show: copies of the videos picked on the phone, or videos put there by hand (`adb push`) |
-| `Exports/<name>.mp4` | The exports (`<name> (2).mp4` when the name is taken) |
+| `Exports/<name>.mp4` | The exports (`<name> (2).mp4` when the name is taken), until they are moved into the gallery (Android 10 and later) |
 | `Proxies/` | The videos' proxies (decision 0046), at most 2 GB |
 | `Movies/` | The trial's videos, measurement requests and reports ("Tauri app (trial)" below) |
 
@@ -357,8 +368,8 @@ as for the trial ("Measuring"), `window.kadrEditor` is the editor's state:
 `createProject(<file name in Media>)`, `openProject(<file name in Projects>)`,
 `seek(<ticks>)`, `splitAtPlayhead()`, `select(<clip id>)`, `deleteSelected()`,
 `trimSelected("start" | "end", <new duration in ticks>)`, `undo()`, `redo()`,
-`togglePlayback()`, `startExport()` and `exportState` (705,600,000 ticks per
-second); DevTools' `Input.dispatchTouchEvent` drives the timeline's gestures with
+`togglePlayback()`, `startExport()`, `exportState` and `shareExport()`
+(705,600,000 ticks per second); DevTools' `Input.dispatchTouchEvent` drives the timeline's gestures with
 real touch events.
 
 ### The editor on the emulator
@@ -389,6 +400,17 @@ cut is frame-exact. Its sound is the source's 660 Hz tone, at the same level
 (-21.1 dB), with no phase jump in 13 s and a constant phase difference with the
 source (a pure tone cannot show the offset beyond its 1.5 ms period; the engine's
 device tests check sound sync with beeps).
+
+**Into the gallery** (decision 0049, the same emulator, a 12 s project): the export
+(13.8 to 17.7 s, 0.6 MB) is in `MediaStore` 2.8 s later, published
+(`is_pending=0`), owned by `org.kadr.mobile`, in `Movies/Kadr/`, and the app's
+`Exports` folder no longer holds it. The gallery's copy reads back whole (360
+frames, 12.000 s). A second export of the same project is renamed by the gallery,
+`VID_sync_flash_beep (1).mp4`, and the sheet says so. *Share* opens the system's
+share sheet ("Sharing 1 file", the video's name, Quick Share, Drive, Messages,
+Photos). Android 14 and later's sheet does not show the chooser's title. Android
+9's path (the app's `FileProvider`) is not tested: there is no API 28 image on the
+computer.
 
 The trial's measurements still run, now on the *Measure* screen: one run of
 `run-android-trial.ps1 -SkipBuild -SkipInstall -Proxies Use -Runs 1` on the
@@ -1090,10 +1112,11 @@ and the measurements to make on a phone (model size, threads, memory).
   slice (`apps/mobile`, "Mobile editor" above: projects, the photo picker, the
   touch timeline, split, trim, delete, undo, an MP4 export) works on the
   emulator, and its second slice (decision 0049) gives playback its sound, in
-  sync on the emulator. Next: the editor on the owner's phone (scrubbing with
-  proxies, playback with its sound, an export with the hardware encoder), the
-  export moved into the gallery (MediaStore) and shared, thumbnails on the
-  timeline, more tracks (music, text), a release key.
+  sync on the emulator, and moves exports into the gallery, with a *Share*
+  button. Next: the editor on the owner's phone (scrubbing with proxies,
+  playback with its sound, an export with the hardware encoder, found in the
+  gallery and shared), thumbnails on the timeline, more tracks (music, text),
+  Android 9's gallery (a storage permission), a release key.
   A mid-range phone should be measured too before it ships.
 - **Claude on the phone**: a local MCP server cannot be reached from the phone's
   Claude app. The options will be studied and presented to the owner later.

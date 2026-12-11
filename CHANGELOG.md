@@ -1265,6 +1265,13 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   frames drawn on time within -15 to +27 ms of their sound.
 - `binary_messages` (the frames, waveforms and sound sent to the front ends) moved
   from `kadr-desktop` into `kadr-app-backend`; the desktop re-exports it.
+- A finished mobile export is moved into the phone's gallery, in `Movies/Kadr`
+  (the app's Kotlin plugin `GalleryPlugin.kt`, through `MediaStore`, with no
+  permission from Android 10 on), and the export sheet offers *Share*, which opens
+  the system's share sheet on it. On Android 9 the export stays in the app's
+  folder and is shared from there; on the computer it stays in the app's folder.
+  New commands `publish_export` and `share_export`, which only name exports of the
+  app's `Exports` folder and the gallery's own videos.
 
 ## [0.7.0] — Phase 6: desktop app
 

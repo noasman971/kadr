@@ -25,7 +25,7 @@ at once (memory), each ending in its own pull request into `main`:
 | 8q, time | Merged (#51) |
 | 9e, quick jumps on Android (proxies made with MediaCodec) | Merged (#53); then the owner's phone run (see "Phase 9") |
 | 9f, the mobile editor's first slice | Merged (#54, #55); then the owner's phone (see "Phase 9") |
-| 9g, the mobile editor's second slice | Sound while playing in its pull request (branch `feature/phase-9g-playback-sound`) with auto-merge; then the export into the gallery and thumbnails, one pull request each (see "Phase 9") |
+| 9g, the mobile editor's second slice | Sound while playing (#56) and the export into the gallery (branch `feature/phase-9g-gallery-share`), each with auto-merge; then thumbnails (see "Phase 9") |
 
 **Waiting for the owner:** the end test of phase 7 (then `v0.8.0`), the checks of
 8h and 8i before phase 8 is validated (then `v0.9.0`). The phone run of the Tauri
@@ -679,7 +679,7 @@ Rules for these sessions:
   next slice (docs/android.md, "What is left": the export into the gallery,
   sound while playing, thumbnails, more tracks).
 - 9g, the mobile editor's second slice (decision 0049), in three pull requests.
-  The first (branch `feature/phase-9g-playback-sound`, auto-merge on) gives
+  The first (#56, auto-merge on) gives
   playback its sound: the back end mixes it a second at a time with the
   desktop's `TimelineSoundMixer` (moved into `kadr-app-backend` as
   `playback_sound`, with `binary_messages`), Web Audio plays it two seconds
@@ -687,10 +687,13 @@ Rules for these sessions:
   output's latency counted, skipping frames expected after their slot. On the
   API 36 emulator (docs/android.md, "Sound in sync on the emulator"), every beep
   lands on its second and frames drawn on time are within -15 to +27 ms of
-  their sound. Next: the export moved into the gallery
-  (`MediaStore`, `Movies/Kadr`) and offered to the share sheet, then thumbnails
-  on the touch timeline. **Left:** the owner's phone (sound sync heard, not only
-  measured), music and titles in the next slice.
+  their sound. The second (branch `feature/phase-9g-gallery-share`, auto-merge
+  on) moves a finished export into the gallery (`MediaStore`, `Movies/Kadr`,
+  `GalleryPlugin.kt`) and offers it to the share sheet; on Android 9 it stays
+  in the app's folder and is shared from there. Next: thumbnails on the touch
+  timeline. **Left:** the owner's phone (sound sync heard, not only measured;
+  the export found in Photos and shared), Android 9's gallery, music and titles
+  in the next slice.
 - The computer needs the Android SDK, an NDK (r30 on the laptop, 27.1 from Android
   Studio on the desktop PC), `cargo-ndk` and the `aarch64-linux-android` target,
   plus an emulator image for the device tests. docs/android.md, "Setting up the
