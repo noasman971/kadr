@@ -36,6 +36,9 @@ It is the source of truth for scope, phases and rules.
   accepted decision 0044 on 2026-12-11: the mobile interface stays in Tauri, and
   Android needs faster jumps before scrubbing is smooth. 9e (proxies made with
   MediaCodec, decision 0046) does that on the emulator; the owner's phone is next.
+  9f (decision 0047) turns the trial into the mobile editor: the shared editing
+  layer (#54), then the editor's first slice (open a phone video, cut it by
+  touch, export it), checked on the emulator.
   Phase 10 (iOS) needs a Mac.
 - **[docs/status.md](docs/status.md) says where each phase stands, how to resume on
   another computer, and the prompt to start each session with: read it first.**
@@ -126,9 +129,11 @@ Its editing layer (the open project and its history, `EditRequest`, the project
 view, export jobs) is the crate `kadr-app-backend`, shared with the mobile app
 (decision 0047); Claude's side of it and the transcribed subtitles are its
 `claude` and `speech` features, which only the desktop turns on.
-The Android app `apps/mobile` (Tauri 2, crate `kadr-mobile`, today the phase 9
-trial) shows the engine's preview frames with MediaCodec (docs/android.md, "Tauri
-app (trial)"); its front end imports the desktop's code as `$desktop/...`.
+The Android app `apps/mobile` (Tauri 2, crate `kadr-mobile`) is the mobile
+editor's first slice (decision 0047: projects, the photo picker, a touch timeline,
+split, trim, delete, export) on `kadr-app-backend`, with the phase 9 trial as its
+*Measure* screen (docs/android.md, "Mobile editor"); its front end imports the
+desktop's code as `$desktop/...`.
 Details: [docs/architecture.md](docs/architecture.md).
 
 ## Conventions (short version — full version in docs/contributing.md)
@@ -863,6 +868,27 @@ Details: [docs/architecture.md](docs/architecture.md).
   closes: `ClipMenu` and `ReplaceMediaDialog` keep the clip they opened on
   (`untrack(() => clip)`), and run the action before calling `onClose`. The bug
   showed only in the running app ("Cannot read properties of null").
+- **Mobile editor** (`apps/mobile`, decision 0047): code under
+  `#[cfg(target_os = "android")]` (the photo picker's plugin) is compiled by
+  neither the computer's build nor its clippy, and a missing `use` failed the APK
+  build ten minutes in. Lint it first with `cargo ndk --target x86_64 --platform
+  28 clippy -p kadr-app-backend -p kadr-mobile --no-default-features --features
+  kadr-engine/mediacodec --lib -- -D warnings` (CI's Android job does too).
+- The frame protocol (`kadr-frame`) answers with `Cache-Control: no-store` and the
+  front end fetches with `cache: "no-store"`: after an edit, the same address
+  shows another picture, and the web view kept the old one.
+- The mobile playhead stands on frame starts (`lastFrameStartOf`): one tick
+  before the end, MediaCodec's microsecond rounding showed the frame after the
+  cut.
+- Android's photo picker hides the chosen file's name (`OpenableColumns` gives
+  its gallery number, `34.mp4`): `MediaPickerPlugin.kt` names such a copy like
+  a camera video. Its Kotlin is compiled only by Gradle (the APK build).
+- Comparing an export with its source with FFmpeg's `psnr`: FFmpeg 7.1 and later
+  convert between the inputs' colour spaces first, and an untagged HD source is
+  read as BT.601 there but as BT.709 by Kadr (`YuvMatrix::assumed_for_height`).
+  The cut looked off by 18 dB (22 instead of 41) until the source was tagged
+  like Kadr reads it: `[1:v]setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv,...`.
+  Compare YUV values, not PNGs, for the same reason.
 - Emulators can vanish mid-session (both did on 2026-12-04, with nothing in
   Windows' logs): when adb says the device is not found, look for `qemu`
   processes, and restart only your own emulator on its own port.

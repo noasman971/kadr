@@ -100,7 +100,10 @@ const FRAME_PROTOCOL_SCHEME = "kadr-frame";
 /** The same frame as {@link renderTimedPreviewFrame}, fetched from the frame protocol. */
 export async function fetchTimedPreviewFrame(timeTicks: number, maxWidth: number, maxHeight: number): Promise<ArrayBuffer> {
   const query = new URLSearchParams({ time: String(timeTicks), width: String(maxWidth), height: String(maxHeight) });
-  const response = await fetch(`${convertFileSrc("frame", FRAME_PROTOCOL_SCHEME)}?${query.toString()}`);
+  // Never from a cache: after an edit, the same time shows another picture.
+  const response = await fetch(`${convertFileSrc("frame", FRAME_PROTOCOL_SCHEME)}?${query.toString()}`, {
+    cache: "no-store",
+  });
   if (!response.ok) {
     const failure: CommandError = { code: "previewFailed", details: await response.text() };
     throw failure;

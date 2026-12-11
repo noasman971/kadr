@@ -1,31 +1,42 @@
 <!--
   The preview: frames drawn with WebGL from their YUV planes by the desktop's
   renderer, fitted inside the area. Reports the area's size, which frames are
-  asked at (in device pixels).
+  asked at (in device pixels), to its target: the editor or the measurement
+  session.
 -->
 <script lang="ts">
-  import { onDestroy, onMount } from "svelte";
+  import { onDestroy, onMount, untrack } from "svelte";
 
   import { createFrameRenderer } from "$desktop/preview/yuvFrameRenderer";
 
-  import { session } from "../state/trialSession.svelte";
+  import type { PreviewTarget } from "../preview/previewTarget";
+
+  interface Props {
+    target: PreviewTarget;
+    /** What the canvas shows, for screen readers. */
+    label: string;
+    /** Shown while there is no frame. */
+    placeholder: string;
+  }
+
+  let { target, label, placeholder }: Props = $props();
 
   let area: HTMLElement | undefined = $state();
   let canvas: HTMLCanvasElement | undefined = $state();
   let resizeObserver: ResizeObserver | null = null;
-
-  const video = $derived(session.video);
+  // The target the preview was made for: it does not change while it shows.
+  const shownTarget = untrack(() => target);
 
   onMount(() => {
     if (canvas) {
       const renderer = createFrameRenderer(canvas);
       // The renderer's own context (a canvas has one): null if it fell back
       // to drawing with JavaScript.
-      session.attachRenderer(renderer, canvas.getContext("webgl2"));
+      shownTarget.attachRenderer(renderer, canvas.getContext("webgl2"));
     }
     if (area) {
       const measure = (width: number, height: number) => {
-        session.previewArea = { cssWidth: width, cssHeight: height, devicePixelRatio: window.devicePixelRatio };
+        shownTarget.previewArea = { cssWidth: width, cssHeight: height, devicePixelRatio: window.devicePixelRatio };
       };
       const bounds = area.getBoundingClientRect();
       measure(bounds.width, bounds.height);
@@ -40,26 +51,14 @@
 
   onDestroy(() => {
     resizeObserver?.disconnect();
-    session.attachRenderer(null);
+    shownTarget.attachRenderer(null);
   });
 </script>
 
-<section class="preview" bind:this={area} aria-label="Preview">
-  <canvas
-    bind:this={canvas}
-    class:hidden={!session.hasFrame}
-    aria-label={video ? `Frame of ${video.name}` : "No video"}
-  ></canvas>
-  {#if !session.hasFrame}
-    <p class="placeholder">
-      {#if session.isOpening}
-        Opening the video…
-      {:else if !video}
-        No video open
-      {:else}
-        Loading the frame…
-      {/if}
-    </p>
+<section class="preview" bind:this={area} aria-label={label}>
+  <canvas bind:this={canvas} class:hidden={!target.hasFrame} aria-label={label}></canvas>
+  {#if !target.hasFrame}
+    <p class="placeholder">{placeholder}</p>
   {/if}
 </section>
 

@@ -1,0 +1,83 @@
+// The editor's commands (`src-tauri/src/editor_commands.rs`), typed. The
+// project view, edit requests and export events are the desktop's
+// (`$desktop/api/types`): both apps share the back end's editing layer
+// (decision record 0047).
+
+import { Channel, invoke } from "@tauri-apps/api/core";
+
+import type { EditRequest, EditResponse, ExportEvent, ExportStarted, ProjectView } from "$desktop/api/types";
+
+/** What the app is and where its folder is. */
+export interface AppFacts {
+  /** Whether the system's photo picker can be opened (Android only). */
+  canPickVideos: boolean;
+  /** Where the videos projects start from are: a video put there can start one. */
+  mediaFolder: string;
+}
+
+/** A saved project, as the home screen lists it. */
+export interface ProjectSummary {
+  fileName: string;
+  name: string;
+  /** When it was last saved, in milliseconds since 1970 (0 when unknown). */
+  savedAtMilliseconds: number;
+}
+
+/** A video of the app's media folder. */
+export interface MediaVideo {
+  fileName: string;
+  sizeInBytes: number;
+}
+
+export function appFacts(): Promise<AppFacts> {
+  return invoke("app_facts");
+}
+
+export function listProjects(): Promise<ProjectSummary[]> {
+  return invoke("list_projects");
+}
+
+export function listMediaVideos(): Promise<MediaVideo[]> {
+  return invoke("list_media_videos");
+}
+
+/** Opens the photo picker; answers the file name of the copy, `null` when cancelled. */
+export function pickVideo(): Promise<string | null> {
+  return invoke("pick_video");
+}
+
+/** Starts a project from the media folder's video and opens it. */
+export function createProject(mediaFileName: string): Promise<ProjectView> {
+  return invoke("create_project", { mediaFileName });
+}
+
+export function openProject(fileName: string): Promise<ProjectView> {
+  return invoke("open_project", { fileName });
+}
+
+export function closeProject(): Promise<void> {
+  return invoke("close_project");
+}
+
+export function applyEdit(request: EditRequest, openingIdentity: number | null): Promise<EditResponse> {
+  return invoke("apply_edit", { request, openingIdentity });
+}
+
+export function undo(openingIdentity: number | null): Promise<ProjectView> {
+  return invoke("undo", { openingIdentity });
+}
+
+export function redo(openingIdentity: number | null): Promise<ProjectView> {
+  return invoke("redo", { openingIdentity });
+}
+
+/** Exports the open project to an MP4 in the exports' folder; `onEvent` hears its progress and end. */
+export function startExport(openingIdentity: number | null, onEvent: (event: ExportEvent) => void): Promise<ExportStarted> {
+  const channel = new Channel<ExportEvent>();
+  channel.onmessage = onEvent;
+  return invoke("start_export", { openingIdentity, onEvent: channel });
+}
+
+export function cancelExport(): Promise<void> {
+  return invoke("cancel_export");
+}

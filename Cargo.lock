@@ -2810,6 +2810,7 @@ dependencies = [
 name = "kadr-mobile"
 version = "0.1.0"
 dependencies = [
+ "kadr-app-backend",
  "kadr-core",
  "kadr-engine",
  "kadr-media",

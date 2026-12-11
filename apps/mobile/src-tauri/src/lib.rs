@@ -1,13 +1,21 @@
 //! # kadr-mobile — the Kadr mobile app
 //!
 //! A Tauri 2 application for Android (iOS later): this crate is its Rust back
-//! end, the Svelte front end lives in `apps/mobile/src/`. Today it is the
-//! **phase 9 trial** (`docs/android.md`, "Tauri app (trial)"): it opens a video
-//! as a one-clip project and sends the engine's preview frames to a touch
-//! interface, with the timings needed to tell whether Tauri's web view is
-//! smooth enough for Kadr on a phone.
+//! end, the Svelte front end lives in `apps/mobile/src/`. It is the **mobile
+//! editor's first slice** (decision record 0047, `docs/android.md`, "Mobile
+//! editor"): a project started from a phone video, cut on a touch timeline,
+//! saved after every change and exported to an MP4, with the desktop's editing
+//! layer (`kadr_app_backend`). The **phase 9 trial** stays as its measurement
+//! screen (`docs/android.md`, "Tauri app (trial)"): it opens a video as a
+//! one-clip project and measures how the engine's preview frames reach the
+//! web view.
 //!
-//! - [`trial_folder`]: the videos the app can open, the measurement a script
+//! - [`app_folders`]: the projects, their videos and the exports;
+//! - [`editor`] and [`editor_commands`]: the project being edited, through the
+//!   shared editing layer, and the editor's Tauri commands;
+//! - [`media_picker`]: videos from the phone's photo picker (decision 0048);
+//! - [`app_state`]: what the commands share;
+//! - [`trial_folder`]: the videos the trial can open, the measurement a script
 //!   asks for, the reports;
 //! - [`preview_engine`]: the thread owning the media backend and the preview
 //!   renderer;
@@ -17,14 +25,19 @@
 //! - [`frame_protocol`]: the same frames from a URI scheme of the app's own,
 //!   how the front end gets them by default (`invoke` stays measurable);
 //! - [`report_log`]: measurement summaries in the system log;
-//! - [`commands`]: the Tauri commands.
+//! - [`commands`]: the trial's Tauri commands.
 //!
 //! The same app runs on the computer (FFmpeg instead of MediaCodec), to
 //! compare and to work on the front end.
 
+pub mod app_folders;
+pub mod app_state;
 pub mod command_error;
 pub mod commands;
+pub mod editor;
+pub mod editor_commands;
 pub mod frame_protocol;
+pub mod media_picker;
 pub mod preview_engine;
 pub mod proxy_maker;
 pub mod report_log;
@@ -32,14 +45,20 @@ pub mod timed_frame;
 pub mod trial_folder;
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
+use kadr_engine::create_platform_media_backend;
 use tauri::{App, Manager};
 
-use crate::commands::TrialState;
+use crate::app_folders::AppFolders;
+use crate::app_state::MobileState;
+use crate::editor::Editor;
 use crate::preview_engine::PreviewEngine;
 use crate::proxy_maker::ProxyMaker;
 use crate::trial_folder::TrialFolder;
 
+/// Names another app folder on the computer (not used on Android).
+pub const APP_FOLDER_VARIABLE: &str = "KADR_MOBILE_APP_FOLDER";
 /// Names another trial folder on the computer (not used on Android).
 pub const TRIAL_FOLDER_VARIABLE: &str = "KADR_MOBILE_TRIAL_FOLDER";
 /// The trial folder's name in the app's local data folder on the computer.
@@ -56,13 +75,19 @@ pub fn run() {
 
 fn start() -> Result<(), tauri::Error> {
     tauri::Builder::default()
+        .plugin(media_picker::plugin())
         .setup(|app| {
-            let folder = TrialFolder::create(trial_folder_root(app)?)?;
-            let proxies = ProxyMaker::start(folder.proxies_folder())?;
-            app.manage(TrialState {
+            let folders = AppFolders::create(app_folder_root(app)?)?;
+            let trial = TrialFolder::create(trial_folder_root(app)?)?;
+            let proxies = ProxyMaker::start(folders.proxies_folder())?;
+            let backend = create_platform_media_backend()?;
+            app.manage(MobileState {
                 engine: PreviewEngine::start(proxies.ready_proxies())?,
-                folder,
+                folders,
+                trial,
                 proxies,
+                backend: Arc::from(backend),
+                editor: Arc::new(Editor::default()),
             });
             Ok(())
         })
@@ -71,6 +96,18 @@ fn start() -> Result<(), tauri::Error> {
             frame_protocol::answer_frame_request,
         )
         .invoke_handler(tauri::generate_handler![
+            editor_commands::app_facts,
+            editor_commands::list_projects,
+            editor_commands::list_media_videos,
+            editor_commands::pick_video,
+            editor_commands::create_project,
+            editor_commands::open_project,
+            editor_commands::close_project,
+            editor_commands::apply_edit,
+            editor_commands::undo,
+            editor_commands::redo,
+            editor_commands::start_export,
+            editor_commands::cancel_export,
             commands::list_trial_videos,
             commands::open_trial_video,
             commands::render_timed_preview_frame,
@@ -81,6 +118,20 @@ fn start() -> Result<(), tauri::Error> {
             commands::save_measurement_failure,
         ])
         .run(tauri::generate_context!())
+}
+
+/// Where the app's folder is (see [`app_folders`]): the app's own folder on
+/// the shared storage on Android (the trial folder's parent), its local data
+/// folder on the computer.
+fn app_folder_root(app: &App) -> Result<PathBuf, tauri::Error> {
+    if cfg!(target_os = "android") {
+        let videos = app.path().video_dir()?;
+        return Ok(videos.parent().map_or(videos.clone(), PathBuf::from));
+    }
+    match std::env::var_os(APP_FOLDER_VARIABLE) {
+        Some(folder) if !folder.is_empty() => Ok(PathBuf::from(folder)),
+        _ => app.path().app_local_data_dir(),
+    }
 }
 
 /// Where the trial folder is (see [`trial_folder`]).

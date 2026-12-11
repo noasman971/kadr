@@ -1223,6 +1223,29 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   edge of a clip to a new duration, its start staying in place, and moves the
   later clips of its track and the subtitle cues by the difference, in one undo
   step. At the start, the clip begins later or earlier in its file.
+- The mobile app (`apps/mobile`) is the editor's first slice (decision 0047): the
+  projects, the last saved first; a new project from a video chosen in the
+  system's photo picker (decision 0048: the app's own Kotlin plugin copies it into
+  the app's `Media` folder, with no storage permission) or already in that folder,
+  the project taking the video's size and frame rate; the editor with the preview,
+  play and pause, the touch timeline (the playhead fixed in the middle, one finger
+  slides the timeline, two zoom, a tap selects a clip, its handles trim it with the
+  rest of the track following), split at the playhead, delete with the gap closed,
+  undo and redo, the project saved after every change; and an MP4 export with the
+  phone's encoder, with progress and cancel. Errors use the desktop's sentences, in
+  French or English like the phone. The back end (`kadr-mobile`) uses the shared
+  editing layer; the scripts' hook is `window.kadrEditor`.
+- The trial's screen is the editor's *Measure* screen, opened from the projects or
+  by a measurement request when the app starts; its proxies moved to the app's
+  `Proxies` folder. The frame protocol's answers are never cached
+  (`Cache-Control: no-store`): after an edit, the same time shows another picture.
+- The mobile editor's playhead stands on frame starts and stops on the last
+  frame's: at the end, the preview showed the frame after the cut. A video picked
+  in Android's photo picker, which hides the file's name and gives its gallery
+  number (`34.mp4`), is named like a camera video (`VID_20261211_162503.mp4`).
+- Checked on the emulator (docs/android.md, "The editor on the emulator"): a phone
+  video opened, cut (split, delete, both trims, undo, redo) and exported; the
+  export is frame-exact against its source (PSNR 41 dB, 26 dB one frame off).
 
 ## [0.7.0] — Phase 6: desktop app
 

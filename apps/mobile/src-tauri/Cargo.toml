@@ -35,6 +35,9 @@ web-inspector = ["tauri/devtools"]
 tauri-build.workspace = true
 
 [dependencies]
+# The desktop's editing layer (decision 0047), without Claude or speech
+# recognition, which the phone does not have.
+kadr-app-backend.workspace = true
 kadr-core.workspace = true
 kadr-media.workspace = true
 serde.workspace = true

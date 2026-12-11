@@ -2,7 +2,7 @@
   "name": "kadr-mobile",
   "private": true,
   "version": "0.1.0",
-  "description": "Kadr mobile app front end (Svelte 5, TypeScript, Vite, Tauri 2): the phase 9 trial.",
+  "description": "Kadr mobile app front end (Svelte 5, TypeScript, Vite, Tauri 2): the mobile editor.",
   "license": "GPL-3.0-or-later",
   "type": "module",
   "engines": {

@@ -1,0 +1,120 @@
+//! The project being edited on the phone (decision record 0047).
+//!
+//! It is the desktop's editing layer (`kadr_app_backend`): the same edit
+//! requests, history and project view, the project saved after every change.
+//! A project starts from one video, which sets its format; the main track is
+//! magnetic, so the front end splits with `splitClips`, deletes with
+//! `removeClips` and `closeGaps`, and trims with `rippleTrimClip`.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
+
+use kadr_app_backend::command_error::{CommandError, CommandResult, ErrorCode};
+use kadr_app_backend::editing::{EditRequest, apply_edit_request, import_media_files};
+use kadr_app_backend::export_job::{
+    ExportFileFormat, ExportJobs, ExportQuality, ExportSettings, ExportSize, ExportVideoCodec,
+};
+use kadr_app_backend::lock_shared;
+use kadr_app_backend::open_project::OpenProject;
+use kadr_core::history::EditSession;
+use kadr_core::media_asset::MediaKind;
+use kadr_core::project::{Project, ProjectSettings};
+use kadr_engine::MediaBackend;
+
+/// The project being edited, if any, and the export slot.
+#[derive(Default)]
+pub struct Editor {
+    open_project: Mutex<Option<OpenProject>>,
+    exports: ExportJobs,
+}
+
+impl Editor {
+    /// The open project, locked.
+    pub fn lock(&self) -> MutexGuard<'_, Option<OpenProject>> {
+        lock_shared(&self.open_project)
+    }
+
+    /// Runs `change` on the open project.
+    ///
+    /// # Errors
+    ///
+    /// When no project is open, or `change`'s own error.
+    pub fn with_open_project<Output>(
+        &self,
+        change: impl FnOnce(&mut OpenProject) -> CommandResult<Output>,
+    ) -> CommandResult<Output> {
+        let mut open_project = self.lock();
+        let open_project = open_project
+            .as_mut()
+            .ok_or_else(CommandError::no_project_open)?;
+        change(open_project)
+    }
+
+    /// Makes `project` the open one (`None`: closes it).
+    pub fn replace(&self, project: Option<OpenProject>) {
+        *self.lock() = project;
+    }
+
+    /// The export slot.
+    pub fn exports(&self) -> &ExportJobs {
+        &self.exports
+    }
+}
+
+/// Probes `video_path` and builds the project it starts: the video on the main
+/// track, the project's format (size and frame rate) following it, saved as a
+/// new file at `project_path` and opened with an empty history.
+///
+/// # Errors
+///
+/// When the file is not a video the backend reads, or the project cannot be
+/// saved.
+pub fn create_project_from_video(
+    backend: &dyn MediaBackend,
+    video_path: &Path,
+    project_path: PathBuf,
+) -> CommandResult<OpenProject> {
+    let description = backend.probe(video_path).map_err(|error| {
+        CommandError::new(ErrorCode::MediaUnreadable, error).about_file(video_path)
+    })?;
+    if description.kind != MediaKind::Video || description.picture_size.is_none() {
+        return Err(CommandError::new(
+            ErrorCode::MediaUnreadable,
+            format!("{} has no pictures to edit", video_path.display()),
+        )
+        .about_file(video_path));
+    }
+    let mut session = EditSession::new(Project::new(ProjectSettings::landscape_1080p()))
+        .map_err(CommandError::internal)?;
+    let media_ids = import_media_files(&mut session, vec![description])?;
+    let media_id = media_ids
+        .first()
+        .copied()
+        .ok_or_else(|| CommandError::internal("the video was not imported"))?;
+    let mut adopts_first_video_format = true;
+    apply_edit_request(
+        &mut session,
+        &mut adopts_first_video_format,
+        &EditRequest::AddMediaAtEnd { media_id },
+    )?;
+    OpenProject::create_with_project(project_path, session.project().clone(), false)
+}
+
+/// The settings of the slice's one export: an MP4 (H.264) at the project's
+/// size and the recommended quality, with the phone's hardware encoder.
+pub fn mp4_export_settings(file_path: PathBuf) -> ExportSettings {
+    ExportSettings {
+        file_path,
+        format: ExportFileFormat::Mp4,
+        size: ExportSize::Project,
+        video_codec: ExportVideoCodec::H264,
+        quality: ExportQuality::Recommended,
+        custom_megabits_per_second: 0.0,
+        gif_shorter_side_in_pixels: 0,
+        gif_frames_per_second: 0,
+        gif_range: None,
+        picture_time_ticks: 0,
+        uses_hardware_encoder: true,
+        replaces_existing_file: false,
+    }
+}

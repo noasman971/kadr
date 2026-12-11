@@ -1,0 +1,379 @@
+//! The app's folder and what the editor keeps there (decision records 0047 and
+//! 0048).
+//!
+//! On Android it is the app's own folder on the shared storage,
+//! `/sdcard/Android/data/org.kadr.mobile/files` (what `getExternalFilesDir`
+//! gives): the app needs no permission there, and `adb` reaches it for tests and
+//! measurements, release builds included. On the computer it is the app's local
+//! data folder, or the folder named by `KADR_MOBILE_APP_FOLDER`.
+//!
+//! | Folder | What |
+//! |---|---|
+//! | `Projects/<name>.kadr` | The projects, saved after every change |
+//! | `Media/` | The videos the projects show: copies of the videos picked on the phone (decision 0048), or videos put there by hand (the computer, tests) |
+//! | `Exports/<name>.mp4` | The exported videos |
+//! | `Proxies/` | The videos' proxies ([`crate::proxy_maker`], decision 0046) |
+//!
+//! The front end names projects and videos by file name only: a name with a
+//! folder in it is refused, so nothing outside these folders is opened.
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
+
+use kadr_app_backend::command_error::{CommandError, CommandResult, ErrorCode};
+use kadr_app_backend::open_project::PROJECT_FILE_EXTENSION;
+use serde::Serialize;
+
+use crate::trial_folder::is_video_name;
+
+/// The projects' folder.
+pub const PROJECTS_FOLDER_NAME: &str = "Projects";
+/// The folder of the videos the projects show.
+pub const MEDIA_FOLDER_NAME: &str = "Media";
+/// The exports' folder.
+pub const EXPORTS_FOLDER_NAME: &str = "Exports";
+/// The proxies' folder.
+pub const PROXIES_FOLDER_NAME: &str = "Proxies";
+/// An export's file extension: the slice exports MP4 only (decision 0047).
+const EXPORT_EXTENSION: &str = "mp4";
+/// The name a project gets when its video's name gives none.
+const UNNAMED_PROJECT: &str = "Video";
+
+/// A project of the projects' folder, as the home screen lists it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectSummary {
+    /// The file's name, which is how the front end opens it.
+    pub file_name: String,
+    /// The project's name: the file's name without its extension.
+    pub name: String,
+    /// When it was last saved, in milliseconds since 1970 (0 when unknown).
+    pub saved_at_milliseconds: u64,
+}
+
+/// A video of the media folder, which a new project can start from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaVideo {
+    /// The file's name, which is how the front end names it.
+    pub file_name: String,
+    /// The file's size.
+    pub size_in_bytes: u64,
+}
+
+/// The app's folder.
+#[derive(Debug, Clone)]
+pub struct AppFolders {
+    root: PathBuf,
+}
+
+impl AppFolders {
+    /// The app's folder at `root`, with its four folders created if they do not
+    /// exist yet.
+    ///
+    /// # Errors
+    ///
+    /// When a folder cannot be created.
+    pub fn create(root: PathBuf) -> io::Result<Self> {
+        let folders = Self { root };
+        for folder in [
+            folders.projects_folder(),
+            folders.media_folder(),
+            folders.exports_folder(),
+            folders.proxies_folder(),
+        ] {
+            fs::create_dir_all(folder)?;
+        }
+        Ok(folders)
+    }
+
+    /// Where the app's folder is.
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// Where the projects are.
+    pub fn projects_folder(&self) -> PathBuf {
+        self.root.join(PROJECTS_FOLDER_NAME)
+    }
+
+    /// Where the videos the projects show are.
+    pub fn media_folder(&self) -> PathBuf {
+        self.root.join(MEDIA_FOLDER_NAME)
+    }
+
+    /// Where exports go.
+    pub fn exports_folder(&self) -> PathBuf {
+        self.root.join(EXPORTS_FOLDER_NAME)
+    }
+
+    /// Where the videos' proxies go.
+    pub fn proxies_folder(&self) -> PathBuf {
+        self.root.join(PROXIES_FOLDER_NAME)
+    }
+
+    /// The projects, the last saved first.
+    ///
+    /// # Errors
+    ///
+    /// When the folder cannot be read.
+    pub fn list_projects(&self) -> CommandResult<Vec<ProjectSummary>> {
+        let mut projects = Vec::new();
+        for (file_name, metadata) in files_of(&self.projects_folder())? {
+            let path = Path::new(&file_name);
+            if !has_extension(path, PROJECT_FILE_EXTENSION) {
+                continue;
+            }
+            let name = path
+                .file_stem()
+                .map(|stem| stem.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let saved_at_milliseconds = metadata
+                .modified()
+                .ok()
+                .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+                .map_or(0, |since| {
+                    u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+                });
+            projects.push(ProjectSummary {
+                file_name,
+                name,
+                saved_at_milliseconds,
+            });
+        }
+        projects.sort_by(|first, second| {
+            second
+                .saved_at_milliseconds
+                .cmp(&first.saved_at_milliseconds)
+                .then_with(|| first.name.cmp(&second.name))
+        });
+        Ok(projects)
+    }
+
+    /// The path of the project file called `file_name`.
+    ///
+    /// # Errors
+    ///
+    /// When `file_name` is not a plain project file name, or no such project
+    /// exists.
+    pub fn project_path(&self, file_name: &str) -> CommandResult<PathBuf> {
+        if !is_plain_file_name(file_name)
+            || !has_extension(Path::new(file_name), PROJECT_FILE_EXTENSION)
+        {
+            return Err(CommandError::new(
+                ErrorCode::ProjectFileUnreadable,
+                format!("{file_name} is not the name of a project file in the app's folder"),
+            ));
+        }
+        let path = self.projects_folder().join(file_name);
+        if !path.is_file() {
+            return Err(CommandError::new(
+                ErrorCode::ProjectFileUnreadable,
+                format!("no project called {file_name}"),
+            )
+            .about_file(&path));
+        }
+        Ok(path)
+    }
+
+    /// A path for a new project named after the video `video_path`, with a
+    /// number added when the name is taken: `IMG_1234.kadr`, then
+    /// `IMG_1234 (2).kadr`.
+    pub fn new_project_path_for(&self, video_path: &Path) -> PathBuf {
+        let name = video_path
+            .file_stem()
+            .map(|stem| stem.to_string_lossy().trim().to_string())
+            .filter(|stem| !stem.is_empty())
+            .unwrap_or_else(|| UNNAMED_PROJECT.to_string());
+        free_path_in(&self.projects_folder(), &name, PROJECT_FILE_EXTENSION)
+    }
+
+    /// The videos of the media folder, sorted by name.
+    ///
+    /// # Errors
+    ///
+    /// When the folder cannot be read.
+    pub fn list_media_videos(&self) -> CommandResult<Vec<MediaVideo>> {
+        let mut videos: Vec<MediaVideo> = files_of(&self.media_folder())?
+            .into_iter()
+            .filter(|(file_name, _)| is_video_name(file_name))
+            .map(|(file_name, metadata)| MediaVideo {
+                file_name,
+                size_in_bytes: metadata.len(),
+            })
+            .collect();
+        videos.sort_by(|first, second| first.file_name.cmp(&second.file_name));
+        Ok(videos)
+    }
+
+    /// The path of the media folder's video called `file_name`.
+    ///
+    /// # Errors
+    ///
+    /// When `file_name` is not a plain video file name, or no such video exists.
+    pub fn media_video_path(&self, file_name: &str) -> CommandResult<PathBuf> {
+        if !is_plain_file_name(file_name) || !is_video_name(file_name) {
+            return Err(CommandError::new(
+                ErrorCode::MediaUnreadable,
+                format!("{file_name} is not the name of a video in the app's media folder"),
+            ));
+        }
+        let path = self.media_folder().join(file_name);
+        if !path.is_file() {
+            return Err(CommandError::new(
+                ErrorCode::MediaUnreadable,
+                format!("no video called {file_name} in the app's media folder"),
+            )
+            .about_file(&path));
+        }
+        Ok(path)
+    }
+
+    /// A path for the export of the project `project_name`, with a number added
+    /// when the name is taken.
+    pub fn new_export_path_for(&self, project_name: &str) -> PathBuf {
+        free_path_in(&self.exports_folder(), project_name, EXPORT_EXTENSION)
+    }
+}
+
+/// `<folder>/<name>.<extension>`, or `<name> (2).<extension>`, `(3)` and so on,
+/// the first that does not exist.
+pub fn free_path_in(folder: &Path, name: &str, extension: &str) -> PathBuf {
+    let first = folder.join(format!("{name}.{extension}"));
+    if !first.exists() {
+        return first;
+    }
+    (2_u32..)
+        .map(|number| folder.join(format!("{name} ({number}).{extension}")))
+        .find(|path| !path.exists())
+        .unwrap_or(first)
+}
+
+/// The plain files of `folder`, with their metadata; names that are not valid
+/// text are left out.
+fn files_of(folder: &Path) -> CommandResult<Vec<(String, fs::Metadata)>> {
+    let mut files = Vec::new();
+    for entry in fs::read_dir(folder).map_err(files_failed)? {
+        let entry = entry.map_err(files_failed)?;
+        let metadata = entry.metadata().map_err(files_failed)?;
+        if let (true, Some(name)) = (metadata.is_file(), entry.file_name().to_str()) {
+            files.push((name.to_string(), metadata));
+        }
+    }
+    Ok(files)
+}
+
+/// Whether `path` ends with `.<extension>`, compared without case.
+fn has_extension(path: &Path, extension: &str) -> bool {
+    path.extension()
+        .and_then(|found| found.to_str())
+        .is_some_and(|found| found.eq_ignore_ascii_case(extension))
+}
+
+/// Whether `name` names a file without any folder: not empty, no separator,
+/// not `.` or `..`.
+fn is_plain_file_name(name: &str) -> bool {
+    !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', ':'])
+}
+
+fn files_failed(error: io::Error) -> CommandError {
+    CommandError::new(ErrorCode::Internal, error)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn folders() -> (tempfile::TempDir, AppFolders) {
+        let root = tempfile::tempdir().unwrap();
+        let folders = AppFolders::create(root.path().join("app")).unwrap();
+        (root, folders)
+    }
+
+    #[test]
+    fn creates_its_four_folders() {
+        let (_root, folders) = folders();
+        for folder in [
+            folders.projects_folder(),
+            folders.media_folder(),
+            folders.exports_folder(),
+            folders.proxies_folder(),
+        ] {
+            assert!(folder.is_dir(), "{} was not created", folder.display());
+        }
+    }
+
+    #[test]
+    fn a_new_project_takes_its_video_s_name_and_a_number_when_it_is_taken() {
+        let (_root, folders) = folders();
+        let video = folders.media_folder().join("IMG_1234.mp4");
+        let first = folders.new_project_path_for(&video);
+        assert_eq!(first, folders.projects_folder().join("IMG_1234.kadr"));
+        fs::write(&first, "{}").unwrap();
+        assert_eq!(
+            folders.new_project_path_for(&video),
+            folders.projects_folder().join("IMG_1234 (2).kadr")
+        );
+    }
+
+    #[test]
+    fn lists_projects_and_videos_and_opens_them_by_plain_name_only() {
+        let (_root, folders) = folders();
+        fs::write(folders.projects_folder().join("Holidays.kadr"), "{}").unwrap();
+        fs::write(folders.projects_folder().join("notes.txt"), "").unwrap();
+        fs::write(folders.media_folder().join("b.mov"), "12").unwrap();
+        fs::write(folders.media_folder().join("a.MP4"), "1").unwrap();
+        fs::write(folders.media_folder().join("song.mp3"), "1").unwrap();
+
+        let projects = folders.list_projects().unwrap();
+        assert_eq!(projects.len(), 1);
+        assert_eq!(projects[0].name, "Holidays");
+        assert!(projects[0].saved_at_milliseconds > 0);
+        assert!(folders.project_path("Holidays.kadr").is_ok());
+        for name in ["../Holidays.kadr", "Holidays", "..", ""] {
+            assert_eq!(
+                folders.project_path(name).unwrap_err().code,
+                ErrorCode::ProjectFileUnreadable,
+                "{name}"
+            );
+        }
+        assert_eq!(
+            folders.project_path("Missing.kadr").unwrap_err().code,
+            ErrorCode::ProjectFileUnreadable
+        );
+
+        let videos = folders.list_media_videos().unwrap();
+        let names: Vec<&str> = videos
+            .iter()
+            .map(|video| video.file_name.as_str())
+            .collect();
+        assert_eq!(names, ["a.MP4", "b.mov"]);
+        assert_eq!(videos[1].size_in_bytes, 2);
+        assert!(folders.media_video_path("a.MP4").is_ok());
+        for name in ["song.mp3", "../a.MP4", "C:a.MP4"] {
+            assert_eq!(
+                folders.media_video_path(name).unwrap_err().code,
+                ErrorCode::MediaUnreadable,
+                "{name}"
+            );
+        }
+        assert_eq!(
+            folders.media_video_path("c.mp4").unwrap_err().code,
+            ErrorCode::MediaUnreadable
+        );
+    }
+
+    #[test]
+    fn an_export_is_named_after_its_project() {
+        let (_root, folders) = folders();
+        let first = folders.new_export_path_for("Holidays");
+        assert_eq!(first, folders.exports_folder().join("Holidays.mp4"));
+        fs::write(&first, "").unwrap();
+        assert_eq!(
+            folders.new_export_path_for("Holidays"),
+            folders.exports_folder().join("Holidays (2).mp4")
+        );
+    }
+}

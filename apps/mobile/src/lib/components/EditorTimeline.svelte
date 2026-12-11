@@ -1,0 +1,331 @@
+<!--
+  The touch timeline (decision record 0047): the main track's clips under a
+  playhead fixed in the middle. One finger slides the timeline (moving the
+  playhead), two pinch to zoom, a tap selects a clip, and the selected clip's
+  handles trim its edges: the clip follows the finger, and letting go sends the
+  trim, the rest of the track following (ripple).
+-->
+<script lang="ts">
+  import { onDestroy, onMount } from "svelte";
+
+  import type { ClipView } from "$desktop/api/types";
+  import { TICKS_PER_SECOND, ticksPerFrame } from "$desktop/time/ticks";
+
+  import { clipAt, durationAfterTrim, frameRateOf, mainTrackOf, type ClipEdge } from "../editing/mainTrack";
+  import {
+    edgeUnderFinger,
+    isTap,
+    ticksAtX,
+    ticksOfMove,
+    xOfTicks,
+    type TimelinePlace,
+  } from "../editing/touchTimeline";
+  import {
+    distanceBetween,
+    rulerStepSeconds,
+    ticksAfterStripDrag,
+    zoomAfterPinch,
+    type TouchPoint,
+  } from "../gestures/timelineGestures";
+  import { translate } from "../i18n/translate";
+  import { editorSession } from "../state/editorSession.svelte";
+
+  /** Zoom when a project opens: about seven seconds across a phone. */
+  const STARTING_PIXELS_PER_SECOND = 60;
+  const RULER_HEIGHT = 22;
+  const HANDLE_WIDTH = 14;
+
+  let canvas: HTMLCanvasElement | undefined = $state();
+  let pixelsPerSecond = $state(STARTING_PIXELS_PER_SECOND);
+  let cssWidth = $state(0);
+  let cssHeight = $state(0);
+  /** The clip being trimmed and its length so far (`null`: none). */
+  let trim = $state<{ clipId: number; edge: ClipEdge; durationTicks: number } | null>(null);
+  let resizeObserver: ResizeObserver | null = null;
+
+  const fingers = new Map<number, TouchPoint>();
+  type Gesture =
+    | { kind: "none" }
+    | { kind: "slide"; startX: number; startY: number; ticksAtStart: number; isTapSoFar: boolean }
+    | { kind: "trim"; clip: ClipView; edge: ClipEdge; startX: number }
+    | { kind: "pinch"; distanceAtStart: number; zoomAtStart: number };
+  let gesture: Gesture = { kind: "none" };
+
+  const view = $derived(editorSession.view);
+
+  onMount(() => {
+    if (!canvas) {
+      return;
+    }
+    resizeObserver = new ResizeObserver(([entry]) => {
+      if (entry) {
+        cssWidth = entry.contentRect.width;
+        cssHeight = entry.contentRect.height;
+      }
+    });
+    resizeObserver.observe(canvas);
+  });
+
+  onDestroy(() => resizeObserver?.disconnect());
+
+  $effect(() => {
+    draw(editorSession.playheadTicks, pixelsPerSecond, cssWidth, cssHeight, editorSession.selectedClipId, trim);
+  });
+
+  function place(): TimelinePlace {
+    return { centerX: cssWidth / 2, playheadTicks: editorSession.playheadTicks, pixelsPerSecond };
+  }
+
+  /** The clips as drawn: a clip being trimmed has its new length, and later clips follow an end trim. */
+  function drawnClips(clips: ClipView[], trimmed: typeof trim): Array<{ clip: ClipView; start: number; end: number }> {
+    let shift = 0;
+    return clips.map((clip) => {
+      const start = clip.startTicks + shift;
+      let end = start + clip.durationTicks;
+      if (trimmed && trimmed.clipId === clip.id) {
+        if (trimmed.edge === "end") {
+          end = start + trimmed.durationTicks;
+          shift = trimmed.durationTicks - clip.durationTicks;
+        } else {
+          // The start follows the finger; the clip closes up when the trim is sent.
+          return { clip, start: end - trimmed.durationTicks, end };
+        }
+      }
+      return { clip, start, end };
+    });
+  }
+
+  function draw(
+    playheadTicks: number,
+    zoom: number,
+    width: number,
+    height: number,
+    selectedClipId: number | null,
+    trimmed: typeof trim,
+  ): void {
+    const context = canvas?.getContext("2d");
+    if (!canvas || !context || width === 0 || height === 0) {
+      return;
+    }
+    const ratio = window.devicePixelRatio;
+    canvas.width = Math.round(width * ratio);
+    canvas.height = Math.round(height * ratio);
+    context.setTransform(ratio, 0, 0, ratio, 0, 0);
+    const styles = getComputedStyle(canvas);
+    const color = (name: string) => styles.getPropertyValue(name).trim();
+    context.clearRect(0, 0, width, height);
+    const where: TimelinePlace = { centerX: width / 2, playheadTicks, pixelsPerSecond: zoom };
+    const track = view ? mainTrackOf(view) : null;
+    const clipTop = RULER_HEIGHT + 8;
+    const clipHeight = height - clipTop - 10;
+
+    context.font = `12px ${color("--font-ui") || "sans-serif"}`;
+    context.textBaseline = "middle";
+    for (const { clip, start, end } of drawnClips(track?.clips ?? [], trimmed)) {
+      const left = xOf(start, where);
+      const right = xOf(end, where);
+      if (right < 0 || left > width) {
+        continue;
+      }
+      const isSelected = clip.id === selectedClipId;
+      context.fillStyle = color("--color-clip-video");
+      context.strokeStyle = isSelected ? color("--color-accent") : color("--color-clip-video-edge");
+      context.lineWidth = isSelected ? 3 : 1;
+      context.beginPath();
+      context.roundRect(left + 1, clipTop, Math.max(2, right - left - 2), clipHeight, 6);
+      context.fill();
+      context.stroke();
+      context.save();
+      context.beginPath();
+      context.rect(left + 4, clipTop, Math.max(0, right - left - 8), clipHeight);
+      context.clip();
+      context.fillStyle = color("--color-text");
+      context.fillText(clip.name, Math.max(left, 0) + 10, clipTop + clipHeight / 2);
+      context.restore();
+      if (isSelected) {
+        context.fillStyle = color("--color-accent");
+        for (const x of [left, right]) {
+          context.beginPath();
+          context.roundRect(x - HANDLE_WIDTH / 2, clipTop - 2, HANDLE_WIDTH, clipHeight + 4, 4);
+          context.fill();
+        }
+      }
+    }
+
+    drawRuler(context, where, width, color);
+
+    context.strokeStyle = color("--color-playhead");
+    context.lineWidth = 2;
+    context.beginPath();
+    context.moveTo(where.centerX, 0);
+    context.lineTo(where.centerX, height);
+    context.stroke();
+  }
+
+  function xOf(ticks: number, where: TimelinePlace): number {
+    return xOfTicks(ticks, where);
+  }
+
+  function drawRuler(
+    context: CanvasRenderingContext2D,
+    where: TimelinePlace,
+    width: number,
+    color: (name: string) => string,
+  ): void {
+    const durationSeconds = (view?.durationTicks ?? 0) / TICKS_PER_SECOND;
+    const step = rulerStepSeconds(where.pixelsPerSecond);
+    const firstSecond = Math.max(0, Math.floor(ticksAtX(0, where) / TICKS_PER_SECOND / step) * step);
+    const lastSecond = Math.min(durationSeconds, ticksAtX(width, where) / TICKS_PER_SECOND);
+    context.fillStyle = color("--color-text-muted");
+    context.strokeStyle = color("--color-border-strong");
+    context.lineWidth = 1;
+    context.textBaseline = "top";
+    context.font = `11px ${color("--font-ui") || "sans-serif"}`;
+    for (let second = firstSecond; second <= lastSecond + 1e-9; second += step) {
+      const x = xOf(second * TICKS_PER_SECOND, where);
+      context.beginPath();
+      context.moveTo(x, 14);
+      context.lineTo(x, RULER_HEIGHT);
+      context.stroke();
+      context.fillText(rulerLabel(second, step), x + 3, 2);
+    }
+  }
+
+  function rulerLabel(second: number, step: number): string {
+    const minutes = Math.floor(second / 60);
+    const seconds = second - minutes * 60;
+    const decimals = step < 1 ? (step < 0.5 ? 2 : 1) : 0;
+    return `${minutes}:${seconds.toFixed(decimals).padStart(decimals > 0 ? 3 + decimals : 2, "0")}`;
+  }
+
+  function pointOf(event: PointerEvent): TouchPoint {
+    return { x: event.clientX, y: event.clientY };
+  }
+
+  /** The finger's place in the timeline, in CSS pixels from its left. */
+  function localX(event: PointerEvent): number {
+    return event.clientX - (canvas?.getBoundingClientRect().left ?? 0);
+  }
+
+  function pressFinger(event: PointerEvent): void {
+    if (!view) {
+      return;
+    }
+    (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+    fingers.set(event.pointerId, pointOf(event));
+    if (fingers.size >= 2) {
+      cancelTrim();
+      const [first, second] = [...fingers.values()];
+      if (first && second) {
+        gesture = { kind: "pinch", distanceAtStart: distanceBetween(first, second), zoomAtStart: pixelsPerSecond };
+      }
+      return;
+    }
+    editorSession.pause();
+    const selected = editorSession.selectedClip;
+    const edge = selected ? edgeUnderFinger(localX(event), selected, place()) : null;
+    if (selected && edge) {
+      gesture = { kind: "trim", clip: selected, edge, startX: event.clientX };
+      trim = { clipId: selected.id, edge, durationTicks: selected.durationTicks };
+      return;
+    }
+    gesture = {
+      kind: "slide",
+      startX: event.clientX,
+      startY: event.clientY,
+      ticksAtStart: editorSession.playheadTicks,
+      isTapSoFar: true,
+    };
+  }
+
+  function moveFinger(event: PointerEvent): void {
+    if (!fingers.has(event.pointerId) || !view) {
+      return;
+    }
+    fingers.set(event.pointerId, pointOf(event));
+    if (gesture.kind === "slide") {
+      if (gesture.isTapSoFar && isTap(gesture.startX, gesture.startY, event.clientX, event.clientY)) {
+        return;
+      }
+      gesture.isTapSoFar = false;
+      editorSession.seek(
+        ticksAfterStripDrag(gesture.ticksAtStart, event.clientX - gesture.startX, pixelsPerSecond, view.durationTicks, TICKS_PER_SECOND),
+      );
+    } else if (gesture.kind === "trim") {
+      const moved = ticksOfMove(event.clientX - gesture.startX, pixelsPerSecond);
+      const durationTicks = durationAfterTrim(gesture.clip, gesture.edge, moved, frameRateOf(view));
+      trim = { clipId: gesture.clip.id, edge: gesture.edge, durationTicks };
+      showEdgeFrame(gesture.clip, gesture.edge, durationTicks);
+    } else if (gesture.kind === "pinch") {
+      const [first, second] = [...fingers.values()];
+      if (first && second) {
+        pixelsPerSecond = zoomAfterPinch(gesture.zoomAtStart, gesture.distanceAtStart, distanceBetween(first, second));
+      }
+    }
+  }
+
+  function liftFinger(event: PointerEvent): void {
+    if (!fingers.delete(event.pointerId)) {
+      return;
+    }
+    const finished = gesture;
+    gesture = { kind: "none" };
+    if (event.type === "pointercancel") {
+      cancelTrim();
+      return;
+    }
+    if (finished.kind === "slide" && finished.isTapSoFar && view) {
+      const track = mainTrackOf(view);
+      const tapped = track ? clipAt(track, ticksAtX(localX(event), place())) : null;
+      editorSession.select(tapped?.id ?? null);
+    } else if (finished.kind === "trim" && trim) {
+      const { edge, durationTicks } = trim;
+      void editorSession.trimSelected(edge, durationTicks).finally(() => {
+        trim = null;
+      });
+    }
+  }
+
+  function cancelTrim(): void {
+    trim = null;
+  }
+
+  /**
+   * While a clip gets shorter, the preview shows the frame at its new edge:
+   * the first frame it will start on, or the last it will end on. The playhead
+   * stays, or the timeline would slide under the finger.
+   */
+  function showEdgeFrame(clip: ClipView, edge: ClipEdge, durationTicks: number): void {
+    if (!view || durationTicks >= clip.durationTicks) {
+      return;
+    }
+    const oneFrame = ticksPerFrame(frameRateOf(view));
+    const ticks =
+      edge === "start"
+        ? clip.startTicks + clip.durationTicks - durationTicks
+        : clip.startTicks + durationTicks - oneFrame;
+    editorSession.peek(ticks);
+  }
+</script>
+
+<canvas
+  class="timeline"
+  bind:this={canvas}
+  aria-label={translate("editor.timeline")}
+  onpointerdown={pressFinger}
+  onpointermove={moveFinger}
+  onpointerup={liftFinger}
+  onpointercancel={liftFinger}
+></canvas>
+
+<style>
+  .timeline {
+    display: block;
+    width: 100%;
+    height: var(--timeline-height);
+    touch-action: none;
+    background: var(--color-bg-panel);
+    border-top: 1px solid var(--color-border);
+    border-bottom: 1px solid var(--color-border);
+  }
+</style>
