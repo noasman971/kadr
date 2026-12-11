@@ -38,8 +38,9 @@ use crate::validation::{ValidationError, validate_project};
 /// | 8 | Sound fades on clips (phase 8k) |
 /// | 9 | Mirrored pictures (`is_flipped_horizontally`, `is_flipped_vertically` in every clip's transform) and freeze frames (phase 8m) |
 /// | 10 | Blend modes and background fills on clips; tint, hue, highlights and shadows in colour adjustments; chroma key, sharpening and vignette effects (phase 8o) |
-/// | 11 | Sound effects (equaliser, echo, reverb, pitch shift), the pitch choice of a speed change, and beat markers on clips (phase 8p) |
-pub const CURRENT_FORMAT_VERSION: u32 = 11;
+/// | 11 | Media clips played backwards and speed curves (phase 8q) |
+/// | 12 | Sound effects (equaliser, echo, reverb, pitch shift), the pitch choice of a speed change, and beat markers on clips (phase 8p) |
+pub const CURRENT_FORMAT_VERSION: u32 = 12;
 
 /// The recommended file extension, without the dot.
 pub const PROJECT_FILE_EXTENSION: &str = "kadr";
@@ -141,6 +142,10 @@ pub const MIGRATIONS: &[Migration] = &[
     },
     Migration {
         from_version: 10,
+        upgrade_document: add_direction_and_speed_ramp_to_media_clips,
+    },
+    Migration {
+        from_version: 11,
         upgrade_document: add_pitch_choice_and_beat_markers,
     },
 ];
@@ -310,6 +315,34 @@ fn add_picture_compositing(document: &mut Value) -> Result<(), String> {
     Ok(())
 }
 
+/// Version 10 → 11: media clips played backwards and speed curves (decision
+/// records 0115 and 0116). Every media clip gets `"direction": "forward"` and
+/// `"speed_ramp": null`: every project plays exactly as before.
+fn add_direction_and_speed_ramp_to_media_clips(document: &mut Value) -> Result<(), String> {
+    let tracks = document
+        .pointer_mut("/project/timeline/tracks")
+        .and_then(Value::as_array_mut)
+        .ok_or("the project has no list of tracks")?;
+    for track in tracks {
+        let clips = track
+            .get_mut("clips")
+            .and_then(Value::as_array_mut)
+            .ok_or("a track has no list of clips")?;
+        for clip in clips {
+            let content = clip
+                .get_mut("content")
+                .and_then(Value::as_object_mut)
+                .ok_or("a clip has no content")?;
+            if content.get("type").and_then(Value::as_str) != Some("media") {
+                continue;
+            }
+            content.insert("direction".to_string(), Value::from("forward"));
+            content.insert("speed_ramp".to_string(), Value::Null);
+        }
+    }
+    Ok(())
+}
+
 /// The settings titles and subtitle tracks share, all off.
 fn add_shared_text_settings(style: &mut serde_json::Map<String, Value>) {
     for (name, value) in [
@@ -373,7 +406,7 @@ fn add_flips_to_clip_transforms(document: &mut Value) -> Result<(), String> {
     Ok(())
 }
 
-/// Version 10 → 11: every media clip keeps its pitch at any speed, as before
+/// Version 11 → 12: every media clip keeps its pitch at any speed, as before
 /// (`keeps_pitch`), and no clip has beat markers yet. The new sound effect kinds
 /// need nothing: older files have none.
 fn add_pitch_choice_and_beat_markers(document: &mut Value) -> Result<(), String> {
@@ -665,15 +698,15 @@ mod tests {
     /// before sound fades changed the format.
     const VERSION_7_FILE: &str = include_str!("../tests/fixtures/vertical_interview_format_7.kadr");
 
-    /// A version 10 file (phase 8o), kept from the editing scenario's snapshot
+    /// A version 11 file (phase 8q), kept from the editing scenario's snapshot
     /// before sound effects, the pitch choice and beat markers changed the format.
-    const VERSION_10_FILE: &str =
-        include_str!("../tests/fixtures/vertical_interview_format_10.kadr");
+    const VERSION_11_FILE: &str =
+        include_str!("../tests/fixtures/vertical_interview_format_11.kadr");
 
     #[test]
-    fn version_10_files_are_upgraded_keeping_the_pitch_without_beats() {
-        assert!(!VERSION_10_FILE.contains("keeps_pitch"));
-        let project = load_project_from_json(VERSION_10_FILE).unwrap();
+    fn version_11_files_are_upgraded_keeping_the_pitch_without_beats() {
+        assert!(!VERSION_11_FILE.contains("keeps_pitch"));
+        let project = load_project_from_json(VERSION_11_FILE).unwrap();
         let mut media_clip_count = 0;
         for (_, clip) in project.timeline().all_clips() {
             assert_eq!(clip.beat_markers, None);
@@ -761,6 +794,34 @@ mod tests {
         );
         let saved_again = save_project_to_json(&project).unwrap();
         assert!(saved_again.contains("\"blend_mode\": \"normal\""));
+        assert_eq!(load_project_from_json(&saved_again).unwrap(), project);
+    }
+
+    /// A version 10 file (phase 8o), kept from the editing scenario's snapshot
+    /// before playing backwards and speed curves changed the format.
+    const VERSION_10_FILE: &str =
+        include_str!("../tests/fixtures/vertical_interview_format_10.kadr");
+
+    #[test]
+    fn version_10_files_are_upgraded_playing_forwards_at_one_speed() {
+        use crate::clip::{ClipContent, PlaybackDirection};
+
+        let project = load_project_from_json(VERSION_10_FILE).unwrap();
+        let media_segments: Vec<_> = project
+            .timeline()
+            .all_clips()
+            .filter_map(|(_, clip)| match &clip.content {
+                ClipContent::Media(segment) => Some(segment),
+                _ => None,
+            })
+            .collect();
+        assert!(!media_segments.is_empty());
+        assert!(media_segments.iter().all(|segment| {
+            segment.direction == PlaybackDirection::Forward && segment.speed_ramp.is_none()
+        }));
+        let saved_again = save_project_to_json(&project).unwrap();
+        assert!(saved_again.contains(&format!("\"format_version\": {CURRENT_FORMAT_VERSION}")));
+        assert!(saved_again.contains("\"direction\": \"forward\""));
         assert_eq!(load_project_from_json(&saved_again).unwrap(), project);
     }
 

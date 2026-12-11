@@ -2,7 +2,7 @@
 //! timeline to cut on the beat (decision record 0112).
 
 use kadr_core::beat_markers::BeatMarker;
-use kadr_core::clip::{Clip, ClipContent};
+use kadr_core::clip::Clip;
 use kadr_core::commands::SetBeatMarkers;
 use kadr_core::ids::ClipId;
 use kadr_core::project::Project;
@@ -157,22 +157,12 @@ impl BeatFilter {
 
 /// The beats of `clip` that it plays, with their timeline times, in order.
 pub(crate) fn beats_played_by(clip: &Clip) -> Vec<(Timestamp, &BeatMarker)> {
-    let (Some(markers), ClipContent::Media(segment)) = (&clip.beat_markers, &clip.content) else {
-        return Vec::new();
-    };
-    markers
-        .beats_between(segment.source_start, segment.source_end)
-        .filter_map(|beat| Some((clip.timeline_time_showing(beat.source_time)?, beat)))
-        .collect()
+    clip.beats_on_timeline()
 }
 
 /// The tempo of `clip`'s beats as it plays them, in beats per minute.
 pub(crate) fn tempo_as_played(clip: &Clip) -> Option<f64> {
-    let tempo = clip.beat_markers.as_ref()?.tempo_in_beats_per_minute?;
-    let ClipContent::Media(segment) = &clip.content else {
-        return None;
-    };
-    let played = f64::from(tempo) * segment.speed.as_multiplier();
+    let played = clip.beat_tempo_as_played()?;
     Some((played * 10.0).round() / 10.0)
 }
 

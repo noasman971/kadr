@@ -3,7 +3,7 @@ source: crates/kadr-core/tests/editing_scenarios.rs
 expression: json_text
 ---
 {
-  "format_version": 11,
+  "format_version": 12,
   "project": {
     "settings": {
       "canvas_size": {
@@ -72,6 +72,8 @@ expression: json_text
                   "numerator": 1,
                   "denominator": 1
                 },
+                "direction": "reversed",
+                "speed_ramp": null,
                 "keeps_pitch": true
               },
               "timeline_start": 0,
@@ -222,8 +224,41 @@ expression: json_text
                 "source_start": 7761600000,
                 "source_end": 14112000000,
                 "speed": {
-                  "numerator": 3,
-                  "denominator": 2
+                  "numerator": 1,
+                  "denominator": 1
+                },
+                "direction": "forward",
+                "speed_ramp": {
+                  "curve": {
+                    "keyframes": [
+                      {
+                        "time_offset": 0,
+                        "speed": {
+                          "numerator": 5,
+                          "denominator": 1
+                        },
+                        "interpolation_to_next": "ease_out"
+                      },
+                      {
+                        "time_offset": 1656626087,
+                        "speed": {
+                          "numerator": 1,
+                          "denominator": 1
+                        },
+                        "interpolation_to_next": "linear"
+                      },
+                      {
+                        "time_offset": 4141565218,
+                        "speed": {
+                          "numerator": 1,
+                          "denominator": 1
+                        },
+                        "interpolation_to_next": "linear"
+                      }
+                    ]
+                  },
+                  "curve_time_at_clip_start": 0,
+                  "timeline_duration": 4141565217
                 },
                 "keeps_pitch": false
               },
@@ -515,6 +550,8 @@ expression: json_text
                   "numerator": 1,
                   "denominator": 1
                 },
+                "direction": "forward",
+                "speed_ramp": null,
                 "keeps_pitch": true
               },
               "timeline_start": 0,

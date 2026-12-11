@@ -34,6 +34,7 @@ mod sound_effects;
 mod stabilization_settings;
 mod subtitles;
 mod text_animations;
+mod time_settings;
 mod title_style_settings;
 mod titles;
 mod transitions;
@@ -61,6 +62,10 @@ pub use subtitles::{
 pub use text_animations::{
     NEW_TEXT_ANIMATION_DURATION, TextAnimationChanges, TextAnimationKindChoice, TextAnimationView,
     TextAnimationsView, TextSlideDirectionChoice,
+};
+pub use time_settings::{
+    DirectionChoice, SpeedCurveShape, SpeedCurveView, SpeedPointChanges, SpeedPointRequest,
+    SpeedPointView, SpeedPresetChoice, source_time_map_of,
 };
 pub use title_style_settings::{
     APPLY_TITLE_STYLE_UNDO_LABEL, BackgroundChange, BackgroundView, GlowChange, GlowView,
@@ -298,6 +303,51 @@ pub enum EditRequest {
         clip_id: ClipId,
         /// Multiplier: 0.5 slower, 2 faster.
         speed: f64,
+    },
+    /// Plays a clip backwards or forwards.
+    SetClipDirection {
+        /// The clip.
+        clip_id: ClipId,
+        /// Which way.
+        direction: DirectionChoice,
+    },
+    /// Makes a clip's speed follow a ready-made curve or the points given, or
+    /// removes its curve when neither is given (its length changes with it).
+    SetClipSpeedCurve {
+        /// The clip.
+        clip_id: ClipId,
+        /// A ready-made curve.
+        #[serde(default)]
+        preset: Option<SpeedPresetChoice>,
+        /// The points of a curve, from 0 (the clip's start) to 1 (its end).
+        #[serde(default)]
+        points: Option<Vec<SpeedPointRequest>>,
+    },
+    /// Changes one point of a clip's speed curve (its index in the project
+    /// view): the settings given change, the others keep the value they have in
+    /// the project when the request is applied.
+    SetSpeedCurvePoint {
+        /// The clip.
+        clip_id: ClipId,
+        /// The point, in the order the project view lists them.
+        index: usize,
+        /// What changes.
+        changes: SpeedPointChanges,
+    },
+    /// Adds a point to a clip's speed curve, with the speed the clip has there
+    /// (a clip at one speed gets a curve holding it).
+    AddSpeedCurvePoint {
+        /// The clip.
+        clip_id: ClipId,
+        /// Where, from 0 (the clip's start) to 1 (its end).
+        position: f64,
+    },
+    /// Removes one point of a clip's speed curve (the last one removes it).
+    RemoveSpeedCurvePoint {
+        /// The clip.
+        clip_id: ClipId,
+        /// The point, in the order the project view lists them.
+        index: usize,
     },
     /// Changes a clip's colour adjustment (added on the first change): the
     /// settings given change, the others keep the value they have in the project
@@ -822,6 +872,25 @@ pub fn apply_edit_request(
         }
         EditRequest::SetClipSpeed { clip_id, speed } => {
             clip_settings::set_clip_speed(session, *clip_id, *speed)
+        }
+        EditRequest::SetClipDirection { clip_id, direction } => {
+            time_settings::set_clip_direction(session, *clip_id, *direction)
+        }
+        EditRequest::SetClipSpeedCurve {
+            clip_id,
+            preset,
+            points,
+        } => time_settings::set_clip_speed_curve(session, *clip_id, *preset, points.as_deref()),
+        EditRequest::SetSpeedCurvePoint {
+            clip_id,
+            index,
+            changes,
+        } => time_settings::set_speed_curve_point(session, *clip_id, *index, *changes),
+        EditRequest::AddSpeedCurvePoint { clip_id, position } => {
+            time_settings::add_speed_curve_point(session, *clip_id, *position)
+        }
+        EditRequest::RemoveSpeedCurvePoint { clip_id, index } => {
+            time_settings::remove_speed_curve_point(session, *clip_id, *index)
         }
         EditRequest::SetClipColor { clip_id, changes } => {
             clip_settings::set_clip_color(session, *clip_id, *changes)
@@ -2255,6 +2324,129 @@ mod tests {
     }
 
     #[test]
+    fn a_clip_plays_backwards_and_along_a_speed_curve() {
+        let (mut session, clip_ids) = arranged_session();
+        let second = clip_ids[1];
+        apply(
+            &mut session,
+            EditRequest::SetClipDirection {
+                clip_id: second,
+                direction: DirectionChoice::Reversed,
+            },
+        )
+        .unwrap();
+        assert_eq!(session.next_undo_label(), Some("changeDirection"));
+        let ClipContent::Media(segment) = clip_of(&session, second).content else {
+            panic!("a video clip");
+        };
+        assert_eq!(
+            segment.direction,
+            kadr_core::clip::PlaybackDirection::Reversed
+        );
+
+        // "Flash in" plays faster than normal on average: the clip gets shorter.
+        apply(
+            &mut session,
+            EditRequest::SetClipSpeedCurve {
+                clip_id: second,
+                preset: Some(SpeedPresetChoice::FlashIn),
+                points: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(session.next_undo_label(), Some("changeSpeedCurve"));
+        assert!(clip_of(&session, second).timeline_duration() < TimeSpan::from_whole_seconds(4));
+        let curve_points = |session: &EditSession| {
+            let ClipContent::Media(segment) = clip_of(session, second).content else {
+                panic!("a video clip");
+            };
+            segment.speed_ramp.unwrap().keyframes_in_clip()
+        };
+        let point_count = curve_points(&session).len();
+        // One point changes; the others keep their speeds.
+        apply(
+            &mut session,
+            EditRequest::SetSpeedCurvePoint {
+                clip_id: second,
+                index: 0,
+                changes: SpeedPointChanges {
+                    speed: Some(3.0),
+                    ..SpeedPointChanges::default()
+                },
+            },
+        )
+        .unwrap();
+        let changed = curve_points(&session);
+        assert_eq!(changed.len(), point_count);
+        assert!((changed[0].speed.as_multiplier() - 3.0).abs() < 1e-9);
+        apply(
+            &mut session,
+            EditRequest::AddSpeedCurvePoint {
+                clip_id: second,
+                position: 0.9,
+            },
+        )
+        .unwrap();
+        assert_eq!(curve_points(&session).len(), point_count + 1);
+        apply(
+            &mut session,
+            EditRequest::RemoveSpeedCurvePoint {
+                clip_id: second,
+                index: 1,
+            },
+        )
+        .unwrap();
+        assert_eq!(curve_points(&session).len(), point_count);
+        assert!(
+            apply(
+                &mut session,
+                EditRequest::RemoveSpeedCurvePoint {
+                    clip_id: second,
+                    index: 99,
+                },
+            )
+            .is_err()
+        );
+        // Without a preset or points, the curve goes: normal speed again.
+        apply(
+            &mut session,
+            EditRequest::SetClipSpeedCurve {
+                clip_id: second,
+                preset: None,
+                points: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            clip_of(&session, second).timeline_duration(),
+            TimeSpan::from_whole_seconds(4)
+        );
+        // The first clip (0–3 s) is followed by the second at 3 s: a slower
+        // curve would overlap it.
+        let slower = [
+            SpeedPointRequest {
+                position: 0.0,
+                speed: 0.5,
+                curve: SpeedCurveShape::Linear,
+            },
+            SpeedPointRequest {
+                position: 1.0,
+                speed: 0.5,
+                curve: SpeedCurveShape::Linear,
+            },
+        ];
+        let refused = apply(
+            &mut session,
+            EditRequest::SetClipSpeedCurve {
+                clip_id: clip_ids[0],
+                preset: None,
+                points: Some(slower.to_vec()),
+            },
+        );
+        assert!(refused.is_err());
+    }
+
+    #[test]
     fn the_colour_adjustment_is_added_once_replaced_then_removed() {
         let (mut session, clip_ids) = arranged_session();
         let clip_id = clip_ids[0];
@@ -3254,6 +3446,13 @@ mod tests {
             r#"{ "type": "setClipCrop", "clipId": 2, "changes": { "left": 0.1, "bottom": 0.2 } }"#,
             r#"{ "type": "resetClipPicture", "clipId": 2 }"#,
             r#"{ "type": "setClipSpeed", "clipId": 2, "speed": 1.5 }"#,
+            r#"{ "type": "setClipDirection", "clipId": 2, "direction": "reversedWithoutSound" }"#,
+            r#"{ "type": "setClipSpeedCurve", "clipId": 2, "preset": "flashIn" }"#,
+            r#"{ "type": "setClipSpeedCurve", "clipId": 2, "points": [{ "position": 0, "speed": 1, "curve": "easeInOut" }, { "position": 1, "speed": 0.5, "curve": "linear" }] }"#,
+            r#"{ "type": "setClipSpeedCurve", "clipId": 2 }"#,
+            r#"{ "type": "setSpeedCurvePoint", "clipId": 2, "index": 1, "changes": { "speed": 2.5 } }"#,
+            r#"{ "type": "addSpeedCurvePoint", "clipId": 2, "position": 0.5 }"#,
+            r#"{ "type": "removeSpeedCurvePoint", "clipId": 2, "index": 0 }"#,
             r#"{ "type": "setClipColor", "clipId": 2, "changes": { "exposure": 0.3, "contrast": 1, "saturation": 1.2, "temperature": -0.1 } }"#,
             r#"{ "type": "setClipColor", "clipId": 2, "changes": { "saturation": 1.2 } }"#,
             r#"{ "type": "resetClipColor", "clipId": 2 }"#,

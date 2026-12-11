@@ -551,6 +551,42 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   clip dissolving over its fill; exports check a vertical project's fill, a
   dissolve, a keyed green screen and blend modes on both renderers.
 
+### Added (phase 8q: playing clips backwards and speed curves)
+
+- **Speed curves** (decision record 0115): a video or sound clip's speed can change
+  along it, set by speed keyframes (0.1× to 16×, linear, eased or held between
+  them), or by five ready-made curves: *montage*, *hero*, *bullet*, *flash in* and
+  *flash out*. The moment of the file shown is the exact integral of the speed
+  (integers of any size, rounded to a tick once), so the export, the preview, the
+  analyses and Android show the same frame. The clip's start stays and its end
+  follows its new length; later clips do not move, and a clip that would overlap
+  the next one is refused (Claude can move the later clips along).
+- **Playing backwards** (decision record 0116): a clip plays backwards with its
+  sound, or muted. Frames are read in windows decoded forwards and handed out
+  backwards (`ReversedFrameSource`, within a 384 MB budget), around the original
+  file or a proxy, with FFmpeg and MediaCodec alike. Transition handles flip.
+- Blurs and stabilisation keep following the file's frames, keyframes the clip's
+  time, transitions the clip's edges; silence removal and automatic subtitles work
+  on the sound as heard.
+- Sound along a curve keeps its pitch on both platforms: the Rust WSOLA of
+  `kadr-media` (formerly Android's only) follows any mapping
+  (`stretch_stereo_along`).
+- Sound stretched by the WSOLA (speed curves, and constant speeds on Android)
+  plays where the speed puts it: each piece is centred on its moment, where it used
+  to come up to 20 ms late at 2× to 3×. It no longer fades in over its first 20 ms
+  either: the first piece starts at full level.
+- File format 11: older projects open unchanged (every clip forwards, no curve).
+- Desktop app: the inspector's *Speed* section gets *Curve* (the ready-made curves,
+  and points set one by one) and the direction (*Forwards*, *Backwards*,
+  *Backwards, muted*); the timeline shows a rewind badge and a curve's speed range,
+  and its thumbnails and waveforms follow the curve.
+- Claude: `set_speed_curve` (a preset, points or `remove`) and
+  `set_clip_direction`; `get_clip` and `get_timeline` give a clip's `speed_curve`
+  and `direction`.
+- `scripts/run-android-tests.ps1` copies one test program to the device at a time:
+  the engine's debug test programs (about 250 MB each) no longer fit in an
+  emulator's data partition together.
+
 ### Added (phase 8p: audio effects and rhythm)
 
 - `kadr-media`: `sound_processing`, sound processed in plain Rust on every
@@ -566,7 +602,7 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
     follows it, like a tape (decision record 0111);
   - beat markers on clips, in source time (`Clip::beat_markers`,
     `SetBeatMarkers`; decision record 0112);
-  - file format 11, migrated from format 10.
+  - file format 12, migrated from format 11.
 - `kadr-vision`: `beat_detection`, beats by spectral flux, a tempo from its
   autocorrelation and dynamic programming (no AI).
 - `kadr-engine`:
@@ -1081,7 +1117,14 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   transfer cost a third of the first round's per byte (about 1.7 ms + 4.8 ms per
   MB alone). Letting the web view drop the drawing buffer and updating textures
   with `texSubImage2D` made drawing slower there and was not kept. Decision 0044
-  (proposed) lays out the options; the phone run decides.
+  lays out the options; the phone run decided (below).
+- Measured on the owner's phone (Samsung Galaxy S26 Ultra, Android 17, 2026-12-10;
+  docs/android.md, "On a phone"): playback is smooth at 2, 3 and 4 frames ahead
+  (30 of 30 fps, every frame on time, for both videos and both sizes), and a
+  frame's bytes cost about 1.5 ms + 1.4 ms per MB. Scrubbing takes 370 to 390 ms
+  (p95) because the engine's jumps through MediaCodec take 355 to 374 ms (p95).
+  The app starts in 0.4 to 0.7 s, and the phone stayed at thermal status 0 (no
+  throttling) through six one-minute measurements.
 - The desktop front end's frame decoder reads a frame that starts further into a
   buffer (`decodeYuvFrame(buffer, byteOffset)`), for the mobile app's timed frames.
 - CI's "Desktop front end" job also type-checks, tests and builds the mobile app's
@@ -1091,8 +1134,10 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   every crate names the ones it needs (`ffmpeg`, `speech`, or `mediacodec`).
 - `docs/android.md`: "Tauri app (trial)", with "Measuring", "Pass criteria" and
   "Measurements".
-- Decision 0044 (proposed): the mobile interface, from the emulator's data; the
-  owner decides after the same measurement on a phone.
+- Decision 0044, accepted by the owner on 2026-12-11 after the phone run: the
+  mobile interface stays in Tauri, with the preview's frames through the web view;
+  Android needs faster jumps (proxies with MediaCodec first) before scrubbing is
+  smooth.
 
 ### Added (phase 9d: the engine's tests on Android)
 

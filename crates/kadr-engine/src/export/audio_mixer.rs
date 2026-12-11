@@ -1,10 +1,11 @@
 //! Mixing the sound of the whole timeline.
 //!
 //! Every audible clip (on a track that is not muted) has its sound made from
-//! its [`ClipSoundRecipe`](crate::clip_sound::ClipSoundRecipe) (its range decoded at its playback speed, at exactly
-//! the clip's length, then its sound effects), then added into one stereo buffer
-//! at the clip's position with the clip's volume (animated if it has keyframes)
-//! and its sound fades. The preview's mixer
+//! its [`ClipSoundRecipe`](crate::clip_sound::ClipSoundRecipe) (its range
+//! decoded, retimed as it plays: backwards, along a speed curve or like a tape,
+//! at exactly the clip's length, then its sound effects), then added into one
+//! stereo buffer at the clip's position with the clip's volume (animated if it
+//! has keyframes) and its sound fades. The preview's mixer
 //! ([`crate::timeline_sound::TimelineSoundMixer`]) uses the same recipes and gain.
 
 use kadr_core::clip::Clip;

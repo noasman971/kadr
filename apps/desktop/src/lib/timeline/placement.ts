@@ -133,18 +133,27 @@ export function trimLimits(
   );
   // A freeze frame holds one moment of its file, for as long as wanted.
   const isStill = clip.kind === "image" || clip.kind === "freezeFrame" || clip.kind === "text" || clip.kind === "subtitle";
+  // A clip played backwards shows the end of its range first: its left edge
+  // takes the file after the range, its right edge the file before it.
+  const isReversed = clip.direction !== "forward";
+  const roomBeforeRange = clip.sourceStartTicks ?? 0;
+  const roomAfterRange =
+    clip.sourceDurationTicks === null || clip.sourceEndTicks === null
+      ? Number.POSITIVE_INFINITY
+      : clip.sourceDurationTicks - clip.sourceEndTicks;
+  // Past its ends, a speed curve keeps its first and last speeds (decision 0115).
+  const points = clip.speedCurve?.points ?? [];
+  const startSpeed = points[0]?.speed ?? clip.speed;
+  const endSpeed = points[points.length - 1]?.speed ?? clip.speed;
   if (edge === "start") {
-    // Source time available before the clip's current start, at the clip's speed.
-    const roomInSource = isStill ? Number.POSITIVE_INFINITY : (clip.sourceStartTicks ?? 0) / clip.speed;
+    // Source time available beyond the clip's left edge, at the speed there.
+    const roomInSource = isStill ? Number.POSITIVE_INFINITY : (isReversed ? roomAfterRange : roomBeforeRange) / startSpeed;
     return {
       earliestTicks: Math.max(previousEnd, clip.startTicks - roomInSource),
       latestTicks: clipEnd - minimumDurationTicks,
     };
   }
-  const roomAfter =
-    isStill || clip.sourceDurationTicks === null || clip.sourceEndTicks === null
-      ? Number.POSITIVE_INFINITY
-      : (clip.sourceDurationTicks - clip.sourceEndTicks) / clip.speed;
+  const roomAfter = isStill ? Number.POSITIVE_INFINITY : (isReversed ? roomBeforeRange : roomAfterRange) / endSpeed;
   return {
     earliestTicks: clip.startTicks + minimumDurationTicks,
     latestTicks: Math.min(nextStart, clipEnd + roomAfter),

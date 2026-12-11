@@ -24,6 +24,7 @@
   import CompositingInspector from "./CompositingInspector.svelte";
   import StabilizationInspector from "./StabilizationInspector.svelte";
   import SoundInspector from "./SoundInspector.svelte";
+  import SpeedInspector from "./SpeedInspector.svelte";
   import SoundEffectsInspector from "./SoundEffectsInspector.svelte";
   import BeatInspector from "./BeatInspector.svelte";
   import TitleStyleInspector from "./TitleStyleInspector.svelte";
@@ -81,7 +82,6 @@
     text: "type",
     subtitle: "captions",
   };
-  const SPEED_CHOICES = [0.5, 1, 1.5, 2];
   const FONT_FAMILIES = ["Inter", "Arial", "Georgia", "Times New Roman", "Courier New", "Impact", "Segoe UI", "Verdana"];
   const ALIGNMENTS: Array<{ value: TextAlignment; icon: IconName; label: "inspector.alignLeft" | "inspector.alignCenter" | "inspector.alignRight" }> = [
     { value: "left", icon: "alignLeft", label: "inspector.alignLeft" },
@@ -113,7 +113,6 @@
 
   let textArea: HTMLTextAreaElement | undefined = $state();
   let draftText = $state("");
-  let customSpeed = $state(false);
 
   /** The title's words as the project has them. */
   const savedWords = $derived(clip.text?.text ?? "");
@@ -307,34 +306,7 @@
 {/if}
 
 {#if hasSpeed}
-  <section class="section">
-    <div class="section-head">
-      <h3>{t("inspector.speed")}</h3>
-      <IconButton size="small" label={t("inspector.reset")} disabled={clip.speed === 1} onclick={() => edit({ type: "setClipSpeed", clipId, speed: 1 })}>
-        <Icon name="undo" size={14} />
-      </IconButton>
-    </div>
-    <div class="segmented" role="group" aria-label={t("inspector.speed")}>
-      {#each SPEED_CHOICES as speed (speed)}
-        <button type="button" aria-pressed={!customSpeed && clip.speed === speed} onclick={() => { customSpeed = false; edit({ type: "setClipSpeed", clipId, speed }); }}>
-          {translations.formatNumber(speed, 1)}×
-        </button>
-      {/each}
-      <button type="button" aria-pressed={customSpeed || !SPEED_CHOICES.includes(clip.speed)} onclick={() => (customSpeed = true)}>
-        {t("inspector.speedCustom")}
-      </button>
-    </div>
-    {#if customSpeed || !SPEED_CHOICES.includes(clip.speed)}
-      <NumberField label={t("inspector.speedValue")} unit="×" step={0.05} decimals={2} min={0.1} max={16} value={clip.speed} onCommit={(speed) => edit({ type: "setClipSpeed", clipId, speed })} />
-    {/if}
-    {#if clip.hasSound}
-      <label class="check-row" title={t("inspector.keepPitchHint")}>
-        <input type="checkbox" checked={clip.keepsPitch} onchange={(event) => edit({ type: "setSpeedKeepsPitch", clipId, keepsPitch: event.currentTarget.checked })} />
-        <span>{t("inspector.keepPitch")}</span>
-      </label>
-    {/if}
-    <p class="hint">{clip.hasSound && !clip.keepsPitch ? t("inspector.speedHintPitchFollows") : t("inspector.speedHint")}</p>
-  </section>
+  <SpeedInspector {clip} />
 {/if}
 
 {#if hasColor}
@@ -501,15 +473,6 @@
     font-size: var(--font-size-xs);
     color: var(--color-text-muted);
     line-height: 1.45;
-  }
-  .check-row {
-    display: flex;
-    align-items: center;
-    gap: var(--space-2);
-    font-size: var(--font-size-sm);
-  }
-  .check-row input {
-    accent-color: var(--color-accent);
   }
   details summary {
     cursor: pointer;

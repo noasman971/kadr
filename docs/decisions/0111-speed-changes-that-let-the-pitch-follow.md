@@ -24,20 +24,28 @@ Android. Phase 8q (reverse, speed curves) changes speeds at the same time.
 Option 3.
 
 - `MediaSegment::keeps_pitch: bool`, true by default and for every older file
-  (format 11 migration). `SetSpeedKeepsPitch` changes it in one undo step;
+  (format 12 migration). `SetSpeedKeepsPitch` changes it in one undo step;
   `SetClipSpeed` leaves it alone, so the choice survives speed changes.
 - When the pitch follows the speed, `ClipSoundRecipe` decodes the clip's source
   range **at normal speed**, then squeezes or stretches it to the clip's exact
   length with the windowed-sinc resampler
   (`resampling::resample_to_length`), before the sound effects. The clip's
   length on the timeline does not change.
-- The flag only matters for a clip with sound at a speed other than 1.
-  `get_clip` and Claude's `set_clip_speed` (`keeps_pitch`) show and change it;
-  the desktop's speed section has a "Keep the pitch" switch.
+- The flag only matters for a clip with sound at **one** speed other than 1
+  (`MediaSegment::pitch_follows_speed`). Along a speed curve (decision 0115)
+  the sound always keeps its pitch: following a changing speed like a tape
+  would need a resampler whose ratio changes sample by sample, left for later.
+  The flag stays on the clip and applies again once it plays at one speed.
+- A clip played backwards (decision 0116) has its decoded sound reversed first,
+  then resampled when its pitch follows its speed.
+- `get_clip` and Claude's `set_clip_speed` (`keeps_pitch`) show and change it;
+  the desktop's speed section has a "Keep the pitch" switch, shown at one
+  speed only.
 
 ## Consequences
 
-- Same sound everywhere, and 8q's speed changes need no change to this path:
-  any speed the clip has is played by resampling when the flag is off.
+- Same sound everywhere. 8q's reverse and speed curves joined the same recipe
+  when the two phases merged: decode, reverse, then stretch along the curve
+  (pitch kept) or resample like a tape, then the effects.
 - A clip whose pitch follows its speed goes through the processed path (whole
   sound, kept by recipe, decision 0110).

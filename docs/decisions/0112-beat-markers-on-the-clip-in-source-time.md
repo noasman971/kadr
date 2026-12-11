@@ -21,8 +21,9 @@ Where to keep the beats:
    entry has no place for analysis results and a file's beats could not follow
    one clip's speed.
 3. **On the clip, in its source's time** (`Clip::beat_markers`). The clip's own
-   mapping (`Clip::timeline_time_showing`) places them on the timeline, so they
-   follow moves, trims, splits and speed changes.
+   mapping (`Clip::beats_on_timeline`) places them on the timeline, so they
+   follow moves, trims, splits, speed changes, speed curves and playing
+   backwards (where the last beats come first).
 
 How to find them: an onset detector alone marks every note, not the beat; a
 tempo estimate alone drifts. The usual classic method combines both.
@@ -60,7 +61,7 @@ Option 3, with spectral flux and dynamic programming.
 
 - Beats stay right through editing, and Claude can cut on the beat with the
   times `get_beats` gives.
-- File format 11 adds `beat_markers` to clips (older files: none).
+- File format 12 adds `beat_markers` to clips (older files: none).
 - Replacing a clip's media (`ReplaceClipMedia`, phase 8m) drops its beats: they
   were found in the old file. A freeze frame plays no sound, so it gets no beats
   (nor sound effects) from the clip it holds; a duplicated clip keeps them.

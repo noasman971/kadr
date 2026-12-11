@@ -219,6 +219,16 @@ pub enum EditError {
         clip_id: ClipId,
     },
 
+    /// Playing backwards and speed curves need a video or a sound, not a still
+    /// image or a freeze frame.
+    #[error(
+        "clip {clip_id} shows a still image (or a freeze frame): it has no motion to play backwards or along a speed curve"
+    )]
+    StillImageHasNoMotion {
+        /// The clip.
+        clip_id: ClipId,
+    },
+
     /// The operation only applies to clips playing a video.
     #[error(
         "clip {clip_id} does not play a video (it is a text, a sound, a picture, a subtitle cue or already a freeze frame); this only applies to video clips"
@@ -226,6 +236,15 @@ pub enum EditError {
     NotAVideoClip {
         /// The clip.
         clip_id: ClipId,
+    },
+
+    /// The speed curve asked for breaks a rule.
+    #[error("this speed curve cannot go on clip {clip_id}: {reason}")]
+    InvalidSpeedCurve {
+        /// The clip.
+        clip_id: ClipId,
+        /// What is wrong.
+        reason: String,
     },
 
     /// A freeze frame holds one picture: it has no speed.

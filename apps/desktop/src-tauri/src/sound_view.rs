@@ -152,7 +152,8 @@ pub fn keeps_pitch_of(clip: &Clip) -> bool {
 #[serde(rename_all = "camelCase")]
 pub struct BeatsView {
     /// The tempo as the clip plays it (its speed included), in beats per
-    /// minute; `None` when the sound has no steady tempo.
+    /// minute; `None` when the sound has no steady tempo or the clip follows a
+    /// speed curve.
     pub tempo_bpm: Option<f64>,
     /// Where each beat the clip plays falls on the timeline, in order.
     pub beat_ticks: Vec<u64>,
@@ -162,23 +163,14 @@ pub struct BeatsView {
 
 /// `clip`'s beat markers as it plays them, or `None` when it has none.
 pub fn beats_of(clip: &Clip) -> Option<BeatsView> {
-    let markers = clip.beat_markers.as_ref()?;
-    let ClipContent::Media(segment) = &clip.content else {
-        return None;
-    };
-    let (beat_ticks, strengths) = markers
-        .beats_between(segment.source_start, segment.source_end)
-        .filter_map(|beat| {
-            Some((
-                clip.timeline_time_showing(beat.source_time)?.ticks(),
-                beat.strength_fraction,
-            ))
-        })
+    clip.beat_markers.as_ref()?;
+    let (beat_ticks, strengths) = clip
+        .beats_on_timeline()
+        .into_iter()
+        .map(|(shown_at, beat)| (shown_at.ticks(), beat.strength_fraction))
         .unzip();
     Some(BeatsView {
-        tempo_bpm: markers
-            .tempo_in_beats_per_minute
-            .map(|tempo| f64::from(tempo) * segment.speed.as_multiplier()),
+        tempo_bpm: clip.beat_tempo_as_played(),
         beat_ticks,
         strengths,
     })
@@ -198,11 +190,13 @@ mod tests {
         let mut clip = Clip::new(
             ClipId::from_raw(1),
             ClipContent::Media(MediaSegment {
-                media_asset_id: MediaAssetId::from_raw(1),
-                source_start: Timestamp::from_whole_seconds(1),
-                source_end: Timestamp::from_whole_seconds(5),
                 speed: PlaybackSpeed::from_fraction(2, 1).unwrap(),
                 keeps_pitch: false,
+                ..MediaSegment::new(
+                    MediaAssetId::from_raw(1),
+                    Timestamp::from_whole_seconds(1),
+                    Timestamp::from_whole_seconds(5),
+                )
             }),
             Timestamp::from_whole_seconds(10),
         );

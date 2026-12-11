@@ -203,8 +203,9 @@ never in the project, and the export is unchanged (phase 8k).
 
 Clips show what they contain, never by colour alone: an icon and the file name on
 every clip; thumbnails along video clips; a waveform along anything with sound; the
-speed (*1.5×*) and a changed volume (*60 %*) as badges; sound fades as ramps over
-the waveform (the shaded part is the fade).
+speed (*1.5×*, or *0.3–2.5×* for a speed curve), a clip played backwards (a rewind
+icon) and a changed volume (*60 %*) as badges; sound fades as ramps over the
+waveform (the shaded part is the fade).
 
 ### 6. Adjust a clip (inspector)
 
@@ -216,7 +217,7 @@ value typed) is one undo step.
 | **Picture** | Position X/Y (pixels), scale (%), rotation (°), opacity (%), *Mirror* (left to right, top to bottom: two toggles; the crop and blur boxes stay on the same part of the picture, decision record 0098). *Advanced: crop* (left, top, right, bottom). *Reset* also turns the mirror off | Videos, pictures, freeze frames, titles |
 | **Freeze frame** | Which moment of which video it holds, and its length | Freeze frames |
 | **Sound** | Volume (0–400 %), *Fade in* and *Fade out* (0–60 s), *Loudness* (*Measure*, a target in LUFS, *Normalise to the target*), *Extract audio* (videos), *Remove silences…* (see [Sound](#sound-phase-8k)) | Clips with sound |
-| **Speed** | 0.5×, 1×, 1.5×, 2×, or a custom value. Voices keep their pitch; the clip's length changes, later clips do not move (a longer clip that would overlap is refused with a message) | Videos and sounds |
+| **Speed** | 0.5×, 1×, 1.5×, 2×, a custom value, or a **curve**: a ready-made one (*Montage*, *Hero*, *Bullet*, *Flash in*, *Flash out*) or points set one by one (where in the clip, the speed there, how it goes to the next point; add and remove points). Then the **direction**: *Forwards*, *Backwards*, or *Backwards, muted* (videos with sound). Voices keep their pitch; the clip's length changes, later clips do not move (a longer clip that would overlap is refused with a message) | Videos and sounds |
 | **Colour** | Exposure, contrast, highlights, shadows, saturation, hue (±180°), temperature, tint (green ↔ magenta), sharpen (0–100 %), vignette (0–100 %, then its softness); off until first touched. Then a **LUT**: *Choose a .cube file…* (DaVinci Resolve, Premiere…), its strength (0–100 %, field and slider), *Choose another LUT*, *Remove the LUT*. The order is fixed (decision record 0108): sharpening, colour settings, LUT, vignette. *Reset* removes them all (not the chroma key) | Videos, pictures and freeze frames |
 | **Blending** | *Blend mode*: normal, multiply, screen, overlay, soft light, add, darken, lighten, difference. *Background* (videos, pictures and freeze frames): *None*, *Blurred* (with its blur, 0–100 %) or *Colour* (with its colour): fills the canvas around a clip that does not cover it, under the clip (see [Fill the canvas](#fill-the-canvas-behind-a-clip-phase-8o)) | Videos, pictures, freeze frames, titles |
 | **Chroma key** | The key colour (a colour field, or the eyedropper: see [Key out a green screen](#key-out-a-green-screen-phase-8o)), then similarity, softness and spill removal (0–100 %), *Remove the chroma key* | Videos, pictures and freeze frames |

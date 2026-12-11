@@ -12,7 +12,7 @@ use super::{
     ClipChangeRecord, CreatedObject, EditCommand, IdAllocatorRecord, object_vanished,
     revert_without_apply,
 };
-use crate::clip::{Clip, ClipContent, MediaSegment};
+use crate::clip::{Clip, ClipContent, MediaSegment, PlaybackSpeed};
 use crate::effect::{Effect, EffectKind};
 use crate::error::EditError;
 use crate::ids::{ClipId, MediaAssetId, TrackId};
@@ -185,32 +185,39 @@ impl MediaReplacement {
         }
 
         let shown_span = segment.source_span();
-        let (new_source_start, new_source_end) = if description.kind == MediaKind::Image {
-            // A picture has no length: it is shown for as long as before.
-            (Timestamp::ZERO, Timestamp::ZERO + shown_span)
+        let new_segment = if description.kind == MediaKind::Image {
+            // A picture has no length and no motion: it is shown forwards, for
+            // as long as before.
+            let (span, speed) = if segment.has_constant_speed() {
+                (shown_span, segment.speed)
+            } else {
+                (segment.timeline_duration(), PlaybackSpeed::NORMAL)
+            };
+            MediaSegment {
+                speed,
+                ..MediaSegment::new(media_asset_id, Timestamp::ZERO, Timestamp::ZERO + span)
+            }
         } else {
             let media_end = description
                 .duration
                 .map_or(Timestamp::ZERO + shown_span, |duration| {
                     Timestamp::ZERO + duration
                 });
-            if source_start >= media_end {
-                return Err(does_not_fit(&format!(
+            let too_short = || {
+                does_not_fit(&format!(
                     "it lasts {}, and it was to be shown from {source_start}",
                     media_end.span_since(Timestamp::ZERO).unwrap_or_default()
-                )));
-            }
-            (source_start, (source_start + shown_span).min(media_end))
+                ))
+            };
+            // The clip keeps its speed or speed curve and its direction
+            // (decision records 0115 and 0116).
+            segment
+                .moved_to_file(media_asset_id, source_start, media_end)
+                .ok_or_else(too_short)?
         };
 
         let mut new_version = clip.clone();
-        new_version.content = ClipContent::Media(MediaSegment {
-            media_asset_id,
-            source_start: new_source_start,
-            source_end: new_source_end,
-            speed: segment.speed,
-            keeps_pitch: segment.keeps_pitch,
-        });
+        new_version.content = ClipContent::Media(new_segment);
         // The beats were found in the old media's sound.
         new_version.beat_markers = None;
         let keeps_effect = |effect: &Effect| {
@@ -543,12 +550,12 @@ mod tests {
     use super::*;
     use crate::animation::{AnimatedValue, Interpolation, Keyframe};
     use crate::beat_markers::{BeatMarker, BeatMarkers};
-    use crate::clip::{AnimatableProperty, FrozenFrame, PlaybackSpeed};
+    use crate::clip::{AnimatableProperty, FrozenFrame, PlaybackDirection, PlaybackSpeed};
     use crate::commands::test_support::{apply_and_check_revert, apply_expecting_error};
     use crate::commands::{
         AddClip, AddEffect, AddSubtitleCues, AddTrack, ClipEdge, CreatedObjectsExt, ImportMedia,
-        SetBeatMarkers, SetClipFlip, SetClipSpeed, SetClipTransition, SetKeyframe, SetSoundEffects,
-        SetSoundFades, TrackPosition,
+        SetBeatMarkers, SetClipDirection, SetClipFlip, SetClipSpeed, SetClipSpeedRamp,
+        SetClipTransition, SetKeyframe, SetSoundEffects, SetSoundFades, TrackPosition,
     };
     use crate::effect::{
         CameraPathSample, ColorAdjustment, PixelRegion, RegionSample, RegionSampleOrigin,
@@ -558,6 +565,7 @@ mod tests {
     use crate::media_asset::test_samples::{logo_image, one_minute_music, ten_second_video};
     use crate::project::ProjectSettings;
     use crate::sound_effect::VoicePreset;
+    use crate::speed_ramp::SpeedRampPreset;
     use crate::subtitle::TimedSubtitleCue;
     use crate::transition::{Transition, TransitionStyle};
     use crate::validation::ValidationError;
@@ -880,13 +888,7 @@ mod tests {
         let after = clip(&project, fixture.video_clip_id);
         assert_eq!(
             after.content,
-            ClipContent::Media(MediaSegment {
-                media_asset_id: other_video_id,
-                source_start: seconds(0),
-                source_end: seconds(4),
-                speed: PlaybackSpeed::NORMAL,
-                keeps_pitch: true,
-            })
+            ClipContent::Media(MediaSegment::new(other_video_id, seconds(0), seconds(4)))
         );
         assert_eq!(after.timeline_start, before.timeline_start);
         assert_eq!(after.opacity, before.opacity);
@@ -935,6 +937,107 @@ mod tests {
         assert_eq!(
             clip_ranges(&project, fixture.video_track_id)[0],
             (seconds(0), seconds(4))
+        );
+    }
+
+    /// The fixture's video clip played backwards along the *flash in* curve.
+    fn reversed_along_a_curve(fixture: &Fixture) -> Project {
+        let (project, _) = run(
+            &fixture.project,
+            SetClipDirection::new(fixture.video_clip_id, PlaybackDirection::Reversed),
+        );
+        let (project, _) = run(
+            &project,
+            SetClipSpeedRamp::new(
+                fixture.video_clip_id,
+                Some(SpeedRampPreset::FlashIn.shape()),
+            ),
+        );
+        project
+    }
+
+    fn media_segment_of(project: &Project, clip_id: ClipId) -> &MediaSegment {
+        match &clip(project, clip_id).content {
+            ClipContent::Media(segment) => segment,
+            other => panic!("expected a media clip, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_replaced_media_keeps_the_direction_and_the_speed_curve() {
+        let fixture = fixture();
+        let project = reversed_along_a_curve(&fixture);
+        let before = media_segment_of(&project, fixture.video_clip_id).clone();
+        let (project, created) = run(&project, ImportMedia::new(ten_second_video()));
+        let other_video_id = created.first_media_asset_id().unwrap();
+        let (project, _) = run(
+            &project,
+            ReplaceClipMedia::new(fixture.video_clip_id, other_video_id)
+                .from_source_time(seconds(3)),
+        );
+        let after = media_segment_of(&project, fixture.video_clip_id);
+        assert_eq!(after.media_asset_id, other_video_id);
+        assert_eq!(
+            (after.source_start, after.source_end),
+            (seconds(3), seconds(7))
+        );
+        assert_eq!(after.direction, PlaybackDirection::Reversed);
+        assert_eq!(after.speed_ramp, before.speed_ramp);
+        assert_eq!(after.timeline_duration(), before.timeline_duration());
+    }
+
+    #[test]
+    fn a_shorter_media_stops_a_reversed_curve_where_the_file_runs_out() {
+        let fixture = fixture();
+        let project = reversed_along_a_curve(&fixture);
+        let before = clip(&project, fixture.video_clip_id).clone();
+        let (project, created) = run(&project, ImportMedia::new(ten_second_video()));
+        let other_video_id = created.first_media_asset_id().unwrap();
+        // From 9 s, the 10-second video has 1 s of the 4 s the clip shows.
+        let (project, _) = run(
+            &project,
+            ReplaceClipMedia::new(fixture.video_clip_id, other_video_id)
+                .from_source_time(seconds(9)),
+        );
+        let after = clip(&project, fixture.video_clip_id);
+        let segment = media_segment_of(&project, fixture.video_clip_id);
+        assert_eq!(segment.direction, PlaybackDirection::Reversed);
+        assert!(segment.speed_ramp.is_some());
+        assert_eq!(segment.source_end, seconds(10));
+        assert!(segment.source_start >= seconds(9));
+        // Played backwards, it starts on the file's end, with the curve's
+        // beginning: the same speed there as before.
+        assert_eq!(
+            after.source_time_at(after.timeline_start),
+            Some(Timestamp::from_ticks(seconds(10).ticks() - 1))
+        );
+        let before_segment = match &before.content {
+            ClipContent::Media(segment) => segment,
+            _ => unreachable!(),
+        };
+        assert_eq!(
+            segment.speed_at(TimeSpan::ZERO),
+            before_segment.speed_at(TimeSpan::ZERO)
+        );
+        assert_eq!(after.timeline_start, before.timeline_start);
+        assert!(after.timeline_duration() < before.timeline_duration());
+    }
+
+    #[test]
+    fn a_picture_replacing_a_curve_plays_forwards_for_as_long() {
+        let fixture = fixture();
+        let project = reversed_along_a_curve(&fixture);
+        let before = clip(&project, fixture.video_clip_id).timeline_duration();
+        let (project, _) = run(
+            &project,
+            ReplaceClipMedia::new(fixture.video_clip_id, fixture.logo_id),
+        );
+        let segment = media_segment_of(&project, fixture.video_clip_id);
+        assert_eq!(segment.direction, PlaybackDirection::Forward);
+        assert_eq!(segment.speed_ramp, None);
+        assert_eq!(
+            clip(&project, fixture.video_clip_id).timeline_duration(),
+            before
         );
     }
 

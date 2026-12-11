@@ -26,7 +26,7 @@ rewritten: if a decision changes, a new record supersedes the old one.
 | [0041](0041-minimum-android-api-level.md) | Android 9 (API level 28) is the oldest supported Android | Accepted |
 | [0042](0042-mediacodec-through-the-ndk.md) | MediaCodec through the NDK media API, with the `ndk` crate | Accepted |
 | [0043](0043-speech-recognition-is-an-engine-feature.md) | Speech recognition is an engine feature (`speech`, on by default), left out of Android builds for now | Accepted |
-| [0044](0044-mobile-interface-in-tauri.md) | Mobile interface: on the emulator, the preview's frames do not fit through Tauri's web view; the phone decides between Tauri as is, a native preview surface under the web view, Flutter and Kotlin | Proposed |
+| [0044](0044-mobile-interface-in-tauri.md) | Mobile interface: Tauri, the preview's frames through the web view (the phone plays every frame on time; scrubbing needs faster jumps in the engine) | Accepted |
 | [0045](0045-engine-tests-run-on-the-platforms-backend.md) | The engine's tests run with the platform's media backend: FFmpeg on the computer, MediaCodec on Android | Accepted |
 | [0050](0050-transitions-at-clip-edges.md) | Transitions at clip edges, using the neighbouring clip's handles | Accepted |
 | [0051](0051-silence-removal.md) | Silences shortened to a pause, cut by one command on the clip's track | Accepted |
@@ -60,6 +60,8 @@ rewritten: if a decision changes, a new record supersedes the old one.
 | [0110](0110-sound-effects-computed-in-rust-in-the-shared-mix.md) | Sound effects (equaliser, echo, reverb, pitch shift, voice presets): clip effects computed in Rust, in the sound recipe the export, the preview and Android share | Accepted |
 | [0111](0111-speed-changes-that-let-the-pitch-follow.md) | Speed without keeping the pitch: a flag beside the speed, the sound stretched like a tape in Rust | Accepted |
 | [0112](0112-beat-markers-on-the-clip-in-source-time.md) | Beat detection by spectral flux and dynamic programming; beat markers stored on the clip in source time | Accepted |
+| [0115](0115-speed-curves-as-an-exact-integral.md) | Speed curves: speed keyframes in curve time, the file's moment as their exact integral, later clips kept in place | Accepted |
+| [0116](0116-playing-clips-backwards.md) | Playing clips backwards: a direction on the clip, frames read in forward windows with a bounded cache, handles flipped | Accepted |
 
 ## Template
 

@@ -236,8 +236,8 @@ pub(crate) fn video_tracks(project: &Project) -> impl Iterator<Item = &Track> {
         .filter(|track| track.kind == TrackKind::Video)
 }
 
-/// How long `clip` could go on past its end before its file ends, on the
-/// timeline; `None` without a limit (texts and still images hold as they are,
+/// How long `clip` could go on past its end before its file runs out (its
+/// beginning, when it plays backwards), on the timeline; `None` without a limit (texts and still images hold as they are,
 /// files of unknown length are trusted).
 fn source_left_after_end(project: &Project, clip: &Clip) -> Option<TimeSpan> {
     let ClipContent::Media(segment) = &clip.content else {
@@ -247,11 +247,7 @@ fn source_left_after_end(project: &Project, clip: &Clip) -> Option<TimeSpan> {
     if description.kind == MediaKind::Image {
         return None;
     }
-    let file_end = Timestamp::ZERO + description.duration?;
-    let left_in_source = file_end
-        .span_since(segment.source_end)
-        .unwrap_or(TimeSpan::ZERO);
-    Some(segment.speed.timeline_span_for_source_span(left_in_source))
+    Some(segment.timeline_span_left_after_end(description.duration?))
 }
 
 #[cfg(test)]

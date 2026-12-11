@@ -3,7 +3,7 @@
 //! Beats are a property of the sound itself, so they are stored by **source
 //! time**, like a tracked blur's regions: they stay on the same notes when the
 //! clip is moved, trimmed, split or played at another speed, and their place on
-//! the timeline is computed from the clip ([`crate::clip::Clip::timeline_time_showing`]).
+//! the timeline is computed from the clip ([`crate::clip::Clip::beats_on_timeline`]).
 //! Splitting a clip gives each part the whole list; each shows the beats inside
 //! its own source range.
 //!

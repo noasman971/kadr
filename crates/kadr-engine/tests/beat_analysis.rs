@@ -156,7 +156,11 @@ fn the_beats_of_a_clip_land_on_its_clicks_in_source_time() {
         .unwrap();
     let (_, clip) = session.project().require_clip(clip_id).unwrap();
     let first_beat = clip.beat_markers.as_ref().unwrap().beats[0].source_time;
-    let shown_at = clip.timeline_time_showing(first_beat).unwrap();
+    let (shown_at, _) = clip
+        .beats_on_timeline()
+        .into_iter()
+        .find(|(_, beat)| beat.source_time == first_beat)
+        .unwrap();
     // 1.3 s of the file is 0.3 s into the clip, played in 0.15 s, from 2 s.
     assert!(
         (shown_at.as_seconds() - 2.15).abs() <= BEAT_TOLERANCE_IN_SECONDS,

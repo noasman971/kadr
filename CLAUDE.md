@@ -31,9 +31,10 @@ It is the source of truth for scope, phases and rules.
   **Phase 9 (Android) resumed at the owner's request on 2026-12-04**: 9a (the engine
   without FFmpeg, and since the phase 8 merge without speech recognition, decision
   0043) and 9b (the MediaCodec backend) are merged into `main` (#12), then 9c (the
-  Tauri Android trial, `apps/mobile`, decision 0044 proposed, #39) and 9d (the
-  engine's tests on the emulator, decision 0045, #42); decision 0044 waits for the
-  owner's phone measurement. Phase 10 (iOS) needs a Mac.
+  Tauri Android trial, `apps/mobile`, #39) and 9d (the engine's tests on the
+  emulator, decision 0045, #42). After the trial on the owner's phone, the owner
+  accepted decision 0044 on 2026-12-11: the mobile interface stays in Tauri, and
+  Android needs faster jumps before scrubbing is smooth. Phase 10 (iOS) needs a Mac.
 - **[docs/status.md](docs/status.md) says where each phase stands, how to resume on
   another computer, and the prompt to start each session with: read it first.**
   Versions are tagged in phase order (`v0.8.0` = phase 7, `v0.9.0` = phase 8, …),
@@ -485,6 +486,26 @@ Details: [docs/architecture.md](docs/architecture.md).
   a Gaussian high-pass counted the slow pan's curve as 0.42 px of shake (the script
   fits a local quadratic now). In Windows PowerShell 5, `>` writes UTF-16: the
   comparison script reads both, other Python scripts need `encoding="utf-16"`.
+- **Speed curves and reversed clips** (phase 8q, decisions 0115 and 0116): a media
+  clip's file moment is `MediaSegment::source_time_continued_at` (one speed, a
+  speed curve's exact integral, mirrored when reversed). Never compute
+  `source_start + speed × t`, in Rust or in the front end (`sourceTicksAt` reads
+  the back end's `sourceTimeMap`); from the file back to the timeline, use
+  `Clip::timeline_range_showing_source`, which swaps the ends of a reversed clip.
+  A reversed clip's handles flip (before its start the file continues later), and
+  its first frame is held after its end: ask `clip_geometry::last_frame_held` /
+  `handle_holding_first_frame`, never the forward rule. The curve's integral uses
+  big integers and its inverse a binary search: map once per frame or block,
+  never per sample (the sound stretch takes a closure per output block).
+- The WSOLA (`kadr-media/src/sound_processing/time_stretch.rs`) centres each piece on the input
+  moment the mapping gives for the middle of its place in the output. Placed by
+  its start, a piece's content played `d × (1 − 1/speed)` late `d` into it: beeps
+  came up to 20 ms late at 2× to 3×, on the edge of the tests' tolerance. Measure
+  beep positions (not only pass or fail) when changing it.
+- A reversed clip's pictures come from `ReversedFrameSource`, which reads frames
+  at the file's nominal frame starts, as the analyses do: a new path that draws a
+  clip's picture must go through the frame composer's `video_source_of`, or a
+  reversed clip decodes a group of pictures per frame.
 - **Proxies** (decision 0055): only the preview's frame composer and the thumbnail
   maker read them (`ReadyProxies`); never give proxies to the export, Claude's
   pictures or the blur analysis. Blur regions stay in the original's pixels and are
@@ -545,8 +566,9 @@ Details: [docs/architecture.md](docs/architecture.md).
   like the export. A processed sound is made whole from the clip's start (an
   echo needs the sound before it): never process a piece decoded mid-clip.
 - **Beat markers** are in the clip's **source time** (decision 0112): place them
-  with `Clip::timeline_time_showing` (speed, trims and handles included), never
-  with the clip's start plus an offset. A beat analysis result lands only while
+  with `Clip::beats_on_timeline` (speed, speed curves, direction, trims and
+  handles included, in timeline order), never with the clip's start plus an
+  offset. A beat analysis result lands only while
   `BeatAnalysisRequest::still_fits` (same clip, media and file) in the same
   opening. In onset detection, a spectral flux frame shows an onset that
   happened before its end: its time is the frame's end minus one hop, or every
@@ -708,8 +730,9 @@ Details: [docs/architecture.md](docs/architecture.md).
 - **Measuring on the emulator** (docs/android.md, "Measurements"): its H.264
   decoder is `c2.goldfish.h264.decoder`, which decodes on the PC with FFmpeg, and
   with `-gpu swiftshader_indirect` the web view's WebGL runs on the PC's processor
-  (SwiftShader). Engine, drawing and start times there say nothing about a phone;
-  the cost of copying bytes through the web view is the part that carries over.
+  (SwiftShader). Engine, drawing and start times there say nothing about a phone,
+  and neither does the cost of copying bytes through the web view: the owner's
+  phone moved them three times faster than the emulator's best sitting.
   Its numbers also move with the PC's load and are worse right after it boots (a
   second sitting on a busier PC was slower in every step, engine included):
   compare variants within one sitting, after a first run to warm it up, and
@@ -717,6 +740,14 @@ Details: [docs/architecture.md](docs/architecture.md).
   a frame's transfer cost 15 ms per MB on 2026-12-04 and 5 on 2026-12-10, with
   only one emulator running. There the engine is the limit at every pipeline
   depth, so the emulator cannot tell how many frames ahead a phone needs.
+- **Phones over USB** (docs/android.md, "Building and running it"): Samsung's
+  Auto Blocker refuses USB debugging, and Windows then sees only a media device;
+  the owner turns it off, never Claude. The owner's phone dropped its USB link
+  several times in one run, and a drop fails every measurement left in that call
+  of `run-android-trial.ps1`: measure one at a time (`-SkipInstall -Video …
+  -FramesAhead n -Runs 1`), each once `adb devices` lists the phone. The phone's
+  name in Windows holds the owner's first name: never quote it in docs or pull
+  requests.
 - The trial app takes `measure-request.json` when it starts, and deletes it: stop
   the app before leaving one (`run-android-trial.ps1` does), or an app still
   starting takes it, gets stopped, and the script waits its whole timeout.
