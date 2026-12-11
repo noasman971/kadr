@@ -17,6 +17,9 @@ import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
 import java.io.File
 import java.io.IOException
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /** What `pickVideo` is asked: the folder the chosen video is copied into. */
 @InvokeArg
@@ -96,18 +99,26 @@ class MediaPickerPlugin(private val activity: Activity) : Plugin(activity) {
     val shownName = activity.contentResolver
       .query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
       ?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
-    val safeName = (shownName ?: "video")
+    val safeName = (shownName ?: "")
       .replace(Regex("[^A-Za-z0-9._ -]"), "_")
       .trim()
-      .ifEmpty { "video" }
-    if (safeName.contains('.')) {
-      return safeName
-    }
-    val extension = activity.contentResolver.getType(uri)
+    val stem = safeName.substringBeforeLast('.').trim()
+    val extension = if (safeName.contains('.')) safeName.substringAfterLast('.') else extensionOf(uri)
+    // The photo picker hides the file's own name and gives its number in the
+    // gallery ("34.mp4"), which would name the project "34".
+    val readableStem = if (stem.all { it.isDigit() }) importedVideoName() else stem
+    return "$readableStem.${extension.ifEmpty { "mp4" }}"
+  }
+
+  /** The extension of the content's type, `mp4` when it has none. */
+  private fun extensionOf(uri: Uri): String =
+    activity.contentResolver.getType(uri)
       ?.let { MimeTypeMap.getSingleton().getExtensionFromMimeType(it) }
       ?: "mp4"
-    return "$safeName.$extension"
-  }
+
+  /** A name like the phone's camera gives its videos, from the moment of the import. */
+  private fun importedVideoName(): String =
+    "VID_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.ROOT).format(Date())
 
   /** `name` in `folder`, or "name (2)", "name (3)"… when it is taken. */
   private fun freeFileIn(folder: File, name: String): File {

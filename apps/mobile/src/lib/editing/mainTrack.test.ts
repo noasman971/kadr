@@ -8,6 +8,7 @@ import {
   deleteRequestOf,
   durationAfterTrim,
   frameRateOf,
+  lastFrameStartOf,
   mainTrackOf,
   rippleTrimRequestOf,
   splitRequestAt,
@@ -71,6 +72,12 @@ describe("the main track", () => {
     expect(clipAt(main, 4 * SECOND - 1)).toBe(first);
     expect(clipAt(main, 4 * SECOND)).toBe(second);
     expect(clipAt(main, 6 * SECOND)).toBeNull();
+  });
+
+  it("stops the playhead on the last frame's start", () => {
+    const view = { ...project([]), durationTicks: 13 * SECOND };
+    expect(lastFrameStartOf(view)).toBe(13 * SECOND - FRAME);
+    expect(lastFrameStartOf({ ...view, durationTicks: 0 })).toBe(0);
   });
 });
 

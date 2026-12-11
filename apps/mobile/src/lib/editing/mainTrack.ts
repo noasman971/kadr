@@ -15,6 +15,20 @@ export function frameRateOf(view: ProjectView): FrameRate {
 }
 
 /**
+ * Where the playhead stops at the latest: the start of the project's last
+ * frame (0 for an empty project). The playhead is always on a frame's start,
+ * so the preview shows the frame the export writes there: a time just before
+ * the end showed the next frame of the file.
+ */
+export function lastFrameStartOf(view: ProjectView): number {
+  if (view.durationTicks <= 0) {
+    return 0;
+  }
+  const frameRate = frameRateOf(view);
+  return snapToFrame(view.durationTicks - 1, frameRate);
+}
+
+/**
  * The track the touch timeline edits: the bottom video track (the picture
  * under every other), the only one a project made on the phone has.
  */

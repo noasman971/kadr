@@ -20,6 +20,7 @@ import {
   clipOf,
   deleteRequestOf,
   frameRateOf,
+  lastFrameStartOf,
   mainTrackOf,
   rippleTrimRequestOf,
   splitRequestAt,
@@ -141,7 +142,7 @@ export class EditorSession {
       return;
     }
     this.pause();
-    this.playheadTicks = Math.min(Math.max(0, ticks), Math.max(0, view.durationTicks - 1));
+    this.playheadTicks = Math.min(snapToFrame(Math.max(0, ticks), frameRateOf(view)), lastFrameStartOf(view));
     void this.showFrame(this.playheadTicks);
   }
 
@@ -370,7 +371,7 @@ export class EditorSession {
     if (this.selectedClipId !== null && (!track || !clipOf(track, this.selectedClipId))) {
       this.selectedClipId = null;
     }
-    this.playheadTicks = Math.min(this.playheadTicks, Math.max(0, view.durationTicks - 1));
+    this.playheadTicks = Math.min(this.playheadTicks, lastFrameStartOf(view));
     if (!this.isPlaying) {
       void this.showFrame(this.playheadTicks);
     }
