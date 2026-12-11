@@ -65,6 +65,8 @@ rewritten: if a decision changes, a new record supersedes the old one.
 | [0112](0112-beat-markers-on-the-clip-in-source-time.md) | Beat detection by spectral flux and dynamic programming; beat markers stored on the clip in source time | Accepted |
 | [0115](0115-speed-curves-as-an-exact-integral.md) | Speed curves: speed keyframes in curve time, the file's moment as their exact integral, later clips kept in place | Accepted |
 | [0116](0116-playing-clips-backwards.md) | Playing clips backwards: a direction on the clip, frames read in forward windows with a bounded cache, handles flipped | Accepted |
+| [0125](0125-whisper-cpp-built-for-android-with-the-ndk.md) | Speech recognition on Android: whisper.cpp built with the NDK through a CMake toolchain file of Kadr's, for ARMv8.2 phones with the dot product, the C++ runtime shipped beside it | Accepted |
+| [0126](0126-mp3-with-lame-compiled-into-kadr-on-android.md) | MP3 on Android with LAME compiled into Kadr (`mp3lame-encoder`): 256 kbit/s, joint stereo, an Info tag for the exact length | Accepted |
 
 ## Template
 

@@ -1247,6 +1247,46 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   video opened, cut (split, delete, both trims, undo, redo) and exported; the
   export is frame-exact against its source (PSNR 41 dB, 26 dB one frame off).
 
+### Added (phase 9h: speech recognition and MP3 on Android)
+
+- Decision records 0125 (whisper.cpp built for Android with the NDK, through a
+  CMake toolchain file of Kadr's, without patching `whisper-rs-sys`) and 0126 (MP3
+  on Android with LAME compiled into Kadr).
+- The engine's `speech` feature builds for Android (`arm64-v8a` and `x86_64`):
+  `crates/kadr-speech/android/whisper.toolchain.cmake`, named by
+  `CMAKE_TOOLCHAIN_FILE_<Rust target>`, gives whisper.cpp's CMake the NDK, the ABI,
+  Android 9, the shared C++ runtime and the processor features, and drops MSVC's
+  `/utf-8`; `scripts/android-speech-build-environment.ps1` sets the variables (and
+  the Ninja generator from the Android SDK's CMake) for Windows computers. Phones
+  get whisper.cpp for ARMv8.2 with the dot product and half-precision arithmetic;
+  `kadr_speech::missing_processor_features` lets the recognition refuse an older
+  processor (`RecognitionError::ProcessorTooOld`) instead of crashing.
+- `RecognitionSettings::thread_count`, to choose how many threads whisper.cpp
+  uses (Kadr's choice by default: the processor's cores, eight at most).
+- `kadr-engine`'s automatic subtitles test runs on Android with the platform's
+  media backend; the example `transcription_speed` times the recognition with
+  each number of threads and reports the memory used.
+- `scripts/run-android-tests.ps1` runs `kadr-speech`'s tests too, builds the
+  engine with `speech`, and pushes the NDK's `libc++_shared.so`, a speech model
+  already on the computer (`-SpeechModel`, `KADR_SPEECH_TEST_MODEL` or the model
+  folder; it never downloads one) and the spoken test clip to the device.
+- MP3 export on Android: the MediaCodec backend writes MP3 with LAME, compiled
+  from source by the `mp3lame-encoder` crate (256 kbit/s, joint stereo, an Info
+  tag giving the exact length; sample rates MP3 lacks, such as 96 kHz, are
+  resampled to 44.1 or 48 kHz), and its export capabilities list MP3.
+- CI's Android job builds, lints and documents `kadr-speech` and the engine with
+  `speech`, and links its test programs.
+
+### Fixed (phase 9h: speech recognition and MP3 on Android)
+
+- The MediaCodec backend read MP3 files (with a LAME tag, as most have) 37 ms late
+  and 40 ms too long: Android's extractor counts the encoder's delay and padding in
+  the duration, and the times on its decoder's buffers run ahead of their sound.
+  The duration now leaves them out, and MP3 sound is timed from the first frame
+  given to the decoder, so a read from a file's start is exact (decision 0126,
+  "Reading MP3 back on Android"). Reads from the middle of an MP3 are still off by
+  the extractor's jump (26 ms on a 4-second file).
+
 ## [0.7.0] — Phase 6: desktop app
 
 ### Added (phase 6a: desktop app design)

@@ -25,6 +25,7 @@ at once (memory), each ending in its own pull request into `main`:
 | 8q, time | Merged (#51) |
 | 9e, quick jumps on Android (proxies made with MediaCodec) | Merged (#53); then the owner's phone run (see "Phase 9") |
 | 9f, the mobile editor's first slice | Shared editing layer merged (#54); the editor in its pull request (branch `feature/phase-9f-mobile-editor`) with auto-merge; then the owner's phone (see "Phase 9") |
+| 9h, speech recognition and MP3 on Android | The engine part in its pull request (branch `feature/phase-9h-android-speech-mp3`): whisper.cpp built with the NDK, automatic subtitles and MP3 export checked on the emulator; the mobile interface for them after 9g's pull requests; then the owner's phone (see "Phase 9") |
 
 **Waiting for the owner:** the end test of phase 7 (then `v0.8.0`), the checks of
 8h and 8i before phase 8 is validated (then `v0.9.0`). The phone run of the Tauri
@@ -136,7 +137,7 @@ folder is deleted as soon as its pull request is merged, without asking the owne
 | 6. Desktop app | Done, tagged `v0.7.0` | `main` (#6, #10, #14, #15, #16; fix #18 after the tag) | — (owner's edit-and-export test still to do) |
 | 7. Blur and Claude in the app | 7a–7e merged (#17, #19, #20, #21, #24), blur inspector fix merged (#25); review fixes of phases 7 and 8 in #36 | `main`, `fix/phase-7-8-review` (#36) | The owner's end test, once #36 is merged |
 | 8. Features | 8a–8i merged (#11, #23, #27, #30, #28, #31, #29, #34, #38); review fixes of phases 7 and 8 merged (#36). Part 2 (CapCut-level features, started 2026-12-10): 8j (title animations, project format, export sizes, `set_track`) merged (#43), 8k (sound basics) merged (#46), 8l (title styling) merged (#44), 8n (export formats) merged (#47), 8m (clip operations) merged (#49), 8o (picture) merged (#50), 8q (time) in its pull request (#51), 8p to come | `main`; one branch and pull request per part 2 sub-phase | Owner: check 8h and 8i. Part 2: see "Phase 8, part 2". The owner decides whether `v0.9.0` waits for part 2 |
-| 9. Android | **In progress again** (resumed by the owner on 2026-12-04). 9a (refreshed after the phase 8 merge: speech left out of Android, decision 0043) and 9b (passes its device tests on the API 36 emulator) merged (#12); 9c, the Tauri trial, measured on the emulator, then on the owner's phone: playback smooth at every depth, scrubbing too slow because of the engine's jumps; decision 0044 accepted on 2026-12-11, the interface stays in Tauri; 9d, the engine's tests (export, tracked blur, preview, rotation) pass on the API 36 emulator through MediaCodec (decision 0045); 9e, proxies made with MediaCodec (decision 0046), cut scrubbing's p95 on the emulator from 1.0–1.2 s to 0.11–0.23 s; 9f, the mobile editor's first slice (decision 0047): the shared editing layer, then open, cut and export by touch, checked on the emulator | `main` ([#12](https://github.com/noasman971/kadr/pull/12), [#39](https://github.com/noasman971/kadr/pull/39), [#42](https://github.com/noasman971/kadr/pull/42), [#53](https://github.com/noasman971/kadr/pull/53), [#54](https://github.com/noasman971/kadr/pull/54)); the editor in its pull request | The trial with proxies and the mobile editor on the owner's phone, the editor's next slice, `scripts/run-android-tests.ps1 -Abi arm64-v8a` on the phone; 9b and 9d on Android 9 and 10 (docs/android.md, "What is left") |
+| 9. Android | **In progress again** (resumed by the owner on 2026-12-04). 9a (refreshed after the phase 8 merge: speech left out of Android, decision 0043) and 9b (passes its device tests on the API 36 emulator) merged (#12); 9c, the Tauri trial, measured on the emulator, then on the owner's phone: playback smooth at every depth, scrubbing too slow because of the engine's jumps; decision 0044 accepted on 2026-12-11, the interface stays in Tauri; 9d, the engine's tests (export, tracked blur, preview, rotation) pass on the API 36 emulator through MediaCodec (decision 0045); 9e, proxies made with MediaCodec (decision 0046), cut scrubbing's p95 on the emulator from 1.0–1.2 s to 0.11–0.23 s; 9f, the mobile editor's first slice (decision 0047): the shared editing layer, then open, cut and export by touch, checked on the emulator; 9h, speech recognition and MP3 on Android (decisions 0125 and 0126), the engine part checked on the emulator | `main` ([#12](https://github.com/noasman971/kadr/pull/12), [#39](https://github.com/noasman971/kadr/pull/39), [#42](https://github.com/noasman971/kadr/pull/42), [#53](https://github.com/noasman971/kadr/pull/53), [#54](https://github.com/noasman971/kadr/pull/54)); the editor in its pull request | The trial with proxies and the mobile editor on the owner's phone, the editor's next slice, `scripts/run-android-tests.ps1 -Abi arm64-v8a` on the phone; 9b and 9d on Android 9 and 10 (docs/android.md, "What is left") |
 | 10. iOS | Needs a Mac | — | — |
 
 Versions are tagged in phase order, each after the owner validates the phase:
@@ -677,6 +678,24 @@ Rules for these sessions:
   owner's phone (scrubbing with proxies, playback, a hardware export), then the
   next slice (docs/android.md, "What is left": the export into the gallery,
   sound while playing, thumbnails, more tracks).
+- 9h, speech recognition and MP3 on Android (decisions 0125 and 0126). The
+  engine part (branch `feature/phase-9h-android-speech-mp3`): whisper.cpp builds
+  for Android with the NDK through a CMake toolchain file of Kadr's
+  (`crates/kadr-speech/android/whisper.toolchain.cmake`, no patched crate), for
+  ARMv8.2 phones with the dot product (older ones are refused with a message);
+  the engine's `speech` feature is on in CI's Android job and in
+  `scripts/run-android-tests.ps1`, which copies a model already on the computer
+  (never downloads one). On the API 36 emulator, `kadr-speech`'s tests and the
+  engine's automatic subtitles pass with the tiny model, and the speed was
+  measured (docs/android.md, "Speed on the emulator"). The MediaCodec backend
+  writes MP3 with LAME compiled into Kadr: exported on the emulator and checked
+  with FFmpeg on the computer (exact length, beeps in place). Doing so found
+  that Android read MP3 files 37 ms late and 40 ms too long: fixed for reads
+  from a file's start; reads from the middle are still approximate (decision
+  0126). **Left:** the mobile interface (automatic subtitles asking before a
+  model download, the MP3 choice in the export sheet, `libc++_shared.so` in the
+  APK), after 9g's pull requests; then the phone's speed with tiny, base and
+  small (those two downloaded only with the owner's OK), and exact MP3 jumps.
 - The computer needs the Android SDK, an NDK (r30 on the laptop, 27.1 from Android
   Studio on the desktop PC), `cargo-ndk` and the `aarch64-linux-android` target,
   plus an emulator image for the device tests. docs/android.md, "Setting up the

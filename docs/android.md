@@ -12,15 +12,16 @@ trial that shows the engine's preview frames: see "Tauri app (trial)".
 | `kadr-core` | Builds and runs as is: no platform code |
 | `kadr-vision` | Builds and runs as is: plain Rust arithmetic |
 | `kadr-render` | `wgpu` picks Vulkan, or OpenGL ES when the phone has no usable Vulkan driver; the CPU renderer is the fallback |
-| `kadr-media` | The MediaCodec backend (`mediacodec` feature, [decision 0042](decisions/0042-mediacodec-through-the-ndk.md)) instead of FFmpeg: probing, hardware decoding, proxies (decision 0046), sound at any speed, H.264 or HEVC and AAC export (phase 8n: the phone's HEVC encoder, then `c2.android.hevc.encoder` from Android 10; which encoders start is measured once), the sound alone as M4A or WAV (no MP3: Android has no MP3 encoder), still pictures. Its tests run on the emulator (see "Running the tests on the emulator or a phone") |
-| `kadr-engine` | Builds without FFmpeg and without speech recognition, with the `mediacodec` feature (`--no-default-features --features mediacodec`); `create_platform_media_backend()` then gives the MediaCodec backend. The rest builds as is (export, animated GIFs and still pictures, which the engine writes in Rust (decisions 0101, 0102), preview, proxies, blur tracking, stabilisation, silence removal, subtitle files): it reads and writes media only through the `MediaBackend` traits. Its tests run on the emulator with the MediaCodec backend ([decision 0045](decisions/0045-engine-tests-run-on-the-platforms-backend.md)), proxies included, except speech. The MediaCodec backend makes proxies too: small videos whose every frame is a keyframe, for quick jumps ([decision 0046](decisions/0046-all-keyframe-proxies-on-android.md), "Proxies" below) |
-| `kadr-speech` | Not built yet: whisper.cpp does not build for Android as is (see "Speech recognition" below) |
+| `kadr-media` | The MediaCodec backend (`mediacodec` feature, [decision 0042](decisions/0042-mediacodec-through-the-ndk.md)) instead of FFmpeg: probing, hardware decoding, proxies (decision 0046), sound at any speed, H.264 or HEVC and AAC export (phase 8n: the phone's HEVC encoder, then `c2.android.hevc.encoder` from Android 10; which encoders start is measured once), the sound alone as M4A, WAV or MP3 (Android has no MP3 encoder: LAME is compiled into Kadr, [decision 0126](decisions/0126-mp3-with-lame-compiled-into-kadr-on-android.md)), still pictures. Its tests run on the emulator (see "Running the tests on the emulator or a phone") |
+| `kadr-engine` | Builds without FFmpeg, with the `mediacodec` feature (`--no-default-features --features mediacodec`), and with speech recognition when the `speech` feature is asked for (see "Speech recognition" below); `create_platform_media_backend()` then gives the MediaCodec backend. The rest builds as is (export, animated GIFs and still pictures, which the engine writes in Rust (decisions 0101, 0102), preview, proxies, blur tracking, stabilisation, silence removal, subtitle files): it reads and writes media only through the `MediaBackend` traits. Its tests run on the emulator with the MediaCodec backend ([decision 0045](decisions/0045-engine-tests-run-on-the-platforms-backend.md)), proxies and automatic subtitles included. The MediaCodec backend makes proxies too: small videos whose every frame is a keyframe, for quick jumps ([decision 0046](decisions/0046-all-keyframe-proxies-on-android.md), "Proxies" below) |
+| `kadr-speech` | whisper.cpp built with the NDK through a CMake toolchain file of Kadr's ([decision 0125](decisions/0125-whisper-cpp-built-for-android-with-the-ndk.md), "Speech recognition" below); its tests run on the emulator with a model copied from the computer |
 | `kadr-cli`, `kadr-mcp`, `kadr-tools` | Desktop only |
 
 The oldest supported Android is **Android 9 (API level 28)**; see
 [decision 0041](decisions/0041-minimum-android-api-level.md). Media backend features:
 [decision 0040](decisions/0040-media-backend-features.md). Speech recognition feature:
-[decision 0043](decisions/0043-speech-recognition-is-an-engine-feature.md).
+[decision 0043](decisions/0043-speech-recognition-is-an-engine-feature.md), and on
+Android [decision 0125](decisions/0125-whisper-cpp-built-for-android-with-the-ndk.md).
 
 ## Setting up the toolchain (Windows)
 
@@ -80,6 +81,21 @@ cargo ndk --target arm64-v8a --platform 28 build -p kadr-core -p kadr-vision -p 
   builds, but `create_platform_media_backend()` answers that no backend was built in.
 - `--lib`: the library only. The test programs are built by the commands below.
 
+With speech recognition (the automatic subtitles), whisper.cpp's CMake build needs
+Kadr's toolchain file and, on Windows, the Ninja generator (see "Speech
+recognition" below). Dot-source the helper script, which sets the variables in
+this PowerShell session, then add `-p kadr-speech` and the engine's `speech`
+feature to any of the commands in this section:
+
+```powershell
+. .\scripts\android-speech-build-environment.ps1
+$saved = Set-AndroidSpeechBuildEnvironment
+cargo ndk --target arm64-v8a --platform 28 build -p kadr-media -p kadr-speech -p kadr-engine --no-default-features --features kadr-engine/mediacodec,kadr-engine/speech --lib
+Restore-AndroidSpeechBuildEnvironment $saved
+```
+
+The first build of whisper.cpp takes about five minutes per target.
+
 Lint, document and link the test programs (linking checks that every system library
 the code needs exists on Android):
 
@@ -125,8 +141,8 @@ cargo doc -p kadr-engine -p kadr-media --no-deps --no-default-features
 Rust test programs are ordinary command-line programs: built for Android, they run
 in `adb shell` with the device's real codecs and GPU drivers.
 `scripts/run-android-tests.ps1` builds the test programs of `kadr-core`,
-`kadr-vision`, `kadr-render`, `kadr-media` and `kadr-engine` (MediaCodec backend),
-copies each to `/data/local/tmp/kadr-tests` just before running it and deletes it
+`kadr-vision`, `kadr-render`, `kadr-media`, `kadr-speech` and `kadr-engine`
+(MediaCodec backend, with speech recognition), copies each to `/data/local/tmp/kadr-tests` just before running it and deletes it
 afterwards: a debug engine test program is about 250 MB, and all of them no longer
 fit in an emulator's data partition (5.8 GB, most of it the system's). The engine's tests write their videos on the device with its own encoders
 (barcodes, beeps, synthetic scenes with a known object or camera shake), then
@@ -137,6 +153,16 @@ delay) and checks that the phone reads it exactly: this needs FFmpeg set up for 
 desktop build. Without it the script stops; `-WithoutDesktopMadeVideo` runs the
 other tests and skips that one. The script sets `KADR_REQUIRE_DESKTOP_MADE_VIDEO` on
 the device, so the test fails rather than skipping if the video does not reach it.
+
+With `kadr-speech` or `kadr-engine`, the script builds whisper.cpp (see "Speech
+recognition" below) and also copies to the device the NDK's `libc++_shared.so`
+(whisper.cpp links the shared C++ runtime; the programs find it through
+`LD_LIBRARY_PATH`), a speech model already on the computer and the spoken clip
+`tests/fixtures/speech/jfk.ogg`. It sets `KADR_REQUIRE_SPEECH_MODEL=1` there, so
+the speech tests fail rather than skip if the model does not reach them. The
+model is `-SpeechModel <file>`, `KADR_SPEECH_TEST_MODEL`, or `ggml-tiny-q5_1.bin`
+in `%LOCALAPPDATA%\Kadr\speech-models`. The script **never downloads a model**:
+without one it stops, and `-WithoutSpeechModel` runs the other tests.
 
 1. **A device.** Either a phone with USB debugging, or the emulator: create a virtual
    device in Android Studio's *Device Manager* (an x86_64 system image), then start it
@@ -989,15 +1015,77 @@ the script's defaults):
 ## Speech recognition
 
 The automatic subtitles (`kadr_engine::automatic_subtitles`, whisper.cpp through
-`kadr-speech`) are the engine's `speech` feature, on by default and left out of
-Android builds for now
+`kadr-speech`) are the engine's `speech` feature
 ([decision 0043](decisions/0043-speech-recognition-is-an-engine-feature.md)).
-`whisper-rs-sys` builds whisper.cpp with CMake, and on Android that needs the NDK's
-CMake toolchain file (`<NDK>/build/cmake/android.toolchain.cmake`, with
-`ANDROID_ABI`, `ANDROID_PLATFORM` and the Ninja generator), `bindgen` pointed at the
-NDK's headers, no MSVC `/utf-8` flag when building on Windows, `GGML_NATIVE=OFF`,
-and the NDK's `libc++_shared.so` in the APK. The decision record lists the details,
-and the measurements to make on a phone (model size, threads, memory).
+Android builds ask for it by name (`--features kadr-engine/speech`), and
+whisper.cpp then builds with the NDK
+([decision 0125](decisions/0125-whisper-cpp-built-for-android-with-the-ndk.md)):
+
+- `whisper-rs-sys` runs CMake through the `cmake` crate, which reads
+  `CMAKE_TOOLCHAIN_FILE_<Rust target>` and `CMAKE_GENERATOR_<Rust target>`
+  (`aarch64_linux_android`, `x86_64_linux_android`) for that target only. They
+  name `crates/kadr-speech/android/whisper.toolchain.cmake` and Ninja. The
+  toolchain file takes the ABI from the Rust target, sets Android 9 and the
+  shared C++ runtime, chooses the processor features (ARMv8.2 with the dot product
+  and fp16 on phones, SSE4.2 on the emulator), removes MSVC's `/utf-8`, then
+  includes the NDK's own `android.toolchain.cmake`.
+- `scripts/android-speech-build-environment.ps1` sets those variables in a
+  PowerShell session (see "Building" above). On Windows it uses the Ninja of the
+  Android SDK's CMake package (`cmake\3.22.1`, installed with Android Studio).
+  CI's Android job sets the toolchain variable itself.
+- `bindgen` finds the NDK's headers through cargo-ndk
+  (`BINDGEN_EXTRA_CLANG_ARGS_<target>`).
+- On a Windows computer `whisper-rs-sys` asks to link `advapi32`, which Android
+  lacks: `kadr-speech`'s build script gives it an empty library of that name.
+- Cargo does not watch the toolchain file: after changing it, run
+  `cargo clean -p whisper-rs-sys --target <triple>`.
+- Programs that recognise speech load the NDK's `libc++_shared.so`: the device
+  tests copy it beside the test programs, and the app must carry it in its APK
+  (`jniLibs/<abi>`).
+- On a phone whose cores are all older than ARMv8.2 (Cortex-A53 and A73),
+  `SpeechRecognizer::load` refuses with `ProcessorTooOld` instead of crashing.
+
+Models are never downloaded by the tests or the scripts: `run-android-tests.ps1`
+copies one from the computer (see "Running the tests on the emulator or a
+phone"), and the app will ask the user before downloading one, as the desktop
+does.
+
+### Speed on the emulator
+
+`crates/kadr-engine/examples/transcription_speed.rs` decodes a spoken clip with
+the platform's backend, repeats it to a minute, and times whisper.cpp with 1, 2,
+4 and all the processor's threads, then prints the program's peak memory:
+
+```powershell
+. .\scripts\android-speech-build-environment.ps1
+$saved = Set-AndroidSpeechBuildEnvironment
+cargo ndk --target x86_64 --platform 28 build --release -p kadr-engine --example transcription_speed --no-default-features --features kadr-engine/mediacodec,kadr-engine/speech
+Restore-AndroidSpeechBuildEnvironment $saved
+adb push <target>\x86_64-linux-android\release\examples\transcription_speed /data/local/tmp/speech/
+adb push <NDK sysroot>\usr\lib\x86_64-linux-android\libc++_shared.so /data/local/tmp/speech/
+adb push tests\fixtures\speech\jfk.ogg "$env:LOCALAPPDATA\Kadr\speech-models\ggml-tiny-q5_1.bin" /data/local/tmp/speech/
+adb shell "cd /data/local/tmp/speech && LD_LIBRARY_PATH=. ./transcription_speed jfk.ogg ggml-tiny-q5_1.bin"
+```
+
+For a phone, `--target arm64-v8a` and the `aarch64-linux-android` folders.
+
+On 2026-12-11, on the API 36 emulator (x86_64, 4 cores, 2 GB; whisper.cpp built
+for SSE4.2 only), the desktop PC also running another session's build and
+emulator, two sittings with the tiny model (`ggml-tiny-q5_1.bin`, 32 MB, loaded
+in 0.05 s), a minute of the spoken test clip in English:
+
+| Threads | Per minute of speech | Faster than real time |
+|---:|---:|---:|
+| 1 | 31 to 32 s | 1.9 × |
+| 2 | 17 to 19 s | 3.2 to 3.5 × |
+| 4 | 13 s | 4.6 to 4.7 × |
+
+The program's peak memory (resident, `VmHWM`) was 253 MB, the decoded sound
+included. Both sittings gave the same 12 segments. Four threads, Kadr's default
+there, gain less than two did: the emulator's cores share the PC with everything
+else. None of this says how fast a phone is (its cores are ARM with the dot
+product, big and little ones): measure the owner's phone before choosing the
+model offered first and the thread count.
 
 ## What is left
 
@@ -1031,8 +1119,20 @@ and the measurements to make on a phone (model size, threads, memory).
   it. The GPU comparisons have not run on Android's Vulkan either (see above),
   though the trial's preview used the GPU renderer on the owner's phone (Adreno
   840, Vulkan): run the device tests there.
-- **Speech recognition on the phone**: whisper.cpp built with the NDK (see
-  "Speech recognition" above), then the `speech` feature turned on for Android.
+- **Automatic subtitles on the phone**: the engine recognises speech on Android
+  (see "Speech recognition" above), measured on the emulator only. Measure the
+  owner's phone with `transcription_speed` (tiny, then base and small if the
+  owner agrees to download them), choose the model offered first and the thread
+  count, then add them to the mobile app: the automatic subtitles screen asking
+  before any model download (as the desktop's `allowModelDownload`), the models
+  in the app's own folder, and the NDK's `libc++_shared.so` in the APK.
+- **MP3 read from the middle** (decision 0126, "Reading MP3 back on Android"):
+  after a jump, Android's MP3 extractor reports the time it was asked for, not
+  the time of the frame it landed on (26 ms off on a 4-second file; possibly
+  more on long files, through the Xing table of contents). Reads from a file's
+  start are exact. An exact reader would index the file's frames itself (their
+  headers give their lengths and the LAME tag the delays) and feed the decoder,
+  instead of the extractor; measure on a long song before and after.
 - **The Android app**: the interface stays in Tauri, frames through the web view
   ([decision 0044](decisions/0044-mobile-interface-in-tauri.md), accepted on
   2026-12-11 after the phone played every frame on time). The editor's first

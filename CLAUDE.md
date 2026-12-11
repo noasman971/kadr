@@ -38,7 +38,10 @@ It is the source of truth for scope, phases and rules.
   MediaCodec, decision 0046) does that on the emulator; the owner's phone is next.
   9f (decision 0047) turns the trial into the mobile editor: the shared editing
   layer (#54), then the editor's first slice (open a phone video, cut it by
-  touch, export it), checked on the emulator.
+  touch, export it), checked on the emulator. 9h (decisions 0125 and 0126)
+  brings speech recognition (whisper.cpp built with the NDK) and MP3 export
+  (LAME compiled into Kadr) to Android, checked on the emulator; the mobile
+  interface for them follows 9g's second slice of the editor.
   Phase 10 (iOS) needs a Mac.
 - **[docs/status.md](docs/status.md) says where each phase stands, how to resume on
   another computer, and the prompt to start each session with: read it first.**
@@ -75,7 +78,7 @@ It is the source of truth for scope, phases and rules.
   0007–0009, phase 5 0010–0019, phase 6 0020–0029, phase 7 0030–0039, phase 9
   0040–0049, phase 8 0050–0059, phase 10 0060–0069, fixes outside a phase 0070–0079,
   phase 8 part 2 0080–0119 in blocks of five (8j 0080, 8k 0085, 8l 0090, 8m 0095,
-  8n 0100, 8o 0105, 8p 0110, 8q 0115).
+  8n 0100, 8o 0105, 8p 0110, 8q 0115); phase 9h 0125–0129.
 
 ## Commands
 
@@ -652,8 +655,37 @@ Details: [docs/architecture.md](docs/architecture.md).
   Engine tests always have FFmpeg (dev-dependency), but a test file that transcribes
   needs `required-features = ["speech"]` (CI's Linux job lints the engine's tests
   without default features). Crates using the automatic subtitles depend on the
-  engine with `features = ["speech"]`. whisper.cpp does not build for Android as is
-  (no NDK toolchain for CMake, MSVC's `/utf-8` on a Windows computer): decision 0043.
+  engine with `features = ["speech"]`. On Android, `speech` is asked for by name
+  (`--features kadr-engine/speech`) and needs whisper.cpp's build environment
+  (next item).
+- **whisper.cpp for Android** (decision 0125): `whisper-rs-sys` runs CMake through
+  the `cmake` crate, which reads `CMAKE_TOOLCHAIN_FILE_<target>` and
+  `CMAKE_GENERATOR_<target>` (`aarch64_linux_android`…). They name
+  `crates/kadr-speech/android/whisper.toolchain.cmake` (the ABI, Android 9, the
+  shared C++ runtime, the processor features, MSVC's `/utf-8` removed, then the
+  NDK's own file) and Ninja; `scripts/android-speech-build-environment.ps1` sets
+  them, and puts the Android SDK's CMake (which has `ninja.exe`) on the `Path` on
+  Windows. Without them the build fails in CMake with Visual Studio errors.
+  Cargo does not watch the toolchain file: after changing it, `cargo clean -p
+  whisper-rs-sys --target <triple>` (CI's cache key hashes it). On a Windows
+  computer `whisper-rs-sys` also asks to link `advapi32`, for Android too:
+  `kadr-speech`'s `build.rs` puts an empty library of that name on the link path.
+  Programs that recognise speech on Android need the NDK's `libc++_shared.so`
+  beside them (`LD_LIBRARY_PATH` in `adb shell`, `jniLibs` in an APK). Phones get
+  whisper.cpp for ARMv8.2 with the dot product and fp16: `SpeechRecognizer::load`
+  refuses an older processor (`ProcessorTooOld`) rather than crash on an unknown
+  instruction.
+- **MP3 on Android** (decision 0126): the MediaCodec backend writes MP3 with LAME
+  (`mp3lame-encoder`, kadr-media's `lame` feature, turned on by `mediacodec`); the
+  FFmpeg backend still uses FFmpeg's `libmp3lame`. Change one only with the other
+  in mind: their files should stay alike (256 kbit/s, joint stereo, Info tag).
+  Android **reads** MP3 oddly: its extractor's duration counts the LAME tag's
+  delay and padding, the framework holds the padding back so the times on the
+  decoder's buffers run ahead of their sound (unevenly at first), and after a
+  jump the extractor reports the time asked for, not the frame's. MP3 sound is
+  timed by counting samples from the first frame given (`audio_segment.rs`);
+  reads from the middle are still approximate (decision 0126). Check MP3 timing
+  against FFmpeg on the computer, never against the phone's own reading.
 - Rustdoc links to an item that exists only with a feature (`crate::FfmpegBackend`)
   break `cargo doc --no-default-features`: name it in backticks instead.
 - `kadr-media` code that the engine uses outside the backends (`picture_shrinking`)
