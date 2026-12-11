@@ -90,9 +90,14 @@ Questions:
   the sound is playing, the moment a frame's slot starts is the moment its
   sound is *heard*, read from Web Audio's output timestamp (which counts the
   output's latency, Bluetooth included), so a late frame is skipped and the
-  sound never waits. When the web view cannot play sound (no audio output),
-  playback goes on silently on the frame clock, as in the first slice. The
-  measurement screen's player is unchanged (no outside clock).
+  sound never waits. The editor's player also skips a frame whose answer is
+  expected after its slot has begun (the median of the last five round
+  trips): on a device too slow for every frame, the frames it shows then come
+  with their sound instead of a round trip after it (on the emulator, before
+  this, every frame asked while behind came 100 to 400 ms late). When the web
+  view cannot play sound (no audio output), playback goes on silently on the
+  frame clock, as in the first slice. The measurement screen's player is
+  unchanged (no outside clock, no prediction), so its figures stay comparable.
 - **Exports: option 2.1.** A Kotlin plugin of the app (`GalleryPlugin`, beside
   the photo picker's, decision 0048) copies the finished export into
   `MediaStore` as a pending entry of `Movies/Kadr`, publishes it, then deletes
