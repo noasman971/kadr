@@ -374,11 +374,13 @@ in `v0.7.0`), quick inspector changes undoing each other (#18, after it).
   - **speed without keeping the pitch** (`MediaSegment::keeps_pitch`): the sound
     decoded at normal speed, then stretched to the clip's length like a tape;
     the resampler and WSOLA moved from the MediaCodec backend to
-    `sound_processing`, which every platform uses;
+    `sound_processing`, which every platform uses. 8q's reverse and speed
+    curves go through the same recipe; a speed curve always keeps the pitch;
   - **beats**: spectral flux, a tempo from its autocorrelation and beats by
     dynamic programming (`kadr-vision/src/beat_detection.rs`), kept on the clip
     in its file's time (`Clip::beat_markers`), so they follow moves, trims,
-    splits and speed changes; drawn on the timeline, where edges snap to them;
+    splits, speed changes, speed curves and playing backwards
+    (`Clip::beats_on_timeline`); drawn on the timeline, where edges snap to them;
     found in the background in the app (`beat_jobs.rs`, the store
     `beats.svelte.ts`), during the call for Claude;
   - Claude: `set_sound_effects`, `detect_beats`, `get_beats`, `remove_beats`,

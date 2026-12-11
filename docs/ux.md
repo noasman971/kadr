@@ -627,10 +627,11 @@ keeping the pitch) and 0112 (beats).
   Each effect has an eye that turns it off without losing its settings, and a bin.
   They apply in a fixed order (pitch, equaliser, echo, reverb), and the preview
   plays them as the export writes them. Each change is one undo step.
-- **Keep the pitch** (the *Speed* section, clips with sound): on by default,
-  voices sound the same at any speed. Off, the sound plays faster or slower as a
-  whole, like a tape: faster is higher, slower is lower. The hint under the speed
-  says which.
+- **Keep the pitch** (the *Speed* section, clips with sound, at one speed): on
+  by default, voices sound the same at any speed. Off, the sound plays faster or
+  slower as a whole, like a tape: faster is higher, slower is lower. The hint
+  under the speed says which. A speed curve always keeps the pitch, so the
+  switch is hidden in *Curve*; the choice comes back with one speed.
 - **Beats.** *Detect beats* in the *Beats* section finds the beats of the clip's
   music in the background, with progress and *Stop*; editing goes on, and the
   detection goes on when another clip is selected. The section then shows the

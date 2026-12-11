@@ -333,9 +333,9 @@ is kept as a snapshot test in
   | 11 | `direction` and `speed_ramp` on every media clip (phase 8q, decision records 0115 and 0116). Older clips play forwards, without a speed curve |
   | 12 | Sound effects (`equalizer`, `echo`, `reverb`, `pitch_shift` effects), `keeps_pitch` on media segments (true: older clips keep their pitch) and `beat_markers` on every clip (none) (phase 8p) |
 
-  The snapshots of versions 1 to 10 are kept as
+  The snapshots of versions 1 to 11 are kept as
   `crates/kadr-core/tests/fixtures/vertical_interview_format_1.kadr` to
-  `…_format_10.kadr`; tests check they still open as the same project.
+  `…_format_11.kadr`; tests check they still open as the same project.
 - `kadr_core::srt` reads and writes `.srt` subtitle files (text to cues and back);
   reading them from disk is `kadr_engine::subtitle_files`.
 - A file from a **newer** Kadr is refused with a message asking to update, rather than

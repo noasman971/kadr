@@ -607,15 +607,17 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   autocorrelation and dynamic programming (no AI).
 - `kadr-engine`:
   - one clip sound recipe (`clip_sound.rs`) for the export, the preview's mixer
-    and the loudness measure: the pitch choice and the effects sound the same
-    everywhere, Android included;
+    and the loudness measure: decoding, then playing backwards, a speed curve
+    (8q) or the pitch choice, then the effects, the same everywhere, Android
+    included; a speed curve always keeps the pitch;
   - `beat_analysis`: a clip's beats, and whether a result still fits the clip.
 - Desktop app:
   - the inspector's *Sound effects* section (voice presets, each effect with its
     settings, turned off or removed) and *Beats* section (detected in the
     background with progress and *Stop*), and *Keep the pitch* in *Speed*;
   - beat markers drawn on the timeline's clips, with a tempo badge; dragged
-    edges snap to them.
+    edges snap to them. They follow speed changes, speed curves and clips
+    played backwards.
 - Claude's tools: `set_sound_effects`, `detect_beats`, `get_beats` and
   `remove_beats`, and `keeps_pitch` in `set_clip_speed`; `get_clip` shows the
   sound effects, `pitch_follows_speed` and the beats.
