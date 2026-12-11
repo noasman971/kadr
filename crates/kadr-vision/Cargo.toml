@@ -1,6 +1,6 @@
 [package]
 name = "kadr-vision"
-description = "Kadr classic computer vision: region tracking for face blur, optical flow, camera motion for stabilisation, silence detection. No AI."
+description = "Kadr classic computer vision: region tracking for face blur, optical flow, camera motion for stabilisation, silence and beat detection. No AI."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -83,7 +83,11 @@ pub fn stabilization_of(clip: &Clip) -> Option<(EffectId, &Stabilization)> {
         | EffectKind::TrackedBlur(_)
         | EffectKind::ChromaKey(_)
         | EffectKind::Sharpen(_)
-        | EffectKind::Vignette(_) => None,
+        | EffectKind::Vignette(_)
+        | EffectKind::Equalizer(_)
+        | EffectKind::Echo(_)
+        | EffectKind::Reverb(_)
+        | EffectKind::PitchShift(_) => None,
     })
 }
 

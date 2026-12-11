@@ -3,7 +3,7 @@ source: crates/kadr-core/tests/editing_scenarios.rs
 expression: json_text
 ---
 {
-  "format_version": 11,
+  "format_version": 12,
   "project": {
     "settings": {
       "canvas_size": {
@@ -73,7 +73,8 @@ expression: json_text
                   "denominator": 1
                 },
                 "direction": "reversed",
-                "speed_ramp": null
+                "speed_ramp": null,
+                "keeps_pitch": true
               },
               "timeline_start": 0,
               "volume_multiplier": {
@@ -212,7 +213,8 @@ expression: json_text
               "sound_fades": {
                 "fade_in": 0,
                 "fade_out": 0
-              }
+              },
+              "beat_markers": null
             },
             {
               "id": 8,
@@ -257,7 +259,8 @@ expression: json_text
                   },
                   "curve_time_at_clip_start": 0,
                   "timeline_duration": 4141565217
-                }
+                },
+                "keeps_pitch": false
               },
               "timeline_start": 4233600000,
               "volume_multiplier": {
@@ -340,6 +343,31 @@ expression: json_text
                     "amount": 0.4,
                     "softness": 0.5
                   }
+                },
+                {
+                  "id": 22,
+                  "is_enabled": true,
+                  "kind": {
+                    "type": "equalizer",
+                    "low_cut_in_hertz": 300.0,
+                    "low_gain_in_decibels": 0.0,
+                    "low_frequency_in_hertz": 250.0,
+                    "mid_gain_in_decibels": 6.0,
+                    "mid_frequency_in_hertz": 1500.0,
+                    "high_gain_in_decibels": 0.0,
+                    "high_frequency_in_hertz": 4000.0,
+                    "high_cut_in_hertz": 3400.0
+                  }
+                },
+                {
+                  "id": 23,
+                  "is_enabled": true,
+                  "kind": {
+                    "type": "echo",
+                    "delay_in_seconds": 0.25,
+                    "feedback_fraction": 0.35,
+                    "volume_fraction": 0.5
+                  }
                 }
               ],
               "entry_transition": {
@@ -359,7 +387,8 @@ expression: json_text
               "sound_fades": {
                 "fade_in": 0,
                 "fade_out": 0
-              }
+              },
+              "beat_markers": null
             }
           ]
         },
@@ -497,7 +526,8 @@ expression: json_text
               "sound_fades": {
                 "fade_in": 0,
                 "fade_out": 0
-              }
+              },
+              "beat_markers": null
             }
           ]
         },
@@ -521,7 +551,8 @@ expression: json_text
                   "denominator": 1
                 },
                 "direction": "forward",
-                "speed_ramp": null
+                "speed_ramp": null,
+                "keeps_pitch": true
               },
               "timeline_start": 0,
               "volume_multiplier": {
@@ -566,6 +597,45 @@ expression: json_text
               "sound_fades": {
                 "fade_in": 705600000,
                 "fade_out": 1411200000
+              },
+              "beat_markers": {
+                "analysed_source_start": 0,
+                "analysed_source_end": 2822400000,
+                "tempo_in_beats_per_minute": 120.0,
+                "beats": [
+                  {
+                    "source_time": 0,
+                    "strength_fraction": 1.0
+                  },
+                  {
+                    "source_time": 352800000,
+                    "strength_fraction": 0.5
+                  },
+                  {
+                    "source_time": 705600000,
+                    "strength_fraction": 1.0
+                  },
+                  {
+                    "source_time": 1058400000,
+                    "strength_fraction": 0.5
+                  },
+                  {
+                    "source_time": 1411200000,
+                    "strength_fraction": 1.0
+                  },
+                  {
+                    "source_time": 1764000000,
+                    "strength_fraction": 0.5
+                  },
+                  {
+                    "source_time": 2116800000,
+                    "strength_fraction": 1.0
+                  },
+                  {
+                    "source_time": 2469600000,
+                    "strength_fraction": 0.5
+                  }
+                ]
               }
             }
           ]
@@ -650,7 +720,8 @@ expression: json_text
               "sound_fades": {
                 "fade_in": 0,
                 "fade_out": 0
-              }
+              },
+              "beat_markers": null
             },
             {
               "id": 16,
@@ -702,7 +773,8 @@ expression: json_text
               "sound_fades": {
                 "fade_in": 0,
                 "fade_out": 0
-              }
+              },
+              "beat_markers": null
             }
           ]
         },
@@ -765,14 +837,15 @@ expression: json_text
               "sound_fades": {
                 "fade_in": 0,
                 "fade_out": 0
-              }
+              },
+              "beat_markers": null
             }
           ]
         }
       ]
     },
     "id_allocator": {
-      "next_raw_id": 22
+      "next_raw_id": 24
     }
   }
 }

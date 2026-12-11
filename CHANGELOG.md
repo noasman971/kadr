@@ -587,6 +587,41 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   the engine's debug test programs (about 250 MB each) no longer fit in an
   emulator's data partition together.
 
+### Added (phase 8p: audio effects and rhythm)
+
+- `kadr-media`: `sound_processing`, sound processed in plain Rust on every
+  platform: windowed-sinc resampling (and stretching to an exact length), WSOLA
+  time stretching, a pitch shift keeping the length, an RBJ equaliser with
+  fourth-order cuts, an echo and a Freeverb reverb; the MediaCodec backend uses
+  the same resampler and WSOLA.
+- `kadr-core`:
+  - sound effects on clips with sound (`Equalizer`, `Echo`, `Reverb`,
+    `PitchShift`), one of each, and five voice presets; `SetSoundEffects`
+    (decision record 0110);
+  - `MediaSegment::keeps_pitch` and `SetSpeedKeepsPitch`: a speed whose pitch
+    follows it, like a tape (decision record 0111);
+  - beat markers on clips, in source time (`Clip::beat_markers`,
+    `SetBeatMarkers`; decision record 0112);
+  - file format 12, migrated from format 11.
+- `kadr-vision`: `beat_detection`, beats by spectral flux, a tempo from its
+  autocorrelation and dynamic programming (no AI).
+- `kadr-engine`:
+  - one clip sound recipe (`clip_sound.rs`) for the export, the preview's mixer
+    and the loudness measure: decoding, then playing backwards, a speed curve
+    (8q) or the pitch choice, then the effects, the same everywhere, Android
+    included; a speed curve always keeps the pitch;
+  - `beat_analysis`: a clip's beats, and whether a result still fits the clip.
+- Desktop app:
+  - the inspector's *Sound effects* section (voice presets, each effect with its
+    settings, turned off or removed) and *Beats* section (detected in the
+    background with progress and *Stop*), and *Keep the pitch* in *Speed*;
+  - beat markers drawn on the timeline's clips, with a tempo badge; dragged
+    edges snap to them. They follow speed changes, speed curves and clips
+    played backwards.
+- Claude's tools: `set_sound_effects`, `detect_beats`, `get_beats` and
+  `remove_beats`, and `keeps_pitch` in `set_clip_speed`; `get_clip` shows the
+  sound effects, `pitch_follows_speed` and the beats.
+
 ### Fixed
 
 - A title or subtitle in a half-transparent colour was drawn opaque: `cosmic-text`

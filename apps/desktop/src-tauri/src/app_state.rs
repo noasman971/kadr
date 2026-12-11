@@ -8,6 +8,7 @@ use kadr_engine::RendererPreference;
 use kadr_engine::timeline_sound::TimelineSoundMixer;
 use kadr_media::{FfmpegBackend, MediaBackend};
 
+use crate::beat_jobs::BeatAnalyses;
 use crate::claude_link::ClaudeToolbox;
 use crate::command_error::{CommandError, CommandResult};
 use crate::export_job::ExportJobs;
@@ -51,6 +52,9 @@ pub struct AppState {
     pub transcriptions: Transcriptions,
     /// The inspectors' loudness measures, so a newer one stops an older one.
     pub loudness_measures: LoudnessMeasures,
+    /// The Sound inspector's beat detections, so a newer one stops an older
+    /// one.
+    pub beat_analyses: BeatAnalyses,
     /// Runs Claude's tool calls on the open project (decision record 0030).
     pub claude: ClaudeToolbox,
     /// Proxies of heavy videos, made in the background (decision record 0055).
@@ -133,13 +137,14 @@ impl AppState {
             silence_searches: SilenceSearches::default(),
             transcriptions: Transcriptions::default(),
             loudness_measures: LoudnessMeasures::default(),
+            beat_analyses: BeatAnalyses::default(),
             proxies,
         })
     }
 
     /// Stops the background analyses of the open project (the blur's, the
-    /// stabilisation's, the automatic subtitles' transcription and the
-    /// loudness measure), which is
+    /// stabilisation's, the automatic subtitles' transcription, the
+    /// loudness measure and the beat detection), which is
     /// being closed or replaced, by the user or by Claude: their results could
     /// not be added to it any more, and the next project's clip or track of the
     /// same id is another one. A new kind of analysis running on the open
@@ -149,6 +154,7 @@ impl AppState {
         self.stabilization.cancel();
         self.transcriptions.stop_all();
         self.loudness_measures.stop_all();
+        self.beat_analyses.stop_all();
     }
 
     /// Looks for videos of the open project that need a proxy (after opening a

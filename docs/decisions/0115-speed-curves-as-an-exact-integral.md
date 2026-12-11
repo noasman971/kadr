@@ -97,7 +97,7 @@ A speed curve needs:
   app keeps later clips in place, as for a constant speed.
 - Sound is decoded at normal speed over the clip's range, reversed if the clip
   plays backwards (decision record 0116), then stretched by
-  `kadr_media::time_stretch::stretch_stereo_along`, whose input position for
+  `kadr_media::sound_processing::time_stretch::stretch_stereo_along`, whose input position for
   each output sample is the curve's integral: pitch kept, on Windows and Android
   alike. Clips at one speed played forwards keep the backend's own path
   (`atempo` on the computer).

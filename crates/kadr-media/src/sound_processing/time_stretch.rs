@@ -1,8 +1,9 @@
 //! Playing stereo sound faster or slower **without changing its pitch**.
 //!
 //! FFmpeg's `atempo` does this on desktop for clips at a constant speed; on
-//! Android, and on every platform for clips whose speed follows a curve (decision
-//! record 0115), Kadr uses the classic **WSOLA** algorithm (Waveform Similarity Overlap-Add; W. Verhelst and M. Roelands,
+//! Android, on every platform for clips whose speed follows a curve (decision
+//! record 0115), and for every pitch shift (`super::pitch_shift`), Kadr uses the
+//! classic **WSOLA** algorithm (Waveform Similarity Overlap-Add; W. Verhelst and M. Roelands,
 //! "An overlap-add technique based on waveform similarity (WSOLA) for high quality
 //! time-scale modification of speech", ICASSP 1993):
 //!

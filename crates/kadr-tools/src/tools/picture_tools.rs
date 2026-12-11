@@ -261,7 +261,11 @@ pub(crate) fn enabled_color_luts(
             | EffectKind::Stabilization(_)
             | EffectKind::ChromaKey(_)
             | EffectKind::Sharpen(_)
-            | EffectKind::Vignette(_) => None,
+            | EffectKind::Vignette(_)
+            | EffectKind::Equalizer(_)
+            | EffectKind::Echo(_)
+            | EffectKind::Reverb(_)
+            | EffectKind::PitchShift(_) => None,
         })
 }
 

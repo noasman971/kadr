@@ -14,8 +14,9 @@ use kadr_media::{
     SoundFileFormat,
 };
 
-use super::audio_mixer::{mix_timeline_sound, sound_request_for};
+use super::audio_mixer::mix_timeline_sound;
 use super::{ExportCancellation, ExportError, ExportProgress, ExportReport, write_then_place};
+use crate::clip_sound::clip_sound_recipe;
 
 /// What to export as a sound file.
 #[derive(Debug, Clone, PartialEq)]
@@ -36,7 +37,7 @@ pub fn timeline_has_sound(project: &Project) -> bool {
         .iter()
         .filter(|track| !track.is_muted)
         .flat_map(|track| track.clips())
-        .any(|clip| sound_request_for(project, clip, sample_rate).is_some())
+        .any(|clip| clip_sound_recipe(project, clip, sample_rate).is_some())
 }
 
 /// How many steps a sound export's progress counts: mixing, then every

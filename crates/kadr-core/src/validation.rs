@@ -8,6 +8,7 @@
 use std::collections::HashSet;
 
 use crate::animation::Interpolation;
+use crate::beat_markers::BeatMarkers;
 use crate::clip::{
     AnimatableProperty, Clip, ClipContent, CropInsets, FrozenFrame, MediaSegment, PlaybackSpeed,
     TextContent, TextStyle,
@@ -20,6 +21,9 @@ use crate::effect::{
 use crate::ids::{ClipId, EffectId, MediaAssetId, TrackId};
 use crate::media_asset::{MediaAsset, MediaKind};
 use crate::project::{Project, ProjectSettings};
+use crate::sound_effect::{
+    Echo, Equalizer, HIGHEST_FREQUENCY_IN_HERTZ, LOWEST_FREQUENCY_IN_HERTZ, PitchShift, Reverb,
+};
 use crate::sound_fades::MAXIMUM_SOUND_FADE_DURATION;
 use crate::speed_ramp::LATEST_CURVE_TIME;
 use crate::subtitle::{SubtitleBackdrop, SubtitleCue, SubtitleStyle};
@@ -271,6 +275,15 @@ pub enum ValidationError {
         reason: String,
     },
 
+    /// A clip's beat markers are invalid, or on a clip that plays no sound.
+    #[error("the beat markers of clip {clip_id} are invalid: {reason}")]
+    InvalidBeatMarkers {
+        /// The clip.
+        clip_id: ClipId,
+        /// What is wrong.
+        reason: String,
+    },
+
     /// A transition is invalid or on a clip that cannot have one.
     #[error("the transition at the {edge_name} of clip {clip_id} is invalid: {reason}")]
     InvalidTransition {
@@ -499,8 +512,10 @@ fn validate_clip(project: &Project, track: &Track, clip: &Clip) -> Result<(), Va
     }
     validate_at_most_one_stabilization(clip)?;
     validate_at_most_one_of_each_picture_effect(clip)?;
+    validate_sound_effects(project, clip)?;
     validate_transitions(clip, clip_has_picture)?;
-    validate_sound_fades(project, clip)
+    validate_sound_fades(project, clip)?;
+    validate_beat_markers(project, clip)
 }
 
 /// Fades need sound, and last at most [`MAXIMUM_SOUND_FADE_DURATION`].
@@ -1219,6 +1234,10 @@ fn validate_effect(
         EffectKind::ChromaKey(chroma_key) => find_chroma_key_problem(chroma_key),
         EffectKind::Sharpen(sharpen) => find_sharpen_problem(sharpen),
         EffectKind::Vignette(vignette) => find_vignette_problem(vignette),
+        EffectKind::Equalizer(equalizer) => find_equalizer_problem(equalizer),
+        EffectKind::Echo(echo) => find_echo_problem(echo),
+        EffectKind::Reverb(reverb) => find_reverb_problem(reverb),
+        EffectKind::PitchShift(pitch_shift) => find_pitch_shift_problem(pitch_shift),
     };
     match problem {
         Some(reason) => invalid(reason),
@@ -1247,7 +1266,200 @@ fn validate_at_most_one_stabilization(clip: &Clip) -> Result<(), ValidationError
     })
 }
 
-/// Describes the first value out of range, if any.
+// ----- Sound effects and beat markers -----
+
+/// Sound effects need sound, and a clip has at most one of each kind: they
+/// apply in a fixed order, so a second one would be applied twice over.
+fn validate_sound_effects(project: &Project, clip: &Clip) -> Result<(), ValidationError> {
+    let sound_effects: Vec<&Effect> = clip
+        .effects
+        .iter()
+        .filter(|effect| effect.kind.is_sound_effect())
+        .collect();
+    let Some(first) = sound_effects.first() else {
+        return Ok(());
+    };
+    if let Some(reason) = reason_clip_has_no_sound(project, clip) {
+        return Err(ValidationError::InvalidEffect {
+            clip_id: clip.id,
+            effect_id: first.id,
+            reason: format!("a {} needs sound, and {reason}", first.kind.display_name()),
+        });
+    }
+    for (index, effect) in sound_effects.iter().enumerate() {
+        let earlier_of_same_kind = sound_effects[..index].iter().find(|earlier| {
+            std::mem::discriminant(&earlier.kind) == std::mem::discriminant(&effect.kind)
+        });
+        if let Some(earlier) = earlier_of_same_kind {
+            return Err(ValidationError::InvalidEffect {
+                clip_id: clip.id,
+                effect_id: effect.id,
+                reason: format!(
+                    "a clip has at most one {}, and effect {} already is one",
+                    effect.kind.display_name(),
+                    earlier.id
+                ),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Every frequency within what people hear, every gain within ±24 dB, and cuts
+/// that leave something between them.
+fn find_equalizer_problem(equalizer: &Equalizer) -> Option<String> {
+    let largest_gain = Equalizer::LARGEST_GAIN_IN_DECIBELS;
+    let (lowest, highest) = (LOWEST_FREQUENCY_IN_HERTZ, HIGHEST_FREQUENCY_IN_HERTZ);
+    let mut checks = vec![
+        (
+            "low band gain in dB",
+            equalizer.low_gain_in_decibels,
+            -largest_gain,
+            largest_gain,
+        ),
+        (
+            "low band frequency in Hz",
+            equalizer.low_frequency_in_hertz,
+            lowest,
+            highest,
+        ),
+        (
+            "middle band gain in dB",
+            equalizer.mid_gain_in_decibels,
+            -largest_gain,
+            largest_gain,
+        ),
+        (
+            "middle band frequency in Hz",
+            equalizer.mid_frequency_in_hertz,
+            lowest,
+            highest,
+        ),
+        (
+            "high band gain in dB",
+            equalizer.high_gain_in_decibels,
+            -largest_gain,
+            largest_gain,
+        ),
+        (
+            "high band frequency in Hz",
+            equalizer.high_frequency_in_hertz,
+            lowest,
+            highest,
+        ),
+    ];
+    if let Some(low_cut) = equalizer.low_cut_in_hertz {
+        checks.push(("low cut in Hz", low_cut, lowest, highest));
+    }
+    if let Some(high_cut) = equalizer.high_cut_in_hertz {
+        checks.push(("high cut in Hz", high_cut, lowest, highest));
+    }
+    first_out_of_range(&checks).or_else(|| {
+        match (equalizer.low_cut_in_hertz, equalizer.high_cut_in_hertz) {
+            (Some(low_cut), Some(high_cut)) if low_cut >= high_cut => Some(format!(
+                "the low cut ({low_cut} Hz) must be below the high cut ({high_cut} Hz), or no \
+                 sound is left"
+            )),
+            _ => None,
+        }
+    })
+}
+
+fn find_echo_problem(echo: &Echo) -> Option<String> {
+    first_out_of_range(&[
+        (
+            "delay in seconds",
+            echo.delay_in_seconds,
+            Echo::SHORTEST_DELAY_IN_SECONDS,
+            Echo::LONGEST_DELAY_IN_SECONDS,
+        ),
+        (
+            "feedback",
+            echo.feedback_fraction,
+            0.0,
+            Echo::LARGEST_FEEDBACK_FRACTION,
+        ),
+        ("volume", echo.volume_fraction, 0.0, 1.0),
+    ])
+}
+
+fn find_reverb_problem(reverb: &Reverb) -> Option<String> {
+    first_out_of_range(&[
+        ("room size", reverb.room_size_fraction, 0.0, 1.0),
+        ("damping", reverb.damping_fraction, 0.0, 1.0),
+        ("mix", reverb.mix_fraction, 0.0, 1.0),
+    ])
+}
+
+fn find_pitch_shift_problem(pitch_shift: &PitchShift) -> Option<String> {
+    let largest = PitchShift::LARGEST_SHIFT_IN_SEMITONES;
+    first_out_of_range(&[(
+        "shift in semitones",
+        pitch_shift.semitones,
+        -largest,
+        largest,
+    )])
+}
+
+/// Beat markers need sound, and are sorted beats inside the analysed part.
+fn validate_beat_markers(project: &Project, clip: &Clip) -> Result<(), ValidationError> {
+    let Some(markers) = &clip.beat_markers else {
+        return Ok(());
+    };
+    let problem = reason_clip_has_no_sound(project, clip)
+        .map(|reason| format!("beats need sound, and {reason}"))
+        .or_else(|| find_beat_markers_problem(markers));
+    match problem {
+        Some(reason) => Err(ValidationError::InvalidBeatMarkers {
+            clip_id: clip.id,
+            reason,
+        }),
+        None => Ok(()),
+    }
+}
+
+fn find_beat_markers_problem(markers: &BeatMarkers) -> Option<String> {
+    if markers.analysed_source_start >= markers.analysed_source_end {
+        return Some(format!(
+            "the analysed part starts at {} and ends at {}",
+            markers.analysed_source_start, markers.analysed_source_end
+        ));
+    }
+    if let Some(tempo) = markers.tempo_in_beats_per_minute {
+        let problem = first_out_of_range(&[(
+            "tempo in beats per minute",
+            tempo,
+            BeatMarkers::SLOWEST_TEMPO_IN_BEATS_PER_MINUTE,
+            BeatMarkers::FASTEST_TEMPO_IN_BEATS_PER_MINUTE,
+        )]);
+        if problem.is_some() {
+            return problem;
+        }
+    }
+    let analysed = markers.analysed_source_start..markers.analysed_source_end;
+    for (index, beat) in markers.beats.iter().enumerate() {
+        if !analysed.contains(&beat.source_time) {
+            return Some(format!(
+                "beat {index} at {} is outside the analysed part ({} to {})",
+                beat.source_time, markers.analysed_source_start, markers.analysed_source_end
+            ));
+        }
+        if index > 0 && markers.beats[index - 1].source_time >= beat.source_time {
+            return Some(format!(
+                "beat {index} at {} is out of order",
+                beat.source_time
+            ));
+        }
+        let problem = first_out_of_range(&[("strength", beat.strength_fraction, 0.0, 1.0)]);
+        if problem.is_some() {
+            return problem.map(|reason| format!("beat {index}: {reason}"));
+        }
+    }
+    None
+}
+
+/// Describes the first value out of range, if any: each check is a name, a
+/// value, and its lowest and highest allowed values.
 fn first_out_of_range(checks: &[(&str, f32, f32, f32)]) -> Option<String> {
     checks.iter().find_map(|&(name, value, minimum, maximum)| {
         let is_valid = value.is_finite() && (minimum..=maximum).contains(&value);

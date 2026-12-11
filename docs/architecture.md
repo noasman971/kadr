@@ -10,9 +10,9 @@ app.
 | Crate | Job | Phase |
 |---|---|---|
 | `kadr-core` | Data model: project, timeline, tracks, clips, effects, keyframes, undoable commands, project file | 1 |
-| `kadr-media` | Probing, decoding, encoding; thumbnails and waveforms. FFmpeg on desktop, MediaCodec on Android, behind the same traits | 2 |
+| `kadr-media` | Probing, decoding, encoding; thumbnails and waveforms. FFmpeg on desktop, MediaCodec on Android, behind the same traits. Sound processing in plain Rust (resampling, time stretching, sound effects), the same on both ([decision 0110](decisions/0110-sound-effects-computed-in-rust-in-the-shared-mix.md)) | 2, 8 |
 | `kadr-render` | Compositing the image of the timeline at a given time, on the GPU (`wgpu`) | 2 (CPU), 3 (GPU) |
-| `kadr-vision` | Classic computer vision, no AI: region tracking for face blur, optical flow, the camera's motion and its smoothing for stabilisation, silence detection | 4, 8 |
+| `kadr-vision` | Classic computer vision, no AI: region tracking for face blur, optical flow, the camera's motion and its smoothing for stabilisation, silence and beat detection | 4, 8 |
 | `kadr-speech` | Speech recognition on the computer with whisper.cpp, for automatic subtitles; downloads and checks its model files ([decision 0057](decisions/0057-automatic-subtitles-with-local-whisper.md)) | 8 |
 | `kadr-engine` | The single API for interfaces: projects, commands, preview, background tasks with progress and cancellation | 2 → |
 | `kadr-tools` | Editing tools Claude can call: name, description, JSON schema, execution | 5 |

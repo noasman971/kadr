@@ -59,7 +59,11 @@ pub fn stabilization_of_clip(
         | EffectKind::TrackedBlur(_)
         | EffectKind::ChromaKey(_)
         | EffectKind::Sharpen(_)
-        | EffectKind::Vignette(_) => Err(invalid_stabilization(
+        | EffectKind::Vignette(_)
+        | EffectKind::Equalizer(_)
+        | EffectKind::Echo(_)
+        | EffectKind::Reverb(_)
+        | EffectKind::PitchShift(_) => Err(invalid_stabilization(
             clip_id,
             effect_id,
             "it is not a stabilisation".to_string(),

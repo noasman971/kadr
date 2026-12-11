@@ -57,19 +57,46 @@ Measured precision: beeps stay within 1–2 ms at normal speed; `atempo` moves t
 up to about 15 ms when the speed changes, **without drifting**. Both are well under
 one frame (33 ms at 30 fps).
 
+### Sound effects and speeds that let the pitch follow (phase 8p)
+
+A clip's sound before its volume is described by one recipe
+(`kadr-engine/src/clip_sound.rs`), which the export's mixer, the preview's
+`TimelineSoundMixer` and the loudness measure all use (decision records 0110 and
+0111):
+
+```text
+backend: the clip's range at its speed, pitch kept   (one speed, keeps_pitch: true)
+      or the clip's range at normal speed            (otherwise)
+   → reversed, stretched along a speed curve, or
+     resample_to_length (the clip's length, pitch following the speed)
+   → pitch shift → equaliser → echo → reverb          (enabled effects only)
+   → volume and fades (clip_gain)
+```
+
+Everything after the backend is plain Rust (`kadr-media/src/sound_processing/`:
+windowed-sinc resampling, WSOLA, RBJ biquads, a delay line, Freeverb), the same
+on every platform; the MediaCodec backend uses the same resampler and WSOLA to
+decode at a speed. A clip that goes through any of it is made whole, from its
+start (an echo needs the sound before it), and the preview keeps it by recipe.
+The effects stop at the clip's end. Tests: `sound_effects_export.rs` checks
+exported files (a tone's echo, the telephone's cut lows, a tape speed-up's
+higher pitch), and `timeline_sound.rs` that the preview mixes what the export
+writes.
+
 ### Clips played backwards or along a speed curve (phase 8q)
 
-`audio_mixer::sound_request_for` turns a clip into a `ClipSoundRequest`: what to ask
-the backend, and how to retime it afterwards.
+The same recipe (`clip_sound_recipe`) says what to ask the backend and how to
+retime what it decodes, before the effects:
 
 | Clip | Asked of the backend | Then |
 |---|---|---|
-| Forwards, one speed | its range at its speed (above) | nothing |
-| Backwards, one speed | its range at its speed | the samples reversed |
-| Along a speed curve | its range at **normal** speed | reversed if backwards, then stretched along the curve |
+| Forwards, one speed, pitch kept | its range at its speed (above) | nothing |
+| One speed, pitch following it | its range at **normal** speed | reversed if backwards, then resampled to the clip's length |
+| Backwards, one speed, pitch kept | its range at its speed | the samples reversed |
+| Along a speed curve | its range at **normal** speed | reversed if backwards, then stretched along the curve, keeping the pitch whatever `keeps_pitch` says |
 | Backwards without sound | nothing | silence |
 
-The stretch is the WSOLA of `kadr_media::time_stretch` (shared by both platforms;
+The stretch is the WSOLA of `kadr_media::sound_processing::time_stretch` (shared by both platforms;
 Android uses it for constant speeds too): `stretch_stereo_along` takes, for each
 output sample, the input position the curve's exact integral gives, and keeps the
 pitch (decision record 0115). Each piece of sound is centred where the integral

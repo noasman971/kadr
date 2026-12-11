@@ -552,6 +552,32 @@ Phase 8k (decision records 0085 to 0087, [ux.md](ux.md#sound-phase-8k)):
   `projectChanged` or `loudnessClipChanged`, and nothing changes. The front end
   numbers its runs and forgets them on `editor.onProjectLeft`.
 
+## Sound effects, the pitch choice and beats
+
+Phase 8p (decision records 0110 to 0112, [ux.md](ux.md#sound-effects-and-beats-phase-8p)):
+
+- **Sound effects** (`editing/sound_effects.rs`, `SoundEffectsInspector.svelte`):
+  the edits `setSoundEffect` (its `changes` name the effect's `kind` and only the
+  settings that changed; a new effect takes its defaults), `setSoundEffectEnabled`,
+  `removeSoundEffect` and `applyVoicePreset` (`null` removes every sound effect).
+  A clip has one effect of each kind, so a field names the effect by its kind,
+  never by an id read when it commits. `ClipView.soundEffects` lists them in the
+  order they apply (`sound_view.rs`).
+- **Keep the pitch** is the edit `setSpeedKeepsPitch`; `ClipView.keepsPitch`.
+- **Beats** (`beat_jobs.rs`, `commands/beat_commands.rs`,
+  `src/lib/state/beats.svelte.ts`, `BeatInspector.svelte`): `detect_clip_beats`
+  analyses a snapshot of the project in `spawn_blocking`, with progress through a
+  `Channel`, outside the edit queue. One detection at a time (`AppState`'s
+  `beat_analyses`): a newer one, `stop_beat_detection` or closing the project stops
+  it (`superseded`, ignored). The beats are kept as one edit only if the same
+  opening is open and the clip still plays the same file (`projectChanged` or
+  `beatClipChanged` otherwise); the answer is the project after. The front end
+  numbers its runs and forgets them on `editor.onProjectLeft`; a detection goes on
+  when the inspector closes. `ClipView.beats` gives the beats the clip plays in
+  timeline ticks and the tempo as played; `TimelineClip.svelte` draws them
+  (`src/lib/sound/beatMarks.ts`, tested) and `collectSnapPoints` snaps to them.
+  `removeBeats` forgets them.
+
 ## Export
 
 The dialog (`components/export/ExportDialog.svelte`) gathers the settings; the export

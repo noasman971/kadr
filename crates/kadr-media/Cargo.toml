@@ -30,6 +30,8 @@ ndk = { workspace = true, optional = true }
 ndk-sys = { workspace = true, optional = true }
 
 [dev-dependencies]
+# Measures the pitch of shifted sound in the sound processing tests.
+rustfft.workspace = true
 tempfile.workspace = true
 
 # These write and read real files with FFmpeg.
