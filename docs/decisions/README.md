@@ -57,6 +57,8 @@ rewritten: if a decision changes, a new record supersedes the old one.
 | [0106](0106-background-fill-behind-a-clip.md) | Background fill: a layer under the clip covering the canvas, its blurred copy made small on the CPU, not drawn inside an opaque clip | Accepted |
 | [0107](0107-chroma-key-by-chroma-distance.md) | Chroma key: distance in BT.709 chroma, spill removed along the key's direction, colour picked on the clip's source picture | Accepted |
 | [0108](0108-order-of-a-clips-picture-effects.md) | One fixed order for a clip's picture effects: blurs, steadying, sharpening, key, colour settings, LUT, vignette, opacity, blend | Accepted |
+| [0115](0115-speed-curves-as-an-exact-integral.md) | Speed curves: speed keyframes in curve time, the file's moment as their exact integral, later clips kept in place | Accepted |
+| [0116](0116-playing-clips-backwards.md) | Playing clips backwards: a direction on the clip, frames read in forward windows with a bounded cache, handles flipped | Accepted |
 
 ## Template
 

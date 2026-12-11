@@ -70,6 +70,7 @@ pub mod project_files;
 pub mod proxies;
 pub mod quick_assembly;
 pub mod region_tracking;
+mod reversed_frames;
 pub mod silence_analysis;
 pub mod silence_removal;
 pub mod stabilization;

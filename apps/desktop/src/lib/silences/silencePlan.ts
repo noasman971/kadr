@@ -81,7 +81,15 @@ export function clampedSetting(name: keyof SilenceSearchSettings, value: number)
  * of the search that found them describes it.
  */
 export function silenceSearchKey(settings: SilenceSearchSettings, clip: ClipView): string {
-  return JSON.stringify([settings, clip.startTicks, clip.durationTicks, clip.sourceStartTicks, clip.speed]);
+  return JSON.stringify([
+    settings,
+    clip.startTicks,
+    clip.durationTicks,
+    clip.sourceStartTicks,
+    clip.speed,
+    clip.direction,
+    clip.sourceTimeMap,
+  ]);
 }
 
 /**

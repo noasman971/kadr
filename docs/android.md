@@ -126,8 +126,9 @@ Rust test programs are ordinary command-line programs: built for Android, they r
 in `adb shell` with the device's real codecs and GPU drivers.
 `scripts/run-android-tests.ps1` builds the test programs of `kadr-core`,
 `kadr-vision`, `kadr-render`, `kadr-media` and `kadr-engine` (MediaCodec backend),
-copies them to `/data/local/tmp/kadr-tests`, runs them one at a time and deletes
-them. The engine's tests write their videos on the device with its own encoders
+copies each to `/data/local/tmp/kadr-tests` just before running it and deletes it
+afterwards: a debug engine test program is about 250 MB, and all of them no longer
+fit in an emulator's data partition (5.8 GB, most of it the system's). The engine's tests write their videos on the device with its own encoders
 (barcodes, beeps, synthetic scenes with a known object or camera shake), then
 export, track, stabilise and preview them there, and read the results back:
 nothing is copied from the computer for them. With

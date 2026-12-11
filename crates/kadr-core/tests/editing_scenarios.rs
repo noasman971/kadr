@@ -11,13 +11,15 @@
 use std::path::PathBuf;
 
 use kadr_core::animation::{BezierCurve, BezierHandle, Interpolation, Keyframe};
-use kadr_core::clip::{AnimatableProperty, ClipContent, FrozenFrame, PlaybackSpeed};
+use kadr_core::clip::{
+    AnimatableProperty, ClipContent, FrozenFrame, PlaybackDirection, PlaybackSpeed,
+};
 use kadr_core::color::Color;
 use kadr_core::commands::{
     AddClip, AddEffect, AddTrack, ClipEdge, CreatedObjectsExt, EditCommand, ImportMedia, MoveClip,
-    RemoveClip, ReplaceEffect, SetClipFlip, SetClipPropertyValue, SetClipSpeed, SetClipText,
-    SetClipTransition, SetKeyframe, SetSoundFades, SetTextAnimation, SplitClip, TrackPosition,
-    TrimClip,
+    RemoveClip, ReplaceEffect, SetClipDirection, SetClipFlip, SetClipPropertyValue, SetClipSpeed,
+    SetClipSpeedRamp, SetClipText, SetClipTransition, SetKeyframe, SetSoundFades, SetTextAnimation,
+    SplitClip, TrackPosition, TrimClip,
 };
 use kadr_core::commands::{
     AddSubtitleCues, SetClipBackgroundFill, SetClipBlendMode, SetSubtitleStyle,
@@ -34,12 +36,13 @@ use kadr_core::media_asset::{AudioFormat, MediaAssetDescription, MediaKind, Pict
 use kadr_core::project::{Project, ProjectSettings};
 use kadr_core::project_file::{load_project_from_json, save_project_to_json};
 use kadr_core::sound_fades::SoundFades;
+use kadr_core::speed_ramp::SpeedRampPreset;
 use kadr_core::subtitle::{SubtitleBackdrop, SubtitleStyle, TimedSubtitleCue};
 use kadr_core::text_animation::{TextAnimation, TextAnimationStyle};
 use kadr_core::text_style::{
     BackgroundChanges, EffectChange, LetterCase, ShadowChanges, TextShadow, TextStyleChanges,
 };
-use kadr_core::time::{FrameRate, TimeSpan, Timestamp};
+use kadr_core::time::{FrameRate, TICKS_PER_SECOND, TimeSpan, Timestamp};
 use kadr_core::timeline::TrackKind;
 use kadr_core::transition::{SlideDirection, Transition, TransitionStyle, ZoomDirection};
 use kadr_core::validation::validate_project;
@@ -85,9 +88,36 @@ fn background_music() -> MediaAssetDescription {
 /// two cuts of an interview, a speed-up, a blurred face, a fading title and music,
 /// then (with phase 8) transitions, a text animation, a colour LUT, a title
 /// sliding in on eased keyframes, subtitles, a stabilisation, a styled title,
-/// sound fades on the music, a mirrored freeze frame, and a blurred background
-/// fill, sharpening, a vignette and a blend mode.
+/// sound fades on the music, a mirrored freeze frame, a blurred background
+/// fill, sharpening, a vignette, a blend mode, a clip played backwards and a
+/// speed curve.
 fn edit_a_vertical_interview(session: &mut EditSession) {
+    edit_a_vertical_interview_before_phase_8q(session);
+    let interview_clip_ids: Vec<ClipId> = session.project().timeline().tracks()[0]
+        .clips()
+        .iter()
+        .map(|clip| clip.id)
+        .collect();
+    // The steadied first cut plays backwards, its sound too; the second one
+    // starts fast and settles to normal speed (it gets shorter).
+    session
+        .execute(SetClipDirection::new(
+            interview_clip_ids[0],
+            PlaybackDirection::Reversed,
+        ))
+        .unwrap();
+    session
+        .execute(SetClipSpeedRamp::new(
+            interview_clip_ids[1],
+            Some(SpeedRampPreset::FlashIn.shape()),
+        ))
+        .unwrap();
+}
+
+/// The same edit as it was possible before phase 8q (format 10): with sound
+/// fades on the music, a mirrored freeze frame, and a blurred background fill,
+/// sharpening, a vignette and a blend mode.
+fn edit_a_vertical_interview_before_phase_8q(session: &mut EditSession) {
     edit_a_vertical_interview_before_phase_8o(session);
     // The landscape interview fills the vertical canvas with a blurred copy
     // of itself, sharpened a little, with a vignette; the title is screened
@@ -619,8 +649,8 @@ fn a_full_edit_can_be_undone_and_redone_step_by_step() {
     // 1 subtitle track, its 2 cues (one step) and its style, 1 stabilisation,
     // 1 pair of sound fades, 1 title style and 1 subtitle style, 1 track, a
     // freeze frame on it, its scale and its flip, 1 background fill, 1
-    // sharpening, 1 vignette and 1 blend mode.
-    assert_eq!(undone_step_count, 38);
+    // sharpening, 1 vignette, 1 blend mode, 1 reversal and 1 speed curve.
+    assert_eq!(undone_step_count, 40);
 
     while session.can_redo() {
         session.redo().unwrap();
@@ -643,10 +673,17 @@ fn the_edited_timeline_has_the_expected_shape() {
         .collect();
     // The interview (source 2–20 s) ran 0–18 s on the timeline. Cutting at 6 s and
     // 9 s and removing the middle leaves 0–6 s and 9–18 s. The last part (9 s of
-    // source) moved to 6 s and played at 1.5× lasts 6 s: it runs 6–12 s.
+    // source) moved to 6 s and played at 1.5× lasted 6 s. Its "flash in" curve
+    // eases from 5× to 1× over its first 40 %, then stays at 1×: a mean speed of
+    // 0.4 × (5 − 4 × 2/3) + 0.6 = 23/15, so the 9 s last 135/23 s (to the tick
+    // below).
+    let curve_length = TimeSpan::from_ticks(135 * TICKS_PER_SECOND / 23);
     assert_eq!(
         clip_ranges,
-        vec![(seconds(0), seconds(6)), (seconds(6), seconds(12))]
+        vec![
+            (seconds(0), seconds(6)),
+            (seconds(6), seconds(6) + curve_length)
+        ]
     );
     assert_eq!(timeline.duration(), TimeSpan::from_whole_seconds(12));
 
@@ -731,6 +768,21 @@ fn a_format_6_file_is_upgraded_to_the_same_project() {
     assert!(format_6_file.contains("\"format_version\": 6"));
     assert_eq!(
         &load_project_from_json(format_6_file).unwrap(),
+        session.project()
+    );
+}
+
+#[test]
+fn a_format_10_file_is_upgraded_to_the_same_project() {
+    let mut session =
+        EditSession::new(Project::new(ProjectSettings::vertical_1080x1920())).unwrap();
+    edit_a_vertical_interview_before_phase_8q(&mut session);
+
+    // The snapshot of this edit saved before phase 8q changed the format.
+    let format_10_file = include_str!("fixtures/vertical_interview_format_10.kadr");
+    assert!(format_10_file.contains("\"format_version\": 10"));
+    assert_eq!(
+        &load_project_from_json(format_10_file).unwrap(),
         session.project()
     );
 }

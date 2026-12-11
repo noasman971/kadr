@@ -22,6 +22,7 @@
   import { claudeActivity } from "../../state/claude.svelte";
   import { editor } from "../../state/editor.svelte";
   import { playback } from "../../state/playback.svelte";
+  import { fastestSpeedOf } from "../../time/clipSourceTime";
   import { TICKS_PER_SECOND, formatTimecode, snapToFrame, ticksPerFrame } from "../../time/ticks";
   import ClipFilmstrip from "./ClipFilmstrip.svelte";
   import ClipWaveform from "./ClipWaveform.svelte";
@@ -237,7 +238,13 @@
     void editor.edit({ type: "setEdgeTransition", clipId, edge: "start", changes: {} });
   }
 
-  const speedBadge = $derived(clip.speed !== 1 ? `${translations.formatNumber(clip.speed, 2)}×` : null);
+  const speedBadge = $derived(
+    clip.speedCurve
+      ? `${translations.formatNumber(clip.speedCurve.slowest, 1)}–${translations.formatNumber(clip.speedCurve.fastest, 1)}×`
+      : clip.speed !== 1
+        ? `${translations.formatNumber(clip.speed, 2)}×`
+        : null,
+  );
   const volumeBadge = $derived(
     clip.hasSound && clip.volume.keyframes.length === 0 && Math.abs(clip.volume.value - 1) > 0.005
       ? `${Math.round(clip.volume.value * 100)} %`
@@ -265,7 +272,10 @@
   <div class="label" style:padding-left="{Math.max(6, visibleStart + 6)}px">
     <Icon name={ICONS[clip.kind]} size={12} />
     <span class="name">{clip.name}</span>
-    {#if speedBadge}<span class="badge">{speedBadge}</span>{/if}
+    {#if clip.direction !== "forward"}
+      <span class="badge" title={t("timeline.reversedBadge")} aria-label={t("timeline.reversedBadge")}><Icon name="rewind" size={11} /></span>
+    {/if}
+    {#if speedBadge}<span class="badge" title={clip.speedCurve ? t("timeline.speedCurveBadge") : undefined}>{speedBadge}</span>{/if}
     {#if volumeBadge}<span class="badge">{volumeBadge}</span>{/if}
     {#if clip.trackedBlurs.length > 0}
       <span class="badge blurred" title={t("blur.clipBadge")} aria-label={t("blur.clipBadge")}><Icon name="scanFace" size={11} /></span>
@@ -280,6 +290,8 @@
         sourceStartTicks={clip.sourceStartTicks ?? 0}
         sourceEndTicks={clip.sourceEndTicks ?? 0}
         speed={clip.speed}
+        fastestSpeed={fastestSpeedOf(clip)}
+        sourceTimeMap={clip.sourceTimeMap}
         {pixelsPerSecond}
         aspectRatio={(media.width ?? 16) / (media.height ?? 9)}
         heightInPixels={filmstripHeight}
@@ -295,6 +307,7 @@
         filePath={media.filePath}
         sourceStartTicks={clip.sourceStartTicks ?? 0}
         speed={clip.speed}
+        sourceTimeMap={clip.sourceTimeMap}
         {pixelsPerSecond}
         visibleStartInPixels={visibleStart}
         visibleWidthInPixels={visibleEnd - visibleStart}

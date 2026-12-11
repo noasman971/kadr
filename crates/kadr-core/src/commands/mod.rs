@@ -30,8 +30,8 @@ mod transition_commands;
 use std::fmt;
 
 pub use clip_commands::{
-    AddClip, ClipEdge, MoveClip, RemoveClip, SetClipCrop, SetClipFlip, SetClipPropertyValue,
-    SetClipSpeed, SetClipText, SplitClip, TrimClip,
+    AddClip, ClipEdge, MoveClip, RemoveClip, SetClipCrop, SetClipDirection, SetClipFlip,
+    SetClipPropertyValue, SetClipSpeed, SetClipSpeedRamp, SetClipText, SplitClip, TrimClip,
 };
 pub use clip_operation_commands::{
     DuplicateClip, FreezeFrame, MediaReplacement, RemoveClipsAndCloseGaps, ReplaceClipMedia,

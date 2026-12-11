@@ -360,23 +360,15 @@ pub(crate) fn ensure_has_readable_sound(
         .map_err(|error| error.in_context(format!("media {}", media_asset.id)))
 }
 
-/// A silence in file time, and on the timeline when it belongs to a clip.
+/// A silence in file time, and on the timeline when it belongs to a clip
+/// (where the clip plays it: played backwards, its end is heard first).
 fn silence_view(part: &SilentPart, clip: Option<&kadr_core::clip::Clip>) -> SilenceView {
-    let timeline_time = |source_time: Timestamp| -> Option<f64> {
-        let clip = clip?;
-        let ClipContent::Media(segment) = &clip.content else {
-            return None;
-        };
-        let source_offset = source_time.span_since(segment.source_start)?;
-        Some(seconds_of(
-            clip.timeline_start + segment.speed.timeline_span_for_source_span(source_offset),
-        ))
-    };
+    let heard = clip.and_then(|clip| clip.timeline_range_showing_source(part.start, part.end));
     SilenceView {
         source_start_in_seconds: seconds_of(part.start),
         source_end_in_seconds: seconds_of(part.end),
-        timeline_start_in_seconds: timeline_time(part.start),
-        timeline_end_in_seconds: timeline_time(part.end),
+        timeline_start_in_seconds: heard.map(|(start, _)| seconds_of(start)),
+        timeline_end_in_seconds: heard.map(|(_, end)| seconds_of(end)),
         duration_in_seconds: seconds_in(part.end.span_since(part.start).unwrap_or(TimeSpan::ZERO)),
     }
 }

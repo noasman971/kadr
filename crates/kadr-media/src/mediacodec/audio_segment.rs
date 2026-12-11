@@ -32,10 +32,10 @@ use super::media_time::{
 use super::pcm::{PCM_ENCODING_SIGNED_16_BIT, PcmEncoding, decode_to_stereo};
 use super::probe::{TrackKind, find_track};
 use super::resampler::StereoResampler;
-use super::time_stretch::stretch_stereo;
 use crate::audio_buffer::{AudioBuffer, STEREO_CHANNEL_COUNT};
 use crate::backend::AudioSegmentRequest;
 use crate::error::MediaError;
+use crate::time_stretch::stretch_stereo;
 
 /// Sound decoded on each side of the requested range.
 const DECODING_MARGIN: TimeSpan = TimeSpan::from_milliseconds(100);

@@ -198,9 +198,6 @@ try {
     elseif ($WithoutDesktopMadeVideo) { Write-Warning 'The desktop-made video test is skipped (-WithoutDesktopMadeVideo).' }
 
     & $adb shell "rm -rf $deviceDirectory && mkdir -p $deviceDirectory" | Out-Null
-    foreach ($program in $programs) {
-        & $adb push $program "$deviceDirectory/" | Out-Null
-    }
     $environment = ''
     if ($usesDesktopVideo) {
         & $adb push $desktopVideo "$deviceDirectory/desktop_made.mp4" | Out-Null
@@ -215,11 +212,21 @@ try {
     foreach ($program in $programs) {
         $name = Split-Path -Leaf $program
         Write-Host "`n=== $name"
+        # One program on the device at a time: a debug engine test program is
+        # about 250 MB, and all of them no longer fit in an emulator's data
+        # partition (5.8 GB, most of it taken by the system's own apps).
+        & $adb push $program "$deviceDirectory/" | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host "Copying $name to the device failed."
+            $failedPrograms += $name
+            continue
+        }
         # Tests share the device: one at a time keeps codec and GPU use predictable.
         $extraArguments = $TestArguments -join ' '
         & $adb shell "cd $deviceDirectory && chmod +x ./$name && ${environment}TMPDIR=$deviceDirectory ./$name --test-threads=1 $extraArguments; echo KADR_EXIT_CODE=`$?" |
             Tee-Object -Variable output | Write-Host
         if (-not ($output -match 'KADR_EXIT_CODE=0')) { $failedPrograms += $name }
+        & $adb shell "rm -f $deviceDirectory/$name" | Out-Null
     }
     if ($KeepExportsIn) {
         New-Item -ItemType Directory -Force $KeepExportsIn | Out-Null

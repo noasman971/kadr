@@ -1,16 +1,18 @@
 //! Playing stereo sound faster or slower **without changing its pitch**.
 //!
-//! FFmpeg's `atempo` does this on desktop; on Android, Kadr uses the classic
-//! **WSOLA** algorithm (Waveform Similarity Overlap-Add; W. Verhelst and M. Roelands,
+//! FFmpeg's `atempo` does this on desktop for clips at a constant speed; on
+//! Android, and on every platform for clips whose speed follows a curve (decision
+//! record 0115), Kadr uses the classic **WSOLA** algorithm (Waveform Similarity Overlap-Add; W. Verhelst and M. Roelands,
 //! "An overlap-add technique based on waveform similarity (WSOLA) for high quality
 //! time-scale modification of speech", ICASSP 1993):
 //!
 //! 1. The output is built from short overlapping pieces (`FRAME_DURATION`, half
 //!    overlapping), each faded in and out with a Hann window so they add up to a
 //!    constant level.
-//! 2. Output piece *k* is taken around input position `k × hop × speed`: playing
-//!    at 2× takes pieces twice as far apart, so the sound lasts half as long, but
-//!    each piece keeps its own waveform, hence its pitch.
+//! 2. Output piece *k* is centred on input position `(k × hop + hop) × speed`,
+//!    the moment the speed puts at the middle of its place in the output:
+//!    playing at 2× takes pieces twice as far apart, so the sound lasts half as
+//!    long, but each piece keeps its own waveform, hence its pitch.
 //! 3. Taken exactly there, consecutive pieces would rarely line up and the sound
 //!    would warble. So each piece may move by up to `SEARCH_RADIUS_DURATION`: the
 //!    chosen position is the one whose start looks most like the natural
@@ -18,6 +20,10 @@
 //!
 //! The search moves pieces by a few milliseconds but never accumulates: the
 //! nominal positions advance exactly with the speed, so the sound does not drift.
+//!
+//! [`stretch_stereo`] plays the sound at one speed; [`stretch_stereo_along`]
+//! follows any mapping from output to input positions (a speed curve), with the
+//! same pieces and the same search.
 
 use crate::audio_buffer::STEREO_CHANNEL_COUNT;
 
@@ -33,7 +39,7 @@ const SPEED_TOLERANCE: f64 = 1e-6;
 
 /// Changes the duration of interleaved stereo sound by `1 / speed`, keeping its
 /// pitch. `speed` above 1 makes it shorter and faster.
-pub(crate) fn stretch_stereo(
+pub fn stretch_stereo(
     interleaved_input: &[f32],
     sample_rate_in_hertz: u32,
     speed: f64,
@@ -42,13 +48,42 @@ pub(crate) fn stretch_stereo(
         return interleaved_input.to_vec();
     }
     let input_frame_count = interleaved_input.len() / STEREO_CHANNEL_COUNT;
+    let output_frame_count = (input_frame_count as f64 / speed).round() as usize;
+    stretch_stereo_along(
+        interleaved_input,
+        sample_rate_in_hertz,
+        output_frame_count,
+        |output_frame| output_frame as f64 * speed,
+    )
+}
+
+/// Retimes interleaved stereo sound along any mapping, keeping its pitch: the
+/// result lasts `output_frame_count` stereo frames, and around its frame `n` it
+/// plays the input around frame `input_frame_at(n)` (a fractional position, which
+/// should not decrease as `n` grows). Input before 0 or past the end is silence.
+///
+/// With `input_frame_at(n) = n × speed`, this is [`stretch_stereo`]. A speed curve
+/// gives the position its exact integral reaches (decision record 0115).
+pub fn stretch_stereo_along(
+    interleaved_input: &[f32],
+    sample_rate_in_hertz: u32,
+    output_frame_count: usize,
+    input_frame_at: impl Fn(usize) -> f64,
+) -> Vec<f32> {
+    if sample_rate_in_hertz == 0 {
+        return vec![0.0; output_frame_count * STEREO_CHANNEL_COUNT];
+    }
     let frame_length = ((FRAME_DURATION_IN_SECONDS * f64::from(sample_rate_in_hertz)) as usize)
         .next_multiple_of(2)
         .max(4);
     let hop = frame_length / 2;
     let search_radius = (SEARCH_RADIUS_IN_SECONDS * f64::from(sample_rate_in_hertz)) as usize;
-    let output_frame_count = (input_frame_count as f64 / speed).round() as usize;
     let window = hann_window(frame_length);
+    // The first piece has no piece before it to add up with: its first half is
+    // taken at full level, or every stretched sound would fade in over a half
+    // piece (20 ms).
+    let mut first_window = window.clone();
+    first_window[..hop].fill(1.0);
     let mono: Vec<f32> = interleaved_input
         .as_chunks::<STEREO_CHANNEL_COUNT>()
         .0
@@ -65,7 +100,13 @@ pub(crate) fn stretch_stereo(
         if output_start >= output_frame_count {
             break;
         }
-        let nominal_input_start = (output_start as f64 * speed).round() as usize;
+        // Each piece is centred where the mapping puts the middle of its place
+        // in the output. Anchored by its start instead, a piece's content plays
+        // `d × (1 − 1/speed)` late `d` samples into it: the sound came a hop
+        // × (1 − 1/speed) late on average (10 ms at 2×), early when slowed.
+        let nominal_input_start = (input_frame_at(output_start + hop) - hop as f64)
+            .round()
+            .max(0.0) as usize;
         let input_start = match previous_piece_start {
             // The first piece has nothing to line up with.
             None => nominal_input_start,
@@ -80,7 +121,11 @@ pub(crate) fn stretch_stereo(
         add_windowed_piece(
             interleaved_input,
             input_start,
-            &window,
+            if piece_index == 0 {
+                &first_window
+            } else {
+                &window
+            },
             &mut output,
             output_start,
         );
@@ -201,7 +246,9 @@ mod tests {
 
     use super::*;
     use crate::audio_buffer::AudioBuffer;
-    use crate::test_patterns::{BeepPattern, find_beep_starts, tone_strength};
+    use crate::test_patterns::{
+        BeepPattern, find_beep_starts, find_beep_starts_apart, tone_strength,
+    };
 
     const SAMPLE_RATE: u32 = 48_000;
 
@@ -276,9 +323,95 @@ mod tests {
     }
 
     #[test]
+    fn slowed_beeps_start_at_full_level_where_the_speed_puts_them() {
+        let duration = TimeSpan::from_whole_seconds(4);
+        let beeps =
+            BeepPattern::every_second(1_000.0, 0.5, duration, TimeSpan::from_milliseconds(100));
+        let input = beeps.render(SAMPLE_RATE, duration);
+
+        let output = AudioBuffer::from_interleaved_stereo(
+            SAMPLE_RATE,
+            stretch_stereo(input.interleaved_samples(), SAMPLE_RATE, 0.5),
+        );
+        let found = find_beep_starts_apart(&output, 1_000.0, TimeSpan::from_milliseconds(250));
+
+        // At 0.5×, the beeps at 0…3 s of the source come every two seconds,
+        // the first one from the very first sample.
+        assert_eq!(found.len(), 4, "{found:?}");
+        assert_eq!(found[0], Timestamp::ZERO);
+        for (index, beep_start) in found.iter().enumerate() {
+            let expected = Timestamp::from_whole_seconds(2 * index as u64);
+            let error_in_seconds = (beep_start.as_seconds() - expected.as_seconds()).abs();
+            assert!(error_in_seconds < 0.015, "beep {index} at {beep_start}");
+        }
+    }
+
+    #[test]
     fn silence_stays_silent() {
         let output = stretch_stereo(&vec![0.0; 2 * 10_000], SAMPLE_RATE, 1.5);
         assert!(output.iter().all(|sample| *sample == 0.0));
+    }
+
+    #[test]
+    fn a_mapping_at_one_speed_gives_what_that_speed_gives() {
+        let input = continuous_tone(440.0, 2);
+        let at_speed = stretch_stereo(&input, SAMPLE_RATE, 1.5);
+        let along = stretch_stereo_along(&input, SAMPLE_RATE, 64_000, |frame| frame as f64 * 1.5);
+        assert_eq!(along, at_speed);
+    }
+
+    #[test]
+    fn beeps_follow_a_speed_that_doubles_without_changing_pitch() {
+        // Speed going from 1× to 3× over the output's 4 s: the input reached at
+        // output time t is t + t²/4 seconds (the integral of 1 + t/2).
+        let rate = f64::from(SAMPLE_RATE);
+        let input_frame_at = |frame: usize| {
+            let seconds = frame as f64 / rate;
+            (seconds + seconds * seconds / 4.0) * rate
+        };
+        let output_frame_count = 4 * SAMPLE_RATE as usize;
+        let duration = TimeSpan::from_whole_seconds(8);
+        let beeps =
+            BeepPattern::every_second(1_000.0, 0.5, duration, TimeSpan::from_milliseconds(100));
+        let input = beeps.render(SAMPLE_RATE, duration);
+        let output = AudioBuffer::from_interleaved_stereo(
+            SAMPLE_RATE,
+            stretch_stereo_along(
+                input.interleaved_samples(),
+                SAMPLE_RATE,
+                output_frame_count,
+                input_frame_at,
+            ),
+        );
+        let found = find_beep_starts(&output, 1_000.0);
+
+        // The beep at source second s plays when t + t²/4 = s: t = 2(√(1+s) − 1).
+        // Above 2×, pieces 40 ms long are taken more than 40 ms apart and the
+        // start of a beep can fall between two: it then shows with the next
+        // piece, up to 20 ms late (the tolerance of sync tests with speed
+        // changes).
+        assert_eq!(found.len(), 8, "{found:?}");
+        for (second, beep_start) in found.iter().enumerate() {
+            let expected = 2.0 * ((1.0 + second as f64).sqrt() - 1.0);
+            let error_in_seconds = (beep_start.as_seconds() - expected).abs();
+            assert!(error_in_seconds < 0.020, "beep {second} at {beep_start}");
+        }
+
+        // A steady tone along the same curve keeps its pitch: in the middle
+        // half, where the speed goes from 1.5× to 2.5×, a resampling would
+        // have moved it around 2 kHz.
+        let tone = continuous_tone(1_000.0, 8);
+        let stretched_tone = left_channel(&stretch_stereo_along(
+            &tone,
+            SAMPLE_RATE,
+            output_frame_count,
+            input_frame_at,
+        ));
+        let middle = &stretched_tone[output_frame_count / 4..output_frame_count * 3 / 4];
+        let at_original_pitch = tone_strength(middle, SAMPLE_RATE, 1_000.0);
+        let at_shifted_pitch = tone_strength(middle, SAMPLE_RATE, 2_000.0);
+        assert!(at_original_pitch > 0.2, "{at_original_pitch}");
+        assert!(at_shifted_pitch < 0.01, "{at_shifted_pitch}");
     }
 
     #[test]
