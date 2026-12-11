@@ -1,17 +1,22 @@
-//! Effects applied to a clip: colour adjustment, colour LUT, tracked blur and
-//! stabilisation on its picture; equaliser, echo, reverb and pitch shift on its
-//! sound ([`crate::sound_effect`]).
+//! Effects applied to a clip: colour adjustment, colour LUT, chroma key,
+//! sharpening, vignette, tracked blur and stabilisation on its picture;
+//! equaliser, echo, reverb and pitch shift on its sound
+//! ([`crate::sound_effect`]).
 //!
 //! Effects only *describe* what to do. Rendering them is the job of
 //! `kadr-render`, reading LUT files the job of `kadr-engine`, computing the
 //! tracked regions and the camera's path the job of `kadr-vision`, and computing
 //! the sound effects the job of `kadr-media`'s `sound_processing`.
 //!
-//! Whatever the order of a clip's effects list, they apply in a fixed order:
-//! tracked blurs hide their areas on the source picture, then the stabilisation
-//! moves the picture inside the layer's window, then the colour adjustments
-//! apply (in list order), then the colour LUT. The sound effects apply in their
-//! own fixed order (see [`crate::sound_effect`]).
+//! Whatever the order of a clip's effects list, they apply in a fixed order
+//! (decision record 0108): tracked blurs hide their areas on the source
+//! picture, then the stabilisation moves the picture inside the layer's window;
+//! once the picture is sampled, the sharpening, the chroma key, the colour
+//! adjustments (in list order), the colour LUT and the vignette apply, in that
+//! order.
+//!
+//! The sound effects apply in their own fixed order (see
+//! [`crate::sound_effect`]).
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -47,6 +52,12 @@ pub enum EffectKind {
     TrackedBlur(TrackedBlur),
     /// Steadies a shaky camera: its measured path, smoothed when the clip is drawn.
     Stabilization(Stabilization),
+    /// Makes one colour transparent (a green screen), with its spill removed.
+    ChromaKey(ChromaKey),
+    /// Makes fine details crisper.
+    Sharpen(Sharpen),
+    /// Darkens the picture's corners.
+    Vignette(Vignette),
     /// Boosts or cuts the sound's lows, middle and highs.
     Equalizer(Equalizer),
     /// Repeats the sound after a delay.
@@ -65,6 +76,9 @@ impl EffectKind {
             EffectKind::ColorLut(_) => "colour LUT",
             EffectKind::TrackedBlur(_) => "tracked blur",
             EffectKind::Stabilization(_) => "stabilisation",
+            EffectKind::ChromaKey(_) => "chroma key",
+            EffectKind::Sharpen(_) => "sharpening",
+            EffectKind::Vignette(_) => "vignette",
             EffectKind::Equalizer(_) => "equaliser",
             EffectKind::Echo(_) => "echo",
             EffectKind::Reverb(_) => "reverb",
@@ -78,7 +92,10 @@ impl EffectKind {
             EffectKind::ColorAdjustment(_)
             | EffectKind::ColorLut(_)
             | EffectKind::TrackedBlur(_)
-            | EffectKind::Stabilization(_) => true,
+            | EffectKind::Stabilization(_)
+            | EffectKind::ChromaKey(_)
+            | EffectKind::Sharpen(_)
+            | EffectKind::Vignette(_) => true,
             EffectKind::Equalizer(_)
             | EffectKind::Echo(_)
             | EffectKind::Reverb(_)
@@ -96,12 +113,37 @@ impl EffectKind {
             EffectKind::ColorAdjustment(_)
             | EffectKind::ColorLut(_)
             | EffectKind::TrackedBlur(_)
-            | EffectKind::Stabilization(_) => false,
+            | EffectKind::Stabilization(_)
+            | EffectKind::ChromaKey(_)
+            | EffectKind::Sharpen(_)
+            | EffectKind::Vignette(_) => false,
+        }
+    }
+
+    /// Whether a clip takes at most one effect of this kind: a second
+    /// stabilisation would steady twice, a second LUT, chroma key,
+    /// sharpening or vignette would not be drawn, and a sound effect applies
+    /// once, at its place in the sound effects' order.
+    pub fn is_one_per_clip(&self) -> bool {
+        match self {
+            EffectKind::ColorAdjustment(_) | EffectKind::TrackedBlur(_) => false,
+            EffectKind::ColorLut(_)
+            | EffectKind::Stabilization(_)
+            | EffectKind::ChromaKey(_)
+            | EffectKind::Sharpen(_)
+            | EffectKind::Vignette(_)
+            | EffectKind::Equalizer(_)
+            | EffectKind::Echo(_)
+            | EffectKind::Reverb(_)
+            | EffectKind::PitchShift(_) => true,
         }
     }
 }
 
-/// Basic colour correction. [`ColorAdjustment::NEUTRAL`] changes nothing.
+/// Colour correction. [`ColorAdjustment::NEUTRAL`] changes nothing.
+///
+/// The settings apply in this order (decision record 0108): exposure,
+/// contrast, highlights and shadows, saturation, hue, temperature, tint.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct ColorAdjustment {
     /// Brightness change in photographic stops: +1 doubles the light, −1 halves it.
@@ -113,6 +155,18 @@ pub struct ColorAdjustment {
     /// White balance shift: negative is cooler (bluer), positive warmer (more orange).
     /// From −1 to 1.
     pub temperature_shift: f32,
+    /// The other white balance axis: negative is greener, positive more
+    /// magenta. From −1 to 1.
+    pub tint_shift: f32,
+    /// Turns every hue around the colour wheel (red towards yellow for
+    /// positive angles), keeping brightness. From −180 to 180 degrees.
+    pub hue_shift_in_degrees: f32,
+    /// Brightens (positive) or darkens (negative) the light tones, leaving
+    /// white and black where they are. From −1 to 1.
+    pub highlights_shift: f32,
+    /// Brightens (positive) or darkens (negative) the dark tones, leaving
+    /// white and black where they are. From −1 to 1.
+    pub shadows_shift: f32,
 }
 
 impl ColorAdjustment {
@@ -122,7 +176,87 @@ impl ColorAdjustment {
         contrast_multiplier: 1.0,
         saturation_multiplier: 1.0,
         temperature_shift: 0.0,
+        tint_shift: 0.0,
+        hue_shift_in_degrees: 0.0,
+        highlights_shift: 0.0,
+        shadows_shift: 0.0,
     };
+
+    /// Whether the adjustment changes nothing at all.
+    pub fn is_neutral(&self) -> bool {
+        *self == Self::NEUTRAL
+    }
+}
+
+/// Makes one colour transparent: classic colour keying (a green or blue
+/// screen), no AI (decision record 0107).
+///
+/// A pixel is compared with the key colour by its **chroma** alone (BT.709
+/// Cb and Cr, each from −0.5 to 0.5), so a shadow on the screen is keyed
+/// like the lit screen. Pixels whose chroma is within `similarity` of the
+/// key's become transparent; beyond it, they become opaque over `softness`.
+/// Pixels just past that keep some of the screen's colour reflected on the
+/// subject (the "spill"): `spill_suppression` removes that colour's part of
+/// their chroma, keeping their brightness.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct ChromaKey {
+    /// The colour made transparent, usually picked on the picture (its
+    /// transparency is ignored).
+    pub key_color: Color,
+    /// How far from the key's chroma a colour is still made fully
+    /// transparent, from 0 (only the exact chroma) to 1 (almost every colour).
+    pub similarity: f32,
+    /// Over how much more chroma distance the edge goes from transparent to
+    /// opaque, from 0 (a hard edge) to 1.
+    pub softness: f32,
+    /// How much of the key's colour is removed from the pixels near it, from
+    /// 0 (none) to 1 (all of it, over a wide band of colours).
+    pub spill_suppression: f32,
+}
+
+impl ChromaKey {
+    /// The similarity new keys get: a well-lit green screen's shadows and
+    /// folds stay within it, while greys (about 0.36 away from a green or
+    /// blue screen's chroma) stay opaque with the default softness.
+    pub const DEFAULT_SIMILARITY: f32 = 0.2;
+    /// The softness new keys get.
+    pub const DEFAULT_SOFTNESS: f32 = 0.1;
+    /// The spill suppression new keys get.
+    pub const DEFAULT_SPILL_SUPPRESSION: f32 = 0.5;
+
+    /// A key for `key_color` with the settings that suit a well-lit screen.
+    pub fn for_color(key_color: Color) -> Self {
+        Self {
+            key_color,
+            similarity: Self::DEFAULT_SIMILARITY,
+            softness: Self::DEFAULT_SOFTNESS,
+            spill_suppression: Self::DEFAULT_SPILL_SUPPRESSION,
+        }
+    }
+}
+
+/// Makes fine details crisper by strengthening the difference between each
+/// pixel's brightness and its neighbours' (an unsharp mask on brightness only,
+/// so colours do not fringe).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Sharpen {
+    /// From 0 (unchanged) to 1 (strong).
+    pub amount: f32,
+}
+
+/// Darkens the corners of the clip's picture (what its crop keeps).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Vignette {
+    /// How dark the corners become, from 0 (unchanged) to 1 (black).
+    pub amount: f32,
+    /// Where the darkening starts: 0 near the edges (a narrow, sharp
+    /// vignette), 1 from the centre (a wide, gradual one).
+    pub softness: f32,
+}
+
+impl Vignette {
+    /// The softness new vignettes get.
+    pub const DEFAULT_SOFTNESS: f32 = 0.5;
 }
 
 /// A look from a colour lookup table (LUT) in the `.cube` format, the format

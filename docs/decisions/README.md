@@ -53,6 +53,10 @@ rewritten: if a decision changes, a new record supersedes the old one.
 | [0100](0100-hevc-and-quality-levels.md) | HEVC beside H.264 (hardware first, then libx265 or Android's own), named quality levels and a custom bit rate, and which encoders work measured once per program | Accepted |
 | [0101](0101-animated-gifs-written-in-rust.md) | Animated GIFs written in Rust on every platform, Android included: one NeuQuant palette, ordered dithering, only changed rectangles written | Accepted |
 | [0102](0102-sound-alone-and-still-pictures.md) | The sound alone as M4A, WAV (in Rust) or MP3 (only with libmp3lame), and the picture at the playhead as PNG or JPEG, through one `export_file` | Accepted |
+| [0105](0105-blend-modes-per-clip.md) | Blend modes: a clip setting, the W3C's formulas on gamma-encoded colours, the GPU reads a copy of the canvas for blended layers | Accepted |
+| [0106](0106-background-fill-behind-a-clip.md) | Background fill: a layer under the clip covering the canvas, its blurred copy made small on the CPU, not drawn inside an opaque clip | Accepted |
+| [0107](0107-chroma-key-by-chroma-distance.md) | Chroma key: distance in BT.709 chroma, spill removed along the key's direction, colour picked on the clip's source picture | Accepted |
+| [0108](0108-order-of-a-clips-picture-effects.md) | One fixed order for a clip's picture effects: blurs, steadying, sharpening, key, colour settings, LUT, vignette, opacity, blend | Accepted |
 | [0110](0110-sound-effects-computed-in-rust-in-the-shared-mix.md) | Sound effects (equaliser, echo, reverb, pitch shift, voice presets): clip effects computed in Rust, in the sound recipe the export, the preview and Android share | Accepted |
 | [0111](0111-speed-changes-that-let-the-pitch-follow.md) | Speed without keeping the pitch: a flag beside the speed, the sound stretched like a tape in Rust | Accepted |
 | [0112](0112-beat-markers-on-the-clip-in-source-time.md) | Beat detection by spectral flux and dynamic programming; beat markers stored on the clip in source time | Accepted |

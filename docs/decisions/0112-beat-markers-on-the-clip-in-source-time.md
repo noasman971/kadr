@@ -60,7 +60,7 @@ Option 3, with spectral flux and dynamic programming.
 
 - Beats stay right through editing, and Claude can cut on the beat with the
   times `get_beats` gives.
-- File format 10 adds `beat_markers` to clips (older files: none).
+- File format 11 adds `beat_markers` to clips (older files: none).
 - Replacing a clip's media (`ReplaceClipMedia`, phase 8m) drops its beats: they
   were found in the old file. A freeze frame plays no sound, so it gets no beats
   (nor sound effects) from the clip it holds; a duplicated clip keeps them.

@@ -599,6 +599,8 @@ pub(crate) fn describe_unrendered_parts(
                         tracked_blur,
                     ));
                 }
+                // One of each at most (validation.rs), always drawn.
+                EffectKind::ChromaKey(_) | EffectKind::Sharpen(_) | EffectKind::Vignette(_) => {}
                 // Sound effects are computed in Rust whatever the platform:
                 // nothing can fail to apply.
                 EffectKind::Equalizer(_)

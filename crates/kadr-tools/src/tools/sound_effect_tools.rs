@@ -147,7 +147,10 @@ pub(crate) fn sound_effect_name(kind: &EffectKind) -> Option<&'static str> {
         EffectKind::ColorAdjustment(_)
         | EffectKind::ColorLut(_)
         | EffectKind::TrackedBlur(_)
-        | EffectKind::Stabilization(_) => None,
+        | EffectKind::Stabilization(_)
+        | EffectKind::ChromaKey(_)
+        | EffectKind::Sharpen(_)
+        | EffectKind::Vignette(_) => None,
     }
 }
 
@@ -182,7 +185,10 @@ pub(crate) fn sound_effect_settings(kind: &EffectKind) -> Option<serde_json::Val
         EffectKind::ColorAdjustment(_)
         | EffectKind::ColorLut(_)
         | EffectKind::TrackedBlur(_)
-        | EffectKind::Stabilization(_) => return None,
+        | EffectKind::Stabilization(_)
+        | EffectKind::ChromaKey(_)
+        | EffectKind::Sharpen(_)
+        | EffectKind::Vignette(_) => return None,
     })
 }
 

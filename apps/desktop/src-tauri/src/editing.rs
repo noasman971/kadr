@@ -25,6 +25,7 @@ mod arrangement;
 mod blur_settings;
 mod clip_operations;
 mod clip_settings;
+mod compositing;
 mod keyframes;
 mod project_settings;
 mod silences;
@@ -43,6 +44,9 @@ pub use blur_settings::{
 };
 pub use clip_settings::{
     ClipValue, ColorChanges, CropChanges, LutChanges, TextAlignmentChoice, TextChanges,
+};
+pub use compositing::{
+    BackgroundFillChanges, BackgroundFillKindChoice, BlendModeChoice, ChromaKeyChanges,
 };
 pub use keyframes::KeyframeCurve;
 pub use project_settings::{FrameRateChoice, ProjectSettingsChanges};
@@ -304,8 +308,38 @@ pub enum EditRequest {
         /// The settings to change.
         changes: ColorChanges,
     },
-    /// Removes a clip's colour adjustment and its colour LUT.
+    /// Removes a clip's colour adjustment, colour LUT, sharpening and vignette.
     ResetClipColor {
+        /// The clip.
+        clip_id: ClipId,
+    },
+    /// Sets how a clip's colours combine with what is below.
+    SetClipBlendMode {
+        /// The clip.
+        clip_id: ClipId,
+        /// The blend mode.
+        blend_mode: BlendModeChoice,
+    },
+    /// Changes what fills the canvas behind a clip: the settings given change,
+    /// the others keep the value they have in the project when the request is
+    /// applied.
+    SetClipBackgroundFill {
+        /// The clip.
+        clip_id: ClipId,
+        /// The settings to change.
+        changes: BackgroundFillChanges,
+    },
+    /// Changes a clip's chroma key (added when a key colour is given and it
+    /// has none): the settings given change, the others keep the value they
+    /// have in the project when the request is applied.
+    SetClipChromaKey {
+        /// The clip.
+        clip_id: ClipId,
+        /// The settings to change.
+        changes: ChromaKeyChanges,
+    },
+    /// Removes a clip's chroma key.
+    RemoveClipChromaKey {
         /// The clip.
         clip_id: ClipId,
     },
@@ -794,6 +828,19 @@ pub fn apply_edit_request(
         }
         EditRequest::ResetClipColor { clip_id } => {
             clip_settings::reset_clip_color(session, *clip_id)
+        }
+        EditRequest::SetClipBlendMode {
+            clip_id,
+            blend_mode,
+        } => compositing::set_clip_blend_mode(session, *clip_id, *blend_mode),
+        EditRequest::SetClipBackgroundFill { clip_id, changes } => {
+            compositing::set_clip_background_fill(session, *clip_id, changes)
+        }
+        EditRequest::SetClipChromaKey { clip_id, changes } => {
+            compositing::set_clip_chroma_key(session, *clip_id, changes)
+        }
+        EditRequest::RemoveClipChromaKey { clip_id } => {
+            compositing::remove_clip_chroma_key(session, *clip_id)
         }
         EditRequest::SetClipLut { clip_id, changes } => {
             clip_settings::set_clip_lut(session, *clip_id, changes)
@@ -2498,6 +2545,166 @@ mod tests {
         serde_json::from_value(json).unwrap()
     }
 
+    fn effect_kinds_of(
+        session: &EditSession,
+        clip_id: ClipId,
+    ) -> Vec<kadr_core::effect::EffectKind> {
+        clip_of(session, clip_id)
+            .effects
+            .into_iter()
+            .map(|effect| effect.kind)
+            .collect()
+    }
+
+    // Phase 8o: blend mode, background fill and chroma key, each one undo step,
+    // as the inspector sends them.
+    #[test]
+    fn blend_mode_background_fill_and_chroma_key_change_one_step_at_a_time() {
+        use kadr_core::compositing::{BackgroundFill, BlendMode};
+        use kadr_core::effect::{ChromaKey, EffectKind};
+
+        let (mut session, clip_ids) = arranged_session();
+        let clip_id = clip_ids[0].raw();
+        apply(
+            &mut session,
+            request_from(serde_json::json!({
+                "type": "setClipBlendMode", "clipId": clip_id, "blendMode": "softLight"
+            })),
+        )
+        .unwrap();
+        assert_eq!(
+            clip_of(&session, clip_ids[0]).blend_mode,
+            BlendMode::SoftLight
+        );
+        assert_eq!(session.next_undo_label(), Some("changeBlendMode"));
+
+        // A fill starts with its defaults, and each change keeps what it does not name.
+        apply(
+            &mut session,
+            request_from(serde_json::json!({
+                "type": "setClipBackgroundFill", "clipId": clip_id, "changes": { "kind": "blurredCopy" }
+            })),
+        )
+        .unwrap();
+        apply(
+            &mut session,
+            request_from(serde_json::json!({
+                "type": "setClipBackgroundFill", "clipId": clip_id, "changes": { "blurStrength": 0.8 }
+            })),
+        )
+        .unwrap();
+        assert_eq!(
+            clip_of(&session, clip_ids[0]).background_fill,
+            Some(BackgroundFill::BlurredCopy { blur_strength: 0.8 })
+        );
+        assert_eq!(session.next_undo_label(), Some("changeBackgroundFill"));
+
+        // Settings alone add no key; a colour does, then settings change it.
+        apply(
+            &mut session,
+            request_from(serde_json::json!({
+                "type": "setClipChromaKey", "clipId": clip_id, "changes": { "similarity": 0.4 }
+            })),
+        )
+        .unwrap();
+        assert!(effect_kinds_of(&session, clip_ids[0]).is_empty());
+        apply(
+            &mut session,
+            request_from(serde_json::json!({
+                "type": "setClipChromaKey", "clipId": clip_id, "changes": { "keyColor": "#00B140" }
+            })),
+        )
+        .unwrap();
+        assert_eq!(session.next_undo_label(), Some("pickKeyColor"));
+        apply(
+            &mut session,
+            request_from(serde_json::json!({
+                "type": "setClipChromaKey", "clipId": clip_id,
+                "changes": { "similarity": 0.4, "spillSuppression": 0.9 }
+            })),
+        )
+        .unwrap();
+        let green = kadr_core::color::Color::from_rgb(0, 177, 64);
+        assert_eq!(
+            effect_kinds_of(&session, clip_ids[0]),
+            vec![EffectKind::ChromaKey(ChromaKey {
+                similarity: 0.4,
+                spill_suppression: 0.9,
+                ..ChromaKey::for_color(green)
+            })]
+        );
+        // A setting out of range is refused, nothing changes.
+        let refused = apply(
+            &mut session,
+            request_from(serde_json::json!({
+                "type": "setClipChromaKey", "clipId": clip_id, "changes": { "softness": 3 }
+            })),
+        );
+        assert!(refused.is_err());
+        apply(
+            &mut session,
+            request_from(serde_json::json!({ "type": "removeClipChromaKey", "clipId": clip_id })),
+        )
+        .unwrap();
+        assert!(effect_kinds_of(&session, clip_ids[0]).is_empty());
+        session.undo().unwrap();
+        assert_eq!(effect_kinds_of(&session, clip_ids[0]).len(), 1);
+    }
+
+    #[test]
+    fn the_colour_section_sets_and_removes_sharpening_and_the_vignette() {
+        use kadr_core::effect::{EffectKind, Sharpen, Vignette};
+
+        let (mut session, clip_ids) = arranged_session();
+        let clip_id = clip_ids[0];
+        let color = |changes: serde_json::Value| {
+            request_from(serde_json::json!({
+                "type": "setClipColor", "clipId": clip_id.raw(), "changes": changes
+            }))
+        };
+        apply(
+            &mut session,
+            color(serde_json::json!({ "sharpen": 0.3, "vignette": 0.5 })),
+        )
+        .unwrap();
+        // One step for the two.
+        assert_eq!(session.next_undo_label(), Some("changeColor"));
+        // Neither touches the colour adjustment.
+        assert_eq!(
+            effect_kinds_of(&session, clip_id),
+            vec![
+                EffectKind::Sharpen(Sharpen { amount: 0.3 }),
+                EffectKind::Vignette(Vignette {
+                    amount: 0.5,
+                    softness: Vignette::DEFAULT_SOFTNESS
+                }),
+            ]
+        );
+        apply(
+            &mut session,
+            color(serde_json::json!({ "vignetteSoftness": 0.9, "hue": 30 })),
+        )
+        .unwrap();
+        let kinds = effect_kinds_of(&session, clip_id);
+        assert!(kinds.contains(&EffectKind::Vignette(Vignette {
+            amount: 0.5,
+            softness: 0.9
+        })));
+        assert_eq!(
+            color_adjustment_of(&session, clip_id).hue_shift_in_degrees,
+            30.0
+        );
+        // An amount of 0 removes each one; Reset removes everything.
+        apply(&mut session, color(serde_json::json!({ "sharpen": 0 }))).unwrap();
+        assert!(
+            !effect_kinds_of(&session, clip_id)
+                .iter()
+                .any(|kind| matches!(kind, EffectKind::Sharpen(_)))
+        );
+        apply(&mut session, EditRequest::ResetClipColor { clip_id }).unwrap();
+        assert!(effect_kinds_of(&session, clip_id).is_empty());
+    }
+
     // Effects are objects: settings given change them (turning them on with
     // defaults suited to the size), `enabled: false` removes them, and each
     // change keeps the settings it does not name.
@@ -3050,6 +3257,12 @@ mod tests {
             r#"{ "type": "setClipColor", "clipId": 2, "changes": { "exposure": 0.3, "contrast": 1, "saturation": 1.2, "temperature": -0.1 } }"#,
             r#"{ "type": "setClipColor", "clipId": 2, "changes": { "saturation": 1.2 } }"#,
             r#"{ "type": "resetClipColor", "clipId": 2 }"#,
+            r#"{ "type": "setClipColor", "clipId": 2, "changes": { "tint": 0.1, "hue": -20, "highlights": -0.2, "shadows": 0.3, "sharpen": 0.4, "vignette": 0.5, "vignetteSoftness": 0.6 } }"#,
+            r#"{ "type": "setClipBlendMode", "clipId": 2, "blendMode": "difference" }"#,
+            r##"{ "type": "setClipBackgroundFill", "clipId": 2, "changes": { "kind": "color", "color": "#1E1E1E" } }"##,
+            r#"{ "type": "setClipBackgroundFill", "clipId": 2, "changes": { "kind": "none" } }"#,
+            r##"{ "type": "setClipChromaKey", "clipId": 2, "changes": { "keyColor": "#00B140", "similarity": 0.3, "softness": 0.1, "spillSuppression": 0.5 } }"##,
+            r#"{ "type": "removeClipChromaKey", "clipId": 2 }"#,
             r#"{ "type": "setClipLut", "clipId": 2, "changes": { "strength": 0.5 } }"#,
             r#"{ "type": "removeClipLut", "clipId": 2 }"#,
             r##"{ "type": "setClipText", "clipId": 2, "changes": { "text": "Hi", "fontFamily": "Inter", "fontSize": 64, "color": "#ffffffff", "alignment": "center" } }"##,
@@ -3108,6 +3321,8 @@ mod tests {
         for json in [
             r#"{ "type": "setClipText", "clipId": 2, "changes": { "alignement": "left" } }"#,
             r#"{ "type": "setClipColor", "clipId": 2, "changes": { "exposition": 1 } }"#,
+            r#"{ "type": "setClipBackgroundFill", "clipId": 2, "changes": { "strength": 0.5 } }"#,
+            r##"{ "type": "setClipChromaKey", "clipId": 2, "changes": { "color": "#00FF00" } }"##,
             r#"{ "type": "setClipCrop", "clipId": 2, "changes": { "leftFraction": 0.1 } }"#,
             r#"{ "type": "setClipLut", "clipId": 2, "changes": { "intensity": 0.5 } }"#,
             // A file is only chosen through choose_clip_lut_file, which reads it first.

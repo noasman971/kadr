@@ -13,15 +13,17 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use image::{Rgba, RgbaImage};
 use kadr_core::clip::{CropInsets, TextStyle};
 use kadr_core::color::Color;
-use kadr_core::effect::ColorAdjustment;
+use kadr_core::compositing::{BackgroundFill, BlendMode};
+use kadr_core::effect::{ChromaKey, ColorAdjustment, Sharpen, Vignette};
 use kadr_core::media_asset::PictureSize;
 use kadr_core::text_animation::TextAnimationStyle;
 use kadr_core::transition::{EdgePhase, SlideDirection, TransitionStyle, ZoomDirection};
 use kadr_media::{VideoFrame, YuvColorSpace, YuvMatrix, YuvPicture, YuvRange};
 use kadr_render::{
-    CanvasDescription, ColorLookupTable, CpuRenderer, FrameRenderer, GpuRenderer, LayerColorLut,
-    LayerPlacement, LayerSizing, LookupTableShape, PictureFlip, SourceCorrection, TextRasterizer,
-    TransitionRole, VisualLayer, text_animation_frame, transition_motion,
+    BackgroundFillPicture, CanvasDescription, ColorLookupTable, CoveringWindow, CpuRenderer,
+    FrameRenderer, GpuRenderer, LayerColorLut, LayerMotion, LayerPlacement, LayerSizing,
+    LookupTableShape, PictureEffects, PictureFlip, SourceCorrection, TextRasterizer,
+    TransitionRole, VisualLayer, background_fill_layer, text_animation_frame, transition_motion,
 };
 
 /// Makes the tests of this file render one at a time: the calling test waits for
@@ -138,6 +140,17 @@ fn assert_gpu_matches_cpu(
     let Some(mut gpu_renderer) = gpu_renderer() else {
         return;
     };
+    assert_renderers_agree(&mut gpu_renderer, scene_name, canvas, layers);
+}
+
+/// [`assert_gpu_matches_cpu`] with a renderer already made: several scenes
+/// in one test compile the shaders once.
+fn assert_renderers_agree(
+    gpu_renderer: &mut GpuRenderer,
+    scene_name: &str,
+    canvas: &CanvasDescription,
+    layers: &[VisualLayer<'_>],
+) {
     let cpu_frame = CpuRenderer.render_frame(canvas, layers).unwrap();
     let gpu_frame = gpu_renderer.render_frame(canvas, layers).unwrap();
     let (VideoFrame::Yuv420(cpu_picture), VideoFrame::Yuv420(gpu_picture)) =
@@ -169,6 +182,8 @@ fn a_scaled_video_matches() {
         picture: &video,
         placement: LayerPlacement::FITTED,
         color_adjustments: &[],
+        picture_effects: PictureEffects::NONE,
+        covered_by: None,
         color_lut: None,
     }];
     assert_gpu_matches_cpu("scaled video", &canvas(640, 360), &layers);
@@ -185,6 +200,8 @@ fn a_standard_definition_full_range_video_matches() {
         picture: &video,
         placement: LayerPlacement::FITTED,
         color_adjustments: &[],
+        picture_effects: PictureEffects::NONE,
+        covered_by: None,
         color_lut: None,
     }];
     assert_gpu_matches_cpu("BT.601 full range video", &canvas(320, 240), &layers);
@@ -209,6 +226,8 @@ fn a_rotated_cropped_semi_transparent_stack_matches() {
                 ..LayerPlacement::FITTED
             },
             color_adjustments: &[],
+            picture_effects: PictureEffects::NONE,
+            covered_by: None,
             color_lut: None,
         },
         VisualLayer {
@@ -222,6 +241,8 @@ fn a_rotated_cropped_semi_transparent_stack_matches() {
                 ..LayerPlacement::FITTED
             },
             color_adjustments: &[],
+            picture_effects: PictureEffects::NONE,
+            covered_by: None,
             color_lut: None,
         },
     ];
@@ -247,6 +268,8 @@ fn mirrored_layers_match() {
             },
             color_adjustments: &[],
             color_lut: None,
+            picture_effects: PictureEffects::NONE,
+            covered_by: None,
         },
         VisualLayer {
             picture: &video,
@@ -265,6 +288,15 @@ fn mirrored_layers_match() {
             },
             color_adjustments: &[],
             color_lut: None,
+            picture_effects: PictureEffects {
+                sharpen: Some(Sharpen { amount: 0.5 }),
+                vignette: Some(Vignette {
+                    amount: 0.6,
+                    softness: 0.5,
+                }),
+                ..PictureEffects::NONE
+            },
+            covered_by: None,
         },
         VisualLayer {
             picture: &logo,
@@ -279,6 +311,8 @@ fn mirrored_layers_match() {
             },
             color_adjustments: &[],
             color_lut: None,
+            picture_effects: PictureEffects::NONE,
+            covered_by: None,
         },
     ];
     assert_gpu_matches_cpu("mirrored stack", &canvas(400, 300), &layers);
@@ -337,6 +371,7 @@ fn colour_adjusted_layers_match() {
         contrast_multiplier: 1.3,
         saturation_multiplier: 1.5,
         temperature_shift: 0.4,
+        ..ColorAdjustment::NEUTRAL
     }];
     let black_and_white = [
         ColorAdjustment {
@@ -353,6 +388,8 @@ fn colour_adjusted_layers_match() {
             picture: &video,
             placement: LayerPlacement::FITTED,
             color_adjustments: &warm_and_punchy,
+            picture_effects: PictureEffects::NONE,
+            covered_by: None,
             color_lut: None,
         },
         VisualLayer {
@@ -362,6 +399,8 @@ fn colour_adjusted_layers_match() {
                 ..LayerPlacement::FITTED
             },
             color_adjustments: &black_and_white,
+            picture_effects: PictureEffects::NONE,
+            covered_by: None,
             color_lut: None,
         },
     ];
@@ -417,6 +456,8 @@ fn colour_lut_layers_match() {
             picture: &video,
             placement: LayerPlacement::FITTED,
             color_adjustments: &adjustment,
+            picture_effects: PictureEffects::NONE,
+            covered_by: None,
             color_lut: Some(LayerColorLut {
                 table: &look,
                 strength_fraction: 0.7,
@@ -429,6 +470,8 @@ fn colour_lut_layers_match() {
                 ..LayerPlacement::FITTED
             },
             color_adjustments: &[],
+            picture_effects: PictureEffects::NONE,
+            covered_by: None,
             color_lut: Some(LayerColorLut {
                 table: &curve,
                 strength_fraction: 1.0,
@@ -499,6 +542,8 @@ fn a_colour_lut_gives_the_same_colours_on_both_renderers() {
             picture: &gradient,
             placement: LayerPlacement::FITTED,
             color_adjustments: &[],
+            picture_effects: PictureEffects::NONE,
+            covered_by: None,
             color_lut: Some(LayerColorLut {
                 table,
                 strength_fraction: 0.8,
@@ -528,6 +573,8 @@ fn a_new_colour_lut_on_the_next_frame_replaces_the_previous_one() {
             picture: &video,
             placement: LayerPlacement::FITTED,
             color_adjustments: &[],
+            picture_effects: PictureEffects::NONE,
+            covered_by: None,
             color_lut: Some(LayerColorLut {
                 table: look,
                 strength_fraction: 1.0,
@@ -587,12 +634,16 @@ fn transition_layers<'picture>(
             picture: outgoing,
             placement: placement_for(TransitionRole::TouchingClip),
             color_adjustments: &[],
+            picture_effects: PictureEffects::NONE,
+            covered_by: None,
             color_lut: None,
         },
         VisualLayer {
             picture: incoming,
             placement: placement_for(TransitionRole::TransitioningClip),
             color_adjustments: &[],
+            picture_effects: PictureEffects::NONE,
+            covered_by: None,
             color_lut: None,
         },
     ]
@@ -684,6 +735,8 @@ fn a_styled_title_matches() {
             picture: &background,
             placement: LayerPlacement::FITTED,
             color_adjustments: &[],
+            picture_effects: PictureEffects::NONE,
+            covered_by: None,
             color_lut: None,
         },
         VisualLayer {
@@ -697,6 +750,8 @@ fn a_styled_title_matches() {
                 ..LayerPlacement::FITTED
             },
             color_adjustments: &[],
+            picture_effects: PictureEffects::NONE,
+            covered_by: None,
             color_lut: None,
         },
     ];
@@ -744,12 +799,16 @@ fn an_animated_text_matches() {
                 picture: &background,
                 placement: LayerPlacement::FITTED,
                 color_adjustments: &[],
+                picture_effects: PictureEffects::NONE,
+                covered_by: None,
                 color_lut: None,
             },
             VisualLayer {
                 picture: &text_picture,
                 placement,
                 color_adjustments: &[],
+                picture_effects: PictureEffects::NONE,
+                covered_by: None,
                 color_lut: None,
             },
         ];
@@ -778,6 +837,8 @@ fn stabilized_video() {
             ..LayerPlacement::FITTED
         },
         color_adjustments: &[],
+        picture_effects: PictureEffects::NONE,
+        covered_by: None,
         color_lut: None,
     }];
     assert_gpu_matches_cpu("stabilized video", &canvas(1920, 1080), &layers);
@@ -811,6 +872,8 @@ fn stabilized_cropped_scaled_and_rotated_video() {
             ..LayerPlacement::FITTED
         },
         color_adjustments: &[],
+        picture_effects: PictureEffects::NONE,
+        covered_by: None,
         color_lut: None,
     }];
     assert_gpu_matches_cpu(
@@ -843,6 +906,8 @@ fn stabilized_gradient_with_a_lut_matches_strictly() {
             ..LayerPlacement::FITTED
         },
         color_adjustments: &[],
+        picture_effects: PictureEffects::NONE,
+        covered_by: None,
         color_lut: Some(LayerColorLut {
             table: &swapped,
             strength_fraction: 0.8,
@@ -908,15 +973,394 @@ fn subtitles_with_an_outline_or_a_box_match() {
                 picture: &background,
                 placement: LayerPlacement::FITTED,
                 color_adjustments: &[],
+                picture_effects: PictureEffects::NONE,
+                covered_by: None,
                 color_lut: None,
             },
             VisualLayer {
                 picture: &subtitle_picture,
                 placement: drawn.placement,
                 color_adjustments: &[],
+                picture_effects: PictureEffects::NONE,
+                covered_by: None,
                 color_lut: None,
             },
         ];
         assert_gpu_matches_cpu(scene_name, &scene_canvas, &layers);
+    }
+}
+
+// ----- Phase 8o: blend modes, chroma key, picture effects, background fill -----
+
+/// A plain layer of `picture` at `placement`, with no colour change.
+fn plain_layer<'picture>(
+    picture: &'picture VideoFrame,
+    placement: LayerPlacement,
+) -> VisualLayer<'picture> {
+    VisualLayer {
+        picture,
+        placement,
+        color_adjustments: &[],
+        picture_effects: PictureEffects::NONE,
+        covered_by: None,
+        color_lut: None,
+    }
+}
+
+#[test]
+fn every_blend_mode_matches() {
+    let Some(mut gpu_renderer) = gpu_renderer() else {
+        return;
+    };
+    let backdrop = gradient_video_picture(160, 90, YuvColorSpace::BT709_LIMITED);
+    let logo = transparent_logo(48);
+    let overlay = checkerboard_video_picture(96, 54);
+    for blend_mode in BlendMode::ALL {
+        // A blended layer between two normal ones: the renderer must start a
+        // new pass for it and go on drawing normally after it.
+        let layers = [
+            plain_layer(&backdrop, LayerPlacement::FITTED),
+            plain_layer(
+                &overlay,
+                LayerPlacement {
+                    scale_factor: 0.7,
+                    rotation_in_degrees: 8.0,
+                    opacity: 0.8,
+                    blend_mode,
+                    ..LayerPlacement::FITTED
+                },
+            ),
+            plain_layer(
+                &logo,
+                LayerPlacement {
+                    scale_factor: 0.3,
+                    offset_x_in_pixels: 40.0,
+                    blend_mode,
+                    ..LayerPlacement::FITTED
+                },
+            ),
+            plain_layer(
+                &logo,
+                LayerPlacement {
+                    scale_factor: 0.25,
+                    offset_x_in_pixels: -45.0,
+                    ..LayerPlacement::FITTED
+                },
+            ),
+        ];
+        assert_renderers_agree(
+            &mut gpu_renderer,
+            &format!("blend mode {blend_mode}"),
+            &canvas(160, 90),
+            &layers,
+        );
+    }
+}
+
+/// A green screen with a person-like subject: a soft-edged warm-grey disc
+/// whose brightness varies, so the edges are soft in colour.
+fn green_screen_picture(width: u32, height: u32) -> VideoFrame {
+    let center_x = width as f32 * 0.5;
+    let center_y = height as f32 * 0.55;
+    let radius = height as f32 * 0.3;
+    let image = RgbaImage::from_fn(width, height, |x, y| {
+        let distance = ((x as f32 - center_x).powi(2) + (y as f32 - center_y).powi(2)).sqrt();
+        let subject = ((radius - distance) / 6.0).clamp(0.0, 1.0);
+        let shade = 120.0 + 80.0 * (y as f32 / height as f32);
+        let green = [20.0, 170.0, 70.0];
+        let skin = [shade + 30.0, shade, shade - 25.0];
+        let mix =
+            |channel: usize| (green[channel] * (1.0 - subject) + skin[channel] * subject) as u8;
+        Rgba([mix(0), mix(1), mix(2), 255])
+    });
+    VideoFrame::Yuv420(YuvPicture::from_rgba(&image, YuvColorSpace::BT709_LIMITED))
+}
+
+#[test]
+fn a_chroma_key_matches() {
+    let Some(mut gpu_renderer) = gpu_renderer() else {
+        return;
+    };
+    let backdrop = gradient_video_picture(320, 180, YuvColorSpace::BT709_LIMITED);
+    let screen = green_screen_picture(320, 180);
+    for (scene_name, chroma_key) in [
+        (
+            "chroma key",
+            ChromaKey::for_color(Color::from_rgb(20, 170, 70)),
+        ),
+        (
+            "soft chroma key, strong spill removal",
+            ChromaKey {
+                similarity: 0.15,
+                softness: 0.3,
+                spill_suppression: 1.0,
+                ..ChromaKey::for_color(Color::from_rgb(20, 170, 70))
+            },
+        ),
+    ] {
+        let layers = [
+            plain_layer(&backdrop, LayerPlacement::FITTED),
+            VisualLayer {
+                picture_effects: PictureEffects {
+                    chroma_key: Some(chroma_key),
+                    ..PictureEffects::NONE
+                },
+                ..plain_layer(
+                    &screen,
+                    LayerPlacement {
+                        scale_factor: 0.9,
+                        opacity: 0.9,
+                        ..LayerPlacement::FITTED
+                    },
+                )
+            },
+        ];
+        assert_renderers_agree(&mut gpu_renderer, scene_name, &canvas(320, 180), &layers);
+    }
+}
+
+#[test]
+fn sharpening_and_a_vignette_match() {
+    let Some(mut gpu_renderer) = gpu_renderer() else {
+        return;
+    };
+    let video = gradient_video_picture(320, 180, YuvColorSpace::BT709_LIMITED);
+    let logo = transparent_logo(64);
+    let effects = PictureEffects {
+        chroma_key: None,
+        sharpen: Some(Sharpen { amount: 0.6 }),
+        vignette: Some(Vignette {
+            amount: 0.7,
+            softness: 0.4,
+        }),
+    };
+    for (scene_name, placement) in [
+        ("sharpened, vignetted, one to one", LayerPlacement::FITTED),
+        (
+            "sharpened, vignetted, scaled, rotated and cropped",
+            LayerPlacement {
+                scale_factor: 0.7,
+                rotation_in_degrees: -12.0,
+                crop: CropInsets {
+                    left_fraction: 0.1,
+                    top_fraction: 0.05,
+                    right_fraction: 0.2,
+                    bottom_fraction: 0.0,
+                },
+                ..LayerPlacement::FITTED
+            },
+        ),
+    ] {
+        let layers = [
+            VisualLayer {
+                picture_effects: effects,
+                ..plain_layer(&video, placement)
+            },
+            VisualLayer {
+                picture_effects: effects,
+                ..plain_layer(
+                    &logo,
+                    LayerPlacement {
+                        scale_factor: 0.35,
+                        offset_x_in_pixels: 90.0,
+                        ..LayerPlacement::FITTED
+                    },
+                )
+            },
+        ];
+        assert_renderers_agree(&mut gpu_renderer, scene_name, &canvas(320, 180), &layers);
+    }
+}
+
+#[test]
+fn tint_hue_highlights_and_shadows_match() {
+    let Some(mut gpu_renderer) = gpu_renderer() else {
+        return;
+    };
+    let video = gradient_video_picture(320, 180, YuvColorSpace::BT709_LIMITED);
+    let logo = transparent_logo(64);
+    let settings = [
+        (
+            "tint and hue",
+            ColorAdjustment {
+                tint_shift: 0.5,
+                hue_shift_in_degrees: 70.0,
+                ..ColorAdjustment::NEUTRAL
+            },
+        ),
+        (
+            "highlights and shadows",
+            ColorAdjustment {
+                highlights_shift: -0.6,
+                shadows_shift: 0.5,
+                ..ColorAdjustment::NEUTRAL
+            },
+        ),
+        (
+            "every colour setting",
+            ColorAdjustment {
+                exposure_in_stops: 0.3,
+                contrast_multiplier: 1.2,
+                saturation_multiplier: 1.3,
+                temperature_shift: -0.3,
+                tint_shift: -0.4,
+                hue_shift_in_degrees: -120.0,
+                highlights_shift: 0.4,
+                shadows_shift: -0.3,
+            },
+        ),
+    ];
+    for (scene_name, adjustment) in settings {
+        let adjustments = [adjustment];
+        let layers = [
+            VisualLayer {
+                color_adjustments: &adjustments,
+                ..plain_layer(&video, LayerPlacement::FITTED)
+            },
+            VisualLayer {
+                color_adjustments: &adjustments,
+                ..plain_layer(
+                    &logo,
+                    LayerPlacement {
+                        scale_factor: 0.4,
+                        ..LayerPlacement::FITTED
+                    },
+                )
+            },
+        ];
+        assert_renderers_agree(&mut gpu_renderer, scene_name, &canvas(320, 180), &layers);
+    }
+}
+
+/// The fill layer of `fill` under a clip showing `picture` at `placement` on
+/// a canvas of `canvas_size`, moved by `motion`.
+fn fill_picture_and_placement(
+    fill: &BackgroundFill,
+    picture: &VideoFrame,
+    placement: &LayerPlacement,
+    motion: LayerMotion,
+    canvas: &CanvasDescription,
+) -> (Option<VideoFrame>, LayerPlacement) {
+    let layer = background_fill_layer(fill, picture, placement, motion, canvas.size).unwrap();
+    let made = match layer.picture {
+        BackgroundFillPicture::ClipPicture => None,
+        BackgroundFillPicture::Made(made) => Some(made),
+    };
+    (made, layer.placement)
+}
+
+#[test]
+fn background_fills_match() {
+    let Some(mut gpu_renderer) = gpu_renderer() else {
+        return;
+    };
+    // A landscape video in a vertical canvas.
+    let canvas = canvas(90, 160);
+    let video = gradient_video_picture(320, 180, YuvColorSpace::BT709_LIMITED);
+    let clip_placement = LayerPlacement {
+        crop: CropInsets {
+            left_fraction: 0.05,
+            ..CropInsets::default()
+        },
+        ..LayerPlacement::FITTED
+    };
+    let fills = [
+        (
+            "blurred copy",
+            BackgroundFill::BlurredCopy { blur_strength: 0.5 },
+        ),
+        (
+            "strongest blurred copy",
+            BackgroundFill::BlurredCopy { blur_strength: 1.0 },
+        ),
+        (
+            "enlarged copy",
+            BackgroundFill::BlurredCopy { blur_strength: 0.0 },
+        ),
+        (
+            "colour",
+            BackgroundFill::Color {
+                color: Color::from_rgb(200, 120, 60),
+            },
+        ),
+    ];
+    // A mirrored clip's blurred copy is mirrored too.
+    let mirrored_placement = LayerPlacement {
+        flip: PictureFlip {
+            horizontally: true,
+            vertically: false,
+        },
+        ..clip_placement
+    };
+    let scenes = fills
+        .into_iter()
+        .map(|(scene_name, fill)| (scene_name, fill, clip_placement))
+        .chain([(
+            "blurred copy of a mirrored clip",
+            BackgroundFill::BlurredCopy { blur_strength: 0.5 },
+            mirrored_placement,
+        )]);
+    for (scene_name, fill, placement) in scenes {
+        let (made, fill_placement) =
+            fill_picture_and_placement(&fill, &video, &placement, LayerMotion::NONE, &canvas);
+        let fill_picture = made.as_ref().unwrap_or(&video);
+        let layers = [
+            plain_layer(fill_picture, fill_placement),
+            plain_layer(&video, placement),
+        ];
+        assert_renderers_agree(&mut gpu_renderer, scene_name, &canvas, &layers);
+    }
+}
+
+#[test]
+fn a_fill_hidden_under_its_clip_matches_through_a_dissolve() {
+    let Some(mut gpu_renderer) = gpu_renderer() else {
+        return;
+    };
+    let canvas = canvas(90, 160);
+    let outgoing = checkerboard_video_picture(90, 160);
+    let video = gradient_video_picture(320, 180, YuvColorSpace::BT709_LIMITED);
+    // Half-way through a dissolve: the clip and its fill fade in together over
+    // the outgoing clip; the fill is not drawn under the clip's window, or the
+    // clip would show its fill through itself.
+    let motion = LayerMotion {
+        opacity_multiplier: 0.5,
+        ..LayerMotion::NONE
+    };
+    // Unmirrored, then mirrored (its corners go round the other way).
+    for (scene_name, horizontally) in [
+        ("dissolving clip and fill", false),
+        ("dissolving mirrored clip and fill", true),
+    ] {
+        let clip_placement = LayerPlacement {
+            opacity: 0.5,
+            rotation_in_degrees: 3.0,
+            flip: PictureFlip {
+                horizontally,
+                vertically: false,
+            },
+            ..LayerPlacement::FITTED
+        };
+        let (made, fill_placement) = fill_picture_and_placement(
+            &BackgroundFill::BlurredCopy { blur_strength: 0.4 },
+            &video,
+            &clip_placement,
+            motion,
+            &canvas,
+        );
+        let fill_picture = made.expect("a blurred copy");
+        let layers = [
+            plain_layer(&outgoing, LayerPlacement::FITTED),
+            VisualLayer {
+                covered_by: Some(CoveringWindow {
+                    placement: clip_placement,
+                    picture_width: 320,
+                    picture_height: 180,
+                }),
+                ..plain_layer(&fill_picture, fill_placement)
+            },
+            plain_layer(&video, clip_placement),
+        ];
+        assert_renderers_agree(&mut gpu_renderer, scene_name, &canvas, &layers);
     }
 }

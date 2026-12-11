@@ -217,7 +217,9 @@ value typed) is one undo step.
 | **Freeze frame** | Which moment of which video it holds, and its length | Freeze frames |
 | **Sound** | Volume (0–400 %), *Fade in* and *Fade out* (0–60 s), *Loudness* (*Measure*, a target in LUFS, *Normalise to the target*), *Extract audio* (videos), *Remove silences…* (see [Sound](#sound-phase-8k)) | Clips with sound |
 | **Speed** | 0.5×, 1×, 1.5×, 2×, or a custom value. Voices keep their pitch; the clip's length changes, later clips do not move (a longer clip that would overlap is refused with a message) | Videos and sounds |
-| **Colour** | Exposure, contrast, saturation, temperature; off until first touched. Then a **LUT**: *Choose a .cube file…* (DaVinci Resolve, Premiere…), its strength (0–100 %, field and slider), *Choose another LUT*, *Remove the LUT*. The LUT applies after the four settings. *Reset* removes both | Videos, pictures and freeze frames |
+| **Colour** | Exposure, contrast, highlights, shadows, saturation, hue (±180°), temperature, tint (green ↔ magenta), sharpen (0–100 %), vignette (0–100 %, then its softness); off until first touched. Then a **LUT**: *Choose a .cube file…* (DaVinci Resolve, Premiere…), its strength (0–100 %, field and slider), *Choose another LUT*, *Remove the LUT*. The order is fixed (decision record 0108): sharpening, colour settings, LUT, vignette. *Reset* removes them all (not the chroma key) | Videos, pictures and freeze frames |
+| **Blending** | *Blend mode*: normal, multiply, screen, overlay, soft light, add, darken, lighten, difference. *Background* (videos, pictures and freeze frames): *None*, *Blurred* (with its blur, 0–100 %) or *Colour* (with its colour): fills the canvas around a clip that does not cover it, under the clip (see [Fill the canvas](#fill-the-canvas-behind-a-clip-phase-8o)) | Videos, pictures, freeze frames, titles |
+| **Chroma key** | The key colour (a colour field, or the eyedropper: see [Key out a green screen](#key-out-a-green-screen-phase-8o)), then similarity, softness and spill removal (0–100 %), *Remove the chroma key* | Videos, pictures and freeze frames |
 | **Text** | Words, font, size, colour, alignment, duration | Titles |
 | **Style** | A ready-made or saved look, *Save this look…*; bold, italic, underline, case, letter and line spacing; outline, shadow, glow and box, each with its settings (see [Style a title](#style-a-title-phase-8l)) | Titles |
 | **Animation** | *Entry* and *Exit*, each: kind (none, fade, slide, pop, type on, word by word), direction for a slide (up, down, left, right), duration (0.04–60 s), *Remove*. The exit plays its kind backwards. Entry and exit longer than the title together are shortened in proportion when drawn, and the section says so | Titles |
@@ -248,6 +250,40 @@ With nothing selected, the inspector shows the **project** (phase 8j):
 Each change is one undo step. Choosing a shape, a size or a frame rate ends the
 *automatic* format (the project no longer takes the first video's format). Titles
 keep their place on the picture; videos are fitted to the new canvas.
+
+### Key out a green screen (phase 8o)
+
+1. Put the green (or blue) screen clip on a track **above** the new background.
+2. In its inspector, *Chroma key* → *Pick the screen's colour…* (or the eyedropper
+   next to the colour field). The preview pauses, the cursor becomes a cross and a
+   bar says *Click the screen's colour in the picture*; *Cancel* or **Escape** leaves.
+3. Click the screen in the preview. Kadr reads the clip's own colour there (the
+   average of 5 × 5 pixels of its source picture, whatever is drawn over it), and the
+   screen becomes transparent: one undo step (*choose the key colour*). Clicking
+   outside the clip's picture says *Click on the clip's picture*; with the playhead
+   outside the clip, the bar says to move it onto the clip.
+4. Tune: raise **similarity** if bits of the screen remain, lower it if the subject
+   gets holes; **softness** softens the edge; **spill removal** takes the screen's
+   colour off the subject's edges. The colour field also takes a typed colour.
+
+Picking again changes the colour and keeps the other settings. The key is classic
+colour keying (decision record 0107): no AI, nothing downloaded.
+
+### Fill the canvas behind a clip (phase 8o)
+
+A landscape video in a vertical project (or any clip smaller than the canvas) leaves
+bands of the project's background colour. In *Blending* → *Background*:
+
+- **Blurred**: the clip itself, enlarged to cover the canvas and blurred (the
+  "canvas blur" of phone editors); *Blur* from 0 % (enlarged, sharp) to 100 %.
+- **Colour**: a plain colour.
+- **None**: back to the project's background (or the tracks below).
+
+The fill covers the whole canvas under its clip, so it hides the tracks below. It
+fades and slides with the clip's transitions, and does not move with the clip's
+position, scale or rotation. A blurred fill shows what the clip shows (its crop, its
+stabilisation, its colour settings and LUT, but not its chroma key, sharpening or
+vignette); a colour fill keeps exactly the colour chosen.
 
 ### Animate a clip (keyframes, phase 8e)
 

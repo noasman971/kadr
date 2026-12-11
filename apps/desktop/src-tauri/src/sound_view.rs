@@ -103,7 +103,10 @@ impl SoundEffectSettingsView {
             EffectKind::ColorAdjustment(_)
             | EffectKind::ColorLut(_)
             | EffectKind::TrackedBlur(_)
-            | EffectKind::Stabilization(_) => return None,
+            | EffectKind::Stabilization(_)
+            | EffectKind::ChromaKey(_)
+            | EffectKind::Sharpen(_)
+            | EffectKind::Vignette(_) => return None,
         })
     }
 

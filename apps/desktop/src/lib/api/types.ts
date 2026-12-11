@@ -177,6 +177,58 @@ export interface ColorAdjustmentView {
   contrast: number;
   saturation: number;
   temperature: number;
+  /** −1 greener to 1 more magenta. */
+  tint: number;
+  /** −180 to 180 degrees around the colour wheel. */
+  hue: number;
+  /** −1 darker to 1 brighter light tones. */
+  highlights: number;
+  /** −1 darker to 1 brighter dark tones. */
+  shadows: number;
+}
+
+/** How a clip's colours combine with what is below (decision record 0105). */
+export type BlendModeName =
+  | "normal"
+  | "multiply"
+  | "screen"
+  | "overlay"
+  | "add"
+  | "darken"
+  | "lighten"
+  | "softLight"
+  | "difference";
+
+export type BackgroundFillKind = "none" | "blurredCopy" | "color";
+
+/** What fills the canvas behind a clip (decision record 0106). */
+export interface BackgroundFillView {
+  kind: Exclude<BackgroundFillKind, "none">;
+  /** 0 to 1, for a blurred copy. */
+  blurStrength: number | null;
+  /** `#RRGGBB`, for a colour. */
+  color: string | null;
+}
+
+/** A clip's chroma key (decision record 0107). */
+export interface ChromaKeyView {
+  effectId: number;
+  isEnabled: boolean;
+  /** `#RRGGBB`: the colour made transparent. */
+  keyColor: string;
+  /** 0 to 1. */
+  similarity: number;
+  /** 0 to 1. */
+  softness: number;
+  /** 0 to 1. */
+  spillSuppression: number;
+}
+
+export interface VignetteView {
+  /** 0 to 1: how dark the corners get. */
+  amount: number;
+  /** 0 (a sharp ring) to 1 (gradual). */
+  softness: number;
 }
 
 /** The first colour LUT of a clip (`project_view.rs`). */
@@ -346,6 +398,12 @@ export interface ClipView {
   cueText: string | null;
   colorAdjustment: ColorAdjustmentView | null;
   colorLut: ColorLutView | null;
+  blendMode: BlendModeName;
+  backgroundFill: BackgroundFillView | null;
+  chromaKey: ChromaKeyView | null;
+  /** Sharpening amount (0 to 1), `null` when not sharpened. */
+  sharpen: number | null;
+  vignette: VignetteView | null;
   trackedBlurs: TrackedBlurView[];
   stabilization: StabilizationView | null;
   effectCount: number;
@@ -676,9 +734,20 @@ export type EditRequest =
   | { type: "setClipCrop"; clipId: number; changes: Partial<CropView> }
   | { type: "resetClipPicture"; clipId: number }
   | { type: "setClipSpeed"; clipId: number; speed: number }
+  /** Sharpening and vignette amounts of 0 remove them. */
   | { type: "setClipColor"; clipId: number; changes: Partial<ColorSettings> }
-  /** Removes the colour adjustment and the colour LUT. */
+  /** Removes the colour adjustment, the colour LUT, the sharpening and the vignette. */
   | { type: "resetClipColor"; clipId: number }
+  | { type: "setClipBlendMode"; clipId: number; blendMode: BlendModeName }
+  /** A new blurred copy starts at strength 0.5, a new colour black. */
+  | {
+      type: "setClipBackgroundFill";
+      clipId: number;
+      changes: { kind?: BackgroundFillKind; blurStrength?: number; color?: string };
+    }
+  /** Without a key, a `keyColor` adds one (with the default settings); other settings alone change nothing. */
+  | { type: "setClipChromaKey"; clipId: number; changes: Partial<Omit<ChromaKeyView, "effectId" | "isEnabled">> }
+  | { type: "removeClipChromaKey"; clipId: number }
   /** Only the strength: a file is chosen with `backend.chooseClipLutFile`, which reads it first. */
   | { type: "setClipLut"; clipId: number; changes: { strength?: number } }
   | { type: "removeClipLut"; clipId: number }
@@ -840,6 +909,20 @@ export interface ColorSettings {
   saturation: number;
   /** −1 cooler to 1 warmer. */
   temperature: number;
+  /** −1 greener to 1 more magenta. */
+  tint: number;
+  /** −180 to 180 degrees. */
+  hue: number;
+  /** −1 to 1. */
+  highlights: number;
+  /** −1 to 1. */
+  shadows: number;
+  /** 0 (none) to 1. */
+  sharpen: number;
+  /** 0 (none) to 1. */
+  vignette: number;
+  /** 0 (a sharp ring) to 1 (gradual). */
+  vignetteSoftness: number;
 }
 
 export interface TextSettings {

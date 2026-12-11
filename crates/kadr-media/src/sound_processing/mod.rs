@@ -57,7 +57,10 @@ impl SoundEffectChain {
                 EffectKind::ColorAdjustment(_)
                 | EffectKind::ColorLut(_)
                 | EffectKind::TrackedBlur(_)
-                | EffectKind::Stabilization(_) => {}
+                | EffectKind::Stabilization(_)
+                | EffectKind::ChromaKey(_)
+                | EffectKind::Sharpen(_)
+                | EffectKind::Vignette(_) => {}
             }
         }
         chain

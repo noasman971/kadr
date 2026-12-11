@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use crate::animation::AnimatedValue;
 use crate::beat_markers::BeatMarkers;
 use crate::color::Color;
+use crate::compositing::{BackgroundFill, BlendMode};
 use crate::effect::{Effect, EffectKind};
 use crate::error::EditError;
 use crate::ids::{ClipId, EffectId, IdAllocator, MediaAssetId};
@@ -459,6 +460,11 @@ pub struct Clip {
     pub volume_multiplier: AnimatedValue,
     /// 0 invisible to 1 opaque.
     pub opacity: AnimatedValue,
+    /// How the picture's colours combine with what is below it.
+    pub blend_mode: BlendMode,
+    /// What fills the canvas around a video or image smaller than it, under
+    /// the clip (`None`: the project's background colour, or the tracks below).
+    pub background_fill: Option<BackgroundFill>,
     /// Position, scale, rotation and crop.
     pub transform: ClipTransform,
     /// Effects. Tracked blurs apply to the source picture first, then the colour
@@ -486,6 +492,8 @@ impl Clip {
             timeline_start,
             volume_multiplier: AnimatedValue::constant(1.0),
             opacity: AnimatedValue::constant(1.0),
+            blend_mode: BlendMode::Normal,
+            background_fill: None,
             transform: ClipTransform::default(),
             effects: Vec::new(),
             entry_transition: None,
