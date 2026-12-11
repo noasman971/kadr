@@ -51,6 +51,7 @@ kadr-engine = { workspace = true, features = ["mediacodec"] }
 kadr-engine = { workspace = true, features = ["ffmpeg"] }
 
 [dev-dependencies]
+serde_json.workspace = true
 tempfile.workspace = true
 
 [lints]

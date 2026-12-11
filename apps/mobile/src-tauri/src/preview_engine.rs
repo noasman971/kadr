@@ -9,8 +9,12 @@
 //! Requests are answered in the order they arrive, none skipped: the front end
 //! decides how many frames it asks for at once (one while scrubbing, a few
 //! ahead while playing).
+//!
+//! The renderer reads a video's proxy instead of the video once
+//! [`crate::proxy_maker`] lists it, from the next frame on.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::Instant;
@@ -19,6 +23,7 @@ use kadr_core::media_asset::PictureSize;
 use kadr_core::project::{Project, ProjectSettings};
 use kadr_core::time::{FrameRate, TimeSpan, Timestamp};
 use kadr_engine::preview::PreviewRenderer;
+use kadr_engine::proxies::ReadyProxies;
 use kadr_engine::quick_assembly::assemble_project_from_files;
 use kadr_engine::{MediaBackend, RendererPreference, create_platform_media_backend};
 use serde::Serialize;
@@ -78,16 +83,17 @@ pub struct PreviewEngine {
 }
 
 impl PreviewEngine {
-    /// Starts the preview thread.
+    /// Starts the preview thread, which reads the videos' proxies listed in
+    /// `proxies` instead of the videos.
     ///
     /// # Errors
     ///
     /// When the system cannot start a thread.
-    pub fn start() -> std::io::Result<Self> {
+    pub fn start(proxies: Arc<ReadyProxies>) -> std::io::Result<Self> {
         let (requests, received_requests) = mpsc::channel();
         thread::Builder::new()
             .name("kadr-preview".to_string())
-            .spawn(move || run_preview_thread(&received_requests))?;
+            .spawn(move || run_preview_thread(&received_requests, proxies))?;
         Ok(Self { requests })
     }
 
@@ -138,7 +144,7 @@ struct PreviewThread {
     project: Option<Project>,
 }
 
-fn run_preview_thread(requests: &Receiver<EngineRequest>) {
+fn run_preview_thread(requests: &Receiver<EngineRequest>, proxies: Arc<ReadyProxies>) {
     let started = Instant::now();
     let backend = match create_platform_media_backend() {
         Ok(backend) => backend,
@@ -148,7 +154,7 @@ fn run_preview_thread(requests: &Receiver<EngineRequest>) {
         }
     };
     // `GpuIfAvailable` falls back to the CPU instead of failing.
-    let renderer = match PreviewRenderer::new(RendererPreference::GpuIfAvailable) {
+    let mut renderer = match PreviewRenderer::new(RendererPreference::GpuIfAvailable) {
         Ok(renderer) => renderer,
         Err(error) => {
             answer_every_request_with(
@@ -158,6 +164,7 @@ fn run_preview_thread(requests: &Receiver<EngineRequest>) {
             return;
         }
     };
+    renderer.use_proxies(proxies);
     // Requests wait for this: it is part of the app's start.
     log_text(&format!(
         "preview thread ready in {} ms ({MEDIA_BACKEND_NAME}, renderer {})",

@@ -11,6 +11,8 @@
 //!   asks for, the reports;
 //! - [`preview_engine`]: the thread owning the media backend and the preview
 //!   renderer;
+//! - [`proxy_maker`]: the thread making the open video's proxy, which the
+//!   preview reads for quick jumps (decision 0046);
 //! - [`timed_frame`]: the byte layout of a preview frame and its timings;
 //! - [`frame_protocol`]: the same frames from a URI scheme of the app's own,
 //!   how the front end gets them by default (`invoke` stays measurable);
@@ -24,6 +26,7 @@ pub mod command_error;
 pub mod commands;
 pub mod frame_protocol;
 pub mod preview_engine;
+pub mod proxy_maker;
 pub mod report_log;
 pub mod timed_frame;
 pub mod trial_folder;
@@ -34,6 +37,7 @@ use tauri::{App, Manager};
 
 use crate::commands::TrialState;
 use crate::preview_engine::PreviewEngine;
+use crate::proxy_maker::ProxyMaker;
 use crate::trial_folder::TrialFolder;
 
 /// Names another trial folder on the computer (not used on Android).
@@ -54,9 +58,11 @@ fn start() -> Result<(), tauri::Error> {
     tauri::Builder::default()
         .setup(|app| {
             let folder = TrialFolder::create(trial_folder_root(app)?)?;
+            let proxies = ProxyMaker::start(folder.proxies_folder())?;
             app.manage(TrialState {
+                engine: PreviewEngine::start(proxies.ready_proxies())?,
                 folder,
-                engine: PreviewEngine::start()?,
+                proxies,
             });
             Ok(())
         })
@@ -68,6 +74,8 @@ fn start() -> Result<(), tauri::Error> {
             commands::list_trial_videos,
             commands::open_trial_video,
             commands::render_timed_preview_frame,
+            commands::proxy_status,
+            commands::set_proxies_enabled,
             commands::take_measurement_request,
             commands::save_measurement_report,
             commands::save_measurement_failure,

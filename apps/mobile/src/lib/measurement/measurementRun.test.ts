@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { PlaybackRecord, ShownFrame } from "../playback/framePlayer";
 import {
+  describeProxyUse,
   measuredSizes,
   parseMeasurementRequest,
   playbackSummaryOf,
@@ -21,6 +22,12 @@ describe("parseMeasurementRequest", () => {
   it("knows the two ways frames travel", () => {
     expect(parseMeasurementRequest('{"transport":"protocol"}')).toEqual({ transport: "protocol" });
     expect(() => parseMeasurementRequest('{"transport":"carrier pigeon"}')).toThrow(/transport/);
+  });
+
+  it("says whether the preview reads proxies", () => {
+    expect(parseMeasurementRequest('{"proxies":"off"}')).toEqual({ proxies: "off" });
+    expect(parseMeasurementRequest('{"proxies":"use"}')).toEqual({ proxies: "use" });
+    expect(() => parseMeasurementRequest('{"proxies":true}')).toThrow(/proxies/);
   });
 
   it("refuses wrong values instead of measuring something else", () => {
@@ -104,6 +111,20 @@ describe("playbackSummaryOf", () => {
     expect(summary.firstFrameMilliseconds).toBe(100);
     expect(summary.intervalMilliseconds?.max).toBe(66.7);
     expect(summary.frameSize).toEqual({ width: 1080, height: 608 });
+  });
+});
+
+describe("describeProxyUse", () => {
+  const ready = { state: "ready", widthInPixels: 1280, heightInPixels: 720 } as const;
+
+  it("names the proxy read, which is the default", () => {
+    expect(describeProxyUse({}, ready)).toBe("from its 1280×720 proxy");
+    expect(describeProxyUse({ proxies: "use" }, { state: "notNeeded" })).toBe("no proxy needed");
+    expect(describeProxyUse({}, null)).toBe("no proxy");
+  });
+
+  it("says when proxies were turned off, even with one ready", () => {
+    expect(describeProxyUse({ proxies: "off" }, ready)).toBe("proxies off");
   });
 });
 

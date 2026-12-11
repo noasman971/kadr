@@ -18,9 +18,9 @@
        videos into the app's trial folder,
        /sdcard/Android/data/org.kadr.mobile/files/Movies. `adb push` reaches it on
        any phone, with release builds too.
-    4. For each run, each video and each -FramesAhead, writes
-       measure-request.json into that folder and starts the app cold (stopped
-       first), which runs the measurement and saves measurements/<name>.json
+    4. For each run, each video, each -FramesAhead and each -Proxies value,
+       writes measure-request.json into that folder and starts the app cold
+       (stopped first), which runs the measurement and saves measurements/<name>.json
        there (or, if it fails, <name>.failed saying why: the script warns, goes
        on and fails at the end); the script waits for it, copies it to
        -ReportFolder, reads the app's memory (dumpsys meminfo, total PSS of the
@@ -61,10 +61,10 @@
 
 .PARAMETER FramesAhead
     How many frame requests wait at the back end during playback; each value is
-    measured in turn (default 2, 3 and 4, also written "2,3,4"). Playback shows
-    at most that many frames per round trip, so a round trip longer than that
-    many slots (67 ms at 30 fps for 2) makes every frame late: the depth that
-    plays best is the one an app would use (docs/android.md, "Pass criteria").
+    measured in turn (default 2, what the app uses since decision 0044; several
+    are written "2,3,4"). Playback shows at most that many frames per round trip,
+    so a round trip longer than that many slots (67 ms at 30 fps for 2) makes
+    every frame late (docs/android.md, "Pass criteria").
 
 .PARAMETER Runs
     How many times each video is measured at each depth, each from a cold start
@@ -79,6 +79,14 @@
     device's thermal status, temperatures and processor frequency caps before
     and after each measurement (<name>.device.json, and the summary's "Heat"
     column).
+
+.PARAMETER Proxies
+    Whether the preview reads each video's proxy (decision 0046: a 1280x720 copy
+    whose every frame is a keyframe, which the app makes the first time it
+    opens the video and keeps in the trial folder's `proxies` folder): `Use`,
+    `Off` (the video itself), or `Both` (default), measured in turn in each run
+    to compare them in one sitting. The app waits until the proxy is made before
+    measuring, whichever is asked, so only a video's first measurement waits.
 
 .PARAMETER Transport
     How frames travel from the engine to the web view: `protocol` (a plain
@@ -127,11 +135,13 @@ param(
     [int] $PlaybackFrames = 150,
     [ValidateRange(1, 1000)]
     [int] $ScrubJumps = 100,
-    [string[]] $FramesAhead = @('2', '3', '4'),
+    [string[]] $FramesAhead = @('2'),
     [ValidateRange(1, 20)]
     [int] $Runs = 3,
     [ValidateRange(0, 3600)]
     [int] $CoolDownSeconds = 30,
+    [ValidateSet('Use', 'Off', 'Both')]
+    [string] $Proxies = 'Both',
     [ValidateSet('invoke', 'protocol')]
     [string] $Transport = 'protocol',
     [string] $Label = '',
@@ -167,6 +177,8 @@ $framesAheadValues = @(foreach ($value in $FramesAhead) {
         $number
     })
 if ($framesAheadValues.Count -eq 0) { throw '-FramesAhead needs at least one value.' }
+# The request's values (measurementRun.ts, `ProxyUse`).
+$proxyUses = if ($Proxies -eq 'Both') { @('use', 'off') } else { @($Proxies.ToLowerInvariant()) }
 if ($SkipInstall) { $SkipBuild = $true }
 
 function Find-SdkRoot {
@@ -592,11 +604,25 @@ function Format-Verdict($passed) {
     return 'FAILED'
 }
 
+# What the preview read: the proxy's size, 'off' (the video itself, as
+# asked), or why there was no proxy ('none' in reports older than format 4).
+function Format-Proxy($report) {
+    if ($report.request.proxies -eq 'off') { return 'off' }
+    $proxy = $report.proxy
+    if (-not $proxy) { return 'none' }
+    switch ($proxy.state) {
+        'ready' { return "$($proxy.widthInPixels)x$($proxy.heightInPixels)" }
+        'notNeeded' { return 'not needed' }
+        default { return 'none' }
+    }
+}
+
 function Show-Report($report, $deviceFacts) {
     $video = $report.video
     Write-Host ''
     Write-Host ("$($video.name): $($video.widthInPixels)x$($video.heightInPixels) at $($video.framesPerSecond) fps, renderer " +
-        "$($video.renderer), decoding with $($video.mediaBackend); $($report.request.framesAhead) frames asked ahead")
+        "$($video.renderer), decoding with $($video.mediaBackend); $($report.request.framesAhead) frames asked ahead; " +
+        "proxy: $(Format-Proxy $report)")
     Write-Host "Preview area: $([math]::Round($report.previewArea.cssWidth))x$([math]::Round($report.previewArea.cssHeight)) CSS px at $($report.previewArea.devicePixelRatio) device px per CSS px"
     Write-Host ("Cold start to the first frame: $($deviceFacts.coldStartToFirstFrameMilliseconds) ms (activity displayed: " +
         "$($deviceFacts.activityDisplayedMilliseconds) ms); memory after the measurement: app $($deviceFacts.appPssKilobytes) KB, " +
@@ -674,6 +700,7 @@ function Get-SummaryRows($report, $deviceFacts, [int] $run) {
             Video                   = $report.video.name
             Size                    = "$($verdict.size.width)x$($verdict.size.height)"
             Ahead                   = $report.request.framesAhead
+            Proxy                   = Format-Proxy $report
             Run                     = $run
             'fps'                   = Format-Number $playback.summary.achievedFramesPerSecond
             'On time %'             = if ($null -eq $onTime) { '-' } else { Format-Number (100 * $onTime) }
@@ -722,9 +749,13 @@ try {
     $reports = @()
     $summaryRows = @()
     $failures = @()
-    # Every video at every depth, in each run.
+    # Every video at every depth, with and without its proxy, in each run.
     $measurements = @(foreach ($ahead in $framesAheadValues) {
-            foreach ($name in $names) { [pscustomobject]@{ Video = $name; FramesAhead = $ahead } }
+            foreach ($name in $names) {
+                foreach ($proxyUse in $proxyUses) {
+                    [pscustomobject]@{ Video = $name; FramesAhead = $ahead; Proxies = $proxyUse }
+                }
+            }
         })
     $isFirstMeasurement = $true
     for ($run = 1; $run -le $Runs; $run++) {
@@ -734,18 +765,21 @@ try {
         foreach ($measurement in $order) {
             $name = $measurement.Video
             $ahead = $measurement.FramesAhead
+            $proxyUse = $measurement.Proxies
+            $read = if ($proxyUse -eq 'use') { 'proxy' } else { 'original' }
             if (-not $isFirstMeasurement -and $CoolDownSeconds -gt 0) {
                 Write-Host "Letting the device cool down for $CoolDownSeconds s..."
                 Start-Sleep -Seconds $CoolDownSeconds
             }
             $isFirstMeasurement = $false
-            $reportName = Get-ReportName $name "ahead$ahead-run$run"
+            $reportName = Get-ReportName $name "ahead$ahead-$read-run$run"
             $request = [ordered]@{
                 video          = $name
                 playbackFrames = $PlaybackFrames
                 scrubJumps     = $ScrubJumps
                 framesAhead    = $ahead
                 transport      = $Transport
+                proxies        = $proxyUse
                 label          = $Label
                 reportName     = $reportName
             }
@@ -758,7 +792,7 @@ try {
             Invoke-Adb $adb @('shell', 'am', 'force-stop', $packageName) | Out-Null
             Invoke-Adb $adb @('push', $requestFile, "$deviceFolder/measure-request.json") | Out-Null
             Write-Host ("Run $run of ${Runs}: measuring $name ($PlaybackFrames frames of playback with $ahead asked ahead and " +
-                "$ScrubJumps jumps at two sizes, frames through $Transport)...")
+                "$ScrubJumps jumps at two sizes, frames through $Transport, read from the $read)...")
             $thermalBefore = Get-ThermalState $adb
             $start = Start-App $adb
             $remoteReport = "$deviceFolder/measurements/$reportName.json"
@@ -766,8 +800,8 @@ try {
             $thermalAfter = Get-ThermalState $adb
             if ($ending -eq 'failed') {
                 $reason = (& $adb shell "cat '$deviceFolder/measurements/$reportName.failed'" | Out-String).Trim()
-                Write-Warning "Run $run, $name, $ahead ahead: the measurement failed: $reason"
-                $failures += "$name, $ahead ahead, run ${run}: $reason"
+                Write-Warning "Run $run, $name, $ahead ahead, from the ${read}: the measurement failed: $reason"
+                $failures += "$name, $ahead ahead, from the $read, run ${run}: $reason"
                 continue
             }
             if (-not $ending) {
@@ -783,6 +817,7 @@ try {
                 run                               = $run
                 transport                         = $Transport
                 framesAhead                       = $ahead
+                proxies                           = $proxyUse
                 startedAtEpochMilliseconds        = $start.StartedAtEpochMilliseconds
                 activityDisplayedMilliseconds     = $start.ActivityDisplayedMilliseconds
                 coldStartToFirstFrameMilliseconds = if ($null -ne $firstFrameAt -and $null -ne $start.StartedAtEpochMilliseconds) {
@@ -812,7 +847,7 @@ try {
         'jumps slower than that), Tauri cost p95 <= 10 ms; the preview area''s own size decides. "Smooth": the first three ' +
         'alone. The Tauri cost is each frame''s delay, not throughput: see docs/android.md, "Pass criteria".')
     # Every column: without -Property, Format-Table shows the first ten only.
-    $summaryRows | Sort-Object Video, Size, Ahead, Run | Format-Table -Property * -AutoSize | Out-String -Width 300 | Write-Host
+    $summaryRows | Sort-Object Video, Size, Ahead, Proxy, Run | Format-Table -Property * -AutoSize | Out-String -Width 300 | Write-Host
     Write-Host "Done: $($reports.Count) report(s) in $ReportFolder."
     if ($failures.Count -gt 0) {
         throw "$($failures.Count) measurement(s) failed:`n$($failures -join "`n")"
