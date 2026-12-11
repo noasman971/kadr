@@ -6,6 +6,13 @@
 //!
 //! The pure operations on a clip (splitting it, trimming its start or end) live
 //! here so they can be tested without a project; the commands call them.
+//!
+//! A media clip's **time mapping** (which moment of its file it shows at each
+//! moment of the timeline) lives here too: a constant [`PlaybackSpeed`] or a
+//! speed curve ([`SpeedRamp`], decision record 0115), forwards or backwards
+//! ([`PlaybackDirection`], decision record 0116). Every other crate goes
+//! through [`Clip::source_time_continued_at`] and
+//! [`Clip::timeline_range_showing_source`].
 
 use std::fmt;
 
@@ -18,6 +25,7 @@ use crate::effect::{Effect, EffectKind};
 use crate::error::EditError;
 use crate::ids::{ClipId, EffectId, IdAllocator, MediaAssetId};
 use crate::sound_fades::SoundFades;
+use crate::speed_ramp::{SpeedRamp, span_of_signed_ticks};
 use crate::subtitle::{SubtitleCue, split_cue_text_at_fraction};
 use crate::text_animation::{TextAnimation, TextAnimationStyle};
 use crate::text_style::{LetterCase, TextBackground, TextGlow, TextOutline, TextShadow};
@@ -130,6 +138,14 @@ impl PlaybackSpeed {
         f64::from(self.numerator) / f64::from(self.denominator)
     }
 
+    /// The speed in thousandths (1.5 gives 1500), or `None` when it is not a
+    /// whole number of thousandths (a speed built from another fraction).
+    pub fn in_thousandths(self) -> Option<u32> {
+        SPEED_MULTIPLIER_PRECISION
+            .is_multiple_of(self.denominator)
+            .then(|| self.numerator * (SPEED_MULTIPLIER_PRECISION / self.denominator))
+    }
+
     /// How long a range of the source file lasts on the timeline at this speed.
     pub fn timeline_span_for_source_span(self, source_span: TimeSpan) -> TimeSpan {
         source_span.scaled_by_ratio(u64::from(self.denominator), u64::from(self.numerator))
@@ -155,7 +171,50 @@ fn greatest_common_divisor(mut first: u32, mut second: u32) -> u32 {
     first.max(1)
 }
 
-/// A range of a media file, played at some speed.
+/// Which way a media clip plays (decision record 0116).
+///
+/// Saved as `"forward"`, `"reversed"` or `"reversed_without_sound"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlaybackDirection {
+    /// From the range's start to its end.
+    #[default]
+    Forward,
+    /// From the range's end back to its start, pictures and sound.
+    Reversed,
+    /// The pictures from the range's end back to its start, without sound.
+    ReversedWithoutSound,
+}
+
+impl PlaybackDirection {
+    /// Whether the clip plays backwards.
+    pub fn is_reversed(self) -> bool {
+        self != PlaybackDirection::Forward
+    }
+
+    /// Whether the clip's sound is heard (its volume aside).
+    pub fn plays_sound(self) -> bool {
+        self != PlaybackDirection::ReversedWithoutSound
+    }
+
+    /// The name used in files and tools, for example `"reversed"`.
+    pub fn name(self) -> &'static str {
+        match self {
+            PlaybackDirection::Forward => "forward",
+            PlaybackDirection::Reversed => "reversed",
+            PlaybackDirection::ReversedWithoutSound => "reversed_without_sound",
+        }
+    }
+}
+
+/// A range of a media file, played at a constant speed or along a speed curve,
+/// forwards or backwards.
+///
+/// The moment shown `t` after the clip's start is the range's start plus the
+/// file played so far ("played offset", rounded down to a tick), or, played
+/// backwards, the tick before the range's end minus it: the mirror image inside
+/// the range, so a reversed clip shows exactly the frames the forward one does,
+/// in the other order (decision record 0116).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MediaSegment {
     /// The media file.
@@ -164,16 +223,283 @@ pub struct MediaSegment {
     pub source_start: Timestamp,
     /// Where the range ends in the source file (excluded).
     pub source_end: Timestamp,
-    /// How fast it plays.
+    /// How fast it plays. Normal when the clip follows a speed curve.
     pub speed: PlaybackSpeed,
+    /// Which way it plays.
+    #[serde(default)]
+    pub direction: PlaybackDirection,
+    /// A speed changing along the clip, in place of [`Self::speed`]. The clip's
+    /// length is the ramp's; its range is what the ramp plays (checked by the
+    /// project validation).
+    #[serde(default)]
+    pub speed_ramp: Option<SpeedRamp>,
 }
 
 impl MediaSegment {
+    /// The range from `source_start` to `source_end` of a file, played forwards
+    /// at normal speed.
+    pub fn new(
+        media_asset_id: MediaAssetId,
+        source_start: Timestamp,
+        source_end: Timestamp,
+    ) -> Self {
+        Self {
+            media_asset_id,
+            source_start,
+            source_end,
+            speed: PlaybackSpeed::NORMAL,
+            direction: PlaybackDirection::Forward,
+            speed_ramp: None,
+        }
+    }
+
     /// Length of the range in the source file (zero if the range is inverted).
     pub fn source_span(&self) -> TimeSpan {
         self.source_end
             .span_since(self.source_start)
             .unwrap_or(TimeSpan::ZERO)
+    }
+
+    /// How long the range lasts on the timeline.
+    pub fn timeline_duration(&self) -> TimeSpan {
+        match &self.speed_ramp {
+            Some(ramp) => ramp.timeline_duration,
+            None => self.speed.timeline_span_for_source_span(self.source_span()),
+        }
+    }
+
+    /// Whether it plays at one speed from start to end (normal or not).
+    pub fn has_constant_speed(&self) -> bool {
+        self.speed_ramp.is_none()
+    }
+
+    /// The speed `time_in_clip` after the clip's start, **for display only**.
+    pub fn speed_at(&self, time_in_clip: TimeSpan) -> f64 {
+        self.speed_ramp.as_ref().map_or_else(
+            || self.speed.as_multiplier(),
+            |ramp| ramp.speed_at(time_in_clip),
+        )
+    }
+
+    /// How much of the file has played `time_in_clip` ticks after the clip's
+    /// start, rounded down, in the order it plays: negative before the clip's
+    /// start, going on past its end (a constant speed goes on; a speed curve
+    /// keeps its first speed before its first keyframe and its last speed after
+    /// its last one).
+    pub fn played_offset_continued_at(&self, time_in_clip: i128) -> i128 {
+        if let Some(ramp) = &self.speed_ramp {
+            return ramp.source_offset_continued_at(time_in_clip);
+        }
+        let elapsed = span_of_signed_ticks(time_in_clip.abs());
+        let played = i128::from(self.speed.source_span_for_timeline_span(elapsed).ticks());
+        if time_in_clip < 0 { -played } else { played }
+    }
+
+    /// The latest moment from the clip's start (ticks, maybe outside the clip)
+    /// that has played at most `played_offset`: when the clip starts showing
+    /// that moment of its file (rounded like [`PlaybackSpeed::timeline_span_for_source_span`]).
+    pub fn time_in_clip_reaching(&self, played_offset: i128) -> i128 {
+        if let Some(ramp) = &self.speed_ramp {
+            return ramp.time_in_clip_reaching(played_offset);
+        }
+        let played = span_of_signed_ticks(played_offset.abs());
+        let elapsed = i128::from(self.speed.timeline_span_for_source_span(played).ticks());
+        if played_offset < 0 { -elapsed } else { elapsed }
+    }
+
+    /// The moment of the file shown `time_in_clip` ticks after the clip's
+    /// start, going on past the clip's edges as
+    /// [`Self::played_offset_continued_at`] does. Never before the file's
+    /// start; past the file's end, the caller holds its last frame.
+    pub fn source_time_continued_at(&self, time_in_clip: i128) -> Timestamp {
+        let played = self.played_offset_continued_at(time_in_clip);
+        let ticks = if self.direction.is_reversed() {
+            i128::from(self.source_end.ticks()) - 1 - played
+        } else {
+            i128::from(self.source_start.ticks()) + played
+        };
+        Timestamp::from_ticks(u64::try_from(ticks.max(0)).unwrap_or(u64::MAX))
+    }
+
+    /// When, from the clip's start (ticks, maybe outside the clip), the clip
+    /// shows the moments of its file from `range_start` to `range_end`
+    /// (excluded), going on past its edges: `(start, end)`, `end` never before
+    /// `start`. Played backwards, the range's end is shown first.
+    pub fn times_in_clip_showing(
+        &self,
+        range_start: Timestamp,
+        range_end: Timestamp,
+    ) -> (i128, i128) {
+        let (first_played, end_played) = if self.direction.is_reversed() {
+            let end = i128::from(self.source_end.ticks());
+            (
+                end - i128::from(range_end.ticks()),
+                end - i128::from(range_start.ticks()),
+            )
+        } else {
+            let start = i128::from(self.source_start.ticks());
+            (
+                i128::from(range_start.ticks()) - start,
+                i128::from(range_end.ticks()) - start,
+            )
+        };
+        let start = self.time_in_clip_reaching(first_played);
+        (start, self.time_in_clip_reaching(end_played).max(start))
+    }
+
+    /// How long the clip could go on past its end before its file runs out,
+    /// for a file lasting `file_duration` (going forwards, its end; backwards,
+    /// its beginning).
+    pub fn timeline_span_left_after_end(&self, file_duration: TimeSpan) -> TimeSpan {
+        let file_end = Timestamp::ZERO + file_duration;
+        let left_in_source = if self.direction.is_reversed() {
+            self.source_start.span_since(Timestamp::ZERO)
+        } else {
+            file_end.span_since(self.source_end)
+        }
+        .unwrap_or(TimeSpan::ZERO);
+        match &self.speed_ramp {
+            None => self.speed.timeline_span_for_source_span(left_in_source),
+            Some(ramp) => {
+                let available = i128::from((self.source_span() + left_in_source).ticks());
+                let last_moment = ramp.time_in_clip_reaching(available);
+                span_of_signed_ticks(last_moment - i128::from(ramp.timeline_duration.ticks()))
+            }
+        }
+    }
+
+    /// The part played during the first `time_in_clip` of the clip, and the rest.
+    fn split_at_time_in_clip(&self, time_in_clip: TimeSpan) -> (MediaSegment, MediaSegment) {
+        let rest_duration = self
+            .timeline_duration()
+            .checked_sub(time_in_clip)
+            .unwrap_or(TimeSpan::ZERO);
+        let (first_ramp, rest_ramp, first_span, played_before_rest) = match &self.speed_ramp {
+            Some(ramp) => {
+                let first = ramp.window(TimeSpan::ZERO, time_in_clip);
+                let rest = ramp.window(time_in_clip, rest_duration);
+                let first_span = first.source_span();
+                (
+                    Some(first),
+                    Some(rest),
+                    first_span,
+                    ramp.source_offset_at(time_in_clip),
+                )
+            }
+            None => {
+                let played = self.speed.source_span_for_timeline_span(time_in_clip);
+                (None, None, played, played)
+            }
+        };
+        let mut first = MediaSegment {
+            speed_ramp: first_ramp,
+            ..self.clone()
+        };
+        let mut rest = MediaSegment {
+            speed_ramp: rest_ramp,
+            ..self.clone()
+        };
+        if self.direction.is_reversed() {
+            first.source_start = self
+                .source_end
+                .checked_sub(first_span)
+                .unwrap_or(self.source_start);
+            rest.source_end = self
+                .source_end
+                .checked_sub(played_before_rest)
+                .unwrap_or(self.source_start);
+        } else {
+            first.source_end = self.source_start + first_span;
+            rest.source_start = self.source_start + played_before_rest;
+        }
+        (first, rest)
+    }
+
+    /// The segment once the clip's first `removed_span` (timeline) is cut off.
+    fn without_start(&self, removed_span: TimeSpan) -> MediaSegment {
+        let (_, rest) = self.split_at_time_in_clip(removed_span);
+        rest
+    }
+
+    /// The segment once the clip starts `added_span` earlier, its end staying.
+    fn with_start_extended(&self, added_span: TimeSpan) -> Option<MediaSegment> {
+        let mut extended = self.clone();
+        let revealed = match &self.speed_ramp {
+            Some(ramp) => {
+                let ramp = ramp.extended_earlier(added_span);
+                let revealed = span_of_signed_ticks(
+                    ramp.source_offset_continued_at(i128::from(added_span.ticks())),
+                );
+                extended.speed_ramp = Some(ramp);
+                revealed
+            }
+            None => self.speed.source_span_for_timeline_span(added_span),
+        };
+        if self.direction.is_reversed() {
+            extended.source_end = self.source_end + revealed;
+        } else {
+            extended.source_start = self.source_start.checked_sub(revealed)?;
+        }
+        Some(extended)
+    }
+
+    /// The same way of playing (speed or speed curve, direction) over another
+    /// file, `media_asset_id`, from `source_start`: as much of the range as the
+    /// file holds before `file_end`. A shorter file makes the clip stop where
+    /// it runs out: a speed curve keeps its beginning on the clip's start, and
+    /// played backwards the clip starts on the file's end. `None` when nothing
+    /// of the file is left from `source_start`.
+    pub(crate) fn moved_to_file(
+        &self,
+        media_asset_id: MediaAssetId,
+        source_start: Timestamp,
+        file_end: Timestamp,
+    ) -> Option<MediaSegment> {
+        let available = file_end
+            .span_since(source_start)
+            .filter(|span| !span.is_zero())?;
+        let mut moved = MediaSegment {
+            media_asset_id,
+            source_start,
+            source_end: source_start + self.source_span(),
+            ..self.clone()
+        };
+        if moved.source_end <= file_end {
+            return Some(moved);
+        }
+        if moved.speed_ramp.is_none() {
+            moved.source_end = file_end;
+            return Some(moved);
+        }
+        let duration =
+            span_of_signed_ticks(moved.time_in_clip_reaching(i128::from(available.ticks())));
+        let mut shortened = moved.with_timeline_duration(duration)?;
+        if shortened.direction.is_reversed() {
+            let played = shortened.source_span();
+            shortened.source_end = file_end;
+            shortened.source_start = file_end.checked_sub(played)?;
+        }
+        (!shortened.source_span().is_zero()).then_some(shortened)
+    }
+
+    /// The segment lasting `new_duration` on the timeline, its start staying.
+    fn with_timeline_duration(&self, new_duration: TimeSpan) -> Option<MediaSegment> {
+        let mut changed = self.clone();
+        let played = match &self.speed_ramp {
+            Some(ramp) => {
+                let ramp = ramp.window(TimeSpan::ZERO, new_duration);
+                let played = ramp.source_span();
+                changed.speed_ramp = Some(ramp);
+                played
+            }
+            None => self.speed.source_span_for_timeline_span(new_duration),
+        };
+        if self.direction.is_reversed() {
+            changed.source_start = self.source_end.checked_sub(played)?;
+        } else {
+            changed.source_end = self.source_start + played;
+        }
+        Some(changed)
     }
 }
 
@@ -512,9 +838,7 @@ impl Clip {
     /// How long the clip lasts on the timeline.
     pub fn timeline_duration(&self) -> TimeSpan {
         match &self.content {
-            ClipContent::Media(segment) => segment
-                .speed
-                .timeline_span_for_source_span(segment.source_span()),
+            ClipContent::Media(segment) => segment.timeline_duration(),
             ClipContent::Text(text) => text.duration,
             ClipContent::Subtitle(cue) => cue.duration,
             ClipContent::FrozenFrame(frozen_frame) => frozen_frame.duration,
@@ -548,56 +872,53 @@ impl Clip {
     /// The moment of the source file shown at `timeline_time`, for media clips
     /// whose range contains that time (for a freeze frame, its held moment).
     pub fn source_time_at(&self, timeline_time: Timestamp) -> Option<Timestamp> {
-        if let ClipContent::FrozenFrame(frozen_frame) = &self.content {
-            return self
-                .contains_timeline_time(timeline_time)
-                .then_some(frozen_frame.source_time);
-        }
-        let ClipContent::Media(segment) = &self.content else {
-            return None;
-        };
         if !self.contains_timeline_time(timeline_time) {
             return None;
         }
-        let elapsed_on_timeline = timeline_time.span_since(self.timeline_start)?;
-        Some(
-            segment.source_start
-                + segment
-                    .speed
-                    .source_span_for_timeline_span(elapsed_on_timeline),
-        )
+        self.source_time_continued_at(timeline_time)
     }
 
-    /// The timeline moment showing `source_time` of the media file, for media
-    /// clips whose source range contains it: the reverse of
-    /// [`Clip::source_time_at`] (rounded down to a tick with speed changes). A
-    /// freeze frame shows its held moment from its start.
-    pub fn timeline_time_showing(&self, source_time: Timestamp) -> Option<Timestamp> {
+    /// When the clip shows the moments of its file from `source_start` to
+    /// `source_end` (excluded), on the timeline (start included, end excluded):
+    /// the part of that range inside the clip's own range, for media clips.
+    /// `None` when the clip shows none of it. Played backwards, the range's end
+    /// comes first; a sped-up clip may show a very short range in less than a
+    /// tick, reported as an empty range at its moment. A freeze frame shows its
+    /// held moment for its whole length.
+    pub fn timeline_range_showing_source(
+        &self,
+        source_start: Timestamp,
+        source_end: Timestamp,
+    ) -> Option<(Timestamp, Timestamp)> {
         if let ClipContent::FrozenFrame(frozen_frame) = &self.content {
-            return (frozen_frame.source_time == source_time).then_some(self.timeline_start);
+            let held = frozen_frame.source_time;
+            return (source_start <= held && held < source_end)
+                .then(|| (self.timeline_start, self.timeline_end()));
         }
         let ClipContent::Media(segment) = &self.content else {
             return None;
         };
-        if source_time < segment.source_start || segment.source_end <= source_time {
+        let first = source_start.max(segment.source_start);
+        let end = source_end.min(segment.source_end);
+        if first >= end {
             return None;
         }
-        let elapsed_in_source = source_time.span_since(segment.source_start)?;
-        Some(
-            self.timeline_start
-                + segment
-                    .speed
-                    .timeline_span_for_source_span(elapsed_in_source),
-        )
+        let (start_in_clip, end_in_clip) = segment.times_in_clip_showing(first, end);
+        let duration = i128::from(self.timeline_duration().ticks());
+        let to_timeline = |time_in_clip: i128| {
+            self.timeline_start + span_of_signed_ticks(time_in_clip.clamp(0, duration))
+        };
+        Some((to_timeline(start_in_clip), to_timeline(end_in_clip)))
     }
 
     /// The moment of the source file that would play at `timeline_time` if the
-    /// clip went on past its edges at the same speed: inside the clip, the same
-    /// as [`Clip::source_time_at`]; before its start, earlier in the file (never
-    /// before the file's beginning); after its end, later in the file. Used to
-    /// show a clip under a transition of the clip touching it. Keeping the time
-    /// inside the file's length is left to the caller, which knows it. A freeze
-    /// frame holds its moment there too. `None` for text clips.
+    /// clip went on past its edges: inside the clip, the same as
+    /// [`Clip::source_time_at`]; before its start, what would have played
+    /// before (earlier in the file, or later when it plays backwards), never
+    /// before the file's beginning; after its end, what would play next. Used
+    /// to show a clip under a transition of the clip touching it. Keeping the
+    /// time inside the file's length is left to the caller, which knows it. A
+    /// freeze frame holds its moment there too. `None` for text clips.
     pub fn source_time_continued_at(&self, timeline_time: Timestamp) -> Option<Timestamp> {
         if let ClipContent::FrozenFrame(frozen_frame) = &self.content {
             return Some(frozen_frame.source_time);
@@ -605,21 +926,9 @@ impl Clip {
         let ClipContent::Media(segment) = &self.content else {
             return None;
         };
-        let speed = segment.speed;
-        match timeline_time.span_since(self.timeline_start) {
-            Some(elapsed) => {
-                Some(segment.source_start + speed.source_span_for_timeline_span(elapsed))
-            }
-            None => {
-                let ahead = self.timeline_start.span_since(timeline_time)?;
-                Some(
-                    segment
-                        .source_start
-                        .checked_sub(speed.source_span_for_timeline_span(ahead))
-                        .unwrap_or(Timestamp::ZERO),
-                )
-            }
-        }
+        let time_in_clip =
+            i128::from(timeline_time.ticks()) - i128::from(self.timeline_start.ticks());
+        Some(segment.source_time_continued_at(time_in_clip))
     }
 
     /// The animated value of `property`.
@@ -722,18 +1031,8 @@ impl Clip {
     fn split_content_at(&self, offset_from_start: TimeSpan) -> (ClipContent, ClipContent) {
         match &self.content {
             ClipContent::Media(segment) => {
-                let source_split = segment.source_start
-                    + segment
-                        .speed
-                        .source_span_for_timeline_span(offset_from_start);
-                let first_segment = MediaSegment {
-                    source_end: source_split,
-                    ..segment.clone()
-                };
-                let second_segment = MediaSegment {
-                    source_start: source_split,
-                    ..segment.clone()
-                };
+                let (first_segment, second_segment) =
+                    segment.split_at_time_in_clip(offset_from_start);
                 (
                     ClipContent::Media(first_segment),
                     ClipContent::Media(second_segment),
@@ -801,7 +1100,8 @@ impl Clip {
     /// # Errors
     ///
     /// Fails when `new_start` is at or after the clip's end, or when extending a
-    /// media clip would start before the beginning of its source file.
+    /// media clip would start before the beginning of its source file (played
+    /// forwards).
     pub fn with_start_moved_to(&self, new_start: Timestamp) -> Result<Clip, EditError> {
         let clip_end = self.timeline_end();
         if new_start >= clip_end {
@@ -824,10 +1124,7 @@ impl Clip {
     /// Removes `removed_span` from the beginning of `trimmed_clip`.
     fn shorten_start_of(&self, trimmed_clip: &mut Clip, removed_span: TimeSpan) {
         match &mut trimmed_clip.content {
-            ClipContent::Media(segment) => {
-                segment.source_start = segment.source_start
-                    + segment.speed.source_span_for_timeline_span(removed_span);
-            }
+            ClipContent::Media(segment) => *segment = segment.without_start(removed_span),
             ClipContent::Text(text) => {
                 text.duration = text
                     .duration
@@ -860,10 +1157,8 @@ impl Clip {
     ) -> Result<(), EditError> {
         match &mut trimmed_clip.content {
             ClipContent::Media(segment) => {
-                let source_span_to_reveal = segment.speed.source_span_for_timeline_span(added_span);
-                segment.source_start = segment
-                    .source_start
-                    .checked_sub(source_span_to_reveal)
+                *segment = segment
+                    .with_start_extended(added_span)
                     .ok_or(EditError::ExtendsBeforeSourceStart { clip_id: self.id })?;
             }
             ClipContent::Text(text) => text.duration = text.duration + added_span,
@@ -886,7 +1181,8 @@ impl Clip {
     ///
     /// # Errors
     ///
-    /// Fails when `new_end` is at or before the clip's start.
+    /// Fails when `new_end` is at or before the clip's start, or when a clip
+    /// played backwards would reach before the beginning of its file.
     pub fn with_end_moved_to(&self, new_end: Timestamp) -> Result<Clip, EditError> {
         let new_duration = new_end
             .span_since(self.timeline_start)
@@ -898,8 +1194,9 @@ impl Clip {
         let mut trimmed_clip = self.clone();
         match &mut trimmed_clip.content {
             ClipContent::Media(segment) => {
-                segment.source_end = segment.source_start
-                    + segment.speed.source_span_for_timeline_span(new_duration);
+                *segment = segment
+                    .with_timeline_duration(new_duration)
+                    .ok_or(EditError::ExtendsBeforeSourceStart { clip_id: self.id })?;
             }
             ClipContent::Text(text) => text.duration = new_duration,
             ClipContent::Subtitle(cue) => cue.duration = new_duration,
@@ -1078,12 +1375,11 @@ pub(crate) mod test_samples {
     ) -> Clip {
         Clip::new(
             ClipId::from_raw(clip_id),
-            ClipContent::Media(MediaSegment {
+            ClipContent::Media(MediaSegment::new(
                 media_asset_id,
-                source_start: Timestamp::from_whole_seconds(source_start_seconds),
-                source_end: Timestamp::from_whole_seconds(source_end_seconds),
-                speed: PlaybackSpeed::NORMAL,
-            }),
+                Timestamp::from_whole_seconds(source_start_seconds),
+                Timestamp::from_whole_seconds(source_end_seconds),
+            )),
             Timestamp::from_whole_seconds(timeline_start_seconds),
         )
     }
@@ -1158,8 +1454,14 @@ mod tests {
         }
         assert_eq!(clip.timeline_duration(), TimeSpan::from_whole_seconds(5));
         assert_eq!(clip.source_time_at(seconds(2)), Some(seconds(4)));
-        assert_eq!(clip.timeline_time_showing(seconds(4)), Some(seconds(2)));
-        assert_eq!(clip.timeline_time_showing(seconds(10)), None);
+        assert_eq!(
+            clip.timeline_range_showing_source(seconds(4), seconds(6)),
+            Some((seconds(2), seconds(3)))
+        );
+        assert_eq!(
+            clip.timeline_range_showing_source(seconds(10), seconds(11)),
+            None
+        );
     }
 
     #[test]
@@ -1183,6 +1485,123 @@ mod tests {
             text_clip(2, 4, 0).source_time_continued_at(seconds(1)),
             None
         );
+    }
+
+    fn reversed(mut clip: Clip) -> Clip {
+        if let ClipContent::Media(segment) = &mut clip.content {
+            segment.direction = PlaybackDirection::Reversed;
+        }
+        clip
+    }
+
+    fn one_tick_before(value: Timestamp) -> Timestamp {
+        Timestamp::from_ticks(value.ticks() - 1)
+    }
+
+    #[test]
+    fn a_reversed_clip_goes_on_backwards_past_its_edges() {
+        // Source 2–8 s at 2×, reversed: 3 s on the timeline, from 10 s to 13 s.
+        let mut clip = reversed(media_clip(1, MediaAssetId::from_raw(9), 2, 8, 10));
+        if let ClipContent::Media(segment) = &mut clip.content {
+            segment.speed = PlaybackSpeed::from_fraction(2, 1).unwrap();
+        }
+        assert_eq!(clip.timeline_end(), seconds(13));
+        assert_eq!(
+            clip.source_time_at(seconds(10)),
+            Some(one_tick_before(seconds(8)))
+        );
+        assert_eq!(
+            clip.source_time_at(seconds(11)),
+            Some(one_tick_before(seconds(6)))
+        );
+        // Before its start it would have shown later moments, after its end earlier ones.
+        assert_eq!(
+            clip.source_time_continued_at(seconds(9)),
+            Some(one_tick_before(seconds(10)))
+        );
+        assert_eq!(
+            clip.source_time_continued_at(seconds(13)),
+            Some(one_tick_before(seconds(2)))
+        );
+        assert_eq!(
+            clip.source_time_continued_at(seconds(20)),
+            Some(Timestamp::ZERO)
+        );
+        // Seconds 4–6 of the file play from 11 s to 12 s.
+        assert_eq!(
+            clip.timeline_range_showing_source(seconds(4), seconds(6)),
+            Some((seconds(11), seconds(12)))
+        );
+        // Going on past its end, it plays the file's first 2 s, in 1 s.
+        let ClipContent::Media(segment) = &clip.content else {
+            unreachable!()
+        };
+        assert_eq!(
+            segment.timeline_span_left_after_end(TimeSpan::from_whole_seconds(10)),
+            TimeSpan::from_whole_seconds(1)
+        );
+    }
+
+    #[test]
+    fn splitting_a_reversed_clip_keeps_every_moment() {
+        let mut id_allocator = IdAllocator::default();
+        let clip = reversed(media_clip(
+            id_allocator.allocate_raw_id(),
+            MediaAssetId::from_raw(9),
+            2,
+            8,
+            10,
+        ));
+        let (first_part, second_part) = clip.split_at(seconds(12), &mut id_allocator).unwrap();
+        // The first part plays the end of the range, the second its start.
+        assert_eq!(
+            (
+                segment_of(&first_part).source_start,
+                segment_of(&first_part).source_end
+            ),
+            (seconds(6), seconds(8))
+        );
+        assert_eq!(
+            (
+                segment_of(&second_part).source_start,
+                segment_of(&second_part).source_end
+            ),
+            (seconds(2), seconds(6))
+        );
+        for moment in [10, 11, 12, 13, 15] {
+            let part = if moment < 12 {
+                &first_part
+            } else {
+                &second_part
+            };
+            assert_eq!(
+                part.source_time_at(seconds(moment)),
+                clip.source_time_at(seconds(moment))
+            );
+        }
+    }
+
+    #[test]
+    fn trimming_a_reversed_clip_moves_the_other_end_of_its_range() {
+        let clip = reversed(media_clip(1, MediaAssetId::from_raw(9), 2, 8, 10));
+        let trimmed_start = clip.with_start_moved_to(seconds(11)).unwrap();
+        assert_eq!(segment_of(&trimmed_start).source_end, seconds(7));
+        assert_eq!(segment_of(&trimmed_start).source_start, seconds(2));
+        let extended_start = clip.with_start_moved_to(seconds(9)).unwrap();
+        assert_eq!(segment_of(&extended_start).source_end, seconds(9));
+        let trimmed_end = clip.with_end_moved_to(seconds(14)).unwrap();
+        assert_eq!(
+            (
+                segment_of(&trimmed_end).source_start,
+                segment_of(&trimmed_end).source_end
+            ),
+            (seconds(4), seconds(8))
+        );
+        // Played backwards, the end cannot reach before the file's beginning.
+        assert!(matches!(
+            clip.with_end_moved_to(seconds(19)),
+            Err(EditError::ExtendsBeforeSourceStart { .. })
+        ));
     }
 
     #[test]

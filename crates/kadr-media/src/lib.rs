@@ -50,6 +50,7 @@ pub mod picture_shrinking;
 #[cfg(any(feature = "ffmpeg", all(feature = "mediacodec", target_os = "android")))]
 mod picture_turning;
 pub mod test_patterns;
+pub mod time_stretch;
 pub mod video_frame;
 mod wav_sink;
 

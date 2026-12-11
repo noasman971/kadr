@@ -5,6 +5,7 @@
 -->
 <script lang="ts">
   import Thumbnail from "../../media/Thumbnail.svelte";
+  import { sourceTicksAt } from "../../time/clipSourceTime";
   import { TICKS_PER_SECOND } from "../../time/ticks";
 
   interface Props {
@@ -14,6 +15,10 @@
     sourceStartTicks: number;
     sourceEndTicks: number;
     speed: number;
+    /** The fastest speed along the clip (its curve's), which spaces the thumbnails' times. */
+    fastestSpeed: number;
+    /** For a clip played backwards or along a speed curve (`ClipView.sourceTimeMap`). */
+    sourceTimeMap: Array<[number, number]> | null;
     pixelsPerSecond: number;
     /** Picture proportions (width / height) of the file. */
     aspectRatio: number;
@@ -29,6 +34,8 @@
     sourceStartTicks,
     sourceEndTicks,
     speed,
+    fastestSpeed,
+    sourceTimeMap,
     pixelsPerSecond,
     aspectRatio,
     heightInPixels,
@@ -45,12 +52,13 @@
   const thumbnails = $derived.by(() => {
     const first = Math.max(0, Math.floor(visibleStartInPixels / thumbnailWidth));
     const last = Math.ceil((visibleStartInPixels + visibleWidthInPixels) / thumbnailWidth);
-    const secondsPerThumbnail = (thumbnailWidth / pixelsPerSecond) * speed;
+    const secondsPerThumbnail = (thumbnailWidth / pixelsPerSecond) * fastestSpeed;
     const step = TIME_STEPS_IN_SECONDS.find((candidate) => candidate >= secondsPerThumbnail) ?? 300;
     const result: Array<{ x: number; sourceTimeTicks: number }> = [];
     for (let index = first; index < last; index += 1) {
       const x = index * thumbnailWidth;
-      const sourceSeconds = sourceStartTicks / TICKS_PER_SECOND + (x / pixelsPerSecond) * speed;
+      const sourceSeconds =
+        sourceTicksAt({ sourceStartTicks, speed, sourceTimeMap }, (x / pixelsPerSecond) * TICKS_PER_SECOND) / TICKS_PER_SECOND;
       const roundedSeconds = Math.round(sourceSeconds / step) * step;
       // A picture shows its only frame, a freeze frame the moment it holds.
       const sourceTimeTicks = isStill

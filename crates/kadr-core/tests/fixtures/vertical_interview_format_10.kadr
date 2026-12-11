@@ -1,0 +1,737 @@
+{
+  "format_version": 10,
+  "project": {
+    "settings": {
+      "canvas_size": {
+        "width_in_pixels": 1080,
+        "height_in_pixels": 1920
+      },
+      "frame_rate": {
+        "numerator": 30,
+        "denominator": 1
+      },
+      "audio_sample_rate_in_hertz": 48000,
+      "background_color": "#000000FF"
+    },
+    "media_assets": [
+      {
+        "id": 1,
+        "file_path": "footage/interview.mp4",
+        "display_name": "interview.mp4",
+        "kind": "video",
+        "duration": 21168000000,
+        "picture_size": {
+          "width_in_pixels": 1920,
+          "height_in_pixels": 1080
+        },
+        "frame_rate": {
+          "numerator": 30,
+          "denominator": 1
+        },
+        "audio_format": {
+          "sample_rate_in_hertz": 48000,
+          "channel_count": 2
+        }
+      },
+      {
+        "id": 2,
+        "file_path": "music/calm.mp3",
+        "display_name": "calm.mp3",
+        "kind": "audio",
+        "duration": 84672000000,
+        "picture_size": null,
+        "frame_rate": null,
+        "audio_format": {
+          "sample_rate_in_hertz": 44100,
+          "channel_count": 2
+        }
+      }
+    ],
+    "timeline": {
+      "tracks": [
+        {
+          "id": 3,
+          "kind": "video",
+          "name": "Video 1",
+          "is_muted": false,
+          "is_hidden": false,
+          "subtitle_style": null,
+          "clips": [
+            {
+              "id": 6,
+              "content": {
+                "type": "media",
+                "media_asset_id": 1,
+                "source_start": 1411200000,
+                "source_end": 5644800000,
+                "speed": {
+                  "numerator": 1,
+                  "denominator": 1
+                }
+              },
+              "timeline_start": 0,
+              "volume_multiplier": {
+                "constant_value": 1.0,
+                "keyframes": []
+              },
+              "opacity": {
+                "constant_value": 1.0,
+                "keyframes": []
+              },
+              "blend_mode": "normal",
+              "background_fill": null,
+              "transform": {
+                "position_x_in_pixels": {
+                  "constant_value": 0.0,
+                  "keyframes": []
+                },
+                "position_y_in_pixels": {
+                  "constant_value": 0.0,
+                  "keyframes": []
+                },
+                "scale_factor": {
+                  "constant_value": 1.0,
+                  "keyframes": []
+                },
+                "rotation_in_degrees": {
+                  "constant_value": 0.0,
+                  "keyframes": []
+                },
+                "crop": {
+                  "left_fraction": 0.0,
+                  "top_fraction": 0.0,
+                  "right_fraction": 0.0,
+                  "bottom_fraction": 0.0
+                },
+                "is_flipped_horizontally": false,
+                "is_flipped_vertically": false
+              },
+              "effects": [
+                {
+                  "id": 9,
+                  "is_enabled": true,
+                  "kind": {
+                    "type": "tracked_blur",
+                    "style": {
+                      "type": "pixelate",
+                      "block_size_in_pixels": 24
+                    },
+                    "shape": "ellipse",
+                    "margin_in_percent": 25.0,
+                    "edge_softness_in_pixels": 6.0,
+                    "region_samples": [
+                      {
+                        "source_time": 1411200000,
+                        "region": {
+                          "left_in_pixels": 800.0,
+                          "top_in_pixels": 200.0,
+                          "width_in_pixels": 180.0,
+                          "height_in_pixels": 220.0
+                        },
+                        "confidence": "confident",
+                        "origin": "user_selection"
+                      },
+                      {
+                        "source_time": 2116800000,
+                        "region": {
+                          "left_in_pixels": 812.5,
+                          "top_in_pixels": 200.0,
+                          "width_in_pixels": 180.0,
+                          "height_in_pixels": 220.0
+                        },
+                        "confidence": "confident",
+                        "origin": "tracker"
+                      },
+                      {
+                        "source_time": 2822400000,
+                        "region": {
+                          "left_in_pixels": 830.0,
+                          "top_in_pixels": 200.0,
+                          "width_in_pixels": 180.0,
+                          "height_in_pixels": 220.0
+                        },
+                        "confidence": "uncertain",
+                        "origin": "tracker"
+                      }
+                    ]
+                  }
+                },
+                {
+                  "id": 17,
+                  "is_enabled": true,
+                  "kind": {
+                    "type": "stabilization",
+                    "smoothing_in_seconds": 0.5,
+                    "zoom_factor": 1.05,
+                    "analysed_picture_size": {
+                      "width_in_pixels": 1920,
+                      "height_in_pixels": 1080
+                    },
+                    "camera_path": [
+                      {
+                        "source_time": 1411200000,
+                        "shift_x_in_pixels": 0.0,
+                        "shift_y_in_pixels": 0.0,
+                        "rotation_in_degrees": 0.0,
+                        "scale_factor": 1.0,
+                        "motion_was_measured": false
+                      },
+                      {
+                        "source_time": 1434720000,
+                        "shift_x_in_pixels": 1.25,
+                        "shift_y_in_pixels": -0.5,
+                        "rotation_in_degrees": 0.125,
+                        "scale_factor": 1.0001,
+                        "motion_was_measured": true
+                      },
+                      {
+                        "source_time": 1458240000,
+                        "shift_x_in_pixels": 2.5,
+                        "shift_y_in_pixels": -1.0,
+                        "rotation_in_degrees": 0.25,
+                        "scale_factor": 1.0002,
+                        "motion_was_measured": false
+                      }
+                    ]
+                  }
+                }
+              ],
+              "entry_transition": {
+                "style": {
+                  "type": "fade"
+                },
+                "duration": 352800000
+              },
+              "exit_transition": null,
+              "sound_fades": {
+                "fade_in": 0,
+                "fade_out": 0
+              }
+            },
+            {
+              "id": 8,
+              "content": {
+                "type": "media",
+                "media_asset_id": 1,
+                "source_start": 7761600000,
+                "source_end": 14112000000,
+                "speed": {
+                  "numerator": 3,
+                  "denominator": 2
+                }
+              },
+              "timeline_start": 4233600000,
+              "volume_multiplier": {
+                "constant_value": 1.0,
+                "keyframes": []
+              },
+              "opacity": {
+                "constant_value": 1.0,
+                "keyframes": []
+              },
+              "blend_mode": "normal",
+              "background_fill": {
+                "type": "blurred_copy",
+                "blur_strength": 0.6
+              },
+              "transform": {
+                "position_x_in_pixels": {
+                  "constant_value": 0.0,
+                  "keyframes": []
+                },
+                "position_y_in_pixels": {
+                  "constant_value": 0.0,
+                  "keyframes": []
+                },
+                "scale_factor": {
+                  "constant_value": 1.0,
+                  "keyframes": []
+                },
+                "rotation_in_degrees": {
+                  "constant_value": 0.0,
+                  "keyframes": []
+                },
+                "crop": {
+                  "left_fraction": 0.0,
+                  "top_fraction": 0.0,
+                  "right_fraction": 0.0,
+                  "bottom_fraction": 0.0
+                },
+                "is_flipped_horizontally": false,
+                "is_flipped_vertically": false
+              },
+              "effects": [
+                {
+                  "id": 10,
+                  "is_enabled": true,
+                  "kind": {
+                    "type": "color_adjustment",
+                    "exposure_in_stops": 0.0,
+                    "contrast_multiplier": 1.0,
+                    "saturation_multiplier": 1.2,
+                    "temperature_shift": 0.0,
+                    "tint_shift": 0.0,
+                    "hue_shift_in_degrees": 0.0,
+                    "highlights_shift": 0.0,
+                    "shadows_shift": 0.0
+                  }
+                },
+                {
+                  "id": 13,
+                  "is_enabled": true,
+                  "kind": {
+                    "type": "color_lut",
+                    "file_path": "looks/teal_orange.cube",
+                    "strength_fraction": 0.8
+                  }
+                },
+                {
+                  "id": 20,
+                  "is_enabled": true,
+                  "kind": {
+                    "type": "sharpen",
+                    "amount": 0.25
+                  }
+                },
+                {
+                  "id": 21,
+                  "is_enabled": true,
+                  "kind": {
+                    "type": "vignette",
+                    "amount": 0.4,
+                    "softness": 0.5
+                  }
+                }
+              ],
+              "entry_transition": {
+                "style": {
+                  "type": "slide",
+                  "direction": "left"
+                },
+                "duration": 282240000
+              },
+              "exit_transition": {
+                "style": {
+                  "type": "zoom",
+                  "direction": "out"
+                },
+                "duration": 705600000
+              },
+              "sound_fades": {
+                "fade_in": 0,
+                "fade_out": 0
+              }
+            }
+          ]
+        },
+        {
+          "id": 4,
+          "kind": "video",
+          "name": "Video 2",
+          "is_muted": false,
+          "is_hidden": false,
+          "subtitle_style": null,
+          "clips": [
+            {
+              "id": 11,
+              "content": {
+                "type": "text",
+                "text": "Meet Alex",
+                "duration": 2116800000,
+                "style": {
+                  "font_family": "Inter",
+                  "font_size_in_pixels": 64.0,
+                  "color": "#FFFFFFFF",
+                  "alignment": "center",
+                  "is_bold": true,
+                  "is_italic": false,
+                  "is_underlined": false,
+                  "letter_case": "uppercase",
+                  "letter_spacing_in_pixels": 2.5,
+                  "line_spacing": 1.0,
+                  "outline": null,
+                  "shadow": {
+                    "color": "#00000099",
+                    "offset_x_in_pixels": 0.0,
+                    "offset_y_in_pixels": 2.6,
+                    "softness_in_pixels": 5.1
+                  },
+                  "glow": null,
+                  "background": {
+                    "color": "#1E1E1ECC",
+                    "padding_in_pixels": 16.0,
+                    "corner_radius_in_pixels": 9.6
+                  }
+                },
+                "entry_animation": null,
+                "exit_animation": {
+                  "style": {
+                    "type": "type_on"
+                  },
+                  "duration": 564480000
+                }
+              },
+              "timeline_start": 0,
+              "volume_multiplier": {
+                "constant_value": 1.0,
+                "keyframes": []
+              },
+              "opacity": {
+                "constant_value": 1.0,
+                "keyframes": [
+                  {
+                    "time_offset": 0,
+                    "value": 0.0,
+                    "interpolation_to_next": "ease_in_out"
+                  },
+                  {
+                    "time_offset": 705600000,
+                    "value": 1.0,
+                    "interpolation_to_next": "ease_in_out"
+                  }
+                ]
+              },
+              "blend_mode": "screen",
+              "background_fill": null,
+              "transform": {
+                "position_x_in_pixels": {
+                  "constant_value": 0.0,
+                  "keyframes": [
+                    {
+                      "time_offset": 0,
+                      "value": -600.0,
+                      "interpolation_to_next": "ease_out"
+                    },
+                    {
+                      "time_offset": 564480000,
+                      "value": 0.0,
+                      "interpolation_to_next": "linear"
+                    }
+                  ]
+                },
+                "position_y_in_pixels": {
+                  "constant_value": 0.0,
+                  "keyframes": []
+                },
+                "scale_factor": {
+                  "constant_value": 1.0,
+                  "keyframes": [
+                    {
+                      "time_offset": 0,
+                      "value": 0.9,
+                      "interpolation_to_next": {
+                        "cubic_bezier": {
+                          "start_handle": {
+                            "time_fraction": 0.25,
+                            "progress_fraction": 0.0
+                          },
+                          "end_handle": {
+                            "time_fraction": 0.5,
+                            "progress_fraction": 1.0
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "time_offset": 705600000,
+                      "value": 1.0,
+                      "interpolation_to_next": "linear"
+                    }
+                  ]
+                },
+                "rotation_in_degrees": {
+                  "constant_value": 0.0,
+                  "keyframes": []
+                },
+                "crop": {
+                  "left_fraction": 0.0,
+                  "top_fraction": 0.0,
+                  "right_fraction": 0.0,
+                  "bottom_fraction": 0.0
+                },
+                "is_flipped_horizontally": false,
+                "is_flipped_vertically": false
+              },
+              "effects": [],
+              "entry_transition": null,
+              "exit_transition": null,
+              "sound_fades": {
+                "fade_in": 0,
+                "fade_out": 0
+              }
+            }
+          ]
+        },
+        {
+          "id": 5,
+          "kind": "audio",
+          "name": "Audio 1",
+          "is_muted": false,
+          "is_hidden": false,
+          "subtitle_style": null,
+          "clips": [
+            {
+              "id": 12,
+              "content": {
+                "type": "media",
+                "media_asset_id": 2,
+                "source_start": 0,
+                "source_end": 8467200000,
+                "speed": {
+                  "numerator": 1,
+                  "denominator": 1
+                }
+              },
+              "timeline_start": 0,
+              "volume_multiplier": {
+                "constant_value": 0.3,
+                "keyframes": []
+              },
+              "opacity": {
+                "constant_value": 1.0,
+                "keyframes": []
+              },
+              "blend_mode": "normal",
+              "background_fill": null,
+              "transform": {
+                "position_x_in_pixels": {
+                  "constant_value": 0.0,
+                  "keyframes": []
+                },
+                "position_y_in_pixels": {
+                  "constant_value": 0.0,
+                  "keyframes": []
+                },
+                "scale_factor": {
+                  "constant_value": 1.0,
+                  "keyframes": []
+                },
+                "rotation_in_degrees": {
+                  "constant_value": 0.0,
+                  "keyframes": []
+                },
+                "crop": {
+                  "left_fraction": 0.0,
+                  "top_fraction": 0.0,
+                  "right_fraction": 0.0,
+                  "bottom_fraction": 0.0
+                },
+                "is_flipped_horizontally": false,
+                "is_flipped_vertically": false
+              },
+              "effects": [],
+              "entry_transition": null,
+              "exit_transition": null,
+              "sound_fades": {
+                "fade_in": 705600000,
+                "fade_out": 1411200000
+              }
+            }
+          ]
+        },
+        {
+          "id": 14,
+          "kind": "subtitle",
+          "name": "Subtitles 1",
+          "is_muted": false,
+          "is_hidden": false,
+          "subtitle_style": {
+            "font_family": "Inter",
+            "font_size_in_pixels": 60.0,
+            "is_bold": true,
+            "is_italic": false,
+            "letter_case": "as_typed",
+            "letter_spacing_in_pixels": 1.0,
+            "text_color": "#FFFFFFFF",
+            "backdrop": {
+              "type": "box",
+              "color": "#000000B3"
+            },
+            "shadow": {
+              "color": "#00000099",
+              "offset_x_in_pixels": 0.0,
+              "offset_y_in_pixels": 2.4,
+              "softness_in_pixels": 4.8
+            },
+            "glow": null,
+            "placement": "bottom",
+            "margin_in_pixels": 480.0,
+            "maximum_line_width_fraction": 0.8
+          },
+          "clips": [
+            {
+              "id": 15,
+              "content": {
+                "type": "subtitle",
+                "text": "So, how did it start?",
+                "duration": 1764000000
+              },
+              "timeline_start": 705600000,
+              "volume_multiplier": {
+                "constant_value": 1.0,
+                "keyframes": []
+              },
+              "opacity": {
+                "constant_value": 1.0,
+                "keyframes": []
+              },
+              "blend_mode": "normal",
+              "background_fill": null,
+              "transform": {
+                "position_x_in_pixels": {
+                  "constant_value": 0.0,
+                  "keyframes": []
+                },
+                "position_y_in_pixels": {
+                  "constant_value": 0.0,
+                  "keyframes": []
+                },
+                "scale_factor": {
+                  "constant_value": 1.0,
+                  "keyframes": []
+                },
+                "rotation_in_degrees": {
+                  "constant_value": 0.0,
+                  "keyframes": []
+                },
+                "crop": {
+                  "left_fraction": 0.0,
+                  "top_fraction": 0.0,
+                  "right_fraction": 0.0,
+                  "bottom_fraction": 0.0
+                },
+                "is_flipped_horizontally": false,
+                "is_flipped_vertically": false
+              },
+              "effects": [],
+              "entry_transition": null,
+              "exit_transition": null,
+              "sound_fades": {
+                "fade_in": 0,
+                "fade_out": 0
+              }
+            },
+            {
+              "id": 16,
+              "content": {
+                "type": "subtitle",
+                "text": "<i>Honestly?</i>\nBy accident.",
+                "duration": 1764000000
+              },
+              "timeline_start": 2469600000,
+              "volume_multiplier": {
+                "constant_value": 1.0,
+                "keyframes": []
+              },
+              "opacity": {
+                "constant_value": 1.0,
+                "keyframes": []
+              },
+              "blend_mode": "normal",
+              "background_fill": null,
+              "transform": {
+                "position_x_in_pixels": {
+                  "constant_value": 0.0,
+                  "keyframes": []
+                },
+                "position_y_in_pixels": {
+                  "constant_value": 0.0,
+                  "keyframes": []
+                },
+                "scale_factor": {
+                  "constant_value": 1.0,
+                  "keyframes": []
+                },
+                "rotation_in_degrees": {
+                  "constant_value": 0.0,
+                  "keyframes": []
+                },
+                "crop": {
+                  "left_fraction": 0.0,
+                  "top_fraction": 0.0,
+                  "right_fraction": 0.0,
+                  "bottom_fraction": 0.0
+                },
+                "is_flipped_horizontally": false,
+                "is_flipped_vertically": false
+              },
+              "effects": [],
+              "entry_transition": null,
+              "exit_transition": null,
+              "sound_fades": {
+                "fade_in": 0,
+                "fade_out": 0
+              }
+            }
+          ]
+        },
+        {
+          "id": 18,
+          "kind": "video",
+          "name": "Video 3",
+          "is_muted": false,
+          "is_hidden": false,
+          "subtitle_style": null,
+          "clips": [
+            {
+              "id": 19,
+              "content": {
+                "type": "frozen_frame",
+                "media_asset_id": 1,
+                "source_time": 3528000000,
+                "duration": 1411200000
+              },
+              "timeline_start": 705600000,
+              "volume_multiplier": {
+                "constant_value": 1.0,
+                "keyframes": []
+              },
+              "opacity": {
+                "constant_value": 1.0,
+                "keyframes": []
+              },
+              "blend_mode": "normal",
+              "background_fill": null,
+              "transform": {
+                "position_x_in_pixels": {
+                  "constant_value": 0.0,
+                  "keyframes": []
+                },
+                "position_y_in_pixels": {
+                  "constant_value": 0.0,
+                  "keyframes": []
+                },
+                "scale_factor": {
+                  "constant_value": 0.4,
+                  "keyframes": []
+                },
+                "rotation_in_degrees": {
+                  "constant_value": 0.0,
+                  "keyframes": []
+                },
+                "crop": {
+                  "left_fraction": 0.0,
+                  "top_fraction": 0.0,
+                  "right_fraction": 0.0,
+                  "bottom_fraction": 0.0
+                },
+                "is_flipped_horizontally": true,
+                "is_flipped_vertically": false
+              },
+              "effects": [],
+              "entry_transition": null,
+              "exit_transition": null,
+              "sound_fades": {
+                "fade_in": 0,
+                "fade_out": 0
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "id_allocator": {
+      "next_raw_id": 22
+    }
+  }
+}

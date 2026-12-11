@@ -360,6 +360,30 @@ export type StabilizationEvent =
   | { type: "failed"; code: ErrorCode; details: string }
   | { type: "cancelled" };
 
+/** Which way a clip plays (phase 8q). */
+export type ClipDirection = "forward" | "reversed" | "reversedWithoutSound";
+
+/** How a speed goes from a point of a speed curve to the next. */
+export type SpeedCurveShape = "linear" | "easeIn" | "easeOut" | "easeInOut" | "hold";
+
+/** A ready-made speed curve. */
+export type SpeedPreset = "montage" | "hero" | "bullet" | "flashIn" | "flashOut";
+
+export interface SpeedPointView {
+  timeInClipTicks: number;
+  /** From 0 (the clip's start) to 1 (its end). */
+  position: number;
+  speed: number;
+  curve: SpeedCurveShape;
+}
+
+/** A clip's speed curve: its points inside the clip, with one at each end. */
+export interface SpeedCurveView {
+  points: SpeedPointView[];
+  slowest: number;
+  fastest: number;
+}
+
 export interface ClipView {
   id: number;
   trackId: number;
@@ -371,7 +395,16 @@ export interface ClipView {
   sourceStartTicks: number | null;
   sourceEndTicks: number | null;
   sourceDurationTicks: number | null;
+  /** 1 for a clip following a speed curve (see `speedCurve`). */
   speed: number;
+  direction: ClipDirection;
+  speedCurve: SpeedCurveView | null;
+  /**
+   * For a clip played backwards or along a speed curve: moments along it with
+   * the moment of the file shown then, `[time in the clip, file time]` in ticks,
+   * to interpolate between (`sourceTicksAt`).
+   */
+  sourceTimeMap: Array<[number, number]> | null;
   hasPicture: boolean;
   hasSound: boolean;
   volume: PropertyView;
@@ -670,7 +703,25 @@ export type EditRequest =
    */
   | { type: "setClipCrop"; clipId: number; changes: Partial<CropView> }
   | { type: "resetClipPicture"; clipId: number }
+  /** One speed for the whole clip (a speed curve goes). */
   | { type: "setClipSpeed"; clipId: number; speed: number }
+  | { type: "setClipDirection"; clipId: number; direction: ClipDirection }
+  /** A ready-made curve, or the curve's points; neither removes the curve. */
+  | {
+      type: "setClipSpeedCurve";
+      clipId: number;
+      preset?: SpeedPreset;
+      points?: Array<{ position: number; speed: number; curve: SpeedCurveShape }>;
+    }
+  /** Only what changes in point `index` (as `speedCurve.points` lists them). */
+  | {
+      type: "setSpeedCurvePoint";
+      clipId: number;
+      index: number;
+      changes: Partial<{ position: number; speed: number; curve: SpeedCurveShape }>;
+    }
+  | { type: "addSpeedCurvePoint"; clipId: number; position: number }
+  | { type: "removeSpeedCurvePoint"; clipId: number; index: number }
   /** Sharpening and vignette amounts of 0 remove them. */
   | { type: "setClipColor"; clipId: number; changes: Partial<ColorSettings> }
   /** Removes the colour adjustment, the colour LUT, the sharpening and the vignette. */

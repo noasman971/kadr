@@ -57,6 +57,30 @@ Measured precision: beeps stay within 1–2 ms at normal speed; `atempo` moves t
 up to about 15 ms when the speed changes, **without drifting**. Both are well under
 one frame (33 ms at 30 fps).
 
+### Clips played backwards or along a speed curve (phase 8q)
+
+`audio_mixer::sound_request_for` turns a clip into a `ClipSoundRequest`: what to ask
+the backend, and how to retime it afterwards.
+
+| Clip | Asked of the backend | Then |
+|---|---|---|
+| Forwards, one speed | its range at its speed (above) | nothing |
+| Backwards, one speed | its range at its speed | the samples reversed |
+| Along a speed curve | its range at **normal** speed | reversed if backwards, then stretched along the curve |
+| Backwards without sound | nothing | silence |
+
+The stretch is the WSOLA of `kadr_media::time_stretch` (shared by both platforms;
+Android uses it for constant speeds too): `stretch_stereo_along` takes, for each
+output sample, the input position the curve's exact integral gives, and keeps the
+pitch (decision record 0115). Each piece of sound is centred where the integral
+puts the middle of its place: placed by its start, a piece's content played late by
+`d × (1 − 1/speed)` at `d` into it, and beeps came up to 20 ms late at 2× to 3×.
+Centred, they land within about 11 ms (the tests allow 20 ms, as for `atempo`).
+
+Pictures of a reversed clip come through `ReversedFrameSource` (decision record
+0116): windows of frames read forwards with one seek, kept within a 384 MB budget and
+handed out backwards, around the original file or a proxy, with FFmpeg or MediaCodec.
+
 ## Export, step by step
 
 ```mermaid

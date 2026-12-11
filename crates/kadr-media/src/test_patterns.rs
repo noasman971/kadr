@@ -262,6 +262,27 @@ pub fn find_beep_starts(audio: &AudioBuffer, frequency_in_hertz: f32) -> Vec<Tim
     beep_starts
 }
 
+/// Like [`find_beep_starts`], but a beep starting less than `minimum_gap` after
+/// the previous one counts as the same beep: sound slowed down with WSOLA
+/// (`time_stretch.rs`) repeats the last periods of a beep, whose strength can
+/// dip and rise again before it ends.
+pub fn find_beep_starts_apart(
+    audio: &AudioBuffer,
+    frequency_in_hertz: f32,
+    minimum_gap: TimeSpan,
+) -> Vec<Timestamp> {
+    let mut beep_starts: Vec<Timestamp> = Vec::new();
+    for start in find_beep_starts(audio, frequency_in_hertz) {
+        let is_same_beep = beep_starts
+            .last()
+            .is_some_and(|previous| start.ticks() - previous.ticks() < minimum_gap.ticks());
+        if !is_same_beep {
+            beep_starts.push(start);
+        }
+    }
+    beep_starts
+}
+
 /// Description of a synthetic test video.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TestVideoDescription {

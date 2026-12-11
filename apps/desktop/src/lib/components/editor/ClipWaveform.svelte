@@ -6,6 +6,7 @@
 <script lang="ts">
   import type { Waveform } from "../../api/binaryMessages";
   import { waveformOf } from "../../media/mediaCaches";
+  import { sourceTicksAt } from "../../time/clipSourceTime";
   import { TICKS_PER_SECOND } from "../../time/ticks";
 
   interface Props {
@@ -14,6 +15,8 @@
     /** Range of the file the clip plays. */
     sourceStartTicks: number;
     speed: number;
+    /** For a clip played backwards or along a speed curve (`ClipView.sourceTimeMap`). */
+    sourceTimeMap: Array<[number, number]> | null;
     pixelsPerSecond: number;
     /** The visible part of the clip, in pixels from the clip's left edge. */
     visibleStartInPixels: number;
@@ -26,6 +29,7 @@
     filePath,
     sourceStartTicks,
     speed,
+    sourceTimeMap,
     pixelsPerSecond,
     visibleStartInPixels,
     visibleWidthInPixels,
@@ -68,14 +72,19 @@
     context.clearRect(0, 0, width, height);
     context.fillStyle = getComputedStyle(canvas).getPropertyValue("--color-wave") || "rgba(255,255,255,0.6)";
     const { peaks, peaksPerSecond } = waveform;
-    const sourceStartInSeconds = sourceStartTicks / TICKS_PER_SECOND;
+    const timing = { sourceStartTicks, speed, sourceTimeMap };
+    const sourceSecondsAt = (timelineSeconds: number) =>
+      sourceTicksAt(timing, timelineSeconds * TICKS_PER_SECOND) / TICKS_PER_SECOND;
     const middle = height / 2;
     for (let column = 0; column < width; column += 1) {
       // Source seconds covered by this screen column.
       const timelineSeconds = (visibleStartInPixels + column) / pixelsPerSecond;
       const nextTimelineSeconds = (visibleStartInPixels + column + 1) / pixelsPerSecond;
-      const firstPeak = Math.floor((sourceStartInSeconds + timelineSeconds * speed) * peaksPerSecond);
-      const endPeak = Math.max(firstPeak + 1, Math.ceil((sourceStartInSeconds + nextTimelineSeconds * speed) * peaksPerSecond));
+      // A clip played backwards covers its file from the later moment to the earlier one.
+      const columnStart = sourceSecondsAt(timelineSeconds);
+      const columnEnd = sourceSecondsAt(nextTimelineSeconds);
+      const firstPeak = Math.max(0, Math.floor(Math.min(columnStart, columnEnd) * peaksPerSecond));
+      const endPeak = Math.max(firstPeak + 1, Math.ceil(Math.max(columnStart, columnEnd) * peaksPerSecond));
       let loudest = 0;
       for (let peakIndex = firstPeak; peakIndex < endPeak && peakIndex < peaks.length; peakIndex += 1) {
         loudest = Math.max(loudest, peaks[peakIndex] ?? 0);

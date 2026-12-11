@@ -23,6 +23,7 @@ run while compiling (procedural macros) and are not part of the program.
 | `serde_json` | Reads and writes the `.kadr` JSON file | MIT OR Apache-2.0 |
 | `itoa`, `zmij` | Fast number formatting for `serde_json` | MIT OR Apache-2.0 / MIT |
 | `memchr` | Fast byte search for `serde_json` | Unlicense OR MIT |
+| `num-bigint`, `num-integer`, `num-traits` | Exact integrals of speed curves | MIT OR Apache-2.0 |
 | `thiserror` | Error type definitions | MIT OR Apache-2.0 |
 | `thiserror-impl` *(build)* | Generates error code | MIT OR Apache-2.0 |
 | `proc-macro2`, `quote`, `syn` *(build)* | Procedural macro support | MIT OR Apache-2.0 |

@@ -6,8 +6,11 @@
 //!
 //! Each clip gets its own video source, opened when the clip first appears and
 //! closed once it is over, so two clips of the same file never fight over one
-//! decoder position. Text clips are rasterised once and kept while their words,
-//! style and revealed part stay the same.
+//! decoder position. A clip played backwards reads its file in windows of frames
+//! decoded forwards and kept (`reversed_frames.rs`, decision record 0116); a
+//! speed curve only changes which source moments are asked for. Text clips are
+//! rasterised once and kept while their words, style and revealed part stay the
+//! same.
 //!
 //! The composer does not hold the project: the export hands it the same project
 //! for every frame, the preview ([`crate::preview`]) the latest version after each
@@ -65,6 +68,7 @@ use kadr_render::{
 use super::clip_layers::{PlannedClipLayer, clip_under_playhead, plan_track_layers};
 use crate::color_grading::{ColorTableError, ColorTableLibrary, applied_color_lut_of};
 use crate::proxies::{ReadyProxies, hidden_region_for_picture_size};
+use crate::reversed_frames::ReversedFrameSource;
 use crate::stabilization::{applied_stabilization_of, stabilization_correction_at};
 
 /// The decoder of one clip, with the file it reads.
@@ -73,7 +77,19 @@ struct OpenVideoSource {
     file_path: PathBuf,
     /// Checked on reuse too: it says whether the pictures come lying (decision record 0070).
     described_size: Option<PictureSize>,
+    /// Checked on reuse too: whether frames are read in windows for a clip
+    /// played backwards (decision record 0116).
+    reads_backwards: bool,
     source: Box<dyn VideoFrameSource>,
+}
+
+/// How to read a clip's file for a clip played backwards: in windows of
+/// frames numbered at the file's nominal frame rate.
+#[derive(Clone, Copy)]
+struct BackwardsReading {
+    frame_rate: FrameRate,
+    file_duration: Option<TimeSpan>,
+    picture_size: Option<PictureSize>,
 }
 
 /// A layer ready to hand to the renderer, with what it owns.
@@ -379,11 +395,25 @@ impl FrameComposer {
                 None => return Ok(None),
             }
         };
+        // A freeze frame holds one picture: it is read forwards.
+        let is_played_backwards = matches!(
+            &clip.content,
+            ClipContent::Media(segment) if segment.direction.is_reversed()
+        );
+        let backwards_reading = is_played_backwards
+            .then_some(media_asset.description.frame_rate)
+            .flatten()
+            .map(|frame_rate| BackwardsReading {
+                frame_rate,
+                file_duration: media_asset.description.duration,
+                picture_size: media_asset.description.picture_size,
+            });
         let (picture, is_from_proxy) = self.picture_preferably_from_proxy(
             backend,
             clip.id,
             &media_asset.description,
             source_time,
+            backwards_reading,
         )?;
         let shown_size = PictureSize {
             width_in_pixels: picture.width(),
@@ -416,13 +446,15 @@ impl FrameComposer {
     /// one is listed (and `true`), or from the file itself. A proxy that cannot
     /// be read is dropped from the list, and the original is read instead. A proxy
     /// is upright: it is not used for a project describing lying pictures, whose
-    /// blurs and crops would not fit it (decision record 0070).
+    /// blurs and crops would not fit it (decision record 0070). A clip played
+    /// backwards reads either in windows (`backwards_reading`).
     fn picture_preferably_from_proxy(
         &mut self,
         backend: &dyn MediaBackend,
         clip_id: ClipId,
         description: &MediaAssetDescription,
         source_time: Timestamp,
+        backwards_reading: Option<BackwardsReading>,
     ) -> Result<(Arc<VideoFrame>, bool), MediaError> {
         let original_path = description.file_path.as_path();
         let proxy = self
@@ -435,8 +467,19 @@ impl FrameComposer {
                     .is_none_or(|size| size.is_landscape() == proxy.picture_size.is_landscape())
             });
         if let Some(proxy) = proxy {
+            let proxy_reading = backwards_reading.map(|reading| BackwardsReading {
+                picture_size: Some(proxy.picture_size),
+                ..reading
+            });
             let from_proxy = self
-                .video_source_of(backend, clip_id, &proxy.proxy_path, None, true)
+                .video_source_of(
+                    backend,
+                    clip_id,
+                    &proxy.proxy_path,
+                    None,
+                    true,
+                    proxy_reading,
+                )
                 .and_then(|source| source.frame_at(source_time));
             match from_proxy {
                 Ok(picture) => return Ok((picture, true)),
@@ -455,6 +498,7 @@ impl FrameComposer {
                 original_path,
                 description.picture_size,
                 false,
+                backwards_reading,
             )?
             .frame_at(source_time)?;
         Ok((picture, false))
@@ -462,7 +506,8 @@ impl FrameComposer {
 
     /// The decoder of `clip_id`, opened (or opened again) if it does not read
     /// `file_path` as the project describes it; a proxy (`is_proxy`) is opened for
-    /// quick jumps.
+    /// quick jumps. For a clip played backwards (`backwards_reading`), it reads
+    /// windows of frames forwards and keeps them (`reversed_frames.rs`).
     fn video_source_of(
         &mut self,
         backend: &dyn MediaBackend,
@@ -470,24 +515,40 @@ impl FrameComposer {
         file_path: &Path,
         described_size: Option<PictureSize>,
         is_proxy: bool,
+        backwards_reading: Option<BackwardsReading>,
     ) -> Result<&mut Box<dyn VideoFrameSource>, MediaError> {
+        let reads_backwards = backwards_reading.is_some();
         let has_matching_source = self.open_sources.get(&clip_id).is_some_and(|open_source| {
-            open_source.file_path == file_path && open_source.described_size == described_size
+            open_source.file_path == file_path
+                && open_source.described_size == described_size
+                && open_source.reads_backwards == reads_backwards
         });
         if !has_matching_source {
             self.open_sources.remove(&clip_id);
         }
         let open_source = match self.open_sources.entry(clip_id) {
             std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
-            std::collections::hash_map::Entry::Vacant(entry) => entry.insert(OpenVideoSource {
-                file_path: file_path.to_path_buf(),
-                described_size,
-                source: if is_proxy {
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                let source = if is_proxy {
                     backend.open_video_proxy(file_path)?
                 } else {
                     backend.open_video_source_as_described(file_path, described_size)?
-                },
-            }),
+                };
+                entry.insert(OpenVideoSource {
+                    file_path: file_path.to_path_buf(),
+                    described_size,
+                    reads_backwards,
+                    source: match backwards_reading {
+                        Some(reading) => Box::new(ReversedFrameSource::new(
+                            source,
+                            reading.frame_rate,
+                            reading.file_duration,
+                            reading.picture_size,
+                        )),
+                        None => source,
+                    },
+                })
+            }
         };
         Ok(&mut open_source.source)
     }

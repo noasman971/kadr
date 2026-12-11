@@ -12,6 +12,7 @@
 //! - [`animation`]: keyframes that animate clip properties;
 //! - [`compositing`]: blend modes, and what fills the canvas around a smaller
 //!   picture;
+//! - [`speed_ramp`]: speed curves and the exact time mapping they give;
 //! - [`effect`]: colour adjustment, colour LUT, chroma key, sharpening,
 //!   vignette, tracked blur and stabilisation;
 //! - [`transition`]: how videos and images enter and leave the picture;
@@ -52,6 +53,7 @@ pub mod picture_orientation;
 pub mod project;
 pub mod project_file;
 pub mod sound_fades;
+pub mod speed_ramp;
 pub mod srt;
 pub mod subtitle;
 pub mod text_animation;
