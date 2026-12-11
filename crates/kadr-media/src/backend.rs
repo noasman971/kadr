@@ -225,6 +225,34 @@ pub struct VideoProxySettings {
     pub frames_per_keyframe: u32,
 }
 
+impl VideoProxySettings {
+    /// Checks what every backend refuses: a size with an odd or zero side, and
+    /// no keyframe at all.
+    ///
+    /// # Errors
+    ///
+    /// [`MediaError::InvalidRequest`] saying what is wrong.
+    pub fn check(&self) -> Result<(), MediaError> {
+        let PictureSize {
+            width_in_pixels: width,
+            height_in_pixels: height,
+        } = self.picture_size;
+        if width == 0 || height == 0 || width % 2 != 0 || height % 2 != 0 {
+            return Err(MediaError::InvalidRequest {
+                reason: format!(
+                    "a proxy's size must be even and non-zero, but is {width}×{height}"
+                ),
+            });
+        }
+        if self.frames_per_keyframe == 0 {
+            return Err(MediaError::InvalidRequest {
+                reason: "a proxy needs at least one frame per keyframe".to_string(),
+            });
+        }
+        Ok(())
+    }
+}
+
 /// How [`MediaBackend::make_video_proxy`] ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VideoProxyOutcome {

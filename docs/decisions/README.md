@@ -28,6 +28,7 @@ rewritten: if a decision changes, a new record supersedes the old one.
 | [0043](0043-speech-recognition-is-an-engine-feature.md) | Speech recognition is an engine feature (`speech`, on by default), left out of Android builds for now | Accepted |
 | [0044](0044-mobile-interface-in-tauri.md) | Mobile interface: Tauri, the preview's frames through the web view (the phone plays every frame on time; scrubbing needs faster jumps in the engine) | Accepted |
 | [0045](0045-engine-tests-run-on-the-platforms-backend.md) | The engine's tests run with the platform's media backend: FFmpeg on the computer, MediaCodec on Android | Accepted |
+| [0046](0046-all-keyframe-proxies-on-android.md) | Proxies on Android: every opaque video, 1280 × 720, every frame a keyframe, made with MediaCodec | Accepted |
 | [0047](0047-mobile-editor-first-slice.md) | The mobile editor's first slice: one magnetic track (split, ripple trim, delete), an MP4 export, and the desktop's editing layer shared in `kadr-app-backend` | Accepted |
 | [0048](0048-phone-videos-copied-into-the-app-folder.md) | Videos from the phone: the system's photo picker, the video copied into the app's folder, no storage permission | Accepted |
 | [0050](0050-transitions-at-clip-edges.md) | Transitions at clip edges, using the neighbouring clip's handles | Accepted |

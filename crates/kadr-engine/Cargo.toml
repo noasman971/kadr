@@ -31,7 +31,6 @@ kadr-media.workspace = true
 kadr-render.workspace = true
 kadr-speech = { workspace = true, optional = true }
 kadr-vision.workspace = true
-rayon.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
@@ -50,11 +49,6 @@ kadr-media = { workspace = true, features = ["ffmpeg"] }
 [[test]]
 name = "automatic_subtitles"
 required-features = ["speech"]
-
-# Measures the preview with proxies, which only the FFmpeg backend makes.
-[[example]]
-name = "preview_frame_times"
-required-features = ["ffmpeg"]
 
 [lints]
 workspace = true

@@ -1,12 +1,18 @@
-//! Proxies: smaller, easy-to-decode copies of heavy videos that the preview shows
-//! instead of the originals (decision record 0055).
+//! Proxies: smaller, easy-to-decode copies of videos that the preview shows
+//! instead of the originals (decision records 0055 and 0046).
 //!
-//! - [`proxy_need_of`] is the rule saying which videos get one: larger than
-//!   1920 × 1080, or estimated to decode slower than 1080p H.264 at 60 fps, or
-//!   above 100 Mbit/s.
-//! - [`proxy_picture_size_for`] and [`PROXY_FRAMES_PER_KEYFRAME`] are the proxy
-//!   format: fitting inside 1920 × 1080, H.264 without B-frames, a keyframe every
-//!   few frames, every source frame kept at its time.
+//! - [`ProxyFormat`] says, for one kind of device, which videos get one and how
+//!   proxies are made. [`ProxyFormat::for_this_platform`] is the computer's
+//!   ([`ProxyFormat::COMPUTER`]) or the phone's ([`ProxyFormat::PHONE`]).
+//! - On a computer, [`proxy_need_of`] is the rule saying which videos get one:
+//!   larger than 1920 × 1080, or estimated to decode slower than 1080p H.264 at
+//!   60 fps, or above 100 Mbit/s. [`proxy_picture_size_for`] and
+//!   [`PROXY_FRAMES_PER_KEYFRAME`] are its proxy format: fitting inside
+//!   1920 × 1080, H.264 without B-frames, a keyframe every few frames, every
+//!   source frame kept at its time.
+//! - On a phone every video gets one (each jump through the system's decoder
+//!   starts at the keyframe before, too slow for scrubbing), fitting inside
+//!   1280 × 720, every frame a keyframe.
 //! - [`ProxyCache`] is the folder of proxies, outside every project. A proxy's
 //!   name comes from its source's full path, length and modification time, and a
 //!   small description next to it is checked before use: a changed or moved
@@ -83,11 +89,116 @@ pub enum ProxyReason {
     SlowToDecode,
     /// Its bit rate is above 100 Mbit/s.
     HighBitRate,
+    /// Jumping in it is slow on this device: on a phone, each jump decodes from
+    /// the keyframe before through the system's decoder (decision record 0046).
+    /// Only [`ProxyFormat::PHONE`] gives it.
+    SlowToJump,
 }
 
-/// Whether a video with these details gets a proxy, and why; `None` when it
-/// decodes fast enough as it is, or when its pictures may be transparent (an
-/// H.264 proxy would show them opaque).
+/// Which videos get a proxy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProxyRule {
+    /// Only videos too heavy to decode quickly: [`proxy_need_of`] (decision
+    /// record 0055).
+    HeavyVideos,
+    /// Every video whose pictures cannot be transparent (decision record 0046).
+    EveryVideo,
+}
+
+/// How proxies are made, and which videos get one, on one kind of device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProxyFormat {
+    /// The largest proxy picture, for landscape videos (portrait ones are turned).
+    pub largest_size: PictureSize,
+    /// One keyframe at least every this many frames: a jump decodes at most this many.
+    pub frames_per_keyframe: u32,
+    /// Which videos get one.
+    pub rule: ProxyRule,
+}
+
+impl ProxyFormat {
+    /// A computer's proxies (decision record 0055): heavy videos only, fitting
+    /// inside 1920 × 1080, a keyframe every 5 frames.
+    pub const COMPUTER: Self = Self {
+        largest_size: LARGEST_PROXY_SIZE,
+        frames_per_keyframe: PROXY_FRAMES_PER_KEYFRAME,
+        rule: ProxyRule::HeavyVideos,
+    };
+
+    /// A phone's proxies (decision record 0046): every video, fitting inside
+    /// 1280 × 720 (sharp enough for a phone's preview area, and quick to decode),
+    /// every frame a keyframe, so that a jump decodes the frame asked for alone.
+    pub const PHONE: Self = Self {
+        largest_size: PictureSize {
+            width_in_pixels: 1280,
+            height_in_pixels: 720,
+        },
+        frames_per_keyframe: 1,
+        rule: ProxyRule::EveryVideo,
+    };
+
+    /// The proxies of the platform this build targets: the phone's on Android,
+    /// the computer's elsewhere.
+    pub const fn for_this_platform() -> Self {
+        if cfg!(target_os = "android") {
+            Self::PHONE
+        } else {
+            Self::COMPUTER
+        }
+    }
+
+    /// Whether a video with these details gets a proxy, and why; `None` when it
+    /// needs none, and always when its pictures may be transparent (an H.264
+    /// proxy would show them opaque).
+    pub fn need_of(&self, details: &VideoStreamDetails) -> Option<ProxyReason> {
+        match self.rule {
+            ProxyRule::HeavyVideos => proxy_need_of(details),
+            ProxyRule::EveryVideo if details.has_transparency => None,
+            ProxyRule::EveryVideo => {
+                Some(proxy_need_of(details).unwrap_or(ProxyReason::SlowToJump))
+            }
+        }
+    }
+
+    /// The size of the proxy of a picture of `original_size`: the largest with
+    /// its proportions inside [`Self::largest_size`] (turned for portrait
+    /// pictures), with even sides. A smaller picture keeps its size (rounded
+    /// down to even sides).
+    pub fn picture_size_for(&self, original_size: PictureSize) -> PictureSize {
+        let PictureSize {
+            width_in_pixels: width,
+            height_in_pixels: height,
+        } = original_size;
+        let largest = if height > width {
+            PictureSize {
+                width_in_pixels: self.largest_size.height_in_pixels,
+                height_in_pixels: self.largest_size.width_in_pixels,
+            }
+        } else {
+            self.largest_size
+        };
+        let fitted = size_fitting_inside(width, height, largest);
+        let even_side = |side: u32| (side - side % 2).max(2);
+        PictureSize {
+            width_in_pixels: even_side(fitted.width_in_pixels),
+            height_in_pixels: even_side(fitted.height_in_pixels),
+        }
+    }
+
+    /// What a proxy made in this format says about it in its description.
+    fn made_as(&self) -> MadeAs {
+        MadeAs {
+            largest_width_in_pixels: self.largest_size.width_in_pixels,
+            largest_height_in_pixels: self.largest_size.height_in_pixels,
+            frames_per_keyframe: self.frames_per_keyframe,
+        }
+    }
+}
+
+/// Whether a video with these details gets a proxy on a computer, and why;
+/// `None` when it decodes fast enough as it is, or when its pictures may be
+/// transparent (an H.264 proxy would show them opaque). A phone's rule is
+/// [`ProxyFormat::need_of`] with [`ProxyFormat::PHONE`].
 pub fn proxy_need_of(details: &VideoStreamDetails) -> Option<ProxyReason> {
     if details.has_transparency {
         return None;
@@ -135,28 +246,12 @@ fn estimated_decoding_cost_of(details: &VideoStreamDetails) -> f64 {
     pixels_per_frame * frames_per_second * codec_cost * format_cost
 }
 
-/// The size of the proxy of a picture of `original_size`: the largest with its
-/// proportions inside 1920 × 1080 (1080 × 1920 for portrait pictures), with even
-/// sides. A smaller picture keeps its size (rounded down to even sides).
+/// The size of a computer's proxy of a picture of `original_size`: the largest
+/// with its proportions inside 1920 × 1080 (1080 × 1920 for portrait pictures),
+/// with even sides. A smaller picture keeps its size (rounded down to even
+/// sides). Any device's: [`ProxyFormat::picture_size_for`].
 pub fn proxy_picture_size_for(original_size: PictureSize) -> PictureSize {
-    let PictureSize {
-        width_in_pixels: width,
-        height_in_pixels: height,
-    } = original_size;
-    let largest = if height > width {
-        PictureSize {
-            width_in_pixels: LARGEST_PROXY_SIZE.height_in_pixels,
-            height_in_pixels: LARGEST_PROXY_SIZE.width_in_pixels,
-        }
-    } else {
-        LARGEST_PROXY_SIZE
-    };
-    let fitted = size_fitting_inside(width, height, largest);
-    let even_side = |side: u32| (side - side % 2).max(2);
-    PictureSize {
-        width_in_pixels: even_side(fitted.width_in_pixels),
-        height_in_pixels: even_side(fitted.height_in_pixels),
-    }
+    ProxyFormat::COMPUTER.picture_size_for(original_size)
 }
 
 /// What identifies one version of a source file: its full path, its length and
@@ -234,6 +329,25 @@ struct ProxyDescription {
     source: SourceFingerprint,
     width_in_pixels: u32,
     height_in_pixels: u32,
+    /// Absent from descriptions written before phones made proxies: those are
+    /// a computer's.
+    #[serde(default = "MadeAs::computer")]
+    made_as: MadeAs,
+}
+
+/// The [`ProxyFormat`] a proxy was made in, as far as its file goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MadeAs {
+    largest_width_in_pixels: u32,
+    largest_height_in_pixels: u32,
+    frames_per_keyframe: u32,
+}
+
+impl MadeAs {
+    fn computer() -> Self {
+        ProxyFormat::COMPUTER.made_as()
+    }
 }
 
 /// A proxy ready to use.
@@ -321,10 +435,12 @@ pub enum ProxyMakingOutcome {
     Cancelled,
 }
 
-/// The folder of proxies: `<key>.mp4`, and `<key>.json` describing its source.
+/// The folder of proxies: `<key>.mp4`, and `<key>.json` describing its source
+/// and the format it was made in.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProxyCache {
     folder: PathBuf,
+    format: ProxyFormat,
 }
 
 /// File name endings in the cache.
@@ -333,14 +449,25 @@ const DESCRIPTION_EXTENSION: &str = "json";
 const UNFINISHED_SUFFIX: &str = ".making";
 
 impl ProxyCache {
-    /// The cache in `folder` (created when the first proxy is made).
+    /// The cache in `folder` (created when the first proxy is made), with this
+    /// platform's proxies ([`ProxyFormat::for_this_platform`]).
     pub fn new(folder: PathBuf) -> Self {
-        Self { folder }
+        Self::with_format(folder, ProxyFormat::for_this_platform())
+    }
+
+    /// The cache in `folder`, making and using proxies in `format` only.
+    pub fn with_format(folder: PathBuf, format: ProxyFormat) -> Self {
+        Self { folder, format }
     }
 
     /// Where the proxies are.
     pub fn folder(&self) -> &Path {
         &self.folder
+    }
+
+    /// How this cache makes proxies, and which videos get one.
+    pub fn format(&self) -> ProxyFormat {
+        self.format
     }
 
     fn proxy_path_for(&self, key: &str) -> PathBuf {
@@ -362,6 +489,7 @@ impl ProxyCache {
             serde_json::from_slice(&fs::read(&description_path).ok()?).ok()?;
         let is_complete = proxy_path.is_file()
             && description.format_version == PROXY_FORMAT_VERSION
+            && description.made_as == self.format.made_as()
             && description.source == fingerprint;
         if !is_complete {
             return None;
@@ -414,7 +542,7 @@ impl ProxyCache {
             "creating the proxy folder \"{}\"",
             self.folder.display()
         )))?;
-        let proxy_size = proxy_picture_size_for(picture_size);
+        let proxy_size = self.format.picture_size_for(picture_size);
         let unfinished_path = self
             .folder
             .join(format!("{key}.{}{UNFINISHED_SUFFIX}", std::process::id()));
@@ -422,7 +550,7 @@ impl ProxyCache {
             source_path: source_path.to_path_buf(),
             output_path: unfinished_path.clone(),
             picture_size: proxy_size,
-            frames_per_keyframe: PROXY_FRAMES_PER_KEYFRAME,
+            frames_per_keyframe: self.format.frames_per_keyframe,
         };
         let total = source.duration;
         let made = backend.make_video_proxy(&settings, &mut |source_time: Timestamp| {
@@ -486,6 +614,7 @@ impl ProxyCache {
             source: fingerprint.clone(),
             width_in_pixels: proxy_size.width_in_pixels,
             height_in_pixels: proxy_size.height_in_pixels,
+            made_as: self.format.made_as(),
         };
         let proxy_path = self.proxy_path_for(key);
         fs::rename(unfinished_path, &proxy_path).map_err(disk_error(format!(
@@ -1013,7 +1142,7 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let source = folder.path().join("video.mp4");
         fs::write(&source, b"pictures").unwrap();
-        let cache = ProxyCache::new(folder.path().join("proxies"));
+        let cache = ProxyCache::with_format(folder.path().join("proxies"), ProxyFormat::COMPUTER);
         fs::create_dir_all(cache.folder()).unwrap();
         let fingerprint = SourceFingerprint::of(&source).unwrap();
         let key = fingerprint.cache_key();
@@ -1023,6 +1152,7 @@ mod tests {
             source: fingerprint,
             width_in_pixels: 1920,
             height_in_pixels: 1080,
+            made_as: ProxyFormat::COMPUTER.made_as(),
         };
         write_description(&cache.description_path_for(&key), &description).unwrap();
         assert_eq!(
@@ -1032,10 +1162,82 @@ mod tests {
 
         let older_format = ProxyDescription {
             format_version: PROXY_FORMAT_VERSION + 1,
-            ..description
+            ..description.clone()
         };
         write_description(&cache.description_path_for(&key), &older_format).unwrap();
         assert_eq!(cache.ready_proxy_of(&source), None);
+
+        // A phone's proxy is not a computer's, and the other way round.
+        write_description(&cache.description_path_for(&key), &description).unwrap();
+        let phone_cache = ProxyCache::with_format(cache.folder().to_path_buf(), ProxyFormat::PHONE);
+        assert_eq!(phone_cache.ready_proxy_of(&source), None);
+        let phone_description = ProxyDescription {
+            made_as: ProxyFormat::PHONE.made_as(),
+            ..description
+        };
+        write_description(&cache.description_path_for(&key), &phone_description).unwrap();
+        assert!(phone_cache.ready_proxy_of(&source).is_some());
+        assert_eq!(cache.ready_proxy_of(&source), None);
+    }
+
+    #[test]
+    fn descriptions_written_before_phones_made_proxies_are_a_computers() {
+        let description = ProxyDescription {
+            format_version: PROXY_FORMAT_VERSION,
+            source: SourceFingerprint {
+                canonical_path: PathBuf::from("videos/clip.mp4"),
+                length_in_bytes: 8,
+                modified_nanoseconds: 1,
+            },
+            width_in_pixels: 1920,
+            height_in_pixels: 1080,
+            made_as: ProxyFormat::PHONE.made_as(),
+        };
+        // The same description as it was written before `madeAs` existed.
+        let mut written_before = serde_json::to_value(&description).unwrap();
+        written_before
+            .as_object_mut()
+            .unwrap()
+            .remove("madeAs")
+            .unwrap();
+        let read: ProxyDescription = serde_json::from_value(written_before).unwrap();
+        assert_eq!(read.made_as, ProxyFormat::COMPUTER.made_as());
+        assert_eq!(read.source, description.source);
+    }
+
+    #[test]
+    fn a_phone_gives_every_opaque_video_a_small_all_keyframe_proxy() {
+        let phone = ProxyFormat::PHONE;
+        assert_eq!(
+            phone.need_of(&video("h264", size(1920, 1080), 30)),
+            Some(ProxyReason::SlowToJump)
+        );
+        assert_eq!(
+            phone.need_of(&video("h264", size(640, 360), 30)),
+            Some(ProxyReason::SlowToJump)
+        );
+        assert_eq!(
+            phone.need_of(&video("hevc", size(3840, 2160), 30)),
+            Some(ProxyReason::LargePicture)
+        );
+        let transparent = VideoStreamDetails {
+            has_transparency: true,
+            ..video("h264", size(1920, 1080), 30)
+        };
+        assert_eq!(phone.need_of(&transparent), None);
+        assert_eq!(phone.frames_per_keyframe, 1);
+        assert_eq!(phone.picture_size_for(size(1920, 1080)), size(1280, 720));
+        assert_eq!(phone.picture_size_for(size(1080, 1920)), size(720, 1280));
+        assert_eq!(phone.picture_size_for(size(3840, 2160)), size(1280, 720));
+        assert_eq!(phone.picture_size_for(size(640, 360)), size(640, 360));
+        // A computer keeps its rule and its 1080p proxies.
+        let computer = ProxyFormat::COMPUTER;
+        assert_eq!(computer.need_of(&video("h264", size(1920, 1080), 30)), None);
+        assert_eq!(
+            computer.picture_size_for(size(3840, 2160)),
+            size(1920, 1080)
+        );
+        assert_eq!(computer.frames_per_keyframe, PROXY_FRAMES_PER_KEYFRAME);
     }
 
     #[test]

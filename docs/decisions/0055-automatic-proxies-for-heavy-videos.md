@@ -204,5 +204,7 @@ frame in playback: drawing and shrinking the 4K canvas.
   for any video could come later.
 - Android (phase 9) has the same traits: `MediaCodec` can implement
   `make_video_proxy` and `open_video_proxy`, or keep the defaults (no proxies).
+  It does since decision 0046, with a phone's own format: every opaque video,
+  1280 × 720, every frame a keyframe. The computer's rule and format are unchanged.
 - A proxy stopped by the user is made again at the next opening of the project in a
   later session.

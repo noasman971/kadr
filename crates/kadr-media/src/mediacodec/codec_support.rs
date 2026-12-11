@@ -77,9 +77,9 @@ pub(crate) const COLOR_STANDARD_BT709: i32 = 1;
 /// `MediaFormat.COLOR_STANDARD_BT601_PAL`.
 const COLOR_STANDARD_BT601_PAL: i32 = 2;
 /// `MediaFormat.COLOR_STANDARD_BT601_NTSC`.
-const COLOR_STANDARD_BT601_NTSC: i32 = 4;
+pub(crate) const COLOR_STANDARD_BT601_NTSC: i32 = 4;
 /// `MediaFormat.COLOR_RANGE_FULL`.
-const COLOR_RANGE_FULL: i32 = 1;
+pub(crate) const COLOR_RANGE_FULL: i32 = 1;
 /// `MediaFormat.COLOR_RANGE_LIMITED`.
 pub(crate) const COLOR_RANGE_LIMITED: i32 = 2;
 /// `MediaFormat.COLOR_TRANSFER_SDR_VIDEO`: the BT.709 transfer curve.

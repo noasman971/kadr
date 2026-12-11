@@ -717,7 +717,7 @@ fn drain_encoder(
 
 /// Waits for a free input buffer of `encoder`, calling `while_waiting` (which
 /// writes the encoders' output, so they never block each other) in between.
-fn wait_for_input_buffer<'codec>(
+pub(super) fn wait_for_input_buffer<'codec>(
     encoder: &'codec MediaCodec,
     mut while_waiting: impl FnMut() -> Result<(), String>,
 ) -> Result<InputBuffer<'codec>, String> {
@@ -737,7 +737,7 @@ fn wait_for_input_buffer<'codec>(
 }
 
 /// A presentation time as MediaCodec takes it (never negative).
-fn unsigned_time(presentation_time_in_microseconds: i64) -> u64 {
+pub(super) fn unsigned_time(presentation_time_in_microseconds: i64) -> u64 {
     u64::try_from(presentation_time_in_microseconds).unwrap_or(0)
 }
 

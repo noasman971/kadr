@@ -7,10 +7,11 @@
 // and draw until the GPU has done it, and when it was drawn; the summaries give
 // the median, the 95th percentile, the maximum, the frame rate reached, the
 // frames dropped, and the verdict of each pass criterion (`passCriteria.ts`).
+// The preview reads the video's proxy unless the request turns proxies off.
 
 import { TICKS_PER_SECOND, frameIndexAt, ticksOfFrame } from "$desktop/time/ticks";
 
-import type { FrameTransport, OpenedVideo } from "../api/mobileBackend";
+import type { FrameTransport, OpenedVideo, ProxyStatus } from "../api/mobileBackend";
 import { decodeTimedPreviewFrame } from "../api/timedPreviewFrame";
 import {
   frameTripOf,
@@ -25,6 +26,16 @@ import {
 import { describeVerdict, verdictsAtSize, type SizeVerdict } from "./passCriteria";
 import { distributionOf, rounded, roundedDistribution, type Distribution } from "./statistics";
 
+/**
+ * Whether the preview reads the video's proxy (decision 0046): `use`, or `off`
+ * to measure the video itself. Either way the measurement waits until the
+ * proxy is made, so making it never competes with the measurement.
+ */
+export type ProxyUse = "use" | "off";
+
+/** What an app does: read the proxy. */
+export const DEFAULT_PROXY_USE: ProxyUse = "use";
+
 /** What a script (or the Measure button) asks for; every field is optional. */
 export interface MeasurementRequest {
   /** The video's name in the trial folder (the open one, or the first, if left out). */
@@ -37,6 +48,8 @@ export interface MeasurementRequest {
   framesAhead?: number;
   /** How frames travel (`DEFAULT_FRAME_TRANSPORT`, the frame protocol, if left out). */
   transport?: FrameTransport;
+  /** Whether the preview reads the video's proxy (`DEFAULT_PROXY_USE` if left out). */
+  proxies?: ProxyUse;
   /** The report's file name, without `.json`. */
   reportName?: string;
   /** Words saying where the measurement ran ("emulator x86_64", "Pixel 9"). */
@@ -57,8 +70,10 @@ export const DEFAULT_FRAMES_AHEAD = 2;
  * the trip's two legs, the cost Tauri adds, the verdicts and the startup times.
  * 3: each size's verdict also says whether playback and scrubbing passed apart
  * from Tauri's cost (`playbackAndScrubbingPassed`).
+ * 4: the request says whether the preview read the video's proxy (`proxies`),
+ * and the report what the proxy was (`proxy`).
  */
-export const REPORT_FORMAT_VERSION = 3;
+export const REPORT_FORMAT_VERSION = 4;
 
 /** The request a script wrote, checked. */
 export function parseMeasurementRequest(text: string): MeasurementRequest {
@@ -95,6 +110,13 @@ export function parseMeasurementRequest(text: string): MeasurementRequest {
       throw new Error('transport must be "invoke" or "protocol"');
     }
     request.transport = transport;
+  }
+  const proxies = fields.proxies;
+  if (proxies !== undefined) {
+    if (proxies !== "use" && proxies !== "off") {
+      throw new Error('proxies must be "use" or "off"');
+    }
+    request.proxies = proxies;
   }
   readCount("playbackFrames", 10_000);
   readCount("scrubJumps", 1_000);
@@ -279,6 +301,8 @@ export interface MeasurementReport {
   };
   previewArea: PreviewArea;
   video: OpenedVideo & { durationSeconds: number; framesPerSecond: number };
+  /** The video's proxy (`null`: none asked for), used unless `request.proxies` is `off`. */
+  proxy: ProxyStatus | null;
   /** For the cold start: a script compares them with the time it started the app. */
   startup: StartupTimes & { firstFrameSincePageStartMilliseconds: number | null };
   runs: Array<PlaybackRun | ScrubbingRun>;
@@ -290,6 +314,8 @@ export interface MeasurementReport {
 export interface MeasurementContext {
   video: OpenedVideo;
   request: MeasurementRequest;
+  /** The video's proxy, once made. */
+  proxy: ProxyStatus | null;
   previewArea: PreviewArea;
   device: MeasurementReport["device"];
   /** Says what is being measured, for the screen. */
@@ -364,6 +390,7 @@ export async function runMeasurement(
       durationSeconds: rounded(video.durationTicks / TICKS_PER_SECOND, 3),
       framesPerSecond: rounded(frameRate.numerator / frameRate.denominator, 3),
     },
+    proxy: context.proxy,
     startup: {
       ...startup,
       firstFrameSincePageStartMilliseconds:
@@ -504,7 +531,7 @@ export function summaryLinesOf(report: MeasurementReport): string[] {
   const lines = [
     `Kadr mobile trial${report.label ? ` (${report.label})` : ""}: ${video.name}, ` +
       `${video.widthInPixels}×${video.heightInPixels} at ${video.framesPerSecond} fps, ` +
-      `renderer ${video.renderer}, decoding with ${video.mediaBackend}`,
+      `renderer ${video.renderer}, decoding with ${video.mediaBackend}, ${describeProxyUse(report.request, report.proxy)}`,
   ];
   const describe = (name: string, distribution: Distribution | null) =>
     distribution ? `${name} ${distribution.p50}/${distribution.p95}/${distribution.max}` : `${name} -`;
@@ -539,6 +566,23 @@ export function summaryLinesOf(report: MeasurementReport): string[] {
     );
   }
   return lines;
+}
+
+/** What the preview read: the video's proxy, or the video itself and why. */
+export function describeProxyUse(request: MeasurementRequest, proxy: ProxyStatus | null): string {
+  if ((request.proxies ?? DEFAULT_PROXY_USE) === "off") {
+    return "proxies off";
+  }
+  switch (proxy?.state) {
+    case "ready":
+      return `from its ${proxy.widthInPixels}×${proxy.heightInPixels} proxy`;
+    case "notNeeded":
+      return "no proxy needed";
+    case "failed":
+      return `no proxy (${proxy.message})`;
+    default:
+      return "no proxy";
+  }
 }
 
 /** A report name from a date: `trial-2026-12-04T11-30-00`. */

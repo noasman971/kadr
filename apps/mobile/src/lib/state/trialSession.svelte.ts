@@ -1,5 +1,5 @@
-// The trial app's state: the videos, the open one, the playhead, playback and
-// measurements. Components read it and call its methods; it is the only place
+// The trial app's state: the videos, the open one and its proxy, the playhead,
+// playback and measurements. Components read it and call its methods; it is the only place
 // that talks to the back end.
 
 import type { FrameRenderer } from "$desktop/preview/yuvFrameRenderer";
@@ -10,17 +10,21 @@ import {
   describeFailure,
   listTrialVideos,
   openTrialVideo,
+  proxyStatus,
   requestTimedPreviewFrame,
   saveMeasurementFailure,
   saveMeasurementReport,
+  setProxiesEnabled,
   takeMeasurementRequest,
   type FrameTransport,
   type OpenedVideo,
+  type ProxyStatus,
   type TrialFolderListing,
 } from "../api/mobileBackend";
 import { decodeTimedPreviewFrame, type TimedPreviewFrame } from "../api/timedPreviewFrame";
 import {
   DEFAULT_FRAMES_AHEAD,
+  DEFAULT_PROXY_USE,
   measuredSizes,
   parseMeasurementRequest,
   reportNameFor,
@@ -34,6 +38,9 @@ import {
 import { playFrames, type PlayerDependencies } from "../playback/framePlayer";
 import { createGpuCompletionWatcher, type GpuCompletionWatcher } from "../preview/gpuCompletion";
 
+/** How often a proxy being made is asked about, in milliseconds. */
+const PROXY_POLL_MILLISECONDS = 500;
+
 /** Where a measurement stands. */
 export type MeasurementState =
   | { phase: "idle" }
@@ -44,6 +51,8 @@ export type MeasurementState =
 export class TrialSession {
   listing = $state<TrialFolderListing | null>(null);
   video = $state<OpenedVideo | null>(null);
+  /** The open video's proxy (`null`: not known yet). */
+  proxy = $state<ProxyStatus | null>(null);
   playheadTicks = $state(0);
   isPlaying = $state(false);
   hasFrame = $state(false);
@@ -80,6 +89,21 @@ export class TrialSession {
 
   get isMeasuring(): boolean {
     return this.measurement.phase === "running";
+  }
+
+  /** A few words on the open video's proxy for the top bar (`null`: nothing to say). */
+  get proxyLabel(): string | null {
+    const proxy = this.proxy;
+    switch (proxy?.state) {
+      case "making":
+        return `proxy ${Math.round(proxy.fraction * 100)} %`;
+      case "ready":
+        return `proxy ${proxy.widthInPixels}×${proxy.heightInPixels}`;
+      case "failed":
+        return "no proxy";
+      default:
+        return null;
+    }
   }
 
   /**
@@ -133,9 +157,13 @@ export class TrialSession {
     this.failure = null;
     try {
       this.video = await openTrialVideo(name);
+      this.proxy = null;
       this.startupMilestones.videoOpened ??= performance.now();
       this.hasFrame = false;
       this.seek(0);
+      void this.followProxy(name).catch((error: unknown) => {
+        this.failure = describeFailure(error);
+      });
     } catch (error) {
       this.failure = describeFailure(error);
     } finally {
@@ -217,9 +245,10 @@ export class TrialSession {
   async measure(request: MeasurementRequest): Promise<string> {
     this.pause();
     this.measurement = { phase: "running", progress: "Opening the video…" };
-    // The report's request names the transport, the default included.
+    // The report's request names the transport and the proxies' use, the defaults included.
     const transport = request.transport ?? DEFAULT_FRAME_TRANSPORT;
-    const measuredRequest: MeasurementRequest = { ...request, transport };
+    const proxies = request.proxies ?? DEFAULT_PROXY_USE;
+    const measuredRequest: MeasurementRequest = { ...request, transport, proxies };
     this.frameTransport = transport;
     try {
       const name = request.video ?? this.video?.name ?? this.listing?.videos[0]?.name;
@@ -233,6 +262,14 @@ export class TrialSession {
       if (!video || video.name !== name) {
         throw new Error(this.failure ?? `${name} could not be opened`);
       }
+      // Made first even when not used, so making it never competes with the measurement.
+      const proxy = await this.followProxy(name, (fraction) => {
+        this.measurement = { phase: "running", progress: `Making the proxy… ${Math.round(fraction * 100)} %` };
+      });
+      if (proxies === "use" && proxy?.state === "failed") {
+        throw new Error(`the proxy of ${name} could not be made: ${proxy.message}`);
+      }
+      await setProxiesEnabled(proxies === "use");
       // Let the layout settle so the preview area is measured at its final size.
       await this.nextPaint();
       await this.nextPaint();
@@ -240,6 +277,7 @@ export class TrialSession {
         {
           video,
           request: measuredRequest,
+          proxy,
           previewArea: { ...this.previewArea },
           device: {
             userAgent: navigator.userAgent,
@@ -270,6 +308,28 @@ export class TrialSession {
       const message = describeFailure(error);
       this.measurement = { phase: "failed", message };
       throw error;
+    } finally {
+      // What the app does: read proxies.
+      await setProxiesEnabled(true).catch(() => undefined);
+    }
+  }
+
+  /**
+   * Follows the proxy of `name` until it is made (or will not be), keeping
+   * `proxy` up to date while `name` is open; answers its last status.
+   * `onMaking` hears how far making it has gone.
+   */
+  private async followProxy(name: string, onMaking?: (fraction: number) => void): Promise<ProxyStatus | null> {
+    for (;;) {
+      const status = await proxyStatus(name);
+      if (this.video?.name === name) {
+        this.proxy = status;
+      }
+      if (status?.state !== "making") {
+        return status;
+      }
+      onMaking?.(status.fraction);
+      await new Promise((resolve) => setTimeout(resolve, PROXY_POLL_MILLISECONDS));
     }
   }
 

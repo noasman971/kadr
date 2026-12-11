@@ -11,6 +11,7 @@ use tauri::ipc::Response;
 
 use crate::command_error::{CommandError, CommandResult};
 use crate::preview_engine::{OpenedVideo, PreviewEngine};
+use crate::proxy_maker::{ProxyMaker, ProxyStatus};
 use crate::report_log::{log_measurement_failure, log_measurement_summary};
 use crate::timed_frame::RequestArrival;
 use crate::trial_folder::{TrialFolder, TrialFolderListing};
@@ -20,12 +21,15 @@ const LARGEST_PREVIEW_SIDE_IN_PIXELS: u32 = 3840;
 /// Nor smaller than this.
 const SMALLEST_PREVIEW_SIDE_IN_PIXELS: u32 = 16;
 
-/// What the commands share: the trial folder and the preview thread.
+/// What the commands share: the trial folder and the preview and proxy
+/// threads.
 pub struct TrialState {
     /// Where videos, requests and reports are.
     pub folder: TrialFolder,
     /// The thread making frames.
     pub engine: PreviewEngine,
+    /// The thread making the proxies the preview reads.
+    pub proxies: ProxyMaker,
 }
 
 /// The videos of the trial folder, and where the folder is.
@@ -35,15 +39,35 @@ pub async fn list_trial_videos(state: State<'_, TrialState>) -> CommandResult<Tr
     run_blocking(move || folder.list()).await
 }
 
-/// Opens the video called `name` as a one-clip project, replacing the open one.
+/// Opens the video called `name` as a one-clip project, replacing the open
+/// one, and has its proxy found or made ([`proxy_status`]).
 #[tauri::command]
 pub async fn open_trial_video(
     state: State<'_, TrialState>,
     name: String,
 ) -> CommandResult<OpenedVideo> {
     let file_path = state.folder.video_path(&name)?;
-    let answer = state.engine.open_video(file_path);
-    wait_for(answer).await
+    let opened = wait_for(state.engine.open_video(file_path.clone())).await?;
+    state.proxies.make_proxy_of(file_path);
+    Ok(opened)
+}
+
+/// Where the proxy of the video called `name` stands (`null`: never opened).
+#[tauri::command]
+pub async fn proxy_status(
+    state: State<'_, TrialState>,
+    name: String,
+) -> CommandResult<Option<ProxyStatus>> {
+    let file_path = state.folder.video_path(&name)?;
+    Ok(state.proxies.status_of(&file_path))
+}
+
+/// Turns the preview's use of proxies on or off (to compare); they are still
+/// made.
+#[tauri::command]
+pub async fn set_proxies_enabled(state: State<'_, TrialState>, enabled: bool) -> CommandResult<()> {
+    state.proxies.set_enabled(enabled);
+    Ok(())
 }
 
 /// The open project's preview frame at `time_ticks`, fitting

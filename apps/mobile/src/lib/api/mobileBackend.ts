@@ -30,6 +30,16 @@ export interface OpenedVideo {
   mediaBackend: string;
 }
 
+/**
+ * Where a video's proxy stands (`src-tauri/src/proxy_maker.rs`): the small,
+ * all-keyframe copy the preview reads for quick jumps (decision 0046).
+ */
+export type ProxyStatus =
+  | { state: "making"; fraction: number }
+  | { state: "ready"; widthInPixels: number; heightInPixels: number }
+  | { state: "notNeeded" }
+  | { state: "failed"; message: string };
+
 /** A failure, as the back end describes it. */
 export interface CommandError {
   code: string;
@@ -54,6 +64,16 @@ export function listTrialVideos(): Promise<TrialFolderListing> {
 
 export function openTrialVideo(name: string): Promise<OpenedVideo> {
   return invoke("open_trial_video", { name });
+}
+
+/** Where the proxy of the video `name` stands (`null`: never opened). */
+export function proxyStatus(name: string): Promise<ProxyStatus | null> {
+  return invoke("proxy_status", { name });
+}
+
+/** Turns the preview's use of proxies on or off; they are still made. */
+export function setProxiesEnabled(enabled: boolean): Promise<void> {
+  return invoke("set_proxies_enabled", { enabled });
 }
 
 /** The frame at `timeTicks` fitting `maxWidth × maxHeight`, as `timedPreviewFrame.ts` reads it. */
