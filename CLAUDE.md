@@ -616,6 +616,12 @@ Details: [docs/architecture.md](docs/architecture.md).
   (no NDK toolchain for CMake, MSVC's `/utf-8` on a Windows computer): decision 0043.
 - Rustdoc links to an item that exists only with a feature (`crate::FfmpegBackend`)
   break `cargo doc --no-default-features`: name it in backticks instead.
+- `kadr-media` code that the engine uses outside the backends (`picture_shrinking`)
+  must not depend on a backend feature. CI's Linux job runs `cargo doc -p
+  kadr-engine -p kadr-media --no-deps --no-default-features`, which builds
+  `kadr-media` with neither `ffmpeg` nor `mediacodec` (doc has no
+  dev-dependencies). The engine's tests and clippy get FFmpeg through their
+  dev-dependency and hide it. Run that command before pushing such a change.
 - Android toolchain: SDK in `%LOCALAPPDATA%\Android\Sdk`, with NDK r30
   (`ndk\30.0.16248370`) on the laptop and 27.1 (`ndk\27.1.12297006`, from Android
   Studio) on the desktop PC; Git Bash sessions need `ANDROID_NDK_HOME` exported.
