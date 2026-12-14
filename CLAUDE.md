@@ -128,7 +128,8 @@ subtitles (decision 0057). `kadr-cli` is for testing. The desktop app `apps/desk
 end and a Rust back end, the crate `kadr-desktop`, which owns the project and answers
 with project views, frames and sound ([docs/desktop-app.md](docs/desktop-app.md)).
 Its editing layer (the open project and its history, `EditRequest`, the project
-view, export jobs) is the crate `kadr-app-backend`, shared with the mobile app
+view, export jobs, the playback sound, the picture threads) is the crate
+`kadr-app-backend`, shared with the mobile app
 (decision 0047); Claude's side of it and the transcribed subtitles are its
 `claude` and `speech` features, which only the desktop turns on.
 The Android app `apps/mobile` (Tauri 2, crate `kadr-mobile`) is the mobile
@@ -456,7 +457,8 @@ Details: [docs/architecture.md](docs/architecture.md).
   re-check stored LUT paths against the allowed folders, but let a missing one pass.
 - **The desktop's editing layer lives in `crates/kadr-app-backend`** (decision
   0047): `EditRequest`, `apply_edit_request`, `OpenProject`, `ProjectView`, export
-  jobs. `kadr-desktop` re-exports them under the old paths. Anything there that
+  jobs, `playback_sound`, `binary_messages`, `media_workers`. `kadr-desktop`
+  re-exports them under the old paths. Anything there that
   names `kadr_tools` or Claude is `#[cfg(feature = "claude")]`, and anything that
   transcribes `#[cfg(feature = "speech")]`: the mobile app builds the crate
   without either, on Android (CI's Android job builds and lints it). A desktop
@@ -905,6 +907,12 @@ Details: [docs/architecture.md](docs/architecture.md).
   or in `/sdcard/Movies/Kadr`. `share_export` shares only `content://media/`
   addresses and plain names of the `Exports` folder, never a path the page
   sends.
+- The mobile timeline's thumbnails are asked by media number with the view's
+  `openingIdentity` (`get_thumbnail` refuses another opening's), and the
+  front end's cache (`thumbnailCache.ts`) forgets everything, answers still to
+  come included, when the opening changes: every mobile project's media
+  numbers start at 1, so an answer for the old project would show another
+  video's frames.
 - Svelte 5's `$state` wraps plain objects in proxies: after `this.state = {
   video }`, `this.state.video === video` is false. Compare an id or a path
   (the mobile export's move into the gallery compares its file path).

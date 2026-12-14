@@ -1272,6 +1272,15 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   folder and is shared from there; on the computer it stays in the app's folder.
   New commands `publish_export` and `share_export`, which only name exports of the
   app's `Exports` folder and the gallery's own videos.
+- The mobile touch timeline tiles each clip with thumbnails of the moments of its
+  file it shows, as the desktop's filmstrip does (speed, speed curves and reversed
+  clips through `sourceTicksAt`; times rounded to the zoom's step, so sliding and
+  pinching reuse them), the clip's colour showing until each arrives
+  (`thumbnailTiles.ts`, `thumbnailCache.ts`). New command `get_thumbnail`, which
+  refuses another opening's media numbers.
+- `media_workers` (the desktop's preview and thumbnail threads) and the thumbnail
+  size limit moved from `kadr-desktop` into `kadr-app-backend`; the desktop
+  re-exports it.
 
 ## [0.7.0] — Phase 6: desktop app
 

@@ -3,7 +3,9 @@
   playhead fixed in the middle. One finger slides the timeline (moving the
   playhead), two pinch to zoom, a tap selects a clip, and the selected clip's
   handles trim its edges: the clip follows the finger, and letting go sends the
-  trim, the rest of the track following (ripple).
+  trim, the rest of the track following (ripple). Each clip is tiled with
+  thumbnails of its file (decision record 0049), its colour showing where one
+  is not made yet.
 -->
 <script lang="ts">
   import { onDestroy, onMount } from "svelte";
@@ -11,7 +13,10 @@
   import type { ClipView } from "$desktop/api/types";
   import { TICKS_PER_SECOND, ticksPerFrame } from "$desktop/time/ticks";
 
+  import { getThumbnail } from "../api/editorBackend";
   import { clipAt, durationAfterTrim, frameRateOf, mainTrackOf, type ClipEdge } from "../editing/mainTrack";
+  import { ThumbnailCache } from "../editing/thumbnailCache";
+  import { thumbnailTilesOf, tileWidthFor } from "../editing/thumbnailTiles";
   import {
     edgeUnderFinger,
     isTap,
@@ -53,6 +58,25 @@
 
   const view = $derived(editorSession.view);
 
+  /** The project opening the thumbnails belong to: another one clears them (its media numbers name other files). */
+  let openingOfThumbnails: number | null = null;
+  /** Counts the thumbnails arrived, at most one redraw a frame: reading it makes the timeline draw again. */
+  let thumbnailArrivals = $state(0);
+  let isRedrawAsked = false;
+  const thumbnails = new ThumbnailCache<ImageBitmap>({
+    fetchThumbnail: (request) =>
+      getThumbnail(openingOfThumbnails, request.mediaId, request.sourceTimeTicks, request.maxWidth, request.maxHeight),
+    onArrived: () => {
+      if (!isRedrawAsked) {
+        isRedrawAsked = true;
+        requestAnimationFrame(() => {
+          isRedrawAsked = false;
+          thumbnailArrivals += 1;
+        });
+      }
+    },
+  });
+
   onMount(() => {
     if (!canvas) {
       return;
@@ -69,6 +93,7 @@
   onDestroy(() => resizeObserver?.disconnect());
 
   $effect(() => {
+    void thumbnailArrivals;
     draw(editorSession.playheadTicks, pixelsPerSecond, cssWidth, cssHeight, editorSession.selectedClipId, trim);
   });
 
@@ -118,6 +143,11 @@
     const track = view ? mainTrackOf(view) : null;
     const clipTop = RULER_HEIGHT + 8;
     const clipHeight = height - clipTop - 10;
+    const opening = view?.openingIdentity ?? null;
+    if (opening !== openingOfThumbnails) {
+      thumbnails.clear();
+      openingOfThumbnails = opening;
+    }
 
     context.font = `12px ${color("--font-ui") || "sans-serif"}`;
     context.textBaseline = "middle";
@@ -134,13 +164,15 @@
       context.beginPath();
       context.roundRect(left + 1, clipTop, Math.max(2, right - left - 2), clipHeight, 6);
       context.fill();
+      drawThumbnails(context, clip, { left, right, top: clipTop, height: clipHeight }, width, zoom, trimmed);
+      context.beginPath();
+      context.roundRect(left + 1, clipTop, Math.max(2, right - left - 2), clipHeight, 6);
       context.stroke();
       context.save();
       context.beginPath();
       context.rect(left + 4, clipTop, Math.max(0, right - left - 8), clipHeight);
       context.clip();
-      context.fillStyle = color("--color-text");
-      context.fillText(clip.name, Math.max(left, 0) + 10, clipTop + clipHeight / 2);
+      drawClipName(context, clip.name, Math.max(left, 0) + 6, clipTop + 6, color);
       context.restore();
       if (isSelected) {
         context.fillStyle = color("--color-accent");
@@ -160,6 +192,99 @@
     context.moveTo(where.centerX, 0);
     context.lineTo(where.centerX, height);
     context.stroke();
+  }
+
+  /**
+   * Tiles the clip with thumbnails of the moments of its file it shows
+   * (`thumbnailTiles.ts`); the clip's colour stays where one is not made yet.
+   */
+  function drawThumbnails(
+    context: CanvasRenderingContext2D,
+    clip: ClipView,
+    box: { left: number; right: number; top: number; height: number },
+    width: number,
+    zoom: number,
+    trimmed: typeof trim,
+  ): void {
+    const mediaId = clip.mediaId;
+    const media = mediaId === null ? undefined : view?.media.find((item) => item.id === mediaId);
+    if (mediaId === null || !media) {
+      return;
+    }
+    const proportions = media.width && media.height ? media.width / media.height : 16 / 9;
+    const tileWidth = tileWidthFor(box.height, proportions);
+    const tiles = thumbnailTilesOf(clip, {
+      clipWidthInPixels: box.right - box.left,
+      visibleStartInPixels: Math.max(0, -box.left),
+      visibleWidthInPixels: Math.min(box.right, width) - Math.max(box.left, 0),
+      pixelsPerSecond: zoom,
+      tileWidthInPixels: tileWidth,
+      // A start being trimmed: the clip as drawn starts that much later (earlier while it grows).
+      firstTicksInClip:
+        trimmed && trimmed.clipId === clip.id && trimmed.edge === "start" ? clip.durationTicks - trimmed.durationTicks : 0,
+    });
+    const ratio = window.devicePixelRatio;
+    context.save();
+    context.beginPath();
+    context.roundRect(box.left + 1, box.top, Math.max(2, box.right - box.left - 2), box.height, 6);
+    context.clip();
+    for (const tile of tiles) {
+      const picture = thumbnails.thumbnailFor({
+        mediaId,
+        filePath: media.filePath,
+        sourceTimeTicks: tile.sourceTimeTicks,
+        maxWidth: Math.ceil(tileWidth * ratio),
+        maxHeight: Math.ceil(box.height * ratio),
+      });
+      if (picture) {
+        drawCovering(context, picture, box.left + tile.offsetInPixels, box.top, tileWidth, box.height);
+      }
+    }
+    context.restore();
+  }
+
+  /** Draws `picture` filling the box, cropped around its middle when their proportions differ. */
+  function drawCovering(
+    context: CanvasRenderingContext2D,
+    picture: ImageBitmap,
+    x: number,
+    y: number,
+    boxWidth: number,
+    boxHeight: number,
+  ): void {
+    const scale = Math.max(boxWidth / picture.width, boxHeight / picture.height);
+    const sourceWidth = boxWidth / scale;
+    const sourceHeight = boxHeight / scale;
+    context.drawImage(
+      picture,
+      (picture.width - sourceWidth) / 2,
+      (picture.height - sourceHeight) / 2,
+      sourceWidth,
+      sourceHeight,
+      x,
+      y,
+      boxWidth,
+      boxHeight,
+    );
+  }
+
+  /** The clip's name at its top left, on a plate so it reads over the thumbnails. */
+  function drawClipName(
+    context: CanvasRenderingContext2D,
+    name: string,
+    x: number,
+    y: number,
+    color: (name: string) => string,
+  ): void {
+    const plateHeight = 18;
+    context.globalAlpha = 0.8;
+    context.fillStyle = color("--color-bg-panel");
+    context.beginPath();
+    context.roundRect(x, y, context.measureText(name).width + 10, plateHeight, 5);
+    context.fill();
+    context.globalAlpha = 1;
+    context.fillStyle = color("--color-text");
+    context.fillText(name, x + 5, y + plateHeight / 2);
   }
 
   function xOf(ticks: number, where: TimelinePlace): number {
