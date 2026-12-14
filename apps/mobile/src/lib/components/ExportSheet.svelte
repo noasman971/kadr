@@ -1,7 +1,8 @@
 <!--
-  The export's progress and result: an MP4 of the project in the app's exports'
-  folder (decision record 0047). Cancelling stops it; the previous file, if
-  any, is untouched.
+  The export's progress and result: an MP4 of the project, moved into the
+  phone's gallery once written (decision record 0049; it stays in the app's
+  exports' folder on Android 9 and on the computer), with a button to share it.
+  Cancelling stops the export; the previous file, if any, is untouched.
 -->
 <script lang="ts">
   import BottomSheet from "./BottomSheet.svelte";
@@ -25,13 +26,31 @@
       <p role="status">{translate("export.running", { percent: Math.floor(state.fraction * 100) })}</p>
       <progress max="1" value={state.fraction}></progress>
       <button type="button" class="secondary" onclick={() => editorSession.cancelExport()}>{translate("export.cancel")}</button>
+    {:else if state.phase === "saving"}
+      <p role="status">{translate("export.saving")}</p>
+      <progress></progress>
     {:else if state.phase === "finished"}
-      <p role="status">{translate("export.finished", { seconds: state.elapsedSeconds.toFixed(1) })}</p>
-      <p class="detail">{translate("export.where", { path: state.filePath })}</p>
+      <p role="status">{translate("export.finished", { seconds: state.video.elapsedSeconds.toFixed(1) })}</p>
+      {#if state.gallery}
+        <p class="detail">{translate("export.inGallery", { place: `${state.gallery.folder}/${state.gallery.name}` })}</p>
+      {:else}
+        <p class="detail">{translate("export.where", { path: state.video.filePath })}</p>
+      {/if}
+      {#if state.galleryFailure}
+        <p class="detail" role="alert">{translate("export.galleryFailed", { details: state.galleryFailure })}</p>
+      {/if}
       <p class="detail">
-        {translate("export.size", { megabytes: (state.fileSizeInBytes / 1_000_000).toFixed(1), encoder: state.encoderName })}
+        {translate("export.size", {
+          megabytes: (state.video.fileSizeInBytes / 1_000_000).toFixed(1),
+          encoder: state.video.encoderName,
+        })}
       </p>
-      <button type="button" class="primary" onclick={() => editorSession.dismissExport()}>{translate("export.close")}</button>
+      {#if editorSession.facts.canShare}
+        <button type="button" class="primary" onclick={() => editorSession.shareExport()}>{translate("export.share")}</button>
+        <button type="button" class="secondary" onclick={() => editorSession.dismissExport()}>{translate("export.close")}</button>
+      {:else}
+        <button type="button" class="primary" onclick={() => editorSession.dismissExport()}>{translate("export.close")}</button>
+      {/if}
     {:else if state.phase === "failed"}
       <p role="alert">{translate("export.failed")}</p>
       <p class="detail">{state.details}</p>

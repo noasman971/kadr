@@ -5,7 +5,6 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use kadr_engine::RendererPreference;
-use kadr_engine::timeline_sound::TimelineSoundMixer;
 use kadr_media::{FfmpegBackend, MediaBackend};
 
 use crate::beat_jobs::BeatAnalyses;
@@ -15,6 +14,7 @@ use crate::export_job::ExportJobs;
 use crate::loudness_jobs::LoudnessMeasures;
 use crate::media_workers::{PreviewWorker, ThumbnailWorker};
 use crate::open_project::OpenProject;
+use crate::playback_sound::PlaybackSound;
 use crate::proxy_jobs::{ProxyJobs, ProxyStatusSender};
 use crate::silence_search::SilenceSearches;
 use crate::speech_jobs::Transcriptions;
@@ -32,7 +32,7 @@ pub struct AppState {
     /// Makes thumbnails on its own thread.
     pub thumbnails: ThumbnailWorker,
     /// Mixes playback sound, keeping decoded clips.
-    pub timeline_sound: Arc<Mutex<TimelineSoundMixer>>,
+    pub timeline_sound: Arc<PlaybackSound>,
     /// Encoded waveforms, by file.
     pub waveforms: Arc<Mutex<HashMap<PathBuf, Arc<Vec<u8>>>>>,
     /// Where the recent-projects list lives.
@@ -127,7 +127,7 @@ impl AppState {
             claude: ClaudeToolbox::new(Arc::clone(&backend)),
             backend,
             open_project: Mutex::new(None),
-            timeline_sound: Arc::new(Mutex::new(TimelineSoundMixer::new())),
+            timeline_sound: Arc::new(PlaybackSound::new()),
             waveforms: Arc::new(Mutex::new(HashMap::new())),
             configuration_folder,
             projects_folder,

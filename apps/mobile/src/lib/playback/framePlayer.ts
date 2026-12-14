@@ -1,17 +1,22 @@
 // Playing preview frames at the clip's frame rate, as the app's Play button and
 // the measurement both do.
 //
-// Time is cut into slots of 1 / fps. The first frame shown starts the clock;
-// every later frame is drawn in the first animation frame of its slot, never
-// earlier. A frame is **late** when it is drawn in an animation frame after its
+// Time is cut into slots of 1 / fps. The first frame shown starts the clock,
+// unless an outside clock says when the first slot starts (the editor's sound,
+// decision record 0049: each frame is shown when its sound is heard); every
+// frame is drawn in the first animation frame of its slot, never earlier. A frame is **late** when it is drawn in an animation frame after its
 // slot has ended, or when the GPU finishes drawing it after its slot has ended
 // (WebGL calls return before the GPU has done the work: such a frame would
 // reach the screen together with the next one, or after it). The player keeps
 // `framesAhead` requests waiting at the back end, so the engine works on the
 // next frames while the web view receives and draws this one; a frame whose
 // slot is already over when its turn to be asked comes is **skipped**, so
-// playback stays in time instead of slowing down. Late and skipped frames are
-// the dropped frames.
+// playback stays in time instead of slowing down. The editor also skips a
+// frame whose answer is expected after its slot has begun
+// (`skipsFramesExpectedLate`, from the last round trips): on a device too slow
+// for every frame, the frames it does show then come on time, with their
+// sound, instead of each arriving a round trip late. Late and skipped frames
+// are the dropped frames.
 
 import { ticksOfFrame, type FrameRate } from "$desktop/time/ticks";
 
@@ -57,6 +62,20 @@ export interface PlaybackPlan {
   framesAhead: number;
   /** Asked before every frame: `true` stops playback (pause). */
   shouldStop?: () => boolean;
+  /**
+   * When the first slot starts on `now()`'s clock, from an outside clock (the
+   * sound), asked again before every decision so the slots follow it;
+   * `undefined` while it does not know. Without it, or until it knows, the
+   * first frame drawn starts the clock.
+   */
+  slotZeroStartsAt?: () => number | undefined;
+  /**
+   * Skip a frame when its answer is expected after its slot has begun (the
+   * median of the last round trips: arriving later, it would be drawn after
+   * its slot), not only once its slot is over. The editor's playback does; the
+   * measurements do not, so they stay comparable.
+   */
+  skipsFramesExpectedLate?: boolean;
   /** Called after each frame is drawn. */
   onFrameShown?: (frameIndex: number, timeTicks: number) => void;
 }
@@ -152,6 +171,17 @@ export interface PlaybackRecord {
 
 /** Frames drawn this close before their slot count as on time (screen refreshes jitter). */
 const LARGEST_PRESENTATION_TOLERANCE_MILLISECONDS = 4;
+/** How many of the last round trips predict when the next answer comes. */
+const PREDICTING_ROUND_TRIPS = 5;
+
+/** The median of `values` (0 for none). */
+function medianOf(values: readonly number[]): number {
+  if (values.length === 0) {
+    return 0;
+  }
+  const sorted = [...values].sort((first, second) => first - second);
+  return sorted[Math.floor(sorted.length / 2)] ?? 0;
+}
 
 interface AskedFrame {
   slot: number;
@@ -184,17 +214,37 @@ export async function playFrames(plan: PlaybackPlan, dependencies: PlayerDepende
   const slotEnd = (slot: number) => (clockStart ?? Number.POSITIVE_INFINITY) + (slot + 1) * slotMilliseconds;
   const slotStart = (slot: number) => (clockStart ?? Number.NEGATIVE_INFINITY) + slot * slotMilliseconds;
 
+  /** Follows the outside clock, if any: it moves the slots, never the other way round. */
+  const followOutsideClock = () => {
+    const outside = plan.slotZeroStartsAt?.();
+    if (outside !== undefined && Number.isFinite(outside)) {
+      clockStart = outside;
+    }
+  };
+
   const waiting: AskedFrame[] = [];
   const gpuAnswers: Array<Promise<void>> = [];
+  /** The last round trips, from asking to the answer (milliseconds). */
+  const roundTrips: number[] = [];
+  /**
+   * Whether the answer for `slot`, asked now, is expected after the slot has
+   * begun (never before the clock has started: no slot has a start yet).
+   */
+  const isExpectedLate = (slot: number) =>
+    plan.skipsFramesExpectedLate === true &&
+    clockStart !== undefined &&
+    roundTrips.length > 0 &&
+    dependencies.now() + medianOf(roundTrips) > slotStart(slot);
   let nextSlot = 0;
   // Once playback is stopped, nothing more is asked: the back end answers every
   // request in order, so a frame asked now would delay the seek that follows.
   const askAhead = () => {
+    followOutsideClock();
     while (!isStopRequested() && waiting.length < plan.framesAhead && nextSlot < plan.frameCount) {
       const slot = nextSlot;
       nextSlot += 1;
       const frameIndex = plan.firstFrameIndex + slot;
-      if (dependencies.now() > slotEnd(slot) - tolerance) {
+      if (dependencies.now() > slotEnd(slot) - tolerance || isExpectedLate(slot)) {
         record.skippedFrameIndices.push(frameIndex);
         continue;
       }
@@ -223,6 +273,10 @@ export async function playFrames(plan: PlaybackPlan, dependencies: PlayerDepende
       break;
     }
     const answer = await asked.answer;
+    roundTrips.push(answer.receivedAt - asked.requestedAt);
+    if (roundTrips.length > PREDICTING_ROUND_TRIPS) {
+      roundTrips.shift();
+    }
     askAhead();
     if (!answer.succeeded) {
       record.failures.push({ frameIndex: asked.frameIndex, message: answer.message });
@@ -233,8 +287,10 @@ export async function playFrames(plan: PlaybackPlan, dependencies: PlayerDepende
     const decodeMilliseconds = dependencies.now() - decodeStartedAt;
 
     let paintTime = await dependencies.nextPaint();
+    followOutsideClock();
     while (paintTime < slotStart(asked.slot) - tolerance && !isStopRequested()) {
       paintTime = await dependencies.nextPaint();
+      followOutsideClock();
     }
     if (isStopRequested()) {
       record.stopped = true;

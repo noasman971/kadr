@@ -1,9 +1,10 @@
-//! The binary formats of pictures and sound sent to the front end.
+//! The binary formats of pictures and sound sent to the front ends.
 //!
-//! Large data never goes through JSON: commands answer raw bytes
-//! (`tauri::ipc::Response`), which the front end reads as an `ArrayBuffer`.
+//! Large data never goes through JSON: the apps' commands answer raw bytes
+//! (`tauri::ipc::Response`), which the front ends read as an `ArrayBuffer`.
 //! Every number is little-endian. Decoders live in
-//! `apps/desktop/src/lib/api/binaryMessages.ts` and must match.
+//! `apps/desktop/src/lib/api/binaryMessages.ts` (the mobile app imports it) and
+//! must match.
 //!
 //! | Message | Layout |
 //! |---|---|

@@ -15,6 +15,10 @@
 //!   beats;
 //! - [`blur_overlay`]: what the preview draws on top of a blurred clip;
 //! - [`export_job`]: the export running in the background;
+//! - [`playback_sound`]: the timeline's sound while it plays, mixed as the
+//!   export mixes it;
+//! - [`binary_messages`]: the byte layouts of pictures and sound sent to the
+//!   front ends;
 //! - [`command_error`]: failures, as the front ends receive them.
 //!
 //! It depends on the engine only, without a media backend of its own: each app
@@ -23,11 +27,13 @@
 //! the undo history shared with Claude's tools; only the desktop turns them on.
 //! Interface work (windows, dialogs, Tauri commands) stays in the apps.
 
+pub mod binary_messages;
 pub mod blur_overlay;
 pub mod command_error;
 pub mod editing;
 pub mod export_job;
 pub mod open_project;
+pub mod playback_sound;
 pub mod project_view;
 pub mod sound_view;
 

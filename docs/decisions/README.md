@@ -31,6 +31,7 @@ rewritten: if a decision changes, a new record supersedes the old one.
 | [0046](0046-all-keyframe-proxies-on-android.md) | Proxies on Android: every opaque video, 1280 × 720, every frame a keyframe, made with MediaCodec | Accepted |
 | [0047](0047-mobile-editor-first-slice.md) | The mobile editor's first slice: one magnetic track (split, ripple trim, delete), an MP4 export, and the desktop's editing layer shared in `kadr-app-backend` | Accepted |
 | [0048](0048-phone-videos-copied-into-the-app-folder.md) | Videos from the phone: the system's photo picker, the video copied into the app's folder, no storage permission | Accepted |
+| [0049](0049-mobile-editor-second-slice.md) | The mobile editor's second slice: sound in sync (Web Audio as the clock, the shared mixer), exports moved into the gallery and shared, thumbnails on the touch timeline | Accepted |
 | [0050](0050-transitions-at-clip-edges.md) | Transitions at clip edges, using the neighbouring clip's handles | Accepted |
 | [0051](0051-silence-removal.md) | Silences shortened to a pause, cut by one command on the clip's track | Accepted |
 | [0052](0052-colour-luts-from-cube-files.md) | Colour LUTs: a path to a `.cube` file, read by the engine, applied after the colour adjustments | Accepted |

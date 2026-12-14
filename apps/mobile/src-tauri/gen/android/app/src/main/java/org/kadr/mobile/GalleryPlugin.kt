@@ -1,0 +1,145 @@
+package org.kadr.mobile
+
+import android.app.Activity
+import android.content.ClipData
+import android.content.ContentValues
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import androidx.annotation.RequiresApi
+import androidx.core.content.FileProvider
+import app.tauri.Logger
+import app.tauri.annotation.Command
+import app.tauri.annotation.InvokeArg
+import app.tauri.annotation.TauriPlugin
+import app.tauri.plugin.Invoke
+import app.tauri.plugin.JSObject
+import app.tauri.plugin.Plugin
+import java.io.File
+import java.io.IOException
+
+/** What `publishVideo` is asked: the finished export in the app's folder. */
+@InvokeArg
+class PublishVideoArgs {
+  lateinit var filePath: String
+}
+
+/** What `shareVideo` is asked: the gallery's entry, or else a file of the app's folder. */
+@InvokeArg
+class ShareVideoArgs {
+  var galleryUri: String? = null
+  var filePath: String? = null
+  lateinit var chooserTitle: String
+}
+
+/**
+ * Puts a finished export where the phone's user finds it (decision record
+ * 0049): the gallery, through `MediaStore`, and the system's share sheet.
+ *
+ * Registered from Rust (`kadr-mobile`, `gallery.rs`), which calls
+ * `publishVideo` and `shareVideo` and waits for their answers.
+ */
+@TauriPlugin
+class GalleryPlugin(private val activity: Activity) : Plugin(activity) {
+  /**
+   * Moves the export into the gallery's `Movies/Kadr` folder: copied into a
+   * pending entry of `MediaStore` (no permission is needed for the app's own
+   * entries from Android 10 on), published, then deleted from the app's
+   * folder. Answers `{ "uri", "folder", "name" }`, or `{}` on Android 9,
+   * where writing there needs a storage permission: the export stays in the
+   * app's folder and can be shared from there.
+   */
+  @Command
+  fun publishVideo(invoke: Invoke) {
+    val args = invoke.parseArgs(PublishVideoArgs::class.java)
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+      invoke.resolve(JSObject())
+      return
+    }
+    // An export can weigh hundreds of megabytes: copy it away from the interface's thread.
+    Thread {
+      try {
+        invoke.resolve(moveIntoGallery(File(args.filePath)))
+      } catch (exception: Exception) {
+        Logger.error("Kadr: the export could not be put in the gallery: ${exception.message}")
+        invoke.reject(exception.message ?: "the export could not be put in the gallery")
+      }
+    }.start()
+  }
+
+  /** Opens the system's share sheet on the gallery's entry, or on a file of the app's folder. */
+  @Command
+  fun shareVideo(invoke: Invoke) {
+    val args = invoke.parseArgs(ShareVideoArgs::class.java)
+    try {
+      val uri = args.galleryUri?.let { Uri.parse(it) }
+        ?: args.filePath?.let { path ->
+          FileProvider.getUriForFile(activity, "${activity.packageName}.fileprovider", File(path))
+        }
+        ?: throw IOException("there is no video to share")
+      val send = Intent(Intent.ACTION_SEND).apply {
+        type = VIDEO_TYPE
+        putExtra(Intent.EXTRA_STREAM, uri)
+        // The chooser passes the read permission on through the clip data.
+        clipData = ClipData.newRawUri("", uri)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+      }
+      activity.startActivity(Intent.createChooser(send, args.chooserTitle))
+      invoke.resolve(JSObject())
+    } catch (exception: Exception) {
+      Logger.error("Kadr: the share sheet could not open: ${exception.message}")
+      invoke.reject(exception.message ?: "the share sheet could not open")
+    }
+  }
+
+  @RequiresApi(Build.VERSION_CODES.Q)
+  private fun moveIntoGallery(file: File): JSObject {
+    if (!file.isFile) {
+      throw IOException("${file.absolutePath} does not exist")
+    }
+    val resolver = activity.contentResolver
+    val folder = "${Environment.DIRECTORY_MOVIES}/$GALLERY_FOLDER"
+    val pending = ContentValues().apply {
+      put(MediaStore.Video.Media.DISPLAY_NAME, file.name)
+      put(MediaStore.Video.Media.MIME_TYPE, VIDEO_TYPE)
+      put(MediaStore.Video.Media.RELATIVE_PATH, folder)
+      put(MediaStore.Video.Media.IS_PENDING, 1)
+    }
+    val collection = MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+    val uri = resolver.insert(collection, pending)
+      ?: throw IOException("the gallery refused a new video")
+    try {
+      val output = resolver.openOutputStream(uri)
+        ?: throw IOException("the gallery's file could not be opened")
+      output.use { target -> file.inputStream().use { source -> source.copyTo(target, COPY_BUFFER_SIZE) } }
+      val published = ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }
+      resolver.update(uri, published, null, null)
+    } catch (exception: Exception) {
+      // A half-written entry would show in the gallery as a broken video.
+      resolver.delete(uri, null, null)
+      throw exception
+    }
+    // The gallery's copy is the export from now on.
+    if (!file.delete()) {
+      Logger.error("Kadr: ${file.absolutePath} stayed in the app's folder")
+    }
+    // The gallery renames a video whose name is taken ("Name (1).mp4").
+    val name = resolver
+      .query(uri, arrayOf(MediaStore.Video.Media.DISPLAY_NAME), null, null, null)
+      ?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
+      ?: file.name
+    return JSObject().apply {
+      put("uri", uri.toString())
+      put("folder", folder)
+      put("name", name)
+    }
+  }
+
+  private companion object {
+    const val GALLERY_FOLDER = "Kadr"
+    const val VIDEO_TYPE = "video/mp4"
+    const val COPY_BUFFER_SIZE = 1024 * 1024
+  }
+}
