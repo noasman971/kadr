@@ -26,7 +26,7 @@ at once (memory), each ending in its own pull request into `main`:
 | 9e, quick jumps on Android (proxies made with MediaCodec) | Merged (#53); then the owner's phone run (see "Phase 9") |
 | 9f, the mobile editor's first slice | Merged (#54, #55); then the owner's phone (see "Phase 9") |
 | 9g, the mobile editor's second slice | Merged: sound while playing (#56), the export into the gallery (#57) and thumbnails on the timeline (#58); then the owner's phone (see "Phase 9") |
-| 9h, speech recognition and MP3 on Android | The engine part in its pull request (#59, branch `feature/phase-9h-android-speech-mp3`): whisper.cpp built with the NDK, automatic subtitles and MP3 export checked on the emulator; the mobile interface for them next, now that 9g is merged; then the owner's phone (see "Phase 9") |
+| 9h, speech recognition and MP3 on Android | The engine part in its pull request (#59): whisper.cpp built with the NDK, automatic subtitles and MP3 export checked on the emulator. The mobile interface for them (part 2: the subtitles sheet asking before any model download, the export of the sound alone, `libc++_shared.so` in the APK) on branch `feature/phase-9h-mobile-speech-mp3`, after #59; then the owner's phone (see "Phase 9") |
 
 **Waiting for the owner:** the end test of phase 7 (then `v0.8.0`), the checks of
 8h and 8i before phase 8 is validated (then `v0.9.0`). The phone run of the Tauri
@@ -710,10 +710,16 @@ Rules for these sessions:
   with FFmpeg on the computer (exact length, beeps in place). Doing so found
   that Android read MP3 files 37 ms late and 40 ms too long: fixed for reads
   from a file's start; reads from the middle are still approximate (decision
-  0126). **Left:** the mobile interface (automatic subtitles asking before a
-  model download, the MP3 choice in the export sheet, `libc++_shared.so` in the
-  APK), now that 9g is merged; then the phone's speed with tiny, base and
-  small (those two downloaded only with the owner's OK), and exact MP3 jumps.
+  0126). The second part (branch `feature/phase-9h-mobile-speech-mp3`) gives
+  the mobile editor its interface: a captions button opens the automatic
+  subtitles sheet (language, model with its size, a download only after the
+  button that names its size and source; the fast model offered first), and
+  the export asks for the video or the sound alone in MP3 (into the phone's
+  music). The jobs are the desktop's, moved into `kadr-app-backend`, and the
+  APK carries `libc++_shared.so` (docs/android.md, "Mobile editor").
+  **Left:** the phone's speed with tiny, base and small (those two downloaded
+  only with the owner's OK) to confirm the model offered first, the subtitle
+  tracks on the touch timeline, and exact MP3 jumps.
 - The computer needs the Android SDK, an NDK (r30 on the laptop, 27.1 from Android
   Studio on the desktop PC), `cargo-ndk` and the `aarch64-linux-android` target,
   plus an emulator image for the device tests. docs/android.md, "Setting up the

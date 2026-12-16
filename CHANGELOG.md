@@ -1322,6 +1322,24 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   "Reading MP3 back on Android"). Reads from the middle of an MP3 are still off by
   the extractor's jump (26 ms on a 4-second file).
 
+### Added (phase 9h, part 2: automatic subtitles and MP3 in the mobile app)
+
+- Automatic subtitles in the mobile editor: a captions button opens a sheet to
+  choose the language spoken and the model, each with its size and whether it is
+  on the phone. A missing model is downloaded only after the sheet has said its
+  size and source and the user tapped the button that says so, and is kept in the
+  app's `SpeechModels` folder. The phone offers the fast model (60 MB) first. The
+  sheet shows the stage and its progress, with *Stop*; the cues are added on a new
+  subtitle track as one undo step, and the preview and the export show them.
+- The mobile export asks for the video (MP4) or the sound alone (MP3). An MP3 goes
+  to the phone's music (`Music/Kadr`) and is shared as a sound.
+- The APK carries whisper.cpp and the NDK's `libc++_shared.so`:
+  `scripts/run-android-trial.ps1` sets the NDK's CMake up and copies the library
+  into `jniLibs/<abi>`.
+- The automatic subtitles' jobs (`speech_jobs`) move from the desktop app into
+  `kadr-app-backend`, shared by both apps, each choosing its model folder and the
+  model it offers first.
+
 ## [0.7.0] — Phase 6: desktop app
 
 ### Added (phase 6a: desktop app design)

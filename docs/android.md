@@ -307,7 +307,8 @@ copied into the app's folder, no permission needed) or among the videos already 
 the app's `Media` folder. The project takes the video's size and frame rate (a
 phone's vertical video gives a vertical project). The **editor** shows:
 
-- the project's name, undo, redo and *Export* on top;
+- the project's name, undo, redo, *Automatic subtitles* (the captions button)
+  and *Export* on top;
 - the preview, drawn like the trial's (the frame protocol, the desktop's WebGL
   renderer, two frames ahead while playing, the videos' proxies once made);
 - the playhead's time and the project's length;
@@ -323,9 +324,31 @@ phone's vertical video gives a vertical project). The **editor** shows:
   clip, the gap closing (`removeClips` with `closeGaps`).
 
 Every change is one undo step, saved at once (the desktop's editing layer,
-`kadr-app-backend`). *Export* writes an MP4 (H.264 and AAC, the project's size,
-the recommended quality, the phone's hardware encoder; `kadr_engine::export_file`
-with MediaCodec) named after the project, with its progress and *Cancel*.
+`kadr-app-backend`). *Export* first asks for the **video** or the **sound alone**:
+the video is an MP4 (H.264 and AAC, the project's size, the recommended quality,
+the phone's hardware encoder; `kadr_engine::export_file` with MediaCodec), the
+sound an MP3 (256 kbit/s, LAME compiled into Kadr, [decision
+0126](decisions/0126-mp3-with-lame-compiled-into-kadr-on-android.md)), both named
+after the project, with their progress and *Cancel*. The sound is offered only
+when the timeline has some.
+
+**Automatic subtitles** (decision 0125, "Speech recognition" below): the captions
+button opens a sheet where the user chooses the language spoken (or lets the
+model detect it) and the model, each with its size and whether it is on the phone
+already. A model missing from the phone is downloaded only after the sheet has
+said its size and where it comes from (huggingface.co, ggerganov/whisper.cpp), and
+the user tapped the button that says so (*Download (60 MB) and start*); it is
+then kept in the app's `SpeechModels` folder. The phone offers the **fast** model
+first (`speech_commands.rs`, `PHONE_DEFAULT_MODEL`: 60 MB, about three times
+quicker than the balanced one the desktop offers), until the owner's phone has
+been measured. The sheet shows the stage (download, loading, the sound being
+prepared, the speech being recognised) with its progress and a *Stop* button;
+closing it, opening another project or leaving the editor stops the
+transcription. The cues are added on a new subtitle track as one undo step
+(`add_transcribed_subtitles`, refused if the sound moved meanwhile), and the
+preview and the export show them; the touch timeline does not show subtitle
+tracks yet. The work is the desktop's (`kadr_app_backend::speech_jobs`), each app
+choosing its model folder and the model it offers first.
 
 **Playback has its sound** ([decision
 0049](decisions/0049-mobile-editor-second-slice.md)): the back end mixes the
@@ -341,11 +364,11 @@ view whose sound does not start within 1.5 s plays on the screen's clock, silent
 Leaving the app (the screen turned off, another app) pauses.
 
 **Exports go to the gallery** (decision 0049): once written, the export is moved
-into the phone's gallery, in `Movies/Kadr` (`GalleryPlugin.kt`: a pending
-`MediaStore` entry, filled, published, then the app's copy deleted; Android 10 and
-later need no permission for the app's own videos), and the sheet says where it
-went (`Movies/Kadr/<name>.mp4`; the gallery adds a number when the name is
-taken). *Share* opens the system's share sheet on it. On Android 9, writing there
+into the phone's gallery, in `Movies/Kadr`, or `Music/Kadr` for a sound
+(`GalleryPlugin.kt`: a pending `MediaStore` entry, filled, published, then the
+app's copy deleted; Android 10 and later need no permission for the app's own
+files), and the sheet says where it went (`Movies/Kadr/<name>.mp4`; the gallery
+adds a number when the name is taken). *Share* opens the system's share sheet on it. On Android 9, writing there
 needs a storage permission the app does not ask for: the export stays in the
 app's `Exports` folder and *Share* sends it through the app's `FileProvider`. On
 the computer, nothing moves and nothing is shared.
@@ -369,8 +392,9 @@ the app's local data folder on a computer (or `KADR_MOBILE_APP_FOLDER`):
 |---|---|
 | `Projects/<name>.kadr` | The projects |
 | `Media/` | The videos they show: copies of the videos picked on the phone, or videos put there by hand (`adb push`) |
-| `Exports/<name>.mp4` | The exports (`<name> (2).mp4` when the name is taken), until they are moved into the gallery (Android 10 and later) |
+| `Exports/<name>.mp4`, `<name>.mp3` | The exports (`<name> (2).mp4` when the name is taken), until they are moved into the gallery (Android 10 and later) |
 | `Proxies/` | The videos' proxies (decision 0046), at most 2 GB |
+| `SpeechModels/` | The automatic subtitles' models, downloaded only once the user agreed (60 to 574 MB each) |
 | `Movies/` | The trial's videos, measurement requests and reports ("Tauri app (trial)" below) |
 
 **Trying it on the emulator** (the same steps on a phone, with `-Abi arm64-v8a`):
@@ -397,7 +421,10 @@ as for the trial ("Measuring"), `window.kadrEditor` is the editor's state:
 `createProject(<file name in Media>)`, `openProject(<file name in Projects>)`,
 `seek(<ticks>)`, `splitAtPlayhead()`, `select(<clip id>)`, `deleteSelected()`,
 `trimSelected("start" | "end", <new duration in ticks>)`, `undo()`, `redo()`,
-`togglePlayback()`, `startExport()`, `exportState` and `shareExport()`
+`togglePlayback()`, `chooseExport()`, `startExport("mp4" | "mp3")`,
+`exportState`, `shareExport()`, `openSubtitles()`, `chosenSpeechModel`,
+`chosenSpeechLanguage`, `startTranscription(<allow the download>)`,
+`transcription` and `stopTranscription()`
 (705,600,000 ticks per second); DevTools' `Input.dispatchTouchEvent` drives the timeline's gestures with
 real touch events.
 
@@ -1126,15 +1153,21 @@ whisper.cpp then builds with the NDK
 - Cargo does not watch the toolchain file: after changing it, run
   `cargo clean -p whisper-rs-sys --target <triple>`.
 - Programs that recognise speech load the NDK's `libc++_shared.so`: the device
-  tests copy it beside the test programs, and the app must carry it in its APK
-  (`jniLibs/<abi>`).
+  tests copy it beside the test programs, and `run-android-trial.ps1` copies it
+  into the APK (`gen/android/app/src/main/jniLibs/<abi>`, ignored by Git), next
+  to the app's own library, at every build. The app (`kadr-mobile`) always
+  builds with speech recognition: building it for Android needs this section's
+  CMake set-up, which the script makes (`Set-AndroidSpeechBuildEnvironment`). On
+  a computer without the Android SDK's CMake package, Visual Studio's own
+  CMake (the user variable `CMAKE`) and Ninja
+  (`…\CommonExtensions\Microsoft\CMake\Ninja`, on the `PATH`) work too.
 - On a phone whose cores are all older than ARMv8.2 (Cortex-A53 and A73),
   `SpeechRecognizer::load` refuses with `ProcessorTooOld` instead of crashing.
 
 Models are never downloaded by the tests or the scripts: `run-android-tests.ps1`
 copies one from the computer (see "Running the tests on the emulator or a
-phone"), and the app will ask the user before downloading one, as the desktop
-does.
+phone"), and the app asks the user before downloading one, as the desktop does
+("Mobile editor" above).
 
 ### Speed on the emulator
 
@@ -1208,10 +1241,12 @@ model offered first and the thread count.
 - **Automatic subtitles on the phone**: the engine recognises speech on Android
   (see "Speech recognition" above), measured on the emulator only. Measure the
   owner's phone with `transcription_speed` (tiny, then base and small if the
-  owner agrees to download them), choose the model offered first and the thread
-  count, then add them to the mobile app: the automatic subtitles screen asking
-  before any model download (as the desktop's `allowModelDownload`), the models
-  in the app's own folder, and the NDK's `libc++_shared.so` in the APK.
+  owner agrees to download them), then confirm or change the model the app
+  offers first (`PHONE_DEFAULT_MODEL`, the fast one for now) and choose the
+  thread count (the engine always takes the processor's, at most 8). The app's
+  sheet, the models in its own folder and `libc++_shared.so` in the APK are
+  done ("Mobile editor" above). Still to do there: show the subtitle tracks on
+  the touch timeline and edit their cues by touch.
 - **MP3 read from the middle** (decision 0126, "Reading MP3 back on Android"):
   after a jump, Android's MP3 extractor reports the time it was asked for, not
   the time of the frame it landed on (26 ms off on a 4-second file; possibly

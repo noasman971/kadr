@@ -42,8 +42,9 @@ It is the source of truth for scope, phases and rules.
   slice: sound while playing, the export moved into the gallery and shared,
   thumbnails on the touch timeline, one pull request each. 9h (decisions 0125 and
   0126) brings speech recognition (whisper.cpp built with the NDK) and MP3 export
-  (LAME compiled into Kadr) to Android, checked on the emulator; the mobile
-  interface for them follows 9g's second slice of the editor.
+  (LAME compiled into Kadr) to Android, checked on the emulator; its second
+  part gives the mobile editor an automatic subtitles sheet (asking before any
+  model download) and an export of the sound alone in MP3.
   Phase 10 (iOS) needs a Mac.
 - **[docs/status.md](docs/status.md) says where each phase stands, how to resume on
   another computer, and the prompt to start each session with: read it first.**
@@ -133,8 +134,9 @@ with project views, frames and sound ([docs/desktop-app.md](docs/desktop-app.md)
 Its editing layer (the open project and its history, `EditRequest`, the project
 view, export jobs, the playback sound, the picture threads) is the crate
 `kadr-app-backend`, shared with the mobile app
-(decision 0047); Claude's side of it and the transcribed subtitles are its
-`claude` and `speech` features, which only the desktop turns on.
+(decision 0047); Claude's side of it and the automatic subtitles are its
+`claude` and `speech` features: the desktop turns both on, the mobile app
+`speech` only (decision 0125), with its models in the app's own folder.
 The Android app `apps/mobile` (Tauri 2, crate `kadr-mobile`) is the mobile
 editor's first slice (decision 0047: projects, the photo picker, a touch timeline,
 split, trim, delete, export) on `kadr-app-backend`, with the phase 9 trial as its
@@ -909,7 +911,11 @@ Details: [docs/architecture.md](docs/architecture.md).
   neither the computer's build nor its clippy, and a missing `use` failed the APK
   build ten minutes in. Lint it first with `cargo ndk --target x86_64 --platform
   28 clippy -p kadr-app-backend -p kadr-mobile --no-default-features --features
-  kadr-engine/mediacodec --lib -- -D warnings` (CI's Android job does too).
+  kadr-engine/mediacodec,kadr-engine/speech --lib -- -D warnings` (CI's Android
+  job does too), after `. .\scripts\android-speech-build-environment.ps1` and
+  `Set-AndroidSpeechBuildEnvironment`: `kadr-mobile` always builds whisper.cpp
+  (decision 0125). An APK whose library needs `libc++_shared.so` and does not
+  carry it is refused when the app starts: `run-android-trial.ps1` copies it.
 - The frame protocol (`kadr-frame`) answers with `Cache-Control: no-store` and the
   front end fetches with `cache: "no-store"`: after an edit, the same address
   shows another picture, and the web view kept the old one.
