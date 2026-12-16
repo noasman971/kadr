@@ -44,7 +44,9 @@ It is the source of truth for scope, phases and rules.
   0126) brings speech recognition (whisper.cpp built with the NDK) and MP3 export
   (LAME compiled into Kadr) to Android, checked on the emulator; its second
   part gives the mobile editor an automatic subtitles sheet (asking before any
-  model download) and an export of the sound alone in MP3.
+  model download) and an export of the sound alone in MP3. 9i shows the
+  subtitle cues on the touch timeline, where they are moved, cut, deleted and
+  their words changed.
   Phase 10 (iOS) needs a Mac.
 - **[docs/status.md](docs/status.md) says where each phase stands, how to resume on
   another computer, and the prompt to start each session with: read it first.**

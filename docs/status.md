@@ -27,6 +27,7 @@ at once (memory), each ending in its own pull request into `main`:
 | 9f, the mobile editor's first slice | Merged (#54, #55); then the owner's phone (see "Phase 9") |
 | 9g, the mobile editor's second slice | Merged: sound while playing (#56), the export into the gallery (#57) and thumbnails on the timeline (#58); then the owner's phone (see "Phase 9") |
 | 9h, speech recognition and MP3 on Android | The engine part in its pull request (#59): whisper.cpp built with the NDK, automatic subtitles and MP3 export checked on the emulator. The mobile interface for them (part 2: the subtitles sheet asking before any model download, the export of the sound alone, `libc++_shared.so` in the APK) in its pull request (#60), checked on the emulator; then the owner's phone (see "Phase 9") |
+| 9i, subtitle cues on the mobile timeline | On branch `feature/phase-9i-mobile-subtitle-timeline`: subtitle lanes above the main track, cues selected, moved, cut, deleted and their words changed by touch; then the owner's phone (see "Phase 9") |
 
 **Waiting for the owner:** the end test of phase 7 (then `v0.8.0`), the checks of
 8h and 8i before phase 8 is validated (then `v0.9.0`). The phone run of the Tauri
@@ -723,8 +724,15 @@ Rules for these sessions:
   back whole by FFmpeg (docs/android.md, "Automatic subtitles and the sound
   alone").
   **Left:** the phone's speed with tiny, base and small (those two downloaded
-  only with the owner's OK) to confirm the model offered first, the subtitle
-  tracks on the touch timeline, and exact MP3 jumps.
+  only with the owner's OK) to confirm the model offered first, and exact MP3
+  jumps (the subtitle tracks on the touch timeline are 9i).
+- 9i, subtitle cues on the mobile timeline (branch
+  `feature/phase-9i-mobile-subtitle-timeline`): each subtitle track is a lane
+  of cues above the main track; a tap selects a cue, a second tap opens its
+  words in a sheet, the selected cue's handles move its edges between its
+  neighbours, and *Split* and *Delete* act on it (docs/android.md, "Subtitle
+  cues on the timeline"). **Left:** adding a cue by hand and the subtitles'
+  style on the phone.
 - The computer needs the Android SDK, an NDK (r30 on the laptop, 27.1 from Android
   Studio on the desktop PC), `cargo-ndk` and the `aarch64-linux-android` target,
   plus an emulator image for the device tests. docs/android.md, "Setting up the

@@ -319,9 +319,26 @@ phone's vertical video gives a vertical project). The **editor** shows:
   following (`rippleTrimClip`). Each clip is tiled with **thumbnails** of the
   moments of its file it shows (decision 0049: `get_thumbnail`, the desktop's
   thumbnail thread, reading the proxy once made), its name on a plate at its top
-  left;
+  left. Above it, each **subtitle track** is a lane of cues, the top track first
+  (phase 9i, below);
 - *Split* at the playhead (`splitClips`), play / pause, and *Delete* the selected
   clip, the gap closing (`removeClips` with `closeGaps`).
+
+**Subtitle cues on the timeline** (phase 9i): the timeline grows by one 30-pixel
+lane per subtitle track, each cue a block with its words. A tap selects a cue;
+tapping it again, or *Change the words* in the line under the time, opens a
+sheet with its words (line breaks and `<i>` / `<b>` kept), sent with *Save* only
+(`setSubtitleCue` with the text, for the project the sheet was opened in). The
+selected cue shows a handle on each edge: dragging one moves that edge, on a frame
+start, between the cues around it (the engine refuses overlapping cues), never
+before the timeline's start nor past the project's end, and letting go sends it
+(`setSubtitleCue` with that edge only). Nothing else moves. With a cue selected,
+*Split* cuts it at the playhead (both halves keep its words) and *Delete* removes
+it, the later cues staying where they are (`removeClips` without `closeGaps`).
+The geometry and the requests are pure functions
+(`apps/mobile/src/lib/editing/subtitleLanes.ts`), tested with the editor's state
+(`editorSession.test.ts`). Adding a cue by hand and the subtitles' style stay on
+the computer for now.
 
 Every change is one undo step, saved at once (the desktop's editing layer,
 `kadr-app-backend`). *Export* first asks for the **video** or the **sound alone**:
@@ -346,8 +363,7 @@ prepared, the speech being recognised) with its progress and a *Stop* button;
 closing it, opening another project or leaving the editor stops the
 transcription. The cues are added on a new subtitle track as one undo step
 (`add_transcribed_subtitles`, refused if the sound moved meanwhile), and the
-preview and the export show them; the touch timeline does not show subtitle
-tracks yet. The work is the desktop's (`kadr_app_backend::speech_jobs`), each app
+preview, the export and the touch timeline show them. The work is the desktop's (`kadr_app_backend::speech_jobs`), each app
 choosing its model folder and the model it offers first.
 
 **Playback has its sound** ([decision
@@ -424,7 +440,9 @@ as for the trial ("Measuring"), `window.kadrEditor` is the editor's state:
 `togglePlayback()`, `chooseExport()`, `startExport("mp4" | "mp3")`,
 `exportState`, `shareExport()`, `openSubtitles()`, `chosenSpeechModel`,
 `chosenSpeechLanguage`, `startTranscription(<allow the download>)`,
-`transcription` and `stopTranscription()`
+`transcription`, `stopTranscription()`, and for cues `select(<cue id>)`,
+`selectedCue`, `retimeSelectedCue({ startTicks, endTicks })`, `openCueWords()`,
+`cueWords` and `saveCueWords(<words>)`
 (705,600,000 ticks per second); DevTools' `Input.dispatchTouchEvent` drives the timeline's gestures with
 real touch events.
 
@@ -1263,9 +1281,10 @@ model offered first and the thread count.
   owner agrees to download them), then confirm or change the model the app
   offers first (`PHONE_DEFAULT_MODEL`, the fast one for now) and choose the
   thread count (the engine always takes the processor's, at most 8). The app's
-  sheet, the models in its own folder and `libc++_shared.so` in the APK are
-  done ("Mobile editor" above). Still to do there: show the subtitle tracks on
-  the touch timeline and edit their cues by touch.
+  sheet, the models in its own folder, `libc++_shared.so` in the APK and the
+  cues on the touch timeline (moved, cut, deleted, their words changed) are
+  done ("Mobile editor" above). Still to do there: adding a cue by hand and
+  the subtitles' style.
 - **MP3 read from the middle** (decision 0126, "Reading MP3 back on Android"):
   after a jump, Android's MP3 extractor reports the time it was asked for, not
   the time of the frame it landed on (26 ms off on a 4-second file; possibly

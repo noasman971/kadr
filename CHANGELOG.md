@@ -1340,6 +1340,16 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   `kadr-app-backend`, shared by both apps, each choosing its model folder and the
   model it offers first.
 
+### Added (phase 9i: subtitle cues on the mobile timeline)
+
+- The touch timeline shows each subtitle track as a lane of cues above the main
+  track. A tap selects a cue, and a second tap (or *Change the words*) opens a
+  sheet to correct its words, sent only with *Save*.
+- The selected cue's handles move its start or end, on a frame start, between the
+  cues around it; nothing else moves.
+- With a cue selected, *Split* cuts it at the playhead and *Delete* removes it
+  without moving the later cues.
+
 ## [0.7.0] — Phase 6: desktop app
 
 ### Added (phase 6a: desktop app design)
