@@ -25,8 +25,8 @@ at once (memory), each ending in its own pull request into `main`:
 | 8q, time | Merged (#51) |
 | 9e, quick jumps on Android (proxies made with MediaCodec) | Merged (#53); then the owner's phone run (see "Phase 9") |
 | 9f, the mobile editor's first slice | Merged (#54, #55); then the owner's phone (see "Phase 9") |
-| 9g, the mobile editor's second slice | Sound while playing (#56) and the export into the gallery (branch `feature/phase-9g-gallery-share`), each with auto-merge; then thumbnails (see "Phase 9") |
-| 9h, speech recognition and MP3 on Android | The engine part in its pull request (branch `feature/phase-9h-android-speech-mp3`): whisper.cpp built with the NDK, automatic subtitles and MP3 export checked on the emulator; the mobile interface for them after 9g's pull requests; then the owner's phone (see "Phase 9") |
+| 9g, the mobile editor's second slice | Merged: sound while playing (#56), the export into the gallery (#57) and thumbnails on the timeline (#58); then the owner's phone (see "Phase 9") |
+| 9h, speech recognition and MP3 on Android | The engine part in its pull request (#59, branch `feature/phase-9h-android-speech-mp3`): whisper.cpp built with the NDK, automatic subtitles and MP3 export checked on the emulator; the mobile interface for them next, now that 9g is merged; then the owner's phone (see "Phase 9") |
 
 **Waiting for the owner:** the end test of phase 7 (then `v0.8.0`), the checks of
 8h and 8i before phase 8 is validated (then `v0.9.0`). The phone run of the Tauri
@@ -680,21 +680,22 @@ Rules for these sessions:
   next slice (docs/android.md, "What is left": the export into the gallery,
   sound while playing, thumbnails, more tracks).
 - 9g, the mobile editor's second slice (decision 0049), in three pull requests.
-  The first (#56, auto-merge on) gives
-  playback its sound: the back end mixes it a second at a time with the
-  desktop's `TimelineSoundMixer` (moved into `kadr-app-backend` as
-  `playback_sound`, with `binary_messages`), Web Audio plays it two seconds
-  ahead, and the frame player follows the sound's clock (decision 0022), the
-  output's latency counted, skipping frames expected after their slot. On the
-  API 36 emulator (docs/android.md, "Sound in sync on the emulator"), every beep
-  lands on its second and frames drawn on time are within -15 to +27 ms of
-  their sound. The second (branch `feature/phase-9g-gallery-share`, auto-merge
-  on) moves a finished export into the gallery (`MediaStore`, `Movies/Kadr`,
-  `GalleryPlugin.kt`) and offers it to the share sheet; on Android 9 it stays
-  in the app's folder and is shared from there. Next: thumbnails on the touch
-  timeline. **Left:** the owner's phone (sound sync heard, not only measured;
-  the export found in Photos and shared), Android 9's gallery, music and titles
-  in the next slice.
+  The first (#56) gives playback its sound: the back end mixes it
+  a second at a time with the desktop's `TimelineSoundMixer` (moved into
+  `kadr-app-backend` as `playback_sound`, with `binary_messages`), Web Audio
+  plays it two seconds ahead, and the frame player follows the sound's clock
+  (decision 0022), the output's latency counted, skipping frames expected after
+  their slot. On the API 36 emulator (docs/android.md, "Sound in sync on the
+  emulator"), every beep lands on its second and frames drawn on time are within
+  -15 to +27 ms of their sound. The second (#57) moves a finished
+  export into the gallery (`MediaStore`, `Movies/Kadr`, `GalleryPlugin.kt`) and
+  offers it to the share sheet; on Android 9 it stays in the app's folder and is
+  shared from there. The third (#58) tiles the touch timeline's clips with
+  thumbnails, from the desktop's thumbnail thread (moved into
+  `kadr-app-backend` as `media_workers`). All three are merged.
+  **Left:** the owner's phone (sound sync heard, not only measured; the export
+  found in Photos and shared), Android 9's gallery, music and titles in the next
+  slice.
 - 9h, speech recognition and MP3 on Android (decisions 0125 and 0126). The
   engine part (branch `feature/phase-9h-android-speech-mp3`): whisper.cpp builds
   for Android with the NDK through a CMake toolchain file of Kadr's
@@ -711,7 +712,7 @@ Rules for these sessions:
   from a file's start; reads from the middle are still approximate (decision
   0126). **Left:** the mobile interface (automatic subtitles asking before a
   model download, the MP3 choice in the export sheet, `libc++_shared.so` in the
-  APK), after 9g's pull requests; then the phone's speed with tiny, base and
+  APK), now that 9g is merged; then the phone's speed with tiny, base and
   small (those two downloaded only with the owner's OK), and exact MP3 jumps.
 - The computer needs the Android SDK, an NDK (r30 on the laptop, 27.1 from Android
   Studio on the desktop PC), `cargo-ndk` and the `aarch64-linux-android` target,

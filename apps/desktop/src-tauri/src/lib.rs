@@ -35,7 +35,6 @@ pub mod claude_link;
 pub mod claude_setup;
 pub mod commands;
 pub mod loudness_jobs;
-pub mod media_workers;
 pub mod proxy_jobs;
 pub mod recent_projects;
 pub mod silence_search;
@@ -47,7 +46,7 @@ pub mod tracking_job;
 // The editing layer both apps share (decision record 0047), under the names
 // the desktop always gave it.
 pub use kadr_app_backend::{
-    binary_messages, blur_overlay, command_error, editing, export_job, open_project,
+    binary_messages, blur_overlay, command_error, editing, export_job, media_workers, open_project,
     playback_sound, project_view, sound_view,
 };
 

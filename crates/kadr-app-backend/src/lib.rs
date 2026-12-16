@@ -19,6 +19,8 @@
 //!   export mixes it;
 //! - [`binary_messages`]: the byte layouts of pictures and sound sent to the
 //!   front ends;
+//! - [`media_workers`]: the threads owning decoders (the preview, the
+//!   thumbnails);
 //! - [`command_error`]: failures, as the front ends receive them.
 //!
 //! It depends on the engine only, without a media backend of its own: each app
@@ -32,6 +34,7 @@ pub mod blur_overlay;
 pub mod command_error;
 pub mod editing;
 pub mod export_job;
+pub mod media_workers;
 pub mod open_project;
 pub mod playback_sound;
 pub mod project_view;
