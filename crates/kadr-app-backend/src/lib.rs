@@ -21,12 +21,15 @@
 //!   front ends;
 //! - [`media_workers`]: the threads owning decoders (the preview, the
 //!   thumbnails);
-//! - [`command_error`]: failures, as the front ends receive them.
+//! - [`command_error`]: failures, as the front ends receive them;
+//! - `speech_jobs` (with the `speech` feature): automatic subtitles in the
+//!   background, each app choosing where its speech models live.
 //!
 //! It depends on the engine only, without a media backend of its own: each app
 //! picks its platform's (FFmpeg on a computer, MediaCodec on Android). The
-//! `speech` feature adds the automatic subtitles' cues, the `claude` feature
-//! the undo history shared with Claude's tools; only the desktop turns them on.
+//! `speech` feature adds the automatic subtitles (both apps turn it on since
+//! decision 0125), the `claude` feature the undo history shared with Claude's
+//! tools (the desktop only).
 //! Interface work (windows, dialogs, Tauri commands) stays in the apps.
 
 pub mod binary_messages;
@@ -39,6 +42,8 @@ pub mod open_project;
 pub mod playback_sound;
 pub mod project_view;
 pub mod sound_view;
+#[cfg(feature = "speech")]
+pub mod speech_jobs;
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
