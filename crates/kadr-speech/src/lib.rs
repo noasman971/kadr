@@ -23,5 +23,5 @@ pub use model_store::{DownloadProgress, SpeechModelError, SpeechModelStore};
 pub use models::SpeechModel;
 pub use recognition::{
     Recognition, RecognitionError, RecognitionSettings, SPEECH_SAMPLE_RATE_IN_HERTZ,
-    SpeechRecognizer, SpokenSegment, is_known_language,
+    SpeechRecognizer, SpokenSegment, is_known_language, missing_processor_features,
 };

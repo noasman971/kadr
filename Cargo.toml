@@ -62,6 +62,9 @@ image = { version = "0.25.10", default-features = false }
 # oldest supported Android (decision 0041).
 ndk = { version = "0.9.0", default-features = false, features = ["media", "api-level-28"] }
 ndk-sys = { version = "0.6.0", features = ["media"] }
+# MP3 with LAME (LGPL), compiled from its C source by `cc`: the MediaCodec backend's
+# MP3, since Android has no MP3 encoder (decision record 0126).
+mp3lame-encoder = "0.3.0"
 pollster = "1.0.3"
 rayon = "1.12.0"
 # Exact integrals of speed curves (decision record 0115): their eased stretches give

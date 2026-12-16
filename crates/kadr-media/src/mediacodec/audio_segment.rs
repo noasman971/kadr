@@ -13,6 +13,18 @@
 //! of the range, so its first and last milliseconds are not faded. A new
 //! decoder drops the track's `encoder-delay` samples wherever it starts, so
 //! reading starts that much earlier again (`decoding_start_in_microseconds`).
+//!
+//! MP3 sound is timed by counting its samples from the first frame given to the
+//! decoder, not by the times on the decoder's buffers. Android's MP3 decoder
+//! leaves out its own delay (529 samples) and, through Android's media framework,
+//! the encoder's delay and padding that the extractor read from the file's LAME
+//! tag (`encoder-delay`, `encoder-padding`). To cut the padding at the end, the
+//! framework holds that many samples back, and its buffers keep the times of the
+//! decoder's later ones: measured on Android 16, a LAME file's sound starting at
+//! 0 came stamped 37 ms, its first buffer 145 samples short of the next stamp,
+//! and every later buffer 40 ms ahead of its sound. What comes out always begins
+//! with the sound of the first frame given, at that frame's time: with the tag,
+//! the delays left out are exactly the samples that come before it.
 
 use std::path::Path;
 
@@ -22,8 +34,8 @@ use ndk::media::media_format::MediaFormat;
 
 use super::codec_support::{
     BUFFER_FLAG_END_OF_STREAM, CODEC_POLL_TIMEOUT, CodecOutput, FeedOutcome, KEY_CHANNEL_COUNT,
-    KEY_ENCODER_DELAY, KEY_PCM_ENCODING, KEY_SAMPLE_RATE, StallWatch, feed_decoder, next_output,
-    start_decoder,
+    KEY_ENCODER_DELAY, KEY_PCM_ENCODING, KEY_SAMPLE_RATE, MP3_MIME_TYPE, StallWatch, feed_decoder,
+    mime_type_of, next_output, start_decoder,
 };
 use super::extractor::MediaExtractor;
 use super::media_time::{
@@ -92,11 +104,23 @@ struct PcmFormat {
 }
 
 /// The state of one decoding pass.
+/// Where the times of the decoded sound come from.
+#[derive(Debug, Clone, Copy)]
+enum SoundTiming {
+    /// The times on the decoder's buffers.
+    FromTheDecoder,
+    /// The time of the first sample given to the decoder (microseconds, the
+    /// extractor's clock), then the count of samples decoded since: MP3 (see the
+    /// module's documentation).
+    CountedFrom(i64),
+}
+
 struct SoundDecoder<'path> {
     file_path: &'path Path,
     extractor: MediaExtractor,
     decoder: MediaCodec,
     stream_start_in_microseconds: i64,
+    timing: SoundTiming,
     pcm_format: Option<PcmFormat>,
     input_ended: bool,
     sound: DecodedSound,
@@ -128,6 +152,14 @@ fn decode_source_range(
             .seek_to_keyframe_before(stream_start_in_microseconds + read_from)
             .map_err(|reason| decoding_failure(file_path, reason))?;
     }
+    let timing = match extractor.sample_time_in_microseconds() {
+        Some(first_input_time)
+            if mime_type_of(&mut track_format).as_deref() == Some(MP3_MIME_TYPE) =>
+        {
+            SoundTiming::CountedFrom(first_input_time)
+        }
+        _ => SoundTiming::FromTheDecoder,
+    };
     let decoder =
         start_decoder(&mut track_format).map_err(|reason| decoding_failure(file_path, reason))?;
     let mut sound_decoder = SoundDecoder {
@@ -135,6 +167,7 @@ fn decode_source_range(
         extractor,
         decoder,
         stream_start_in_microseconds,
+        timing,
         pcm_format: None,
         input_ended: false,
         sound: DecodedSound {
@@ -180,8 +213,7 @@ impl SoundDecoder<'_> {
             };
             stall_watch.record_progress();
             let information = *buffer.info();
-            let buffer_time =
-                information.presentation_time_us() - self.stream_start_in_microseconds;
+            let buffer_time = self.buffer_time_in_microseconds(information.presentation_time_us());
             let is_end_of_stream = information.flags() & BUFFER_FLAG_END_OF_STREAM != 0;
             let decoded_stereo = if information.size() > 0 {
                 let pcm_format = match self.pcm_format {
@@ -217,6 +249,24 @@ impl SoundDecoder<'_> {
             }
             if is_end_of_stream || buffer_time > end_in_microseconds {
                 return Ok(());
+            }
+        }
+    }
+
+    /// The source time of the next decoded buffer, which the decoder stamped
+    /// `presentation_time_in_microseconds`.
+    fn buffer_time_in_microseconds(&self, presentation_time_in_microseconds: i64) -> i64 {
+        match self.timing {
+            SoundTiming::FromTheDecoder => {
+                presentation_time_in_microseconds - self.stream_start_in_microseconds
+            }
+            SoundTiming::CountedFrom(first_input_time) => {
+                let decoded_frames = self.sound.interleaved_samples.len() / STEREO_CHANNEL_COUNT;
+                first_input_time - self.stream_start_in_microseconds
+                    + sample_start_in_microseconds(
+                        decoded_frames as u64,
+                        self.sound.sample_rate_in_hertz,
+                    )
             }
         }
     }

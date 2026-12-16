@@ -8,21 +8,26 @@
     cargo-ndk, they run in `adb shell` like on a desktop, with the phone's real
     codecs (MediaCodec) and GPU drivers (Vulkan or OpenGL ES).
 
-    1. Builds the test programs of kadr-core, kadr-vision, kadr-render, kadr-media
-       and kadr-engine (MediaCodec backend, without FFmpeg nor speech recognition)
-       for the chosen ABI, with cargo-ndk. The engine's tests write their videos on
-       the device with its own encoders, then export, track and check them there
-       (decision record 0045).
+    1. Builds the test programs of kadr-core, kadr-vision, kadr-render, kadr-media,
+       kadr-speech and kadr-engine (MediaCodec backend and speech recognition,
+       without FFmpeg) for the chosen ABI, with cargo-ndk. The engine's tests write
+       their videos on the device with its own encoders, then export, track and
+       check them there (decision record 0045). whisper.cpp is built with the
+       environment of scripts/android-speech-build-environment.ps1 (decision
+       record 0125).
     2. When kadr-media is tested, writes a video with the desktop backend (B-frames,
        AAC encoder delay) so the phone checks it reads such files exactly. This needs
        FFmpeg set up for the desktop build: without it the script stops, unless
        -WithoutDesktopMadeVideo is given.
     3. Copies everything to /data/local/tmp/kadr-tests on the device, runs each test
-       program, then deletes the folder.
+       program, then deletes the folder. With kadr-speech or kadr-engine, that
+       includes a speech model (-SpeechModel), the spoken test clip and the NDK's
+       C++ runtime (libc++_shared.so), which whisper.cpp needs.
 
     Needs: a device in `adb devices` (a phone with USB debugging, or a running
-    emulator), ANDROID_NDK_HOME (or ANDROID_HOME with an NDK), cargo-ndk, and the
-    Rust target of the ABI. See docs/android.md.
+    emulator), ANDROID_NDK_HOME (or ANDROID_HOME with an NDK), cargo-ndk, the
+    Rust target of the ABI, and on Windows the Android SDK's CMake package (for
+    Ninja). See docs/android.md.
 
 .PARAMETER Abi
     `x86_64` for the emulator on a PC (default), `arm64-v8a` for a phone.
@@ -48,6 +53,15 @@
     Runs the tests without the desktop-made video, on a computer where FFmpeg is not
     set up: its test is then skipped. Without this switch, the script stops when it
     cannot write that video, and the test fails if the video does not reach it.
+
+.PARAMETER SpeechModel
+    The whisper.cpp model the speech tests use on the device: KADR_SPEECH_TEST_MODEL,
+    or ggml-tiny-q5_1.bin in %LOCALAPPDATA%\Kadr\speech-models by default. The
+    script never downloads one: without it the script stops, unless
+    -WithoutSpeechModel is given.
+
+.PARAMETER WithoutSpeechModel
+    Runs the tests without a speech model: the speech tests are then skipped.
 
 .PARAMETER KeepExportsIn
     A folder on the computer where the files some tests export on the device are
@@ -81,14 +95,17 @@ param(
     [ValidateSet('x86_64', 'arm64-v8a')]
     [string] $Abi = 'x86_64',
     [string] $Serial = '',
-    [string[]] $Packages = @('kadr-core', 'kadr-vision', 'kadr-render', 'kadr-media', 'kadr-engine'),
+    [string[]] $Packages = @('kadr-core', 'kadr-vision', 'kadr-render', 'kadr-media', 'kadr-speech', 'kadr-engine'),
     [string[]] $TestArguments = @(),
     [switch] $Release,
     [switch] $WithoutDesktopMadeVideo,
+    [string] $SpeechModel = '',
+    [switch] $WithoutSpeechModel,
     [string] $KeepExportsIn = ''
 )
 
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'android-speech-build-environment.ps1')
 
 # `powershell -File` passes an array as one string: accept "a,b" and "a b" too.
 $Packages = @($Packages | ForEach-Object { $_ -split '[,\s]+' } | Where-Object { $_ })
@@ -129,18 +146,23 @@ function Select-Device([string] $adb) {
     Write-Host "Device: $selected"
 }
 
-function Build-TestPrograms {
+function Get-NdkEnvironment {
+    $ndkArguments = @('--target', $Abi, '--platform', $minimumApiLevel)
+    return (& cargo ndk-env @ndkArguments --json) -join "`n" | ConvertFrom-Json
+}
+
+function Build-TestPrograms($ndkEnvironment) {
     Write-Host "Building the test programs for $Abi (API $minimumApiLevel)..."
     $ndkArguments = @('--target', $Abi, '--platform', $minimumApiLevel)
     $testArguments = @('test', '--no-run')
     foreach ($package in $Packages) { $testArguments += @('-p', $package) }
-    # The MediaCodec backend, without FFmpeg nor speech recognition (decision
-    # records 0040, 0042, 0043). The engine's tests take it from the engine's
-    # feature (decision record 0045).
+    # The MediaCodec backend and speech recognition, without FFmpeg (decision
+    # records 0040, 0042, 0043, 0125). The engine's tests take the backend from
+    # the engine's feature (decision record 0045).
     $testArguments += @('--no-default-features')
     $features = @()
     if ($Packages -contains 'kadr-media') { $features += 'kadr-media/mediacodec' }
-    if ($Packages -contains 'kadr-engine') { $features += 'kadr-engine/mediacodec' }
+    if ($Packages -contains 'kadr-engine') { $features += @('kadr-engine/mediacodec', 'kadr-engine/speech') }
     if ($features.Count -gt 0) { $testArguments += @('--features', ($features -join ',')) }
     if ($Release) { $testArguments += '--release' }
     & cargo ndk @ndkArguments @testArguments
@@ -148,7 +170,6 @@ function Build-TestPrograms {
 
     # cargo-ndk reads cargo's messages itself and prints no program paths. Ask cargo
     # again, in cargo-ndk's environment: everything is built, so it only answers.
-    $ndkEnvironment = (& cargo ndk-env @ndkArguments --json) -join "`n" | ConvertFrom-Json
     $savedEnvironment = @{}
     foreach ($variable in $ndkEnvironment.PSObject.Properties) {
         $savedEnvironment[$variable.Name] = [Environment]::GetEnvironmentVariable($variable.Name)
@@ -174,6 +195,17 @@ function Build-TestPrograms {
     return @($programs | Sort-Object -Unique)
 }
 
+# The speech model the tests use, or $null when -WithoutSpeechModel is given.
+function Find-SpeechModel {
+    if ($WithoutSpeechModel) { return $null }
+    $candidates = @($SpeechModel, $env:KADR_SPEECH_TEST_MODEL,
+        (Join-Path $env:LOCALAPPDATA 'Kadr\speech-models\ggml-tiny-q5_1.bin'))
+    foreach ($candidate in $candidates) {
+        if ($candidate -and (Test-Path $candidate)) { return (Resolve-Path $candidate).Path }
+    }
+    throw 'No speech model for the speech tests: name one with -SpeechModel (ggml-tiny-q5_1.bin, 31 MB, is enough), or pass -WithoutSpeechModel to skip them. The script never downloads one (docs/android.md, "Speech recognition").'
+}
+
 function New-DesktopMadeVideo([string] $path) {
     Write-Host 'Writing a video with the desktop FFmpeg backend...'
     & cargo run --quiet -p kadr-media --example write_test_video -- $path
@@ -184,10 +216,15 @@ function New-DesktopMadeVideo([string] $path) {
 
 Push-Location $repositoryRoot
 $previousSerial = $env:ANDROID_SERIAL
+$savedSpeechEnvironment = @{}
 try {
     $adb = Find-Adb
     Select-Device $adb
-    $programs = Build-TestPrograms
+    $testsSpeech = ($Packages -contains 'kadr-speech') -or ($Packages -contains 'kadr-engine')
+    $speechModelPath = if ($testsSpeech) { Find-SpeechModel } else { $null }
+    if ($testsSpeech) { $savedSpeechEnvironment = Set-AndroidSpeechBuildEnvironment }
+    $ndkEnvironment = Get-NdkEnvironment
+    $programs = Build-TestPrograms $ndkEnvironment
     if ($programs.Count -eq 0) { throw 'No test program was built.' }
 
     $temporaryDirectory = Join-Path ([System.IO.Path]::GetTempPath()) "kadr-android-tests-$PID"
@@ -207,6 +244,28 @@ try {
     }
     $deviceExportsDirectory = "$deviceDirectory/kept-exports"
     if ($KeepExportsIn) { $environment += "KADR_KEEP_TEST_EXPORTS=$deviceExportsDirectory " }
+    if ($testsSpeech) {
+        # whisper.cpp links the NDK's shared C++ runtime, which a test program run
+        # from adb shell finds next to it (an app carries it in its APK).
+        $cxxRuntime = Join-Path $ndkEnvironment.CARGO_NDK_SYSROOT_LIBS_PATH 'libc++_shared.so'
+        & $adb push $cxxRuntime "$deviceDirectory/" | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "Copying $cxxRuntime to the device failed." }
+        $environment += "LD_LIBRARY_PATH=$deviceDirectory "
+        if ($speechModelPath) {
+            Write-Host "Speech model: $speechModelPath"
+            $deviceModel = "$deviceDirectory/$(Split-Path -Leaf $speechModelPath)"
+            $deviceClip = "$deviceDirectory/jfk.ogg"
+            & $adb push $speechModelPath $deviceModel | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'Copying the speech model to the device failed.' }
+            & $adb push (Join-Path $repositoryRoot 'tests/fixtures/speech/jfk.ogg') $deviceClip | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'Copying the spoken test clip to the device failed.' }
+            # The speech tests fail, rather than skipping, if the model does not reach them.
+            $environment += "KADR_SPEECH_TEST_MODEL=$deviceModel KADR_SPEECH_TEST_CLIP=$deviceClip KADR_REQUIRE_SPEECH_MODEL=1 "
+        }
+        else {
+            Write-Warning 'The speech tests are skipped (-WithoutSpeechModel).'
+        }
+    }
 
     $failedPrograms = @()
     foreach ($program in $programs) {
@@ -245,5 +304,6 @@ try {
 }
 finally {
     $env:ANDROID_SERIAL = $previousSerial
+    Restore-AndroidSpeechBuildEnvironment $savedSpeechEnvironment
     Pop-Location
 }

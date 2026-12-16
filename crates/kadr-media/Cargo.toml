@@ -16,12 +16,17 @@ ffmpeg = ["dep:ffmpeg-next"]
 # when building for Android; on the development machine, the feature compiles the
 # backend's arithmetic for its tests. Pictures are decoded by `image`'s pure-Rust
 # PNG, JPEG and WebP decoders.
-mediacodec = ["dep:ndk", "dep:ndk-sys", "image/png", "image/jpeg", "image/webp"]
+mediacodec = ["dep:ndk", "dep:ndk-sys", "image/png", "image/jpeg", "image/webp", "lame"]
+# MP3 written with LAME, compiled from its C source with the platform's C compiler
+# (decision 0126). Android has no MP3 encoder, so the MediaCodec backend uses it;
+# the FFmpeg backend uses FFmpeg's libmp3lame instead.
+lame = ["dep:mp3lame-encoder"]
 
 [dependencies]
 ffmpeg-next = { workspace = true, optional = true }
 image.workspace = true
 kadr-core.workspace = true
+mp3lame-encoder = { workspace = true, optional = true }
 rayon.workspace = true
 thiserror.workspace = true
 

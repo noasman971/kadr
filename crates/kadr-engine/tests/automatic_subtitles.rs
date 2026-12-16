@@ -6,6 +6,11 @@
 //! otherwise `ggml-tiny-q5_1.bin` in the speech model folder is used. Without
 //! either they are skipped, unless `KADR_REQUIRE_SPEECH_MODEL` is set (as on
 //! CI), which turns the skip into a failure.
+//!
+//! They read the clip with the platform's backend (decision record 0045): on a
+//! phone or the emulator, `scripts/run-android-tests.ps1` copies the model and
+//! the clip there and names them in `KADR_SPEECH_TEST_MODEL` and
+//! `KADR_SPEECH_TEST_CLIP` (decision record 0125).
 
 // Test helpers panic with the error on failure, which is how a test should fail.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -26,7 +31,10 @@ use kadr_engine::automatic_subtitles::{
     SoundLayout, SpeechModelStore, TimelineChangedWhileTranscribing, TranscriptDestination,
     TranscriptionRequest, TranscriptionStage, add_transcript_to_project, transcribe_timeline,
 };
-use kadr_media::{FfmpegBackend, MediaBackend};
+use kadr_media::MediaBackend;
+
+mod support;
+use support::{TestMediaBackend, test_media_backend};
 
 /// Where the clip starts on the timeline.
 const CLIP_START_IN_SECONDS: u64 = 2;
@@ -54,12 +62,18 @@ fn test_model() -> Option<PathBuf> {
     path
 }
 
+/// The spoken clip: the repository's fixture, or the copy `KADR_SPEECH_TEST_CLIP`
+/// names on a phone, where the repository is not.
 fn spoken_clip() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/speech/jfk.ogg")
+    std::env::var_os("KADR_SPEECH_TEST_CLIP")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/speech/jfk.ogg")
+        })
 }
 
 /// A landscape project with the spoken clip on a sound track, two seconds in.
-fn project_with_speech(backend: &FfmpegBackend) -> Project {
+fn project_with_speech(backend: &TestMediaBackend) -> Project {
     let mut session = EditSession::new(Project::new(ProjectSettings::landscape_1080p())).unwrap();
     let description = backend.probe(&spoken_clip()).unwrap();
     let source_end = Timestamp::ZERO + description.duration.unwrap();
@@ -118,7 +132,7 @@ fn plain_words(text: &str) -> String {
 /// Needs no model: what the check compares is the project, not the speech.
 #[test]
 fn cues_are_refused_once_the_sound_heard_has_moved() {
-    let backend = FfmpegBackend::new().unwrap();
+    let backend = test_media_backend();
     let project = project_with_speech(&backend);
     let heard = SoundLayout::of(&project);
     let mut session = EditSession::new(project).unwrap();
@@ -183,7 +197,7 @@ fn cues_are_refused_once_the_sound_heard_has_moved() {
 /// and clip ids, and says other words.
 #[test]
 fn cues_are_refused_once_another_file_is_heard_with_the_same_ids() {
-    let backend = FfmpegBackend::new().unwrap();
+    let backend = test_media_backend();
     let description = backend.probe(&spoken_clip()).unwrap();
     let source_end = Timestamp::ZERO + description.duration.unwrap();
     let mut session = EditSession::new(Project::new(ProjectSettings::landscape_1080p())).unwrap();
@@ -237,7 +251,7 @@ fn the_spoken_clip_becomes_cues_where_it_is_on_the_timeline() {
     let Some(model) = test_model() else {
         return;
     };
-    let backend = FfmpegBackend::new().unwrap();
+    let backend = test_media_backend();
     let project = project_with_speech(&backend);
     let mut stages = Vec::new();
     let transcript = transcribe_timeline(
@@ -326,7 +340,7 @@ fn a_silent_range_gives_no_cue() {
     let Some(model) = test_model() else {
         return;
     };
-    let backend = FfmpegBackend::new().unwrap();
+    let backend = test_media_backend();
     let project = project_with_speech(&backend);
     let before_the_clip = TimeRange::new(
         Timestamp::ZERO,
@@ -349,7 +363,7 @@ fn stopping_during_recognition_gives_nothing() {
     let Some(model) = test_model() else {
         return;
     };
-    let backend = FfmpegBackend::new().unwrap();
+    let backend = test_media_backend();
     let project = project_with_speech(&backend);
     let result = transcribe_timeline(
         &project,

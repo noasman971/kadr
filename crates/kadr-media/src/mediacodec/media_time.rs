@@ -77,6 +77,28 @@ pub(crate) fn decoding_start_in_microseconds(
         .saturating_sub(i64::try_from(delay_in_microseconds).unwrap_or(i64::MAX))
 }
 
+/// When an MP3 track's sound ends, in microseconds, from the end Android's
+/// extractor reports.
+///
+/// The extractor counts every MP3 frame in the duration, while the decoder
+/// leaves out the encoder's delay and padding that the file's LAME tag names
+/// (`encoder-delay`, `encoder-padding`): 1 920 samples, 40 ms, for a LAME file
+/// at 48 kHz. FFmpeg reads the same tag and reports the shorter length.
+pub(crate) fn mp3_sound_end_in_microseconds(
+    reported_end_in_microseconds: i64,
+    encoder_delay_in_samples: u32,
+    encoder_padding_in_samples: u32,
+    sample_rate_in_hertz: u32,
+) -> i64 {
+    let trimmed_samples =
+        u128::from(encoder_delay_in_samples) + u128::from(encoder_padding_in_samples);
+    let sample_rate = u128::from(sample_rate_in_hertz.max(1));
+    let trimmed_in_microseconds =
+        (trimmed_samples * MICROSECONDS_PER_SECOND + sample_rate / 2) / sample_rate;
+    reported_end_in_microseconds
+        .saturating_sub(i64::try_from(trimmed_in_microseconds).unwrap_or(i64::MAX))
+}
+
 /// Whether a frame starting at `frame_start` is the one on screen at
 /// `requested_time`, knowing when the next frame starts (`None`: not decoded yet,
 /// or there is none when `is_last_frame`).
@@ -173,6 +195,27 @@ mod tests {
         assert_eq!(
             decoding_start_in_microseconds(20_000, 2_048, 48_000),
             -22_667
+        );
+    }
+
+    #[test]
+    fn an_mp3_ends_before_its_padding() {
+        // 2 s written by LAME at 48 kHz: 85 frames of 1 152 samples, 2.04 s,
+        // reported by Android's extractor with 576 samples of delay and 1 344 of
+        // padding.
+        assert_eq!(
+            mp3_sound_end_in_microseconds(2_040_000, 576, 1_344, 48_000),
+            2_000_000
+        );
+        // 44.1 kHz: rounded to the nearest microsecond.
+        assert_eq!(
+            mp3_sound_end_in_microseconds(1_000_000, 576, 0, 44_100),
+            986_939
+        );
+        // No tag: the reported end.
+        assert_eq!(
+            mp3_sound_end_in_microseconds(3_000_000, 0, 0, 48_000),
+            3_000_000
         );
     }
 

@@ -179,8 +179,8 @@ jobs:
           npm test
           npm run build
 
-  # The engine crates and the mobile app's back end must build for Android phones
-  # (see docs/android.md). This job is
+  # The engine crates, speech recognition and the mobile app's back end must build
+  # for Android phones (see docs/android.md). This job is
   # not a required check of `main` while the Android port is in progress; making it
   # one is the owner's decision (CLAUDE.md, "main is protected").
   # The test programs are built and linked here, not run: they run on a phone or the
@@ -193,14 +193,19 @@ jobs:
       # Oldest Android version Kadr supports: API 28, Android 9 (decision record 0041).
       ANDROID_API_LEVEL: 28
       # The crates the Android app uses, with the MediaCodec backend (decision
-      # record 0042), the editing layer it shares with the desktop app
-      # (kadr-app-backend, without Claude or speech recognition: decision record
-      # 0047), and the app's own Rust back end (apps/mobile/src-tauri: its
-      # Android-only code, the system log and Tauri's entry point, builds nowhere
-      # else). FFmpeg and speech recognition are left out. Without Tauri's CLI the
-      # app builds in development mode, which needs no built front end.
-      ANDROID_CRATES: -p kadr-core -p kadr-vision -p kadr-render -p kadr-media -p kadr-engine -p kadr-app-backend -p kadr-mobile
-      ANDROID_FEATURES: --no-default-features --features kadr-engine/mediacodec
+      # record 0042) and speech recognition (whisper.cpp built with the NDK,
+      # decision record 0125), the editing layer it shares with the desktop app
+      # (kadr-app-backend, without Claude: decision record 0047), and the app's
+      # own Rust back end (apps/mobile/src-tauri: its Android-only code, the
+      # system log and Tauri's entry point, builds nowhere else). FFmpeg is left
+      # out. Without Tauri's CLI the app builds in development mode, which needs
+      # no built front end.
+      ANDROID_CRATES: -p kadr-core -p kadr-vision -p kadr-render -p kadr-media -p kadr-speech -p kadr-engine -p kadr-app-backend -p kadr-mobile
+      ANDROID_FEATURES: --no-default-features --features kadr-engine/mediacodec,kadr-engine/speech
+      # whisper.cpp's CMake build for Android: the NDK's toolchain with the ABI of
+      # the Rust target, and the phones' processor features (decision record
+      # 0125). Only the cmake crate reads this variable, for this target.
+      CMAKE_TOOLCHAIN_FILE_aarch64_linux_android: ${{ github.workspace }}/crates/kadr-speech/android/whisper.toolchain.cmake
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -208,13 +213,18 @@ jobs:
           components: clippy
           targets: aarch64-linux-android
       - uses: Swatinem/rust-cache@v2
+        with:
+          # Cargo does not see the toolchain file: a changed one must rebuild
+          # whisper.cpp.
+          key: ${{ hashFiles('crates/kadr-speech/android/whisper.toolchain.cmake') }}
       - run: cargo install cargo-ndk --locked
       # The runner image ships the Android NDK; cargo-ndk finds it through ANDROID_NDK_HOME.
       - name: Use the runner's latest Android NDK
         run: echo "ANDROID_NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
       # The MediaCodec backend's arithmetic (picture layouts, resampling, time
-      # stretch, frame rates, rotations) also compiles on the development machine:
-      # its tests run here, without a phone.
+      # stretch, frame rates, rotations) and its MP3 writer (LAME, decision record
+      # 0126) also compile on the development machine: their tests run here,
+      # without a phone.
       - name: Test the MediaCodec arithmetic on the host
         run: cargo test -p kadr-media --no-default-features --features mediacodec --lib
       - name: Build for Android
@@ -224,14 +234,14 @@ jobs:
       # The device tests too: kadr-media's, and the engine's, which use the
       # MediaCodec backend on Android (decision record 0045).
       - name: Lint the device tests for Android
-        run: cargo ndk --target arm64-v8a --platform "$ANDROID_API_LEVEL" clippy -p kadr-media -p kadr-engine $ANDROID_FEATURES --all-targets -- -D warnings
+        run: cargo ndk --target arm64-v8a --platform "$ANDROID_API_LEVEL" clippy -p kadr-media -p kadr-speech -p kadr-engine $ANDROID_FEATURES --all-targets -- -D warnings
       # Linking the test programs checks that every system library the code needs
       # exists on Android. The same programs as scripts/run-android-tests.ps1 (the
       # mobile app's back end has none to run there).
       - name: Link the test programs for Android
-        run: cargo ndk --target arm64-v8a --platform "$ANDROID_API_LEVEL" test --no-run -p kadr-core -p kadr-vision -p kadr-render -p kadr-media -p kadr-engine $ANDROID_FEATURES
+        run: cargo ndk --target arm64-v8a --platform "$ANDROID_API_LEVEL" test --no-run -p kadr-core -p kadr-vision -p kadr-render -p kadr-media -p kadr-speech -p kadr-engine $ANDROID_FEATURES
       - name: Document for Android
-        run: cargo ndk --target arm64-v8a --platform "$ANDROID_API_LEVEL" doc -p kadr-media -p kadr-engine $ANDROID_FEATURES --no-deps
+        run: cargo ndk --target arm64-v8a --platform "$ANDROID_API_LEVEL" doc -p kadr-media -p kadr-speech -p kadr-engine $ANDROID_FEATURES --no-deps
 
   test-fixtures:
     name: Test video fixtures can be generated

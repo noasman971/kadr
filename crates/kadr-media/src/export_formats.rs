@@ -138,7 +138,8 @@ pub enum SoundFileFormat {
     /// Uncompressed 16-bit PCM in a WAV file (`.wav`): the exact sound, about
     /// eight times larger.
     Wav,
-    /// MP3 (`.mp3`), when the FFmpeg build has an MP3 encoder (libmp3lame).
+    /// MP3 (`.mp3`): with FFmpeg's libmp3lame when the FFmpeg build has it,
+    /// with LAME compiled into Kadr on Android (decision record 0126).
     Mp3,
 }
 
@@ -294,9 +295,8 @@ impl ExportCapabilities {
             return None;
         }
         Some(match format {
-            SoundFileFormat::Mp3 => "MP3 is not available here: Kadr has no MP3 encoder on \
-                                     this device (an FFmpeg build without libmp3lame, or \
-                                     Android, which has none); choose AAC (.m4a) or WAV"
+            SoundFileFormat::Mp3 => "MP3 is not available here: this FFmpeg build has no MP3 \
+                                     encoder (libmp3lame); choose AAC (.m4a) or WAV"
                 .to_string(),
             other => format!(
                 "{} is not available here: this media backend cannot write it",

@@ -9,6 +9,7 @@
 //! boundaries, from the time of each token (`max_len`, `split_on_word`): that is
 //! what makes segments short enough to be subtitles.
 
+use std::num::NonZeroUsize;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -60,6 +61,13 @@ pub enum RecognitionError {
         /// What whisper.cpp said.
         message: String,
     },
+    /// This processor lacks what whisper.cpp was built to use: an Android phone
+    /// whose cores are all older than ARMv8.2 (decision record 0125).
+    #[error("this device's processor is too old for speech recognition: it lacks {missing}")]
+    ProcessorTooOld {
+        /// The missing features, in words.
+        missing: String,
+    },
 }
 
 /// What to recognise, and how.
@@ -69,6 +77,9 @@ pub struct RecognitionSettings {
     pub language: Option<String>,
     /// The longest a segment may be, in characters (cut on word boundaries).
     pub maximum_characters_per_segment: u32,
+    /// How many threads whisper.cpp runs on, or `None` for Kadr's choice (the
+    /// processor's cores, at most eight). For measurements.
+    pub thread_count: Option<NonZeroUsize>,
 }
 
 /// A piece of speech and its words.
@@ -89,6 +100,32 @@ pub struct Recognition {
     pub segments: Vec<SpokenSegment>,
     /// The language spoken (`"fr"`…): the one asked for, or the one detected.
     pub language: String,
+}
+
+/// The processor features whisper.cpp was built to use that this processor
+/// lacks, in words: empty everywhere but on Android phones whose cores are all
+/// older than ARMv8.2 (Cortex-A53 and A73).
+///
+/// On Android phones whisper.cpp is built for ARMv8.2 with the dot product and
+/// half-precision arithmetic (decision record 0125), which an older processor
+/// cannot run: the app would stop at the first such instruction. Recognition is
+/// refused before it starts instead ([`RecognitionError::ProcessorTooOld`]).
+pub fn missing_processor_features() -> Vec<&'static str> {
+    #[cfg(all(target_os = "android", target_arch = "aarch64"))]
+    {
+        let mut missing = Vec::new();
+        if !std::arch::is_aarch64_feature_detected!("dotprod") {
+            missing.push("the dot product instructions (ARMv8.2)");
+        }
+        if !std::arch::is_aarch64_feature_detected!("fp16") {
+            missing.push("half-precision arithmetic (ARMv8.2)");
+        }
+        missing
+    }
+    #[cfg(not(all(target_os = "android", target_arch = "aarch64")))]
+    {
+        Vec::new()
+    }
 }
 
 /// Whether whisper knows the language `code` (`"fr"`, `"en"`, `"auto"`…).
@@ -116,8 +153,16 @@ impl SpeechRecognizer {
     ///
     /// # Errors
     ///
-    /// When the file cannot be read or is not a whisper.cpp model.
+    /// When this processor cannot run whisper.cpp
+    /// ([`missing_processor_features`]), or the file cannot be read or is not a
+    /// whisper.cpp model.
     pub fn load(model_path: &Path) -> Result<Self, RecognitionError> {
+        let missing = missing_processor_features();
+        if !missing.is_empty() {
+            return Err(RecognitionError::ProcessorTooOld {
+                missing: missing.join(" and "),
+            });
+        }
         silence_whisper_log();
         let unreadable = |message: String| RecognitionError::ModelUnreadable {
             path: model_path.display().to_string(),
@@ -166,13 +211,8 @@ impl SpeechRecognizer {
         let outcome: Mutex<Option<Result<Recognition, RecognitionError>>> = Mutex::new(None);
         thread::scope(|scope| {
             scope.spawn(|| {
-                let result = self.run_whisper(
-                    samples,
-                    &language,
-                    settings.maximum_characters_per_segment,
-                    &stop_requested,
-                    &percent_done,
-                );
+                let result =
+                    self.run_whisper(samples, &language, settings, &stop_requested, &percent_done);
                 *outcome.lock().unwrap_or_else(PoisonError::into_inner) = Some(result);
                 finished.store(true, Ordering::SeqCst);
             });
@@ -203,7 +243,7 @@ impl SpeechRecognizer {
         &self,
         samples: &[f32],
         language: &str,
-        maximum_characters_per_segment: u32,
+        settings: &RecognitionSettings,
         stop_requested: &Arc<AtomicBool>,
         percent_done: &Arc<AtomicU32>,
     ) -> Result<Recognition, RecognitionError> {
@@ -212,7 +252,7 @@ impl SpeechRecognizer {
         };
         let mut state = self.context.create_state().map_err(failed)?;
         let mut parameters = FullParams::new(SamplingStrategy::Greedy { best_of: 5 });
-        parameters.set_n_threads(recognition_thread_count());
+        parameters.set_n_threads(recognition_thread_count(settings.thread_count));
         parameters.set_language(Some(language));
         parameters.set_translate(false);
         parameters.set_print_special(false);
@@ -222,7 +262,9 @@ impl SpeechRecognizer {
         parameters.set_suppress_nst(true);
         parameters.set_token_timestamps(true);
         parameters.set_split_on_word(true);
-        parameters.set_max_len(i32::try_from(maximum_characters_per_segment).unwrap_or(i32::MAX));
+        parameters.set_max_len(
+            i32::try_from(settings.maximum_characters_per_segment).unwrap_or(i32::MAX),
+        );
         let progress = Arc::clone(percent_done);
         parameters.set_progress_callback_safe(move |percent: i32| {
             progress.store(u32::try_from(percent).unwrap_or(0), Ordering::Relaxed);
@@ -262,9 +304,18 @@ fn silence_whisper_log() {
     SILENCED.call_once(whisper_rs::install_logging_hooks);
 }
 
-fn recognition_thread_count() -> i32 {
-    let available = thread::available_parallelism().map_or(4, |count| count.get());
-    i32::try_from(available.clamp(1, MAXIMUM_THREAD_COUNT)).unwrap_or(4)
+/// The threads asked for, or the processor's cores up to
+/// [`MAXIMUM_THREAD_COUNT`].
+fn recognition_thread_count(asked: Option<NonZeroUsize>) -> i32 {
+    let count = asked.map_or_else(
+        || {
+            thread::available_parallelism()
+                .map_or(4, NonZeroUsize::get)
+                .clamp(1, MAXIMUM_THREAD_COUNT)
+        },
+        NonZeroUsize::get,
+    );
+    i32::try_from(count).unwrap_or(4)
 }
 
 fn centiseconds_to_milliseconds(centiseconds: i64) -> u64 {
@@ -290,6 +341,19 @@ mod tests {
     fn a_missing_model_is_reported_with_its_path() {
         let error = SpeechRecognizer::load(Path::new("no/such/model.bin")).unwrap_err();
         assert!(error.to_string().contains("model.bin"), "{error}");
+    }
+
+    #[test]
+    fn the_thread_count_asked_for_wins_over_the_cores() {
+        assert_eq!(recognition_thread_count(NonZeroUsize::new(3)), 3);
+        let chosen = recognition_thread_count(None);
+        assert!((1..=MAXIMUM_THREAD_COUNT as i32).contains(&chosen));
+    }
+
+    #[test]
+    fn processors_other_than_old_phones_miss_nothing() {
+        // The test machines (computers, the emulator, recent phones) all run it.
+        assert_eq!(missing_processor_features(), Vec::<&str>::new());
     }
 
     #[test]

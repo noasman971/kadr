@@ -360,14 +360,15 @@ fn the_export_formats_name_the_phones_encoders() {
                 .working_encoder_names
         ),
     }
+    // Android has no MP3 encoder: Kadr writes MP3 with LAME (decision record 0126).
     assert_eq!(
         capabilities.sound_file_formats,
-        [SoundFileFormat::AacInM4a, SoundFileFormat::Wav]
+        [
+            SoundFileFormat::AacInM4a,
+            SoundFileFormat::Wav,
+            SoundFileFormat::Mp3
+        ]
     );
-    let mp3 = capabilities
-        .sound_unavailability_reason(SoundFileFormat::Mp3)
-        .unwrap();
-    assert!(mp3.contains("Android"), "{mp3}");
 }
 
 #[test]
@@ -428,12 +429,12 @@ fn beeps_every_second(duration: TimeSpan) -> BeepPattern {
 }
 
 #[test]
-fn the_sound_alone_is_written_as_m4a_and_wav() {
+fn the_sound_alone_is_written_as_m4a_wav_and_mp3() {
     let backend = MediaCodecBackend::new();
     let directory = tempfile::tempdir().unwrap();
     let duration = TimeSpan::from_whole_seconds(4);
     let sound = beeps_every_second(duration).render(SAMPLE_RATE, duration);
-    for format in [SoundFileFormat::AacInM4a, SoundFileFormat::Wav] {
+    for format in SoundFileFormat::ALL {
         let output_path = directory
             .path()
             .join(format!("sound.{}", format.file_extension()));
@@ -463,21 +464,53 @@ fn the_sound_alone_is_written_as_m4a_and_wav() {
         );
         assert!(description.picture_size.is_none());
         assert_duration_is_about_four_seconds(description.duration.unwrap());
-        check_sound_range(&output_path);
+        if format == SoundFileFormat::Mp3 {
+            // The LAME tag gives the exact length, as FFmpeg reads it.
+            assert_close(
+                Timestamp::ZERO + description.duration.unwrap(),
+                Timestamp::from_milliseconds(4_000),
+                TimeSpan::from_milliseconds(1),
+                "the MP3's length",
+            );
+        }
+        // Read back by Android's own decoders: an MP3's timing comes from its
+        // LAME tag, which the decoder and the framework apply (see
+        // `audio_segment.rs`).
+        check_sound_from_the_start(&output_path);
+        // After a jump, Android's MP3 extractor reports the time asked for, not
+        // the time of the frame it landed on (a read from 0.95 s came 26 ms
+        // early): reading MP3 from the middle is not exact yet (docs/android.md,
+        // "What is left").
+        if format != SoundFileFormat::Mp3 {
+            check_sound_range(&output_path);
+        }
         println!("{format:?} written by {encoder_name}");
     }
-    // MP3 is refused with the reason, before any file is made.
-    let mp3_path = directory.path().join("sound.mp3");
-    let refusal = backend
-        .create_sound_export_sink(&SoundExportSinkSettings {
-            output_path: mp3_path.clone(),
-            audio_sample_rate_in_hertz: SAMPLE_RATE,
-            format: SoundFileFormat::Mp3,
+}
+
+/// The beeps of a 4-second file land where they should when its sound is read
+/// from its very start, where the encoders' delays are.
+fn check_sound_from_the_start(file_path: &Path) {
+    let sound = MediaCodecBackend::new()
+        .decode_audio_segment(&AudioSegmentRequest {
+            file_path: file_path.to_path_buf(),
+            source_start: Timestamp::ZERO,
+            source_end: Timestamp::from_milliseconds(1_500),
+            speed: PlaybackSpeed::NORMAL,
+            output_sample_rate_in_hertz: SAMPLE_RATE,
+            output_samples_per_channel: 72_000, // 1.5 s
         })
-        .err()
         .unwrap();
-    assert!(refusal.to_string().contains("MP3"), "{refusal}");
-    assert!(!mp3_path.exists());
+    let beep_starts = find_beep_starts(&sound, BEEP_FREQUENCY);
+    assert_eq!(beep_starts.len(), 2, "{beep_starts:?}");
+    for (found, expected_in_milliseconds) in beep_starts.iter().zip([0, 1_000]) {
+        assert_close(
+            *found,
+            Timestamp::from_milliseconds(expected_in_milliseconds),
+            BEEP_TOLERANCE,
+            &format!("beep from the start of {}", file_path.display()),
+        );
+    }
 }
 
 #[test]
