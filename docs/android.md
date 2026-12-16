@@ -468,6 +468,25 @@ Photos). Android 14 and later's sheet does not show the chooser's title. Android
 9's path (the app's `FileProvider`) is not tested: there is no API 28 image on the
 computer.
 
+**Automatic subtitles and the sound alone** (decisions 0125 and 0126, the API 36
+emulator, x86_64, 2026-12-16), with a 12.27 s vertical video (720 × 1280) whose
+sound is a 1961 speech in English: the APK starts with whisper.cpp and the NDK's
+`libc++_shared.so` inside it. The sheet lists the three models, none on the phone,
+the fast one chosen, and says the download's size and source before its button.
+*Download (60 MB) and start* (language detected): the download took 70 s, loading
+the model 0.4 s, preparing the sound 3.9 s, recognising it 19 s (the emulator's
+processor, which says nothing about a phone). Three cues were added on a new
+subtitle track, the sentence word for word ("And so my fellow Americans, ask not
+what / your country can do for you, ask what you / can do for your country."),
+with the notice "3 subtitles added. Undo removes them all."; the preview shows the
+cue under the playhead. One *Undo* removed all three ("Undone: add automatic
+subtitles"), *Redo* brought them back. *Export*, *Sound only*: an MP3 in 4.2 s
+(`lame`, 0.4 MB), moved to `Music/Kadr/Speech_test.mp3` (`MediaStore.Audio`,
+`audio/mpeg`, 12,312 ms), the `Exports` folder empty after it. Read by FFmpeg on
+the computer: MP3 48 kHz stereo at 257 kbit/s, 12.267 s (the source's length),
+peak level -2.0 dB like the source's. *Share* opens the system's sheet with
+`Speech_test.mp3`.
+
 **Thumbnails** (decision 0049, the same emulator): with the trial's vertical video
 (its proxy made), the timeline's 11 tiles on screen (39 × 70 CSS pixels, 103 ×
 184 asked) are all drawn 0.17 to 0.21 s after the project opens; a thumbnail
