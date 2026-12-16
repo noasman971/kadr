@@ -10,7 +10,10 @@
 
     1. Builds the APK with optimised Rust (`tauri android build`, release) for the
        chosen ABI, with the `web-inspector` feature so Chrome DevTools can reach
-       the web view.
+       the web view. The app recognises speech with whisper.cpp (automatic
+       subtitles, decision record 0125): the build sets the NDK's CMake up
+       (scripts/android-speech-build-environment.ps1) and puts the NDK's
+       libc++_shared.so in the APK, next to the app's own library.
     2. Signs it with the Android debug key (~/.android/debug.keystore, created
        with keytool if missing). That is fine for a trial APK, never for one
        published: a real release needs its own key.
@@ -153,6 +156,10 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+
+# Set-AndroidSpeechBuildEnvironment, Find-AndroidNdkRoot: whisper.cpp built for
+# Android (decision record 0125).
+. (Join-Path $PSScriptRoot 'android-speech-build-environment.ps1')
 
 $packageName = 'org.kadr.mobile'
 $activity = "$packageName/.MainActivity"
@@ -324,8 +331,27 @@ function Build-ApkWithoutSymbolicLinks([string] $tauriBuild) {
     if ($LASTEXITCODE -ne 0) { throw 'Gradle failed to build the APK (see above).' }
 }
 
+# whisper.cpp is built against the NDK's shared C++ library (its CMake
+# toolchain asks for `c++_shared`): the APK must carry libc++_shared.so next to
+# the app's own library, or Android refuses to load the app. Gradle packages
+# what `jniLibs/<abi>` holds; Git ignores the copy, made at every build.
+function Copy-CppSharedLibrary {
+    $ndk = Find-AndroidNdkRoot
+    $triples = @{ 'x86_64' = 'x86_64-linux-android'; 'arm64-v8a' = 'aarch64-linux-android' }
+    $library = Get-ChildItem (Join-Path $ndk 'toolchains/llvm/prebuilt') -Directory |
+        ForEach-Object { Join-Path $_.FullName "sysroot/usr/lib/$($triples[$Abi])/libc++_shared.so" } |
+        Where-Object { Test-Path $_ } |
+        Select-Object -First 1
+    if (-not $library) { throw "The NDK at $ndk has no libc++_shared.so for $Abi." }
+    $folder = Join-Path $androidProject "app/src/main/jniLibs/$Abi"
+    New-Item -ItemType Directory -Force $folder | Out-Null
+    Copy-Item $library (Join-Path $folder 'libc++_shared.so') -Force
+    Write-Host "Put the NDK's libc++_shared.so in the APK ($folder)."
+}
+
 function Build-SignedApk([string] $sdkRoot) {
     Push-Location $mobileApp
+    $speechEnvironment = $null
     try {
         if (-not (Test-Path 'node_modules')) {
             Write-Host 'Installing the front end''s packages (npm ci)...'
@@ -334,6 +360,8 @@ function Build-SignedApk([string] $sdkRoot) {
         }
         if (-not $env:NDK_HOME -and $env:ANDROID_NDK_HOME) { $env:NDK_HOME = $env:ANDROID_NDK_HOME }
         if (-not $env:ANDROID_HOME) { $env:ANDROID_HOME = $sdkRoot }
+        $speechEnvironment = Set-AndroidSpeechBuildEnvironment
+        Copy-CppSharedLibrary
         Write-Host "Building the APK for $Abi with optimised Rust (tauri android build, release)..."
         # `web-inspector` lets Chrome DevTools reach the web view (docs/android.md).
         $tauriBuild = "npx tauri android build --apk --target $($tauriTargets[$Abi]) --features web-inspector --ci"
@@ -346,6 +374,7 @@ function Build-SignedApk([string] $sdkRoot) {
         }
     }
     finally {
+        if ($speechEnvironment) { Restore-AndroidSpeechBuildEnvironment $speechEnvironment }
         Pop-Location
     }
     return Get-SignedApk $sdkRoot
