@@ -3,8 +3,9 @@
 //! (`GalleryPlugin.kt`).
 //!
 //! From Android 10 on, a finished export is moved into the gallery's
-//! `Movies/Kadr` folder (`MediaStore`: no permission is needed for the app's
-//! own videos) and deleted from the app's folder. On Android 9, writing there
+//! `Movies/Kadr` folder, or `Music/Kadr` for a sound exported alone (an MP3)
+//! (`MediaStore`: no permission is needed for the app's own files), and
+//! deleted from the app's folder. On Android 9, writing there
 //! needs a storage permission, which the app does not ask for: the export stays
 //! in the app's folder and is shared from there. On the computer there is no
 //! gallery and no share sheet: the export stays in the app's folder.
@@ -33,7 +34,8 @@ pub struct GalleryVideo {
     /// The gallery's address of the video (`content://media/...`), which
     /// sharing it takes.
     pub uri: String,
-    /// The gallery's folder, as the phone's file apps show it (`Movies/Kadr`).
+    /// The gallery's folder, as the phone's file apps show it (`Movies/Kadr`,
+    /// or `Music/Kadr` for a sound).
     pub folder: String,
     /// The video's name there: the gallery adds a number when it is taken.
     pub name: String,

@@ -6,7 +6,21 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 
 import { decodeRgbaPicture, decodeSound } from "$desktop/api/binaryMessages";
-import type { EditRequest, EditResponse, ExportEvent, ExportStarted, ProjectView } from "$desktop/api/types";
+import type {
+  EditRequest,
+  EditResponse,
+  ExportEvent,
+  ExportStarted,
+  ProjectView,
+  SpeechModelsView,
+  TranscribedSubtitles,
+  Transcript,
+  TranscriptionProgress,
+  TranscriptionSettings,
+} from "$desktop/api/types";
+
+/** What an export writes: the video (MP4), or its sound alone (MP3, decision record 0126). */
+export type MobileExportFormat = "mp4" | "mp3";
 
 /** What the app is and where its folder is. */
 export interface AppFacts {
@@ -18,11 +32,11 @@ export interface AppFacts {
   mediaFolder: string;
 }
 
-/** An export moved into the phone's gallery (decision record 0049). */
+/** An export moved into the phone's gallery (decision record 0049): a video, or a sound. */
 export interface GalleryVideo {
   /** The gallery's address of the video, which sharing takes. */
   uri: string;
-  /** The gallery's folder, as the phone's file apps show it (`Movies/Kadr`). */
+  /** The gallery's folder, as the phone's file apps show it (`Movies/Kadr`, `Music/Kadr` for a sound). */
   folder: string;
   /** The video's name there (the gallery adds a number when it is taken). */
   name: string;
@@ -104,11 +118,48 @@ export function shareExport(
   });
 }
 
-/** Exports the open project to an MP4 in the exports' folder; `onEvent` hears its progress and end. */
-export function startExport(openingIdentity: number | null, onEvent: (event: ExportEvent) => void): Promise<ExportStarted> {
+/**
+ * Exports the open project to the exports' folder: its video as an MP4, or its
+ * sound alone as an MP3; `onEvent` hears its progress and end.
+ */
+export function startExport(
+  openingIdentity: number | null,
+  format: MobileExportFormat,
+  onEvent: (event: ExportEvent) => void,
+): Promise<ExportStarted> {
   const channel = new Channel<ExportEvent>();
   channel.onmessage = onEvent;
-  return invoke("start_export", { openingIdentity, onEvent: channel });
+  return invoke("start_export", { openingIdentity, format, onEvent: channel });
+}
+
+/** The speech models, their sizes, which ones are on the phone, and the one offered first. */
+export function listSpeechModels(): Promise<SpeechModelsView> {
+  return invoke("list_speech_models");
+}
+
+/**
+ * Transcribes the project as it is now (downloading the model first only if
+ * `settings` allow it); changes nothing. A newer transcription,
+ * `stopTranscription`, or the project closed or replaced ends this one with a
+ * `superseded` error. Only in the project of `openingIdentity`.
+ */
+export function transcribeSpeech(
+  settings: TranscriptionSettings,
+  openingIdentity: number | null,
+  onProgress: (progress: TranscriptionProgress) => void,
+): Promise<Transcript> {
+  const channel = new Channel<TranscriptionProgress>();
+  channel.onmessage = onProgress;
+  return invoke("transcribe_speech", { settings, openingIdentity, onProgress: channel });
+}
+
+export function stopTranscription(): Promise<void> {
+  return invoke("stop_transcription");
+}
+
+/** Adds a transcription's cues on a new subtitle track (one undo step). */
+export function addTranscribedSubtitles(subtitles: TranscribedSubtitles): Promise<EditResponse> {
+  return invoke("add_transcribed_subtitles", { subtitles });
 }
 
 export function cancelExport(): Promise<void> {

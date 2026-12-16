@@ -1,10 +1,12 @@
 //! What the app's commands share: its folders, the preview, thumbnail and
-//! proxy threads, the media backend, the project being edited and its sound.
+//! proxy threads, the media backend, the project being edited, its sound and
+//! its transcriptions.
 
 use std::sync::Arc;
 
 use kadr_app_backend::media_workers::ThumbnailWorker;
 use kadr_app_backend::playback_sound::PlaybackSound;
+use kadr_app_backend::speech_jobs::Transcriptions;
 use kadr_engine::MediaBackend;
 
 use crate::app_folders::AppFolders;
@@ -33,4 +35,7 @@ pub struct MobileState {
     /// The thread making the touch timeline's thumbnails (decision 0049), from
     /// the videos' proxies once made; the desktop's.
     pub thumbnails: ThumbnailWorker,
+    /// The automatic subtitles' transcriptions (decision 0125): opening,
+    /// creating or closing a project stops the running one.
+    pub transcriptions: Transcriptions,
 }

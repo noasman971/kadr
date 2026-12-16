@@ -25,7 +25,9 @@ use tauri::{AppHandle, Runtime, State};
 
 use crate::app_folders::{MediaVideo, ProjectSummary};
 use crate::app_state::MobileState;
-use crate::editor::{create_project_from_video, media_file_path, mp4_export_settings};
+use crate::editor::{
+    MobileExportFormat, create_project_from_video, export_settings, media_file_path,
+};
 use crate::gallery::{GalleryVideo, SharedVideo};
 
 /// What the front end needs to know about the app.
@@ -117,10 +119,14 @@ pub async fn open_project(
     Ok(show_project(&state, open_project))
 }
 
-/// Closes the open project (it is already saved). A running export goes on.
+/// Closes the open project (it is already saved). A running export goes on;
+/// a transcription stops.
 #[tauri::command]
 pub async fn close_project(state: State<'_, MobileState>) -> CommandResult<()> {
     state.editor.replace(None);
+    // After the replacement: a transcription starting in between would
+    // otherwise see the old opening and run on.
+    state.transcriptions.stop_all();
     state.engine.show_project(None, true);
     Ok(())
 }
@@ -179,19 +185,22 @@ pub async fn redo(
     })
 }
 
-/// Exports the open project to an MP4 named after it in the exports' folder;
+/// Exports the open project, named after it in the exports' folder: its video
+/// as an MP4, or its sound alone as an MP3 (`format`, MP4 when not given);
 /// `on_event` hears the progress, then the result.
 #[tauri::command]
 pub async fn start_export(
     state: State<'_, MobileState>,
     opening_identity: Option<u64>,
+    format: Option<MobileExportFormat>,
     on_event: Channel<ExportEvent>,
 ) -> CommandResult<ExportStarted> {
     let (project, name) = state.editor.with_open_project(|open_project| {
         open_project.check_shown_opening(opening_identity)?;
         Ok((open_project.snapshot(), open_project.view().name))
     })?;
-    let settings = mp4_export_settings(state.folders.new_export_path_for(&name));
+    let format = format.unwrap_or_default();
+    let settings = export_settings(format, state.folders.new_export_path_for(&name, format));
     let editor = Arc::clone(&state.editor);
     let backend = Arc::clone(&state.backend);
     // The first export starts each encoder once to learn what the phone can
@@ -299,7 +308,7 @@ pub async fn cancel_export(state: State<'_, MobileState>) -> CommandResult<()> {
 }
 
 /// Makes `open_project` the one edited, drawn by the preview, and its videos'
-/// proxies made; answers its view.
+/// proxies made; answers its view. A transcription of the project left stops.
 fn show_project(state: &MobileState, open_project: OpenProject) -> ProjectView {
     let view = open_project.view();
     state
@@ -313,6 +322,9 @@ fn show_project(state: &MobileState, open_project: OpenProject) -> ProjectView {
         }
     }
     state.editor.replace(Some(open_project));
+    // After the replacement: a transcription starting in between would
+    // otherwise see the old opening and run on.
+    state.transcriptions.stop_all();
     view
 }
 

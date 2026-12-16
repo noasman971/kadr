@@ -35,9 +35,9 @@ web-inspector = ["tauri/devtools"]
 tauri-build.workspace = true
 
 [dependencies]
-# The desktop's editing layer (decision 0047), without Claude or speech
-# recognition, which the phone does not have.
-kadr-app-backend.workspace = true
+# The desktop's editing layer (decision 0047), without Claude's tools, which a
+# phone cannot reach, but with the automatic subtitles (decision 0125).
+kadr-app-backend = { workspace = true, features = ["speech"] }
 kadr-core.workspace = true
 kadr-media.workspace = true
 serde.workspace = true
@@ -45,13 +45,14 @@ tauri.workspace = true
 thiserror.workspace = true
 
 # The engine reads and writes media with the phone's own codecs on Android
-# (MediaCodec, decision 0042) and with FFmpeg elsewhere (decision 0040). Speech
-# recognition stays out of the phone for now (decision 0043).
+# (MediaCodec, decision 0042) and with FFmpeg elsewhere (decision 0040), and
+# recognises speech with whisper.cpp on both (decision 0125): an Android build
+# needs the NDK's CMake set-up (`scripts/android-speech-build-environment.ps1`).
 [target.'cfg(target_os = "android")'.dependencies]
-kadr-engine = { workspace = true, features = ["mediacodec"] }
+kadr-engine = { workspace = true, features = ["mediacodec", "speech"] }
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
-kadr-engine = { workspace = true, features = ["ffmpeg"] }
+kadr-engine = { workspace = true, features = ["ffmpeg", "speech"] }
 
 [dev-dependencies]
 # The thumbnail test reads the pictures' barcodes.

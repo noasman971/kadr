@@ -1,8 +1,9 @@
 <!--
   The editor (decision record 0047), built for a phone held upright: the
-  project's name, undo, redo and export on top; the preview; the time; the
-  touch timeline; and the tools within thumb reach at the bottom: split at the
-  playhead, play, delete the selected clip.
+  project's name, undo, redo, automatic subtitles (decision record 0125) and
+  export on top; the preview; the time; the touch timeline; and the tools
+  within thumb reach at the bottom: split at the playhead, play, delete the
+  selected clip.
 -->
 <script lang="ts">
   import { onMount } from "svelte";
@@ -13,6 +14,7 @@
   import ExportSheet from "./ExportSheet.svelte";
   import Icon from "./Icon.svelte";
   import PreviewSurface from "./PreviewSurface.svelte";
+  import SubtitlesSheet from "./SubtitlesSheet.svelte";
   import { frameRateOf } from "../editing/mainTrack";
   import { translate } from "../i18n/translate";
   import { editorSession } from "../state/editorSession.svelte";
@@ -66,7 +68,16 @@
     >
       <Icon name="redo" size={22} />
     </button>
-    <button class="export" type="button" onclick={() => editorSession.startExport()} disabled={!view || view.durationTicks === 0}>
+    <button
+      class="icon-button"
+      type="button"
+      aria-label={translate("editor.subtitles")}
+      disabled={!view || view.durationTicks === 0}
+      onclick={() => editorSession.openSubtitles()}
+    >
+      <Icon name="captions" size={22} />
+    </button>
+    <button class="export" type="button" onclick={() => editorSession.chooseExport()} disabled={!view || view.durationTicks === 0}>
       {translate("editor.export")}
     </button>
   </header>
@@ -120,6 +131,10 @@
 
   {#if editorSession.exportState.phase !== "idle"}
     <ExportSheet />
+  {/if}
+
+  {#if editorSession.transcription.phase !== "closed"}
+    <SubtitlesSheet />
   {/if}
 </main>
 

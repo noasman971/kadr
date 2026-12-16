@@ -9,8 +9,8 @@ authors.workspace = true
 publish.workspace = true
 
 [features]
-# The automatic subtitles' cues (decision 0057), which need the engine's speech
-# recognition: on for the desktop app, off on Android (decision 0043).
+# The automatic subtitles (decision 0057), which need the engine's speech
+# recognition: on for the desktop app and, since decision 0125, the mobile app.
 speech = ["kadr-engine/speech"]
 # Claude's tools share the open project's history (decision 0030): the desktop
 # app only. Claude's tools need FFmpeg and speech recognition.

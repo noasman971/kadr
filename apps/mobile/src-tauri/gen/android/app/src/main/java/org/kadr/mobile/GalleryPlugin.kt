@@ -36,7 +36,9 @@ class ShareVideoArgs {
 
 /**
  * Puts a finished export where the phone's user finds it (decision record
- * 0049): the gallery, through `MediaStore`, and the system's share sheet.
+ * 0049): the gallery, through `MediaStore`, and the system's share sheet. A
+ * video (MP4) goes to the phone's videos, a sound exported alone (MP3) to its
+ * music.
  *
  * Registered from Rust (`kadr-mobile`, `gallery.rs`), which calls
  * `publishVideo` and `shareVideo` and waits for their answers.
@@ -44,10 +46,10 @@ class ShareVideoArgs {
 @TauriPlugin
 class GalleryPlugin(private val activity: Activity) : Plugin(activity) {
   /**
-   * Moves the export into the gallery's `Movies/Kadr` folder: copied into a
-   * pending entry of `MediaStore` (no permission is needed for the app's own
-   * entries from Android 10 on), published, then deleted from the app's
-   * folder. Answers `{ "uri", "folder", "name" }`, or `{}` on Android 9,
+   * Moves the export into the gallery's `Movies/Kadr` folder (`Music/Kadr` for
+   * an MP3): copied into a pending entry of `MediaStore` (no permission is
+   * needed for the app's own entries from Android 10 on), published, then
+   * deleted from the app's folder. Answers `{ "uri", "folder", "name" }`, or `{}` on Android 9,
    * where writing there needs a storage permission: the export stays in the
    * app's folder and can be shared from there.
    */
@@ -79,8 +81,11 @@ class GalleryPlugin(private val activity: Activity) : Plugin(activity) {
           FileProvider.getUriForFile(activity, "${activity.packageName}.fileprovider", File(path))
         }
         ?: throw IOException("there is no video to share")
+      val isSound = args.galleryUri?.contains("/audio/")
+        ?: args.filePath?.endsWith(SOUND_EXTENSION, ignoreCase = true)
+        ?: false
       val send = Intent(Intent.ACTION_SEND).apply {
-        type = VIDEO_TYPE
+        type = if (isSound) SOUND_TYPE else VIDEO_TYPE
         putExtra(Intent.EXTRA_STREAM, uri)
         // The chooser passes the read permission on through the clip data.
         clipData = ClipData.newRawUri("", uri)
@@ -100,24 +105,33 @@ class GalleryPlugin(private val activity: Activity) : Plugin(activity) {
       throw IOException("${file.absolutePath} does not exist")
     }
     val resolver = activity.contentResolver
-    val folder = "${Environment.DIRECTORY_MOVIES}/$GALLERY_FOLDER"
-    val pending = ContentValues().apply {
-      put(MediaStore.Video.Media.DISPLAY_NAME, file.name)
-      put(MediaStore.Video.Media.MIME_TYPE, VIDEO_TYPE)
-      put(MediaStore.Video.Media.RELATIVE_PATH, folder)
-      put(MediaStore.Video.Media.IS_PENDING, 1)
+    val isSound = file.name.endsWith(SOUND_EXTENSION, ignoreCase = true)
+    val folder = if (isSound) {
+      "${Environment.DIRECTORY_MUSIC}/$GALLERY_FOLDER"
+    } else {
+      "${Environment.DIRECTORY_MOVIES}/$GALLERY_FOLDER"
     }
-    val collection = MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+    val pending = ContentValues().apply {
+      put(MediaStore.MediaColumns.DISPLAY_NAME, file.name)
+      put(MediaStore.MediaColumns.MIME_TYPE, if (isSound) SOUND_TYPE else VIDEO_TYPE)
+      put(MediaStore.MediaColumns.RELATIVE_PATH, folder)
+      put(MediaStore.MediaColumns.IS_PENDING, 1)
+    }
+    val collection = if (isSound) {
+      MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+    } else {
+      MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+    }
     val uri = resolver.insert(collection, pending)
-      ?: throw IOException("the gallery refused a new video")
+      ?: throw IOException("the gallery refused a new file")
     try {
       val output = resolver.openOutputStream(uri)
         ?: throw IOException("the gallery's file could not be opened")
       output.use { target -> file.inputStream().use { source -> source.copyTo(target, COPY_BUFFER_SIZE) } }
-      val published = ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }
+      val published = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
       resolver.update(uri, published, null, null)
     } catch (exception: Exception) {
-      // A half-written entry would show in the gallery as a broken video.
+      // A half-written entry would show in the gallery as a broken file.
       resolver.delete(uri, null, null)
       throw exception
     }
@@ -125,9 +139,9 @@ class GalleryPlugin(private val activity: Activity) : Plugin(activity) {
     if (!file.delete()) {
       Logger.error("Kadr: ${file.absolutePath} stayed in the app's folder")
     }
-    // The gallery renames a video whose name is taken ("Name (1).mp4").
+    // The gallery renames a file whose name is taken ("Name (1).mp4").
     val name = resolver
-      .query(uri, arrayOf(MediaStore.Video.Media.DISPLAY_NAME), null, null, null)
+      .query(uri, arrayOf(MediaStore.MediaColumns.DISPLAY_NAME), null, null, null)
       ?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
       ?: file.name
     return JSObject().apply {
@@ -140,6 +154,8 @@ class GalleryPlugin(private val activity: Activity) : Plugin(activity) {
   private companion object {
     const val GALLERY_FOLDER = "Kadr"
     const val VIDEO_TYPE = "video/mp4"
+    const val SOUND_TYPE = "audio/mpeg"
+    const val SOUND_EXTENSION = ".mp3"
     const val COPY_BUFFER_SIZE = 1024 * 1024
   }
 }

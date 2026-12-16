@@ -21,6 +21,7 @@ use kadr_core::ids::MediaAssetId;
 use kadr_core::media_asset::MediaKind;
 use kadr_core::project::{Project, ProjectSettings};
 use kadr_engine::MediaBackend;
+use serde::Deserialize;
 
 /// The project being edited, if any, and the export slot.
 #[derive(Default)]
@@ -120,12 +121,37 @@ pub fn media_file_path(project: &Project, media_id: MediaAssetId) -> CommandResu
         })
 }
 
-/// The settings of the slice's one export: an MP4 (H.264) at the project's
-/// size and the recommended quality, with the phone's hardware encoder.
-pub fn mp4_export_settings(file_path: PathBuf) -> ExportSettings {
+/// What the phone exports (decision records 0047 and 0126).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MobileExportFormat {
+    /// The video: H.264 in MP4.
+    #[default]
+    Mp4,
+    /// The sound alone, in MP3 (LAME, compiled into Kadr on Android).
+    Mp3,
+}
+
+impl MobileExportFormat {
+    /// The export file's extension.
+    pub const fn extension(self) -> &'static str {
+        match self {
+            Self::Mp4 => "mp4",
+            Self::Mp3 => "mp3",
+        }
+    }
+}
+
+/// The settings of an export in `format`: an MP4 (H.264) at the project's size
+/// and the recommended quality, with the phone's hardware encoder; or the sound
+/// alone, in MP3 (the size and codec are then left unused).
+pub fn export_settings(format: MobileExportFormat, file_path: PathBuf) -> ExportSettings {
     ExportSettings {
         file_path,
-        format: ExportFileFormat::Mp4,
+        format: match format {
+            MobileExportFormat::Mp4 => ExportFileFormat::Mp4,
+            MobileExportFormat::Mp3 => ExportFileFormat::Mp3,
+        },
         size: ExportSize::Project,
         video_codec: ExportVideoCodec::H264,
         quality: ExportQuality::Recommended,

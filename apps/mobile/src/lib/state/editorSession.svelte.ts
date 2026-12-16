@@ -1,6 +1,6 @@
-// The mobile editor's state (decision records 0047 and 0049): the projects, the
-// open project's view, the playhead, playback with its sound, the selected
-// clip and the export.
+// The mobile editor's state (decision records 0047, 0049 and 0125): the
+// projects, the open project's view, the playhead, playback with its sound, the
+// selected clip, the export and the automatic subtitles.
 // Components read it and call its methods; with the trial's measurement
 // session, it is the only place that talks to the back end.
 //
@@ -9,12 +9,22 @@
 // to the back end one at a time, in order; a view older than the one shown, or
 // of another opening, is ignored.
 
-import type { EditRequest, ExportEvent, ProjectView } from "$desktop/api/types";
+import {
+  isCommandError,
+  type EditRequest,
+  type ExportEvent,
+  type ProjectView,
+  type SpeechModelName,
+  type SpeechModelsView,
+  type Transcript,
+  type TranscriptionStage,
+} from "$desktop/api/types";
+import { DETECTED_LANGUAGE, timelineHasSound } from "$desktop/subtitles/transcription";
 import type { FrameRenderer } from "$desktop/preview/yuvFrameRenderer";
 import { frameIndexAt, snapToFrame, ticksOfFrame } from "$desktop/time/ticks";
 
 import * as backend from "../api/editorBackend";
-import type { AppFacts, GalleryVideo, MediaVideo, ProjectSummary } from "../api/editorBackend";
+import type { AppFacts, GalleryVideo, MediaVideo, MobileExportFormat, ProjectSummary } from "../api/editorBackend";
 import { fetchTimedPreviewFrame } from "../api/mobileBackend";
 import { decodeTimedPreviewFrame } from "../api/timedPreviewFrame";
 import {
@@ -41,18 +51,37 @@ export interface ExportedVideo {
 }
 
 /**
- * Where the export stands. Once written, it is moved into the gallery
- * (`saving`, decision record 0049); `gallery` says where it went, `null` when
- * it stayed in the app's folder (Android 9, the computer, or a failure, which
+ * Where the export stands. The user first chooses the video or its sound alone
+ * (`choosing`). Once written, the file is moved into the gallery (`saving`,
+ * decision record 0049); `gallery` says where it went, `null` when it stayed in
+ * the app's folder (Android 9, the computer, or a failure, which
  * `galleryFailure` explains).
  */
 export type ExportState =
   | { phase: "idle" }
-  | { phase: "running"; fraction: number; filePath: string }
-  | { phase: "saving"; video: ExportedVideo }
-  | { phase: "finished"; video: ExportedVideo; gallery: GalleryVideo | null; galleryFailure: string | null }
+  | { phase: "choosing" }
+  | { phase: "running"; format: MobileExportFormat; fraction: number; filePath: string }
+  | { phase: "saving"; format: MobileExportFormat; video: ExportedVideo }
+  | {
+      phase: "finished";
+      format: MobileExportFormat;
+      video: ExportedVideo;
+      gallery: GalleryVideo | null;
+      galleryFailure: string | null;
+    }
   | { phase: "failed"; details: string }
   | { phase: "cancelled" };
+
+/**
+ * Where the automatic subtitles stand (decision record 0125): the sheet is
+ * closed, the user chooses the language and the model (`models` is `null`
+ * while the list loads), the speech is being recognised, or it failed.
+ */
+export type TranscriptionState =
+  | { phase: "closed" }
+  | { phase: "choosing"; models: SpeechModelsView | null }
+  | { phase: "running"; stage: TranscriptionStage; fraction: number }
+  | { phase: "failed"; message: string; details: string };
 
 export class EditorSession {
   facts = $state<AppFacts>({ canPickVideos: false, canShare: false, mediaFolder: "" });
@@ -70,6 +99,11 @@ export class EditorSession {
   notice = $state<string | null>(null);
   previewArea = $state<PreviewArea>({ cssWidth: 0, cssHeight: 0, devicePixelRatio: 1 });
   exportState = $state<ExportState>({ phase: "idle" });
+  transcription = $state<TranscriptionState>({ phase: "closed" });
+  /** The model chosen in the subtitles sheet (`null`: the one the phone offers first). */
+  chosenSpeechModel = $state<SpeechModelName | null>(null);
+  /** The language chosen there, or `DETECTED_LANGUAGE`. */
+  chosenSpeechLanguage = $state<string>(DETECTED_LANGUAGE);
 
   /**
    * What the last playback showed (each frame and when it was drawn), and
@@ -85,6 +119,11 @@ export class EditorSession {
   private wantedTicks: number | null = null;
   /** Bumped on every play, pause and seek, so an old playback knows it must stop. */
   private playbackGeneration = 0;
+  /**
+   * Bumped by every transcription started or stopped, and when the project is
+   * left: the answers of an older one are ignored.
+   */
+  private transcriptionNumber = 0;
 
   get selectedClip() {
     const view = this.view;
@@ -94,6 +133,11 @@ export class EditorSession {
 
   get canSplit(): boolean {
     return this.view !== null && splitRequestAt(this.view, this.playheadTicks) !== null;
+  }
+
+  /** Whether the timeline has something to listen to: a video or a sound on a track that is not muted. */
+  get hasSound(): boolean {
+    return this.view !== null && timelineHasSound(this.view.tracks);
   }
 
   /** Draws frames with `renderer` from now on (`null`: none). */
@@ -150,6 +194,8 @@ export class EditorSession {
   /** Leaves the project (it is saved) for the home screen. */
   async closeProject(): Promise<void> {
     this.pause();
+    // The back end stops its transcription when the project closes.
+    this.forgetTranscription();
     await this.inOrder(async () => {
       await backend.closeProject();
       this.view = null;
@@ -304,8 +350,17 @@ export class EditorSession {
     await this.historyStep(backend.redo, "redone");
   }
 
-  /** Exports the project to an MP4 in the app's exports' folder. */
-  async startExport(): Promise<void> {
+  /** Opens the export sheet on the choice between the video and its sound alone. */
+  chooseExport(): void {
+    if (this.exportState.phase === "running" || this.exportState.phase === "saving") {
+      return;
+    }
+    this.pause();
+    this.exportState = { phase: "choosing" };
+  }
+
+  /** Exports the project to the app's exports' folder: an MP4, or its sound alone as an MP3. */
+  async startExport(format: MobileExportFormat): Promise<void> {
     if (this.exportState.phase === "running" || this.exportState.phase === "saving") {
       return;
     }
@@ -313,8 +368,10 @@ export class EditorSession {
     const openingIdentity = this.view?.openingIdentity ?? null;
     await this.inOrder(async () => {
       try {
-        const started = await backend.startExport(openingIdentity, (event) => this.followExport(event));
-        this.exportState = { phase: "running", fraction: 0, filePath: started.filePath };
+        const started = await backend.startExport(openingIdentity, format, (event) => this.followExport(event, format));
+        // Progress may already have come; keep it.
+        const fraction = this.exportState.phase === "running" ? this.exportState.fraction : 0;
+        this.exportState = { phase: "running", format, fraction, filePath: started.filePath };
       } catch (error) {
         this.exportState = { phase: "failed", details: describeEditorFailure(error) };
       }
@@ -346,7 +403,7 @@ export class EditorSession {
       ? { galleryUri: state.gallery.uri }
       : { exportFileName: fileNameOf(state.video.filePath) };
     try {
-      await backend.shareExport(video, translate("export.shareTitle"));
+      await backend.shareExport(video, translate(state.format === "mp3" ? "export.shareSoundTitle" : "export.shareTitle"));
     } catch (error) {
       this.failure = describeEditorFailure(error);
     }
@@ -356,7 +413,7 @@ export class EditorSession {
    * Moves the finished export into the gallery (decision record 0049); when
    * that fails, it stays in the app's folder and the sheet says why.
    */
-  private async moveIntoGallery(video: ExportedVideo): Promise<void> {
+  private async moveIntoGallery(video: ExportedVideo, format: MobileExportFormat): Promise<void> {
     let gallery: GalleryVideo | null = null;
     let galleryFailure: string | null = null;
     try {
@@ -366,16 +423,16 @@ export class EditorSession {
     }
     // State objects are proxies: compare the export's path, not the object.
     if (this.exportState.phase === "saving" && this.exportState.video.filePath === video.filePath) {
-      this.exportState = { phase: "finished", video, gallery, galleryFailure };
+      this.exportState = { phase: "finished", format, video, gallery, galleryFailure };
     }
   }
 
-  private followExport(event: ExportEvent): void {
+  private followExport(event: ExportEvent, format: MobileExportFormat): void {
     switch (event.type) {
       case "progress": {
         const filePath = this.exportState.phase === "running" ? this.exportState.filePath : "";
         const fraction = event.totalFrameCount > 0 ? event.encodedFrameCount / event.totalFrameCount : 0;
-        this.exportState = { phase: "running", fraction, filePath };
+        this.exportState = { phase: "running", format, fraction, filePath };
         break;
       }
       case "finished": {
@@ -385,8 +442,8 @@ export class EditorSession {
           elapsedSeconds: event.elapsedSeconds,
           encoderName: event.encoderName,
         };
-        this.exportState = { phase: "saving", video };
-        void this.moveIntoGallery(video);
+        this.exportState = { phase: "saving", format, video };
+        void this.moveIntoGallery(video, format);
         break;
       }
       case "failed":
@@ -421,9 +478,143 @@ export class EditorSession {
     });
   }
 
+  /** Opens the subtitles sheet and lists the models (which ones are on the phone, their sizes). */
+  async openSubtitles(): Promise<void> {
+    if (!this.view || this.transcription.phase === "running") {
+      return;
+    }
+    this.pause();
+    this.transcription = { phase: "choosing", models: null };
+    const number = this.transcriptionNumber;
+    try {
+      const models = await backend.listSpeechModels();
+      if (number === this.transcriptionNumber && this.transcription.phase === "choosing") {
+        this.chosenSpeechModel ??= models.defaultModel;
+        this.transcription = { phase: "choosing", models };
+      }
+    } catch (error) {
+      if (number === this.transcriptionNumber) {
+        this.transcription = { phase: "failed", message: describeEditorFailure(error), details: "" };
+      }
+    }
+  }
+
+  /** Back to the choice after a failure. */
+  async retrySubtitles(): Promise<void> {
+    this.transcription = { phase: "closed" };
+    await this.openSubtitles();
+  }
+
+  /**
+   * Recognises the timeline's speech with the chosen model and language, then
+   * adds the cues on a new subtitle track (one undo step). The model is
+   * downloaded first only when the sheet showed its size and source and the
+   * user tapped the button that says so (`allowDownload`).
+   */
+  async startTranscription(allowDownload: boolean): Promise<void> {
+    const view = this.view;
+    const state = this.transcription;
+    const model = this.chosenSpeechModel;
+    if (!view || state.phase !== "choosing" || !state.models || model === null) {
+      return;
+    }
+    const isDownloaded = state.models.models.some((listed) => listed.name === model && listed.isDownloaded);
+    this.transcriptionNumber += 1;
+    const number = this.transcriptionNumber;
+    this.transcription = {
+      phase: "running",
+      stage: isDownloaded ? "loadingModel" : "downloadingModel",
+      fraction: 0,
+    };
+    const language = this.chosenSpeechLanguage === DETECTED_LANGUAGE ? null : this.chosenSpeechLanguage;
+    try {
+      const transcript = await backend.transcribeSpeech(
+        { model, language, range: null, allowModelDownload: allowDownload && !isDownloaded },
+        view.openingIdentity,
+        (progress) => {
+          if (number === this.transcriptionNumber && this.transcription.phase === "running") {
+            this.transcription = { phase: "running", stage: progress.stage, fraction: progress.fraction };
+          }
+        },
+      );
+      if (number === this.transcriptionNumber) {
+        await this.addTranscript(transcript, number);
+      }
+    } catch (error) {
+      if (number !== this.transcriptionNumber || (isCommandError(error) && error.code === "superseded")) {
+        return;
+      }
+      this.transcription = {
+        phase: "failed",
+        message: describeEditorFailure(error),
+        details: isCommandError(error) ? error.details : "",
+      };
+    }
+  }
+
+  /** Stops the running transcription and closes the sheet. */
+  async stopTranscription(): Promise<void> {
+    this.forgetTranscription();
+    try {
+      await backend.stopTranscription();
+    } catch (error) {
+      this.failure = describeEditorFailure(error);
+    }
+  }
+
+  /** Closes the subtitles sheet (a running transcription stops). */
+  closeSubtitles(): void {
+    if (this.transcription.phase === "running") {
+      void this.stopTranscription();
+    } else {
+      this.forgetTranscription();
+    }
+  }
+
+  /** Adds a transcript's cues, after the edits asked before it. */
+  private async addTranscript(transcript: Transcript, number: number): Promise<void> {
+    if (transcript.cues.length === 0) {
+      this.transcription = { phase: "failed", message: translate("subtitles.nothingHeard"), details: "" };
+      return;
+    }
+    await this.inOrder(async () => {
+      try {
+        const response = await backend.addTranscribedSubtitles({
+          cues: transcript.cues,
+          language: transcript.language,
+          range: transcript.range,
+          trackId: null,
+          soundLayout: transcript.soundLayout,
+          openingIdentity: transcript.openingIdentity,
+        });
+        this.acceptView(response.view);
+        if (number === this.transcriptionNumber) {
+          this.transcription = { phase: "closed" };
+        }
+        this.notice = translate("subtitles.added", { count: transcript.cues.length });
+      } catch (error) {
+        if (number === this.transcriptionNumber) {
+          this.transcription = {
+            phase: "failed",
+            message: describeEditorFailure(error),
+            details: isCommandError(error) ? error.details : "",
+          };
+        }
+      }
+    });
+  }
+
+  /** Closes the subtitles sheet and ignores what a transcription still sends. */
+  private forgetTranscription(): void {
+    this.transcriptionNumber += 1;
+    this.transcription = { phase: "closed" };
+  }
+
   /** Shows a newly opened project from its start. */
   private showProject(view: ProjectView): void {
     this.pause();
+    // The back end stops the transcription of the project left.
+    this.forgetTranscription();
     this.view = null;
     this.selectedClipId = null;
     this.playheadTicks = 0;

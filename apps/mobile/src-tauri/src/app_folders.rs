@@ -11,8 +11,9 @@
 //! |---|---|
 //! | `Projects/<name>.kadr` | The projects, saved after every change |
 //! | `Media/` | The videos the projects show: copies of the videos picked on the phone (decision 0048), or videos put there by hand (the computer, tests) |
-//! | `Exports/<name>.mp4` | The exported videos, until they are moved into the phone's gallery (decision 0049) |
+//! | `Exports/<name>.mp4`, `<name>.mp3` | The exported videos and sounds, until they are moved into the phone's gallery (decision 0049) |
 //! | `Proxies/` | The videos' proxies ([`crate::proxy_maker`], decision 0046) |
+//! | `SpeechModels/` | The automatic subtitles' speech models, downloaded only once the user agreed (decision 0125) |
 //!
 //! The front end names projects and videos by file name only: a name with a
 //! folder in it is refused, so nothing outside these folders is opened.
@@ -26,6 +27,7 @@ use kadr_app_backend::command_error::{CommandError, CommandResult, ErrorCode};
 use kadr_app_backend::open_project::PROJECT_FILE_EXTENSION;
 use serde::Serialize;
 
+use crate::editor::MobileExportFormat;
 use crate::trial_folder::is_video_name;
 
 /// The projects' folder.
@@ -36,8 +38,11 @@ pub const MEDIA_FOLDER_NAME: &str = "Media";
 pub const EXPORTS_FOLDER_NAME: &str = "Exports";
 /// The proxies' folder.
 pub const PROXIES_FOLDER_NAME: &str = "Proxies";
-/// An export's file extension: the slice exports MP4 only (decision 0047).
-const EXPORT_EXTENSION: &str = "mp4";
+/// The speech models' folder.
+pub const SPEECH_MODELS_FOLDER_NAME: &str = "SpeechModels";
+/// The extensions of exports: videos and sounds
+/// ([`crate::editor::MobileExportFormat`]).
+const EXPORT_EXTENSIONS: [&str; 2] = ["mp4", "mp3"];
 /// The name a project gets when its video's name gives none.
 const UNNAMED_PROJECT: &str = "Video";
 
@@ -70,7 +75,7 @@ pub struct AppFolders {
 }
 
 impl AppFolders {
-    /// The app's folder at `root`, with its four folders created if they do not
+    /// The app's folder at `root`, with its five folders created if they do not
     /// exist yet.
     ///
     /// # Errors
@@ -83,6 +88,7 @@ impl AppFolders {
             folders.media_folder(),
             folders.exports_folder(),
             folders.proxies_folder(),
+            folders.speech_models_folder(),
         ] {
             fs::create_dir_all(folder)?;
         }
@@ -112,6 +118,11 @@ impl AppFolders {
     /// Where the videos' proxies go.
     pub fn proxies_folder(&self) -> PathBuf {
         self.root.join(PROXIES_FOLDER_NAME)
+    }
+
+    /// Where the speech models go once downloaded.
+    pub fn speech_models_folder(&self) -> PathBuf {
+        self.root.join(SPEECH_MODELS_FOLDER_NAME)
     }
 
     /// The projects, the last saved first.
@@ -231,15 +242,17 @@ impl AppFolders {
         Ok(path)
     }
 
-    /// The path of the exports' folder's video called `file_name`.
+    /// The path of the exports' folder's video or sound called `file_name`.
     ///
     /// # Errors
     ///
-    /// When `file_name` is not a plain MP4 file name, or no such export exists
-    /// (moved into the gallery already, say).
+    /// When `file_name` is not a plain MP4 or MP3 file name, or no such export
+    /// exists (moved into the gallery already, say).
     pub fn export_path(&self, file_name: &str) -> CommandResult<PathBuf> {
-        if !is_plain_file_name(file_name) || !has_extension(Path::new(file_name), EXPORT_EXTENSION)
-        {
+        let is_export_name = EXPORT_EXTENSIONS
+            .iter()
+            .any(|extension| has_extension(Path::new(file_name), extension));
+        if !is_plain_file_name(file_name) || !is_export_name {
             return Err(CommandError::new(
                 ErrorCode::ExportFailed,
                 format!("{file_name} is not the name of an export in the app's folder"),
@@ -256,10 +269,10 @@ impl AppFolders {
         Ok(path)
     }
 
-    /// A path for the export of the project `project_name`, with a number added
-    /// when the name is taken.
-    pub fn new_export_path_for(&self, project_name: &str) -> PathBuf {
-        free_path_in(&self.exports_folder(), project_name, EXPORT_EXTENSION)
+    /// A path for the export of the project `project_name` in `format`, with a
+    /// number added when the name is taken.
+    pub fn new_export_path_for(&self, project_name: &str, format: MobileExportFormat) -> PathBuf {
+        free_path_in(&self.exports_folder(), project_name, format.extension())
     }
 }
 
@@ -318,13 +331,14 @@ mod tests {
     }
 
     #[test]
-    fn creates_its_four_folders() {
+    fn creates_its_five_folders() {
         let (_root, folders) = folders();
         for folder in [
             folders.projects_folder(),
             folders.media_folder(),
             folders.exports_folder(),
             folders.proxies_folder(),
+            folders.speech_models_folder(),
         ] {
             assert!(folder.is_dir(), "{} was not created", folder.display());
         }
@@ -394,11 +408,14 @@ mod tests {
     fn exports_are_found_by_plain_name_only() {
         let (_root, folders) = folders();
         fs::write(folders.exports_folder().join("Holidays.mp4"), "").unwrap();
+        fs::write(folders.exports_folder().join("Holidays.mp3"), "").unwrap();
         fs::write(folders.media_folder().join("Clip.mp4"), "").unwrap();
-        assert_eq!(
-            folders.export_path("Holidays.mp4").unwrap(),
-            folders.exports_folder().join("Holidays.mp4")
-        );
+        for name in ["Holidays.mp4", "Holidays.mp3"] {
+            assert_eq!(
+                folders.export_path(name).unwrap(),
+                folders.exports_folder().join(name)
+            );
+        }
         for name in [
             "../Media/Clip.mp4",
             "Holidays",
@@ -417,12 +434,17 @@ mod tests {
     #[test]
     fn an_export_is_named_after_its_project() {
         let (_root, folders) = folders();
-        let first = folders.new_export_path_for("Holidays");
+        let first = folders.new_export_path_for("Holidays", MobileExportFormat::Mp4);
         assert_eq!(first, folders.exports_folder().join("Holidays.mp4"));
         fs::write(&first, "").unwrap();
         assert_eq!(
-            folders.new_export_path_for("Holidays"),
+            folders.new_export_path_for("Holidays", MobileExportFormat::Mp4),
             folders.exports_folder().join("Holidays (2).mp4")
+        );
+        // The sound alone keeps the project's name: another extension.
+        assert_eq!(
+            folders.new_export_path_for("Holidays", MobileExportFormat::Mp3),
+            folders.exports_folder().join("Holidays.mp3")
         );
     }
 }
