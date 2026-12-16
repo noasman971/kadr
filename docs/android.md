@@ -331,15 +331,31 @@ sheet with its words (line breaks and `<i>` / `<b>` kept), sent with *Save* only
 (`setSubtitleCue` with the text, for the project the sheet was opened in). The
 selected cue shows a handle on each edge: dragging one moves that edge (a finger
 lifted there without moving is still a tap, so a second tap on a short cue opens
-its words), on a frame start, between the cues around it (the engine refuses overlapping cues), never
-before the timeline's start nor past the project's end, and letting go sends it
+its words), on a frame start, between the cues around it (the engine refuses
+overlapping cues), never before the timeline's start nor past the project's
+end, and letting go sends it
 (`setSubtitleCue` with that edge only). Nothing else moves. With a cue selected,
-*Split* cuts it at the playhead (both halves keep its words) and *Delete* removes
+*Split* cuts it at the playhead (its words shared between the halves at the space
+nearest to the cut, `split_cue_text_at_fraction`) and *Delete* removes
 it, the later cues staying where they are (`removeClips` without `closeGaps`).
 The geometry and the requests are pure functions
 (`apps/mobile/src/lib/editing/subtitleLanes.ts`), tested with the editor's state
 (`editorSession.test.ts`). Adding a cue by hand and the subtitles' style stay on
 the computer for now.
+
+Checked on the API 36 emulator (2026-12-16) with real touch events through
+DevTools, on the three cues the automatic subtitles had made:
+- The lane showed above the video, each cue with its words.
+- A tap selected the cue under the playhead.
+- Dragging its end handle 60 px (one second) moved its end from 5.41 s to
+  4.40 s, a frame start, and left the next cue at 5.41 s.
+- A second tap opened its words, which *Save* changed, with a line break; the
+  preview showed them on three lines.
+- *Split* at 2 s gave "And so, my fellow" and "Americans: ask not what".
+- *Delete* removed the second half and left the later cues in place.
+- A tap on the video lane still selected the video.
+The second tap first failed: it landed within reach of the short cue's handle
+and was taken as a drag that never moved, so the words never opened.
 
 Every change is one undo step, saved at once (the desktop's editing layer,
 `kadr-app-backend`). *Export* first asks for the **video** or the **sound alone**:

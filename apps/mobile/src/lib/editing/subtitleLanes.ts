@@ -164,8 +164,9 @@ export function removeCueRequestOf(clipId: number): EditRequest {
 }
 
 /**
- * The request that cuts `cue` in two at the frame the playhead shows (both
- * halves keep its words); `null` when the playhead is not inside it.
+ * The request that cuts `cue` in two at the frame the playhead shows (the
+ * engine shares its words between the halves, at the space nearest to the
+ * cut's place in time); `null` when the playhead is not inside it.
  */
 export function splitCueRequestAt(cue: ClipView, playheadTicks: number, frameRate: FrameRate): EditRequest | null {
   const time = snapToFrame(playheadTicks, frameRate);
