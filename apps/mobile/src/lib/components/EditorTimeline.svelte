@@ -70,7 +70,7 @@
     | { kind: "none" }
     | { kind: "slide"; startX: number; startY: number; ticksAtStart: number; isTapSoFar: boolean }
     | { kind: "trim"; clip: ClipView; edge: ClipEdge; startX: number }
-    | { kind: "cueTrim"; cue: ClipView; edge: ClipEdge; startX: number }
+    | { kind: "cueTrim"; cue: ClipView; edge: ClipEdge; startX: number; startY: number; isTapSoFar: boolean }
     | { kind: "pinch"; distanceAtStart: number; zoomAtStart: number };
   let gesture: Gesture = { kind: "none" };
 
@@ -449,7 +449,7 @@
       selectedCue && isOnLaneOf(event, selectedCue.track.id) ? edgeUnderFinger(localX(event), selectedCue.cue, place()) : null;
     if (selectedCue && cueEdge) {
       const { cue } = selectedCue;
-      gesture = { kind: "cueTrim", cue, edge: cueEdge, startX: event.clientX };
+      gesture = { kind: "cueTrim", cue, edge: cueEdge, startX: event.clientX, startY: event.clientY, isTapSoFar: true };
       cueTrim = { clipId: cue.id, times: { startTicks: cue.startTicks, endTicks: cue.startTicks + cue.durationTicks } };
       return;
     }
@@ -489,6 +489,12 @@
       trim = { clipId: gesture.clip.id, edge: gesture.edge, durationTicks };
       showEdgeFrame(gesture.clip, gesture.edge, durationTicks);
     } else if (gesture.kind === "cueTrim") {
+      // A finger that has not left the tap's reach may still be a tap (a second
+      // tap on a short cue lands within reach of its handles).
+      if (gesture.isTapSoFar && isTap(gesture.startX, gesture.startY, event.clientX, event.clientY)) {
+        return;
+      }
+      gesture.isTapSoFar = false;
       const { cue, edge, startX } = gesture;
       const track = subtitleTracks.find((candidate) => candidate.id === cue.trackId);
       if (track) {
@@ -514,7 +520,8 @@
       cancelTrim();
       return;
     }
-    if (finished.kind === "slide" && finished.isTapSoFar && view) {
+    if ((finished.kind === "slide" || finished.kind === "cueTrim") && finished.isTapSoFar && view) {
+      cueTrim = null;
       tapAt(event);
     } else if (finished.kind === "trim" && trim) {
       const { edge, durationTicks } = trim;

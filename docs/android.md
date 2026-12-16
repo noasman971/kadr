@@ -329,8 +329,9 @@ lane per subtitle track, each cue a block with its words. A tap selects a cue;
 tapping it again, or *Change the words* in the line under the time, opens a
 sheet with its words (line breaks and `<i>` / `<b>` kept), sent with *Save* only
 (`setSubtitleCue` with the text, for the project the sheet was opened in). The
-selected cue shows a handle on each edge: dragging one moves that edge, on a frame
-start, between the cues around it (the engine refuses overlapping cues), never
+selected cue shows a handle on each edge: dragging one moves that edge (a finger
+lifted there without moving is still a tap, so a second tap on a short cue opens
+its words), on a frame start, between the cues around it (the engine refuses overlapping cues), never
 before the timeline's start nor past the project's end, and letting go sends it
 (`setSubtitleCue` with that edge only). Nothing else moves. With a cue selected,
 *Split* cuts it at the playhead (both halves keep its words) and *Delete* removes
