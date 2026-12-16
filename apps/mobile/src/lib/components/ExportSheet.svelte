@@ -1,11 +1,14 @@
 <!--
-  The export's progress and result: an MP4 of the project, moved into the
-  phone's gallery once written (decision record 0049; it stays in the app's
-  exports' folder on Android 9 and on the computer), with a button to share it.
-  Cancelling stops the export; the previous file, if any, is untouched.
+  The export: first the choice between the video (MP4) and its sound alone
+  (MP3, decision record 0126), then its progress and result, moved into the
+  phone's gallery once written (decision record 0049: the videos, or the music
+  for a sound; it stays in the app's exports' folder on Android 9 and on the
+  computer), with a button to share it. Cancelling stops the export; the
+  previous file, if any, is untouched.
 -->
 <script lang="ts">
   import BottomSheet from "./BottomSheet.svelte";
+  import Icon from "./Icon.svelte";
   import { translate } from "../i18n/translate";
   import { editorSession } from "../state/editorSession.svelte";
 
@@ -22,12 +25,32 @@
 
 <BottomSheet title={translate("export.title")} onClose={close}>
   <div class="body">
-    {#if state.phase === "running"}
+    {#if state.phase === "choosing"}
+      <button type="button" class="choice" onclick={() => editorSession.startExport("mp4")}>
+        <Icon name="film" size={26} />
+        <span class="choice-text">
+          <span class="choice-name">{translate("export.video")}</span>
+          <span class="detail">{translate("export.videoHint")}</span>
+        </span>
+      </button>
+      <button
+        type="button"
+        class="choice"
+        disabled={!editorSession.hasSound}
+        onclick={() => editorSession.startExport("mp3")}
+      >
+        <Icon name="music" size={26} />
+        <span class="choice-text">
+          <span class="choice-name">{translate("export.sound")}</span>
+          <span class="detail">{translate("export.soundHint")}</span>
+        </span>
+      </button>
+    {:else if state.phase === "running"}
       <p role="status">{translate("export.running", { percent: Math.floor(state.fraction * 100) })}</p>
       <progress max="1" value={state.fraction}></progress>
       <button type="button" class="secondary" onclick={() => editorSession.cancelExport()}>{translate("export.cancel")}</button>
     {:else if state.phase === "saving"}
-      <p role="status">{translate("export.saving")}</p>
+      <p role="status">{translate(state.format === "mp3" ? "export.savingSound" : "export.saving")}</p>
       <progress></progress>
     {:else if state.phase === "finished"}
       <p role="status">{translate("export.finished", { seconds: state.video.elapsedSeconds.toFixed(1) })}</p>
@@ -100,5 +123,31 @@
 
   .secondary {
     background: var(--color-bg-active);
+  }
+
+  .choice {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    min-height: 64px;
+    padding: 8px 16px;
+    background: var(--color-bg-active);
+    color: var(--color-text);
+    text-align: start;
+    font-weight: normal;
+  }
+
+  .choice:disabled {
+    opacity: 0.35;
+  }
+
+  .choice-text {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .choice-name {
+    font-weight: 600;
   }
 </style>
