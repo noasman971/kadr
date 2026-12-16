@@ -4,8 +4,9 @@
 //! end, the Svelte front end lives in `apps/mobile/src/`. It is the **mobile
 //! editor's first slice** (decision record 0047, `docs/android.md`, "Mobile
 //! editor"): a project started from a phone video, cut on a touch timeline,
-//! saved after every change and exported to an MP4, with the desktop's editing
-//! layer (`kadr_app_backend`). The **phase 9 trial** stays as its measurement
+//! saved after every change and exported to an MP4 (or its sound to an MP3),
+//! with the desktop's editing layer (`kadr_app_backend`), and automatic
+//! subtitles recognised on the phone (decision record 0125). The **phase 9 trial** stays as its measurement
 //! screen (`docs/android.md`, "Tauri app (trial)"): it opens a video as a
 //! one-clip project and measures how the engine's preview frames reach the
 //! web view.
@@ -14,6 +15,8 @@
 //! - [`editor`] and [`editor_commands`]: the project being edited, through the
 //!   shared editing layer, and the editor's Tauri commands, its sound while it
 //!   plays included (decision record 0049);
+//! - [`speech_commands`]: the automatic subtitles, with the speech models in
+//!   the app's own folder, downloaded only once the user agreed;
 //! - [`media_picker`]: videos from the phone's photo picker (decision 0048);
 //! - [`gallery`]: exports moved into the phone's gallery and shared (decision
 //!   0049);
@@ -45,6 +48,7 @@ pub mod media_picker;
 pub mod preview_engine;
 pub mod proxy_maker;
 pub mod report_log;
+pub mod speech_commands;
 pub mod timed_frame;
 pub mod trial_folder;
 
@@ -53,6 +57,7 @@ use std::sync::Arc;
 
 use kadr_app_backend::media_workers::ThumbnailWorker;
 use kadr_app_backend::playback_sound::PlaybackSound;
+use kadr_app_backend::speech_jobs::Transcriptions;
 use kadr_engine::{MediaBackend, create_platform_media_backend};
 use tauri::{App, Manager};
 
@@ -97,6 +102,7 @@ fn start() -> Result<(), tauri::Error> {
                 backend,
                 editor: Arc::new(Editor::default()),
                 sound: Arc::new(PlaybackSound::new()),
+                transcriptions: Transcriptions::default(),
             });
             Ok(())
         })
@@ -121,6 +127,10 @@ fn start() -> Result<(), tauri::Error> {
             editor_commands::start_export,
             editor_commands::cancel_export,
             editor_commands::get_timeline_sound,
+            speech_commands::list_speech_models,
+            speech_commands::transcribe_speech,
+            speech_commands::add_transcribed_subtitles,
+            speech_commands::stop_transcription,
             commands::list_trial_videos,
             commands::open_trial_video,
             commands::render_timed_preview_frame,

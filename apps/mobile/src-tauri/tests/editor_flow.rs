@@ -23,7 +23,7 @@ use kadr_media::test_patterns::{
     BeepPattern, TestVideoDescription, read_frame_index_barcode, write_test_video,
 };
 use kadr_mobile_lib::app_folders::AppFolders;
-use kadr_mobile_lib::editor::{create_project_from_video, mp4_export_settings};
+use kadr_mobile_lib::editor::{MobileExportFormat, create_project_from_video, export_settings};
 
 const FRAMES_PER_SECOND: u32 = 30;
 const SECOND: u64 = TICKS_PER_SECOND;
@@ -142,14 +142,14 @@ fn a_video_is_cut_saved_reopened_and_exported() {
     .unwrap();
     assert_eq!(clips(&reopened), [(0, 2 * SECOND)]);
 
-    let export_path = folders.new_export_path_for("VID_0001");
+    let export_path = folders.new_export_path_for("VID_0001", MobileExportFormat::Mp4);
     let exports = ExportJobs::default();
     let (events, received_events) = mpsc::channel();
     exports
         .start(
             &reopened.snapshot(),
             Arc::clone(&backend),
-            &mp4_export_settings(export_path.clone()),
+            &export_settings(MobileExportFormat::Mp4, export_path.clone()),
             move |event| {
                 let _ = events.send(event);
             },
