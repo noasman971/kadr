@@ -3,7 +3,8 @@
   project's name, undo, redo, automatic subtitles (decision record 0125) and
   export on top; the preview; the time; the touch timeline; and the tools
   within thumb reach at the bottom: split at the playhead, play, delete the
-  selected clip.
+  selected clip or subtitle cue. A selected cue's words open in a sheet
+  (phase 9i).
 -->
 <script lang="ts">
   import { onMount } from "svelte";
@@ -11,6 +12,7 @@
   import { formatTimecode } from "$desktop/time/ticks";
 
   import EditorTimeline from "./EditorTimeline.svelte";
+  import CueWordsSheet from "./CueWordsSheet.svelte";
   import ExportSheet from "./ExportSheet.svelte";
   import Icon from "./Icon.svelte";
   import PreviewSurface from "./PreviewSurface.svelte";
@@ -98,6 +100,13 @@
     </p>
   {:else if editorSession.notice}
     <p class="message" role="status">{editorSession.notice}</p>
+  {:else if editorSession.selectedCue}
+    <p class="message hint">
+      {translate("editor.cueHint")}
+      <button class="inline-action" type="button" onclick={() => editorSession.openCueWords()}>
+        {translate("editor.editCueWords")}
+      </button>
+    </p>
   {:else if editorSession.selectedClipId === null}
     <p class="message hint">{translate("editor.selectHint")}</p>
   {/if}
@@ -135,6 +144,10 @@
 
   {#if editorSession.transcription.phase !== "closed"}
     <SubtitlesSheet />
+  {/if}
+
+  {#if editorSession.cueWords}
+    <CueWordsSheet />
   {/if}
 </main>
 
@@ -216,6 +229,15 @@
 
   .failure {
     color: var(--color-danger);
+  }
+
+  .inline-action {
+    min-height: var(--touch-target-small);
+    padding: 0 8px;
+    border: none;
+    background: none;
+    color: var(--color-accent);
+    font-weight: 600;
   }
 
   .dismiss {

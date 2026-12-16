@@ -1,6 +1,6 @@
 // The mobile editor's state (decision records 0047, 0049 and 0125): the
 // projects, the open project's view, the playhead, playback with its sound, the
-// selected clip, the export and the automatic subtitles.
+// selected clip or subtitle cue, the export and the automatic subtitles.
 // Components read it and call its methods; with the trial's measurement
 // session, it is the only place that talks to the back end.
 //
@@ -37,6 +37,15 @@ import {
   splitRequestAt,
   type ClipEdge,
 } from "../editing/mainTrack";
+import {
+  cueOf,
+  cueTextRequestOf,
+  cueTimingRequestOf,
+  removeCueRequestOf,
+  splitCueRequestAt,
+  type CueOnTrack,
+  type CueTimes,
+} from "../editing/subtitleLanes";
 import { DEFAULT_FRAMES_AHEAD, measuredSizes, type PreviewArea } from "../measurement/measurementRun";
 import { playFrames, type PlaybackRecord, type PlayerDependencies } from "../playback/framePlayer";
 import { SoundPlayer, type SoundDependencies } from "../playback/soundPlayer";
@@ -83,6 +92,14 @@ export type TranscriptionState =
   | { phase: "running"; stage: TranscriptionStage; fraction: number }
   | { phase: "failed"; message: string; details: string };
 
+/** The cue whose words the sheet edits, and the opening it belongs to. */
+export interface CueWordsEditing {
+  clipId: number;
+  openingIdentity: number;
+  /** Its words when the sheet opened. */
+  text: string;
+}
+
 export class EditorSession {
   facts = $state<AppFacts>({ canPickVideos: false, canShare: false, mediaFolder: "" });
   projects = $state<ProjectSummary[]>([]);
@@ -91,7 +108,10 @@ export class EditorSession {
   playheadTicks = $state(0);
   isPlaying = $state(false);
   hasFrame = $state(false);
+  /** The selected clip of the main track, or subtitle cue (`null`: none). */
   selectedClipId = $state<number | null>(null);
+  /** The cue whose words the sheet edits (`null`: the sheet is closed). */
+  cueWords = $state<CueWordsEditing | null>(null);
   /** A project is being created, opened or picked. */
   isBusy = $state(false);
   failure = $state<string | null>(null);
@@ -125,14 +145,22 @@ export class EditorSession {
    */
   private transcriptionNumber = 0;
 
+  /** The selected clip when it is on the main track. */
   get selectedClip() {
     const view = this.view;
     const track = view ? mainTrackOf(view) : null;
     return track && this.selectedClipId !== null ? clipOf(track, this.selectedClipId) : null;
   }
 
+  /** The selected subtitle cue and its track, when a cue is selected. */
+  get selectedCue(): CueOnTrack | null {
+    const view = this.view;
+    return view && this.selectedClipId !== null ? cueOf(view, this.selectedClipId) : null;
+  }
+
+  /** Whether *Split* can cut: the selected cue, when one is, at the playhead inside it; the main track's clip under the playhead otherwise. */
   get canSplit(): boolean {
-    return this.view !== null && splitRequestAt(this.view, this.playheadTicks) !== null;
+    return this.view !== null && this.splitRequest() !== null;
   }
 
   /** Whether the timeline has something to listen to: a video or a sound on a track that is not muted. */
@@ -201,6 +229,7 @@ export class EditorSession {
       this.view = null;
       this.hasFrame = false;
       this.selectedClipId = null;
+      this.cueWords = null;
     });
     await this.loadHome();
   }
@@ -294,28 +323,73 @@ export class EditorSession {
     }
   }
 
-  /** Selects a clip of the main track (`null`: none). */
+  /** Selects a clip of the main track or a subtitle cue (`null`: none). */
   select(clipId: number | null): void {
     this.selectedClipId = clipId;
   }
 
-  /** Cuts the clip under the playhead in two; the second half is selected. */
+  /**
+   * Cuts in two the selected cue at the playhead (when a cue is selected), or
+   * the main track's clip under the playhead; the second half is selected.
+   */
   async splitAtPlayhead(): Promise<void> {
-    const view = this.view;
-    const request = view ? splitRequestAt(view, this.playheadTicks) : null;
+    const request = this.splitRequest();
     if (request) {
       const created = await this.edit(request);
       this.selectedClipId = created[0] ?? this.selectedClipId;
     }
   }
 
-  /** Deletes the selected clip; the rest of the track closes up. */
+  /**
+   * Deletes the selected clip, the rest of the main track closing up, or the
+   * selected cue, the later cues staying where they are.
+   */
   async deleteSelected(): Promise<void> {
     if (this.selectedClipId !== null) {
       const clipId = this.selectedClipId;
+      const request = this.selectedCue ? removeCueRequestOf(clipId) : deleteRequestOf(clipId);
       this.selectedClipId = null;
-      await this.edit(deleteRequestOf(clipId));
+      await this.edit(request);
     }
+  }
+
+  /** Gives the selected cue new times (a finger moved one of its edges). */
+  async retimeSelectedCue(times: CueTimes): Promise<void> {
+    const selected = this.selectedCue;
+    const request = selected ? cueTimingRequestOf(selected.cue, times) : null;
+    if (request) {
+      await this.edit(request);
+    }
+  }
+
+  /** Opens the sheet that changes the selected cue's words. */
+  openCueWords(): void {
+    const selected = this.selectedCue;
+    const view = this.view;
+    if (!selected || !view) {
+      return;
+    }
+    this.pause();
+    this.cueWords = { clipId: selected.cue.id, openingIdentity: view.openingIdentity, text: selected.cue.cueText ?? "" };
+  }
+
+  /**
+   * Gives the cue the sheet was opened on the words `text`, in the project it
+   * was opened in, and closes the sheet. Unchanged or empty words change nothing.
+   */
+  async saveCueWords(text: string): Promise<void> {
+    const editing = this.cueWords;
+    this.cueWords = null;
+    const view = this.view;
+    const found = editing && view ? cueOf(view, editing.clipId) : null;
+    const request = found ? cueTextRequestOf(found.cue, text) : null;
+    if (editing && request) {
+      await this.edit(request, editing.openingIdentity);
+    }
+  }
+
+  closeCueWords(): void {
+    this.cueWords = null;
   }
 
   /** Trims the selected clip's `edge` so it lasts `durationTicks`, the rest of the track following. */
@@ -327,9 +401,11 @@ export class EditorSession {
     }
   }
 
-  /** Sends one edit, after those asked before it; answers the clips it created. */
-  async edit(request: EditRequest): Promise<number[]> {
-    const openingIdentity = this.view?.openingIdentity ?? null;
+  /**
+   * Sends one edit, after those asked before it, for the opening it was made in
+   * (the view's by default); answers the clips it created.
+   */
+  async edit(request: EditRequest, openingIdentity: number | null = this.view?.openingIdentity ?? null): Promise<number[]> {
     return this.inOrder(async () => {
       try {
         const response = await backend.applyEdit(request, openingIdentity);
@@ -617,6 +693,7 @@ export class EditorSession {
     this.forgetTranscription();
     this.view = null;
     this.selectedClipId = null;
+    this.cueWords = null;
     this.playheadTicks = 0;
     this.hasFrame = false;
     this.notice = null;
@@ -635,8 +712,12 @@ export class EditorSession {
     }
     this.view = view;
     const track = mainTrackOf(view);
-    if (this.selectedClipId !== null && (!track || !clipOf(track, this.selectedClipId))) {
+    const selected = this.selectedClipId;
+    if (selected !== null && !(track && clipOf(track, selected)) && !cueOf(view, selected)) {
       this.selectedClipId = null;
+    }
+    if (this.cueWords && !cueOf(view, this.cueWords.clipId)) {
+      this.cueWords = null;
     }
     this.playheadTicks = Math.min(this.playheadTicks, lastFrameStartOf(view));
     if (!this.isPlaying) {
@@ -666,6 +747,19 @@ export class EditorSession {
     } finally {
       this.isBusy = false;
     }
+  }
+
+  /** What *Split* would send now: the selected cue's cut, or the main track's. */
+  private splitRequest(): EditRequest | null {
+    const view = this.view;
+    if (!view) {
+      return null;
+    }
+    const selected = this.selectedCue;
+    if (selected) {
+      return splitCueRequestAt(selected.cue, this.playheadTicks, frameRateOf(view));
+    }
+    return splitRequestAt(view, this.playheadTicks);
   }
 
   /** The size frames are asked at: the preview area in device pixels. */

@@ -1,10 +1,11 @@
-// The editor's automatic subtitles and export choice (decision records 0125
-// and 0126), with the back end mocked: what is asked of it, and what the
-// sheets show.
+// The editor's automatic subtitles, export choice (decision records 0125 and
+// 0126) and subtitle cues on the timeline (phase 9i), with the back end
+// mocked: what is asked of it, and what the sheets show.
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type {
+  EditRequest,
   EditResponse,
   ExportEvent,
   ExportStarted,
@@ -20,6 +21,7 @@ import type { MobileExportFormat } from "../api/editorBackend";
 
 const backend = vi.hoisted(() => ({
   openProject: vi.fn<(fileName: string) => Promise<ProjectView>>(),
+  applyEdit: vi.fn<(request: EditRequest, openingIdentity: number | null) => Promise<EditResponse>>(),
   listSpeechModels: vi.fn<() => Promise<SpeechModelsView>>(),
   transcribeSpeech:
     vi.fn<
@@ -220,6 +222,126 @@ describe("automatic subtitles", () => {
     await session.startTranscription(false);
     expect(backend.addTranscribedSubtitles).not.toHaveBeenCalled();
     expect(session.transcription.phase).toBe("failed");
+  });
+});
+
+const SECOND = 705_600_000;
+
+/** The project with a subtitle track above its video: cue 20 from 1 s to 3 s, cue 21 from 3 s to 4 s. */
+function projectWithCues(revision = 1, openingIdentity = 7): ProjectView {
+  const view = projectView(revision, openingIdentity);
+  const subtitleTrack = {
+    id: 9,
+    kind: "subtitle",
+    name: "Subtitles",
+    isMuted: false,
+    hasSound: false,
+    isHidden: false,
+    subtitleStyle: null,
+    clips: [
+      { id: 20, trackId: 9, kind: "subtitle", startTicks: SECOND, durationTicks: 2 * SECOND, cueText: "ask not what" },
+      { id: 21, trackId: 9, kind: "subtitle", startTicks: 3 * SECOND, durationTicks: SECOND, cueText: "your country" },
+    ],
+  };
+  return { ...view, tracks: [subtitleTrack, ...view.tracks] } as unknown as ProjectView;
+}
+
+async function sessionWithCues() {
+  const session = new EditorSession();
+  backend.openProject.mockResolvedValue(projectWithCues());
+  await session.openProject("Interview.kadr");
+  backend.applyEdit.mockResolvedValue({ view: projectWithCues(2), outcome: { createdClipIds: [], notices: [] } } as unknown as EditResponse);
+  return session;
+}
+
+describe("subtitle cues on the timeline", () => {
+  it("are selected like clips, and stay selected while they exist", async () => {
+    const session = await sessionWithCues();
+    session.select(20);
+    expect(session.selectedCue?.cue.id).toBe(20);
+    expect(session.selectedClip).toBeNull();
+
+    await session.retimeSelectedCue({ startTicks: SECOND / 2, endTicks: 3 * SECOND });
+    expect(session.selectedClipId).toBe(20);
+  });
+
+  it("move only the edge a finger moved, and nothing when it did not move", async () => {
+    const session = await sessionWithCues();
+    session.select(20);
+    await session.retimeSelectedCue({ startTicks: SECOND / 2, endTicks: 3 * SECOND });
+    expect(backend.applyEdit).toHaveBeenCalledWith(
+      { type: "setSubtitleCue", clipId: 20, changes: { startTicks: SECOND / 2 } },
+      7,
+    );
+    backend.applyEdit.mockClear();
+    await session.retimeSelectedCue({ startTicks: SECOND, endTicks: 3 * SECOND });
+    expect(backend.applyEdit).not.toHaveBeenCalled();
+  });
+
+  it("are deleted without closing a gap, where a clip closes it", async () => {
+    const session = await sessionWithCues();
+    session.select(21);
+    await session.deleteSelected();
+    expect(backend.applyEdit).toHaveBeenLastCalledWith({ type: "removeClips", clipIds: [21] }, 7);
+    expect(session.selectedClipId).toBeNull();
+
+    session.select(3);
+    await session.deleteSelected();
+    expect(backend.applyEdit).toHaveBeenLastCalledWith({ type: "removeClips", clipIds: [3], closeGaps: true }, 7);
+  });
+
+  it("are cut by Split when selected, only with the playhead inside", async () => {
+    const session = await sessionWithCues();
+    session.select(20);
+    session.playheadTicks = 2 * SECOND;
+    expect(session.canSplit).toBe(true);
+    backend.applyEdit.mockResolvedValue({
+      view: projectWithCues(2),
+      outcome: { createdClipIds: [21], notices: [] },
+    } as unknown as EditResponse);
+    await session.splitAtPlayhead();
+    expect(backend.applyEdit).toHaveBeenCalledWith({ type: "splitClips", clipIds: [20], timeTicks: 2 * SECOND }, 7);
+    expect(session.selectedClipId).toBe(21);
+
+    session.select(20);
+    session.playheadTicks = 5 * SECOND;
+    expect(session.canSplit).toBe(false);
+    session.select(null);
+    expect(session.canSplit).toBe(true);
+  });
+
+  it("get new words from the sheet, in the project it was opened in", async () => {
+    const session = await sessionWithCues();
+    session.select(20);
+    session.openCueWords();
+    expect(session.cueWords).toEqual({ clipId: 20, openingIdentity: 7, text: "ask not what" });
+
+    await session.saveCueWords("Ask not what");
+    expect(backend.applyEdit).toHaveBeenCalledWith(
+      { type: "setSubtitleCue", clipId: 20, changes: { text: "Ask not what" } },
+      7,
+    );
+    expect(session.cueWords).toBeNull();
+  });
+
+  it("send nothing for unchanged or empty words", async () => {
+    const session = await sessionWithCues();
+    session.select(20);
+    session.openCueWords();
+    await session.saveCueWords("ask not what");
+    session.openCueWords();
+    await session.saveCueWords("   ");
+    expect(backend.applyEdit).not.toHaveBeenCalled();
+  });
+
+  it("close the words' sheet when another project opens or the cue goes", async () => {
+    const session = await sessionWithCues();
+    session.select(20);
+    session.openCueWords();
+    backend.openProject.mockResolvedValue(projectView(1, 8));
+    await session.openProject("Other.kadr");
+    expect(session.cueWords).toBeNull();
+    expect(session.selectedClipId).toBeNull();
   });
 });
 
