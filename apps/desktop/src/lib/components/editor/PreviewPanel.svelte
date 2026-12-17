@@ -1,6 +1,7 @@
 <!--
   The preview (docs/ux.md, "Watch and move around"): the frame under the playhead,
-  rendered by the engine at the size the panel shows, and the transport bar.
+  rendered by the engine at the size the panel shows, and the transport bar. In
+  full screen it covers the window, which covers the screen.
 
   Only one frame is asked for at a time. While it is being made, newer playhead
   positions replace each other, and the newest is asked for next: the preview
@@ -16,6 +17,7 @@
   import { editor } from "../../state/editor.svelte";
   import { blurTool } from "../../state/blurTool.svelte";
   import { describeError, isSupersededError } from "../../state/errors";
+  import { fullScreenPreview } from "../../state/fullScreenPreview.svelte";
   import { playback } from "../../state/playback.svelte";
   import { preferences, type PreviewQuality } from "../../state/preferences.svelte";
   import { formatTimecode } from "../../time/ticks";
@@ -130,7 +132,7 @@
   }
 </script>
 
-<section class="preview" aria-label={t("preview.quality")}>
+<section class="preview" class:full-screen={fullScreenPreview.isOn} aria-label={t("preview.quality")}>
   <div class="stage" bind:clientWidth={stageWidth} bind:clientHeight={stageHeight}>
     <div
       class="picture"
@@ -236,6 +238,14 @@
         <option value="half">{t("preview.quality.half")}</option>
         <option value="quarter">{t("preview.quality.quarter")}</option>
       </select>
+      <IconButton
+        label={fullScreenPreview.isOn ? t("preview.leaveFullScreen") : t("preview.fullScreen")}
+        shortcut={fullScreenPreview.isOn ? "Esc" : "F"}
+        pressed={fullScreenPreview.isOn}
+        onclick={() => fullScreenPreview.toggle()}
+      >
+        <Icon name={fullScreenPreview.isOn ? "minimize" : "maximize"} />
+      </IconButton>
     </div>
   </div>
 </section>
@@ -248,6 +258,12 @@
     min-width: 0;
     min-height: 0;
     background: var(--color-bg-inset);
+  }
+  .preview.full-screen {
+    position: fixed;
+    inset: 0;
+    z-index: 50;
+    background: #000000;
   }
   .stage {
     position: relative;

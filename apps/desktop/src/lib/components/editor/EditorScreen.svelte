@@ -4,6 +4,7 @@
 -->
 <script lang="ts">
   import { open } from "@tauri-apps/plugin-dialog";
+  import { onDestroy } from "svelte";
 
   import type { ProjectView } from "../../api/types";
   import { t } from "../../i18n/i18n.svelte";
@@ -11,6 +12,8 @@
   import { blurTool } from "../../state/blurTool.svelte";
   import { keyColorPicker } from "../../state/keyColorPicker.svelte";
   import { exportJob } from "../../state/exportJob.svelte";
+  import { fullScreenPreview } from "../../state/fullScreenPreview.svelte";
+  import { inspectorTab } from "../../state/inspectorTab.svelte";
   import ExportDialog from "../export/ExportDialog.svelte";
   import { mediaDrag } from "../../state/mediaDrag.svelte";
   import { playback } from "../../state/playback.svelte";
@@ -99,6 +102,7 @@
       return;
     }
     editor.selectedClipIds = [moment.clipId];
+    inspectorTab.choose("blur");
     playback.seek(moment.middleTicks);
   }
 
@@ -145,6 +149,9 @@
     return isField || document.querySelector("dialog[open]") !== null;
   }
 
+  // Leaving the editor (back to the projects) leaves the full-screen preview.
+  onDestroy(() => fullScreenPreview.leave());
+
   function handleKeydown(event: KeyboardEvent): void {
     if (isTypingOrInDialog(event)) {
       return;
@@ -170,6 +177,12 @@
     // Escape leaves the chroma key's eyedropper.
     if (keyColorPicker.isActive && event.key === "Escape") {
       keyColorPicker.cancel();
+      event.preventDefault();
+      return;
+    }
+    // Escape leaves the full-screen preview before it deselects clips.
+    if (fullScreenPreview.isOn && event.key === "Escape") {
+      fullScreenPreview.leave();
       event.preventDefault();
       return;
     }
@@ -230,6 +243,8 @@
       goToNextUnsureMoment();
     } else if (key === "n") {
       preferences.update({ isSnappingOn: !preferences.isSnappingOn });
+    } else if (key === "f" && !event.shiftKey) {
+      fullScreenPreview.toggle();
     } else if (event.key === "Escape") {
       editor.selectedClipIds = [];
     } else if (event.key === "+" || event.key === "=") {

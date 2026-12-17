@@ -1193,6 +1193,8 @@ export interface ExportSettings {
   format: ExportFileFormat;
   /** A video's or a picture's size. */
   size: ExportSize;
+  /** A video's frames per second; `null` (or left out) for the project's. */
+  frameRate?: FrameRateChoice | null;
   videoCodec: ExportVideoCodec;
   quality: ExportQuality;
   /** The video's bit rate with quality `custom`. */

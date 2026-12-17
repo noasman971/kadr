@@ -153,6 +153,7 @@ pub fn export_settings(format: MobileExportFormat, file_path: PathBuf) -> Export
             MobileExportFormat::Mp3 => ExportFileFormat::Mp3,
         },
         size: ExportSize::Project,
+        frame_rate: None,
         video_codec: ExportVideoCodec::H264,
         quality: ExportQuality::Recommended,
         custom_megabits_per_second: 0.0,

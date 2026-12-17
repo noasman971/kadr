@@ -32,6 +32,7 @@
         { action: "shortcuts.secondStep", keys: ["key.shift", "←", "→"] },
         { action: "shortcuts.startEnd", keys: ["key.home", "key.end"] },
         { action: "shortcuts.cuts", keys: ["↑", "↓"] },
+        { action: "shortcuts.fullScreen", keys: ["F"] },
       ],
     },
     {

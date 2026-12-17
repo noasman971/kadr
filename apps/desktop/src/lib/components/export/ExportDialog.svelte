@@ -16,6 +16,7 @@
     ExportFormats,
     ExportQuality,
     ExportSize,
+    FrameRateChoice,
     ExportVideoCodec,
     ProjectView,
   } from "../../api/types";
@@ -50,6 +51,7 @@
   import KeyCap from "../../ui/KeyCap.svelte";
   import NumberField from "../../ui/NumberField.svelte";
   import { formatFrameRate } from "../editor/projectFormat";
+  import { FRAME_RATE_CHOICES, frameRateChoiceOf } from "../editor/projectShapes";
 
   interface Props {
     view: ProjectView;
@@ -129,7 +131,7 @@
     numerator: view.settings.frameRateNumerator,
     denominator: view.settings.frameRateDenominator,
   });
-  const framesPerSecond = $derived(frameRate.numerator / frameRate.denominator);
+  const projectFramesPerSecond = $derived(frameRate.numerator / frameRate.denominator);
   const durationSeconds = $derived(view.durationTicks / TICKS_PER_SECOND);
 
   let kind = $state<ExportKind>("video");
@@ -137,6 +139,8 @@
   let fileName = $state("");
   let folder = $state("");
   let videoCodec = $state<ExportVideoCodec>("h264");
+  /** The video's frames per second: the project's, or one chosen for this export. */
+  let exportFrameRate = $state<FrameRateChoice | "project">("project");
   let quality = $state<ExportQuality>("recommended");
   let customMegabitsPerSecond = $state(8);
   let usesHardwareEncoder = $state(true);
@@ -154,6 +158,14 @@
     kind === "video" ? "mp4" : kind === "gif" ? "gif" : kind === "sound" ? soundFormat : pictureFormat,
   );
   const choices = $derived(exportChoicesFor(canvas));
+  /** The chosen rate, unless it is the project's own. */
+  const chosenFrameRate = $derived(
+    exportFrameRate === "project" || exportFrameRate === frameRateChoiceOf(view.settings) ? null : exportFrameRate,
+  );
+  const framesPerSecond = $derived.by(() => {
+    const chosen = FRAME_RATE_CHOICES.find((entry) => entry.choice === chosenFrameRate);
+    return chosen ? chosen.numerator / chosen.denominator : projectFramesPerSecond;
+  });
   const picture = $derived(pictureSizeOf(size, canvas));
   const isSized = $derived(kind === "video" || kind === "picture");
   const changesShape = $derived(isSized && !hasShapeOf(picture, canvas));
@@ -318,6 +330,7 @@
       filePath: await join(folder, fileNameWithExtension()),
       format,
       size: changesShape ? "project" : size,
+      frameRate: kind === "video" ? chosenFrameRate : null,
       videoCodec,
       quality,
       customMegabitsPerSecond,
@@ -465,6 +478,18 @@
           </div>
 
           {#if kind === "video"}
+            <label class="field">
+              <span>{t("export.frameRate")}</span>
+              <select bind:value={exportFrameRate}>
+                <option value="project">{t("export.frameRate.project", { value: formatFrameRate(view.settings) })}</option>
+                {#each FRAME_RATE_CHOICES as entry (entry.choice)}
+                  <option value={entry.choice}>{t("export.frameRate.value", { value: translations.formatNumber(entry.numerator / entry.denominator, 3) })}</option>
+                {/each}
+              </select>
+              {#if chosenFrameRate !== null && framesPerSecond > projectFramesPerSecond}
+                <small class="muted">{t("export.frameRate.higherHint")}</small>
+              {/if}
+            </label>
             <fieldset class="field">
               <legend>{t("export.codec")}</legend>
               <div class="choices">
@@ -856,6 +881,14 @@
     display: flex;
     flex-direction: column;
     gap: 6px;
+  }
+  .field select {
+    height: 30px;
+    padding: 0 var(--space-2);
+    border: 1px solid var(--color-border-strong);
+    border-radius: var(--radius-md);
+    background: var(--color-bg-inset);
+    font: inherit;
   }
   .field > span:first-child,
   legend {

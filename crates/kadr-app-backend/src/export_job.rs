@@ -15,6 +15,9 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use kadr_core::commands::ChangeProjectSettings;
+use kadr_core::error::EditError;
+use kadr_core::history::EditSession;
 use kadr_core::media_asset::PictureSize;
 use kadr_core::project::Project;
 use kadr_core::time::{TimeRange, Timestamp};
@@ -31,6 +34,7 @@ use kadr_media::MediaBackend;
 use serde::{Deserialize, Serialize};
 
 use crate::command_error::{CommandError, CommandResult, ErrorCode};
+use crate::editing::FrameRateChoice;
 use crate::lock_shared;
 
 /// Progress is sent at most this often.
@@ -149,6 +153,9 @@ pub struct ExportSettings {
     pub format: ExportFileFormat,
     /// A video's or a picture's size.
     pub size: ExportSize,
+    /// A video's frames per second; `None` for the project's own.
+    #[serde(default)]
+    pub frame_rate: Option<FrameRateChoice>,
     /// A video's compression format.
     pub video_codec: ExportVideoCodec,
     /// A video's quality.
@@ -438,9 +445,33 @@ fn project_to_export(
                     }
                     ExportSizeError::Edit(edit_error) => CommandError::from(edit_error),
                 })?;
+            let exported_project = match (settings.format, settings.frame_rate) {
+                (ExportFileFormat::Mp4, Some(choice)) => {
+                    project_at_frame_rate(exported_project, choice)?
+                }
+                _ => exported_project,
+            };
             Ok((exported_project, Some(size)))
         }
     }
+}
+
+/// `project` at the frame rate `choice`: the export's own copy only, the open
+/// project keeps its rate. Times are exact, so cuts and keyframes stay where
+/// they are; each frame shows the moment it starts at, as at any rate.
+fn project_at_frame_rate(project: Project, choice: FrameRateChoice) -> CommandResult<Project> {
+    let mut settings = *project.settings();
+    settings.frame_rate = choice.frame_rate();
+    if settings == *project.settings() {
+        return Ok(project);
+    }
+    let mut session =
+        EditSession::new(project).map_err(|error| CommandError::from(EditError::from(error)))?;
+    session.transaction("Frame rate for export", |transaction| {
+        transaction.execute(ChangeProjectSettings::new(settings))?;
+        Ok(())
+    })?;
+    Ok(session.into_project())
 }
 
 const BITS_PER_MEGABIT: f64 = 1_000_000.0;
@@ -567,5 +598,101 @@ fn run_export(
         Err(error) => ExportEvent::Failed {
             details: error.to_string(),
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kadr_core::project::ProjectSettings;
+    use kadr_core::time::FrameRate;
+
+    fn video_settings(size: ExportSize, frame_rate: Option<FrameRateChoice>) -> ExportSettings {
+        ExportSettings {
+            file_path: PathBuf::from("export.mp4"),
+            format: ExportFileFormat::Mp4,
+            size,
+            frame_rate,
+            video_codec: ExportVideoCodec::H264,
+            quality: ExportQuality::Recommended,
+            custom_megabits_per_second: 0.0,
+            gif_shorter_side_in_pixels: 0,
+            gif_frames_per_second: 0,
+            gif_range: None,
+            picture_time_ticks: 0,
+            uses_hardware_encoder: true,
+            replaces_existing_file: false,
+        }
+    }
+
+    fn vertical_project_at_30_fps() -> Project {
+        let mut settings = ProjectSettings::landscape_1080p();
+        settings.canvas_size = PictureSize {
+            width_in_pixels: 1080,
+            height_in_pixels: 1920,
+        };
+        settings.frame_rate = FrameRate::FPS_30;
+        Project::new(settings)
+    }
+
+    #[test]
+    fn a_vertical_project_exports_in_4k_at_60_frames_per_second() {
+        let project = vertical_project_at_30_fps();
+        let settings = video_settings(ExportSize::Resolution2160p, Some(FrameRateChoice::Fps60));
+        let (exported, picture_size) = project_to_export(&project, &settings).unwrap();
+        let expected_size = PictureSize {
+            width_in_pixels: 2160,
+            height_in_pixels: 3840,
+        };
+        assert_eq!(picture_size, Some(expected_size));
+        assert_eq!(exported.settings().canvas_size, expected_size);
+        assert_eq!(exported.settings().frame_rate, FrameRate::FPS_60);
+        // The open project keeps its own rate.
+        assert_eq!(project.settings().frame_rate, FrameRate::FPS_30);
+    }
+
+    #[test]
+    fn without_a_frame_rate_the_export_keeps_the_projects() {
+        let project = vertical_project_at_30_fps();
+        let (exported, _) =
+            project_to_export(&project, &video_settings(ExportSize::Project, None)).unwrap();
+        assert_eq!(exported.settings().frame_rate, FrameRate::FPS_30);
+    }
+
+    #[test]
+    fn older_front_ends_may_leave_the_frame_rate_out() {
+        let settings: ExportSettings = serde_json::from_value(serde_json::json!({
+            "filePath": "export.mp4",
+            "format": "mp4",
+            "size": "project",
+            "videoCodec": "h264",
+            "quality": "recommended",
+            "customMegabitsPerSecond": 8.0,
+            "gifShorterSideInPixels": 320,
+            "gifFramesPerSecond": 15,
+            "gifRange": null,
+            "pictureTimeTicks": 0,
+            "usesHardwareEncoder": true,
+            "replacesExistingFile": false
+        }))
+        .unwrap();
+        assert_eq!(settings.frame_rate, None);
+        let with_rate: ExportSettings = serde_json::from_value(serde_json::json!({
+            "filePath": "export.mp4",
+            "format": "mp4",
+            "size": "project",
+            "frameRate": "59.94",
+            "videoCodec": "h264",
+            "quality": "recommended",
+            "customMegabitsPerSecond": 8.0,
+            "gifShorterSideInPixels": 320,
+            "gifFramesPerSecond": 15,
+            "gifRange": null,
+            "pictureTimeTicks": 0,
+            "usesHardwareEncoder": true,
+            "replacesExistingFile": false
+        }))
+        .unwrap();
+        assert_eq!(with_rate.frame_rate, Some(FrameRateChoice::Fps59_94));
     }
 }
