@@ -6,6 +6,10 @@
   trim, the rest of the track following (ripple). Each clip is tiled with
   thumbnails of its file (decision record 0049), its colour showing where one
   is not made yet.
+
+  Above the main track, each subtitle track is a lane of cues (phase 9i): a tap
+  selects a cue, a second tap opens its words, and the selected cue's handles
+  move its edges, between the cues around it, without moving anything else.
 -->
 <script lang="ts">
   import { onDestroy, onMount } from "svelte";
@@ -15,6 +19,16 @@
 
   import { getThumbnail } from "../api/editorBackend";
   import { clipAt, durationAfterTrim, frameRateOf, mainTrackOf, type ClipEdge } from "../editing/mainTrack";
+  import {
+    SUBTITLE_LANE_STEP,
+    cueAt,
+    cueTimesAfterTrim,
+    laneUnderFinger,
+    subtitleTracksOf,
+    timelineLanesOf,
+    type CueTimes,
+    type TimelineLanes,
+  } from "../editing/subtitleLanes";
   import { ThumbnailCache } from "../editing/thumbnailCache";
   import { thumbnailTilesOf, tileWidthFor } from "../editing/thumbnailTiles";
   import {
@@ -38,6 +52,7 @@
   /** Zoom when a project opens: about seven seconds across a phone. */
   const STARTING_PIXELS_PER_SECOND = 60;
   const RULER_HEIGHT = 22;
+  const BOTTOM_MARGIN = 10;
   const HANDLE_WIDTH = 14;
 
   let canvas: HTMLCanvasElement | undefined = $state();
@@ -46,6 +61,8 @@
   let cssHeight = $state(0);
   /** The clip being trimmed and its length so far (`null`: none). */
   let trim = $state<{ clipId: number; edge: ClipEdge; durationTicks: number } | null>(null);
+  /** The cue whose edge a finger moves and its times so far (`null`: none). */
+  let cueTrim = $state<{ clipId: number; times: CueTimes } | null>(null);
   let resizeObserver: ResizeObserver | null = null;
 
   const fingers = new Map<number, TouchPoint>();
@@ -53,10 +70,12 @@
     | { kind: "none" }
     | { kind: "slide"; startX: number; startY: number; ticksAtStart: number; isTapSoFar: boolean }
     | { kind: "trim"; clip: ClipView; edge: ClipEdge; startX: number }
+    | { kind: "cueTrim"; cue: ClipView; edge: ClipEdge; startX: number; startY: number; isTapSoFar: boolean }
     | { kind: "pinch"; distanceAtStart: number; zoomAtStart: number };
   let gesture: Gesture = { kind: "none" };
 
   const view = $derived(editorSession.view);
+  const subtitleTracks = $derived(view ? subtitleTracksOf(view) : []);
 
   /** The project opening the thumbnails belong to: another one clears them (its media numbers name other files). */
   let openingOfThumbnails: number | null = null;
@@ -94,11 +113,15 @@
 
   $effect(() => {
     void thumbnailArrivals;
-    draw(editorSession.playheadTicks, pixelsPerSecond, cssWidth, cssHeight, editorSession.selectedClipId, trim);
+    draw(editorSession.playheadTicks, pixelsPerSecond, cssWidth, cssHeight, editorSession.selectedClipId, trim, cueTrim);
   });
 
   function place(): TimelinePlace {
     return { centerX: cssWidth / 2, playheadTicks: editorSession.playheadTicks, pixelsPerSecond };
+  }
+
+  function lanes(): TimelineLanes {
+    return timelineLanesOf(subtitleTracks.length, cssHeight, RULER_HEIGHT, BOTTOM_MARGIN);
   }
 
   /** The clips as drawn: a clip being trimmed has its new length, and later clips follow an end trim. */
@@ -127,6 +150,7 @@
     height: number,
     selectedClipId: number | null,
     trimmed: typeof trim,
+    cueTrimmed: typeof cueTrim,
   ): void {
     const context = canvas?.getContext("2d");
     if (!canvas || !context || width === 0 || height === 0) {
@@ -141,8 +165,9 @@
     context.clearRect(0, 0, width, height);
     const where: TimelinePlace = { centerX: width / 2, playheadTicks, pixelsPerSecond: zoom };
     const track = view ? mainTrackOf(view) : null;
-    const clipTop = RULER_HEIGHT + 8;
-    const clipHeight = height - clipTop - 10;
+    const layout = timelineLanesOf(subtitleTracks.length, height, RULER_HEIGHT, BOTTOM_MARGIN);
+    const clipTop = layout.mainTop;
+    const clipHeight = layout.mainHeight;
     const opening = view?.openingIdentity ?? null;
     if (opening !== openingOfThumbnails) {
       thumbnails.clear();
@@ -151,6 +176,12 @@
 
     context.font = `12px ${color("--font-ui") || "sans-serif"}`;
     context.textBaseline = "middle";
+    subtitleTracks.forEach((subtitleTrack, index) => {
+      const lane = layout.subtitleLanes[index];
+      if (lane) {
+        drawCues(context, subtitleTrack.clips, lane, where, width, selectedClipId, cueTrimmed, color);
+      }
+    });
     for (const { clip, start, end } of drawnClips(track?.clips ?? [], trimmed)) {
       const left = xOf(start, where);
       const right = xOf(end, where);
@@ -192,6 +223,61 @@
     context.moveTo(where.centerX, 0);
     context.lineTo(where.centerX, height);
     context.stroke();
+  }
+
+  /**
+   * A subtitle lane's cues: blocks with their words, the selected one outlined
+   * with its handles, the one whose edge a finger moves at its new times.
+   */
+  function drawCues(
+    context: CanvasRenderingContext2D,
+    cues: ClipView[],
+    lane: { top: number; height: number },
+    where: TimelinePlace,
+    width: number,
+    selectedClipId: number | null,
+    cueTrimmed: typeof cueTrim,
+    color: (name: string) => string,
+  ): void {
+    for (const cue of cues) {
+      const times =
+        cueTrimmed && cueTrimmed.clipId === cue.id
+          ? cueTrimmed.times
+          : { startTicks: cue.startTicks, endTicks: cue.startTicks + cue.durationTicks };
+      const left = xOf(times.startTicks, where);
+      const right = xOf(times.endTicks, where);
+      if (right < 0 || left > width) {
+        continue;
+      }
+      const isSelected = cue.id === selectedClipId;
+      context.fillStyle = color("--color-clip-subtitle");
+      context.strokeStyle = isSelected ? color("--color-accent") : color("--color-clip-subtitle-edge");
+      context.lineWidth = isSelected ? 3 : 1;
+      context.beginPath();
+      context.roundRect(left + 1, lane.top, Math.max(2, right - left - 2), lane.height, 5);
+      context.fill();
+      context.stroke();
+      context.save();
+      context.beginPath();
+      context.rect(left + 4, lane.top, Math.max(0, right - left - 8), lane.height);
+      context.clip();
+      context.fillStyle = "#ffffff";
+      context.fillText(cueLine(cue), Math.max(left, 0) + 7, lane.top + lane.height / 2);
+      context.restore();
+      if (isSelected) {
+        context.fillStyle = color("--color-accent");
+        for (const x of [left, right]) {
+          context.beginPath();
+          context.roundRect(x - HANDLE_WIDTH / 2, lane.top - 2, HANDLE_WIDTH, lane.height + 4, 4);
+          context.fill();
+        }
+      }
+    }
+  }
+
+  /** A cue's words on one line, without their italic and bold marks. */
+  function cueLine(cue: ClipView): string {
+    return (cue.cueText ?? cue.name).replace(/<\/?[ib]>/gi, "").replace(/\s+/g, " ").trim();
   }
 
   /**
@@ -332,6 +418,17 @@
     return event.clientX - (canvas?.getBoundingClientRect().left ?? 0);
   }
 
+  /** The finger's height in the timeline, in CSS pixels from its top. */
+  function localY(event: PointerEvent): number {
+    return event.clientY - (canvas?.getBoundingClientRect().top ?? 0);
+  }
+
+  /** Whether the finger is on the lane of `trackId`'s cues. */
+  function isOnLaneOf(event: PointerEvent, trackId: number): boolean {
+    const lane = laneUnderFinger(localY(event), lanes());
+    return lane?.kind === "subtitle" && subtitleTracks[lane.laneIndex]?.id === trackId;
+  }
+
   function pressFinger(event: PointerEvent): void {
     if (!view) {
       return;
@@ -347,8 +444,18 @@
       return;
     }
     editorSession.pause();
+    const selectedCue = editorSession.selectedCue;
+    const cueEdge =
+      selectedCue && isOnLaneOf(event, selectedCue.track.id) ? edgeUnderFinger(localX(event), selectedCue.cue, place()) : null;
+    if (selectedCue && cueEdge) {
+      const { cue } = selectedCue;
+      gesture = { kind: "cueTrim", cue, edge: cueEdge, startX: event.clientX, startY: event.clientY, isTapSoFar: true };
+      cueTrim = { clipId: cue.id, times: { startTicks: cue.startTicks, endTicks: cue.startTicks + cue.durationTicks } };
+      return;
+    }
     const selected = editorSession.selectedClip;
-    const edge = selected ? edgeUnderFinger(localX(event), selected, place()) : null;
+    const isOnMainLane = laneUnderFinger(localY(event), lanes())?.kind === "main";
+    const edge = selected && isOnMainLane ? edgeUnderFinger(localX(event), selected, place()) : null;
     if (selected && edge) {
       gesture = { kind: "trim", clip: selected, edge, startX: event.clientX };
       trim = { clipId: selected.id, edge, durationTicks: selected.durationTicks };
@@ -381,6 +488,20 @@
       const durationTicks = durationAfterTrim(gesture.clip, gesture.edge, moved, frameRateOf(view));
       trim = { clipId: gesture.clip.id, edge: gesture.edge, durationTicks };
       showEdgeFrame(gesture.clip, gesture.edge, durationTicks);
+    } else if (gesture.kind === "cueTrim") {
+      // A finger that has not left the tap's reach may still be a tap (a second
+      // tap on a short cue lands within reach of its handles).
+      if (gesture.isTapSoFar && isTap(gesture.startX, gesture.startY, event.clientX, event.clientY)) {
+        return;
+      }
+      gesture.isTapSoFar = false;
+      const { cue, edge, startX } = gesture;
+      const track = subtitleTracks.find((candidate) => candidate.id === cue.trackId);
+      if (track) {
+        const moved = ticksOfMove(event.clientX - startX, pixelsPerSecond);
+        const times = cueTimesAfterTrim(track, cue, edge, moved, frameRateOf(view), view.durationTicks);
+        cueTrim = { clipId: cue.id, times };
+      }
     } else if (gesture.kind === "pinch") {
       const [first, second] = [...fingers.values()];
       if (first && second) {
@@ -399,20 +520,50 @@
       cancelTrim();
       return;
     }
-    if (finished.kind === "slide" && finished.isTapSoFar && view) {
-      const track = mainTrackOf(view);
-      const tapped = track ? clipAt(track, ticksAtX(localX(event), place())) : null;
-      editorSession.select(tapped?.id ?? null);
+    if ((finished.kind === "slide" || finished.kind === "cueTrim") && finished.isTapSoFar && view) {
+      cueTrim = null;
+      tapAt(event);
     } else if (finished.kind === "trim" && trim) {
       const { edge, durationTicks } = trim;
       void editorSession.trimSelected(edge, durationTicks).finally(() => {
         trim = null;
       });
+    } else if (finished.kind === "cueTrim" && cueTrim) {
+      const { times } = cueTrim;
+      void editorSession.retimeSelectedCue(times).finally(() => {
+        cueTrim = null;
+      });
     }
+  }
+
+  /**
+   * A tap selects what is under it: a cue on a subtitle lane (tapping the
+   * selected cue again opens its words), a clip on the main track, or nothing.
+   */
+  function tapAt(event: PointerEvent): void {
+    if (!view) {
+      return;
+    }
+    const ticks = ticksAtX(localX(event), place());
+    const lane = laneUnderFinger(localY(event), lanes());
+    if (lane?.kind === "subtitle") {
+      const subtitleTrack = subtitleTracks[lane.laneIndex];
+      const tapped = subtitleTrack ? cueAt(subtitleTrack, ticks) : null;
+      if (tapped && tapped.id === editorSession.selectedClipId) {
+        editorSession.openCueWords();
+      } else {
+        editorSession.select(tapped?.id ?? null);
+      }
+      return;
+    }
+    const track = lane?.kind === "main" ? mainTrackOf(view) : null;
+    const tapped = track ? clipAt(track, ticks) : null;
+    editorSession.select(tapped?.id ?? null);
   }
 
   function cancelTrim(): void {
     trim = null;
+    cueTrim = null;
   }
 
   /**
@@ -435,6 +586,7 @@
 
 <canvas
   class="timeline"
+  style:--subtitle-lanes-height={`${subtitleTracks.length * SUBTITLE_LANE_STEP}px`}
   bind:this={canvas}
   aria-label={translate("editor.timeline")}
   onpointerdown={pressFinger}
@@ -447,7 +599,7 @@
   .timeline {
     display: block;
     width: 100%;
-    height: var(--timeline-height);
+    height: calc(var(--timeline-height) + var(--subtitle-lanes-height, 0px));
     touch-action: none;
     background: var(--color-bg-panel);
     border-top: 1px solid var(--color-border);

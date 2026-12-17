@@ -44,7 +44,9 @@ It is the source of truth for scope, phases and rules.
   0126) brings speech recognition (whisper.cpp built with the NDK) and MP3 export
   (LAME compiled into Kadr) to Android, checked on the emulator; its second
   part gives the mobile editor an automatic subtitles sheet (asking before any
-  model download) and an export of the sound alone in MP3.
+  model download) and an export of the sound alone in MP3. 9i shows the
+  subtitle cues on the touch timeline, where they are moved, cut, deleted and
+  their words changed.
   Phase 10 (iOS) needs a Mac.
 - **[docs/status.md](docs/status.md) says where each phase stands, how to resume on
   another computer, and the prompt to start each session with: read it first.**
@@ -297,7 +299,11 @@ Details: [docs/architecture.md](docs/architecture.md).
   a running session still needs, nor the main checkout's. On 2026-12-10 a session that runs the
   desktop app reached 40 GB in an hour. **On the desktop PC, build folders go on D:**
   (`D:/kadr-build/<session>`, the owner's choice of 2026-12-10, 220 GB free then):
-  C: had under 17 GB left with three sessions building.
+  C: had under 17 GB left with three sessions building. **On the laptop too**
+  (the owner's request of 2026-12-16): the main checkout builds in
+  `D:/kadr-build/main` (its machine-local `.cargo/config.toml`), as should every
+  session's build folder there (`D:/kadr-build/<session>`); its old `target/` on
+  C: had reached 65 GB.
 - **Repository inside OneDrive** (the desktop PC's `Bureau` folder): keep the build
   output out of it, or OneDrive syncs gigabytes and can lock files mid-build. Each
   checkout or worktree gets a machine-local `.cargo/config.toml` with
