@@ -561,6 +561,17 @@ Details: [docs/architecture.md](docs/architecture.md).
   in a frame's last two microseconds a file may show the next frame. Tests that
   check the frame shown "just before the next one" stop two tolerances short, not
   one tick (`video_proxy.rs`, `times_inside_frames`).
+- **Files store frame times rounded to their time unit.** Phone apps (CapCut's
+  `lv_0_…` exports) count in microseconds: at 30 fps frame 2 is stored at
+  66 667 µs, after its exact time, and the FFmpeg backend showed frame 1 there,
+  so one exported frame in three repeated the one before (the owner saw it as
+  jerky). The FFmpeg source puts a decoded frame's time back on the nominal frame
+  grid when it is within one stream unit of it (`frame_time_on_grid`), rather
+  than allowing a margin on requests: a margin would show the next frame in a
+  clip's last tick, which the engine reads (`end − 1 tick`). Kadr's own exports
+  (1/15360 at 30 fps) fall exactly on their units, so tests need a file copied
+  into microseconds (`microsecond_frame_times.rs`). Check an export against its
+  source frame by frame (`psnr`, `mpdecimate`), not only its frame count.
 - FFmpeg's frame-threaded decoders hold back the first frame after a jump until one
   frame per thread (up to 16) has been decoded: a 1080p proxy with a keyframe every
   10 frames still took ~50 ms per jump. Proxies are written in 4 slices and read with
