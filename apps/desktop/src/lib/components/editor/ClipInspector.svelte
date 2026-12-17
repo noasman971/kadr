@@ -5,6 +5,10 @@
   clips it applies to, each with a Reset. Position, scale, rotation, opacity and
   volume can be animated with keyframes (`AnimatableField`). Every finished
   change is one edit, so one undo step.
+
+  The settings are grouped in tabs. Pages not shown are hidden, not removed: a
+  section keeps working (a loudness measure, a field being edited) while
+  another tab is shown.
 -->
 <script lang="ts">
   import { open } from "@tauri-apps/plugin-dialog";
@@ -13,6 +17,8 @@
   import type { ClipView, ColorSettings, CropView, EditRequest, TextAlignment, TextSettings } from "../../api/types";
   import { quoted, t, translations } from "../../i18n/i18n.svelte";
   import { editor } from "../../state/editor.svelte";
+  import { type InspectorTab, inspectorTab, tabToShow } from "../../state/inspectorTab.svelte";
+  import type { MessageKey } from "../../i18n/messages.en";
   import { TICKS_PER_SECOND, formatTimecode } from "../../time/ticks";
   import Button from "../../ui/Button.svelte";
   import Icon from "../../ui/Icon.svelte";
@@ -105,6 +111,69 @@
   const hasPictureSettings = $derived(clip.kind !== "audio");
   const hasSpeed = $derived(clip.kind === "video" || clip.kind === "audio");
   const hasColor = $derived(clip.kind === "video" || clip.kind === "image" || clip.kind === "freezeFrame");
+
+  const TAB_LABELS: Record<InspectorTab, MessageKey> = {
+    text: "inspector.tab.text",
+    picture: "inspector.tab.picture",
+    sound: "inspector.tab.sound",
+    speed: "inspector.tab.speed",
+    color: "inspector.tab.color",
+    transitions: "inspector.tab.transitions",
+    stabilize: "inspector.tab.stabilize",
+    blur: "inspector.tab.blur",
+  };
+  /** The tabs this clip has, in the order they are drawn. */
+  const tabs: InspectorTab[] = $derived.by(() => {
+    const available: InspectorTab[] = [];
+    if (clip.text) {
+      available.push("text");
+    }
+    if (hasPictureSettings) {
+      available.push("picture");
+    }
+    if (clip.hasSound) {
+      available.push("sound");
+    }
+    if (hasSpeed) {
+      available.push("speed");
+    }
+    if (hasColor) {
+      available.push("color");
+    }
+    if (clip.transitions.canHaveTransitions) {
+      available.push("transitions");
+    }
+    if (clip.kind === "video") {
+      available.push("stabilize", "blur");
+    }
+    return available;
+  });
+  const shownTab = $derived(tabToShow(tabs, inspectorTab.chosen));
+
+  // A title just added asks for its words: its text tab must be shown for the
+  // field to take the focus.
+  $effect(() => {
+    if (editor.clipToFocusForText === clipId && clip.text) {
+      inspectorTab.choose("text");
+    }
+  });
+
+  /** Arrow keys move between tabs, as in any tab list. */
+  function handleTabKeydown(event: KeyboardEvent, tab: InspectorTab): void {
+    const step = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
+    if (step === 0) {
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    const index = tabs.indexOf(tab);
+    const next = tabs[(index + step + tabs.length) % tabs.length];
+    if (next) {
+      inspectorTab.choose(next);
+      const tabList = (event.currentTarget as HTMLElement).parentElement;
+      tabList?.querySelector<HTMLElement>(`[data-tab="${next}"]`)?.focus();
+    }
+  }
   const colorSettings: ColorSettings = $derived(colorSettingsOf(clip));
   /** Whether any colour setting is on (Reset turns them all off). */
   const isColorTouched = $derived(
@@ -249,6 +318,25 @@
   <span class="clip-name" title={clip.name}>{clip.name}</span>
 </div>
 
+{#if tabs.length > 1}
+  <div class="tabs" role="tablist" aria-label={t("inspector.tabs")}>
+    {#each tabs as tab (tab)}
+      <button
+        type="button"
+        role="tab"
+        data-tab={tab}
+        aria-selected={shownTab === tab}
+        tabindex={shownTab === tab ? 0 : -1}
+        onclick={() => inspectorTab.choose(tab)}
+        onkeydown={(event) => handleTabKeydown(event, tab)}
+      >
+        {t(TAB_LABELS[tab])}
+      </button>
+    {/each}
+  </div>
+{/if}
+
+<div class="tab-page" role="tabpanel" hidden={shownTab !== "picture"}>
 {#if hasPictureSettings}
   <section class="section">
     <div class="section-head">
@@ -299,16 +387,39 @@
   </section>
 {/if}
 
+{#if clip.kind === "freezeFrame"}
+  <section class="section">
+    <div class="section-head"><h3>{t("inspector.freezeFrame")}</h3></div>
+    <p class="hint">
+      {t("inspector.freezeFrameHolds", {
+        time: formatTimecode(clip.sourceStartTicks ?? 0, editor.frameRate),
+        name: quoted(clip.name),
+      })}
+    </p>
+    <NumberField label={t("inspector.duration")} unit="s" step={0.5} decimals={2} min={0.1} max={3600} value={clip.durationTicks / TICKS_PER_SECOND} onCommit={setLength} />
+  </section>
+{/if}
+
+{#if hasColor || clip.kind === "text"}
+  <CompositingInspector {clip} />
+{/if}
+</div>
+
+<div class="tab-page" role="tabpanel" hidden={shownTab !== "sound"}>
 {#if clip.hasSound}
   <SoundInspector {clip} />
   <SoundEffectsInspector {clip} />
   <BeatInspector {clip} />
 {/if}
+</div>
 
+<div class="tab-page" role="tabpanel" hidden={shownTab !== "speed"}>
 {#if hasSpeed}
   <SpeedInspector {clip} />
 {/if}
+</div>
 
+<div class="tab-page" role="tabpanel" hidden={shownTab !== "color"}>
 {#if hasColor}
   <section class="section">
     <div class="section-head">
@@ -366,32 +477,24 @@
   </section>
 {/if}
 
-{#if hasColor || clip.kind === "text"}
-  <CompositingInspector {clip} />
-{/if}
+</div>
 
+<div class="tab-page" role="tabpanel" hidden={shownTab !== "transitions"}>
 {#if clip.transitions.canHaveTransitions}
   <TransitionInspector {clip} />
 {/if}
+</div>
 
 {#if clip.kind === "video"}
-  <StabilizationInspector {clip} />
-  <BlurInspector {clip} />
+  <div class="tab-page" role="tabpanel" hidden={shownTab !== "stabilize"}>
+    <StabilizationInspector {clip} />
+  </div>
+  <div class="tab-page" role="tabpanel" hidden={shownTab !== "blur"}>
+    <BlurInspector {clip} />
+  </div>
 {/if}
 
-{#if clip.kind === "freezeFrame"}
-  <section class="section">
-    <div class="section-head"><h3>{t("inspector.freezeFrame")}</h3></div>
-    <p class="hint">
-      {t("inspector.freezeFrameHolds", {
-        time: formatTimecode(clip.sourceStartTicks ?? 0, editor.frameRate),
-        name: quoted(clip.name),
-      })}
-    </p>
-    <NumberField label={t("inspector.duration")} unit="s" step={0.5} decimals={2} min={0.1} max={3600} value={clip.durationTicks / TICKS_PER_SECOND} onCommit={setLength} />
-  </section>
-{/if}
-
+<div class="tab-page" role="tabpanel" hidden={shownTab !== "text"}>
 {#if clip.text}
   {@const text = clip.text}
   <section class="section">
@@ -433,8 +536,39 @@
   <TitleStyleInspector {clip} />
   <TextAnimationInspector {clip} />
 {/if}
+</div>
 
 <style>
+  .tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-1);
+    padding: var(--space-2) var(--space-3);
+    border-bottom: 1px solid var(--color-border);
+  }
+  .tabs button {
+    min-height: 26px;
+    padding: 0 var(--space-2);
+    border: 1px solid transparent;
+    border-radius: var(--radius-md);
+    background: transparent;
+    color: var(--color-text-secondary);
+    font-size: var(--font-size-sm);
+    cursor: pointer;
+  }
+  .tabs button:hover {
+    background: var(--color-bg-inset);
+    color: var(--color-text);
+  }
+  .tabs button[aria-selected="true"] {
+    background: var(--color-accent-soft);
+    border-color: var(--color-border-strong);
+    color: var(--color-text);
+    font-weight: var(--font-weight-medium);
+  }
+  .tab-page[hidden] {
+    display: none;
+  }
   .clip-header {
     display: flex;
     align-items: center;

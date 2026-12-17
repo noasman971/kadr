@@ -622,6 +622,21 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   `remove_beats`, and `keeps_pitch` in `set_clip_speed`; `get_clip` shows the
   sound effects, `pitch_follows_speed` and the beats.
 
+### Added (desktop: full screen, inspector tabs, export frame rate)
+
+- The preview in **full screen**: the ⛶ button in the transport bar or F; the
+  preview covers the window and the window the screen, Escape (or going back to
+  the projects) leaves it.
+- The clip inspector groups its sections in **tabs** (*Text*, *Picture*, *Sound*,
+  *Speed*, *Colour*, *Transitions*, *Stabilise*, *Blur*, only those the clip has)
+  instead of one long column. The tab chosen stays from one clip to the next; a
+  new title opens on *Text*, the blur tool and *Next moment to check* on *Blur*.
+  Hidden tabs keep working (a loudness measure goes on).
+- The export dialog chooses the video's **frames per second** (*As the project*,
+  or 23.976 to 60) for that export only; the size estimate follows it. With *4K*
+  in a vertical project's shape, a phone's 2160 × 3840 at 60 fps is one choice of
+  each. `kadr-app-backend`'s `ExportSettings` takes an optional `frame_rate`.
+
 ### Fixed
 
 - Videos whose frame times are stored in rounded microseconds (phone apps'

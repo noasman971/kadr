@@ -20,6 +20,7 @@ import { t } from "../i18n/i18n.svelte";
 import { snapToFrame } from "../time/ticks";
 import { editor } from "./editor.svelte";
 import { describeError } from "./errors";
+import { inspectorTab } from "./inspectorTab.svelte";
 import { playback } from "./playback.svelte";
 import { toasts } from "./toasts.svelte";
 
@@ -109,6 +110,8 @@ class BlurTool {
     this.clipId = clip.id;
     this.correctedEffectId = null;
     editor.selectedClipIds = [clip.id];
+    // The inspector shows the clip's blurs, where the analysis will appear.
+    inspectorTab.choose("blur");
     this.region = null;
     // The preview fetches the overlay when the clip it shows boxes for changes.
     // Starting on the selected clip whose blurs it already shows changes

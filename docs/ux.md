@@ -146,10 +146,16 @@ frame rate; a notification says so and offers to undo.
 | One second back / forward | — | Shift + ← / → |
 | Previous / next cut | — | ↑ / ↓ |
 | Jump anywhere | Click or drag on the ruler | Home / End |
+| Full screen / leave it | ⛶ button in the transport bar | F / Escape |
 
 Playback plays sound in sync and drops frames rather than slowing down when the
 computer cannot keep up. The preview shows exactly what the export will produce:
 both use the same renderer.
+
+**Full screen**: the preview (with its transport bar) covers the window and the
+window covers the screen; F or the ⛶ button switch it, Escape leaves it, and so
+does going back to the projects. It is the same preview: the frame is asked for at
+the larger size.
 
 The preview's own **volume** (🔊 and a slider beside the quality menu) sets how loud
 playback sounds on this computer only: it is remembered in the app's preferences,
@@ -211,6 +217,15 @@ waveform (the shaded part is the fade).
 
 Changes show in the preview immediately; each finished gesture (a slider released, a
 value typed) is one undo step.
+
+The sections are grouped in **tabs** under the clip's name, only those the clip
+has: *Text* (titles: text, style, animation), *Picture* (picture, freeze frame,
+blending and chroma key), *Sound* (sound, sound effects, beats), *Speed*, *Colour*,
+*Transitions*, *Stabilise* and *Blur* (videos). The tab chosen stays chosen from
+one clip to the next when the next one has it, otherwise the first tab shows; a
+new title opens on *Text*, and the blur tool (B) and *Next moment to check*
+(Shift + B) open *Blur*. A hidden tab keeps working: a loudness measure goes on
+while another tab is shown. ← and → move between tabs.
 
 | Section | Settings | Shown for |
 |---|---|---|
@@ -389,6 +404,11 @@ name's extension follow the choice.
     *Draft (fast, larger file)* or *Bit rate*, which shows a field in Mb/s (0.1 to
     200).
   - *Advanced*: hardware encoder when possible, or software only.
+  - **Frames per second**: *As the project* (default), or 23.976 to 60 for this
+    export only; the project keeps its rate. With more frames than the project, a
+    hint says that only videos filmed with that many frames per second get
+    smoother: the others repeat their frames. With *4K* in a vertical project's
+    shape, a phone's 2160 × 3840 at 60 fps is one choice of each.
 - **GIF** (decision 0101): the size on the left (*Small*, *Medium*, *Large*: the
   shorter side at 240, 320 or 480 pixels, sizes a small project cannot reach left
   out), the frame rate (10, 15, 20 or 25 per second), and *Whole timeline* or
@@ -748,6 +768,7 @@ The full list is also in the app (`?`). Shortcuts do not fire while typing in a 
 | | One second back / forward | Shift + ← / → |
 | | Previous / next cut | ↑ / ↓ |
 | | Start / end | Home / End |
+| | Preview in full screen (Escape leaves it) | F |
 | Editing | Split at the playhead | S |
 | | Delete the selection | Delete, Backspace |
 | | Delete and close the gap | Shift+Delete |
