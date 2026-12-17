@@ -269,6 +269,31 @@ uncertain, and none of those within a quarter of a region.
 
 ## Speed
 
+**Since 2026-12-17** (the owner found the analysis of a 74-second phone video
+very slow), the analysis runs its passes, their decoding and the shrinking at the
+same time, and the slowest steps were rewritten so that the compiler vectorises
+them or the processor overlaps them: shrinking the Y plane (6.7 → 2.6 ms for 4K,
+1.96 → 0.75 ms for 1080p), halving the pyramid's images (2.4 ms per 640 × 360
+frame, now about 0.5 ms) and the wide search for a lost region (eight
+neighbouring offsets computed together). **The results did not change by a bit**:
+the tracks `track_video` writes are identical byte for byte, and unit tests compare
+the new code with the old definitions exactly.
+
+Measured on the owner's laptop (22 threads), release build, the old and the new
+program alternating in the same sitting (other programs kept the processor 60 to
+100 % busy, and the laptop's speed changed up to 7 times from one hour to the
+next: compare only alternated runs):
+
+| Video | Before | After |
+|---|---|---|
+| 74 s of 1280 × 720 at 30 fps, the face lost half of the time | 32 to 41 s | 11 to 14 s |
+| 20 s of 3840 × 2160 at 60 fps (the owner's phone films so) | 45.5 s | 18.3 to 18.6 s |
+
+On the 720p video the tracker is now the slowest part (the optical flow first);
+in 4K, decoding and tracking take about as long as each other.
+
+The numbers below are older: they show the steps before this work.
+
 Measured on the owner's desktop PC (Intel i5-12400, 12 threads), release build, while
 two other Kadr sessions were working (CPU 54 to 79 % busy before each measure): the
 numbers vary by about 30 % from one run to the next.
@@ -358,10 +383,15 @@ session.execute(AddEffect::new(clip_id, EffectKind::TrackedBlur(blur)))?;
   - a region outside the picture or too small (24 pixels in 1080p);
   - a region with no detail of its own, such as a flat caption plate.
 - `track_region` decodes that part of the file and tracks **forwards** from the
-  selected frame to the end, then **backwards** to the start. Decoders are fast
+  selected frame to the end and **backwards** to the start, both passes at the
+  same time (`region_tracking/passes.rs`). Each pass has a thread decoding its
+  frames ahead of its tracker (the forward pass shrinks them on a third thread),
+  each with its own decoder, since a video source is not `Send`. Decoders are fast
   forwards and slow backwards, so the backward pass reads chunks of 30 frames
-  forwards and tracks each chunk in reverse. Progress is reported after every frame;
-  `TrackingCancellation` stops it from another thread.
+  forwards and hands each chunk over in reverse. The calling thread reports the
+  progress every 50 ms (so `on_progress` needs not be `Send`);
+  `TrackingCancellation` stops every thread from another one, and a pass that
+  fails stops the other.
 - The track is smoothed, then turned into `RegionSample`s. A frame is dropped when the
   straight line between the samples around it gives its region within one pixel
   (the blur interpolates linearly between samples anyway). Frames where the

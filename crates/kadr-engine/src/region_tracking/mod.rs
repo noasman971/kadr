@@ -6,7 +6,9 @@
 //! 2. [`track_region`] decodes that part of the file and follows the region
 //!    with `kadr-vision`'s `RegionTracker`, **forwards** to the end and
 //!    **backwards** to the start from the selected frame, on frames shrunk to
-//!    about 640 pixels wide. The track is smoothed, then turned into the
+//!    about 640 pixels wide. Both passes run at the same time, each with a
+//!    thread decoding its frames ahead of its tracker (`passes.rs`). The
+//!    track is smoothed, then turned into the
 //!    [`RegionSample`]s of a [`TrackedBlur`]: one sample per frame where the
 //!    motion is not a straight line, fewer where it is.
 //! 3. [`export_tracking_debug_video`] draws the tracked box and its confidence on
@@ -20,6 +22,7 @@
 
 mod correction;
 mod debug_video;
+mod passes;
 mod track_samples;
 
 use std::collections::BTreeMap;
@@ -44,7 +47,7 @@ use kadr_vision::{
     TrackingState, shrink_factor_for_tracking, smooth_track,
 };
 
-use crate::frame_reading::{FrameReader, FrameReadingError};
+use crate::frame_reading::FrameReadingError;
 pub use correction::{corrected_tracked_blur, find_tracked_blur};
 pub use debug_video::{DebugVideoRequest, export_tracking_debug_video};
 
@@ -808,6 +811,15 @@ impl ProgressCounter<'_> {
         self.progress.analysed_frame_count += 1;
         (self.on_progress)(self.progress);
     }
+
+    /// Reports `analysed_frame_count` frames analysed, if it changed since the
+    /// last report.
+    fn report_analysed_frame_count(&mut self, analysed_frame_count: u64) {
+        if analysed_frame_count != self.progress.analysed_frame_count {
+            self.progress.analysed_frame_count = analysed_frame_count;
+            (self.on_progress)(self.progress);
+        }
+    }
 }
 
 /// Follows `request.selection` through the requested part of the video.
@@ -828,13 +840,6 @@ pub fn track_region(
     let shrink_factor = shrink_factor_for_tracking(request.picture_size.width_in_pixels as usize);
     check_selection(request, shrink_factor)?;
     let selection = region_from_pixels(&request.selection).in_shrunk_image(shrink_factor);
-    let mut reader = FrameReader::open(
-        backend,
-        &request.video_path,
-        request.frame_rate,
-        request.picture_size,
-        shrink_factor,
-    )?;
     let mut counter = ProgressCounter {
         progress: TrackingProgress {
             analysed_frame_count: 0,
@@ -843,18 +848,14 @@ pub fn track_region(
         on_progress,
         cancellation,
     };
-
-    counter.check_cancellation()?;
-    let selected_image = reader.grey_frame(frames.selected)?;
-    counter.count_one_frame();
-    let start = TrackingStart {
+    let passes::PassAnswers { backward, forward } = passes::track_both_ways(
+        backend,
         request,
-        image: selected_image,
-        selection,
         frames,
-    };
-    let forward = track_forwards(&mut reader, &start, &mut counter)?;
-    let backward = track_backwards(&mut reader, &start, &mut counter)?;
+        selection,
+        shrink_factor,
+        &mut counter,
+    )?;
 
     let selection_answer = TrackedRegion {
         region: selection,
@@ -914,7 +915,6 @@ struct TrackingStart<'a> {
     request: &'a RegionTrackingRequest,
     image: GreyImage,
     selection: Region,
-    frames: FrameRange,
 }
 
 impl TrackingStart<'_> {
@@ -922,62 +922,6 @@ impl TrackingStart<'_> {
         RegionTracker::start(self.image.clone(), self.selection)
             .map_err(|error| from_tracking_error(error, self.request))
     }
-}
-
-/// Tracks the frames after the selected one, in order.
-fn track_forwards(
-    reader: &mut FrameReader,
-    start: &TrackingStart<'_>,
-    counter: &mut ProgressCounter<'_>,
-) -> Result<Vec<TrackedRegion>, RegionTrackingError> {
-    let (request, frames) = (start.request, start.frames);
-    let mut tracker = start.start_tracker()?;
-    let mut answers = Vec::new();
-    for frame_index in frames.selected + 1..=frames.last {
-        counter.check_cancellation()?;
-        let image = reader.grey_frame(frame_index)?;
-        answers.push(
-            tracker
-                .track(image)
-                .map_err(|error| from_tracking_error(error, request))?,
-        );
-        counter.count_one_frame();
-    }
-    Ok(answers)
-}
-
-/// Tracks the frames before the selected one, from the nearest to the first.
-/// The answers come in that order (reverse time).
-fn track_backwards(
-    reader: &mut FrameReader,
-    start: &TrackingStart<'_>,
-    counter: &mut ProgressCounter<'_>,
-) -> Result<Vec<TrackedRegion>, RegionTrackingError> {
-    let (request, frames) = (start.request, start.frames);
-    let mut tracker = start.start_tracker()?;
-    let mut answers = Vec::new();
-    let mut chunk_end = frames.selected;
-    while chunk_end > frames.first {
-        let chunk_start = chunk_end
-            .saturating_sub(BACKWARD_CHUNK_IN_FRAMES)
-            .max(frames.first);
-        let mut chunk = Vec::new();
-        for frame_index in chunk_start..chunk_end {
-            counter.check_cancellation()?;
-            chunk.push(reader.grey_frame(frame_index)?);
-        }
-        for image in chunk.into_iter().rev() {
-            counter.check_cancellation()?;
-            answers.push(
-                tracker
-                    .track(image)
-                    .map_err(|error| from_tracking_error(error, request))?,
-            );
-            counter.count_one_frame();
-        }
-        chunk_end = chunk_start;
-    }
-    Ok(answers)
 }
 
 /// Refuses selections the tracker could not follow, with sizes in the file's

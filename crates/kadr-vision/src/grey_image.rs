@@ -58,18 +58,27 @@ impl GreyImage {
             return None;
         }
         let (shrunk_width, shrunk_height) = (width / shrink_factor, height / shrink_factor);
+        let used_width = shrunk_width * shrink_factor;
         let normalization = 1.0 / (shrink_factor * shrink_factor) as f32;
         let mut values = Vec::with_capacity(shrunk_width * shrunk_height);
-        let mut block_sums = vec![0_u32; shrunk_width];
+        // Whole rows are added first, then each block's columns: adding a row
+        // to another vectorises, where adding a few pixels per block did not
+        // (7 ms per 4K frame, a third of its decoding on a laptop). The sums,
+        // and so the values, are the same.
+        let mut column_sums = vec![0_u32; used_width];
         for shrunk_row in 0..shrunk_height {
-            block_sums.fill(0);
+            column_sums.fill(0);
             for row in shrunk_row * shrink_factor..(shrunk_row + 1) * shrink_factor {
-                let line = &luma[row * row_stride..row * row_stride + shrunk_width * shrink_factor];
-                for (sum, block) in block_sums.iter_mut().zip(line.chunks_exact(shrink_factor)) {
-                    *sum += block.iter().map(|&value| u32::from(value)).sum::<u32>();
-                }
+                add_line(
+                    &mut column_sums,
+                    &luma[row * row_stride..row * row_stride + used_width],
+                );
             }
-            values.extend(block_sums.iter().map(|&sum| sum as f32 * normalization));
+            values.extend(
+                column_sums
+                    .chunks_exact(shrink_factor)
+                    .map(|block| block.iter().sum::<u32>() as f32 * normalization),
+            );
         }
         Some(Self {
             width: shrunk_width,
@@ -142,30 +151,80 @@ impl GreyImage {
     /// gentle blur that removes the details too fine for the smaller image, which
     /// would otherwise turn into false patterns (aliasing). An odd last column or
     /// row is dropped, so coordinates are halved exactly.
+    ///
+    /// Every tracked frame is halved several times: the passes read rows
+    /// directly (a pixel at a time through a function took 2.4 ms per
+    /// 640 × 360 frame), and the vertical one works on whole rows, which the
+    /// compiler vectorises. Each pixel is still the same four products added
+    /// in the same order.
     pub fn half_size(&self) -> GreyImage {
         let (half_width, half_height) = ((self.width / 2).max(1), (self.height / 2).max(1));
-        let clamped_column = |column: isize| column.clamp(0, self.width as isize - 1) as usize;
-        let clamped_row = |row: isize| row.clamp(0, self.height as isize - 1) as usize;
         // Horizontal pass on every row, then vertical pass on the result.
-        let horizontally = GreyImage::from_fn(half_width, self.height, |column, row| {
-            let left = 2 * column as isize;
-            HALVING_WEIGHTS
-                .iter()
-                .zip(-1..)
-                .map(|(weight, offset)| weight * self.value(clamped_column(left + offset), row))
-                .sum()
-        });
-        GreyImage::from_fn(half_width, half_height, |column, row| {
-            let top = 2 * row as isize;
-            HALVING_WEIGHTS
-                .iter()
-                .zip(-1..)
-                .map(|(weight, offset)| {
-                    weight * horizontally.value(column, clamped_row(top + offset))
-                })
-                .sum()
-        })
+        let mut horizontally = Vec::with_capacity(half_width * self.height);
+        for row in self.values.chunks_exact(self.width) {
+            push_halved_line(&mut horizontally, row, half_width);
+        }
+        let line_at = |row: isize| {
+            let row = row.clamp(0, self.height as isize - 1) as usize;
+            &horizontally[row * half_width..(row + 1) * half_width]
+        };
+        let [first_weight, second_weight, third_weight, fourth_weight] = HALVING_WEIGHTS;
+        let mut values = Vec::with_capacity(half_width * half_height);
+        for half_row in 0..half_height {
+            let top = 2 * half_row as isize;
+            let lines = (
+                line_at(top - 1),
+                line_at(top),
+                line_at(top + 1),
+                line_at(top + 2),
+            );
+            values.extend(lines.0.iter().zip(lines.1).zip(lines.2).zip(lines.3).map(
+                |(((&above, &upper), &lower), &below)| {
+                    first_weight * above
+                        + second_weight * upper
+                        + third_weight * lower
+                        + fourth_weight * below
+                },
+            ));
+        }
+        GreyImage {
+            width: half_width,
+            height: half_height,
+            values,
+        }
     }
+}
+
+/// Halves `row` horizontally into `half_width` values pushed onto `halved`
+/// (see [`GreyImage::half_size`]): pixels past either end of the row repeat
+/// its first or last one.
+fn push_halved_line(halved: &mut Vec<f32>, row: &[f32], half_width: usize) {
+    let [first_weight, second_weight, third_weight, fourth_weight] = HALVING_WEIGHTS;
+    let weighted = |pixels: [f32; 4]| {
+        first_weight * pixels[0]
+            + second_weight * pixels[1]
+            + third_weight * pixels[2]
+            + fourth_weight * pixels[3]
+    };
+    let last_column = row.len() as isize - 1;
+    let clamped_at = |column: usize| {
+        let left = 2 * column as isize;
+        weighted(std::array::from_fn(|index| {
+            row[(left - 1 + index as isize).clamp(0, last_column) as usize]
+        }))
+    };
+    // Half column `column` reads columns 2·column − 1 to 2·column + 2: all
+    // inside the row from column 1 to `inside_end` (excluded).
+    let inside_end = (row.len().saturating_sub(1) / 2).clamp(1, half_width);
+    halved.push(clamped_at(0));
+    halved.extend(
+        row[1..]
+            .array_windows::<4>()
+            .step_by(2)
+            .take(inside_end - 1)
+            .map(|pixels| weighted(*pixels)),
+    );
+    halved.extend((inside_end..half_width).map(clamped_at));
 }
 
 /// An image at full, half, quarter… size.
@@ -217,6 +276,24 @@ impl ImagePyramid {
     }
 }
 
+/// Pixels added at once by [`add_line`]: a fixed count, so that the compiler
+/// turns each group into vector instructions.
+const PIXELS_ADDED_AT_ONCE: usize = 16;
+
+/// Adds each brightness value of `line` to the sum of its column.
+fn add_line(column_sums: &mut [u32], line: &[u8]) {
+    let (sum_groups, other_sums) = column_sums.as_chunks_mut::<PIXELS_ADDED_AT_ONCE>();
+    let (value_groups, other_values) = line.as_chunks::<PIXELS_ADDED_AT_ONCE>();
+    for (sums, values) in sum_groups.iter_mut().zip(value_groups) {
+        for (sum, &value) in sums.iter_mut().zip(values) {
+            *sum += u32::from(value);
+        }
+    }
+    for (sum, &value) in other_sums.iter_mut().zip(other_values) {
+        *sum += u32::from(value);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -238,6 +315,84 @@ mod tests {
         assert_eq!((image.value(0, 0), image.value(1, 0)), (3.0, 15.0));
         assert!(GreyImage::from_luma_shrunk(5, 2, 5, &luma, 0).is_none());
         assert!(GreyImage::from_luma_shrunk(5, 2, 5, &luma, 3).is_none());
+    }
+
+    #[test]
+    fn shrinking_gives_every_block_its_exact_average() {
+        // Padded rows, sides that are not multiples of the factor, and values
+        // up to 255, against a block-by-block average.
+        let (width, height, row_stride) = (47, 29, 53);
+        let luma: Vec<u8> = (0..row_stride * height)
+            .map(|index| ((index * 7919 + index / 13) % 256) as u8)
+            .collect();
+        for shrink_factor in [1, 2, 3, 6, 7] {
+            let image =
+                GreyImage::from_luma_shrunk(width, height, row_stride, &luma, shrink_factor)
+                    .unwrap();
+            for row in 0..height / shrink_factor {
+                for column in 0..width / shrink_factor {
+                    let block_sum: u32 = (0..shrink_factor * shrink_factor)
+                        .map(|index| {
+                            let y = row * shrink_factor + index / shrink_factor;
+                            let x = column * shrink_factor + index % shrink_factor;
+                            u32::from(luma[y * row_stride + x])
+                        })
+                        .sum();
+                    let expected =
+                        block_sum as f32 * (1.0 / (shrink_factor * shrink_factor) as f32);
+                    assert_eq!(image.value(column, row), expected);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn halving_gives_each_pixel_its_weighted_average_exactly() {
+        // Against the definition, pixel by pixel, edges included: odd and even
+        // sides, and images too small for any pixel to be away from an edge.
+        let reference_half = |image: &GreyImage| {
+            let clamped = |column: isize, row: isize| {
+                image.value(
+                    column.clamp(0, image.width() as isize - 1) as usize,
+                    row.clamp(0, image.height() as isize - 1) as usize,
+                )
+            };
+            let horizontally =
+                GreyImage::from_fn((image.width() / 2).max(1), image.height(), |column, row| {
+                    HALVING_WEIGHTS
+                        .iter()
+                        .zip(-1..)
+                        .map(|(weight, offset)| {
+                            weight * clamped(2 * column as isize + offset, row as isize)
+                        })
+                        .sum()
+                });
+            GreyImage::from_fn(
+                horizontally.width(),
+                (image.height() / 2).max(1),
+                |column, row| {
+                    HALVING_WEIGHTS
+                        .iter()
+                        .zip(-1..)
+                        .map(|(weight, offset)| {
+                            let row = (2 * row as isize + offset)
+                                .clamp(0, horizontally.height() as isize - 1);
+                            weight * horizontally.value(column, row as usize)
+                        })
+                        .sum()
+                },
+            )
+        };
+        for (width, height) in [(37, 22), (64, 36), (5, 5), (4, 3), (2, 2), (1, 1), (3, 7)] {
+            let image = GreyImage::from_fn(width, height, |column, row| {
+                ((column * 37 + row * 101) % 251) as f32 + 0.25
+            });
+            assert_eq!(
+                image.half_size(),
+                reference_half(&image),
+                "{width} × {height}"
+            );
+        }
     }
 
     #[test]

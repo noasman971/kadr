@@ -442,6 +442,81 @@ fn cancelling_stops_the_analysis() {
     assert!(matches!(result, Err(RegionTrackingError::Cancelled)));
 }
 
+#[test]
+fn cancelling_while_both_passes_run_stops_them() {
+    let directory = tempfile::tempdir().unwrap();
+    let video = write_scene_video(directory.path(), "cancelled_midway.mp4", 0..0);
+    let project = project_with(&video);
+    let selected_frame = FRAME_COUNT / 2;
+    let request = RegionTrackingRequest::for_clip(
+        &project,
+        project.timeline().clip_ids()[0],
+        FRAME_RATE.timestamp_of_frame(selected_frame),
+        pixels_of(true_region(selected_frame)),
+    )
+    .unwrap();
+    let cancellation = TrackingCancellation::new();
+    // The first report comes once the selected frame is read, while the
+    // decoding threads of both passes are already running.
+    let result = track_region(
+        &test_media_backend(),
+        &request,
+        &mut |_| cancellation.cancel(),
+        &cancellation,
+    );
+    assert!(matches!(result, Err(RegionTrackingError::Cancelled)));
+}
+
+#[test]
+fn a_selection_on_the_first_or_last_frame_is_followed_one_way() {
+    let directory = tempfile::tempdir().unwrap();
+    let video = write_scene_video(directory.path(), "one_way.mp4", 0..0);
+    for selected_frame in [0, FRAME_COUNT - 1] {
+        let (_, report, progress) = track_from(&video, selected_frame);
+        assert_eq!(report.frames.len() as u64, FRAME_COUNT);
+        let largest_error = report
+            .frames
+            .iter()
+            .enumerate()
+            .map(|(index, frame)| center_error(&frame.region, true_region(index as u64)))
+            .fold(0.0, f32::max);
+        assert!(
+            largest_error < 3.0,
+            "selected frame {selected_frame}: largest centre error {largest_error}"
+        );
+        assert_eq!(progress.first().unwrap().analysed_frame_count, 1);
+        assert_eq!(progress.last().unwrap().analysed_frame_count, FRAME_COUNT);
+    }
+}
+
+#[test]
+fn a_video_that_cannot_be_read_is_reported_not_cancelled() {
+    let directory = tempfile::tempdir().unwrap();
+    let video = write_scene_video(directory.path(), "removed.mp4", 0..0);
+    let project = project_with(&video);
+    let selected_frame = FRAME_COUNT / 2;
+    let request = RegionTrackingRequest::for_clip(
+        &project,
+        project.timeline().clip_ids()[0],
+        FRAME_RATE.timestamp_of_frame(selected_frame),
+        pixels_of(true_region(selected_frame)),
+    )
+    .unwrap();
+    std::fs::remove_file(&video).unwrap();
+    // Both passes fail to open it: the error says why, and nothing waits.
+    let error = track_region(
+        &test_media_backend(),
+        &request,
+        &mut |_| {},
+        &TrackingCancellation::new(),
+    )
+    .err();
+    assert!(
+        matches!(error, Some(RegionTrackingError::Media(_))),
+        "{error:?}"
+    );
+}
+
 /// The average colour of a rectangle of a frame.
 fn average_color(frame: &RgbaImage, left: u32, top: u32, width: u32, height: u32) -> [f32; 3] {
     let mut sums = [0.0; 3];

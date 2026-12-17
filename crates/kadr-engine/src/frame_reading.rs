@@ -2,6 +2,7 @@
 //! (region tracking and stabilisation).
 
 use std::path::Path;
+use std::sync::Arc;
 
 use kadr_core::media_asset::PictureSize;
 use kadr_core::time::FrameRate;
@@ -50,11 +51,26 @@ impl FrameReader {
 
     /// Frame number `frame_index` of the file, as a shrunk grey image.
     pub(crate) fn grey_frame(&mut self, frame_index: u64) -> Result<GreyImage, FrameReadingError> {
-        let frame = self
-            .source
-            .frame_at(self.frame_rate.timestamp_of_frame(frame_index))?;
-        grey_image_of(&frame, self.shrink_factor).ok_or(FrameReadingError::SizeChanged)
+        let picture = self.picture(frame_index)?;
+        shrunk_grey_image(&picture, self.shrink_factor)
     }
+
+    /// Frame number `frame_index` of the file as decoded, to be shrunk with
+    /// [`shrunk_grey_image`] on another thread: on a 4K video, shrinking takes
+    /// a quarter as long as decoding.
+    pub(crate) fn picture(&mut self, frame_index: u64) -> Result<Arc<VideoFrame>, MediaError> {
+        self.source
+            .frame_at(self.frame_rate.timestamp_of_frame(frame_index))
+    }
+}
+
+/// The brightness of `picture`, shrunk by `shrink_factor` (see
+/// [`grey_image_of`]).
+pub(crate) fn shrunk_grey_image(
+    picture: &VideoFrame,
+    shrink_factor: usize,
+) -> Result<GreyImage, FrameReadingError> {
+    grey_image_of(picture, shrink_factor).ok_or(FrameReadingError::SizeChanged)
 }
 
 /// The brightness of `frame`, shrunk by `shrink_factor`. YUV frames give their Y
