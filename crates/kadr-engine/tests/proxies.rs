@@ -322,6 +322,8 @@ fn blurs_are_hidden_in_the_same_place_on_the_proxy() {
             confidence: TrackingConfidence::Confident,
             origin: RegionSampleOrigin::Tracker,
         }],
+        hand_placed_boxes: Vec::new(),
+        off_stretches: Vec::new(),
     });
     let project = project_showing(&video, vec![white_box]);
     let proxies = Arc::new(ReadyProxies::new());

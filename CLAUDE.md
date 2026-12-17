@@ -83,7 +83,8 @@ It is the source of truth for scope, phases and rules.
   0007–0009, phase 5 0010–0019, phase 6 0020–0029, phase 7 0030–0039, phase 9
   0040–0049, phase 8 0050–0059, phase 10 0060–0069, fixes outside a phase 0070–0079,
   phase 8 part 2 0080–0119 in blocks of five (8j 0080, 8k 0085, 8l 0090, 8m 0095,
-  8n 0100, 8o 0105, 8p 0110, 8q 0115); phase 9h 0125–0129.
+  8n 0100, 8o 0105, 8p 0110, 8q 0115); phase 9h 0125–0129; the owner's
+  requests of 2026-12-17 (blur by hand, blur speed) 0130–0139.
 
 ## Commands
 
@@ -333,6 +334,13 @@ Details: [docs/architecture.md](docs/architecture.md).
 - Tracked blur corrections: `TrackedBlur::region_at` at a sample's exact time takes
   the less sure of that sample and the next one. Code that needs a frame's own
   confidence (the correction merge) reads the sample itself.
+- Tracked blurs have **boxes placed by hand** and **stretches without blur**
+  (decision 0130), both in source time. `TrackedBlur::region_at` stays the
+  tracker's path (the correction merge compares with it); draw and hide through
+  `region_shown_at` / `hidden_area_at`, which apply them. A new way of changing a
+  blur by hand goes through `TrackedBlur` methods (`with_hand_placed_box`,
+  `shown_from`, `with_off_stretches_added`) and `ReplaceEffect`, never by editing
+  `region_samples`, which only the analysis writes.
 - A tracked blur holds its first or last sample's region on frames its clip shows
   past them (a transition set later beside the clip): those were never analysed.
   Show users and Claude `kadr_engine::tracked_blur_ranges_to_check` (lists them as

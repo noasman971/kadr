@@ -637,6 +637,23 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   in a vertical project's shape, a phone's 2160 × 3840 at 60 fps is one choice of
   each. `kadr-app-backend`'s `ExportSettings` takes an optional `frame_rate`.
 
+### Added (blur by hand: boxes and stretches without blur, decision 0130)
+
+- In the clip's *Blur* tab, the **box at the playhead** (centre X, Y, width and
+  height in the video's pixels): typing a value places it **by hand** on that
+  frame. Around it the followed path is shifted towards it, up to the next box
+  or correction, with no new analysis. Dragging a box on the preview offers
+  **Place here** beside **Correct from here**. Boxes placed by hand show as dots
+  on the clip in the timeline, with ‹ › to go from one to the next and **Remove
+  this box**.
+- **Remove the blur from here** / **Blur again from here**, and **Remove the blur
+  where the face is lost**: where the face has left the picture, the blur hides
+  nothing. Those stretches show as a dashed line on the clip, are no longer
+  moments to check (for Claude's `get_blur_status` too), and are undoable.
+- File format 13: `TrackedBlur` has `hand_placed_boxes` and `off_stretches`
+  (left out of the file when empty; format 12 files open unchanged). A
+  correction removes a box placed by hand on its own frame.
+
 ### Fixed
 
 - Videos whose frame times are stored in rounded microseconds (phone apps'

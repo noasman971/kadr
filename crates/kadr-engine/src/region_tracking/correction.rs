@@ -136,9 +136,11 @@ pub fn corrected_tracked_blur(
             .filter(|sample| sample.source_time > span_end)
             .copied(),
     );
+    // The box the user corrected from is now followed: a box placed by hand
+    // on that frame would keep pinning the old place (decision record 0130).
     TrackedBlur {
         region_samples,
-        ..blur.clone()
+        ..blur.without_hand_placed_box_on_frame_of(request.selection_time, frame_rate)
     }
 }
 
@@ -251,6 +253,7 @@ mod tests {
     use kadr_core::media_asset::PictureSize;
 
     use super::*;
+    use kadr_core::effect::{BlurOffStretch, HandPlacedBox};
 
     const FRAME_RATE: FrameRate = FrameRate::FPS_30;
 
@@ -409,6 +412,33 @@ mod tests {
                 .windows(2)
                 .all(|pair| pair[0].source_time < pair[1].source_time)
         );
+    }
+
+    #[test]
+    fn a_correction_keeps_other_boxes_placed_by_hand_and_the_stretches_without_blur() {
+        let placed_at = |frame| HandPlacedBox {
+            source_time: FRAME_RATE.timestamp_of_frame(frame),
+            region: region_at_left(200.0),
+        };
+        let off_from_85 = BlurOffStretch {
+            start_source_time: FRAME_RATE.timestamp_of_frame(85),
+            end_source_time: None,
+        };
+        let blur = blur_lost_after_frame_40()
+            .with_hand_placed_box(placed_at(5), FRAME_RATE)
+            .with_hand_placed_box(placed_at(60), FRAME_RATE)
+            .with_off_stretches_added(&[off_from_85]);
+        let request = correction_request(10, 60, 91);
+        let report = report_of(&request, |_| TrackingConfidence::Confident);
+        let corrected = corrected_tracked_blur(&blur, &request, &report);
+        // The box on the corrected frame gives way to the correction; the
+        // other one stays, and so does the stretch without blur.
+        assert_eq!(corrected.hand_placed_boxes, vec![placed_at(5)]);
+        assert_eq!(corrected.off_stretches, vec![off_from_85]);
+        let (shown_there, _) = corrected
+            .region_shown_at(FRAME_RATE.timestamp_of_frame(60), Some(FRAME_RATE))
+            .unwrap();
+        assert_eq!(shown_there.left_in_pixels, 300.0);
     }
 
     #[test]

@@ -4,9 +4,10 @@
   - with the blur tool on, the box being drawn or adjusted, with its handles,
     and a bar to confirm or cancel; then the analysis' progress;
   - otherwise, for the selected clip, each tracked blur's box at the playhead:
-    solid where the tracker was sure, dashed with ⚠ where it was not. Dragging
-    a box starts correcting that blur from this frame (docs/ux.md, "Check and
-    correct").
+    solid where the tracker was sure, dashed with ⚠ where it was not, faint
+    where the blur hides nothing (decision record 0130). Dragging a box starts
+    correcting that blur from this frame (docs/ux.md, "Check and correct"):
+    *Place here* keeps the box on this frame only, *Correct* follows it again.
 
   Boxes live in the source video's pixels; they are drawn through the clip's
   mapping (`blur/sourceMapping.ts`), so they sit on what the export shows.
@@ -252,7 +253,13 @@
   {#if overlay && displayMatrix}
     {#each overlay.blurBoxes.filter((box) => box.effectId !== blurTool.correctedEffectId) as box (box.effectId)}
       {@const isSure = box.confidence === "confident"}
-      <g class="blur-box" class:unsure={box.confidence === "uncertain"} class:lost={box.confidence === "lost"} class:off={!box.isEnabled}>
+      <g
+        class="blur-box"
+        class:unsure={box.confidence === "uncertain"}
+        class:lost={box.confidence === "lost"}
+        class:off={!box.isEnabled}
+        class:removed-here={!box.isHidingHere}
+      >
         {#if box.shape === "ellipse"}
           <g transform={matrixAttribute(displayMatrix)}>
             <ellipse
@@ -275,11 +282,11 @@
           <polygon class="shadow" points={pointsOf(box.region)} />
           <polygon class="line" class:dashed={!isSure} points={pointsOf(box.region)} />
         {/if}
-        {#if !isSure}
+        {#if !isSure && box.isHidingHere}
           {@const corner = applyMatrix(displayMatrix, { x: box.region.left, y: box.region.top })}
           <text class="warning-mark" x={corner.x + 4} y={corner.y - 6}>⚠</text>
         {/if}
-        {#if blurTool.phase === "off" && box.isEnabled}
+        {#if blurTool.phase === "off" && box.isEnabled && box.isHidingHere}
           <polygon class="grab" data-effect-id={box.effectId} points={pointsOf(box.region)}>
             <title>{t("blur.dragToCorrect")}</title>
           </polygon>
@@ -371,6 +378,15 @@
         </div>
       {/if}
       <Button variant="ghost" title="{t('blur.cancel')} (Esc)" onclick={() => blurTool.cancel()}>{t("blur.cancel")}</Button>
+      {#if blurTool.phase === "adjusting" && isCorrecting}
+        <Button
+          title={t("blur.placeHereHint")}
+          disabled={!blurTool.isRegionLargeEnough || isPlayheadOutsideClip}
+          onclick={() => void blurTool.placeHere()}
+        >
+          {t("blur.placeHere")}
+        </Button>
+      {/if}
       {#if blurTool.phase === "adjusting"}
         <Button
           variant="primary"
@@ -417,6 +433,9 @@
   }
   .blur-box.lost .line {
     stroke: var(--color-over-video-lost);
+  }
+  .blur-box.removed-here {
+    opacity: 0.35;
   }
   .blur-box.off {
     opacity: 0.45;

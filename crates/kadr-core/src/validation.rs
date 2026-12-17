@@ -1549,16 +1549,62 @@ fn find_tracked_blur_problem(tracked_blur: &TrackedBlur) -> Option<String> {
     if !samples_are_sorted {
         return Some("its region samples are not in strictly increasing time order".to_string());
     }
-    tracked_blur
+    if let Some(sample) = tracked_blur
         .region_samples
         .iter()
         .find(|sample| !sample.region.is_well_formed())
-        .map(|sample| {
+    {
+        return Some(format!(
+            "its region at {} has a non-positive size or a non-finite coordinate",
+            sample.source_time
+        ));
+    }
+    find_hand_placed_box_problem(tracked_blur).or_else(|| find_off_stretch_problem(tracked_blur))
+}
+
+/// Boxes placed by hand (decision record 0130): in strictly increasing time,
+/// each well formed.
+fn find_hand_placed_box_problem(tracked_blur: &TrackedBlur) -> Option<String> {
+    let boxes = &tracked_blur.hand_placed_boxes;
+    if !boxes
+        .windows(2)
+        .all(|pair| pair[0].source_time < pair[1].source_time)
+    {
+        return Some(
+            "its boxes placed by hand are not in strictly increasing time order".to_string(),
+        );
+    }
+    boxes
+        .iter()
+        .find(|placed| !placed.region.is_well_formed())
+        .map(|placed| {
             format!(
-                "its region at {} has a non-positive size or a non-finite coordinate",
-                sample.source_time
+                "its box placed by hand at {} has a non-positive size or a non-finite coordinate",
+                placed.source_time
             )
         })
+}
+
+/// Stretches without blur (decision record 0130): each ends after it starts,
+/// in time order, without overlapping; only the last may run to the end.
+fn find_off_stretch_problem(tracked_blur: &TrackedBlur) -> Option<String> {
+    let stretches = &tracked_blur.off_stretches;
+    if let Some(stretch) = stretches.iter().find(|stretch| {
+        stretch
+            .end_source_time
+            .is_some_and(|end| end <= stretch.start_source_time)
+    }) {
+        return Some(format!(
+            "its stretch without blur from {} does not end after it starts",
+            stretch.start_source_time
+        ));
+    }
+    let in_order = stretches.windows(2).all(|pair| {
+        pair[0]
+            .end_source_time
+            .is_some_and(|end| end <= pair[1].start_source_time)
+    });
+    (!in_order).then(|| "its stretches without blur overlap or are not in time order".to_string())
 }
 
 /// Only the form: the zoom is derived from the path by the engine, never here.
@@ -1640,7 +1686,8 @@ mod tests {
     };
     use crate::effect::test_samples::stabilization_of_frames;
     use crate::effect::{
-        CameraPathSample, PixelRegion, RegionSample, RegionSampleOrigin, TrackingConfidence,
+        BlurOffStretch, CameraPathSample, HandPlacedBox, PixelRegion, RegionSample,
+        RegionSampleOrigin, TrackingConfidence,
     };
     use crate::error::EditError;
     use crate::history::EditSession;
@@ -2157,6 +2204,50 @@ mod tests {
                 .to_string()
                 .contains("not in strictly increasing time order")
         );
+
+        let mut overlapping = TrackedBlur::with_default_style();
+        overlapping.off_stretches = vec![
+            BlurOffStretch {
+                start_source_time: seconds(1),
+                end_source_time: None,
+            },
+            BlurOffStretch {
+                start_source_time: seconds(2),
+                end_source_time: Some(seconds(3)),
+            },
+        ];
+        let error = refused_rule(fixture.session.execute(AddEffect::new(
+            video_clip_id,
+            EffectKind::TrackedBlur(overlapping),
+        )));
+        assert!(error.to_string().contains("stretches without blur overlap"));
+
+        let mut empty_stretch = TrackedBlur::with_default_style();
+        empty_stretch.off_stretches = vec![BlurOffStretch {
+            start_source_time: seconds(2),
+            end_source_time: Some(seconds(2)),
+        }];
+        let error = refused_rule(fixture.session.execute(AddEffect::new(
+            video_clip_id,
+            EffectKind::TrackedBlur(empty_stretch),
+        )));
+        assert!(error.to_string().contains("does not end after it starts"));
+
+        let mut flat_box = TrackedBlur::with_default_style();
+        flat_box.hand_placed_boxes = vec![HandPlacedBox {
+            source_time: seconds(1),
+            region: PixelRegion {
+                left_in_pixels: 10.0,
+                top_in_pixels: 10.0,
+                width_in_pixels: 0.0,
+                height_in_pixels: 60.0,
+            },
+        }];
+        let error = refused_rule(fixture.session.execute(AddEffect::new(
+            video_clip_id,
+            EffectKind::TrackedBlur(flat_box),
+        )));
+        assert!(error.to_string().contains("box placed by hand at"));
     }
 
     #[test]

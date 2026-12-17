@@ -240,7 +240,7 @@ while another tab is shown. ← and → move between tabs.
 | **Style** | A ready-made or saved look, *Save this look…*; bold, italic, underline, case, letter and line spacing; outline, shadow, glow and box, each with its settings (see [Style a title](#style-a-title-phase-8l)) | Titles |
 | **Animation** | *Entry* and *Exit*, each: kind (none, fade, slide, pop, type on, word by word), direction for a slide (up, down, left, right), duration (0.04–60 s), *Remove*. The exit plays its kind backwards. Entry and exit longer than the title together are shortened in proportion when drawn, and the section says so | Titles |
 | **Stabilise** | *Stabilise* measures the camera's motion; then the smoothing, the enlargement, on / off, delete, *Analyse again* (see [Steadying a shaky clip](#steadying-a-shaky-clip-phase-8d)) | Videos |
-| **Blur** | Each tracked blur: style, strength, shape, margin, on / off, delete; *Add* starts the blur tool (see [Blurring a face](#blurring-a-face-phase-7)) | Videos |
+| **Blur** | Each tracked blur: style, strength, shape, margin, on / off, delete; the box at the playhead to place by hand, and where the blur hides nothing; *Add* starts the blur tool (see [Blurring a face](#blurring-a-face-phase-7)) | Videos |
 
 Number fields accept typing, arrow keys (Shift for bigger steps) and dragging
 sideways on the field. Each section has a *Reset*.
@@ -534,6 +534,31 @@ in the export, wherever the box is dashed.
   are enough for a typical correction: go to the stretch, drag, Enter.
 - When nothing is left to check, the *Blur* section says *"Followed with confidence on
   every frame"*.
+
+### 5. Change the box by hand, and end the blur (decision record 0130)
+
+What the person wants, as with keyframes in CapCut: see where the blur is at each
+moment, fix it by hand without a new analysis, and make it disappear when the face
+has left the picture.
+
+- Paused on the clip, the *Blur* tab shows **the box at the playhead**: its centre
+  (X, Y) and its size, in the video's pixels. Typing a value places the box there
+  **by hand** on that frame: on the frame the blur is exactly that box, and around
+  it the followed path is shifted towards it, little by little, up to the next box
+  placed by hand or correction (after the last one the shift stays). Dragging a box
+  on the preview offers **Place here** beside **Correct from here**: the first keeps
+  the box on this frame only, at once; the second follows the face again from there.
+- Boxes placed by hand show as orange dots on the clip in the timeline (a click
+  goes to the frame) and as *Placed by hand* in the *Blur* tab, with ‹ › to go from
+  one to the next and **Remove this box** to give the followed path back there.
+- **Remove the blur from here** makes the blur hide nothing from the frame under
+  the playhead on (in the direction the clip plays), up to where it already
+  hides nothing; **Blur again from here** turns it back on, up to the end of that
+  stretch. **Remove the blur where the face is lost (n)** does it on every red
+  stretch at once. A stretch without blur shows as a dashed grey line on the clip,
+  its box faint on the preview; it is no longer a moment to check. Each is one
+  undo step.
+- The box has no angle: blurs are upright ellipses or rectangles.
 
 ## Steadying a shaky clip (phase 8d)
 

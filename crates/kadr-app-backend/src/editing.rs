@@ -25,6 +25,7 @@ use crate::project_view::ProjectView;
 
 mod arrangement;
 mod beats;
+mod blur_boxes;
 mod blur_settings;
 mod clip_operations;
 mod clip_settings;
@@ -539,6 +540,46 @@ pub enum EditRequest {
         /// The blur.
         effect_id: EffectId,
     },
+    /// Places a tracked blur's box by hand on the frame shown at `time_ticks`
+    /// (decision record 0130), replacing a box already placed there.
+    PlaceBlurBox {
+        /// The clip.
+        clip_id: ClipId,
+        /// The blur.
+        effect_id: EffectId,
+        /// The moment on the timeline (the playhead).
+        time_ticks: u64,
+        /// The box, in the source video's pixels.
+        region: crate::blur_overlay::SourceRegion,
+    },
+    /// Removes the box placed by hand on the frame shown at `time_ticks`.
+    RemoveBlurBox {
+        /// The clip.
+        clip_id: ClipId,
+        /// The blur.
+        effect_id: EffectId,
+        /// The moment on the timeline (the playhead).
+        time_ticks: u64,
+    },
+    /// Turns a tracked blur off (`is_shown` false) or back on from the frame
+    /// shown at `time_ticks`, up to where it already changes.
+    SetBlurShownFrom {
+        /// The clip.
+        clip_id: ClipId,
+        /// The blur.
+        effect_id: EffectId,
+        /// The moment on the timeline (the playhead).
+        time_ticks: u64,
+        /// `false` to hide nothing from there.
+        is_shown: bool,
+    },
+    /// Turns a tracked blur off wherever the face was lost.
+    RemoveBlurWhereLost {
+        /// The clip.
+        clip_id: ClipId,
+        /// The blur.
+        effect_id: EffectId,
+    },
     /// Sets or changes the transition at one edge of a clip (at a cut, the
     /// cut's own): the settings given change, the others keep the value they
     /// have in the project when the request is applied (a half-second fade when
@@ -1009,6 +1050,43 @@ pub fn apply_edit_request(
         } => blur_settings::set_blur_enabled(session, *clip_id, *effect_id, *is_enabled),
         EditRequest::RemoveBlur { clip_id, effect_id } => {
             blur_settings::remove_blur(session, *clip_id, *effect_id)
+        }
+        EditRequest::PlaceBlurBox {
+            clip_id,
+            effect_id,
+            time_ticks,
+            region,
+        } => blur_boxes::place_blur_box(
+            session,
+            *clip_id,
+            *effect_id,
+            Timestamp::from_ticks(*time_ticks),
+            *region,
+        ),
+        EditRequest::RemoveBlurBox {
+            clip_id,
+            effect_id,
+            time_ticks,
+        } => blur_boxes::remove_blur_box(
+            session,
+            *clip_id,
+            *effect_id,
+            Timestamp::from_ticks(*time_ticks),
+        ),
+        EditRequest::SetBlurShownFrom {
+            clip_id,
+            effect_id,
+            time_ticks,
+            is_shown,
+        } => blur_boxes::set_blur_shown_from(
+            session,
+            *clip_id,
+            *effect_id,
+            Timestamp::from_ticks(*time_ticks),
+            *is_shown,
+        ),
+        EditRequest::RemoveBlurWhereLost { clip_id, effect_id } => {
+            blur_boxes::remove_blur_where_lost(session, *clip_id, *effect_id)
         }
         EditRequest::SetEdgeTransition {
             clip_id,
@@ -3160,6 +3238,183 @@ mod tests {
         session.undo().unwrap();
         assert_eq!(blur_of(&session).margin_in_percent, 45.0);
         assert_eq!(blur_of(&session).shape, before.shape);
+    }
+
+    /// The first clip of `arranged_session` (0–3 s of a 25 fps video) with a
+    /// blur selected at 0 s, sure at 1 s, lost at 2 s and never analysed
+    /// after: its effect.
+    fn blur_lost_after_2_seconds(session: &mut EditSession, clip_id: ClipId) -> EffectId {
+        use kadr_core::commands::{AddEffect, CreatedObjectsExt};
+        use kadr_core::effect::{
+            EffectKind, PixelRegion, RegionSample, RegionSampleOrigin, TrackedBlur,
+            TrackingConfidence,
+        };
+        let sample = |second, confidence, origin| RegionSample {
+            source_time: Timestamp::from_whole_seconds(second),
+            region: PixelRegion {
+                left_in_pixels: 100.0 + 100.0 * second as f32,
+                top_in_pixels: 100.0,
+                width_in_pixels: 80.0,
+                height_in_pixels: 100.0,
+            },
+            confidence,
+            origin,
+        };
+        let blur = TrackedBlur {
+            region_samples: vec![
+                sample(
+                    0,
+                    TrackingConfidence::Confident,
+                    RegionSampleOrigin::UserSelection,
+                ),
+                sample(
+                    1,
+                    TrackingConfidence::Confident,
+                    RegionSampleOrigin::Tracker,
+                ),
+                sample(2, TrackingConfidence::Lost, RegionSampleOrigin::Tracker),
+            ],
+            ..TrackedBlur::with_default_style()
+        };
+        session
+            .execute(AddEffect::new(clip_id, EffectKind::TrackedBlur(blur)))
+            .unwrap()
+            .first_effect_id()
+            .unwrap()
+    }
+
+    #[test]
+    fn a_box_placed_by_hand_shows_on_its_frame_and_comes_off_in_one_step() {
+        use crate::blur_overlay::{SourceRegion, clip_overlay_at};
+        use kadr_core::effect::HandPlacedBox;
+
+        let (mut session, clip_ids) = arranged_session();
+        let clip_id = clip_ids[0];
+        let effect_id = blur_lost_after_2_seconds(&mut session, clip_id);
+        let region = SourceRegion {
+            left: 500.0,
+            top: 120.0,
+            width: 90.0,
+            height: 110.0,
+        };
+        // 10 ms into frame 25, which starts at 1 s.
+        let in_frame_25 = Timestamp::from_milliseconds(1_010).ticks();
+        apply(
+            &mut session,
+            EditRequest::PlaceBlurBox {
+                clip_id,
+                effect_id,
+                time_ticks: in_frame_25,
+                region,
+            },
+        )
+        .unwrap();
+        let blur = tracked_blur_of(session.project(), clip_id, effect_id).unwrap();
+        assert_eq!(
+            blur.hand_placed_boxes,
+            vec![HandPlacedBox {
+                source_time: Timestamp::from_whole_seconds(1),
+                region: region.into(),
+            }]
+        );
+        // The preview shows the box on its frame, as placed by hand.
+        let overlay_at = |session: &EditSession, milliseconds| {
+            clip_overlay_at(
+                session.project(),
+                clip_id,
+                Timestamp::from_milliseconds(milliseconds),
+            )
+            .unwrap()
+            .unwrap()
+            .blur_boxes[0]
+                .clone()
+        };
+        let there = overlay_at(&session, 1_030);
+        assert!(there.is_hand_placed && there.is_hiding_here);
+        assert_eq!(there.region, region);
+        assert!(!overlay_at(&session, 1_100).is_hand_placed);
+
+        apply(
+            &mut session,
+            EditRequest::RemoveBlurBox {
+                clip_id,
+                effect_id,
+                time_ticks: Timestamp::from_milliseconds(1_020).ticks(),
+            },
+        )
+        .unwrap();
+        let blur = tracked_blur_of(session.project(), clip_id, effect_id).unwrap();
+        assert!(blur.hand_placed_boxes.is_empty());
+        session.undo().unwrap();
+        let blur = tracked_blur_of(session.project(), clip_id, effect_id).unwrap();
+        assert_eq!(blur.hand_placed_boxes.len(), 1);
+    }
+
+    #[test]
+    fn the_blur_turns_off_from_the_playhead_or_where_the_face_was_lost() {
+        use crate::blur_overlay::clip_overlay_at;
+        use kadr_core::effect::BlurOffStretch;
+
+        let (mut session, clip_ids) = arranged_session();
+        let clip_id = clip_ids[0];
+        let effect_id = blur_lost_after_2_seconds(&mut session, clip_id);
+        let off_stretches = |session: &EditSession| {
+            tracked_blur_of(session.project(), clip_id, effect_id)
+                .unwrap()
+                .off_stretches
+                .clone()
+        };
+        let stretch = |start, end: Option<u64>| BlurOffStretch {
+            start_source_time: Timestamp::from_milliseconds(start),
+            end_source_time: end.map(Timestamp::from_milliseconds),
+        };
+
+        // Lost at 2 s, never analysed from there to the clip's end (3 s).
+        apply(
+            &mut session,
+            EditRequest::RemoveBlurWhereLost { clip_id, effect_id },
+        )
+        .unwrap();
+        assert_eq!(off_stretches(&session), vec![stretch(2_000, Some(3_000))]);
+        let overlay = clip_overlay_at(
+            session.project(),
+            clip_id,
+            Timestamp::from_milliseconds(2_500),
+        )
+        .unwrap()
+        .unwrap();
+        assert!(!overlay.blur_boxes[0].is_hiding_here);
+        session.undo().unwrap();
+
+        // Off from 1.5 s on, then back on from 2.5 s.
+        for (milliseconds, is_shown) in [(1_500, false), (2_500, true)] {
+            apply(
+                &mut session,
+                EditRequest::SetBlurShownFrom {
+                    clip_id,
+                    effect_id,
+                    time_ticks: Timestamp::from_milliseconds(milliseconds).ticks(),
+                    is_shown,
+                },
+            )
+            .unwrap();
+        }
+        // From the start of the frames showing 1.5 s and 2.5 s (25 fps).
+        assert_eq!(off_stretches(&session), vec![stretch(1_480, Some(2_480))]);
+
+        // Outside the clip: refused.
+        assert!(matches!(
+            apply(
+                &mut session,
+                EditRequest::SetBlurShownFrom {
+                    clip_id,
+                    effect_id,
+                    time_ticks: seconds(5),
+                    is_shown: false,
+                },
+            ),
+            Err(EditError::TimeOutsideClip { .. })
+        ));
     }
 
     #[test]

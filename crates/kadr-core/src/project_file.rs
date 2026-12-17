@@ -40,7 +40,8 @@ use crate::validation::{ValidationError, validate_project};
 /// | 10 | Blend modes and background fills on clips; tint, hue, highlights and shadows in colour adjustments; chroma key, sharpening and vignette effects (phase 8o) |
 /// | 11 | Media clips played backwards and speed curves (phase 8q) |
 /// | 12 | Sound effects (equaliser, echo, reverb, pitch shift), the pitch choice of a speed change, and beat markers on clips (phase 8p) |
-pub const CURRENT_FORMAT_VERSION: u32 = 12;
+/// | 13 | Boxes placed by hand and stretches without blur in tracked blurs (decision record 0130) |
+pub const CURRENT_FORMAT_VERSION: u32 = 13;
 
 /// The recommended file extension, without the dot.
 pub const PROJECT_FILE_EXTENSION: &str = "kadr";
@@ -147,6 +148,10 @@ pub const MIGRATIONS: &[Migration] = &[
     Migration {
         from_version: 11,
         upgrade_document: add_pitch_choice_and_beat_markers,
+    },
+    Migration {
+        from_version: 12,
+        upgrade_document: allow_hand_placed_blur_boxes_and_off_stretches,
     },
 ];
 
@@ -434,6 +439,15 @@ fn add_pitch_choice_and_beat_markers(document: &mut Value) -> Result<(), String>
     Ok(())
 }
 
+/// Version 12 → 13: tracked blurs may have boxes placed by hand and stretches
+/// without blur (decision record 0130). Both are left out of the file when
+/// empty, as every blur of an older file is: nothing to rewrite. The version
+/// still goes up, so an older Kadr says "newer version" rather than "damaged
+/// file" on a blur that has them.
+fn allow_hand_placed_blur_boxes_and_off_stretches(_document: &mut Value) -> Result<(), String> {
+    Ok(())
+}
+
 /// The top of the file, as written.
 #[derive(Serialize)]
 struct ProjectFileContents<'project> {
@@ -697,6 +711,30 @@ mod tests {
     /// A version 7 file (phase 8l), kept from the editing scenario's snapshot
     /// before sound fades changed the format.
     const VERSION_7_FILE: &str = include_str!("../tests/fixtures/vertical_interview_format_7.kadr");
+
+    /// A version 12 file (phase 8p), kept from the editing scenario's snapshot
+    /// before boxes placed by hand and stretches without blur changed the format.
+    const VERSION_12_FILE: &str =
+        include_str!("../tests/fixtures/vertical_interview_format_12.kadr");
+
+    #[test]
+    fn version_12_files_are_upgraded_with_blurs_as_they_were() {
+        let project = load_project_from_json(VERSION_12_FILE).unwrap();
+        let mut blur_count = 0;
+        for (_, clip) in project.timeline().all_clips() {
+            for effect in &clip.effects {
+                if let crate::effect::EffectKind::TrackedBlur(blur) = &effect.kind {
+                    assert!(blur.hand_placed_boxes.is_empty());
+                    assert!(blur.off_stretches.is_empty());
+                    blur_count += 1;
+                }
+            }
+        }
+        assert!(blur_count > 0);
+        let saved_again = save_project_to_json(&project).unwrap();
+        assert!(saved_again.contains(&format!("\"format_version\": {CURRENT_FORMAT_VERSION}")));
+        assert_eq!(load_project_from_json(&saved_again).unwrap(), project);
+    }
 
     /// A version 11 file (phase 8q), kept from the editing scenario's snapshot
     /// before sound effects, the pitch choice and beat markers changed the format.

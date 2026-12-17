@@ -16,7 +16,9 @@ use kadr_core::animation::AnimatedValue;
 use kadr_core::clip::{Clip, ClipContent, TextAlignment, TextContent};
 use kadr_core::compositing::BackgroundFill;
 use kadr_core::cuts::{Cut, TransitionSelection, find_cuts};
-use kadr_core::effect::{EffectKind, RegionSampleOrigin, TrackingConfidence, UnsureRange};
+use kadr_core::effect::{
+    EffectKind, RegionSampleOrigin, TrackedBlur, TrackingConfidence, UnsureRange,
+};
 use kadr_core::ids::{ClipId, EffectId, MediaAssetId, TrackId};
 use kadr_core::media_asset::{MediaAsset, MediaKind};
 use kadr_core::project::Project;
@@ -451,6 +453,29 @@ pub struct TrackedBlurView {
     /// too where the clip shows frames the blur never analysed
     /// (`kadr_engine::tracked_blur_ranges_to_check`).
     pub unsure_ranges: Vec<UnsureRangeView>,
+    /// The boxes placed by hand the clip shows, in timeline order (decision
+    /// record 0130).
+    pub hand_placed_boxes: Vec<HandPlacedBoxView>,
+    /// Where the blur hides nothing, on the timeline, in time order.
+    pub off_ranges: Vec<TimelineRangeView>,
+}
+
+/// A box placed by hand on one frame of a tracked blur.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HandPlacedBoxView {
+    /// Where its frame starts on the timeline, in ticks.
+    pub time_ticks: u64,
+}
+
+/// A stretch of the timeline.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TimelineRangeView {
+    /// Start, in ticks.
+    pub start_ticks: u64,
+    /// End (excluded), in ticks.
+    pub end_ticks: u64,
 }
 
 /// A stretch of a clip where a blur's tracker was not sure.
@@ -1046,6 +1071,8 @@ fn tracked_blurs_of(project: &Project, clip: &Clip) -> Vec<TrackedBlurView> {
                     &tracked_blur_ranges_to_check(project, clip.id, blur),
                     &tracked_blur_frames_never_analysed(project, clip.id, blur),
                 ),
+                hand_placed_boxes: hand_placed_boxes_on_timeline(project, clip, blur),
+                off_ranges: off_ranges_on_timeline(project, clip, blur),
             }),
             EffectKind::ColorAdjustment(_)
             | EffectKind::ColorLut(_)
@@ -1059,6 +1086,78 @@ fn tracked_blurs_of(project: &Project, clip: &Clip) -> Vec<TrackedBlurView> {
             | EffectKind::PitchShift(_) => None,
         })
         .collect()
+}
+
+/// The length of one frame of the video `clip` shows, zero when its file
+/// gave no frame rate.
+fn one_source_frame_of(project: &Project, clip: &Clip) -> TimeSpan {
+    clip.media_asset_id()
+        .and_then(|media_asset_id| project.media_asset(media_asset_id))
+        .and_then(|asset| asset.description.frame_rate)
+        .and_then(|frame_rate| frame_rate.timestamp_of_frame(1).span_since(Timestamp::ZERO))
+        .unwrap_or(TimeSpan::ZERO)
+}
+
+/// Where the clip shows each of `blur`'s boxes placed by hand, in timeline
+/// order (a reversed clip shows its later boxes first).
+fn hand_placed_boxes_on_timeline(
+    project: &Project,
+    clip: &Clip,
+    blur: &TrackedBlur,
+) -> Vec<HandPlacedBoxView> {
+    let one_frame = one_source_frame_of(project, clip);
+    let mut boxes: Vec<HandPlacedBoxView> = blur
+        .hand_placed_boxes
+        .iter()
+        .filter_map(|placed| {
+            let (start, _) = timeline_range_showing_source(
+                project,
+                clip.id,
+                placed.source_time,
+                placed.source_time + one_frame,
+            )
+            .ok()??;
+            Some(HandPlacedBoxView {
+                time_ticks: start.ticks(),
+            })
+        })
+        .collect();
+    boxes.sort_by_key(|placed| placed.time_ticks);
+    boxes
+}
+
+/// Where the clip shows `blur`'s stretches without blur, in timeline order.
+fn off_ranges_on_timeline(
+    project: &Project,
+    clip: &Clip,
+    blur: &TrackedBlur,
+) -> Vec<TimelineRangeView> {
+    // A stretch open to the end goes to the end of the file, and one frame
+    // past it: the renderer holds the last frame in a longer handle.
+    let file_end = clip
+        .media_asset_id()
+        .and_then(|media_asset_id| project.media_asset(media_asset_id))
+        .and_then(|asset| asset.description.duration)
+        .map_or(Timestamp::ZERO, |duration| Timestamp::ZERO + duration)
+        + one_source_frame_of(project, clip);
+    let mut ranges: Vec<TimelineRangeView> = blur
+        .off_stretches
+        .iter()
+        .filter_map(|stretch| {
+            let end = stretch
+                .end_source_time
+                .unwrap_or(file_end.max(stretch.start_source_time));
+            let (start, end) =
+                timeline_range_showing_source(project, clip.id, stretch.start_source_time, end)
+                    .ok()??;
+            (start < end).then_some(TimelineRangeView {
+                start_ticks: start.ticks(),
+                end_ticks: end.ticks(),
+            })
+        })
+        .collect();
+    ranges.sort_by_key(|range| range.start_ticks);
+    ranges
 }
 
 fn stabilization_of(project: &Project, clip: &Clip) -> Option<StabilizationView> {

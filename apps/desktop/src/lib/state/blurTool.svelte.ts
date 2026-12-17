@@ -202,6 +202,21 @@ class BlurTool {
     }
   }
 
+  /**
+   * Place here: the corrected blur keeps the box on the frame under the
+   * playhead only, with no new analysis (decision record 0130). One undo step.
+   */
+  async placeHere(): Promise<void> {
+    const { clipId, region, correctedEffectId } = this;
+    if (this.phase !== "adjusting" || clipId === null || region === null || correctedEffectId === null || !this.isRegionLargeEnough) {
+      return;
+    }
+    const openingIdentity = editor.shownOpeningIdentity();
+    const timeTicks = snapToFrame(editor.playheadTicks, editor.frameRate);
+    this.finish();
+    await editor.edit({ type: "placeBlurBox", clipId, effectId: correctedEffectId, timeTicks, region }, openingIdentity);
+  }
+
   /** Stops the analysis; nothing is added. */
   cancelTracking(): void {
     if (this.phase === "tracking") {
