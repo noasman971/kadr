@@ -8,6 +8,10 @@
 //!
 //! The source always keeps one decoded frame ahead (`upcoming_frame`): that is how
 //! it knows the current frame is still the one on screen.
+//!
+//! Files store frame times rounded to their time unit: a decoded frame's time
+//! is put back on the nominal frame grid when it is that close to it
+//! (`frame_time_on_grid`), so that asking for a frame's exact time gives it.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -16,10 +20,13 @@ use ffmpeg_next as ffmpeg;
 use ffmpeg_next::Rational;
 use kadr_core::media_asset::PictureSize;
 use kadr_core::picture_orientation::PictureOrientation;
-use kadr_core::time::{TimeSpan, Timestamp};
+use kadr_core::time::{FrameRate, TimeSpan, Timestamp};
 
 use super::picture_conversion::PictureConverter;
-use super::time_conversion::{microseconds_from_timestamp, timestamp_from_stream_units};
+use super::time_conversion::{
+    frame_time_on_grid, frame_time_rounding, microseconds_from_timestamp,
+    timestamp_from_stream_units,
+};
 use super::{
     DecoderThreading, PictureDecoder, decoding_failure, is_still_image_format, open_input_file,
     open_picture_decoder,
@@ -47,6 +54,10 @@ pub(crate) struct FfmpegVideoFrameSource {
     stream_index: usize,
     stream_time_base: Rational,
     stream_start_in_stream_units: i64,
+    /// The stream's nominal frame rate, whose grid rounded frame times go back to.
+    nominal_frame_rate: Option<FrameRate>,
+    /// How far from its exact time a stored frame time may be, from rounding.
+    frame_time_rounding: TimeSpan,
     /// How the decoded pictures must be turned to be upright.
     orientation: PictureOrientation,
     decoder: ffmpeg::decoder::Video,
@@ -74,6 +85,7 @@ impl FfmpegVideoFrameSource {
             stream_index,
             stream_time_base,
             stream_start_in_stream_units,
+            nominal_frame_rate,
             stored_size,
             orientation,
             decoder,
@@ -90,6 +102,8 @@ impl FfmpegVideoFrameSource {
             stream_index,
             stream_time_base,
             stream_start_in_stream_units,
+            nominal_frame_rate,
+            frame_time_rounding: frame_time_rounding(stream_time_base),
             orientation,
             decoder,
             picture_converter: PictureConverter::default(),
@@ -156,9 +170,14 @@ impl FfmpegVideoFrameSource {
                 let presentation_time = raw_picture
                     .timestamp()
                     .unwrap_or(self.stream_start_in_stream_units);
-                let source_time = timestamp_from_stream_units(
+                let stored_time = timestamp_from_stream_units(
                     presentation_time - self.stream_start_in_stream_units,
                     self.stream_time_base,
+                );
+                let source_time = frame_time_on_grid(
+                    stored_time,
+                    self.nominal_frame_rate,
+                    self.frame_time_rounding,
                 );
                 return Ok(Some(DecodedFrame {
                     source_time,

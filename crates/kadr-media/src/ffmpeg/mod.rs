@@ -185,6 +185,8 @@ struct PictureDecoder {
     stream_time_base: ffmpeg::Rational,
     /// Frame times are measured from here (negative starts count as zero).
     stream_start_in_stream_units: i64,
+    /// The stream's nominal frame rate, when the file gives a plausible one.
+    nominal_frame_rate: Option<kadr_core::time::FrameRate>,
     /// Size of the pictures as they are stored.
     stored_size: PictureSize,
     /// How the decoded pictures must be turned to be upright.
@@ -235,6 +237,7 @@ fn open_picture_decoder(
         stream_index: stream.index(),
         stream_time_base,
         stream_start_in_stream_units: stream.start_time().max(0),
+        nominal_frame_rate: probe::read_frame_rate(&stream),
         stored_size,
         orientation: display_matrix::picture_orientation_of(&stream, stored_size),
         decoder,

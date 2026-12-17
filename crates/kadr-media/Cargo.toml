@@ -56,6 +56,10 @@ required-features = ["ffmpeg"]
 name = "video_proxy"
 required-features = ["ffmpeg"]
 
+[[test]]
+name = "microsecond_frame_times"
+required-features = ["ffmpeg"]
+
 [[example]]
 name = "write_test_video"
 required-features = ["ffmpeg"]

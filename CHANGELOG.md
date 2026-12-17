@@ -624,6 +624,14 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
 
 ### Fixed
 
+- Videos whose frame times are stored in rounded microseconds (phone apps'
+  files, CapCut's `lv_0_…` exports) were exported with one frame in three
+  repeating the one before it, and looked jerky: at 30 fps, frame 2 is stored at
+  66 667 µs, a third of a microsecond after its exact time, so the FFmpeg backend
+  showed frame 1 there. A decoded frame's time is now put back on the file's
+  nominal frame grid when it is within one stream unit of it
+  (`frame_time_on_grid`). The preview, proxies, thumbnails, blur and
+  stabilisation analyses, and Claude's pictures read frames the same way.
 - A title or subtitle in a half-transparent colour was drawn opaque: `cosmic-text`
   gives mask glyphs the colour without its alpha, which is now applied (phase 8l).
 - Videos filmed with a phone held vertically were shown lying on their side: the
