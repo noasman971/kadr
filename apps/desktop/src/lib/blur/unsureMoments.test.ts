@@ -19,6 +19,8 @@ function blur(effectId: number, ranges: Array<[number, number]>, isEnabled = tru
     isEnabled,
     settings: { style: "blur", strength: 30, maskColor: "#000000", shape: "ellipse", marginInPercent: 20 },
     correctionCount: 0,
+    handPlacedBoxes: [],
+    offRanges: [],
     unsureRanges: ranges.map(([start, end]) => ({
       startTicks: start * SECOND,
       endTicks: end * SECOND,

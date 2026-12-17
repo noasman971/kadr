@@ -88,10 +88,15 @@ pub struct BlurBoxView {
     pub shape: BlurShapeChoice,
     /// The tracked box.
     pub region: SourceRegion,
-    /// What is hidden: the box grown by the margin.
+    /// What is hidden: the box grown by the margin (the box itself where the
+    /// blur hides nothing).
     pub hidden_area: SourceRegion,
     /// How sure the tracker was here; lost on a frame the blur never analysed.
     pub confidence: ConfidenceView,
+    /// Whether the box was placed by hand on this frame (decision record 0130).
+    pub is_hand_placed: bool,
+    /// Whether the blur hides something here: `false` in a stretch without blur.
+    pub is_hiding_here: bool,
 }
 
 /// What the preview needs to draw on top of a clip at one moment.
@@ -141,6 +146,7 @@ pub fn clip_overlay_at(
             };
             // As the render hides it: lost where the blur never analysed the frame.
             let (region, confidence) = blur.region_shown_at(placement.source_time, frame_rate)?;
+            let hidden_area = blur.hidden_area_at(placement.source_time, frame_rate);
             Some(BlurBoxView {
                 effect_id: effect.id,
                 is_enabled: effect.is_enabled,
@@ -149,10 +155,12 @@ pub fn clip_overlay_at(
                     kadr_core::effect::BlurShape::Rectangle => BlurShapeChoice::Rectangle,
                 },
                 region: region.into(),
-                hidden_area: blur
-                    .hidden_area_at(placement.source_time, frame_rate)?
-                    .into(),
+                hidden_area: hidden_area.unwrap_or(region).into(),
                 confidence: confidence.into(),
+                is_hand_placed: blur
+                    .hand_placed_box_on_frame_of(placement.source_time, frame_rate)
+                    .is_some(),
+                is_hiding_here: hidden_area.is_some(),
             })
         })
         .collect();

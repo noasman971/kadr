@@ -68,6 +68,7 @@ rewritten: if a decision changes, a new record supersedes the old one.
 | [0116](0116-playing-clips-backwards.md) | Playing clips backwards: a direction on the clip, frames read in forward windows with a bounded cache, handles flipped | Accepted |
 | [0125](0125-whisper-cpp-built-for-android-with-the-ndk.md) | Speech recognition on Android: whisper.cpp built with the NDK through a CMake toolchain file of Kadr's, for ARMv8.2 phones with the dot product, the C++ runtime shipped beside it | Accepted |
 | [0126](0126-mp3-with-lame-compiled-into-kadr-on-android.md) | MP3 on Android with LAME compiled into Kadr (`mp3lame-encoder`): 256 kbit/s, joint stereo, an Info tag for the exact length | Accepted |
+| [0130](0130-blur-boxes-placed-by-hand-and-stretches-without-blur.md) | Tracked blurs: boxes placed by hand pin the tracked path (shifted towards them between pins), and stretches without blur chosen by the user; format 13 | Accepted |
 
 ## Template
 

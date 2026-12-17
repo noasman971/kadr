@@ -111,6 +111,43 @@
     });
   });
 
+  /**
+   * Each blur's boxes placed by hand (dots) and stretches without blur (a
+   * grey line), in pixels from the clip's left edge (decision record 0130).
+   */
+  const blurBoxMarks = $derived(
+    clip.trackedBlurs.flatMap((blur) =>
+      blur.handPlacedBoxes
+        .map((box, index) => ({ key: `${blur.effectId}-${index}`, timeTicks: box.timeTicks }))
+        .filter((mark) => mark.timeTicks >= clip.startTicks && mark.timeTicks < clip.startTicks + clip.durationTicks)
+        .map((mark) => ({ ...mark, left: ticksToPixels(mark.timeTicks - clip.startTicks, pixelsPerSecond) })),
+    ),
+  );
+  const blurOffBands = $derived.by(() => {
+    const clipEnd = clip.startTicks + clip.durationTicks;
+    return clip.trackedBlurs.flatMap((blur) =>
+      blur.offRanges
+        .map((range, index) => ({
+          key: `${blur.effectId}-${index}`,
+          startTicks: Math.min(Math.max(range.startTicks, clip.startTicks), clipEnd),
+          endTicks: Math.min(range.endTicks, clipEnd),
+        }))
+        .filter((range) => range.endTicks > range.startTicks)
+        .map((range) => ({
+          key: range.key,
+          left: ticksToPixels(range.startTicks - clip.startTicks, pixelsPerSecond),
+          width: Math.max(2, ticksToPixels(range.endTicks - range.startTicks, pixelsPerSecond)),
+        })),
+    );
+  });
+
+  /** A click on a box placed by hand puts the playhead on its frame. */
+  function lookAtBlurBox(event: PointerEvent, timeTicks: number): void {
+    event.stopPropagation();
+    editor.selectedClipIds = [clip.id];
+    playback.seek(timeTicks);
+  }
+
   /** A click on a band puts the playhead in its middle, to look at it and correct it. */
   function lookAtRange(event: PointerEvent, range: { startTicks: number; endTicks: number }): void {
     event.stopPropagation();
@@ -361,6 +398,24 @@
       {#if band.width >= 16}<Icon name="alert" size={10} />{/if}
     </button>
   {/each}
+  {#each blurOffBands as band (band.key)}
+    <span class="blur-off-band" style:left="{band.left}px" style:width="{band.width}px" aria-hidden="true"></span>
+  {/each}
+  {#if !isGhost}
+    {#each blurBoxMarks as mark (mark.key)}
+      {@const description = t("blur.boxMark", { time: formatTimecode(mark.timeTicks, editor.frameRate) })}
+      <button
+        type="button"
+        class="blur-box-mark"
+        class:current={mark.timeTicks === editor.playheadTicks}
+        style:left="{mark.left}px"
+        title={description}
+        aria-label={description}
+        tabindex="-1"
+        onpointerdown={(event) => lookAtBlurBox(event, mark.timeTicks)}
+      ></button>
+    {/each}
+  {/if}
   {#each transitionMarks as mark (mark.edge)}
     <span
       class="transition-mark {mark.edge}"
@@ -559,6 +614,33 @@
   .unsure-band :global(svg) {
     color: var(--color-over-video);
     filter: drop-shadow(0 0 1px var(--color-over-video-shadow));
+  }
+  /* Blur boxes placed by hand: dots under the label; no blur: a grey line. */
+  .blur-off-band {
+    position: absolute;
+    top: 18px;
+    height: 4px;
+    background: repeating-linear-gradient(90deg, var(--color-over-video) 0 6px, transparent 6px 9px);
+    opacity: 0.7;
+    pointer-events: none;
+    z-index: 1;
+  }
+  .blur-box-mark {
+    position: absolute;
+    top: 16px;
+    width: 9px;
+    height: 9px;
+    margin-left: -4.5px;
+    padding: 0;
+    border: 1.5px solid var(--color-over-video);
+    border-radius: 50%;
+    background: var(--color-warning);
+    box-shadow: 0 0 2px var(--color-over-video-shadow);
+    cursor: pointer;
+    z-index: 2;
+  }
+  .blur-box-mark.current {
+    background: var(--color-over-video);
   }
   /* Keyframes: diamonds along the bottom edge, above the pictures. */
   /* A transition: a ramp over the edge it plays at, under the keyframes. */

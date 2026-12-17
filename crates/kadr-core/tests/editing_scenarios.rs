@@ -27,9 +27,9 @@ use kadr_core::commands::{
 };
 use kadr_core::compositing::{BackgroundFill, BlendMode};
 use kadr_core::effect::{
-    BlurShape, BlurStyle, CameraPathSample, ColorAdjustment, ColorLut, EffectKind, PixelRegion,
-    RegionSample, RegionSampleOrigin, Sharpen, Stabilization, TrackedBlur, TrackingConfidence,
-    Vignette,
+    BlurOffStretch, BlurShape, BlurStyle, CameraPathSample, ColorAdjustment, ColorLut, EffectKind,
+    HandPlacedBox, PixelRegion, RegionSample, RegionSampleOrigin, Sharpen, Stabilization,
+    TrackedBlur, TrackingConfidence, Vignette,
 };
 use kadr_core::history::EditSession;
 use kadr_core::ids::{ClipId, TrackId};
@@ -96,6 +96,50 @@ fn background_music() -> MediaAssetDescription {
 /// cut, its pitch choice off (it applies once the cut plays at one speed
 /// again), and the music's beats.
 fn edit_a_vertical_interview(session: &mut EditSession) {
+    edit_a_vertical_interview_before_blur_boxes(session);
+    // The face blur gets a box placed by hand at 3 s, and hides nothing from
+    // 3.5 s, where the face has left the picture (decision record 0130).
+    let (clip_id, effect_id, blur) = session
+        .project()
+        .timeline()
+        .all_clips()
+        .find_map(|(_, clip)| {
+            clip.effects.iter().find_map(|effect| match &effect.kind {
+                EffectKind::TrackedBlur(blur) => Some((clip.id, effect.id, blur.clone())),
+                _ => None,
+            })
+        })
+        .unwrap();
+    let changed = blur
+        .with_hand_placed_box(
+            HandPlacedBox {
+                source_time: seconds(3),
+                region: PixelRegion {
+                    left_in_pixels: 830.0,
+                    top_in_pixels: 210.0,
+                    width_in_pixels: 260.0,
+                    height_in_pixels: 300.0,
+                },
+            },
+            FrameRate::FPS_30,
+        )
+        .with_off_stretches_added(&[BlurOffStretch {
+            start_source_time: Timestamp::from_milliseconds(3_500),
+            end_source_time: None,
+        }]);
+    session
+        .execute(ReplaceEffect::new(
+            clip_id,
+            effect_id,
+            EffectKind::TrackedBlur(changed),
+        ))
+        .unwrap();
+}
+
+/// The same edit as it was possible before boxes placed by hand and
+/// stretches without blur (format 12): with sound effects, the pitch choice
+/// and beat markers.
+fn edit_a_vertical_interview_before_blur_boxes(session: &mut EditSession) {
     edit_a_vertical_interview_before_phase_8p(session);
     let interview_clips: Vec<ClipId> = session.project().timeline().tracks()[0]
         .clips()
@@ -576,6 +620,8 @@ fn edit_a_vertical_interview_before_phase_8(session: &mut EditSession) {
                 TrackingConfidence::Uncertain,
             ),
         ],
+        hand_placed_boxes: Vec::new(),
+        off_stretches: Vec::new(),
     };
     session
         .execute(ReplaceEffect::new(
@@ -698,8 +744,9 @@ fn a_full_edit_can_be_undone_and_redone_step_by_step() {
     // 1 pair of sound fades, 1 title style and 1 subtitle style, 1 track, a
     // freeze frame on it, its scale and its flip, 1 background fill, 1
     // sharpening, 1 vignette, 1 blend mode, 1 reversal and 1 speed curve, and
-    // (phase 8p) 1 voice preset, 1 echo, 1 pitch choice and 1 set of beat markers.
-    assert_eq!(undone_step_count, 44);
+    // (phase 8p) 1 voice preset, 1 echo, 1 pitch choice and 1 set of beat
+    // markers, and 1 blur with a box placed by hand and a stretch without blur.
+    assert_eq!(undone_step_count, 45);
 
     while session.can_redo() {
         session.redo().unwrap();
@@ -862,6 +909,22 @@ fn a_format_5_file_is_upgraded_to_the_same_project() {
     assert!(format_5_file.contains("\"format_version\": 5"));
     assert_eq!(
         &load_project_from_json(format_5_file).unwrap(),
+        session.project()
+    );
+}
+
+#[test]
+fn a_format_12_file_is_upgraded_to_the_same_project() {
+    let mut session =
+        EditSession::new(Project::new(ProjectSettings::vertical_1080x1920())).unwrap();
+    edit_a_vertical_interview_before_blur_boxes(&mut session);
+
+    // The snapshot of this edit saved before boxes placed by hand and
+    // stretches without blur changed the format.
+    let format_12_file = include_str!("fixtures/vertical_interview_format_12.kadr");
+    assert!(format_12_file.contains("\"format_version\": 12"));
+    assert_eq!(
+        &load_project_from_json(format_12_file).unwrap(),
         session.project()
     );
 }

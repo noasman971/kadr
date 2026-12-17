@@ -35,6 +35,8 @@ const BLUR: TrackedBlurView = {
   isEnabled: true,
   settings: { style: "blur", strength: 30, maskColor: "#000000", shape: "ellipse", marginInPercent: 20 },
   correctionCount: 0,
+  handPlacedBoxes: [],
+  offRanges: [],
   unsureRanges: [],
 };
 

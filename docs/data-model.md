@@ -180,7 +180,7 @@ animation. Between two keyframes the value follows the first keyframe's
 | `Sharpen` | An amount from 0 to 1 (format 10). At most one per clip |
 | `Vignette` | An amount and a softness from 0 to 1 (format 10). At most one per clip |
 | `ColorLut` | The path of a `.cube` file and a strength from 0 to 1. Only the path is stored, never the table; the rules check only that it names a `.cube` file, never that it exists (a moved LUT must not make the project impossible to open). Reading it is the engine's job ([rendering.md](rendering.md#colour-luts), decision record 0052) |
-| `TrackedBlur` | Style (gaussian, pixelate, solid fill), shape (rectangle, ellipse), margin, edge softness, and `RegionSample`s: where the hidden region is, **indexed by source time** so the blur stays on the face after trims and splits, with the tracker's confidence (confident, uncertain, lost) and who placed it (user, tracker, manual correction) |
+| `TrackedBlur` | Style (gaussian, pixelate, solid fill), shape (rectangle, ellipse), margin, edge softness, and `RegionSample`s: where the hidden region is, **indexed by source time** so the blur stays on the face after trims and splits, with the tracker's confidence (confident, uncertain, lost) and who placed it (user, tracker, manual correction); boxes placed by hand (`HandPlacedBox`, a frame's source time and a region), which pin the drawn path, and stretches without blur (`BlurOffStretch`, source times, the end open or excluded), where it hides nothing (decision 0130) |
 | `Stabilization` | The smoothing (seconds of the source file, 0.1 to 10, 0.5 by default), the zoom that keeps the moving edges outside the frame (1 to 1.2, derived from the path by the engine), the picture size the path was measured in, and the camera's **raw measured path**: one `CameraPathSample` per analysed frame, **indexed by source time** (shift in pixels, clockwise rotation in degrees and scale since the path's first frame, and whether the motion from the previous frame was measured). The path is smoothed when the clip is drawn, so a new smoothing needs no new analysis and a split or trim never changes a frame's correction. It is kept as an `Arc<[CameraPathSample]>`: splits, undo records and smoothing changes share one path instead of copying it |
 
 Whatever the order of a clip's effects list, they apply in a fixed order (decision
@@ -332,10 +332,11 @@ is kept as a snapshot test in
   | 10 | Picture (phase 8o): every clip gets `"blend_mode": "normal"` and `"background_fill": null`, every colour adjustment `tint_shift`, `hue_shift_in_degrees`, `highlights_shift`, `shadows_shift` (0); the `chroma_key`, `sharpen` and `vignette` effects |
   | 11 | `direction` and `speed_ramp` on every media clip (phase 8q, decision records 0115 and 0116). Older clips play forwards, without a speed curve |
   | 12 | Sound effects (`equalizer`, `echo`, `reverb`, `pitch_shift` effects), `keeps_pitch` on media segments (true: older clips keep their pitch) and `beat_markers` on every clip (none) (phase 8p) |
+  | 13 | `hand_placed_boxes` and `off_stretches` in tracked blurs, left out when empty (nothing to rewrite) (decision 0130) |
 
-  The snapshots of versions 1 to 11 are kept as
+  The snapshots of versions 1 to 12 are kept as
   `crates/kadr-core/tests/fixtures/vertical_interview_format_1.kadr` to
-  `…_format_11.kadr`; tests check they still open as the same project.
+  `…_format_12.kadr`; tests check they still open as the same project.
 - `kadr_core::srt` reads and writes `.srt` subtitle files (text to cues and back);
   reading them from disk is `kadr_engine::subtitle_files`.
 - A file from a **newer** Kadr is refused with a message asking to update, rather than

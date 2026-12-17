@@ -3,7 +3,7 @@ source: crates/kadr-core/tests/editing_scenarios.rs
 expression: json_text
 ---
 {
-  "format_version": 12,
+  "format_version": 13,
   "project": {
     "settings": {
       "canvas_size": {
@@ -159,6 +159,23 @@ expression: json_text
                         },
                         "confidence": "uncertain",
                         "origin": "tracker"
+                      }
+                    ],
+                    "hand_placed_boxes": [
+                      {
+                        "source_time": 2116800000,
+                        "region": {
+                          "left_in_pixels": 830.0,
+                          "top_in_pixels": 210.0,
+                          "width_in_pixels": 260.0,
+                          "height_in_pixels": 300.0
+                        }
+                      }
+                    ],
+                    "off_stretches": [
+                      {
+                        "start_source_time": 2469600000,
+                        "end_source_time": null
                       }
                     ]
                   }

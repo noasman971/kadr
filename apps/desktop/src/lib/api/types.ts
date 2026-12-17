@@ -280,6 +280,22 @@ export interface TrackedBlurView {
   settings: BlurSettings;
   correctionCount: number;
   unsureRanges: UnsureRangeView[];
+  /** The boxes placed by hand the clip shows, in timeline order (decision record 0130). */
+  handPlacedBoxes: HandPlacedBoxView[];
+  /** Where the blur hides nothing, on the timeline. */
+  offRanges: TimelineRangeView[];
+}
+
+/** A box placed by hand on one frame of a tracked blur. */
+export interface HandPlacedBoxView {
+  /** Where its frame starts on the timeline. */
+  timeTicks: number;
+}
+
+/** A stretch of the timeline, its end excluded. */
+export interface TimelineRangeView {
+  startTicks: number;
+  endTicks: number;
 }
 
 /** A box in the source video's pixels. */
@@ -297,6 +313,10 @@ export interface BlurBoxView {
   region: SourceRegion;
   hiddenArea: SourceRegion;
   confidence: Confidence;
+  /** Placed by hand on this frame. */
+  isHandPlaced: boolean;
+  /** `false` where the blur hides nothing (a stretch without blur). */
+  isHidingHere: boolean;
 }
 
 /** What the preview draws on top of a clip at one moment (`blur_overlay.rs`). */
@@ -815,6 +835,10 @@ export type EditRequest =
   | { type: "setBlurSettings"; clipId: number; effectId: number; changes: Partial<BlurSettings> }
   | { type: "setBlurEnabled"; clipId: number; effectId: number; isEnabled: boolean }
   | { type: "removeBlur"; clipId: number; effectId: number }
+  | { type: "placeBlurBox"; clipId: number; effectId: number; timeTicks: number; region: SourceRegion }
+  | { type: "removeBlurBox"; clipId: number; effectId: number; timeTicks: number }
+  | { type: "setBlurShownFrom"; clipId: number; effectId: number; timeTicks: number; isShown: boolean }
+  | { type: "removeBlurWhereLost"; clipId: number; effectId: number }
   | {
       type: "setStabilizationSettings";
       clipId: number;

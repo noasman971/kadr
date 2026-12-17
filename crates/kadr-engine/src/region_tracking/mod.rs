@@ -29,8 +29,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use kadr_core::clip::{Clip, ClipContent, MediaSegment};
 use kadr_core::effect::{
-    EffectKind, PixelRegion, RegionSample, RegionSampleOrigin, TrackedBlur, TrackingConfidence,
-    UnsureRange,
+    BlurOffStretch, EffectKind, PixelRegion, RegionSample, RegionSampleOrigin, TrackedBlur,
+    TrackingConfidence, UnsureRange,
 };
 use kadr_core::error::EditError;
 use kadr_core::ids::{ClipId, EffectId};
@@ -320,7 +320,22 @@ pub(crate) fn source_range_shown(
 /// ([`RegionTrackingRequest::for_correction`] runs on to the end of what the
 /// clip shows). Computed when asked, never stored: every interface lists
 /// these, so the user and Claude check and correct the same moments.
+///
+/// The blur's stretches without blur are left out (decision record 0130): it
+/// hides nothing there, so there is nothing to check.
 pub fn tracked_blur_ranges_to_check(
+    project: &Project,
+    clip_id: ClipId,
+    blur: &TrackedBlur,
+) -> Vec<UnsureRange> {
+    outside_off_stretches(
+        ranges_to_check_before_off_stretches(project, clip_id, blur),
+        blur,
+    )
+}
+
+/// [`tracked_blur_ranges_to_check`], stretches without blur included.
+fn ranges_to_check_before_off_stretches(
     project: &Project,
     clip_id: ClipId,
     blur: &TrackedBlur,
@@ -353,6 +368,41 @@ pub fn tracked_blur_ranges_to_check(
         }
     }
     ranges
+}
+
+/// `ranges` without the moments `blur` hides nothing at: the parts of each
+/// range before and after each of its stretches without blur.
+fn outside_off_stretches(ranges: Vec<UnsureRange>, blur: &TrackedBlur) -> Vec<UnsureRange> {
+    blur.off_stretches.iter().fold(ranges, |ranges, stretch| {
+        ranges
+            .into_iter()
+            .flat_map(|range| parts_outside(range, stretch))
+            .collect()
+    })
+}
+
+/// The parts of `range` before and after `stretch`, none if it is inside.
+fn parts_outside(range: UnsureRange, stretch: &BlurOffStretch) -> Vec<UnsureRange> {
+    let mut parts = Vec::new();
+    if range.first_source_time < stretch.start_source_time
+        && let Some(just_before) = stretch
+            .start_source_time
+            .checked_sub(TimeSpan::from_ticks(1))
+    {
+        parts.push(UnsureRange {
+            last_source_time: range.last_source_time.min(just_before),
+            ..range
+        });
+    }
+    if let Some(end) = stretch.end_source_time
+        && range.last_source_time >= end
+    {
+        parts.push(UnsureRange {
+            first_source_time: range.first_source_time.max(end),
+            ..range
+        });
+    }
+    parts
 }
 
 /// The frames clip `clip_id` shows (its handles under its neighbours'
@@ -1446,6 +1496,70 @@ mod tests {
             tracked_blur_frame_counts(&project, third, &TrackedBlur::with_default_style()),
             TrackedBlurFrameCounts::default()
         );
+    }
+
+    #[test]
+    fn a_blur_hiding_nothing_somewhere_has_nothing_to_check_there() {
+        let (project, [_, _, third, _]) = clips_with_transitions();
+        let frame_start = |frame_index| FrameRate::FPS_30.timestamp_of_frame(frame_index);
+        let range = |first_frame, last_frame, confidence| UnsureRange {
+            first_source_time: frame_start(first_frame),
+            last_source_time: frame_start(last_frame),
+            confidence,
+        };
+        let blur = blur_sampled_on_frames(255, 299, |frame| {
+            if (270..=280).contains(&frame) {
+                TrackingConfidence::Uncertain
+            } else {
+                TrackingConfidence::Confident
+            }
+        });
+        // Off on frames 240 to 272, and from 278 to the end: what is left of
+        // the frames never analysed (225–239) and of the unsure ones (273–277),
+        // each ending just before its stretch without blur.
+        let just_before = |frame_index| {
+            frame_start(frame_index)
+                .checked_sub(TimeSpan::from_ticks(1))
+                .unwrap()
+        };
+        let partly_off = blur.with_off_stretches_added(&[
+            BlurOffStretch {
+                start_source_time: frame_start(240),
+                end_source_time: Some(frame_start(273)),
+            },
+            BlurOffStretch {
+                start_source_time: frame_start(278),
+                end_source_time: None,
+            },
+        ]);
+        assert_eq!(
+            tracked_blur_ranges_to_check(&project, third, &partly_off),
+            [
+                UnsureRange {
+                    last_source_time: just_before(240),
+                    ..range(225, 225, TrackingConfidence::Lost)
+                },
+                UnsureRange {
+                    last_source_time: just_before(278),
+                    ..range(273, 273, TrackingConfidence::Uncertain)
+                },
+            ]
+        );
+        assert_eq!(
+            tracked_blur_frame_counts(&project, third, &partly_off),
+            TrackedBlurFrameCounts {
+                analysed: 45,
+                never_analysed: 30,
+                uncertain: 5,
+                lost: 15,
+            }
+        );
+        // Off everywhere: nothing at all.
+        let all_off = blur.with_off_stretches_added(&[BlurOffStretch {
+            start_source_time: Timestamp::ZERO,
+            end_source_time: None,
+        }]);
+        assert!(tracked_blur_ranges_to_check(&project, third, &all_off).is_empty());
     }
 
     #[test]

@@ -311,6 +311,15 @@ pub struct TrackedBlur {
     pub edge_softness_in_pixels: f32,
     /// Where the region is over time, sorted by source time (empty until tracked).
     pub region_samples: Vec<RegionSample>,
+    /// Boxes placed by hand, in strictly increasing source time (decision
+    /// record 0130): on its frame the blur is exactly there, and the tracked
+    /// path around it is shifted towards it ([`TrackedBlur::region_shown_at`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hand_placed_boxes: Vec<HandPlacedBox>,
+    /// Where the blur hides nothing, in increasing source time, never
+    /// overlapping (decision record 0130): the face has left the picture.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub off_stretches: Vec<BlurOffStretch>,
 }
 
 impl TrackedBlur {
@@ -324,6 +333,161 @@ impl TrackedBlur {
             margin_in_percent: 20.0,
             edge_softness_in_pixels: 8.0,
             region_samples: Vec::new(),
+            hand_placed_boxes: Vec::new(),
+            off_stretches: Vec::new(),
+        }
+    }
+
+    /// Whether the blur hides nothing at `source_time`: the moment is in one
+    /// of its stretches without blur.
+    pub fn is_off_at(&self, source_time: Timestamp) -> bool {
+        self.off_stretches
+            .iter()
+            .any(|stretch| stretch.contains(source_time))
+    }
+
+    /// The box placed by hand on the frame of a video at `frame_rate` that
+    /// shows `source_time` (without a frame rate, only a box at exactly that
+    /// time).
+    pub fn hand_placed_box_on_frame_of(
+        &self,
+        source_time: Timestamp,
+        frame_rate: Option<FrameRate>,
+    ) -> Option<&HandPlacedBox> {
+        self.hand_placed_boxes
+            .iter()
+            .find(|placed| match frame_rate {
+                Some(frame_rate) => {
+                    frame_rate.frame_index_at(placed.source_time)
+                        == frame_rate.frame_index_at(source_time)
+                }
+                None => placed.source_time == source_time,
+            })
+    }
+
+    /// This blur with `placed` as its box placed by hand on its frame (at
+    /// `frame_rate`), replacing any box already on that frame.
+    pub fn with_hand_placed_box(
+        &self,
+        placed: HandPlacedBox,
+        frame_rate: FrameRate,
+    ) -> TrackedBlur {
+        let mut changed = self.without_hand_placed_box_on_frame_of(placed.source_time, frame_rate);
+        let index = changed
+            .hand_placed_boxes
+            .partition_point(|other| other.source_time < placed.source_time);
+        changed.hand_placed_boxes.insert(index, placed);
+        changed
+    }
+
+    /// This blur without the box placed by hand on the frame (at `frame_rate`)
+    /// that shows `source_time`, if there is one.
+    pub fn without_hand_placed_box_on_frame_of(
+        &self,
+        source_time: Timestamp,
+        frame_rate: FrameRate,
+    ) -> TrackedBlur {
+        let frame = frame_rate.frame_index_at(source_time);
+        let mut changed = self.clone();
+        changed
+            .hand_placed_boxes
+            .retain(|placed| frame_rate.frame_index_at(placed.source_time) != frame);
+        changed
+    }
+
+    /// This blur hiding (`is_shown`) or not hiding the face from the frame
+    /// `frame` on, in the direction the clip plays its file, up to where the
+    /// blur already changes: the next stretch without blur when turning it
+    /// off, the end of the stretch the frame is in when turning it back on.
+    /// Unchanged when the blur already is so on that frame.
+    pub fn shown_from(
+        &self,
+        frame: SourceFrame,
+        is_shown: bool,
+        direction: SourceDirection,
+    ) -> TrackedBlur {
+        if self.is_off_at(frame.start) != is_shown {
+            return self.clone();
+        }
+        let mut changed = self.clone();
+        let stretches = &mut changed.off_stretches;
+        match (is_shown, direction) {
+            (false, SourceDirection::Forward) => {
+                match stretches
+                    .iter_mut()
+                    .find(|stretch| stretch.start_source_time > frame.start)
+                {
+                    Some(next) => next.start_source_time = frame.start,
+                    None => stretches.push(BlurOffStretch {
+                        start_source_time: frame.start,
+                        end_source_time: None,
+                    }),
+                }
+            }
+            (false, SourceDirection::Backward) => {
+                match stretches.iter_mut().rev().find(|stretch| {
+                    stretch
+                        .end_source_time
+                        .is_some_and(|end| end <= frame.start)
+                }) {
+                    Some(previous) => previous.end_source_time = Some(frame.end),
+                    None => stretches.insert(
+                        0,
+                        BlurOffStretch {
+                            start_source_time: Timestamp::ZERO,
+                            end_source_time: Some(frame.end),
+                        },
+                    ),
+                }
+            }
+            (true, direction) => {
+                if let Some(index) = stretches
+                    .iter()
+                    .position(|stretch| stretch.contains(frame.start))
+                {
+                    let stretch = &mut stretches[index];
+                    match direction {
+                        SourceDirection::Forward => stretch.end_source_time = Some(frame.start),
+                        SourceDirection::Backward => stretch.start_source_time = frame.end,
+                    }
+                    if stretch
+                        .end_source_time
+                        .is_some_and(|end| end <= stretch.start_source_time)
+                    {
+                        stretches.remove(index);
+                    }
+                }
+            }
+        }
+        // Stretches that now touch become one.
+        changed.with_off_stretches_added(&[])
+    }
+
+    /// This blur hiding nothing in `added` as well, stretches that touch or
+    /// overlap merged into one.
+    pub fn with_off_stretches_added(&self, added: &[BlurOffStretch]) -> TrackedBlur {
+        let mut all: Vec<BlurOffStretch> =
+            self.off_stretches.iter().chain(added).copied().collect();
+        all.sort_by_key(|stretch| stretch.start_source_time);
+        let mut merged: Vec<BlurOffStretch> = Vec::with_capacity(all.len());
+        for stretch in all {
+            match merged.last_mut() {
+                Some(last)
+                    if last
+                        .end_source_time
+                        .is_none_or(|end| stretch.start_source_time <= end) =>
+                {
+                    last.end_source_time = match (last.end_source_time, stretch.end_source_time) {
+                        (Some(first), Some(second)) => Some(first.max(second)),
+                        _ => None,
+                    };
+                }
+                _ => merged.push(stretch),
+            }
+        }
+        TrackedBlur {
+            off_stretches: merged,
+            ..self.clone()
         }
     }
 
@@ -366,7 +530,88 @@ impl TrackedBlur {
     /// sample's own frame is that frame, which was analysed. Without a frame
     /// rate (a file that gave none), only times before the first sample are
     /// known to be on other frames. `None` without samples.
+    ///
+    /// Boxes placed by hand (decision record 0130) pin that path: on a box's
+    /// frame the region is the box, confident; elsewhere the path is shifted
+    /// by the difference between the boxes and the path on their frames, the
+    /// shift going in a straight line from one pin to the next. The first
+    /// selection and the corrections are pins with no shift; before the first
+    /// pin and after the last, its shift stays.
     pub fn region_shown_at(
+        &self,
+        source_time: Timestamp,
+        frame_rate: Option<FrameRate>,
+    ) -> Option<(PixelRegion, TrackingConfidence)> {
+        let (tracked, confidence) = self.tracked_region_shown_at(source_time, frame_rate)?;
+        if self.hand_placed_boxes.is_empty() {
+            return Some((tracked, confidence));
+        }
+        if let Some(placed) = self.hand_placed_box_on_frame_of(source_time, frame_rate) {
+            return Some((placed.region, TrackingConfidence::Confident));
+        }
+        let shift = self.hand_placed_shift_at(source_time, frame_rate);
+        Some((shift.applied_to(&tracked), confidence))
+    }
+
+    /// How the boxes placed by hand shift the tracked path at `source_time`.
+    fn hand_placed_shift_at(
+        &self,
+        source_time: Timestamp,
+        frame_rate: Option<FrameRate>,
+    ) -> RegionShift {
+        let pins = self.pins(frame_rate);
+        let index_of_next = pins.partition_point(|(time, _)| *time <= source_time);
+        let previous = index_of_next
+            .checked_sub(1)
+            .and_then(|index| pins.get(index));
+        match (previous, pins.get(index_of_next)) {
+            (Some((previous_time, previous_shift)), Some((next_time, next_shift))) => {
+                let fraction = source_time
+                    .span_since(*previous_time)
+                    .zip(next_time.span_since(*previous_time))
+                    .map_or(0.0, |(elapsed, between)| {
+                        elapsed.fraction_of(between) as f32
+                    });
+                previous_shift.mixed_with(*next_shift, fraction)
+            }
+            (Some((_, only)), None) | (None, Some((_, only))) => *only,
+            (None, None) => RegionShift::NONE,
+        }
+    }
+
+    /// The moments the shown path is pinned to, in time order, with the shift
+    /// each asks for: the boxes placed by hand, and the samples someone placed
+    /// (the selection, the corrections) with no shift, unless a box is on
+    /// their frame.
+    fn pins(&self, frame_rate: Option<FrameRate>) -> Vec<(Timestamp, RegionShift)> {
+        let mut pins: Vec<(Timestamp, RegionShift)> = self
+            .hand_placed_boxes
+            .iter()
+            .filter_map(|placed| {
+                let (tracked, _) = self.tracked_region_shown_at(placed.source_time, frame_rate)?;
+                Some((
+                    placed.source_time,
+                    RegionShift::between(&tracked, &placed.region),
+                ))
+            })
+            .collect();
+        pins.extend(
+            self.region_samples
+                .iter()
+                .filter(|sample| sample.origin != RegionSampleOrigin::Tracker)
+                .filter(|sample| {
+                    self.hand_placed_box_on_frame_of(sample.source_time, frame_rate)
+                        .is_none()
+                })
+                .map(|sample| (sample.source_time, RegionShift::NONE)),
+        );
+        pins.sort_by_key(|(time, _)| *time);
+        pins
+    }
+
+    /// [`TrackedBlur::region_shown_at`] without the boxes placed by hand: the
+    /// tracker's path, held past its samples.
+    fn tracked_region_shown_at(
         &self,
         source_time: Timestamp,
         frame_rate: Option<FrameRate>,
@@ -394,12 +639,16 @@ impl TrackedBlur {
     /// The area to hide on the frame of a video at `frame_rate` that shows
     /// `source_time`: the region [`TrackedBlur::region_shown_at`] gives, grown
     /// by the margin, and by half as much again where the blur is not
-    /// confident (frames it never analysed included).
+    /// confident (frames it never analysed included). `None` in a stretch
+    /// without blur.
     pub fn hidden_area_at(
         &self,
         source_time: Timestamp,
         frame_rate: Option<FrameRate>,
     ) -> Option<PixelRegion> {
+        if self.is_off_at(source_time) {
+            return None;
+        }
         let (region, confidence) = self.region_shown_at(source_time, frame_rate)?;
         let margin_in_percent = match confidence {
             TrackingConfidence::Confident => self.margin_in_percent,
@@ -416,16 +665,48 @@ impl TrackedBlur {
     /// freeze frame, which shows only that moment, keeps this copy (decision
     /// record 0097): it draws and hides exactly the same there, without the
     /// rest of the clip's ranges to check.
+    ///
+    /// With boxes placed by hand, the kept samples are shifted as the boxes
+    /// shift them, and a sample at `source_time` holds the region shown there:
+    /// the copy needs no boxes. Its stretches without blur are kept.
     pub fn reduced_to_moment(&self, source_time: Timestamp) -> TrackedBlur {
         let samples = &self.region_samples;
         let index_of_next = samples.partition_point(|sample| sample.source_time <= source_time);
         let kept = index_of_next.saturating_sub(1)..(index_of_next + 1).min(samples.len());
+        let mut region_samples = samples[kept].to_vec();
+        if !self.hand_placed_boxes.is_empty() {
+            for sample in &mut region_samples {
+                if let Some((region, _)) = self.region_shown_at(sample.source_time, None) {
+                    sample.region = region;
+                }
+            }
+            if let Some((region, confidence)) = self.region_shown_at(source_time, None) {
+                let moment = RegionSample {
+                    source_time,
+                    region,
+                    confidence,
+                    origin: RegionSampleOrigin::ManualCorrection,
+                };
+                match region_samples
+                    .iter()
+                    .position(|sample| sample.source_time >= source_time)
+                {
+                    Some(index) if region_samples[index].source_time == source_time => {
+                        region_samples[index] = moment;
+                    }
+                    Some(index) => region_samples.insert(index, moment),
+                    None => region_samples.push(moment),
+                }
+            }
+        }
         TrackedBlur {
             style: self.style,
             shape: self.shape,
             margin_in_percent: self.margin_in_percent,
             edge_softness_in_pixels: self.edge_softness_in_pixels,
-            region_samples: samples[kept].to_vec(),
+            region_samples,
+            hand_placed_boxes: Vec::new(),
+            off_stretches: self.off_stretches.clone(),
         }
     }
 
@@ -467,6 +748,138 @@ pub struct UnsureRange {
     pub last_source_time: Timestamp,
     /// The least sure confidence in the stretch: uncertain or lost.
     pub confidence: TrackingConfidence,
+}
+
+/// A box placed by hand on one frame of a tracked blur (decision record 0130):
+/// the blur is exactly there on that frame, and the tracked path around it is
+/// shifted towards it ([`TrackedBlur::region_shown_at`]). The tracker's own
+/// samples are kept as they are: removing the box gives the tracked path back.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct HandPlacedBox {
+    /// The start of the frame it is on, in the source file's time.
+    pub source_time: Timestamp,
+    /// Where the region is on that frame.
+    pub region: PixelRegion,
+}
+
+/// A stretch of the source where a tracked blur hides nothing (decision record
+/// 0130): the face has left the picture, and the user said so.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BlurOffStretch {
+    /// Where it starts, in the source file's time (included).
+    pub start_source_time: Timestamp,
+    /// Where it ends (excluded); `None` to the end of the file.
+    pub end_source_time: Option<Timestamp>,
+}
+
+/// One frame of a video, in its file's time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SourceFrame {
+    /// Where the frame starts.
+    pub start: Timestamp,
+    /// Where the next frame starts.
+    pub end: Timestamp,
+}
+
+impl SourceFrame {
+    /// The frame of a video at `frame_rate` that shows `source_time`.
+    pub fn showing(source_time: Timestamp, frame_rate: FrameRate) -> SourceFrame {
+        let index = frame_rate.frame_index_at(source_time);
+        SourceFrame {
+            start: frame_rate.timestamp_of_frame(index),
+            end: frame_rate.timestamp_of_frame(index + 1),
+        }
+    }
+}
+
+/// Which way a clip plays its file: "from here" goes the same way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SourceDirection {
+    /// From earlier to later moments of the file.
+    Forward,
+    /// From later to earlier moments (a reversed clip).
+    Backward,
+}
+
+impl BlurOffStretch {
+    /// Whether `source_time` is in the stretch.
+    pub fn contains(&self, source_time: Timestamp) -> bool {
+        self.start_source_time <= source_time
+            && self.end_source_time.is_none_or(|end| source_time < end)
+    }
+}
+
+/// How a box placed by hand moves the tracked region: its centre by an offset,
+/// its size by a factor, so a box keeps fitting a face the tracker sees grow.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct RegionShift {
+    centre_offset_x_in_pixels: f32,
+    centre_offset_y_in_pixels: f32,
+    width_factor: f32,
+    height_factor: f32,
+}
+
+impl RegionShift {
+    /// No change.
+    const NONE: RegionShift = RegionShift {
+        centre_offset_x_in_pixels: 0.0,
+        centre_offset_y_in_pixels: 0.0,
+        width_factor: 1.0,
+        height_factor: 1.0,
+    };
+
+    /// The shift that takes `tracked` to `placed`.
+    fn between(tracked: &PixelRegion, placed: &PixelRegion) -> RegionShift {
+        let factor = |placed: f32, tracked: f32| {
+            if tracked > 0.0 { placed / tracked } else { 1.0 }
+        };
+        let (tracked_x, tracked_y) = centre_of(tracked);
+        let (placed_x, placed_y) = centre_of(placed);
+        RegionShift {
+            centre_offset_x_in_pixels: placed_x - tracked_x,
+            centre_offset_y_in_pixels: placed_y - tracked_y,
+            width_factor: factor(placed.width_in_pixels, tracked.width_in_pixels),
+            height_factor: factor(placed.height_in_pixels, tracked.height_in_pixels),
+        }
+    }
+
+    /// The shift `fraction` of the way to `other` (0 = this one, 1 = `other`).
+    fn mixed_with(self, other: RegionShift, fraction: f32) -> RegionShift {
+        let mix = |from: f32, to: f32| from + (to - from) * fraction;
+        RegionShift {
+            centre_offset_x_in_pixels: mix(
+                self.centre_offset_x_in_pixels,
+                other.centre_offset_x_in_pixels,
+            ),
+            centre_offset_y_in_pixels: mix(
+                self.centre_offset_y_in_pixels,
+                other.centre_offset_y_in_pixels,
+            ),
+            width_factor: mix(self.width_factor, other.width_factor),
+            height_factor: mix(self.height_factor, other.height_factor),
+        }
+    }
+
+    /// `region` moved and resized by this shift.
+    fn applied_to(self, region: &PixelRegion) -> PixelRegion {
+        let (centre_x, centre_y) = centre_of(region);
+        let width = region.width_in_pixels * self.width_factor;
+        let height = region.height_in_pixels * self.height_factor;
+        PixelRegion {
+            left_in_pixels: centre_x + self.centre_offset_x_in_pixels - width / 2.0,
+            top_in_pixels: centre_y + self.centre_offset_y_in_pixels - height / 2.0,
+            width_in_pixels: width,
+            height_in_pixels: height,
+        }
+    }
+}
+
+/// The centre of `region`, in pixels.
+fn centre_of(region: &PixelRegion) -> (f32, f32) {
+    (
+        region.left_in_pixels + region.width_in_pixels / 2.0,
+        region.top_in_pixels + region.height_in_pixels / 2.0,
+    )
 }
 
 /// How much the margin grows where the tracker was not confident.
@@ -1077,6 +1490,256 @@ mod tests {
 
     fn one_tick_before(time: Timestamp) -> Timestamp {
         time.checked_sub(TimeSpan::from_ticks(1)).unwrap()
+    }
+
+    fn milliseconds(count: u64) -> Timestamp {
+        Timestamp::from_milliseconds(count)
+    }
+
+    /// Selected at 0 s at (100, 100), tracked to (200, 100) at 10 s, with a
+    /// box placed by hand at 5 s, 20 px right and down of the path and 20 %
+    /// larger.
+    fn blur_with_a_box_at_5_seconds() -> TrackedBlur {
+        let mut selection = sample(
+            0,
+            region(100.0, 100.0, 50.0, 50.0),
+            TrackingConfidence::Confident,
+        );
+        selection.origin = RegionSampleOrigin::UserSelection;
+        let blur = blur_with_samples(vec![
+            selection,
+            sample(
+                10,
+                region(200.0, 100.0, 50.0, 50.0),
+                TrackingConfidence::Confident,
+            ),
+        ]);
+        blur.with_hand_placed_box(
+            HandPlacedBox {
+                source_time: Timestamp::from_whole_seconds(5),
+                region: region(170.0, 120.0, 60.0, 60.0),
+            },
+            FrameRate::FPS_30,
+        )
+    }
+
+    #[test]
+    fn a_box_placed_by_hand_is_shown_on_its_frame_and_shifts_the_path_around_it() {
+        let blur = blur_with_a_box_at_5_seconds();
+        let frame_rate = Some(FrameRate::FPS_30);
+        let shown = |time| blur.region_shown_at(time, frame_rate).unwrap();
+
+        // On its frame, the box itself, sure, even 10 ms into the frame.
+        for time in [milliseconds(5_000), milliseconds(5_010)] {
+            let (region_there, confidence) = shown(time);
+            assert_regions_close(region_there, region(170.0, 120.0, 60.0, 60.0));
+            assert_eq!(confidence, TrackingConfidence::Confident);
+        }
+        // The tracker's own path is kept.
+        assert_regions_close(
+            blur.region_at(milliseconds(5_000)).unwrap().0,
+            region(150.0, 100.0, 50.0, 50.0),
+        );
+        // Halfway from the selection (no shift) to the box: half the shift.
+        assert_regions_close(
+            shown(milliseconds(2_500)).0,
+            region(135.0, 110.0, 55.0, 55.0),
+        );
+        // After the last pin, its shift stays.
+        assert_regions_close(
+            shown(milliseconds(10_000)).0,
+            region(220.0, 120.0, 60.0, 60.0),
+        );
+        // At the selection, no shift.
+        assert_regions_close(shown(Timestamp::ZERO).0, region(100.0, 100.0, 50.0, 50.0));
+
+        // Removing the box gives the tracked path back.
+        let without =
+            blur.without_hand_placed_box_on_frame_of(milliseconds(5_020), FrameRate::FPS_30);
+        assert!(without.hand_placed_boxes.is_empty());
+        assert_regions_close(
+            without
+                .region_shown_at(milliseconds(5_000), frame_rate)
+                .unwrap()
+                .0,
+            region(150.0, 100.0, 50.0, 50.0),
+        );
+    }
+
+    #[test]
+    fn a_new_box_on_the_same_frame_replaces_the_old_one() {
+        let blur = blur_with_a_box_at_5_seconds().with_hand_placed_box(
+            HandPlacedBox {
+                source_time: milliseconds(5_000),
+                region: region(10.0, 10.0, 40.0, 40.0),
+            },
+            FrameRate::FPS_30,
+        );
+        assert_eq!(blur.hand_placed_boxes.len(), 1);
+        assert_regions_close(
+            blur.hand_placed_boxes[0].region,
+            region(10.0, 10.0, 40.0, 40.0),
+        );
+    }
+
+    #[test]
+    fn the_blur_hides_nothing_in_its_stretches_without_blur() {
+        let blur = blur_with_samples(vec![
+            sample(
+                0,
+                region(0.0, 0.0, 10.0, 10.0),
+                TrackingConfidence::Confident,
+            ),
+            sample(10, region(0.0, 0.0, 10.0, 10.0), TrackingConfidence::Lost),
+        ])
+        .with_off_stretches_added(&[BlurOffStretch {
+            start_source_time: milliseconds(2_000),
+            end_source_time: Some(milliseconds(4_000)),
+        }]);
+        let frame_rate = Some(FrameRate::FPS_30);
+        assert!(
+            blur.hidden_area_at(milliseconds(1_999), frame_rate)
+                .is_some()
+        );
+        assert!(
+            blur.hidden_area_at(milliseconds(2_000), frame_rate)
+                .is_none()
+        );
+        assert!(
+            blur.hidden_area_at(milliseconds(3_999), frame_rate)
+                .is_none()
+        );
+        assert!(
+            blur.hidden_area_at(milliseconds(4_000), frame_rate)
+                .is_some()
+        );
+        // The region is still known there, for the preview to draw faintly.
+        assert!(
+            blur.region_shown_at(milliseconds(3_000), frame_rate)
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn the_blur_turns_off_and_back_on_from_a_frame() {
+        let frame_at = |time| SourceFrame::showing(time, FrameRate::FPS_30);
+        let stretch = |start, end: Option<u64>| BlurOffStretch {
+            start_source_time: milliseconds(start),
+            end_source_time: end.map(milliseconds),
+        };
+        let forward = SourceDirection::Forward;
+        let blur = TrackedBlur::with_default_style();
+
+        let blur = blur.shown_from(frame_at(milliseconds(3_000)), false, forward);
+        assert_eq!(blur.off_stretches, vec![stretch(3_000, None)]);
+        let blur = blur.shown_from(frame_at(milliseconds(6_000)), true, forward);
+        assert_eq!(blur.off_stretches, vec![stretch(3_000, Some(6_000))]);
+        let blur = blur.shown_from(frame_at(milliseconds(8_000)), false, forward);
+        assert_eq!(
+            blur.off_stretches,
+            vec![stretch(3_000, Some(6_000)), stretch(8_000, None)]
+        );
+        // Off from 1 s: up to where it already is off, then on as before.
+        let blur = blur.shown_from(frame_at(milliseconds(1_000)), false, forward);
+        assert_eq!(
+            blur.off_stretches,
+            vec![stretch(1_000, Some(6_000)), stretch(8_000, None)]
+        );
+        // Already off at 9 s: nothing changes.
+        assert_eq!(
+            blur.shown_from(frame_at(milliseconds(9_000)), false, forward),
+            blur
+        );
+        // Back on from the stretch's first frame: the whole stretch goes.
+        let blur = blur.shown_from(frame_at(milliseconds(1_000)), true, forward);
+        assert_eq!(blur.off_stretches, vec![stretch(8_000, None)]);
+
+        // A reversed clip goes to earlier moments of its file.
+        let backward = SourceDirection::Backward;
+        let one_frame = FrameRate::FPS_30
+            .timestamp_of_frame(1)
+            .span_since(Timestamp::ZERO)
+            .unwrap();
+        let blur = TrackedBlur::with_default_style().shown_from(
+            frame_at(milliseconds(3_000)),
+            false,
+            backward,
+        );
+        assert_eq!(
+            blur.off_stretches,
+            vec![BlurOffStretch {
+                start_source_time: Timestamp::ZERO,
+                end_source_time: Some(milliseconds(3_000) + one_frame),
+            }]
+        );
+        let blur = blur.shown_from(frame_at(milliseconds(1_000)), true, backward);
+        assert_eq!(
+            blur.off_stretches,
+            vec![BlurOffStretch {
+                start_source_time: milliseconds(1_000) + one_frame,
+                end_source_time: Some(milliseconds(3_000) + one_frame),
+            }]
+        );
+    }
+
+    #[test]
+    fn stretches_without_blur_that_touch_become_one() {
+        let stretch = |start, end: Option<u64>| BlurOffStretch {
+            start_source_time: milliseconds(start),
+            end_source_time: end.map(milliseconds),
+        };
+        let blur = TrackedBlur::with_default_style().with_off_stretches_added(&[
+            stretch(6_000, Some(7_000)),
+            stretch(1_000, Some(2_000)),
+            stretch(2_000, Some(3_000)),
+            stretch(5_000, None),
+        ]);
+        assert_eq!(
+            blur.off_stretches,
+            vec![stretch(1_000, Some(3_000)), stretch(5_000, None)]
+        );
+    }
+
+    #[test]
+    fn a_blur_with_a_box_reduced_to_a_moment_shows_the_same_region_there() {
+        let blur = blur_with_a_box_at_5_seconds().with_off_stretches_added(&[BlurOffStretch {
+            start_source_time: milliseconds(8_000),
+            end_source_time: None,
+        }]);
+        for moment in [
+            milliseconds(5_000),
+            milliseconds(2_500),
+            milliseconds(7_000),
+        ] {
+            let still = blur.reduced_to_moment(moment);
+            assert!(still.hand_placed_boxes.is_empty());
+            assert_eq!(still.off_stretches, blur.off_stretches);
+            assert_eq!(
+                still.hidden_area_at(moment, None),
+                blur.hidden_area_at(moment, None),
+                "at {moment}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_blur_without_boxes_or_stretches_is_written_as_before() {
+        let blur = blur_with_samples(vec![sample(
+            0,
+            region(0.0, 0.0, 10.0, 10.0),
+            TrackingConfidence::Confident,
+        )]);
+        let json_text = serde_json::to_string(&EffectKind::TrackedBlur(blur.clone())).unwrap();
+        assert!(!json_text.contains("hand_placed"), "{json_text}");
+        assert!(!json_text.contains("off_stretches"), "{json_text}");
+        let with_both =
+            blur_with_a_box_at_5_seconds().with_off_stretches_added(&[BlurOffStretch {
+                start_source_time: milliseconds(8_000),
+                end_source_time: None,
+            }]);
+        let json_text = serde_json::to_string(&EffectKind::TrackedBlur(with_both.clone())).unwrap();
+        let read_back: EffectKind = serde_json::from_str(&json_text).unwrap();
+        assert_eq!(read_back, EffectKind::TrackedBlur(with_both));
     }
 
     #[test]
