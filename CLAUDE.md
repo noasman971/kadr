@@ -321,6 +321,12 @@ Details: [docs/architecture.md](docs/architecture.md).
   2–4 px/s while every frame stayed "confident". The filter now learns at 0.02 and
   every confident frame is anchored to the selection's appearance (decision 0008):
   re-measure on the benchmark before touching either.
+- Tracking speed (2026-12-17): the analysis runs both passes at once, each with
+  its own decoding thread (`region_tracking/passes.rs`). Speed changes so far keep
+  the tracks identical to the bit: check with `track_video`'s CSV of the old and
+  new programs (`fc /b`), and keep sums in the same order (the batched NCC, the
+  pyramid's halving). On the laptop, alternate the old and new programs in one
+  sitting: other programs made it up to 7 times slower from one hour to the next.
 - Tracking, size: MOSSE tried at several scales drifts (it learns the slightly wrong
   size every frame), and DSST on grey levels cannot see a zoom at all. The size comes
   from the optical flow points (Median Flow): see decision 0007 before changing it.

@@ -55,6 +55,17 @@ fn benchmark_shrinking(criterion: &mut Criterion) {
             GreyImage::from_luma_shrunk(1920, 1080, 1920, black_box(&luma), shrink_factor).unwrap()
         });
     });
+    // A phone's 4K video: the largest pictures an analysis shrinks.
+    let luma_4k: Vec<u8> = (0..3840 * 2160)
+        .map(|index| (index * 7 % 251) as u8)
+        .collect();
+    let shrink_factor_4k = shrink_factor_for_tracking(3840);
+    criterion.bench_function("shrink_4k_luma", |bencher| {
+        bencher.iter(|| {
+            GreyImage::from_luma_shrunk(3840, 2160, 3840, black_box(&luma_4k), shrink_factor_4k)
+                .unwrap()
+        });
+    });
 }
 
 fn benchmark_following(criterion: &mut Criterion) {

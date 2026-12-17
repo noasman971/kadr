@@ -44,6 +44,13 @@ const MAXIMUM_SEARCH_RADIUS_IN_CELLS: usize = 3 * TEMPLATE_LONGER_SIDE_IN_CELLS;
 /// Below this spread of brightness, a patch is uniform and cannot match anything.
 const MINIMUM_PATCH_SPREAD: f32 = 1.0;
 
+/// Neighbouring offsets of a row whose similarities are computed together.
+/// Each offset's sums are added in the same order as alone, so the answers do
+/// not change; but the processor works on several sums at once instead of
+/// waiting for each addition, and the compiler uses vector instructions. The
+/// wide search of a lost region became several times faster.
+const OFFSETS_COMPUTED_TOGETHER: usize = 8;
+
 /// A coarse picture of the region, zero-mean and of unit norm.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct AppearanceTemplate {
@@ -225,13 +232,14 @@ impl AppearanceTemplate {
             area_height,
         );
         let mut best: Option<AppearanceMatch> = None;
-        for offset_row in 0..=2 * radius_in_cells {
-            for offset_column in 0..=2 * radius_in_cells {
-                let Some(similarity) =
-                    self.similarity_at(&area, area_width, offset_column, offset_row)
-                else {
+        let side = 2 * radius_in_cells + 1;
+        for offset_row in 0..side {
+            let similarities = self.similarities_along_row(&area, area_width, offset_row, side);
+            for (offset_column, similarity) in similarities.into_iter().enumerate() {
+                let Some(similarity) = similarity else {
                     continue;
                 };
+                // The first best offset, row after row, wins a tie.
                 if best.is_none_or(|best| similarity > best.similarity) {
                     best = Some(AppearanceMatch {
                         center: Point {
@@ -248,6 +256,71 @@ impl AppearanceTemplate {
             }
         }
         best
+    }
+
+    /// The similarities at the `offset_count` first offsets of row
+    /// `offset_row` of `area`, in order, [`OFFSETS_COMPUTED_TOGETHER`] at a
+    /// time where they fit.
+    fn similarities_along_row(
+        &self,
+        area: &[f32],
+        area_width: usize,
+        offset_row: usize,
+        offset_count: usize,
+    ) -> Vec<Option<f32>> {
+        let mut similarities = Vec::with_capacity(offset_count);
+        let mut offset_column = 0;
+        while offset_column + OFFSETS_COMPUTED_TOGETHER <= offset_count {
+            similarities.extend(self.similarities_at_neighbouring_offsets(
+                area,
+                area_width,
+                offset_column,
+                offset_row,
+            ));
+            offset_column += OFFSETS_COMPUTED_TOGETHER;
+        }
+        similarities.extend(
+            (offset_column..offset_count)
+                .map(|column| self.similarity_at(area, area_width, column, offset_row)),
+        );
+        similarities
+    }
+
+    /// [`Self::similarity_at`] for the [`OFFSETS_COMPUTED_TOGETHER`] offsets
+    /// starting at (`first_offset_column`, `offset_row`), which must all fit
+    /// in `area`. Each one is computed exactly as alone.
+    fn similarities_at_neighbouring_offsets(
+        &self,
+        area: &[f32],
+        area_width: usize,
+        first_offset_column: usize,
+        offset_row: usize,
+    ) -> [Option<f32>; OFFSETS_COMPUTED_TOGETHER] {
+        const COUNT: usize = OFFSETS_COMPUTED_TOGETHER;
+        let mut dot_products = [0.0_f32; COUNT];
+        let mut sums = [0.0_f32; COUNT];
+        let mut sums_of_squares = [0.0_f32; COUNT];
+        for row in 0..self.height_in_cells {
+            let template_row =
+                &self.values[row * self.width_in_cells..(row + 1) * self.width_in_cells];
+            let area_start = (offset_row + row) * area_width + first_offset_column;
+            let area_row = &area[area_start..area_start + self.width_in_cells + COUNT - 1];
+            // Window `column` holds the area value under template column
+            // `column` for each of the offsets.
+            for (&template_value, area_values) in
+                template_row.iter().zip(area_row.array_windows::<COUNT>())
+            {
+                for index in 0..COUNT {
+                    let area_value = area_values[index];
+                    dot_products[index] += template_value * area_value;
+                    sums[index] += area_value;
+                    sums_of_squares[index] += area_value * area_value;
+                }
+            }
+        }
+        std::array::from_fn(|index| {
+            self.similarity_from_sums(dot_products[index], sums[index], sums_of_squares[index])
+        })
     }
 
     /// Finds where the template matches best close to `region`: within
@@ -358,6 +431,12 @@ impl AppearanceTemplate {
                 sum_of_squares += area_value * area_value;
             }
         }
+        self.similarity_from_sums(dot_product, sum, sum_of_squares)
+    }
+
+    /// The NCC of a patch, from Σ T·P, Σ P and Σ P² over it. `None` if the
+    /// patch is uniform.
+    fn similarity_from_sums(&self, dot_product: f32, sum: f32, sum_of_squares: f32) -> Option<f32> {
         // The template has a mean of 0, so Σ T·(P − P̄) = Σ T·P.
         let spread = (sum_of_squares - sum * sum / self.values.len() as f32)
             .max(0.0)
@@ -475,6 +554,33 @@ mod tests {
             (found.center.x - expected.center_x).hypot(found.center.y - expected.center_y) < 3.0,
             "{found:?}"
         );
+    }
+
+    #[test]
+    fn offsets_computed_together_give_the_same_similarities_as_alone() {
+        let region = Region::from_top_left(100.0, 80.0, 40.0, 48.0);
+        let template = AppearanceTemplate::capture(&scene_pyramid(100.0, 80.0), &region).unwrap();
+        let pyramid = scene_pyramid(150.0, 70.0);
+        // A side that is not a multiple of the group: the last offsets of each
+        // row are computed alone.
+        let side = 2 * OFFSETS_COMPUTED_TOGETHER + 3;
+        let area_width = side - 1 + template.width_in_cells;
+        let area_height = side - 1 + template.height_in_cells;
+        let area = sample_cells(
+            &pyramid,
+            region.longer_side() / TEMPLATE_LONGER_SIDE_IN_CELLS as f32,
+            Point { x: 60.0, y: 30.0 },
+            area_width,
+            area_height,
+        );
+        for offset_row in 0..side {
+            let together = template.similarities_along_row(&area, area_width, offset_row, side);
+            let alone: Vec<Option<f32>> = (0..side)
+                .map(|column| template.similarity_at(&area, area_width, column, offset_row))
+                .collect();
+            // Exactly equal, not close: the search must not change its answers.
+            assert_eq!(together, alone, "row {offset_row}");
+        }
     }
 
     #[test]

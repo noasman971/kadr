@@ -8,6 +8,15 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
 
 ## [Unreleased]
 
+### Changed (faster blur analysis)
+
+- The face blur's analysis is about 3 times faster on a 720p video and 2.5 times
+  on a 4K 60 fps phone video, with exactly the same results: the forward and
+  backward passes run at the same time, each frame is decoded and shrunk on
+  other threads while the previous one is tracked, and shrinking frames, halving
+  the pyramid's images and searching for a lost face were rewritten to use the
+  processor better (docs/tracking-and-blur.md, "Speed").
+
 ### Added (phase 7a: blur tools for Claude)
 
 - MCP tools `blur_region`, `get_blur_status` and `cancel_blur`: Claude gives the
