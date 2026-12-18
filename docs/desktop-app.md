@@ -151,16 +151,21 @@ and sends requests. Selection, playhead and zoom are its only state.
    (panel size × screen pixel ratio, or a fixed fraction of the canvas when the
    quality is set to full, 1/2 or 1/4).
 2. `render_preview_frame` takes a snapshot of the project and queues a job on the
-   preview thread. If newer jobs are already waiting, older ones are answered
-   *superseded*: scrubbing never builds a backlog.
+   preview thread. A still frame (the playhead stands or is moved by hand) answers
+   every job still waiting *superseded*: scrubbing never builds a backlog. Playback
+   frames (`for_playback`) wait in the order asked (next section).
 3. The thread renders with `kadr_engine::preview::PreviewRenderer`, which uses the
    **same frame composition as the export** (decoders, renderer, effects), then
-   shrinks the frame with a box filter.
+   shrinks the frame with a box filter. Its parallel loops (shrinking, converting,
+   composing on the CPU) run on the preview thread alone, not on rayon's global
+   pool: spread over every core, a frame took several times longer whenever other
+   programs kept some cores busy (decision record 0131).
 4. The YUV planes travel as raw bytes; WebGL 2 uploads them as three textures and a
    shader converts BT.709 limited range to RGB.
 
-The panel asks for one frame at a time and always for the newest position, so a slow
-frame makes the preview skip, never lag.
+When the playhead stands or is moved by hand, the panel asks for one frame at a time
+and always for the newest position, so a slow frame makes the preview skip, never
+lag. While the edit plays, it asks frames ahead instead (see "Playback").
 
 A canvas much larger than the panel is composed at a half (or a quarter…) of its size,
 the smallest still covering the panel (`kadr_engine::preview::composition_size_for`):
@@ -227,6 +232,22 @@ playing again starts at once. J and L play at 2× and 4× when pressed again (th
 sound is sped up with its pitch); backwards play has no sound and uses
 `performance.now()` as its clock. Any edit restarts playback from the playhead with
 the new sound.
+
+The pictures are asked ahead (decision record
+[0131](decisions/0131-preview-playback-asks-frames-ahead.md),
+`src/lib/preview/playbackFrames.ts`): from the frame under the playhead, about
+200 ms of the edit (6 frames at 30 fps), every second or fourth frame at 2× and
+4×, downwards when playing backwards. Each is asked at its frame's start and drawn
+when the playhead reaches it; when several have come by then, only the latest is
+drawn. The preview thread renders them in the order asked, so the engine works on
+the next frames while one travels to the web view, and a frame slowed down by
+another program is covered by those already waiting. When answers take longer
+than the edit plays, the next frame asked is the one after the frame expected
+under the playhead when its answer comes back, so the frames drawn stay on time;
+and when the back end needs more than about 1.25 frames' time per frame, only
+every second (third…) frame is asked, so the frames shown stay evenly spaced.
+A pause or a seek asks a still frame, which drops the playback frames still
+waiting; a new start, speed, revision or size asks its frames afresh.
 
 ## Thumbnails and waveforms
 

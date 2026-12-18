@@ -3,8 +3,9 @@
 // The sound is the clock (decision record 0022). The engine mixes the timeline's
 // sound a second at a time; Web Audio plays each chunk at an exact time, and the
 // playhead is computed from the audio clock at every screen refresh. The preview
-// asks for the frame under the playhead and skips frames when the computer cannot
-// keep up, so pictures never drift from the sound.
+// asks for the next frames ahead and draws each one when the playhead reaches it,
+// skipping frames when the computer cannot keep up, so pictures never drift from
+// the sound (`preview/playbackFrames.ts`, decision record 0131).
 //
 // Playing backwards (J) has no sound: the clock is then `performance.now()`.
 
@@ -42,6 +43,11 @@ class Playback {
   speed = $state(1);
   /** True between pressing play and the first sound being ready. */
   isStarting = $state(false);
+  /**
+   * Counts the starts of playback, a restart after an edit or a seek included:
+   * the preview's frames asked ahead belong to one start.
+   */
+  startCount = $state(0);
 
   private audioContext: AudioContext | null = null;
   /** The preview's own volume (`previewGainOf`), between the sound and the speakers. */
@@ -113,6 +119,7 @@ class Playback {
     }
     const run = this.run;
     this.speed = speed;
+    this.startCount += 1;
     this.startTicks = editor.playheadTicks;
     this.isClockedBySound = speed > 0;
     if (this.isClockedBySound) {

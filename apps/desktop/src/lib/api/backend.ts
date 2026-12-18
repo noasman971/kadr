@@ -93,11 +93,22 @@ export const backend = {
   /** Whether a font is installed, and whether its bold and italic are its own. */
   fontFaces: (family: string) => invoke<FontFacesView>("font_faces", { family }),
 
-  async renderPreviewFrame(timeTicks: number, maxWidth: number, maxHeight: number): Promise<YuvFrame> {
+  /**
+   * The preview frame at `timeTicks`. A playback frame (`forPlayback`) waits
+   * behind the frames asked before it; any other replaces every frame still
+   * waiting, which is answered "superseded" (decision record 0131).
+   */
+  async renderPreviewFrame(
+    timeTicks: number,
+    maxWidth: number,
+    maxHeight: number,
+    forPlayback = false,
+  ): Promise<YuvFrame> {
     const buffer = await invoke<ArrayBuffer>("render_preview_frame", {
       timeTicks: Math.max(0, Math.round(timeTicks)),
       maxWidth: Math.round(maxWidth),
       maxHeight: Math.round(maxHeight),
+      forPlayback,
     });
     return decodeYuvFrame(buffer);
   },

@@ -7,9 +7,18 @@
 //! open between requests. Commands send a job and wait for the answer on a
 //! channel, from a blocking task so the interface's thread never waits.
 //!
-//! The preview thread only ever renders the **newest** waiting job: while the
-//! user drags the playhead, older positions are answered "superseded" instead of
-//! piling up.
+//! The preview thread renders two kinds of frames (decision record 0131). A
+//! **still** frame (the playhead moved by hand, an edit, a pause) replaces every
+//! frame still waiting: while the user drags the playhead, older positions are
+//! answered "superseded" instead of piling up. **Playback** frames, asked a few
+//! frames ahead while the edit plays, are rendered in the order asked, so the
+//! next frames are ready before their time comes.
+//!
+//! The preview thread runs its parallel loops (shrinking the picture, converting
+//! it, composing on the CPU) on itself alone, not on rayon's pool of one thread
+//! per core: a loop over the cores ends with its slowest piece, and while other
+//! programs keep cores busy, one piece waiting for its turn held up whole frames
+//! (decision record 0131).
 //!
 //! Both read the proxies of heavy videos when they are ready (decision record
 //! 0055), listed in [`ReadyProxies`]. Both can be asked to close every file
@@ -18,6 +27,7 @@
 //! Dropping a worker ends its thread and waits for it: nothing the thread holds
 //! (decoders, a GPU device) outlives its owner.
 
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -51,6 +61,17 @@ pub fn bounded_size(width: u32, height: u32, largest_side: u32) -> PictureSize {
     }
 }
 
+/// What a preview frame is for, which decides how it waits for its turn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PreviewFrameKind {
+    /// The frame under the playhead, shown as soon as it comes: it replaces
+    /// every frame still waiting, which is answered "superseded".
+    Still,
+    /// One of the next frames of playback, asked ahead of its time: rendered
+    /// after the frames asked before it, never superseded by another one.
+    Playback,
+}
+
 /// A request for a preview frame.
 pub struct PreviewJob {
     /// The project as it was when the frame was asked for.
@@ -59,6 +80,8 @@ pub struct PreviewJob {
     pub timeline_time: Timestamp,
     /// The largest size the interface can show.
     pub maximum_size: PictureSize,
+    /// How the frame waits for its turn.
+    pub kind: PreviewFrameKind,
     /// Where the encoded frame goes.
     pub reply: Sender<PictureReply>,
 }
@@ -169,12 +192,14 @@ impl PreviewWorker {
         project: Arc<Project>,
         timeline_time: Timestamp,
         maximum_size: PictureSize,
+        kind: PreviewFrameKind,
     ) -> Receiver<PictureReply> {
         let (reply, answer) = mpsc::channel();
         let job = PreviewJob {
             project,
             timeline_time,
             maximum_size,
+            kind,
             reply,
         };
         if let Err(mpsc::SendError(WorkerRequest::Picture(job))) =
@@ -247,6 +272,8 @@ fn run_preview_thread(
     proxies: Arc<ReadyProxies>,
     jobs: &Receiver<WorkerRequest<PreviewJob>>,
 ) {
+    // Kept until the thread ends: dropping it ends the pool.
+    let _parallel_loops_on_this_thread = run_parallel_loops_on_this_thread();
     // `GpuIfAvailable` falls back to the CPU instead of failing.
     let mut renderer = match PreviewRenderer::new(renderer) {
         Ok(renderer) => renderer,
@@ -256,36 +283,72 @@ fn run_preview_thread(
         }
     };
     renderer.use_proxies(proxies);
-    while let Ok(request) = jobs.recv() {
-        let mut job = match request {
-            WorkerRequest::Picture(job) => job,
-            WorkerRequest::CloseFiles(answer) => {
-                renderer.close_open_files();
-                let _ = answer.send(());
-                continue;
-            }
-        };
-        while let Ok(newer_request) = jobs.try_recv() {
-            match newer_request {
-                WorkerRequest::Picture(newer_job) => {
-                    let _ = job.reply.send(Err(CommandError::new(
-                        ErrorCode::Superseded,
-                        "a newer frame was asked for",
-                    )));
-                    job = newer_job;
-                }
-                WorkerRequest::CloseFiles(answer) => {
-                    renderer.close_open_files();
-                    let _ = answer.send(());
-                }
-            }
+    let mut waiting_jobs = VecDeque::new();
+    loop {
+        if waiting_jobs.is_empty() {
+            let Ok(request) = jobs.recv() else {
+                return;
+            };
+            take_preview_request(request, &mut waiting_jobs, &mut renderer);
         }
+        while let Ok(newer_request) = jobs.try_recv() {
+            take_preview_request(newer_request, &mut waiting_jobs, &mut renderer);
+        }
+        let Some(job) = waiting_jobs.pop_front() else {
+            continue;
+        };
         let result = renderer
             .render_frame(&job.project, backend, job.timeline_time, job.maximum_size)
             .map(|picture| encode_yuv_picture(&picture))
             .map_err(|error| CommandError::new(ErrorCode::PreviewFailed, error));
         let _ = job.reply.send(result);
     }
+}
+
+/// Makes the parallel loops this thread starts run on this thread alone. The
+/// returned pool must live as long as the thread renders; `None` (never seen)
+/// leaves them on rayon's global pool.
+///
+/// On the owner's laptop with ten of its 22 cores kept busy by another program,
+/// a 1080 × 1920 preview frame took 64 ms in the middle (95 %: 390 ms) with
+/// rayon's global pool and 21 to 30 ms on one thread; with every core free, 8 ms
+/// and 14 ms. Rayon then leaves a small record allocated for this thread, once
+/// per preview thread.
+fn run_parallel_loops_on_this_thread() -> Option<rayon::ThreadPool> {
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .use_current_thread()
+        .build()
+        .ok()
+}
+
+/// Closes the files at once when asked, or puts a frame in line.
+fn take_preview_request(
+    request: WorkerRequest<PreviewJob>,
+    waiting_jobs: &mut VecDeque<PreviewJob>,
+    renderer: &mut PreviewRenderer,
+) {
+    match request {
+        WorkerRequest::Picture(job) => put_preview_job_in_line(job, waiting_jobs),
+        WorkerRequest::CloseFiles(answer) => {
+            renderer.close_open_files();
+            let _ = answer.send(());
+        }
+    }
+}
+
+/// Puts `job` at the end of the line; a still frame first answers every frame
+/// waiting before it "superseded".
+fn put_preview_job_in_line(job: PreviewJob, waiting_jobs: &mut VecDeque<PreviewJob>) {
+    if job.kind == PreviewFrameKind::Still {
+        for older_job in waiting_jobs.drain(..) {
+            let _ = older_job.reply.send(Err(CommandError::new(
+                ErrorCode::Superseded,
+                "a newer frame was asked for",
+            )));
+        }
+    }
+    waiting_jobs.push_back(job);
 }
 
 fn answer_every_job_with_error(jobs: &Receiver<WorkerRequest<PreviewJob>>, details: &str) {
@@ -336,7 +399,93 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
 
+    use kadr_core::project::ProjectSettings;
+    use rayon::iter::{IntoParallelIterator, ParallelIterator};
+
     use super::*;
+
+    /// A job for frame `frame_index` (at one tick per frame) and where its answer comes.
+    fn preview_job(
+        frame_index: u64,
+        kind: PreviewFrameKind,
+    ) -> (PreviewJob, Receiver<PictureReply>) {
+        let (reply, answer) = mpsc::channel();
+        let job = PreviewJob {
+            project: Arc::new(Project::new(ProjectSettings::landscape_1080p())),
+            timeline_time: Timestamp::from_ticks(frame_index),
+            maximum_size: PictureSize {
+                width_in_pixels: 64,
+                height_in_pixels: 36,
+            },
+            kind,
+            reply,
+        };
+        (job, answer)
+    }
+
+    fn frames_in_line(waiting_jobs: &VecDeque<PreviewJob>) -> Vec<u64> {
+        waiting_jobs
+            .iter()
+            .map(|job| job.timeline_time.ticks())
+            .collect()
+    }
+
+    fn was_superseded(answer: &Receiver<PictureReply>) -> bool {
+        matches!(answer.try_recv(), Ok(Err(error)) if error.code == ErrorCode::Superseded)
+    }
+
+    #[test]
+    fn playback_frames_wait_in_the_order_asked() {
+        let mut waiting_jobs = VecDeque::new();
+        let mut answers = Vec::new();
+        for frame_index in 1..=4 {
+            let (job, answer) = preview_job(frame_index, PreviewFrameKind::Playback);
+            put_preview_job_in_line(job, &mut waiting_jobs);
+            answers.push(answer);
+        }
+        assert_eq!(frames_in_line(&waiting_jobs), [1, 2, 3, 4]);
+        assert!(answers.iter().all(|answer| answer.try_recv().is_err()));
+    }
+
+    #[test]
+    fn a_still_frame_supersedes_every_frame_waiting_before_it() {
+        let mut waiting_jobs = VecDeque::new();
+        let (first_still, first_still_answer) = preview_job(1, PreviewFrameKind::Still);
+        put_preview_job_in_line(first_still, &mut waiting_jobs);
+        let (playback, playback_answer) = preview_job(2, PreviewFrameKind::Playback);
+        put_preview_job_in_line(playback, &mut waiting_jobs);
+        let (still, still_answer) = preview_job(9, PreviewFrameKind::Still);
+        put_preview_job_in_line(still, &mut waiting_jobs);
+        assert_eq!(frames_in_line(&waiting_jobs), [9]);
+        assert!(was_superseded(&first_still_answer));
+        assert!(was_superseded(&playback_answer));
+        assert!(still_answer.try_recv().is_err());
+
+        // Playback frames asked after it wait behind it.
+        let (next, _next_answer) = preview_job(10, PreviewFrameKind::Playback);
+        put_preview_job_in_line(next, &mut waiting_jobs);
+        assert_eq!(frames_in_line(&waiting_jobs), [9, 10]);
+    }
+
+    #[test]
+    fn the_preview_threads_parallel_loops_run_on_it_alone() {
+        let threads_seen = thread::spawn(|| {
+            let _pool = run_parallel_loops_on_this_thread();
+            let this_thread = thread::current().id();
+            let threads: std::collections::HashSet<_> = (0..1_000)
+                .into_par_iter()
+                .map(|_| thread::current().id())
+                .collect();
+            (
+                rayon::current_num_threads(),
+                threads.len(),
+                threads.contains(&this_thread),
+            )
+        })
+        .join()
+        .unwrap();
+        assert_eq!(threads_seen, (1, 1, true));
+    }
 
     #[test]
     fn dropping_a_worker_waits_for_its_thread_to_end() {

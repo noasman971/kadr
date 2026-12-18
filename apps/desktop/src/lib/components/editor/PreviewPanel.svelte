@@ -3,16 +3,20 @@
   rendered by the engine at the size the panel shows, and the transport bar. In
   full screen it covers the window, which covers the screen.
 
-  Only one frame is asked for at a time. While it is being made, newer playhead
-  positions replace each other, and the newest is asked for next: the preview
-  never falls behind, it skips frames instead.
+  When the playhead stands or is moved by hand, one frame is asked for at a time.
+  While it is being made, newer playhead positions replace each other, and the
+  newest is asked for next: the preview never falls behind, it skips frames
+  instead. While the edit plays, the next frames are asked ahead and each is drawn
+  when the playhead reaches it (`PlaybackFrames`, decision record 0131).
 -->
 <script lang="ts">
-  import { onDestroy, onMount } from "svelte";
+  import { onDestroy, onMount, untrack } from "svelte";
 
   import { backend } from "../../api/backend";
+  import type { YuvFrame } from "../../api/binaryMessages";
   import type { ProjectView } from "../../api/types";
   import { t } from "../../i18n/i18n.svelte";
+  import { PlaybackFrames } from "../../preview/playbackFrames";
   import { createFrameRenderer, type FrameRenderer } from "../../preview/yuvFrameRenderer";
   import { editor } from "../../state/editor.svelte";
   import { blurTool } from "../../state/blurTool.svelte";
@@ -74,10 +78,63 @@
   let isRendering = false;
   let isNewerFrameWanted = false;
 
+  // The size alone, not `wantedFrame`: the playback frames must not start again at
+  // every move of the playhead.
+  const frameWidth = $derived(Math.round(requestedSize.width));
+  const frameHeight = $derived(Math.round(requestedSize.height));
+  const canShowFrames = $derived(hasContent && frameWidth >= 16 && frameHeight >= 16);
+  /** Playing, or about to (the sound is being fetched). */
+  const isPlaybackRunning = $derived(playback.isPlaying || playback.isStarting);
+
   $effect(() => {
-    if (hasContent && wantedFrame.width >= 16 && wantedFrame.height >= 16) {
+    if (canShowFrames && !isPlaybackRunning) {
       void renderWantedFrame();
     }
+  });
+
+  /** The frames of the playback running now, if any. */
+  let playbackFrames: PlaybackFrames<YuvFrame> | null = null;
+
+  // A new start of playback, speed, revision or size asks its frames afresh.
+  $effect(() => {
+    if (!canShowFrames || !isPlaybackRunning) {
+      return;
+    }
+    const width = frameWidth;
+    const height = frameHeight;
+    void view.revision;
+    void view.filePath;
+    void playback.startCount;
+    const frames = new PlaybackFrames<YuvFrame>(
+      { frameRate: editor.frameRate, speed: playback.speed, durationTicks: view.durationTicks },
+      {
+        requestFrame: (timeTicks) => backend.renderPreviewFrame(timeTicks, width, height, true),
+        draw: (frame) => {
+          renderer?.draw(frame);
+          hasFrame = true;
+          failure = null;
+        },
+        onFailure: (error) => {
+          failure = describeError(error).details;
+        },
+        isSuperseded: isSupersededError,
+        now: () => performance.now(),
+      },
+    );
+    playbackFrames = frames;
+    untrack(() => frames.showAt(editor.playheadTicks, playback.isPlaying));
+    return () => {
+      frames.stop();
+      if (playbackFrames === frames) {
+        playbackFrames = null;
+      }
+    };
+  });
+
+  $effect(() => {
+    const playheadTicks = editor.playheadTicks;
+    const isPlayheadMoving = playback.isPlaying;
+    untrack(() => playbackFrames?.showAt(playheadTicks, isPlayheadMoving));
   });
 
   async function renderWantedFrame(): Promise<void> {
