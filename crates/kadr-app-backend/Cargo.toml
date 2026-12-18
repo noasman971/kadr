@@ -21,6 +21,7 @@ kadr-core.workspace = true
 kadr-engine.workspace = true
 kadr-media.workspace = true
 kadr-tools = { workspace = true, optional = true }
+rayon.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 

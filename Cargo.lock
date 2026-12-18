@@ -2686,6 +2686,7 @@ dependencies = [
  "kadr-engine",
  "kadr-media",
  "kadr-tools",
+ "rayon",
  "serde",
  "serde_json",
  "tempfile",

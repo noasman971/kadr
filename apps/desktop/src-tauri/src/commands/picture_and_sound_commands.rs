@@ -17,7 +17,9 @@ use tauri::ipc::Response;
 use crate::app_state::{AppState, lock_shared};
 use crate::binary_messages::encode_waveform;
 use crate::command_error::{CommandError, CommandResult, ErrorCode};
-use crate::media_workers::{LARGEST_THUMBNAIL_SIDE_IN_PIXELS, PictureReply, bounded_size};
+use crate::media_workers::{
+    LARGEST_THUMBNAIL_SIDE_IN_PIXELS, PictureReply, PreviewFrameKind, bounded_size,
+};
 
 /// Preview frames are never larger than 4K, whatever the interface asks.
 const LARGEST_PREVIEW_SIDE_IN_PIXELS: u32 = 3840;
@@ -25,18 +27,28 @@ const LARGEST_PREVIEW_SIDE_IN_PIXELS: u32 = 3840;
 const WAVEFORM_PEAKS_PER_SECOND: u32 = 100;
 
 /// The preview frame of the open project at `time_ticks`, fitting `max_width × max_height`.
+/// `for_playback` asks for one of the next frames of playback, rendered in the
+/// order asked; otherwise the frame replaces every frame still waiting
+/// (decision record 0131).
 #[tauri::command]
 pub async fn render_preview_frame(
     state: State<'_, AppState>,
     time_ticks: u64,
     max_width: u32,
     max_height: u32,
+    for_playback: bool,
 ) -> CommandResult<Response> {
     let project = state.with_open_project(|open_project| Ok(open_project.snapshot()))?;
+    let kind = if for_playback {
+        PreviewFrameKind::Playback
+    } else {
+        PreviewFrameKind::Still
+    };
     let answer = state.preview.request_frame(
         project,
         Timestamp::from_ticks(time_ticks),
         bounded_size(max_width, max_height, LARGEST_PREVIEW_SIDE_IN_PIXELS),
+        kind,
     );
     wait_for_picture(answer).await
 }

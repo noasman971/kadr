@@ -8,6 +8,22 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
 
 ## [Unreleased]
 
+### Fixed (smoother preview playback)
+
+- The desktop preview played jerkily when a frame took longer than its time to
+  make (a 1080 × 1920 phone video on a busy laptop): it asked one frame at a time
+  and drew each when its answer came. While the edit plays, it now asks about
+  200 ms of frames ahead, the preview thread renders them in order (a still frame
+  after a pause or a seek still replaces them), and each is drawn when the playhead
+  reaches it; frames that would come too late are not asked, and a computer that
+  cannot make every frame in time shows every second (third…) frame, evenly
+  spaced (decision record 0131).
+- The preview's frames took several times longer while other programs kept the
+  processor busy (64 ms instead of 8 for that video with ten of 22 cores taken):
+  the preview thread now shrinks and converts its pictures on itself alone
+  instead of spreading each picture over every core (21 to 30 ms under the same
+  load).
+
 ### Changed (faster blur analysis)
 
 - The face blur's analysis is about 3 times faster on a 720p video and 2.5 times

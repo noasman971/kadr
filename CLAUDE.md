@@ -599,6 +599,18 @@ Details: [docs/architecture.md](docs/architecture.md).
 - The preview composes a large canvas at a half (or quarter) of its size when that
   still covers the requested size (`preview::composition_size_for`). Preview tests
   that compare pixels with an export ask for at least half the canvas, or expect it.
+- **Desktop preview playback asks frames ahead** (decision 0131): the preview
+  thread keeps `Playback` frames in the order asked and lets a `Still` frame
+  replace every frame waiting. Never send playback frames as still frames (each
+  would supersede the last, and playback shows one frame per round trip, the
+  jerk the owner saw), nor a seek or a pause's frame as a playback frame (it
+  would wait behind the frames asked ahead). The front end draws a playback
+  frame when the playhead reaches it (`playbackFrames.ts`), never when its
+  answer comes. The preview thread runs its rayon loops on itself alone
+  (`run_parallel_loops_on_this_thread`): on rayon's global pool, a frame took 8
+  times longer while other programs kept half the cores busy (a loop over every
+  core ends with its slowest piece). Measure preview speed under load too
+  (a program keeping some threads busy), not only on a quiet computer.
 - Python on Windows writes CRLF line endings in text mode, and Git Bash's `grep` and
   `cat -A` do not show them: patch scripts must open files with `newline=''` and
   write with `newline` set to a line feed, or the next exact-text replacement
