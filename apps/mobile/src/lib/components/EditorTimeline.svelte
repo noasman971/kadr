@@ -10,16 +10,38 @@
   Above the main track, each subtitle track is a lane of cues (phase 9i): a tap
   selects a cue, a second tap opens its words, and the selected cue's handles
   move its edges, between the cues around it, without moving anything else.
+
+  Under it, each audio track is a lane of sounds (phase 9k, decision record
+  0141): the selected sound follows a finger along its lane and its handles
+  trim it, without moving anything else. A long press on a main-track clip
+  turns the track into a row of blocks, one per clip, and the pressed one
+  follows the finger to its new place. The speaker at the left mutes every
+  track that plays sound.
 -->
 <script lang="ts">
   import { onDestroy, onMount } from "svelte";
 
-  import type { ClipView } from "$desktop/api/types";
+  import type { ClipView, TrackView } from "$desktop/api/types";
   import { rangeOnClipBox, unsureRangesOfClip } from "$desktop/blur/unsureMoments";
   import { TICKS_PER_SECOND, ticksPerFrame } from "$desktop/time/ticks";
 
   import { getThumbnail } from "../api/editorBackend";
+  import {
+    AUDIO_LANE_STEP,
+    audioStartAfterMove,
+    audioTimesAfterTrim,
+    audioTracksOf,
+    type ClipTimes,
+  } from "../editing/audioLanes";
   import { clipAt, durationAfterTrim, frameRateOf, mainTrackOf, type ClipEdge } from "../editing/mainTrack";
+  import {
+    LONG_PRESS_MILLISECONDS,
+    clipsInNewOrder,
+    placeAtX,
+    placeOf,
+    reorderRowFor,
+    type ReorderRow,
+  } from "../editing/mainTrackOrder";
   import {
     SUBTITLE_LANE_STEP,
     cueAt,
@@ -49,6 +71,7 @@
   } from "../gestures/timelineGestures";
   import { translate } from "../i18n/translate";
   import { editorSession } from "../state/editorSession.svelte";
+  import Icon from "./Icon.svelte";
 
   /** Zoom when a project opens: about seven seconds across a phone. */
   const STARTING_PIXELS_PER_SECOND = 60;
@@ -57,6 +80,8 @@
   const HANDLE_WIDTH = 14;
   /** A moment to check stays visible however far the timeline is zoomed out. */
   const MOMENT_TO_CHECK_MINIMUM_WIDTH = 3;
+  /** The mute-all speaker's size, in CSS pixels (a thumb's target). */
+  const SPEAKER_SIZE = 44;
 
   let canvas: HTMLCanvasElement | undefined = $state();
   let pixelsPerSecond = $state(STARTING_PIXELS_PER_SECOND);
@@ -66,6 +91,11 @@
   let trim = $state<{ clipId: number; edge: ClipEdge; durationTicks: number } | null>(null);
   /** The cue whose edge a finger moves and its times so far (`null`: none). */
   let cueTrim = $state<{ clipId: number; times: CueTimes } | null>(null);
+  /** The sound a finger moves or trims and its times so far (`null`: none). */
+  let audioDrag = $state<{ clipId: number; times: ClipTimes } | null>(null);
+  /** The main-track clip a long press lifted, the place it would take, and the finger (`null`: none). */
+  let reorder = $state<{ clipId: number; place: number; fingerX: number; row: ReorderRow } | null>(null);
+  let longPressTimer: ReturnType<typeof setTimeout> | null = null;
   let resizeObserver: ResizeObserver | null = null;
 
   const fingers = new Map<number, TouchPoint>();
@@ -74,11 +104,21 @@
     | { kind: "slide"; startX: number; startY: number; ticksAtStart: number; isTapSoFar: boolean }
     | { kind: "trim"; clip: ClipView; edge: ClipEdge; startX: number }
     | { kind: "cueTrim"; cue: ClipView; edge: ClipEdge; startX: number; startY: number; isTapSoFar: boolean }
+    | { kind: "audioMove"; clip: ClipView; startX: number; startY: number; isTapSoFar: boolean }
+    | { kind: "audioTrim"; clip: ClipView; edge: ClipEdge; startX: number }
+    | { kind: "reorder" }
     | { kind: "pinch"; distanceAtStart: number; zoomAtStart: number };
   let gesture: Gesture = { kind: "none" };
 
   const view = $derived(editorSession.view);
   const subtitleTracks = $derived(view ? subtitleTracksOf(view) : []);
+  const audioTracks = $derived(view ? audioTracksOf(view) : []);
+  /** Whether a track plays sound: the speaker that mutes them all is shown then. */
+  const hasSoundTracks = $derived(view?.tracks.some((track) => track.hasSound) ?? false);
+  const speakerTop = $derived.by(() => {
+    const layout = timelineLanesOf(subtitleTracks.length, cssHeight, RULER_HEIGHT, BOTTOM_MARGIN, audioTracks.length);
+    return layout.mainTop + Math.max(0, (layout.mainHeight - SPEAKER_SIZE) / 2);
+  });
 
   /** The project opening the thumbnails belong to: another one clears them (its media numbers name other files). */
   let openingOfThumbnails: number | null = null;
@@ -112,11 +152,19 @@
     resizeObserver.observe(canvas);
   });
 
-  onDestroy(() => resizeObserver?.disconnect());
+  onDestroy(() => {
+    resizeObserver?.disconnect();
+    stopLongPress();
+  });
 
   $effect(() => {
     void thumbnailArrivals;
-    draw(editorSession.playheadTicks, pixelsPerSecond, cssWidth, cssHeight, editorSession.selectedClipId, trim, cueTrim);
+    draw(editorSession.playheadTicks, pixelsPerSecond, cssWidth, cssHeight, editorSession.selectedClipId, {
+      trimmed: trim,
+      cueTrimmed: cueTrim,
+      audioDragged: audioDrag,
+      reordered: reorder,
+    });
   });
 
   function place(): TimelinePlace {
@@ -124,7 +172,7 @@
   }
 
   function lanes(): TimelineLanes {
-    return timelineLanesOf(subtitleTracks.length, cssHeight, RULER_HEIGHT, BOTTOM_MARGIN);
+    return timelineLanesOf(subtitleTracks.length, cssHeight, RULER_HEIGHT, BOTTOM_MARGIN, audioTracks.length);
   }
 
   /** The clips as drawn: a clip being trimmed has its new length, and later clips follow an end trim. */
@@ -146,14 +194,21 @@
     });
   }
 
+  /** What fingers are changing, drawn before it is sent. */
+  interface Changing {
+    trimmed: typeof trim;
+    cueTrimmed: typeof cueTrim;
+    audioDragged: typeof audioDrag;
+    reordered: typeof reorder;
+  }
+
   function draw(
     playheadTicks: number,
     zoom: number,
     width: number,
     height: number,
     selectedClipId: number | null,
-    trimmed: typeof trim,
-    cueTrimmed: typeof cueTrim,
+    { trimmed, cueTrimmed, audioDragged, reordered }: Changing,
   ): void {
     const context = canvas?.getContext("2d");
     if (!canvas || !context || width === 0 || height === 0) {
@@ -168,7 +223,7 @@
     context.clearRect(0, 0, width, height);
     const where: TimelinePlace = { centerX: width / 2, playheadTicks, pixelsPerSecond: zoom };
     const track = view ? mainTrackOf(view) : null;
-    const layout = timelineLanesOf(subtitleTracks.length, height, RULER_HEIGHT, BOTTOM_MARGIN);
+    const layout = timelineLanesOf(subtitleTracks.length, height, RULER_HEIGHT, BOTTOM_MARGIN, audioTracks.length);
     const clipTop = layout.mainTop;
     const clipHeight = layout.mainHeight;
     const opening = view?.openingIdentity ?? null;
@@ -179,12 +234,26 @@
 
     context.font = `12px ${color("--font-ui") || "sans-serif"}`;
     context.textBaseline = "middle";
+    // While the main track is reordered, the other lanes step back.
+    context.globalAlpha = reordered ? 0.35 : 1;
     subtitleTracks.forEach((subtitleTrack, index) => {
       const lane = layout.subtitleLanes[index];
       if (lane) {
         drawCues(context, subtitleTrack.clips, lane, where, width, selectedClipId, cueTrimmed, color);
       }
     });
+    audioTracks.forEach((soundTrack, index) => {
+      const lane = layout.audioLanes[index];
+      if (lane) {
+        drawSounds(context, soundTrack.clips, lane, where, width, selectedClipId, audioDragged, soundTrack.isMuted, color);
+      }
+    });
+    context.globalAlpha = 1;
+    if (reordered && track) {
+      drawReorderRow(context, track, reordered, { top: clipTop, height: clipHeight }, color);
+      drawRuler(context, where, width, color);
+      return;
+    }
     for (const { clip, start, end } of drawnClips(track?.clips ?? [], trimmed)) {
       const left = xOf(start, where);
       const right = xOf(end, where);
@@ -192,8 +261,9 @@
         continue;
       }
       const isSelected = clip.id === selectedClipId;
-      context.fillStyle = color("--color-clip-video");
-      context.strokeStyle = isSelected ? color("--color-accent") : color("--color-clip-video-edge");
+      const isPhoto = clip.kind === "image";
+      context.fillStyle = color(isPhoto ? "--color-clip-image" : "--color-clip-video");
+      context.strokeStyle = isSelected ? color("--color-accent") : color(isPhoto ? "--color-clip-image-edge" : "--color-clip-video-edge");
       context.lineWidth = isSelected ? 3 : 1;
       context.beginPath();
       context.roundRect(left + 1, clipTop, Math.max(2, right - left - 2), clipHeight, 6);
@@ -207,7 +277,8 @@
       context.beginPath();
       context.rect(left + 4, clipTop, Math.max(0, right - left - 8), clipHeight);
       context.clip();
-      drawClipName(context, clip.name, Math.max(left, 0) + 6, clipTop + 6, color);
+      // The name starts right of the speaker, which lies over the track's left.
+      drawClipName(context, clip.name, Math.max(left, hasSoundTracks ? SPEAKER_SIZE + 12 : 0) + 6, clipTop + 6, color);
       context.restore();
       if (isSelected) {
         context.fillStyle = color("--color-accent");
@@ -276,6 +347,137 @@
         context.font = `12px ${color("--font-ui") || "sans-serif"}`;
       }
     }
+  }
+
+  /**
+   * A sound lane's clips: blocks with their names, the selected one outlined
+   * with its handles, the one a finger moves or trims at its new times; a muted
+   * track's paler.
+   */
+  function drawSounds(
+    context: CanvasRenderingContext2D,
+    sounds: ClipView[],
+    lane: { top: number; height: number },
+    where: TimelinePlace,
+    width: number,
+    selectedClipId: number | null,
+    audioDragged: typeof audioDrag,
+    isMuted: boolean,
+    color: (name: string) => string,
+  ): void {
+    const alphaBefore = context.globalAlpha;
+    for (const sound of sounds) {
+      const times =
+        audioDragged && audioDragged.clipId === sound.id
+          ? audioDragged.times
+          : { startTicks: sound.startTicks, endTicks: sound.startTicks + sound.durationTicks };
+      const left = xOf(times.startTicks, where);
+      const right = xOf(times.endTicks, where);
+      if (right < 0 || left > width) {
+        continue;
+      }
+      const isSelected = sound.id === selectedClipId;
+      context.globalAlpha = alphaBefore * (isMuted ? 0.5 : 1);
+      context.fillStyle = color("--color-clip-audio");
+      context.strokeStyle = isSelected ? color("--color-accent") : color("--color-clip-audio-edge");
+      context.lineWidth = isSelected ? 3 : 1;
+      context.beginPath();
+      context.roundRect(left + 1, lane.top, Math.max(2, right - left - 2), lane.height, 5);
+      context.fill();
+      context.stroke();
+      context.save();
+      context.beginPath();
+      context.rect(left + 4, lane.top, Math.max(0, right - left - 8), lane.height);
+      context.clip();
+      context.fillStyle = "#ffffff";
+      context.fillText(sound.name, Math.max(left, 0) + 7, lane.top + lane.height / 2);
+      context.restore();
+      if (isSelected) {
+        context.fillStyle = color("--color-accent");
+        for (const x of [left, right]) {
+          context.beginPath();
+          context.roundRect(x - HANDLE_WIDTH / 2, lane.top - 2, HANDLE_WIDTH, lane.height + 4, 4);
+          context.fill();
+        }
+      }
+    }
+    context.globalAlpha = alphaBefore;
+  }
+
+  /**
+   * The main track while a clip is reordered: one block per clip in the new
+   * order, the lifted one under the finger and its slot left empty.
+   */
+  function drawReorderRow(
+    context: CanvasRenderingContext2D,
+    track: TrackView,
+    reordered: NonNullable<typeof reorder>,
+    lane: { top: number; height: number },
+    color: (name: string) => string,
+  ): void {
+    const { row, place, fingerX, clipId } = reordered;
+    const size = Math.min(row.blockSize, lane.height);
+    const top = lane.top + (lane.height - size) / 2;
+    const ordered = clipsInNewOrder(track, clipId, place);
+    ordered.forEach((clip, index) => {
+      const left = row.left + index * row.step;
+      if (clip.id === clipId) {
+        context.strokeStyle = color("--color-accent");
+        context.lineWidth = 2;
+        context.setLineDash([4, 3]);
+        context.beginPath();
+        context.roundRect(left, top, size, size, 6);
+        context.stroke();
+        context.setLineDash([]);
+      } else {
+        drawBlock(context, clip, left, top, size, false, color);
+      }
+    });
+    const lifted = track.clips.find((clip) => clip.id === clipId);
+    if (lifted) {
+      const liftedSize = size + 8;
+      drawBlock(context, lifted, fingerX - liftedSize / 2, top - 8, liftedSize, true, color);
+    }
+  }
+
+  /** One clip as a square block with its first thumbnail. */
+  function drawBlock(
+    context: CanvasRenderingContext2D,
+    clip: ClipView,
+    left: number,
+    top: number,
+    size: number,
+    isLifted: boolean,
+    color: (name: string) => string,
+  ): void {
+    context.fillStyle = color(clip.kind === "image" ? "--color-clip-image" : "--color-clip-video");
+    context.beginPath();
+    context.roundRect(left, top, size, size, 6);
+    context.fill();
+    const media = clip.mediaId === null ? undefined : view?.media.find((item) => item.id === clip.mediaId);
+    if (media && clip.mediaId !== null) {
+      const ratio = window.devicePixelRatio;
+      const picture = thumbnails.thumbnailFor({
+        mediaId: clip.mediaId,
+        filePath: media.filePath,
+        sourceTimeTicks: clip.sourceStartTicks ?? 0,
+        maxWidth: Math.ceil(size * ratio),
+        maxHeight: Math.ceil(size * ratio),
+      });
+      if (picture) {
+        context.save();
+        context.beginPath();
+        context.roundRect(left, top, size, size, 6);
+        context.clip();
+        drawCovering(context, picture, left, top, size, size);
+        context.restore();
+      }
+    }
+    context.strokeStyle = isLifted ? color("--color-accent") : color("--color-clip-video-edge");
+    context.lineWidth = isLifted ? 3 : 1;
+    context.beginPath();
+    context.roundRect(left, top, size, size, 6);
+    context.stroke();
   }
 
   /**
@@ -489,6 +691,7 @@
     (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
     fingers.set(event.pointerId, pointOf(event));
     if (fingers.size >= 2) {
+      stopLongPress();
       cancelTrim();
       const [first, second] = [...fingers.values()];
       if (first && second) {
@@ -506,6 +709,9 @@
       cueTrim = { clipId: cue.id, times: { startTicks: cue.startTicks, endTicks: cue.startTicks + cue.durationTicks } };
       return;
     }
+    if (pressSelectedSound(event)) {
+      return;
+    }
     const selected = editorSession.selectedClip;
     const isOnMainLane = laneUnderFinger(localY(event), lanes())?.kind === "main";
     const edge = selected && isOnMainLane ? edgeUnderFinger(localX(event), selected, place()) : null;
@@ -521,6 +727,66 @@
       ticksAtStart: editorSession.playheadTicks,
       isTapSoFar: true,
     };
+    const track = mainTrackOf(view);
+    const pressed = isOnMainLane && track ? clipAt(track, ticksAtX(localX(event), place())) : null;
+    if (pressed) {
+      startLongPress(pressed.id);
+    }
+  }
+
+  /**
+   * A finger on the selected sound: on a handle it trims that edge, on its
+   * body it moves the sound along its lane (or taps it). Answers whether it
+   * started either.
+   */
+  function pressSelectedSound(event: PointerEvent): boolean {
+    const selected = editorSession.selectedAudioClip;
+    const lane = laneUnderFinger(localY(event), lanes());
+    if (!selected || lane?.kind !== "audio" || audioTracks[lane.laneIndex]?.id !== selected.track.id) {
+      return false;
+    }
+    const { clip } = selected;
+    const times = { startTicks: clip.startTicks, endTicks: clip.startTicks + clip.durationTicks };
+    const edge = edgeUnderFinger(localX(event), clip, place());
+    if (edge) {
+      gesture = { kind: "audioTrim", clip, edge, startX: event.clientX };
+      audioDrag = { clipId: clip.id, times };
+      return true;
+    }
+    const ticks = ticksAtX(localX(event), place());
+    if (ticks < times.startTicks || ticks >= times.endTicks) {
+      return false;
+    }
+    gesture = { kind: "audioMove", clip, startX: event.clientX, startY: event.clientY, isTapSoFar: true };
+    return true;
+  }
+
+  /**
+   * Lifts `clipId` for reordering once the finger has stayed still long
+   * enough; a slide or a second finger before then stops it.
+   */
+  function startLongPress(clipId: number): void {
+    stopLongPress();
+    longPressTimer = setTimeout(() => {
+      longPressTimer = null;
+      const track = view ? mainTrackOf(view) : null;
+      const [finger] = [...fingers.values()];
+      if (gesture.kind !== "slide" || !gesture.isTapSoFar || fingers.size !== 1 || !finger || !track) {
+        return;
+      }
+      const fingerX = finger.x - (canvas?.getBoundingClientRect().left ?? 0);
+      const pressedPlace = placeOf(track, clipId);
+      gesture = { kind: "reorder" };
+      reorder = { clipId, place: pressedPlace, fingerX, row: reorderRowFor(track.clips.length, cssWidth, pressedPlace, fingerX) };
+      editorSession.select(clipId);
+    }, LONG_PRESS_MILLISECONDS);
+  }
+
+  function stopLongPress(): void {
+    if (longPressTimer !== null) {
+      clearTimeout(longPressTimer);
+      longPressTimer = null;
+    }
   }
 
   function moveFinger(event: PointerEvent): void {
@@ -533,6 +799,7 @@
         return;
       }
       gesture.isTapSoFar = false;
+      stopLongPress();
       editorSession.seek(
         ticksAfterStripDrag(gesture.ticksAtStart, event.clientX - gesture.startX, pixelsPerSecond, view.durationTicks, TICKS_PER_SECOND),
       );
@@ -555,6 +822,28 @@
         const times = cueTimesAfterTrim(track, cue, edge, moved, frameRateOf(view), view.durationTicks);
         cueTrim = { clipId: cue.id, times };
       }
+    } else if (gesture.kind === "reorder" && reorder) {
+      const track = mainTrackOf(view);
+      const fingerX = localX(event);
+      reorder = { ...reorder, fingerX, place: placeAtX(fingerX, reorder.row, track?.clips.length ?? 0) };
+    } else if (gesture.kind === "audioMove") {
+      if (gesture.isTapSoFar && isTap(gesture.startX, gesture.startY, event.clientX, event.clientY)) {
+        return;
+      }
+      gesture.isTapSoFar = false;
+      const { clip, startX } = gesture;
+      const track = audioTracks.find((candidate) => candidate.id === clip.trackId);
+      if (track) {
+        const startTicks = audioStartAfterMove(track, clip, ticksOfMove(event.clientX - startX, pixelsPerSecond), frameRateOf(view));
+        audioDrag = { clipId: clip.id, times: { startTicks, endTicks: startTicks + clip.durationTicks } };
+      }
+    } else if (gesture.kind === "audioTrim") {
+      const { clip, edge, startX } = gesture;
+      const track = audioTracks.find((candidate) => candidate.id === clip.trackId);
+      if (track) {
+        const moved = ticksOfMove(event.clientX - startX, pixelsPerSecond);
+        audioDrag = { clipId: clip.id, times: audioTimesAfterTrim(track, clip, edge, moved, frameRateOf(view)) };
+      }
     } else if (gesture.kind === "pinch") {
       const [first, second] = [...fingers.values()];
       if (first && second) {
@@ -569,8 +858,32 @@
     }
     const finished = gesture;
     gesture = { kind: "none" };
+    stopLongPress();
     if (event.type === "pointercancel") {
       cancelTrim();
+      return;
+    }
+    if (finished.kind === "reorder" && reorder) {
+      const { clipId, place: newPlace } = reorder;
+      void editorSession.reorderClip(clipId, newPlace).finally(() => {
+        reorder = null;
+      });
+      return;
+    }
+    if (finished.kind === "audioMove" || finished.kind === "audioTrim") {
+      const dragged = audioDrag;
+      if (finished.kind === "audioMove" && finished.isTapSoFar) {
+        audioDrag = null;
+        tapAt(event);
+      } else if (dragged && finished.kind === "audioMove") {
+        void editorSession.moveSelectedAudioClip(dragged.times.startTicks).finally(() => {
+          audioDrag = null;
+        });
+      } else if (dragged && finished.kind === "audioTrim") {
+        void editorSession.trimSelectedAudioClip(finished.edge, dragged.times).finally(() => {
+          audioDrag = null;
+        });
+      }
       return;
     }
     if ((finished.kind === "slide" || finished.kind === "cueTrim") && finished.isTapSoFar && view) {
@@ -591,7 +904,8 @@
 
   /**
    * A tap selects what is under it: a cue on a subtitle lane (tapping the
-   * selected cue again opens its words), a clip on the main track, or nothing.
+   * selected cue again opens its words), a sound on a sound lane, a clip on
+   * the main track, or nothing.
    */
   function tapAt(event: PointerEvent): void {
     if (!view) {
@@ -609,6 +923,11 @@
       }
       return;
     }
+    if (lane?.kind === "audio") {
+      const soundTrack = audioTracks[lane.laneIndex];
+      editorSession.select((soundTrack ? clipAt(soundTrack, ticks) : null)?.id ?? null);
+      return;
+    }
     const track = lane?.kind === "main" ? mainTrackOf(view) : null;
     const tapped = track ? clipAt(track, ticks) : null;
     editorSession.select(tapped?.id ?? null);
@@ -617,6 +936,8 @@
   function cancelTrim(): void {
     trim = null;
     cueTrim = null;
+    audioDrag = null;
+    reorder = null;
   }
 
   /**
@@ -637,25 +958,62 @@
   }
 </script>
 
-<canvas
-  class="timeline"
-  style:--subtitle-lanes-height={`${subtitleTracks.length * SUBTITLE_LANE_STEP}px`}
-  bind:this={canvas}
-  aria-label={translate("editor.timeline")}
-  onpointerdown={pressFinger}
-  onpointermove={moveFinger}
-  onpointerup={liftFinger}
-  onpointercancel={liftFinger}
-></canvas>
+<div class="timeline-area">
+  <canvas
+    class="timeline"
+    style:--subtitle-lanes-height={`${subtitleTracks.length * SUBTITLE_LANE_STEP}px`}
+    style:--audio-lanes-height={`${audioTracks.length * AUDIO_LANE_STEP}px`}
+    bind:this={canvas}
+    aria-label={translate("editor.timeline")}
+    onpointerdown={pressFinger}
+    onpointermove={moveFinger}
+    onpointerup={liftFinger}
+    onpointercancel={liftFinger}
+  ></canvas>
+  {#if hasSoundTracks && !reorder}
+    <button
+      class="speaker"
+      type="button"
+      style:top={`${speakerTop}px`}
+      aria-pressed={editorSession.isAllMuted}
+      aria-label={translate(editorSession.isAllMuted ? "editor.soundOn" : "editor.muteAll")}
+      onclick={() => editorSession.setAllMuted(!editorSession.isAllMuted)}
+    >
+      <Icon name={editorSession.isAllMuted ? "volumeOff" : "volume"} size={22} />
+    </button>
+  {/if}
+</div>
 
 <style>
+  .timeline-area {
+    position: relative;
+  }
+
   .timeline {
     display: block;
     width: 100%;
-    height: calc(var(--timeline-height) + var(--subtitle-lanes-height, 0px));
+    height: calc(var(--timeline-height) + var(--subtitle-lanes-height, 0px) + var(--audio-lanes-height, 0px));
     touch-action: none;
     background: var(--color-bg-panel);
     border-top: 1px solid var(--color-border);
     border-bottom: 1px solid var(--color-border);
+  }
+
+  /* Fixed at the left, over the main track, which slides under it. */
+  .speaker {
+    position: absolute;
+    left: 6px;
+    width: 44px;
+    height: 44px;
+    display: grid;
+    place-items: center;
+    border: 1px solid var(--color-border-strong);
+    border-radius: 12px;
+    background: color-mix(in srgb, var(--color-bg-panel) 85%, transparent);
+    color: var(--color-text);
+  }
+
+  .speaker[aria-pressed="true"] {
+    color: var(--color-accent);
   }
 </style>

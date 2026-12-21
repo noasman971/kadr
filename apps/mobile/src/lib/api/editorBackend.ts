@@ -77,6 +77,29 @@ export function pickVideo(): Promise<string | null> {
   return invoke("pick_video");
 }
 
+/** What a picker offers: a video or a photo (*Add*), or a sound (*Music*). */
+export type PickedKind = "video" | "visual" | "sound";
+
+/** Where a file added to the project goes (`kadr_app_backend::editing::MediaPlacement`). */
+export type MediaPlacement =
+  | { kind: "atEndOfFirstTrack" }
+  | { kind: "at"; trackId: number | null; startTicks: number }
+  | { kind: "insertedBefore"; clipId: number | null };
+
+/** Opens the picker for `kind` and copies the chosen file into the media folder; its name, `null` when cancelled. */
+export function pickMedia(kind: PickedKind): Promise<string | null> {
+  return invoke("pick_media", { kind });
+}
+
+/** Adds the media folder's file to the open project at `placement`: one undo step (decision record 0141). */
+export function addMediaFile(
+  fileName: string,
+  placement: MediaPlacement,
+  openingIdentity: number | null,
+): Promise<EditResponse> {
+  return invoke("add_media_file", { fileName, placement, openingIdentity });
+}
+
 /** Starts a project from the media folder's video and opens it. */
 export function createProject(mediaFileName: string): Promise<ProjectView> {
   return invoke("create_project", { mediaFileName });

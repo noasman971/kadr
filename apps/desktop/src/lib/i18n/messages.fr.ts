@@ -880,6 +880,7 @@ export const frenchMessages: Messages = {
   "undo.addFirstVideo": "ajouter la première vidéo (et son format)",
   "undo.importMedia": "importer des fichiers",
   "undo.moveClip": "déplacer un clip",
+  "undo.moveClipInTrackOrder": "changer l'ordre des clips",
   "undo.trimClip": "raccourcir ou allonger un clip",
   "undo.rippleTrimClip": "raccourcir ou allonger un clip et décaler les suivants",
   "undo.splitClip": "couper le clip",

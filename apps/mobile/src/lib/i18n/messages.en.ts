@@ -124,6 +124,10 @@ export const mobileEnglishMessages = {
   "blur.correctedOneToCheck": "Blur corrected. 1 moment still to check.",
   "blur.correctedToCheck": "Blur corrected. {count} moments still to check.",
   "blur.stopped": "Stopped: nothing was added.",
+  "editor.add": "Add",
+  "editor.music": "Music",
+  "editor.muteAll": "Mute all sound",
+  "editor.soundOn": "Turn the sound back on",
   "measure.back": "Back",
   "failure.dismiss": "Dismiss",
 } as const;

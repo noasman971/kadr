@@ -123,6 +123,10 @@ export const mobileFrenchMessages: MobileMessages = {
   "blur.correctedOneToCheck": "Flou corrigé. Encore 1 moment à vérifier.",
   "blur.correctedToCheck": "Flou corrigé. Encore {count} moments à vérifier.",
   "blur.stopped": "Arrêté : rien n'a été ajouté.",
+  "editor.add": "Ajouter",
+  "editor.music": "Musique",
+  "editor.muteAll": "Couper tout le son",
+  "editor.soundOn": "Remettre le son",
   "measure.back": "Retour",
   "failure.dismiss": "Fermer",
 };

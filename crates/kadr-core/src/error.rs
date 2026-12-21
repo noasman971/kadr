@@ -148,6 +148,21 @@ pub enum EditError {
         clip_end: Timestamp,
     },
 
+    /// Time can only be inserted on a track at a cut, not inside a clip.
+    #[error(
+        "time can only be inserted at a cut: {requested_time} is inside clip {clip_id}, which runs from {clip_start} to {clip_end}"
+    )]
+    TimeInsideClip {
+        /// The clip running across the time.
+        clip_id: ClipId,
+        /// The rejected time on the timeline.
+        requested_time: Timestamp,
+        /// Where the clip starts.
+        clip_start: Timestamp,
+        /// Where the clip ends.
+        clip_end: Timestamp,
+    },
+
     /// Trimming would leave nothing of the clip.
     #[error(
         "moving an edge of clip {clip_id} to {requested_time} would leave the clip empty; to delete it, remove it instead"
