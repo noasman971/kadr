@@ -492,6 +492,39 @@ The settings and requests are pure functions (`editing/pictureSettings.ts`,
 `editing/clipMenu.ts`); the tools' states (`state/pictureTool.svelte.ts`,
 `state/clipMenuTool.svelte.ts`) are tested with a stand-in editor.
 
+Checked on the API 36 emulator (2026-12-21) with real touch events through
+DevTools, and the system's pickers with taps:
+- A long press on the second half of a cut video opened its menu.
+  *Replace* opened the photo picker, and the green-screen video tapped there
+  replaced the clip as one undo step (`replaceClipMedia`); *Undo* took the
+  import away with it, *Redo* brought both back. *Duplicate* added a copy,
+  selected; *Freeze frame* at 2 s held 3 s there; *Mirror* turned the
+  test pattern's timecode around.
+- *Key*, *Pick on the picture* and a tap on the green made `#00AF3E` the key
+  colour: the screen went transparent on the preview, and the sheet came
+  back open; the similarity slider went to 35 %.
+- *Colour*: exposure 1.0, saturation 149 %, temperature 39 and, under
+  *Advanced*, a 60 % vignette, all with a finger on the sliders.
+- *Look*: the file picker's *Swap.cube* (a look swapping red and blue) was
+  copied into `Looks` and shown.
+- *Crop on the picture*: the left handle dragged 60 CSS pixels cropped 17.6 %,
+  the top one 13.2 %; the cropped picture then fills the frame again, as on
+  the computer. With the sheet closed, two fingers pinched the picture to 0.6
+  and turned it 15°, one finger moved it, and *Background*, *Blurred* filled
+  the frame around it.
+- The export (15 s, H.264 and AAC), read with FFmpeg: at 1 s the cropped,
+  turned picture with its colours, red and blue swapped, over its blurred
+  copy; at 3 s the frozen frame; at 8.5 s the mirrored pattern on black where
+  the green was; at 12 s the copy.
+- *Steady* on a video shaken by up to 34 px a frame: the analysis's progress,
+  then "Enlarged by 10 %"; the smoothing slider made it 1.5 s. In the export
+  the motion from one frame to the next (phase correlation) fell from 31.5 px
+  on average to under the measure's 4 px.
+Found and fixed there: the long press opened the menu where the finger
+lifted, and the click the touch sent next pressed *Replace*, opening the
+photo picker. A tap that ends a gesture now lets that click die
+(`gestures/ghostClick.ts`).
+
 **Format** (phase 9p, [decision
 0152](decisions/0152-mobile-format-and-export-choices.md)): with nothing
 selected, *Format* opens a sheet for the project's shape (9:16, 16:9, 1:1,

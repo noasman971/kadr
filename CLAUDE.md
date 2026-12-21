@@ -954,6 +954,15 @@ Details: [docs/architecture.md](docs/architecture.md).
   Crops and blur regions stay in source pixels; the app's blur overlay inverts the
   whole source-to-canvas matrix, so it follows. A mirrored layer is never
   `maps_pixels_one_to_one`.
+- **A touch's click lands on what its lift opened.** A sheet opened on
+  `pointerup` is under the finger when the click that follows comes, and the
+  click pressed a button there (the mobile clip menu's *Replace* opened the
+  photo picker on the emulator) or its backdrop, which closes it. A gesture
+  that ends with a tap and opens something calls
+  `swallowClickAfterLift(window, …)` (`apps/mobile/src/lib/gestures/ghostClick.ts`).
+- Node's `EventTarget.removeEventListener(type, listener, true)` ignores the
+  boolean: a listener added with capture stays. Pass `{ capture: true }` to
+  both calls, or a test under vitest sees the listener run forever.
 - A Svelte menu or dialog whose parent clears the state its props read when it
   closes (`clipMenu = null`) must not read those props in an action run as it
   closes: `ClipMenu` and `ReplaceMediaDialog` keep the clip they opened on
