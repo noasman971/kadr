@@ -8,6 +8,22 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
 
 ## [Unreleased]
 
+### Added (a clip's sound and speed on the phone)
+
+- The mobile editor's *Sound* tool (phase 9m, decision record 0142), for a
+  video with sound or a sound on a sound lane: the volume, the fades, a voice
+  preset, the clip's effects turned off or removed, *Even out the loudness*
+  (measured in the background, then one undo step) and *Extract the sound*.
+- Its *Speed* tool, for a video or a sound: a few speeds as buttons and a
+  slider for the others, the ready-made speed curves, playing backwards and
+  whether voices keep their pitch. On the main track the clips after it
+  follow its end, in the same undo step (`movesLaterClips`, with the new
+  `RemoveTimeFromTrack` command).
+- The loudness measure (`loudness_jobs.rs`) moved into the shared editing
+  layer, `kadr-app-backend`.
+- On the phone, two notices in a row with the same words ("Undone: change the
+  speed") each stay their whole moment; the second faded early.
+
 ### Added (media, photos and music on the phone)
 
 - The mobile editor adds videos and photos to a project (phase 9k, decision

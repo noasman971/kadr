@@ -11,7 +11,7 @@
   panel takes the tools' place while it is open.
 -->
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
 
   import { formatTimecode } from "$desktop/time/ticks";
 
@@ -60,9 +60,11 @@
     return () => document.removeEventListener("visibilitychange", pauseWhenHidden);
   });
 
-  // A notice ("Undone: …") fades after a moment.
+  // A notice ("Undone: …") fades after a moment, counted from when it was
+  // shown: the same words shown again start the moment again.
   $effect(() => {
-    if (editorSession.notice === null) {
+    void editorSession.noticesShown;
+    if (untrack(() => editorSession.notice) === null) {
       return;
     }
     const timer = setTimeout(() => (editorSession.notice = null), 2500);

@@ -674,6 +674,18 @@ describe("adding media and music", () => {
   });
 });
 
+describe("notices", () => {
+  it("count the same words shown twice as two notices, so each one gets its moment", async () => {
+    const session = await sessionWithAProject();
+    const shownBefore = session.noticesShown;
+    session.notice = "Undone: change the speed";
+    session.notice = "Undone: change the speed";
+    session.notice = null;
+    expect(session.noticesShown).toBe(shownBefore + 2);
+    expect(session.notice).toBeNull();
+  });
+});
+
 describe("the Sound and Speed sheets", () => {
   /** The project with a sound on a sound lane (track 7, clip 9) under its video. */
   function viewWithASound(revision: number): ProjectView {

@@ -136,8 +136,25 @@ export class EditorSession {
   /** A project is being created, opened or picked. */
   isBusy = $state(false);
   failure = $state<string | null>(null);
+  #notice = $state<string | null>(null);
+  /**
+   * How many notices were shown: the screen fades each one after a moment,
+   * and the same words twice in a row are two notices (two undos of a speed
+   * change), so it follows this number rather than the words.
+   */
+  noticesShown = $state(0);
+
   /** A short message after an undo or redo ("Undone: split a clip"). */
-  notice = $state<string | null>(null);
+  get notice(): string | null {
+    return this.#notice;
+  }
+
+  set notice(words: string | null) {
+    this.#notice = words;
+    if (words !== null) {
+      this.noticesShown += 1;
+    }
+  }
   previewArea = $state<PreviewArea>({ cssWidth: 0, cssHeight: 0, devicePixelRatio: 1 });
   exportState = $state<ExportState>({ phase: "idle" });
   transcription = $state<TranscriptionState>({ phase: "closed" });
