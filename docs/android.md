@@ -544,6 +544,38 @@ back one at a time, to `clip_a` alone at 0–4 s. Two undos in a row with the sa
 words ("Undone: change the speed") showed the second notice for half its time:
 the screen now counts notices rather than comparing their words.
 
+**Subtitles by hand, silences and beats** ([decision 0143](decisions/0143-mobile-subtitles-and-sound-tools.md)).
+*Subtitles* (with nothing selected) opens a sheet that adds a subtitle at the
+playhead and opens its words, or imports an `.srt` file chosen in the phone's
+files (Android's document picker, no permission; the copy goes to the app's
+`Imports` folder and is deleted once read), its cues on a new subtitle track
+named after the file; the automatic subtitles follow below. With a cue
+selected, *Style* changes its track's size, colour, bold, what is behind the
+letters, top or bottom, and capitals, each one undo step that names only what
+changes (`setSubtitleStyle`). The *Sound* sheet finds a clip's silences in the
+background (the desktop's `silence_search` moved into `kadr-app-backend`; the
+shortest one to shorten is 0.3, 0.5, 1 or 2 s) and cuts them out in one undo
+step, the clips after it following; it also finds the clip's beats (the
+desktop's `beat_jobs` moved too), drawn as thin marks on the touch timeline.
+
+Checked on the API 36 emulator with real touches, on `pause.mp4` (6 s, 440 Hz
+with 2 s of silence from 2 s) and `beats.mp3` (8 s, a 1 kHz click every half
+second): the search found one silence (2.1–3.9 s, the 0.2 s pause kept), and
+the cut left two clips, 0–2.1 s and 2.1–4.2 s; the music, added with *Music*,
+got 15 beats at 120 BPM (0.503 s, 1.003 s…), marked on its lane; a cue added at
+1 s (1–3 s) had its words changed, then its track went to the top, in a box, in
+bold yellow capitals; `talk.srt`, picked in the document picker, came as a
+track of three cues at the file's times, its first cue selected. The export
+plays 440 Hz from 0 to 2.0 s and from 2.2 to 4.2 s with a click every half
+second to the end, and shows the styled cue at the top and the imported cues
+at the bottom (`<b>` drawn bold); fourteen undos stepped back to the single
+clip. The first export attempt failed on the emulator's decoder ("giving a
+sample to the decoder: ErrorUnknown"); the second, unchanged, passed.
+
+With the keyboard up, the web view pans its visual viewport (by 336 px there):
+a script that touches what `getBoundingClientRect` gives must subtract
+`visualViewport.offsetTop`, or its first touch after typing lands elsewhere.
+
 Every change is one undo step, saved at once (the desktop's editing layer,
 `kadr-app-backend`). *Export* first asks **what to export**: the **video**, the
 **sound alone**, a **GIF** or the **picture** at the playhead (phase 9p,

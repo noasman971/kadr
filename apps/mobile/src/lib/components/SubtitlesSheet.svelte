@@ -1,5 +1,8 @@
 <!--
-  Automatic subtitles on the phone (decision record 0125): choose the language
+  Subtitles on the phone. By hand (phase 9q, decision record 0143): a cue added
+  at the playhead, its words opened at once, or the cues of an `.srt` file
+  chosen in the phone's files, each one undo step.
+  Automatic subtitles (decision record 0125): choose the language
   spoken and the model, then Kadr recognises the timeline's speech on the phone
   and adds the cues on a new subtitle track, as one undo step. A model missing
   from the phone is downloaded only once the sheet has said its size and where
@@ -51,6 +54,15 @@
 <BottomSheet title={translate("subtitles.title")} onClose={() => editorSession.closeSubtitles()}>
   <div class="body">
     {#if state.phase === "choosing"}
+      <div class="by-hand">
+        <button type="button" class="secondary" onclick={() => void editorSession.subtitleTools.addHere()}>
+          {translate("subtitles.addHere")}
+        </button>
+        <button type="button" class="secondary" onclick={() => void editorSession.subtitleTools.importFile()}>
+          {translate("subtitles.importFile")}
+        </button>
+      </div>
+      <h3 class="heading">{translate("subtitles.automatic")}</h3>
       <p class="detail">{translate("subtitles.intro")}</p>
       {#if !editorSession.hasSound}
         <p role="alert">{translate("subtitles.noSound")}</p>
@@ -144,6 +156,19 @@
 
   p {
     margin: 0;
+  }
+
+  .by-hand {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding-bottom: 12px;
+    border-bottom: 1px solid var(--color-border, var(--color-bg-active));
+  }
+
+  .heading {
+    margin: 0;
+    font-size: var(--font-size-body);
   }
 
   .detail {

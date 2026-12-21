@@ -1,7 +1,8 @@
 <!--
   A clip's sound (phase 9m, decision record 0142): its volume at the playhead,
   its fades, a voice preset, its effects (turned off or removed), *Even out the
-  loudness*, and for a video on the main track *Extract the sound*. Every
+  loudness*, its silences cut out and its beats marked (phase 9q, decision
+  record 0143), and for a video on the main track *Extract the sound*. Every
   change is one undo step, sent for the clip and the project the sheet was
   opened on (`clipSettings.svelte.ts`). A slider's value is sent when the
   finger lifts.
@@ -20,10 +21,13 @@
     volumeSliderMaximum,
   } from "../editing/soundAndSpeed";
   import type { MobileMessageKey } from "../i18n/messages.en";
-  import { formatNumber, translate } from "../i18n/translate";
+  import { formatNumber, translate, translateDesktopText } from "../i18n/translate";
   import { editorSession } from "../state/editorSession.svelte";
+  import { SHORTEST_SILENCE_CHOICES } from "../state/soundAnalyses.svelte";
 
   const tool = editorSession.settings;
+  const analyses = tool.analyses;
+  const TICKS_PER_SECOND = 705_600_000;
 
   const VOICE_LABELS: Record<VoicePresetChoice, MobileMessageKey> = {
     deeper: "sound.voice.deeper",
@@ -56,6 +60,25 @@
         ]
       : [],
   );
+
+  const silenceCuts = $derived(analyses.cuts);
+  const beatsSummary = $derived.by((): string | null => {
+    const beats = clip?.beats;
+    if (!clip || !beats) {
+      return null;
+    }
+    const count = beats.beatTicks.length;
+    if (clip.speedCurve) {
+      return translateDesktopText("beats.summaryAlongCurve", { count });
+    }
+    return beats.tempoBpm === null
+      ? translateDesktopText("beats.summaryWithoutTempo", { count })
+      : translateDesktopText("beats.summary", { count, tempo: Math.round(beats.tempoBpm) });
+  });
+
+  function percentOf(fraction: number): number {
+    return Math.round(Math.min(1, Math.max(0, fraction)) * 100);
+  }
 
   function shown(slider: Slider, value: number): number {
     return moving?.slider === slider ? moving.value : value;
@@ -164,6 +187,71 @@
             {translate("sound.loudness")}
           </button>
           <span class="hint">{translate("sound.loudnessHint")}</span>
+        {/if}
+      </div>
+
+      <div class="setting">
+        <span class="label">{translate("sound.silences")}</span>
+        <div class="choices" role="radiogroup" aria-label={translate("sound.shortestSilence")}>
+          {#each SHORTEST_SILENCE_CHOICES as seconds (seconds)}
+            <button
+              type="button"
+              role="radio"
+              aria-checked={analyses.shortestSilenceSeconds === seconds}
+              class:chosen={analyses.shortestSilenceSeconds === seconds}
+              disabled={analyses.silences.phase === "searching"}
+              onclick={() => void analyses.setShortestSilence(seconds)}
+            >
+              {translate("sound.silenceLongerThan", { seconds: formatNumber(seconds, 1) })}
+            </button>
+          {/each}
+        </div>
+        {#if analyses.silences.phase === "searching"}
+          <span class="label">
+            {translateDesktopText("silences.searching", { percent: percentOf(analyses.silences.fraction) })}
+          </span>
+          <progress max="1" value={analyses.silences.fraction}></progress>
+        {:else if analyses.silences.phase === "found" && analyses.silences.plan.wholeClipIsSilent}
+          <span class="hint" role="status">{translate("sound.wholeClipSilent")}</span>
+        {:else if analyses.silences.phase === "found" && silenceCuts === null}
+          <span class="hint" role="status">{translate("sound.noSilence")}</span>
+        {:else if analyses.silences.phase === "found" && silenceCuts !== null}
+          <button class="secondary" type="button" onclick={() => void analyses.cutSilences()}>
+            {translate(silenceCuts.length === 1 ? "sound.cutSilence" : "sound.cutSilences", {
+              count: silenceCuts.length,
+              seconds: formatNumber(analyses.silences.plan.removedTicks / TICKS_PER_SECOND, 1),
+            })}
+          </button>
+        {:else}
+          <button class="secondary" type="button" onclick={() => void analyses.findSilences()}>
+            {translate("sound.findSilences")}
+          </button>
+          <span class="hint">{translate("sound.silencesHint")}</span>
+        {/if}
+      </div>
+
+      <div class="setting">
+        <span class="label">{translateDesktopText("beats.section")}</span>
+        {#if analyses.beats.phase === "detecting"}
+          <span class="label">
+            {translateDesktopText("beats.detecting", { percent: percentOf(analyses.beats.fraction) })}
+          </span>
+          <progress max="1" value={analyses.beats.fraction}></progress>
+          <button class="secondary" type="button" onclick={() => void analyses.stopBeats()}>{translate("sound.stop")}</button>
+        {:else}
+          {#if beatsSummary}
+            <span class="hint" role="status">{beatsSummary}</span>
+          {/if}
+          <button class="secondary" type="button" onclick={() => void analyses.detectBeats()}>
+            {translateDesktopText(clip.beats ? "beats.detectAgain" : "beats.detect")}
+          </button>
+          {#if clip.beats}
+            <button class="secondary" type="button" onclick={() => void analyses.forgetBeats()}>
+              {translateDesktopText("beats.remove")}
+            </button>
+          {:else}
+            <span class="hint">{translate("sound.beatsHint")}</span>
+          {/if}
         {/if}
       </div>
 

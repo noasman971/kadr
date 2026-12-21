@@ -20,6 +20,8 @@ import type {
   FrameRateChoice,
   NormalizeLoudnessResponse,
   ProjectView,
+  SilencePlan,
+  SilenceSearchSettings,
   SourceRegion,
   SpeechModelsView,
   TitleOverlay,
@@ -105,7 +107,8 @@ export function pickVideo(): Promise<string | null> {
 }
 
 /** What a picker offers: a video or a photo (*Add*), or a sound (*Music*). */
-export type PickedKind = "video" | "visual" | "sound";
+/** What the picker offers: a video, a video or a photo, a sound, or an `.srt` file (decision record 0143). */
+export type PickedKind = "video" | "visual" | "sound" | "subtitles";
 
 /** Where a file added to the project goes (`kadr_app_backend::editing::MediaPlacement`). */
 export type MediaPlacement =
@@ -326,6 +329,56 @@ export function normalizeClipLoudness(
 /** Stops the running loudness measure; no volume changes. */
 export function stopLoudnessMeasure(): Promise<void> {
   return invoke("stop_loudness_measure");
+}
+
+/**
+ * Finds what removing clip `clipId`'s silences would cut, in the project of
+ * `openingIdentity` as it is now (`sound_tool_commands.rs`); changes nothing.
+ * A newer search or `stopSilenceSearch` ends it with a `superseded` error.
+ */
+export function findClipSilences(
+  clipId: number,
+  settings: SilenceSearchSettings,
+  openingIdentity: number | null,
+  onProgress: (fraction: number) => void,
+): Promise<SilencePlan> {
+  const channel = new Channel<number>();
+  channel.onmessage = onProgress;
+  return invoke("find_clip_silences", { clipId, settings, openingIdentity, onProgress: channel });
+}
+
+/** Stops the running silence search. */
+export function stopSilenceSearch(): Promise<void> {
+  return invoke("stop_silence_search");
+}
+
+/**
+ * Finds clip `clipId`'s beats and keeps them on it as markers, one undo step,
+ * in the project of `openingIdentity` only. A newer detection or
+ * `stopBeatDetection` ends it with a `superseded` error.
+ */
+export function detectClipBeats(
+  clipId: number,
+  openingIdentity: number | null,
+  onProgress: (fraction: number) => void,
+): Promise<ProjectView> {
+  const channel = new Channel<number>();
+  channel.onmessage = onProgress;
+  return invoke("detect_clip_beats", { clipId, openingIdentity, onProgress: channel });
+}
+
+/** Stops the running beat detection; nothing changes. */
+export function stopBeatDetection(): Promise<void> {
+  return invoke("stop_beat_detection");
+}
+
+/**
+ * Adds the cues of the media folder's `.srt` file `fileName` (copied there by
+ * `pickMedia("subtitles")`) on a new subtitle track, one undo step, then
+ * deletes the copy (`subtitle_file_commands.rs`).
+ */
+export function importSubtitleFile(fileName: string, openingIdentity: number | null): Promise<EditResponse> {
+  return invoke("import_subtitle_file", { fileName, openingIdentity });
 }
 
 /**

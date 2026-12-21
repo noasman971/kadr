@@ -21,6 +21,10 @@
 //! - [`export_job`]: the export running in the background;
 //! - [`loudness_jobs`]: measuring how loud clips sound in the background, and
 //!   bringing them to a loudness target (decision record 0086);
+//! - [`silence_search`]: looking for a clip's silences in the background,
+//!   before they are cut out (decision record 0051);
+//! - [`beat_jobs`]: finding a clip's beats in the background and keeping
+//!   them as markers (decision record 0112);
 //! - [`playback_sound`]: the timeline's sound while it plays, mixed as the
 //!   export mixes it;
 //! - [`binary_messages`]: the byte layouts of pictures and sound sent to the
@@ -38,6 +42,7 @@
 //! tools (the desktop only).
 //! Interface work (windows, dialogs, Tauri commands) stays in the apps.
 
+pub mod beat_jobs;
 pub mod binary_messages;
 pub mod blur_overlay;
 pub mod blur_results;
@@ -49,6 +54,7 @@ pub mod media_workers;
 pub mod open_project;
 pub mod playback_sound;
 pub mod project_view;
+pub mod silence_search;
 pub mod sound_view;
 #[cfg(feature = "speech")]
 pub mod speech_jobs;

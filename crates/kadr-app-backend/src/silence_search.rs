@@ -1,4 +1,5 @@
-//! Looking for the silences of a clip in the background, for the silence dialog.
+//! Looking for the silences of a clip in the background, for the desktop's
+//! silence dialog and the phone's Sound sheet (decision record 0143).
 //!
 //! Only the latest search matters: starting another one (the user changed a
 //! setting) or stopping (the dialog closed) makes the running one stop after

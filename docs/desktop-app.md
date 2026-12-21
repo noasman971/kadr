@@ -539,10 +539,11 @@ Decision record 0057. *Automatic subtitles…* in the Text tab opens
 
 - **Three settings**: the threshold (dB), the shortest silence and the pause kept.
   Each change starts a new search after a quarter of a second.
-- **The search** runs in the back end (`find_clip_silences`, `silence_search.rs`)
-  on a snapshot of the project, off the interface's thread, with its progress
-  through a Tauri channel. A newer search, or closing the dialog
-  (`stop_silence_search`), stops the running one after its current 30 s of sound;
+- **The search** runs in the back end (`find_clip_silences`, `kadr-app-backend`'s
+  `silence_search.rs`, shared with the phone) on a snapshot of the project, off
+  the interface's thread, with its progress through a Tauri channel. A newer
+  search, or closing the dialog (`stop_silence_search`), stops the running one
+  after its current 30 s of sound;
   its result then comes back as `superseded` and is ignored. The dialog searches
   again if the clip changes meanwhile (an undo, or Claude).
 - **The strip** shows the clip with what would go hatched, and a summary: how many
@@ -593,7 +594,7 @@ Phase 8p (decision records 0110 to 0112, [ux.md](ux.md#sound-effects-and-beats-p
   never by an id read when it commits. `ClipView.soundEffects` lists them in the
   order they apply (`sound_view.rs`).
 - **Keep the pitch** is the edit `setSpeedKeepsPitch`; `ClipView.keepsPitch`.
-- **Beats** (`beat_jobs.rs`, `commands/beat_commands.rs`,
+- **Beats** (`kadr-app-backend`'s `beat_jobs.rs`, `commands/beat_commands.rs`,
   `src/lib/state/beats.svelte.ts`, `BeatInspector.svelte`): `detect_clip_beats`
   analyses a snapshot of the project in `spawn_blocking`, with progress through a
   `Channel`, outside the edit queue. One detection at a time (`AppState`'s

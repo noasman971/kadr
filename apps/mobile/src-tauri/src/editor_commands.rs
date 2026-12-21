@@ -88,17 +88,21 @@ pub async fn pick_video<R: Runtime>(
 }
 
 /// Opens the picker for `kind` (a video or photo to add, or music) and copies
-/// the chosen file into the media folder (decision 0141); answers the copy's
-/// file name, `None` when the user cancelled.
+/// the chosen file into the media folder (decision 0141), or an `.srt` file
+/// into the imports folder (decision 0143); answers the copy's file name,
+/// `None` when the user cancelled.
 #[tauri::command]
 pub async fn pick_media<R: Runtime>(
     app: AppHandle<R>,
     state: State<'_, MobileState>,
     kind: crate::media_picker::PickedKind,
 ) -> CommandResult<Option<String>> {
-    let media_folder = state.folders.media_folder();
+    let destination = match kind {
+        crate::media_picker::PickedKind::Subtitles => state.folders.imports_folder(),
+        _ => state.folders.media_folder(),
+    };
     let picked =
-        run_blocking(move || crate::media_picker::pick_media(&app, &media_folder, kind)).await?;
+        run_blocking(move || crate::media_picker::pick_media(&app, &destination, kind)).await?;
     Ok(picked.and_then(|path| {
         path.file_name()
             .map(|name| name.to_string_lossy().into_owned())
