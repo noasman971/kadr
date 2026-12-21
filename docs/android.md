@@ -513,6 +513,37 @@ selected, *Format* opens a sheet for the project's shape (9:16, 16:9, 1:1,
 rate, each one undo step that names only what changes (`setCanvasSize`,
 `setProjectSettings`).
 
+**A clip's sound and speed** ([decision 0142](decisions/0142-mobile-sound-and-speed.md)).
+With a video or a sound selected, *Sound* opens a sheet with the clip's volume
+(up to 200 %, or more when it is louder already), its fades in and out, five
+ready-made voices (deeper, higher, robot, telephone, radio) whose effects are
+listed with a switch and a bin each, *Even out the loudness* (−14 LUFS, measured
+in the background with its progress and *Stop*, the desktop's `loudness_jobs`
+moved into `kadr-app-backend`) and, for a video with sound on the main track,
+*Extract the sound*, which puts it on a sound lane and selects it. *Speed* opens
+another: 0.5× to 3× in one touch, a slider from 0.1× to 16× (logarithmic), five
+ready-made speed curves, *Play backwards* and *Voices keep their pitch*. On the
+main track the clips after it follow its new length in the same undo step
+(`RemoveTimeFromTrack`, the reverse of `InsertTimeInTrack`); on a sound lane the
+other sounds stay where they are.
+
+Checked on the API 36 emulator with real touches, on `clip_a` (4 s, 440 Hz) and
+`clip_b` (3 s, 660 Hz, added after it): a curve (`clip_a` 0–3.738 s, `clip_b`
+following), none, 2× (`clip_a` 0–2 s, `clip_b` 2–5 s), the pitch switch off, the
+slider to 0.44× (`clip_a` 0–9.091 s, `clip_b` after it) and back to 2×; `clip_b`
+played backwards at 50 % with a 1 s fade in, the *Robot* voice with one of its
+effects off, then none, then evened out (its volume went to 186 %, "Loudness
+evened out."); `clip_a`'s sound extracted onto a lane (0–2 s, 2×, its pitch still
+following the speed). The export (80 s on the emulator) plays 880 Hz from 0 to
+2 s (440 Hz at 2× without keeping the pitch), then 660 Hz rising over a second
+from 2 s; `clip_b`'s part measures −14.0 LUFS (FFmpeg's `ebur128`). Its frame at
+2 s matches `clip_b`'s last frame (36.0 dB, 14.6 dB against its first) and its
+last frame `clip_b`'s first (36.2 dB); its frame at 1 s matches `clip_a`'s at
+2 s (37.9 dB, 25.8 dB against its frame at 1 s). Fifteen undos took every step
+back one at a time, to `clip_a` alone at 0–4 s. Two undos in a row with the same
+words ("Undone: change the speed") showed the second notice for half its time:
+the screen now counts notices rather than comparing their words.
+
 Every change is one undo step, saved at once (the desktop's editing layer,
 `kadr-app-backend`). *Export* first asks **what to export**: the **video**, the
 **sound alone**, a **GIF** or the **picture** at the playhead (phase 9p,

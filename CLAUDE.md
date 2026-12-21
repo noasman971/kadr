@@ -1007,6 +1007,16 @@ Details: [docs/architecture.md](docs/architecture.md).
 - Svelte 5's `$state` wraps plain objects in proxies: after `this.state = {
   video }`, `this.state.video === video` is false. Compare an id or a path
   (the mobile export's move into the gallery compares its file path).
+- A Svelte `$effect` does not run again when a `$state` gets the value it
+  already has: the mobile notice's timer followed the words, and a second
+  "Undone: change the speed" faded with the first one's timer. Follow a
+  counter (`noticesShown`) when the same value means a new event.
+- A phone edit that changes a main-track clip's length (its speed, its speed
+  curve) must keep the main track magnetic: run it through
+  `later_clips::execute_with_later_clips_following` (`kadr-app-backend`), which
+  inserts time before the clip grows (a transaction validates after each
+  command) or removes the empty stretch after it shrinks
+  (`RemoveTimeFromTrack`), in the same undo step (decision 0142).
 - Comparing an export with its source with FFmpeg's `psnr`: FFmpeg 7.1 and later
   convert between the inputs' colour spaces first, and an untagged HD source is
   read as BT.601 there but as BT.709 by Kadr (`YuvMatrix::assumed_for_height`).

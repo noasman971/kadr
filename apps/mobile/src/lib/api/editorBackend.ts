@@ -18,6 +18,7 @@ import type {
   ExportStarted,
   ExportVideoCodec,
   FrameRateChoice,
+  NormalizeLoudnessResponse,
   ProjectView,
   SourceRegion,
   SpeechModelsView,
@@ -302,6 +303,29 @@ export function startRegionTracking(
 /** Stops the running analysis; nothing is added. */
 export function cancelRegionTracking(): Promise<void> {
   return invoke("cancel_region_tracking");
+}
+
+/**
+ * Measures how loud clips `clipIds` sound, then sets their volumes so each
+ * sounds as loud as `targetLufs` (one undo step, `loudness_commands.rs`).
+ * `onProgress` receives the fraction measured. Refused (`loudnessClipChanged`)
+ * when a measured clip changed meanwhile; a newer measure or
+ * `stopLoudnessMeasure` ends it with a `superseded` error.
+ */
+export function normalizeClipLoudness(
+  clipIds: number[],
+  targetLufs: number,
+  openingIdentity: number | null,
+  onProgress: (fraction: number) => void,
+): Promise<NormalizeLoudnessResponse> {
+  const channel = new Channel<number>();
+  channel.onmessage = onProgress;
+  return invoke("normalize_clip_loudness", { clipIds, targetLufs, openingIdentity, onProgress: channel });
+}
+
+/** Stops the running loudness measure; no volume changes. */
+export function stopLoudnessMeasure(): Promise<void> {
+  return invoke("stop_loudness_measure");
 }
 
 /**

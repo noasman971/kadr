@@ -1,0 +1,296 @@
+<!--
+  A clip's sound (phase 9m, decision record 0142): its volume at the playhead,
+  its fades, a voice preset, its effects (turned off or removed), *Even out the
+  loudness*, and for a video on the main track *Extract the sound*. Every
+  change is one undo step, sent for the clip and the project the sheet was
+  opened on (`clipSettings.svelte.ts`). A slider's value is sent when the
+  finger lifts.
+-->
+<script lang="ts">
+  import type { SoundEffectKind, VoicePresetChoice } from "$desktop/api/types";
+
+  import BottomSheet from "./BottomSheet.svelte";
+  import Icon from "./Icon.svelte";
+  import {
+    VOICE_PRESETS,
+    canExtractSound,
+    fadeSliderMaximumSeconds,
+    secondsOf,
+    volumePercentAt,
+    volumeSliderMaximum,
+  } from "../editing/soundAndSpeed";
+  import type { MobileMessageKey } from "../i18n/messages.en";
+  import { formatNumber, translate } from "../i18n/translate";
+  import { editorSession } from "../state/editorSession.svelte";
+
+  const tool = editorSession.settings;
+
+  const VOICE_LABELS: Record<VoicePresetChoice, MobileMessageKey> = {
+    deeper: "sound.voice.deeper",
+    higher: "sound.voice.higher",
+    robot: "sound.voice.robot",
+    telephone: "sound.voice.telephone",
+    radio: "sound.voice.radio",
+  };
+  const EFFECT_LABELS: Record<SoundEffectKind, MobileMessageKey> = {
+    equalizer: "sound.effect.equalizer",
+    echo: "sound.effect.echo",
+    reverb: "sound.effect.reverb",
+    pitchShift: "sound.effect.pitchShift",
+  };
+
+  type Slider = "volume" | "fadeIn" | "fadeOut";
+
+  const clip = $derived(tool.clip);
+  const view = $derived(editorSession.view);
+  /** The value a finger is moving, shown before it is sent. */
+  let moving = $state<{ slider: Slider; value: number } | null>(null);
+
+  const volume = $derived(clip ? volumePercentAt(clip, editorSession.playheadTicks) : 100);
+  const fadeMaximum = $derived(clip ? fadeSliderMaximumSeconds(clip) : 1);
+  const fades = $derived<Array<{ slider: "fadeIn" | "fadeOut"; label: MobileMessageKey; ticks: number }>>(
+    clip
+      ? [
+          { slider: "fadeIn", label: "sound.fadeIn", ticks: clip.soundFades.fadeInTicks },
+          { slider: "fadeOut", label: "sound.fadeOut", ticks: clip.soundFades.fadeOutTicks },
+        ]
+      : [],
+  );
+
+  function shown(slider: Slider, value: number): number {
+    return moving?.slider === slider ? moving.value : value;
+  }
+
+  function commit(slider: Slider, value: number): void {
+    moving = null;
+    if (slider === "volume") {
+      void tool.setVolume(value);
+    } else {
+      void tool.setFade(slider === "fadeIn" ? "in" : "out", value);
+    }
+  }
+</script>
+
+<BottomSheet title={translate("sound.title")} onClose={() => tool.close()}>
+  {#if clip}
+    <div class="settings">
+      <label class="setting">
+        <span class="label">
+          {translate("sound.volume")}
+          <span class="value">{translate("sound.volumeValue", { value: shown("volume", volume) })}</span>
+        </span>
+        <input
+          type="range"
+          min="0"
+          max={volumeSliderMaximum(volume)}
+          step="5"
+          value={shown("volume", volume)}
+          oninput={(event) => (moving = { slider: "volume", value: Number(event.currentTarget.value) })}
+          onchange={(event) => commit("volume", Number(event.currentTarget.value))}
+        />
+      </label>
+
+      {#each fades as fade (fade.slider)}
+        {@const seconds = Math.min(secondsOf(fade.ticks), fadeMaximum)}
+        <label class="setting">
+          <span class="label">
+            {translate(fade.label)}
+            <span class="value">{translate("sound.seconds", { value: formatNumber(shown(fade.slider, seconds), 1) })}</span>
+          </span>
+          <input
+            type="range"
+            min="0"
+            max={fadeMaximum}
+            step="0.1"
+            value={shown(fade.slider, seconds)}
+            oninput={(event) => (moving = { slider: fade.slider, value: Number(event.currentTarget.value) })}
+            onchange={(event) => commit(fade.slider, Number(event.currentTarget.value))}
+          />
+        </label>
+      {/each}
+
+      <div class="setting">
+        <span class="label">{translate("sound.voice")}</span>
+        <div class="choices" role="group" aria-label={translate("sound.voice")}>
+          <button type="button" class:chosen={clip.soundEffects.length === 0} onclick={() => void tool.applyVoicePreset(null)}>
+            {translate("sound.voice.none")}
+          </button>
+          {#each VOICE_PRESETS as preset (preset)}
+            <button type="button" onclick={() => void tool.applyVoicePreset(preset)}>{translate(VOICE_LABELS[preset])}</button>
+          {/each}
+        </div>
+      </div>
+
+      {#if clip.soundEffects.length > 0}
+        <div class="setting">
+          <span class="label">{translate("sound.effects")}</span>
+          <ul class="effects">
+            {#each clip.soundEffects as effect (effect.effectId)}
+              {@const name = translate(EFFECT_LABELS[effect.kind])}
+              <li>
+                <span class="effect-name">{name}</span>
+                <label class="switch">
+                  <span>{translate("sound.effectOn")}</span>
+                  <input
+                    type="checkbox"
+                    role="switch"
+                    checked={effect.isEnabled}
+                    onchange={(event) => void tool.setEffectEnabled(effect.effectId, event.currentTarget.checked)}
+                  />
+                </label>
+                <button
+                  class="icon-button"
+                  type="button"
+                  aria-label={translate("sound.removeEffect", { name })}
+                  onclick={() => void tool.removeEffect(effect.effectId)}
+                >
+                  <Icon name="trash" size={20} />
+                </button>
+              </li>
+            {/each}
+          </ul>
+        </div>
+      {/if}
+
+      <div class="setting">
+        {#if tool.loudness.phase === "measuring"}
+          <span class="label">
+            {translate("sound.listening", { percent: Math.round(tool.loudness.fraction * 100) })}
+          </span>
+          <progress max="1" value={tool.loudness.fraction}></progress>
+          <button class="secondary" type="button" onclick={() => void tool.stopLoudness()}>{translate("sound.stop")}</button>
+        {:else}
+          <button class="secondary" type="button" onclick={() => void tool.evenOutLoudness()}>
+            {translate("sound.loudness")}
+          </button>
+          <span class="hint">{translate("sound.loudnessHint")}</span>
+        {/if}
+      </div>
+
+      {#if view && canExtractSound(view, clip)}
+        <div class="setting">
+          <button class="secondary" type="button" onclick={() => void tool.extractSound()}>
+            <Icon name="music" size={18} />
+            {translate("sound.extract")}
+          </button>
+          <span class="hint">{translate("sound.extractHint")}</span>
+        </div>
+      {/if}
+    </div>
+  {/if}
+</BottomSheet>
+
+<style>
+  .settings {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+
+  .setting {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .label {
+    display: flex;
+    justify-content: space-between;
+    font-size: var(--font-size-label);
+    color: var(--color-text-secondary);
+  }
+
+  .value {
+    color: var(--color-text);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .hint {
+    font-size: var(--font-size-label);
+    color: var(--color-text-secondary);
+  }
+
+  input[type="range"],
+  progress {
+    width: 100%;
+    min-height: var(--touch-target-small);
+    accent-color: var(--color-accent);
+  }
+
+  .choices {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .choices button {
+    flex: 1 1 28%;
+    min-height: var(--touch-target-small);
+    border: 1px solid var(--color-border);
+    border-radius: 12px;
+    background: var(--color-bg-active);
+    color: var(--color-text);
+    font: inherit;
+  }
+
+  .choices button.chosen {
+    border-color: var(--color-accent);
+    background: var(--color-accent-soft);
+    font-weight: var(--font-weight-semibold);
+  }
+
+  .effects {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .effects li {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .effect-name {
+    flex: 1 1 auto;
+  }
+
+  .switch {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: var(--touch-target);
+  }
+
+  .switch input {
+    width: 44px;
+    height: 26px;
+    accent-color: var(--color-accent);
+  }
+
+  .icon-button {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-width: var(--touch-target);
+    min-height: var(--touch-target);
+    border: none;
+    background: none;
+    color: var(--color-danger);
+  }
+
+  .secondary {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-height: var(--touch-target-small);
+    padding: 0 16px;
+    border: 1px solid var(--color-border-strong);
+    border-radius: 22px;
+    background: transparent;
+    color: var(--color-text);
+    font: inherit;
+    font-weight: var(--font-weight-semibold);
+  }
+</style>

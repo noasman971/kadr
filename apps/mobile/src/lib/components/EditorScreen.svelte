@@ -5,9 +5,10 @@
   bottom, which follows the selection (decision record 0140): with nothing
   selected, split at the playhead, add a video or a photo, add music (phase
   9k) and automatic subtitles (decision record 0125); with a clip, split, blur
-  (phase 9j) and delete; with a subtitle cue, split, its words (phase 9i) and
-  delete; with a sound, split and delete. The blur tool's box is drawn on the
-  preview, and its panel takes the tools' place while it is open.
+  (phase 9j), its sound and speed (phase 9m) and delete; with a subtitle cue,
+  split, its words (phase 9i) and delete; with a sound, split, its sound and
+  speed, and delete. The blur tool's box is drawn on the preview, and its
+  panel takes the tools' place while it is open.
 
   *Text* (phase 9l, decision record 0150) adds a title at the playhead; with
   a title selected, the tools are split, its words, its style, its animation
@@ -21,7 +22,7 @@
   frame rate and quality, a GIF or a picture (phase 9p, decision record 0152).
 -->
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
 
   import { formatTimecode } from "$desktop/time/ticks";
 
@@ -34,6 +35,8 @@
   import FormatSheet from "./FormatSheet.svelte";
   import Icon from "./Icon.svelte";
   import PreviewSurface from "./PreviewSurface.svelte";
+  import SoundSheet from "./SoundSheet.svelte";
+  import SpeedSheet from "./SpeedSheet.svelte";
   import SubtitlesSheet from "./SubtitlesSheet.svelte";
   import TitleAnimationSheet from "./TitleAnimationSheet.svelte";
   import TitleOverlay from "./TitleOverlay.svelte";
@@ -41,6 +44,7 @@
   import TitleWordsSheet from "./TitleWordsSheet.svelte";
   import TransitionSheet from "./TransitionSheet.svelte";
   import { frameRateOf } from "../editing/mainTrack";
+  import { hasSoundSettings, hasSpeedSettings } from "../editing/soundAndSpeed";
   import { translate } from "../i18n/translate";
   import { editorSession } from "../state/editorSession.svelte";
 
@@ -61,6 +65,8 @@
   );
   const titleSheet = $derived(editorSession.title.sheet);
   const selectedVideo = $derived(editorSession.selectedClip?.kind === "video" ? editorSession.selectedClip : null);
+  /** The clip or sound the Sound and Speed tools act on. */
+  const selectedMedia = $derived(editorSession.selectedClip ?? editorSession.selectedAudioClip?.clip ?? null);
 
   // Leaving the app (home button, another app, the screen turned off) pauses
   // playback: its sound would otherwise go on in the background.
@@ -74,9 +80,11 @@
     return () => document.removeEventListener("visibilitychange", pauseWhenHidden);
   });
 
-  // A notice ("Undone: …") fades after a moment.
+  // A notice ("Undone: …") fades after a moment, counted from when it was
+  // shown: the same words shown again start the moment again.
   $effect(() => {
-    if (editorSession.notice === null) {
+    void editorSession.noticesShown;
+    if (untrack(() => editorSession.notice) === null) {
       return;
     }
     const timer = setTimeout(() => (editorSession.notice = null), 2500);
@@ -195,6 +203,23 @@
           <Icon name="scanFace" size={24} />
           <span>{translate("editor.blur")}</span>
         </button>
+      {/if}
+      {#if selectedMedia && (selection === "clip" || selection === "sound")}
+        {@const media = selectedMedia}
+        {#if hasSoundSettings(media)}
+          <button class="tool" type="button" onclick={() => editorSession.settings.open("sound", media.id)}>
+            <Icon name="volume" size={24} />
+            <span>{translate("editor.sound")}</span>
+          </button>
+        {/if}
+        {#if hasSpeedSettings(media)}
+          <button class="tool" type="button" onclick={() => editorSession.settings.open("speed", media.id)}>
+            <Icon name="gauge" size={24} />
+            <span>{translate("editor.speed")}</span>
+          </button>
+        {/if}
+      {/if}
+      {#if selection === "clip"}
         <button
           class="tool"
           type="button"
@@ -246,6 +271,12 @@
 
   {#if blurPhase === "sheet"}
     <BlurSheet />
+  {/if}
+
+  {#if editorSession.settings.sheet === "sound"}
+    <SoundSheet />
+  {:else if editorSession.settings.sheet === "speed"}
+    <SpeedSheet />
   {/if}
 
   {#if editorSession.transition.target}

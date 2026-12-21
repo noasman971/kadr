@@ -30,7 +30,7 @@ use serde::Deserialize;
 use super::title_style_settings::{
     BackgroundChange, GlowChange, LetterCaseChoice, OutlineChange, ShadowChange,
 };
-use super::{EditOutcome, keyframes};
+use super::{EditOutcome, keyframes, later_clips};
 
 /// A value of a clip the inspector changes with a number field or a slider.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -448,7 +448,9 @@ pub fn reset_clip_picture(
 }
 
 /// Changes the clip's speed. Its length on the timeline changes with it; later
-/// clips stay where they are, so a longer clip that would overlap is refused.
+/// clips stay where they are, so a longer clip that would overlap is refused,
+/// unless `moves_later_clips` (a phone's magnetic main track, decision record
+/// 0142): they then follow its end.
 ///
 /// # Errors
 ///
@@ -457,6 +459,7 @@ pub fn set_clip_speed(
     session: &mut EditSession,
     clip_id: ClipId,
     multiplier: f64,
+    moves_later_clips: bool,
 ) -> Result<EditOutcome, EditError> {
     let clamped = if multiplier.is_finite() {
         multiplier.clamp(
@@ -468,7 +471,12 @@ pub fn set_clip_speed(
     };
     let speed = PlaybackSpeed::from_multiplier(clamped).unwrap_or(PlaybackSpeed::NORMAL);
     session.transaction("changeSpeed", |transaction| {
-        transaction.execute(SetClipSpeed::new(clip_id, speed))?;
+        later_clips::execute_with_later_clips_following(
+            transaction,
+            clip_id,
+            moves_later_clips,
+            || SetClipSpeed::new(clip_id, speed),
+        )?;
         Ok(EditOutcome::default())
     })
 }
