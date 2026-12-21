@@ -454,9 +454,13 @@ fn changed_clip_ids(before: &Project, after: &Project) -> Vec<ClipId> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::editing::{EditRequest, apply_edit_request, import_media_files};
+    use crate::editing::{
+        EditRequest, MediaPlacement, apply_edit_request, import_and_place_media, import_media_files,
+    };
     use kadr_core::commands::{AddTrack, TrackPosition};
+    use kadr_core::ids::ClipId;
     use kadr_core::media_asset::{MediaAssetDescription, MediaKind, PictureSize};
+    use kadr_core::time::Timestamp;
     use kadr_core::time::{FrameRate, TimeSpan};
     use kadr_core::timeline::TrackKind;
 
@@ -565,6 +569,87 @@ mod tests {
         open_project.undo().unwrap();
         open_project.undo().unwrap();
         assert!(open_project.view().adopts_first_video_format);
+    }
+
+    #[test]
+    fn a_file_inserted_before_a_clip_is_one_undo_step_and_clips_reorder() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut open_project = OpenProject::create(
+            directory.path().join("Phone.kadr"),
+            ProjectSettings::landscape_1080p(),
+            false,
+        )
+        .unwrap();
+        let video = |name: &str, seconds: u64| MediaAssetDescription {
+            file_path: PathBuf::from(format!("C:/videos/{name}")),
+            display_name: name.to_string(),
+            kind: MediaKind::Video,
+            duration: Some(TimeSpan::from_whole_seconds(seconds)),
+            picture_size: Some(PictureSize {
+                width_in_pixels: 1920,
+                height_in_pixels: 1080,
+            }),
+            frame_rate: Some(FrameRate::FPS_25),
+            audio_format: None,
+        };
+        let first = open_project
+            .edit(|session, adopts| {
+                import_and_place_media(
+                    session,
+                    adopts,
+                    video("first.mp4", 4),
+                    MediaPlacement::AtEndOfFirstTrack,
+                )
+            })
+            .unwrap()
+            .created_clip_ids[0];
+        let inserted = open_project
+            .edit(|session, adopts| {
+                import_and_place_media(
+                    session,
+                    adopts,
+                    video("second.mp4", 3),
+                    MediaPlacement::InsertedBefore {
+                        clip_id: Some(first),
+                    },
+                )
+            })
+            .unwrap()
+            .created_clip_ids[0];
+        let starts = |open_project: &OpenProject| -> Vec<(ClipId, u64)> {
+            let mut clips: Vec<(ClipId, u64)> = open_project.snapshot().timeline().tracks()[0]
+                .clips()
+                .iter()
+                .map(|clip| {
+                    (
+                        clip.id,
+                        clip.timeline_start.ticks() / Timestamp::from_whole_seconds(1).ticks(),
+                    )
+                })
+                .collect();
+            clips.sort_by_key(|(_, start)| *start);
+            clips
+        };
+        assert_eq!(starts(&open_project), vec![(inserted, 0), (first, 3)]);
+        assert_eq!(open_project.snapshot().media_assets().len(), 2);
+
+        let move_first_back = EditRequest::MoveClipInTrackOrder {
+            clip_id: first,
+            new_place: 0,
+        };
+        open_project
+            .edit(|session, adopts| apply_edit_request(session, adopts, &move_first_back))
+            .unwrap();
+        assert_eq!(starts(&open_project), vec![(first, 0), (inserted, 4)]);
+
+        open_project.undo().unwrap();
+        open_project.undo().unwrap();
+        assert_eq!(starts(&open_project), vec![(first, 0)]);
+        assert_eq!(
+            open_project.snapshot().media_assets().len(),
+            1,
+            "the import is undone with the insertion"
+        );
     }
 
     #[test]

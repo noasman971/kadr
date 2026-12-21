@@ -242,6 +242,31 @@ impl AppFolders {
         Ok(path)
     }
 
+    /// The path of the media folder's file called `file_name`, whatever its
+    /// kind: a video, a photo or a sound, which the media backend's probe tells
+    /// apart (decision record 0141).
+    ///
+    /// # Errors
+    ///
+    /// When `file_name` is not a plain file name, or no such file exists.
+    pub fn media_folder_file_path(&self, file_name: &str) -> CommandResult<PathBuf> {
+        if !is_plain_file_name(file_name) {
+            return Err(CommandError::new(
+                ErrorCode::MediaUnreadable,
+                format!("{file_name} is not the name of a file in the app's media folder"),
+            ));
+        }
+        let path = self.media_folder().join(file_name);
+        if !path.is_file() {
+            return Err(CommandError::new(
+                ErrorCode::MediaUnreadable,
+                format!("no file called {file_name} in the app's media folder"),
+            )
+            .about_file(&path));
+        }
+        Ok(path)
+    }
+
     /// The path of the exports' folder's video or sound called `file_name`.
     ///
     /// # Errors

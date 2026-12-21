@@ -7,6 +7,7 @@
 import type { ClipView, EditRequest, ProjectView, TrackView } from "$desktop/api/types";
 import { snapToFrame, ticksPerFrame, type FrameRate } from "$desktop/time/ticks";
 
+import { AUDIO_LANE_GAP, AUDIO_LANE_HEIGHT, AUDIO_LANE_STEP } from "./audioLanes";
 import { clipAt, type ClipEdge } from "./mainTrack";
 
 /** A subtitle lane's height, in CSS pixels. */
@@ -34,10 +35,16 @@ export interface TimelineLanes {
   subtitleLanes: Array<{ top: number; height: number }>;
   mainTop: number;
   mainHeight: number;
+  /** One per audio track under the main track, in the order `audioTracksOf` gives (phase 9k). */
+  audioLanes: Array<{ top: number; height: number }>;
 }
 
 /** What a finger at a height of the timeline is on. */
-export type LaneUnderFinger = { kind: "main" } | { kind: "subtitle"; laneIndex: number } | null;
+export type LaneUnderFinger =
+  | { kind: "main" }
+  | { kind: "subtitle"; laneIndex: number }
+  | { kind: "audio"; laneIndex: number }
+  | null;
 
 /** The subtitle tracks, the top one first (the order of the project's layers). */
 export function subtitleTracksOf(view: ProjectView): TrackView[] {
@@ -62,14 +69,16 @@ export function cueAt(track: TrackView, ticks: number): ClipView | null {
 
 /**
  * The lanes of a timeline `height` CSS pixels high, under a ruler of
- * `rulerHeight`: the subtitle lanes first, then the main track filling the rest
- * (down to `bottomMargin` from the bottom).
+ * `rulerHeight`: the subtitle lanes first, then the main track, then
+ * `audioLaneCount` sound lanes at the bottom (up to `bottomMargin` from it),
+ * the main track filling what is left.
  */
 export function timelineLanesOf(
   subtitleLaneCount: number,
   height: number,
   rulerHeight: number,
   bottomMargin: number,
+  audioLaneCount = 0,
 ): TimelineLanes {
   const firstTop = rulerHeight + 8;
   const subtitleLanes = Array.from({ length: subtitleLaneCount }, (_, index) => ({
@@ -77,19 +86,33 @@ export function timelineLanesOf(
     height: SUBTITLE_LANE_HEIGHT,
   }));
   const mainTop = firstTop + subtitleLaneCount * SUBTITLE_LANE_STEP;
-  return { subtitleLanes, mainTop, mainHeight: Math.max(0, height - mainTop - bottomMargin) };
+  const mainHeight = Math.max(0, height - mainTop - bottomMargin - audioLaneCount * AUDIO_LANE_STEP);
+  const audioLanes = Array.from({ length: audioLaneCount }, (_, index) => ({
+    top: mainTop + mainHeight + AUDIO_LANE_GAP + index * AUDIO_LANE_STEP,
+    height: AUDIO_LANE_HEIGHT,
+  }));
+  return { subtitleLanes, mainTop, mainHeight, audioLanes };
 }
 
 /**
  * The lane under a finger at `y`: a subtitle lane (with half the gap around it,
- * so a finger a little off still reaches it), the main track below them, or
- * `null` on the ruler.
+ * so a finger a little off still reaches it), a sound lane under the main
+ * track (the same), the main track between them, or `null` on the ruler.
  */
 export function laneUnderFinger(y: number, lanes: TimelineLanes): LaneUnderFinger {
   const reach = SUBTITLE_LANE_GAP / 2;
   const index = lanes.subtitleLanes.findIndex((lane) => y >= lane.top - reach && y < lane.top + lane.height + reach);
   if (index >= 0) {
     return { kind: "subtitle", laneIndex: index };
+  }
+  const audioReach = AUDIO_LANE_GAP / 2;
+  const audioIndex = lanes.audioLanes.findIndex((lane) => y >= lane.top - audioReach && y < lane.top + lane.height + audioReach);
+  if (audioIndex >= 0) {
+    return { kind: "audio", laneIndex: audioIndex };
+  }
+  const lastAudioLane = lanes.audioLanes[lanes.audioLanes.length - 1];
+  if (lastAudioLane && y >= lastAudioLane.top + lastAudioLane.height) {
+    return { kind: "audio", laneIndex: lanes.audioLanes.length - 1 };
   }
   const firstTop = lanes.subtitleLanes[0]?.top ?? lanes.mainTop;
   if (y < firstTop - reach) {

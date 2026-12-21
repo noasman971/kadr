@@ -26,6 +26,7 @@ mod rhythm_commands;
 mod sound_commands;
 mod subtitle_commands;
 mod track_commands;
+mod track_order_commands;
 mod transition_commands;
 
 use std::fmt;
@@ -51,6 +52,7 @@ pub use subtitle_commands::{
     SetSubtitleCueText, SetSubtitleCueTiming, SetSubtitleStyle,
 };
 pub use track_commands::{AddTrack, RemoveTrack, SetTrackHidden, SetTrackMuted, TrackPosition};
+pub use track_order_commands::{InsertTimeInTrack, MoveClipInTrackOrder};
 pub use transition_commands::{
     RemoveTransitions, SetClipTransition, SetTextAnimation, SetTransitionsAtCuts,
 };

@@ -3,9 +3,10 @@
   project's name, undo, redo and export on top; the preview; the time and
   play; the touch timeline; and a row of tools within thumb reach at the
   bottom, which follows the selection (decision record 0140): with nothing
-  selected, split at the playhead and automatic subtitles (decision record
-  0125); with a clip, split, blur (phase 9j) and delete; with a subtitle cue,
-  split, its words (phase 9i) and delete. The blur tool's box is drawn on the
+  selected, split at the playhead, add a video or a photo, add music (phase
+  9k) and automatic subtitles (decision record 0125); with a clip, split, blur
+  (phase 9j) and delete; with a subtitle cue, split, its words (phase 9i) and
+  delete; with a sound, split and delete. The blur tool's box is drawn on the
   preview, and its panel takes the tools' place while it is open.
 
   *Text* (phase 9l, decision record 0150) adds a title at the playhead; with
@@ -37,15 +38,17 @@
   const view = $derived(editorSession.view);
   const frameRate = $derived(view ? frameRateOf(view) : { numerator: 30, denominator: 1 });
   const blurPhase = $derived(editorSession.blur.state.phase);
-  /** What the tools act on: a clip of the main track, a subtitle cue, a title, or nothing. */
-  const selection = $derived<"cue" | "title" | "clip" | "nothing">(
+  /** What the tools act on: a clip of the main track, a subtitle cue, a title, a sound on a sound lane, or nothing. */
+  const selection = $derived<"cue" | "title" | "clip" | "sound" | "nothing">(
     editorSession.selectedCue
       ? "cue"
       : editorSession.selectedTitle
         ? "title"
         : editorSession.selectedClip
           ? "clip"
-          : "nothing",
+          : editorSession.selectedAudioClip
+            ? "sound"
+            : "nothing",
   );
   const titleSheet = $derived(editorSession.title.sheet);
   const selectedVideo = $derived(editorSession.selectedClip?.kind === "video" ? editorSession.selectedClip : null);
@@ -153,6 +156,14 @@
         <span>{translate("editor.split")}</span>
       </button>
       {#if selection === "nothing"}
+        <button class="tool" type="button" disabled={editorSession.isBusy} onclick={() => editorSession.addMedia()}>
+          <Icon name="plus" size={24} />
+          <span>{translate("editor.add")}</span>
+        </button>
+        <button class="tool" type="button" disabled={editorSession.isBusy} onclick={() => editorSession.addMusic()}>
+          <Icon name="music" size={24} />
+          <span>{translate("editor.music")}</span>
+        </button>
         <button class="tool" type="button" disabled={!view} onclick={() => editorSession.title.openNewTitle()}>
           <Icon name="type" size={24} />
           <span>{translate("editor.text")}</span>
@@ -184,7 +195,7 @@
           <Icon name="film" size={24} />
           <span>{translate("title.animation")}</span>
         </button>
-      {:else}
+      {:else if selection === "cue"}
         <button class="tool" type="button" onclick={() => editorSession.openCueWords()}>
           <Icon name="type" size={24} />
           <span>{translate("editor.editCueWords")}</span>

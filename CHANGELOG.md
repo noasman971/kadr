@@ -21,6 +21,24 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
 - A new edit request, `setClipValues`, changes several of a clip's values in
   one undo step (a picture moved changes both of its coordinates).
 
+### Added (media, photos and music on the phone)
+
+- The mobile editor adds videos and photos to a project (phase 9k, decision
+  record 0141): *Add* opens the photo picker and inserts the file at the main
+  track's cut nearest the playhead, the later clips and subtitles moving on,
+  as one undo step. HEIC photos and photos stored on their side are copied as
+  upright JPEGs.
+- *Music* adds a sound chosen in the phone's files at the playhead, on a
+  sound lane under the main track, where a finger selects it, moves it, trims
+  it, cuts it and deletes it without moving anything else.
+- A long press on a clip of the main track lifts it: the track becomes a row
+  of blocks, and the clip goes where the finger lets it go, its subtitles
+  with it, as one undo step. A speaker at the left of the timeline mutes
+  every sound at once.
+- Two commands keep a track magnetic, for the phone and later the desktop and
+  Claude: `InsertTimeInTrack` opens time at a cut, and `MoveClipInTrackOrder`
+  moves a clip to another place in its track's order.
+
 ### Added (blur by tracking on the phone)
 
 - The mobile editor blurs faces by tracking, like the computer (phase 9j,
