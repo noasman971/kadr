@@ -456,6 +456,16 @@ their marks pure functions (`editing/cutMarks.ts`). A finger on a selected
 clip's handle trims once it leaves a tap's reach, so a tap on a cut under a
 handle still opens it.
 
+Checked on the API 36 emulator (2026-12-21) with real touch events through
+DevTools, on a 720 × 1280 video of 8 s cut at 4 s:
+- A tap on the cut's mark opened the sheet on the first clip's *End*.
+- *Fade* put a 0.5 s fade; the duration slider, dragged with a finger, made
+  it 1 s; *Slide* and *Upwards* showed the incoming clip halfway up on the
+  preview; *Apply to every cut* and *Remove* each made one undo step.
+- The export with a 1 s *Zoom* (H.264 and AAC, 8 s, in `Movies/Kadr` in
+  16 s), compared with the source with FFmpeg's `psnr`: 32 to 34 dB at 3.5 s
+  and 5.5 s, 16 to 21 dB from 4.2 s to 4.8 s, where the picture zooms.
+
 Every change is one undo step, saved at once (the desktop's editing layer,
 `kadr-app-backend`). *Export* first asks for the **video** or the **sound alone**:
 the video is an MP4 (H.264 and AAC, the project's size, the recommended quality,
