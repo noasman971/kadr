@@ -397,6 +397,45 @@ moved (a corner now reaches at most 30 % of the box's shorter side), and the
 panel's hint changed height when the overlay came, which resized the preview
 under the finger (a box drawn 260 px high came out 224 px).
 
+**Media and music** (phase 9k, [decision
+0141](decisions/0141-mobile-media-music-and-reordering.md)): with nothing
+selected, *Add* opens the photo picker for a video or a photo and inserts it at
+the main track's cut nearest the playhead (`InsertTimeInTrack`, then the clip,
+one undo step); *Music* opens the system's file picker for a sound and starts it
+at the playhead on a sound lane under the main track. `MediaPickerPlugin.kt`
+copies the chosen file into `Media/`, and rewrites a HEIC photo, or one stored
+on its side with an EXIF orientation, as an upright JPEG (`ImageDecoder`): the
+engine reads PNG, JPEG and WebP as stored. A tap selects a sound; the selected
+sound follows a finger along its lane, its handles trim it, and *Split* and
+*Delete* leave the rest of its lane in place. A long press (450 ms) on a
+main-track clip turns the track into a row of blocks, one per clip; the clip
+goes where the finger lets it go (`MoveClipInTrackOrder`, its cues with it). The
+speaker at the left of the main track mutes every track that plays sound.
+
+Checked on the API 36 emulator (2026-12-21) with real touch events through
+DevTools and taps in the system's pickers (`adb shell input tap`), on a project
+started from a 4-second video with a 440 Hz tone:
+- *Add* at 3.5 s, then a photo stored 640 × 480 with EXIF orientation 6: the
+  photo came in after the video (4 s to 9 s), copied as a 480 × 640 JPEG with
+  its red bar on top and no orientation left, named `IMG_<date>.jpg` (the photo
+  picker hides the file's name). *Add* at 0 s with a video put it before the
+  first clip, the first clip moving to 9 s.
+- A long press on the photo turned the track into blocks; dragged to the left,
+  the photo became the first clip (0 s to 5 s) in one undo step.
+- *Music* at 1 s, then an MP3 in the document picker (Audio, then its folder):
+  a new sound lane, the sound from 1 s to 4 s, selected, with *Split* and
+  *Delete*. A drag moved it to 2 s, its end handle trimmed it to 4.5 s, and the
+  speaker muted both tracks and turned them back on.
+- The export (270 frames, H.264 and AAC, 89 s): FFmpeg found the MP3's 1 kHz
+  tone only from 2 s to 4.5 s and the video's 440 Hz tone only from 5 s, the
+  photo upright and letterboxed at 1 s, and the video's frame at 6.5 s at
+  44.5 dB from its source at 1.5 s.
+- Seven undos took back each step one at a time, to the starting project.
+A tap 6 px right of the speaker was taken by it (WebView snaps nearby taps onto
+buttons), and muted everything: one undo puts it back. The speaker first hid the
+start of the clip names; they now start right of it. A HEIC photo was not
+checked: the emulator's gallery has none.
+
 Every change is one undo step, saved at once (the desktop's editing layer,
 `kadr-app-backend`). *Export* first asks for the **video** or the **sound alone**:
 the video is an MP4 (H.264 and AAC, the project's size, the recommended quality,

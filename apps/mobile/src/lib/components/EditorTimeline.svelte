@@ -277,7 +277,8 @@
       context.beginPath();
       context.rect(left + 4, clipTop, Math.max(0, right - left - 8), clipHeight);
       context.clip();
-      drawClipName(context, clip.name, Math.max(left, 0) + 6, clipTop + 6, color);
+      // The name starts right of the speaker, which lies over the track's left.
+      drawClipName(context, clip.name, Math.max(left, hasSoundTracks ? SPEAKER_SIZE + 12 : 0) + 6, clipTop + 6, color);
       context.restore();
       if (isSelected) {
         context.fillStyle = color("--color-accent");
