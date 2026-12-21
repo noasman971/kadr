@@ -319,13 +319,16 @@ phone's vertical video gives a vertical project). The **editor** shows:
   moments of its file it shows (decision 0049: `get_thumbnail`, the desktop's
   thumbnail thread, reading the proxy once made), its name on a plate at its top
   left. Above it, each **subtitle track** is a lane of cues, the top track first
-  (phase 9i, below);
+  (phase 9i, below), and above them each **title track** a lane of titles
+  (phase 9l, below);
 - a row of **tools that follow the selection** ([decision
   0140](decisions/0140-mobile-blur-and-contextual-tools.md)), which the thumb
   scrolls when it outgrows the screen: *Split* at the playhead (`splitClips`)
-  always; with nothing selected, *Automatic subtitles*; with a clip, *Blur*
-  (phase 9j, below) and *Delete* the clip, the gap closing (`removeClips` with
-  `closeGaps`); with a subtitle cue, *Change the words* and *Delete*.
+  always; with nothing selected, *Text* (phase 9l, below) and *Automatic
+  subtitles*; with a clip, *Blur* (phase 9j, below) and *Delete* the clip, the
+  gap closing (`removeClips` with `closeGaps`); with a subtitle cue, *Change
+  the words* and *Delete*; with a title, *Words*, *Style*, *Animation* and
+  *Delete*.
 
 **Subtitle cues on the timeline** (phase 9i): the timeline grows by one 30-pixel
 lane per subtitle track, each cue a block with its words. A tap selects a cue;
@@ -436,6 +439,46 @@ buttons), and muted everything: one undo puts it back. The speaker first hid the
 start of the clip names; they now start right of it. A HEIC photo was not
 checked: the emulator's gallery has none.
 
+**Titles** (phase 9l, [decision
+0150](decisions/0150-mobile-titles-moved-and-pinched-on-the-preview.md)):
+*Text* opens a sheet for the words and the kind of title (title, subtitle,
+big word), and *Add* puts a three-second title at the playhead's frame
+(`addTitle`, on a *Titles* track above the videos). Each title track is a
+30-pixel lane above the subtitle lanes. A tap selects a title, and the
+playhead comes onto it (after its entry animation) so the preview shows it
+with a dashed box: **one finger on the title moves it, two fingers pinch it
+larger or smaller and turn it** (landing on upright within 5°), and letting
+go sends the change as one undo step (`setClipValues`, a keyframe at the
+playhead for an animated value). The box is the rendered picture's
+(`get_title_overlay`: the words rasterised, placed like the renderer places
+them). A tap on the title opens its words; a tap beside it lets it go. On
+the lane, the selected title's handles move its edges and a finger on it
+moves it, between the clips around it (`trimClip`, `moveClip`; nothing else
+moves). *Style* gives one of the computer's seven built-in looks
+(`apply_title_style`), a colour, the size and bold; *Animation* the entry and
+exit (fade, slide and its direction, pop, type on, word by word, or none) and
+their durations, with the desktop's edits (`textAnimationEdits.ts`). *Split*
+cuts a selected title at the playhead and *Delete* leaves its place empty.
+The lanes and requests are pure functions (`editing/titleLanes.ts`), the
+gestures too (`gestures/pictureGestures.ts`), and the tool's state
+(`state/titleTool.svelte.ts`) is tested with a stand-in editor. Fonts,
+alignment and the looks' own settings (outline, shadow, glow, box) stay on
+the computer for now.
+
+Checked on the API 36 emulator (2026-12-21) with real touch events through
+DevTools, on a 720 × 1280 video of 8 s:
+- *Text*, words typed, *Big word* and *Add* put a 3 s title at 1 s on a new
+  *Titles* track; the preview showed its dashed box.
+- A finger moved it up (one undo step, `changePosition`); two fingers pinched
+  it to 0.6 and turned it 20° (`changeTransform`).
+- *Style*: *Bold outline*, then the yellow swatch; *Animation*: *Pop* in,
+  *Fade* out.
+- On its lane, a finger moved it 0.67 s later and its end handle shortened
+  it to 2.5 s, nothing else moving.
+- The export (H.264 and AAC, 8 s, in `Movies/Kadr` in 20 s), read with FFmpeg:
+  the yellow, outlined, turned words at 3 s, none at 1 s nor at 4.5 s, and
+  half faded at 3.9 s.
+
 Every change is one undo step, saved at once (the desktop's editing layer,
 `kadr-app-backend`). *Export* first asks for the **video** or the **sound alone**:
 the video is an MP4 (H.264 and AAC, the project's size, the recommended quality,
@@ -538,7 +581,10 @@ as for the trial ("Measuring"), `window.kadrEditor` is the editor's state:
 `chosenSpeechLanguage`, `startTranscription(<allow the download>)`,
 `transcription`, `stopTranscription()`, and for cues `select(<cue id>)`,
 `selectedCue`, `retimeSelectedCue({ startTicks, endTicks })`, `openCueWords()`,
-`cueWords` and `saveCueWords(<words>)`
+`cueWords` and `saveCueWords(<words>)`, and for titles `title.openNewTitle()`,
+`title.addTitle(<words>, "title" | "subtitle" | "bigWord")`, `selectedTitle`,
+`title.open("words" | "style" | "animation")`, `title.overlay`, `title.place(<clip
+id>, <values before>, <values after>)`, `title.applyLook(<name>)`
 (705,600,000 ticks per second); DevTools' `Input.dispatchTouchEvent` drives the timeline's gestures with
 real touch events.
 

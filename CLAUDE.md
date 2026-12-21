@@ -842,6 +842,10 @@ Details: [docs/architecture.md](docs/architecture.md).
   and the `web-inspector` feature (`tauri/devtools`) opens the web view to Chrome
   DevTools: `adb forward tcp:9333 localabstract:webview_devtools_remote_<pid>`.
   DevTools' `Input.dispatchTouchEvent` gives the page real touch pointer events.
+- On a fresh emulator, start the mobile app once before pushing a video into
+  its `Media` folder: a folder made by `adb shell mkdir` belongs to `shell`, and
+  the app cannot read what is in it ("not a video, a picture or a sound Kadr can
+  read"). Delete such a folder, start the app (it makes its folders), then push.
 - The mobile front end imports the desktop's code as `$desktop/...` (tsconfig
   `paths`, Vite `resolve.tsconfigPaths`), with `tsconfig: "./tsconfig.json"` in
   `vite.config.ts`, or Vite reads the desktop's tsconfig and fails without the

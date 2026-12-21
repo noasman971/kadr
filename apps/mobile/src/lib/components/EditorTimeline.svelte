@@ -11,6 +11,11 @@
   selects a cue, a second tap opens its words, and the selected cue's handles
   move its edges, between the cues around it, without moving anything else.
 
+  Above them, each title track is a lane of titles (phase 9l, decision record
+  0150): a tap selects a title, a second tap opens its words, its handles move
+  its edges, and a finger on it moves it along its lane, between the clips
+  around it.
+
   Under it, each audio track is a lane of sounds (phase 9k, decision record
   0141): the selected sound follows a finger along its lane and its handles
   trim it, without moving anything else. A long press on a main-track clip
@@ -53,6 +58,17 @@
     type TimelineLanes,
   } from "../editing/subtitleLanes";
   import { ThumbnailCache } from "../editing/thumbnailCache";
+  import {
+    TITLE_LANE_STEP,
+    laneClipAt,
+    titleLaneUnderFinger,
+    titleLanesOf,
+    titleMoveRequestOf,
+    titleStartAfterMove,
+    titleTimesAfterTrim,
+    titleTracksOf,
+    titleTrimRequestOf,
+  } from "../editing/titleLanes";
   import { thumbnailTilesOf, tileWidthFor } from "../editing/thumbnailTiles";
   import {
     edgeUnderFinger,
@@ -91,6 +107,8 @@
   let trim = $state<{ clipId: number; edge: ClipEdge; durationTicks: number } | null>(null);
   /** The cue whose edge a finger moves and its times so far (`null`: none). */
   let cueTrim = $state<{ clipId: number; times: CueTimes } | null>(null);
+  /** The title whose edge or place a finger moves and its times so far (`null`: none). */
+  let titleChange = $state<{ clipId: number; times: ClipTimes } | null>(null);
   /** The sound a finger moves or trims and its times so far (`null`: none). */
   let audioDrag = $state<{ clipId: number; times: ClipTimes } | null>(null);
   /** The main-track clip a long press lifted, the place it would take, and the finger (`null`: none). */
@@ -104,6 +122,16 @@
     | { kind: "slide"; startX: number; startY: number; ticksAtStart: number; isTapSoFar: boolean }
     | { kind: "trim"; clip: ClipView; edge: ClipEdge; startX: number }
     | { kind: "cueTrim"; cue: ClipView; edge: ClipEdge; startX: number; startY: number; isTapSoFar: boolean }
+    | {
+        kind: "title";
+        title: ClipView;
+        track: TrackView;
+        /** The edge moved, or `null` when the whole title moves. */
+        edge: ClipEdge | null;
+        startX: number;
+        startY: number;
+        isTapSoFar: boolean;
+      }
     | { kind: "audioMove"; clip: ClipView; startX: number; startY: number; isTapSoFar: boolean }
     | { kind: "audioTrim"; clip: ClipView; edge: ClipEdge; startX: number }
     | { kind: "reorder" }
@@ -112,11 +140,12 @@
 
   const view = $derived(editorSession.view);
   const subtitleTracks = $derived(view ? subtitleTracksOf(view) : []);
+  const titleTracks = $derived(view ? titleTracksOf(view) : []);
   const audioTracks = $derived(view ? audioTracksOf(view) : []);
   /** Whether a track plays sound: the speaker that mutes them all is shown then. */
   const hasSoundTracks = $derived(view?.tracks.some((track) => track.hasSound) ?? false);
   const speakerTop = $derived.by(() => {
-    const layout = timelineLanesOf(subtitleTracks.length, cssHeight, RULER_HEIGHT, BOTTOM_MARGIN, audioTracks.length);
+    const layout = lanes();
     return layout.mainTop + Math.max(0, (layout.mainHeight - SPEAKER_SIZE) / 2);
   });
 
@@ -162,6 +191,7 @@
     draw(editorSession.playheadTicks, pixelsPerSecond, cssWidth, cssHeight, editorSession.selectedClipId, {
       trimmed: trim,
       cueTrimmed: cueTrim,
+      titleChanged: titleChange,
       audioDragged: audioDrag,
       reordered: reorder,
     });
@@ -172,7 +202,17 @@
   }
 
   function lanes(): TimelineLanes {
-    return timelineLanesOf(subtitleTracks.length, cssHeight, RULER_HEIGHT, BOTTOM_MARGIN, audioTracks.length);
+    return timelineLanesOf(subtitleTracks.length, cssHeight, rulerAndTitlesHeight(), BOTTOM_MARGIN, audioTracks.length);
+  }
+
+  /** The title lanes, under the ruler. */
+  function titleLanes(): Array<{ top: number; height: number }> {
+    return titleLanesOf(titleTracks.length, RULER_HEIGHT);
+  }
+
+  /** What the subtitle lanes and the main track sit under: the ruler and the title lanes. */
+  function rulerAndTitlesHeight(): number {
+    return RULER_HEIGHT + titleTracks.length * TITLE_LANE_STEP;
   }
 
   /** The clips as drawn: a clip being trimmed has its new length, and later clips follow an end trim. */
@@ -198,6 +238,7 @@
   interface Changing {
     trimmed: typeof trim;
     cueTrimmed: typeof cueTrim;
+    titleChanged: typeof titleChange;
     audioDragged: typeof audioDrag;
     reordered: typeof reorder;
   }
@@ -208,7 +249,7 @@
     width: number,
     height: number,
     selectedClipId: number | null,
-    { trimmed, cueTrimmed, audioDragged, reordered }: Changing,
+    { trimmed, cueTrimmed, titleChanged, audioDragged, reordered }: Changing,
   ): void {
     const context = canvas?.getContext("2d");
     if (!canvas || !context || width === 0 || height === 0) {
@@ -223,7 +264,7 @@
     context.clearRect(0, 0, width, height);
     const where: TimelinePlace = { centerX: width / 2, playheadTicks, pixelsPerSecond: zoom };
     const track = view ? mainTrackOf(view) : null;
-    const layout = timelineLanesOf(subtitleTracks.length, height, RULER_HEIGHT, BOTTOM_MARGIN, audioTracks.length);
+    const layout = timelineLanesOf(subtitleTracks.length, height, rulerAndTitlesHeight(), BOTTOM_MARGIN, audioTracks.length);
     const clipTop = layout.mainTop;
     const clipHeight = layout.mainHeight;
     const opening = view?.openingIdentity ?? null;
@@ -236,6 +277,13 @@
     context.textBaseline = "middle";
     // While the main track is reordered, the other lanes step back.
     context.globalAlpha = reordered ? 0.35 : 1;
+    const lanesOfTitles = titleLanes();
+    titleTracks.forEach((titleTrack, index) => {
+      const lane = lanesOfTitles[index];
+      if (lane) {
+        drawTitles(context, titleTrack.clips, lane, where, width, selectedClipId, titleChanged, color);
+      }
+    });
     subtitleTracks.forEach((subtitleTrack, index) => {
       const lane = layout.subtitleLanes[index];
       if (lane) {
@@ -530,6 +578,64 @@
     }
   }
 
+  /**
+   * A title lane's clips: titles with their words, the selected one outlined
+   * with its handles, the one a finger moves at its new times. Another kind of
+   * clip on a title track (a video placed over the main one on the computer)
+   * is drawn in its own colour, and cannot be selected here.
+   */
+  function drawTitles(
+    context: CanvasRenderingContext2D,
+    clips: ClipView[],
+    lane: { top: number; height: number },
+    where: TimelinePlace,
+    width: number,
+    selectedClipId: number | null,
+    titleChanged: typeof titleChange,
+    color: (name: string) => string,
+  ): void {
+    for (const clip of clips) {
+      const times =
+        titleChanged && titleChanged.clipId === clip.id
+          ? titleChanged.times
+          : { startTicks: clip.startTicks, endTicks: clip.startTicks + clip.durationTicks };
+      const left = xOf(times.startTicks, where);
+      const right = xOf(times.endTicks, where);
+      if (right < 0 || left > width) {
+        continue;
+      }
+      const isTitle = clip.kind === "text";
+      const isSelected = clip.id === selectedClipId;
+      context.fillStyle = color(isTitle ? "--color-clip-text" : "--color-clip-video");
+      context.strokeStyle = isSelected ? color("--color-accent") : color(isTitle ? "--color-clip-text-edge" : "--color-clip-video-edge");
+      context.lineWidth = isSelected ? 3 : 1;
+      context.beginPath();
+      context.roundRect(left + 1, lane.top, Math.max(2, right - left - 2), lane.height, 5);
+      context.fill();
+      context.stroke();
+      context.save();
+      context.beginPath();
+      context.rect(left + 4, lane.top, Math.max(0, right - left - 8), lane.height);
+      context.clip();
+      context.fillStyle = "#ffffff";
+      context.fillText(titleLine(clip), Math.max(left, 0) + 7, lane.top + lane.height / 2);
+      context.restore();
+      if (isSelected) {
+        context.fillStyle = color("--color-accent");
+        for (const x of [left, right]) {
+          context.beginPath();
+          context.roundRect(x - HANDLE_WIDTH / 2, lane.top - 2, HANDLE_WIDTH, lane.height + 4, 4);
+          context.fill();
+        }
+      }
+    }
+  }
+
+  /** A title's words on one line (another clip's name). */
+  function titleLine(clip: ClipView): string {
+    return (clip.text?.text ?? clip.name).replace(/\s+/g, " ").trim();
+  }
+
   /** A cue's words on one line, without their italic and bold marks. */
   function cueLine(cue: ClipView): string {
     return (cue.cueText ?? cue.name).replace(/<\/?[ib]>/gi, "").replace(/\s+/g, " ").trim();
@@ -700,6 +806,18 @@
       return;
     }
     editorSession.pause();
+    const selectedTitle = editorSession.selectedTitle;
+    const titleLane = titleLaneUnderFinger(localY(event), titleLanes());
+    if (selectedTitle && titleLane !== null && titleTracks[titleLane]?.id === selectedTitle.track.id) {
+      const { title, track } = selectedTitle;
+      const edge = edgeUnderFinger(localX(event), title, place());
+      const ticks = ticksAtX(localX(event), place());
+      const isOnTitle = ticks >= title.startTicks && ticks < title.startTicks + title.durationTicks;
+      if (edge || isOnTitle) {
+        gesture = { kind: "title", title, track, edge, startX: event.clientX, startY: event.clientY, isTapSoFar: true };
+        return;
+      }
+    }
     const selectedCue = editorSession.selectedCue;
     const cueEdge =
       selectedCue && isOnLaneOf(event, selectedCue.track.id) ? edgeUnderFinger(localX(event), selectedCue.cue, place()) : null;
@@ -822,6 +940,19 @@
         const times = cueTimesAfterTrim(track, cue, edge, moved, frameRateOf(view), view.durationTicks);
         cueTrim = { clipId: cue.id, times };
       }
+    } else if (gesture.kind === "title") {
+      if (gesture.isTapSoFar && isTap(gesture.startX, gesture.startY, event.clientX, event.clientY)) {
+        return;
+      }
+      gesture.isTapSoFar = false;
+      const { title, track, edge, startX } = gesture;
+      const moved = ticksOfMove(event.clientX - startX, pixelsPerSecond);
+      if (edge) {
+        titleChange = { clipId: title.id, times: titleTimesAfterTrim(track, title, edge, moved, frameRateOf(view)) };
+      } else {
+        const startTicks = titleStartAfterMove(track, title, moved, frameRateOf(view));
+        titleChange = { clipId: title.id, times: { startTicks, endTicks: startTicks + title.durationTicks } };
+      }
     } else if (gesture.kind === "reorder" && reorder) {
       const track = mainTrackOf(view);
       const fingerX = localX(event);
@@ -886,9 +1017,18 @@
       }
       return;
     }
-    if ((finished.kind === "slide" || finished.kind === "cueTrim") && finished.isTapSoFar && view) {
+    if ((finished.kind === "slide" || finished.kind === "cueTrim" || finished.kind === "title") && finished.isTapSoFar && view) {
       cueTrim = null;
+      titleChange = null;
       tapAt(event);
+    } else if (finished.kind === "title" && titleChange && view) {
+      const { times } = titleChange;
+      const request =
+        finished.edge === null ? titleMoveRequestOf(finished.title, times.startTicks) : titleTrimRequestOf(finished.title, times);
+      const sent = request ? editorSession.edit(request, view.openingIdentity) : Promise.resolve([]);
+      void sent.finally(() => {
+        titleChange = null;
+      });
     } else if (finished.kind === "trim" && trim) {
       const { edge, durationTicks } = trim;
       void editorSession.trimSelected(edge, durationTicks).finally(() => {
@@ -903,8 +1043,9 @@
   }
 
   /**
-   * A tap selects what is under it: a cue on a subtitle lane (tapping the
-   * selected cue again opens its words), a sound on a sound lane, a clip on
+   * A tap selects what is under it: a title on a title lane or a cue on a
+   * subtitle lane (tapping the selected one again opens its words), a sound
+   * on a sound lane, a clip on
    * the main track, or nothing.
    */
   function tapAt(event: PointerEvent): void {
@@ -912,6 +1053,18 @@
       return;
     }
     const ticks = ticksAtX(localX(event), place());
+    const titleLane = titleLaneUnderFinger(localY(event), titleLanes());
+    if (titleLane !== null) {
+      const titleTrack = titleTracks[titleLane];
+      const tapped = titleTrack ? laneClipAt(titleTrack, ticks) : null;
+      const title = tapped?.kind === "text" ? tapped : null;
+      if (title && title.id === editorSession.selectedClipId) {
+        editorSession.title.open("words");
+      } else {
+        editorSession.select(title?.id ?? null);
+      }
+      return;
+    }
     const lane = laneUnderFinger(localY(event), lanes());
     if (lane?.kind === "subtitle") {
       const subtitleTrack = subtitleTracks[lane.laneIndex];
@@ -936,6 +1089,7 @@
   function cancelTrim(): void {
     trim = null;
     cueTrim = null;
+    titleChange = null;
     audioDrag = null;
     reorder = null;
   }
@@ -962,6 +1116,7 @@
   <canvas
     class="timeline"
     style:--subtitle-lanes-height={`${subtitleTracks.length * SUBTITLE_LANE_STEP}px`}
+    style:--title-lanes-height={`${titleTracks.length * TITLE_LANE_STEP}px`}
     style:--audio-lanes-height={`${audioTracks.length * AUDIO_LANE_STEP}px`}
     bind:this={canvas}
     aria-label={translate("editor.timeline")}
@@ -992,7 +1147,10 @@
   .timeline {
     display: block;
     width: 100%;
-    height: calc(var(--timeline-height) + var(--subtitle-lanes-height, 0px) + var(--audio-lanes-height, 0px));
+    height: calc(
+      var(--timeline-height) + var(--subtitle-lanes-height, 0px) + var(--title-lanes-height, 0px) +
+        var(--audio-lanes-height, 0px)
+    );
     touch-action: none;
     background: var(--color-bg-panel);
     border-top: 1px solid var(--color-border);
