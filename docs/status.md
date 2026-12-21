@@ -28,7 +28,7 @@ at once (memory), each ending in its own pull request into `main`:
 | 9g, the mobile editor's second slice | Merged: sound while playing (#56), the export into the gallery (#57) and thumbnails on the timeline (#58); then the owner's phone (see "Phase 9") |
 | 9h, speech recognition and MP3 on Android | Merged: the engine part (#59, whisper.cpp built with the NDK, automatic subtitles and MP3 export checked on the emulator) and the mobile interface for them (#60, the subtitles sheet asking before any model download, the export of the sound alone, `libc++_shared.so` in the APK, checked on the emulator); then the owner's phone (see "Phase 9") |
 | 9i, subtitle cues on the mobile timeline | Merged (#61): subtitle lanes above the main track, cues selected, moved, cut, deleted and their words changed by touch, checked on the emulator; then the owner's phone (see "Phase 9") |
-| 9j, blur by tracking on the phone | Branch `feature/phase-9j-mobile-blur` (decision 0140): the blur's background work moved into `kadr-app-backend`, the box drawn with a finger on the preview and followed through the clip, the blurs' sheet, the moments to check on the touch timeline, and tools that follow the selection; the first of the mobile catch-up slices 9j–9r (below) |
+| 9j, blur by tracking on the phone | Branch `feature/phase-9j-mobile-blur` (decision 0140): the blur's background work moved into `kadr-app-backend`, the box drawn with a finger on the preview and followed through the clip, the blurs' sheet, the moments to check on the touch timeline, and tools that follow the selection; checked on the API 36 emulator with real touches (a box followed and corrected, 3.7 px from the truth on average, the export blurred where the pattern moves); the first of the mobile catch-up slices 9j–9r (below) |
 
 **Waiting for the owner:** the end test of phase 7 (then `v0.8.0`), the checks of
 8h and 8i before phase 8 is validated (then `v0.9.0`). The phone run of the Tauri
@@ -746,7 +746,12 @@ Rules for these sessions:
   **9q** subtitles by hand, their style, SRT import, silences and beats;
   **9r** keyframes, renaming and deleting projects, the gallery on Android 9.
   Each is checked on the emulator with real touches before it is pushed; CI is
-  waited for only then (the owner's instruction of 2026-12-21).
+  waited for only then (the owner's instruction of 2026-12-21). Two sessions
+  share them (2026-12-21, to halve the time): one does 9j, 9k, 9m, 9q and 9r
+  (decision records 0141–0149), the other 9l, 9o, 9p and 9n (0150–0159), each
+  in its own worktree, build folder and emulator; whoever merges second merges
+  `main` and resolves the shared files (the tool row, the messages, the
+  editor's state).
 - The computer needs the Android SDK, an NDK (r30 on the laptop, 27.1 from Android
   Studio on the desktop PC), `cargo-ndk` and the `aarch64-linux-android` target,
   plus an emulator image for the device tests. docs/android.md, "Setting up the
