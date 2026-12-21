@@ -307,11 +307,10 @@ copied into the app's folder, no permission needed) or among the videos already 
 the app's `Media` folder. The project takes the video's size and frame rate (a
 phone's vertical video gives a vertical project). The **editor** shows:
 
-- the project's name, undo, redo, *Automatic subtitles* (the captions button)
-  and *Export* on top;
+- the project's name, undo, redo and *Export* on top;
 - the preview, drawn like the trial's (the frame protocol, the desktop's WebGL
   renderer, two frames ahead while playing, the videos' proxies once made);
-- the playhead's time and the project's length;
+- the playhead's time and the project's length, and play / pause between them;
 - the **touch timeline**: the main track's clips under a playhead fixed in the
   middle. One finger slides the timeline (the preview follows), two pinch to zoom,
   a tap selects a clip. The selected clip shows a handle on each edge: dragging one
@@ -321,12 +320,16 @@ phone's vertical video gives a vertical project). The **editor** shows:
   thumbnail thread, reading the proxy once made), its name on a plate at its top
   left. Above it, each **subtitle track** is a lane of cues, the top track first
   (phase 9i, below);
-- *Split* at the playhead (`splitClips`), play / pause, and *Delete* the selected
-  clip, the gap closing (`removeClips` with `closeGaps`).
+- a row of **tools that follow the selection** ([decision
+  0140](decisions/0140-mobile-blur-and-contextual-tools.md)), which the thumb
+  scrolls when it outgrows the screen: *Split* at the playhead (`splitClips`)
+  always; with nothing selected, *Automatic subtitles*; with a clip, *Blur*
+  (phase 9j, below) and *Delete* the clip, the gap closing (`removeClips` with
+  `closeGaps`); with a subtitle cue, *Change the words* and *Delete*.
 
 **Subtitle cues on the timeline** (phase 9i): the timeline grows by one 30-pixel
 lane per subtitle track, each cue a block with its words. A tap selects a cue;
-tapping it again, or *Change the words* in the line under the time, opens a
+tapping it again, or *Change the words* in the tools, opens a
 sheet with its words (line breaks and `<i>` / `<b>` kept), sent with *Save* only
 (`setSubtitleCue` with the text, for the project the sheet was opened in). The
 selected cue shows a handle on each edge: dragging one moves that edge (a finger
@@ -357,6 +360,43 @@ DevTools, on the three cues the automatic subtitles had made:
 The second tap first failed: it landed within reach of the short cue's handle
 and was taken as a drag that never moved, so the words never opened.
 
+**Blur by tracking** (phase 9j, [decision
+0140](decisions/0140-mobile-blur-and-contextual-tools.md)): *Blur* on a video
+clip without blur goes straight to drawing; on a clip with blurs it opens their
+sheet. A finger draws the box on the preview, moves it from inside or resizes it
+by a corner; a panel in place of the tools says what to do, then *Follow*, the
+progress and *Stop*. The analysis is the computer's (`kadr-app-backend`'s
+`tracking_job` and `blur_results`), on MediaCodec's frames. The sheet lists each
+blur: whether it hides the face here, its moments to check (hatched along the
+clip's bottom on the timeline, red where the face was lost), *Next moment to
+check*, *Correct here* (draw again there, then *Follow again* or *Only this
+frame*), the look, the strength, the shape and *Delete*.
+
+Checked on the API 36 emulator (2026-12-21) with real touch events through
+DevTools, on the first 8 seconds of the tracking benchmark
+(`scripts/generate-tracking-benchmark.ps1`: a 200 × 240 pattern moving over a
+still picture, its path known):
+- A tap selected the clip and the tools became *Split*, *Blur*, *Delete*.
+- At 0 s, where the pattern moves 10 px per frame, a box drawn with a margin of
+  10 px was followed and lost after 0.67 s. The computer's `track_video` loses
+  the same box at the same frame, within 0.1 px: the tracker's limit (see
+  docs/tracking-and-blur.md, "Limits"), not the phone's. The sheet said
+  "1 moment to check: the face may show there" and the timeline hatched it red.
+- *Correct here* at 2.5 s, a box drawn there and *Follow again* gave "Blur
+  corrected." with nothing left to check. At 40 moments the box was 3.7 px
+  from the pattern on average, 11.2 px at worst (the computer, same box:
+  3.8 px and 11.8 px).
+- The strength slider, dragged with a finger, went from 30 to 91.
+- The export (240 frames, H.264 and AAC, moved into `Movies/Kadr` in 46 s),
+  compared with the source with FFmpeg's `psnr` (both tagged BT.709): 12.5 dB
+  inside the moving box at every moment checked from 0.1 s to 7.9 s, the box
+  well blurred, and 53 to 69 dB in a still corner.
+Two drawing bugs were found there and fixed: on the phone's small preview a
+corner of the box took the finger over most of the box, which could then not be
+moved (a corner now reaches at most 30 % of the box's shorter side), and the
+panel's hint changed height when the overlay came, which resized the preview
+under the finger (a box drawn 260 px high came out 224 px).
+
 Every change is one undo step, saved at once (the desktop's editing layer,
 `kadr-app-backend`). *Export* first asks for the **video** or the **sound alone**:
 the video is an MP4 (H.264 and AAC, the project's size, the recommended quality,
@@ -366,8 +406,8 @@ sound an MP3 (256 kbit/s, LAME compiled into Kadr, [decision
 after the project, with their progress and *Cancel*. The sound is offered only
 when the timeline has some.
 
-**Automatic subtitles** (decision 0125, "Speech recognition" below): the captions
-button opens a sheet where the user chooses the language spoken (or lets the
+**Automatic subtitles** (decision 0125, "Speech recognition" below): the *Automatic subtitles*
+tool opens a sheet where the user chooses the language spoken (or lets the
 model detect it) and the model, each with its size and whether it is on the phone
 already. A model missing from the phone is downloaded only after the sheet has
 said its size and where it comes from (huggingface.co, ggerganov/whisper.cpp), and

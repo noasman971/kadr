@@ -15,6 +15,7 @@
   import { onDestroy, onMount } from "svelte";
 
   import type { ClipView } from "$desktop/api/types";
+  import { rangeOnClipBox, unsureRangesOfClip } from "$desktop/blur/unsureMoments";
   import { TICKS_PER_SECOND, ticksPerFrame } from "$desktop/time/ticks";
 
   import { getThumbnail } from "../api/editorBackend";
@@ -54,6 +55,8 @@
   const RULER_HEIGHT = 22;
   const BOTTOM_MARGIN = 10;
   const HANDLE_WIDTH = 14;
+  /** A moment to check stays visible however far the timeline is zoomed out. */
+  const MOMENT_TO_CHECK_MINIMUM_WIDTH = 3;
 
   let canvas: HTMLCanvasElement | undefined = $state();
   let pixelsPerSecond = $state(STARTING_PIXELS_PER_SECOND);
@@ -196,6 +199,7 @@
       context.roundRect(left + 1, clipTop, Math.max(2, right - left - 2), clipHeight, 6);
       context.fill();
       drawThumbnails(context, clip, { left, right, top: clipTop, height: clipHeight }, width, zoom, trimmed);
+      drawMomentsToCheck(context, clip, { left, right, bottom: clipTop + clipHeight }, where, color);
       context.beginPath();
       context.roundRect(left + 1, clipTop, Math.max(2, right - left - 2), clipHeight, 6);
       context.stroke();
@@ -223,6 +227,55 @@
     context.moveTo(where.centerX, 0);
     context.lineTo(where.centerX, height);
     context.stroke();
+  }
+
+  /**
+   * The moments a clip's blurs should be checked at (phase 9j): hatched bands
+   * along the clip's bottom, amber where the tracker was unsure, red and
+   * taller where it lost the face, with a "!" where there is room, so that
+   * they do not rely on colour alone.
+   */
+  function drawMomentsToCheck(
+    context: CanvasRenderingContext2D,
+    clip: ClipView,
+    box: { left: number; right: number; bottom: number },
+    where: TimelinePlace,
+    color: (name: string) => string,
+  ): void {
+    for (const { range } of unsureRangesOfClip(clip)) {
+      const onBox = rangeOnClipBox(clip, range);
+      const bandLeft = Math.max(xOf(onBox.startTicks, where), box.left + 1);
+      const bandRight = Math.min(Math.max(xOf(onBox.endTicks, where), bandLeft + MOMENT_TO_CHECK_MINIMUM_WIDTH), box.right - 1);
+      if (bandRight <= bandLeft) {
+        continue;
+      }
+      const isLost = range.confidence === "lost";
+      const height = isLost ? 10 : 7;
+      const top = box.bottom - height;
+      context.save();
+      context.beginPath();
+      context.rect(bandLeft, top, bandRight - bandLeft, height);
+      context.clip();
+      context.fillStyle = color(isLost ? "--color-danger" : "--color-warning");
+      context.fillRect(bandLeft, top, bandRight - bandLeft, height);
+      context.strokeStyle = color("--color-bg-inset");
+      context.lineWidth = 2;
+      context.beginPath();
+      for (let x = bandLeft - height; x < bandRight; x += 6) {
+        context.moveTo(x, box.bottom);
+        context.lineTo(x + height, top);
+      }
+      context.stroke();
+      context.restore();
+      if (bandRight - bandLeft >= 14) {
+        context.fillStyle = color("--color-over-video");
+        context.font = `bold ${height + 2}px ${color("--font-ui") || "sans-serif"}`;
+        context.textAlign = "center";
+        context.fillText("!", (bandLeft + bandRight) / 2, top - 5);
+        context.textAlign = "start";
+        context.font = `12px ${color("--font-ui") || "sans-serif"}`;
+      }
+    }
   }
 
   /**

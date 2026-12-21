@@ -50,6 +50,7 @@ import { DEFAULT_FRAMES_AHEAD, measuredSizes, type PreviewArea } from "../measur
 import { playFrames, type PlaybackRecord, type PlayerDependencies } from "../playback/framePlayer";
 import { SoundPlayer, type SoundDependencies } from "../playback/soundPlayer";
 import { describeEditorFailure, translate, translateUndoLabel } from "../i18n/translate";
+import { BlurTool } from "./blurTool.svelte";
 
 /** A finished export, as the export wrote it. */
 export interface ExportedVideo {
@@ -131,6 +132,9 @@ export class EditorSession {
    * pictures against the sound (docs/android.md, "Mobile editor").
    */
   lastPlayback: { record: PlaybackRecord; hadSound: boolean } | null = null;
+
+  /** The blur tool (phase 9j): a clip's blurs, a box drawn on the preview and followed. */
+  readonly blur: BlurTool = new BlurTool(this);
 
   private renderer: FrameRenderer | null = null;
   private readonly sound = new SoundPlayer(this.soundDependencies());
@@ -222,8 +226,10 @@ export class EditorSession {
   /** Leaves the project (it is saved) for the home screen. */
   async closeProject(): Promise<void> {
     this.pause();
-    // The back end stops its transcription when the project closes.
+    // The back end stops its transcription and its blur analysis when the
+    // project closes.
     this.forgetTranscription();
+    this.blur.forget();
     await this.inOrder(async () => {
       await backend.closeProject();
       this.view = null;
@@ -416,6 +422,11 @@ export class EditorSession {
         return [];
       }
     });
+  }
+
+  /** Shows the view an analysis answered with (a blur followed), as an edit's. */
+  acceptAnalysisView(view: ProjectView): void {
+    this.acceptView(view);
   }
 
   async undo(): Promise<void> {
@@ -689,8 +700,10 @@ export class EditorSession {
   /** Shows a newly opened project from its start. */
   private showProject(view: ProjectView): void {
     this.pause();
-    // The back end stops the transcription of the project left.
+    // The back end stops the transcription and the blur analysis of the
+    // project left.
     this.forgetTranscription();
+    this.blur.forget();
     this.view = null;
     this.selectedClipId = null;
     this.cueWords = null;
@@ -719,6 +732,7 @@ export class EditorSession {
     if (this.cueWords && !cueOf(view, this.cueWords.clipId)) {
       this.cueWords = null;
     }
+    this.blur.viewChanged();
     this.playheadTicks = Math.min(this.playheadTicks, lastFrameStartOf(view));
     if (!this.isPlaying) {
       void this.showFrame(this.playheadTicks);

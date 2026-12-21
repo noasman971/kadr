@@ -14,6 +14,9 @@
 //!   imports that file), with [`sound_view`] for a clip's sound effects and
 //!   beats;
 //! - [`blur_overlay`]: what the preview draws on top of a blurred clip;
+//! - [`tracking_job`] and [`blur_results`]: following a box drawn on the
+//!   preview in the background, for a new tracked blur or the correction of
+//!   one, and adding the result to the project it started on;
 //! - [`export_job`]: the export running in the background;
 //! - [`playback_sound`]: the timeline's sound while it plays, mixed as the
 //!   export mixes it;
@@ -34,6 +37,7 @@
 
 pub mod binary_messages;
 pub mod blur_overlay;
+pub mod blur_results;
 pub mod command_error;
 pub mod editing;
 pub mod export_job;
@@ -44,6 +48,7 @@ pub mod project_view;
 pub mod sound_view;
 #[cfg(feature = "speech")]
 pub mod speech_jobs;
+pub mod tracking_job;
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 

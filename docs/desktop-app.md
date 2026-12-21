@@ -670,7 +670,7 @@ sequenceDiagram
   there (`lib/blur/blurTarget.ts`). Moving the playhead while adjusting keeps the box
   in source pixels over the new frame; the analysis starts from the frame under the
   playhead.
-- **The analysis** (`tracking_job.rs`) runs on its own thread with copies of what it
+- **The analysis** (`tracking_job.rs`, in `kadr-app-backend` and shared with the phone since decision 0140) runs on its own thread with copies of what it
   needs, one at a time. Like an edit, `start_region_tracking` names the opening of
   the view the box was drawn on and is refused (`projectChanged`) when another
   project is open by then (`OpenProject::snapshot_of_shown_opening`): Claude may

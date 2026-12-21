@@ -30,7 +30,6 @@
 
 pub mod app_state;
 pub mod beat_jobs;
-pub mod blur_results;
 pub mod claude_link;
 pub mod claude_setup;
 pub mod commands;
@@ -41,13 +40,12 @@ pub mod silence_search;
 pub mod speech_jobs;
 pub mod stabilization_job;
 pub mod stabilization_results;
-pub mod tracking_job;
 
 // The editing layer both apps share (decision record 0047), under the names
 // the desktop always gave it.
 pub use kadr_app_backend::{
-    binary_messages, blur_overlay, command_error, editing, export_job, media_workers, open_project,
-    playback_sound, project_view, sound_view,
+    binary_messages, blur_overlay, blur_results, command_error, editing, export_job, media_workers,
+    open_project, playback_sound, project_view, sound_view, tracking_job,
 };
 
 use tauri::{Emitter, Manager};

@@ -330,6 +330,14 @@ What the tracker cannot do, and what happens then:
 - **Something that looks the same.** Two similar objects crossing can make the filter
   jump to the wrong one. The PSR usually drops when they overlap, which marks the range
   as uncertain.
+- **A selection made during fast motion.** The filter learns the region from the
+  first frames: if the object already moves fast there, it may lose it within a
+  second. On the benchmark's first frames (the pattern moving 10 px per frame,
+  2026-12-21), a box with a 10 px margin was lost after 0.67 s and the exact box
+  left 35 frames in 240 uncertain or lost; selected at 2.5 s, where it moves
+  slowly, both boxes stayed confident throughout (2.2 px and 3.8 px mean error).
+  The lost range is reported: select the face where it moves least, or correct it
+  there.
 - **Sudden jumps.** Steady fast motion is predicted. A sudden jump of more than about
   half the region's size in one frame (a camera cut) is not: the region is lost, then
   searched for around its last position.
