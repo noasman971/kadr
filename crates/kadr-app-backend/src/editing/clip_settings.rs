@@ -307,7 +307,8 @@ pub fn set_clip_value(
     })
 }
 
-/// One value of a clip and its new amount, for [`set_clip_values`].
+/// One value of a clip and its new amount, for
+/// [`EditRequest::SetClipValues`](super::EditRequest::SetClipValues).
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ClipValueChange {
