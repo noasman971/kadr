@@ -325,8 +325,8 @@ phone's vertical video gives a vertical project). The **editor** shows:
   0140](decisions/0140-mobile-blur-and-contextual-tools.md)), which the thumb
   scrolls when it outgrows the screen: *Split* at the playhead (`splitClips`)
   always; with nothing selected, *Text* (phase 9l, below), *Automatic
-  subtitles* and *Format* (phase 9p, below); with a clip, *Blur* (phase 9j, below), *Transition* (phase 9o,
-  below) and *Delete* the clip, the gap closing (`removeClips` with
+  subtitles* and *Format* (phase 9p, below); with a clip, *Blur* (phase 9j, below),
+  *Picture* (phase 9n, below), *Transition* (phase 9o, below) and *Delete* the clip, the gap closing (`removeClips` with
   `closeGaps`); with a subtitle cue, *Change
   the words* and *Delete*; with a title, *Words*, *Style*, *Animation* and
   *Delete*.
@@ -404,6 +404,32 @@ desktop's (`transitionEdits.ts`, given the phone's editor), the cuts and
 their marks pure functions (`editing/cutMarks.ts`). A finger on a selected
 clip's handle trims once it leaves a tap's reach, so a tap on a cut under a
 handle still opens it.
+
+**A clip's picture** (phase 9n, [decision
+0153](decisions/0153-mobile-picture-tool-and-clip-menu.md)): with a clip
+selected, *Picture* opens a sheet with a chip per group. *Colour*: exposure,
+contrast, saturation and temperature, the rest under *Advanced*, each slider
+one undo step when the finger leaves it (`setClipColor`), and *Reset the
+colour*. *Look*: the system's file picker (`pickFile`, any file) copies a
+`.cube` file into the app's `Looks` folder and gives it to the clip
+(`choose_clip_lut_file`), with its strength and *Remove*. *Frame*: mirror
+either way, a quarter turn, reset, and *Crop on the picture*, where a handle
+in the middle of each edge of the picture on the preview crops that side
+(`setClipCrop`). *Background*: none, a blurred copy and its strength, or a
+colour. *Key*: a green or blue screen, or *Pick on the picture* and a tap on
+the screen's colour (`pick_clip_color`), then similarity, softness and spill
+removal. *Blend*: the nine modes. *Steady*: the stabilisation in the
+background (`start_clip_stabilization`, the desktop's job, now in
+`kadr-app-backend`), its progress and *Stop*, then its smoothing, on/off,
+*Analyse again* and *Delete*. With no sheet open, **one finger moves the
+selected clip's picture on the preview and two pinch and turn it**, as for
+titles (`setClipValues`). **A long press on a clip of the timeline,
+released without moving, opens its menu**: *Duplicate*, *Freeze frame* (the
+picture at the playhead held 3 s), *Replace* (a video from the photo picker,
+imported and shown in one undo step, `replace_clip_video`) and *Mirror*.
+The settings and requests are pure functions (`editing/pictureSettings.ts`,
+`editing/clipMenu.ts`); the tools' states (`state/pictureTool.svelte.ts`,
+`state/clipMenuTool.svelte.ts`) are tested with a stand-in editor.
 
 **Format** (phase 9p, [decision
 0152](decisions/0152-mobile-format-and-export-choices.md)): with nothing
@@ -536,7 +562,15 @@ id>, <values before>, <values after>)`, `title.applyLook(<name>)`, and for
 transitions `transition.openAtCut(<clip before>)`, `transition.openForClip(<clip
 id>)`, `transition.target`, `transition.chooseKind(<kind> | "none")`,
 `transition.setDirection(<direction>)`, `transition.setDuration(<seconds>)` and
-`transition.applyToEveryCut()`
+`transition.applyToEveryCut()`, and for a clip's picture `picture.open(<tab>)`,
+`picture.phase`, `picture.overlay`, `picture.setColor({ … })`,
+`picture.chooseLook(<file name in Looks> | null)`, `picture.mirror("horizontally" |
+"vertically")`, `picture.startCropping()`, `picture.crop(<before>, <after>)`,
+`picture.setBackground({ kind, blurStrength, color })`, `picture.setKeyColor(<#RRGGBB>)`,
+`picture.startPickingKeyColor()`, `picture.setBlendMode(<mode>)`, `picture.steady()`,
+`picture.steadying`, and for the clip menu `clipMenu.open(<clip id>)`,
+`clipMenu.duplicate()`, `clipMenu.freeze()`, `clipMenu.replace(<file name in Media> |
+null)` and `clipMenu.mirror()`
 (705,600,000 ticks per second); DevTools' `Input.dispatchTouchEvent` drives the timeline's gestures with
 real touch events.
 

@@ -1,0 +1,435 @@
+// The mobile picture tool (phase 9n, decision record 0153): *Picture*, with a
+// clip selected, opens a sheet on its colour (four sliders first, the rest
+// under *Advanced*), a colour look from a `.cube` file, its frame (mirror, a
+// quarter turn, crop by dragging the picture's edges on the preview), the
+// background behind it, a chroma key, its blend mode and its stabilisation.
+// With the sheet closed, a selected clip is moved with one finger on the
+// preview and pinched with two (`ClipPictureOverlay`).
+//
+// The sheet keeps the clip and the opening it was opened on: every request
+// names them, never the selection of the moment. The stabilisation runs in
+// the background (`start_clip_stabilization`); its events are numbered, and
+// those of an analysis stopped or of a project left are ignored.
+
+import type {
+  BackgroundFillKind,
+  BlendModeName,
+  ChromaKeyView,
+  ClipOverlay,
+  ClipView,
+  ColorSettings,
+  CropView,
+  EditRequest,
+  EditResponse,
+  ProjectView,
+  StabilizationEvent,
+} from "$desktop/api/types";
+
+import * as backend from "../api/editorBackend";
+import { clipOfView } from "../editing/cutMarks";
+import { cropChanges } from "../editing/pictureSettings";
+import { changedValues, pictureValuesAt, type PictureValues } from "../gestures/pictureGestures";
+import { describeEditorFailure, translate } from "../i18n/translate";
+
+/** What the tool needs of the editor. */
+export interface PictureToolHost {
+  readonly view: ProjectView | null;
+  readonly playheadTicks: number;
+  readonly selectedClipId: number | null;
+  notice: string | null;
+  failure: string | null;
+  pause(): void;
+  edit(request: EditRequest, openingIdentity: number | null): Promise<number[]>;
+  sendChange(change: () => Promise<EditResponse | null>): Promise<number[]>;
+  /** Shows the view an analysis answered with, as an edit's. */
+  acceptAnalysisView(view: ProjectView): void;
+}
+
+/** The sheet's parts, in the order its chips show them. */
+export const PICTURE_TABS = ["color", "look", "frame", "background", "key", "blend", "steady"] as const;
+export type PictureTab = (typeof PICTURE_TABS)[number];
+
+/**
+ * closed: no sheet; sheet: the sheet is open; cropping: the sheet made way
+ * for the picture's edges on the preview; pickingKey: the next tap on the
+ * picture picks the chroma key's colour.
+ */
+export type PicturePhase = "closed" | "sheet" | "cropping" | "pickingKey";
+
+/** A running stabilisation's progress. */
+export interface SteadyingProgress {
+  clipId: number;
+  analysedFrameCount: number;
+  totalFrameCount: number;
+}
+
+/** Whether `clip` has a picture the tool changes: a video, a picture or a freeze frame. */
+export function hasEditablePicture(clip: ClipView | null | undefined): clip is ClipView {
+  return !!clip && clip.hasPicture && (clip.kind === "video" || clip.kind === "image" || clip.kind === "freezeFrame");
+}
+
+/** `degrees` turned a quarter clockwise, kept between −180 and 180. */
+export function quarterTurnFrom(degrees: number): number {
+  const turned = (((degrees + 90 + 180) % 360) + 360) % 360 - 180;
+  return Math.round(turned * 10) / 10;
+}
+
+export class PictureTool {
+  phase = $state<PicturePhase>("closed");
+  tab = $state<PictureTab>("color");
+  /** The colour sliders under *Advanced* are shown. */
+  showsAdvanced = $state(false);
+  /** The clip the sheet works on. */
+  clipId = $state<number | null>(null);
+  /** Where the clip is on the canvas at the playhead; `null` off the clip. */
+  overlay = $state<ClipOverlay | null>(null);
+  /** The running stabilisation; `null` when none runs. */
+  steadying = $state<SteadyingProgress | null>(null);
+
+  private openingIdentity: number | null = null;
+  /** Bumped by every overlay asked: older answers are dropped. */
+  private overlayNumber = 0;
+  /** Bumped by every stabilisation started, and when the project is left: older events are ignored. */
+  private analysisNumber = 0;
+
+  constructor(private readonly host: PictureToolHost) {}
+
+  /** The sheet's clip, while it is in the opening the sheet was opened on. */
+  get clip(): ClipView | null {
+    const view = this.host.view;
+    if (!view || this.clipId === null || view.openingIdentity !== this.openingIdentity) {
+      return null;
+    }
+    return clipOfView(view, this.clipId) ?? null;
+  }
+
+  /** The selected clip, when the tool can change its picture. */
+  get selectedPictureClip(): ClipView | null {
+    const view = this.host.view;
+    const clipId = this.host.selectedClipId;
+    const clip = view && clipId !== null ? clipOfView(view, clipId) : undefined;
+    return hasEditablePicture(clip) ? clip : null;
+  }
+
+  get isOpen(): boolean {
+    return this.phase !== "closed";
+  }
+
+  /** Opens the sheet on the selected clip, on `tab` (the last one shown by default). */
+  open(tab: PictureTab = this.tab): void {
+    const clip = this.selectedPictureClip;
+    if (!clip) {
+      return;
+    }
+    this.host.pause();
+    this.clipId = clip.id;
+    this.openingIdentity = this.host.view?.openingIdentity ?? null;
+    this.tab = tab;
+    this.phase = "sheet";
+  }
+
+  close(): void {
+    this.phase = "closed";
+  }
+
+  chooseTab(tab: PictureTab): void {
+    this.tab = tab;
+  }
+
+  toggleAdvanced(): void {
+    this.showsAdvanced = !this.showsAdvanced;
+  }
+
+  // Colour.
+
+  async setColor(changes: Partial<ColorSettings>): Promise<void> {
+    await this.change((clipId) => ({ type: "setClipColor", clipId, changes }));
+  }
+
+  /** Removes the colour adjustment, the look, the sharpening and the vignette. */
+  async resetColor(): Promise<void> {
+    await this.change((clipId) => ({ type: "resetClipColor", clipId }));
+  }
+
+  // Look.
+
+  /** Opens the phone's file picker for a `.cube` look; nothing changes when it is closed. */
+  async chooseLook(fileName: string | null = null): Promise<void> {
+    const { clipId, openingIdentity } = this;
+    if (clipId === null || !this.clip) {
+      return;
+    }
+    let chosen = false;
+    await this.host.sendChange(async () => {
+      const response = await backend.chooseClipLutFile(clipId, fileName, openingIdentity);
+      chosen = response !== null;
+      return response;
+    });
+    if (chosen) {
+      this.host.notice = translate("picture.lookAdded");
+    }
+  }
+
+  async setLookStrength(strength: number): Promise<void> {
+    await this.change((clipId) => ({ type: "setClipLut", clipId, changes: { strength } }));
+  }
+
+  async removeLook(): Promise<void> {
+    await this.change((clipId) => ({ type: "removeClipLut", clipId }));
+  }
+
+  // Frame.
+
+  async mirror(direction: "horizontally" | "vertically"): Promise<void> {
+    const clip = this.clip;
+    if (!clip) {
+      return;
+    }
+    const request: EditRequest =
+      direction === "horizontally"
+        ? { type: "setClipFlip", clipId: clip.id, horizontally: !clip.isFlippedHorizontally }
+        : { type: "setClipFlip", clipId: clip.id, vertically: !clip.isFlippedVertically };
+    await this.host.edit(request, this.openingIdentity);
+  }
+
+  /** Turns the picture a quarter clockwise, at the playhead (a keyframe there when its turn is animated). */
+  async turnQuarter(): Promise<void> {
+    const clip = this.clip;
+    if (!clip) {
+      return;
+    }
+    const before = pictureValuesAt(clip, this.host.playheadTicks);
+    await this.place(clip.id, before, { ...before, rotation: quarterTurnFrom(before.rotation) }, this.openingIdentity);
+  }
+
+  /** Puts the position, size, turn, crop and mirroring back. */
+  async resetFrame(): Promise<void> {
+    await this.change((clipId) => ({ type: "resetClipPicture", clipId }));
+    void this.refreshOverlay();
+  }
+
+  /** The sheet makes way for the picture's edges on the preview. */
+  startCropping(): void {
+    if (this.clip) {
+      this.host.pause();
+      this.phase = "cropping";
+      void this.refreshOverlay();
+    }
+  }
+
+  /** A finger dragged an edge of the picture from `before` to `after`. */
+  async crop(before: CropView, after: CropView): Promise<void> {
+    const changes = cropChanges(before, after);
+    if (Object.keys(changes).length > 0) {
+      await this.change((clipId) => ({ type: "setClipCrop", clipId, changes }));
+    }
+    void this.refreshOverlay();
+  }
+
+  finishCropping(): void {
+    if (this.phase === "cropping") {
+      this.phase = "sheet";
+    }
+  }
+
+  /**
+   * A finger moved or pinched the picture of `clipId` from `before` to
+   * `after`: one undo step, a keyframe at the playhead for animated values.
+   */
+  async place(
+    clipId: number,
+    before: PictureValues,
+    after: PictureValues,
+    openingIdentity: number | null = this.host.view?.openingIdentity ?? null,
+  ): Promise<void> {
+    const changes = changedValues(before, after);
+    if (changes.length === 0) {
+      return;
+    }
+    await this.host.edit({ type: "setClipValues", clipId, changes, timeTicks: this.host.playheadTicks }, openingIdentity);
+  }
+
+  // Background.
+
+  async setBackground(changes: { kind?: BackgroundFillKind; blurStrength?: number; color?: string }): Promise<void> {
+    await this.change((clipId) => ({ type: "setClipBackgroundFill", clipId, changes }));
+  }
+
+  // Chroma key.
+
+  /** A key colour: adds the key with its usual settings when the clip has none. */
+  async setKeyColor(keyColor: string): Promise<void> {
+    await this.setKey({ keyColor });
+  }
+
+  async setKey(changes: Partial<Omit<ChromaKeyView, "effectId" | "isEnabled">>): Promise<void> {
+    await this.change((clipId) => ({ type: "setClipChromaKey", clipId, changes }));
+  }
+
+  async removeKey(): Promise<void> {
+    await this.change((clipId) => ({ type: "removeClipChromaKey", clipId }));
+  }
+
+  /** The next tap on the picture picks the key colour there. */
+  startPickingKeyColor(): void {
+    if (this.clip) {
+      this.host.pause();
+      this.phase = "pickingKey";
+      void this.refreshOverlay();
+    }
+  }
+
+  /** Makes the clip's own colour at (`sourceX`, `sourceY`), at the playhead, the key colour. */
+  async pickKeyColorAt(sourceX: number, sourceY: number): Promise<void> {
+    const clipId = this.clipId;
+    if (this.phase !== "pickingKey" || clipId === null) {
+      return;
+    }
+    this.phase = "sheet";
+    try {
+      const keyColor = await backend.pickClipColor(clipId, this.host.playheadTicks, sourceX, sourceY);
+      if (this.clip) {
+        await this.setKeyColor(keyColor);
+      }
+    } catch (error) {
+      this.host.failure = describeEditorFailure(error);
+    }
+  }
+
+  cancelPickingKeyColor(): void {
+    if (this.phase === "pickingKey") {
+      this.phase = "sheet";
+    }
+  }
+
+  // Blend mode.
+
+  async setBlendMode(blendMode: BlendModeName): Promise<void> {
+    await this.change((clipId) => ({ type: "setClipBlendMode", clipId, blendMode }));
+  }
+
+  // Stabilisation.
+
+  /** Measures the camera's motion through the clip; it is steadied when the analysis ends. */
+  async steady(): Promise<void> {
+    const clipId = this.clipId;
+    if (clipId === null || !this.clip || this.steadying) {
+      return;
+    }
+    const number = ++this.analysisNumber;
+    this.steadying = { clipId, analysedFrameCount: 0, totalFrameCount: 0 };
+    try {
+      await backend.startClipStabilization(clipId, this.openingIdentity, (event) => this.followSteadying(event, number));
+    } catch (error) {
+      if (number === this.analysisNumber) {
+        this.steadying = null;
+        this.host.failure = describeEditorFailure(error);
+      }
+    }
+  }
+
+  /** Stops the analysis; nothing is added (the back end answers *cancelled*). */
+  async stopSteadying(): Promise<void> {
+    if (this.steadying) {
+      await backend.cancelClipStabilization();
+    }
+  }
+
+  async setSmoothing(smoothingInSeconds: number): Promise<void> {
+    await this.changeStabilization((clipId, effectId) => ({
+      type: "setStabilizationSettings",
+      clipId,
+      effectId,
+      changes: { smoothingInSeconds },
+    }));
+  }
+
+  async setSteadyEnabled(isEnabled: boolean): Promise<void> {
+    await this.changeStabilization((clipId, effectId) => ({ type: "setStabilizationEnabled", clipId, effectId, isEnabled }));
+  }
+
+  async removeSteady(): Promise<void> {
+    await this.changeStabilization((clipId, effectId) => ({ type: "removeStabilization", clipId, effectId }));
+  }
+
+  // The preview's outline.
+
+  /** Asks where the clip the tool shows is on the canvas at the playhead. */
+  async refreshOverlay(): Promise<void> {
+    const clip = this.phase === "closed" ? this.selectedPictureClip : this.clip;
+    const number = ++this.overlayNumber;
+    if (!clip) {
+      this.overlay = null;
+      return;
+    }
+    try {
+      const overlay = await backend.getClipOverlay(clip.id, this.host.playheadTicks);
+      if (number === this.overlayNumber) {
+        this.overlay = overlay;
+      }
+    } catch {
+      if (number === this.overlayNumber) {
+        this.overlay = null;
+      }
+    }
+  }
+
+  /** The project was left (closed, or another opened): the back end stopped its analysis. */
+  forget(): void {
+    this.analysisNumber += 1;
+    this.overlayNumber += 1;
+    this.phase = "closed";
+    this.clipId = null;
+    this.openingIdentity = null;
+    this.overlay = null;
+    this.steadying = null;
+  }
+
+  /** A new view: the sheet closes when its clip is gone (deleted, or another opening shown). */
+  viewChanged(): void {
+    if (this.phase !== "closed" && this.clip === null) {
+      this.phase = "closed";
+    }
+  }
+
+  private async change(request: (clipId: number) => EditRequest): Promise<void> {
+    if (this.clipId !== null && this.clip) {
+      await this.host.edit(request(this.clipId), this.openingIdentity);
+    }
+  }
+
+  private async changeStabilization(request: (clipId: number, effectId: number) => EditRequest): Promise<void> {
+    const stabilization = this.clip?.stabilization;
+    if (this.clipId !== null && stabilization) {
+      await this.host.edit(request(this.clipId, stabilization.effectId), this.openingIdentity);
+    }
+  }
+
+  private followSteadying(event: StabilizationEvent, number: number): void {
+    const steadying = this.steadying;
+    if (number !== this.analysisNumber || !steadying) {
+      return;
+    }
+    switch (event.type) {
+      case "progress":
+        this.steadying = { ...steadying, analysedFrameCount: event.analysedFrameCount, totalFrameCount: event.totalFrameCount };
+        return;
+      case "finished":
+        this.host.acceptAnalysisView(event.view);
+        this.steadying = null;
+        this.host.notice =
+          event.unmeasuredFrameCount === 0
+            ? translate("picture.steadied", { percent: Math.round((event.zoomFactor - 1) * 100) })
+            : translate("picture.steadiedWithGaps", { count: event.unmeasuredFrameCount });
+        return;
+      case "failed":
+        this.steadying = null;
+        this.host.failure = describeEditorFailure({ code: event.code, details: event.details });
+        return;
+      case "cancelled":
+        this.steadying = null;
+        this.host.notice = translate("picture.steadyStopped");
+        return;
+    }
+  }
+}

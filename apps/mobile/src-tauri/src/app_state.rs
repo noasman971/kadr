@@ -1,12 +1,13 @@
 //! What the app's commands share: its folders, the preview, thumbnail and
 //! proxy threads, the media backend, the project being edited, its sound, its
-//! transcriptions and the blur tool's analysis.
+//! transcriptions, the blur tool's analysis and the stabilisation's.
 
 use std::sync::Arc;
 
 use kadr_app_backend::media_workers::ThumbnailWorker;
 use kadr_app_backend::playback_sound::PlaybackSound;
 use kadr_app_backend::speech_jobs::Transcriptions;
+use kadr_app_backend::stabilization_job::StabilizationJobs;
 use kadr_app_backend::tracking_job::TrackingJobs;
 use kadr_engine::MediaBackend;
 
@@ -42,15 +43,19 @@ pub struct MobileState {
     /// The blur tool's analysis (decision 0140): opening, creating or closing
     /// a project stops the running one.
     pub tracking: TrackingJobs,
+    /// The picture tool's stabilisation (phase 9n): opening, creating or
+    /// closing a project stops the running one.
+    pub stabilization: StabilizationJobs,
 }
 
 impl MobileState {
     /// Stops the analyses of the project left (a transcription, the blur
-    /// tool's tracking). Call it **after** replacing or closing the project: an
+    /// tool's tracking, a stabilisation). Call it **after** replacing or closing the project: an
     /// analysis starting in between would otherwise see the old opening and
     /// run on.
     pub fn stop_analyses_of_project_left(&self) {
         self.transcriptions.stop_all();
         self.tracking.cancel();
+        self.stabilization.cancel();
     }
 }

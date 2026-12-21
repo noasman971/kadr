@@ -6,7 +6,9 @@
 //! a slot of its own: a blur can be followed at the same time. Progress goes to
 //! the front end through a channel a few times a second. When the analysis
 //! ends, `finish` adds its result to the project the window shows (as one undo
-//! step) and says how it went; this module knows nothing of Tauri.
+//! step) and says how it went; this module knows nothing of Tauri. Both apps
+//! use it (phase 9n): the desktop's `AppState` and the phone's `MobileState`
+//! each hold one slot.
 
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -19,8 +21,8 @@ use kadr_engine::{
 };
 use serde::Serialize;
 
-use crate::app_state::lock_shared;
 use crate::command_error::{CommandError, CommandResult, ErrorCode};
+use crate::lock_shared;
 use crate::project_view::ProjectView;
 
 /// Progress is sent at most this often.

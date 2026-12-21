@@ -1,0 +1,241 @@
+// The mobile picture tool (phase 9n, decision record 0153), with a stand-in
+// editor and the back end mocked: what each change sends, for which clip and
+// project, and how a stabilisation's events land.
+
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import type { ClipOverlay, ClipView, EditRequest, EditResponse, ProjectView, StabilizationEvent } from "$desktop/api/types";
+import { TICKS_PER_SECOND } from "$desktop/time/ticks";
+
+const backend = vi.hoisted(() => ({
+  getClipOverlay: vi.fn<(clipId: number, timeTicks: number) => Promise<ClipOverlay | null>>(),
+  chooseClipLutFile: vi.fn<(clipId: number, fileName: string | null, openingIdentity: number | null) => Promise<EditResponse | null>>(),
+  pickClipColor: vi.fn<(clipId: number, timeTicks: number, sourceX: number, sourceY: number) => Promise<string>>(),
+  startClipStabilization:
+    vi.fn<(clipId: number, openingIdentity: number | null, onEvent: (event: StabilizationEvent) => void) => Promise<void>>(),
+  cancelClipStabilization: vi.fn<() => Promise<void>>(),
+}));
+
+vi.mock("../api/editorBackend", () => backend);
+
+const { PictureTool, quarterTurnFrom } = await import("./pictureTool.svelte");
+const { translate } = await import("../i18n/translate");
+
+const SECOND = TICKS_PER_SECOND;
+const constant = (value: number) => ({ value, keyframes: [] });
+
+function videoClip(changes: Partial<ClipView> = {}): ClipView {
+  return {
+    id: 2,
+    trackId: 1,
+    kind: "video",
+    hasPicture: true,
+    name: "clip",
+    startTicks: 0,
+    durationTicks: 5 * SECOND,
+    positionX: constant(0),
+    positionY: constant(0),
+    scale: constant(1),
+    rotation: constant(80),
+    opacity: constant(1),
+    crop: { left: 0, top: 0, right: 0, bottom: 0 },
+    isFlippedHorizontally: false,
+    isFlippedVertically: true,
+    colorAdjustment: null,
+    colorLut: null,
+    sharpen: null,
+    vignette: null,
+    stabilization: null,
+    ...changes,
+  } as unknown as ClipView;
+}
+
+function projectView(openingIdentity = 7, clip: ClipView = videoClip()): ProjectView {
+  return {
+    openingIdentity,
+    revision: 1,
+    settings: { canvasWidth: 1080, canvasHeight: 1920, frameRateNumerator: 30, frameRateDenominator: 1 },
+    durationTicks: 5 * SECOND,
+    tracks: [{ id: 1, kind: "video", clips: [clip] }],
+  } as unknown as ProjectView;
+}
+
+function standInEditor() {
+  const editor = {
+    view: projectView() as ProjectView | null,
+    playheadTicks: SECOND,
+    selectedClipId: 2 as number | null,
+    notice: null as string | null,
+    failure: null as string | null,
+    sent: [] as Array<{ request: EditRequest; openingIdentity: number | null }>,
+    accepted: [] as ProjectView[],
+    pause() {},
+    async edit(request: EditRequest, openingIdentity: number | null) {
+      editor.sent.push({ request, openingIdentity });
+      return [];
+    },
+    async sendChange(change: () => Promise<EditResponse | null>) {
+      const response = await change();
+      if (response) {
+        editor.view = response.view;
+      }
+      return [];
+    },
+    acceptAnalysisView(view: ProjectView) {
+      editor.accepted.push(view);
+      editor.view = view;
+    },
+  };
+  return editor;
+}
+
+beforeEach(() => {
+  vi.resetAllMocks();
+  backend.getClipOverlay.mockResolvedValue(null);
+});
+
+describe("the picture sheet", () => {
+  it("opens on the selected clip and sends its changes for that clip and project", async () => {
+    const editor = standInEditor();
+    const tool = new PictureTool(editor);
+    tool.open("color");
+    expect(tool.phase).toBe("sheet");
+
+    // The selection changes; the sheet still works on clip 2 of opening 7.
+    editor.selectedClipId = null;
+    await tool.setColor({ exposure: 0.5 });
+    await tool.setBlendMode("screen");
+    expect(editor.sent).toEqual([
+      { request: { type: "setClipColor", clipId: 2, changes: { exposure: 0.5 } }, openingIdentity: 7 },
+      { request: { type: "setClipBlendMode", clipId: 2, blendMode: "screen" }, openingIdentity: 7 },
+    ]);
+  });
+
+  it("does not open on a title or with nothing selected", () => {
+    const editor = standInEditor();
+    editor.view = projectView(7, videoClip({ kind: "text" }));
+    const tool = new PictureTool(editor);
+    tool.open();
+    expect(tool.phase).toBe("closed");
+  });
+
+  it("closes, sending nothing more, once another project is shown", async () => {
+    const editor = standInEditor();
+    const tool = new PictureTool(editor);
+    tool.open();
+    editor.view = projectView(8);
+    tool.viewChanged();
+    expect(tool.phase).toBe("closed");
+    await tool.setColor({ contrast: 1.5 });
+    expect(editor.sent).toEqual([]);
+  });
+
+  it("mirrors the side asked, and turns a quarter at the playhead", async () => {
+    const editor = standInEditor();
+    const tool = new PictureTool(editor);
+    tool.open("frame");
+    await tool.mirror("vertically");
+    await tool.turnQuarter();
+    expect(editor.sent.map((sent) => sent.request)).toEqual([
+      { type: "setClipFlip", clipId: 2, vertically: false },
+      { type: "setClipValues", clipId: 2, changes: [{ value: "rotation", amount: 170 }], timeTicks: SECOND },
+    ]);
+    expect(quarterTurnFrom(170)).toBe(-100);
+  });
+
+  it("sends a crop's changed sides only", async () => {
+    const editor = standInEditor();
+    const tool = new PictureTool(editor);
+    tool.open("frame");
+    tool.startCropping();
+    expect(tool.phase).toBe("cropping");
+    const before = { left: 0, top: 0, right: 0, bottom: 0 };
+    await tool.crop(before, { ...before, right: 0.25 });
+    tool.finishCropping();
+    expect(tool.phase).toBe("sheet");
+    expect(editor.sent.map((sent) => sent.request)).toEqual([{ type: "setClipCrop", clipId: 2, changes: { right: 0.25 } }]);
+  });
+});
+
+describe("a colour look", () => {
+  it("comes from the file picker, and a closed picker changes nothing", async () => {
+    const editor = standInEditor();
+    const tool = new PictureTool(editor);
+    tool.open("look");
+    backend.chooseClipLutFile.mockResolvedValueOnce(null);
+    await tool.chooseLook();
+    expect(editor.notice).toBeNull();
+
+    const withLook = projectView(7, videoClip({ colorLut: { fileName: "Warm.cube" } as ClipView["colorLut"] }));
+    backend.chooseClipLutFile.mockResolvedValueOnce({ view: withLook, outcome: { createdClipIds: [], notices: [] } });
+    await tool.chooseLook();
+    expect(backend.chooseClipLutFile).toHaveBeenLastCalledWith(2, null, 7);
+    expect(editor.view).toBe(withLook);
+    expect(editor.notice).toBe(translate("picture.lookAdded"));
+  });
+});
+
+describe("the chroma key's eyedropper", () => {
+  it("makes the colour read at the tapped source point the key colour", async () => {
+    const editor = standInEditor();
+    const tool = new PictureTool(editor);
+    tool.open("key");
+    tool.startPickingKeyColor();
+    expect(tool.phase).toBe("pickingKey");
+    backend.pickClipColor.mockResolvedValueOnce("#00B140");
+    await tool.pickKeyColorAt(100, 200);
+    expect(backend.pickClipColor).toHaveBeenCalledWith(2, SECOND, 100, 200);
+    expect(tool.phase).toBe("sheet");
+    expect(editor.sent.map((sent) => sent.request)).toEqual([{ type: "setClipChromaKey", clipId: 2, changes: { keyColor: "#00B140" } }]);
+  });
+});
+
+describe("the stabilisation", () => {
+  it("shows its progress and the steadied view when it ends", async () => {
+    const editor = standInEditor();
+    const tool = new PictureTool(editor);
+    tool.open("steady");
+    let send: (event: StabilizationEvent) => void = () => {};
+    backend.startClipStabilization.mockImplementationOnce(async (_clipId, _opening, onEvent) => {
+      send = onEvent;
+    });
+    await tool.steady();
+    expect(backend.startClipStabilization).toHaveBeenCalledWith(2, 7, expect.any(Function));
+    send({ type: "progress", analysedFrameCount: 30, totalFrameCount: 150, elapsedSeconds: 1 });
+    expect(tool.steadying).toEqual({ clipId: 2, analysedFrameCount: 30, totalFrameCount: 150 });
+
+    const steadied = projectView();
+    send({ type: "finished", view: steadied, clipId: 2, effectId: 9, isNew: true, zoomFactor: 1.08, unmeasuredFrameCount: 0 });
+    expect(tool.steadying).toBeNull();
+    expect(editor.accepted).toEqual([steadied]);
+    expect(editor.notice).toBe(translate("picture.steadied", { percent: 8 }));
+  });
+
+  it("ignores what an analysis sends after the project was left", async () => {
+    const editor = standInEditor();
+    const tool = new PictureTool(editor);
+    tool.open("steady");
+    let send: (event: StabilizationEvent) => void = () => {};
+    backend.startClipStabilization.mockImplementationOnce(async (_clipId, _opening, onEvent) => {
+      send = onEvent;
+    });
+    await tool.steady();
+    tool.forget();
+    send({ type: "finished", view: projectView(), clipId: 2, effectId: 9, isNew: true, zoomFactor: 1.08, unmeasuredFrameCount: 0 });
+    expect(editor.accepted).toEqual([]);
+    expect(tool.steadying).toBeNull();
+  });
+
+  it("changes the clip's stabilisation through its effect", async () => {
+    const editor = standInEditor();
+    editor.view = projectView(7, videoClip({ stabilization: { effectId: 9 } as ClipView["stabilization"] }));
+    const tool = new PictureTool(editor);
+    tool.open("steady");
+    await tool.setSmoothing(1.5);
+    await tool.setSteadyEnabled(false);
+    expect(editor.sent.map((sent) => sent.request)).toEqual([
+      { type: "setStabilizationSettings", clipId: 2, effectId: 9, changes: { smoothingInSeconds: 1.5 } },
+      { type: "setStabilizationEnabled", clipId: 2, effectId: 9, isEnabled: false },
+    ]);
+  });
+});

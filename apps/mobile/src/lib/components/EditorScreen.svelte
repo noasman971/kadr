@@ -18,6 +18,10 @@
   *Format*, with nothing selected, opens the project's shape, background
   colour and frame rate; the export sheet chooses the video's resolution,
   frame rate and quality, a GIF or a picture (phase 9p, decision record 0152).
+  *Picture*, with a clip selected, opens its colour, look, frame, background,
+  chroma key, blend mode and stabilisation; the selected clip is moved and
+  pinched on the preview, and a long press on it in the timeline opens its
+  menu (phase 9n, decision record 0153).
 -->
 <script lang="ts">
   import { onMount } from "svelte";
@@ -27,11 +31,15 @@
   import BlurOverlay from "./BlurOverlay.svelte";
   import BlurPanel from "./BlurPanel.svelte";
   import BlurSheet from "./BlurSheet.svelte";
+  import ClipMenuSheet from "./ClipMenuSheet.svelte";
+  import ClipPictureOverlay from "./ClipPictureOverlay.svelte";
   import EditorTimeline from "./EditorTimeline.svelte";
   import CueWordsSheet from "./CueWordsSheet.svelte";
   import ExportSheet from "./ExportSheet.svelte";
   import FormatSheet from "./FormatSheet.svelte";
   import Icon from "./Icon.svelte";
+  import PicturePanel from "./PicturePanel.svelte";
+  import PictureSheet from "./PictureSheet.svelte";
   import PreviewSurface from "./PreviewSurface.svelte";
   import SubtitlesSheet from "./SubtitlesSheet.svelte";
   import TitleAnimationSheet from "./TitleAnimationSheet.svelte";
@@ -58,6 +66,7 @@
   );
   const titleSheet = $derived(editorSession.title.sheet);
   const selectedVideo = $derived(editorSession.selectedClip?.kind === "video" ? editorSession.selectedClip : null);
+  const picturePhase = $derived(editorSession.picture.phase);
 
   // Leaving the app (home button, another app, the screen turned off) pauses
   // playback: its sound would otherwise go on in the background.
@@ -113,6 +122,7 @@
   <PreviewSurface target={editorSession} label={translate("editor.preview")} placeholder={translate("editor.noFrame")}>
     <BlurOverlay />
     <TitleOverlay />
+    <ClipPictureOverlay />
   </PreviewSurface>
 
   <div class="time-row">
@@ -147,6 +157,8 @@
     <p class="message hint">{translate("editor.cueHint")}</p>
   {:else if editorSession.selectedTitle}
     <p class="message hint">{translate("editor.titleHint")}</p>
+  {:else if editorSession.picture.selectedPictureClip && picturePhase === "closed"}
+    <p class="message hint">{translate("editor.clipHint")}</p>
   {:else if editorSession.selectedClipId === null}
     <p class="message hint">{translate("editor.selectHint")}</p>
   {/if}
@@ -155,6 +167,8 @@
 
   {#if blurPhase === "drawing" || blurPhase === "tracking"}
     <BlurPanel />
+  {:else if picturePhase === "cropping" || picturePhase === "pickingKey"}
+    <PicturePanel />
   {:else}
     <nav class="toolbar" aria-label={translate("editor.tools")}>
       <button class="tool" type="button" disabled={!editorSession.canSplit} onclick={() => editorSession.splitAtPlayhead()}>
@@ -183,6 +197,15 @@
         >
           <Icon name="scanFace" size={24} />
           <span>{translate("editor.blur")}</span>
+        </button>
+        <button
+          class="tool"
+          type="button"
+          disabled={editorSession.picture.selectedPictureClip === null}
+          onclick={() => editorSession.picture.open()}
+        >
+          <Icon name="palette" size={24} />
+          <span>{translate("editor.picture")}</span>
         </button>
         <button
           class="tool"
@@ -243,6 +266,14 @@
 
   {#if editorSession.format.isOpen}
     <FormatSheet />
+  {/if}
+
+  {#if picturePhase === "sheet"}
+    <PictureSheet />
+  {/if}
+
+  {#if editorSession.clipMenu.isOpen}
+    <ClipMenuSheet />
   {/if}
 
   {#if titleSheet === "newTitle" || titleSheet === "words"}

@@ -61,8 +61,10 @@ import { SoundPlayer, type SoundDependencies } from "../playback/soundPlayer";
 import { describeEditorFailure, translate, translateUndoLabel } from "../i18n/translate";
 import type { MobileMessageKey } from "../i18n/messages.en";
 import { BlurTool } from "./blurTool.svelte";
+import { ClipMenuTool } from "./clipMenuTool.svelte";
 import { ExportChoicesTool } from "./exportChoices.svelte";
 import { FormatTool } from "./formatTool.svelte";
+import { PictureTool } from "./pictureTool.svelte";
 import { TitleTool } from "./titleTool.svelte";
 import { TransitionTool } from "./transitionTool.svelte";
 
@@ -157,6 +159,10 @@ export class EditorSession {
   readonly format: FormatTool = new FormatTool(this);
   /** The export sheet's choices (phase 9p): what is exported, at which resolution and quality. */
   readonly exportChoices: ExportChoicesTool = new ExportChoicesTool(this);
+  /** A clip's picture: colour, look, frame, background, key, blend, stabilisation (decision record 0153). */
+  readonly picture: PictureTool = new PictureTool(this);
+  /** The menu a long press on a clip opens (decision record 0153). */
+  readonly clipMenu: ClipMenuTool = new ClipMenuTool(this);
 
   private renderer: FrameRenderer | null = null;
   private readonly sound = new SoundPlayer(this.soundDependencies());
@@ -261,6 +267,8 @@ export class EditorSession {
     this.title.forget();
     this.transition.forget();
     this.format.forget();
+    this.picture.forget();
+    this.clipMenu.forget();
     await this.inOrder(async () => {
       await backend.closeProject();
       this.view = null;
@@ -461,12 +469,17 @@ export class EditorSession {
 
   /**
    * Sends a change made by another command than `apply_edit` (a title's
-   * built-in look), after the edits asked before it; answers the clips it created.
+   * built-in look, a clip's colour look), after the edits asked before it;
+   * answers the clips it created. A change answering `null` changed nothing
+   * (a picker closed).
    */
-  async sendChange(change: () => Promise<EditResponse>): Promise<number[]> {
+  async sendChange(change: () => Promise<EditResponse | null>): Promise<number[]> {
     return this.inOrder(async () => {
       try {
         const response = await change();
+        if (!response) {
+          return [];
+        }
         this.acceptView(response.view);
         return response.outcome.createdClipIds;
       } catch (error) {
@@ -768,6 +781,8 @@ export class EditorSession {
     this.title.forget();
     this.transition.forget();
     this.format.forget();
+    this.picture.forget();
+    this.clipMenu.forget();
     this.view = null;
     this.selectedClipId = null;
     this.cueWords = null;
@@ -800,6 +815,7 @@ export class EditorSession {
     this.title.viewChanged();
     this.transition.viewChanged();
     this.exportChoices.viewChanged();
+    this.picture.viewChanged();
     this.playheadTicks = Math.min(this.playheadTicks, lastFrameStartOf(view));
     if (!this.isPlaying) {
       void this.showFrame(this.playheadTicks);

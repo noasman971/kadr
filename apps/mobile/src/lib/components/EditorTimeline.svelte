@@ -19,6 +19,10 @@
   Each cut of the main track has a mark (phase 9o, decision record 0151),
   filled when the cut has a transition: a tap on it opens the cut's
   transition sheet.
+
+  A long press on a clip of the main track, released without moving, opens
+  its menu (phase 9n, decision record 0153): Duplicate, Freeze frame, Replace,
+  Mirror.
 -->
 <script lang="ts">
   import { onDestroy, onMount } from "svelte";
@@ -28,6 +32,7 @@
   import { TICKS_PER_SECOND, ticksPerFrame } from "$desktop/time/ticks";
 
   import { getThumbnail } from "../api/editorBackend";
+  import { isLongPress } from "../editing/clipMenu";
   import { cutUnderFinger, cutsOf } from "../editing/cutMarks";
   import { clipAt, durationAfterTrim, frameRateOf, mainTrackOf, type ClipEdge } from "../editing/mainTrack";
   import {
@@ -95,7 +100,7 @@
   const fingers = new Map<number, TouchPoint>();
   type Gesture =
     | { kind: "none" }
-    | { kind: "slide"; startX: number; startY: number; ticksAtStart: number; isTapSoFar: boolean }
+    | { kind: "slide"; startX: number; startY: number; ticksAtStart: number; isTapSoFar: boolean; pressedAt: number }
     | { kind: "trim"; clip: ClipView; edge: ClipEdge; startX: number; startY: number; isTapSoFar: boolean }
     | { kind: "cueTrim"; cue: ClipView; edge: ClipEdge; startX: number; startY: number; isTapSoFar: boolean }
     | {
@@ -686,6 +691,7 @@
       startY: event.clientY,
       ticksAtStart: editorSession.playheadTicks,
       isTapSoFar: true,
+      pressedAt: event.timeStamp,
     };
   }
 
@@ -765,6 +771,9 @@
       trim = null;
       cueTrim = null;
       titleChange = null;
+      if (finished.kind === "slide" && isLongPress(finished.pressedAt, event.timeStamp) && openClipMenuAt(event)) {
+        return;
+      }
       tapAt(event);
     } else if (finished.kind === "title" && titleChange && view) {
       const { times } = titleChange;
@@ -828,6 +837,20 @@
     }
     const tapped = track ? clipAt(track, ticks) : null;
     editorSession.select(tapped?.id ?? null);
+  }
+
+  /** A long press on a clip of the main track opens its menu; answers whether one was there. */
+  function openClipMenuAt(event: PointerEvent): boolean {
+    if (!view || laneUnderFinger(localY(event), lanes())?.kind !== "main") {
+      return false;
+    }
+    const track = mainTrackOf(view);
+    const pressed = track ? clipAt(track, ticksAtX(localX(event), place())) : null;
+    if (!pressed) {
+      return false;
+    }
+    editorSession.clipMenu.open(pressed.id);
+    return true;
   }
 
   function cancelTrim(): void {

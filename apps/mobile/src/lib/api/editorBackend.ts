@@ -21,6 +21,7 @@ import type {
   ProjectView,
   SourceRegion,
   SpeechModelsView,
+  StabilizationEvent,
   TitleOverlay,
   TrackingEvent,
   TranscribedSubtitles,
@@ -295,4 +296,56 @@ export function getTitleOverlay(clipId: number, timeTicks: number): Promise<Titl
  */
 export function applyTitleStyle(clipId: number, name: string, openingIdentity: number | null): Promise<EditResponse> {
   return invoke("apply_title_style", { clipId, name, openingIdentity });
+}
+
+/**
+ * Measures the camera's motion through clip `clipId` in the background (phase
+ * 9n): when it ends, the clip is steadied (or its stabilisation analysed
+ * again) as one undo step; `onEvent` hears the progress and the end. Only in
+ * the project of `openingIdentity`.
+ */
+export function startClipStabilization(
+  clipId: number,
+  openingIdentity: number | null,
+  onEvent: (event: StabilizationEvent) => void,
+): Promise<void> {
+  const channel = new Channel<StabilizationEvent>();
+  channel.onmessage = onEvent;
+  return invoke("start_clip_stabilization", { clipId, openingIdentity, onEvent: channel });
+}
+
+/** Stops the running stabilisation, if any; nothing is added. */
+export function cancelClipStabilization(): Promise<void> {
+  return invoke("cancel_clip_stabilization");
+}
+
+/**
+ * Gives clip `clipId` the colour look of a `.cube` file: `fileName` of the
+ * app's `Looks` folder, or (`null`) one chosen with the system's file picker;
+ * `null` when the picker was closed.
+ */
+export function chooseClipLutFile(
+  clipId: number,
+  fileName: string | null,
+  openingIdentity: number | null,
+): Promise<EditResponse | null> {
+  return invoke("choose_clip_lut_file", { clipId, fileName, openingIdentity });
+}
+
+/**
+ * Makes clip `clipId` show another video, as one undo step: `mediaFileName`
+ * of the media folder, or (`null`) one chosen with the photo picker; `null`
+ * when the picker was closed.
+ */
+export function replaceClipVideo(
+  clipId: number,
+  mediaFileName: string | null,
+  openingIdentity: number | null,
+): Promise<EditResponse | null> {
+  return invoke("replace_clip_video", { clipId, mediaFileName, openingIdentity });
+}
+
+/** The colour of clip `clipId`'s own picture around a point of its source, `#RRGGBB`. */
+export function pickClipColor(clipId: number, timeTicks: number, sourceX: number, sourceY: number): Promise<string> {
+  return invoke("pick_clip_color", { clipId, timeTicks: Math.max(0, Math.round(timeTicks)), sourceX, sourceY });
 }

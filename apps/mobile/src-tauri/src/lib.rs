@@ -23,6 +23,8 @@
 //!   built-in looks (decision record 0150);
 //! - [`export_choices`]: the export sheet's resolution, frame rate, quality
 //!   and codec, GIFs and still pictures (decision record 0152);
+//! - [`picture_commands`]: the picture tool's stabilisation and colour looks
+//!   from `.cube` files (phase 9n, decision record 0153);
 //! - [`media_picker`]: videos from the phone's photo picker (decision 0048);
 //! - [`gallery`]: exports moved into the phone's gallery and shared (decision
 //!   0049);
@@ -53,6 +55,7 @@ pub mod export_choices;
 pub mod frame_protocol;
 pub mod gallery;
 pub mod media_picker;
+pub mod picture_commands;
 pub mod preview_engine;
 pub mod proxy_maker;
 pub mod report_log;
@@ -67,6 +70,7 @@ use std::sync::Arc;
 use kadr_app_backend::media_workers::ThumbnailWorker;
 use kadr_app_backend::playback_sound::PlaybackSound;
 use kadr_app_backend::speech_jobs::Transcriptions;
+use kadr_app_backend::stabilization_job::StabilizationJobs;
 use kadr_app_backend::tracking_job::TrackingJobs;
 use kadr_engine::{MediaBackend, create_platform_media_backend};
 use tauri::{App, Manager};
@@ -114,6 +118,7 @@ fn start() -> Result<(), tauri::Error> {
                 sound: Arc::new(PlaybackSound::new()),
                 transcriptions: Transcriptions::default(),
                 tracking: TrackingJobs::default(),
+                stabilization: StabilizationJobs::default(),
             });
             Ok(())
         })
@@ -145,6 +150,11 @@ fn start() -> Result<(), tauri::Error> {
             blur_commands::get_clip_overlay,
             blur_commands::start_region_tracking,
             blur_commands::cancel_region_tracking,
+            picture_commands::start_clip_stabilization,
+            picture_commands::cancel_clip_stabilization,
+            picture_commands::choose_clip_lut_file,
+            picture_commands::replace_clip_video,
+            picture_commands::pick_clip_color,
             title_commands::get_title_overlay,
             export_choices::get_export_formats,
             title_commands::apply_title_style,
