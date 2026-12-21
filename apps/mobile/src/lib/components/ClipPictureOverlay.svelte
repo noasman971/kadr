@@ -15,6 +15,7 @@
   import { applyMatrix, invertMatrix, type AffineMatrix, type Point } from "$desktop/blur/sourceMapping";
 
   import { cropAfterEdgeDrag, type CropEdge } from "../editing/pictureSettings";
+  import { swallowClickAfterLift } from "../gestures/ghostClick";
   import {
     isOnPicture,
     matrixAfterChange,
@@ -370,6 +371,8 @@
       return;
     }
     const source = applyMatrix(canvasToSource, point);
+    // The picture's sheet comes back under the finger's click.
+    swallowClickAfterLift(window, { x: event.clientX, y: event.clientY });
     const [left, top, right, bottom] = overlay.visibleSource;
     if (source.x < left || source.x > right || source.y < top || source.y > bottom) {
       editorSession.notice = translate("picture.keyMissed");

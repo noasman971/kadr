@@ -111,6 +111,23 @@ describe("the picture sheet", () => {
     ]);
   });
 
+  it("opens where it was left for the same clip, on the colour for another", () => {
+    const editor = standInEditor();
+    const tool = new PictureTool(editor);
+    tool.open();
+    expect(tool.tab).toBe("color");
+    tool.chooseTab("blend");
+    tool.close();
+    tool.open();
+    expect(tool.tab).toBe("blend");
+
+    tool.close();
+    editor.view = projectView(7, videoClip({ id: 5 }));
+    editor.selectedClipId = 5;
+    tool.open();
+    expect(tool.tab).toBe("color");
+  });
+
   it("does not open on a title or with nothing selected", () => {
     const editor = standInEditor();
     editor.view = projectView(7, videoClip({ kind: "text" }));

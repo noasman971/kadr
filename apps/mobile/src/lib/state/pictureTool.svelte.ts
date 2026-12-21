@@ -115,16 +115,21 @@ export class PictureTool {
     return this.phase !== "closed";
   }
 
-  /** Opens the sheet on the selected clip, on `tab` (the last one shown by default). */
-  open(tab: PictureTab = this.tab): void {
+  /**
+   * Opens the sheet on the selected clip, on `tab`: by default where it was
+   * left for that clip, and on the colour for another one.
+   */
+  open(tab?: PictureTab): void {
     const clip = this.selectedPictureClip;
     if (!clip) {
       return;
     }
+    const openingIdentity = this.host.view?.openingIdentity ?? null;
+    const sameClip = clip.id === this.clipId && openingIdentity === this.openingIdentity;
     this.host.pause();
     this.clipId = clip.id;
-    this.openingIdentity = this.host.view?.openingIdentity ?? null;
-    this.tab = tab;
+    this.openingIdentity = openingIdentity;
+    this.tab = tab ?? (sameClip ? this.tab : "color");
     this.phase = "sheet";
   }
 

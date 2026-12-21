@@ -33,6 +33,7 @@
 
   import { getThumbnail } from "../api/editorBackend";
   import { isLongPress } from "../editing/clipMenu";
+  import { swallowClickAfterLift } from "../gestures/ghostClick";
   import { cutUnderFinger, cutsOf } from "../editing/cutMarks";
   import { clipAt, durationAfterTrim, frameRateOf, mainTrackOf, type ClipEdge } from "../editing/mainTrack";
   import {
@@ -771,6 +772,8 @@
       trim = null;
       cueTrim = null;
       titleChange = null;
+      // A tap may open a sheet under the finger, which the click after it would press.
+      swallowClickAfterLift(window, { x: event.clientX, y: event.clientY });
       if (finished.kind === "slide" && isLongPress(finished.pressedAt, event.timeStamp) && openClipMenuAt(event)) {
         return;
       }
