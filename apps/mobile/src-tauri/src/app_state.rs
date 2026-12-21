@@ -4,9 +4,11 @@
 
 use std::sync::Arc;
 
+use kadr_app_backend::beat_jobs::BeatAnalyses;
 use kadr_app_backend::loudness_jobs::LoudnessMeasures;
 use kadr_app_backend::media_workers::ThumbnailWorker;
 use kadr_app_backend::playback_sound::PlaybackSound;
+use kadr_app_backend::silence_search::SilenceSearches;
 use kadr_app_backend::speech_jobs::Transcriptions;
 use kadr_app_backend::tracking_job::TrackingJobs;
 use kadr_engine::MediaBackend;
@@ -46,6 +48,10 @@ pub struct MobileState {
     /// The Sound sheet's loudness measure (decision 0142): opening, creating
     /// or closing a project stops the running one.
     pub loudness_measures: LoudnessMeasures,
+    /// The Sound sheet's search for a clip's silences (decision 0143).
+    pub silence_searches: SilenceSearches,
+    /// The Sound sheet's search for a clip's beats (decision 0143).
+    pub beat_analyses: BeatAnalyses,
 }
 
 impl MobileState {
@@ -57,5 +63,7 @@ impl MobileState {
         self.transcriptions.stop_all();
         self.tracking.cancel();
         self.loudness_measures.stop_all();
+        self.silence_searches.stop_all();
+        self.beat_analyses.stop_all();
     }
 }

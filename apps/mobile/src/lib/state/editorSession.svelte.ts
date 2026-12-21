@@ -77,6 +77,7 @@ import { BlurTool } from "./blurTool.svelte";
 import { ClipSettingsTool } from "./clipSettings.svelte";
 import { ExportChoicesTool } from "./exportChoices.svelte";
 import { FormatTool } from "./formatTool.svelte";
+import { SubtitleTools } from "./subtitleTools.svelte";
 import { TitleTool } from "./titleTool.svelte";
 import { TransitionTool } from "./transitionTool.svelte";
 
@@ -182,6 +183,8 @@ export class EditorSession {
   readonly blur: BlurTool = new BlurTool(this);
   /** The Sound and Speed sheets (phase 9m, decision record 0142). */
   readonly settings: ClipSettingsTool = new ClipSettingsTool(this);
+  /** Subtitles by hand (phase 9q, decision record 0143): a cue at the playhead, an `.srt` file, a track's style. */
+  readonly subtitleTools: SubtitleTools = new SubtitleTools(this);
   /** The title tool (phase 9l): new titles, their words, look and animations, moved and pinched on the preview. */
   readonly title: TitleTool = new TitleTool(this);
   /** The transition tool (phase 9o): a cut's transition, or a clip's start or end. */
@@ -304,6 +307,7 @@ export class EditorSession {
     this.forgetTranscription();
     this.blur.forget();
     this.settings.forget();
+    this.subtitleTools.forget();
     this.title.forget();
     this.transition.forget();
     this.format.forget();
@@ -866,6 +870,7 @@ export class EditorSession {
     this.forgetTranscription();
     this.blur.forget();
     this.settings.forget();
+    this.subtitleTools.forget();
     this.title.forget();
     this.transition.forget();
     this.format.forget();
@@ -905,6 +910,7 @@ export class EditorSession {
     }
     this.blur.viewChanged();
     this.settings.viewChanged();
+    this.subtitleTools.viewChanged();
     this.title.viewChanged();
     this.transition.viewChanged();
     this.exportChoices.viewChanged();

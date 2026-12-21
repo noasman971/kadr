@@ -1,5 +1,7 @@
 // The Sound and Speed sheets' state (phase 9m, decision record 0142): which
 // sheet is open on which clip, and *Even out the loudness* while it measures.
+// The Sound sheet's silences and beats are `soundAnalyses.svelte.ts`' (phase
+// 9q, decision record 0143).
 //
 // Like the blur tool, the sheets keep the clip and the opening they were
 // opened on: every request names them, never the selection or the view of the
@@ -32,6 +34,7 @@ import {
   volumeRequest,
 } from "../editing/soundAndSpeed";
 import { describeEditorFailure, translate } from "../i18n/translate";
+import { SoundAnalyses } from "./soundAnalyses.svelte";
 
 /** What the sheets need of the editor. */
 export interface ClipSettingsHost {
@@ -64,12 +67,21 @@ export class ClipSettingsTool {
   /** The clip the sheet is open on, from when it opened. */
   clipId = $state<number | null>(null);
   loudness = $state<LoudnessMeasureState>({ phase: "idle" });
+  /** The Sound sheet's silences and beats. */
+  readonly analyses: SoundAnalyses;
 
   private openingIdentity: number | null = null;
   /** Bumped by every measure started, and when the sheet closes: older answers are ignored. */
   private measureNumber = 0;
 
-  constructor(private readonly host: ClipSettingsHost) {}
+  constructor(private readonly host: ClipSettingsHost) {
+    this.analyses = new SoundAnalyses(this, host);
+  }
+
+  /** The opening the sheet was opened on. */
+  get opening(): number | null {
+    return this.openingIdentity;
+  }
 
   /** The clip, while it is in the opening the sheet was opened on. */
   get clip(): ClipView | null {
@@ -83,16 +95,20 @@ export class ClipSettingsTool {
   /** Opens `sheet` on clip `clipId` of the view shown; playback pauses. */
   open(sheet: ClipSheet, clipId: number): void {
     this.host.pause();
+    if (this.clipId !== clipId) {
+      this.analyses.stop();
+    }
     this.sheet = sheet;
     this.clipId = clipId;
     this.openingIdentity = this.host.view?.openingIdentity ?? null;
   }
 
-  /** Closes the sheet; a running loudness measure stops. */
+  /** Closes the sheet; a running loudness measure, silence search or beat detection stops. */
   close(): void {
     if (this.loudness.phase === "measuring") {
       void backend.stopLoudnessMeasure();
     }
+    this.analyses.stop();
     this.closeWithoutStopping();
   }
 
@@ -203,6 +219,7 @@ export class ClipSettingsTool {
   }
 
   private closeWithoutStopping(): void {
+    this.analyses.reset();
     this.measureNumber += 1;
     this.loudness = { phase: "idle" };
     this.sheet = null;

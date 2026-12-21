@@ -4,11 +4,12 @@
   play; the touch timeline; and a row of tools within thumb reach at the
   bottom, which follows the selection (decision record 0140): with nothing
   selected, split at the playhead, add a video or a photo, add music (phase
-  9k) and automatic subtitles (decision record 0125); with a clip, split, blur
-  (phase 9j), its sound and speed (phase 9m) and delete; with a subtitle cue,
-  split, its words (phase 9i) and delete; with a sound, split, its sound and
-  speed, and delete. The blur tool's box is drawn on the preview, and its
-  panel takes the tools' place while it is open.
+  9k) and subtitles (automatic, decision record 0125, or by hand and from an
+  `.srt` file, phase 9q); with a clip, split, blur (phase 9j), its sound and
+  speed (phase 9m) and delete; with a subtitle cue, split, its words (phase
+  9i), its track's style (phase 9q) and delete; with a sound, split, its
+  sound and speed, and delete. The blur tool's box is drawn on the preview,
+  and its panel takes the tools' place while it is open.
 
   *Text* (phase 9l, decision record 0150) adds a title at the playhead; with
   a title selected, the tools are split, its words, its style, its animation
@@ -37,6 +38,7 @@
   import PreviewSurface from "./PreviewSurface.svelte";
   import SoundSheet from "./SoundSheet.svelte";
   import SpeedSheet from "./SpeedSheet.svelte";
+  import SubtitleStyleSheet from "./SubtitleStyleSheet.svelte";
   import SubtitlesSheet from "./SubtitlesSheet.svelte";
   import TitleAnimationSheet from "./TitleAnimationSheet.svelte";
   import TitleOverlay from "./TitleOverlay.svelte";
@@ -247,6 +249,14 @@
           <Icon name="type" size={24} />
           <span>{translate("editor.editCueWords")}</span>
         </button>
+        <button
+          class="tool"
+          type="button"
+          onclick={() => editorSession.selectedCue && editorSession.subtitleTools.openStyle(editorSession.selectedCue.track.id)}
+        >
+          <Icon name="palette" size={24} />
+          <span>{translate("editor.cueStyle")}</span>
+        </button>
       {/if}
       {#if selection !== "nothing"}
         <button class="tool" type="button" onclick={() => editorSession.deleteSelected()}>
@@ -277,6 +287,10 @@
     <SoundSheet />
   {:else if editorSession.settings.sheet === "speed"}
     <SpeedSheet />
+  {/if}
+
+  {#if editorSession.subtitleTools.styleTrackId !== null}
+    <SubtitleStyleSheet />
   {/if}
 
   {#if editorSession.transition.target}

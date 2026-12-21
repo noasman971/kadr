@@ -857,6 +857,13 @@ Details: [docs/architecture.md](docs/architecture.md).
   /sdcard/x.png` got a Windows path): run such adb commands from PowerShell, or set
   `MSYS_NO_PATHCONV=1`. Screenshots: `screencap` to the device, then `adb pull`
   (a redirected `exec-out` in PowerShell 5 writes UTF-16 and breaks the PNG).
+  With `MSYS_NO_PATHCONV=1`, `adb push` no longer finds a computer file named
+  `/c/Users/…` either: give it as `C:/Users/…`.
+- A file pushed into the emulator's shared storage (`/sdcard/Download`,
+  `/sdcard/Music`) is for Android's pickers once MediaStore knows it: index it
+  with `adb shell content call --uri content://media --method scan_volume --arg
+  external_primary`, and check with `content query --uri
+  content://media/external/downloads` (or `audio/media`).
 - The headless emulator (`-no-window`) runs the web view, WebGL and
   `requestAnimationFrame` normally: the trial measures there without a screen.
 - `MainActivity` handles `uiMode` changes itself (Tauri's manifest), so switching

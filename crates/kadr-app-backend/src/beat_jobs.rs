@@ -1,5 +1,5 @@
-//! Finding a clip's beats in the background, for the Sound inspector's
-//! "Detect beats" button (decision record 0112).
+//! Finding a clip's beats in the background, for the desktop's Sound
+//! inspector and the phone's Sound sheet (decision records 0112 and 0143).
 //!
 //! The clip's sound is analysed from a snapshot of the project, so the window
 //! stays usable meanwhile. The beats are then stored on the clip in one undo

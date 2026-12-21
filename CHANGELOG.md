@@ -8,6 +8,21 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
 
 ## [Unreleased]
 
+### Added (subtitles by hand, silences and beats on the phone)
+
+- The mobile editor's Subtitles sheet (phase 9q, decision record 0143) adds a
+  cue at the playhead and opens its words, or imports an `.srt` file chosen
+  in the phone's files (Android's document picker, no permission), its cues
+  on a new subtitle track in one undo step.
+- A selected cue's *Style* tool changes its track's size, letter colour,
+  bold, what is behind the letters, top or bottom, and capitals.
+- The *Sound* sheet finds a clip's silences in the background, the shortest
+  one to shorten chosen from 0.3 to 2 s, and cuts them out in one undo step,
+  the clips after it following. It also finds the clip's beats in the
+  background, and the touch timeline draws their markers.
+- The silence search (`silence_search.rs`) and the beat detection
+  (`beat_jobs.rs`) moved into the shared editing layer, `kadr-app-backend`.
+
 ### Added (a clip's sound and speed on the phone)
 
 - The mobile editor's *Sound* tool (phase 9m, decision record 0142), for a
