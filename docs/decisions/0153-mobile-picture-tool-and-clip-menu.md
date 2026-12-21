@@ -72,7 +72,9 @@ imports it and makes the clip show it **in one transaction**
 takes both back, and a video already in the project is not imported again.
 What the clip lost (its blurs and stabilisation, measured on the old
 pictures, or its length) is said in a notice. A long press that then drags
-moves the clip (slice 9k).
+moves the clip (slice 9k): both are the same press, which lifts the clip
+into a row of blocks after 450 ms, and the finger decides when it lifts,
+where it pressed (the menu) or elsewhere (the clip's new place).
 
 ## Consequences
 

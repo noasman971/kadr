@@ -1,21 +1,14 @@
 // The clip menu (phase 9n, decision record 0153): a long press on a clip of
-// the touch timeline, released without moving, opens it (a long press that
-// then drags moves the clip, phase 9k). Duplicate, freeze frame and mirror are
-// edit requests; *Replace* goes through `replace_clip_video`.
+// the touch timeline (`mainTrackOrder.ts`'s), released without moving, opens
+// it (a long press that then drags moves the clip, phase 9k). Duplicate,
+// freeze frame and mirror are edit requests; *Replace* goes through
+// `replace_clip_video`.
 
 import type { ClipView, EditRequest } from "$desktop/api/types";
 import { TICKS_PER_SECOND, snapToFrame, ticksPerFrame, type FrameRate } from "$desktop/time/ticks";
 
-/** How long a finger stays still for a long press. */
-export const LONG_PRESS_MILLISECONDS = 500;
-
 /** How long a freeze frame made from the menu lasts (trimmed afterwards like any clip). */
 export const FREEZE_FRAME_SECONDS = 3;
-
-/** Whether a finger pressed at `pressedAt` and lifted at `liftedAt` (milliseconds) made a long press. */
-export function isLongPress(pressedAt: number, liftedAt: number): boolean {
-  return liftedAt - pressedAt >= LONG_PRESS_MILLISECONDS;
-}
 
 /** Whether the menu's picture items apply to `clip`: a video or a picture. */
 export function showsPicture(clip: ClipView): boolean {

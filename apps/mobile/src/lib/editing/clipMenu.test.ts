@@ -1,5 +1,4 @@
-// The clip menu's requests (phase 9n): what a long press is, and what each
-// item sends.
+// The clip menu's requests (phase 9n): what each item sends.
 
 import { describe, expect, it } from "vitest";
 
@@ -8,11 +7,9 @@ import { TICKS_PER_SECOND, ticksPerFrame } from "$desktop/time/ticks";
 
 import {
   FREEZE_FRAME_SECONDS,
-  LONG_PRESS_MILLISECONDS,
   canFreeze,
   duplicateRequestOf,
   freezeFrameRequestAt,
-  isLongPress,
   mirrorRequestOf,
   showsPicture,
 } from "./clipMenu";
@@ -32,13 +29,6 @@ function clip(changes: Partial<ClipView> = {}): ClipView {
     ...changes,
   } as unknown as ClipView;
 }
-
-describe("a long press", () => {
-  it("lasts half a second", () => {
-    expect(isLongPress(1000, 1000 + LONG_PRESS_MILLISECONDS)).toBe(true);
-    expect(isLongPress(1000, 1000 + LONG_PRESS_MILLISECONDS - 1)).toBe(false);
-  });
-});
 
 describe("the menu's items", () => {
   it("duplicate and mirror the clip", () => {
