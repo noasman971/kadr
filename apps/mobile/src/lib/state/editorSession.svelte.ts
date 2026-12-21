@@ -12,6 +12,7 @@
 import {
   isCommandError,
   type EditRequest,
+  type EditResponse,
   type ExportEvent,
   type ProjectView,
   type SpeechModelName,
@@ -29,6 +30,7 @@ import type {
   GalleryVideo,
   MediaPlacement,
   MediaVideo,
+  MobileExportChoices,
   MobileExportFormat,
   PickedKind,
   ProjectSummary,
@@ -65,12 +67,18 @@ import {
   type CueOnTrack,
   type CueTimes,
 } from "../editing/subtitleLanes";
+import { splitTitleRequestAt, titleOf, type TitleOnTrack } from "../editing/titleLanes";
 import { DEFAULT_FRAMES_AHEAD, measuredSizes, type PreviewArea } from "../measurement/measurementRun";
 import { playFrames, type PlaybackRecord, type PlayerDependencies } from "../playback/framePlayer";
 import { SoundPlayer, type SoundDependencies } from "../playback/soundPlayer";
 import { describeEditorFailure, translate, translateUndoLabel } from "../i18n/translate";
+import type { MobileMessageKey } from "../i18n/messages.en";
 import { BlurTool } from "./blurTool.svelte";
 import { ClipSettingsTool } from "./clipSettings.svelte";
+import { ExportChoicesTool } from "./exportChoices.svelte";
+import { FormatTool } from "./formatTool.svelte";
+import { TitleTool } from "./titleTool.svelte";
+import { TransitionTool } from "./transitionTool.svelte";
 
 /** A finished export, as the export wrote it. */
 export interface ExportedVideo {
@@ -174,6 +182,14 @@ export class EditorSession {
   readonly blur: BlurTool = new BlurTool(this);
   /** The Sound and Speed sheets (phase 9m, decision record 0142). */
   readonly settings: ClipSettingsTool = new ClipSettingsTool(this);
+  /** The title tool (phase 9l): new titles, their words, look and animations, moved and pinched on the preview. */
+  readonly title: TitleTool = new TitleTool(this);
+  /** The transition tool (phase 9o): a cut's transition, or a clip's start or end. */
+  readonly transition: TransitionTool = new TransitionTool(this);
+  /** The format tool (phase 9p): the project's shape, background colour and frame rate. */
+  readonly format: FormatTool = new FormatTool(this);
+  /** The export sheet's choices (phase 9p): what is exported, at which resolution and quality. */
+  readonly exportChoices: ExportChoicesTool = new ExportChoicesTool(this);
 
   private renderer: FrameRenderer | null = null;
   private readonly sound = new SoundPlayer(this.soundDependencies());
@@ -211,6 +227,12 @@ export class EditorSession {
   get selectedCue(): CueOnTrack | null {
     const view = this.view;
     return view && this.selectedClipId !== null ? cueOf(view, this.selectedClipId) : null;
+  }
+
+  /** The selected title and its track, when a title is selected. */
+  get selectedTitle(): TitleOnTrack | null {
+    const view = this.view;
+    return view && this.selectedClipId !== null ? titleOf(view, this.selectedClipId) : null;
   }
 
   /** Whether *Split* can cut: the selected cue, when one is, at the playhead inside it; the main track's clip under the playhead otherwise. */
@@ -282,6 +304,9 @@ export class EditorSession {
     this.forgetTranscription();
     this.blur.forget();
     this.settings.forget();
+    this.title.forget();
+    this.transition.forget();
+    this.format.forget();
     await this.inOrder(async () => {
       await backend.closeProject();
       this.view = null;
@@ -381,9 +406,12 @@ export class EditorSession {
     }
   }
 
-  /** Selects a clip of the main track, a subtitle cue or a sound (`null`: none). */
+  /** Selects a clip of the main track, a subtitle cue, a sound or a title (`null`: none); a title comes onto the preview. */
   select(clipId: number | null): void {
     this.selectedClipId = clipId;
+    if (this.selectedTitle) {
+      this.title.showSelected();
+    }
   }
 
   /**
@@ -405,11 +433,13 @@ export class EditorSession {
   async deleteSelected(): Promise<void> {
     if (this.selectedClipId !== null) {
       const clipId = this.selectedClipId;
-      const request = this.selectedCue
-        ? removeCueRequestOf(clipId)
-        : this.selectedAudioClip
-          ? audioDeleteRequestOf(clipId)
-          : deleteRequestOf(clipId);
+      // Cues and titles leave their place empty; the main track closes up.
+      const request =
+        this.selectedCue || this.selectedTitle
+          ? removeCueRequestOf(clipId)
+          : this.selectedAudioClip
+            ? audioDeleteRequestOf(clipId)
+            : deleteRequestOf(clipId);
       this.selectedClipId = null;
       await this.edit(request);
     }
@@ -529,6 +559,23 @@ export class EditorSession {
     });
   }
 
+  /**
+   * Sends a change made by another command than `apply_edit` (a title's
+   * built-in look), after the edits asked before it; answers the clips it created.
+   */
+  async sendChange(change: () => Promise<EditResponse>): Promise<number[]> {
+    return this.inOrder(async () => {
+      try {
+        const response = await change();
+        this.acceptView(response.view);
+        return response.outcome.createdClipIds;
+      } catch (error) {
+        this.failure = describeEditorFailure(error);
+        return [];
+      }
+    });
+  }
+
   /** Shows the view an analysis answered with (a blur followed), as an edit's. */
   acceptAnalysisView(view: ProjectView): void {
     this.acceptView(view);
@@ -542,17 +589,24 @@ export class EditorSession {
     await this.historyStep(backend.redo, "redone");
   }
 
-  /** Opens the export sheet on the choice between the video and its sound alone. */
+  /**
+   * Opens the export sheet on its choices: the video, its sound alone, a GIF
+   * or a picture (decision record 0152); what the phone can write is asked once.
+   */
   chooseExport(): void {
     if (this.exportState.phase === "running" || this.exportState.phase === "saving") {
       return;
     }
     this.pause();
     this.exportState = { phase: "choosing" };
+    void this.exportChoices.loadFormats();
   }
 
-  /** Exports the project to the app's exports' folder: an MP4, or its sound alone as an MP3. */
-  async startExport(format: MobileExportFormat): Promise<void> {
+  /**
+   * Exports the project to the app's exports' folder: an MP4, its sound alone
+   * as an MP3, a GIF or a picture, with the sheet's `choices`.
+   */
+  async startExport(format: MobileExportFormat, choices: MobileExportChoices = {}): Promise<void> {
     if (this.exportState.phase === "running" || this.exportState.phase === "saving") {
       return;
     }
@@ -560,7 +614,9 @@ export class EditorSession {
     const openingIdentity = this.view?.openingIdentity ?? null;
     await this.inOrder(async () => {
       try {
-        const started = await backend.startExport(openingIdentity, format, (event) => this.followExport(event, format));
+        const started = await backend.startExport(openingIdentity, format, choices, (event) =>
+          this.followExport(event, format),
+        );
         // Progress may already have come; keep it.
         const fraction = this.exportState.phase === "running" ? this.exportState.fraction : 0;
         this.exportState = { phase: "running", format, fraction, filePath: started.filePath };
@@ -595,7 +651,7 @@ export class EditorSession {
       ? { galleryUri: state.gallery.uri }
       : { exportFileName: fileNameOf(state.video.filePath) };
     try {
-      await backend.shareExport(video, translate(state.format === "mp3" ? "export.shareSoundTitle" : "export.shareTitle"));
+      await backend.shareExport(video, translate(shareTitleOf(state.format)));
     } catch (error) {
       this.failure = describeEditorFailure(error);
     }
@@ -810,6 +866,9 @@ export class EditorSession {
     this.forgetTranscription();
     this.blur.forget();
     this.settings.forget();
+    this.title.forget();
+    this.transition.forget();
+    this.format.forget();
     this.view = null;
     this.selectedClipId = null;
     this.cueWords = null;
@@ -832,7 +891,13 @@ export class EditorSession {
     this.view = view;
     const track = mainTrackOf(view);
     const selected = this.selectedClipId;
-    if (selected !== null && !(track && clipOf(track, selected)) && !cueOf(view, selected) && !audioClipOf(view, selected)) {
+    if (
+      selected !== null &&
+      !(track && clipOf(track, selected)) &&
+      !cueOf(view, selected) &&
+      !titleOf(view, selected) &&
+      !audioClipOf(view, selected)
+    ) {
       this.selectedClipId = null;
     }
     if (this.cueWords && !cueOf(view, this.cueWords.clipId)) {
@@ -840,6 +905,9 @@ export class EditorSession {
     }
     this.blur.viewChanged();
     this.settings.viewChanged();
+    this.title.viewChanged();
+    this.transition.viewChanged();
+    this.exportChoices.viewChanged();
     this.playheadTicks = Math.min(this.playheadTicks, lastFrameStartOf(view));
     if (!this.isPlaying) {
       void this.showFrame(this.playheadTicks);
@@ -909,6 +977,10 @@ export class EditorSession {
     const selected = this.selectedCue;
     if (selected) {
       return splitCueRequestAt(selected.cue, this.playheadTicks, frameRateOf(view));
+    }
+    const title = this.selectedTitle;
+    if (title) {
+      return splitTitleRequestAt(title.title, this.playheadTicks, frameRateOf(view));
     }
     // A sound clip cuts like a cue: at the playhead, only when inside it.
     const sound = this.selectedAudioClip;
@@ -1011,3 +1083,17 @@ function fileNameOf(path: string): string {
 }
 
 export const editorSession = new EditorSession();
+
+/** The share sheet's title for an export of `format`. */
+function shareTitleOf(format: MobileExportFormat): MobileMessageKey {
+  switch (format) {
+    case "mp3":
+      return "export.shareSoundTitle";
+    case "gif":
+    case "png":
+    case "jpeg":
+      return "export.sharePictureTitle";
+    case "mp4":
+      return "export.shareTitle";
+  }
+}

@@ -24,6 +24,39 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
 - On the phone, two notices in a row with the same words ("Undone: change the
   speed") each stay their whole moment; the second faded early.
 
+### Added (format and export choices on the phone)
+
+- The mobile editor chooses the project's format (phase 9p, decision record
+  0152): *Format*, with nothing selected, sets its shape (9:16, 16:9, 1:1,
+  4:5), background colour and frame rate.
+- Its export sheet chooses what to export (the video, its sound alone, an
+  animated GIF or the picture at the playhead), a video's resolution (480p to
+  4K in the project's shape), frame rate, quality and HEVC when the phone has
+  an encoder for it, a GIF's size and frames per second, and a picture's file
+  (JPEG or PNG), with an estimate of the file's size. GIFs and pictures go to
+  the gallery's pictures.
+
+### Added (transitions on the phone)
+
+- The mobile editor sets transitions (phase 9o, decision record 0151): each
+  cut of the touch timeline has a mark, filled when it has a transition; a
+  tap on it, or *Transition* with a clip selected, opens a sheet with the
+  kind (fade, slide, zoom), its direction and duration, *Apply to every cut*
+  and *Remove*. The preview shows the transition halfway through.
+
+### Added (titles on the phone)
+
+- The mobile editor adds titles (phase 9l, decision record 0150): *Text*
+  asks for the words and the kind of title, and adds it at the playhead.
+  Titles have their own lanes on the touch timeline, where a tap selects one
+  and its handles and a finger move its edges and its place. On the preview,
+  one finger moves the selected title and two fingers pinch it larger or
+  smaller and turn it, as one undo step. *Words*, *Style* (the computer's
+  seven built-in looks, a colour, the size, bold) and *Animation* (entry and
+  exit, with their durations) change it in sheets.
+- A new edit request, `setClipValues`, changes several of a clip's values in
+  one undo step (a picture moved changes both of its coordinates).
+
 ### Added (media, photos and music on the phone)
 
 - The mobile editor adds videos and photos to a project (phase 9k, decision

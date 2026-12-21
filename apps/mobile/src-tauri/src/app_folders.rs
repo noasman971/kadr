@@ -40,9 +40,9 @@ pub const EXPORTS_FOLDER_NAME: &str = "Exports";
 pub const PROXIES_FOLDER_NAME: &str = "Proxies";
 /// The speech models' folder.
 pub const SPEECH_MODELS_FOLDER_NAME: &str = "SpeechModels";
-/// The extensions of exports: videos and sounds
+/// The extensions of exports: videos, sounds, GIFs and pictures
 /// ([`crate::editor::MobileExportFormat`]).
-const EXPORT_EXTENSIONS: [&str; 2] = ["mp4", "mp3"];
+const EXPORT_EXTENSIONS: [&str; 5] = ["mp4", "mp3", "gif", "png", "jpg"];
 /// The name a project gets when its video's name gives none.
 const UNNAMED_PROJECT: &str = "Video";
 

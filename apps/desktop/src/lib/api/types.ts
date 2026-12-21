@@ -319,6 +319,16 @@ export interface BlurBoxView {
   isHidingHere: boolean;
 }
 
+/** Where a title's picture is on the canvas at one moment (`title_overlay.rs`, decision record 0150). */
+export interface TitleOverlay {
+  clipId: number;
+  /** Its picture's size (its words, their effects and a margin), before its own scale. */
+  pictureWidth: number;
+  pictureHeight: number;
+  /** Picture pixels to canvas pixels, in SVG's `matrix(a, b, c, d, e, f)` order. */
+  pictureToCanvas: [number, number, number, number, number, number];
+}
+
 /** What the preview draws on top of a clip at one moment (`blur_overlay.rs`). */
 export interface ClipOverlay {
   clipId: number;
@@ -777,6 +787,13 @@ export type EditRequest =
    * gets a keyframe at `timeTicks`, the playhead, instead.
    */
   | { type: "setClipValue"; clipId: number; value: ClipValueName; amount: number; timeTicks?: number }
+  /** Several values as one undo step (a title moved by a finger on the phone, decision record 0150). */
+  | {
+      type: "setClipValues";
+      clipId: number;
+      changes: Array<{ value: ClipValueName; amount: number }>;
+      timeTicks?: number | null;
+    }
   /** A keyframe at the playhead holding the value there; the first one starts the animation. */
   | { type: "addKeyframe"; clipId: number; value: ClipValueName; timeTicks: number }
   /** Offsets are from the clip's start. An empty `values` moves every keyframe at that moment. */

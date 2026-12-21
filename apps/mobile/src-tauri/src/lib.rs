@@ -21,6 +21,10 @@
 //!   with a finger (decision record 0140);
 //! - [`loudness_commands`]: the Sound sheet's *Even out the loudness*
 //!   (decision record 0142);
+//! - [`title_commands`]: the title tool's box on the preview and Kadr's
+//!   built-in looks (decision record 0150);
+//! - [`export_choices`]: the export sheet's resolution, frame rate, quality
+//!   and codec, GIFs and still pictures (decision record 0152);
 //! - [`media_picker`]: videos from the phone's photo picker (decision 0048);
 //! - [`gallery`]: exports moved into the phone's gallery and shared (decision
 //!   0049);
@@ -47,6 +51,7 @@ pub mod command_error;
 pub mod commands;
 pub mod editor;
 pub mod editor_commands;
+pub mod export_choices;
 pub mod frame_protocol;
 pub mod gallery;
 pub mod loudness_commands;
@@ -56,6 +61,7 @@ pub mod proxy_maker;
 pub mod report_log;
 pub mod speech_commands;
 pub mod timed_frame;
+pub mod title_commands;
 pub mod trial_folder;
 
 use std::path::PathBuf;
@@ -148,6 +154,9 @@ fn start() -> Result<(), tauri::Error> {
             blur_commands::cancel_region_tracking,
             loudness_commands::normalize_clip_loudness,
             loudness_commands::stop_loudness_measure,
+            title_commands::get_title_overlay,
+            export_choices::get_export_formats,
+            title_commands::apply_title_style,
             commands::list_trial_videos,
             commands::open_trial_video,
             commands::render_timed_preview_frame,

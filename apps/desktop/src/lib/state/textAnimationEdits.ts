@@ -8,10 +8,16 @@
 // inspector closes (WebView2 blurs a typed number while removing it), maybe
 // after Claude opened another project where the same id names another clip.
 // That clip is not this one, so nothing is sent then.
+//
+// The editor is given, not imported: the phone's title tool uses the same
+// edits with its own editor (decision record 0150), and imports this file
+// without the desktop's state.
 
 import type { ClipEdgeName, ClipView, TextAnimationKind, TextAnimationView, TextSlideDirection } from "../api/types";
 import { TICKS_PER_SECOND } from "../time/ticks";
-import { editor } from "./editor.svelte";
+import type { ClipEditor } from "./clipEditor";
+
+export type { ClipEditor } from "./clipEditor";
 
 /** Every kind, in the order the inspector offers them. */
 export const TEXT_ANIMATION_KINDS: TextAnimationKind[] = ["fade", "slide", "pop", "typeOn", "wordByWord"];
@@ -19,8 +25,9 @@ export const TEXT_ANIMATION_KINDS: TextAnimationKind[] = ["fade", "slide", "pop"
 export const TEXT_SLIDE_DIRECTIONS: TextSlideDirection[] = ["up", "down", "left", "right"];
 
 export class TextAnimationEdits {
-  /** The edits of title `clipId` of the project opened as `openingIdentity`. */
+  /** The edits of title `clipId` of the project opened as `openingIdentity`, sent through `editor`. */
   constructor(
+    private readonly editor: ClipEditor,
     private readonly openingIdentity: number | null,
     private readonly clipId: number,
   ) {}
@@ -28,7 +35,7 @@ export class TextAnimationEdits {
   /** Changes `changes` of the animation at `edge` (a new one is a 0.8 s fade). */
   async set(edge: ClipEdgeName, changes: Partial<TextAnimationView>): Promise<void> {
     if (this.title()) {
-      await editor.edit({ type: "setTextAnimation", clipId: this.clipId, edge, changes }, this.openingIdentity);
+      await this.editor.edit({ type: "setTextAnimation", clipId: this.clipId, edge, changes }, this.openingIdentity);
     }
   }
 
@@ -37,7 +44,7 @@ export class TextAnimationEdits {
     if (kind !== "none") {
       await this.set(edge, { kind });
     } else if (this.title()) {
-      await editor.edit({ type: "removeTextAnimation", clipId: this.clipId, edge }, this.openingIdentity);
+      await this.editor.edit({ type: "removeTextAnimation", clipId: this.clipId, edge }, this.openingIdentity);
     }
   }
 
@@ -51,7 +58,7 @@ export class TextAnimationEdits {
 
   /** The title as its project has it now; `undefined` once it is gone, or another project is shown. */
   private title(): ClipView | undefined {
-    const clip = editor.clipOfOpening(this.openingIdentity, this.clipId);
+    const clip = this.editor.clipOfOpening(this.openingIdentity, this.clipId);
     return clip?.textAnimations ? clip : undefined;
   }
 }

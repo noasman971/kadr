@@ -12,6 +12,7 @@ import type {
   EditRequest,
   EditResponse,
   ExportEvent,
+  ExportFormats,
   ExportStarted,
   ProjectView,
   SourceRegion,
@@ -24,7 +25,7 @@ import type {
   TranscriptionSettings,
 } from "$desktop/api/types";
 
-import type { MediaPlacement, MobileExportFormat, PickedKind } from "../api/editorBackend";
+import type { MediaPlacement, MobileExportChoices, MobileExportFormat, PickedKind } from "../api/editorBackend";
 import { translate } from "../i18n/translate";
 
 const backend = vi.hoisted(() => ({
@@ -43,8 +44,14 @@ const backend = vi.hoisted(() => ({
   addTranscribedSubtitles: vi.fn<(subtitles: TranscribedSubtitles) => Promise<EditResponse>>(),
   startExport:
     vi.fn<
-      (openingIdentity: number | null, format: MobileExportFormat, onEvent: (event: ExportEvent) => void) => Promise<ExportStarted>
+      (
+        openingIdentity: number | null,
+        format: MobileExportFormat,
+        choices: MobileExportChoices,
+        onEvent: (event: ExportEvent) => void,
+      ) => Promise<ExportStarted>
     >(),
+  getExportFormats: vi.fn<() => Promise<ExportFormats>>(),
   getClipOverlay: vi.fn<(clipId: number, timeTicks: number) => Promise<ClipOverlay | null>>(),
   startRegionTracking:
     vi.fn<
@@ -153,6 +160,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   backend.listSpeechModels.mockResolvedValue(MODELS);
   backend.stopTranscription.mockResolvedValue(undefined);
+  backend.getExportFormats.mockResolvedValue({ videoCodecs: [], soundFormats: [] });
 });
 
 describe("automatic subtitles", () => {
@@ -388,7 +396,7 @@ describe("the export", () => {
 
     backend.startExport.mockResolvedValue({ filePath: "Exports/Interview.mp3" } as ExportStarted);
     await session.startExport("mp3");
-    expect(backend.startExport).toHaveBeenCalledWith(7, "mp3", expect.any(Function));
+    expect(backend.startExport).toHaveBeenCalledWith(7, "mp3", {}, expect.any(Function));
     expect(session.exportState).toMatchObject({ phase: "running", format: "mp3", filePath: "Exports/Interview.mp3" });
   });
 });

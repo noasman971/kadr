@@ -319,13 +319,17 @@ phone's vertical video gives a vertical project). The **editor** shows:
   moments of its file it shows (decision 0049: `get_thumbnail`, the desktop's
   thumbnail thread, reading the proxy once made), its name on a plate at its top
   left. Above it, each **subtitle track** is a lane of cues, the top track first
-  (phase 9i, below);
+  (phase 9i, below), and above them each **title track** a lane of titles
+  (phase 9l, below);
 - a row of **tools that follow the selection** ([decision
   0140](decisions/0140-mobile-blur-and-contextual-tools.md)), which the thumb
   scrolls when it outgrows the screen: *Split* at the playhead (`splitClips`)
-  always; with nothing selected, *Automatic subtitles*; with a clip, *Blur*
-  (phase 9j, below) and *Delete* the clip, the gap closing (`removeClips` with
-  `closeGaps`); with a subtitle cue, *Change the words* and *Delete*.
+  always; with nothing selected, *Text* (phase 9l, below), *Automatic
+  subtitles* and *Format* (phase 9p, below); with a clip, *Blur* (phase 9j, below), *Transition* (phase 9o,
+  below) and *Delete* the clip, the gap closing (`removeClips` with
+  `closeGaps`); with a subtitle cue, *Change
+  the words* and *Delete*; with a title, *Words*, *Style*, *Animation* and
+  *Delete*.
 
 **Subtitle cues on the timeline** (phase 9i): the timeline grows by one 30-pixel
 lane per subtitle track, each cue a block with its words. A tap selects a cue;
@@ -436,6 +440,79 @@ buttons), and muted everything: one undo puts it back. The speaker first hid the
 start of the clip names; they now start right of it. A HEIC photo was not
 checked: the emulator's gallery has none.
 
+**Titles** (phase 9l, [decision
+0150](decisions/0150-mobile-titles-moved-and-pinched-on-the-preview.md)):
+*Text* opens a sheet for the words and the kind of title (title, subtitle,
+big word), and *Add* puts a three-second title at the playhead's frame
+(`addTitle`, on a *Titles* track above the videos). Each title track is a
+30-pixel lane above the subtitle lanes. A tap selects a title, and the
+playhead comes onto it (after its entry animation) so the preview shows it
+with a dashed box: **one finger on the title moves it, two fingers pinch it
+larger or smaller and turn it** (landing on upright within 5°), and letting
+go sends the change as one undo step (`setClipValues`, a keyframe at the
+playhead for an animated value). The box is the rendered picture's
+(`get_title_overlay`: the words rasterised, placed like the renderer places
+them). A tap on the title opens its words; a tap beside it lets it go. On
+the lane, the selected title's handles move its edges and a finger on it
+moves it, between the clips around it (`trimClip`, `moveClip`; nothing else
+moves). *Style* gives one of the computer's seven built-in looks
+(`apply_title_style`), a colour, the size and bold; *Animation* the entry and
+exit (fade, slide and its direction, pop, type on, word by word, or none) and
+their durations, with the desktop's edits (`textAnimationEdits.ts`). *Split*
+cuts a selected title at the playhead and *Delete* leaves its place empty.
+The lanes and requests are pure functions (`editing/titleLanes.ts`), the
+gestures too (`gestures/pictureGestures.ts`), and the tool's state
+(`state/titleTool.svelte.ts`) is tested with a stand-in editor. Fonts,
+alignment and the looks' own settings (outline, shadow, glow, box) stay on
+the computer for now.
+
+Checked on the API 36 emulator (2026-12-21) with real touch events through
+DevTools, on a 720 × 1280 video of 8 s:
+- *Text*, words typed, *Big word* and *Add* put a 3 s title at 1 s on a new
+  *Titles* track; the preview showed its dashed box.
+- A finger moved it up (one undo step, `changePosition`); two fingers pinched
+  it to 0.6 and turned it 20° (`changeTransform`).
+- *Style*: *Bold outline*, then the yellow swatch; *Animation*: *Pop* in,
+  *Fade* out.
+- On its lane, a finger moved it 0.67 s later and its end handle shortened
+  it to 2.5 s, nothing else moving.
+- The export (H.264 and AAC, 8 s, in `Movies/Kadr` in 20 s), read with FFmpeg:
+  the yellow, outlined, turned words at 3 s, none at 1 s nor at 4.5 s, and
+  half faded at 3.9 s.
+
+**Transitions** (phase 9o, [decision
+0151](decisions/0151-mobile-transitions-at-cut-marks.md)): each cut of the
+main track has a small mark in the lane's middle, filled when the cut has a
+transition. A tap on it (within 16 CSS pixels), or *Transition* with a clip
+selected (the cut after it, or its start for the last clip), opens a sheet
+for one edge, with *Start* and *End* to switch: the kind (none, fade, slide,
+zoom), its direction, its duration (0.1 to 3 s), *Apply to every cut*
+(`applyTransitionToCuts` on the clip's track, one undo step) and *Remove*.
+A cut's transition is the entry of the clip after it (decision 0058); the
+preview goes halfway through it after each change. The edits are the
+desktop's (`transitionEdits.ts`, given the phone's editor), the cuts and
+their marks pure functions (`editing/cutMarks.ts`). A finger on a selected
+clip's handle trims once it leaves a tap's reach, so a tap on a cut under a
+handle still opens it.
+
+Checked on the API 36 emulator (2026-12-21) with real touch events through
+DevTools, on a 720 × 1280 video of 8 s cut at 4 s:
+- A tap on the cut's mark opened the sheet on the first clip's *End*.
+- *Fade* put a 0.5 s fade; the duration slider, dragged with a finger, made
+  it 1 s; *Slide* and *Upwards* showed the incoming clip halfway up on the
+  preview; *Apply to every cut* and *Remove* each made one undo step.
+- The export with a 1 s *Zoom* (H.264 and AAC, 8 s, in `Movies/Kadr` in
+  16 s), compared with the source with FFmpeg's `psnr`: 32 to 34 dB at 3.5 s
+  and 5.5 s, 16 to 21 dB from 4.2 s to 4.8 s, where the picture zooms.
+
+**Format** (phase 9p, [decision
+0152](decisions/0152-mobile-format-and-export-choices.md)): with nothing
+selected, *Format* opens a sheet for the project's shape (9:16, 16:9, 1:1,
+4:5; the shorter side is kept, `canvasInShape` of the desktop's
+`projectShapes.ts`), its background colour (nine swatches) and its frame
+rate, each one undo step that names only what changes (`setCanvasSize`,
+`setProjectSettings`).
+
 **A clip's sound and speed** ([decision 0142](decisions/0142-mobile-sound-and-speed.md)).
 With a video or a sound selected, *Sound* opens a sheet with the clip's volume
 (up to 200 %, or more when it is louder already), its fades in and out, five
@@ -468,13 +545,40 @@ words ("Undone: change the speed") showed the second notice for half its time:
 the screen now counts notices rather than comparing their words.
 
 Every change is one undo step, saved at once (the desktop's editing layer,
-`kadr-app-backend`). *Export* first asks for the **video** or the **sound alone**:
-the video is an MP4 (H.264 and AAC, the project's size, the recommended quality,
-the phone's hardware encoder; `kadr_engine::export_file` with MediaCodec), the
-sound an MP3 (256 kbit/s, LAME compiled into Kadr, [decision
-0126](decisions/0126-mp3-with-lame-compiled-into-kadr-on-android.md)), both named
-after the project, with their progress and *Cancel*. The sound is offered only
-when the timeline has some.
+`kadr-app-backend`). *Export* first asks **what to export**: the **video**, the
+**sound alone**, a **GIF** or the **picture** at the playhead (phase 9p,
+decision 0152). The video is an MP4 (H.264 and AAC, the phone's hardware
+encoder; `kadr_engine::export_file` with MediaCodec) at the project's size or
+480p to 4K in its shape, the project's frame rate or 24 to 60, a smaller,
+recommended or sharper quality, and HEVC when the phone has an encoder for it
+(`get_export_formats`, asked once when the sheet first opens); the sound an
+MP3 (256 kbit/s, LAME compiled into Kadr, [decision
+0126](decisions/0126-mp3-with-lame-compiled-into-kadr-on-android.md)); a GIF
+240, 320 or 480 pixels on its shorter side at 10 to 25 frames per second, of
+the whole timeline or, past a minute, of the minute from the playhead; a
+picture in JPEG or PNG at the chosen size. All are named after the project,
+with their progress and *Cancel*, and an estimate of the file's size before
+it starts. The back end refuses at once (`check_file_export`, in
+`ExportJobs::start`) what the phone cannot write. The sound is offered only
+when the timeline has some. GIFs and pictures go to the gallery's
+`Pictures/Kadr`.
+
+Checked on the API 36 emulator (2026-12-21) with real touch events through
+DevTools, on the 720 × 1280 project of the transitions' check:
+- *Format*: *1:1* made the canvas 720 × 720, the orange swatch its
+  background, *25* its frame rate and *4:5* 720 × 900, each one undo step;
+  the preview showed the picture between orange bands.
+- *Compression* appeared once the phone's encoders were measured (the first
+  opening of the sheet).
+- 1080p, 50 frames per second, *Sharper*, H.264: 1080 × 1350, 400 frames in
+  8 s, 12.8 Mbit/s, the bands exactly `#F2A900`.
+- A GIF of 240 px at 10 frames per second: 240 × 300, 80 frames, 8 s, in
+  `Pictures/Kadr`; a PNG at 1080p and 2 s: 1080 × 1350, 40 dB from the
+  video's frame there (the video is compressed).
+- The emulator's software encoders refuse large pictures: HEVC at
+  1080 × 1350 and H.264 at 4K (2160 × 2700) failed when the encoder started,
+  and the sheet said so with the encoders' reasons. Its HEVC encoder starts at
+  the small size the export's capabilities try, so HEVC is offered there.
 
 **Automatic subtitles** (decision 0125, "Speech recognition" below): the *Automatic subtitles*
 tool opens a sheet where the user chooses the language spoken (or lets the
@@ -564,12 +668,23 @@ as for the trial ("Measuring"), `window.kadrEditor` is the editor's state:
 `createProject(<file name in Media>)`, `openProject(<file name in Projects>)`,
 `seek(<ticks>)`, `splitAtPlayhead()`, `select(<clip id>)`, `deleteSelected()`,
 `trimSelected("start" | "end", <new duration in ticks>)`, `undo()`, `redo()`,
-`togglePlayback()`, `chooseExport()`, `startExport("mp4" | "mp3")`,
+`togglePlayback()`, `chooseExport()`, `startExport("mp4" | "mp3" | "gif" | "png" |
+"jpeg", <choices>)`, `exportChoices.choose({ kind, size, frameRate, quality, codec,
+gifShorterSide, gifFramesPerSecond, pictureFormat })`, `exportChoices.start()`,
+`exportChoices.formats`, `format.open()`, `format.chooseShape(<shape>)`,
+`format.chooseBackground(<#RRGGBB>)`, `format.chooseFrameRate(<"30"…>)`,
 `exportState`, `shareExport()`, `openSubtitles()`, `chosenSpeechModel`,
 `chosenSpeechLanguage`, `startTranscription(<allow the download>)`,
 `transcription`, `stopTranscription()`, and for cues `select(<cue id>)`,
 `selectedCue`, `retimeSelectedCue({ startTicks, endTicks })`, `openCueWords()`,
-`cueWords` and `saveCueWords(<words>)`
+`cueWords` and `saveCueWords(<words>)`, and for titles `title.openNewTitle()`,
+`title.addTitle(<words>, "title" | "subtitle" | "bigWord")`, `selectedTitle`,
+`title.open("words" | "style" | "animation")`, `title.overlay`, `title.place(<clip
+id>, <values before>, <values after>)`, `title.applyLook(<name>)`, and for
+transitions `transition.openAtCut(<clip before>)`, `transition.openForClip(<clip
+id>)`, `transition.target`, `transition.chooseKind(<kind> | "none")`,
+`transition.setDirection(<direction>)`, `transition.setDuration(<seconds>)` and
+`transition.applyToEveryCut()`
 (705,600,000 ticks per second); DevTools' `Input.dispatchTouchEvent` drives the timeline's gestures with
 real touch events.
 

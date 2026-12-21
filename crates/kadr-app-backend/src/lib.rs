@@ -13,7 +13,8 @@
 //!   desktop's `src/lib/api/types.ts` mirrors it, and the mobile front end
 //!   imports that file), with [`sound_view`] for a clip's sound effects and
 //!   beats;
-//! - [`blur_overlay`]: what the preview draws on top of a blurred clip;
+//! - [`blur_overlay`]: what the preview draws on top of a blurred clip, and
+//!   [`title_overlay`] where a title's box is;
 //! - [`tracking_job`] and [`blur_results`]: following a box drawn on the
 //!   preview in the background, for a new tracked blur or the correction of
 //!   one, and adding the result to the project it started on;
@@ -51,6 +52,7 @@ pub mod project_view;
 pub mod sound_view;
 #[cfg(feature = "speech")]
 pub mod speech_jobs;
+pub mod title_overlay;
 pub mod tracking_job;
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
