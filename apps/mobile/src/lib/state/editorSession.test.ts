@@ -6,6 +6,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type {
+  NormalizeLoudnessResponse,
   BlurShapeChoice,
   ClipOverlay,
   EditRequest,
@@ -24,6 +25,7 @@ import type {
 } from "$desktop/api/types";
 
 import type { MediaPlacement, MobileExportFormat, PickedKind } from "../api/editorBackend";
+import { translate } from "../i18n/translate";
 
 const backend = vi.hoisted(() => ({
   openProject: vi.fn<(fileName: string) => Promise<ProjectView>>(),
@@ -60,6 +62,16 @@ const backend = vi.hoisted(() => ({
   pickMedia: vi.fn<(kind: PickedKind) => Promise<string | null>>(),
   addMediaFile:
     vi.fn<(fileName: string, placement: MediaPlacement, openingIdentity: number | null) => Promise<EditResponse>>(),
+  normalizeClipLoudness:
+    vi.fn<
+      (
+        clipIds: number[],
+        targetLufs: number,
+        openingIdentity: number | null,
+        onProgress: (fraction: number) => void,
+      ) => Promise<NormalizeLoudnessResponse>
+    >(),
+  stopLoudnessMeasure: vi.fn<() => Promise<void>>(),
 }));
 
 vi.mock("../api/editorBackend", () => backend);
@@ -659,5 +671,103 @@ describe("adding media and music", () => {
     expect(session.isAllMuted).toBe(false);
     await session.setAllMuted(true);
     expect(backend.applyEdit).toHaveBeenLastCalledWith({ type: "setAllTracksMuted", isMuted: true }, 7);
+  });
+});
+
+describe("the Sound and Speed sheets", () => {
+  /** The project with a sound on a sound lane (track 7, clip 9) under its video. */
+  function viewWithASound(revision: number): ProjectView {
+    const view = projectView(revision);
+    return {
+      ...view,
+      tracks: [
+        ...view.tracks,
+        {
+          id: 7,
+          kind: "audio",
+          name: "Audio",
+          isMuted: false,
+          hasSound: true,
+          isHidden: false,
+          subtitleStyle: null,
+          clips: [{ id: 9, trackId: 7, kind: "audio", startTicks: 0, durationTicks: 705_600_000 * 3 }],
+        },
+      ],
+    } as ProjectView;
+  }
+
+  it("send a main-track clip's speed with its later clips following, a sound's without", async () => {
+    const session = await sessionWithAProject();
+    backend.applyEdit.mockResolvedValue({ view: viewWithASound(2), outcome: { createdClipIds: [] } } as unknown as EditResponse);
+    session.settings.open("speed", 3);
+    await session.settings.setSpeed(2);
+    expect(backend.applyEdit).toHaveBeenLastCalledWith({ type: "setClipSpeed", clipId: 3, speed: 2, movesLaterClips: true }, 7);
+    session.settings.open("speed", 9);
+    await session.settings.setSpeedCurve("hero");
+    expect(backend.applyEdit).toHaveBeenLastCalledWith(
+      { type: "setClipSpeedCurve", clipId: 9, preset: "hero", movesLaterClips: false },
+      7,
+    );
+  });
+
+  it("close when another project opens, and send nothing for it", async () => {
+    const session = await sessionWithAProject();
+    session.settings.open("sound", 3);
+    backend.openProject.mockResolvedValue(projectView(1, 8));
+    await session.openProject("Other.kadr");
+    expect(session.settings.sheet).toBeNull();
+    backend.applyEdit.mockClear();
+    await session.settings.setVolume(50);
+    expect(backend.applyEdit).not.toHaveBeenCalled();
+  });
+
+  it("even out the loudness in the background and say what it did", async () => {
+    const session = await sessionWithAProject();
+    session.settings.open("sound", 3);
+    const answer = pendingAnswer<NormalizeLoudnessResponse>();
+    backend.normalizeClipLoudness.mockReturnValue(answer.promise);
+    const running = session.settings.evenOutLoudness();
+    expect(backend.normalizeClipLoudness).toHaveBeenCalledWith([3], -14, 7, expect.any(Function));
+    const onProgress = backend.normalizeClipLoudness.mock.calls[0]?.[3];
+    onProgress?.(0.5);
+    expect(session.settings.loudness).toEqual({ phase: "measuring", fraction: 0.5 });
+    answer.resolve({
+      view: projectView(2),
+      report: {
+        clips: [{ clipId: 3, loudnessLufs: -22, volumeFactor: 2.5, loudnessAfterLufs: -14, isLimitedByMaximumVolume: false }],
+        changedClipCount: 1,
+      },
+    });
+    await running;
+    expect(session.settings.loudness).toEqual({ phase: "idle" });
+    expect(session.notice).toBe(translate("sound.evenedOut"));
+    expect(session.view?.revision).toBe(2);
+  });
+
+  it("stop measuring when the sheet closes, and ignore the late answer", async () => {
+    const session = await sessionWithAProject();
+    session.settings.open("sound", 3);
+    const answer = pendingAnswer<NormalizeLoudnessResponse>();
+    backend.normalizeClipLoudness.mockReturnValue(answer.promise);
+    backend.stopLoudnessMeasure.mockResolvedValue(undefined);
+    const running = session.settings.evenOutLoudness();
+    session.settings.close();
+    expect(backend.stopLoudnessMeasure).toHaveBeenCalled();
+    answer.reject({ code: "superseded", details: "stopped" });
+    await running;
+    expect(session.failure).toBeNull();
+    expect(session.notice).toBeNull();
+  });
+
+  it("select the extracted sound on its lane and close the sheet", async () => {
+    const session = await sessionWithAProject();
+    session.select(3);
+    session.settings.open("sound", 3);
+    backend.applyEdit.mockResolvedValue({ view: viewWithASound(2), outcome: { createdClipIds: [9] } } as unknown as EditResponse);
+    await session.settings.extractSound();
+    expect(backend.applyEdit).toHaveBeenLastCalledWith({ type: "extractAudio", clipId: 3 }, 7);
+    expect(session.selectedClipId).toBe(9);
+    expect(session.selectedAudioClip?.clip.id).toBe(9);
+    expect(session.settings.sheet).toBeNull();
   });
 });

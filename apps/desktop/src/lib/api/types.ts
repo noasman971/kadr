@@ -793,7 +793,8 @@ export type EditRequest =
   | { type: "setClipCrop"; clipId: number; changes: Partial<CropView> }
   | { type: "resetClipPicture"; clipId: number }
   /** One speed for the whole clip (a speed curve goes). */
-  | { type: "setClipSpeed"; clipId: number; speed: number }
+  /** `movesLaterClips`: the later clips of its track follow its end (a phone's magnetic main track, decision record 0142). */
+  | { type: "setClipSpeed"; clipId: number; speed: number; movesLaterClips?: boolean }
   | { type: "setClipDirection"; clipId: number; direction: ClipDirection }
   /** A ready-made curve, or the curve's points; neither removes the curve. */
   | {
@@ -801,6 +802,7 @@ export type EditRequest =
       clipId: number;
       preset?: SpeedPreset;
       points?: Array<{ position: number; speed: number; curve: SpeedCurveShape }>;
+      movesLaterClips?: boolean;
     }
   /** Only what changes in point `index` (as `speedCurve.points` lists them). */
   | {

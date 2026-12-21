@@ -70,6 +70,7 @@ import { playFrames, type PlaybackRecord, type PlayerDependencies } from "../pla
 import { SoundPlayer, type SoundDependencies } from "../playback/soundPlayer";
 import { describeEditorFailure, translate, translateUndoLabel } from "../i18n/translate";
 import { BlurTool } from "./blurTool.svelte";
+import { ClipSettingsTool } from "./clipSettings.svelte";
 
 /** A finished export, as the export wrote it. */
 export interface ExportedVideo {
@@ -154,6 +155,8 @@ export class EditorSession {
 
   /** The blur tool (phase 9j): a clip's blurs, a box drawn on the preview and followed. */
   readonly blur: BlurTool = new BlurTool(this);
+  /** The Sound and Speed sheets (phase 9m, decision record 0142). */
+  readonly settings: ClipSettingsTool = new ClipSettingsTool(this);
 
   private renderer: FrameRenderer | null = null;
   private readonly sound = new SoundPlayer(this.soundDependencies());
@@ -257,10 +260,11 @@ export class EditorSession {
   /** Leaves the project (it is saved) for the home screen. */
   async closeProject(): Promise<void> {
     this.pause();
-    // The back end stops its transcription and its blur analysis when the
-    // project closes.
+    // The back end stops its transcription, its blur analysis and its
+    // loudness measure when the project closes.
     this.forgetTranscription();
     this.blur.forget();
+    this.settings.forget();
     await this.inOrder(async () => {
       await backend.closeProject();
       this.view = null;
@@ -360,7 +364,7 @@ export class EditorSession {
     }
   }
 
-  /** Selects a clip of the main track or a subtitle cue (`null`: none). */
+  /** Selects a clip of the main track, a subtitle cue or a sound (`null`: none). */
   select(clipId: number | null): void {
     this.selectedClipId = clipId;
   }
@@ -784,10 +788,11 @@ export class EditorSession {
   /** Shows a newly opened project from its start. */
   private showProject(view: ProjectView): void {
     this.pause();
-    // The back end stops the transcription and the blur analysis of the
-    // project left.
+    // The back end stops the transcription, the blur analysis and the
+    // loudness measure of the project left.
     this.forgetTranscription();
     this.blur.forget();
+    this.settings.forget();
     this.view = null;
     this.selectedClipId = null;
     this.cueWords = null;
@@ -817,6 +822,7 @@ export class EditorSession {
       this.cueWords = null;
     }
     this.blur.viewChanged();
+    this.settings.viewChanged();
     this.playheadTicks = Math.min(this.playheadTicks, lastFrameStartOf(view));
     if (!this.isPlaying) {
       void this.showFrame(this.playheadTicks);

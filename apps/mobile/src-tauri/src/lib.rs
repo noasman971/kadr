@@ -19,6 +19,8 @@
 //!   the app's own folder, downloaded only once the user agreed;
 //! - [`blur_commands`]: the blur tool, following a box drawn on the preview
 //!   with a finger (decision record 0140);
+//! - [`loudness_commands`]: the Sound sheet's *Even out the loudness*
+//!   (decision record 0142);
 //! - [`media_picker`]: videos from the phone's photo picker (decision 0048);
 //! - [`gallery`]: exports moved into the phone's gallery and shared (decision
 //!   0049);
@@ -47,6 +49,7 @@ pub mod editor;
 pub mod editor_commands;
 pub mod frame_protocol;
 pub mod gallery;
+pub mod loudness_commands;
 pub mod media_picker;
 pub mod preview_engine;
 pub mod proxy_maker;
@@ -58,6 +61,7 @@ pub mod trial_folder;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use kadr_app_backend::loudness_jobs::LoudnessMeasures;
 use kadr_app_backend::media_workers::ThumbnailWorker;
 use kadr_app_backend::playback_sound::PlaybackSound;
 use kadr_app_backend::speech_jobs::Transcriptions;
@@ -108,6 +112,7 @@ fn start() -> Result<(), tauri::Error> {
                 sound: Arc::new(PlaybackSound::new()),
                 transcriptions: Transcriptions::default(),
                 tracking: TrackingJobs::default(),
+                loudness_measures: LoudnessMeasures::default(),
             });
             Ok(())
         })
@@ -141,6 +146,8 @@ fn start() -> Result<(), tauri::Error> {
             blur_commands::get_clip_overlay,
             blur_commands::start_region_tracking,
             blur_commands::cancel_region_tracking,
+            loudness_commands::normalize_clip_loudness,
+            loudness_commands::stop_loudness_measure,
             commands::list_trial_videos,
             commands::open_trial_video,
             commands::render_timed_preview_frame,

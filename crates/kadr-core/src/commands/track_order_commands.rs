@@ -1,16 +1,19 @@
 //! Making room on a track and changing the order of its clips, as a phone's
 //! magnetic main track does (decision record 0141): inserting time at a cut
-//! pushes the later clips, and moving a clip to another place in the track's
-//! order lays the clips between end to end. Subtitle cues follow the moments
-//! they are on, so their words stay under the voice.
+//! pushes the later clips, removing an empty stretch pulls them back (a clip
+//! made faster, decision record 0142), and moving a clip to another place in
+//! the track's order lays the clips between end to end. Subtitle cues follow
+//! the moments they are on, so their words stay under the voice.
 
-use super::subtitle_commands::{replace_track_clips, subtitle_cues_with_time_inserted};
+use super::subtitle_commands::{
+    replace_track_clips, subtitle_cues_with_time_inserted, subtitle_cues_without_time,
+};
 use super::{CreatedObject, EditCommand, revert_without_apply};
 use crate::clip::{Clip, ClipContent};
 use crate::error::EditError;
 use crate::ids::{ClipId, TrackId};
 use crate::project::Project;
-use crate::time::{TimeSpan, Timestamp};
+use crate::time::{TimeRange, TimeSpan, Timestamp};
 use crate::timeline::TrackKind;
 
 /// Opens `duration` of room at `at` on a track: every clip of the track that
@@ -80,6 +83,93 @@ impl EditCommand for InsertTimeInTrack {
         if track.kind != TrackKind::Subtitle {
             new_clips_by_track.extend(
                 subtitle_cues_with_time_inserted(project, self.at, self.duration)
+                    .into_iter()
+                    .filter(|(track_id, _)| *track_id != self.track_id),
+            );
+        }
+        self.previous_clips_of_tracks = Some(replace_track_clips(project, new_clips_by_track)?);
+        Ok(Vec::new())
+    }
+
+    fn revert(&mut self, project: &mut Project) -> Result<(), EditError> {
+        let previous = self
+            .previous_clips_of_tracks
+            .take()
+            .ok_or_else(|| revert_without_apply(&self.label()))?;
+        replace_track_clips(project, previous)?;
+        Ok(())
+    }
+}
+
+/// Removes an empty stretch of a track: every clip of the track that starts
+/// at or after `removed`'s end moves earlier by its length. No clip may run
+/// into `removed` (refused: removing a clip's moments is
+/// [`RemoveClipParts`](super::RemoveClipParts)' work).
+///
+/// Other tracks do not move, except subtitle tracks, which lose the same
+/// moments (a cue inside them disappears, one running across them gets
+/// shorter), as with [`RippleTrimClip`](super::RippleTrimClip). One undo step;
+/// a phone closes up its main track this way after a clip got shorter (made
+/// faster, decision record 0142).
+#[derive(Debug)]
+pub struct RemoveTimeFromTrack {
+    track_id: TrackId,
+    removed: TimeRange,
+    previous_clips_of_tracks: Option<Vec<(TrackId, Vec<Clip>)>>,
+}
+
+impl RemoveTimeFromTrack {
+    /// Prepares removing the empty stretch `removed` from the track.
+    pub fn new(track_id: TrackId, removed: TimeRange) -> Self {
+        Self {
+            track_id,
+            removed,
+            previous_clips_of_tracks: None,
+        }
+    }
+}
+
+impl EditCommand for RemoveTimeFromTrack {
+    fn label(&self) -> String {
+        format!(
+            "Remove the empty stretch from {} to {} of track {}",
+            self.removed.start(),
+            self.removed.end(),
+            self.track_id
+        )
+    }
+
+    fn apply(&mut self, project: &mut Project) -> Result<Vec<CreatedObject>, EditError> {
+        let track = project.require_track(self.track_id)?;
+        let (start, end) = (self.removed.start(), self.removed.end());
+        if let Some(clip) = track
+            .clips()
+            .iter()
+            .find(|clip| clip.timeline_start < end && start < clip.timeline_end())
+        {
+            return Err(EditError::RemovedTimeNotEmpty {
+                clip_id: clip.id,
+                removed_start: start,
+                removed_end: end,
+            });
+        }
+        let length = self.removed.duration();
+        let new_clips_of_track: Vec<Clip> = track
+            .clips()
+            .iter()
+            .map(|clip| {
+                let mut placed = clip.clone();
+                if clip.timeline_start >= end {
+                    placed.timeline_start =
+                        clip.timeline_start.checked_sub(length).unwrap_or(start);
+                }
+                placed
+            })
+            .collect();
+        let mut new_clips_by_track = vec![(self.track_id, new_clips_of_track)];
+        if track.kind != TrackKind::Subtitle {
+            new_clips_by_track.extend(
+                subtitle_cues_without_time(project, &[self.removed])
                     .into_iter()
                     .filter(|(track_id, _)| *track_id != self.track_id),
             );
@@ -385,6 +475,55 @@ mod tests {
         assert_eq!(
             spans(&project, fixture.subtitle_track_id),
             vec![(0, 2), (3, 5), (6, 8)]
+        );
+    }
+
+    #[test]
+    fn removing_an_empty_stretch_pulls_the_later_clips_and_cues_back() {
+        let fixture = fixture();
+        let (project, _) = apply_and_check_revert(
+            &fixture.project,
+            InsertTimeInTrack::new(
+                fixture.track_id,
+                seconds(5),
+                TimeSpan::from_whole_seconds(2),
+            ),
+        );
+        assert_eq!(
+            spans(&project, fixture.track_id),
+            vec![(0, 2), (2, 5), (7, 11)]
+        );
+        let (project, _) = apply_and_check_revert(
+            &project,
+            RemoveTimeFromTrack::new(
+                fixture.track_id,
+                TimeRange::new(seconds(5), seconds(7)).unwrap(),
+            ),
+        );
+        assert_eq!(
+            spans(&project, fixture.track_id),
+            spans(&fixture.project, fixture.track_id)
+        );
+        assert_eq!(
+            spans(&project, fixture.subtitle_track_id),
+            vec![(0, 2), (3, 5), (6, 8)],
+            "the cue on the later clip moves back with it"
+        );
+    }
+
+    #[test]
+    fn removing_a_stretch_a_clip_runs_into_is_refused() {
+        let fixture = fixture();
+        let error = apply_expecting_error(
+            &fixture.project,
+            RemoveTimeFromTrack::new(
+                fixture.track_id,
+                TimeRange::new(seconds(4), seconds(6)).unwrap(),
+            ),
+        );
+        assert!(
+            matches!(error, EditError::RemovedTimeNotEmpty { clip_id, .. } if clip_id == fixture.clip_ids[1]),
+            "{error:?}"
         );
     }
 

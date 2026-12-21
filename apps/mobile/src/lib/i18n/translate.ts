@@ -4,6 +4,7 @@
 // share the back end that names them.
 
 import { isCommandError } from "$desktop/api/types";
+import { formatEditableNumber } from "$desktop/ui/numberText";
 import type { MessageKey } from "$desktop/i18n/messages.en";
 import { englishMessages } from "$desktop/i18n/messages.en";
 import { frenchMessages } from "$desktop/i18n/messages.fr";
@@ -25,6 +26,11 @@ const language = systemLanguage();
 export function translate(key: MobileMessageKey, parameters: Record<string, string | number> = {}): string {
   const messages = language === "fr" ? mobileFrenchMessages : mobileEnglishMessages;
   return fill(messages[key], parameters);
+}
+
+/** A number as the language writes it ("1.5", "1,5"), with at most `fractionDigits` decimals. */
+export function formatNumber(value: number, fractionDigits: number): string {
+  return formatEditableNumber(value, fractionDigits, language);
 }
 
 /** An undo label (`splitClip`) as words ("split a clip"); the label itself when unknown. */

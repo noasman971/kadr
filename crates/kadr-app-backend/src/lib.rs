@@ -18,6 +18,8 @@
 //!   preview in the background, for a new tracked blur or the correction of
 //!   one, and adding the result to the project it started on;
 //! - [`export_job`]: the export running in the background;
+//! - [`loudness_jobs`]: measuring how loud clips sound in the background, and
+//!   bringing them to a loudness target (decision record 0086);
 //! - [`playback_sound`]: the timeline's sound while it plays, mixed as the
 //!   export mixes it;
 //! - [`binary_messages`]: the byte layouts of pictures and sound sent to the
@@ -41,6 +43,7 @@ pub mod blur_results;
 pub mod command_error;
 pub mod editing;
 pub mod export_job;
+pub mod loudness_jobs;
 pub mod media_workers;
 pub mod open_project;
 pub mod playback_sound;
