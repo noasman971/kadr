@@ -61,6 +61,16 @@ export function strengthLimitsOf(style: BlurStyleChoice): { minimum: number; max
   return style === "pixels" ? { minimum: 2, maximum: 512 } : { minimum: 1, maximum: 500 };
 }
 
+/** What the editor says when an analysis ends with `count` moments to check. */
+function trackingNotice(isCorrection: boolean, count: number): string {
+  if (isCorrection) {
+    if (count === 0) return translate("blur.corrected");
+    return count === 1 ? translate("blur.correctedOneToCheck") : translate("blur.correctedToCheck", { count });
+  }
+  if (count === 0) return translate("blur.added");
+  return count === 1 ? translate("blur.addedOneToCheck") : translate("blur.addedToCheck", { count });
+}
+
 export class BlurTool {
   state = $state<BlurToolState>({ phase: "closed" });
   /** The clip the tool works on, from when it opened. */
@@ -335,11 +345,7 @@ export class BlurTool {
       case "finished": {
         this.host.acceptAnalysisView(event.view);
         const count = event.uncertainRangeCount + event.lostRangeCount;
-        if (event.isCorrection) {
-          this.host.notice = count === 0 ? translate("blur.corrected") : translate("blur.correctedToCheck", { count });
-        } else {
-          this.host.notice = count === 0 ? translate("blur.added") : translate("blur.addedToCheck", { count });
-        }
+        this.host.notice = trackingNotice(event.isCorrection, count);
         this.region = null;
         this.state = { phase: "sheet" };
         void this.refreshOverlay();

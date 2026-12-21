@@ -363,6 +363,43 @@ DevTools, on the three cues the automatic subtitles had made:
 The second tap first failed: it landed within reach of the short cue's handle
 and was taken as a drag that never moved, so the words never opened.
 
+**Blur by tracking** (phase 9j, [decision
+0140](decisions/0140-mobile-blur-and-contextual-tools.md)): *Blur* on a video
+clip without blur goes straight to drawing; on a clip with blurs it opens their
+sheet. A finger draws the box on the preview, moves it from inside or resizes it
+by a corner; a panel in place of the tools says what to do, then *Follow*, the
+progress and *Stop*. The analysis is the computer's (`kadr-app-backend`'s
+`tracking_job` and `blur_results`), on MediaCodec's frames. The sheet lists each
+blur: whether it hides the face here, its moments to check (hatched along the
+clip's bottom on the timeline, red where the face was lost), *Next moment to
+check*, *Correct here* (draw again there, then *Follow again* or *Only this
+frame*), the look, the strength, the shape and *Delete*.
+
+Checked on the API 36 emulator (2026-12-21) with real touch events through
+DevTools, on the first 8 seconds of the tracking benchmark
+(`scripts/generate-tracking-benchmark.ps1`: a 200 × 240 pattern moving over a
+still picture, its path known):
+- A tap selected the clip and the tools became *Split*, *Blur*, *Delete*.
+- At 0 s, where the pattern moves 10 px per frame, a box drawn with a margin of
+  10 px was followed and lost after 0.67 s. The computer's `track_video` loses
+  the same box at the same frame, within 0.1 px: the tracker's limit (see
+  docs/tracking-and-blur.md, "Limits"), not the phone's. The sheet said
+  "1 moment to check: the face may show there" and the timeline hatched it red.
+- *Correct here* at 2.5 s, a box drawn there and *Follow again* gave "Blur
+  corrected." with nothing left to check. At 40 moments the box was 3.7 px
+  from the pattern on average, 11.2 px at worst (the computer, same box:
+  3.8 px and 11.8 px).
+- The strength slider, dragged with a finger, went from 30 to 91.
+- The export (240 frames, H.264 and AAC, moved into `Movies/Kadr` in 46 s),
+  compared with the source with FFmpeg's `psnr` (both tagged BT.709): 12.5 dB
+  inside the moving box at every moment checked from 0.1 s to 7.9 s, the box
+  well blurred, and 53 to 69 dB in a still corner.
+Two drawing bugs were found there and fixed: on the phone's small preview a
+corner of the box took the finger over most of the box, which could then not be
+moved (a corner now reaches at most 30 % of the box's shorter side), and the
+panel's hint changed height when the overlay came, which resized the preview
+under the finger (a box drawn 260 px high came out 224 px).
+
 **Titles** (phase 9l, [decision
 0150](decisions/0150-mobile-titles-moved-and-pinched-on-the-preview.md)):
 *Text* opens a sheet for the words and the kind of title (title, subtitle,
@@ -388,6 +425,20 @@ gestures too (`gestures/pictureGestures.ts`), and the tool's state
 (`state/titleTool.svelte.ts`) is tested with a stand-in editor. Fonts,
 alignment and the looks' own settings (outline, shadow, glow, box) stay on
 the computer for now.
+
+Checked on the API 36 emulator (2026-12-21) with real touch events through
+DevTools, on a 720 × 1280 video of 8 s:
+- *Text*, words typed, *Big word* and *Add* put a 3 s title at 1 s on a new
+  *Titles* track; the preview showed its dashed box.
+- A finger moved it up (one undo step, `changePosition`); two fingers pinched
+  it to 0.6 and turned it 20° (`changeTransform`).
+- *Style*: *Bold outline*, then the yellow swatch; *Animation*: *Pop* in,
+  *Fade* out.
+- On its lane, a finger moved it 0.67 s later and its end handle shortened
+  it to 2.5 s, nothing else moving.
+- The export (H.264 and AAC, 8 s, in `Movies/Kadr` in 20 s), read with FFmpeg:
+  the yellow, outlined, turned words at 3 s, none at 1 s nor at 4.5 s, and
+  half faded at 3.9 s.
 
 Every change is one undo step, saved at once (the desktop's editing layer,
 `kadr-app-backend`). *Export* first asks for the **video** or the **sound alone**:

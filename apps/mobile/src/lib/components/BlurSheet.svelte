@@ -65,7 +65,11 @@
 
         <p class="status" class:to-check={toCheck > 0}>
           <Icon name={toCheck > 0 ? "alert" : "circleCheck"} size={18} />
-          {toCheck > 0 ? translate("blur.toCheck", { count: toCheck }) : translate("blur.nothingToCheck")}
+          {toCheck === 0
+            ? translate("blur.nothingToCheck")
+            : toCheck === 1
+              ? translate("blur.oneToCheck")
+              : translate("blur.toCheck", { count: toCheck })}
         </p>
 
         <div class="actions">
