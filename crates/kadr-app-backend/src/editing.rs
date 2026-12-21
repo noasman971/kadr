@@ -49,7 +49,8 @@ pub use blur_settings::{
     BlurChanges, BlurSettings, BlurShapeChoice, BlurStyleChoice, tracked_blur_of,
 };
 pub use clip_settings::{
-    ClipValue, ColorChanges, CropChanges, LutChanges, TextAlignmentChoice, TextChanges,
+    ClipValue, ClipValueChange, ColorChanges, CropChanges, LutChanges, TextAlignmentChoice,
+    TextChanges,
 };
 pub use compositing::{
     BackgroundFillChanges, BackgroundFillKindChoice, BlendModeChoice, ChromaKeyChanges,
@@ -257,6 +258,17 @@ pub enum EditRequest {
         /// The new value, in the value's own unit (multiplier, pixels, degrees).
         amount: f32,
         /// The playhead, on the timeline; used only when the value is animated.
+        time_ticks: Option<u64>,
+    },
+    /// Sets several values of a clip as one undo step (a finger moving a
+    /// title on the phone's preview changes both its positions, decision
+    /// record 0150), each as `SetClipValue` does.
+    SetClipValues {
+        /// The clip.
+        clip_id: ClipId,
+        /// The values and their new amounts.
+        changes: Vec<ClipValueChange>,
+        /// The playhead, on the timeline; used only for animated values.
         time_ticks: Option<u64>,
     },
     /// Adds a keyframe at `time_ticks` (the playhead) holding the value the
@@ -897,6 +909,16 @@ pub fn apply_edit_request(
             *clip_id,
             *value,
             *amount,
+            time_ticks.map(Timestamp::from_ticks),
+        ),
+        EditRequest::SetClipValues {
+            clip_id,
+            changes,
+            time_ticks,
+        } => clip_settings::set_clip_values(
+            session,
+            *clip_id,
+            changes,
             time_ticks.map(Timestamp::from_ticks),
         ),
         EditRequest::AddKeyframe {
@@ -3493,6 +3515,101 @@ mod tests {
         .unwrap()
         .created_clip_ids[0];
         (session, title)
+    }
+
+    #[test]
+    fn several_values_change_as_one_undo_step() {
+        let (mut session, title) = session_with_a_title();
+        let move_to = |x: f32, y: f32| EditRequest::SetClipValues {
+            clip_id: title,
+            changes: vec![
+                ClipValueChange {
+                    value: ClipValue::PositionX,
+                    amount: x,
+                },
+                ClipValueChange {
+                    value: ClipValue::PositionY,
+                    amount: y,
+                },
+            ],
+            time_ticks: Some(seconds(2)),
+        };
+        let steps = session.undo_history_labels().len();
+        apply(&mut session, move_to(120.0, -80.0)).unwrap();
+        let clip = clip_of(&session, title);
+        assert_eq!(
+            clip.animated_property(AnimatableProperty::PositionX)
+                .constant_value,
+            120.0
+        );
+        assert_eq!(
+            clip.animated_property(AnimatableProperty::PositionY)
+                .constant_value,
+            -80.0
+        );
+        assert_eq!(session.undo_history_labels().len(), steps + 1);
+        assert_eq!(session.next_undo_label(), Some("changePosition"));
+
+        // Values with different labels are named as a whole.
+        let pinch = EditRequest::SetClipValues {
+            clip_id: title,
+            changes: vec![
+                ClipValueChange {
+                    value: ClipValue::Scale,
+                    amount: 1.5,
+                },
+                ClipValueChange {
+                    value: ClipValue::Rotation,
+                    amount: 10.0,
+                },
+            ],
+            time_ticks: None,
+        };
+        apply(&mut session, pinch).unwrap();
+        assert_eq!(session.next_undo_label(), Some("changeTransform"));
+
+        // A value out of range changes nothing, not even the values before it.
+        let refused = EditRequest::SetClipValues {
+            clip_id: title,
+            changes: vec![
+                ClipValueChange {
+                    value: ClipValue::PositionX,
+                    amount: 5.0,
+                },
+                ClipValueChange {
+                    value: ClipValue::Scale,
+                    amount: 0.0,
+                },
+            ],
+            time_ticks: None,
+        };
+        assert!(apply(&mut session, refused).is_err());
+        assert_eq!(
+            clip_of(&session, title)
+                .animated_property(AnimatableProperty::PositionX)
+                .constant_value,
+            120.0
+        );
+
+        session.undo().unwrap();
+        session.undo().unwrap();
+        let clip = clip_of(&session, title);
+        assert_eq!(
+            clip.animated_property(AnimatableProperty::PositionX)
+                .constant_value,
+            0.0
+        );
+        assert_eq!(
+            clip.animated_property(AnimatableProperty::PositionY)
+                .constant_value,
+            0.0
+        );
+
+        let json = r#"{ "type": "setClipValues", "clipId": 1, "changes": [{ "value": "positionX", "amount": 3 }], "timeTicks": null }"#;
+        assert!(matches!(
+            serde_json::from_str::<EditRequest>(json).unwrap(),
+            EditRequest::SetClipValues { changes, .. } if changes.len() == 1
+        ));
     }
 
     fn keyframes_of(

@@ -12,6 +12,7 @@
 import {
   isCommandError,
   type EditRequest,
+  type EditResponse,
   type ExportEvent,
   type ProjectView,
   type SpeechModelName,
@@ -46,11 +47,13 @@ import {
   type CueOnTrack,
   type CueTimes,
 } from "../editing/subtitleLanes";
+import { splitTitleRequestAt, titleOf, type TitleOnTrack } from "../editing/titleLanes";
 import { DEFAULT_FRAMES_AHEAD, measuredSizes, type PreviewArea } from "../measurement/measurementRun";
 import { playFrames, type PlaybackRecord, type PlayerDependencies } from "../playback/framePlayer";
 import { SoundPlayer, type SoundDependencies } from "../playback/soundPlayer";
 import { describeEditorFailure, translate, translateUndoLabel } from "../i18n/translate";
 import { BlurTool } from "./blurTool.svelte";
+import { TitleTool } from "./titleTool.svelte";
 
 /** A finished export, as the export wrote it. */
 export interface ExportedVideo {
@@ -135,6 +138,8 @@ export class EditorSession {
 
   /** The blur tool (phase 9j): a clip's blurs, a box drawn on the preview and followed. */
   readonly blur: BlurTool = new BlurTool(this);
+  /** The title tool (phase 9l): new titles, their words, look and animations, moved and pinched on the preview. */
+  readonly title: TitleTool = new TitleTool(this);
 
   private renderer: FrameRenderer | null = null;
   private readonly sound = new SoundPlayer(this.soundDependencies());
@@ -160,6 +165,12 @@ export class EditorSession {
   get selectedCue(): CueOnTrack | null {
     const view = this.view;
     return view && this.selectedClipId !== null ? cueOf(view, this.selectedClipId) : null;
+  }
+
+  /** The selected title and its track, when a title is selected. */
+  get selectedTitle(): TitleOnTrack | null {
+    const view = this.view;
+    return view && this.selectedClipId !== null ? titleOf(view, this.selectedClipId) : null;
   }
 
   /** Whether *Split* can cut: the selected cue, when one is, at the playhead inside it; the main track's clip under the playhead otherwise. */
@@ -230,6 +241,7 @@ export class EditorSession {
     // project closes.
     this.forgetTranscription();
     this.blur.forget();
+    this.title.forget();
     await this.inOrder(async () => {
       await backend.closeProject();
       this.view = null;
@@ -329,9 +341,12 @@ export class EditorSession {
     }
   }
 
-  /** Selects a clip of the main track or a subtitle cue (`null`: none). */
+  /** Selects a clip of the main track, a subtitle cue or a title (`null`: none); a title comes onto the preview. */
   select(clipId: number | null): void {
     this.selectedClipId = clipId;
+    if (this.selectedTitle) {
+      this.title.showSelected();
+    }
   }
 
   /**
@@ -353,7 +368,8 @@ export class EditorSession {
   async deleteSelected(): Promise<void> {
     if (this.selectedClipId !== null) {
       const clipId = this.selectedClipId;
-      const request = this.selectedCue ? removeCueRequestOf(clipId) : deleteRequestOf(clipId);
+      // Cues and titles leave their place empty; the main track closes up.
+      const request = this.selectedCue || this.selectedTitle ? removeCueRequestOf(clipId) : deleteRequestOf(clipId);
       this.selectedClipId = null;
       await this.edit(request);
     }
@@ -415,6 +431,23 @@ export class EditorSession {
     return this.inOrder(async () => {
       try {
         const response = await backend.applyEdit(request, openingIdentity);
+        this.acceptView(response.view);
+        return response.outcome.createdClipIds;
+      } catch (error) {
+        this.failure = describeEditorFailure(error);
+        return [];
+      }
+    });
+  }
+
+  /**
+   * Sends a change made by another command than `apply_edit` (a title's
+   * built-in look), after the edits asked before it; answers the clips it created.
+   */
+  async sendChange(change: () => Promise<EditResponse>): Promise<number[]> {
+    return this.inOrder(async () => {
+      try {
+        const response = await change();
         this.acceptView(response.view);
         return response.outcome.createdClipIds;
       } catch (error) {
@@ -704,6 +737,7 @@ export class EditorSession {
     // project left.
     this.forgetTranscription();
     this.blur.forget();
+    this.title.forget();
     this.view = null;
     this.selectedClipId = null;
     this.cueWords = null;
@@ -726,13 +760,14 @@ export class EditorSession {
     this.view = view;
     const track = mainTrackOf(view);
     const selected = this.selectedClipId;
-    if (selected !== null && !(track && clipOf(track, selected)) && !cueOf(view, selected)) {
+    if (selected !== null && !(track && clipOf(track, selected)) && !cueOf(view, selected) && !titleOf(view, selected)) {
       this.selectedClipId = null;
     }
     if (this.cueWords && !cueOf(view, this.cueWords.clipId)) {
       this.cueWords = null;
     }
     this.blur.viewChanged();
+    this.title.viewChanged();
     this.playheadTicks = Math.min(this.playheadTicks, lastFrameStartOf(view));
     if (!this.isPlaying) {
       void this.showFrame(this.playheadTicks);
@@ -772,6 +807,10 @@ export class EditorSession {
     const selected = this.selectedCue;
     if (selected) {
       return splitCueRequestAt(selected.cue, this.playheadTicks, frameRateOf(view));
+    }
+    const title = this.selectedTitle;
+    if (title) {
+      return splitTitleRequestAt(title.title, this.playheadTicks, frameRateOf(view));
     }
     return splitRequestAt(view, this.playheadTicks);
   }

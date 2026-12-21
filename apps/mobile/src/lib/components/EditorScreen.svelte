@@ -7,6 +7,10 @@
   0125); with a clip, split, blur (phase 9j) and delete; with a subtitle cue,
   split, its words (phase 9i) and delete. The blur tool's box is drawn on the
   preview, and its panel takes the tools' place while it is open.
+
+  *Text* (phase 9l, decision record 0150) adds a title at the playhead; with
+  a title selected, the tools are split, its words, its style, its animation
+  and delete, and its box on the preview moves and pinches it.
 -->
 <script lang="ts">
   import { onMount } from "svelte";
@@ -22,6 +26,10 @@
   import Icon from "./Icon.svelte";
   import PreviewSurface from "./PreviewSurface.svelte";
   import SubtitlesSheet from "./SubtitlesSheet.svelte";
+  import TitleAnimationSheet from "./TitleAnimationSheet.svelte";
+  import TitleOverlay from "./TitleOverlay.svelte";
+  import TitleStyleSheet from "./TitleStyleSheet.svelte";
+  import TitleWordsSheet from "./TitleWordsSheet.svelte";
   import { frameRateOf } from "../editing/mainTrack";
   import { translate } from "../i18n/translate";
   import { editorSession } from "../state/editorSession.svelte";
@@ -29,10 +37,17 @@
   const view = $derived(editorSession.view);
   const frameRate = $derived(view ? frameRateOf(view) : { numerator: 30, denominator: 1 });
   const blurPhase = $derived(editorSession.blur.state.phase);
-  /** What the tools act on: a clip of the main track, a subtitle cue, or nothing. */
-  const selection = $derived(
-    editorSession.selectedCue ? "cue" : editorSession.selectedClip ? "clip" : ("nothing" as "cue" | "clip" | "nothing"),
+  /** What the tools act on: a clip of the main track, a subtitle cue, a title, or nothing. */
+  const selection = $derived<"cue" | "title" | "clip" | "nothing">(
+    editorSession.selectedCue
+      ? "cue"
+      : editorSession.selectedTitle
+        ? "title"
+        : editorSession.selectedClip
+          ? "clip"
+          : "nothing",
   );
+  const titleSheet = $derived(editorSession.title.sheet);
   const selectedVideo = $derived(editorSession.selectedClip?.kind === "video" ? editorSession.selectedClip : null);
 
   // Leaving the app (home button, another app, the screen turned off) pauses
@@ -88,6 +103,7 @@
 
   <PreviewSurface target={editorSession} label={translate("editor.preview")} placeholder={translate("editor.noFrame")}>
     <BlurOverlay />
+    <TitleOverlay />
   </PreviewSurface>
 
   <div class="time-row">
@@ -120,6 +136,8 @@
     <p class="message"></p>
   {:else if editorSession.selectedCue}
     <p class="message hint">{translate("editor.cueHint")}</p>
+  {:else if editorSession.selectedTitle}
+    <p class="message hint">{translate("editor.titleHint")}</p>
   {:else if editorSession.selectedClipId === null}
     <p class="message hint">{translate("editor.selectHint")}</p>
   {/if}
@@ -135,6 +153,10 @@
         <span>{translate("editor.split")}</span>
       </button>
       {#if selection === "nothing"}
+        <button class="tool" type="button" disabled={!view} onclick={() => editorSession.title.openNewTitle()}>
+          <Icon name="type" size={24} />
+          <span>{translate("editor.text")}</span>
+        </button>
         <button class="tool" type="button" disabled={!view || view.durationTicks === 0} onclick={() => editorSession.openSubtitles()}>
           <Icon name="captions" size={24} />
           <span>{translate("editor.subtitles")}</span>
@@ -148,6 +170,19 @@
         >
           <Icon name="scanFace" size={24} />
           <span>{translate("editor.blur")}</span>
+        </button>
+      {:else if selection === "title"}
+        <button class="tool" type="button" onclick={() => editorSession.title.open("words")}>
+          <Icon name="type" size={24} />
+          <span>{translate("title.words")}</span>
+        </button>
+        <button class="tool" type="button" onclick={() => editorSession.title.open("style")}>
+          <Icon name="palette" size={24} />
+          <span>{translate("title.style")}</span>
+        </button>
+        <button class="tool" type="button" onclick={() => editorSession.title.open("animation")}>
+          <Icon name="film" size={24} />
+          <span>{translate("title.animation")}</span>
         </button>
       {:else}
         <button class="tool" type="button" onclick={() => editorSession.openCueWords()}>
@@ -178,6 +213,14 @@
 
   {#if blurPhase === "sheet"}
     <BlurSheet />
+  {/if}
+
+  {#if titleSheet === "newTitle" || titleSheet === "words"}
+    <TitleWordsSheet />
+  {:else if titleSheet === "style"}
+    <TitleStyleSheet />
+  {:else if titleSheet === "animation"}
+    <TitleAnimationSheet />
   {/if}
 </main>
 

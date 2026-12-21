@@ -31,6 +31,7 @@
   // Like the rest of the inspector: changes name this title by the id it had
   // when the section opened, in the project it opened on (see ClipInspector).
   const edits = new TextAnimationEdits(
+    editor,
     untrack(() => editor.view?.openingIdentity ?? null),
     untrack(() => clip.id),
   );

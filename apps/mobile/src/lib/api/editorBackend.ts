@@ -16,6 +16,7 @@ import type {
   ProjectView,
   SourceRegion,
   SpeechModelsView,
+  TitleOverlay,
   TrackingEvent,
   TranscribedSubtitles,
   Transcript,
@@ -245,4 +246,20 @@ export function startRegionTracking(
 /** Stops the running analysis; nothing is added. */
 export function cancelRegionTracking(): Promise<void> {
   return invoke("cancel_region_tracking");
+}
+
+/**
+ * Where title `clipId`'s picture is on the canvas at `timeTicks`
+ * (`title_commands.rs`); `null` when it does not show then.
+ */
+export function getTitleOverlay(clipId: number, timeTicks: number): Promise<TitleOverlay | null> {
+  return invoke("get_title_overlay", { clipId, timeTicks: Math.max(0, Math.round(timeTicks)) });
+}
+
+/**
+ * Gives title `clipId` Kadr's built-in look `name` (`bold_outline`…), as one
+ * undo step, in the project of `openingIdentity` only.
+ */
+export function applyTitleStyle(clipId: number, name: string, openingIdentity: number | null): Promise<EditResponse> {
+  return invoke("apply_title_style", { clipId, name, openingIdentity });
 }

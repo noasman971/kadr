@@ -27,6 +27,14 @@ export function translate(key: MobileMessageKey, parameters: Record<string, stri
   return fill(messages[key], parameters);
 }
 
+/**
+ * One of the desktop's texts (a title look's or an animation's name), shared
+ * because both apps offer the same choices, with `{name}` placeholders filled.
+ */
+export function translateDesktopText(key: MessageKey, parameters: Record<string, string | number> = {}): string {
+  return fill(desktopText(key) ?? key, parameters);
+}
+
 /** An undo label (`splitClip`) as words ("split a clip"); the label itself when unknown. */
 export function translateUndoLabel(label: string): string {
   return desktopText(`undo.${label}`) ?? label;

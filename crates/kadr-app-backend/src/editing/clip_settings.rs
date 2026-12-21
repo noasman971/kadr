@@ -21,7 +21,7 @@ use std::path::PathBuf;
 
 use kadr_core::effect::{ColorAdjustment, ColorLut, EffectKind, Sharpen, Vignette};
 use kadr_core::error::EditError;
-use kadr_core::history::EditSession;
+use kadr_core::history::{EditSession, Transaction};
 use kadr_core::ids::{ClipId, EffectId};
 use kadr_core::project::Project;
 use kadr_core::time::Timestamp;
@@ -301,27 +301,88 @@ pub fn set_clip_value(
     amount: f32,
     time: Option<Timestamp>,
 ) -> Result<EditOutcome, EditError> {
-    let property = value.property();
     session.transaction(value.undo_label(), |transaction| {
-        let keyframe = {
-            let (_, clip) = find_clip(transaction.project(), clip_id)?;
-            match (clip.animated_property(property).is_animated(), time) {
-                (true, Some(time)) => {
-                    let offset = keyframes::offset_on_clip(clip, time)?;
-                    Some(keyframes::keyframe_with_value(
-                        clip, property, offset, amount,
-                    ))
-                }
-                (true, None) => return Err(EditError::PropertyIsAnimated { clip_id, property }),
-                (false, _) => None,
-            }
-        };
-        match keyframe {
-            Some(keyframe) => transaction.execute(SetKeyframe::new(clip_id, property, keyframe))?,
-            None => transaction.execute(SetClipPropertyValue::new(clip_id, property, amount))?,
-        };
+        set_value_in(transaction, clip_id, value, amount, time)?;
         Ok(EditOutcome::default())
     })
+}
+
+/// One value of a clip and its new amount, for [`set_clip_values`].
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ClipValueChange {
+    /// Which value.
+    pub value: ClipValue,
+    /// The new value, in the value's own unit (multiplier, pixels, degrees).
+    pub amount: f32,
+}
+
+/// Sets several values of a clip as one undo step (a finger moving a title on
+/// the phone's preview changes both its positions, decision record 0150); each
+/// as [`set_clip_value`] does, a keyframe at `time` for an animated value.
+/// Nothing changes when `changes` is empty.
+///
+/// # Errors
+///
+/// When the clip does not exist, a value is out of range, or an animated value
+/// is given without a time: then nothing changes.
+pub fn set_clip_values(
+    session: &mut EditSession,
+    clip_id: ClipId,
+    changes: &[ClipValueChange],
+    time: Option<Timestamp>,
+) -> Result<EditOutcome, EditError> {
+    let Some(first) = changes.first() else {
+        return Ok(EditOutcome::default());
+    };
+    let label = first.value.undo_label();
+    let label = if changes
+        .iter()
+        .all(|change| change.value.undo_label() == label)
+    {
+        label
+    } else {
+        CHANGE_TRANSFORM_UNDO_LABEL
+    };
+    session.transaction(label, |transaction| {
+        for change in changes {
+            set_value_in(transaction, clip_id, change.value, change.amount, time)?;
+        }
+        Ok(EditOutcome::default())
+    })
+}
+
+/// Undo label of a change of several of a clip's picture values at once.
+const CHANGE_TRANSFORM_UNDO_LABEL: &str = "changeTransform";
+
+/// Sets one value inside `transaction`: its keyframe at `time` when it is
+/// animated, its constant value otherwise.
+fn set_value_in(
+    transaction: &mut Transaction<'_>,
+    clip_id: ClipId,
+    value: ClipValue,
+    amount: f32,
+    time: Option<Timestamp>,
+) -> Result<(), EditError> {
+    let property = value.property();
+    let keyframe = {
+        let (_, clip) = find_clip(transaction.project(), clip_id)?;
+        match (clip.animated_property(property).is_animated(), time) {
+            (true, Some(time)) => {
+                let offset = keyframes::offset_on_clip(clip, time)?;
+                Some(keyframes::keyframe_with_value(
+                    clip, property, offset, amount,
+                ))
+            }
+            (true, None) => return Err(EditError::PropertyIsAnimated { clip_id, property }),
+            (false, _) => None,
+        }
+    };
+    match keyframe {
+        Some(keyframe) => transaction.execute(SetKeyframe::new(clip_id, property, keyframe))?,
+        None => transaction.execute(SetClipPropertyValue::new(clip_id, property, amount))?,
+    };
+    Ok(())
 }
 
 /// Crops the clip's picture: the sides given change, the others stay as they are.

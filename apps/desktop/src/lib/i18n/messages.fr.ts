@@ -900,6 +900,7 @@ export const frenchMessages: Messages = {
   "undo.changePosition": "déplacer l'image",
   "undo.changeScale": "changer l'échelle",
   "undo.changeRotation": "tourner l'image",
+  "undo.changeTransform": "déplacer et redimensionner l'image",
   "undo.changeCrop": "recadrer",
   "undo.resetPicture": "réinitialiser l'image",
   "undo.changeSpeed": "changer la vitesse",

@@ -19,6 +19,8 @@
 //!   the app's own folder, downloaded only once the user agreed;
 //! - [`blur_commands`]: the blur tool, following a box drawn on the preview
 //!   with a finger (decision record 0140);
+//! - [`title_commands`]: the title tool's box on the preview and Kadr's
+//!   built-in looks (decision record 0150);
 //! - [`media_picker`]: videos from the phone's photo picker (decision 0048);
 //! - [`gallery`]: exports moved into the phone's gallery and shared (decision
 //!   0049);
@@ -53,6 +55,7 @@ pub mod proxy_maker;
 pub mod report_log;
 pub mod speech_commands;
 pub mod timed_frame;
+pub mod title_commands;
 pub mod trial_folder;
 
 use std::path::PathBuf;
@@ -139,6 +142,8 @@ fn start() -> Result<(), tauri::Error> {
             blur_commands::get_clip_overlay,
             blur_commands::start_region_tracking,
             blur_commands::cancel_region_tracking,
+            title_commands::get_title_overlay,
+            title_commands::apply_title_style,
             commands::list_trial_videos,
             commands::open_trial_video,
             commands::render_timed_preview_frame,

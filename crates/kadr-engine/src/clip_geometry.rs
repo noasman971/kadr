@@ -110,6 +110,43 @@ pub fn clip_source_placement(
         }))
 }
 
+/// Where title `clip_id`'s picture is on the canvas at `timeline_time`: the
+/// size of the picture the renderer draws for its words and their effects
+/// ([`crate::fonts::title_picture_size`]), and the renderer's own mapping, its
+/// entry or exit animation included (a slide or a pop moves the picture).
+/// Interfaces draw the title's box with it and turn a finger's move into a new
+/// position or scale.
+///
+/// `None` when the clip is not a title, or is not on the timeline at that
+/// moment.
+///
+/// # Errors
+///
+/// When the clip does not exist (the error lists the existing ones).
+pub fn title_placement(
+    project: &Project,
+    clip_id: ClipId,
+    timeline_time: Timestamp,
+) -> Result<Option<ClipSourcePlacement>, EditError> {
+    let (_, clip) = project.require_clip(clip_id)?;
+    let ClipContent::Text(text_content) = &clip.content else {
+        return Ok(None);
+    };
+    if !clip.contains_timeline_time(timeline_time) {
+        return Ok(None);
+    }
+    let picture_size = crate::fonts::title_picture_size(&text_content.text, &text_content.style);
+    let canvas_size = project.settings().canvas_size;
+    Ok(plan_clip_layer(clip, timeline_time, canvas_size)
+        .placement()
+        .source_to_canvas_mapping(canvas_size, picture_size)
+        .map(|mapping| ClipSourcePlacement {
+            picture_size,
+            source_time: Timestamp::ZERO,
+            mapping,
+        }))
+}
+
 /// Clip `clip_id` of `project` if it is a freeze frame: its track, and the
 /// moment of its video it holds.
 fn frozen_frame_on_track(
@@ -500,5 +537,69 @@ mod tests {
         let [top_left, bottom_right] = corners_halfway_through_entry(zoom_in);
         assert_close(top_left, (240.0, 135.0));
         assert_close(bottom_right, (1680.0, 945.0));
+    }
+
+    #[test]
+    fn a_title_maps_its_picture_around_its_position() {
+        use kadr_core::clip::AnimatableProperty;
+        use kadr_core::commands::SetClipPropertyValue;
+
+        let (mut session, video_id) = project_with_a_video(PictureSize {
+            width_in_pixels: 1920,
+            height_in_pixels: 1080,
+        });
+        let track_id = session
+            .execute(AddTrack::new(TrackKind::Video, TrackPosition::Top))
+            .unwrap()
+            .first_track_id()
+            .unwrap();
+        let title_id = session
+            .execute(AddClip::text(
+                track_id,
+                "Hello",
+                TimeSpan::from_whole_seconds(2),
+                Timestamp::from_whole_seconds(1),
+            ))
+            .unwrap()
+            .first_clip_id()
+            .unwrap();
+        for (property, value) in [
+            (AnimatableProperty::PositionX, 100.0),
+            (AnimatableProperty::PositionY, -50.0),
+            (AnimatableProperty::Scale, 2.0),
+        ] {
+            session
+                .execute(SetClipPropertyValue::new(title_id, property, value))
+                .unwrap();
+        }
+        let project = session.project();
+        let time = Timestamp::from_milliseconds(1500);
+
+        let placement = title_placement(project, title_id, time).unwrap().unwrap();
+        let size = placement.picture_size;
+        assert!(size.width_in_pixels > size.height_in_pixels && size.height_in_pixels > 0);
+        // Twice its size, its centre 100 px right of and 50 px above the canvas's.
+        let (left, top) = placement.mapping.canvas_point_of(0.0, 0.0);
+        let (right, bottom) = placement
+            .mapping
+            .canvas_point_of(size.width_in_pixels as f32, size.height_in_pixels as f32);
+        assert_close(
+            ((left + right) / 2.0, (top + bottom) / 2.0),
+            (1060.0, 490.0),
+        );
+        assert_close(
+            (right - left, bottom - top),
+            (
+                2.0 * size.width_in_pixels as f32,
+                2.0 * size.height_in_pixels as f32,
+            ),
+        );
+        // Outside the title, and for a video, there is no title picture.
+        assert!(
+            title_placement(project, title_id, Timestamp::from_whole_seconds(3))
+                .unwrap()
+                .is_none()
+        );
+        assert!(title_placement(project, video_id, time).unwrap().is_none());
     }
 }

@@ -900,6 +900,7 @@ export const englishMessages = {
   "undo.changePosition": "move the picture",
   "undo.changeScale": "change the scale",
   "undo.changeRotation": "rotate the picture",
+  "undo.changeTransform": "move and resize the picture",
   "undo.changeCrop": "crop",
   "undo.resetPicture": "reset the picture",
   "undo.changeSpeed": "change the speed",
