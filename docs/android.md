@@ -325,8 +325,9 @@ phone's vertical video gives a vertical project). The **editor** shows:
   0140](decisions/0140-mobile-blur-and-contextual-tools.md)), which the thumb
   scrolls when it outgrows the screen: *Split* at the playhead (`splitClips`)
   always; with nothing selected, *Text* (phase 9l, below) and *Automatic
-  subtitles*; with a clip, *Blur* (phase 9j, below) and *Delete* the clip, the
-  gap closing (`removeClips` with `closeGaps`); with a subtitle cue, *Change
+  subtitles*; with a clip, *Blur* (phase 9j, below), *Transition* (phase 9o,
+  below) and *Delete* the clip, the gap closing (`removeClips` with
+  `closeGaps`); with a subtitle cue, *Change
   the words* and *Delete*; with a title, *Words*, *Style*, *Animation* and
   *Delete*.
 
@@ -388,6 +389,21 @@ gestures too (`gestures/pictureGestures.ts`), and the tool's state
 (`state/titleTool.svelte.ts`) is tested with a stand-in editor. Fonts,
 alignment and the looks' own settings (outline, shadow, glow, box) stay on
 the computer for now.
+
+**Transitions** (phase 9o, [decision
+0151](decisions/0151-mobile-transitions-at-cut-marks.md)): each cut of the
+main track has a small mark in the lane's middle, filled when the cut has a
+transition. A tap on it (within 16 CSS pixels), or *Transition* with a clip
+selected (the cut after it, or its start for the last clip), opens a sheet
+for one edge, with *Start* and *End* to switch: the kind (none, fade, slide,
+zoom), its direction, its duration (0.1 to 3 s), *Apply to every cut*
+(`applyTransitionToCuts` on the clip's track, one undo step) and *Remove*.
+A cut's transition is the entry of the clip after it (decision 0058); the
+preview goes halfway through it after each change. The edits are the
+desktop's (`transitionEdits.ts`, given the phone's editor), the cuts and
+their marks pure functions (`editing/cutMarks.ts`). A finger on a selected
+clip's handle trims once it leaves a tap's reach, so a tap on a cut under a
+handle still opens it.
 
 Every change is one undo step, saved at once (the desktop's editing layer,
 `kadr-app-backend`). *Export* first asks for the **video** or the **sound alone**:
@@ -494,7 +510,11 @@ as for the trial ("Measuring"), `window.kadrEditor` is the editor's state:
 `cueWords` and `saveCueWords(<words>)`, and for titles `title.openNewTitle()`,
 `title.addTitle(<words>, "title" | "subtitle" | "bigWord")`, `selectedTitle`,
 `title.open("words" | "style" | "animation")`, `title.overlay`, `title.place(<clip
-id>, <values before>, <values after>)`, `title.applyLook(<name>)`
+id>, <values before>, <values after>)`, `title.applyLook(<name>)`, and for
+transitions `transition.openAtCut(<clip before>)`, `transition.openForClip(<clip
+id>)`, `transition.target`, `transition.chooseKind(<kind> | "none")`,
+`transition.setDirection(<direction>)`, `transition.setDuration(<seconds>)` and
+`transition.applyToEveryCut()`
 (705,600,000 ticks per second); DevTools' `Input.dispatchTouchEvent` drives the timeline's gestures with
 real touch events.
 

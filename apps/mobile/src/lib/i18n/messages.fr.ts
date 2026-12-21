@@ -144,4 +144,11 @@ export const mobileFrenchMessages: MobileMessages = {
   "title.animation": "Animation",
   "title.seconds": "{seconds} s",
   "title.onPicture": "Titre sur l'image",
+  "editor.transition": "Transition",
+  "transition.title": "Transition",
+  "transition.edge": "Bord",
+  "transition.seconds": "{seconds} s",
+  "transition.everyCut": "Appliquer à chaque coupe",
+  "transition.remove": "Retirer",
+  "transition.applied": "Mise aux {count} coupes de la piste.",
 };

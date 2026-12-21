@@ -54,6 +54,7 @@ import { SoundPlayer, type SoundDependencies } from "../playback/soundPlayer";
 import { describeEditorFailure, translate, translateUndoLabel } from "../i18n/translate";
 import { BlurTool } from "./blurTool.svelte";
 import { TitleTool } from "./titleTool.svelte";
+import { TransitionTool } from "./transitionTool.svelte";
 
 /** A finished export, as the export wrote it. */
 export interface ExportedVideo {
@@ -140,6 +141,8 @@ export class EditorSession {
   readonly blur: BlurTool = new BlurTool(this);
   /** The title tool (phase 9l): new titles, their words, look and animations, moved and pinched on the preview. */
   readonly title: TitleTool = new TitleTool(this);
+  /** The transition tool (phase 9o): a cut's transition, or a clip's start or end. */
+  readonly transition: TransitionTool = new TransitionTool(this);
 
   private renderer: FrameRenderer | null = null;
   private readonly sound = new SoundPlayer(this.soundDependencies());
@@ -242,6 +245,7 @@ export class EditorSession {
     this.forgetTranscription();
     this.blur.forget();
     this.title.forget();
+    this.transition.forget();
     await this.inOrder(async () => {
       await backend.closeProject();
       this.view = null;
@@ -738,6 +742,7 @@ export class EditorSession {
     this.forgetTranscription();
     this.blur.forget();
     this.title.forget();
+    this.transition.forget();
     this.view = null;
     this.selectedClipId = null;
     this.cueWords = null;
@@ -768,6 +773,7 @@ export class EditorSession {
     }
     this.blur.viewChanged();
     this.title.viewChanged();
+    this.transition.viewChanged();
     this.playheadTicks = Math.min(this.playheadTicks, lastFrameStartOf(view));
     if (!this.isPlaying) {
       void this.showFrame(this.playheadTicks);

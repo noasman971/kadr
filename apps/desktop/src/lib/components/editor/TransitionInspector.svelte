@@ -31,6 +31,7 @@
   // project still has it, never `clip` (a field can commit while the inspector
   // closes, after Claude opened another project; see ClipInspector).
   const edits = new ClipTransitionEdits(
+    editor,
     untrack(() => editor.view?.openingIdentity ?? null),
     untrack(() => clip.id),
   );

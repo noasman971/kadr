@@ -8,6 +8,14 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
 
 ## [Unreleased]
 
+### Added (transitions on the phone)
+
+- The mobile editor sets transitions (phase 9o, decision record 0151): each
+  cut of the touch timeline has a mark, filled when it has a transition; a
+  tap on it, or *Transition* with a clip selected, opens a sheet with the
+  kind (fade, slide, zoom), its direction and duration, *Apply to every cut*
+  and *Remove*. The preview shows the transition halfway through.
+
 ### Added (titles on the phone)
 
 - The mobile editor adds titles (phase 9l, decision record 0150): *Text*

@@ -1,0 +1,76 @@
+import { describe, expect, it } from "vitest";
+
+import type { ClipView, TrackView, TransitionView } from "$desktop/api/types";
+import { TICKS_PER_SECOND, ticksPerFrame } from "$desktop/time/ticks";
+
+import { CUT_REACH_IN_CSS_PIXELS, cutUnderFinger, cutsOf, momentShowingEntry } from "./cutMarks";
+
+const SECOND = TICKS_PER_SECOND;
+const THIRTY_FPS = { numerator: 30, denominator: 1 };
+const FRAME = ticksPerFrame(THIRTY_FPS);
+const FADE: TransitionView = { kind: "fade", direction: null, durationTicks: SECOND / 2 };
+
+/** A clip from `start` to `end` (seconds); only the fields the helpers read. */
+function clip(
+  id: number,
+  start: number,
+  end: number,
+  links: { previous?: number; next?: number; entry?: TransitionView; canHave?: boolean } = {},
+): ClipView {
+  return {
+    id,
+    trackId: 1,
+    kind: "video",
+    startTicks: start * SECOND,
+    durationTicks: (end - start) * SECOND,
+    transitions: {
+      canHaveTransitions: links.canHave ?? true,
+      entry: links.entry ?? null,
+      exit: null,
+      previousClipId: links.previous ?? null,
+      nextClipId: links.next ?? null,
+      heldFrameTicks: 0,
+    },
+  } as ClipView;
+}
+
+function track(clips: ClipView[]): TrackView {
+  return { id: 1, kind: "video", clips } as TrackView;
+}
+
+describe("the cuts of the main track", () => {
+  it("are where a clip is followed by the next one, with the next one's entry", () => {
+    const cuts = cutsOf(
+      track([
+        clip(2, 3, 5, { previous: 1, entry: FADE }),
+        clip(1, 0, 3, { next: 2 }),
+        clip(3, 6, 8),
+      ]),
+    );
+    expect(cuts.map((cut) => [cut.before.id, cut.after.id, cut.ticks / SECOND, cut.transition?.kind ?? null])).toEqual([
+      [1, 2, 3, "fade"],
+    ]);
+  });
+
+  it("leave out clips that take no transition", () => {
+    expect(cutsOf(track([clip(1, 0, 3, { next: 2 }), clip(2, 3, 5, { previous: 1, canHave: false })]))).toEqual([]);
+  });
+
+  it("are tapped within reach, the nearest first", () => {
+    const cuts = cutsOf(
+      track([clip(1, 0, 1, { next: 2 }), clip(2, 1, 2, { previous: 1, next: 3 }), clip(3, 2, 3, { previous: 2 })]),
+    );
+    // 60 CSS pixels a second, the timeline's start at x = 0.
+    const xOf = (ticks: number) => (ticks / SECOND) * 60;
+    expect(cutUnderFinger(65, cuts, xOf)?.after.id).toBe(2);
+    expect(cutUnderFinger(115, cuts, xOf)?.after.id).toBe(3);
+    expect(cutUnderFinger(60 + CUT_REACH_IN_CSS_PIXELS + 1, cuts, xOf)).toBeNull();
+  });
+});
+
+describe("the moment the preview shows", () => {
+  it("is halfway through the entry, on a frame's start", () => {
+    expect(momentShowingEntry(clip(2, 3, 5, { entry: FADE }), THIRTY_FPS)).toBe(3 * SECOND + SECOND / 4 - ((SECOND / 4) % FRAME));
+    expect(momentShowingEntry(clip(2, 3, 5), THIRTY_FPS)).toBe(3 * SECOND);
+  });
+});

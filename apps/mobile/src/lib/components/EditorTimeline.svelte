@@ -15,6 +15,10 @@
   0150): a tap selects a title, a second tap opens its words, its handles move
   its edges, and a finger on it moves it along its lane, between the clips
   around it.
+
+  Each cut of the main track has a mark (phase 9o, decision record 0151),
+  filled when the cut has a transition: a tap on it opens the cut's
+  transition sheet.
 -->
 <script lang="ts">
   import { onDestroy, onMount } from "svelte";
@@ -24,6 +28,7 @@
   import { TICKS_PER_SECOND, ticksPerFrame } from "$desktop/time/ticks";
 
   import { getThumbnail } from "../api/editorBackend";
+  import { cutUnderFinger, cutsOf } from "../editing/cutMarks";
   import { clipAt, durationAfterTrim, frameRateOf, mainTrackOf, type ClipEdge } from "../editing/mainTrack";
   import {
     SUBTITLE_LANE_STEP,
@@ -91,7 +96,7 @@
   type Gesture =
     | { kind: "none" }
     | { kind: "slide"; startX: number; startY: number; ticksAtStart: number; isTapSoFar: boolean }
-    | { kind: "trim"; clip: ClipView; edge: ClipEdge; startX: number }
+    | { kind: "trim"; clip: ClipView; edge: ClipEdge; startX: number; startY: number; isTapSoFar: boolean }
     | { kind: "cueTrim"; cue: ClipView; edge: ClipEdge; startX: number; startY: number; isTapSoFar: boolean }
     | {
         kind: "title";
@@ -267,6 +272,10 @@
       }
     }
 
+    if (track && !trimmed) {
+      drawCutMarks(context, track, { top: clipTop, height: clipHeight }, where, width, color);
+    }
+
     drawRuler(context, where, width, color);
 
     context.strokeStyle = color("--color-playhead");
@@ -275,6 +284,45 @@
     context.moveTo(where.centerX, 0);
     context.lineTo(where.centerX, height);
     context.stroke();
+  }
+
+  /**
+   * A mark on each cut of the main track, in the lane's middle: a small
+   * rounded square, filled with the accent when the cut has a transition,
+   * hollow otherwise, so that a cut is found (and tapped) on a phone.
+   */
+  function drawCutMarks(
+    context: CanvasRenderingContext2D,
+    track: TrackView,
+    lane: { top: number; height: number },
+    where: TimelinePlace,
+    width: number,
+    color: (name: string) => string,
+  ): void {
+    const size = 16;
+    const middle = lane.top + lane.height / 2;
+    for (const cut of cutsOf(track)) {
+      const x = xOf(cut.ticks, where);
+      if (x < -size || x > width + size) {
+        continue;
+      }
+      context.beginPath();
+      context.roundRect(x - size / 2, middle - size / 2, size, size, 4);
+      context.fillStyle = cut.transition ? color("--color-accent") : color("--color-bg-panel");
+      context.fill();
+      context.strokeStyle = cut.transition ? color("--color-on-accent") : color("--color-text");
+      context.lineWidth = 1.5;
+      context.stroke();
+      // A bow tie: two triangles meeting at the cut.
+      context.beginPath();
+      context.moveTo(x - 4, middle - 4);
+      context.lineTo(x, middle);
+      context.lineTo(x - 4, middle + 4);
+      context.moveTo(x + 4, middle - 4);
+      context.lineTo(x, middle);
+      context.lineTo(x + 4, middle + 4);
+      context.stroke();
+    }
   }
 
   /**
@@ -628,7 +676,7 @@
     const isOnMainLane = laneUnderFinger(localY(event), lanes())?.kind === "main";
     const edge = selected && isOnMainLane ? edgeUnderFinger(localX(event), selected, place()) : null;
     if (selected && edge) {
-      gesture = { kind: "trim", clip: selected, edge, startX: event.clientX };
+      gesture = { kind: "trim", clip: selected, edge, startX: event.clientX, startY: event.clientY, isTapSoFar: true };
       trim = { clipId: selected.id, edge, durationTicks: selected.durationTicks };
       return;
     }
@@ -655,6 +703,11 @@
         ticksAfterStripDrag(gesture.ticksAtStart, event.clientX - gesture.startX, pixelsPerSecond, view.durationTicks, TICKS_PER_SECOND),
       );
     } else if (gesture.kind === "trim") {
+      // A finger that stays within a tap's reach of a handle taps (the cut's mark under it).
+      if (gesture.isTapSoFar && isTap(gesture.startX, gesture.startY, event.clientX, event.clientY)) {
+        return;
+      }
+      gesture.isTapSoFar = false;
       const moved = ticksOfMove(event.clientX - gesture.startX, pixelsPerSecond);
       const durationTicks = durationAfterTrim(gesture.clip, gesture.edge, moved, frameRateOf(view));
       trim = { clipId: gesture.clip.id, edge: gesture.edge, durationTicks };
@@ -704,7 +757,12 @@
       cancelTrim();
       return;
     }
-    if ((finished.kind === "slide" || finished.kind === "cueTrim" || finished.kind === "title") && finished.isTapSoFar && view) {
+    if (
+      (finished.kind === "slide" || finished.kind === "trim" || finished.kind === "cueTrim" || finished.kind === "title") &&
+      finished.isTapSoFar &&
+      view
+    ) {
+      trim = null;
       cueTrim = null;
       titleChange = null;
       tapAt(event);
@@ -731,8 +789,8 @@
 
   /**
    * A tap selects what is under it: a title on a title lane or a cue on a
-   * subtitle lane (tapping the selected one again opens its words), a clip on
-   * the main track, or nothing.
+   * subtitle lane (tapping the selected one again opens its words), a cut's
+   * mark (its transition opens) or a clip on the main track, or nothing.
    */
   function tapAt(event: PointerEvent): void {
     if (!view) {
@@ -763,6 +821,11 @@
       return;
     }
     const track = lane?.kind === "main" ? mainTrackOf(view) : null;
+    const cut = track ? cutUnderFinger(localX(event), cutsOf(track), (cutTicks) => xOf(cutTicks, place())) : null;
+    if (cut) {
+      editorSession.transition.openAtCut(cut.before.id);
+      return;
+    }
     const tapped = track ? clipAt(track, ticks) : null;
     editorSession.select(tapped?.id ?? null);
   }

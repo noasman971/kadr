@@ -145,6 +145,13 @@ export const mobileEnglishMessages = {
   "title.animation": "Animation",
   "title.seconds": "{seconds} s",
   "title.onPicture": "Title on the picture",
+  "editor.transition": "Transition",
+  "transition.title": "Transition",
+  "transition.edge": "Edge",
+  "transition.seconds": "{seconds} s",
+  "transition.everyCut": "Apply to every cut",
+  "transition.remove": "Remove",
+  "transition.applied": "Put at the {count} cuts of the track.",
 } as const;
 
 export type MobileMessageKey = keyof typeof mobileEnglishMessages;
