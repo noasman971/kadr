@@ -12,7 +12,12 @@ import type {
   EditRequest,
   EditResponse,
   ExportEvent,
+  ExportFormats,
+  ExportQuality,
+  ExportSize,
   ExportStarted,
+  ExportVideoCodec,
+  FrameRateChoice,
   ProjectView,
   SourceRegion,
   SpeechModelsView,
@@ -24,8 +29,28 @@ import type {
   TranscriptionSettings,
 } from "$desktop/api/types";
 
-/** What an export writes: the video (MP4), or its sound alone (MP3, decision record 0126). */
-export type MobileExportFormat = "mp4" | "mp3";
+/**
+ * What an export writes: the video (MP4), its sound alone (MP3, decision
+ * record 0126), an animated GIF or the picture at the playhead (PNG or JPEG,
+ * decision record 0152).
+ */
+export type MobileExportFormat = "mp4" | "mp3" | "gif" | "png" | "jpeg";
+
+/**
+ * The export sheet's choices (`export_choices.rs`, decision record 0152): what
+ * is left out stays the project's (its size and frame rate), the recommended
+ * quality and H.264.
+ */
+export interface MobileExportChoices {
+  size?: ExportSize;
+  frameRate?: FrameRateChoice;
+  videoCodec?: ExportVideoCodec;
+  quality?: ExportQuality;
+  gifShorterSideInPixels?: number;
+  gifFramesPerSecond?: number;
+  gifRange?: { startTicks: number; endTicks: number };
+  pictureTimeTicks?: number;
+}
 
 /** What the app is and where its folder is. */
 export interface AppFacts {
@@ -124,17 +149,25 @@ export function shareExport(
 }
 
 /**
- * Exports the open project to the exports' folder: its video as an MP4, or its
- * sound alone as an MP3; `onEvent` hears its progress and end.
+ * Exports the open project to the exports' folder: its video as an MP4, its
+ * sound alone as an MP3, a GIF or a picture, with the sheet's `choices`;
+ * `onEvent` hears its progress and end. Settings the phone cannot write (an
+ * HEVC without an encoder, a GIF too long) are refused at once.
  */
 export function startExport(
   openingIdentity: number | null,
   format: MobileExportFormat,
+  choices: MobileExportChoices,
   onEvent: (event: ExportEvent) => void,
 ): Promise<ExportStarted> {
   const channel = new Channel<ExportEvent>();
   channel.onmessage = onEvent;
-  return invoke("start_export", { openingIdentity, format, onEvent: channel });
+  return invoke("start_export", { openingIdentity, format, choices, onEvent: channel });
+}
+
+/** What the phone can export: H.264, HEVC (when it has an encoder), the sound formats. */
+export function getExportFormats(): Promise<ExportFormats> {
+  return invoke("get_export_formats");
 }
 
 /** The speech models, their sizes, which ones are on the phone, and the one offered first. */

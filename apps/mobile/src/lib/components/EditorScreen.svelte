@@ -14,6 +14,10 @@
 
   *Transition* with a clip selected, or a tap on a cut of the timeline,
   opens the transition sheet (phase 9o, decision record 0151).
+
+  *Format*, with nothing selected, opens the project's shape, background
+  colour and frame rate; the export sheet chooses the video's resolution,
+  frame rate and quality, a GIF or a picture (phase 9p, decision record 0152).
 -->
 <script lang="ts">
   import { onMount } from "svelte";
@@ -26,6 +30,7 @@
   import EditorTimeline from "./EditorTimeline.svelte";
   import CueWordsSheet from "./CueWordsSheet.svelte";
   import ExportSheet from "./ExportSheet.svelte";
+  import FormatSheet from "./FormatSheet.svelte";
   import Icon from "./Icon.svelte";
   import PreviewSurface from "./PreviewSurface.svelte";
   import SubtitlesSheet from "./SubtitlesSheet.svelte";
@@ -165,6 +170,10 @@
           <Icon name="captions" size={24} />
           <span>{translate("editor.subtitles")}</span>
         </button>
+        <button class="tool" type="button" disabled={!view} onclick={() => editorSession.format.open()}>
+          <Icon name="frame" size={24} />
+          <span>{translate("editor.format")}</span>
+        </button>
       {:else if selection === "clip"}
         <button
           class="tool"
@@ -230,6 +239,10 @@
 
   {#if editorSession.transition.target}
     <TransitionSheet />
+  {/if}
+
+  {#if editorSession.format.isOpen}
+    <FormatSheet />
   {/if}
 
   {#if titleSheet === "newTitle" || titleSheet === "words"}

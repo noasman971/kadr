@@ -8,6 +8,18 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
 
 ## [Unreleased]
 
+### Added (format and export choices on the phone)
+
+- The mobile editor chooses the project's format (phase 9p, decision record
+  0152): *Format*, with nothing selected, sets its shape (9:16, 16:9, 1:1,
+  4:5), background colour and frame rate.
+- Its export sheet chooses what to export (the video, its sound alone, an
+  animated GIF or the picture at the playhead), a video's resolution (480p to
+  4K in the project's shape), frame rate, quality and HEVC when the phone has
+  an encoder for it, a GIF's size and frames per second, and a picture's file
+  (JPEG or PNG), with an estimate of the file's size. GIFs and pictures go to
+  the gallery's pictures.
+
 ### Added (transitions on the phone)
 
 - The mobile editor sets transitions (phase 9o, decision record 0151): each

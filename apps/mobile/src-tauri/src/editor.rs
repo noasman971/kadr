@@ -121,15 +121,21 @@ pub fn media_file_path(project: &Project, media_id: MediaAssetId) -> CommandResu
         })
 }
 
-/// What the phone exports (decision records 0047 and 0126).
+/// What the phone exports (decision records 0047, 0126 and 0152).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum MobileExportFormat {
-    /// The video: H.264 in MP4.
+    /// The video: H.264 (or HEVC) in MP4.
     #[default]
     Mp4,
     /// The sound alone, in MP3 (LAME, compiled into Kadr on Android).
     Mp3,
+    /// An animated GIF, without sound.
+    Gif,
+    /// The picture at the playhead, lossless.
+    Png,
+    /// The picture at the playhead, compressed.
+    Jpeg,
 }
 
 impl MobileExportFormat {
@@ -138,27 +144,35 @@ impl MobileExportFormat {
         match self {
             Self::Mp4 => "mp4",
             Self::Mp3 => "mp3",
+            Self::Gif => "gif",
+            Self::Png => "png",
+            Self::Jpeg => "jpg",
         }
     }
 }
 
 /// The settings of an export in `format`: an MP4 (H.264) at the project's size
-/// and the recommended quality, with the phone's hardware encoder; or the sound
-/// alone, in MP3 (the size and codec are then left unused).
+/// and the recommended quality, with the phone's hardware encoder; the sound
+/// alone, in MP3 (the size and codec are then left unused); a GIF of the
+/// whole timeline; or the first frame's picture. The export sheet's choices
+/// (`export_choices.rs`) change them afterwards.
 pub fn export_settings(format: MobileExportFormat, file_path: PathBuf) -> ExportSettings {
     ExportSettings {
         file_path,
         format: match format {
             MobileExportFormat::Mp4 => ExportFileFormat::Mp4,
             MobileExportFormat::Mp3 => ExportFileFormat::Mp3,
+            MobileExportFormat::Gif => ExportFileFormat::Gif,
+            MobileExportFormat::Png => ExportFileFormat::Png,
+            MobileExportFormat::Jpeg => ExportFileFormat::Jpeg,
         },
         size: ExportSize::Project,
         frame_rate: None,
         video_codec: ExportVideoCodec::H264,
         quality: ExportQuality::Recommended,
         custom_megabits_per_second: 0.0,
-        gif_shorter_side_in_pixels: 0,
-        gif_frames_per_second: 0,
+        gif_shorter_side_in_pixels: kadr_engine::DEFAULT_GIF_SHORTER_SIDE_IN_PIXELS,
+        gif_frames_per_second: kadr_engine::DEFAULT_GIF_FRAMES_PER_SECOND,
         gif_range: None,
         picture_time_ticks: 0,
         uses_hardware_encoder: true,

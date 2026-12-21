@@ -38,7 +38,8 @@ class ShareVideoArgs {
  * Puts a finished export where the phone's user finds it (decision record
  * 0049): the gallery, through `MediaStore`, and the system's share sheet. A
  * video (MP4) goes to the phone's videos, a sound exported alone (MP3) to its
- * music.
+ * music, a GIF or a still picture (PNG, JPEG) to its pictures (decision record
+ * 0152).
  *
  * Registered from Rust (`kadr-mobile`, `gallery.rs`), which calls
  * `publishVideo` and `shareVideo` and waits for their answers.
@@ -47,7 +48,7 @@ class ShareVideoArgs {
 class GalleryPlugin(private val activity: Activity) : Plugin(activity) {
   /**
    * Moves the export into the gallery's `Movies/Kadr` folder (`Music/Kadr` for
-   * an MP3): copied into a pending entry of `MediaStore` (no permission is
+   * an MP3, `Pictures/Kadr` for a GIF or a picture): copied into a pending entry of `MediaStore` (no permission is
    * needed for the app's own entries from Android 10 on), published, then
    * deleted from the app's folder. Answers `{ "uri", "folder", "name" }`, or `{}` on Android 9,
    * where writing there needs a storage permission: the export stays in the
@@ -81,11 +82,11 @@ class GalleryPlugin(private val activity: Activity) : Plugin(activity) {
           FileProvider.getUriForFile(activity, "${activity.packageName}.fileprovider", File(path))
         }
         ?: throw IOException("there is no video to share")
-      val isSound = args.galleryUri?.contains("/audio/")
-        ?: args.filePath?.endsWith(SOUND_EXTENSION, ignoreCase = true)
-        ?: false
+      val kind = args.galleryUri?.let { kindOfGalleryAddress(it) }
+        ?: args.filePath?.let { kindOfFile(File(it)) }
+        ?: ExportKind.VIDEO
       val send = Intent(Intent.ACTION_SEND).apply {
-        type = if (isSound) SOUND_TYPE else VIDEO_TYPE
+        type = args.filePath?.let { kindOfFile(File(it)).mimeTypeOf(File(it)) } ?: kind.sharedType
         putExtra(Intent.EXTRA_STREAM, uri)
         // The chooser passes the read permission on through the clip data.
         clipData = ClipData.newRawUri("", uri)
@@ -105,22 +106,18 @@ class GalleryPlugin(private val activity: Activity) : Plugin(activity) {
       throw IOException("${file.absolutePath} does not exist")
     }
     val resolver = activity.contentResolver
-    val isSound = file.name.endsWith(SOUND_EXTENSION, ignoreCase = true)
-    val folder = if (isSound) {
-      "${Environment.DIRECTORY_MUSIC}/$GALLERY_FOLDER"
-    } else {
-      "${Environment.DIRECTORY_MOVIES}/$GALLERY_FOLDER"
-    }
+    val kind = kindOfFile(file)
+    val folder = "${kind.galleryDirectory}/$GALLERY_FOLDER"
     val pending = ContentValues().apply {
       put(MediaStore.MediaColumns.DISPLAY_NAME, file.name)
-      put(MediaStore.MediaColumns.MIME_TYPE, if (isSound) SOUND_TYPE else VIDEO_TYPE)
+      put(MediaStore.MediaColumns.MIME_TYPE, kind.mimeTypeOf(file))
       put(MediaStore.MediaColumns.RELATIVE_PATH, folder)
       put(MediaStore.MediaColumns.IS_PENDING, 1)
     }
-    val collection = if (isSound) {
-      MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-    } else {
-      MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+    val collection = when (kind) {
+      ExportKind.SOUND -> MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+      ExportKind.PICTURE -> MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+      ExportKind.VIDEO -> MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
     }
     val uri = resolver.insert(collection, pending)
       ?: throw IOException("the gallery refused a new file")
@@ -151,11 +148,37 @@ class GalleryPlugin(private val activity: Activity) : Plugin(activity) {
     }
   }
 
+  /** What an export is, by its file's extension, and where the gallery keeps it. */
+  private enum class ExportKind(val galleryDirectory: String, val sharedType: String) {
+    VIDEO(Environment.DIRECTORY_MOVIES, "video/mp4"),
+    SOUND(Environment.DIRECTORY_MUSIC, "audio/mpeg"),
+    PICTURE(Environment.DIRECTORY_PICTURES, "image/*");
+
+    /** The file's own type: a picture is a GIF, a PNG or a JPEG. */
+    fun mimeTypeOf(file: File): String = when (this) {
+      PICTURE -> when (file.extension.lowercase()) {
+        "gif" -> "image/gif"
+        "png" -> "image/png"
+        else -> "image/jpeg"
+      }
+      else -> sharedType
+    }
+  }
+
+  private fun kindOfFile(file: File): ExportKind = when (file.extension.lowercase()) {
+    "mp3" -> ExportKind.SOUND
+    "gif", "png", "jpg", "jpeg" -> ExportKind.PICTURE
+    else -> ExportKind.VIDEO
+  }
+
+  private fun kindOfGalleryAddress(address: String): ExportKind = when {
+    address.contains("/audio/") -> ExportKind.SOUND
+    address.contains("/images/") -> ExportKind.PICTURE
+    else -> ExportKind.VIDEO
+  }
+
   private companion object {
     const val GALLERY_FOLDER = "Kadr"
-    const val VIDEO_TYPE = "video/mp4"
-    const val SOUND_TYPE = "audio/mpeg"
-    const val SOUND_EXTENSION = ".mp3"
     const val COPY_BUFFER_SIZE = 1024 * 1024
   }
 }

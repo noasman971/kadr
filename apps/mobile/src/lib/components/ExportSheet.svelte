@@ -1,18 +1,32 @@
 <!--
-  The export: first the choice between the video (MP4) and its sound alone
-  (MP3, decision record 0126), then its progress and result, moved into the
-  phone's gallery once written (decision record 0049: the videos, or the music
-  for a sound; it stays in the app's exports' folder on Android 9 and on the
+  The export: first its choices (`ExportChoicesPanel`, decision record 0152:
+  the video, its sound alone in MP3, a GIF or a picture), then its progress
+  and result, moved into the phone's gallery once written (decision record
+  0049: the videos, the music for a sound, the pictures for a GIF or a
+  picture; it stays in the app's exports' folder on Android 9 and on the
   computer), with a button to share it. Cancelling stops the export; the
   previous file, if any, is untouched.
 -->
 <script lang="ts">
+  import type { MobileExportFormat } from "../api/editorBackend";
   import BottomSheet from "./BottomSheet.svelte";
-  import Icon from "./Icon.svelte";
+  import ExportChoicesPanel from "./ExportChoicesPanel.svelte";
+  import type { MobileMessageKey } from "../i18n/messages.en";
   import { translate } from "../i18n/translate";
   import { editorSession } from "../state/editorSession.svelte";
 
   const state = $derived(editorSession.exportState);
+
+  function savingMessageOf(format: MobileExportFormat): MobileMessageKey {
+    switch (format) {
+      case "mp3":
+        return "export.savingSound";
+      case "mp4":
+        return "export.saving";
+      default:
+        return "export.savingPicture";
+    }
+  }
 
   function close(): void {
     if (state.phase === "running") {
@@ -26,31 +40,13 @@
 <BottomSheet title={translate("export.title")} onClose={close}>
   <div class="body">
     {#if state.phase === "choosing"}
-      <button type="button" class="choice" onclick={() => editorSession.startExport("mp4")}>
-        <Icon name="film" size={26} />
-        <span class="choice-text">
-          <span class="choice-name">{translate("export.video")}</span>
-          <span class="detail">{translate("export.videoHint")}</span>
-        </span>
-      </button>
-      <button
-        type="button"
-        class="choice"
-        disabled={!editorSession.hasSound}
-        onclick={() => editorSession.startExport("mp3")}
-      >
-        <Icon name="music" size={26} />
-        <span class="choice-text">
-          <span class="choice-name">{translate("export.sound")}</span>
-          <span class="detail">{translate("export.soundHint")}</span>
-        </span>
-      </button>
+      <ExportChoicesPanel />
     {:else if state.phase === "running"}
       <p role="status">{translate("export.running", { percent: Math.floor(state.fraction * 100) })}</p>
       <progress max="1" value={state.fraction}></progress>
       <button type="button" class="secondary" onclick={() => editorSession.cancelExport()}>{translate("export.cancel")}</button>
     {:else if state.phase === "saving"}
-      <p role="status">{translate(state.format === "mp3" ? "export.savingSound" : "export.saving")}</p>
+      <p role="status">{translate(savingMessageOf(state.format))}</p>
       <progress></progress>
     {:else if state.phase === "finished"}
       <p role="status">{translate("export.finished", { seconds: state.video.elapsedSeconds.toFixed(1) })}</p>
@@ -123,31 +119,5 @@
 
   .secondary {
     background: var(--color-bg-active);
-  }
-
-  .choice {
-    display: flex;
-    align-items: center;
-    gap: 14px;
-    min-height: 64px;
-    padding: 8px 16px;
-    background: var(--color-bg-active);
-    color: var(--color-text);
-    text-align: start;
-    font-weight: normal;
-  }
-
-  .choice:disabled {
-    opacity: 0.35;
-  }
-
-  .choice-text {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-  }
-
-  .choice-name {
-    font-weight: 600;
   }
 </style>

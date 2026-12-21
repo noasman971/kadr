@@ -324,8 +324,8 @@ phone's vertical video gives a vertical project). The **editor** shows:
 - a row of **tools that follow the selection** ([decision
   0140](decisions/0140-mobile-blur-and-contextual-tools.md)), which the thumb
   scrolls when it outgrows the screen: *Split* at the playhead (`splitClips`)
-  always; with nothing selected, *Text* (phase 9l, below) and *Automatic
-  subtitles*; with a clip, *Blur* (phase 9j, below), *Transition* (phase 9o,
+  always; with nothing selected, *Text* (phase 9l, below), *Automatic
+  subtitles* and *Format* (phase 9p, below); with a clip, *Blur* (phase 9j, below), *Transition* (phase 9o,
   below) and *Delete* the clip, the gap closing (`removeClips` with
   `closeGaps`); with a subtitle cue, *Change
   the words* and *Delete*; with a title, *Words*, *Style*, *Animation* and
@@ -405,14 +405,32 @@ their marks pure functions (`editing/cutMarks.ts`). A finger on a selected
 clip's handle trims once it leaves a tap's reach, so a tap on a cut under a
 handle still opens it.
 
+**Format** (phase 9p, [decision
+0152](decisions/0152-mobile-format-and-export-choices.md)): with nothing
+selected, *Format* opens a sheet for the project's shape (9:16, 16:9, 1:1,
+4:5; the shorter side is kept, `canvasInShape` of the desktop's
+`projectShapes.ts`), its background colour (nine swatches) and its frame
+rate, each one undo step that names only what changes (`setCanvasSize`,
+`setProjectSettings`).
+
 Every change is one undo step, saved at once (the desktop's editing layer,
-`kadr-app-backend`). *Export* first asks for the **video** or the **sound alone**:
-the video is an MP4 (H.264 and AAC, the project's size, the recommended quality,
-the phone's hardware encoder; `kadr_engine::export_file` with MediaCodec), the
-sound an MP3 (256 kbit/s, LAME compiled into Kadr, [decision
-0126](decisions/0126-mp3-with-lame-compiled-into-kadr-on-android.md)), both named
-after the project, with their progress and *Cancel*. The sound is offered only
-when the timeline has some.
+`kadr-app-backend`). *Export* first asks **what to export**: the **video**, the
+**sound alone**, a **GIF** or the **picture** at the playhead (phase 9p,
+decision 0152). The video is an MP4 (H.264 and AAC, the phone's hardware
+encoder; `kadr_engine::export_file` with MediaCodec) at the project's size or
+480p to 4K in its shape, the project's frame rate or 24 to 60, a smaller,
+recommended or sharper quality, and HEVC when the phone has an encoder for it
+(`get_export_formats`, asked once when the sheet first opens); the sound an
+MP3 (256 kbit/s, LAME compiled into Kadr, [decision
+0126](decisions/0126-mp3-with-lame-compiled-into-kadr-on-android.md)); a GIF
+240, 320 or 480 pixels on its shorter side at 10 to 25 frames per second, of
+the whole timeline or, past a minute, of the minute from the playhead; a
+picture in JPEG or PNG at the chosen size. All are named after the project,
+with their progress and *Cancel*, and an estimate of the file's size before
+it starts. The back end refuses at once (`check_file_export`, in
+`ExportJobs::start`) what the phone cannot write. The sound is offered only
+when the timeline has some. GIFs and pictures go to the gallery's
+`Pictures/Kadr`.
 
 **Automatic subtitles** (decision 0125, "Speech recognition" below): the *Automatic subtitles*
 tool opens a sheet where the user chooses the language spoken (or lets the
@@ -502,7 +520,11 @@ as for the trial ("Measuring"), `window.kadrEditor` is the editor's state:
 `createProject(<file name in Media>)`, `openProject(<file name in Projects>)`,
 `seek(<ticks>)`, `splitAtPlayhead()`, `select(<clip id>)`, `deleteSelected()`,
 `trimSelected("start" | "end", <new duration in ticks>)`, `undo()`, `redo()`,
-`togglePlayback()`, `chooseExport()`, `startExport("mp4" | "mp3")`,
+`togglePlayback()`, `chooseExport()`, `startExport("mp4" | "mp3" | "gif" | "png" |
+"jpeg", <choices>)`, `exportChoices.choose({ kind, size, frameRate, quality, codec,
+gifShorterSide, gifFramesPerSecond, pictureFormat })`, `exportChoices.start()`,
+`exportChoices.formats`, `format.open()`, `format.chooseShape(<shape>)`,
+`format.chooseBackground(<#RRGGBB>)`, `format.chooseFrameRate(<"30"…>)`,
 `exportState`, `shareExport()`, `openSubtitles()`, `chosenSpeechModel`,
 `chosenSpeechLanguage`, `startTranscription(<allow the download>)`,
 `transcription`, `stopTranscription()`, and for cues `select(<cue id>)`,

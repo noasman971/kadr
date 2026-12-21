@@ -21,6 +21,8 @@
 //!   with a finger (decision record 0140);
 //! - [`title_commands`]: the title tool's box on the preview and Kadr's
 //!   built-in looks (decision record 0150);
+//! - [`export_choices`]: the export sheet's resolution, frame rate, quality
+//!   and codec, GIFs and still pictures (decision record 0152);
 //! - [`media_picker`]: videos from the phone's photo picker (decision 0048);
 //! - [`gallery`]: exports moved into the phone's gallery and shared (decision
 //!   0049);
@@ -47,6 +49,7 @@ pub mod command_error;
 pub mod commands;
 pub mod editor;
 pub mod editor_commands;
+pub mod export_choices;
 pub mod frame_protocol;
 pub mod gallery;
 pub mod media_picker;
@@ -143,6 +146,7 @@ fn start() -> Result<(), tauri::Error> {
             blur_commands::start_region_tracking,
             blur_commands::cancel_region_tracking,
             title_commands::get_title_overlay,
+            export_choices::get_export_formats,
             title_commands::apply_title_style,
             commands::list_trial_videos,
             commands::open_trial_video,
