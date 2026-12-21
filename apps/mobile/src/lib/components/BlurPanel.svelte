@@ -20,8 +20,15 @@
 
   const correctedEffectId = $derived(tool.state.phase === "drawing" || tool.state.phase === "tracking" ? tool.state.correctedEffectId : null);
 
+  /** Whether the playhead is on the clip: its overlay may not have come yet. */
+  const isPlayheadOnClip = $derived.by(() => {
+    const clip = tool.clip;
+    const playhead = editorSession.playheadTicks;
+    return clip !== null && playhead >= clip.startTicks && playhead < clip.startTicks + clip.durationTicks;
+  });
+
   const hint = $derived.by(() => {
-    if (!tool.overlay) {
+    if (!isPlayheadOnClip) {
       return translate("blur.notOnClip");
     }
     if (tool.region && !tool.isReadyToFollow) {
@@ -97,6 +104,13 @@
     font-size: var(--font-size-label);
     color: var(--color-text-secondary);
     text-align: center;
+  }
+
+  /* Two lines whatever the hint says: a panel changing height would resize the
+     preview under the finger drawing the box. */
+  .hint {
+    min-height: calc(2 * 1.35em);
+    line-height: 1.35;
   }
 
   progress {

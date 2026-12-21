@@ -45,6 +45,13 @@ describe("a finger on the box", () => {
     expect(gestureStartingAt({ x: 95, y: 104 }, box, 20)).toEqual({ kind: "resize", handle: "nw", region: box });
   });
 
+  it("leaves the middle of a small box to moving it", () => {
+    // 30 source pixels of reach, but the box is 60 wide: corners reach 18.
+    const small = { left: 100, top: 100, width: 60, height: 80 };
+    expect(gestureStartingAt({ x: 112, y: 112 }, small, 30).kind).toBe("resize");
+    expect(gestureStartingAt({ x: 120, y: 120 }, small, 30).kind).toBe("move");
+  });
+
   it("moves the box from inside and draws a new one elsewhere", () => {
     expect(gestureStartingAt({ x: 200, y: 150 }, box, 20).kind).toBe("move");
     expect(gestureStartingAt({ x: 600, y: 600 }, box, 20)).toEqual({ kind: "draw", start: { x: 600, y: 600 } });
