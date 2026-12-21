@@ -154,7 +154,7 @@ export const mobileEnglishMessages = {
   "transition.seconds": "{seconds} s",
   "transition.everyCut": "Apply to every cut",
   "transition.remove": "Remove",
-  "transition.applied": "Put at the {count} cuts of the track.",
+  "transition.applied": "Put at every cut of the track ({count}).",
 } as const;
 
 export type MobileMessageKey = keyof typeof mobileEnglishMessages;

@@ -153,5 +153,5 @@ export const mobileFrenchMessages: MobileMessages = {
   "transition.seconds": "{seconds} s",
   "transition.everyCut": "Appliquer à chaque coupe",
   "transition.remove": "Retirer",
-  "transition.applied": "Mise aux {count} coupes de la piste.",
+  "transition.applied": "Mise à chaque coupe de la piste ({count}).",
 };
