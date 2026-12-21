@@ -30,6 +30,7 @@ use crate::app_state::MobileState;
 use crate::editor::{
     MobileExportFormat, create_project_from_video, export_settings, media_file_path,
 };
+use crate::export_choices::ExportChoices;
 use crate::gallery::{GalleryVideo, SharedVideo};
 
 /// What the front end needs to know about the app.
@@ -246,13 +247,15 @@ pub async fn redo(
 }
 
 /// Exports the open project, named after it in the exports' folder: its video
-/// as an MP4, or its sound alone as an MP3 (`format`, MP4 when not given);
-/// `on_event` hears the progress, then the result.
+/// as an MP4, its sound alone as an MP3, a GIF or the picture at a moment
+/// (`format`, MP4 when not given), with the export sheet's `choices` (decision
+/// record 0152); `on_event` hears the progress, then the result.
 #[tauri::command]
 pub async fn start_export(
     state: State<'_, MobileState>,
     opening_identity: Option<u64>,
     format: Option<MobileExportFormat>,
+    choices: Option<ExportChoices>,
     on_event: Channel<ExportEvent>,
 ) -> CommandResult<ExportStarted> {
     let (project, name) = state.editor.with_open_project(|open_project| {
@@ -260,7 +263,10 @@ pub async fn start_export(
         Ok((open_project.snapshot(), open_project.view().name))
     })?;
     let format = format.unwrap_or_default();
-    let settings = export_settings(format, state.folders.new_export_path_for(&name, format));
+    let mut settings = export_settings(format, state.folders.new_export_path_for(&name, format));
+    if let Some(choices) = &choices {
+        choices.apply_to(&mut settings);
+    }
     let editor = Arc::clone(&state.editor);
     let backend = Arc::clone(&state.backend);
     // The first export starts each encoder once to learn what the phone can

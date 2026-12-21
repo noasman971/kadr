@@ -30,6 +30,7 @@ import type {
   GalleryVideo,
   MediaPlacement,
   MediaVideo,
+  MobileExportChoices,
   MobileExportFormat,
   PickedKind,
   ProjectSummary,
@@ -71,8 +72,12 @@ import { DEFAULT_FRAMES_AHEAD, measuredSizes, type PreviewArea } from "../measur
 import { playFrames, type PlaybackRecord, type PlayerDependencies } from "../playback/framePlayer";
 import { SoundPlayer, type SoundDependencies } from "../playback/soundPlayer";
 import { describeEditorFailure, translate, translateUndoLabel } from "../i18n/translate";
+import type { MobileMessageKey } from "../i18n/messages.en";
 import { BlurTool } from "./blurTool.svelte";
+import { ExportChoicesTool } from "./exportChoices.svelte";
+import { FormatTool } from "./formatTool.svelte";
 import { TitleTool } from "./titleTool.svelte";
+import { TransitionTool } from "./transitionTool.svelte";
 
 /** A finished export, as the export wrote it. */
 export interface ExportedVideo {
@@ -159,6 +164,12 @@ export class EditorSession {
   readonly blur: BlurTool = new BlurTool(this);
   /** The title tool (phase 9l): new titles, their words, look and animations, moved and pinched on the preview. */
   readonly title: TitleTool = new TitleTool(this);
+  /** The transition tool (phase 9o): a cut's transition, or a clip's start or end. */
+  readonly transition: TransitionTool = new TransitionTool(this);
+  /** The format tool (phase 9p): the project's shape, background colour and frame rate. */
+  readonly format: FormatTool = new FormatTool(this);
+  /** The export sheet's choices (phase 9p): what is exported, at which resolution and quality. */
+  readonly exportChoices: ExportChoicesTool = new ExportChoicesTool(this);
 
   private renderer: FrameRenderer | null = null;
   private readonly sound = new SoundPlayer(this.soundDependencies());
@@ -273,6 +284,8 @@ export class EditorSession {
     this.forgetTranscription();
     this.blur.forget();
     this.title.forget();
+    this.transition.forget();
+    this.format.forget();
     await this.inOrder(async () => {
       await backend.closeProject();
       this.view = null;
@@ -555,17 +568,24 @@ export class EditorSession {
     await this.historyStep(backend.redo, "redone");
   }
 
-  /** Opens the export sheet on the choice between the video and its sound alone. */
+  /**
+   * Opens the export sheet on its choices: the video, its sound alone, a GIF
+   * or a picture (decision record 0152); what the phone can write is asked once.
+   */
   chooseExport(): void {
     if (this.exportState.phase === "running" || this.exportState.phase === "saving") {
       return;
     }
     this.pause();
     this.exportState = { phase: "choosing" };
+    void this.exportChoices.loadFormats();
   }
 
-  /** Exports the project to the app's exports' folder: an MP4, or its sound alone as an MP3. */
-  async startExport(format: MobileExportFormat): Promise<void> {
+  /**
+   * Exports the project to the app's exports' folder: an MP4, its sound alone
+   * as an MP3, a GIF or a picture, with the sheet's `choices`.
+   */
+  async startExport(format: MobileExportFormat, choices: MobileExportChoices = {}): Promise<void> {
     if (this.exportState.phase === "running" || this.exportState.phase === "saving") {
       return;
     }
@@ -573,7 +593,9 @@ export class EditorSession {
     const openingIdentity = this.view?.openingIdentity ?? null;
     await this.inOrder(async () => {
       try {
-        const started = await backend.startExport(openingIdentity, format, (event) => this.followExport(event, format));
+        const started = await backend.startExport(openingIdentity, format, choices, (event) =>
+          this.followExport(event, format),
+        );
         // Progress may already have come; keep it.
         const fraction = this.exportState.phase === "running" ? this.exportState.fraction : 0;
         this.exportState = { phase: "running", format, fraction, filePath: started.filePath };
@@ -608,7 +630,7 @@ export class EditorSession {
       ? { galleryUri: state.gallery.uri }
       : { exportFileName: fileNameOf(state.video.filePath) };
     try {
-      await backend.shareExport(video, translate(state.format === "mp3" ? "export.shareSoundTitle" : "export.shareTitle"));
+      await backend.shareExport(video, translate(shareTitleOf(state.format)));
     } catch (error) {
       this.failure = describeEditorFailure(error);
     }
@@ -823,6 +845,8 @@ export class EditorSession {
     this.forgetTranscription();
     this.blur.forget();
     this.title.forget();
+    this.transition.forget();
+    this.format.forget();
     this.view = null;
     this.selectedClipId = null;
     this.cueWords = null;
@@ -859,6 +883,8 @@ export class EditorSession {
     }
     this.blur.viewChanged();
     this.title.viewChanged();
+    this.transition.viewChanged();
+    this.exportChoices.viewChanged();
     this.playheadTicks = Math.min(this.playheadTicks, lastFrameStartOf(view));
     if (!this.isPlaying) {
       void this.showFrame(this.playheadTicks);
@@ -1034,3 +1060,17 @@ function fileNameOf(path: string): string {
 }
 
 export const editorSession = new EditorSession();
+
+/** The share sheet's title for an export of `format`. */
+function shareTitleOf(format: MobileExportFormat): MobileMessageKey {
+  switch (format) {
+    case "mp3":
+      return "export.shareSoundTitle";
+    case "gif":
+    case "png":
+    case "jpeg":
+      return "export.sharePictureTitle";
+    case "mp4":
+      return "export.shareTitle";
+  }
+}

@@ -12,6 +12,13 @@
   *Text* (phase 9l, decision record 0150) adds a title at the playhead; with
   a title selected, the tools are split, its words, its style, its animation
   and delete, and its box on the preview moves and pinches it.
+
+  *Transition* with a clip selected, or a tap on a cut of the timeline,
+  opens the transition sheet (phase 9o, decision record 0151).
+
+  *Format*, with nothing selected, opens the project's shape, background
+  colour and frame rate; the export sheet chooses the video's resolution,
+  frame rate and quality, a GIF or a picture (phase 9p, decision record 0152).
 -->
 <script lang="ts">
   import { onMount } from "svelte";
@@ -24,6 +31,7 @@
   import EditorTimeline from "./EditorTimeline.svelte";
   import CueWordsSheet from "./CueWordsSheet.svelte";
   import ExportSheet from "./ExportSheet.svelte";
+  import FormatSheet from "./FormatSheet.svelte";
   import Icon from "./Icon.svelte";
   import PreviewSurface from "./PreviewSurface.svelte";
   import SubtitlesSheet from "./SubtitlesSheet.svelte";
@@ -31,6 +39,7 @@
   import TitleOverlay from "./TitleOverlay.svelte";
   import TitleStyleSheet from "./TitleStyleSheet.svelte";
   import TitleWordsSheet from "./TitleWordsSheet.svelte";
+  import TransitionSheet from "./TransitionSheet.svelte";
   import { frameRateOf } from "../editing/mainTrack";
   import { translate } from "../i18n/translate";
   import { editorSession } from "../state/editorSession.svelte";
@@ -172,6 +181,10 @@
           <Icon name="captions" size={24} />
           <span>{translate("editor.subtitles")}</span>
         </button>
+        <button class="tool" type="button" disabled={!view} onclick={() => editorSession.format.open()}>
+          <Icon name="frame" size={24} />
+          <span>{translate("editor.format")}</span>
+        </button>
       {:else if selection === "clip"}
         <button
           class="tool"
@@ -181,6 +194,15 @@
         >
           <Icon name="scanFace" size={24} />
           <span>{translate("editor.blur")}</span>
+        </button>
+        <button
+          class="tool"
+          type="button"
+          disabled={!editorSession.selectedClip?.transitions.canHaveTransitions}
+          onclick={() => editorSession.selectedClip && editorSession.transition.openForClip(editorSession.selectedClip.id)}
+        >
+          <Icon name="arrowLeftRight" size={24} />
+          <span>{translate("editor.transition")}</span>
         </button>
       {:else if selection === "title"}
         <button class="tool" type="button" onclick={() => editorSession.title.open("words")}>
@@ -224,6 +246,14 @@
 
   {#if blurPhase === "sheet"}
     <BlurSheet />
+  {/if}
+
+  {#if editorSession.transition.target}
+    <TransitionSheet />
+  {/if}
+
+  {#if editorSession.format.isOpen}
+    <FormatSheet />
   {/if}
 
   {#if titleSheet === "newTitle" || titleSheet === "words"}

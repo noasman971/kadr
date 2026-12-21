@@ -13,23 +13,11 @@
 // edits with its own editor (decision record 0150), and imports this file
 // without the desktop's state.
 
-import type {
-  ClipEdgeName,
-  ClipView,
-  EditRequest,
-  TextAnimationKind,
-  TextAnimationView,
-  TextSlideDirection,
-} from "../api/types";
+import type { ClipEdgeName, ClipView, TextAnimationKind, TextAnimationView, TextSlideDirection } from "../api/types";
 import { TICKS_PER_SECOND } from "../time/ticks";
+import type { ClipEditor } from "./clipEditor";
 
-/** What the edits need of an editor: the desktop's (`editor.svelte.ts`), or the phone's. */
-export interface ClipEditor {
-  /** Sends `request` for the project opened as `openingIdentity`. */
-  edit(request: EditRequest, openingIdentity: number | null): Promise<unknown>;
-  /** Clip `clipId` of the project shown, when it is the one opened as `openingIdentity`. */
-  clipOfOpening(openingIdentity: number | null, clipId: number): ClipView | undefined;
-}
+export type { ClipEditor } from "./clipEditor";
 
 /** Every kind, in the order the inspector offers them. */
 export const TEXT_ANIMATION_KINDS: TextAnimationKind[] = ["fade", "slide", "pop", "typeOn", "wordByWord"];

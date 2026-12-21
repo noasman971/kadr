@@ -44,7 +44,7 @@ describe("the transition edits of an inspector", () => {
   });
 
   it("go to the clip of the project the inspector was made on", async () => {
-    const edits = new ClipTransitionEdits(OPENING, 5);
+    const edits = new ClipTransitionEdits(editor, OPENING, 5);
     await edits.setDuration("start", 1.5);
     await edits.chooseKind("end", "slide");
     await edits.chooseKind("end", "none");
@@ -70,7 +70,7 @@ describe("the transition edits of an inspector", () => {
   it("send nothing once Claude opened another project with a clip of the same id", async () => {
     // The inspector is made on clip 5, a duration is typed; Claude opens
     // another project, and the field sends its value as the inspector closes.
-    const edits = new ClipTransitionEdits(OPENING, 5);
+    const edits = new ClipTransitionEdits(editor, OPENING, 5);
     editor.showProject(projectView(OTHER_OPENING));
 
     await edits.setDuration("start", 1.5);
@@ -85,7 +85,7 @@ describe("the transition edits of an inspector", () => {
   });
 
   it("send nothing once the clip is gone", async () => {
-    const edits = new ClipTransitionEdits(OPENING, 9);
+    const edits = new ClipTransitionEdits(editor, OPENING, 9);
     await edits.setDuration("end", 1);
     await edits.removeAll("wholeTimeline");
     expect(backend.applyEdit).not.toHaveBeenCalled();

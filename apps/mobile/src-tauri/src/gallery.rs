@@ -3,7 +3,8 @@
 //! (`GalleryPlugin.kt`).
 //!
 //! From Android 10 on, a finished export is moved into the gallery's
-//! `Movies/Kadr` folder, or `Music/Kadr` for a sound exported alone (an MP3)
+//! `Movies/Kadr` folder, `Music/Kadr` for a sound exported alone (an MP3), or
+//! `Pictures/Kadr` for a GIF or a still picture (decision record 0152)
 //! (`MediaStore`: no permission is needed for the app's own files), and
 //! deleted from the app's folder. On Android 9, writing there
 //! needs a storage permission, which the app does not ask for: the export stays
