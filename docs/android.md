@@ -493,6 +493,23 @@ it starts. The back end refuses at once (`check_file_export`, in
 when the timeline has some. GIFs and pictures go to the gallery's
 `Pictures/Kadr`.
 
+Checked on the API 36 emulator (2026-12-21) with real touch events through
+DevTools, on the 720 × 1280 project of the transitions' check:
+- *Format*: *1:1* made the canvas 720 × 720, the orange swatch its
+  background, *25* its frame rate and *4:5* 720 × 900, each one undo step;
+  the preview showed the picture between orange bands.
+- *Compression* appeared once the phone's encoders were measured (the first
+  opening of the sheet).
+- 1080p, 50 frames per second, *Sharper*, H.264: 1080 × 1350, 400 frames in
+  8 s, 12.8 Mbit/s, the bands exactly `#F2A900`.
+- A GIF of 240 px at 10 frames per second: 240 × 300, 80 frames, 8 s, in
+  `Pictures/Kadr`; a PNG at 1080p and 2 s: 1080 × 1350, 40 dB from the
+  video's frame there (the video is compressed).
+- The emulator's software encoders refuse large pictures: HEVC at
+  1080 × 1350 and H.264 at 4K (2160 × 2700) failed when the encoder started,
+  and the sheet said so with the encoders' reasons. Its HEVC encoder starts at
+  the small size the export's capabilities try, so HEVC is offered there.
+
 **Automatic subtitles** (decision 0125, "Speech recognition" below): the *Automatic subtitles*
 tool opens a sheet where the user chooses the language spoken (or lets the
 model detect it) and the model, each with its size and whether it is on the phone

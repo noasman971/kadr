@@ -69,4 +69,9 @@ are shared as pictures.
 - The sound alone is MP3 only on the phone (M4A and WAV stay on the
   computer).
 - A 4K export is offered on every phone; one whose encoder cannot take that
-  size fails when the encoder starts, with its reason in the sheet.
+  size fails when the encoder starts, with its reason in the sheet. The
+  emulator's software encoders showed it: H.264 at 2160 × 2700 and HEVC at
+  1080 × 1350 failed so. Its HEVC encoder starts at the small size the
+  capabilities try, so HEVC is offered there and refused at 1080p; asking
+  the encoder's sizes (`MediaCodecInfo.VideoCapabilities`) would refuse such
+  an export at once.
