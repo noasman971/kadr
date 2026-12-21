@@ -11,7 +11,9 @@
 use std::sync::Arc;
 
 use kadr_app_backend::command_error::{CommandError, CommandResult, ErrorCode};
-use kadr_app_backend::editing::{EditRequest, EditResponse, apply_edit_request};
+use kadr_app_backend::editing::{
+    EditRequest, EditResponse, MediaPlacement, apply_edit_request, import_and_place_media,
+};
 use kadr_app_backend::export_job::{ExportEvent, ExportStarted};
 use kadr_app_backend::media_workers::{LARGEST_THUMBNAIL_SIDE_IN_PIXELS, bounded_size};
 use kadr_app_backend::open_project::OpenProject;
@@ -82,6 +84,64 @@ pub async fn pick_video<R: Runtime>(
         path.file_name()
             .map(|name| name.to_string_lossy().into_owned())
     }))
+}
+
+/// Opens the picker for `kind` (a video or photo to add, or music) and copies
+/// the chosen file into the media folder (decision 0141); answers the copy's
+/// file name, `None` when the user cancelled.
+#[tauri::command]
+pub async fn pick_media<R: Runtime>(
+    app: AppHandle<R>,
+    state: State<'_, MobileState>,
+    kind: crate::media_picker::PickedKind,
+) -> CommandResult<Option<String>> {
+    let media_folder = state.folders.media_folder();
+    let picked =
+        run_blocking(move || crate::media_picker::pick_media(&app, &media_folder, kind)).await?;
+    Ok(picked.and_then(|path| {
+        path.file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+    }))
+}
+
+/// Adds the media folder's file `file_name` (a video, a photo or a sound) to
+/// the project of `opening_identity` at `placement`, its import and its
+/// placement one undo step (decision 0141), and starts its proxy when it is a
+/// video.
+#[tauri::command]
+pub async fn add_media_file(
+    state: State<'_, MobileState>,
+    file_name: String,
+    placement: MediaPlacement,
+    opening_identity: Option<u64>,
+) -> CommandResult<EditResponse> {
+    let file_path = state.folders.media_folder_file_path(&file_name)?;
+    let backend = Arc::clone(&state.backend);
+    let probed_path = file_path.clone();
+    let description = run_blocking(move || {
+        backend.probe(&probed_path).map_err(|error| {
+            CommandError::new(ErrorCode::MediaUnreadable, error).about_file(&probed_path)
+        })
+    })
+    .await?;
+    let is_video = description.kind == MediaKind::Video;
+    let response = state.editor.with_open_project(|open_project| {
+        open_project.check_shown_opening(opening_identity)?;
+        let outcome = open_project.edit(|session, adopts_format| {
+            import_and_place_media(session, adopts_format, description, placement)
+        })?;
+        state
+            .engine
+            .show_project(Some(open_project.snapshot()), false);
+        Ok(EditResponse {
+            view: open_project.view(),
+            outcome,
+        })
+    })?;
+    if is_video {
+        state.proxies.make_proxy_of(file_path);
+    }
+    Ok(response)
 }
 
 /// Starts a project from the media folder's video `media_file_name` and opens

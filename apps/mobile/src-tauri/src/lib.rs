@@ -123,6 +123,8 @@ fn start() -> Result<(), tauri::Error> {
             editor_commands::list_projects,
             editor_commands::list_media_videos,
             editor_commands::pick_video,
+            editor_commands::pick_media,
+            editor_commands::add_media_file,
             editor_commands::get_thumbnail,
             editor_commands::publish_export,
             editor_commands::share_export,

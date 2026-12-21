@@ -746,6 +746,7 @@ export type EditRequest =
   /** `trackId: null` puts the clip on a new track on top. */
   | { type: "addMediaAt"; mediaId: number; trackId: number | null; startTicks: number }
   | { type: "moveClip"; clipId: number; trackId: number | null; startTicks: number }
+  | { type: "moveClipInTrackOrder"; clipId: number; newPlace: number }
   | { type: "trimClip"; clipId: number; edge: "start" | "end"; timeTicks: number }
   /**
    * The clip lasts `durationTicks`, its start staying in place; the later clips

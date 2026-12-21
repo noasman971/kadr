@@ -9,7 +9,8 @@
 //! steps made elsewhere (by Claude, in phase 7) keep the engine's English labels.
 
 use kadr_core::commands::{
-    AddClip, AddTrack, ChangeProjectSettings, CreatedObjectsExt, ImportMedia, TrackPosition,
+    AddClip, AddTrack, ChangeProjectSettings, CreatedObjectsExt, ImportMedia, InsertTimeInTrack,
+    MoveClipInTrackOrder, TrackPosition,
 };
 use kadr_core::error::EditError;
 use kadr_core::history::{EditSession, Transaction};
@@ -135,6 +136,16 @@ pub enum EditRequest {
         track_id: Option<TrackId>,
         /// Where the clip starts after the move.
         start_ticks: u64,
+    },
+    /// Moves a clip to place `new_place` (from 0, in time order) of its track,
+    /// the clips between laid end to end and the subtitles following their
+    /// clip: the phone's main track reordered by a long press and a drag
+    /// (decision record 0141).
+    MoveClipInTrackOrder {
+        /// The clip to move.
+        clip_id: ClipId,
+        /// Its new place in the track's order.
+        new_place: usize,
     },
     /// Moves one edge of a clip to `time_ticks` on the timeline.
     TrimClip {
@@ -700,14 +711,29 @@ pub enum EditRequest {
 }
 
 /// Where a media file goes on the timeline.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum MediaPlacement {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum MediaPlacement {
     /// After the last clip of the first track of its kind (created if needed).
     AtEndOfFirstTrack,
-    /// At `start` on a track, or on a new track of its kind added on top.
+    /// At `start_ticks` on a track, or on a new track of its kind added on top.
     At {
+        /// The destination track, or `None` for a new one.
         track_id: Option<TrackId>,
-        start: Timestamp,
+        /// Where the clip starts on the timeline.
+        start_ticks: u64,
+    },
+    /// Just before `clip_id` on its track (at the end of the first track of its
+    /// kind when `None`, the bottom one for videos), the later clips and the
+    /// subtitles moving later by its length: the phone's magnetic main track
+    /// (decision record 0141).
+    InsertedBefore {
+        /// The clip it goes before, or `None` for after the last one.
+        clip_id: Option<ClipId>,
     },
 }
 
@@ -827,7 +853,7 @@ pub fn apply_edit_request(
             *media_id,
             MediaPlacement::At {
                 track_id: *track_id,
-                start: Timestamp::from_ticks(*start_ticks),
+                start_ticks: *start_ticks,
             },
         ),
         EditRequest::MoveClip {
@@ -840,6 +866,12 @@ pub fn apply_edit_request(
             *track_id,
             Timestamp::from_ticks(*start_ticks),
         ),
+        EditRequest::MoveClipInTrackOrder { clip_id, new_place } => {
+            session.transaction("moveClipInTrackOrder", |transaction| {
+                transaction.execute(MoveClipInTrackOrder::new(*clip_id, *new_place))?;
+                Ok(EditOutcome::default())
+            })
+        }
         EditRequest::TrimClip {
             clip_id,
             edge,
@@ -1208,62 +1240,144 @@ fn add_media(
 ) -> Result<EditOutcome, EditError> {
     let description = media_description(session.project(), media_id)?;
     let should_adopt_format = *adopts_first_video_format && description.kind == MediaKind::Video;
-    let undo_label = if should_adopt_format {
-        ADD_FIRST_VIDEO_UNDO_LABEL
-    } else {
-        ADD_CLIP_UNDO_LABEL
-    };
-    let outcome = session.transaction(undo_label, |transaction| {
-        let mut notices = Vec::new();
-        if should_adopt_format
-            && let Some(settings) = settings_adopted_from(transaction.project(), &description)
-        {
-            let old_size = transaction.project().settings().canvas_size;
-            transaction.execute(ChangeProjectSettings::new(settings))?;
-            // Like any change of format: titles keep their place, and subtitles
-            // imported before the video move clear of a vertical app's buttons.
-            refit_clips_to_canvas(transaction, old_size, settings.canvas_size)?;
-            notices.push(EditNotice::FormatAdopted {
-                media_name: description.display_name.clone(),
-                width: settings.canvas_size.width_in_pixels,
-                height: settings.canvas_size.height_in_pixels,
-            });
-        }
-        let track_kind = track_kind_for(description.kind);
-        let (track_id, start) = match placement {
-            MediaPlacement::AtEndOfFirstTrack => {
-                let track_id = first_track_of_kind_or_new(transaction, track_kind)?;
-                (track_id, track_end(transaction.project(), track_id))
-            }
-            MediaPlacement::At {
-                track_id: Some(track_id),
-                start,
-            } => (track_id, start),
-            MediaPlacement::At {
-                track_id: None,
-                start,
-            } => (new_track_on_top(transaction, track_kind)?, start),
-        };
-        let length = description.duration.unwrap_or(STILL_IMAGE_DURATION);
-        let clip_id = transaction
-            .execute(AddClip::media(
-                track_id,
-                media_id,
-                Timestamp::ZERO,
-                Timestamp::ZERO + length,
-                start,
-            ))?
-            .first_clip_id()
-            .ok_or_else(missing_created_object)?;
-        Ok(EditOutcome {
-            created_clip_ids: vec![clip_id],
-            notices,
-        })
+    let outcome = session.transaction(placing_undo_label(should_adopt_format), |transaction| {
+        place_media(
+            transaction,
+            &description,
+            media_id,
+            should_adopt_format,
+            placement,
+        )
     })?;
     if should_adopt_format {
         *adopts_first_video_format = false;
     }
     Ok(outcome)
+}
+
+/// Imports an already-probed file (or finds it, when the project has it) and
+/// places it, as **one** undo step: the phone's *Add* and *Music* tools, where
+/// choosing a file and placing it are one gesture (decision record 0141).
+///
+/// # Errors
+///
+/// The engine's refusal (a clip running across the insertion point, a missing
+/// track or clip); nothing is imported then.
+pub fn import_and_place_media(
+    session: &mut EditSession,
+    adopts_first_video_format: &mut bool,
+    description: MediaAssetDescription,
+    placement: MediaPlacement,
+) -> Result<EditOutcome, EditError> {
+    let should_adopt_format = *adopts_first_video_format && description.kind == MediaKind::Video;
+    let outcome = session.transaction(placing_undo_label(should_adopt_format), |transaction| {
+        let existing = transaction
+            .project()
+            .media_assets()
+            .iter()
+            .find(|media_asset| media_asset.description.file_path == description.file_path)
+            .map(|media_asset| media_asset.id);
+        let media_id = match existing {
+            Some(media_id) => media_id,
+            None => transaction
+                .execute(ImportMedia::new(description.clone()))?
+                .first_media_asset_id()
+                .ok_or_else(missing_created_object)?,
+        };
+        place_media(
+            transaction,
+            &description,
+            media_id,
+            should_adopt_format,
+            placement,
+        )
+    })?;
+    if should_adopt_format {
+        *adopts_first_video_format = false;
+    }
+    Ok(outcome)
+}
+
+/// The undo label of placing a file: the first video names the format it sets.
+fn placing_undo_label(adopts_format: bool) -> &'static str {
+    if adopts_format {
+        ADD_FIRST_VIDEO_UNDO_LABEL
+    } else {
+        ADD_CLIP_UNDO_LABEL
+    }
+}
+
+/// Places the imported file `media_id` inside a transaction, after setting the
+/// project's format from it when `adopts_format`.
+fn place_media(
+    transaction: &mut Transaction<'_>,
+    description: &MediaAssetDescription,
+    media_id: MediaAssetId,
+    adopts_format: bool,
+    placement: MediaPlacement,
+) -> Result<EditOutcome, EditError> {
+    let mut notices = Vec::new();
+    if adopts_format
+        && let Some(settings) = settings_adopted_from(transaction.project(), description)
+    {
+        let old_size = transaction.project().settings().canvas_size;
+        transaction.execute(ChangeProjectSettings::new(settings))?;
+        // Like any change of format: titles keep their place, and subtitles
+        // imported before the video move clear of a vertical app's buttons.
+        refit_clips_to_canvas(transaction, old_size, settings.canvas_size)?;
+        notices.push(EditNotice::FormatAdopted {
+            media_name: description.display_name.clone(),
+            width: settings.canvas_size.width_in_pixels,
+            height: settings.canvas_size.height_in_pixels,
+        });
+    }
+    let track_kind = track_kind_for(description.kind);
+    let length = description.duration.unwrap_or(STILL_IMAGE_DURATION);
+    let (track_id, start) = match placement {
+        MediaPlacement::AtEndOfFirstTrack => {
+            let track_id = first_track_of_kind_or_new(transaction, track_kind)?;
+            (track_id, track_end(transaction.project(), track_id))
+        }
+        MediaPlacement::At {
+            track_id: Some(track_id),
+            start_ticks,
+        } => (track_id, Timestamp::from_ticks(start_ticks)),
+        MediaPlacement::At {
+            track_id: None,
+            start_ticks,
+        } => (
+            new_track_on_top(transaction, track_kind)?,
+            Timestamp::from_ticks(start_ticks),
+        ),
+        MediaPlacement::InsertedBefore { clip_id } => {
+            let (track_id, at) = match clip_id {
+                Some(clip_id) => {
+                    let (track, clip) = transaction.project().require_clip(clip_id)?;
+                    (track.id, clip.timeline_start)
+                }
+                None => {
+                    let track_id = first_track_of_kind_or_new(transaction, track_kind)?;
+                    (track_id, track_end(transaction.project(), track_id))
+                }
+            };
+            transaction.execute(InsertTimeInTrack::new(track_id, at, length))?;
+            (track_id, at)
+        }
+    };
+    let clip_id = transaction
+        .execute(AddClip::media(
+            track_id,
+            media_id,
+            Timestamp::ZERO,
+            Timestamp::ZERO + length,
+            start,
+        ))?
+        .first_clip_id()
+        .ok_or_else(missing_created_object)?;
+    Ok(EditOutcome {
+        created_clip_ids: vec![clip_id],
+        notices,
+    })
 }
 
 /// The description of an imported file.

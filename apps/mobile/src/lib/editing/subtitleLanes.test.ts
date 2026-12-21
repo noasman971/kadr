@@ -70,7 +70,7 @@ describe("the subtitle lanes", () => {
     ]);
     expect(lanes.mainTop).toBe(30 + 2 * SUBTITLE_LANE_STEP);
     expect(lanes.mainHeight).toBe(200 - lanes.mainTop - 10);
-    expect(timelineLanesOf(0, 112, 22, 10)).toEqual({ subtitleLanes: [], mainTop: 30, mainHeight: 72 });
+    expect(timelineLanesOf(0, 112, 22, 10)).toEqual({ subtitleLanes: [], mainTop: 30, mainHeight: 72, audioLanes: [] });
   });
 
   it("tell which lane a finger is on", () => {
