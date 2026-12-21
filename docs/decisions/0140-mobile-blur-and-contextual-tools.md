@@ -41,7 +41,8 @@ closed (`stop_analyses_of_project_left`, after the project is replaced).
 over the picture with the canvas's size as its `viewBox`, so it is fitted like
 the frame. A finger draws a box, moves it from inside, or resizes it by one of
 its four corners (no side handles: fingers are wide, and a corner within
-22 CSS pixels, a 44 px target, is taken); a tap gives a square box a quarter of
+22 CSS pixels, a 44 px target, is taken, but never more than 30 % of the box's
+shorter side, or a small box could no longer be moved); a tap gives a square box a quarter of
 the picture's shorter side around it. The geometry is the desktop's
 (`$desktop/blur/sourceMapping`), the box stays in the source video's pixels.
 

@@ -23,6 +23,13 @@ export const CORNER_HANDLES: HandleName[] = ["nw", "ne", "se", "sw"];
 /** How far from a corner a finger still takes it, in CSS pixels (a 44 px target). */
 export const CORNER_REACH_IN_CSS_PIXELS = 22;
 
+/**
+ * A corner reaches at most this share of the box's shorter side: on a phone's
+ * small preview, 22 CSS pixels can be most of a box, which could then no
+ * longer be moved by its middle.
+ */
+const CORNER_REACH_SHARE_OF_BOX = 0.3;
+
 /** A tap's box takes this share of the visible picture's shorter side. */
 const TAP_BOX_SHARE = 0.25;
 
@@ -47,8 +54,8 @@ export function sourcePixelsPerCanvasPixel(overlay: ClipOverlay): number {
 
 /**
  * The gesture a finger starting at source point `start` begins: a corner of
- * `region` within `reachInSourcePixels` resizes it, a point inside moves it,
- * anywhere else draws a new box.
+ * `region` within `reachInSourcePixels` (and within 30 % of the box's shorter
+ * side) resizes it, a point inside moves it, anywhere else draws a new box.
  */
 export function gestureStartingAt(
   start: Point,
@@ -56,11 +63,12 @@ export function gestureStartingAt(
   reachInSourcePixels: number,
 ): BoxGesture {
   if (region) {
+    const reach = Math.min(reachInSourcePixels, CORNER_REACH_SHARE_OF_BOX * Math.min(region.width, region.height));
     const nearest = CORNER_HANDLES.map((handle) => ({
       handle,
       distance: Math.hypot(handlePosition(region, handle).x - start.x, handlePosition(region, handle).y - start.y),
     })).sort((first, second) => first.distance - second.distance)[0];
-    if (nearest && nearest.distance <= reachInSourcePixels) {
+    if (nearest && nearest.distance <= reach) {
       return { kind: "resize", handle: nearest.handle, region };
     }
     const isInside =
