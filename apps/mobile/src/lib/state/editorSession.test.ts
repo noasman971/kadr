@@ -23,7 +23,7 @@ import type {
   TranscriptionSettings,
 } from "$desktop/api/types";
 
-import type { MobileExportFormat } from "../api/editorBackend";
+import type { MediaPlacement, MobileExportFormat, PickedKind } from "../api/editorBackend";
 
 const backend = vi.hoisted(() => ({
   openProject: vi.fn<(fileName: string) => Promise<ProjectView>>(),
@@ -57,6 +57,9 @@ const backend = vi.hoisted(() => ({
       ) => Promise<{ clipId: number }>
     >(),
   cancelRegionTracking: vi.fn<() => Promise<void>>(),
+  pickMedia: vi.fn<(kind: PickedKind) => Promise<string | null>>(),
+  addMediaFile:
+    vi.fn<(fileName: string, placement: MediaPlacement, openingIdentity: number | null) => Promise<EditResponse>>(),
 }));
 
 vi.mock("../api/editorBackend", () => backend);
@@ -550,5 +553,111 @@ describe("the blur tool", () => {
     expect(session.playheadTicks).toBe(2.5 * SECOND_IN_TICKS);
     session.blur.lookAtNextMomentToCheck();
     expect(session.playheadTicks).toBe(2.5 * SECOND_IN_TICKS);
+  });
+});
+
+/**
+ * The project with two clips on its main track (3 from 0 to 4 s, 4 from 4 s
+ * to 10 s) and a sound lane holding music 30 from 1 s to 5 s.
+ */
+function projectWithMusic(revision = 1, openingIdentity = 7): ProjectView {
+  const view = projectView(revision, openingIdentity);
+  const [main] = view.tracks;
+  const soundTrack = {
+    id: 5,
+    kind: "audio",
+    name: "Audio",
+    isMuted: false,
+    hasSound: true,
+    isHidden: false,
+    subtitleStyle: null,
+    clips: [{ id: 30, trackId: 5, kind: "audio", name: "song.mp3", startTicks: SECOND, durationTicks: 4 * SECOND }],
+  };
+  return {
+    ...view,
+    tracks: [
+      {
+        ...main,
+        clips: [
+          { id: 3, trackId: 1, kind: "video", startTicks: 0, durationTicks: 4 * SECOND },
+          { id: 4, trackId: 1, kind: "video", startTicks: 4 * SECOND, durationTicks: 6 * SECOND },
+        ],
+      },
+      soundTrack,
+    ],
+  } as unknown as ProjectView;
+}
+
+async function sessionWithMusic() {
+  const session = new EditorSession();
+  backend.openProject.mockResolvedValue(projectWithMusic());
+  await session.openProject("Interview.kadr");
+  const answer = { view: projectWithMusic(2), outcome: { createdClipIds: [40], notices: [] } } as unknown as EditResponse;
+  backend.applyEdit.mockResolvedValue(answer);
+  backend.addMediaFile.mockResolvedValue(answer);
+  return session;
+}
+
+describe("adding media and music", () => {
+  it("inserts a chosen video or photo at the cut nearest the playhead, and selects it", async () => {
+    const session = await sessionWithMusic();
+    session.seek(3 * SECOND);
+    backend.pickMedia.mockResolvedValue("IMG_1.jpg");
+    await session.addMedia();
+    expect(backend.pickMedia).toHaveBeenCalledWith("visual");
+    expect(backend.addMediaFile).toHaveBeenCalledWith("IMG_1.jpg", { kind: "insertedBefore", clipId: 4 }, 7);
+    expect(session.selectedClipId).toBe(40);
+  });
+
+  it("starts chosen music at the playhead, on a new lane when the one there is taken", async () => {
+    const session = await sessionWithMusic();
+    session.seek(2 * SECOND);
+    backend.pickMedia.mockResolvedValue("song.mp3");
+    await session.addMusic();
+    expect(backend.pickMedia).toHaveBeenCalledWith("sound");
+    expect(backend.addMediaFile).toHaveBeenCalledWith("song.mp3", { kind: "at", trackId: null, startTicks: 2 * SECOND }, 7);
+  });
+
+  it("adds nothing when the picker is closed", async () => {
+    const session = await sessionWithMusic();
+    backend.pickMedia.mockResolvedValue(null);
+    await session.addMedia();
+    expect(backend.addMediaFile).not.toHaveBeenCalled();
+    expect(session.failure).toBeNull();
+  });
+
+  it("moves, trims, cuts and deletes a sound without touching the rest of its lane", async () => {
+    const session = await sessionWithMusic();
+    session.select(30);
+    expect(session.selectedAudioClip?.clip.id).toBe(30);
+    expect(session.selectedClip).toBeNull();
+    await session.moveSelectedAudioClip(2 * SECOND);
+    expect(backend.applyEdit).toHaveBeenLastCalledWith({ type: "moveClip", clipId: 30, trackId: 5, startTicks: 2 * SECOND }, 7);
+    await session.trimSelectedAudioClip("end", { startTicks: SECOND, endTicks: 3 * SECOND });
+    expect(backend.applyEdit).toHaveBeenLastCalledWith({ type: "trimClip", clipId: 30, edge: "end", timeTicks: 3 * SECOND }, 7);
+
+    session.select(30);
+    session.seek(2 * SECOND);
+    expect(session.canSplit).toBe(true);
+    await session.splitAtPlayhead();
+    expect(backend.applyEdit).toHaveBeenLastCalledWith({ type: "splitClips", clipIds: [30], timeTicks: 2 * SECOND }, 7);
+
+    session.select(30);
+    await session.deleteSelected();
+    expect(backend.applyEdit).toHaveBeenLastCalledWith({ type: "removeClips", clipIds: [30], closeGaps: false }, 7);
+  });
+
+  it("reorders the main track in one step, and mutes every sound at once", async () => {
+    const session = await sessionWithMusic();
+    await session.reorderClip(4, 0);
+    expect(backend.applyEdit).toHaveBeenLastCalledWith({ type: "moveClipInTrackOrder", clipId: 4, newPlace: 0 }, 7);
+    expect(session.selectedClipId).toBe(4);
+    backend.applyEdit.mockClear();
+    await session.reorderClip(3, 0);
+    expect(backend.applyEdit).not.toHaveBeenCalled();
+
+    expect(session.isAllMuted).toBe(false);
+    await session.setAllMuted(true);
+    expect(backend.applyEdit).toHaveBeenLastCalledWith({ type: "setAllTracksMuted", isMuted: true }, 7);
   });
 });

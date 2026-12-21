@@ -24,7 +24,15 @@ import type { FrameRenderer } from "$desktop/preview/yuvFrameRenderer";
 import { frameIndexAt, snapToFrame, ticksOfFrame } from "$desktop/time/ticks";
 
 import * as backend from "../api/editorBackend";
-import type { AppFacts, GalleryVideo, MediaVideo, MobileExportFormat, ProjectSummary } from "../api/editorBackend";
+import type {
+  AppFacts,
+  GalleryVideo,
+  MediaPlacement,
+  MediaVideo,
+  MobileExportFormat,
+  PickedKind,
+  ProjectSummary,
+} from "../api/editorBackend";
 import { fetchTimedPreviewFrame } from "../api/mobileBackend";
 import { decodeTimedPreviewFrame } from "../api/timedPreviewFrame";
 import {
@@ -37,6 +45,17 @@ import {
   splitRequestAt,
   type ClipEdge,
 } from "../editing/mainTrack";
+import {
+  audioClipOf,
+  audioDeleteRequestOf,
+  audioMoveRequestOf,
+  audioTrimRequestOf,
+  insertionAt,
+  musicPlacementAt,
+  type AudioClipOnTrack,
+  type ClipTimes,
+} from "../editing/audioLanes";
+import { reorderRequestOf } from "../editing/mainTrackOrder";
 import {
   cueOf,
   cueTextRequestOf,
@@ -154,6 +173,18 @@ export class EditorSession {
     const view = this.view;
     const track = view ? mainTrackOf(view) : null;
     return track && this.selectedClipId !== null ? clipOf(track, this.selectedClipId) : null;
+  }
+
+  /** The selected sound clip and its track, when one on a sound lane is selected (phase 9k). */
+  get selectedAudioClip(): AudioClipOnTrack | null {
+    const view = this.view;
+    return view && this.selectedClipId !== null ? audioClipOf(view, this.selectedClipId) : null;
+  }
+
+  /** Whether every track that plays sound is muted (the timeline's speaker, `setAllTracksMuted`). */
+  get isAllMuted(): boolean {
+    const tracks = this.view?.tracks.filter((track) => track.hasSound) ?? [];
+    return tracks.length > 0 && tracks.every((track) => track.isMuted);
   }
 
   /** The selected subtitle cue and its track, when a cue is selected. */
@@ -353,8 +384,61 @@ export class EditorSession {
   async deleteSelected(): Promise<void> {
     if (this.selectedClipId !== null) {
       const clipId = this.selectedClipId;
-      const request = this.selectedCue ? removeCueRequestOf(clipId) : deleteRequestOf(clipId);
+      const request = this.selectedCue
+        ? removeCueRequestOf(clipId)
+        : this.selectedAudioClip
+          ? audioDeleteRequestOf(clipId)
+          : deleteRequestOf(clipId);
       this.selectedClipId = null;
+      await this.edit(request);
+    }
+  }
+
+  /**
+   * *Add* (phase 9k, decision record 0141): a video or a photo chosen in the
+   * photo picker, inserted at the main track's cut nearest the playhead, the
+   * later clips moving on; its import and placement one undo step. The new
+   * clip is selected.
+   */
+  async addMedia(): Promise<void> {
+    await this.addPickedFile("visual", (view) => insertionAt(view, this.playheadTicks));
+  }
+
+  /** *Music*: a sound chosen in the file picker, starting at the playhead on a sound lane. */
+  async addMusic(): Promise<void> {
+    await this.addPickedFile("sound", (view) => musicPlacementAt(view, this.playheadTicks));
+  }
+
+  /** Mutes every track that plays sound, or lets them all play again. */
+  async setAllMuted(isMuted: boolean): Promise<void> {
+    await this.edit({ type: "setAllTracksMuted", isMuted });
+  }
+
+  /** Moves the main track's clip `clipId` to `place` in its order (a long press and a drag). */
+  async reorderClip(clipId: number, place: number): Promise<void> {
+    const view = this.view;
+    const track = view ? mainTrackOf(view) : null;
+    const request = track ? reorderRequestOf(track, clipId, place) : null;
+    if (request) {
+      this.selectedClipId = clipId;
+      await this.edit(request);
+    }
+  }
+
+  /** Moves the selected sound clip to start at `startTicks` on its lane. */
+  async moveSelectedAudioClip(startTicks: number): Promise<void> {
+    const selected = this.selectedAudioClip;
+    const request = selected ? audioMoveRequestOf(selected.clip, startTicks) : null;
+    if (request) {
+      await this.edit(request);
+    }
+  }
+
+  /** Trims the selected sound clip's `edge` to `times`, nothing else moving. */
+  async trimSelectedAudioClip(edge: ClipEdge, times: ClipTimes): Promise<void> {
+    const selected = this.selectedAudioClip;
+    const request = selected ? audioTrimRequestOf(selected.clip, edge, times) : null;
+    if (request) {
       await this.edit(request);
     }
   }
@@ -726,7 +810,7 @@ export class EditorSession {
     this.view = view;
     const track = mainTrackOf(view);
     const selected = this.selectedClipId;
-    if (selected !== null && !(track && clipOf(track, selected)) && !cueOf(view, selected)) {
+    if (selected !== null && !(track && clipOf(track, selected)) && !cueOf(view, selected) && !audioClipOf(view, selected)) {
       this.selectedClipId = null;
     }
     if (this.cueWords && !cueOf(view, this.cueWords.clipId)) {
@@ -748,6 +832,36 @@ export class EditorSession {
     const result = this.lastChange.then(change);
     this.lastChange = result.catch(() => undefined);
     return result;
+  }
+
+  /**
+   * Lets the user choose a file of `kind` and adds it where `placementIn` says
+   * for the view at the moment it is sent (after the edits asked before it),
+   * to the opening the tool was used in; selects the new clip.
+   */
+  private async addPickedFile(kind: PickedKind, placementIn: (view: ProjectView) => MediaPlacement): Promise<void> {
+    const openingIdentity = this.view?.openingIdentity ?? null;
+    if (openingIdentity === null) {
+      return;
+    }
+    this.pause();
+    await this.whileBusy(async () => {
+      const fileName = await backend.pickMedia(kind);
+      if (fileName === null) {
+        return false;
+      }
+      const created = await this.inOrder(async () => {
+        const view = this.view;
+        if (!view || view.openingIdentity !== openingIdentity) {
+          return [];
+        }
+        const response = await backend.addMediaFile(fileName, placementIn(view), openingIdentity);
+        this.acceptView(response.view);
+        return response.outcome.createdClipIds;
+      });
+      this.selectedClipId = created[0] ?? this.selectedClipId;
+      return true;
+    });
   }
 
   private async whileBusy(work: () => Promise<boolean>): Promise<boolean> {
@@ -772,6 +886,11 @@ export class EditorSession {
     const selected = this.selectedCue;
     if (selected) {
       return splitCueRequestAt(selected.cue, this.playheadTicks, frameRateOf(view));
+    }
+    // A sound clip cuts like a cue: at the playhead, only when inside it.
+    const sound = this.selectedAudioClip;
+    if (sound) {
+      return splitCueRequestAt(sound.clip, this.playheadTicks, frameRateOf(view));
     }
     return splitRequestAt(view, this.playheadTicks);
   }
