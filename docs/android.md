@@ -564,6 +564,11 @@ Found and fixed there: the long press opened the menu where the finger
 lifted, and the click the touch sent next pressed *Replace*, opening the
 photo picker. A tap that ends a gesture now lets that click die
 (`gestures/ghostClick.ts`).
+After merging 9k's media and music, checked again on a new APK: a long press
+lifted in place opened the menu and left the order alone, the same press
+dragged 200 CSS pixels to the left put the second clip first
+(`moveClipInTrackOrder`), and a title's lane, the cut's mark and the mute-all
+speaker shared the timeline.
 
 **Format** (phase 9p, [decision
 0152](decisions/0152-mobile-format-and-export-choices.md)): with nothing
