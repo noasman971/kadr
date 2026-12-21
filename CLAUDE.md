@@ -46,7 +46,12 @@ It is the source of truth for scope, phases and rules.
   part gives the mobile editor an automatic subtitles sheet (asking before any
   model download) and an export of the sound alone in MP3. 9i shows the
   subtitle cues on the touch timeline, where they are moved, cut, deleted and
-  their words changed.
+  their words changed. **9j–9r catch the mobile editor up with the computer**
+  (the owner's request of 2026-12-21, docs/status.md "Phase 9"), one slice
+  each: 9j the blur by tracking and tools that follow the selection (decision
+  0140), then media and music, titles, sound and speed, picture,
+  transitions, format and export, subtitles and automatic tools, keyframes
+  and projects.
   Phase 10 (iOS) needs a Mac.
 - **[docs/status.md](docs/status.md) says where each phase stands, how to resume on
   another computer, and the prompt to start each session with: read it first.**
@@ -84,7 +89,8 @@ It is the source of truth for scope, phases and rules.
   0040–0049, phase 8 0050–0059, phase 10 0060–0069, fixes outside a phase 0070–0079,
   phase 8 part 2 0080–0119 in blocks of five (8j 0080, 8k 0085, 8l 0090, 8m 0095,
   8n 0100, 8o 0105, 8p 0110, 8q 0115); phase 9h 0125–0129; the owner's
-  requests of 2026-12-17 (blur by hand, blur speed) 0130–0139.
+  requests of 2026-12-17 (blur by hand, blur speed) 0130–0139; the mobile
+  catch-up (9j–9r, the owner's request of 2026-12-21) 0140–0159.
 
 ## Commands
 

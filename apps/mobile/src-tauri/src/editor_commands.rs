@@ -120,13 +120,13 @@ pub async fn open_project(
 }
 
 /// Closes the open project (it is already saved). A running export goes on;
-/// a transcription stops.
+/// a transcription and the blur tool's analysis stop.
 #[tauri::command]
 pub async fn close_project(state: State<'_, MobileState>) -> CommandResult<()> {
     state.editor.replace(None);
-    // After the replacement: a transcription starting in between would
+    // After the replacement: an analysis starting in between would
     // otherwise see the old opening and run on.
-    state.transcriptions.stop_all();
+    state.stop_analyses_of_project_left();
     state.engine.show_project(None, true);
     Ok(())
 }
@@ -308,7 +308,7 @@ pub async fn cancel_export(state: State<'_, MobileState>) -> CommandResult<()> {
 }
 
 /// Makes `open_project` the one edited, drawn by the preview, and its videos'
-/// proxies made; answers its view. A transcription of the project left stops.
+/// proxies made; answers its view. The analyses of the project left stop.
 fn show_project(state: &MobileState, open_project: OpenProject) -> ProjectView {
     let view = open_project.view();
     state
@@ -322,9 +322,9 @@ fn show_project(state: &MobileState, open_project: OpenProject) -> ProjectView {
         }
     }
     state.editor.replace(Some(open_project));
-    // After the replacement: a transcription starting in between would
+    // After the replacement: an analysis starting in between would
     // otherwise see the old opening and run on.
-    state.transcriptions.stop_all();
+    state.stop_analyses_of_project_left();
     view
 }
 

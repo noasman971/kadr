@@ -7,12 +7,16 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 
 import { decodeRgbaPicture, decodeSound } from "$desktop/api/binaryMessages";
 import type {
+  BlurShapeChoice,
+  ClipOverlay,
   EditRequest,
   EditResponse,
   ExportEvent,
   ExportStarted,
   ProjectView,
+  SourceRegion,
   SpeechModelsView,
+  TrackingEvent,
   TranscribedSubtitles,
   Transcript,
   TranscriptionProgress,
@@ -200,4 +204,45 @@ export async function getTimelineSound(firstSample: number, sampleCount: number)
     sampleCount: Math.max(0, Math.floor(sampleCount)),
   });
   return decodeSound(buffer);
+}
+
+/**
+ * Where clip `clipId`'s picture is on the canvas at `timeTicks`, and its
+ * blurs' boxes then (`blur_commands.rs`); `null` when it shows no picture then.
+ */
+export function getClipOverlay(clipId: number, timeTicks: number): Promise<ClipOverlay | null> {
+  return invoke("get_clip_overlay", { clipId, timeTicks: Math.max(0, Math.round(timeTicks)) });
+}
+
+/**
+ * Follows `region` (source pixels) through clip `clipId` from the frame at
+ * `timeTicks`, for a new blur of `shape`, or to correct blur `effectId`;
+ * `onEvent` hears the progress, then the result. Only in the project of
+ * `openingIdentity` (`projectChanged` otherwise).
+ */
+export function startRegionTracking(
+  clipId: number,
+  timeTicks: number,
+  region: SourceRegion,
+  shape: BlurShapeChoice,
+  effectId: number | null,
+  openingIdentity: number | null,
+  onEvent: (event: TrackingEvent) => void,
+): Promise<{ clipId: number }> {
+  const channel = new Channel<TrackingEvent>();
+  channel.onmessage = onEvent;
+  return invoke("start_region_tracking", {
+    clipId,
+    timeTicks: Math.max(0, Math.round(timeTicks)),
+    region,
+    shape,
+    effectId,
+    openingIdentity,
+    onEvent: channel,
+  });
+}
+
+/** Stops the running analysis; nothing is added. */
+export function cancelRegionTracking(): Promise<void> {
+  return invoke("cancel_region_tracking");
 }

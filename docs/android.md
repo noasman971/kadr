@@ -307,11 +307,10 @@ copied into the app's folder, no permission needed) or among the videos already 
 the app's `Media` folder. The project takes the video's size and frame rate (a
 phone's vertical video gives a vertical project). The **editor** shows:
 
-- the project's name, undo, redo, *Automatic subtitles* (the captions button)
-  and *Export* on top;
+- the project's name, undo, redo and *Export* on top;
 - the preview, drawn like the trial's (the frame protocol, the desktop's WebGL
   renderer, two frames ahead while playing, the videos' proxies once made);
-- the playhead's time and the project's length;
+- the playhead's time and the project's length, and play / pause between them;
 - the **touch timeline**: the main track's clips under a playhead fixed in the
   middle. One finger slides the timeline (the preview follows), two pinch to zoom,
   a tap selects a clip. The selected clip shows a handle on each edge: dragging one
@@ -321,12 +320,16 @@ phone's vertical video gives a vertical project). The **editor** shows:
   thumbnail thread, reading the proxy once made), its name on a plate at its top
   left. Above it, each **subtitle track** is a lane of cues, the top track first
   (phase 9i, below);
-- *Split* at the playhead (`splitClips`), play / pause, and *Delete* the selected
-  clip, the gap closing (`removeClips` with `closeGaps`).
+- a row of **tools that follow the selection** ([decision
+  0140](decisions/0140-mobile-blur-and-contextual-tools.md)), which the thumb
+  scrolls when it outgrows the screen: *Split* at the playhead (`splitClips`)
+  always; with nothing selected, *Automatic subtitles*; with a clip, *Blur*
+  (phase 9j, below) and *Delete* the clip, the gap closing (`removeClips` with
+  `closeGaps`); with a subtitle cue, *Change the words* and *Delete*.
 
 **Subtitle cues on the timeline** (phase 9i): the timeline grows by one 30-pixel
 lane per subtitle track, each cue a block with its words. A tap selects a cue;
-tapping it again, or *Change the words* in the line under the time, opens a
+tapping it again, or *Change the words* in the tools, opens a
 sheet with its words (line breaks and `<i>` / `<b>` kept), sent with *Save* only
 (`setSubtitleCue` with the text, for the project the sheet was opened in). The
 selected cue shows a handle on each edge: dragging one moves that edge (a finger
@@ -366,8 +369,8 @@ sound an MP3 (256 kbit/s, LAME compiled into Kadr, [decision
 after the project, with their progress and *Cancel*. The sound is offered only
 when the timeline has some.
 
-**Automatic subtitles** (decision 0125, "Speech recognition" below): the captions
-button opens a sheet where the user chooses the language spoken (or lets the
+**Automatic subtitles** (decision 0125, "Speech recognition" below): the *Automatic subtitles*
+tool opens a sheet where the user chooses the language spoken (or lets the
 model detect it) and the model, each with its size and whether it is on the phone
 already. A model missing from the phone is downloaded only after the sheet has
 said its size and where it comes from (huggingface.co, ggerganov/whisper.cpp), and

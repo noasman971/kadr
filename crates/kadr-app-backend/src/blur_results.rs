@@ -1,19 +1,31 @@
-//! Adding a finished analysis to the open project (docs/ux.md, "Blurring a
-//! face"): a new tracked blur, or a corrected one, each as one undo step.
+//! Following a box drawn on the preview, for a new tracked blur or the
+//! correction of one (docs/ux.md, "Blurring a face"), in both apps: what to
+//! follow ([`prepare_region_tracking`]), then adding the finished analysis to
+//! the open project, each as one undo step ([`add_tracking_result`]).
 //!
 //! A correction is merged with the blur **as it is now** (its style may have
 //! changed during the analysis) by `kadr_engine::corrected_tracked_blur`: the
 //! analysed stretch, between the neighbouring anchors, keeps the surer answer
 //! frame by frame (docs/tracking-and-blur.md, "Correcting a tracked blur").
+//!
+//! A result lands only on the opening it started on, and only while its clip
+//! shows what was analysed: a clip cut in two meanwhile (in the app or by
+//! Claude) would get the blur on its first piece only, and the face would show
+//! in the others (CLAUDE.md, "A background analysis…").
 
 use kadr_core::commands::{AddEffect, CreatedObjectsExt, ReplaceEffect};
 use kadr_core::effect::{EffectKind, TrackedBlur};
 use kadr_core::error::EditError;
 use kadr_core::ids::{ClipId, EffectId};
-use kadr_engine::{RegionTrackingReport, RegionTrackingRequest, corrected_tracked_blur};
+use kadr_core::project::Project;
+use kadr_core::time::Timestamp;
+use kadr_engine::{
+    ClipFootage, FootageChange, RegionTrackingReport, RegionTrackingRequest, corrected_tracked_blur,
+};
 
-use crate::command_error::CommandResult;
-use crate::editing::tracked_blur_of;
+use crate::blur_overlay::SourceRegion;
+use crate::command_error::{CommandError, CommandResult, ErrorCode};
+use crate::editing::{BlurShapeChoice, tracked_blur_of};
 use crate::open_project::OpenProject;
 use crate::project_view::{ProjectView, UnsureRangeView};
 use crate::tracking_job::TrackingEvent;
@@ -36,6 +48,150 @@ pub enum TrackingPurpose {
         /// The blur corrected.
         effect_id: EffectId,
     },
+}
+
+/// The clip an analysis started on, as it was then.
+#[derive(Debug, Clone)]
+pub struct AnalysedClip {
+    /// The opening of its project ([`OpenProject::identity`]).
+    project_identity: u64,
+    clip_id: ClipId,
+    /// What the clip showed of its video.
+    footage: ClipFootage,
+}
+
+impl AnalysedClip {
+    /// Clip `clip_id` as `project`, of the opening `project_identity`, has it now.
+    ///
+    /// # Errors
+    ///
+    /// When the clip does not exist or shows no video.
+    pub fn of(project: &Project, project_identity: u64, clip_id: ClipId) -> CommandResult<Self> {
+        Ok(Self {
+            project_identity,
+            clip_id,
+            footage: ClipFootage::of_clip(project, clip_id)?,
+        })
+    }
+
+    /// The clip analysed.
+    pub fn clip_id(&self) -> ClipId {
+        self.clip_id
+    }
+}
+
+/// An analysis about to start from a box drawn on the preview.
+#[derive(Debug, Clone)]
+pub struct PreparedTracking {
+    /// What the tracker follows.
+    pub request: RegionTrackingRequest,
+    /// A new blur, or the correction of one.
+    pub purpose: TrackingPurpose,
+    /// The clip, as it is when the analysis starts.
+    pub analysed: AnalysedClip,
+}
+
+/// Prepares following `region` (drawn on clip `clip_id` at `time`, in the
+/// source video's pixels) through the clip, in `project`, the opening
+/// `project_identity`. Without `effect_id`, the result is a new tracked blur of
+/// `shape`; with it, that blur is corrected from the redrawn box (only up to
+/// its neighbouring anchors).
+///
+/// # Errors
+///
+/// When the clip shows no video there, the blur does not exist, or the box is
+/// too small or outside the picture: nothing starts.
+pub fn prepare_region_tracking(
+    project: &Project,
+    project_identity: u64,
+    clip_id: ClipId,
+    time: Timestamp,
+    region: SourceRegion,
+    shape: BlurShapeChoice,
+    effect_id: Option<EffectId>,
+) -> CommandResult<PreparedTracking> {
+    let (request, purpose) = match effect_id {
+        None => (
+            RegionTrackingRequest::for_clip(project, clip_id, time, region.into())?,
+            TrackingPurpose::NewBlur {
+                style: TrackedBlur {
+                    shape: shape.into(),
+                    ..TrackedBlur::with_default_style()
+                },
+            },
+        ),
+        Some(effect_id) => (
+            RegionTrackingRequest::for_correction(
+                project,
+                clip_id,
+                effect_id,
+                time,
+                region.into(),
+            )?,
+            TrackingPurpose::Correction { effect_id },
+        ),
+    };
+    request.check_selection()?;
+    Ok(PreparedTracking {
+        request,
+        purpose,
+        analysed: AnalysedClip::of(project, project_identity, clip_id)?,
+    })
+}
+
+/// Adds the analysis `report` of `prepared` to `open_project` (`None`: no
+/// project is open), as one undo step, if it is the opening the analysis
+/// started on and the clip still shows what was analysed.
+///
+/// # Errors
+///
+/// `trackingProjectClosed` when another project (or none) is open now,
+/// `trackingClipChanged` when the clip was cut or trimmed meanwhile, and the
+/// errors of [`add_analysis_to_project`]; the project is then unchanged.
+pub fn add_tracking_result(
+    open_project: Option<&mut OpenProject>,
+    prepared: &PreparedTracking,
+    report: &RegionTrackingReport,
+) -> CommandResult<TrackingEvent> {
+    let analysed = &prepared.analysed;
+    let open_project = match open_project {
+        Some(open_project) if open_project.identity() == analysed.project_identity => open_project,
+        _ => return Err(project_closed()),
+    };
+    let clip_id = analysed.clip_id;
+    let footage = ClipFootage::of_clip(open_project.project(), clip_id)?;
+    if let Some(change) = footage.change_since(&analysed.footage) {
+        return Err(clip_changed(clip_id, change));
+    }
+    add_analysis_to_project(
+        open_project,
+        clip_id,
+        &prepared.purpose,
+        &prepared.request,
+        report,
+    )
+}
+
+fn project_closed() -> CommandError {
+    CommandError::new(
+        ErrorCode::TrackingProjectClosed,
+        "the project was closed before the region was followed to the end",
+    )
+}
+
+fn clip_changed(clip_id: ClipId, change: FootageChange) -> CommandError {
+    let what = match change {
+        FootageChange::CutOrTrimmed => "was cut or trimmed",
+        FootageChange::TransitionsChanged => "showed more of its video under a transition",
+        FootageChange::VideoDescribedAgain => "had its video described again",
+    };
+    CommandError::new(
+        ErrorCode::TrackingClipChanged,
+        format!(
+            "clip {clip_id} {what} while it was analysed, so the blur was not added: it would \
+             not hide the face everywhere the clip and the pieces cut from it show it"
+        ),
+    )
 }
 
 /// Adds the analysis `report` of `request` to the project, as one undo step.
@@ -731,5 +887,106 @@ pub(crate) mod tests {
                 frames_never_analysed: FramesNeverAnalysedView::All,
             }]
         );
+    }
+
+    fn has_a_blur(open_project: &OpenProject) -> bool {
+        open_project
+            .project()
+            .timeline()
+            .all_clips()
+            .any(|(_, clip)| !clip.effects.is_empty())
+    }
+
+    fn prepared_new_blur(open_project: &OpenProject, clip_id: ClipId) -> PreparedTracking {
+        prepare_region_tracking(
+            open_project.project(),
+            open_project.identity(),
+            clip_id,
+            Timestamp::from_milliseconds(500),
+            region_at_left(300.0).into(),
+            BlurShapeChoice::Ellipse,
+            None,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_clip_cut_during_the_analysis_gets_no_blur() {
+        let folder = tempfile::tempdir().unwrap();
+        let (mut open_project, clip_id) = project_with_a_video(folder.path());
+        let prepared = prepared_new_blur(&open_project, clip_id);
+        let report = report_of(&prepared.request, |_| TrackingConfidence::Confident);
+
+        // Cut in two at 2 s while the analysis ran: the second piece would
+        // show the face unblurred.
+        open_project
+            .edit(|session, adopts| {
+                apply_edit_request(
+                    session,
+                    adopts,
+                    &EditRequest::SplitClips {
+                        clip_ids: vec![clip_id],
+                        time_ticks: Timestamp::from_whole_seconds(2).ticks(),
+                    },
+                )
+            })
+            .unwrap();
+        let error = add_tracking_result(Some(&mut open_project), &prepared, &report).unwrap_err();
+        assert_eq!(error.code, ErrorCode::TrackingClipChanged);
+        assert!(error.to_string().contains("was cut or trimmed"), "{error}");
+        assert!(!has_a_blur(&open_project));
+
+        // The cut undone, the clip shows what was analysed again.
+        open_project.undo().unwrap();
+        let TrackingEvent::Finished { .. } =
+            add_tracking_result(Some(&mut open_project), &prepared, &report).unwrap()
+        else {
+            panic!("expected a finished event");
+        };
+        assert!(has_a_blur(&open_project));
+    }
+
+    #[test]
+    fn a_result_lands_only_on_the_opening_it_started_on() {
+        let folder = tempfile::tempdir().unwrap();
+        let (open_project, clip_id) = project_with_a_video(folder.path());
+        let prepared = prepared_new_blur(&open_project, clip_id);
+        let report = report_of(&prepared.request, |_| TrackingConfidence::Confident);
+        let project_file = open_project.file_path().to_path_buf();
+        drop(open_project);
+
+        // No project open any more.
+        let error = add_tracking_result(None, &prepared, &report).unwrap_err();
+        assert_eq!(error.code, ErrorCode::TrackingProjectClosed);
+
+        // The same file opened again is another opening, whose clip of the
+        // same id may be another clip.
+        let mut reopened = OpenProject::open(project_file, &|_| None).unwrap();
+        let error = add_tracking_result(Some(&mut reopened), &prepared, &report).unwrap_err();
+        assert_eq!(error.code, ErrorCode::TrackingProjectClosed);
+        assert!(!has_a_blur(&reopened));
+    }
+
+    #[test]
+    fn a_box_too_small_starts_nothing() {
+        let folder = tempfile::tempdir().unwrap();
+        let (open_project, clip_id) = project_with_a_video(folder.path());
+        let tiny = SourceRegion {
+            left: 300.0,
+            top: 200.0,
+            width: 2.0,
+            height: 2.0,
+        };
+        let error = prepare_region_tracking(
+            open_project.project(),
+            open_project.identity(),
+            clip_id,
+            Timestamp::from_milliseconds(500),
+            tiny,
+            BlurShapeChoice::Rectangle,
+            None,
+        )
+        .unwrap_err();
+        assert_ne!(error.code, ErrorCode::Internal, "{error}");
     }
 }

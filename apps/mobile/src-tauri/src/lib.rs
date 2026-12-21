@@ -17,6 +17,8 @@
 //!   plays included (decision record 0049);
 //! - [`speech_commands`]: the automatic subtitles, with the speech models in
 //!   the app's own folder, downloaded only once the user agreed;
+//! - [`blur_commands`]: the blur tool, following a box drawn on the preview
+//!   with a finger (decision record 0140);
 //! - [`media_picker`]: videos from the phone's photo picker (decision 0048);
 //! - [`gallery`]: exports moved into the phone's gallery and shared (decision
 //!   0049);
@@ -38,6 +40,7 @@
 
 pub mod app_folders;
 pub mod app_state;
+pub mod blur_commands;
 pub mod command_error;
 pub mod commands;
 pub mod editor;
@@ -58,6 +61,7 @@ use std::sync::Arc;
 use kadr_app_backend::media_workers::ThumbnailWorker;
 use kadr_app_backend::playback_sound::PlaybackSound;
 use kadr_app_backend::speech_jobs::Transcriptions;
+use kadr_app_backend::tracking_job::TrackingJobs;
 use kadr_engine::{MediaBackend, create_platform_media_backend};
 use tauri::{App, Manager};
 
@@ -103,6 +107,7 @@ fn start() -> Result<(), tauri::Error> {
                 editor: Arc::new(Editor::default()),
                 sound: Arc::new(PlaybackSound::new()),
                 transcriptions: Transcriptions::default(),
+                tracking: TrackingJobs::default(),
             });
             Ok(())
         })
@@ -131,6 +136,9 @@ fn start() -> Result<(), tauri::Error> {
             speech_commands::transcribe_speech,
             speech_commands::add_transcribed_subtitles,
             speech_commands::stop_transcription,
+            blur_commands::get_clip_overlay,
+            blur_commands::start_region_tracking,
+            blur_commands::cancel_region_tracking,
             commands::list_trial_videos,
             commands::open_trial_video,
             commands::render_timed_preview_frame,

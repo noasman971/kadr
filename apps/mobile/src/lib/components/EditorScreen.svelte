@@ -1,16 +1,21 @@
 <!--
   The editor (decision record 0047), built for a phone held upright: the
-  project's name, undo, redo, automatic subtitles (decision record 0125) and
-  export on top; the preview; the time; the touch timeline; and the tools
-  within thumb reach at the bottom: split at the playhead, play, delete the
-  selected clip or subtitle cue. A selected cue's words open in a sheet
-  (phase 9i).
+  project's name, undo, redo and export on top; the preview; the time and
+  play; the touch timeline; and a row of tools within thumb reach at the
+  bottom, which follows the selection (decision record 0140): with nothing
+  selected, split at the playhead and automatic subtitles (decision record
+  0125); with a clip, split, blur (phase 9j) and delete; with a subtitle cue,
+  split, its words (phase 9i) and delete. The blur tool's box is drawn on the
+  preview, and its panel takes the tools' place while it is open.
 -->
 <script lang="ts">
   import { onMount } from "svelte";
 
   import { formatTimecode } from "$desktop/time/ticks";
 
+  import BlurOverlay from "./BlurOverlay.svelte";
+  import BlurPanel from "./BlurPanel.svelte";
+  import BlurSheet from "./BlurSheet.svelte";
   import EditorTimeline from "./EditorTimeline.svelte";
   import CueWordsSheet from "./CueWordsSheet.svelte";
   import ExportSheet from "./ExportSheet.svelte";
@@ -23,6 +28,12 @@
 
   const view = $derived(editorSession.view);
   const frameRate = $derived(view ? frameRateOf(view) : { numerator: 30, denominator: 1 });
+  const blurPhase = $derived(editorSession.blur.state.phase);
+  /** What the tools act on: a clip of the main track, a subtitle cue, or nothing. */
+  const selection = $derived(
+    editorSession.selectedCue ? "cue" : editorSession.selectedClip ? "clip" : ("nothing" as "cue" | "clip" | "nothing"),
+  );
+  const selectedVideo = $derived(editorSession.selectedClip?.kind === "video" ? editorSession.selectedClip : null);
 
   // Leaving the app (home button, another app, the screen turned off) pauses
   // playback: its sound would otherwise go on in the background.
@@ -70,25 +81,30 @@
     >
       <Icon name="redo" size={22} />
     </button>
-    <button
-      class="icon-button"
-      type="button"
-      aria-label={translate("editor.subtitles")}
-      disabled={!view || view.durationTicks === 0}
-      onclick={() => editorSession.openSubtitles()}
-    >
-      <Icon name="captions" size={22} />
-    </button>
     <button class="export" type="button" onclick={() => editorSession.chooseExport()} disabled={!view || view.durationTicks === 0}>
       {translate("editor.export")}
     </button>
   </header>
 
-  <PreviewSurface target={editorSession} label={translate("editor.preview")} placeholder={translate("editor.noFrame")} />
+  <PreviewSurface target={editorSession} label={translate("editor.preview")} placeholder={translate("editor.noFrame")}>
+    <BlurOverlay />
+  </PreviewSurface>
 
   <div class="time-row">
-    <span class="time">{formatTimecode(editorSession.playheadTicks, frameRate)}</span>
-    <span class="duration">/ {formatTimecode(view?.durationTicks ?? 0, frameRate)}</span>
+    <span class="times">
+      <span class="time">{formatTimecode(editorSession.playheadTicks, frameRate)}</span>
+      <span class="duration">/ {formatTimecode(view?.durationTicks ?? 0, frameRate)}</span>
+    </span>
+    <button
+      class="play"
+      type="button"
+      aria-label={editorSession.isPlaying ? translate("editor.pause") : translate("editor.play")}
+      onclick={() => editorSession.togglePlayback()}
+      disabled={!view || view.durationTicks === 0 || blurPhase === "drawing" || blurPhase === "tracking"}
+    >
+      <Icon name={editorSession.isPlaying ? "pause" : "play"} size={26} filled />
+    </button>
+    <span class="times"></span>
   </div>
 
   {#if editorSession.failure}
@@ -100,43 +116,53 @@
     </p>
   {:else if editorSession.notice}
     <p class="message" role="status">{editorSession.notice}</p>
+  {:else if blurPhase === "drawing" || blurPhase === "tracking"}
+    <p class="message"></p>
   {:else if editorSession.selectedCue}
-    <p class="message hint">
-      {translate("editor.cueHint")}
-      <button class="inline-action" type="button" onclick={() => editorSession.openCueWords()}>
-        {translate("editor.editCueWords")}
-      </button>
-    </p>
+    <p class="message hint">{translate("editor.cueHint")}</p>
   {:else if editorSession.selectedClipId === null}
     <p class="message hint">{translate("editor.selectHint")}</p>
   {/if}
 
   <EditorTimeline />
 
-  <nav class="toolbar" aria-label="Tools">
-    <button class="tool" type="button" disabled={!editorSession.canSplit} onclick={() => editorSession.splitAtPlayhead()}>
-      <Icon name="scissors" size={24} />
-      <span>{translate("editor.split")}</span>
-    </button>
-    <button
-      class="play"
-      type="button"
-      aria-label={editorSession.isPlaying ? translate("editor.pause") : translate("editor.play")}
-      onclick={() => editorSession.togglePlayback()}
-      disabled={!view || view.durationTicks === 0}
-    >
-      <Icon name={editorSession.isPlaying ? "pause" : "play"} size={30} filled />
-    </button>
-    <button
-      class="tool"
-      type="button"
-      disabled={editorSession.selectedClipId === null}
-      onclick={() => editorSession.deleteSelected()}
-    >
-      <Icon name="trash" size={24} />
-      <span>{translate("editor.delete")}</span>
-    </button>
-  </nav>
+  {#if blurPhase === "drawing" || blurPhase === "tracking"}
+    <BlurPanel />
+  {:else}
+    <nav class="toolbar" aria-label={translate("editor.tools")}>
+      <button class="tool" type="button" disabled={!editorSession.canSplit} onclick={() => editorSession.splitAtPlayhead()}>
+        <Icon name="scissors" size={24} />
+        <span>{translate("editor.split")}</span>
+      </button>
+      {#if selection === "nothing"}
+        <button class="tool" type="button" disabled={!view || view.durationTicks === 0} onclick={() => editorSession.openSubtitles()}>
+          <Icon name="captions" size={24} />
+          <span>{translate("editor.subtitles")}</span>
+        </button>
+      {:else if selection === "clip"}
+        <button
+          class="tool"
+          type="button"
+          disabled={selectedVideo === null}
+          onclick={() => selectedVideo && editorSession.blur.open(selectedVideo.id)}
+        >
+          <Icon name="scanFace" size={24} />
+          <span>{translate("editor.blur")}</span>
+        </button>
+      {:else}
+        <button class="tool" type="button" onclick={() => editorSession.openCueWords()}>
+          <Icon name="type" size={24} />
+          <span>{translate("editor.editCueWords")}</span>
+        </button>
+      {/if}
+      {#if selection !== "nothing"}
+        <button class="tool" type="button" onclick={() => editorSession.deleteSelected()}>
+          <Icon name="trash" size={24} />
+          <span>{translate("editor.delete")}</span>
+        </button>
+      {/if}
+    </nav>
+  {/if}
 
   {#if editorSession.exportState.phase !== "idle"}
     <ExportSheet />
@@ -148,6 +174,10 @@
 
   {#if editorSession.cueWords}
     <CueWordsSheet />
+  {/if}
+
+  {#if blurPhase === "sheet"}
+    <BlurSheet />
   {/if}
 </main>
 
@@ -205,11 +235,16 @@
   }
 
   .time-row {
-    display: flex;
-    justify-content: center;
-    gap: 6px;
-    padding: 6px 0 2px;
+    display: grid;
+    grid-template-columns: 1fr auto 1fr;
+    align-items: center;
+    padding: 4px 16px 2px;
     font-variant-numeric: tabular-nums;
+  }
+
+  .times {
+    display: flex;
+    gap: 6px;
   }
 
   .duration {
@@ -231,15 +266,6 @@
     color: var(--color-danger);
   }
 
-  .inline-action {
-    min-height: var(--touch-target-small);
-    padding: 0 8px;
-    border: none;
-    background: none;
-    color: var(--color-accent);
-    font-weight: 600;
-  }
-
   .dismiss {
     min-height: var(--touch-target-small);
     padding: 0 8px;
@@ -249,19 +275,23 @@
     text-decoration: underline;
   }
 
+  /* One row the thumb scrolls when the tools outgrow the screen. */
   .toolbar {
     display: flex;
     align-items: center;
     justify-content: space-around;
+    gap: 4px;
+    overflow-x: auto;
     padding: 8px 12px calc(8px + var(--safe-bottom));
   }
 
   .tool {
+    flex: 0 0 auto;
     display: flex;
     flex-direction: column;
     align-items: center;
     gap: 2px;
-    min-width: var(--touch-target-large);
+    min-width: 72px;
     min-height: var(--touch-target-large);
     justify-content: center;
     border: none;
@@ -273,8 +303,8 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    width: var(--touch-target-large);
-    height: var(--touch-target-large);
+    width: var(--touch-target);
+    height: var(--touch-target);
     border: none;
     border-radius: 50%;
     background: var(--color-accent);

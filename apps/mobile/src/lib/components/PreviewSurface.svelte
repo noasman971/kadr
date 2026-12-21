@@ -2,10 +2,10 @@
   The preview: frames drawn with WebGL from their YUV planes by the desktop's
   renderer, fitted inside the area. Reports the area's size, which frames are
   asked at (in device pixels), to its target: the editor or the measurement
-  session.
+  session. What `children` draws lies over the picture (the blur tool's box).
 -->
 <script lang="ts">
-  import { onDestroy, onMount, untrack } from "svelte";
+  import { onDestroy, onMount, untrack, type Snippet } from "svelte";
 
   import { createFrameRenderer } from "$desktop/preview/yuvFrameRenderer";
 
@@ -17,9 +17,11 @@
     label: string;
     /** Shown while there is no frame. */
     placeholder: string;
+    /** Drawn over the picture, filling the area. */
+    children?: Snippet;
   }
 
-  let { target, label, placeholder }: Props = $props();
+  let { target, label, placeholder, children }: Props = $props();
 
   let area: HTMLElement | undefined = $state();
   let canvas: HTMLCanvasElement | undefined = $state();
@@ -60,6 +62,7 @@
   {#if !target.hasFrame}
     <p class="placeholder">{placeholder}</p>
   {/if}
+  {@render children?.()}
 </section>
 
 <style>

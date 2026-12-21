@@ -1,16 +1,22 @@
 // The editor's automatic subtitles, export choice (decision records 0125 and
-// 0126) and subtitle cues on the timeline (phase 9i), with the back end
-// mocked: what is asked of it, and what the sheets show.
+// 0126), subtitle cues on the timeline (phase 9i) and blur tool (phase 9j,
+// decision record 0140), with the back end mocked: what is asked of it, and
+// what the sheets show.
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type {
+  BlurShapeChoice,
+  ClipOverlay,
   EditRequest,
   EditResponse,
   ExportEvent,
   ExportStarted,
   ProjectView,
+  SourceRegion,
   SpeechModelsView,
+  TrackedBlurView,
+  TrackingEvent,
   TranscribedSubtitles,
   Transcript,
   TranscriptionProgress,
@@ -37,6 +43,20 @@ const backend = vi.hoisted(() => ({
     vi.fn<
       (openingIdentity: number | null, format: MobileExportFormat, onEvent: (event: ExportEvent) => void) => Promise<ExportStarted>
     >(),
+  getClipOverlay: vi.fn<(clipId: number, timeTicks: number) => Promise<ClipOverlay | null>>(),
+  startRegionTracking:
+    vi.fn<
+      (
+        clipId: number,
+        timeTicks: number,
+        region: SourceRegion,
+        shape: BlurShapeChoice,
+        effectId: number | null,
+        openingIdentity: number | null,
+        onEvent: (event: TrackingEvent) => void,
+      ) => Promise<{ clipId: number }>
+    >(),
+  cancelRegionTracking: vi.fn<() => Promise<void>>(),
 }));
 
 vi.mock("../api/editorBackend", () => backend);
@@ -355,5 +375,180 @@ describe("the export", () => {
     await session.startExport("mp3");
     expect(backend.startExport).toHaveBeenCalledWith(7, "mp3", expect.any(Function));
     expect(session.exportState).toMatchObject({ phase: "running", format: "mp3", filePath: "Exports/Interview.mp3" });
+  });
+});
+
+const SECOND_IN_TICKS = 705_600_000;
+
+/** A blur of the video clip, unsure from 2 s to 3 s. */
+function trackedBlur(effectId = 20): TrackedBlurView {
+  return {
+    effectId,
+    isEnabled: true,
+    settings: { style: "blur", strength: 30, maskColor: "#000000", shape: "ellipse", marginInPercent: 10 },
+    correctionCount: 0,
+    unsureRanges: [
+      { startTicks: 2 * SECOND_IN_TICKS, endTicks: 3 * SECOND_IN_TICKS, confidence: "uncertain", framesNeverAnalysed: "none" },
+    ],
+    handPlacedBoxes: [],
+    offRanges: [],
+  };
+}
+
+/** The project's view with its video clip's blurs, at `revision`. */
+function viewWithBlurs(blurs: TrackedBlurView[], revision = 1, openingIdentity = 7): ProjectView {
+  const view = projectView(revision, openingIdentity);
+  const clip = view.tracks[0]?.clips[0];
+  if (clip) {
+    clip.trackedBlurs = blurs;
+  }
+  return view;
+}
+
+/** The video clip at the playhead: 1920 × 1080 shown at its size, a blur box on it. */
+const OVERLAY: ClipOverlay = {
+  clipId: 3,
+  sourceWidth: 1920,
+  sourceHeight: 1080,
+  sourceTimeTicks: 0,
+  sourceToCanvas: [1, 0, 0, 1, 0, 0],
+  visibleSource: [0, 0, 1920, 1080],
+  minimumRegionSide: 16,
+  blurBoxes: [
+    {
+      effectId: 20,
+      isEnabled: true,
+      shape: "ellipse",
+      region: { left: 300, top: 200, width: 120, height: 160 },
+      hiddenArea: { left: 288, top: 184, width: 144, height: 192 },
+      confidence: "confident",
+      isHandPlaced: false,
+      isHidingHere: true,
+    },
+  ],
+};
+
+async function sessionWithBlurs(blurs: TrackedBlurView[]) {
+  const session = new EditorSession();
+  backend.openProject.mockResolvedValue(viewWithBlurs(blurs));
+  await session.openProject("Interview.kadr");
+  return session;
+}
+
+describe("the blur tool", () => {
+  beforeEach(() => {
+    backend.getClipOverlay.mockResolvedValue(OVERLAY);
+    backend.cancelRegionTracking.mockResolvedValue(undefined);
+  });
+
+  it("goes straight to drawing on a clip without blur, and follows the box drawn as one new blur", async () => {
+    const session = await sessionWithBlurs([]);
+    session.blur.open(3);
+    expect(session.blur.state).toEqual({ phase: "drawing", correctedEffectId: null });
+    await vi.waitFor(() => expect(session.blur.overlay).toEqual(OVERLAY));
+
+    session.blur.setRegion({ left: 10, top: 10, width: 12, height: 40 });
+    expect(session.blur.isReadyToFollow).toBe(false);
+    const region = { left: 500, top: 300, width: 200, height: 240 };
+    session.blur.setRegion(region);
+    session.blur.shape = "rectangle";
+    let send: (event: TrackingEvent) => void = () => undefined;
+    backend.startRegionTracking.mockImplementation(async (...arguments_) => {
+      send = arguments_[6];
+      return { clipId: 3 };
+    });
+    await session.blur.follow();
+    expect(backend.startRegionTracking).toHaveBeenCalledWith(3, 0, region, "rectangle", null, 7, expect.any(Function));
+    expect(session.blur.state.phase).toBe("tracking");
+
+    send({ type: "progress", analysedFrameCount: 30, totalFrameCount: 300, elapsedSeconds: 1 });
+    expect(session.blur.state).toMatchObject({ analysedFrameCount: 30, totalFrameCount: 300 });
+    send({
+      type: "finished",
+      view: viewWithBlurs([trackedBlur()], 2),
+      clipId: 3,
+      effectId: 20,
+      isCorrection: false,
+      uncertainRangeCount: 1,
+      lostRangeCount: 0,
+    });
+    expect(session.blur.state.phase).toBe("sheet");
+    expect(session.blur.blurs).toHaveLength(1);
+    expect(session.notice).toContain("1");
+  });
+
+  it("ignores what the analysis of a project left still sends", async () => {
+    const session = await sessionWithBlurs([]);
+    session.blur.open(3);
+    await vi.waitFor(() => expect(session.blur.overlay).not.toBeNull());
+    session.blur.setRegion({ left: 500, top: 300, width: 200, height: 240 });
+    let send: (event: TrackingEvent) => void = () => undefined;
+    backend.startRegionTracking.mockImplementation(async (...arguments_) => {
+      send = arguments_[6];
+      return { clipId: 3 };
+    });
+    await session.blur.follow();
+
+    backend.openProject.mockResolvedValue(viewWithBlurs([], 1, 8));
+    await session.openProject("Other.kadr");
+    send({
+      type: "finished",
+      view: viewWithBlurs([trackedBlur()], 2),
+      clipId: 3,
+      effectId: 20,
+      isCorrection: false,
+      uncertainRangeCount: 0,
+      lostRangeCount: 0,
+    });
+    expect(session.blur.state.phase).toBe("closed");
+    expect(session.view?.openingIdentity).toBe(8);
+    expect(session.view?.tracks[0]?.clips[0]?.trackedBlurs).toEqual([]);
+  });
+
+  it("sends only the setting changed, for the clip and the project it was opened on", async () => {
+    const session = await sessionWithBlurs([trackedBlur()]);
+    backend.applyEdit.mockResolvedValue({ view: viewWithBlurs([trackedBlur()], 2), outcome: { createdClipIds: [] } } as unknown as EditResponse);
+    session.blur.open(3);
+    expect(session.blur.state.phase).toBe("sheet");
+    const blur = session.blur.blurs[0] as TrackedBlurView;
+
+    await session.blur.setStyle(blur, "blur");
+    await session.blur.setStrength(blur, 30);
+    expect(backend.applyEdit).not.toHaveBeenCalled();
+
+    await session.blur.setStyle(blur, "pixels");
+    expect(backend.applyEdit).toHaveBeenLastCalledWith(
+      { type: "setBlurSettings", clipId: 3, effectId: 20, changes: { style: "pixels", strength: 24 } },
+      7,
+    );
+    await session.blur.setStrength(blur, 9999);
+    expect(backend.applyEdit).toHaveBeenLastCalledWith(
+      { type: "setBlurSettings", clipId: 3, effectId: 20, changes: { strength: 500 } },
+      7,
+    );
+    await session.blur.setEnabled(20, false);
+    expect(backend.applyEdit).toHaveBeenLastCalledWith({ type: "setBlurEnabled", clipId: 3, effectId: 20, isEnabled: false }, 7);
+  });
+
+  it("corrects a blur from its box at the playhead, followed again or kept on that frame", async () => {
+    const session = await sessionWithBlurs([trackedBlur()]);
+    session.blur.open(3);
+    await session.blur.startDrawing(20);
+    expect(session.blur.region).toEqual({ left: 300, top: 200, width: 120, height: 160 });
+    backend.startRegionTracking.mockResolvedValue({ clipId: 3 });
+    await session.blur.follow();
+    expect(backend.startRegionTracking).toHaveBeenCalledWith(3, 0, OVERLAY.blurBoxes[0]?.region, "ellipse", 20, 7, expect.any(Function));
+
+    await session.blur.stop();
+    expect(backend.cancelRegionTracking).toHaveBeenCalled();
+  });
+
+  it("goes to the next moment to check, round to the first", async () => {
+    const session = await sessionWithBlurs([trackedBlur()]);
+    session.blur.open(3);
+    session.blur.lookAtNextMomentToCheck();
+    expect(session.playheadTicks).toBe(2.5 * SECOND_IN_TICKS);
+    session.blur.lookAtNextMomentToCheck();
+    expect(session.playheadTicks).toBe(2.5 * SECOND_IN_TICKS);
   });
 });

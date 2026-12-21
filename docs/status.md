@@ -27,7 +27,8 @@ at once (memory), each ending in its own pull request into `main`:
 | 9f, the mobile editor's first slice | Merged (#54, #55); then the owner's phone (see "Phase 9") |
 | 9g, the mobile editor's second slice | Merged: sound while playing (#56), the export into the gallery (#57) and thumbnails on the timeline (#58); then the owner's phone (see "Phase 9") |
 | 9h, speech recognition and MP3 on Android | Merged: the engine part (#59, whisper.cpp built with the NDK, automatic subtitles and MP3 export checked on the emulator) and the mobile interface for them (#60, the subtitles sheet asking before any model download, the export of the sound alone, `libc++_shared.so` in the APK, checked on the emulator); then the owner's phone (see "Phase 9") |
-| 9i, subtitle cues on the mobile timeline | In its pull request ([#61](https://github.com/noasman971/kadr/pull/61), branch `feature/phase-9i-mobile-subtitle-timeline`): subtitle lanes above the main track, cues selected, moved, cut, deleted and their words changed by touch, checked on the emulator; then the owner's phone (see "Phase 9") |
+| 9i, subtitle cues on the mobile timeline | Merged (#61): subtitle lanes above the main track, cues selected, moved, cut, deleted and their words changed by touch, checked on the emulator; then the owner's phone (see "Phase 9") |
+| 9j, blur by tracking on the phone | Branch `feature/phase-9j-mobile-blur` (decision 0140): the blur's background work moved into `kadr-app-backend`, the box drawn with a finger on the preview and followed through the clip, the blurs' sheet, the moments to check on the touch timeline, and tools that follow the selection; the first of the mobile catch-up slices 9j–9r (below) |
 
 **Waiting for the owner:** the end test of phase 7 (then `v0.8.0`), the checks of
 8h and 8i before phase 8 is validated (then `v0.9.0`). The phone run of the Tauri
@@ -733,7 +734,19 @@ Rules for these sessions:
   words in a sheet, the selected cue's handles move its edges between its
   neighbours, and *Split* and *Delete* act on it (docs/android.md, "Subtitle
   cues on the timeline"). **Left:** adding a cue by hand and the subtitles'
-  style on the phone.
+  style on the phone (9q).
+- **The mobile catch-up** (the owner's request of 2026-12-21, "code what the
+  mobile part lacks"), one slice and one pull request each, in this order,
+  decision records 0140–0159: **9j** blur by tracking and tools that follow the
+  selection (decision 0140); **9k** videos, photos and music added, clips
+  reordered, sound extracted; **9l** titles; **9m** a clip's sound and speed;
+  **9n** a clip's picture (colour, LUT, crop by gestures, mirror, background,
+  chroma key, blend modes, stabilisation, duplicate, freeze, replace);
+  **9o** transitions; **9p** the project's format and the export's choices;
+  **9q** subtitles by hand, their style, SRT import, silences and beats;
+  **9r** keyframes, renaming and deleting projects, the gallery on Android 9.
+  Each is checked on the emulator with real touches before it is pushed; CI is
+  waited for only then (the owner's instruction of 2026-12-21).
 - The computer needs the Android SDK, an NDK (r30 on the laptop, 27.1 from Android
   Studio on the desktop PC), `cargo-ndk` and the `aarch64-linux-android` target,
   plus an emulator image for the device tests. docs/android.md, "Setting up the

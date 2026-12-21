@@ -8,6 +8,28 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
 
 ## [Unreleased]
 
+### Added (blur by tracking on the phone)
+
+- The mobile editor blurs faces by tracking, like the computer (phase 9j,
+  decision record 0140): *Blur* on a selected video clip, a box drawn around
+  the face with a finger on the preview (moved from inside, resized by its
+  corners, or a tap for a box around it), then *Follow*: the box is followed
+  through the clip on the phone, with its progress and *Stop*. A sheet lists
+  the clip's blurs: whether each hides the face here, how many moments to
+  check and *Next moment to check*, *Correct here* (followed again, or kept on
+  that frame only), the look, strength and shape, and *Delete*. The moments
+  to check are hatched bands on the clips of the touch timeline.
+- The mobile editor's tools follow the selection: *Split* and *Automatic
+  subtitles* with nothing selected, *Split*, *Blur* and *Delete* with a clip,
+  *Split*, *Change the words* and *Delete* with a subtitle cue; play moved
+  beside the time.
+
+### Changed (blur's background work shared)
+
+- The blur's analysis and how its result lands in the project moved from the
+  desktop app into the shared editing layer (`kadr-app-backend`), which both
+  apps now use.
+
 ### Fixed (smoother preview playback)
 
 - The desktop preview played jerkily when a frame took longer than its time to
