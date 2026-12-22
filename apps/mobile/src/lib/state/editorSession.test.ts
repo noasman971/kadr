@@ -5,7 +5,7 @@
 // decision record 0144), and a project left while it loads, with the back end mocked: what is asked of
 // it, and what the sheets show.
 
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type {
   NormalizeLoudnessResponse,
@@ -135,6 +135,7 @@ const preview = vi.hoisted(() => ({
 vi.mock("../api/mobileBackend", () => preview);
 
 const { EditorSession } = await import("./editorSession.svelte");
+const { ENGINE_TIMINGS_LENGTH } = await import("../api/timedPreviewFrame");
 
 /** A promise the test settles by hand, standing for an answer still on its way. */
 function pendingAnswer<Answer>() {
@@ -725,6 +726,70 @@ describe("a file chosen for a change", () => {
     expect(backend.chooseClipLutFile).toHaveBeenCalledWith(3, null, 7);
     expect(session.view?.revision).toBe(3);
     expect(session.notice).toBe(translate("picture.lookAdded"));
+  });
+});
+
+describe("playing a stretch", () => {
+  const SECOND = 705_600_000;
+  const FRAME = SECOND / 30;
+
+  /** A 2 × 2 frame, as the back end answers one. */
+  function timedFrame(): ArrayBuffer {
+    const bytes = new Uint8Array(ENGINE_TIMINGS_LENGTH + 8 + 4 + 1 + 1);
+    const view = new DataView(bytes.buffer);
+    view.setUint32(ENGINE_TIMINGS_LENGTH, 2, true);
+    view.setUint32(ENGINE_TIMINGS_LENGTH + 4, 2, true);
+    return bytes.buffer;
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.stubGlobal("requestAnimationFrame", (callback: (now: number) => void) =>
+      setTimeout(() => callback(performance.now()), 16),
+    );
+    preview.fetchTimedPreviewFrame.mockImplementation(async () => timedFrame());
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    preview.fetchTimedPreviewFrame.mockImplementation(() => new Promise(() => undefined));
+  });
+
+  it("plays from its start to its end, not to the project's", async () => {
+    const session = await sessionWithAProject();
+    session.seek(8 * SECOND);
+    await vi.runAllTimersAsync();
+    preview.fetchTimedPreviewFrame.mockClear();
+
+    const playing = session.playStretch(2 * SECOND + FRAME / 2, 3 * SECOND);
+    // It starts on a frame, the one its start falls in.
+    expect(session.playheadTicks).toBe(2 * SECOND);
+    expect(session.isPlaying).toBe(true);
+    await vi.runAllTimersAsync();
+    expect(await playing).toBe(true);
+    expect(session.isPlaying).toBe(false);
+    expect(session.playheadTicks).toBe(3 * SECOND - FRAME);
+    const asked = preview.fetchTimedPreviewFrame.mock.calls.map(([ticks]) => ticks);
+    expect(Math.min(...asked)).toBe(2 * SECOND);
+    expect(Math.max(...asked)).toBe(3 * SECOND - FRAME);
+  });
+
+  it("answers that it did not get to its end when paused", async () => {
+    const session = await sessionWithAProject();
+    const playing = session.playStretch(2 * SECOND, 6 * SECOND);
+    await vi.advanceTimersByTimeAsync(1_000);
+    session.pause();
+    await vi.runAllTimersAsync();
+    expect(await playing).toBe(false);
+    expect(session.playheadTicks).toBeGreaterThan(2 * SECOND);
+    expect(session.playheadTicks).toBeLessThan(6 * SECOND - FRAME);
+  });
+
+  it("does nothing without a project", async () => {
+    const session = new EditorSession();
+    expect(await session.playStretch(0, SECOND)).toBe(false);
+    expect(preview.fetchTimedPreviewFrame).not.toHaveBeenCalled();
   });
 });
 
