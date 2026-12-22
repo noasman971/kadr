@@ -10,7 +10,7 @@
 
   import BottomSheet from "./BottomSheet.svelte";
   import ChoiceChips from "./ChoiceChips.svelte";
-  import { translate } from "../i18n/translate";
+  import { formatNumber, translate } from "../i18n/translate";
   import { editorSession } from "../state/editorSession.svelte";
   import { BACKGROUND_COLORS, MOBILE_FRAME_RATES, MOBILE_SHAPES } from "../state/formatTool.svelte";
 
@@ -28,7 +28,7 @@
   const shapeOptions = MOBILE_SHAPES.map((shape) => ({ value: shape, label: SHAPE_NAMES[shape] }));
   const frameRateOptions = MOBILE_FRAME_RATES.map((rate) => ({
     value: rate,
-    label: translate("format.framesPerSecond", { value: rate }),
+    label: translate("format.framesPerSecond", { value: formatNumber(Number(rate), 3) }),
   }));
 
   const videoFrameRate = $derived(
@@ -88,7 +88,7 @@
           wraps
         />
         {#if tool.frameRate === null}
-          <span class="hint">{translate("format.videoFrameRate", { value: videoFrameRate })}</span>
+          <span class="hint">{translate("format.videoFrameRate", { value: formatNumber(videoFrameRate, 3) })}</span>
         {/if}
       </div>
     </div>
