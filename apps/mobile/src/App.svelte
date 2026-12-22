@@ -65,6 +65,7 @@
       session.failure = describeFailure(error);
     }
     if (requestText === null) {
+      void editorSession.closeProjectOfEarlierPage();
       screen = "home";
       return;
     }
