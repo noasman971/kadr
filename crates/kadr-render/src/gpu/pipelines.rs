@@ -30,7 +30,7 @@ pub(crate) struct Pipelines {
     pub(crate) chroma_output: wgpu::RenderPipeline,
 }
 
-fn uniform_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
+pub(crate) fn uniform_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
         binding,
         visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
@@ -43,7 +43,7 @@ fn uniform_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
     }
 }
 
-fn texture_entry(binding: u32, filterable: bool) -> wgpu::BindGroupLayoutEntry {
+pub(crate) fn texture_entry(binding: u32, filterable: bool) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
         binding,
         visibility: wgpu::ShaderStages::FRAGMENT,
@@ -56,7 +56,18 @@ fn texture_entry(binding: u32, filterable: bool) -> wgpu::BindGroupLayoutEntry {
     }
 }
 
-/// Straight-alpha "over" blending for colour; the canvas alpha stays opaque.
+/// A filtering sampler.
+pub(crate) fn sampler_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+        count: None,
+    }
+}
+
+/// Straight-alpha "over" blending. The canvas stays opaque; the side of a
+/// transition, transparent at first, gets premultiplied alpha.
 fn layer_blend_state() -> wgpu::BlendState {
     wgpu::BlendState {
         color: wgpu::BlendComponent {
@@ -65,15 +76,15 @@ fn layer_blend_state() -> wgpu::BlendState {
             operation: wgpu::BlendOperation::Add,
         },
         alpha: wgpu::BlendComponent {
-            src_factor: wgpu::BlendFactor::Zero,
-            dst_factor: wgpu::BlendFactor::One,
+            src_factor: wgpu::BlendFactor::One,
+            dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
             operation: wgpu::BlendOperation::Add,
         },
     }
 }
 
 /// One render pipeline from a shader module, its entry points and targets.
-fn create_pipeline(
+pub(crate) fn create_pipeline(
     device: &wgpu::Device,
     label: &str,
     layout: &wgpu::PipelineLayout,
@@ -112,7 +123,13 @@ impl Pipelines {
     pub(crate) fn create(device: &wgpu::Device) -> Self {
         let layer_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Kadr layers"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("layers.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(
+                concat!(
+                    include_str!("blend_modes.wgsl"),
+                    include_str!("layers.wgsl")
+                )
+                .into(),
+            ),
         });
         let output_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Kadr YUV output"),
@@ -124,12 +141,7 @@ impl Pipelines {
                 label: Some("Kadr layer bindings"),
                 entries: &[
                     uniform_entry(0),
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 1,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                        count: None,
-                    },
+                    sampler_entry(1),
                     texture_entry(2, true),
                     texture_entry(3, true),
                     texture_entry(4, true),

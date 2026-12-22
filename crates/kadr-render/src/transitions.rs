@@ -20,6 +20,9 @@
 //! makes a dissolve); during an exit it enters.
 //!
 //! Positions and sizes move with an ease-in-out curve; opacity changes linearly.
+//!
+//! Every other style combines the two pictures instead of moving them
+//! ([`crate::transition_combining`]): their layers stay where they are.
 
 use kadr_core::media_asset::PictureSize;
 use kadr_core::text_animation::TextAnimationStyle;
@@ -179,6 +182,8 @@ fn picture_motion(
                 ..LayerMotion::NONE
             }
         }
+        // Drawn by combining the two pictures.
+        _ => LayerMotion::NONE,
     }
 }
 
