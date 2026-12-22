@@ -1,6 +1,6 @@
 //! The fonts Kadr brings with it, and how fonts are found (decision record 0155).
 //!
-//! [`BUNDLED_FONTS`] lists the families whose files are part of the program
+//! [`bundled_fonts`] lists the families whose files are part of the program
 //! (`assets/fonts/`, each with its licence in `assets/fonts/licences/`): a
 //! title in one of them looks the same on every computer and phone. To add one,
 //! put its files and its licence there and add a line to the table (and to
