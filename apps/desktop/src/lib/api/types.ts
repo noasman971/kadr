@@ -1466,7 +1466,7 @@ export type ExportEvent =
       rendererDescription: string;
       warnings: string[];
     }
-  | { type: "failed"; details: string }
+  | { type: "failed"; details: string; unreadableFileName?: string | null }
   | { type: "cancelled" };
 
 /** What a failed command throws. */
