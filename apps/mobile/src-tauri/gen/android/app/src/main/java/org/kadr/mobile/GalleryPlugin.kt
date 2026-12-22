@@ -1,9 +1,11 @@
 package org.kadr.mobile
 
+import android.Manifest
 import android.app.Activity
 import android.content.ClipData
 import android.content.ContentValues
 import android.content.Intent
+import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -11,8 +13,11 @@ import android.provider.MediaStore
 import androidx.annotation.RequiresApi
 import androidx.core.content.FileProvider
 import app.tauri.Logger
+import app.tauri.PermissionState
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
+import app.tauri.annotation.Permission
+import app.tauri.annotation.PermissionCallback
 import app.tauri.annotation.TauriPlugin
 import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSObject
@@ -44,27 +49,56 @@ class ShareVideoArgs {
  * Registered from Rust (`kadr-mobile`, `gallery.rs`), which calls
  * `publishVideo` and `shareVideo` and waits for their answers.
  */
-@TauriPlugin
+@TauriPlugin(
+  permissions = [
+    Permission(
+      strings = [Manifest.permission.WRITE_EXTERNAL_STORAGE],
+      alias = GalleryPlugin.STORAGE_PERMISSION
+    )
+  ]
+)
 class GalleryPlugin(private val activity: Activity) : Plugin(activity) {
   /**
    * Moves the export into the gallery's `Movies/Kadr` folder (`Music/Kadr` for
    * an MP3, `Pictures/Kadr` for a GIF or a picture): copied into a pending entry of `MediaStore` (no permission is
    * needed for the app's own entries from Android 10 on), published, then
-   * deleted from the app's folder. Answers `{ "uri", "folder", "name" }`, or `{}` on Android 9,
-   * where writing there needs a storage permission: the export stays in the
-   * app's folder and can be shared from there.
+   * deleted from the app's folder. Answers `{ "uri", "folder", "name" }`.
+   *
+   * On Android 9, writing there needs the storage permission, asked for at the
+   * first export (decision record 0144). Refused, the answer is `{}`: the
+   * export stays in the app's folder and can be shared from there.
    */
   @Command
   fun publishVideo(invoke: Invoke) {
-    val args = invoke.parseArgs(PublishVideoArgs::class.java)
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-      invoke.resolve(JSObject())
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q &&
+      getPermissionState(STORAGE_PERMISSION) != PermissionState.GRANTED
+    ) {
+      requestPermissionForAlias(STORAGE_PERMISSION, invoke, "publishOnceAnswered")
       return
     }
+    publish(invoke)
+  }
+
+  /** Android 9's question was answered: publishes the export, or leaves it in the app's folder. */
+  @PermissionCallback
+  fun publishOnceAnswered(invoke: Invoke) {
+    if (getPermissionState(STORAGE_PERMISSION) == PermissionState.GRANTED) {
+      publish(invoke)
+    } else {
+      invoke.resolve(JSObject())
+    }
+  }
+
+  private fun publish(invoke: Invoke) {
+    val file = File(invoke.parseArgs(PublishVideoArgs::class.java).filePath)
     // An export can weigh hundreds of megabytes: copy it away from the interface's thread.
     Thread {
       try {
-        invoke.resolve(moveIntoGallery(File(args.filePath)))
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+          moveIntoSharedFolder(file, invoke)
+        } else {
+          invoke.resolve(moveIntoGallery(file))
+        }
       } catch (exception: Exception) {
         Logger.error("Kadr: the export could not be put in the gallery: ${exception.message}")
         invoke.reject(exception.message ?: "the export could not be put in the gallery")
@@ -148,6 +182,58 @@ class GalleryPlugin(private val activity: Activity) : Plugin(activity) {
     }
   }
 
+  /**
+   * Android 9: copies the export into the phone's shared folder, has the gallery
+   * index it, then deletes the app's copy and answers with the gallery's address.
+   */
+  private fun moveIntoSharedFolder(file: File, invoke: Invoke) {
+    if (!file.isFile) {
+      throw IOException("${file.absolutePath} does not exist")
+    }
+    val kind = kindOfFile(file)
+    @Suppress("DEPRECATION") // The way there on Android 9, which has no `RELATIVE_PATH`.
+    val folder = File(Environment.getExternalStoragePublicDirectory(kind.galleryDirectory), GALLERY_FOLDER)
+    if (!folder.isDirectory && !folder.mkdirs()) {
+      throw IOException("${folder.absolutePath} could not be made")
+    }
+    val target = freeFileIn(folder, file)
+    try {
+      file.inputStream().use { source -> target.outputStream().use { source.copyTo(it, COPY_BUFFER_SIZE) } }
+    } catch (exception: Exception) {
+      target.delete()
+      throw exception
+    }
+    MediaScannerConnection.scanFile(
+      activity,
+      arrayOf(target.absolutePath),
+      arrayOf(kind.mimeTypeOf(file))
+    ) { _, uri ->
+      if (uri == null) {
+        // Not in the gallery: the app's copy stays the export.
+        target.delete()
+        invoke.reject("the gallery refused ${target.name}")
+      } else {
+        if (!file.delete()) {
+          Logger.error("Kadr: ${file.absolutePath} stayed in the app's folder")
+        }
+        invoke.resolve(JSObject().apply {
+          put("uri", uri.toString())
+          put("folder", "${kind.galleryDirectory}/$GALLERY_FOLDER")
+          put("name", target.name)
+        })
+      }
+    }
+  }
+
+  /** `<name>.<extension>` in `folder`, or `<name> (1).<extension>` and so on when it is taken, as the gallery names files. */
+  private fun freeFileIn(folder: File, file: File): File =
+    generateSequence(0) { it + 1 }
+      .map { number ->
+        val suffix = if (number == 0) "" else " ($number)"
+        File(folder, "${file.nameWithoutExtension}$suffix.${file.extension}")
+      }
+      .first { !it.exists() }
+
   /** What an export is, by its file's extension, and where the gallery keeps it. */
   private enum class ExportKind(val galleryDirectory: String, val sharedType: String) {
     VIDEO(Environment.DIRECTORY_MOVIES, "video/mp4"),
@@ -177,8 +263,10 @@ class GalleryPlugin(private val activity: Activity) : Plugin(activity) {
     else -> ExportKind.VIDEO
   }
 
-  private companion object {
-    const val GALLERY_FOLDER = "Kadr"
-    const val COPY_BUFFER_SIZE = 1024 * 1024
+  companion object {
+    /** The name of Android 9's storage permission in this plugin. */
+    const val STORAGE_PERMISSION = "storage"
+    private const val GALLERY_FOLDER = "Kadr"
+    private const val COPY_BUFFER_SIZE = 1024 * 1024
   }
 }

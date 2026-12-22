@@ -48,6 +48,12 @@ pub const IMPORTS_FOLDER_NAME: &str = "Imports";
 const EXPORT_EXTENSIONS: [&str; 5] = ["mp4", "mp3", "gif", "png", "jpg"];
 /// The name a project gets when its video's name gives none.
 const UNNAMED_PROJECT: &str = "Video";
+/// The longest project name, in bytes: a file name takes 255, and exports add
+/// a number and an extension to the project's name.
+const LONGEST_PROJECT_NAME_IN_BYTES: usize = 200;
+/// What no file name may hold on Android's shared storage or on Windows,
+/// where the user may copy a project.
+const CHARACTERS_REFUSED_IN_NAMES: [char; 9] = ['/', '\\', ':', '*', '?', '"', '<', '>', '|'];
 
 /// A project of the projects' folder, as the home screen lists it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -222,6 +228,56 @@ impl AppFolders {
         Ok(path)
     }
 
+    /// Renames the project file `file_name` to `new_name`, without the spaces
+    /// around it, and answers its new file name. When it was last saved does
+    /// not change.
+    ///
+    /// # Errors
+    ///
+    /// When the project does not exist, when no file can be called that, or
+    /// when another project has that name, whatever its capitals (the phone's
+    /// storage does not tell them apart).
+    pub fn rename_project(&self, file_name: &str, new_name: &str) -> CommandResult<String> {
+        let path = self.project_path(file_name)?;
+        let new_name = new_name.trim();
+        if !is_project_name(new_name) {
+            return Err(CommandError::new(
+                ErrorCode::ProjectFileNotSaved,
+                format!("a project cannot be called {new_name:?}"),
+            ));
+        }
+        let new_file_name = format!("{new_name}.{PROJECT_FILE_EXTENSION}");
+        let is_taken = files_of(&self.projects_folder())?
+            .iter()
+            .any(|(other, _)| {
+                other != file_name && other.to_lowercase() == new_file_name.to_lowercase()
+            });
+        if is_taken {
+            return Err(CommandError::new(
+                ErrorCode::ProjectNameTaken,
+                format!("another project is called {new_name}"),
+            )
+            .about_file(Path::new(new_name)));
+        }
+        fs::rename(&path, self.projects_folder().join(&new_file_name)).map_err(|error| {
+            CommandError::new(ErrorCode::ProjectFileNotSaved, error).about_file(&path)
+        })?;
+        Ok(new_file_name)
+    }
+
+    /// Deletes the project file `file_name`, for good. The media it uses stay:
+    /// other projects may show them.
+    ///
+    /// # Errors
+    ///
+    /// When the project does not exist or cannot be deleted.
+    pub fn delete_project(&self, file_name: &str) -> CommandResult<()> {
+        let path = self.project_path(file_name)?;
+        fs::remove_file(&path).map_err(|error| {
+            CommandError::new(ErrorCode::ProjectFileNotSaved, error).about_file(&path)
+        })
+    }
+
     /// A path for a new project named after the video `video_path`, with a
     /// number added when the name is taken: `IMG_1234.kadr`, then
     /// `IMG_1234 (2).kadr`.
@@ -374,6 +430,19 @@ fn is_plain_file_name(name: &str) -> bool {
     !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', ':'])
 }
 
+/// Whether a project can be called `name` (already without spaces around it):
+/// not empty, not too long, not hidden, and nothing file systems refuse.
+fn is_project_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= LONGEST_PROJECT_NAME_IN_BYTES
+        && !name.starts_with('.')
+        && !name.ends_with('.')
+        && !name
+            .contains(|letter: char| {
+                letter.is_control() || CHARACTERS_REFUSED_IN_NAMES.contains(&letter)
+            })
+}
+
 fn files_failed(error: io::Error) -> CommandError {
     CommandError::new(ErrorCode::Internal, error)
 }
@@ -414,6 +483,79 @@ mod tests {
             folders.new_project_path_for(&video),
             folders.projects_folder().join("IMG_1234 (2).kadr")
         );
+    }
+
+    #[test]
+    fn a_project_is_renamed_unless_the_name_is_taken_or_refused() {
+        let (_root, folders) = folders();
+        for name in ["Holidays", "Birthday"] {
+            let path = folders.projects_folder().join(format!("{name}.kadr"));
+            fs::write(path, name).unwrap();
+        }
+        let names = |folders: &AppFolders| {
+            let mut names: Vec<String> = folders
+                .list_projects()
+                .unwrap()
+                .into_iter()
+                .map(|project| project.name)
+                .collect();
+            names.sort();
+            names
+        };
+
+        let renamed = folders.rename_project("Holidays.kadr", "  Été 2026 ");
+        assert_eq!(renamed.unwrap(), "Été 2026.kadr");
+        assert_eq!(names(&folders), ["Birthday", "Été 2026"]);
+        let moved = folders.projects_folder().join("Été 2026.kadr");
+        assert_eq!(fs::read_to_string(moved).unwrap(), "Holidays");
+
+        // Another project's name, whatever its capitals; its own is no clash.
+        for taken in ["Birthday", "BIRTHDAY"] {
+            assert_eq!(
+                folders
+                    .rename_project("Été 2026.kadr", taken)
+                    .unwrap_err()
+                    .code,
+                ErrorCode::ProjectNameTaken,
+                "{taken}"
+            );
+        }
+        let recapitalised = folders.rename_project("Birthday.kadr", "birthday");
+        assert_eq!(recapitalised.unwrap(), "birthday.kadr");
+        assert!(folders.rename_project("birthday.kadr", "birthday").is_ok());
+
+        let too_long = "a".repeat(LONGEST_PROJECT_NAME_IN_BYTES + 1);
+        for refused in ["", "   ", "../out", "a/b", "a:b", ".hidden", "a\nb", &too_long] {
+            assert_eq!(
+                folders
+                    .rename_project("birthday.kadr", refused)
+                    .unwrap_err()
+                    .code,
+                ErrorCode::ProjectFileNotSaved,
+                "{refused:?}"
+            );
+        }
+        assert_eq!(names(&folders), ["birthday", "Été 2026"]);
+    }
+
+    #[test]
+    fn a_deleted_project_leaves_its_videos_and_nothing_else_is_deleted() {
+        let (_root, folders) = folders();
+        let project = folders.projects_folder().join("Holidays.kadr");
+        let video = folders.media_folder().join("Holidays.mp4");
+        fs::write(&project, "{}").unwrap();
+        fs::write(&video, "1").unwrap();
+
+        for name in ["../Media/Holidays.mp4", "Holidays.mp4", "Missing.kadr"] {
+            assert_eq!(
+                folders.delete_project(name).unwrap_err().code,
+                ErrorCode::ProjectFileUnreadable,
+                "{name}"
+            );
+        }
+        folders.delete_project("Holidays.kadr").unwrap();
+        assert!(!project.exists());
+        assert!(video.exists());
     }
 
     #[test]

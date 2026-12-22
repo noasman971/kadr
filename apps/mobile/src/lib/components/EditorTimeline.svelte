@@ -26,6 +26,9 @@
   Each cut of the main track has a mark (phase 9o, decision record 0151),
   filled when the cut has a transition: a tap on it opens the cut's
   transition sheet.
+
+  The selected clip, title or sound shows its keyframes as small diamonds
+  (phase 9r, decision record 0144): the time row's arrows jump between them.
 -->
 <script lang="ts">
   import { onDestroy, onMount } from "svelte";
@@ -36,6 +39,7 @@
   import { TICKS_PER_SECOND, ticksPerFrame } from "$desktop/time/ticks";
 
   import { getThumbnail } from "../api/editorBackend";
+  import { PICTURE_VALUES, SOUND_VALUES, keyframeOffsetsOfValues } from "../state/keyframeTool.svelte";
   import { cutUnderFinger, cutsOf } from "../editing/cutMarks";
   import {
     AUDIO_LANE_STEP,
@@ -104,6 +108,9 @@
   const MOMENT_TO_CHECK_MINIMUM_WIDTH = 3;
   /** The span over which the timeline's scale is measured for beat markers: one second, in ticks. */
   const BEAT_SCALE_TICKS = 705_600_000;
+  /** Half a keyframe's diamond, and its centre's height over the clip's bottom, in CSS pixels. */
+  const KEYFRAME_MARK_RADIUS = 5;
+  const KEYFRAME_MARK_HEIGHT = 9;
   /** The mute-all speaker's size, in CSS pixels (a thumb's target). */
   const SPEAKER_SIZE = 44;
 
@@ -338,6 +345,9 @@
       drawClipName(context, clip.name, Math.max(left, hasSoundTracks ? SPEAKER_SIZE + 12 : 0) + 6, clipTop + 6, color);
       context.restore();
       if (isSelected) {
+        if (trimmed?.clipId !== clip.id) {
+          drawKeyframes(context, clip, clipTop + clipHeight, where, color);
+        }
         context.fillStyle = color("--color-accent");
         for (const x of [left, right]) {
           context.beginPath();
@@ -477,6 +487,33 @@
     context.restore();
   }
 
+  /** The moments of `clip` with a keyframe, its picture's and its volume's, as diamonds near its bottom edge. */
+  function drawKeyframes(
+    context: CanvasRenderingContext2D,
+    clip: ClipView,
+    bottom: number,
+    where: TimelinePlace,
+    color: (name: string) => string,
+  ): void {
+    const middle = bottom - KEYFRAME_MARK_HEIGHT;
+    context.save();
+    context.fillStyle = color("--color-over-video");
+    context.strokeStyle = color("--color-accent");
+    context.lineWidth = 1.5;
+    for (const offset of keyframeOffsetsOfValues(clip, [...PICTURE_VALUES, ...SOUND_VALUES])) {
+      const x = xOf(clip.startTicks + offset, where);
+      context.beginPath();
+      context.moveTo(x, middle - KEYFRAME_MARK_RADIUS);
+      context.lineTo(x + KEYFRAME_MARK_RADIUS, middle);
+      context.lineTo(x, middle + KEYFRAME_MARK_RADIUS);
+      context.lineTo(x - KEYFRAME_MARK_RADIUS, middle);
+      context.closePath();
+      context.fill();
+      context.stroke();
+    }
+    context.restore();
+  }
+
   /**
    * A sound lane's clips: blocks with their names, the selected one outlined
    * with its handles, the one a finger moves or trims at its new times; a muted
@@ -524,6 +561,9 @@
       context.fillText(sound.name, Math.max(left, 0) + 7, lane.top + lane.height / 2);
       context.restore();
       if (isSelected) {
+        if (audioDragged?.clipId !== sound.id) {
+          drawKeyframes(context, sound, lane.top + lane.height, where, color);
+        }
         context.fillStyle = color("--color-accent");
         for (const x of [left, right]) {
           context.beginPath();
@@ -704,6 +744,9 @@
       context.fillText(titleLine(clip), Math.max(left, 0) + 7, lane.top + lane.height / 2);
       context.restore();
       if (isSelected) {
+        if (titleChanged?.clipId !== clip.id) {
+          drawKeyframes(context, clip, lane.top + lane.height, where, color);
+        }
         context.fillStyle = color("--color-accent");
         for (const x of [left, right]) {
           context.beginPath();

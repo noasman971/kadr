@@ -796,9 +796,13 @@ export type EditRequest =
     }
   /** A keyframe at the playhead holding the value there; the first one starts the animation. */
   | { type: "addKeyframe"; clipId: number; value: ClipValueName; timeTicks: number }
+  /** A keyframe of each value at the playhead, one undo step (the phone's diamond, decision record 0144). */
+  | { type: "addKeyframes"; clipId: number; values: ClipValueName[]; timeTicks: number }
   /** Offsets are from the clip's start. An empty `values` moves every keyframe at that moment. */
   | { type: "moveKeyframe"; clipId: number; values: ClipValueName[]; fromOffsetTicks: number; toOffsetTicks: number }
   | { type: "setKeyframeCurve"; clipId: number; value: ClipValueName; offsetTicks: number; curve: KeyframeCurve }
+  /** An empty `values` changes every keyframe at that moment; one undo step. */
+  | { type: "setKeyframesCurve"; clipId: number; values: ClipValueName[]; offsetTicks: number; curve: KeyframeCurve }
   /** An empty `values` removes every keyframe at that moment; a last keyframe's value is kept. */
   | { type: "removeKeyframe"; clipId: number; values: ClipValueName[]; offsetTicks: number }
   /**

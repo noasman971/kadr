@@ -137,18 +137,47 @@ pub fn add_keyframe(
     value: ClipValue,
     time: Timestamp,
 ) -> Result<EditOutcome, EditError> {
-    let property = value.property();
+    add_keyframes(session, clip_id, &[value], time)
+}
+
+/// Adds a keyframe of each of `values` at `time` (the playhead), each holding
+/// the value it has there, as one undo step: the phone's diamond keys a
+/// clip's position, size, rotation and opacity together (decision record
+/// 0144). Values with a keyframe there already keep it; nothing happens when
+/// they all have one.
+///
+/// # Errors
+///
+/// When the clip does not exist or `time` is not on it.
+pub fn add_keyframes(
+    session: &mut EditSession,
+    clip_id: ClipId,
+    values: &[ClipValue],
+    time: Timestamp,
+) -> Result<EditOutcome, EditError> {
     session.transaction("addKeyframe", |transaction| {
-        let keyframe = {
+        let keyframes = {
             let (_, clip) = find_clip(transaction.project(), clip_id)?;
             let offset = offset_on_clip(clip, time)?;
-            let animation = clip.animated_property(property);
-            if animation.keyframe_at(offset).is_some() {
-                return Ok(EditOutcome::default());
+            let mut keyframes = Vec::new();
+            for value in values {
+                let property = value.property();
+                let animation = clip.animated_property(property);
+                if animation.keyframe_at(offset).is_none()
+                    && !keyframes
+                        .iter()
+                        .any(|(added, _): &(AnimatableProperty, Keyframe)| *added == property)
+                {
+                    let keyframe =
+                        keyframe_with_value(clip, property, offset, animation.value_at(offset));
+                    keyframes.push((property, keyframe));
+                }
             }
-            keyframe_with_value(clip, property, offset, animation.value_at(offset))
+            keyframes
         };
-        transaction.execute(SetKeyframe::new(clip_id, property, keyframe))?;
+        for (property, keyframe) in keyframes {
+            transaction.execute(SetKeyframe::new(clip_id, property, keyframe))?;
+        }
         Ok(EditOutcome::default())
     })
 }
@@ -207,26 +236,50 @@ pub fn set_keyframe_curve(
     offset: TimeSpan,
     curve: KeyframeCurve,
 ) -> Result<EditOutcome, EditError> {
-    let property = value.property();
+    set_keyframes_curve(session, clip_id, &[value], offset, curve)
+}
+
+/// Changes the curve from the keyframes at `offset` to the next ones: those of
+/// `values`, or of every property with a keyframe there when `values` is
+/// empty, as one undo step (the phone's keyframe sheet, decision record 0144).
+///
+/// # Errors
+///
+/// When the clip or a keyframe named does not exist, or the curve is refused
+/// (a Bézier handle outside 0–1).
+pub fn set_keyframes_curve(
+    session: &mut EditSession,
+    clip_id: ClipId,
+    values: &[ClipValue],
+    offset: TimeSpan,
+    curve: KeyframeCurve,
+) -> Result<EditOutcome, EditError> {
     session.transaction("changeKeyframeCurve", |transaction| {
-        let keyframe = {
+        let keyframes = {
             let (_, clip) = find_clip(transaction.project(), clip_id)?;
-            *clip.animated_property(property).keyframe_at(offset).ok_or(
-                EditError::KeyframeNotFound {
-                    clip_id,
-                    property,
-                    time_offset: offset,
-                },
-            )?
+            let mut keyframes = Vec::new();
+            for property in properties_at(clip, values, offset) {
+                let keyframe = *clip.animated_property(property).keyframe_at(offset).ok_or(
+                    EditError::KeyframeNotFound {
+                        clip_id,
+                        property,
+                        time_offset: offset,
+                    },
+                )?;
+                keyframes.push((property, keyframe));
+            }
+            keyframes
         };
-        transaction.execute(SetKeyframe::new(
-            clip_id,
-            property,
-            Keyframe {
-                interpolation_to_next: curve.into(),
-                ..keyframe
-            },
-        ))?;
+        for (property, keyframe) in keyframes {
+            transaction.execute(SetKeyframe::new(
+                clip_id,
+                property,
+                Keyframe {
+                    interpolation_to_next: curve.into(),
+                    ..keyframe
+                },
+            ))?;
+        }
         Ok(EditOutcome::default())
     })
 }

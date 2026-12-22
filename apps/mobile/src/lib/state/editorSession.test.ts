@@ -1,8 +1,9 @@
 // The editor's automatic subtitles, export choice (decision records 0125 and
 // 0126), subtitle cues on the timeline (phase 9i), blur tool (phase 9j,
-// decision record 0140), and subtitles by hand, silences and beats (phase 9q,
-// decision record 0143), with the back end mocked: what is asked of it, and
-// what the sheets show.
+// decision record 0140), subtitles by hand, silences and beats (phase 9q,
+// decision record 0143), and the home screen's projects renamed and deleted
+// (phase 9r, decision record 0144), with the back end mocked: what is asked of
+// it, and what the sheets show.
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -28,7 +29,15 @@ import type {
   TranscriptionSettings,
 } from "$desktop/api/types";
 
-import type { MediaPlacement, MobileExportChoices, MobileExportFormat, PickedKind } from "../api/editorBackend";
+import type {
+  AppFacts,
+  MediaPlacement,
+  MediaVideo,
+  MobileExportChoices,
+  MobileExportFormat,
+  PickedKind,
+  ProjectSummary,
+} from "../api/editorBackend";
 import { translate, translateDesktopText } from "../i18n/translate";
 
 const backend = vi.hoisted(() => ({
@@ -96,6 +105,11 @@ const backend = vi.hoisted(() => ({
     vi.fn<(clipId: number, openingIdentity: number | null, onProgress: (fraction: number) => void) => Promise<ProjectView>>(),
   stopBeatDetection: vi.fn<() => Promise<void>>(),
   importSubtitleFile: vi.fn<(fileName: string, openingIdentity: number | null) => Promise<EditResponse>>(),
+  appFacts: vi.fn<() => Promise<AppFacts>>(),
+  listProjects: vi.fn<() => Promise<ProjectSummary[]>>(),
+  listMediaVideos: vi.fn<() => Promise<MediaVideo[]>>(),
+  renameProject: vi.fn<(fileName: string, newName: string) => Promise<string>>(),
+  deleteProject: vi.fn<(fileName: string) => Promise<void>>(),
 }));
 
 vi.mock("../api/editorBackend", () => backend);
@@ -1021,5 +1035,38 @@ describe("subtitles by hand", () => {
     backend.openProject.mockResolvedValue(viewWithACue(1, 8));
     await session.openProject("Other.kadr");
     expect(session.subtitleTools.styleTrackId).toBeNull();
+  });
+});
+
+describe("the home screen's projects", () => {
+  const listed = (name: string): ProjectSummary => ({ fileName: `${name}.kadr`, name, savedAtMilliseconds: 1 });
+
+  beforeEach(() => {
+    backend.appFacts.mockResolvedValue({ canPickVideos: true, canShare: true, mediaFolder: "Media" });
+    backend.listMediaVideos.mockResolvedValue([]);
+  });
+
+  it("are listed again once one is renamed or deleted", async () => {
+    const session = new EditorSession();
+    backend.renameProject.mockResolvedValue("Holidays.kadr");
+    backend.listProjects.mockResolvedValue([listed("Holidays")]);
+    expect(await session.renameProject("IMG_1234.kadr", "Holidays")).toBe(true);
+    expect(backend.renameProject).toHaveBeenCalledWith("IMG_1234.kadr", "Holidays");
+    expect(session.projects.map((project) => project.name)).toEqual(["Holidays"]);
+
+    backend.deleteProject.mockResolvedValue(undefined);
+    backend.listProjects.mockResolvedValue([]);
+    expect(await session.deleteProject("Holidays.kadr")).toBe(true);
+    expect(session.projects).toEqual([]);
+    expect(session.failure).toBeNull();
+  });
+
+  it("stay as they are, with the reason shown, when the name is taken", async () => {
+    const session = new EditorSession();
+    backend.renameProject.mockRejectedValue({ code: "projectNameTaken", details: "taken", fileName: "Holidays" });
+    expect(await session.renameProject("IMG_1234.kadr", "Holidays")).toBe(false);
+    expect(session.failure).toContain("“Holidays”");
+    expect(session.isBusy).toBe(false);
+    expect(backend.listProjects).not.toHaveBeenCalled();
   });
 });

@@ -143,6 +143,16 @@ export function closeProject(): Promise<void> {
   return invoke("close_project");
 }
 
+/** Renames a project that is not open (decision record 0144); answers its new file name. */
+export function renameProject(fileName: string, newName: string): Promise<string> {
+  return invoke("rename_project", { fileName, newName });
+}
+
+/** Deletes a project that is not open, for good; the media it uses stay. */
+export function deleteProject(fileName: string): Promise<void> {
+  return invoke("delete_project", { fileName });
+}
+
 export function applyEdit(request: EditRequest, openingIdentity: number | null): Promise<EditResponse> {
   return invoke("apply_edit", { request, openingIdentity });
 }

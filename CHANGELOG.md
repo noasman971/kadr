@@ -8,6 +8,21 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
 
 ## [Unreleased]
 
+### Added (keyframes and projects on the phone)
+
+- The mobile editor adds keyframes (phase 9r, decision record 0144): a diamond
+  beside the play button keys the selected clip's or title's picture at the
+  playhead (position, size, rotation and opacity in one undo step), or a
+  sound's volume; two arrows jump between keyframes, *Curve* sets how a change
+  goes from one to the next, and the touch timeline marks them on the selected
+  clip. The *Sound* sheet has the volume's own diamond.
+- The home screen renames and deletes projects. Deleting is asked twice, and
+  leaves the videos the project uses.
+- On Android 9, exports go into the gallery once the user allowed it: the
+  storage permission is asked for there only, at the first export.
+- Shared edit requests `addKeyframes` and `setKeyframesCurve`: several values
+  keyed, or eased, in one undo step.
+
 ### Added (subtitles by hand, silences and beats on the phone)
 
 - The mobile editor's Subtitles sheet (phase 9q, decision record 0143) adds a

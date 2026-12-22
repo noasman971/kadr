@@ -35,6 +35,8 @@
   import ExportSheet from "./ExportSheet.svelte";
   import FormatSheet from "./FormatSheet.svelte";
   import Icon from "./Icon.svelte";
+  import KeyframeBar from "./KeyframeBar.svelte";
+  import KeyframeCurveSheet from "./KeyframeCurveSheet.svelte";
   import PreviewSurface from "./PreviewSurface.svelte";
   import SoundSheet from "./SoundSheet.svelte";
   import SpeedSheet from "./SpeedSheet.svelte";
@@ -67,6 +69,9 @@
   );
   const titleSheet = $derived(editorSession.title.sheet);
   const selectedVideo = $derived(editorSession.selectedClip?.kind === "video" ? editorSession.selectedClip : null);
+  /** What the diamond beside the play button keys: the picture of a clip or a title, a sound's volume. */
+  const keyed = $derived(blurPhase === "drawing" || blurPhase === "tracking" ? null : editorSession.keyframes.selection);
+  const hasCurve = $derived(keyed !== null && editorSession.keyframes.placeOf(keyed).stretchStart !== null);
   /** The clip or sound the Sound and Speed tools act on. */
   const selectedMedia = $derived(editorSession.selectedClip ?? editorSession.selectedAudioClip?.clip ?? null);
 
@@ -142,7 +147,11 @@
     >
       <Icon name={editorSession.isPlaying ? "pause" : "play"} size={26} filled />
     </button>
-    <span class="times"></span>
+    {#if keyed}
+      <KeyframeBar target={keyed} label={translate("keyframes.label")} />
+    {:else}
+      <span class="times"></span>
+    {/if}
   </div>
 
   {#if editorSession.failure}
@@ -258,6 +267,13 @@
           <span>{translate("editor.cueStyle")}</span>
         </button>
       {/if}
+      {#if keyed && hasCurve}
+        {@const target = keyed}
+        <button class="tool" type="button" onclick={() => editorSession.keyframes.openCurve(target)}>
+          <Icon name="spline" size={24} />
+          <span>{translate("keyframes.curve")}</span>
+        </button>
+      {/if}
       {#if selection !== "nothing"}
         <button class="tool" type="button" onclick={() => editorSession.deleteSelected()}>
           <Icon name="trash" size={24} />
@@ -291,6 +307,10 @@
 
   {#if editorSession.subtitleTools.styleTrackId !== null}
     <SubtitleStyleSheet />
+  {/if}
+
+  {#if editorSession.keyframes.curveSheet !== null}
+    <KeyframeCurveSheet />
   {/if}
 
   {#if editorSession.transition.target}

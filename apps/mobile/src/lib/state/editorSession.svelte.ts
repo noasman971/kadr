@@ -77,6 +77,7 @@ import { BlurTool } from "./blurTool.svelte";
 import { ClipSettingsTool } from "./clipSettings.svelte";
 import { ExportChoicesTool } from "./exportChoices.svelte";
 import { FormatTool } from "./formatTool.svelte";
+import { KeyframeTool, movedOntoKeyframe } from "./keyframeTool.svelte";
 import { SubtitleTools } from "./subtitleTools.svelte";
 import { TitleTool } from "./titleTool.svelte";
 import { TransitionTool } from "./transitionTool.svelte";
@@ -185,6 +186,8 @@ export class EditorSession {
   readonly settings: ClipSettingsTool = new ClipSettingsTool(this);
   /** Subtitles by hand (phase 9q, decision record 0143): a cue at the playhead, an `.srt` file, a track's style. */
   readonly subtitleTools: SubtitleTools = new SubtitleTools(this);
+  /** The diamond beside the play button and its curve sheet (phase 9r, decision record 0144). */
+  readonly keyframes: KeyframeTool = new KeyframeTool(this);
   /** The title tool (phase 9l): new titles, their words, look and animations, moved and pinched on the preview. */
   readonly title: TitleTool = new TitleTool(this);
   /** The transition tool (phase 9o): a cut's transition, or a clip's start or end. */
@@ -299,6 +302,28 @@ export class EditorSession {
     });
   }
 
+  /** Renames a project of the home screen; answers whether it was. */
+  async renameProject(fileName: string, newName: string): Promise<boolean> {
+    return this.changeProjects(() => backend.renameProject(fileName, newName));
+  }
+
+  /** Deletes a project of the home screen for good; answers whether it was. */
+  async deleteProject(fileName: string): Promise<boolean> {
+    return this.changeProjects(() => backend.deleteProject(fileName));
+  }
+
+  /** Runs a change of the home screen's projects, then lists them again. */
+  private async changeProjects(change: () => Promise<unknown>): Promise<boolean> {
+    const isDone = await this.whileBusy(async () => {
+      await change();
+      return true;
+    });
+    if (isDone) {
+      await this.loadHome();
+    }
+    return isDone;
+  }
+
   /** Leaves the project (it is saved) for the home screen. */
   async closeProject(): Promise<void> {
     this.pause();
@@ -308,6 +333,7 @@ export class EditorSession {
     this.blur.forget();
     this.settings.forget();
     this.subtitleTools.forget();
+    this.keyframes.forget();
     this.title.forget();
     this.transition.forget();
     this.format.forget();
@@ -548,12 +574,13 @@ export class EditorSession {
 
   /**
    * Sends one edit, after those asked before it, for the opening it was made in
-   * (the view's by default); answers the clips it created.
+   * (the view's by default); answers the clips it created. A value changed at
+   * the playhead changes the keyframe under it, when there is one.
    */
   async edit(request: EditRequest, openingIdentity: number | null = this.view?.openingIdentity ?? null): Promise<number[]> {
     return this.inOrder(async () => {
       try {
-        const response = await backend.applyEdit(request, openingIdentity);
+        const response = await backend.applyEdit(movedOntoKeyframe(request, this.view), openingIdentity);
         this.acceptView(response.view);
         return response.outcome.createdClipIds;
       } catch (error) {
@@ -871,6 +898,7 @@ export class EditorSession {
     this.blur.forget();
     this.settings.forget();
     this.subtitleTools.forget();
+    this.keyframes.forget();
     this.title.forget();
     this.transition.forget();
     this.format.forget();
@@ -911,6 +939,7 @@ export class EditorSession {
     this.blur.viewChanged();
     this.settings.viewChanged();
     this.subtitleTools.viewChanged();
+    this.keyframes.viewChanged();
     this.title.viewChanged();
     this.transition.viewChanged();
     this.exportChoices.viewChanged();

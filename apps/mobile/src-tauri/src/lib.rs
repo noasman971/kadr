@@ -60,6 +60,7 @@ pub mod gallery;
 pub mod loudness_commands;
 pub mod media_picker;
 pub mod preview_engine;
+pub mod project_file_commands;
 pub mod proxy_maker;
 pub mod report_log;
 pub mod sound_tool_commands;
@@ -168,6 +169,8 @@ fn start() -> Result<(), tauri::Error> {
             sound_tool_commands::detect_clip_beats,
             sound_tool_commands::stop_beat_detection,
             subtitle_file_commands::import_subtitle_file,
+            project_file_commands::rename_project,
+            project_file_commands::delete_project,
             title_commands::get_title_overlay,
             export_choices::get_export_formats,
             title_commands::apply_title_style,

@@ -6,10 +6,11 @@
 //! `Movies/Kadr` folder, `Music/Kadr` for a sound exported alone (an MP3), or
 //! `Pictures/Kadr` for a GIF or a still picture (decision record 0152)
 //! (`MediaStore`: no permission is needed for the app's own files), and
-//! deleted from the app's folder. On Android 9, writing there
-//! needs a storage permission, which the app does not ask for: the export stays
-//! in the app's folder and is shared from there. On the computer there is no
-//! gallery and no share sheet: the export stays in the app's folder.
+//! deleted from the app's folder. On Android 9, writing there needs a storage
+//! permission, asked for at the first export (decision record 0144): when the
+//! user refuses it, the export stays in the app's folder and is shared from
+//! there. On the computer there is no gallery and no share sheet: the export
+//! stays in the app's folder.
 
 use std::path::{Path, PathBuf};
 
@@ -82,8 +83,8 @@ struct PublishVideoArguments<'path> {
     file_path: &'path str,
 }
 
-/// What it answers: the gallery's video, or nothing on Android 9, where the
-/// export stays in the app's folder.
+/// What it answers: the gallery's video, or nothing on Android 9 when the user
+/// refused the storage permission: the export stays in the app's folder.
 #[cfg(target_os = "android")]
 #[derive(Deserialize)]
 struct PublishedVideo {
@@ -140,8 +141,9 @@ pub const fn has_gallery() -> bool {
 }
 
 /// Moves the finished export `export_path` into the gallery and answers where
-/// it went; `None` when it stays in the app's folder (Android 9, the
-/// computer). Blocks while the video is copied: call it from a blocking task.
+/// it went; `None` when it stays in the app's folder (the computer, and Android
+/// 9 without the storage permission). Blocks while the user answers Android 9's
+/// question and while the video is copied: call it from a blocking task.
 ///
 /// # Errors
 ///
