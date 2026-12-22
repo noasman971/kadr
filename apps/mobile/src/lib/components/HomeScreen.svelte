@@ -82,6 +82,10 @@
     {#if editorSession.failure && changedProject === null}
       <p class="failure" role="alert">{editorSession.failure}</p>
     {/if}
+    <!-- Which files leaving a project lost: said until something else is done. -->
+    {#if editorSession.notice}
+      <p class="notice" role="status">{editorSession.notice}</p>
+    {/if}
 
     {#if editorSession.projects.length > 0}
       <h2>{translate("home.title")}</h2>
@@ -120,7 +124,7 @@
       <ul class="videos">
         {#each editorSession.mediaVideos as video (video.fileName)}
           <li>
-            <button type="button" class="line" onclick={() => startFrom(video.fileName)}>
+            <button type="button" class="line" disabled={editorSession.isBusy} onclick={() => startFrom(video.fileName)}>
               <Icon name="film" size={20} />
               <span class="name">{video.fileName}</span>
               <span class="size">{megabytes(video.sizeInBytes)} MB</span>
@@ -303,9 +307,17 @@
     bottom: -5px;
   }
 
-  .failure {
+  .failure,
+  .notice {
     margin: 16px 0 0;
+  }
+
+  .failure {
     color: var(--color-danger);
+  }
+
+  .notice {
+    color: var(--color-text-secondary);
   }
 
   .empty {

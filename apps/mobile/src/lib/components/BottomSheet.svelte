@@ -20,6 +20,8 @@
     onClose: () => void;
     /** Darkens the screen behind, for a sheet that does not act on the preview. */
     dims?: boolean;
+    /** Stays until its own buttons say otherwise: a touch beside it must not stop an export. */
+    isLocked?: boolean;
     /** Keeps its height whatever it shows, and grows when its top is pulled up. */
     grows?: boolean;
     /** Stands in the title's place, beside the check mark (a text field). */
@@ -29,7 +31,7 @@
     children: Snippet;
   }
 
-  let { title, onClose, dims = false, grows = false, heading, pinned, children }: Props = $props();
+  let { title, onClose, dims = false, isLocked = false, grows = false, heading, pinned, children }: Props = $props();
 
   /** How far the top is pulled down before the sheet closes, in CSS pixels. */
   const PULL_TO_CLOSE = 70;
@@ -42,7 +44,13 @@
   /** The finger pulling the sheet down: where it started, and how far it went. */
   let pull = $state<{ pointerId: number; startY: number; distance: number } | null>(null);
 
-  onMount(() => addBackStep(() => onClose()));
+  onMount(() => addBackStep(closeUnlessLocked, "sheet"));
+
+  function closeUnlessLocked(): void {
+    if (!isLocked) {
+      onClose();
+    }
+  }
 
   function startPulling(event: PointerEvent): void {
     if (event.target instanceof Element && event.target.closest("button, input, textarea")) {
@@ -71,7 +79,7 @@
       if (isTall) {
         isTall = false;
       } else {
-        onClose();
+        closeUnlessLocked();
       }
     }
   }
@@ -84,7 +92,7 @@
   });
 </script>
 
-<div class="backdrop" class:dims role="presentation" onclick={onClose}></div>
+<div class="backdrop" class:dims role="presentation" onclick={closeUnlessLocked}></div>
 <div
   class="sheet"
   class:dims
@@ -107,9 +115,11 @@
     {:else}
       <h2>{title}</h2>
     {/if}
-    <button class="close" type="button" aria-label={translate(dims ? "sheet.close" : "sheet.done")} onclick={onClose}>
-      <Icon name={dims ? "close" : "check"} size={22} />
-    </button>
+    {#if !isLocked}
+      <button class="close" type="button" aria-label={translate(dims ? "sheet.close" : "sheet.done")} onclick={onClose}>
+        <Icon name={dims ? "close" : "check"} size={22} />
+      </button>
+    {/if}
   </header>
   {@render pinned?.()}
   <div class="content">
@@ -198,6 +208,7 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
+    min-height: calc(var(--touch-target) + 4px);
     padding: 4px 6px 0 20px;
     touch-action: none;
   }

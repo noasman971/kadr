@@ -50,6 +50,8 @@ export interface MobileExportChoices {
   frameRate?: FrameRateChoice;
   videoCodec?: ExportVideoCodec;
   quality?: ExportQuality;
+  /** The bit rate of the quality `custom`. */
+  customMegabitsPerSecond?: number;
   gifShorterSideInPixels?: number;
   gifFramesPerSecond?: number;
   gifRange?: { startTicks: number; endTicks: number };

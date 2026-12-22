@@ -1,6 +1,6 @@
 // The export sheet's choices (phase 9p, decision record 0152): the video,
 // its sound alone, a GIF or the picture at the playhead; a video's
-// resolution (480p to 4K in the project's shape), frame rate, quality and
+// resolution (480p to 4K in the project's shape), frame rate, bit rate and
 // HEVC, offered only when the phone has an encoder for it
 // (`get_export_formats`, asked once). The back end checks the whole export
 // (`check_file_export`) before it starts, so a choice the phone cannot write
@@ -16,6 +16,10 @@ import {
   DEFAULT_EXPORT_SHEET_CHOICES,
   canvasOf,
   estimatedExportBytes,
+  frameRateStepsOf,
+  recommendedMegabitsPerSecond,
+  resolutionNameOf,
+  sizeStepsOf,
   exportRequestOf,
   exportSizesOf,
   gifRangeAt,
@@ -43,6 +47,28 @@ export class ExportChoicesTool {
   get sizes(): ExportChoice[] {
     const view = this.host.view;
     return view ? exportSizesOf(canvasOf(view)) : [];
+  }
+
+  /** The steps of the three sliders: sizes, frame rates, and the bit rate Kadr recommends. */
+  get sizeSteps(): ExportChoice[] {
+    const view = this.host.view;
+    return view ? sizeStepsOf(canvasOf(view)) : [];
+  }
+
+  get frameRateSteps(): ReturnType<typeof frameRateStepsOf> {
+    const view = this.host.view;
+    return view ? frameRateStepsOf(view) : [];
+  }
+
+  get recommendedMegabits(): number {
+    const view = this.host.view;
+    return view ? recommendedMegabitsPerSecond(this.choices, view, this.formats) : 0;
+  }
+
+  /** The chosen size as people name it ("1080p"): the editor's top bar shows it. */
+  get sizeName(): string {
+    const picture = this.sizes.find((choice) => choice.size === this.choices.size)?.picture;
+    return picture ? resolutionNameOf(picture) : "";
   }
 
   /** Whether *HEVC* is offered. */

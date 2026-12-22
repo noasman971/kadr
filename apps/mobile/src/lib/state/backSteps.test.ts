@@ -30,4 +30,30 @@ describe("the phone's back button", () => {
     removeSecond();
     expect(goBackOneStep()).toBe(false);
   });
+
+  it("leaves what is on top on the screen, whatever the order the steps came in", () => {
+    const left: string[] = [];
+    const remove = (["sheet", "selection", "panel", "project", "fullScreen"] as const).map((level) => {
+      const takeAway = addBackStep(() => {
+        left.push(level);
+        takeAway();
+      }, level);
+      return takeAway;
+    });
+    while (goBackOneStep());
+    expect(left).toEqual(["sheet", "panel", "fullScreen", "selection", "project"]);
+    remove.forEach((takeAway) => takeAway());
+  });
+
+  it("keeps a sheet over the selection that changes under it", () => {
+    const closeSheet = vi.fn();
+    const deselect = vi.fn();
+    const sheetClosed = addBackStep(closeSheet, "sheet");
+    const selectionGone = addBackStep(deselect, "selection");
+    goBackOneStep();
+    expect(closeSheet).toHaveBeenCalledOnce();
+    expect(deselect).not.toHaveBeenCalled();
+    sheetClosed();
+    selectionGone();
+  });
 });

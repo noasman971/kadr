@@ -64,7 +64,9 @@ pub struct MobileState {
 
 impl MobileState {
     /// Stops the analyses of the project left (a transcription, the blur
-    /// tool's tracking, a stabilisation, the Sound sheet's analyses). Call it
+    /// tool's tracking, a stabilisation, the Sound sheet's analyses) and drops
+    /// its timeline's thumbnails still waiting, which would hold the decoders
+    /// back from the next project's. Call it
     /// **after** replacing or closing the project: an analysis starting in
     /// between would otherwise see the old opening and run on.
     pub fn stop_analyses_of_project_left(&self) {
@@ -74,5 +76,6 @@ impl MobileState {
         self.loudness_measures.stop_all();
         self.silence_searches.stop_all();
         self.beat_analyses.stop_all();
+        self.thumbnails.forget_timeline_thumbnails();
     }
 }

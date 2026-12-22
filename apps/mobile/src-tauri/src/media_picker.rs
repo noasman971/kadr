@@ -7,7 +7,8 @@
 //! them (decision 0146); the copies are reported one by one.
 //! No permission is needed. On the computer there is no picker: the app offers
 //! the videos of its media folder instead. The same plugin opens the system's
-//! file picker for other files, such as a colour look (phase 9n).
+//! file picker for other files, such as a colour look (phase 9n), and tells how
+//! much room is left where the app's folders are.
 
 use std::path::{Path, PathBuf};
 
@@ -93,6 +94,24 @@ struct PickFileArguments<'folder> {
 struct PickedVideo {
     #[serde(default)]
     path: Option<String>,
+}
+
+/// How long the free space is waited for.
+#[cfg(target_os = "android")]
+const LONGEST_FREE_SPACE_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// What `freeSpace` is asked: a folder that exists.
+#[cfg(target_os = "android")]
+#[derive(Serialize)]
+struct FreeSpaceArguments<'folder> {
+    folder: &'folder str,
+}
+
+/// What it answers.
+#[cfg(target_os = "android")]
+#[derive(Deserialize)]
+struct FreeSpace {
+    bytes: u64,
 }
 
 /// The app's plugin, which registers the Kotlin side on Android.
@@ -211,6 +230,41 @@ pub fn pick_media<R: Runtime>(
             ErrorCode::MediaUnreadable,
             "this platform has no photo picker: put videos in the app's media folder",
         ))
+    }
+}
+
+/// The bytes the app can still write on the storage `folder` is on; `None` when
+/// the phone does not say in time, and on the computer, where nobody asks.
+/// Blocks for a moment: call it off the interface's thread, which answers.
+pub fn free_space_in<R: Runtime>(app: &AppHandle<R>, folder: &Path) -> Option<u64> {
+    #[cfg(target_os = "android")]
+    {
+        use tauri::Manager;
+        let app = app.clone();
+        let folder = folder.to_string_lossy().into_owned();
+        let (answer, free_space) = std::sync::mpsc::channel();
+        tauri::async_runtime::spawn(async move {
+            let Some(picker) = app.try_state::<MediaPicker<R>>() else {
+                return;
+            };
+            let read = picker
+                .0
+                .run_mobile_plugin_async::<FreeSpace>(
+                    "freeSpace",
+                    FreeSpaceArguments { folder: &folder },
+                )
+                .await;
+            let _ = answer.send(read);
+        });
+        // No answer ever comes once the activity is gone: whoever waits for the
+        // caller's thread to end must not wait for it.
+        let read = free_space.recv_timeout(LONGEST_FREE_SPACE_WAIT).ok()?;
+        read.ok().map(|free_space| free_space.bytes)
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (app, folder);
+        None
     }
 }
 

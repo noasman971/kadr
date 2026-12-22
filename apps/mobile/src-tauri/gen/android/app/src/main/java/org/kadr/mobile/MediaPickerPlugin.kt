@@ -6,6 +6,7 @@ import android.graphics.Bitmap
 import android.graphics.ImageDecoder
 import android.media.ExifInterface
 import android.net.Uri
+import android.os.StatFs
 import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
 import androidx.activity.result.ActivityResult
@@ -53,6 +54,12 @@ class PickSeveralArgs {
 @InvokeArg
 class PickFileArgs {
   lateinit var destinationFolder: String
+}
+
+/** What `freeSpace` is asked: a folder that exists. */
+@InvokeArg
+class FreeSpaceArgs {
+  lateinit var folder: String
 }
 
 /** A video only (a new project's). */
@@ -181,6 +188,21 @@ class MediaPickerPlugin(private val activity: Activity) : Plugin(activity) {
       startActivityForResult(invoke, intent, "filePicked")
     } catch (exception: Exception) {
       invoke.reject(exception.message ?: "the file picker could not open")
+    }
+  }
+
+  /**
+   * The bytes the app can still write on the storage `folder` is on
+   * (`{ "bytes": 123 }`): proxies are not made when it is nearly full
+   * (`proxy_maker.rs`).
+   */
+  @Command
+  fun freeSpace(invoke: Invoke) {
+    try {
+      val folder = invoke.parseArgs(FreeSpaceArgs::class.java).folder
+      invoke.resolve(JSObject().put("bytes", StatFs(folder).availableBytes))
+    } catch (exception: Exception) {
+      invoke.reject(exception.message ?: "the free space could not be read")
     }
   }
 

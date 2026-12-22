@@ -30,6 +30,8 @@ pub struct ExportChoices {
     pub video_codec: Option<ExportVideoCodec>,
     /// A video's quality.
     pub quality: Option<ExportQuality>,
+    /// The bit rate of the quality `custom`, in megabits per second.
+    pub custom_megabits_per_second: Option<f64>,
     /// A GIF's shorter side, in pixels.
     pub gif_shorter_side_in_pixels: Option<u32>,
     /// A GIF's frames per second.
@@ -54,6 +56,9 @@ impl ExportChoices {
         }
         if let Some(quality) = self.quality {
             settings.quality = quality;
+        }
+        if let Some(megabits) = self.custom_megabits_per_second {
+            settings.custom_megabits_per_second = megabits;
         }
         if let Some(side) = self.gif_shorter_side_in_pixels {
             settings.gif_shorter_side_in_pixels = side;
@@ -141,6 +146,16 @@ mod tests {
         }
         .apply_to(&mut picture);
         assert_eq!(picture.picture_time_ticks, 1234);
+    }
+
+    #[test]
+    fn a_bit_rate_chosen_by_hand_is_kept() {
+        let mut settings = export_settings(MobileExportFormat::Mp4, PathBuf::from("a.mp4"));
+        let choices: ExportChoices =
+            serde_json::from_str(r#"{"quality":"custom","customMegabitsPerSecond":20}"#).unwrap();
+        choices.apply_to(&mut settings);
+        assert_eq!(settings.quality, ExportQuality::Custom);
+        assert_eq!(settings.custom_megabits_per_second, 20.0);
     }
 
     #[test]

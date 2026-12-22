@@ -3,7 +3,8 @@
 // box's corner handle turns and resizes it around its middle. It lands on the
 // alignment guides, upright, and at its own size, with a tick under the finger
 // each time. Nothing is sent while fingers move: the box is drawn from `matrix`
-// until `settle`, once the edit was answered.
+// until `settle`, once the edit was answered, and a gesture started before then
+// goes on from where the last one left the picture (`startFrom`).
 
 import type { AffineMatrix, Point } from "$desktop/blur/sourceMapping";
 
@@ -42,8 +43,11 @@ export interface Placing {
   after: PictureValues;
 }
 
+/** A picture left at a new place, whose edit is still to be sent and answered. */
+export type Placed = { type: "placed" } & Placing;
+
 /** What the last finger's lift means. */
-export type PlaceResult = { type: "tapped" } | ({ type: "placed" } & Placing);
+export type PlaceResult = { type: "tapped" } | Placed;
 
 interface Holding {
   start: PlaceStart;
@@ -70,7 +74,9 @@ export class PlaceGesture {
   /** What else shows at this moment, to line up with: it may come once the finger is down. */
   neighbours: Bounds[] = [];
 
-  private holding: Holding | null = null;
+  private holding = $state.raw<Holding | null>(null);
+  /** Where the last gesture left the picture, until its edit is answered. */
+  private left: { placed: Placed; picture: PlacedPicture } | null = null;
 
   constructor(private readonly tick: () => void = hapticTick) {}
 
@@ -78,8 +84,19 @@ export class PlaceGesture {
     return this.holding !== null;
   }
 
+  /** Whether fingers are moving the picture now: not while they only press it, nor once they lifted. */
+  get isMoving(): boolean {
+    return this.isHeld && this.matrix !== null;
+  }
+
   holds(pointerId: number): boolean {
     return this.holding?.fingers.has(pointerId) ?? false;
+  }
+
+  /** `start`, or where the last gesture left that picture while the project does not say so yet. */
+  startFrom(start: PlaceStart): PlaceStart {
+    const left = this.left;
+    return left?.picture.clipId === start.picture.clipId ? { ...start, picture: left.picture, values: left.placed.after } : start;
   }
 
   /** The first finger went down on the picture, or on its corner handle. */
@@ -133,7 +150,7 @@ export class PlaceGesture {
     return { clipId: holding.start.picture.clipId, before: holding.start.values, after: landed.values };
   }
 
-  /** A finger lifted: `null` while others still hold the picture. */
+  /** A finger lifted: `null` while others still hold the picture, and for a tap on the corner handle, which is only dragged. */
   lift(pointerId: number): PlaceResult | null {
     const holding = this.holding;
     if (!holding?.fingers.delete(pointerId)) {
@@ -146,23 +163,44 @@ export class PlaceGesture {
     this.holding = null;
     this.guides = [];
     if (!holding.hasMoved) {
-      this.matrix = null;
-      return { type: "tapped" };
+      this.matrix = this.left?.picture.matrix ?? null;
+      return holding.byHandle ? null : { type: "tapped" };
     }
-    return { type: "placed", clipId: holding.start.picture.clipId, before: holding.start.values, after: holding.values };
+    return this.leaveAt(holding.start, holding.values);
   }
 
-  /** The system took the finger: nothing changes. */
-  cancel(pointerId: number): void {
-    if (this.holds(pointerId)) {
-      this.holding = null;
-      this.guides = [];
-      this.matrix = null;
-    }
+  /** Leaves the picture of `start` at `after`: what a lift does, and an arrow key. */
+  leaveAt(start: PlaceStart, after: PictureValues): Placed {
+    const { picture } = start;
+    const centre = pictureCentre(picture.matrix, picture.width, picture.height);
+    const placed: Placed = { type: "placed", clipId: picture.clipId, before: start.values, after };
+    this.matrix = matrixAfterChange(picture.matrix, centre, start.values, after);
+    this.left = { placed, picture: { ...picture, matrix: this.matrix } };
+    return placed;
   }
 
-  /** The edit was answered and the project's own box is there: the drawn one goes, unless fingers are back. */
-  settle(): void {
+  /** The system took a finger: the picture goes back to where the fingers took it. */
+  cancel(): void {
+    this.holding = null;
+    this.guides = [];
+    this.matrix = this.left?.picture.matrix ?? null;
+  }
+
+  /** The picture is not shown any more: nothing holds it, and no answer is waited for. */
+  forget(): void {
+    this.left = null;
+    this.cancel();
+  }
+
+  /**
+   * The edit of `placed` was answered and the project's own box is there: the
+   * drawn one goes, unless fingers are back or a later edit is on its way.
+   */
+  settle(placed: Placed): void {
+    if (this.left?.placed !== placed) {
+      return;
+    }
+    this.left = null;
     if (this.holding === null) {
       this.matrix = null;
     }

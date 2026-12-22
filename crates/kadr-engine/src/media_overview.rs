@@ -7,7 +7,8 @@
 //!   the same pictures, smaller and quicker (decision record 0055).
 //! - [`compute_waveform_peaks`] decodes a file's sound once, at a low sample rate,
 //!   and keeps the loudest value of each short slice: enough to draw a waveform at
-//!   any zoom, for a few kilobytes per minute.
+//!   any zoom, for a few kilobytes per minute. The sound is looked at as it is
+//!   decoded and never held whole: an hour of it would fill a phone's memory.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -16,7 +17,7 @@ use image::RgbaImage;
 use kadr_core::clip::PlaybackSpeed;
 use kadr_core::media_asset::{MediaAssetDescription, PictureSize};
 use kadr_core::time::{TimeSpan, Timestamp};
-use kadr_media::audio_buffer::{sample_index_at, span_of_sample_count};
+use kadr_media::audio_buffer::{STEREO_CHANNEL_COUNT, sample_index_at, span_of_sample_count};
 use kadr_media::{AudioSegmentRequest, MediaBackend, MediaError, VideoFrameSource};
 
 use crate::picture_scaling::shrink_frame_to_rgba;
@@ -165,21 +166,23 @@ pub fn compute_waveform_peaks(
         }
     };
     let file_end = Timestamp::ZERO + duration;
-    let sound = backend.decode_audio_segment(&AudioSegmentRequest {
-        file_path: description.file_path.clone(),
-        source_start: Timestamp::ZERO,
-        source_end: file_end,
-        speed: PlaybackSpeed::NORMAL,
-        output_sample_rate_in_hertz: WAVEFORM_ANALYSIS_SAMPLE_RATE_IN_HERTZ,
-        output_samples_per_channel: sample_index_at(
-            file_end,
-            WAVEFORM_ANALYSIS_SAMPLE_RATE_IN_HERTZ,
-        ),
-    })?;
-    let peak_count = peak_count_for(duration, peaks_per_second);
+    let sample_count = sample_index_at(file_end, WAVEFORM_ANALYSIS_SAMPLE_RATE_IN_HERTZ);
+    let mut collector =
+        PeakCollector::new(sample_count, peak_count_for(duration, peaks_per_second));
+    backend.stream_audio_segment(
+        &AudioSegmentRequest {
+            file_path: description.file_path.clone(),
+            source_start: Timestamp::ZERO,
+            source_end: file_end,
+            speed: PlaybackSpeed::NORMAL,
+            output_sample_rate_in_hertz: WAVEFORM_ANALYSIS_SAMPLE_RATE_IN_HERTZ,
+            output_samples_per_channel: sample_count,
+        },
+        &mut |samples| collector.read(samples),
+    )?;
     Ok(WaveformPeaks {
         peaks_per_second,
-        peaks: loudest_values_per_slice(sound.interleaved_samples(), peak_count),
+        peaks: collector.finish(),
     })
 }
 
@@ -194,31 +197,155 @@ fn peak_count_for(duration: TimeSpan, peaks_per_second: u32) -> usize {
     }
 }
 
-/// Splits interleaved stereo samples into `slice_count` equal slices and keeps the
-/// loudest absolute value of each, as 0–255.
-fn loudest_values_per_slice(interleaved_samples: &[f32], slice_count: usize) -> Vec<u8> {
-    let frame_count = interleaved_samples.len() / 2;
-    (0..slice_count)
-        .map(|slice| {
-            let first_frame = slice * frame_count / slice_count.max(1);
-            let end_frame = ((slice + 1) * frame_count / slice_count.max(1)).min(frame_count);
-            let loudest = interleaved_samples[first_frame * 2..end_frame * 2]
+/// Splits a sound that comes piece by piece into equal slices and keeps the
+/// loudest absolute value of each, as 0–255. The slices are counted from the
+/// start of the whole sound, wherever the pieces are cut.
+struct PeakCollector {
+    /// Samples per channel of the whole sound.
+    frame_count: u64,
+    /// Slices of the whole sound.
+    slice_count: usize,
+    /// The slices passed.
+    peaks: Vec<u8>,
+    /// Samples per channel read so far.
+    read_frame_count: u64,
+    /// The loudest value read of the slice that is not passed yet.
+    loudest: f32,
+}
+
+impl PeakCollector {
+    fn new(frame_count: usize, slice_count: usize) -> Self {
+        Self {
+            frame_count: frame_count as u64,
+            slice_count,
+            peaks: Vec::with_capacity(slice_count),
+            read_frame_count: 0,
+            loudest: 0.0,
+        }
+    }
+
+    /// Reads the next interleaved stereo samples.
+    fn read(&mut self, interleaved_samples: &[f32]) {
+        let mut rest = interleaved_samples;
+        while self.peaks.len() < self.slice_count {
+            let frames_left_in_slice = self.end_of_current_slice() - self.read_frame_count;
+            let read_frames = frames_left_in_slice.min((rest.len() / STEREO_CHANNEL_COUNT) as u64);
+            let (in_slice, after) = rest.split_at(read_frames as usize * STEREO_CHANNEL_COUNT);
+            self.loudest = in_slice
                 .iter()
-                .fold(0.0_f32, |loudest, sample| loudest.max(sample.abs()));
-            (loudest.clamp(0.0, 1.0) * 255.0).round() as u8
-        })
-        .collect()
+                .fold(self.loudest, |loudest, sample| loudest.max(sample.abs()));
+            self.read_frame_count += read_frames;
+            if read_frames < frames_left_in_slice {
+                return;
+            }
+            self.pass_slice();
+            rest = after;
+        }
+    }
+
+    /// Where the slice being read ends, in samples per channel.
+    fn end_of_current_slice(&self) -> u64 {
+        let slices_passed_then = self.peaks.len() as u64 + 1;
+        slices_passed_then * self.frame_count / self.slice_count as u64
+    }
+
+    fn pass_slice(&mut self) {
+        self.peaks
+            .push((self.loudest.clamp(0.0, 1.0) * 255.0).round() as u8);
+        self.loudest = 0.0;
+    }
+
+    /// The peak of every slice: silent ones where the sound ended early.
+    fn finish(mut self) -> Vec<u8> {
+        while self.peaks.len() < self.slice_count {
+            self.pass_slice();
+        }
+        self.peaks
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// The peaks of `samples`, whose sound comes `piece_length` samples per
+    /// channel at a time.
+    fn peaks_in_pieces(samples: &[f32], slice_count: usize, piece_length: usize) -> Vec<u8> {
+        let mut collector = PeakCollector::new(samples.len() / 2, slice_count);
+        for piece in samples.chunks(piece_length * 2) {
+            collector.read(piece);
+        }
+        collector.finish()
+    }
+
+    /// The loudest value of each slice, from the whole sound at once.
+    fn peaks_of_the_whole(samples: &[f32], slice_count: usize) -> Vec<u8> {
+        let frame_count = samples.len() / 2;
+        (0..slice_count)
+            .map(|slice| {
+                let first_frame = slice * frame_count / slice_count;
+                let end_frame = (slice + 1) * frame_count / slice_count;
+                let loudest = samples[first_frame * 2..end_frame * 2]
+                    .iter()
+                    .fold(0.0_f32, |loudest, sample| loudest.max(sample.abs()));
+                (loudest.clamp(0.0, 1.0) * 255.0).round() as u8
+            })
+            .collect()
+    }
+
     #[test]
     fn peaks_keep_the_loudest_value_of_each_slice() {
         // Four stereo frames, two slices.
         let samples = [0.1, -0.2, 0.05, 0.0, -1.0, 0.5, 0.25, 0.25];
-        assert_eq!(loudest_values_per_slice(&samples, 2), vec![51, 255]);
+        assert_eq!(peaks_in_pieces(&samples, 2, 4), vec![51, 255]);
+    }
+
+    #[test]
+    fn the_peaks_do_not_depend_on_where_the_pieces_are_cut() {
+        // 2.005 s at 8 kHz in 201 slices of 79.8 samples: no slice, no piece
+        // and not the whole sound are multiples of one another.
+        let samples: Vec<f32> = (0..16_040 * 2)
+            .map(|index| (index * index % 7_919) as f32 / 7_919.0 - 0.5)
+            .collect();
+        let whole = peaks_of_the_whole(&samples, 201);
+        for piece_length in [1, 79, 80, 170, 4_096, 16_039, 20_000] {
+            assert_eq!(
+                peaks_in_pieces(&samples, 201, piece_length),
+                whole,
+                "pieces of {piece_length}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_click_of_an_hour_is_one_peak_in_its_place() {
+        // 1 h 0 min 1.005 s at 800 samples per second, a click at each second.
+        let frame_count = 3_601 * 800 + 4;
+        let slice_count = 360_101;
+        let mut collector = PeakCollector::new(frame_count, slice_count);
+        let mut next_frame = 0;
+        while next_frame < frame_count {
+            let end_frame = (next_frame + 1_021).min(frame_count);
+            let piece: Vec<f32> = (next_frame..end_frame)
+                .flat_map(|frame| [if frame % 800 == 0 { 1.0 } else { 0.0 }, 0.0])
+                .collect();
+            collector.read(&piece);
+            next_frame = end_frame;
+        }
+        let peaks = collector.finish();
+        assert_eq!(peaks.len(), slice_count);
+        let clicks: Vec<usize> = (0..slice_count).filter(|slice| peaks[*slice] > 0).collect();
+        assert_eq!(clicks.len(), 3_602);
+        for (second, slice) in clicks.into_iter().enumerate() {
+            assert!(slice.abs_diff(second * 100) <= 1, "{second} s: {slice}");
+        }
+    }
+
+    #[test]
+    fn a_sound_that_ends_early_is_silent_to_its_end() {
+        let mut collector = PeakCollector::new(10, 5);
+        collector.read(&[1.0; 6]);
+        assert_eq!(collector.finish(), vec![255, 255, 0, 0, 0]);
     }
 
     #[test]
@@ -230,6 +357,6 @@ mod tests {
 
     #[test]
     fn silence_gives_flat_peaks() {
-        assert_eq!(loudest_values_per_slice(&[0.0; 20], 5), vec![0; 5]);
+        assert_eq!(peaks_in_pieces(&[0.0; 20], 5, 3), vec![0; 5]);
     }
 }

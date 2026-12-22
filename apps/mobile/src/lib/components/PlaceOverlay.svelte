@@ -4,10 +4,10 @@
   `viewBox`. One finger moves it, two pinch and turn it; guides show, and the
   phone ticks, when it is centred or in line with something else. A title's box
   has a button at each corner: delete, change its words, duplicate, and a handle
-  that turns and resizes it. The change is sent when the fingers lift, as one
-  undo step (a keyframe at the playhead when it is animated). A tap selects
-  what is under it, opens the words of the title already selected, and beside
-  everything lets the selection go.
+  that turns and resizes it, dragged or with the arrow keys. The change is sent
+  when the fingers lift, as one undo step (a keyframe at the playhead when it is
+  animated). A tap selects what is under it, opens the words of the title already
+  selected, and beside everything lets the selection go.
 -->
 <script lang="ts">
   import { untrack } from "svelte";
@@ -18,8 +18,14 @@
   import { duplicateRequestOf } from "../editing/clipMenu";
   import { boundsOf } from "../gestures/alignmentGuides";
   import { swallowClickAfterLift } from "../gestures/ghostClick";
-  import { isOnPicture, pictureValuesAt } from "../gestures/pictureGestures";
-  import { PlaceGesture, TAP_DISTANCE_IN_CSS_PIXELS, type PlaceStart } from "../gestures/placeGesture.svelte";
+  import {
+    LARGEST_PINCHED_SCALE,
+    SMALLEST_PINCHED_SCALE,
+    isOnPicture,
+    pictureValuesAt,
+    valuesAfterKey,
+  } from "../gestures/pictureGestures";
+  import { PlaceGesture, TAP_DISTANCE_IN_CSS_PIXELS, type Placed, type PlaceStart } from "../gestures/placeGesture.svelte";
   import { translate } from "../i18n/translate";
   import { elementUnder, elementsShownAt, placedClip, placedTitle } from "../state/canvasElements";
   import { editorSession } from "../state/editorSession.svelte";
@@ -36,7 +42,7 @@
   const title = $derived(editorSession.title.selected?.title ?? null);
   const clip = $derived(title ?? editorSession.picture.selectedPictureClip);
   const isSheetOpen = $derived(sheetSpace.height > 0);
-  /** A title is still placed while the sheet of its style is open. */
+  /** A title's box still shows while a sheet changes the title. */
   const isShown = $derived(
     settings !== null &&
       !editorSession.isPlaying &&
@@ -77,6 +83,27 @@
     }
   });
 
+  /** What the fingers hold: its box goes with it. */
+  const selectedId = $derived(clip?.id ?? null);
+
+  // The overlay or the selection goes under the finger (the back button, a
+  // sheet, the full screen): what the finger was doing goes with it.
+  $effect(() => {
+    void surface;
+    void selectedId;
+    return letGo;
+  });
+
+  function letGo(): void {
+    const wasHeld = gesture.isHeld;
+    gesture.forget();
+    besideStart = null;
+    isTurning = false;
+    if (wasHeld) {
+      editorSession.dropTrial();
+    }
+  }
+
   const picture = $derived.by(() => {
     if (!clip) {
       return null;
@@ -104,6 +131,15 @@
     ].map((corner) => applyMatrix(matrix, corner)) as [Point, Point, Point, Point];
   });
   const outline = $derived(corners?.map((corner) => `${corner.x},${corner.y}`).join(" ") ?? null);
+
+  /** The selected title's size in percent and its turn in degrees, which its handle changes. */
+  const titleValues = $derived.by(() => {
+    if (!title) {
+      return null;
+    }
+    const { scale, rotation } = pictureValuesAt(title, editorSession.playheadTicks);
+    return { size: Math.round(scale * 100), turn: Math.round(rotation) };
+  });
 
   /** Where each corner's button stands, in CSS pixels from the preview's corner. */
   const buttonPlaces = $derived.by(() => {
@@ -150,17 +186,17 @@
       : null;
   }
 
-  /** What a finger going down now would place. */
+  /** What a finger going down now would place, from where the last one left it. */
   function placeStart(): PlaceStart | null {
     if (!picture || !clip || !settings) {
       return null;
     }
-    return {
+    return gesture.startFrom({
       picture,
       values: pictureValuesAt(clip, editorSession.playheadTicks),
       canvas: { width: settings.canvasWidth, height: settings.canvasHeight },
       screenScale: screen.scale,
-    };
+    });
   }
 
   function fingerDown(event: PointerEvent): void {
@@ -211,6 +247,23 @@
     gesture.begin(start, event.pointerId, point, { x: event.clientX, y: event.clientY }, true);
   }
 
+  /** The arrow keys on the handle, for a keyboard and for screen readers, which send them to a slider. */
+  function handleKey(event: KeyboardEvent): void {
+    const start = placeStart();
+    const after = start && valuesAfterKey(start.values, event.key);
+    if (start && after && !gesture.isHeld) {
+      event.preventDefault();
+      void place(gesture.leaveAt(start, after));
+    }
+  }
+
+  /** Sends where the picture was left; its box is drawn there until the project's own is known. */
+  async function place(placed: Placed): Promise<void> {
+    await editorSession.title.place(placed.clipId, placed.before, placed.after);
+    await refresh();
+    gesture.settle(placed);
+  }
+
   function fingerMove(event: PointerEvent): void {
     const point = canvasPointOf(event);
     if (point) {
@@ -232,11 +285,9 @@
       return;
     }
     const result = gesture.lift(event.pointerId);
-    isTurning = false;
+    isTurning = isTurning && gesture.isHeld;
     if (result?.type === "placed") {
-      await editorSession.title.place(result.clipId, result.before, result.after);
-      await refresh();
-      gesture.settle();
+      await place(result);
     } else if (result?.type === "tapped") {
       await tapped(event);
     }
@@ -276,7 +327,8 @@
       besideStart = null;
     }
     if (gesture.holds(event.pointerId)) {
-      gesture.cancel(event.pointerId);
+      gesture.cancel();
+      isTurning = false;
       editorSession.dropTrial();
     }
   }
@@ -319,7 +371,7 @@
     {/if}
   </svg>
   {#if buttonPlaces && !isSheetOpen}
-    {#if !gesture.matrix}
+    {#if !gesture.isMoving}
       <button
         class="corner"
         type="button"
@@ -350,10 +402,17 @@
     {/if}
     <button
       class="corner"
-      class:away={gesture.matrix && !isTurning}
+      class:away={gesture.isMoving && !isTurning}
       type="button"
+      role="slider"
       style={placeStyle(buttonPlaces.turns)}
       aria-label={translate("picture.turnAndResize")}
+      aria-orientation="vertical"
+      aria-valuemin={SMALLEST_PINCHED_SCALE * 100}
+      aria-valuemax={LARGEST_PINCHED_SCALE * 100}
+      aria-valuenow={titleValues?.size ?? 100}
+      aria-valuetext={titleValues ? `${titleValues.size}%, ${titleValues.turn}°` : undefined}
+      onkeydown={handleKey}
       onpointerdown={handleDown}
       onpointermove={fingerMove}
       onpointerup={(event) => void fingerUp(event)}

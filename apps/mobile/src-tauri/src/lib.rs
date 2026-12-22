@@ -121,7 +121,10 @@ fn start() -> Result<(), tauri::Error> {
         .setup(|app| {
             let folders = AppFolders::create(app_folder_root(app)?)?;
             let trial = TrialFolder::create(trial_folder_root(app)?)?;
-            let proxies = ProxyMaker::start(folders.proxies_folder())?;
+            let storage_app = app.handle().clone();
+            let proxies = ProxyMaker::start(folders.proxies_folder(), move |folder| {
+                media_picker::free_space_in(&storage_app, folder)
+            })?;
             let backend: Arc<dyn MediaBackend> = Arc::from(create_platform_media_backend()?);
             app.manage(MobileState {
                 engine: PreviewEngine::start(proxies.ready_proxies(), proxies.preview_use())?,

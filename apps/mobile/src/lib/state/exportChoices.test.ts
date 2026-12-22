@@ -14,6 +14,7 @@ const backend = vi.hoisted(() => ({
 }));
 vi.mock("../api/editorBackend", () => backend);
 
+import { bitRateStepsAround } from "../editing/exportChoices";
 import { ExportChoicesTool } from "./exportChoices.svelte";
 
 const SECOND = TICKS_PER_SECOND;
@@ -90,6 +91,34 @@ describe("the export sheet's choices", () => {
         },
       },
     ]);
+  });
+
+  it("has steps in order, with the project's own frame rate and the recommended bit rate at their rank", () => {
+    const editor = standInEditor();
+    const tool = new ExportChoicesTool(editor);
+    expect(tool.sizeSteps.map(({ picture }) => picture.width)).toEqual([480, 720, 1080, 1440, 2160]);
+    expect(tool.frameRateSteps.map(({ choice }) => choice)).toEqual(["24", "25", null, "50", "60"]);
+    editor.view!.settings.frameRateNumerator = 30_000;
+    editor.view!.settings.frameRateDenominator = 1001;
+    expect(tool.frameRateSteps.map(({ choice }) => choice)).toEqual(["24", "25", null, "30", "50", "60"]);
+    expect(bitRateStepsAround(6.2)).toEqual([5, null, 10, 20, 50, 100]);
+    expect(bitRateStepsAround(120)).toEqual([5, 10, 20, 50, 100, null]);
+  });
+
+  it("sends the recommended quality, or the bit rate chosen", async () => {
+    const editor = standInEditor();
+    const tool = new ExportChoicesTool(editor);
+    tool.choose({ size: "resolution720p" });
+    expect(tool.sizeName).toBe("720p");
+    const recommended = tool.estimatedBytes!;
+    await tool.start();
+    tool.choose({ megabitsPerSecond: 20 });
+    await tool.start();
+    expect(editor.started.map(({ choices }) => [choices.quality, choices.customMegabitsPerSecond])).toEqual([
+      ["recommended", undefined],
+      ["custom", 20],
+    ]);
+    expect(tool.estimatedBytes!).toBeGreaterThan(recommended);
   });
 
   it("goes back to the project's size when the new shape does not offer the one chosen", () => {

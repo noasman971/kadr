@@ -5,12 +5,15 @@
   or the user starts. Built for a phone held upright, the tools at the bottom.
 -->
 <script lang="ts">
+  import { onMount } from "svelte";
+
   import Icon from "./Icon.svelte";
   import MeasureSheet from "./MeasureSheet.svelte";
   import PreviewSurface from "./PreviewSurface.svelte";
   import ScrubBar from "./ScrubBar.svelte";
   import TimelineStrip from "./TimelineStrip.svelte";
   import VideoSheet from "./VideoSheet.svelte";
+  import { addBackStep } from "../state/backSteps";
   import { session } from "../state/trialSession.svelte";
 
   interface Props {
@@ -24,6 +27,15 @@
 
   const video = $derived(session.video);
   const measurement = $derived(session.measurement);
+
+  // The phone's back button does what the arrow does, which waits for a measurement to end.
+  onMount(() => addBackStep(leaveUnlessMeasuring));
+
+  function leaveUnlessMeasuring(): void {
+    if (!session.isMeasuring) {
+      onBack();
+    }
+  }
 
   // Results appear when a measurement ends, whoever started it.
   $effect(() => {

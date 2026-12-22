@@ -27,7 +27,8 @@
 
   Each cut of the main track has a white mark (phase 9o, decision record
   0151), with a bow tie when the cut has a transition: a tap on it opens the
-  cut's transition sheet.
+  cut's transition sheet. The selected clip's handles take the place of the
+  marks at its edges.
 
   A long press on a clip of the main track, released without moving, opens
   its menu (phase 9n, decision record 0153): Duplicate, Freeze frame, Replace,
@@ -38,7 +39,8 @@
 
   Its look (decision record 0147): the filmstrips carry no name, the selected
   clip's white frame says how long it is, and the lanes are plain blocks of
-  one colour each, a sound's with its waveform.
+  one colour each, a sound's with its waveform. It stays here while the preview
+  has the whole screen (`isHidden`), with its zoom and its pictures.
 -->
 <script lang="ts">
   import { onDestroy, onMount } from "svelte";
@@ -52,7 +54,7 @@
   import { swallowClickAfterLift } from "../gestures/ghostClick";
   import { hapticGrab, hapticTick } from "../gestures/haptics";
   import { PICTURE_VALUES, SOUND_VALUES, keyframeOffsetsOfValues } from "../state/keyframeTool.svelte";
-  import { cutUnderFinger, cutsOf, passesCut } from "../editing/cutMarks";
+  import { cutUnderFinger, cutsOf, markedCutsOf, passesCut } from "../editing/cutMarks";
   import {
     AUDIO_LANE_STEP,
     audioStartAfterMove,
@@ -133,6 +135,12 @@
   const KEYFRAME_MARK_RADIUS = 6;
   /** The mute-all speaker's size, in CSS pixels (a thumb's target). */
   const SPEAKER_SIZE = 44;
+
+  interface Props {
+    isHidden?: boolean;
+  }
+
+  let { isHidden = false }: Props = $props();
 
   let canvas: HTMLCanvasElement | undefined = $state();
   let pixelsPerSecond = $state(STARTING_PIXELS_PER_SECOND);
@@ -427,10 +435,7 @@
     context.save();
     context.lineCap = "round";
     context.lineJoin = "round";
-    for (const cut of cutsOf(track)) {
-      if (isBesideSelectedClip(track, cut.ticks)) {
-        continue;
-      }
+    for (const cut of markedCutsOf(track, editorSession.selectedClipId)) {
       const x = xOf(cut.ticks, where);
       if (x < -size || x > width + size) {
         continue;
@@ -570,12 +575,6 @@
       context.roundRect(handleLeft + HANDLE_WIDTH / 2 - 1, middle - lineHeight / 2, 2, lineHeight, 1);
       context.fill();
     }
-  }
-
-  /** Whether the cut at `ticks` is under a handle of the selected clip. */
-  function isBesideSelectedClip(track: TrackView, ticks: number): boolean {
-    const clip = track.clips.find((candidate) => candidate.id === editorSession.selectedClipId);
-    return !!clip && (clip.startTicks === ticks || clip.startTicks + clip.durationTicks === ticks);
   }
 
   /** How long the selected clip is, in its top right corner, where there is room. */
@@ -1191,7 +1190,7 @@
       }
       editorSession.seek(to);
     } else if (gesture.kind === "trim") {
-      // A finger that stays within a tap's reach of a handle taps (the cut's mark under it).
+      // A finger that stays within a tap's reach of a handle taps (the clip under it).
       if (gesture.isTapSoFar && isTap(gesture.startX, gesture.startY, event.clientX, event.clientY)) {
         return;
       }
@@ -1393,7 +1392,8 @@
       return;
     }
     const track = lane?.kind === "main" ? mainTrackOf(view) : null;
-    const cut = track ? cutUnderFinger(localX(event), cutsOf(track), (cutTicks) => xOf(cutTicks, place())) : null;
+    const cuts = track ? markedCutsOf(track, editorSession.selectedClipId) : [];
+    const cut = cutUnderFinger(localX(event), cuts, (cutTicks) => xOf(cutTicks, place()));
     if (cut) {
       editorSession.transition.openAtCut(cut.before.id);
       return;
@@ -1465,7 +1465,7 @@
   }
 </script>
 
-<div class="timeline-area">
+<div class="timeline-area" hidden={isHidden}>
   <canvas
     class="timeline"
     style:--subtitle-lanes-height={`${subtitleTracks.length * SUBTITLE_LANE_STEP}px`}

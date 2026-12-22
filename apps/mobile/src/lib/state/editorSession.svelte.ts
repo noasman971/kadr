@@ -33,6 +33,8 @@ import type {
   MobileExportChoices,
   MobileExportFormat,
   PickedFiles,
+  PickProgress,
+  ProjectStarted,
   ProjectSummary,
 } from "../api/editorBackend";
 import { fetchTimedPreviewFrame } from "../api/mobileBackend";
@@ -136,6 +138,16 @@ export interface Loading {
   total: number;
 }
 
+/**
+ * A project or files on their way into the editor, or a project of the home
+ * screen being changed. It is over once done, or once the user has left it:
+ * nothing it still brings is shown then.
+ */
+interface Load {
+  /** How many chosen files leaving now would lose: their copies are under way (0: none that is known). */
+  copyingCount: number;
+}
+
 /** The cue whose words the sheet edits, and the opening it belongs to. */
 export interface CueWordsEditing {
   clipId: number;
@@ -219,6 +231,8 @@ export class EditorSession {
   private renderer: FrameRenderer | null = null;
   private readonly sound = new SoundPlayer(this.soundDependencies());
   private lastChange: Promise<unknown> = Promise.resolve();
+  /** What the user waits for now (`null`: nothing). */
+  private load: Load | null = null;
   private isShowingFrame = false;
   private wantedTicks: number | null = null;
   /** The moment and the size of the last frame asked or played. */
@@ -332,37 +346,60 @@ export class EditorSession {
    * closes, and says how many files are copied.
    */
   async pickAndCreateProject(): Promise<boolean> {
-    return this.whileBusy(async () => {
-      const picked = await backend.pickSeveral((progress) => (this.loading = { what: "project", ...progress }));
+    return this.whileBusy(async (load) => {
+      const picked = await backend.pickSeveral((progress) => this.followCopies(load, "project", progress));
       if (picked.names.length === 0) {
         return false;
       }
-      await this.startProject(picked.names, picked.failedCount);
-      return true;
+      return this.bringProject(load, () => backend.createProject(picked.names), picked.failedCount);
     });
   }
 
   /** Starts a project from a video of the app's media folder. */
   async createProject(mediaFileName: string): Promise<boolean> {
-    return this.whileBusy(async () => {
+    return this.whileBusy(async (load) => {
       this.loading = { what: "project", copied: 0, total: 0 };
-      await this.startProject([mediaFileName], 0);
-      return true;
+      return this.bringProject(load, () => backend.createProject([mediaFileName]));
     });
-  }
-
-  private async startProject(mediaFileNames: string[], failedCount: number): Promise<void> {
-    const started = await backend.createProject(mediaFileNames);
-    this.showProject(started.view);
-    this.tellFilesLeftOut(started.leftOut.length + failedCount);
   }
 
   async openProject(fileName: string): Promise<boolean> {
-    return this.whileBusy(async () => {
+    return this.whileBusy(async (load) => {
       this.loading = { what: "project", copied: 0, total: 0 };
-      this.showProject(await backend.openProject(fileName));
+      return this.bringProject(load, async () => ({ view: await backend.openProject(fileName), leftOut: [] }));
+    });
+  }
+
+  /**
+   * Shows the project the back end creates or opens with `bring`; answers
+   * whether it did. It takes its turn among the changes: the back end keeps the
+   * last project it was given, and closes whichever is open, so a project left
+   * while it was on its way must have come, and been closed by that leaving,
+   * before the next one is asked for.
+   */
+  private async bringProject(load: Load, bring: () => Promise<ProjectStarted>, failedCount = 0): Promise<boolean> {
+    return this.inOrder(async () => {
+      if (this.load !== load) {
+        return false;
+      }
+      // The project is made from here on, even if the user leaves.
+      load.copyingCount = 0;
+      const { view, leftOut } = await bring();
+      if (this.load !== load) {
+        return false;
+      }
+      this.showProject(view);
+      this.tellFilesLeftOut(leftOut.length + failedCount);
       return true;
     });
+  }
+
+  /** Shows how far the copies of the files chosen for `load` are, while the user waits for them. */
+  private followCopies(load: Load, what: Loading["what"], progress: PickProgress): void {
+    if (this.load === load) {
+      load.copyingCount = progress.total;
+      this.loading = { what, ...progress };
+    }
   }
 
   /** Says that some of the chosen files are missing from the timeline. */
@@ -382,10 +419,13 @@ export class EditorSession {
     return this.changeProjects(() => backend.deleteProject(fileName));
   }
 
-  /** Runs a change of the home screen's projects, then lists them again. */
+  /**
+   * Runs a change of the home screen's projects, once a project left while it
+   * was opening is closed (an open one is refused), then lists them again.
+   */
   private async changeProjects(change: () => Promise<unknown>): Promise<boolean> {
     const isDone = await this.whileBusy(async () => {
-      await change();
+      await this.inOrder(change);
       return true;
     });
     if (isDone) {
@@ -394,8 +434,14 @@ export class EditorSession {
     return isDone;
   }
 
-  /** Leaves the project (it is saved) for the home screen. */
+  /**
+   * Leaves the project (it is saved) for the home screen, or the one still on
+   * its way: the home screen is then back at once, and a project the back end
+   * was already making or opening is closed once it comes.
+   */
   async closeProject(): Promise<void> {
+    const lostFiles = this.leaveLoad();
+    this.notice = lostFiles;
     this.pause();
     // The back end stops its transcription, its blur analysis and its
     // loudness measure when the project closes.
@@ -411,12 +457,32 @@ export class EditorSession {
     this.clipMenu.forget();
     await this.inOrder(async () => {
       await backend.closeProject();
-      this.view = null;
-      this.hasFrame = false;
-      this.selectedClipId = null;
-      this.cueWords = null;
+      if (this.view) {
+        this.view = null;
+        this.hasFrame = false;
+        this.selectedClipId = null;
+        this.cueWords = null;
+        // Said again on the home screen: the editor's own notices fade. What
+        // the last change had to say meanwhile (a file left out) stays too.
+        this.notice = lostFiles ?? this.notice;
+      }
     });
     await this.loadHome();
+  }
+
+  /**
+   * Stops waiting for what is on its way: the screen can be used again at once.
+   * The phone still copies the files chosen (nothing stops its picker's
+   * copies), but nothing will use them: answers the words that say so, `null`
+   * when no file is lost.
+   */
+  private leaveLoad(): string | null {
+    const copyingCount = this.load?.copyingCount ?? 0;
+    this.endLoad();
+    if (copyingCount === 0) {
+      return null;
+    }
+    return this.view ? filesNotAdded(copyingCount, this.view.name) : translate("home.projectNotCreated");
   }
 
   /** Moves the playhead and shows its frame; stops playback. */
@@ -562,7 +628,7 @@ export class EditorSession {
    */
   async addMedia(): Promise<void> {
     await this.addPickedFiles(
-      () => backend.pickSeveral((progress) => (this.loading = { what: "files", ...progress })),
+      (load) => backend.pickSeveral((progress) => this.followCopies(load, "files", progress)),
       (view) => insertionAt(view, this.playheadTicks),
     );
   }
@@ -1038,7 +1104,6 @@ export class EditorSession {
     this.cueWords = null;
     this.playheadTicks = 0;
     this.hasFrame = false;
-    this.notice = null;
     this.failure = null;
     this.acceptView(view);
   }
@@ -1096,49 +1161,93 @@ export class EditorSession {
   /**
    * Lets the user choose files with `pick` and adds them where `placementIn`
    * says for the view at the moment they are sent (after the edits asked before
-   * them), to the opening the tool was used in; selects a clip added alone.
+   * them), to the opening the tool was used in. Files that come once that
+   * project was left are not added, and the user is told.
    */
   private async addPickedFiles(
-    pick: () => Promise<PickedFiles>,
+    pick: (load: Load) => Promise<PickedFiles>,
     placementIn: (view: ProjectView) => MediaPlacement,
   ): Promise<void> {
-    const openingIdentity = this.view?.openingIdentity ?? null;
-    if (openingIdentity === null) {
+    const project = this.view;
+    if (!project) {
       return;
     }
     this.pause();
-    await this.whileBusy(async () => {
-      const picked = await pick();
+    await this.whileBusy(async (load) => {
+      const picked = await pick(load).catch((error: unknown): PickedFiles => {
+        if (this.load === load) {
+          throw error;
+        }
+        return { names: [], failedCount: 1 };
+      });
+      const chosenCount = picked.names.length + picked.failedCount;
+      if (this.load !== load) {
+        // Leaving has already told it when the copies were known to be under way.
+        if (load.copyingCount === 0 && chosenCount > 0) {
+          this.notice = filesNotAdded(chosenCount, project.name);
+        }
+        return false;
+      }
       if (picked.names.length === 0) {
         return false;
       }
-      const created = await this.inOrder(async () => {
-        const view = this.view;
-        if (!view || view.openingIdentity !== openingIdentity) {
-          return [];
-        }
-        const added = await backend.addMediaFiles(picked.names, placementIn(view), openingIdentity);
-        this.acceptView(added.view);
-        this.tellFilesLeftOut(added.leftOut.length + picked.failedCount);
-        return added.outcome.createdClipIds;
-      });
-      this.selectedClipId = created.length === 1 ? (created[0] ?? null) : created.length > 1 ? null : this.selectedClipId;
+      // Asked before any closing from here on: these files are not lost.
+      load.copyingCount = 0;
+      await this.inOrder(() => this.placeFiles(picked, placementIn, project.openingIdentity));
       return true;
     });
   }
 
-  private async whileBusy(work: () => Promise<boolean>): Promise<boolean> {
-    this.isBusy = true;
-    this.failure = null;
+  /** Adds copied files to the project of `openingIdentity`; selects a clip added alone. */
+  private async placeFiles(
+    picked: PickedFiles,
+    placementIn: (view: ProjectView) => MediaPlacement,
+    openingIdentity: number,
+  ): Promise<void> {
+    const view = this.view;
+    if (!view) {
+      return;
+    }
     try {
-      return await work();
+      const added = await backend.addMediaFiles(picked.names, placementIn(view), openingIdentity);
+      this.acceptView(added.view);
+      this.tellFilesLeftOut(added.leftOut.length + picked.failedCount);
+      const created = added.outcome.createdClipIds;
+      if (created.length > 0) {
+        this.selectedClipId = created.length === 1 ? (created[0] ?? null) : null;
+      }
     } catch (error) {
+      // Said even if the project is being left: these files are nowhere.
       this.failure = describeEditorFailure(error);
+    }
+  }
+
+  /** Runs `work`, which the user waits for until it ends or they leave: what fails after that is not shown. */
+  private async whileBusy(work: (load: Load) => Promise<boolean>): Promise<boolean> {
+    const load: Load = { copyingCount: 0 };
+    this.load = load;
+    this.isBusy = true;
+    this.loading = null;
+    this.failure = null;
+    this.notice = null;
+    try {
+      return await work(load);
+    } catch (error) {
+      if (this.load === load) {
+        this.failure = describeEditorFailure(error);
+      }
       return false;
     } finally {
-      this.isBusy = false;
-      this.loading = null;
+      if (this.load === load) {
+        this.endLoad();
+      }
     }
+  }
+
+  private endLoad(): void {
+    this.load = null;
+    this.isBusy = false;
+    this.loading = null;
   }
 
   /** What *Split* would send now: the selected cue's cut, or the main track's. */
@@ -1254,6 +1363,11 @@ export class EditorSession {
     const frameIndex = Math.max(0, frameIndexAt(this.playheadTicks, frameRate) + frames);
     this.seek(ticksOfFrame(frameIndex, frameRate));
   }
+}
+
+/** Says that `count` chosen files are not in the project `name`, left before they were ready. */
+function filesNotAdded(count: number, name: string): string {
+  return translate(count === 1 ? "home.oneFileNotAdded" : "home.filesNotAdded", { count, name });
 }
 
 /** The file name at the end of `path` (either separator). */

@@ -12,9 +12,10 @@
 //! and slows down while the preview is asked for frames ([`PreviewUse`]):
 //! both decode with the phone's one video chip. Proxies stay in the app's
 //! `Proxies` folder, so a video's proxy is made once and found again when the
-//! app starts next.
+//! app starts next. The folder is trimmed to a size, but never of a proxy the
+//! open project uses; and none is made that would fill the phone's storage.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
@@ -23,8 +24,10 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use kadr_core::media_asset::{MediaAssetDescription, PictureSize};
 use kadr_engine::proxies::{ProxyCache, ProxyMakingOutcome, ReadyProxies, ReadyProxy};
 use kadr_engine::{MediaBackend, create_platform_media_backend};
+use kadr_media::VideoStreamDetails;
 use serde::Serialize;
 
 use crate::proxy_queue::ProxyQueue;
@@ -38,8 +41,22 @@ const PREVIEW_IN_USE_FOR: Duration = Duration::from_millis(400);
 /// still gets the proxies that make scrubbing quick.
 const WAIT_PER_FRAME_WHILE_PREVIEW_IN_USE: Duration = Duration::from_millis(60);
 
-/// The most the proxies folder keeps; the least recently used go first.
+/// The most the proxies folder keeps, the open project's proxies aside; the
+/// least recently used go first.
 const PROXY_FOLDER_LIMIT_IN_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+
+/// The storage a proxy always leaves free: the app still has projects to save
+/// and videos to export, and the phone slows down and warns below it.
+const FREE_SPACE_LEFT_IN_BYTES: u64 = 1024 * 1024 * 1024;
+/// About what the phone's encoder writes for a proxy, every frame a keyframe
+/// (`BITS_PER_PIXEL_EVERY_FRAME_A_KEYFRAME` in kadr-media).
+const PROXY_BITS_PER_PIXEL: f64 = 0.3;
+/// Frame rate assumed when a file gives none.
+const ASSUMED_FRAMES_PER_SECOND: f64 = 30.0;
+
+/// Reads the free space, in bytes, of the storage a folder is on; `None` when
+/// it cannot be known (the computer), and then proxies are made.
+type FreeSpaceReader = Box<dyn Fn(&Path) -> Option<u64> + Send>;
 
 /// Where a video's proxy stands, as the front end sees it.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -124,6 +141,17 @@ struct SharedProxies {
 }
 
 impl SharedProxies {
+    fn new() -> Self {
+        Self {
+            ready: Arc::new(ReadyProxies::new()),
+            statuses: Mutex::new(HashMap::new()),
+            queue: Mutex::new(ProxyQueue::default()),
+            has_changed: Condvar::new(),
+            is_closing: AtomicBool::new(false),
+            preview_activity: PreviewActivity::default(),
+        }
+    }
+
     fn statuses(&self) -> MutexGuard<'_, HashMap<PathBuf, ProxyStatus>> {
         self.statuses.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -221,24 +249,26 @@ pub struct ProxyMaker {
 
 impl ProxyMaker {
     /// Starts the proxy thread, with its proxies in `folder` (created when the
-    /// first one is made).
+    /// first one is made). `free_space_in` reads the free space, in bytes, of
+    /// the storage a folder is on, on the proxy thread; `None` when it cannot
+    /// be known.
     ///
     /// # Errors
     ///
     /// When the system cannot start a thread.
-    pub fn start(folder: PathBuf) -> io::Result<Self> {
-        let shared = Arc::new(SharedProxies {
-            ready: Arc::new(ReadyProxies::new()),
-            statuses: Mutex::new(HashMap::new()),
-            queue: Mutex::new(ProxyQueue::default()),
-            has_changed: Condvar::new(),
-            is_closing: AtomicBool::new(false),
-            preview_activity: PreviewActivity::default(),
-        });
+    pub fn start(
+        folder: PathBuf,
+        free_space_in: impl Fn(&Path) -> Option<u64> + Send + 'static,
+    ) -> io::Result<Self> {
+        let shared = Arc::new(SharedProxies::new());
         let thread_shared = Arc::clone(&shared);
+        let store = ProxyStore {
+            cache: ProxyCache::new(folder),
+            free_space_in: Box::new(free_space_in),
+        };
         let thread = thread::Builder::new()
             .name("kadr-proxies".to_string())
-            .spawn(move || run_proxy_thread(&thread_shared, &ProxyCache::new(folder)))?;
+            .spawn(move || run_proxy_thread(&thread_shared, &store))?;
         Ok(Self {
             shared,
             thread: Some(thread),
@@ -308,7 +338,65 @@ impl Drop for ProxyMaker {
     }
 }
 
-fn run_proxy_thread(shared: &SharedProxies, cache: &ProxyCache) {
+/// Where the proxies are kept, and the room there is for more.
+struct ProxyStore {
+    cache: ProxyCache,
+    free_space_in: FreeSpaceReader,
+}
+
+impl ProxyStore {
+    /// Whether the proxy of the video `description` describes would leave the
+    /// phone enough room. True when the free space is not known.
+    fn has_room_for(
+        &self,
+        description: &MediaAssetDescription,
+        details: &VideoStreamDetails,
+    ) -> bool {
+        let needed = expected_proxy_size_in_bytes(
+            self.cache.format().picture_size_for(details.picture_size),
+            details,
+            description,
+        );
+        (self.free_space_in)(self.cache.folder())
+            .is_none_or(|free| free >= FREE_SPACE_LEFT_IN_BYTES.saturating_add(needed))
+    }
+
+    /// Deletes the least recently used proxies until the folder takes at most
+    /// `largest_size_in_bytes`, but none the preview reads or the open project
+    /// uses: those of its videos still waiting for their turn are not listed as
+    /// ready yet.
+    fn trim(&self, shared: &SharedProxies, largest_size_in_bytes: u64) {
+        let project_videos = shared.queue().project_videos().to_vec();
+        let mut kept: HashSet<PathBuf> = shared.ready.proxy_paths();
+        kept.extend(
+            project_videos
+                .iter()
+                .filter_map(|video| self.cache.ready_proxy_of(video))
+                .map(|proxy| proxy.proxy_path),
+        );
+        self.cache.trim_to_size(largest_size_in_bytes, &kept);
+    }
+}
+
+/// About how large the proxy of a video will be, its pictures `proxy_size`.
+fn expected_proxy_size_in_bytes(
+    proxy_size: PictureSize,
+    details: &VideoStreamDetails,
+    description: &MediaAssetDescription,
+) -> u64 {
+    let frames_per_second = details
+        .frame_rate
+        .map_or(ASSUMED_FRAMES_PER_SECOND, |rate| {
+            rate.as_frames_per_second()
+        });
+    let pixels = f64::from(proxy_size.width_in_pixels) * f64::from(proxy_size.height_in_pixels);
+    let seconds = description
+        .duration
+        .map_or(0.0, |duration| duration.as_seconds());
+    (pixels * frames_per_second * seconds * PROXY_BITS_PER_PIXEL / 8.0) as u64
+}
+
+fn run_proxy_thread(shared: &SharedProxies, store: &ProxyStore) {
     let backend = match create_platform_media_backend() {
         Ok(backend) => backend,
         Err(error) => {
@@ -327,7 +415,7 @@ fn run_proxy_thread(shared: &SharedProxies, cache: &ProxyCache) {
         }
     };
     while let Some(file_path) = shared.wait_for_next() {
-        match proxy_status_after_making(backend.as_ref(), cache, shared, &file_path) {
+        match proxy_status_after_making(backend.as_ref(), store, shared, &file_path) {
             Some(status) => shared.set_status(&file_path, status),
             // Stopped: the project that needed it was left.
             None => {
@@ -344,10 +432,11 @@ fn run_proxy_thread(shared: &SharedProxies, cache: &ProxyCache) {
 /// when it was stopped.
 fn proxy_status_after_making(
     backend: &dyn MediaBackend,
-    cache: &ProxyCache,
+    store: &ProxyStore,
     shared: &SharedProxies,
     file_path: &Path,
 ) -> Option<ProxyStatus> {
+    let cache = &store.cache;
     if let Some(proxy) = cache.ready_proxy_of(file_path) {
         return Some(shared.use_proxy(proxy));
     }
@@ -364,6 +453,11 @@ fn proxy_status_after_making(
     };
     if cache.format().need_of(&details).is_none() {
         return Some(ProxyStatus::NotNeeded);
+    }
+    if !store.has_room_for(&description, &details) {
+        let message = "the storage is nearly full".to_string();
+        log_text(&format!("no proxy of {}: {message}", file_path.display()));
+        return Some(ProxyStatus::Failed { message });
     }
     let started = Instant::now();
     let outcome = cache.make_proxy(backend, &description, |progress| {
@@ -391,7 +485,7 @@ fn proxy_status_after_making(
                 proxy.picture_size.height_in_pixels
             ));
             let status = shared.use_proxy(proxy);
-            cache.trim_to_size(PROXY_FOLDER_LIMIT_IN_BYTES, &shared.ready.proxy_paths());
+            store.trim(shared, PROXY_FOLDER_LIMIT_IN_BYTES);
             Some(status)
         }
         Ok(ProxyMakingOutcome::Cancelled) => None,
@@ -409,7 +503,125 @@ fn proxy_status_after_making(
 mod tests {
     #![allow(clippy::unwrap_used)]
 
+    use kadr_core::time::{FrameRate, TimeSpan};
+    use kadr_engine::proxies::ProxyFormat;
+    use kadr_media::test_patterns::{BeepPattern, TestVideoDescription, write_test_video};
+
     use super::*;
+
+    /// A half-second video called `name` in `folder`.
+    fn short_video(backend: &dyn MediaBackend, folder: &Path, name: &str) -> PathBuf {
+        let output_path = folder.join(name);
+        let duration = TimeSpan::from_milliseconds(500);
+        write_test_video(
+            backend,
+            &TestVideoDescription {
+                output_path: output_path.clone(),
+                width_in_pixels: 320,
+                height_in_pixels: 240,
+                frame_rate: FrameRate::FPS_30,
+                duration,
+                audio_sample_rate_in_hertz: 48_000,
+                sound: BeepPattern::every_second(
+                    1_000.0,
+                    0.5,
+                    duration,
+                    TimeSpan::from_milliseconds(100),
+                ),
+            },
+        )
+        .unwrap();
+        output_path
+    }
+
+    /// The phone's proxies in `folder`, on a storage with `free_space` left.
+    fn phone_store(folder: &Path, free_space: Option<u64>) -> ProxyStore {
+        ProxyStore {
+            cache: ProxyCache::with_format(folder.join("Proxies"), ProxyFormat::PHONE),
+            free_space_in: Box::new(move |_| free_space),
+        }
+    }
+
+    #[test]
+    fn trimming_leaves_the_open_project_s_proxies_their_turn_come_or_not() {
+        let folder = tempfile::tempdir().unwrap();
+        let backend = create_platform_media_backend().unwrap();
+        let store = phone_store(folder.path(), None);
+        let [being_made, waiting, of_another_project] = ["a.mp4", "b.mp4", "c.mp4"].map(|name| {
+            let video = short_video(backend.as_ref(), folder.path(), name);
+            let description = backend.probe(&video).unwrap();
+            store
+                .cache
+                .make_proxy(
+                    backend.as_ref(),
+                    &description,
+                    |_| ControlFlow::Continue(()),
+                )
+                .unwrap();
+            assert!(store.cache.ready_proxy_of(&video).is_some());
+            video
+        });
+        // The project has just opened: the preview has none of its proxies yet.
+        let shared = SharedProxies::new();
+        shared
+            .queue()
+            .replace(&[being_made.clone(), waiting.clone()]);
+        shared.queue().start_next();
+
+        store.trim(&shared, 0);
+
+        assert!(store.cache.ready_proxy_of(&being_made).is_some());
+        assert!(store.cache.ready_proxy_of(&waiting).is_some());
+        assert!(store.cache.ready_proxy_of(&of_another_project).is_none());
+    }
+
+    #[test]
+    fn no_proxy_is_made_that_would_fill_the_storage() {
+        let folder = tempfile::tempdir().unwrap();
+        let backend = create_platform_media_backend().unwrap();
+        let video = short_video(backend.as_ref(), folder.path(), "a.mp4");
+        let shared = SharedProxies::new();
+        let status_with = |free_space| {
+            let store = phone_store(folder.path(), free_space);
+            proxy_status_after_making(backend.as_ref(), &store, &shared, &video)
+        };
+
+        // Room for what is always left free, but not for the proxy too.
+        assert!(matches!(
+            status_with(Some(FREE_SPACE_LEFT_IN_BYTES)),
+            Some(ProxyStatus::Failed { .. })
+        ));
+        let proxies_folder = folder.path().join("Proxies");
+        assert_eq!(ProxyCache::new(proxies_folder).size_in_bytes(), 0);
+        assert!(matches!(
+            status_with(Some(2 * FREE_SPACE_LEFT_IN_BYTES)),
+            Some(ProxyStatus::Ready { .. })
+        ));
+        // Once made it is used, however little room is left.
+        assert!(matches!(
+            status_with(Some(0)),
+            Some(ProxyStatus::Ready { .. })
+        ));
+    }
+
+    #[test]
+    fn a_phone_s_proxy_is_expected_to_take_a_megabyte_a_second() {
+        let folder = tempfile::tempdir().unwrap();
+        let backend = create_platform_media_backend().unwrap();
+        let video = short_video(backend.as_ref(), folder.path(), "a.mp4");
+        let details = backend.describe_video_stream(&video).unwrap();
+        let mut description = backend.probe(&video).unwrap();
+        description.duration = Some(TimeSpan::from_whole_seconds(600));
+        let size = PictureSize {
+            width_in_pixels: 1280,
+            height_in_pixels: 720,
+        };
+        // 1280 x 720 x 30 x 0.3 bits a second, for ten minutes.
+        assert_eq!(
+            expected_proxy_size_in_bytes(size, &details, &description),
+            622_080_000
+        );
+    }
 
     #[test]
     fn the_preview_counts_as_in_use_for_a_moment_after_each_frame() {
@@ -424,7 +636,7 @@ mod tests {
     #[test]
     fn every_video_asked_at_once_gets_an_answer_and_dropping_the_maker_ends_its_thread() {
         let folder = tempfile::tempdir().unwrap();
-        let maker = ProxyMaker::start(folder.path().join("Proxies")).unwrap();
+        let maker = ProxyMaker::start(folder.path().join("Proxies"), |_| None).unwrap();
         // Files that do not exist: each fails, none is forgotten.
         let videos: Vec<PathBuf> = (0..5)
             .map(|number| folder.path().join(format!("missing-{number}.mp4")))
