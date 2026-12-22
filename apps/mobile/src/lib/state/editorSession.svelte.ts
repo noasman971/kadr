@@ -79,6 +79,7 @@ import type { MobileMessageKey } from "../i18n/messages.en";
 import { BlurTool } from "./blurTool.svelte";
 import { ClipMenuTool } from "./clipMenuTool.svelte";
 import { ClipSettingsTool } from "./clipSettings.svelte";
+import { shownTrialOf } from "./editTrials";
 import { ExportChoicesTool } from "./exportChoices.svelte";
 import { FormatTool } from "./formatTool.svelte";
 import { KeyframeTool, movedOntoKeyframe } from "./keyframeTool.svelte";
@@ -246,9 +247,8 @@ export class EditorSession {
   private trial: EditRequest | null = null;
   private isTryingOut = false;
   /**
-   * What was tried out and is being made, the first asked first. A frame tries
-   * out one edit only, on a project that does not have these yet: the preview
-   * keeps the first one until it is answered, and what is tried out next waits.
+   * What was tried out and is being made, the first asked first: the project
+   * does not have these yet, and the preview keeps showing them (`shownTrialOf`).
    */
   private sentTrials: EditRequest[] = [];
   /** The moment and the size of the last frame asked or played. */
@@ -1598,7 +1598,7 @@ export class EditorSession {
         const size = this.frameSize();
         this.lastAskedFrame = { ticks: wanted, size };
         try {
-          const tried = this.sentTrials[0] ?? this.trial;
+          const tried = shownTrialOf(this.trial ? [...this.sentTrials, this.trial] : this.sentTrials);
           const buffer = await fetchTimedPreviewFrame(wanted, size.width, size.height, tried);
           if (this.isPlaying || !this.view) {
             continue;

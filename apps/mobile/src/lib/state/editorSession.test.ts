@@ -281,6 +281,40 @@ describe("the preview's frame", () => {
     await vi.waitFor(() => expect(askedFrames()).toHaveLength(5));
     expect(lastTrial()).toBeNull();
   });
+
+  it("follows a finger that changes the same thing again before the first change is made", async () => {
+    const session = new EditorSession();
+    session.previewArea = area(400, 500);
+    await session.openProject("Interview.kadr");
+    await vi.waitFor(() => expect(askedFrames()).toHaveLength(1));
+    const contrastOf = (contrast: number): EditRequest => ({ type: "setClipColor", clipId: 3, changes: { contrast } });
+    // Files being added hold back every change asked after them.
+    const added = pendingAnswer<EditResponse | null>();
+    const adding = session.sendChange(() => added.promise);
+    const answers = [contrastOf(1.5), contrastOf(1.2)].map((request, index) => {
+      const answer = pendingAnswer<EditResponse>();
+      backend.applyEdit.mockReturnValueOnce(answer.promise);
+      const view = projectView(index + 2);
+      return { request, give: () => answer.resolve({ view, outcome: { createdClipIds: [], notices: [] } } as unknown as EditResponse) };
+    });
+
+    session.tryOut(() => session.edit(contrastOf(1.5)));
+    const first = session.edit(contrastOf(1.5));
+    session.tryOut(() => session.edit(contrastOf(1.2)));
+    await vi.waitFor(() => expect(lastTrial()).toEqual(contrastOf(1.2)));
+    const second = session.edit(contrastOf(1.2));
+
+    added.resolve(null);
+    await adding;
+    answers[0]?.give();
+    await first;
+    await vi.waitFor(() => expect(askedFrames().length).toBeGreaterThan(3));
+    expect(lastTrial()).toEqual(contrastOf(1.2));
+    answers[1]?.give();
+    await second;
+    await vi.waitFor(() => expect(lastTrial()).toBeNull());
+    expect(backend.applyEdit.mock.calls.map(([request]) => request)).toEqual(answers.map(({ request }) => request));
+  });
 });
 
 describe("the words typed in a title", () => {
