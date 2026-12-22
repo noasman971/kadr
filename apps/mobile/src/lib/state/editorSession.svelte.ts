@@ -677,24 +677,24 @@ export class EditorSession {
   /**
    * *Add* (phase 9k, decision records 0141 and 0146): videos and photos chosen
    * in the photo picker, inserted one after the other at the main track's cut
-   * nearest the playhead, the later clips moving on; their import and placement
-   * one undo step. A clip added alone is selected.
+   * nearest where the playhead was at the tap, the later clips moving on; their
+   * import and placement one undo step. A clip added alone is selected.
    */
   async addMedia(): Promise<void> {
     await this.addPickedFiles(
       (load) => backend.pickSeveral((progress) => this.followCopies(load, "files", progress)),
-      (view) => insertionAt(view, this.playheadTicks),
+      insertionAt,
     );
   }
 
-  /** *Music*: a sound chosen in the file picker, starting at the playhead on a sound lane. */
+  /** *Music*: a sound chosen in the file picker, starting where the playhead was at the tap, on a sound lane. */
   async addMusic(): Promise<void> {
     await this.addPickedFiles(
       async () => {
         const fileName = await backend.pickMedia("sound");
         return { names: fileName === null ? [] : [fileName], failedCount: 0 };
       },
-      (view) => musicPlacementAt(view, this.playheadTicks),
+      musicPlacementAt,
     );
   }
 
@@ -1268,17 +1268,19 @@ export class EditorSession {
   /**
    * Lets the user choose files with `pick` and adds them where `placementIn`
    * says for the view at the moment they are sent (after the edits asked before
-   * them), to the opening the tool was used in. Files that come once that
-   * project was left are not added, and the user is told.
+   * them) and the playhead of the moment the tool was used (it can be moved
+   * during a long copy), to the opening the tool was used in. Files that come
+   * once that project was left are not added, and the user is told.
    */
   private async addPickedFiles(
     pick: (load: Load) => Promise<PickedFiles>,
-    placementIn: (view: ProjectView) => MediaPlacement,
+    placementIn: (view: ProjectView, playheadTicks: number) => MediaPlacement,
   ): Promise<void> {
     const project = this.view;
     if (!project) {
       return;
     }
+    const askedTicks = this.playheadTicks;
     this.pause();
     await this.whileBusy(async (load) => {
       const picked = await pick(load).catch((error: unknown): PickedFiles => {
@@ -1300,7 +1302,9 @@ export class EditorSession {
       }
       // Asked before any closing from here on: these files are not lost.
       load.copyingCount = 0;
-      await this.inOrder(() => this.placeFiles(picked, placementIn, project.openingIdentity));
+      // The timeline can be shorter than it was at the tap.
+      const placementNow = (view: ProjectView) => placementIn(view, Math.min(askedTicks, lastFrameStartOf(view)));
+      await this.inOrder(() => this.placeFiles(picked, placementNow, project.openingIdentity));
       return true;
     });
   }
@@ -1344,7 +1348,10 @@ export class EditorSession {
     return chosen;
   }
 
-  /** Adds copied files to the project of `openingIdentity`; selects a clip added alone. */
+  /**
+   * Adds copied files to the project of `openingIdentity`; selects a clip added
+   * alone, unless the user is working on the one selected.
+   */
   private async placeFiles(
     picked: PickedFiles,
     placementIn: (view: ProjectView) => MediaPlacement,
@@ -1359,13 +1366,29 @@ export class EditorSession {
       this.acceptView(added.view);
       this.tellFilesLeftOut(added.leftOut.length + picked.failedCount);
       const created = added.outcome.createdClipIds;
-      if (created.length > 0) {
+      if (created.length > 0 && !this.isWorkingOnClip) {
         this.selectedClipId = created.length === 1 ? (created[0] ?? null) : null;
       }
     } catch (error) {
       // Said even if the project is being left: these files are nowhere.
       this.failure = describeEditorFailure(error);
     }
+  }
+
+  /** Whether a sheet or a panel is open on a clip, or a finger is changing one: the selection is not to be taken. */
+  private get isWorkingOnClip(): boolean {
+    return (
+      this.trial !== null ||
+      this.title.isOpen ||
+      this.picture.isOpen ||
+      this.blur.state.phase !== "closed" ||
+      this.settings.sheet !== null ||
+      this.transition.target !== null ||
+      this.keyframes.curveSheet !== null ||
+      this.subtitleTools.styleTrackId !== null ||
+      this.clipMenu.isOpen ||
+      this.cueWords !== null
+    );
   }
 
   /** Runs `work`, which the user waits for until it ends or they leave: what fails after that is not shown. */

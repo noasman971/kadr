@@ -1071,6 +1071,40 @@ describe("adding media and music", () => {
     expect(session.failure).not.toBeNull();
   });
 
+  it("adds files where the playhead was at the tap, wherever it is once they are copied", async () => {
+    const session = await sessionWithMusic();
+    const chosen = pendingAnswer<PickedFiles>();
+    backend.pickSeveral.mockReturnValue(chosen.promise);
+    session.seek(9.9 * SECOND);
+    const adding = session.addMedia();
+    session.seek(0);
+    chosen.resolve({ names: ["IMG_1.jpg"], failedCount: 0 });
+    await adding;
+    expect(backend.addMediaFiles).toHaveBeenLastCalledWith(["IMG_1.jpg"], { kind: "insertedBefore", clipId: null }, 7);
+
+    const music = pendingAnswer<string | null>();
+    backend.pickMedia.mockReturnValue(music.promise);
+    session.seek(9 * SECOND);
+    const addingMusic = session.addMusic();
+    session.seek(0);
+    music.resolve("song.mp3");
+    await addingMusic;
+    expect(backend.addMediaFiles.mock.calls.at(-1)?.[1]).toMatchObject({ kind: "at", startTicks: 9 * SECOND });
+  });
+
+  it("leaves the selection to the sheet open on it when the files come", async () => {
+    const session = await sessionWithMusic();
+    const chosen = pendingAnswer<PickedFiles>();
+    backend.pickSeveral.mockReturnValue(chosen.promise);
+    session.select(3);
+    const adding = session.addMedia();
+    session.settings.open("speed", 3);
+    expect(session.settings.sheet).toBe("speed");
+    chosen.resolve({ names: ["IMG_1.jpg"], failedCount: 0 });
+    await adding;
+    expect(session.selectedClipId).toBe(3);
+  });
+
   it("starts chosen music at the playhead, on a new lane when the one there is taken", async () => {
     const session = await sessionWithMusic();
     session.seek(2 * SECOND);
