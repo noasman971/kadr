@@ -1444,3 +1444,29 @@ fn covered_span(covered: &[u8]) -> Option<std::ops::Range<usize>> {
     let last = covered.iter().rposition(|value| *value > 0)?;
     Some(first..last + 1)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_rounded_box_has_soft_round_corners() {
+        let covered = |corner_radius, column: usize, row| {
+            let rounded = RoundedBox {
+                left: 5.0,
+                top: 5.0,
+                right: 35.0,
+                bottom: 25.0,
+                corner_radius,
+            };
+            let mut coverage = vec![0.0; 40];
+            rounded.cover_row(row, &mut coverage);
+            coverage[column]
+        };
+        assert_eq!(covered(8.0, 20, 15), 1.0);
+        assert_eq!(covered(8.0, 2, 15), 0.0);
+        assert_eq!(covered(8.0, 5, 5), 0.0, "the corner is cut");
+        assert_eq!(covered(8.0, 20, 5), 1.0, "the top edge is straight");
+        assert_eq!(covered(0.0, 5, 5), 1.0);
+    }
+}

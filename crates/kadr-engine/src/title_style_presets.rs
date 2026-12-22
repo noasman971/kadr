@@ -17,10 +17,11 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use kadr_core::clip::TextStyle;
+use kadr_core::text_animation::TextAnimationSet;
 use kadr_core::text_style::{
     TitleStylePreset, built_in_preset_named, built_in_title_style_presets, find_preset_name_problem,
 };
-use kadr_core::validation::find_title_style_problem;
+use kadr_core::validation::{find_text_animations_problem, find_title_style_problem};
 use serde::{Deserialize, Serialize};
 
 /// The name of the saved presets file, in the app's configuration folder.
@@ -107,9 +108,10 @@ pub fn load_saved_title_style_presets(
     })
 }
 
-/// Saves `style` under `name` in `file_path`, replacing the saved preset of
-/// that name (in any case), and creating the file and its folder if needed.
-/// The name is trimmed.
+/// Saves `style` and `animations` under `name` in `file_path`, replacing the
+/// saved preset of that name (in any case), and creating the file and its folder
+/// if needed. The name is trimmed. A preset saved from a title that does not
+/// move is a look alone: applied, it leaves the other title's animations.
 ///
 /// # Errors
 ///
@@ -120,17 +122,21 @@ pub fn save_title_style_preset(
     file_path: &Path,
     name: &str,
     style: &TextStyle,
+    animations: &TextAnimationSet,
 ) -> Result<PresetSaving, TitleStylePresetError> {
     if let Some(reason) = find_preset_name_problem(name) {
         return Err(TitleStylePresetError::InvalidName(reason));
     }
-    if let Some(reason) = find_title_style_problem(style) {
+    if let Some(reason) =
+        find_title_style_problem(style).or_else(|| find_text_animations_problem(animations))
+    {
         return Err(TitleStylePresetError::InvalidStyle(reason));
     }
     let mut contents = read_presets_file(file_path)?;
     let preset = TitleStylePreset {
         name: name.trim().to_string(),
         style: style.clone(),
+        animations: (!animations.is_empty()).then_some(*animations),
     };
     let saving = match position_of_named(&contents.readable, name) {
         Some(index) => {
@@ -251,10 +257,15 @@ fn read_presets_file(file_path: &Path) -> Result<PresetsFileContents, TitleStyle
 }
 
 /// Whether a preset read from the file may be offered: a name the app could
-/// have saved and a style a title may have.
+/// have saved, a style and animations a title may have.
 fn is_usable(preset: &TitleStylePreset) -> bool {
     find_preset_name_problem(&preset.name).is_none()
         && find_title_style_problem(&preset.style).is_none()
+        && preset
+            .animations
+            .as_ref()
+            .and_then(find_text_animations_problem)
+            .is_none()
 }
 
 fn write_presets_file(
@@ -287,7 +298,11 @@ fn write_presets_file(
 mod tests {
     use super::*;
     use kadr_core::color::Color;
+    use kadr_core::text_animation::{
+        TextAnimation, TextAnimationStyle, TextLoopAnimation, TextLoopStyle,
+    };
     use kadr_core::text_style::{LetterCase, TextOutline};
+    use kadr_core::time::TimeSpan;
 
     fn presets_file() -> (tempfile::TempDir, PathBuf) {
         let folder = tempfile::tempdir().unwrap();
@@ -311,6 +326,48 @@ mod tests {
         }
     }
 
+    /// Saves a look without animations.
+    fn save_look(
+        file_path: &Path,
+        name: &str,
+        style: &TextStyle,
+    ) -> Result<PresetSaving, TitleStylePresetError> {
+        save_title_style_preset(file_path, name, style, &TextAnimationSet::default())
+    }
+
+    #[test]
+    fn animations_are_saved_with_the_look_and_checked() {
+        let (_folder, path) = presets_file();
+        let mut animations = TextAnimationSet {
+            entry: Some(TextAnimation {
+                style: TextAnimationStyle::RiseByLetter,
+                duration: TimeSpan::from_milliseconds(900),
+            }),
+            looping: Some(TextLoopAnimation {
+                style: TextLoopStyle::Wave,
+                period: TimeSpan::from_milliseconds(1600),
+            }),
+            exit: None,
+        };
+        save_title_style_preset(&path, "Moving", &outlined_style(), &animations).unwrap();
+        save_look(&path, "Still", &outlined_style()).unwrap();
+        let saved = load_saved_title_style_presets(&path).unwrap().presets;
+        assert_eq!(saved[0].animations, Some(animations));
+        assert_eq!(saved[1].animations, None);
+        // A look saved before animations were kept is written the same way.
+        let text = fs::read_to_string(&path).unwrap();
+        assert_eq!(text.matches("animations").count(), 1);
+
+        if let Some(looping) = &mut animations.looping {
+            looping.period = TimeSpan::from_milliseconds(10);
+        }
+        let refused = save_title_style_preset(&path, "Flash", &outlined_style(), &animations);
+        assert!(matches!(
+            refused,
+            Err(TitleStylePresetError::InvalidStyle(_))
+        ));
+    }
+
     #[test]
     fn without_a_file_only_the_built_in_presets_are_offered() {
         let (_folder, path) = presets_file();
@@ -331,7 +388,7 @@ mod tests {
     #[test]
     fn a_saved_preset_is_offered_after_the_built_in_ones_and_found_in_any_case() {
         let (_folder, path) = presets_file();
-        let saving = save_title_style_preset(&path, "  Channel title ", &outlined_style());
+        let saving = save_look(&path, "  Channel title ", &outlined_style());
         assert_eq!(saving.unwrap(), PresetSaving::Added);
 
         let all = all_title_style_presets(Some(&path)).unwrap();
@@ -357,9 +414,9 @@ mod tests {
     #[test]
     fn saving_under_a_used_name_replaces_that_preset() {
         let (_folder, path) = presets_file();
-        save_title_style_preset(&path, "Lower third", &TextStyle::default()).unwrap();
-        save_title_style_preset(&path, "Other", &TextStyle::default()).unwrap();
-        let saving = save_title_style_preset(&path, "lower THIRD", &outlined_style()).unwrap();
+        save_look(&path, "Lower third", &TextStyle::default()).unwrap();
+        save_look(&path, "Other", &TextStyle::default()).unwrap();
+        let saving = save_look(&path, "lower THIRD", &outlined_style()).unwrap();
 
         assert_eq!(saving, PresetSaving::Replaced);
         let saved = load_saved_title_style_presets(&path).unwrap().presets;
@@ -373,15 +430,15 @@ mod tests {
         let (_folder, path) = presets_file();
         let style = TextStyle::default();
         assert!(matches!(
-            save_title_style_preset(&path, "bold_outline", &style),
+            save_look(&path, "bold_outline", &style),
             Err(TitleStylePresetError::InvalidName(_))
         ));
         assert!(matches!(
-            save_title_style_preset(&path, " ", &style),
+            save_look(&path, " ", &style),
             Err(TitleStylePresetError::InvalidName(_))
         ));
         assert!(matches!(
-            save_title_style_preset(&path, &"x".repeat(61), &style),
+            save_look(&path, &"x".repeat(61), &style),
             Err(TitleStylePresetError::InvalidName(_))
         ));
         let cramped = TextStyle {
@@ -389,7 +446,7 @@ mod tests {
             ..TextStyle::default()
         };
         assert!(matches!(
-            save_title_style_preset(&path, "Cramped", &cramped),
+            save_look(&path, "Cramped", &cramped),
             Err(TitleStylePresetError::InvalidStyle(_))
         ));
         assert!(!path.exists(), "nothing refused is written");
@@ -398,8 +455,8 @@ mod tests {
     #[test]
     fn deleting_removes_only_that_preset() {
         let (_folder, path) = presets_file();
-        save_title_style_preset(&path, "One", &TextStyle::default()).unwrap();
-        save_title_style_preset(&path, "Two", &outlined_style()).unwrap();
+        save_look(&path, "One", &TextStyle::default()).unwrap();
+        save_look(&path, "Two", &outlined_style()).unwrap();
 
         delete_saved_title_style_preset(&path, "one").unwrap();
         let saved = load_saved_title_style_presets(&path).unwrap().presets;
@@ -418,7 +475,7 @@ mod tests {
     #[test]
     fn entries_a_newer_kadr_wrote_are_kept_when_the_file_is_written_back() {
         let (_folder, path) = presets_file();
-        save_title_style_preset(&path, "Mine", &TextStyle::default()).unwrap();
+        save_look(&path, "Mine", &TextStyle::default()).unwrap();
         let mut document: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         let future_entry = serde_json::json!({ "name": "Future", "style": { "sparkles": true } });
@@ -432,7 +489,7 @@ mod tests {
         assert_eq!(loaded.presets.len(), 1);
         assert_eq!(loaded.unreadable_count, 1);
 
-        save_title_style_preset(&path, "Another", &outlined_style()).unwrap();
+        save_look(&path, "Another", &outlined_style()).unwrap();
         let written: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         assert!(
@@ -456,7 +513,7 @@ mod tests {
             load_saved_title_style_presets(&path),
             Err(TitleStylePresetError::Unreadable { .. })
         ));
-        assert!(save_title_style_preset(&path, "Mine", &TextStyle::default()).is_err());
+        assert!(save_look(&path, "Mine", &TextStyle::default()).is_err());
         assert!(fs::read_to_string(&path).unwrap().contains("99"));
 
         fs::write(&path, "not json").unwrap();

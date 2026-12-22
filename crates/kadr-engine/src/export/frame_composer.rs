@@ -61,7 +61,7 @@ use kadr_media::{MediaBackend, MediaError, VideoFrame, VideoFrameSource};
 use kadr_render::{
     BackgroundFillPicture, CanvasDescription, ColorLookupTable, CoveringWindow, FrameRenderer,
     HiddenRegion, LayerColorLut, LayerPlacement, LayerSizing, PictureEffects, RenderError,
-    SourceCorrection, TextRasterizer, TextReveal, VisualLayer, background_fill_layer, hide_regions,
+    SourceCorrection, TextPose, TextRasterizer, VisualLayer, background_fill_layer, hide_regions,
     is_drawn_as_it_is,
 };
 
@@ -110,9 +110,9 @@ pub(crate) struct FrameComposer {
     open_sources: HashMap<ClipId, OpenVideoSource>,
     /// Created on the first text clip: loading fonts takes a moment.
     text_rasterizer: Option<TextRasterizer>,
-    /// The picture of each text clip, with the content and the part of it it
-    /// was drawn from.
-    text_pictures: HashMap<ClipId, (TextContent, TextReveal, Arc<VideoFrame>)>,
+    /// The picture of each text clip, with the content and the pose of its
+    /// letters it was drawn from.
+    text_pictures: HashMap<ClipId, (TextContent, TextPose, Arc<VideoFrame>)>,
     /// The picture of each subtitle cue on screen, with what it was drawn from.
     subtitle_pictures: HashMap<ClipId, (SubtitleDrawing, Arc<VideoFrame>, LayerPlacement)>,
     /// The LUT files read so far.
@@ -208,7 +208,7 @@ impl FrameComposer {
                     backend,
                     clip,
                     timeline_time,
-                    planned_layer.text_reveal,
+                    planned_layer.text_pose,
                 )?;
                 if let Some(SourcePicture {
                     picture,
@@ -357,7 +357,7 @@ impl FrameComposer {
         backend: &dyn MediaBackend,
         clip: &Clip,
         timeline_time: Timestamp,
-        text_reveal: TextReveal,
+        text_pose: TextPose,
     ) -> Result<Option<SourcePicture>, MediaError> {
         let media_asset_id = match &clip.content {
             ClipContent::Media(segment) => segment.media_asset_id,
@@ -367,7 +367,7 @@ impl FrameComposer {
                 return Ok(Some(SourcePicture::as_it_is(self.text_picture_of(
                     clip.id,
                     text_content,
-                    text_reveal,
+                    text_pose,
                 ))));
             }
             // Drawn by `subtitle_layer_of`, with their track's style.
@@ -554,28 +554,28 @@ impl FrameComposer {
     }
 
     /// The picture of a text clip, drawn again only if its words, its style or
-    /// the part of it shown (type-on animations) changed.
+    /// how its letters stand (letter by letter animations) changed.
     fn text_picture_of(
         &mut self,
         clip_id: ClipId,
         text_content: &TextContent,
-        text_reveal: TextReveal,
+        text_pose: TextPose,
     ) -> Arc<VideoFrame> {
-        if let Some((drawn_content, drawn_reveal, picture)) = self.text_pictures.get(&clip_id)
+        if let Some((drawn_content, drawn_pose, picture)) = self.text_pictures.get(&clip_id)
             && drawn_content == text_content
-            && *drawn_reveal == text_reveal
+            && *drawn_pose == text_pose
         {
             return Arc::clone(picture);
         }
         let rasterizer = self.text_rasterizer.get_or_insert_with(TextRasterizer::new);
-        let picture = Arc::new(VideoFrame::Rgba(rasterizer.rasterize_revealed(
+        let picture = Arc::new(VideoFrame::Rgba(rasterizer.rasterize_posed(
             &text_content.text,
             &text_content.style,
-            text_reveal,
+            text_pose,
         )));
         self.text_pictures.insert(
             clip_id,
-            (text_content.clone(), text_reveal, Arc::clone(&picture)),
+            (text_content.clone(), text_pose, Arc::clone(&picture)),
         );
         picture
     }
