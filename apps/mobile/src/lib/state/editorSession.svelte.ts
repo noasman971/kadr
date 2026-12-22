@@ -240,9 +240,15 @@ export class EditorSession {
   private closing: { filesNotice: string | null } | null = null;
   private isShowingFrame = false;
   private wantedTicks: number | null = null;
-  /** The edit under a finger, shown by the preview and not made yet (`tryOut`). */
+  /** The edit under a finger, or the words being typed: shown by the preview and not made yet (`tryOut`, `tryWords`). */
   private trial: EditRequest | null = null;
   private isTryingOut = false;
+  /**
+   * What was tried out and is being made, the first asked first. A frame tries
+   * out one edit only, on a project that does not have these yet: the preview
+   * keeps the first one until it is answered, and what is tried out next waits.
+   */
+  private sentTrials: EditRequest[] = [];
   /** The moment and the size of the last frame asked or played. */
   private lastAskedFrame: { ticks: number; size: PixelSize } | null = null;
   /** Bumped on every play, pause and seek, so an old playback knows it must stop. */
@@ -482,6 +488,8 @@ export class EditorSession {
     this.settings.forget();
     this.subtitleTools.forget();
     this.keyframes.forget();
+    // Words still in the field belong to the project left.
+    void this.title.commitWords();
     this.title.forget();
     this.transition.forget();
     this.format.forget();
@@ -790,7 +798,8 @@ export class EditorSession {
       this.trial = movedOntoKeyframe(request, this.view);
       return [];
     }
-    return this.inOrder(() => this.applyInTurn(request, openingIdentity));
+    const tried = this.sendTrial();
+    return this.inOrder(() => this.applyInTurn(request, openingIdentity, tried));
   }
 
   /**
@@ -802,26 +811,61 @@ export class EditorSession {
    * must be known at once.
    */
   async editInTurn(
-    requestFor: (view: ProjectView) => EditRequest | null,
+    requestFor: (view: ProjectView) => EditRequest | null | Promise<EditRequest | null>,
     openingIdentity: number | null,
   ): Promise<number[]> {
+    const tried = this.sendTrial();
     return this.inOrder(async () => {
       const view = this.view;
-      const request = view && view.openingIdentity === openingIdentity ? requestFor(view) : null;
-      return request ? this.applyInTurn(request, openingIdentity) : [];
+      const request = view && view.openingIdentity === openingIdentity ? await requestFor(view) : null;
+      if (!request) {
+        this.takeBackTrial(tried);
+        return [];
+      }
+      return this.applyInTurn(request, openingIdentity, tried);
     });
   }
 
-  /** Has the back end make `request`, whose turn has come, and shows its view or why it was refused. */
-  private async applyInTurn(request: EditRequest, openingIdentity: number | null): Promise<number[]> {
+  /**
+   * Has the back end make `request`, whose turn has come, and shows its view or
+   * why it was refused; `tried` is what the preview showed of it meanwhile.
+   */
+  private async applyInTurn(
+    request: EditRequest,
+    openingIdentity: number | null,
+    tried: EditRequest | null,
+  ): Promise<number[]> {
     try {
       const response = await backend.applyEdit(movedOntoKeyframe(request, this.view), openingIdentity);
+      this.forgetSentTrial(tried);
       this.acceptView(response.view);
       return response.outcome.createdClipIds;
     } catch (error) {
       this.failure = describeEditorFailure(error);
-      this.dropTrial();
+      this.takeBackTrial(tried);
       return [];
+    }
+  }
+
+  /** What is tried out now is what the edit being asked makes: answers it, no longer under a finger. */
+  private sendTrial(): EditRequest | null {
+    const tried = this.trial;
+    this.trial = null;
+    if (tried) {
+      this.sentTrials.push(tried);
+    }
+    return tried;
+  }
+
+  private forgetSentTrial(tried: EditRequest | null): void {
+    this.sentTrials = this.sentTrials.filter((sent) => sent !== tried);
+  }
+
+  /** The edit `tried` showed was not made: the preview goes back to the project. */
+  private takeBackTrial(tried: EditRequest | null): void {
+    if (tried) {
+      this.forgetSentTrial(tried);
+      this.showPlayheadFrame();
     }
   }
 
@@ -834,7 +878,7 @@ export class EditorSession {
     return this.inOrder(async () => {
       try {
         const response = await backend.applyEdit(request, openingIdentity);
-        this.acceptView(response.view);
+        this.acceptChange(response.view);
         return response.outcome.notices;
       } catch (error) {
         this.failure = describeEditorFailure(error);
@@ -847,12 +891,15 @@ export class EditorSession {
    * Shows on the preview what `change` would do, without doing it: the edit it
    * sends goes to the next frames asked instead of the project (decision record
    * 0147). A slider or a finger on a title calls this as it moves, then makes
-   * the change once, when it lifts; `dropTrial` forgets it.
+   * the change once, when it lifts; `dropTrial` forgets it. Words still being
+   * typed are made first: tried out in their place, `change` would show the
+   * title with its old ones.
    */
   tryOut(change: () => unknown): void {
     if (this.isPlaying) {
       return;
     }
+    void this.title.commitWords();
     this.trial = null;
     this.isTryingOut = true;
     try {
@@ -864,13 +911,31 @@ export class EditorSession {
     void this.showFrame(this.playheadTicks);
   }
 
-  /** Shows the project as it is again, when an edit was being tried out. */
+  /**
+   * Shows on the preview the title words `request` would give, as they are
+   * typed (`null`: those of the project): at once, even while other words are
+   * being made.
+   */
+  tryWords(request: EditRequest | null): void {
+    if (!this.isPlaying) {
+      this.trial = request;
+      this.sentTrials = [];
+      void this.showFrame(this.playheadTicks);
+    }
+  }
+
+  /** Shows the project as it is again, when an edit was being tried out, but for the words being typed. */
   dropTrial(): void {
     if (this.trial) {
       this.trial = null;
-      if (!this.isPlaying) {
-        void this.showFrame(this.playheadTicks);
-      }
+      this.title.showTypedWords();
+      this.showPlayheadFrame();
+    }
+  }
+
+  private showPlayheadFrame(): void {
+    if (!this.isPlaying) {
+      void this.showFrame(this.playheadTicks);
     }
   }
 
@@ -887,7 +952,7 @@ export class EditorSession {
         if (!response) {
           return [];
         }
-        this.acceptView(response.view);
+        this.acceptChange(response.view);
         return response.outcome.createdClipIds;
       } catch (error) {
         this.failure = describeEditorFailure(error);
@@ -1050,7 +1115,7 @@ export class EditorSession {
     const openingIdentity = view.openingIdentity;
     await this.inOrder(async () => {
       try {
-        this.acceptView(await step(openingIdentity));
+        this.acceptChange(await step(openingIdentity));
         this.notice = translate(done === "undone" ? "editor.undone" : "editor.redone", { step: translateUndoLabel(label) });
       } catch (error) {
         this.failure = describeEditorFailure(error);
@@ -1212,12 +1277,21 @@ export class EditorSession {
     this.playheadTicks = 0;
     this.hasFrame = false;
     this.failure = null;
+    this.trial = null;
+    this.sentTrials = [];
+    this.acceptView(view);
+  }
+
+  /** Shows the view the user's own change answered with: what was tried out before it is over. */
+  private acceptChange(view: ProjectView): void {
+    this.trial = null;
     this.acceptView(view);
   }
 
   /**
    * Shows a view from the back end, ignoring answers older than the current one
-   * and answers about another opening; the frame at the playhead is drawn again.
+   * and answers about another opening; the frame at the playhead is drawn again,
+   * with what is under a finger or being typed (an import can end meanwhile).
    */
   private acceptView(view: ProjectView): void {
     const shown = this.view;
@@ -1225,7 +1299,6 @@ export class EditorSession {
       return;
     }
     this.view = view;
-    this.trial = null;
     const track = mainTrackOf(view);
     const selected = this.selectedClipId;
     if (
@@ -1249,9 +1322,7 @@ export class EditorSession {
     this.exportChoices.viewChanged();
     this.picture.viewChanged();
     this.playheadTicks = Math.min(this.playheadTicks, lastFrameStartOf(view));
-    if (!this.isPlaying) {
-      void this.showFrame(this.playheadTicks);
-    }
+    this.showPlayheadFrame();
   }
 
   /**
@@ -1507,7 +1578,8 @@ export class EditorSession {
         const size = this.frameSize();
         this.lastAskedFrame = { ticks: wanted, size };
         try {
-          const buffer = await fetchTimedPreviewFrame(wanted, size.width, size.height, this.trial);
+          const tried = this.sentTrials[0] ?? this.trial;
+          const buffer = await fetchTimedPreviewFrame(wanted, size.width, size.height, tried);
           if (this.isPlaying || !this.view) {
             continue;
           }

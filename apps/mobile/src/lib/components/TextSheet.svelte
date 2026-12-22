@@ -93,7 +93,16 @@
     field?.blur();
     tool.tab = tab;
   }
+
+  /** A finger on the picture adds a title still being typed, as leaving the field does: the next one can move it. */
+  function addBeforeMoving(event: PointerEvent): void {
+    if (tool.clipId === null && event.target instanceof Element && event.target.closest(".preview")) {
+      void tool.commitWords();
+    }
+  }
 </script>
+
+<svelte:window onpointerdowncapture={addBeforeMoving} />
 
 <BottomSheet title={translate("editor.text")} onClose={() => tool.close()} grows keyboard={keyboardSpace}>
   {#snippet heading()}
