@@ -1,40 +1,60 @@
-// The mobile title tool (phase 9l, decision record 0150), with a stand-in
+// The mobile title tool (decision records 0150 and 0155), with a stand-in
 // editor and the back end mocked: what each change sends, and for which
 // title and project.
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { ClipView, EditRequest, EditResponse, ProjectView, TitleOverlay } from "$desktop/api/types";
+import type {
+  ClipView,
+  EditRequest,
+  EditResponse,
+  ProjectView,
+  SavedTitleStyleResponse,
+  TextLibraryView,
+  TitleOverlay,
+  TitleStylesView,
+} from "$desktop/api/types";
 import { TICKS_PER_SECOND, ticksPerFrame } from "$desktop/time/ticks";
 
 const backend = vi.hoisted(() => ({
   getTitleOverlay: vi.fn<(clipId: number, timeTicks: number) => Promise<TitleOverlay | null>>(),
+}));
+const textBackend = vi.hoisted(() => ({
+  getTextLibrary: vi.fn<() => Promise<TextLibraryView>>(),
   applyTitleStyle: vi.fn<(clipId: number, name: string, openingIdentity: number | null) => Promise<EditResponse>>(),
+  saveTitleStyle: vi.fn<(clipId: number, name: string, openingIdentity: number | null) => Promise<SavedTitleStyleResponse>>(),
+  deleteTitleStyle: vi.fn<(name: string) => Promise<TitleStylesView>>(),
 }));
 
 vi.mock("../api/editorBackend", () => backend);
+vi.mock("../api/textBackend", () => textBackend);
 
 const { TitleTool } = await import("./titleTool.svelte");
+const { translate } = await import("../i18n/translate");
 
 const SECOND = TICKS_PER_SECOND;
 const FRAME = ticksPerFrame({ numerator: 30, denominator: 1 });
 
-/** A title "Hello" from 1 s to 4 s on track 2, over a main track's video. */
-function projectView(openingIdentity = 7, withTitle = true): ProjectView {
-  const title = {
-    id: 5,
+/** A title "Hello" from 1 s to 4 s on track 2. */
+function titleClip(id = 5): ClipView {
+  return {
+    id,
     trackId: 2,
     kind: "text",
     name: "Hello",
     startTicks: SECOND,
     durationTicks: 3 * SECOND,
-    text: { text: "Hello", color: "#ffffffff", fontSize: 96, isBold: false },
-    textAnimations: { entry: null, exit: null },
+    text: { text: "Hello", color: "#ffffffff", fontSize: 96, isBold: false, outline: null, shadow: null, glow: null, background: null },
+    textAnimations: { entry: null, loop: null, exit: null },
     positionX: { constantValue: 0, keyframes: [] },
     positionY: { constantValue: 0, keyframes: [] },
     scale: { constantValue: 1, keyframes: [] },
     rotation: { constantValue: 0, keyframes: [] },
   } as unknown as ClipView;
+}
+
+/** The title, over a main track's video. */
+function projectView(openingIdentity = 7, withTitle = true): ProjectView {
   return {
     openingIdentity,
     revision: 1,
@@ -42,33 +62,67 @@ function projectView(openingIdentity = 7, withTitle = true): ProjectView {
     durationTicks: 10 * SECOND,
     media: [],
     tracks: [
-      { id: 2, kind: "video", name: "Titles", clips: withTitle ? [title] : [] },
+      { id: 2, kind: "video", name: "Titles", clips: withTitle ? [titleClip()] : [] },
       { id: 1, kind: "video", name: "Video", clips: [{ id: 3, trackId: 1, kind: "video", startTicks: 0, durationTicks: 10 * SECOND }] },
     ],
   } as unknown as ProjectView;
 }
 
-/** The editor the tool works for: its view, playhead and selection, and the edits it was asked for. */
+/** Lets everything already asked be answered. */
+const settled = (): Promise<void> => new Promise((resolve) => setTimeout(resolve));
+
+/** What a title nobody typed yet says, in the language of the computer the tests run on. */
+const WORDS_HERE = translate("title.placeholder");
+
+/**
+ * The editor the tool works for: its view, playhead and selection, the edits it
+ * was asked for and those tried out. Adding a title answers title 9.
+ */
 function standInEditor() {
+  let isTryingOut = false;
   const editor = {
     view: projectView() as ProjectView | null,
     playheadTicks: 2 * SECOND,
     selectedClipId: null as number | null,
+    isPlaying: false,
+    failure: null as string | null,
     sent: [] as Array<{ request: EditRequest; openingIdentity: number | null }>,
-    changes: 0,
+    tried: [] as EditRequest[],
+    get requests() {
+      return editor.sent.map((sent) => sent.request);
+    },
     select(clipId: number | null) {
       editor.selectedClipId = clipId;
     },
     seek(ticks: number) {
       editor.playheadTicks = ticks;
     },
-    pause() {},
-    async edit(request: EditRequest, openingIdentity: number | null) {
-      editor.sent.push({ request, openingIdentity });
-      return request.type === "addTitle" ? [9] : [];
+    async play() {
+      editor.isPlaying = true;
     },
+    pause() {
+      editor.isPlaying = false;
+    },
+    async edit(request: EditRequest, openingIdentity: number | null) {
+      if (isTryingOut) {
+        editor.tried.push(request);
+        return [];
+      }
+      editor.sent.push({ request, openingIdentity });
+      if ((request.type === "addTitle" || request.type === "addTextTemplate" || request.type === "addTextEffect") && editor.view) {
+        const added = { ...titleClip(9), text: { ...titleClip(9).text, text: request.text } } as ClipView;
+        editor.view.tracks[0]?.clips.push(added);
+        return [9];
+      }
+      return [];
+    },
+    tryOut(change: () => unknown) {
+      isTryingOut = true;
+      change();
+      isTryingOut = false;
+    },
+    dropTrial: vi.fn(),
     async sendChange(change: () => Promise<EditResponse>) {
-      editor.changes += 1;
       await change();
       return [];
     },
@@ -76,36 +130,98 @@ function standInEditor() {
   return editor;
 }
 
+const library = { titleStyles: { styles: [], unreadableCount: 0, problem: null } } as unknown as TextLibraryView;
+
+/** The tool with its sheet open on title 5, *Hello*. */
+function openedOnHello(tab?: "style" | "animations") {
+  const editor = standInEditor();
+  editor.selectedClipId = 5;
+  const tool = new TitleTool(editor);
+  tool.open(tab);
+  return { editor, tool };
+}
+
 beforeEach(() => {
   backend.getTitleOverlay.mockReset();
-  backend.applyTitleStyle.mockReset();
+  textBackend.getTextLibrary.mockReset().mockResolvedValue(library);
+  textBackend.applyTitleStyle.mockReset().mockResolvedValue({} as EditResponse);
+  textBackend.saveTitleStyle.mockReset();
+  textBackend.deleteTitleStyle.mockReset();
 });
 
 describe("a new title", () => {
-  it("is added at the playhead's frame with its words and kind, then selected", async () => {
+  it("shows its words as they are typed, and is added once, when the field is left", async () => {
     const editor = standInEditor();
     editor.playheadTicks = 2 * SECOND + FRAME / 3;
     const tool = new TitleTool(editor);
     tool.openNewTitle();
-    expect(tool.sheet).toBe("newTitle");
+    tool.type("Hi");
+    tool.type("Hi there");
+    expect(editor.tried.map((request) => "text" in request && request.text)).toEqual([WORDS_HERE, "Hi", "Hi there"]);
+    expect(editor.sent).toEqual([]);
 
-    await tool.addTitle("Hi there", "bigWord");
+    await tool.commitWords();
+    await tool.commitWords();
 
     expect(editor.sent).toEqual([
-      { request: { type: "addTitle", startTicks: 2 * SECOND, text: "Hi there", style: "bigWord" }, openingIdentity: 7 },
+      { request: { type: "addTitle", startTicks: 2 * SECOND, text: "Hi there", style: "title" }, openingIdentity: 7 },
     ]);
     expect(editor.selectedClipId).toBe(9);
-    expect(tool.sheet).toBe("closed");
+    expect(tool.title?.id).toBe(9);
+  });
+
+  it("is not added by a sheet opened and closed", async () => {
+    const editor = standInEditor();
+    const tool = new TitleTool(editor);
+    tool.openNewTitle();
+    tool.close();
+    tool.openNewTitle();
+    tool.type("a");
+    tool.type(" ");
+    tool.close();
+    await settled();
+    expect(editor.sent).toEqual([]);
+    expect(editor.dropTrial).toHaveBeenCalledTimes(2);
+  });
+
+  it("starts with the template or the lettering chosen, with the words typed, in one step", async () => {
+    const editor = standInEditor();
+    const tool = new TitleTool(editor);
+    tool.openNewTitle();
+    tool.type("Hi");
+    await tool.chooseTemplate("big_headline");
+    expect(editor.requests).toEqual([
+      { type: "addTextTemplate", startTicks: 2 * SECOND, text: "Hi", templateId: "big_headline" },
+    ]);
+
+    const other = standInEditor();
+    const otherTool = new TitleTool(other);
+    otherTool.openNewTitle();
+    await otherTool.chooseEffect("neon");
+    expect(other.requests).toEqual([{ type: "addTextEffect", startTicks: 2 * SECOND, text: WORDS_HERE, effectId: "neon" }]);
+  });
+
+  it("is added only once by choices faster than the answer", async () => {
+    const editor = standInEditor();
+    const tool = new TitleTool(editor);
+    tool.openNewTitle();
+    await Promise.all([tool.chooseTemplate("big_headline"), tool.chooseTemplate("museum"), tool.change({ bold: true })]);
+    expect(editor.requests).toEqual([
+      { type: "addTextTemplate", startTicks: 2 * SECOND, text: WORDS_HERE, templateId: "big_headline" },
+      { type: "applyTextTemplate", clipId: 9, templateId: "museum" },
+      { type: "setClipText", clipId: 9, changes: { bold: true } },
+    ]);
   });
 
   it("is not added to a project opened while its words were typed", async () => {
     const editor = standInEditor();
     const tool = new TitleTool(editor);
     tool.openNewTitle();
+    tool.type("Hi");
     editor.view = projectView(8);
-
-    await tool.addTitle("Hi", "title");
-
+    tool.viewChanged();
+    await tool.commitWords();
+    expect(tool.isOpen).toBe(false);
     expect(editor.sent).toEqual([]);
   });
 });
@@ -119,65 +235,108 @@ describe("the selected title", () => {
     expect(editor.playheadTicks).toBe(SECOND);
   });
 
-  it("gets its new words, and nothing for the same ones", async () => {
-    const editor = standInEditor();
-    editor.selectedClipId = 5;
-    const tool = new TitleTool(editor);
-    tool.open("words");
-    await tool.saveWords("Hello");
-    tool.open("words");
-    await tool.saveWords("Bonjour");
+  it("gets its new words before any other change, and nothing for the same or empty ones", async () => {
+    const { editor, tool } = openedOnHello();
+    expect(tool.words).toBe("Hello");
+    tool.type("");
+    await tool.commitWords();
+    expect(tool.words).toBe("Hello");
+    tool.type("Hello");
+    await tool.commitWords();
+    expect(editor.sent).toEqual([]);
 
+    tool.type("Bonjour");
+    await tool.chooseTemplate("museum");
     expect(editor.sent).toEqual([
       { request: { type: "setClipText", clipId: 5, changes: { text: "Bonjour" } }, openingIdentity: 7 },
+      { request: { type: "applyTextTemplate", clipId: 5, templateId: "museum" }, openingIdentity: 7 },
     ]);
   });
 
-  it("changes colour, size and bold only when they change", async () => {
-    const editor = standInEditor();
-    editor.selectedClipId = 5;
-    const tool = new TitleTool(editor);
-    tool.open("style");
-    await tool.setColor("#FFFFFF");
-    await tool.setColor("#FFD400");
-    await tool.setFontSize(96.2);
-    await tool.setFontSize(140.6);
-    await tool.setBold(false);
-    await tool.setBold(true);
-
-    expect(editor.sent.map((sent) => sent.request)).toEqual([
-      { type: "setClipText", clipId: 5, changes: { color: "#FFD400" } },
-      { type: "setClipText", clipId: 5, changes: { fontSize: 141 } },
-      { type: "setClipText", clipId: 5, changes: { bold: true } },
-    ]);
+  it("sends its last words as the sheet closes", async () => {
+    const { editor, tool } = openedOnHello();
+    tool.type("Bye");
+    tool.close();
+    await settled();
+    expect(editor.requests).toEqual([{ type: "setClipText", clipId: 5, changes: { text: "Bye" } }]);
   });
 
-  it("takes a built-in look in order with the edits, for the project the sheet was opened on", async () => {
+  it("opens with an empty field while it only says where the words go", () => {
     const editor = standInEditor();
+    const text = editor.view?.tracks[0]?.clips[0]?.text;
+    if (text) {
+      text.text = WORDS_HERE;
+    }
     editor.selectedClipId = 5;
-    backend.applyTitleStyle.mockResolvedValue({} as EditResponse);
     const tool = new TitleTool(editor);
-    tool.open("style");
-
-    await tool.applyLook("neon");
-
-    expect(editor.changes).toBe(1);
-    expect(backend.applyTitleStyle).toHaveBeenCalledWith(5, "neon", 7);
+    tool.open();
+    expect(tool.words).toBe("");
   });
 
-  it("gets its animations through the computer's edits", async () => {
-    const editor = standInEditor();
-    editor.selectedClipId = 5;
-    const tool = new TitleTool(editor);
-    tool.open("animation");
+  it("changes its style only when it changes, at once so that a finger can try it", async () => {
+    const { editor, tool } = openedOnHello("style");
+    await tool.change({ color: "#FFFFFF" });
+    await tool.change({ bold: false, shadow: { enabled: false } });
+    await tool.change({ bold: true });
+    editor.tryOut(() => tool.change({ fontSize: 120 }));
+    expect(editor.requests).toEqual([{ type: "setClipText", clipId: 5, changes: { bold: true } }]);
+    expect(editor.tried).toEqual([{ type: "setClipText", clipId: 5, changes: { fontSize: 120 } }]);
+  });
 
-    await tool.animations?.chooseKind("start", "pop");
-    await tool.animations?.setDuration("end", 0.5);
+  it("takes a saved look in order with the edits, for the project the sheet was opened on", async () => {
+    const { tool } = openedOnHello();
+    await tool.applySavedLook("My look");
+    expect(textBackend.applyTitleStyle).toHaveBeenCalledWith(5, "My look", 7);
+    expect(tool.chosen).toEqual({ tab: "presets", id: "My look" });
+  });
 
-    expect(editor.sent.map((sent) => sent.request)).toEqual([
-      { type: "setTextAnimation", clipId: 5, edge: "start", changes: { kind: "pop" } },
-      { type: "setTextAnimation", clipId: 5, edge: "end", changes: { durationTicks: SECOND / 2 } },
+  it("saves its look under the first free name, and shows the looks left after one is deleted", async () => {
+    const { tool } = openedOnHello();
+    await settled();
+    const saved = (names: string[]): TitleStylesView => ({
+      styles: names.map((name) => ({ name, isBuiltIn: false })),
+      unreadableCount: 0,
+      problem: null,
+    });
+    textBackend.saveTitleStyle.mockImplementation(async (_clipId, name) => ({
+      styles: saved([...(tool.library?.titleStyles.styles.map((style) => style.name) ?? []), name]),
+      replaced: false,
+    }));
+    await tool.saveLook();
+    await tool.saveLook();
+    expect(textBackend.saveTitleStyle.mock.calls).toEqual([
+      [5, "Style 1", 7],
+      [5, "Style 2", 7],
     ]);
+
+    textBackend.deleteTitleStyle.mockResolvedValue(saved(["Style 2"]));
+    await tool.deleteSavedLook("Style 1");
+    expect(tool.library?.titleStyles.styles.map((style) => style.name)).toEqual(["Style 2"]);
+    textBackend.deleteTitleStyle.mockRejectedValue(new Error("no space left"));
+    const { editor, tool: other } = openedOnHello();
+    await other.deleteSavedLook("Style 2");
+    expect(editor.failure).toBe("no space left");
+  });
+
+  it("gets its animations through the computer's edits, and plays the one chosen once", async () => {
+    const { editor, tool } = openedOnHello("animations");
+    const title = editor.view?.tracks[0]?.clips[0];
+    if (title?.textAnimations) {
+      title.textAnimations.entry = { kind: "pop", direction: null, durationTicks: SECOND };
+    }
+    await tool.chooseAnimation("start", "pop");
+    expect(editor.requests).toEqual([{ type: "setTextAnimation", clipId: 5, edge: "start", changes: { kind: "pop" } }]);
+    expect(editor.isPlaying).toBe(true);
+    expect(editor.playheadTicks).toBe(SECOND);
+
+    // Half a second after the entry, it stands where the words all show.
+    editor.playheadTicks = 2.4 * SECOND;
+    tool.followMotion();
+    expect(editor.isPlaying).toBe(true);
+    editor.playheadTicks = 2.5 * SECOND;
+    tool.followMotion();
+    expect(editor.isPlaying).toBe(false);
+    expect(editor.playheadTicks).toBe(2.5 * SECOND);
   });
 
   it("is placed by fingers in one edit, at the playhead, naming only what changed", async () => {
@@ -223,12 +382,9 @@ describe("the selected title", () => {
   });
 
   it("closes its sheet once it is gone", () => {
-    const editor = standInEditor();
-    editor.selectedClipId = 5;
-    const tool = new TitleTool(editor);
-    tool.open("style");
+    const { editor, tool } = openedOnHello("style");
     editor.view = projectView(7, false);
     tool.viewChanged();
-    expect(tool.sheet).toBe("closed");
+    expect(tool.isOpen).toBe(false);
   });
 });

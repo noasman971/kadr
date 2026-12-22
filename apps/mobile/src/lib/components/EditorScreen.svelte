@@ -6,8 +6,9 @@
   the selection (`ToolRow.svelte`). The blur tool's box is drawn on the
   preview, and its panel takes the tools' place while it is open.
 
-  *Text* (phase 9l, decision record 0150) adds a title at the playhead; the
-  selected title's box on the preview moves and pinches it.
+  *Text* (decision records 0150 and 0155) opens the text sheet, which adds a
+  title at the playhead; the selected title's box on the preview moves and
+  pinches it, that sheet open or not.
 
   *Transition* with a clip selected, or a tap on a cut of the timeline,
   opens the transition sheet (phase 9o, decision record 0151).
@@ -51,15 +52,14 @@
   import SpeedSheet from "./SpeedSheet.svelte";
   import SubtitleStyleSheet from "./SubtitleStyleSheet.svelte";
   import SubtitlesSheet from "./SubtitlesSheet.svelte";
-  import TitleAnimationSheet from "./TitleAnimationSheet.svelte";
-  import TitleStyleSheet from "./TitleStyleSheet.svelte";
-  import TitleWordsSheet from "./TitleWordsSheet.svelte";
+  import TextSheet from "./TextSheet.svelte";
   import ToolRow from "./ToolRow.svelte";
   import TransitionSheet from "./TransitionSheet.svelte";
   import { clockOf } from "../editing/clock";
   import { translate } from "../i18n/translate";
   import { addBackStep } from "../state/backSteps";
   import { editorSession } from "../state/editorSession.svelte";
+  import { keyboardSpace } from "../state/keyboardSpace.svelte";
   import { previewCover, sheetSpace } from "../state/sheetSpace.svelte";
 
   /** What an open sheet leaves of the preview at least, in CSS pixels. */
@@ -79,7 +79,7 @@
 
   const view = $derived(editorSession.view);
   const blurPhase = $derived(editorSession.blur.state.phase);
-  const titleSheet = $derived(editorSession.title.sheet);
+  const isTextSheetOpen = $derived(editorSession.title.isOpen);
   const picturePhase = $derived(editorSession.picture.phase);
   /** Whether the tool row gives way to a panel: a box to blur, a crop, a colour to key out. */
   const isOnAPanel = $derived(
@@ -147,7 +147,13 @@
   });
 </script>
 
-<main class="editor" class:full-screen={isFullScreen} style:--preview-cover={`${cover}px`}>
+<main
+  class="editor"
+  class:full-screen={isFullScreen}
+  class:on-text={isTextSheetOpen}
+  style:--preview-cover={`${cover}px`}
+  style:transform={keyboardSpace.slidBy > 0 ? `translateY(${keyboardSpace.slidBy}px)` : null}
+>
   {#if !isFullScreen}
     <header class="top-bar" bind:this={topBar}>
       <button class="icon-button" type="button" aria-label={translate("editor.back")} disabled={!view} onclick={() => editorSession.closeProject()}>
@@ -290,12 +296,8 @@
     <ClipMenuSheet />
   {/if}
 
-  {#if titleSheet === "newTitle" || titleSheet === "words"}
-    <TitleWordsSheet />
-  {:else if titleSheet === "style"}
-    <TitleStyleSheet />
-  {:else if titleSheet === "animation"}
-    <TitleAnimationSheet />
+  {#if isTextSheetOpen}
+    <TextSheet />
   {/if}
 </main>
 
@@ -306,6 +308,11 @@
     display: flex;
     flex-direction: column;
     padding-top: var(--safe-top);
+  }
+
+  /* Over the text sheet's backdrop: a title is moved while its sheet is open. */
+  .editor.on-text :global(.preview) {
+    z-index: 11;
   }
 
   .editor.full-screen {

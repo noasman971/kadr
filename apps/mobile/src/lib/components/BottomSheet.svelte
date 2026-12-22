@@ -5,7 +5,8 @@
   in sight above it (decision record 0145); one that asks a question of its own
   (`dims`) darkens the rest of the screen, may be taller, and has a cross. One
   with much to show (`grows`) keeps one height from tab to tab, and its top
-  pulled up makes it tall; pulled down, it goes back, then closes.
+  pulled up makes it tall; pulled down, it goes back, then closes. While the
+  keyboard is up, one with a field (`keyboard`) keeps only its top, above it.
 -->
 <script lang="ts">
   import { onDestroy, onMount, type Snippet } from "svelte";
@@ -13,6 +14,7 @@
   import Icon from "./Icon.svelte";
   import { translate } from "../i18n/translate";
   import { addBackStep } from "../state/backSteps";
+  import type { KeyboardSpace } from "../state/keyboardSpace.svelte";
   import { sheetSpace } from "../state/sheetSpace.svelte";
 
   interface Props {
@@ -26,10 +28,12 @@
     heading?: Snippet;
     /** Stays under the title while the rest scrolls (tabs). */
     pinned?: Snippet;
+    /** The keyboard's place, for a sheet with a field. */
+    keyboard?: KeyboardSpace;
     children: Snippet;
   }
 
-  let { title, onClose, dims = false, grows = false, heading, pinned, children }: Props = $props();
+  let { title, onClose, dims = false, grows = false, heading, pinned, keyboard, children }: Props = $props();
 
   /** How far the top is pulled down before the sheet closes, in CSS pixels. */
   const PULL_TO_CLOSE = 70;
@@ -37,6 +41,7 @@
   const PULL_TO_GROW = 30;
 
   let isTall = $state(false);
+  const isAboveKeyboard = $derived(keyboard?.isUp ?? false);
 
   let height = $state(0);
   /** The finger pulling the sheet down: where it started, and how far it went. */
@@ -77,7 +82,7 @@
   }
 
   $effect(() => {
-    sheetSpace.height = dims ? 0 : height;
+    sheetSpace.height = dims ? 0 : height + (keyboard?.covers ?? 0);
   });
   onDestroy(() => {
     sheetSpace.height = 0;
@@ -91,6 +96,8 @@
   class:grows
   class:tall={isTall}
   class:pulled={pull !== null}
+  class:above-keyboard={isAboveKeyboard}
+  style:bottom={isAboveKeyboard ? `${keyboard?.covers ?? 0}px` : null}
   role="dialog"
   aria-modal="true"
   aria-label={title}
@@ -177,6 +184,15 @@
 
   .grows .content {
     flex: 1;
+  }
+
+  .sheet.grows.above-keyboard {
+    height: auto;
+    padding-bottom: 0;
+  }
+
+  .above-keyboard .content {
+    display: none;
   }
 
   .grip {

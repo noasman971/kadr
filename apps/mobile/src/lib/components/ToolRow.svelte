@@ -151,9 +151,9 @@
   });
 
   const titleTools = $derived<Tool[]>([
-    { icon: "pencil", label: "title.words", run: () => editorSession.title.open("words") },
+    { icon: "pencil", label: "title.words", run: () => editorSession.title.open() },
     { icon: "palette", label: "title.style", run: () => editorSession.title.open("style") },
-    { icon: "film", label: "title.animation", run: () => editorSession.title.open("animation") },
+    { icon: "film", label: "title.animation", run: () => editorSession.title.open("animations") },
     split,
     ...curve,
     remove,

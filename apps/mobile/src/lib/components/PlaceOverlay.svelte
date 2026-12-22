@@ -36,13 +36,13 @@
   const title = $derived(editorSession.title.selected?.title ?? null);
   const clip = $derived(title ?? editorSession.picture.selectedPictureClip);
   const isSheetOpen = $derived(sheetSpace.height > 0);
-  /** A title is still placed while the sheet of its style is open. */
+  /** A title is still placed while its sheet is open, but where words or a size are tried out: its box is not there yet. */
   const isShown = $derived(
     settings !== null &&
       !editorSession.isPlaying &&
       editorSession.blur.state.phase === "closed" &&
       editorSession.picture.phase === "closed" &&
-      (!isSheetOpen || (title !== null && editorSession.title.sheet !== "closed" && editorSession.title.sheet !== "newTitle")),
+      (!isSheetOpen || (editorSession.title.isOpen && editorSession.title.title !== null && title !== null)),
   );
 
   const gesture = new PlaceGesture();
@@ -244,13 +244,10 @@
 
   /** A tap on the box: the words of a selected title, or what is drawn over a selected clip. */
   async function tapped(event: PointerEvent): Promise<void> {
-    if (isSheetOpen) {
-      return;
-    }
     if (title) {
       // The words' sheet opens under the finger's click.
       swallowClickAfterLift(window, { x: event.clientX, y: event.clientY });
-      editorSession.title.open("words");
+      editorSession.title.open();
       return;
     }
     await selectUnder(event);
@@ -314,7 +311,7 @@
         <line class="guide" x1={guide.from} x2={guide.to} y1={guide.at} y2={guide.at} vector-effect="non-scaling-stroke" />
       {/if}
     {/each}
-    {#if outline}
+    {#if outline && !editorSession.title.isTrying}
       <polygon class="box" points={outline} vector-effect="non-scaling-stroke" />
     {/if}
   </svg>
@@ -334,7 +331,7 @@
         type="button"
         style={placeStyle(buttonPlaces.changes)}
         aria-label={translate("title.words")}
-        onclick={() => editorSession.title.open("words")}
+        onclick={() => editorSession.title.open()}
       >
         <Icon name="pencil" size={14} />
       </button>
