@@ -293,6 +293,17 @@ pub enum EditRequest {
         /// Where, on the timeline.
         time_ticks: u64,
     },
+    /// Adds a keyframe of each of `values` at `time_ticks` (the playhead), each
+    /// holding the value it has there, as one undo step (the phone's diamond,
+    /// decision record 0144).
+    AddKeyframes {
+        /// The clip.
+        clip_id: ClipId,
+        /// Which values.
+        values: Vec<ClipValue>,
+        /// Where, on the timeline.
+        time_ticks: u64,
+    },
     /// Moves keyframes in time: those of `values` at `from_offset_ticks`, or every
     /// keyframe there when `values` is empty.
     MoveKeyframe {
@@ -312,6 +323,19 @@ pub enum EditRequest {
         /// Which value.
         value: ClipValue,
         /// The keyframe, from the clip's start.
+        offset_ticks: u64,
+        /// The new curve.
+        curve: KeyframeCurve,
+    },
+    /// Changes the curve from keyframes to the next ones: those of `values` at
+    /// `offset_ticks`, or every keyframe there when `values` is empty, as one
+    /// undo step (decision record 0144).
+    SetKeyframesCurve {
+        /// The clip.
+        clip_id: ClipId,
+        /// Which values (empty: all of those with a keyframe there).
+        values: Vec<ClipValue>,
+        /// The keyframes, from the clip's start.
         offset_ticks: u64,
         /// The new curve.
         curve: KeyframeCurve,
@@ -973,6 +997,16 @@ pub fn apply_edit_request(
             *value,
             Timestamp::from_ticks(*time_ticks),
         ),
+        EditRequest::AddKeyframes {
+            clip_id,
+            values,
+            time_ticks,
+        } => keyframes::add_keyframes(
+            session,
+            *clip_id,
+            values,
+            Timestamp::from_ticks(*time_ticks),
+        ),
         EditRequest::MoveKeyframe {
             clip_id,
             values,
@@ -994,6 +1028,18 @@ pub fn apply_edit_request(
             session,
             *clip_id,
             *value,
+            TimeSpan::from_ticks(*offset_ticks),
+            *curve,
+        ),
+        EditRequest::SetKeyframesCurve {
+            clip_id,
+            values,
+            offset_ticks,
+            curve,
+        } => keyframes::set_keyframes_curve(
+            session,
+            *clip_id,
+            values,
             TimeSpan::from_ticks(*offset_ticks),
             *curve,
         ),
@@ -3883,6 +3929,87 @@ mod tests {
             },
         )
         .unwrap();
+    }
+
+    #[test]
+    fn several_values_are_keyed_and_eased_as_one_undo_step() {
+        use kadr_core::animation::Interpolation;
+
+        let (mut session, title) = session_with_a_title();
+        let picture = vec![
+            ClipValue::PositionX,
+            ClipValue::PositionY,
+            ClipValue::Scale,
+            ClipValue::Rotation,
+        ];
+        let keyed = |session: &EditSession| {
+            [
+                AnimatableProperty::PositionX,
+                AnimatableProperty::PositionY,
+                AnimatableProperty::Scale,
+                AnimatableProperty::Rotation,
+            ]
+            .map(|property| keyframes_of(session, title, property).len())
+        };
+        let steps_before = session.undo_history_labels().len();
+        apply(
+            &mut session,
+            EditRequest::AddKeyframes {
+                clip_id: title,
+                values: picture.clone(),
+                time_ticks: seconds(2),
+            },
+        )
+        .unwrap();
+        assert_eq!(keyed(&session), [1, 1, 1, 1]);
+        assert_eq!(session.undo_history_labels().len(), steps_before + 1);
+        assert_eq!(session.next_undo_label(), Some("addKeyframe"));
+        // Keyed already: no new step.
+        apply(
+            &mut session,
+            EditRequest::AddKeyframes {
+                clip_id: title,
+                values: picture.clone(),
+                time_ticks: seconds(2),
+            },
+        )
+        .unwrap();
+        assert_eq!(session.undo_history_labels().len(), steps_before + 1);
+
+        apply(
+            &mut session,
+            EditRequest::SetKeyframesCurve {
+                clip_id: title,
+                values: picture.clone(),
+                offset_ticks: seconds(1),
+                curve: KeyframeCurve::Hold,
+            },
+        )
+        .unwrap();
+        assert_eq!(session.next_undo_label(), Some("changeKeyframeCurve"));
+        assert_eq!(session.undo_history_labels().len(), steps_before + 2);
+        for property in [AnimatableProperty::PositionX, AnimatableProperty::Rotation] {
+            assert_eq!(
+                keyframes_of(&session, title, property)[0].interpolation_to_next,
+                Interpolation::Hold
+            );
+        }
+
+        session.undo().unwrap();
+        session.undo().unwrap();
+        assert_eq!(keyed(&session), [0, 0, 0, 0]);
+        assert!(
+            apply(
+                &mut session,
+                EditRequest::SetKeyframesCurve {
+                    clip_id: title,
+                    values: picture,
+                    offset_ticks: seconds(1),
+                    curve: KeyframeCurve::Linear,
+                },
+            )
+            .is_err()
+        );
     }
 
     #[test]

@@ -991,6 +991,12 @@ Details: [docs/architecture.md](docs/architecture.md).
 - The mobile playhead stands on frame starts (`lastFrameStartOf`): one tick
   before the end, MediaCodec's microsecond rounding showed the frame after the
   cut.
+- **The mobile keyframe under the playhead is the closest one less than a frame
+  away** (decision 0144), never the one at the same tick: the playhead stands on
+  frame starts, and a clip can start between two (after a speed change).
+  `editorSession.edit` moves values changed at the playhead onto it
+  (`movedOntoKeyframe`): send a value change through `edit` with `timeTicks`,
+  never straight to `applyEdit`, or it adds a second keyframe beside the first.
 - Android's photo picker hides the chosen file's name (`OpenableColumns` gives
   its gallery number, `34.mp4`): `MediaPickerPlugin.kt` names such a copy like
   a camera video. Its Kotlin is compiled only by Gradle (the APK build).
@@ -1013,7 +1019,9 @@ Details: [docs/architecture.md](docs/architecture.md).
   content://media/external/video/media --projection _display_name:relative_path`
   or in `/sdcard/Movies/Kadr`. `share_export` shares only `content://media/`
   addresses and plain names of the `Exports` folder, never a path the page
-  sends.
+  sends. On Android 9 the plugin first asks for the storage permission
+  (decision 0144); no emulator here runs that version, so that path is only
+  compiled.
 - The mobile timeline's thumbnails are asked by media number with the view's
   `openingIdentity` (`get_thumbnail` refuses another opening's), and the
   front end's cache (`thumbnailCache.ts`) forgets everything, answers still to

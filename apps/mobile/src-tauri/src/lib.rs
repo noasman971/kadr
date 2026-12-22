@@ -30,6 +30,8 @@
 //!   and codec, GIFs and still pictures (decision record 0152);
 //! - [`picture_commands`]: the picture tool's stabilisation and colour looks
 //!   from `.cube` files (phase 9n, decision record 0153);
+//! - [`project_file_commands`]: projects renamed and deleted from the home
+//!   screen (phase 9r, decision record 0144);
 //! - [`media_picker`]: videos from the phone's photo picker (decision 0048);
 //! - [`gallery`]: exports moved into the phone's gallery and shared (decision
 //!   0049);
@@ -63,6 +65,7 @@ pub mod loudness_commands;
 pub mod media_picker;
 pub mod picture_commands;
 pub mod preview_engine;
+pub mod project_file_commands;
 pub mod proxy_maker;
 pub mod report_log;
 pub mod sound_tool_commands;
@@ -178,6 +181,8 @@ fn start() -> Result<(), tauri::Error> {
             sound_tool_commands::detect_clip_beats,
             sound_tool_commands::stop_beat_detection,
             subtitle_file_commands::import_subtitle_file,
+            project_file_commands::rename_project,
+            project_file_commands::delete_project,
             title_commands::get_title_overlay,
             export_choices::get_export_formats,
             title_commands::apply_title_style,

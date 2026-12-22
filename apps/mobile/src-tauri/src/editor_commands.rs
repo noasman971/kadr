@@ -399,7 +399,7 @@ fn show_project(state: &MobileState, open_project: OpenProject) -> ProjectView {
 }
 
 /// Runs `work` on a blocking task.
-async fn run_blocking<Output: Send + 'static>(
+pub(crate) async fn run_blocking<Output: Send + 'static>(
     work: impl FnOnce() -> CommandResult<Output> + Send + 'static,
 ) -> CommandResult<Output> {
     tauri::async_runtime::spawn_blocking(work)

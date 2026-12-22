@@ -1,5 +1,6 @@
 <!--
-  A clip's sound (phase 9m, decision record 0142): its volume at the playhead,
+  A clip's sound (phase 9m, decision record 0142): its volume at the playhead
+  and the volume's keyframes (phase 9r, decision record 0144),
   its fades, a voice preset, its effects (turned off or removed), *Even out the
   loudness*, its silences cut out and its beats marked (phase 9q, decision
   record 0143), and for a video on the main track *Extract the sound*. Every
@@ -12,6 +13,7 @@
 
   import BottomSheet from "./BottomSheet.svelte";
   import Icon from "./Icon.svelte";
+  import KeyframeBar from "./KeyframeBar.svelte";
   import {
     VOICE_PRESETS,
     canExtractSound,
@@ -23,6 +25,7 @@
   import type { MobileMessageKey } from "../i18n/messages.en";
   import { formatNumber, translate, translateDesktopText } from "../i18n/translate";
   import { editorSession } from "../state/editorSession.svelte";
+  import { SOUND_VALUES } from "../state/keyframeTool.svelte";
   import { SHORTEST_SILENCE_CHOICES } from "../state/soundAnalyses.svelte";
 
   const tool = editorSession.settings;
@@ -112,6 +115,16 @@
           onchange={(event) => commit("volume", Number(event.currentTarget.value))}
         />
       </label>
+      <div class="keyed">
+        <span class="hint">{translate("keyframes.volumeHint")}</span>
+        <KeyframeBar target={{ clip, values: SOUND_VALUES }} label={translate("keyframes.ofVolume")} />
+        {#if editorSession.keyframes.placeOf({ clip, values: SOUND_VALUES }).stretchStart !== null}
+          {@const target = { clip, values: SOUND_VALUES }}
+          <button class="curve" type="button" onclick={() => editorSession.keyframes.openCurve(target)}>
+            {translate("keyframes.curve")}
+          </button>
+        {/if}
+      </div>
 
       {#each fades as fade (fade.slider)}
         {@const seconds = Math.min(secondsOf(fade.ticks), fadeMaximum)}
@@ -291,6 +304,26 @@
   .value {
     color: var(--color-text);
     font-variant-numeric: tabular-nums;
+  }
+
+  .keyed {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .keyed .hint {
+    flex: 1 1 auto;
+  }
+
+  .curve {
+    min-height: var(--touch-target-small);
+    padding: 0 12px;
+    border: 1px solid var(--color-border);
+    border-radius: 12px;
+    background: var(--color-bg-active);
+    color: var(--color-text);
+    font: inherit;
   }
 
   .hint {

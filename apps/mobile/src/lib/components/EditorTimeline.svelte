@@ -30,6 +30,9 @@
   A long press on a clip of the main track, released without moving, opens
   its menu (phase 9n, decision record 0153): Duplicate, Freeze frame, Replace,
   Mirror.
+
+  The selected clip, title or sound shows its keyframes as small diamonds
+  (phase 9r, decision record 0144): the time row's arrows jump between them.
 -->
 <script lang="ts">
   import { onDestroy, onMount } from "svelte";
@@ -41,6 +44,7 @@
 
   import { getThumbnail } from "../api/editorBackend";
   import { swallowClickAfterLift } from "../gestures/ghostClick";
+  import { PICTURE_VALUES, SOUND_VALUES, keyframeOffsetsOfValues } from "../state/keyframeTool.svelte";
   import { cutUnderFinger, cutsOf } from "../editing/cutMarks";
   import {
     AUDIO_LANE_STEP,
@@ -109,6 +113,9 @@
   const MOMENT_TO_CHECK_MINIMUM_WIDTH = 3;
   /** The span over which the timeline's scale is measured for beat markers: one second, in ticks. */
   const BEAT_SCALE_TICKS = 705_600_000;
+  /** Half a keyframe's diamond, and its centre's height over the clip's bottom, in CSS pixels. */
+  const KEYFRAME_MARK_RADIUS = 5;
+  const KEYFRAME_MARK_HEIGHT = 9;
   /** The mute-all speaker's size, in CSS pixels (a thumb's target). */
   const SPEAKER_SIZE = 44;
 
@@ -355,6 +362,9 @@
           context.roundRect(x - HANDLE_WIDTH / 2, clipTop - 2, HANDLE_WIDTH, clipHeight + 4, 4);
           context.fill();
         }
+        if (trimmed?.clipId !== clip.id) {
+          drawKeyframes(context, clip, clipTop + clipHeight, where, color);
+        }
       }
     }
 
@@ -488,6 +498,33 @@
     context.restore();
   }
 
+  /** The moments of `clip` with a keyframe, its picture's and its volume's, as diamonds near its bottom edge. */
+  function drawKeyframes(
+    context: CanvasRenderingContext2D,
+    clip: ClipView,
+    bottom: number,
+    where: TimelinePlace,
+    color: (name: string) => string,
+  ): void {
+    const middle = bottom - KEYFRAME_MARK_HEIGHT;
+    context.save();
+    context.fillStyle = color("--color-over-video");
+    context.strokeStyle = color("--color-accent");
+    context.lineWidth = 1.5;
+    for (const offset of keyframeOffsetsOfValues(clip, [...PICTURE_VALUES, ...SOUND_VALUES])) {
+      const x = xOf(clip.startTicks + offset, where);
+      context.beginPath();
+      context.moveTo(x, middle - KEYFRAME_MARK_RADIUS);
+      context.lineTo(x + KEYFRAME_MARK_RADIUS, middle);
+      context.lineTo(x, middle + KEYFRAME_MARK_RADIUS);
+      context.lineTo(x - KEYFRAME_MARK_RADIUS, middle);
+      context.closePath();
+      context.fill();
+      context.stroke();
+    }
+    context.restore();
+  }
+
   /**
    * A sound lane's clips: blocks with their names, the selected one outlined
    * with its handles, the one a finger moves or trims at its new times; a muted
@@ -540,6 +577,9 @@
           context.beginPath();
           context.roundRect(x - HANDLE_WIDTH / 2, lane.top - 2, HANDLE_WIDTH, lane.height + 4, 4);
           context.fill();
+        }
+        if (audioDragged?.clipId !== sound.id) {
+          drawKeyframes(context, sound, lane.top + lane.height, where, color);
         }
       }
     }
@@ -720,6 +760,9 @@
           context.beginPath();
           context.roundRect(x - HANDLE_WIDTH / 2, lane.top - 2, HANDLE_WIDTH, lane.height + 4, 4);
           context.fill();
+        }
+        if (titleChanged?.clipId !== clip.id) {
+          drawKeyframes(context, clip, lane.top + lane.height, where, color);
         }
       }
     }

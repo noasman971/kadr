@@ -1,13 +1,16 @@
 <!--
   The home screen (decision record 0047): the saved projects, the last saved
-  first, and a new project from a video: the phone's photo picker on Android,
-  or a video already in the app's folder (decision record 0048).
+  first, each renamed or deleted from its *More* button (decision record 0144),
+  and a new project from a video: the phone's photo picker on Android, or a
+  video already in the app's folder (decision record 0048).
 -->
 <script lang="ts">
   import { onMount } from "svelte";
 
   import BottomSheet from "./BottomSheet.svelte";
   import Icon from "./Icon.svelte";
+  import ProjectSheet from "./ProjectSheet.svelte";
+  import type { ProjectSummary } from "../api/editorBackend";
   import { translate } from "../i18n/translate";
   import { editorSession } from "../state/editorSession.svelte";
 
@@ -19,6 +22,8 @@
   let { onMeasure }: Props = $props();
 
   let isChoosingVideo = $state(false);
+  /** The project whose name and deletion the sheet shows. */
+  let changedProject = $state<ProjectSummary | null>(null);
 
   const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 
@@ -34,6 +39,16 @@
   async function startFrom(fileName: string): Promise<void> {
     isChoosingVideo = false;
     await editorSession.createProject(fileName);
+  }
+
+  function openProjectSheet(project: ProjectSummary): void {
+    editorSession.failure = null;
+    changedProject = project;
+  }
+
+  function closeProjectSheet(): void {
+    editorSession.failure = null;
+    changedProject = null;
   }
 
   function savedAt(milliseconds: number): string {
@@ -54,13 +69,13 @@
     </button>
   </header>
 
-  {#if editorSession.failure}
+  {#if editorSession.failure && changedProject === null}
     <p class="failure" role="alert">{editorSession.failure}</p>
   {/if}
 
   <ul class="projects">
     {#each editorSession.projects as project (project.fileName)}
-      <li>
+      <li class="row">
         <button
           type="button"
           class="project"
@@ -70,6 +85,15 @@
           <Icon name="film" size={22} />
           <span class="name">{project.name}</span>
           <span class="saved">{savedAt(project.savedAtMilliseconds)}</span>
+        </button>
+        <button
+          type="button"
+          class="more"
+          aria-label={translate("project.more", { name: project.name })}
+          disabled={editorSession.isBusy}
+          onclick={() => openProjectSheet(project)}
+        >
+          <Icon name="ellipsisVertical" size={22} />
         </button>
       </li>
     {:else}
@@ -109,6 +133,10 @@
         {/each}
       </ul>
     </BottomSheet>
+  {/if}
+
+  {#if changedProject}
+    <ProjectSheet project={changedProject} onClose={closeProjectSheet} />
   {/if}
 </main>
 
@@ -165,6 +193,32 @@
   .projects {
     flex: 1 1 auto;
     overflow-y: auto;
+  }
+
+  .row {
+    display: flex;
+    align-items: center;
+  }
+
+  .row .project {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  .more {
+    flex: 0 0 auto;
+    display: grid;
+    place-items: center;
+    width: var(--touch-target);
+    height: var(--touch-target);
+    border: none;
+    border-radius: 50%;
+    background: none;
+    color: var(--color-text-secondary);
+  }
+
+  .more:active {
+    background: var(--color-bg-active);
   }
 
   .project,
