@@ -4,7 +4,7 @@
   when it lifts. Android's web view has no colour field of its own to open.
 -->
 <script lang="ts">
-  import { untrack } from "svelte";
+  import { onMount, untrack } from "svelte";
 
   import { hexOf, hueColorOf, isSameColor } from "../titles/colors";
   import { translate } from "../i18n/translate";
@@ -26,6 +26,10 @@
     }
   });
   let isHeld = $state(false);
+
+  let picker: HTMLElement | undefined = $state();
+  // Opened at the bottom of a sheet, it comes into sight whole.
+  onMount(() => picker?.scrollIntoView({ behavior: "smooth", block: "nearest" }));
 
   /** Where a finger is in `event`'s element, from 0 to 1 each way. */
   function placeIn(event: PointerEvent): { x: number; y: number } {
@@ -64,7 +68,7 @@
   }
 </script>
 
-<div class="picker">
+<div class="picker" bind:this={picker}>
   <div
     class="shade"
     role="img"
@@ -106,8 +110,8 @@
     display: flex;
     flex-direction: column;
     gap: 8px;
-    /* The thumbs stay whole at the ends. */
     padding: 4px 0;
+    scroll-margin-bottom: 12px;
   }
 
   .shade,

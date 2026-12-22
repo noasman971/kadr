@@ -15,7 +15,6 @@
   import { animationLabel, loopLabel } from "$desktop/titles/textLibrary";
 
   import CategoryChips from "./CategoryChips.svelte";
-  import ChoiceChips from "./ChoiceChips.svelte";
   import NoneMark from "./NoneMark.svelte";
   import Slider from "./Slider.svelte";
   import TextTile from "./TextTile.svelte";
@@ -39,9 +38,12 @@
     { value: "end", label: translateDesktopText("textAnimation.exit") },
     { value: "loop", label: translate("title.loop") },
   ];
+  /** How far the arrow pointing up turns to show each direction. */
+  const ARROW_TURNS = { up: 0, right: 90, down: 180, left: 270 };
   const DIRECTIONS = TEXT_SLIDE_DIRECTIONS.map((direction) => ({
     value: direction,
     label: translateDesktopText(`transitions.direction.${direction}`),
+    degrees: ARROW_TURNS[direction],
   }));
 
   interface AnimationTile {
@@ -120,23 +122,38 @@
       {#if atEdge && moment !== "loop"}
         {@const edge = moment}
         {@const seconds = atEdge.durationTicks / TICKS_PER_SECOND}
-        {#if atEdge.kind === "slide"}
-          <ChoiceChips
-            label={translateDesktopText("transitions.direction")}
-            options={DIRECTIONS}
-            chosen={atEdge.direction ?? "up"}
-            onChoose={(direction) => void tool.setDirection(edge, direction)}
-          />
-        {/if}
-        <Slider
-          label={translateDesktopText("transitions.duration")}
-          value={seconds}
-          minimum={SHORTEST_SECONDS}
-          maximum={Math.max(LONGEST_SECONDS, seconds)}
-          step={0.1}
-          format={inSeconds}
-          onCommit={(value) => void tool.setDuration(edge, value)}
-        />
+        <div class="line">
+          <div class="slider">
+            <Slider
+              label={translateDesktopText("transitions.duration")}
+              value={seconds}
+              minimum={SHORTEST_SECONDS}
+              maximum={Math.max(LONGEST_SECONDS, seconds)}
+              step={0.1}
+              format={inSeconds}
+              onCommit={(value) => void tool.setDuration(edge, value)}
+            />
+          </div>
+          {#if atEdge.kind === "slide"}
+            <div class="directions" role="radiogroup" aria-label={translateDesktopText("transitions.direction")}>
+              {#each DIRECTIONS as direction (direction.value)}
+                {@const isChosen = (atEdge.direction ?? "up") === direction.value}
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={isChosen}
+                  aria-label={direction.label}
+                  class:chosen={isChosen}
+                  onclick={() => void tool.setDirection(edge, direction.value)}
+                >
+                  <svg width="18" height="18" viewBox="0 0 24 24" style:transform={`rotate(${direction.degrees}deg)`} aria-hidden="true">
+                    <path d="M12 19V5M6 11l6-6 6 6" />
+                  </svg>
+                </button>
+              {/each}
+            </div>
+          {/if}
+        </div>
         {#if tool.title && animationsAreShortened(tool.title)}
           <p>{translateDesktopText("textAnimation.shortened")}</p>
         {/if}
@@ -159,24 +176,58 @@
 <style>
   .settings {
     position: sticky;
-    bottom: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
+    /* Past the sheet's own padding, which sticking leaves out. */
+    bottom: -20px;
     margin: 12px -20px -20px;
     padding: 12px 20px 8px;
     border-top: 1px solid var(--color-bg-active);
     background: var(--color-bg-raised);
   }
 
-  /* Direction names are long: smaller, they share the line. */
-  .settings :global(.choices button) {
-    padding: 0 4px;
-    font-size: var(--font-size-tool);
+  .line {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+  }
+
+  .slider {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .directions {
+    display: flex;
+    border-radius: var(--control-radius);
+    background: var(--color-bg-active);
+  }
+
+  .directions button {
+    display: grid;
+    place-items: center;
+    width: 40px;
+    height: var(--touch-target-small);
+    padding: 0;
+    border: none;
+    border-radius: var(--control-radius);
+    background: none;
+    color: var(--color-text-secondary);
+  }
+
+  .directions .chosen {
+    background: var(--color-chosen);
+    color: var(--color-on-chosen);
+  }
+
+  svg {
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 2;
+    stroke-linecap: round;
+    stroke-linejoin: round;
   }
 
   p {
-    margin: 0;
+    margin: 0 0 4px;
     color: var(--color-text-secondary);
     font-size: var(--font-size-label);
   }

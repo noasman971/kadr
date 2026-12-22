@@ -37,6 +37,8 @@
 
   /** How far the top is pulled down before the sheet closes, in CSS pixels. */
   const PULL_TO_CLOSE = 70;
+  /** How far a finger moves before it pulls rather than taps: a sheet's field and tabs are pulled too. */
+  const PULL_START = 8;
   /** How far it is pulled up before a sheet that grows is tall. */
   const PULL_TO_GROW = 30;
 
@@ -46,18 +48,23 @@
   let height = $state(0);
   /** The finger pulling the sheet down: where it started, and how far it went. */
   let pull = $state<{ pointerId: number; startY: number; distance: number } | null>(null);
+  /** A finger down on the top that has not pulled yet. */
+  let touched: { pointerId: number; startY: number } | null = null;
 
   onMount(() => addBackStep(() => onClose()));
 
   function startPulling(event: PointerEvent): void {
-    if (event.target instanceof Element && event.target.closest("button, input, textarea")) {
-      return;
-    }
-    (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
-    pull = { pointerId: event.pointerId, startY: event.clientY, distance: 0 };
+    // A finger in the words being typed moves the cursor.
+    const isElsewhere = event.target instanceof Element && event.target.closest("input, textarea:focus");
+    touched = isElsewhere ? null : { pointerId: event.pointerId, startY: event.clientY };
   }
 
   function pullDown(event: PointerEvent): void {
+    if (touched?.pointerId === event.pointerId && Math.abs(event.clientY - touched.startY) > PULL_START) {
+      (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+      pull = { ...touched, distance: 0 };
+      touched = null;
+    }
     if (pull?.pointerId === event.pointerId) {
       const distance = event.clientY - pull.startY;
       pull = { ...pull, distance: grows && !isTall ? distance : Math.max(0, distance) };
@@ -65,6 +72,7 @@
   }
 
   function stopPulling(event: PointerEvent): void {
+    touched = null;
     if (pull?.pointerId !== event.pointerId) {
       return;
     }
@@ -105,20 +113,22 @@
   style:transform={pull && pull.distance > 0 ? `translateY(${pull.distance}px)` : null}
   style:--pulled-up={pull && pull.distance < 0 ? `${-pull.distance}px` : null}
 >
-  <header role="presentation" onpointerdown={startPulling} onpointermove={pullDown} onpointerup={stopPulling} onpointercancel={stopPulling}>
-    {#if grows}
-      <span class="grip" aria-hidden="true"></span>
-    {/if}
-    {#if heading}
-      {@render heading()}
-    {:else}
-      <h2>{title}</h2>
-    {/if}
-    <button class="close" type="button" aria-label={translate(dims ? "sheet.close" : "sheet.done")} onclick={onClose}>
-      <Icon name={dims ? "close" : "check"} size={22} />
-    </button>
-  </header>
-  {@render pinned?.()}
+  <div class="top" role="presentation" onpointerdown={startPulling} onpointermove={pullDown} onpointerup={stopPulling} onpointercancel={stopPulling}>
+    <header>
+      {#if grows}
+        <span class="grip" aria-hidden="true"></span>
+      {/if}
+      {#if heading}
+        {@render heading()}
+      {:else}
+        <h2>{title}</h2>
+      {/if}
+      <button class="close" type="button" aria-label={translate(dims ? "sheet.close" : "sheet.done")} onclick={onClose}>
+        <Icon name={dims ? "close" : "check"} size={22} />
+      </button>
+    </header>
+    {@render pinned?.()}
+  </div>
   <div class="content">
     {@render children()}
   </div>
@@ -210,12 +220,16 @@
     padding-top: 10px;
   }
 
+  .top {
+    /* Tabs still scroll sideways. */
+    touch-action: pan-x;
+  }
+
   header {
     display: flex;
     align-items: center;
     justify-content: space-between;
     padding: 4px 6px 0 20px;
-    touch-action: none;
   }
 
   h2 {

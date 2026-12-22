@@ -15,6 +15,10 @@
   const tool = editorSession.title;
   const NONE = "none";
 
+  const text = $derived(tool.title?.text ?? null);
+  const isPlain = $derived(!text || !(text.outline || text.shadow || text.glow || text.background));
+  const chosen = $derived(tool.chosen?.tab === "effects" ? tool.chosen.id : isPlain ? NONE : null);
+
   const items = $derived([
     { id: NONE, name: translate("title.noEffect"), cycle: null },
     ...library.titleStyles.styles
@@ -30,7 +34,7 @@
   <TileGrid
     label={translate("title.tab.effects")}
     {items}
-    chosen={tool.chosen?.tab === "effects" ? tool.chosen.id : null}
+    {chosen}
     onChoose={(effect) => void tool.chooseEffect(effect.id === NONE ? null : effect.id)}
     aspectRatio={1.15}
     hidesNames

@@ -42,7 +42,9 @@
     display: flex;
     /* From one edge of the sheet to the other. */
     margin: 0 -20px;
-    padding: 0 14px 4px;
+    /* The chosen tile's ring under them stays whole. */
+    padding: 0 14px 2px;
+    margin-bottom: 6px;
     overflow-x: auto;
     scrollbar-width: none;
     background: var(--color-bg-raised);

@@ -33,8 +33,9 @@
 
 <div class="row" role="radiogroup" aria-label={label}>
   {#if hasNone}
-    <button type="button" role="radio" aria-checked={color === null} aria-label={translate("title.noColor")} class:chosen={color === null} onclick={() => choose(null)}>
-      <span class="circle none"><NoneMark size={32} /></span>
+    {@const isChosen = !isPicking && color === null}
+    <button type="button" role="radio" aria-checked={isChosen} aria-label={translate("title.noColor")} class:chosen={isChosen} onclick={() => choose(null)}>
+      <span class="circle none"><NoneMark size={28} /></span>
     </button>
   {/if}
   {#each SWATCHES as swatch (swatch)}
@@ -62,7 +63,7 @@
 <style>
   .row {
     display: flex;
-    margin: 0 -20px;
+    margin: 0 -20px 8px;
     padding: 0 14px;
     overflow-x: auto;
     scrollbar-width: none;

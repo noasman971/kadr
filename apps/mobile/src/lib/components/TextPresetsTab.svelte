@@ -73,9 +73,10 @@
     <TileGrid
       label={translate("title.tab.presets")}
       {items}
-      chosen={tool.chosen?.tab === "presets" ? tool.chosen.id : null}
+      chosen={!isEditing && tool.chosen?.tab === "presets" ? tool.chosen.id : null}
       onChoose={(look) => choose(look.id)}
       aspectRatio={1.15}
+      hidesNames
     >
       {#snippet tile(look)}
         <TextTile subject={{ kind: "titleStyle", name: look.id }} text={tileWords(look.name)} cycle={look.cycle} />

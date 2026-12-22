@@ -31,6 +31,7 @@
   const MOST_LINES = 3;
 
   let field: HTMLTextAreaElement | undefined = $state();
+  let tabs: HTMLElement | undefined = $state();
 
   onMount(followKeyboard);
 
@@ -47,6 +48,12 @@
       field?.blur();
     }
     wasKeyboardUp = keyboardSpace.isUp;
+  });
+
+  // The open tab stays in sight on its line.
+  $effect(() => {
+    void tool.tab;
+    tabs?.querySelector("[aria-checked=true]")?.scrollIntoView({ behavior: "smooth", inline: "center", block: "nearest" });
   });
 
   // The field is as tall as its words, up to a few lines.
@@ -77,6 +84,11 @@
   });
   onDestroy(() => textTiles.close());
 
+  /** A tab opens where its chosen tile is. */
+  function showChosenTile(tab: HTMLElement): void {
+    tab.querySelector(".grid [aria-checked=true]")?.scrollIntoView({ block: "center" });
+  }
+
   function chooseTab(tab: TextTab): void {
     field?.blur();
     tool.tab = tab;
@@ -97,26 +109,28 @@
     ></textarea>
   {/snippet}
   {#snippet pinned()}
-    <div class="tabs">
+    <div class="tabs" bind:this={tabs}>
       <ChoiceChips label={translate("title.tabs")} options={TAB_OPTIONS} chosen={tool.tab} onChoose={chooseTab} asTabs />
     </div>
   {/snippet}
-  {#key tool.tab}
-    {#if tool.tab === "style"}
-      <TextStyleTab />
-    {:else if tool.library}
-      {#if tool.tab === "templates"}
-        <TextTemplatesTab library={tool.library} />
-      {:else if tool.tab === "fonts"}
-        <TextFontsTab library={tool.library} />
-      {:else if tool.tab === "effects"}
-        <TextEffectsTab library={tool.library} />
-      {:else if tool.tab === "animations"}
-        <TextAnimationsTab library={tool.library} />
-      {:else}
-        <TextPresetsTab library={tool.library} />
+  {#key `${tool.tab} ${tool.library !== null}`}
+    <div use:showChosenTile>
+      {#if tool.tab === "style"}
+        <TextStyleTab />
+      {:else if tool.library}
+        {#if tool.tab === "templates"}
+          <TextTemplatesTab library={tool.library} />
+        {:else if tool.tab === "fonts"}
+          <TextFontsTab library={tool.library} />
+        {:else if tool.tab === "effects"}
+          <TextEffectsTab library={tool.library} />
+        {:else if tool.tab === "animations"}
+          <TextAnimationsTab library={tool.library} />
+        {:else}
+          <TextPresetsTab library={tool.library} />
+        {/if}
       {/if}
-    {/if}
+    </div>
   {/key}
 </BottomSheet>
 
@@ -140,6 +154,11 @@
     outline: none;
   }
 
+  /* Not typed in, it is part of what pulls the sheet. */
+  textarea:not(:focus) {
+    touch-action: none;
+  }
+
   textarea::placeholder {
     color: var(--color-text-secondary);
   }
@@ -147,5 +166,10 @@
   .tabs {
     padding: 0 8px;
     border-bottom: 1px solid var(--color-bg-active);
+  }
+
+  /* They scroll sideways; up and down, they pull the sheet. */
+  .tabs :global(.choices) {
+    touch-action: pan-x;
   }
 </style>
