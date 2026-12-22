@@ -1,9 +1,9 @@
 <!--
   The inspector's Style section for a title (docs/ux.md, "Style a title"):
-  named styles (Kadr's and the user's, decision record 0091), bold, italic,
-  underline, letter case, spacing, and the outline, shadow, glow and box. Every
-  finished change is one edit, so one undo step; requests name only what
-  changes.
+  text templates (looks that move, decision record 0155), named styles (Kadr's
+  and the user's, decision record 0091), bold, italic, underline, letter case,
+  spacing, and the outline, shadow, glow and box. Every finished change is one
+  edit, so one undo step; requests name only what changes.
 
   Like `ClipInspector`, it edits one title for its whole life: changes name the
   clip by the id it had when the section was created, in the project it was
@@ -20,6 +20,7 @@
   import { editor } from "../../state/editor.svelte";
   import { titleStyles } from "../../state/titleStyles.svelte";
   import { withHexAlpha } from "../../subtitles/subtitleSettings";
+  import { templateLabel, templatesByCategory } from "../../titles/textLibrary";
   import {
     builtInStyleLabel,
     faceButtonLabel,
@@ -100,6 +101,22 @@
     setText(changes);
   }
 
+  // ----- Templates -----
+
+  const templateGroups = $derived(titleStyles.library ? templatesByCategory(titleStyles.library) : []);
+
+  $effect(() => {
+    void titleStyles.load();
+  });
+
+  function applyChosenTemplate(event: Event & { currentTarget: HTMLSelectElement }): void {
+    const templateId = event.currentTarget.value;
+    event.currentTarget.value = "";
+    if (templateId !== "" && currentText()) {
+      void editor.edit({ type: "applyTextTemplate", clipId, templateId }, openingIdentity);
+    }
+  }
+
   // ----- Named styles -----
 
   const styles = $derived(titleStyles.view);
@@ -171,6 +188,20 @@
   {@const notes = fontFaceNotes(faces, text.isBold, text.isItalic)}
   <section class="section">
     <div class="section-head"><h3>{t("titleStyle.section")}</h3></div>
+
+    <label class="row" title={t("textTemplate.hint")}>
+      <span>{t("textTemplate.template")}</span>
+      <select value="" onchange={applyChosenTemplate} aria-label={t("textTemplate.apply")}>
+        <option value="" disabled>{t("textTemplate.choose")}</option>
+        {#each templateGroups as group (group.id)}
+          <optgroup label={t(group.label)}>
+            {#each group.items as template (template.id)}
+              <option value={template.id}>{t(templateLabel(template.id))}</option>
+            {/each}
+          </optgroup>
+        {/each}
+      </select>
+    </label>
 
     <label class="row">
       <span>{t("titleStyle.preset")}</span>

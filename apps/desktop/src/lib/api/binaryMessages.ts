@@ -64,6 +64,20 @@ export function decodeRgbaPicture(buffer: ArrayBuffer): RgbaPicture {
   return { width, height, pixels };
 }
 
+/** The pictures of a message that holds `count` of them one after another (title tiles). */
+export function decodeRgbaPictures(buffer: ArrayBuffer, count: number): RgbaPicture[] {
+  const pictures: RgbaPicture[] = [];
+  let offset = 0;
+  for (let index = 0; index < count; index += 1) {
+    const { width, height } = readSize(buffer, offset);
+    offset += SIZE_HEADER_LENGTH;
+    const length = width * height * 4;
+    pictures.push({ width, height, pixels: new Uint8ClampedArray(buffer, offset, length) });
+    offset += length;
+  }
+  return pictures;
+}
+
 export function decodeWaveform(buffer: ArrayBuffer): Waveform {
   const peaksPerSecond = new DataView(buffer, 0, 4).getUint32(0, true);
   return { peaksPerSecond, peaks: new Uint8Array(buffer, 4) };

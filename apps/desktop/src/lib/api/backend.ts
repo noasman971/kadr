@@ -6,6 +6,7 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 
 import {
   decodeRgbaPicture,
+  decodeRgbaPictures,
   decodeSound,
   decodeWaveform,
   decodeYuvFrame,
@@ -38,6 +39,8 @@ import type {
   SpeechModelsView,
   SourceRegion,
   StabilizationEvent,
+  TextLibraryView,
+  TextTileRequest,
   TitleStylesView,
   TrackingEvent,
   TranscribedSubtitles,
@@ -90,6 +93,13 @@ export const backend = {
     invoke<SavedTitleStyleResponse>("save_title_style", { clipId, name, openingIdentity }),
   /** Deletes a saved title style. */
   deleteTitleStyle: (name: string) => invoke<TitleStylesView>("delete_title_style", { name }),
+  /** Everything the title tools offer: templates, looks, animations, fonts. */
+  textLibrary: () => invoke<TextLibraryView>("get_text_library"),
+  /** The moving tiles of the title tools' lists, in the order asked. */
+  textTiles: async (requests: TextTileRequest[]) =>
+    decodeRgbaPictures(await invoke<ArrayBuffer>("get_text_tiles", { requests }), requests.length),
+  /** The computer's own font families, sorted by name (slow the first time). */
+  installedFonts: () => invoke<string[]>("list_installed_fonts"),
   /** Whether a font is installed, and whether its bold and italic are its own. */
   fontFaces: (family: string) => invoke<FontFacesView>("font_faces", { family }),
 
