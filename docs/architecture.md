@@ -114,7 +114,8 @@ of its size when that still covers the panel.
 
 Pictures are **upright** above the media backend: the rotation a phone writes in its
 videos is applied as they are decoded (decision record 0070), so sizes, crops and blur
-regions never need to know about it.
+regions never need to know about it. They are **SDR** too: a phone's HDR video is
+converted to BT.709 at the same place (decision record 0072).
 
 Heavy videos get a *proxy* (`kadr_engine::proxies`, decision record 0055): a 1080p
 copy that is quick to decode and to jump in, made in the background by

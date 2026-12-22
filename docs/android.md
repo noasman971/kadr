@@ -106,7 +106,7 @@ cargo ndk --target arm64-v8a --platform 28 doc -p kadr-media -p kadr-engine --no
 cargo ndk --target arm64-v8a --platform 28 test --no-run -p kadr-core -p kadr-vision -p kadr-render -p kadr-media -p kadr-engine --no-default-features --features kadr-engine/mediacodec
 ```
 
-The MediaCodec backend's arithmetic (picture layouts, resampling, time stretch,
+The MediaCodec backend's arithmetic (picture layouts, colour entries, resampling, time stretch,
 frame rates, rotations, AAC frame times) compiles on the development machine too, so
 its tests run without a phone:
 
@@ -1644,6 +1644,12 @@ model offered first and the thread count.
 
 ## What is left
 
+- **HDR videos on a phone** (decision record 0072): the decoder is asked for 10 bits
+  (P010) for videos tagged HLG, PQ or BT.2020, and for 8 when it refuses. Only the
+  arithmetic is tested, on the computer. On a phone, run
+  `scripts/run-android-tests.ps1 -Packages kadr-engine` (its `hdr_export` test reads
+  the two HDR fixtures with MediaCodec), then compare one of its own HDR videos in
+  Kadr with the gallery, and time a frame.
 - **The MediaCodec backend on older Android and on phones**: tested on the API 36
   emulator only. Exported sound writes the AAC priming frames at negative times (an
   edit list) from Android 11 on. Android 9 and 10's MP4 writer would **abort the

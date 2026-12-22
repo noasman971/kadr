@@ -8,6 +8,15 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
 
 ## [Unreleased]
 
+### Fixed (videos filmed in HDR)
+
+- Videos a phone films in HDR (HLG or PQ, BT.2020 colours, 10 bits) had wrong
+  colours everywhere, as if a filter had been applied: they were read as ordinary
+  BT.709. They are now converted to SDR as they are decoded, on the computer and on
+  Android (decision record 0072): the preview, thumbnails, proxies, exports and
+  Claude's pictures show them as an ordinary screen should, highlights compressed.
+  Proxies made before are made again. Other videos are read exactly as before.
+
 ### Changed (the phone's look)
 
 - The mobile app has one dark look (phase 9s, decision record 0145): neutral,

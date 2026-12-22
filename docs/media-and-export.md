@@ -35,9 +35,34 @@ Compressed video can only be entered at keyframes. To show the frame at time *t*
 2. Decode forward. The source keeps **one frame ahead**: the current frame is right
    as long as the next one has not started.
 3. Convert only the frame actually shown (once, then shared through `Arc`): 8-bit
-   YUV 4:2:0 is copied as is, other layouts are converted.
+   YUV 4:2:0 is copied as is, other layouts are converted, and HDR videos become
+   SDR (below).
 
 Requests in increasing order (export, playback) never jump. Still images decode once.
+
+## HDR videos
+
+Phones film in HDR: 10 bits, BT.2020 colours, and an HLG or PQ curve instead of an
+ordinary screen's gamma. Read as BT.709, such a video looks pale and flat. The media
+backend converts it to SDR right after decoding (decision record
+[0072](decisions/0072-hdr-videos-become-sdr-at-the-decoder.md)): **every video picture
+above `kadr-media` is BT.709, limited range, 8 bits when its source is HDR or
+BT.2020**, and nothing else in Kadr knows HDR exists.
+
+- **Which videos**: those tagged HLG or PQ, or with BT.2020 colours or matrix. The
+  others take the same path as before, to the byte.
+- **How** (`kadr-media/src/dynamic_range/`, plain Rust, both backends): the signal
+  becomes light, in *reference whites* (1.0 = 203 cd/m², the white of a page); BT.2020
+  light becomes BT.709 light; light above half the reference white is compressed so
+  that 1000 cd/m² is white; then an ordinary screen's signal. Middle greys and faces
+  keep the light the file asks for.
+- **FFmpeg**: `yuv420p10le` pictures are read from their 16-bit planes, other layouts
+  go through swscale to `yuv420p10le` first.
+- **MediaCodec**: the decoder is asked for 10 bits (P010), and for 8 when it refuses;
+  the colours are those its output format announces, or else the track's.
+- **Proxies** are shrunk with their 10 bits, then converted: they are ordinary
+  BT.709 videos.
+- Nothing special is done for still pictures (HDR photos).
 
 ## Sound at the right place and length
 
@@ -227,6 +252,8 @@ export never reads it.
     `YuvPicture::from_rgba`, the export's own conversion, then tagged BT.709:
     swscale alone converts RGB with BT.601 coefficients, and the preview's colours
     drifted from the export's (pure green showed as about (0, 216, 0));
+  - HDR and BT.2020 sources are shrunk with 10 bits, converted to SDR (see "HDR
+    videos"), then tagged BT.709;
   - no sound: sound always comes from the original.
 - **The cache** (`kadr_engine::proxies::ProxyCache`): `<key>.mp4` and `<key>.json` in
   a folder outside every project. The key hashes the proxy format's version and the
@@ -249,6 +276,10 @@ export never reads it.
   shows the same frames from a proxy, that blurs land in the same place, that the
   export is byte for byte the same with a proxy in the cache, and that a source
   written again gets no old proxy.
+- `kadr-media/tests/hdr_videos.rs` reads two tiny HEVC videos of flat patches, one
+  HLG and one PQ (`tests/fixtures/`), and compares each patch, and its proxy's, with
+  colours worked out outside Kadr. `kadr-engine/tests/hdr_export.rs` does the same
+  for the preview and an export, with the platform's backend.
 - `kadr-media/tests/ffmpeg_export_formats.rs` writes H.264 and HEVC at every quality
   level and custom bit rates (file sizes within bounds), and the sound alone in every
   format this FFmpeg has (beeps in place). `kadr-engine/tests/export_formats.rs`

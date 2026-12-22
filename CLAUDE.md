@@ -290,6 +290,12 @@ Details: [docs/architecture.md](docs/architecture.md).
   its pictures lying, or its blurs would leave the faces they hide. Test with a
   rotated file: `phone_rotation.rs` (kadr-media, kadr-engine) writes the rotation
   into an MP4 header.
+- **HDR videos become SDR in the decoder** (decision 0072): above `kadr-media` every
+  video picture is SDR, and nothing there may read HDR tags. A new path that reads a
+  backend's decoded frames must go through `dynamic_range` (FFmpeg:
+  `colors_to_convert_of`), shrinking before converting, or HDR clips look filtered.
+  To write an HDR test file with FFmpeg 9, tag it with the `setparams` filter: the
+  output options alone lose the transfer curve, and the file tests nothing.
 - **Disk:** each session's build folder (`C:/Users/noasman/kadr-build/<session>`)
   grows to 25–35 GB. Seven of them filled the desktop PC's 1 TB disk on 2026-11-27
   (link errors, then "no space left"). Delete the build folder of a finished
