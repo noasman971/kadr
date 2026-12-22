@@ -85,14 +85,14 @@ pub(crate) fn pixel_format_name(format: Pixel) -> &'static str {
 }
 
 /// The colour space of a decoded YUV picture, from its metadata, its format and,
-/// when the file says nothing, its height.
+/// when the file says nothing, its size.
 pub(crate) fn color_space_of(picture: &ffmpeg::frame::Video) -> YuvColorSpace {
     let matrix = match picture.color_space() {
         ffmpeg::color::Space::BT709 => YuvMatrix::Bt709,
         ffmpeg::color::Space::BT470BG
         | ffmpeg::color::Space::SMPTE170M
         | ffmpeg::color::Space::FCC => YuvMatrix::Bt601,
-        _ => YuvMatrix::assumed_for_height(picture.height()),
+        _ => YuvMatrix::assumed_for_size(picture.width(), picture.height()),
     };
     YuvColorSpace {
         matrix,
@@ -456,6 +456,17 @@ mod tests {
         for format in [Pixel::YUV420P, Pixel::YUV444P10LE, Pixel::GRAY8] {
             assert!(!is_read_as_rgba(format), "{format:?}");
         }
+    }
+
+    #[test]
+    fn an_untagged_pictures_matrix_follows_its_size() {
+        let matrix_of = |width, height| {
+            color_space_of(&ffmpeg::frame::Video::new(Pixel::YUV420P, width, height)).matrix
+        };
+        assert_eq!(matrix_of(1920, 1080), YuvMatrix::Bt709);
+        // A wide film, less than 720 lines high.
+        assert_eq!(matrix_of(1280, 534), YuvMatrix::Bt709);
+        assert_eq!(matrix_of(640, 480), YuvMatrix::Bt601);
     }
 
     #[test]

@@ -1,13 +1,14 @@
 //! What the decoders and encoders of the Android backend share: the names of
-//! format entries, reading picture layouts and colour spaces from a format, and
-//! the synchronous "give a sample, take a result" loop of `MediaCodec`.
+//! format entries, reading picture layouts and colour entries from a format,
+//! starting a decoder, and the synchronous "give a sample, take a result" loop of
+//! `MediaCodec`.
 //!
 //! Codecs run in synchronous mode: Kadr asks for a free input buffer, fills it,
 //! then asks for a finished output buffer, with short timeouts. A codec that
-//! makes no progress for [`STALLED_CODEC_TIMEOUT`] is reported as stuck instead
-//! of blocking the export forever.
+//! makes no progress for ten seconds is reported as stuck instead of blocking the
+//! export forever ([`StallWatch`]).
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use ndk::media::media_codec::{
     DequeuedInputBufferResult, DequeuedOutputBufferInfoResult, MediaCodec, MediaCodecDirection,
@@ -15,15 +16,14 @@ use ndk::media::media_codec::{
 };
 use ndk::media::media_format::MediaFormat;
 
-use super::color_tags::{
-    COLOR_RANGE_FULL, COLOR_STANDARD_BT601_NTSC, COLOR_STANDARD_BT601_PAL, COLOR_STANDARD_BT709,
-    ColorEntries,
-};
+pub(crate) use super::codec_waiting::{CODEC_POLL_TIMEOUT, StallWatch};
+use super::codec_waiting::{StartFailure, start_with_retries};
+use super::color_tags::ColorEntries;
 use super::extractor::MediaExtractor;
 use super::picture_layout::{
     CropRectangle, PictureBufferLayout, PictureFormatEntries, PictureLayoutError,
 };
-use crate::video_frame::{YuvColorSpace, YuvMatrix, YuvRange};
+use super::reading_report::DescribedOutput;
 
 /// Format entry: the codec type, for example `video/avc`.
 pub(crate) const KEY_MIME: &str = "mime";
@@ -86,11 +86,6 @@ pub(crate) const BUFFER_FLAG_CODEC_CONFIG: u32 = 2;
 /// `AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM`.
 pub(crate) const BUFFER_FLAG_END_OF_STREAM: u32 = 4;
 
-/// How long one wait for a codec buffer lasts.
-pub(crate) const CODEC_POLL_TIMEOUT: Duration = Duration::from_millis(10);
-/// A codec that produces nothing for this long is considered stuck.
-pub(crate) const STALLED_CODEC_TIMEOUT: Duration = Duration::from_secs(10);
-
 /// Describes a failed `MediaCodec` call.
 pub(crate) fn codec_failure(step: &str, error: impl std::fmt::Display) -> String {
     format!("{step}: {error}")
@@ -109,22 +104,37 @@ pub(crate) fn mime_type_of(format: &mut MediaFormat) -> Option<String> {
     format.str(KEY_MIME).map(str::to_owned)
 }
 
-/// Creates, configures and starts a decoder for a track.
+/// Creates, configures and starts a decoder for a track, asking again for about a
+/// second when it refuses: phones run few codecs at once.
 ///
 /// # Errors
 ///
 /// Fails when Android has no decoder for the track's codec, or it cannot start.
 pub(crate) fn start_decoder(track_format: &mut MediaFormat) -> Result<MediaCodec, String> {
-    let mime_type =
-        mime_type_of(track_format).ok_or("the track does not say which codec it uses")?;
-    let decoder = MediaCodec::from_decoder_type(&mime_type)
-        .ok_or_else(|| format!("this phone has no decoder for {mime_type}"))?;
+    start_with_retries(|| start_decoder_once(track_format), std::thread::sleep)
+}
+
+/// Creates, configures and starts a decoder for a track, or says why it did not. A
+/// decoder that refuses is closed before this returns.
+///
+/// # Errors
+///
+/// Fails when Android has no decoder for the track's codec, or it cannot start.
+pub(crate) fn start_decoder_once(
+    track_format: &mut MediaFormat,
+) -> Result<MediaCodec, StartFailure> {
+    let mime_type = mime_type_of(track_format).ok_or_else(|| {
+        StartFailure::NoSuchCodec("the track does not say which codec it uses".to_string())
+    })?;
+    let decoder = MediaCodec::from_decoder_type(&mime_type).ok_or_else(|| {
+        StartFailure::NoSuchCodec(format!("this phone has no decoder for {mime_type}"))
+    })?;
     decoder
         .configure(track_format, None, MediaCodecDirection::Decoder)
-        .map_err(|error| codec_failure("setting up the decoder", error))?;
+        .map_err(|error| StartFailure::Refused(codec_failure("setting up the decoder", error)))?;
     decoder
         .start()
-        .map_err(|error| codec_failure("starting the decoder", error))?;
+        .map_err(|error| StartFailure::Refused(codec_failure("starting the decoder", error)))?;
     Ok(decoder)
 }
 
@@ -145,6 +155,16 @@ pub(crate) fn picture_layout_of(
         slice_height: positive_size_entry(format, KEY_SLICE_HEIGHT),
     };
     PictureBufferLayout::from_format(entries, format.buffer(KEY_IMAGE_DATA))
+}
+
+/// What a decoder's format says of its pictures, for the log.
+pub(crate) fn described_output_of(format: &MediaFormat) -> DescribedOutput {
+    DescribedOutput {
+        color_format: format.i32(KEY_COLOR_FORMAT),
+        byte_buffer_color_format: format.i32(KEY_BYTE_BUFFER_COLOR_FORMAT),
+        has_image_data: format.buffer(KEY_IMAGE_DATA).is_some(),
+        colors: color_entries_of(format),
+    }
 }
 
 /// The layout an encoder's format expects pictures in.
@@ -175,22 +195,6 @@ pub(crate) fn color_entries_of(format: &MediaFormat) -> ColorEntries {
         range: format.i32(KEY_COLOR_RANGE),
         transfer: format.i32(KEY_COLOR_TRANSFER),
     }
-}
-
-/// The colour space a format announces, or the one video players assume. HDR and
-/// BT.2020 pictures are not read in it: they are converted to SDR (decision
-/// record 0072).
-pub(crate) fn color_space_of(format: &MediaFormat, picture_height: usize) -> YuvColorSpace {
-    let matrix = match format.i32(KEY_COLOR_STANDARD) {
-        Some(COLOR_STANDARD_BT709) => YuvMatrix::Bt709,
-        Some(COLOR_STANDARD_BT601_PAL | COLOR_STANDARD_BT601_NTSC) => YuvMatrix::Bt601,
-        _ => YuvMatrix::assumed_for_height(u32::try_from(picture_height).unwrap_or(u32::MAX)),
-    };
-    let range = match format.i32(KEY_COLOR_RANGE) {
-        Some(COLOR_RANGE_FULL) => YuvRange::Full,
-        _ => YuvRange::Limited,
-    };
-    YuvColorSpace { matrix, range }
 }
 
 /// What feeding a decoder did.
@@ -269,40 +273,5 @@ pub(crate) fn next_output(
         DequeuedOutputBufferInfoResult::OutputFormatChanged => Ok(CodecOutput::FormatChanged),
         DequeuedOutputBufferInfoResult::TryAgainLater
         | DequeuedOutputBufferInfoResult::OutputBuffersChanged => Ok(CodecOutput::NothingYet),
-    }
-}
-
-/// Watches a codec loop and reports a codec that stopped making progress.
-pub(crate) struct StallWatch {
-    last_progress: Instant,
-}
-
-impl StallWatch {
-    /// Starts watching now.
-    pub(crate) fn new() -> Self {
-        Self {
-            last_progress: Instant::now(),
-        }
-    }
-
-    /// Records that the codec did something.
-    pub(crate) fn record_progress(&mut self) {
-        self.last_progress = Instant::now();
-    }
-
-    /// Fails when nothing happened for [`STALLED_CODEC_TIMEOUT`].
-    ///
-    /// # Errors
-    ///
-    /// Returns a message naming `what` the codec was doing.
-    pub(crate) fn check(&self, what: &str) -> Result<(), String> {
-        if self.last_progress.elapsed() > STALLED_CODEC_TIMEOUT {
-            Err(format!(
-                "the codec stopped responding while {what} (nothing for {} s)",
-                STALLED_CODEC_TIMEOUT.as_secs()
-            ))
-        } else {
-            Ok(())
-        }
     }
 }

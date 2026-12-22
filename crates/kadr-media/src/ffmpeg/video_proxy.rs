@@ -682,7 +682,7 @@ fn proxy_color_space_of(picture: &ffmpeg::frame::Video) -> YuvColorSpace {
 }
 
 /// FFmpeg's tags for a colour space. Both matrices are tagged explicitly: an
-/// untagged proxy smaller than 720 lines would otherwise be read as BT.601.
+/// untagged proxy smaller than HD would otherwise be read as BT.601.
 fn color_tags_of(color_space: YuvColorSpace) -> (ffmpeg::color::Space, ffmpeg::color::Range) {
     let matrix = match color_space.matrix {
         YuvMatrix::Bt709 => ffmpeg::color::Space::BT709,

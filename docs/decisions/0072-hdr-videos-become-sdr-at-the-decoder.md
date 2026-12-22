@@ -8,9 +8,16 @@
 Recent phones film in HDR: HEVC with 10 bits, BT.2020 colours, and an HLG or PQ curve
 instead of an ordinary screen's gamma. Kadr read such a file's matrix, but knew only
 BT.709 and BT.601: it dropped two of the 10 bits and showed the HLG or PQ values as if
-they were BT.709. The owner's phone videos looked "as if a filter had been applied",
-in the preview, the thumbnails, the proxies and the exports, on the computer and on
-Android.
+they were BT.709, duller and greyer than filmed, in the preview, the thumbnails, the
+proxies and the exports, on the computer and on Android. On a test chart, an HLG skin of
+193, 149, 129 came out as 159, 141, 121.
+
+The owner had reported that the phone's videos looked "as if a filter had been applied"
+in Kadr. HDR read as SDR is the **likely** cause, not a proven one: no other fault found
+in Kadr changes an ordinary video's colours that much, but none of the owner's own videos
+has been examined. If they turn out to be ordinary SDR ones, the difference is elsewhere,
+for example in how the phone's gallery brightens the videos it shows. The log line below
+settles it.
 
 Kadr edits and exports SDR: its renderers, colour tools, encoders and previews are
 BT.709 with 8 bits. Questions to answer: where HDR becomes SDR, and how.
@@ -69,10 +76,33 @@ BT.709 with 8 bits. Questions to answer: where HDR becomes SDR, and how.
   a code of the 10-bit source moves the exact result as much.
 - **The source's precision is kept.** The FFmpeg backend reads `yuv420p10le` planes
   directly and brings other layouts to it with swscale. The MediaCodec backend asks the
-  decoder for 10 bits (`COLOR_FormatYUVP010`) for these tracks only. A decoder that
-  refuses, fails or gives a layout Kadr cannot read before its first picture is started
-  again with 8 bits, converted the same way. Its colours are those the output format
-  says, entry by entry, or else the track's.
+  decoder for 10 bits (`COLOR_FormatYUVP010`) for these tracks only, and only when their
+  profile has 10 bits or does not say. A decoder that refuses, fails, gives nothing for
+  2 seconds or gives a layout Kadr cannot read before its first picture is closed, and
+  another one started with 8 bits, converted the same way. Once those 8-bit pictures
+  come, the failure is remembered until Kadr closes: the next videos of the same codec
+  and profile are asked for 8 bits at once.
+- **On Android, what the values mean** is what the decoder's output format says, entry by
+  entry (standard, range, curve), or else the track, or else what players assume. So is
+  an ordinary video's matrix and range: a decoder that leaves out the range no longer
+  makes a full-range video too contrasted. Two answers are not taken as they come:
+  - BT.2020 without an HDR curve, for an 8-bit video whose track does not say BT.2020,
+    counts as not said: Android takes untagged 4K videos to be BT.2020, and converting an
+    ordinary one would redden it;
+  - another standard than the track's, with no curve, means the decoder converted the
+    pictures itself: the track's HDR curve is not applied a second time.
+- **What is assumed** when nothing says the matrix, on every platform: BT.709 from 1280
+  pixels wide or 720 lines up, BT.601 below. The width counts too since wide films
+  (1280 × 534) were read as BT.601.
+- **A Dolby Vision file's second track** (plain HEVC, H.264 or AV1), when Android lists
+  one, is the one read, everywhere: few phones decode the first.
+- **One log line per opened video** on Android (`reading_report`, given to the app by
+  `MediaBackend::report_opened_videos_to`): codec type, profile and size; the track's
+  standard, range and transfer; the decoder's name, the depth asked for, the depth
+  obtained and why 10 bits were given up; the output's colour format, whether it has an
+  `image-data`, and its own standard, range and transfer; then what Kadr made of them. No
+  file name. It tells apart what looks the same on the screen: an SDR video, an HDR one
+  decoded with 8 bits, and a decoder that announces other colours than the file.
 - **Proxies** are shrunk with their 10 bits, then converted, then written as SDR BT.709:
   much less to convert than the original, and an ordinary video to read.
   `PROXY_FORMAT_VERSION` is 4: older ones, with the wrong colours, are remade.
@@ -93,12 +123,14 @@ BT.709 with 8 bits. Questions to answer: where HDR becomes SDR, and how.
 
   The aim was 12 ms for a 4K frame; it was not reached in those conditions, and no
   quiet computer has been measured. It weighs on exports of 4K HDR clips; the preview
-  plays 4K from proxies, already converted. The preview's thread runs its loops alone
-  (decision 0131), so there the one-thread times count.
+  plays 4K from proxies, already converted, once they are made. The desktop's preview
+  thread runs its loops alone (decision 0131), so there the one-thread times count. The
+  phone's preview runs them on rayon's shared pool, beside the proxy maker's: before a
+  video's proxy is ready, both convert HDR pictures at the same time.
 - Nothing was done for still pictures (HDR photos, gain maps). On the computer they
   share the videos' code, so one that FFmpeg gives as YUV with HDR tags is converted.
 - Dynamic metadata (HDR10+, Dolby Vision) and a file's own peak are ignored: 1000 cd/m²
   is white for every file.
-- To check on a phone, no emulator or computer can tell: that the phone's decoder gives
-  P010 as Android describes it, how long a frame takes, and the look of the owner's own
-  videos.
+- To check on a phone, no emulator or computer can tell: what the log line says of the
+  owner's own videos (above all whether they are HDR at all), that the phone's decoder
+  gives P010 as Android describes it, how long a frame takes, and the look of the result.

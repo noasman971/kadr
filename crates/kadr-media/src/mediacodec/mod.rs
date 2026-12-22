@@ -15,9 +15,14 @@
 //! | Describing pictures | codec, upright size and frame rate as probing, bit depth and colour detail from the track's profile (`stream_details`) |
 //! | Proxies | decoded in order (`video_source`), shrunk by Kadr's box filter, written as all-keyframe H.264 with the phone's encoder and MP4 writer (`video_proxy`, decision record 0046); read back jumping to the frame asked for |
 //!
-//! The modules that do arithmetic only (`aac_timing`, `color_tags`, `frame_rate`,
-//! `media_time`, `pcm`, `picture_layout`, `rotation`, `still_image`,
-//! `stream_details`) are compiled on the development machine too,
+//! The app can log how each video is read ([`MediaBackend::report_opened_videos_to`](crate::MediaBackend::report_opened_videos_to)):
+//! what the file and the decoder announce, and what Kadr takes the colours for
+//! (`reading_report`).
+//!
+//! The modules that do arithmetic only (`aac_timing`, `codec_waiting`,
+//! `color_tags`, `frame_rate`, `media_time`, `pcm`, `picture_layout`,
+//! `reading_report`, `rotation`, `still_image`, `stream_details`,
+//! `ten_bit_decoding`) are compiled on the development machine too,
 //! so their tests run without a phone. The others call Android and only exist when
 //! building for it. Only `extractor` and `muxer` contain `unsafe` code (decision
 //! record 0042).
@@ -31,6 +36,8 @@
 #[cfg(any(target_os = "android", test))]
 mod aac_timing;
 #[cfg(any(target_os = "android", test))]
+mod codec_waiting;
+#[cfg(any(target_os = "android", test))]
 mod color_tags;
 #[cfg(any(target_os = "android", test))]
 mod frame_rate;
@@ -41,11 +48,15 @@ mod pcm;
 #[cfg(any(target_os = "android", test))]
 mod picture_layout;
 #[cfg(any(target_os = "android", test))]
+mod reading_report;
+#[cfg(any(target_os = "android", test))]
 mod rotation;
 #[cfg(any(target_os = "android", test))]
 mod still_image;
 #[cfg(any(target_os = "android", test))]
 mod stream_details;
+#[cfg(any(target_os = "android", test))]
+mod ten_bit_decoding;
 
 #[cfg(target_os = "android")]
 mod audio_segment;
@@ -87,7 +98,8 @@ mod android_backend {
     use kadr_core::time::Timestamp;
 
     use super::{
-        audio_segment, export_capabilities, mp4_sink, probe, still_image, video_proxy, video_source,
+        audio_segment, export_capabilities, mp4_sink, probe, reading_report, still_image,
+        video_proxy, video_source,
     };
     use crate::audio_buffer::AudioBuffer;
     use crate::backend::{
@@ -213,6 +225,10 @@ mod android_backend {
             on_progress: &mut dyn FnMut(Timestamp) -> ControlFlow<()>,
         ) -> Result<VideoProxyOutcome, MediaError> {
             video_proxy::make_video_proxy(settings, on_progress)
+        }
+
+        fn report_opened_videos_to(&self, write_line: fn(&str)) {
+            reading_report::send_reports_to(write_line);
         }
     }
 }

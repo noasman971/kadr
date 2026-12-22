@@ -185,6 +185,18 @@ pub trait MediaBackend: Send + Sync {
             ),
         })
     }
+
+    /// Gives `write_line` one line of text per video opened from now on, for the
+    /// app's log: what the file and the decoder announce (codec, depth, colours),
+    /// how its pictures are read, and why not when they cannot be. No line names a
+    /// file. It covers the whole program, whichever backend opens the video; only
+    /// the first call counts.
+    ///
+    /// Only the Android backend has such reports: phones' decoders differ, and what
+    /// they announce is seen nowhere else. By default, nothing is ever written.
+    fn report_opened_videos_to(&self, write_line: fn(&str)) {
+        let _ = write_line;
+    }
 }
 
 /// How a video's pictures are stored, as far as decoding cost goes.

@@ -21,7 +21,10 @@
 //!
 //! Samples have 8 bits, or 10 for the HDR videos decoded as P010 (decision record
 //! 0072): 16-bit little-endian numbers with the sample in their high bits, U and V
-//! side by side. Encoders are only given 8 bits.
+//! side by side. Encoders are only given 8 bits. An `image-data` that describes
+//! 10-bit pictures in a layout Kadr does not know is an error, not a reason to use
+//! `color-format`: that entry can merely repeat what was asked for, and other
+//! pictures read as P010 are scrambled. The decoder is then asked for 8 bits.
 //!
 //! Nothing here calls Android: the layouts are plain numbers, so they are tested
 //! on the development machine.
@@ -61,6 +64,8 @@ const QCOM_32M_PLANE_ALIGNMENT: usize = 32;
 /// Size of the `MediaImage2` structure (Android 6 and later): six 32-bit fields,
 /// then four planes of five 32-bit fields.
 const MEDIA_IMAGE2_SIZE_IN_BYTES: usize = 6 * 4 + 4 * 5 * 4;
+/// The place of the samples' bit depth among those fields.
+const MEDIA_IMAGE2_BIT_DEPTH_FIELD: usize = 4;
 /// `MediaImage2::MEDIA_IMAGE_TYPE_YUV`.
 const MEDIA_IMAGE_TYPE_YUV: u32 = 1;
 
@@ -147,6 +152,14 @@ pub(crate) enum PictureLayoutError {
         /// The `color-format` the codec announced.
         color_format: i32,
     },
+    /// The codec gives 10-bit pictures, laid out in a way Kadr does not know.
+    #[error(
+        "the codec describes 10-bit pictures in a layout Kadr cannot read (colour format {color_format:#x})"
+    )]
+    UnreadableTenBitLayout {
+        /// The `color-format` the codec announced.
+        color_format: i32,
+    },
     /// The buffer is smaller than the layout says.
     #[error("the codec buffer holds {available} bytes but the picture needs {needed}")]
     BufferTooSmall {
@@ -195,41 +208,76 @@ pub(crate) struct PictureFormatEntries {
     pub(crate) slice_height: Option<usize>,
 }
 
+impl PictureFormatEntries {
+    /// The colour format byte buffers are laid out in: the one Codec 2 names when
+    /// `color-format` is only "flexible".
+    fn layout_color_format(&self) -> i32 {
+        match self.byte_buffer_color_format {
+            Some(byte_buffer_color_format) if self.color_format == COLOR_FORMAT_YUV420_FLEXIBLE => {
+                byte_buffer_color_format
+            }
+            _ => self.color_format,
+        }
+    }
+}
+
+/// The 32-bit number at place `index` in a `MediaImage2` structure (native byte
+/// order: little endian on every Android processor).
+fn media_image2_field(bytes: &[u8], index: usize) -> Option<u32> {
+    let start = index * 4;
+    let field = bytes.get(start..start + 4)?;
+    Some(u32::from_le_bytes(field.try_into().ok()?))
+}
+
+/// Whether a `MediaImage2` structure's samples have more than 8 bits.
+fn describes_more_than_eight_bits(bytes: &[u8]) -> bool {
+    media_image2_field(bytes, MEDIA_IMAGE2_BIT_DEPTH_FIELD).is_some_and(|bit_depth| bit_depth > 8)
+}
+
 impl PictureBufferLayout {
     /// The layout described by a codec format: its `image-data` structure when
     /// present and usable, otherwise its colour format and padding.
     ///
     /// # Errors
     ///
-    /// Fails when neither describes a YUV 4:2:0 layout of 8 or 10 bits Kadr can use.
+    /// Fails when neither describes a YUV 4:2:0 layout of 8 or 10 bits Kadr can use,
+    /// and when the structure describes 10-bit pictures in another layout.
     pub(crate) fn from_format(
         entries: PictureFormatEntries,
         image_data: Option<&[u8]>,
     ) -> Result<Self, PictureLayoutError> {
-        if let Some(layout) = image_data.and_then(Self::from_media_image2) {
-            return Ok(layout);
+        if let Some(bytes) = image_data {
+            if let Some(layout) = Self::from_media_image2(bytes) {
+                return Ok(layout);
+            }
+            if entries.layout_color_format() == COLOR_FORMAT_YUV_P010
+                || describes_more_than_eight_bits(bytes)
+            {
+                return Err(PictureLayoutError::UnreadableTenBitLayout {
+                    color_format: entries.color_format,
+                });
+            }
         }
         Self::from_color_format(entries)
     }
 
-    /// Reads a `MediaImage2` structure (native byte order: little endian on every
-    /// Android processor). `None` when it is not YUV 4:2:0 of 8 bits, or of 10 bits in
-    /// 16 (the structure's samples are always in the high bits), with positive steps.
+    /// Reads a `MediaImage2` structure. `None` when it is not YUV 4:2:0 of 8 bits, or
+    /// of 10 bits in 16 (the structure's samples are always in the high bits), with
+    /// positive steps.
     pub(crate) fn from_media_image2(bytes: &[u8]) -> Option<Self> {
         if bytes.len() < MEDIA_IMAGE2_SIZE_IN_BYTES {
             return None;
         }
-        let field = |index: usize| -> u32 {
-            let start = index * 4;
-            u32::from_le_bytes([
-                bytes[start],
-                bytes[start + 1],
-                bytes[start + 2],
-                bytes[start + 3],
-            ])
-        };
-        let (image_type, plane_count, width, height, bit_depth, allocated_bit_depth) =
-            (field(0), field(1), field(2), field(3), field(4), field(5));
+        // Every field is there: the structure's length was checked.
+        let field = |index: usize| media_image2_field(bytes, index).unwrap_or_default();
+        let (image_type, plane_count, width, height, bit_depth, allocated_bit_depth) = (
+            field(0),
+            field(1),
+            field(2),
+            field(3),
+            field(MEDIA_IMAGE2_BIT_DEPTH_FIELD),
+            field(5),
+        );
         if image_type != MEDIA_IMAGE_TYPE_YUV || plane_count != 3 {
             return None;
         }
@@ -268,20 +316,14 @@ impl PictureBufferLayout {
 
     /// The layout of the standard planar and semi-planar colour formats.
     fn from_color_format(entries: PictureFormatEntries) -> Result<Self, PictureLayoutError> {
+        let color_format = entries.layout_color_format();
         let PictureFormatEntries {
             width,
             height,
-            color_format,
-            byte_buffer_color_format,
             stride,
             slice_height,
+            ..
         } = entries;
-        let color_format = match byte_buffer_color_format {
-            Some(byte_buffer_color_format) if color_format == COLOR_FORMAT_YUV420_FLEXIBLE => {
-                byte_buffer_color_format
-            }
-            _ => color_format,
-        };
         let storage = if color_format == COLOR_FORMAT_YUV_P010 {
             SampleStorage::TenBitsHigh
         } else {
@@ -1025,7 +1067,7 @@ mod tests {
     #[test]
     fn unusable_image_data_falls_back_to_the_colour_format() {
         let mut image_data = media_image2_bytes(4, 2, [(0, 1, 4, 1), (8, 1, 2, 2), (10, 1, 2, 2)]);
-        image_data[16] = 10; // ten-bit samples
+        image_data[0] = 0; // MEDIA_IMAGE_TYPE_UNKNOWN
 
         let layout = PictureBufferLayout::from_format(
             entries(4, 2, COLOR_FORMAT_YUV420_SEMI_PLANAR),
@@ -1034,6 +1076,33 @@ mod tests {
         .unwrap();
 
         assert_eq!(layout.planes[1].pixel_step_in_bytes, 2);
+    }
+
+    #[test]
+    fn a_ten_bit_layout_kadr_does_not_know_is_never_guessed() {
+        // P210: 10 bits, with colours at the full height (4:2:2). Its colour format
+        // may only repeat what the decoder was asked for.
+        let mut p210 = media_image2_bytes(8, 6, [(0, 2, 16, 1), (96, 4, 16, 2), (98, 4, 16, 2)]);
+        (p210[16], p210[20]) = (10, 16);
+        const FIRST_CHROMA_VERTICAL_SUBSAMPLING: usize = (6 + 5 + 4) * 4;
+        p210[FIRST_CHROMA_VERTICAL_SUBSAMPLING] = 1;
+        for color_format in [COLOR_FORMAT_YUV_P010, COLOR_FORMAT_YUV420_SEMI_PLANAR] {
+            assert_eq!(
+                PictureBufferLayout::from_format(entries(8, 6, color_format), Some(&p210)),
+                Err(PictureLayoutError::UnreadableTenBitLayout { color_format })
+            );
+        }
+        // A structure too short to read, beside P010 named by Codec 2's own entry.
+        let named_by_codec_2 = PictureFormatEntries {
+            byte_buffer_color_format: Some(COLOR_FORMAT_YUV_P010),
+            ..entries(8, 6, COLOR_FORMAT_YUV420_FLEXIBLE)
+        };
+        assert!(matches!(
+            PictureBufferLayout::from_format(named_by_codec_2, Some(&[1, 2, 3])),
+            Err(PictureLayoutError::UnreadableTenBitLayout { .. })
+        ));
+        // With no structure at all, the format is what Android documents.
+        assert!(PictureBufferLayout::from_format(named_by_codec_2, None).is_ok());
     }
 
     #[test]

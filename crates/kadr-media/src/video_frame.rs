@@ -32,10 +32,13 @@ pub enum YuvMatrix {
 }
 
 impl YuvMatrix {
-    /// The matrix to assume when a file does not say: BT.709 from 720 lines up,
-    /// BT.601 below, as video players do.
-    pub fn assumed_for_height(height_in_pixels: u32) -> Self {
-        if height_in_pixels >= 720 {
+    /// The matrix to assume when a file does not say: BT.709 from 1280 pixels wide
+    /// or 720 lines up, so for a wide film too, and BT.601 below, as Android and
+    /// video players do.
+    pub fn assumed_for_size(width_in_pixels: u32, height_in_pixels: u32) -> Self {
+        const HD_WIDTH_IN_PIXELS: u32 = 1280;
+        const HD_HEIGHT_IN_PIXELS: u32 = 720;
+        if width_in_pixels >= HD_WIDTH_IN_PIXELS || height_in_pixels >= HD_HEIGHT_IN_PIXELS {
             Self::Bt709
         } else {
             Self::Bt601
@@ -550,8 +553,22 @@ mod tests {
     }
 
     #[test]
-    fn unknown_matrices_follow_the_picture_height() {
-        assert_eq!(YuvMatrix::assumed_for_height(1080), YuvMatrix::Bt709);
-        assert_eq!(YuvMatrix::assumed_for_height(480), YuvMatrix::Bt601);
+    fn unknown_matrices_follow_the_picture_size() {
+        for (width, height, matrix) in [
+            (1920, 1080, YuvMatrix::Bt709),
+            (1280, 720, YuvMatrix::Bt709),
+            // A wide film, and a video filmed upright.
+            (1280, 534, YuvMatrix::Bt709),
+            (406, 720, YuvMatrix::Bt709),
+            (1278, 718, YuvMatrix::Bt601),
+            (848, 480, YuvMatrix::Bt601),
+            (720, 576, YuvMatrix::Bt601),
+        ] {
+            assert_eq!(
+                YuvMatrix::assumed_for_size(width, height),
+                matrix,
+                "{width} × {height}"
+            );
+        }
     }
 }

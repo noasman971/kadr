@@ -21,7 +21,9 @@ use super::extractor::MediaExtractor;
 use super::frame_rate::{FRAMES_MEASURED_FOR_FRAME_RATE, measure_frame_rate};
 use super::media_time::{mp3_sound_end_in_microseconds, timestamp_from_microseconds};
 use super::rotation::picture_orientation_for;
-use super::stream_details::{average_bit_rate, codec_name_for, sample_layout_for};
+use super::stream_details::{
+    average_bit_rate, codec_name_for, sample_layout_for, video_track_to_read,
+};
 use super::{display_name_of, still_image};
 use crate::backend::VideoStreamDetails;
 use crate::error::MediaError;
@@ -35,21 +37,25 @@ pub(crate) enum TrackKind {
     Audio,
 }
 
-/// The first track of `kind` in the file, with its index and format.
+/// The track of `kind` that Kadr reads in the file, with its index and format: the
+/// first one, or the plain video track beside a Dolby Vision one
+/// ([`video_track_to_read`]).
 pub(crate) fn find_track(
     extractor: &MediaExtractor,
     kind: TrackKind,
 ) -> Option<(usize, MediaFormat)> {
-    let prefix = match kind {
-        TrackKind::Video => "video/",
-        TrackKind::Audio => "audio/",
-    };
-    (0..extractor.track_count()).find_map(|track_index| {
-        let mut format = extractor.track_format(track_index)?;
-        let is_wanted_kind =
-            mime_type_of(&mut format).is_some_and(|mime_type| mime_type.starts_with(prefix));
-        is_wanted_kind.then_some((track_index, format))
-    })
+    let mime_types: Vec<Option<String>> = (0..extractor.track_count())
+        .map(|track_index| mime_type_of(&mut extractor.track_format(track_index)?))
+        .collect();
+    let track_index = match kind {
+        TrackKind::Video => video_track_to_read(&mime_types),
+        TrackKind::Audio => mime_types.iter().position(|mime_type| {
+            mime_type
+                .as_deref()
+                .is_some_and(|mime_type| mime_type.starts_with("audio/"))
+        }),
+    }?;
+    Some((track_index, extractor.track_format(track_index)?))
 }
 
 /// Describes the file at `file_path`.
