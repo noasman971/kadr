@@ -39,6 +39,7 @@ function standInEditor() {
   const editor = {
     view: projectView() as ProjectView | null,
     playheadTicks: 20 * SECOND,
+    hasSound: true,
     started: [] as Array<{ format: MobileExportFormat; choices: MobileExportChoices }>,
     async startExport(format: MobileExportFormat, choices: MobileExportChoices) {
       editor.started.push({ format, choices });
@@ -131,5 +132,30 @@ describe("the export sheet's choices", () => {
     editor.view = projectView(720, 1280);
     tool.viewChanged();
     expect(tool.choices.size).toBe("project");
+  });
+
+  it("goes back to the project's frame rate when the one chosen is no step of its slider any more", () => {
+    const editor = standInEditor();
+    editor.view!.settings.frameRateNumerator = 24;
+    const tool = new ExportChoicesTool(editor);
+    tool.choose({ frameRate: "30" });
+    tool.viewChanged();
+    expect(tool.choices.frameRate).toBe("30");
+    // In a project at 30 frames per second, 30 is the project's own step.
+    editor.view = projectView();
+    tool.viewChanged();
+    expect(tool.choices.frameRate).toBeNull();
+    expect(tool.frameRateSteps.some((step) => step.choice === tool.choices.frameRate)).toBe(true);
+  });
+
+  it("goes back to the video when the project opened has no sound to export alone", () => {
+    const editor = standInEditor();
+    const tool = new ExportChoicesTool(editor);
+    tool.choose({ kind: "sound" });
+    tool.viewChanged();
+    expect(tool.choices.kind).toBe("sound");
+    editor.hasSound = false;
+    tool.viewChanged();
+    expect(tool.choices.kind).toBe("video");
   });
 });

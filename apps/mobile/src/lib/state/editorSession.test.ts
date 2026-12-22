@@ -68,6 +68,8 @@ const backend = vi.hoisted(() => ({
         onEvent: (event: ExportEvent) => void,
       ) => Promise<ExportStarted>
     >(),
+  cancelExport: vi.fn<() => Promise<void>>(),
+  publishExport: vi.fn<(fileName: string) => Promise<null>>(),
   getExportFormats: vi.fn<() => Promise<ExportFormats>>(),
   getClipOverlay: vi.fn<(clipId: number, timeTicks: number) => Promise<ClipOverlay | null>>(),
   startRegionTracking:
@@ -510,6 +512,58 @@ describe("the export", () => {
     await session.startExport("mp3");
     expect(backend.startExport).toHaveBeenCalledWith(7, "mp3", {}, expect.any(Function));
     expect(session.exportState).toMatchObject({ phase: "running", format: "mp3", filePath: "Exports/Interview.mp3" });
+  });
+
+  it("runs from the tap on, so that a second tap starts no other export", async () => {
+    const session = await sessionWithAProject();
+    const answer = pendingAnswer<ExportStarted>();
+    backend.startExport.mockReturnValue(answer.promise);
+    const starting = session.startExport("mp4");
+    expect(session.exportState).toEqual({ phase: "running", format: "mp4", fraction: 0, filePath: "" });
+    await session.startExport("mp4");
+    answer.resolve({ filePath: "Exports/Interview.mp4" } as ExportStarted);
+    await starting;
+    expect(backend.startExport).toHaveBeenCalledTimes(1);
+  });
+
+  it("stays finished when it ended before its start was answered", async () => {
+    const session = await sessionWithAProject();
+    const answer = pendingAnswer<ExportStarted>();
+    backend.startExport.mockReturnValue(answer.promise);
+    backend.publishExport.mockResolvedValue(null);
+    const starting = session.startExport("png");
+    await vi.waitFor(() => expect(backend.startExport).toHaveBeenCalled());
+    backend.startExport.mock.calls[0]?.[3]({
+      type: "finished",
+      filePath: "Exports/Interview.png",
+      fileSizeInBytes: 1_000,
+      elapsedSeconds: 0.1,
+      encoderName: "png",
+    } as ExportEvent);
+    answer.resolve({ filePath: "Exports/Interview.png" } as ExportStarted);
+    await starting;
+    await vi.waitFor(() => expect(session.exportState.phase).toBe("finished"));
+  });
+
+  it("is cancelled once started when Cancel is tapped while it starts, and not at all when it never did", async () => {
+    const session = await sessionWithAProject();
+    backend.cancelExport.mockResolvedValue(undefined);
+    const answer = pendingAnswer<ExportStarted>();
+    backend.startExport.mockReturnValue(answer.promise);
+    const starting = session.startExport("mp4");
+    const cancelling = session.cancelExport();
+    await vi.waitFor(() => expect(backend.startExport).toHaveBeenCalled());
+    expect(backend.cancelExport).not.toHaveBeenCalled();
+    answer.resolve({ filePath: "Exports/Interview.mp4" } as ExportStarted);
+    await Promise.all([starting, cancelling]);
+    expect(backend.cancelExport).toHaveBeenCalledTimes(1);
+
+    const second = await sessionWithAProject();
+    backend.startExport.mockRejectedValue(new Error("no encoder"));
+    const failing = second.startExport("mp4");
+    await Promise.all([failing, second.cancelExport()]);
+    expect(second.exportState.phase).toBe("failed");
+    expect(backend.cancelExport).toHaveBeenCalledTimes(1);
   });
 });
 

@@ -232,6 +232,8 @@ export class EditorSession {
   private renderer: FrameRenderer | null = null;
   private readonly sound = new SoundPlayer(this.soundDependencies());
   private lastChange: Promise<unknown> = Promise.resolve();
+  /** The last export's start: over once the back end has answered. */
+  private exportStart: Promise<void> = Promise.resolve();
   /** What the user waits for now (`null`: nothing). */
   private load: Load | null = null;
   private isShowingFrame = false;
@@ -896,22 +898,32 @@ export class EditorSession {
       return;
     }
     this.pause();
+    // From the tap on: the back end may take a second to answer (it tries the
+    // phone's encoders first), and a second tap must not start another export.
+    this.exportState = { phase: "running", format, fraction: 0, filePath: "" };
     const openingIdentity = this.view?.openingIdentity ?? null;
-    await this.inOrder(async () => {
+    this.exportStart = this.inOrder(async () => {
       try {
         const started = await backend.startExport(openingIdentity, format, choices, (event) =>
           this.followExport(event, format),
         );
-        // Progress may already have come; keep it.
-        const fraction = this.exportState.phase === "running" ? this.exportState.fraction : 0;
-        this.exportState = { phase: "running", format, fraction, filePath: started.filePath };
+        // A short export may have ended before this answer: its end stays.
+        if (this.exportState.phase === "running") {
+          this.exportState = { ...this.exportState, filePath: started.filePath };
+        }
       } catch (error) {
         this.exportState = { phase: "failed", details: describeEditorFailure(error) };
       }
     });
+    await this.exportStart;
   }
 
+  /** Stops the running export, or the one being started as soon as it runs. */
   async cancelExport(): Promise<void> {
+    await this.exportStart;
+    if (this.exportState.phase !== "running") {
+      return;
+    }
     try {
       await backend.cancelExport();
     } catch (error) {
