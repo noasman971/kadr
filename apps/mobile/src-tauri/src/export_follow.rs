@@ -12,7 +12,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use kadr_app_backend::command_error::{CommandError, CommandResult, ErrorCode};
 use kadr_app_backend::export_job::ExportEvent;
@@ -122,13 +122,19 @@ impl ExportFollower {
     }
 }
 
+/// What became of an export moved into the gallery: `None` when it stays in the
+/// app's folder (the computer, and Android 9 without the storage permission,
+/// which is asked only once).
+type MoveOutcome = Option<GalleryVideo>;
+
 /// The exports moved into the gallery since the app started, by the file they
 /// were in the app's folder.
 #[derive(Default)]
 pub struct GalleryMoves {
-    /// `None` for an export that stays in the app's folder (the computer, and
-    /// Android 9 without the storage permission, which is asked only once).
-    outcomes: Mutex<HashMap<PathBuf, Option<GalleryVideo>>>,
+    /// Each export has a lock of its own, held during its move, which can take
+    /// minutes: only who asks for that same export waits. It holds `None` until
+    /// the export is moved.
+    moves: Mutex<HashMap<PathBuf, Arc<Mutex<Option<MoveOutcome>>>>>,
 }
 
 impl GalleryMoves {
@@ -144,19 +150,27 @@ impl GalleryMoves {
         export_path: &Path,
         publish: impl FnOnce(&Path) -> CommandResult<Option<GalleryVideo>>,
     ) -> CommandResult<Option<GalleryVideo>> {
-        // Held during the move, which can take a while: that is the wait.
-        let mut outcomes = lock_shared(&self.outcomes);
-        if let Some(outcome) = outcomes.get(export_path) {
+        let this_move = Arc::clone(
+            lock_shared(&self.moves)
+                .entry(export_path.to_path_buf())
+                .or_default(),
+        );
+        let mut moved = lock_shared(&this_move);
+        if let Some(outcome) = moved.as_ref() {
             return Ok(outcome.clone());
         }
         let outcome = publish(export_path)?;
-        outcomes.insert(export_path.to_path_buf(), outcome.clone());
+        *moved = Some(outcome.clone());
         Ok(outcome)
     }
 
-    /// Another export takes the name `export_path`.
+    /// Another export takes the name `export_path`. Waits for the move of the
+    /// one that had it, if it is not over, but for no other.
     pub fn forget(&self, export_path: &Path) {
-        lock_shared(&self.outcomes).remove(export_path);
+        let this_move = lock_shared(&self.moves).get(export_path).map(Arc::clone);
+        if let Some(this_move) = this_move {
+            *lock_shared(&this_move) = None;
+        }
     }
 }
 
@@ -276,6 +290,57 @@ mod tests {
         moves.forget(&path);
         let answer = moves.publish_once(&path, |_| Ok(Some(in_gallery("Holidays (1).mp4"))));
         assert_eq!(answer.unwrap(), Some(in_gallery("Holidays (1).mp4")));
+    }
+
+    #[test]
+    fn a_long_move_holds_back_no_other_export() {
+        let moves = Arc::new(GalleryMoves::default());
+        let (started, has_started) = mpsc::channel();
+        let (let_it_end, may_end) = mpsc::channel::<()>();
+        let long_move = {
+            let moves = Arc::clone(&moves);
+            thread::spawn(move || {
+                moves.publish_once(Path::new("Exports/Long.mp4"), |_| {
+                    started.send(()).unwrap();
+                    may_end.recv().unwrap();
+                    Ok(Some(in_gallery("Long.mp4")))
+                })
+            })
+        };
+        has_started.recv().unwrap();
+
+        // The next export starts, ends and is moved meanwhile.
+        let (done, is_done) = mpsc::channel();
+        let next_export = {
+            let moves = Arc::clone(&moves);
+            thread::spawn(move || {
+                let path = Path::new("Exports/Holidays.mp4");
+                moves.forget(path);
+                let moved = moves.publish_once(path, |_| Ok(Some(in_gallery("Holidays.mp4"))));
+                done.send(moved.unwrap()).unwrap();
+            })
+        };
+        let moved = is_done.recv_timeout(Duration::from_secs(10));
+
+        // One that takes the name of the export being moved waits for it.
+        let (forgotten, is_forgotten) = mpsc::channel();
+        let same_name = {
+            let moves = Arc::clone(&moves);
+            thread::spawn(move || {
+                moves.forget(Path::new("Exports/Long.mp4"));
+                forgotten.send(()).unwrap();
+            })
+        };
+        let is_early = is_forgotten.recv_timeout(Duration::from_millis(50)).is_ok();
+        let_it_end.send(()).unwrap();
+        assert!(long_move.join().unwrap().is_ok());
+        next_export.join().unwrap();
+        same_name.join().unwrap();
+        assert_eq!(moved.unwrap(), Some(in_gallery("Holidays.mp4")));
+        assert!(
+            !is_early,
+            "the file being moved would have been written over"
+        );
     }
 
     #[test]
