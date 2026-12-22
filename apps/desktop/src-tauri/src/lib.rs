@@ -41,7 +41,7 @@ pub mod speech_jobs;
 pub use kadr_app_backend::{
     beat_jobs, binary_messages, blur_overlay, blur_results, command_error, editing, export_job,
     loudness_jobs, media_workers, open_project, playback_sound, project_view, silence_search,
-    sound_view, stabilization_job, stabilization_results, tracking_job,
+    sound_view, stabilization_job, stabilization_results, text_library, tracking_job,
 };
 
 use tauri::{Emitter, Manager};
@@ -115,6 +115,9 @@ pub fn run() -> Result<(), tauri::Error> {
             title_style_commands::save_title_style,
             title_style_commands::delete_title_style,
             title_style_commands::font_faces,
+            title_style_commands::get_text_library,
+            title_style_commands::get_text_tiles,
+            title_style_commands::list_installed_fonts,
             picture_and_sound_commands::render_preview_frame,
             picture_and_sound_commands::get_thumbnail,
             picture_and_sound_commands::get_waveform,
