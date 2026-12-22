@@ -1,11 +1,11 @@
-//! How layers move during transitions and text animations.
+//! How layers move during transitions.
 //!
 //! `kadr-core` says where a clip is in its entry or exit
 //! ([`EdgePhase`]); this module turns that into a [`LayerMotion`] (a change of
-//! the layer's opacity, position and scale) and, for texts, into a
-//! [`TextReveal`] (how many letters or words are visible). Nothing here touches
+//! the layer's opacity, position, scale and rotation). Nothing here touches
 //! pixels: both renderers draw the moved layers exactly like any other, so they
-//! agree on transitions without any extra shader.
+//! agree on transitions without any extra shader. Texts move with the same
+//! [`LayerMotion`] (`text_motion.rs`).
 //!
 //! | Transition | Entering picture | Leaving picture |
 //! |---|---|---|
@@ -20,9 +20,11 @@
 //! makes a dissolve); during an exit it enters.
 //!
 //! Positions and sizes move with an ease-in-out curve; opacity changes linearly.
+//!
+//! Every other style combines the two pictures instead of moving them
+//! ([`crate::transition_combining`]): their layers stay where they are.
 
 use kadr_core::media_asset::PictureSize;
-use kadr_core::text_animation::TextAnimationStyle;
 use kadr_core::transition::{EdgePhase, TransitionStyle, ZoomDirection};
 
 use crate::layers::LayerPlacement;
@@ -30,14 +32,9 @@ use crate::layers::LayerPlacement;
 /// How much a zoom transition scales pictures: an entering "zoom in" picture
 /// starts at half size, a leaving one ends at twice its size.
 const ZOOM_TRANSITION_FACTOR: f32 = 2.0;
-/// How far a sliding text travels, in multiples of its font size.
-const TEXT_SLIDE_DISTANCE_IN_FONT_SIZES: f32 = 1.5;
-/// How fast a popping text becomes opaque compared with its growth: at 4, it is
-/// opaque after the first quarter of the animation.
-const TEXT_POP_FADE_SPEED: f32 = 4.0;
-/// How far the "back" easing of a popping text overshoots (the classic value
-/// from Robert Penner's easing equations, about 10 % past full size).
-const TEXT_POP_OVERSHOOT: f32 = 1.701_58;
+/// How far the "back" easing overshoots (the classic value from Robert
+/// Penner's easing equations, about 10 % past full size).
+const BACK_OVERSHOOT: f32 = 1.701_58;
 
 /// A change to a layer's placement: multiply its opacity and scale, shift its
 /// position. [`LayerMotion::NONE`] changes nothing.
@@ -51,6 +48,8 @@ pub struct LayerMotion {
     pub offset_y_in_pixels: f32,
     /// Multiplies the layer's scale, around its centre.
     pub scale_multiplier: f32,
+    /// Added to the layer's rotation, clockwise, around its centre.
+    pub rotation_in_degrees: f32,
 }
 
 impl LayerMotion {
@@ -60,15 +59,18 @@ impl LayerMotion {
         offset_x_in_pixels: 0.0,
         offset_y_in_pixels: 0.0,
         scale_multiplier: 1.0,
+        rotation_in_degrees: 0.0,
     };
 
-    /// This motion followed by `other`: opacities and scales multiply, offsets add.
+    /// This motion followed by `other`: opacities and scales multiply, offsets
+    /// and rotations add.
     pub fn combined_with(self, other: LayerMotion) -> LayerMotion {
         LayerMotion {
             opacity_multiplier: self.opacity_multiplier * other.opacity_multiplier,
             offset_x_in_pixels: self.offset_x_in_pixels + other.offset_x_in_pixels,
             offset_y_in_pixels: self.offset_y_in_pixels + other.offset_y_in_pixels,
             scale_multiplier: self.scale_multiplier * other.scale_multiplier,
+            rotation_in_degrees: self.rotation_in_degrees + other.rotation_in_degrees,
         }
     }
 
@@ -88,6 +90,7 @@ impl LayerPlacement {
             offset_x_in_pixels: self.offset_x_in_pixels + motion.offset_x_in_pixels,
             offset_y_in_pixels: self.offset_y_in_pixels + motion.offset_y_in_pixels,
             scale_factor: self.scale_factor * motion.scale_multiplier,
+            rotation_in_degrees: self.rotation_in_degrees + motion.rotation_in_degrees,
             opacity: self.opacity * motion.opacity_multiplier,
             ..self
         }
@@ -179,95 +182,22 @@ fn picture_motion(
                 ..LayerMotion::NONE
             }
         }
-    }
-}
-
-/// How much of a text is visible.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
-pub enum TextReveal {
-    /// The whole text.
-    #[default]
-    Everything,
-    /// The first letters: `shown_fraction` of them (0 to 1). The letter being
-    /// typed fades in.
-    Characters {
-        /// From 0 (nothing) to 1 (every letter).
-        shown_fraction: f32,
-    },
-    /// The first words: `shown_fraction` of them (0 to 1). The word appearing
-    /// fades in.
-    Words {
-        /// From 0 (nothing) to 1 (every word).
-        shown_fraction: f32,
-    },
-}
-
-/// How a text looks at one moment of its entry or exit animation: how its layer
-/// moves and how much of it is visible.
-///
-/// `phase` comes from
-/// [`TextContent::animation_at`](kadr_core::clip::TextContent::animation_at).
-pub fn text_animation_frame(
-    style: TextAnimationStyle,
-    phase: EdgePhase,
-    font_size_in_pixels: f32,
-) -> (LayerMotion, TextReveal) {
-    let (is_entering, progress) = match phase {
-        EdgePhase::Entering { progress } => (true, progress),
-        EdgePhase::Leaving { progress } => (false, progress),
-        EdgePhase::Settled => return (LayerMotion::NONE, TextReveal::Everything),
-    };
-    let progress = progress.clamp(0.0, 1.0);
-    // How much of the text shows: rises during the entry, falls during the exit.
-    let shown_fraction = if is_entering {
-        progress
-    } else {
-        1.0 - progress
-    };
-    let fading = LayerMotion {
-        opacity_multiplier: shown_fraction,
-        ..LayerMotion::NONE
-    };
-    match style {
-        TextAnimationStyle::Fade => (fading, TextReveal::Everything),
-        TextAnimationStyle::Slide { direction } => {
-            let (step_x, step_y) = direction.unit_step();
-            let distance = TEXT_SLIDE_DISTANCE_IN_FONT_SIZES * font_size_in_pixels;
-            let eased = ease_in_out(progress);
-            let distance_fraction = if is_entering { eased - 1.0 } else { eased };
-            let sliding = LayerMotion {
-                offset_x_in_pixels: step_x * distance * distance_fraction,
-                offset_y_in_pixels: step_y * distance * distance_fraction,
-                ..fading
-            };
-            (sliding, TextReveal::Everything)
-        }
-        TextAnimationStyle::Pop => {
-            let popping = LayerMotion {
-                opacity_multiplier: (shown_fraction * TEXT_POP_FADE_SPEED).min(1.0),
-                scale_multiplier: ease_out_back(shown_fraction),
-                ..LayerMotion::NONE
-            };
-            (popping, TextReveal::Everything)
-        }
-        TextAnimationStyle::TypeOn => {
-            (LayerMotion::NONE, TextReveal::Characters { shown_fraction })
-        }
-        TextAnimationStyle::WordByWord => (LayerMotion::NONE, TextReveal::Words { shown_fraction }),
+        // Drawn by combining the two pictures.
+        _ => LayerMotion::NONE,
     }
 }
 
 /// Smoothstep (3p² − 2p³): starts and ends gently, the same curve as the
 /// ease-in-out keyframes of `kadr-core`.
-fn ease_in_out(progress: f32) -> f32 {
+pub(crate) fn ease_in_out(progress: f32) -> f32 {
     progress * progress * (3.0 - 2.0 * progress)
 }
 
 /// "Back" easing out: rises past 1, then settles on 1 (Robert Penner's
 /// `easeOutBack`). 0 at the start, 1 at the end.
-fn ease_out_back(progress: f32) -> f32 {
+pub(crate) fn ease_out_back(progress: f32) -> f32 {
     let from_end = progress - 1.0;
-    1.0 + (TEXT_POP_OVERSHOOT + 1.0) * from_end.powi(3) + TEXT_POP_OVERSHOOT * from_end.powi(2)
+    1.0 + (BACK_OVERSHOOT + 1.0) * from_end.powi(3) + BACK_OVERSHOOT * from_end.powi(2)
 }
 
 #[cfg(test)]
@@ -403,43 +333,6 @@ mod tests {
             ),
             LayerMotion::NONE
         );
-        assert_eq!(
-            text_animation_frame(TextAnimationStyle::TypeOn, EdgePhase::Settled, 64.0),
-            (LayerMotion::NONE, TextReveal::Everything)
-        );
-    }
-
-    #[test]
-    fn text_animations_mirror_their_entry_when_leaving() {
-        let (_, typed) = text_animation_frame(TextAnimationStyle::TypeOn, entering(0.3), 64.0);
-        let (_, erased) = text_animation_frame(TextAnimationStyle::TypeOn, leaving(0.7), 64.0);
-        assert_eq!(typed, erased);
-        assert!(
-            matches!(typed, TextReveal::Characters { shown_fraction } if (shown_fraction - 0.3).abs() < 1e-6)
-        );
-
-        let (popping, _) = text_animation_frame(TextAnimationStyle::Pop, entering(0.0), 64.0);
-        assert_close(popping.scale_multiplier, 0.0);
-        let (popped, _) = text_animation_frame(TextAnimationStyle::Pop, entering(0.8), 64.0);
-        assert!(
-            popped.scale_multiplier > 1.0,
-            "the pop overshoots before settling"
-        );
-        let (settled_pop, _) = text_animation_frame(TextAnimationStyle::Pop, entering(1.0), 64.0);
-        assert_close(settled_pop.scale_multiplier, 1.0);
-    }
-
-    #[test]
-    fn a_sliding_text_travels_a_distance_following_its_size() {
-        let slide_up = TextAnimationStyle::Slide {
-            direction: SlideDirection::Up,
-        };
-        let (arriving, _) = text_animation_frame(slide_up, entering(0.0), 40.0);
-        // Starts 1.5 font sizes below its place, invisible.
-        assert_close(arriving.offset_y_in_pixels, 60.0);
-        assert_close(arriving.opacity_multiplier, 0.0);
-        let (departing, _) = text_animation_frame(slide_up, leaving(1.0), 40.0);
-        assert_close(departing.offset_y_in_pixels, -60.0);
     }
 
     #[test]
@@ -455,11 +348,13 @@ mod tests {
             offset_x_in_pixels: 5.0,
             offset_y_in_pixels: -3.0,
             scale_multiplier: 1.5,
+            rotation_in_degrees: 4.0,
         };
         let moved = placement.moved_by(motion.combined_with(LayerMotion::NONE));
         assert_close(moved.offset_x_in_pixels, 15.0);
         assert_close(moved.offset_y_in_pixels, -3.0);
         assert_close(moved.scale_factor, 3.0);
         assert_close(moved.opacity, 0.25);
+        assert_close(moved.rotation_in_degrees, 4.0);
     }
 }

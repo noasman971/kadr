@@ -565,7 +565,50 @@ export interface NormalizeLoudnessResponse {
   report: LoudnessReport;
 }
 
-export type TextAnimationKind = "fade" | "slide" | "pop" | "typeOn" | "wordByWord";
+/** How a title appears; it disappears the same way backwards. */
+export type TextAnimationKind =
+  | "fade"
+  | "slide"
+  | "pop"
+  | "typeOn"
+  | "cursorTyping"
+  | "wordByWord"
+  | "wordPop"
+  | "riseByLetter"
+  | "dropByLetter"
+  | "waveIn"
+  | "bounceByLetter"
+  | "blurByLetter"
+  | "blurIn"
+  | "zoomIn"
+  | "zoomOut"
+  | "lineReveal"
+  | "wipe"
+  | "elasticSlide"
+  | "stretch"
+  | "trackingExpand"
+  | "rotateIn"
+  | "flip"
+  | "swing"
+  | "spinIn"
+  | "stamp"
+  | "randomLetters"
+  | "neonFlicker"
+  | "glowIn";
+/** What a title does again and again while it stays. */
+export type TextLoopKind =
+  | "pulse"
+  | "float"
+  | "swing"
+  | "wave"
+  | "bounce"
+  | "shake"
+  | "blink"
+  | "neonFlicker"
+  | "glowPulse"
+  | "rainbow"
+  | "jelly"
+  | "slowZoom";
 /** Which way a sliding title moves. */
 export type TextSlideDirection = "up" | "down" | "left" | "right";
 
@@ -577,24 +620,69 @@ export interface TextAnimationView {
   durationTicks: number;
 }
 
-/** A title's entry (over its first moments) and exit (over its last ones). */
+/** What a title does while it stays, once every `periodTicks`. */
+export interface TextLoopView {
+  kind: TextLoopKind;
+  periodTicks: number;
+}
+
+/** A title's entry (over its first moments), its exit (over its last ones), and its loop in between. */
 export interface TextAnimationsView {
   entry: TextAnimationView | null;
+  /** The back end always sends it (`null` for none). */
+  loop?: TextLoopView | null;
   exit: TextAnimationView | null;
 }
 
 /** The frame rates the project inspector offers. */
 export type FrameRateChoice = "23.976" | "24" | "25" | "29.97" | "30" | "50" | "59.94" | "60";
 
-export type TransitionKind = "fade" | "slide" | "zoom";
-/** `left`, `right`, `up`, `down` for a slide; `in`, `out` for a zoom. */
-export type TransitionDirection = "left" | "right" | "up" | "down" | "in" | "out";
+/** Every transition style (`kadr_core::transition_style`); its categories and directions are in `transitions/transitions.ts`. */
+export type TransitionKind =
+  | "fade"
+  | "dipToBlack"
+  | "dipToWhite"
+  | "slide"
+  | "zoom"
+  | "cover"
+  | "reveal"
+  | "stretch"
+  | "spin"
+  | "shrink"
+  | "blurDissolve"
+  | "zoomBlur"
+  | "whipPan"
+  | "whiteFlash"
+  | "lightFade"
+  | "filmBurn"
+  | "wipe"
+  | "diagonalWipe"
+  | "circleOpen"
+  | "circleClose"
+  | "diamond"
+  | "clockWipe"
+  | "blinds"
+  | "splitDoors"
+  | "slices"
+  | "blink"
+  | "pixelate"
+  | "glitch"
+  | "noiseDissolve"
+  | "vapourWipe"
+  | "wave"
+  | "heatHaze"
+  | "shake";
+/**
+ * Which way a style goes: `left`, `right`, `up`, `down` for a movement or an
+ * edge; `in`, `out` for a zoom; `horizontal`, `vertical` for slats and doors.
+ */
+export type TransitionDirection = "left" | "right" | "up" | "down" | "in" | "out" | "horizontal" | "vertical";
 export type ClipEdgeName = "start" | "end";
 
 /** A transition at one clip edge (`editing/transitions.rs`). */
 export interface TransitionView {
   kind: TransitionKind;
-  /** `null` for a fade. */
+  /** `null` for a kind that has none. */
   direction: TransitionDirection | null;
   durationTicks: number;
 }
@@ -614,6 +702,16 @@ export interface ClipTransitionsView {
   nextClipId: number | null;
   /** How long the previous clip's last frame is held during the entry (its file ends). */
   heldFrameTicks: number;
+  /** How long the previous clip's file goes on past the cut; `null` without a limit (a photo) or a previous clip. */
+  handleTicks: number | null;
+  /** How much the previous clip ends earlier to lend its last pictures to the entry (`setTransitionAtCut`). */
+  borrowedTicks: number;
+  /**
+   * The longest transitions that show only real pictures, at the clip's start
+   * and at its end (at a cut, the next clip's start), pictures lent by the clip
+   * before the cut included. `setTransitionAtCut` shortens to them; 0: none fits.
+   */
+  longestTransitionTicks: { start: number; end: number };
 }
 
 /**
@@ -856,6 +954,15 @@ export type EditRequest =
   /** How a title appears (`start`) or disappears (`end`): only what changes; a new one starts as a 0.8 s fade. */
   | { type: "setTextAnimation"; clipId: number; edge: ClipEdgeName; changes: Partial<TextAnimationView> }
   | { type: "removeTextAnimation"; clipId: number; edge: ClipEdgeName }
+  /** What a title does while it stays: only what changes; another kind starts at its own speed. */
+  | { type: "setTextLoop"; clipId: number; changes: Partial<TextLoopView> }
+  | { type: "removeTextLoop"; clipId: number }
+  /** Gives a title a template's look, size, animations, and place unless the user moved it. */
+  | { type: "applyTextTemplate"; clipId: number; templateId: string }
+  | { type: "addTextTemplate"; startTicks: number; text: string; templateId: string }
+  /** Gives a title one of Kadr's letterings (a built-in look), keeping its size and animations. */
+  | { type: "applyTextEffect"; clipId: number; effectId: string }
+  | { type: "addTextEffect"; startTicks: number; text: string; effectId: string }
   | { type: "setBlurSettings"; clipId: number; effectId: number; changes: Partial<BlurSettings> }
   | { type: "setBlurEnabled"; clipId: number; effectId: number; isEnabled: boolean }
   | { type: "removeBlur"; clipId: number; effectId: number }
@@ -900,7 +1007,19 @@ export type EditRequest =
   | { type: "removeEdgeTransition"; clipId: number; edge: ClipEdgeName }
   /** Puts a transition at every cut of `scope` (one undo step). */
   | { type: "applyTransitionToCuts"; source: TransitionSource; scope: TransitionScope }
-  | { type: "removeTransitions"; scope: TransitionScope };
+  | { type: "removeTransitions"; scope: TransitionScope }
+  /**
+   * The phone's transitions, which never hold a picture (decision record 0154):
+   * on the main track, the clip before the cut ends earlier when its file has
+   * too few pictures left, and the later clips close up. Only what changes; the
+   * duration is shortened to `transitions.longestTransitionTicks`.
+   */
+  | { type: "setTransitionAtCut"; clipId: number; edge: ClipEdgeName; changes: Partial<TransitionView> }
+  /** Gives back the pictures lent to it. */
+  | { type: "removeTransitionAtCut"; clipId: number; edge: ClipEdgeName }
+  /** At every cut of a track, each shortened to its own longest duration (one undo step). */
+  | { type: "applyTransitionAtEveryCut"; trackId: number; source: TransitionSource }
+  | { type: "removeTransitionsAtEveryCut"; trackId: number };
 
 /** A stretch of the timeline, in ticks: `startTicks` included, `endTicks` excluded. */
 export interface TickRange {
@@ -1052,11 +1171,21 @@ export type TextChanges = Partial<TextSettings> & {
   background?: EffectChange<TextBackgroundView>;
 };
 
-/** One named title style (`title_style_commands.rs`). */
+/** How a moving tile plays (`text_library.rs`). */
+export interface TileCycleView {
+  /** The time from one start to the next. */
+  durationTicks: number;
+  /** A moment when all the words show: the one to draw for a still picture. */
+  wholeAtTicks: number;
+}
+
+/** One named title style (`text_library.rs`). */
 export interface TitleStyleEntry {
   /** A built-in style's id (`bold_outline`), or the name the user gave. */
   name: string;
   isBuiltIn: boolean;
+  /** How its tile plays; `null` for a look without animations. */
+  cycle?: TileCycleView | null;
 }
 
 /** The named title styles on offer. */
@@ -1074,6 +1203,55 @@ export interface SavedTitleStyleResponse {
   styles: TitleStylesView;
   /** Whether a saved style of that name was replaced. */
   replaced: boolean;
+}
+
+/** One text template: a title that already moves, applied in one tap. */
+export interface TextTemplateEntry {
+  /** Its id (`big_headline`): `textTemplate.name.…` in the messages. */
+  id: string;
+  /** Its category's id (`titles`): `textTemplate.category.…`. */
+  category: string;
+  cycle: TileCycleView | null;
+}
+
+/** One font family that is part of Kadr. */
+export interface FontEntry {
+  family: string;
+  /** Its categories' ids, the main one first: `font.category.…`. */
+  categories: string[];
+}
+
+/** Everything the title tools offer (`text_library.rs`). */
+export interface TextLibraryView {
+  templateCategories: string[];
+  templates: TextTemplateEntry[];
+  /** Kadr's letterings ("effects"), then the looks the user saved. */
+  titleStyles: TitleStylesView;
+  /** The ways to appear or disappear; both edges take them all. */
+  animations: Array<{ kind: TextAnimationKind }>;
+  loops: Array<{ kind: TextLoopKind; defaultPeriodTicks: number }>;
+  fontCategories: string[];
+  /** Kadr's own fonts, Inter first. */
+  fonts: FontEntry[];
+}
+
+/** What a tile shows. */
+export type TextTileSubject =
+  | { kind: "template"; id: string }
+  | { kind: "titleStyle"; name: string }
+  | { kind: "entry"; animation: TextAnimationKind; direction?: TextSlideDirection }
+  | { kind: "exit"; animation: TextAnimationKind; direction?: TextSlideDirection }
+  | { kind: "loop"; animation: TextLoopKind }
+  | { kind: "font"; family: string };
+
+/** One tile to draw; its time may just grow, the tile starts again by itself. */
+export interface TextTileRequest {
+  subject: TextTileSubject;
+  text: string;
+  /** In real pixels, 1 to 1024 on each side. */
+  width: number;
+  height: number;
+  timeTicks: number;
 }
 
 /** Which faces a font has: bold and italic are otherwise made by Kadr. */
@@ -1103,6 +1281,8 @@ export type EditNotice =
       cutCount: number;
       /** Cuts where the clip before holds its last frame (its file ends). */
       heldFrameCutCount: number;
+      /** Cuts whose clips are too short for one (`applyTransitionAtEveryCut`). */
+      skippedCutCount: number;
     }
   | {
       /**

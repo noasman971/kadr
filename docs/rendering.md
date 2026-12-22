@@ -88,16 +88,63 @@ drawn like any other layer — but at their **native size**: one picture pixel p
 pixel (`LayerSizing::NativePixels`), so a 64-pixel font is 64 pixels tall in the video,
 before the clip's own scale. Videos and images keep `FitInsideCanvas`.
 
-- **Inter is bundled** (`crates/kadr-render/assets/fonts/InterVariable.ttf`, SIL Open
-  Font License 1.1), so the default style looks the same on every machine. The variable
-  font names itself "Inter Variable"; styles asking for "Inter" are redirected to it.
-- **System fonts** are loaded too: they serve other families a user picks and the
-  characters Inter lacks (emoji, many scripts). An unknown family falls back to an
-  existing font instead of drawing nothing.
+- **34 font families are bundled** (`crates/kadr-render/assets/fonts/`, listed in
+  `font_library.rs`, decision record 0155; licences beside them and in
+  `THIRD_PARTY_LICENSES.md`), Inter being the default one. A bundled family is always
+  drawn from Kadr's file, so it looks the same on every machine. Inter's variable font
+  names itself "Inter Variable"; styles asking for "Inter" are redirected to it.
+- **System fonts** serve the other families a user picks and the characters the bundled
+  fonts lack (emoji, many scripts). They are looked for once per program, the first time
+  a title needs one. A family found nowhere is drawn in Inter.
 - Line breaks start new lines; lines are not wrapped. Alignment (left, centre, right)
   lines each line up within the widest one.
 - The export rasterises each text clip once and reuses the picture while its words and
   style stay the same.
+
+### Animated titles
+
+Decision record 0155. A title whose letters move is drawn again on every frame, on one
+thread:
+
+1. `text_layout.rs` lays the text out **once and whole** and keeps, for each glyph, its
+   small picture and its outline.
+2. `text_motion.rs` gives each unit (the text, a line, a word, a letter) its motion at
+   that moment: a pure function, in font sizes and degrees.
+3. `text_drawing.rs` copies or resamples the glyphs' pictures where they go, blurs the
+   shadow and the glow from them at a half to an eighth of the size, and mixes the
+   layers row by row. The picture grows equally on both sides when letters fly outside.
+
+What moves the whole picture (a fade, a zoom, a drift) is a `LayerMotion` instead: the
+renderers move the picture and nothing is drawn again.
+
+Measured on the owner's laptop (Core Ultra 9 185H) on 2026-12-22, release build, one
+thread, while other builds kept the processor at 97 %: read these as upper bounds, not
+as what a quiet computer does. A two-line title for a 1080 × 1920 canvas (Inter bold,
+150 pixels, an outline of 8 and a soft shadow), the middle time of 60 frames, in two
+sittings:
+
+| Drawn again on every frame | Time per frame |
+|---|---|
+| Most letter, word and line animations and loops | 7 to 15 ms |
+| `stretch` | 13 ms |
+| `blur_by_letter` | 11 to 15 ms |
+| `glow_pulse` (a title without a glow of its own) | 16 to 17 ms |
+| `blur_in` | 21 ms |
+| `glow_in` (a title without a glow of its own) | 30 to 36 ms |
+
+The goal of well under 10 ms was not shown: `glow_in` and `blur_in` are clearly above
+it, and the others need measuring again on a quiet computer, then on a phone. The
+slowest ones are those with a wide blur.
+
+Twelve template tiles of 320 × 180 take 33 to 34 ms together (45 to 143 ms the first
+time). Fonts: making a `TextRasterizer` 0.4 to 13 ms, the first title 18 to 80 ms, the
+first one in another bundled font 27 to 51 ms, looking for the computer's fonts (194
+families) 125 ms, once. A small program held 5.1 MB before drawing, 8.5 MB after a title
+in Inter and 21.9 MB after a title in each of the 34 families.
+
+```powershell
+cargo run --release -p kadr-engine --example text_contact_sheets -- <folder> --times
+```
 
 ### Title styling (phase 8l)
 
@@ -341,27 +388,105 @@ effect's measured camera path at the frame's source time.
 
 ## Transitions and text animations
 
-Transitions (fade, slide, zoom) and text animations (fade, slide, pop, type-on, word
-by word) need no shader of their own: they only change a layer's opacity, position
-and scale (`LayerMotion`, from `transitions.rs`), and type-on texts are rasterised
-with part of their letters. During a transition the clip touching the edge is drawn
-underneath, its picture continuing past its cut. Details:
+Three transitions (fade, slide, zoom) and the text animations (fade, slide, pop,
+type-on, word by word) need no shader of their own: they only change a layer's
+opacity, position and scale (`LayerMotion`, from `transitions.rs`), and type-on
+texts are rasterised with part of their letters. During a transition the clip
+touching the edge is drawn underneath, its picture continuing past its cut. Details:
 [transitions-and-text-animations.md](transitions-and-text-animations.md).
+
+### Combined transitions
+
+The thirty other transitions mix two whole pictures (decision record 0154).
+`FrameRenderer::render_frame_with_transitions` takes the layers and, for each such
+transition, a `LayerTransition`: which layers it covers, how many of them belong to
+the leaving side, and a `CombinedMoment` (the style and how far it is). It then:
+
+1. draws the leaving layers on a transparent canvas-sized picture with premultiplied
+   alpha, and the arriving ones on another, exactly as they are drawn on the canvas
+   (tracked blurs, colours and keys included);
+2. for the styles that read reduced copies (blurs, pixelate, shrink…), makes the
+   levels of each side, each half the size of the one before
+   (`gpu/reduced_sides.wgsl`, `transition_combining/sides.rs`);
+3. runs `combine` for every pixel and lays the result over the canvas, in the clip's
+   blend mode (the leaving clip's in the first half, the arriving one's in the
+   second).
+
+`transition_combining/combine.rs` is the reference and `gpu/transitions.wgsl` the
+same functions with the same names and constants: change both together. Blurs read a
+fixed number of points (12 on a disc, 14 along a line or an arc) in the level whose
+pixels are as large as the space between two points, so their cost does not depend on
+their size. Noise comes from an integer hash (`hash`), the same on every processor.
+
+No shortcut that copies a picture untouched is taken during a transition
+(`pass_through_frame` and the composer's `is_drawn_as_it_is`).
+
+To look at every style, or to measure them:
+
+```powershell
+cargo run --release -p kadr-render --example transition_gallery -- sheet transitions.png
+cargo run --release -p kadr-render --example transition_gallery -- times
+```
+
+Measured on the laptop (Core Ultra 9 185H, Intel Arc, 2026-12-22): one frame halfway
+through the transition, where the blurs are the longest, the fastest of fifteen, with
+the picture read back. It is one sitting, while other builds kept the computer busy:
+read every number as an upper bound, and do not rank close styles by them, above all
+on the CPU, whose work is spread over every core. Earlier sittings, which took the
+middle frame of fifteen, gave the same style up to five times apart on both.
+Measure again on a quiet computer before optimising. No phone has been measured.
+
+| Style | CPU 720p | CPU 1080p | GPU 720p | GPU 1080p |
+|---|---|---|---|---|
+| fade | 132.9 ms | 115.7 ms | 1.9 ms | 5.7 ms |
+| dip to black | 108.4 ms | 207.9 ms | 3.3 ms | 7.7 ms |
+| dip to white | 170.1 ms | 461.5 ms | 3.2 ms | 7.3 ms |
+| slide | 133.5 ms | 323.5 ms | 2.1 ms | 10.3 ms |
+| zoom | 244.3 ms | 184.7 ms | 1.9 ms | 5.1 ms |
+| cover | 177.9 ms | 176.0 ms | 2.5 ms | 5.5 ms |
+| reveal | 60.3 ms | 257.3 ms | 4.1 ms | 8.7 ms |
+| stretch | 167.1 ms | 338.5 ms | 2.9 ms | 6.4 ms |
+| spin | 646.2 ms | 1916.4 ms | 4.7 ms | 14.8 ms |
+| shrink | 399.1 ms | 521.3 ms | 3.6 ms | 6.7 ms |
+| blur dissolve | 485.6 ms | 1267.9 ms | 4.3 ms | 10.3 ms |
+| zoom blur | 997.5 ms | 1882.7 ms | 4.3 ms | 9.4 ms |
+| whip pan | 655.0 ms | 810.6 ms | 4.0 ms | 14.9 ms |
+| white flash | 66.9 ms | 440.6 ms | 2.4 ms | 7.8 ms |
+| light fade | 800.1 ms | 1123.4 ms | 5.3 ms | 9.9 ms |
+| film burn | 225.9 ms | 652.7 ms | 4.5 ms | 6.2 ms |
+| wipe | 170.0 ms | 320.8 ms | 2.6 ms | 6.1 ms |
+| diagonal wipe | 185.4 ms | 138.0 ms | 2.5 ms | 4.9 ms |
+| circle opening | 197.7 ms | 288.0 ms | 2.5 ms | 6.6 ms |
+| circle closing | 140.2 ms | 283.8 ms | 2.3 ms | 5.0 ms |
+| diamond | 136.1 ms | 206.7 ms | 3.6 ms | 6.2 ms |
+| clock wipe | 152.8 ms | 331.9 ms | 2.3 ms | 5.7 ms |
+| blinds | 60.8 ms | 368.3 ms | 2.6 ms | 5.6 ms |
+| split doors | 91.7 ms | 267.8 ms | 2.6 ms | 6.3 ms |
+| slices | 357.4 ms | 311.3 ms | 3.1 ms | 7.6 ms |
+| blink | 829.5 ms | 922.3 ms | 4.6 ms | 12.7 ms |
+| pixelate | 483.7 ms | 1473.0 ms | 3.8 ms | 7.0 ms |
+| glitch | 356.9 ms | 553.1 ms | 2.6 ms | 10.5 ms |
+| noise dissolve | 340.5 ms | 468.2 ms | 2.6 ms | 8.9 ms |
+| vapour wipe | 385.2 ms | 452.1 ms | 2.5 ms | 6.8 ms |
+| wave | 217.1 ms | 278.7 ms | 2.5 ms | 6.4 ms |
+| heat haze | 299.9 ms | 579.0 ms | 3.6 ms | 8.1 ms |
+| shake | 217.3 ms | 597.9 ms | 2.9 ms | 5.9 ms |
 
 ## GPU matches CPU
 
 `crates/kadr-render/tests/gpu_matches_cpu.rs` renders the same scenes on both and
 compares the Y, U and V planes: mean difference under 1.5 and fewer than 2 % of values
-off by more than 10. Scenes include colour adjustments, colour LUTs, dissolves,
-pushes, zooms, animated texts, a title with every style effect at once, subtitles
-with an outline or a box, a shadow and a glow, stabilised videos, every blend mode
-(a blended layer between normal ones), two chroma keys, sharpening and a vignette on
-a transformed layer, tint, hue, highlights and shadows, the four kinds of background
-fill and a clip dissolving in over its own fill. Two stricter tests draw a smooth RGBA gradient of the canvas size with a
-LUT, one of them stabilised, and allow a difference of at most 2. Remaining
-differences are expected: the GPU
-interpolates colour planes smoothly where the CPU reuses each 2×2 block's colour, and
-the edges of rotated layers round differently.
+off by more than 10. Scenes include colour adjustments, colour LUTs, dissolves, pushes,
+zooms, animated texts, a title with every style effect at once, subtitles with an
+outline or a box, a shadow and a glow, stabilised videos, every blend mode (a blended
+layer between normal ones), two chroma keys, sharpening and a vignette on a transformed
+layer, tint, hue, highlights and shadows, the four kinds of background fill, a clip
+dissolving in over its own fill, and every combined transition (at seven moments, two
+for the other directions) alone and between other layers. Two stricter tests draw a
+smooth RGBA gradient of the canvas size with a LUT, one of them stabilised, and allow a
+difference of at most 2. Remaining differences are expected: the GPU interpolates
+colour planes smoothly where the CPU reuses each 2×2 block's colour, and the edges of
+rotated layers round differently.
 
 On a real export (17 s, four sources of different sizes and frame rates), the GPU and
 CPU files differ by a PSNR of 47 dB on average (52 dB on brightness): invisible.

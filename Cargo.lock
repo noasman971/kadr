@@ -2837,6 +2837,7 @@ dependencies = [
  "pollster",
  "rayon",
  "thiserror 2.0.21",
+ "unicode-script",
  "wgpu",
 ]
 

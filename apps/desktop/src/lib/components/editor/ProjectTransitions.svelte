@@ -8,33 +8,19 @@
 <script lang="ts">
   import type { ProjectView, TransitionDirection, TransitionKind, TransitionScope } from "../../api/types";
   import { quoted, t } from "../../i18n/i18n.svelte";
-  import type { MessageKey } from "../../i18n/messages.en";
   import { editor } from "../../state/editor.svelte";
   import { TICKS_PER_SECOND } from "../../time/ticks";
-  import { TRANSITION_KINDS, directionsFor } from "../../transitions/transitions";
+  import { directionsFor } from "../../transitions/transitions";
   import Button from "../../ui/Button.svelte";
   import Icon from "../../ui/Icon.svelte";
   import NumberField from "../../ui/NumberField.svelte";
+  import TransitionKindOptions from "./TransitionKindOptions.svelte";
 
   interface Props {
     view: ProjectView;
   }
 
   let { view }: Props = $props();
-
-  const KIND_LABELS: Record<TransitionKind, MessageKey> = {
-    fade: "transitions.kind.fade",
-    slide: "transitions.kind.slide",
-    zoom: "transitions.kind.zoom",
-  };
-  const DIRECTION_LABELS: Record<TransitionDirection, MessageKey> = {
-    left: "transitions.direction.left",
-    right: "transitions.direction.right",
-    up: "transitions.direction.up",
-    down: "transitions.direction.down",
-    in: "transitions.direction.in",
-    out: "transitions.direction.out",
-  };
 
   let kind = $state<TransitionKind>("fade");
   let direction = $state<TransitionDirection | null>(null);
@@ -97,9 +83,7 @@
   <label class="row">
     <span>{t("transitions.kind")}</span>
     <select value={kind} onchange={(event) => chooseKind(event.currentTarget.value as TransitionKind)}>
-      {#each TRANSITION_KINDS as choice (choice)}
-        <option value={choice}>{t(KIND_LABELS[choice])}</option>
-      {/each}
+      <TransitionKindOptions />
     </select>
   </label>
   {#if directions.length > 0}
@@ -110,7 +94,7 @@
         onchange={(event) => (direction = event.currentTarget.value as TransitionDirection)}
       >
         {#each directions as choice (choice)}
-          <option value={choice}>{t(DIRECTION_LABELS[choice])}</option>
+          <option value={choice}>{t(`transitions.direction.${choice}`)}</option>
         {/each}
       </select>
     </label>

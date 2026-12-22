@@ -10,15 +10,20 @@
 
   import type { ClipEdgeName, ClipView, TransitionDirection, TransitionKind, TransitionView } from "../../api/types";
   import { quoted, t, translations } from "../../i18n/i18n.svelte";
-  import type { MessageKey } from "../../i18n/messages.en";
   import { editor } from "../../state/editor.svelte";
   import { ClipTransitionEdits } from "../../state/transitionEdits";
   import { TICKS_PER_SECOND } from "../../time/ticks";
-  import { TRANSITION_KINDS, directionsFor, neighbourAtEdge, transitionAtEdge } from "../../transitions/transitions";
+  import {
+    directionsFor,
+    longestTicksWithoutHolding,
+    neighbourAtEdge,
+    transitionAtEdge,
+  } from "../../transitions/transitions";
   import Button from "../../ui/Button.svelte";
   import Icon from "../../ui/Icon.svelte";
   import IconButton from "../../ui/IconButton.svelte";
   import NumberField from "../../ui/NumberField.svelte";
+  import TransitionKindOptions from "./TransitionKindOptions.svelte";
 
   interface Props {
     clip: ClipView;
@@ -56,26 +61,10 @@
     void edits.chooseKind(edge, choice as TransitionKind | "none");
   }
 
-  const KIND_LABELS: Record<TransitionKind, MessageKey> = {
-    fade: "transitions.kind.fade",
-    slide: "transitions.kind.slide",
-    zoom: "transitions.kind.zoom",
-  };
-  const DIRECTION_LABELS: Record<TransitionDirection, MessageKey> = {
-    left: "transitions.direction.left",
-    right: "transitions.direction.right",
-    up: "transitions.direction.up",
-    down: "transitions.direction.down",
-    in: "transitions.direction.in",
-    out: "transitions.direction.out",
-  };
-
-  function kindLabel(kind: TransitionKind): string {
-    return t(KIND_LABELS[kind]);
-  }
-
-  function directionLabel(direction: TransitionDirection): string {
-    return t(DIRECTION_LABELS[direction]);
+  /** The longest duration proposed: a cut between videos stops before a picture would be held. */
+  function longestSeconds(edge: ClipEdgeName): number {
+    const longestTicks = editor.view ? longestTicksWithoutHolding(editor.view, clip, edge) : null;
+    return longestTicks === null ? LONGEST_SECONDS : Math.min(LONGEST_SECONDS, longestTicks / TICKS_PER_SECOND);
   }
 
   function edgeHint(edge: ClipEdgeName): string {
@@ -108,9 +97,7 @@
         <span>{t("transitions.kind")}</span>
         <select value={transition?.kind ?? "none"} onchange={(event) => chooseKind(edge, event.currentTarget.value)}>
           <option value="none">{t("transitions.kind.none")}</option>
-          {#each TRANSITION_KINDS as kind (kind)}
-            <option value={kind}>{kindLabel(kind)}</option>
-          {/each}
+          <TransitionKindOptions />
         </select>
       </label>
       {#if transition && directionsFor(transition.kind).length > 0}
@@ -121,7 +108,7 @@
             onchange={(event) => void edits.set(edge, { direction: event.currentTarget.value as TransitionDirection })}
           >
             {#each directionsFor(transition.kind) as direction (direction)}
-              <option value={direction}>{directionLabel(direction)}</option>
+              <option value={direction}>{t(`transitions.direction.${direction}`)}</option>
             {/each}
           </select>
         </label>
@@ -133,7 +120,7 @@
           step={0.1}
           decimals={2}
           min={SHORTEST_SECONDS}
-          max={LONGEST_SECONDS}
+          max={longestSeconds(edge)}
           value={transition.durationTicks / TICKS_PER_SECOND}
           onCommit={(seconds) => void edits.setDuration(edge, seconds)}
         />

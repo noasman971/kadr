@@ -3,6 +3,11 @@
 // A transition at a cut is the entry of the clip after it: the end of a clip
 // whose `transitions.nextClipId` is set shows that clip's entry, so that a cut
 // has one transition whichever of its two clips is selected.
+//
+// The styles, their directions and their categories are listed here once, for
+// both apps (decision record 0154): the phone imports this file, so it imports
+// no package. The back end has the same list (`kadr_core::transition_style`),
+// and a test of `kadr-app-backend` compares the two.
 
 import type {
   ClipEdgeName,
@@ -13,19 +18,79 @@ import type {
   TransitionView,
 } from "../api/types";
 
-/** Every kind, in the order the inspector offers them. */
-export const TRANSITION_KINDS: TransitionKind[] = ["fade", "slide", "zoom"];
+/** A group of styles in the lists of both apps; its name is `transitions.category.<category>`. */
+export type TransitionCategory = "basic" | "movement" | "blur" | "light" | "shapes" | "effects";
+
+const FOUR_WAYS: readonly TransitionDirection[] = ["left", "right", "up", "down"];
+const IN_OR_OUT: readonly TransitionDirection[] = ["in", "out"];
+const TWO_AXES: readonly TransitionDirection[] = ["horizontal", "vertical"];
+const NO_DIRECTION: readonly TransitionDirection[] = [];
+
+/** The styles of each category with the directions they take, the default one first. */
+const STYLES: Record<TransitionCategory, Partial<Record<TransitionKind, readonly TransitionDirection[]>>> = {
+  basic: {
+    fade: NO_DIRECTION,
+    dipToBlack: NO_DIRECTION,
+    dipToWhite: NO_DIRECTION,
+  },
+  movement: {
+    slide: FOUR_WAYS,
+    zoom: IN_OR_OUT,
+    cover: FOUR_WAYS,
+    reveal: FOUR_WAYS,
+    stretch: FOUR_WAYS,
+    spin: NO_DIRECTION,
+    shrink: NO_DIRECTION,
+  },
+  blur: {
+    blurDissolve: NO_DIRECTION,
+    zoomBlur: IN_OR_OUT,
+    whipPan: FOUR_WAYS,
+  },
+  light: {
+    whiteFlash: NO_DIRECTION,
+    lightFade: NO_DIRECTION,
+    filmBurn: NO_DIRECTION,
+  },
+  shapes: {
+    wipe: FOUR_WAYS,
+    diagonalWipe: FOUR_WAYS,
+    circleOpen: NO_DIRECTION,
+    circleClose: NO_DIRECTION,
+    diamond: NO_DIRECTION,
+    clockWipe: NO_DIRECTION,
+    blinds: TWO_AXES,
+    splitDoors: TWO_AXES,
+    slices: NO_DIRECTION,
+    blink: NO_DIRECTION,
+  },
+  effects: {
+    pixelate: NO_DIRECTION,
+    glitch: NO_DIRECTION,
+    noiseDissolve: NO_DIRECTION,
+    vapourWipe: FOUR_WAYS,
+    wave: FOUR_WAYS,
+    heatHaze: NO_DIRECTION,
+    shake: NO_DIRECTION,
+  },
+};
+
+/** The categories in display order, each with its kinds. */
+export const TRANSITION_CATEGORIES: { category: TransitionCategory; kinds: TransitionKind[] }[] = (
+  Object.keys(STYLES) as TransitionCategory[]
+).map((category) => ({ category, kinds: Object.keys(STYLES[category]) as TransitionKind[] }));
+
+/** Every kind, category after category. */
+export const TRANSITION_KINDS: TransitionKind[] = TRANSITION_CATEGORIES.flatMap(({ kinds }) => kinds);
+
+/** The category a kind is listed in. */
+export function categoryOf(kind: TransitionKind): TransitionCategory {
+  return TRANSITION_CATEGORIES.find(({ kinds }) => kinds.includes(kind))?.category ?? "basic";
+}
 
 /** The directions a kind takes, the default first; none for a fade. */
 export function directionsFor(kind: TransitionKind): TransitionDirection[] {
-  switch (kind) {
-    case "slide":
-      return ["left", "right", "up", "down"];
-    case "zoom":
-      return ["in", "out"];
-    default:
-      return [];
-  }
+  return [...(STYLES[categoryOf(kind)][kind] ?? NO_DIRECTION)];
 }
 
 function findClip(view: ProjectView, clipId: number): ClipView | undefined {
@@ -51,6 +116,23 @@ export function transitionAtEdge(view: ProjectView, clip: ClipView, edge: ClipEd
   }
   const next = neighbourAtEdge(view, clip, "end");
   return next ? next.transitions.entry : clip.transitions.exit;
+}
+
+/** Shorter than this, what a file has left past a cut counts as nothing (0.04 s). */
+const SHORTEST_HANDLE_TICKS = 28_224_000;
+
+/**
+ * The longest transition the computer's inspector proposes at `edge` without
+ * holding a picture: as long as the clip before the cut goes on past it.
+ * `null` when only the engine's own maximum applies: a free edge, a photo
+ * before the cut, or a clip with nothing left, whose last picture is then held
+ * (and said so). The phone borrows pictures instead: its limit is
+ * `transitions.longestTransitionTicks`.
+ */
+export function longestTicksWithoutHolding(view: ProjectView, clip: ClipView, edge: ClipEdgeName): number | null {
+  const clipAfterCut = edge === "start" ? clip : neighbourAtEdge(view, clip, "end");
+  const handle = clipAfterCut?.transitions.handleTicks ?? null;
+  return handle !== null && handle >= SHORTEST_HANDLE_TICKS ? handle : null;
 }
 
 /**

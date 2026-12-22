@@ -22,6 +22,7 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   is in use, and thumbnails decode one picture instead of up to a second of them.
 - The editor is shown as soon as the videos are chosen, with a line that says how
   many are copied, instead of leaving the home screen in place.
+
 ### Fixed (videos filmed in HDR)
 
 - Videos a phone films in HDR (HLG or PQ, BT.2020 colours, 10 bits) had wrong
@@ -30,6 +31,47 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   Android (decision record 0072): the preview, thumbnails, proxies, exports and
   Claude's pictures show them as an ordinary screen should, highlights compressed.
   Proxies made before are made again. Other videos are read exactly as before.
+
+### Added (many transitions)
+
+- Thirty more transitions, for thirty-three in all (decision record 0154): dips to
+  black and white, cover, reveal, stretch, spin, shrink, blur dissolve, zoom blur,
+  whip pan, white flash, light fade, film burn, wipes, circles, diamond, clock wipe,
+  blinds, split doors, slices, blink, pixelate, glitch, noise dissolve, vapour wipe,
+  wave, heat haze and shake, many of them in several directions. The computer's
+  inspector lists them by category; Claude's `add_transition` and
+  `add_transitions_at_cuts` and `kadr-cli assemble --transition` offer them all.
+- For the phone, transitions that never freeze a picture: when the clip before a cut
+  has no pictures left, it ends earlier and its last ones play during the transition.
+  Changing or removing the transition gives them back. The edit requests are ready
+  (`setTransitionAtCut` and three others); the phone's sheet comes next.
+
+### Changed (many transitions)
+
+- Project files are now format 14. Older files open as before.
+- The computer's transition duration stops where the clip before the cut has no more
+  pictures, unless it has none at all.
+
+### Added (richer titles)
+
+- Text templates (decision record 0155): 33 titles that already move, in seven
+  categories, applied in one step. The words, the timing and a place chosen by
+  hand stay.
+- 23 more ways for a title to appear and disappear, moving the whole title, its
+  lines, its words or its letters, and 12 loops it plays while it stays, each
+  with its own speed. File format 15.
+- 33 more font families are part of Kadr, offered first in the font lists: they
+  look the same on every computer and phone.
+- 16 more ready-made looks, and saved looks now keep the title's animations.
+- Claude's `add_text` and `edit_text` take a `template` and a `loop_animation`;
+  `list_title_styles` lists the templates and Kadr's fonts too.
+
+### Changed (richer titles)
+
+- A title in a font that neither Kadr nor the computer has is drawn in Inter,
+  instead of a font chosen by the system.
+- A title whose letters are fully transparent and have an outline is hollow; the
+  outline used to fill the letters.
 
 ### Changed (the phone's look)
 

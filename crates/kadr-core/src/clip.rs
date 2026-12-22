@@ -28,10 +28,14 @@ use crate::ids::{ClipId, EffectId, IdAllocator, MediaAssetId};
 use crate::sound_fades::SoundFades;
 use crate::speed_ramp::{SpeedRamp, span_of_signed_ticks};
 use crate::subtitle::{SubtitleCue, split_cue_text_at_fraction};
-use crate::text_animation::{TextAnimation, TextAnimationStyle};
+use crate::text_animation::{
+    TextAnimation, TextAnimationMoment, TextAnimationSet, TextLoopAnimation, loop_moment,
+};
 use crate::text_style::{LetterCase, TextBackground, TextGlow, TextOutline, TextShadow};
 use crate::time::{TimeRange, TimeSpan, Timestamp};
-use crate::transition::{EdgePhase, Transition, TransitionStyle, active_edge_style};
+use crate::transition::{
+    EdgePhase, Transition, TransitionStyle, active_edge_style, fitted_edge_durations,
+};
 
 /// Error raised when a playback speed is out of range.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
@@ -613,6 +617,8 @@ pub struct TextContent {
     pub entry_animation: Option<TextAnimation>,
     /// How the text disappears, over its last moments.
     pub exit_animation: Option<TextAnimation>,
+    /// What the text does between the two, again and again.
+    pub loop_animation: Option<TextLoopAnimation>,
 }
 
 impl TextContent {
@@ -624,22 +630,58 @@ impl TextContent {
             style,
             entry_animation: None,
             exit_animation: None,
+            loop_animation: None,
         }
     }
 
     /// The animation playing `time_in_clip` after the text appears, with where it
-    /// is, or `None` while the text is still. Animations longer than the text
-    /// are shortened to fit (see
-    /// [`fitted_edge_durations`](crate::transition::fitted_edge_durations)).
-    pub fn animation_at(&self, time_in_clip: TimeSpan) -> Option<(TextAnimationStyle, EdgePhase)> {
+    /// is. The entry and the exit are shortened to fit a shorter text (see
+    /// [`fitted_edge_durations`]); the loop plays between them.
+    pub fn animation_at(&self, time_in_clip: TimeSpan) -> TextAnimationMoment {
         let style_and_duration =
             |animation: Option<TextAnimation>| animation.map(|it| (it.style, it.duration));
-        active_edge_style(
+        let edge = active_edge_style(
             style_and_duration(self.entry_animation),
             style_and_duration(self.exit_animation),
             time_in_clip,
             self.duration,
+        );
+        if let Some((style, phase)) = edge {
+            return TextAnimationMoment::Edge { style, phase };
+        }
+        let Some(loop_animation) = self.loop_animation else {
+            return TextAnimationMoment::Still;
+        };
+        let (entry_duration, exit_duration) = fitted_edge_durations(
+            self.entry_animation.map(|animation| animation.duration),
+            self.exit_animation.map(|animation| animation.duration),
+            self.duration,
+        );
+        let time_in_clip = time_in_clip.min(self.duration);
+        let time_since_start = time_in_clip
+            .checked_sub(entry_duration.unwrap_or(TimeSpan::ZERO))
+            .unwrap_or(TimeSpan::ZERO);
+        let time_before_exit = exit_duration.map(|exit_duration| {
+            self.duration
+                .checked_sub(exit_duration)
+                .and_then(|exit_start| exit_start.checked_sub(time_in_clip))
+                .unwrap_or(TimeSpan::ZERO)
+        });
+        loop_moment(
+            loop_animation,
+            time_since_start,
+            entry_duration.is_some(),
+            time_before_exit,
         )
+    }
+
+    /// How the text appears, lives and disappears.
+    pub fn animations(&self) -> TextAnimationSet {
+        TextAnimationSet {
+            entry: self.entry_animation,
+            looping: self.loop_animation,
+            exit: self.exit_animation,
+        }
     }
 }
 
@@ -809,6 +851,14 @@ pub struct Clip {
     pub entry_transition: Option<Transition>,
     /// How the picture leaves, over the clip's last moments (videos and images).
     pub exit_transition: Option<Transition>,
+    /// How much of its end the clip lent to the transition of the clip after
+    /// it: its end was moved earlier by this much, so that its last pictures
+    /// play under that transition instead of alone before it (decision record
+    /// 0154). Giving them back moves the end later again; moving the end later
+    /// by hand takes them back first. Zero, and left out of the file, for a
+    /// clip that lent nothing.
+    #[serde(default, skip_serializing_if = "TimeSpan::is_zero_ref")]
+    pub lent_to_transition: TimeSpan,
     /// How the sound rises at the clip's start and falls at its end (clips with
     /// sound). Multiplies [`Clip::volume_multiplier`].
     pub sound_fades: SoundFades,
@@ -833,6 +883,7 @@ impl Clip {
             effects: Vec::new(),
             entry_transition: None,
             exit_transition: None,
+            lent_to_transition: TimeSpan::ZERO,
             sound_fades: SoundFades::NONE,
             beat_markers: None,
         }
@@ -841,7 +892,7 @@ impl Clip {
     /// The transition playing `time_in_clip` after the clip's start, with where
     /// it is, or `None` while the picture is settled. Times past the clip's edges
     /// are clamped to them. Transitions longer than the clip are shortened to fit
-    /// (see [`fitted_edge_durations`](crate::transition::fitted_edge_durations)).
+    /// (see [`fitted_edge_durations`]).
     pub fn transition_at(&self, time_in_clip: TimeSpan) -> Option<(TransitionStyle, EdgePhase)> {
         let style_and_duration =
             |transition: Option<Transition>| transition.map(|it| (it.style, it.duration));
@@ -1055,10 +1106,12 @@ impl Clip {
         let (first_content, second_content) = self.split_content_at(offset_from_start);
 
         // The entry and the fade-in stay at the start of the first part, the
-        // exit and the fade-out at the end of the second part.
+        // exit, the fade-out and the pictures lent past the end at the end of
+        // the second part.
         let mut first_part = self.clone();
         first_part.content = first_content;
         first_part.exit_transition = None;
+        first_part.lent_to_transition = TimeSpan::ZERO;
         first_part.sound_fades.fade_out = TimeSpan::ZERO;
 
         let mut second_part = self.clone();
@@ -1230,7 +1283,8 @@ impl Clip {
     /// keeping its start in place.
     ///
     /// Extending past the end of the source file is caught later by the
-    /// project validation, which knows the file's duration.
+    /// project validation, which knows the file's duration. The pictures the
+    /// clip lent to a transition are taken back first.
     ///
     /// # Errors
     ///
@@ -1255,12 +1309,19 @@ impl Clip {
             ClipContent::Subtitle(cue) => cue.duration = new_duration,
             ClipContent::FrozenFrame(frozen_frame) => frozen_frame.duration = new_duration,
         }
+        if let Some(added) = new_end.span_since(self.timeline_end()) {
+            trimmed_clip.lent_to_transition = self
+                .lent_to_transition
+                .checked_sub(added)
+                .unwrap_or(TimeSpan::ZERO);
+        }
         Ok(trimmed_clip)
     }
 
     /// An exact copy of the clip placed at `timeline_start`: same content,
     /// settings, keyframes, effects and transitions, with a new identifier for
-    /// the copy and for each of its effects, from `id_allocator`.
+    /// the copy and for each of its effects, from `id_allocator`. The copy has
+    /// lent nothing: another clip follows it.
     pub fn copy_with_new_identifiers(
         &self,
         timeline_start: Timestamp,
@@ -1269,6 +1330,7 @@ impl Clip {
         let mut copy = self.clone();
         copy.id = ClipId::from_raw(id_allocator.allocate_raw_id());
         copy.timeline_start = timeline_start;
+        copy.lent_to_transition = TimeSpan::ZERO;
         for effect in &mut copy.effects {
             effect.id = EffectId::from_raw(id_allocator.allocate_raw_id());
         }
@@ -1364,6 +1426,8 @@ impl Clip {
             if is_last {
                 if kept_range.end() < remaining.timeline_end() {
                     remaining = remaining.with_end_moved_to(kept_range.end())?;
+                    // What was lent followed a part removed from the edit.
+                    remaining.lent_to_transition = TimeSpan::ZERO;
                 }
                 pieces.push(remaining);
                 break;
@@ -1761,6 +1825,58 @@ mod tests {
     }
 
     #[test]
+    fn a_text_loops_between_its_entry_and_its_exit() {
+        use crate::text_animation::{TextAnimationStyle, TextLoopStyle};
+        let second = TimeSpan::from_whole_seconds(1);
+        let fade = TextAnimation {
+            style: TextAnimationStyle::Fade,
+            duration: second,
+        };
+        let still = TextContent::new(
+            "Hello",
+            TimeSpan::from_whole_seconds(8),
+            TextStyle::default(),
+        );
+        assert_eq!(still.animation_at(second), TextAnimationMoment::Still);
+        let text = TextContent {
+            entry_animation: Some(fade),
+            exit_animation: Some(fade),
+            loop_animation: Some(TextLoopAnimation {
+                style: TextLoopStyle::Float,
+                period: TimeSpan::from_whole_seconds(2),
+            }),
+            ..still.clone()
+        };
+        let moment = |milliseconds| text.animation_at(TimeSpan::from_milliseconds(milliseconds));
+        assert!(matches!(moment(500), TextAnimationMoment::Edge { .. }));
+        assert!(matches!(moment(7_500), TextAnimationMoment::Edge { .. }));
+        // It starts at rest where the entry ends, and rests again at the exit.
+        let turns_and_strength = |milliseconds| match moment(milliseconds) {
+            TextAnimationMoment::Loop {
+                turns, strength, ..
+            } => (turns, strength),
+            other => panic!("expected the loop, found {other:?}"),
+        };
+        assert_eq!(turns_and_strength(1_000), (0.0, 0.0));
+        assert_eq!(turns_and_strength(1_200).1, 0.5);
+        assert_eq!(turns_and_strength(4_000), (1.5, 1.0));
+        assert_eq!(turns_and_strength(6_800).1, 0.5);
+
+        // Alone, it plays in full from the first moment to the last.
+        let alone = TextContent {
+            entry_animation: None,
+            exit_animation: None,
+            ..text.clone()
+        };
+        for milliseconds in [0, 100, 7_999] {
+            assert!(matches!(
+                alone.animation_at(TimeSpan::from_milliseconds(milliseconds)),
+                TextAnimationMoment::Loop { strength: 1.0, .. }
+            ));
+        }
+    }
+
+    #[test]
     fn splitting_keeps_the_entry_on_the_first_part_and_the_exit_on_the_second() {
         use crate::transition::{Transition, TransitionStyle};
         let mut id_allocator = IdAllocator::default();
@@ -2100,5 +2216,46 @@ mod tests {
         assert!(!AnimatableProperty::Opacity.accepts_value(1.5));
         assert!(!AnimatableProperty::Scale.accepts_value(0.0));
         assert!(!AnimatableProperty::Rotation.accepts_value(f32::NAN));
+    }
+
+    /// Seconds 2–6 of a file, at 10 s, having lent half a second.
+    fn lending_clip() -> Clip {
+        let mut clip = media_clip(1, MediaAssetId::from_raw(9), 2, 6, 10);
+        clip.lent_to_transition = TimeSpan::from_milliseconds(500);
+        clip
+    }
+
+    #[test]
+    fn moving_the_end_later_takes_lent_pictures_back_first() {
+        let clip = lending_clip();
+        let later_by = |milliseconds| {
+            clip.with_end_moved_to(clip.timeline_end() + TimeSpan::from_milliseconds(milliseconds))
+                .unwrap()
+                .lent_to_transition
+        };
+        assert_eq!(later_by(200), TimeSpan::from_milliseconds(300));
+        assert_eq!(later_by(500), TimeSpan::ZERO);
+        assert_eq!(later_by(900), TimeSpan::ZERO);
+        // Trimmed shorter by hand, it can still have them back.
+        let shorter = clip.with_end_moved_to(seconds(12)).unwrap();
+        assert_eq!(shorter.lent_to_transition, clip.lent_to_transition);
+    }
+
+    #[test]
+    fn the_part_ending_where_the_clip_did_keeps_what_it_lent() {
+        let mut id_allocator = IdAllocator::default();
+        id_allocator.allocate_raw_id();
+        let clip = lending_clip();
+        let (first, second) = clip.split_at(seconds(12), &mut id_allocator).unwrap();
+        assert_eq!(first.lent_to_transition, TimeSpan::ZERO);
+        assert_eq!(second.lent_to_transition, clip.lent_to_transition);
+
+        let copy = clip.copy_with_new_identifiers(seconds(20), &mut id_allocator);
+        assert_eq!(copy.lent_to_transition, TimeSpan::ZERO);
+
+        // Its end cut out: what was lent followed a part no longer there.
+        let end_part = TimeRange::new(seconds(13), seconds(14)).unwrap();
+        let pieces = clip.without_parts(&[end_part], &mut id_allocator).unwrap();
+        assert_eq!(pieces.last().unwrap().lent_to_transition, TimeSpan::ZERO);
     }
 }

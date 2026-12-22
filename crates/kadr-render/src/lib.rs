@@ -7,14 +7,20 @@
 //!
 //! - [`create_renderer`] picks the [`GpuRenderer`] (wgpu) when a GPU works, the
 //!   [`CpuRenderer`] otherwise; both implement [`FrameRenderer`].
-//! - [`TextRasterizer`] draws text clips with the bundled Inter font and their
-//!   style (bold, italic, underline, case, spacing, outline, shadow, glow and
-//!   box), and subtitle cues with their outline or box, shadow and glow
-//!   ([`TextRasterizer::rasterize_subtitle`]).
+//! - [`TextRasterizer`] draws text clips with their font and style (bold,
+//!   italic, underline, case, spacing, outline, shadow, glow and box), still or
+//!   in a [`TextPose`] of their animation, and subtitle cues with their outline
+//!   or box, shadow and glow ([`TextRasterizer::rasterize_subtitle`]).
+//! - [`draw_text_tile`] draws a small picture of a title at one moment of its
+//!   animations, for the lists of an interface.
+//! - [`bundled_fonts`] lists the fonts Kadr brings with it, Inter first.
 //! - [`LayerPlacement::of_clip_at`] reads a clip's (possibly animated)
 //!   placement at a given moment.
-//! - [`transition_motion`] and [`text_animation_frame`] move layers during
-//!   transitions and text animations.
+//! - [`transition_motion`] moves layers during transitions;
+//!   [`text_animation_frame`] moves a text's picture and says how its letters
+//!   move.
+//! - [`LayerTransition`] combines the pictures of the two clips of a cut for the
+//!   transitions that need both at once (wipes, blurs, light, noise…).
 //! - [`ColorLookupTable`] reads `.cube` colour LUTs; a layer applies one after its
 //!   colour adjustments ([`LayerColorLut`]).
 //! - [`PictureEffects`]: a layer's chroma key, sharpening and vignette; its
@@ -41,6 +47,7 @@ pub mod blend_modes;
 pub mod color_adjustment;
 pub mod color_lookup_table;
 pub mod cpu_compositor;
+pub mod font_library;
 pub mod gpu;
 pub mod layers;
 pub mod picture_effects;
@@ -48,7 +55,12 @@ pub mod region_effects;
 pub mod renderer;
 pub mod subtitles;
 pub mod text;
+mod text_drawing;
 mod text_effects;
+mod text_layout;
+pub mod text_motion;
+mod text_tile;
+pub mod transition_combining;
 pub mod transitions;
 
 pub use background_fill::{BackgroundFillLayer, BackgroundFillPicture, background_fill_layer};
@@ -59,6 +71,10 @@ pub use color_lookup_table::{
     MAXIMUM_3D_SIZE, MAXIMUM_COLOR_LUTS_PER_LAYER,
 };
 pub use cpu_compositor::{CpuRenderer, composite_layers_to_rgba};
+pub use font_library::{
+    BUNDLED_FONT_FAMILY, BundledFont, FontCategory, FontFaceSupport, bundled_fonts,
+    installed_font_families,
+};
 pub use gpu::GpuRenderer;
 pub use layers::{
     CanvasDescription, CoveringWindow, LayerPlacement, LayerSizing, PictureFlip, SourceCorrection,
@@ -70,7 +86,8 @@ pub use renderer::{
     FrameRenderer, RenderError, RendererPreference, create_renderer, is_drawn_as_it_is,
 };
 pub use subtitles::SubtitlePicture;
-pub use text::{BUNDLED_FONT_FAMILY, FontFaceSupport, TextRasterizer};
-pub use transitions::{
-    LayerMotion, TextReveal, TransitionRole, text_animation_frame, transition_motion,
-};
+pub use text::TextRasterizer;
+pub use text_motion::{TextPose, text_animation_frame};
+pub use text_tile::draw_text_tile;
+pub use transition_combining::{CombinedMoment, LayerTransition};
+pub use transitions::{LayerMotion, TransitionRole, transition_motion};

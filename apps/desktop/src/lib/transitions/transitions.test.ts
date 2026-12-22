@@ -1,7 +1,16 @@
 import { describe, expect, it } from "vitest";
 
 import type { ClipTransitionsView, ClipView, ProjectView, TransitionView } from "../api/types";
-import { directionsFor, fittedEdgeTicks, transitionAtEdge, transitionMarksOf } from "./transitions";
+import {
+  TRANSITION_CATEGORIES,
+  TRANSITION_KINDS,
+  categoryOf,
+  directionsFor,
+  fittedEdgeTicks,
+  longestTicksWithoutHolding,
+  transitionAtEdge,
+  transitionMarksOf,
+} from "./transitions";
 
 const SECOND = 705_600_000;
 
@@ -19,6 +28,9 @@ function clip(id: number, transitions: Partial<ClipTransitionsView>, durationTic
       previousClipId: null,
       nextClipId: null,
       heldFrameTicks: 0,
+      handleTicks: null,
+      borrowedTicks: 0,
+      longestTransitionTicks: { start: 0, end: 0 },
       ...transitions,
     },
   } as ClipView;
@@ -40,7 +52,36 @@ describe("transitions at clip edges", () => {
     expect(transitionAtEdge(view, clip(3, { exit: FADE }), "end")).toEqual(FADE);
   });
 
-  it("offers directions for slides and zooms only", () => {
+  it("lists every kind once, in six categories", () => {
+    expect(TRANSITION_CATEGORIES.map(({ category }) => category)).toEqual([
+      "basic",
+      "movement",
+      "blur",
+      "light",
+      "shapes",
+      "effects",
+    ]);
+    expect(TRANSITION_KINDS).toHaveLength(33);
+    expect(new Set(TRANSITION_KINDS).size).toBe(33);
+    expect(categoryOf("whipPan")).toBe("blur");
+    expect(directionsFor("blinds")).toEqual(["horizontal", "vertical"]);
+  });
+
+  it("proposes no more than the handle, unless there is none", () => {
+    const first = clip(1, { nextClipId: 2 });
+    const withHandle = clip(2, { previousClipId: 1, handleTicks: SECOND });
+    const view = viewOf([first, withHandle]);
+    expect(longestTicksWithoutHolding(view, withHandle, "start")).toBe(SECOND);
+    expect(longestTicksWithoutHolding(view, first, "end")).toBe(SECOND);
+    // A free edge, and a photo before the cut.
+    expect(longestTicksWithoutHolding(view, withHandle, "end")).toBeNull();
+    expect(longestTicksWithoutHolding(view, first, "start")).toBeNull();
+    // Nothing left: the last picture is held, as before.
+    const withoutHandle = clip(2, { previousClipId: 1, handleTicks: 0 });
+    expect(longestTicksWithoutHolding(viewOf([first, withoutHandle]), withoutHandle, "start")).toBeNull();
+  });
+
+  it("offers directions only for the kinds that have some", () => {
     expect(directionsFor("fade")).toEqual([]);
     expect(directionsFor("slide")[0]).toBe("left");
     expect(directionsFor("zoom")).toEqual(["in", "out"]);

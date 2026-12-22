@@ -17,6 +17,22 @@ export const BUILT_IN_STYLE_NAMES = [
   "neon",
   "cinematic",
   "pop",
+  "sticker",
+  "comic",
+  "breaking",
+  "hollow",
+  "riso_print",
+  "marker",
+  "pill",
+  "neon_sign",
+  "neon_script",
+  "diner",
+  "western",
+  "terminal",
+  "typewriter",
+  "editorial",
+  "gold",
+  "signature",
 ] as const;
 
 export type BuiltInStyleName = (typeof BUILT_IN_STYLE_NAMES)[number];

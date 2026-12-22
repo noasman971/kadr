@@ -6,84 +6,59 @@
 //! its native size (one picture pixel per canvas pixel, before the clip's own
 //! scale), its centre on the text's centre whatever effects surround it.
 //!
-//! Kadr bundles the **Inter** font (SIL Open Font License 1.1, see
-//! `assets/fonts/Inter-LICENSE.txt`), so the default style looks the same on
-//! every machine. System fonts are loaded too: they serve other families the
-//! user picks, and characters Inter lacks (emoji, many scripts).
+//! Kadr brings its own fonts (`font_library.rs`), Inter first, so a title in
+//! one of them looks the same everywhere. The system's fonts serve the other
+//! families the user picks, and the characters the bundled fonts lack (emoji,
+//! many scripts).
 //!
 //! The style's letter case changes only what is drawn. **Bold** and
 //! **italic** use the font's own faces when it has them (Inter's weight axis
 //! gives it a real bold); otherwise `cosmic-text` slants the letters for
 //! italics, and the letters are thickened here for bold
 //! ([`TextRasterizer::font_face_support`] tells which). The outline, shadow,
-//! glow and background box are drawn under the letters (see `text_effects.rs`).
+//! glow and background box are drawn under the letters.
 //!
-//! Type-on and word-by-word animations draw only part of the text
-//! ([`TextReveal`]), on a picture the size of the whole text, so the visible
-//! letters never move while the others appear; the effects follow the letters
-//! shown.
+//! A text is laid out once and kept (`text_layout.rs`), then drawn in a
+//! [`TextPose`] (`text_drawing.rs`): each letter, word or line moved, turned,
+//! faded by its animation. A still text goes the same way, with nothing moved,
+//! so an animation ends exactly on the still picture.
 
-use std::collections::HashMap;
+use std::sync::Arc;
 
-use cosmic_text::{
-    Align, Attrs, Buffer, Color as TextColor, Family, FontSystem, LayoutRun, Metrics, Shaping,
-    Style, SwashCache, UnderlineStyle, Weight, fontdb,
-};
+use cosmic_text::{Buffer, Color as TextColor};
 use image::{Rgba, RgbaImage};
-use kadr_core::clip::{TextAlignment, TextStyle};
+use kadr_core::clip::TextStyle;
 
-use crate::text_effects::{
-    CoveragePlane, blurred, draw_picture_over, glow_coverage, outline_coverage, paint_over,
-    rounded_box_coverage,
-};
-use crate::transitions::TextReveal;
-
-/// The family name of the bundled font, the default for new text clips.
-pub const BUNDLED_FONT_FAMILY: &str = "Inter";
-
-/// The family name the bundled font file itself declares. Inter 4's variable
-/// font calls itself "Inter Variable"; requests for "Inter" are redirected to it.
-const BUNDLED_FONT_FILE_FAMILY: &str = "Inter Variable";
-
-/// The bundled Inter variable font (all weights in one file).
-static BUNDLED_FONT_DATA: &[u8] = include_bytes!("../assets/fonts/InterVariable.ttf");
+use crate::font_library::{self, FontFaceSupport, FontSet, Fonts};
+use crate::text_drawing::{DrawingBuffers, draw_text};
+use crate::text_layout::{self, TextLayout};
+use crate::text_motion::TextPose;
 
 /// Line height as a multiple of the font size.
 pub(crate) const LINE_HEIGHT_RATIO: f32 = 1.2;
 /// Empty space around the text, as a fraction of the font size, so glyphs that
 /// overhang their advance (italics, accents) are not cut.
 pub(crate) const MARGIN_RATIO: f32 = 0.15;
-/// How much a synthesised bold thickens each side of a letter, as a fraction
-/// of the font size (about what browsers do for fonts without a bold face).
-const SYNTHESIZED_BOLD_THICKENING_PER_FONT_SIZE: f32 = 1.0 / 36.0;
-/// The weight from which a face counts as bold.
-const BOLD_WEIGHT: u16 = 600;
-/// The OpenType tag of the weight axis of variable fonts.
-const WEIGHT_AXIS_TAG: [u8; 4] = *b"wght";
-/// An underline's thickness when the font gives none, as a fraction of its size.
-const FALLBACK_UNDERLINE_THICKNESS_PER_FONT_SIZE: f32 = 0.06;
+/// How many texts are kept laid out: those of a busy frame, or of the tiles an
+/// interface shows.
+const KEPT_LAYOUTS: usize = 24;
 
-/// Which faces a font family has, so bold and italic can say whether they are
-/// the font's own or made by Kadr.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct FontFaceSupport {
-    /// Whether the family is installed (or bundled). Otherwise another font
-    /// draws the text, with its own faces.
-    pub is_installed: bool,
-    /// Whether bold uses a bold face (or a variable font's weight axis);
-    /// otherwise the letters are thickened.
-    pub has_bold_face: bool,
-    /// Whether italic uses an italic face; otherwise the letters are slanted.
-    pub has_italic_face: bool,
+/// Lays out and rasterises texts. Keep one and reuse it: it remembers the texts
+/// it laid out, which makes an animated title fast to draw.
+pub struct TextRasterizer {
+    pub(crate) fonts: Fonts,
+    /// The texts laid out last, the most recent at the end.
+    layouts: Vec<KeptLayout>,
+    buffers: DrawingBuffers,
+    /// Pretends that no font has a bold face (tests).
+    #[cfg(test)]
+    makes_every_bold: bool,
 }
 
-/// Lays out and rasterises texts. Creating one loads the fonts (system fonts
-/// included), so keep it and reuse it.
-pub struct TextRasterizer {
-    pub(crate) font_system: FontSystem,
-    pub(crate) glyph_cache: SwashCache,
-    /// What [`TextRasterizer::font_face_support`] found, by lower-case family.
-    font_faces: HashMap<String, FontFaceSupport>,
+struct KeptLayout {
+    text: String,
+    style: TextStyle,
+    layout: Arc<TextLayout>,
 }
 
 impl Default for TextRasterizer {
@@ -98,259 +73,109 @@ impl std::fmt::Debug for TextRasterizer {
     }
 }
 
-/// Where Android keeps the fonts every app may use.
-#[cfg(target_os = "android")]
-const ANDROID_SYSTEM_FONT_FOLDER: &str = "/system/fonts";
-
-/// The text's size once laid out, and the space around it on its picture.
-struct TextBlock {
-    /// Width of the lines, from the first letter's start to the last's end.
-    content_width: f32,
-    /// Height of the lines.
-    content_height: f32,
-    /// Space left and right of the lines.
-    margin_x: f32,
-    /// Space above and below the lines.
-    margin_y: f32,
-}
-
-impl TextBlock {
-    fn picture_size(&self) -> (u32, u32) {
-        (
-            (self.content_width + 2.0 * self.margin_x).ceil().max(1.0) as u32,
-            (self.content_height + 2.0 * self.margin_y).ceil().max(1.0) as u32,
-        )
-    }
-}
-
 impl TextRasterizer {
-    /// Loads the system fonts and the bundled Inter font.
+    /// Makes a rasteriser with Kadr's own fonts. The system's fonts are looked
+    /// for, once per program, when a text first needs one of them.
     pub fn new() -> Self {
-        let mut font_system = FontSystem::new();
-        let font_database = font_system.db_mut();
-        // fontdb looks for no system fonts on Android: read the system's folder,
-        // or every family would be drawn in Inter.
-        #[cfg(target_os = "android")]
-        font_database.load_fonts_dir(ANDROID_SYSTEM_FONT_FOLDER);
-        font_database.load_font_data(BUNDLED_FONT_DATA.to_vec());
-        // Generic "sans-serif" requests also get Inter.
-        font_database.set_sans_serif_family(BUNDLED_FONT_FILE_FAMILY);
         Self {
-            font_system,
-            glyph_cache: SwashCache::new(),
-            font_faces: HashMap::new(),
+            fonts: Fonts::new(),
+            layouts: Vec::new(),
+            buffers: DrawingBuffers::default(),
+            #[cfg(test)]
+            makes_every_bold: false,
         }
     }
 
     /// Whether a font of this family is available (bundled or installed).
     pub fn has_font_family(&self, family: &str) -> bool {
-        let requested_family = font_file_family_for(family);
-        self.font_system.db().faces().any(|face| {
-            face.families
-                .iter()
-                .any(|(face_family, _)| face_family.eq_ignore_ascii_case(requested_family))
-        })
+        font_library::has_font_family(family)
     }
 
     /// Which faces `family` has: whether bold and italic are the font's own
-    /// or made by Kadr. A family that is not installed is drawn with another
-    /// font, whose faces are used: nothing is made then.
-    pub fn font_face_support(&mut self, family: &str) -> FontFaceSupport {
-        let key = family.trim().to_lowercase();
-        if let Some(support) = self.font_faces.get(&key) {
-            return *support;
-        }
-        let requested_family = font_file_family_for(family.trim());
-        let faces: Vec<(fontdb::ID, fontdb::Weight, fontdb::Style)> = self
-            .font_system
-            .db()
-            .faces()
-            .filter(|face| {
-                face.families
-                    .iter()
-                    .any(|(face_family, _)| face_family.eq_ignore_ascii_case(requested_family))
-            })
-            .map(|face| (face.id, face.weight, face.style))
-            .collect();
-        let support = if faces.is_empty() {
-            FontFaceSupport {
-                is_installed: false,
-                has_bold_face: true,
-                has_italic_face: true,
-            }
-        } else {
-            let has_static_bold = faces.iter().any(|(_, weight, _)| weight.0 >= BOLD_WEIGHT);
-            let has_bold_face = has_static_bold
-                || faces
-                    .iter()
-                    .any(|(id, weight, _)| self.has_weight_axis_reaching_bold(*id, *weight));
-            FontFaceSupport {
-                is_installed: true,
-                has_bold_face,
-                has_italic_face: faces
-                    .iter()
-                    .any(|(_, _, style)| *style != fontdb::Style::Normal),
-            }
-        };
-        self.font_faces.insert(key, support);
-        support
-    }
-
-    /// Whether the face is a variable font whose weight axis reaches bold.
-    fn has_weight_axis_reaching_bold(&mut self, id: fontdb::ID, weight: fontdb::Weight) -> bool {
-        self.font_system.get_font(id, weight).is_some_and(|font| {
-            font.as_swash()
-                .variations()
-                .find_by_tag(u32::from_be_bytes(WEIGHT_AXIS_TAG))
-                .is_some_and(|axis| axis.max_value() >= f32::from(BOLD_WEIGHT))
-        })
+    /// or made by Kadr. A family that is not installed is drawn in Inter,
+    /// whose faces are used: nothing is made then.
+    pub fn font_face_support(&self, family: &str) -> FontFaceSupport {
+        font_library::font_face_support(family)
     }
 
     /// Draws `text` in `style` on a transparent picture just large enough for it
     /// and its effects (plus a small margin). Line breaks in `text` start new
     /// lines; lines are not wrapped.
     pub fn rasterize(&mut self, text: &str, style: &TextStyle) -> RgbaImage {
-        self.rasterize_revealed(text, style, TextReveal::Everything)
+        self.rasterize_posed(text, style, TextPose::Still)
     }
 
-    /// Like [`TextRasterizer::rasterize`], but only draws the part of the text
-    /// that `reveal` shows. The picture has the size of the whole text, so the
-    /// letters already visible stay in place.
-    pub fn rasterize_revealed(
-        &mut self,
-        text: &str,
-        style: &TextStyle,
-        reveal: TextReveal,
-    ) -> RgbaImage {
+    /// Like [`TextRasterizer::rasterize`], at one moment of an animation. The
+    /// middle of the picture is the middle of the still text: the picture is
+    /// larger, by as much on both sides, when letters fly outside it.
+    pub fn rasterize_posed(&mut self, text: &str, style: &TextStyle, pose: TextPose) -> RgbaImage {
+        let layout = self.layout_of(text, style);
+        draw_text(&layout, style, pose, &mut self.buffers)
+    }
+
+    /// The size of the picture [`TextRasterizer::rasterize`] makes, without
+    /// drawing it: width, then height.
+    pub fn picture_size(&mut self, text: &str, style: &TextStyle) -> (u32, u32) {
+        self.layout_of(text, style).picture_size()
+    }
+
+    /// The size of the lines of `text` in `style`, in canvas pixels: the
+    /// widest line's width from its first letter to its last, and the height of
+    /// them all, without the effects around them.
+    pub fn size_of_lines(&mut self, text: &str, style: &TextStyle) -> (f32, f32) {
         let shown_text = style.letter_case.applied_to(text);
-        let font_size = style.font_size_in_pixels.max(1.0);
-        let bold_thickening =
-            if style.is_bold && !self.font_face_support(&style.font_family).has_bold_face {
-                font_size * SYNTHESIZED_BOLD_THICKENING_PER_FONT_SIZE
-            } else {
-                0.0
-            };
-        // A thickened letter keeps the same space to its neighbours.
-        let letter_spacing = finite_or_zero(style.letter_spacing_in_pixels) + 2.0 * bold_thickening;
-        let line_spacing = if style.line_spacing.is_finite() && style.line_spacing > 0.0 {
-            style.line_spacing
-        } else {
-            1.0
-        };
-        let mut buffer = Buffer::new(
-            &mut self.font_system,
-            Metrics::new(font_size, font_size * LINE_HEIGHT_RATIO * line_spacing),
-        );
-        let mut attributes =
-            Attrs::new().family(Family::Name(font_file_family_for(&style.font_family)));
-        if style.is_bold {
-            attributes = attributes.weight(Weight::BOLD);
-        }
-        if style.is_italic {
-            attributes = attributes.style(Style::Italic);
-        }
-        if letter_spacing != 0.0 {
-            attributes = attributes.letter_spacing(letter_spacing / font_size);
-        }
-        if style.is_underlined {
-            attributes = attributes.underline(UnderlineStyle::Single);
-        }
-        let alignment = match style.alignment {
-            TextAlignment::Left => Align::Left,
-            TextAlignment::Center => Align::Center,
-            TextAlignment::Right => Align::Right,
-        };
-
-        // First lay out without a width to measure the widest line, then again
-        // with that width so centred and right-aligned lines line up with it.
-        buffer.set_size(None, None);
-        buffer.set_text(&shown_text, &attributes, Shaping::Advanced, Some(alignment));
-        buffer.shape_until_scroll(&mut self.font_system, false);
-        let (text_width, text_height) = measure(&buffer);
-        buffer.set_size(Some(text_width), None);
-        buffer.shape_until_scroll(&mut self.font_system, false);
-
-        // Every line ends with the spacing after its last letter, which is
-        // not part of the text.
-        let content_width = if text_width > 0.0 {
-            (text_width - letter_spacing).max(0.0)
-        } else {
-            0.0
-        };
-        let (reach_x, reach_y) = effect_reach(style, bold_thickening);
-        let block = TextBlock {
-            content_width,
-            content_height: text_height,
-            margin_x: (font_size * MARGIN_RATIO + reach_x).ceil(),
-            margin_y: (font_size * MARGIN_RATIO + reach_y).ceil(),
-        };
-        let (picture_width, picture_height) = block.picture_size();
-        let needs_shape = style.has_effects() || bold_thickening > 0.0;
-
-        let mut letters = RgbaImage::new(picture_width, picture_height);
-        let mut shape = needs_shape.then(|| CoveragePlane::empty(picture_width, picture_height));
-        let color = style.color;
-        let text_color = TextColor::rgba(color.red, color.green, color.blue, color.alpha);
-        let origin = (block.margin_x as i32, block.margin_y as i32);
-        let character_opacities = CharacterOpacities::of_laid_out_text(&buffer, reveal);
-        let mut underlines = Vec::new();
-        for run in buffer.layout_runs() {
-            for glyph in run.glyphs {
-                let opacity = character_opacities.of_glyph_starting_at(&run, glyph.start);
-                if opacity <= 0.0 {
-                    continue;
-                }
-                let physical_glyph = glyph.physical((0.0, run.line_y), 1.0);
-                let glyph_color = glyph.color_opt.unwrap_or(text_color);
-                let (glyph_x, glyph_y) = (physical_glyph.x + origin.0, physical_glyph.y + origin.1);
-                self.draw_glyph(
-                    physical_glyph.cache_key,
-                    glyph_color,
-                    opacity,
-                    |x, y, drawn| {
-                        blend_glyph_pixel(&mut letters, glyph_x + x, glyph_y + y, drawn);
-                    },
-                );
-                if let Some(shape) = &mut shape {
-                    let opaque = TextColor::rgba(255, 255, 255, 255);
-                    self.draw_glyph(physical_glyph.cache_key, opaque, opacity, |x, y, drawn| {
-                        shape.add_at(glyph_x + x, glyph_y + y, f32::from(drawn.a()) / 255.0);
-                    });
-                }
-            }
-            underlines.extend(underline_segments(
-                &run,
-                &character_opacities,
-                letter_spacing,
-                font_size,
-            ));
-        }
-        for segment in merged_segments(underlines) {
-            draw_underline(&mut letters, shape.as_mut(), &segment, origin, color);
-        }
-        let Some(mut shape) = shape else {
-            return letters;
-        };
-        if bold_thickening > 0.0 {
-            letters = thickened_letters(&letters, &mut shape, bold_thickening, color);
-        }
-        if !style.has_effects() {
-            return letters;
-        }
-        draw_effects_under_letters(style, &block, &shape, &letters)
+        let thickens_letters = style.is_bold && !self.has_bold_face(&style.font_family);
+        let fonts = self.fonts.font_set_for(&shown_text, &style.font_family);
+        text_layout::size_of_lines(fonts, &shown_text, style, thickens_letters)
     }
 
-    /// Draws one glyph in `color`, its alpha and `opacity` included
-    /// (`cosmic-text` passes only the glyph's coverage), calling `plot` with
-    /// each pixel relative to the glyph's position.
+    /// The layout of `text` in `style`, made now or kept from before.
+    fn layout_of(&mut self, text: &str, style: &TextStyle) -> Arc<TextLayout> {
+        let known = self
+            .layouts
+            .iter()
+            .position(|kept| kept.text == text && kept.style == *style);
+        if let Some(index) = known {
+            let kept = self.layouts.remove(index);
+            let layout = kept.layout.clone();
+            self.layouts.push(kept);
+            return layout;
+        }
+        let shown_text = style.letter_case.applied_to(text);
+        let thickens_letters = style.is_bold && !self.has_bold_face(&style.font_family);
+        let fonts = self.fonts.font_set_for(&shown_text, &style.font_family);
+        let layout = Arc::new(TextLayout::of(fonts, &shown_text, style, thickens_letters));
+        if self.layouts.len() >= KEPT_LAYOUTS {
+            self.layouts.remove(0);
+        }
+        self.layouts.push(KeptLayout {
+            text: text.to_string(),
+            style: style.clone(),
+            layout: layout.clone(),
+        });
+        layout
+    }
+
+    fn has_bold_face(&self, family: &str) -> bool {
+        #[cfg(test)]
+        if self.makes_every_bold {
+            return false;
+        }
+        self.font_face_support(family).has_bold_face
+    }
+}
+
+impl FontSet {
+    /// Draws one glyph in `color`, its alpha included (`cosmic-text` passes only
+    /// the glyph's coverage), calling `plot` with each pixel relative to the
+    /// glyph's position.
     pub(crate) fn draw_glyph(
         &mut self,
         cache_key: cosmic_text::CacheKey,
         color: TextColor,
-        opacity: f32,
         mut plot: impl FnMut(i32, i32, TextColor),
     ) {
-        let alpha_factor = f32::from(color.a()) / 255.0 * opacity.clamp(0.0, 1.0);
+        let alpha_factor = f32::from(color.a()) / 255.0;
         self.glyph_cache
             .with_pixels(&mut self.font_system, cache_key, color, |x, y, drawn| {
                 let alpha = (f32::from(drawn.a()) * alpha_factor).round() as u8;
@@ -360,349 +185,6 @@ impl TextRasterizer {
                     TextColor::rgba(drawn.r(), drawn.g(), drawn.b(), alpha),
                 );
             });
-    }
-}
-
-/// `value`, or 0 when it is not a number.
-fn finite_or_zero(value: f32) -> f32 {
-    if value.is_finite() { value } else { 0.0 }
-}
-
-/// How far the effects reach beyond the letters, horizontally and vertically.
-fn effect_reach(style: &TextStyle, bold_thickening: f32) -> (f32, f32) {
-    let outline_width = style.outline.map_or(0.0, |outline| {
-        finite_or_zero(outline.width_in_pixels).max(0.0)
-    });
-    let body = bold_thickening + outline_width;
-    let (mut reach_x, mut reach_y) = (body, body);
-    if let Some(glow) = style.glow {
-        let glow_reach = body + finite_or_zero(glow.radius_in_pixels).max(0.0);
-        reach_x = reach_x.max(glow_reach);
-        reach_y = reach_y.max(glow_reach);
-    }
-    if let Some(shadow) = style.shadow {
-        let softness = finite_or_zero(shadow.softness_in_pixels).max(0.0);
-        reach_x = reach_x.max(body + finite_or_zero(shadow.offset_x_in_pixels).abs() + softness);
-        reach_y = reach_y.max(body + finite_or_zero(shadow.offset_y_in_pixels).abs() + softness);
-    }
-    if let Some(background) = style.background {
-        // One more pixel for the box's anti-aliased edge.
-        let padding = finite_or_zero(background.padding_in_pixels).max(0.0) + 1.0;
-        reach_x = reach_x.max(padding);
-        reach_y = reach_y.max(padding);
-    }
-    (reach_x, reach_y)
-}
-
-/// Part of an underline: from `left` to `right` on the layout, `top` to
-/// `bottom`, at `opacity`.
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct UnderlineSegment {
-    left: f32,
-    right: f32,
-    top: f32,
-    bottom: f32,
-    opacity: f32,
-}
-
-/// The underline under each glyph of `run` that `cosmic-text` marked as
-/// underlined, at the font's own position and thickness.
-fn underline_segments(
-    run: &LayoutRun<'_>,
-    character_opacities: &CharacterOpacities,
-    letter_spacing: f32,
-    font_size: f32,
-) -> Vec<UnderlineSegment> {
-    let mut segments = Vec::new();
-    for decoration in run.decorations {
-        if decoration.data.text_decoration.underline == UnderlineStyle::None {
-            continue;
-        }
-        let metrics = decoration.data.underline_metrics;
-        let thickness = if metrics.thickness > 0.0 {
-            metrics.thickness * decoration.font_size
-        } else {
-            font_size * FALLBACK_UNDERLINE_THICKNESS_PER_FONT_SIZE
-        }
-        .max(1.0);
-        let top = run.line_y - metrics.offset * decoration.font_size;
-        for index in decoration.glyph_range.clone() {
-            let Some(glyph) = run.glyphs.get(index) else {
-                continue;
-            };
-            let opacity = character_opacities.of_glyph_starting_at(run, glyph.start);
-            let is_last_of_line = index + 1 == run.glyphs.len();
-            let trailing_spacing = if is_last_of_line { letter_spacing } else { 0.0 };
-            segments.push(UnderlineSegment {
-                left: glyph.x,
-                right: glyph.x + glyph.w - trailing_spacing,
-                top,
-                bottom: top + thickness,
-                opacity,
-            });
-        }
-    }
-    segments
-}
-
-/// Joins segments that touch and have the same opacity, so their shared edge
-/// is not drawn twice.
-fn merged_segments(segments: Vec<UnderlineSegment>) -> Vec<UnderlineSegment> {
-    /// Segments closer than this (in pixels) touch.
-    const TOUCHING_DISTANCE: f32 = 0.01;
-    let mut merged: Vec<UnderlineSegment> = Vec::with_capacity(segments.len());
-    for segment in segments {
-        if segment.opacity <= 0.0 || segment.right <= segment.left {
-            continue;
-        }
-        match merged.last_mut() {
-            Some(last)
-                if last.top == segment.top
-                    && last.opacity == segment.opacity
-                    && (segment.left - last.right).abs() < TOUCHING_DISTANCE =>
-            {
-                last.right = segment.right;
-            }
-            _ => merged.push(segment),
-        }
-    }
-    merged
-}
-
-/// Draws an underline segment in `color`, anti-aliased on its four edges, on
-/// the letters and on their coverage.
-fn draw_underline(
-    letters: &mut RgbaImage,
-    mut shape: Option<&mut CoveragePlane>,
-    segment: &UnderlineSegment,
-    origin: (i32, i32),
-    color: kadr_core::color::Color,
-) {
-    let (left, right) = (
-        segment.left + origin.0 as f32,
-        segment.right + origin.0 as f32,
-    );
-    let (top, bottom) = (
-        segment.top + origin.1 as f32,
-        segment.bottom + origin.1 as f32,
-    );
-    let overlap = |start: f32, end: f32, pixel: f32| {
-        (end.min(pixel + 1.0) - start.max(pixel)).clamp(0.0, 1.0)
-    };
-    for row in top.floor() as i32..bottom.ceil() as i32 {
-        let vertical = overlap(top, bottom, row as f32);
-        for column in left.floor() as i32..right.ceil() as i32 {
-            let coverage = vertical * overlap(left, right, column as f32) * segment.opacity;
-            let alpha = (f32::from(color.alpha) * coverage).round() as u8;
-            blend_glyph_pixel(
-                letters,
-                column,
-                row,
-                TextColor::rgba(color.red, color.green, color.blue, alpha),
-            );
-            if let Some(shape) = shape.as_deref_mut() {
-                shape.add_at(column, row, coverage);
-            }
-        }
-    }
-}
-
-/// The letters thickened by `thickening` on each side, for a font without a
-/// bold face: the ring added is drawn in the text's colour under the letters
-/// (which keep their own colours), and `shape` becomes the thickened shape.
-fn thickened_letters(
-    letters: &RgbaImage,
-    shape: &mut CoveragePlane,
-    thickening: f32,
-    color: kadr_core::color::Color,
-) -> RgbaImage {
-    let thickened = outline_coverage(shape, thickening);
-    let ring = CoveragePlane {
-        values: thickened
-            .values
-            .iter()
-            .zip(&shape.values)
-            .map(|(thick, thin)| (thick - thin).max(0.0))
-            .collect(),
-        ..*shape
-    };
-    let mut drawn = RgbaImage::new(letters.width(), letters.height());
-    paint_over(&mut drawn, &ring, color);
-    draw_picture_over(&mut drawn, letters);
-    *shape = thickened;
-    drawn
-}
-
-/// The picture of the letters over their effects, from the bottom: box,
-/// shadow, glow, outline.
-fn draw_effects_under_letters(
-    style: &TextStyle,
-    block: &TextBlock,
-    shape: &CoveragePlane,
-    letters: &RgbaImage,
-) -> RgbaImage {
-    let (width, height) = letters.dimensions();
-    let body = match style.outline {
-        Some(outline) => outline_coverage(shape, finite_or_zero(outline.width_in_pixels)),
-        None => shape.clone(),
-    };
-    let mut picture = RgbaImage::new(width, height);
-    if let Some(background) = style.background {
-        let padding = finite_or_zero(background.padding_in_pixels).max(0.0);
-        let bounds = (
-            block.margin_x - padding,
-            block.margin_y - padding,
-            block.margin_x + block.content_width + padding,
-            block.margin_y + block.content_height + padding,
-        );
-        let coverage = rounded_box_coverage(
-            width,
-            height,
-            bounds,
-            finite_or_zero(background.corner_radius_in_pixels),
-        );
-        paint_over(&mut picture, &coverage, background.color);
-    }
-    if let Some(shadow) = style.shadow {
-        let moved = body.shifted_by(
-            finite_or_zero(shadow.offset_x_in_pixels),
-            finite_or_zero(shadow.offset_y_in_pixels),
-        );
-        let coverage = blurred(&moved, finite_or_zero(shadow.softness_in_pixels));
-        paint_over(&mut picture, &coverage, shadow.color);
-    }
-    if let Some(glow) = style.glow {
-        let light = blurred(&body, finite_or_zero(glow.radius_in_pixels));
-        paint_over(
-            &mut picture,
-            &glow_coverage(&light, glow.strength),
-            glow.color,
-        );
-    }
-    if let Some(outline) = style.outline {
-        paint_over(&mut picture, &body, outline.color);
-    }
-    draw_picture_over(&mut picture, letters);
-    picture
-}
-
-/// The opacity of every character of a laid-out text under a [`TextReveal`].
-///
-/// Characters are numbered across lines, in reading order of the source text,
-/// line breaks excluded.
-struct CharacterOpacities {
-    /// The number of the first character of each source line.
-    first_character_of_line: Vec<usize>,
-    /// The opacity of each character, from 0 to 1; `None` when all are visible.
-    opacities: Option<Vec<f32>>,
-}
-
-impl CharacterOpacities {
-    fn of_laid_out_text(buffer: &Buffer, reveal: TextReveal) -> Self {
-        let mut line_texts: Vec<String> = Vec::new();
-        for run in buffer.layout_runs() {
-            // A long line can be laid out in several runs; they share its text.
-            if run.line_i >= line_texts.len() {
-                line_texts.resize(run.line_i + 1, String::new());
-                line_texts[run.line_i] = run.text.to_string();
-            }
-        }
-        let mut first_character_of_line = Vec::with_capacity(line_texts.len());
-        let mut line_lengths = Vec::with_capacity(line_texts.len());
-        let mut characters: Vec<char> = Vec::new();
-        for line_text in &line_texts {
-            first_character_of_line.push(characters.len());
-            let line_characters: Vec<char> = line_text.chars().collect();
-            line_lengths.push(line_characters.len());
-            characters.extend(line_characters);
-        }
-        let opacities = match reveal {
-            TextReveal::Everything => None,
-            TextReveal::Characters { shown_fraction } => {
-                Some(opacities_by_character(characters.len(), shown_fraction))
-            }
-            TextReveal::Words { shown_fraction } => Some(opacities_by_word(
-                &characters,
-                &first_character_of_line,
-                shown_fraction,
-            )),
-        };
-        Self {
-            first_character_of_line,
-            opacities,
-        }
-    }
-
-    /// The opacity of the glyph starting at byte `glyph_start` of `run`'s line.
-    fn of_glyph_starting_at(&self, run: &LayoutRun<'_>, glyph_start: usize) -> f32 {
-        let Some(opacities) = &self.opacities else {
-            return 1.0;
-        };
-        let characters_before_in_line = run
-            .text
-            .get(..glyph_start)
-            .map_or(0, |before| before.chars().count());
-        let line_first_character = self
-            .first_character_of_line
-            .get(run.line_i)
-            .copied()
-            .unwrap_or(0);
-        opacities
-            .get(line_first_character + characters_before_in_line)
-            .copied()
-            .unwrap_or(1.0)
-    }
-}
-
-/// Characters appear one after another: with `shown_fraction` of `character_count`
-/// characters shown, character `k` has opacity `shown_fraction × count − k`,
-/// between 0 and 1, so the one being typed fades in.
-fn opacities_by_character(character_count: usize, shown_fraction: f32) -> Vec<f32> {
-    let shown_count = shown_fraction.clamp(0.0, 1.0) * character_count as f32;
-    (0..character_count)
-        .map(|index| (shown_count - index as f32).clamp(0.0, 1.0))
-        .collect()
-}
-
-/// Words appear one after another, the same way characters do. A word is a run
-/// of non-space characters; a line start also starts a new word.
-fn opacities_by_word(
-    characters: &[char],
-    first_character_of_line: &[usize],
-    shown_fraction: f32,
-) -> Vec<f32> {
-    let mut word_of_character: Vec<Option<usize>> = Vec::with_capacity(characters.len());
-    let mut word_count = 0;
-    let mut is_inside_word = false;
-    for (index, character) in characters.iter().enumerate() {
-        if first_character_of_line.contains(&index) {
-            is_inside_word = false;
-        }
-        if character.is_whitespace() {
-            is_inside_word = false;
-            word_of_character.push(None);
-            continue;
-        }
-        if !is_inside_word {
-            word_count += 1;
-            is_inside_word = true;
-        }
-        word_of_character.push(Some(word_count - 1));
-    }
-    let shown_count = shown_fraction.clamp(0.0, 1.0) * word_count as f32;
-    word_of_character
-        .into_iter()
-        .map(|word| word.map_or(0.0, |index| (shown_count - index as f32).clamp(0.0, 1.0)))
-        .collect()
-}
-
-/// The family to ask the font database for: the bundled file's own name when
-/// the style asks for Inter.
-pub(crate) fn font_file_family_for(requested_family: &str) -> &str {
-    if requested_family.eq_ignore_ascii_case(BUNDLED_FONT_FAMILY) {
-        BUNDLED_FONT_FILE_FAMILY
-    } else {
-        requested_family
     }
 }
 
@@ -747,7 +229,17 @@ pub(crate) fn blend_glyph_pixel(picture: &mut RgbaImage, column: i32, row: i32, 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::font_library::BUNDLED_FONT_FAMILY;
+    use kadr_core::clip::TextAlignment;
     use kadr_core::color::Color;
+    use kadr_core::text_animation::{TextAnimationStyle, TextLoopStyle};
+
+    fn appearing(style: TextAnimationStyle, shown_fraction: f32) -> TextPose {
+        TextPose::Edge {
+            style,
+            shown_fraction,
+        }
+    }
 
     fn style(font_family: &str, alignment: TextAlignment) -> TextStyle {
         TextStyle {
@@ -809,19 +301,15 @@ mod tests {
         let mut rasterizer = TextRasterizer::new();
         let text_style = style(BUNDLED_FONT_FAMILY, TextAlignment::Left);
         let whole = rasterizer.rasterize("AAAA", &text_style);
-        let half = rasterizer.rasterize_revealed(
+        let half = rasterizer.rasterize_posed(
             "AAAA",
             &text_style,
-            TextReveal::Characters {
-                shown_fraction: 0.5,
-            },
+            appearing(TextAnimationStyle::TypeOn, 0.5),
         );
-        let nothing = rasterizer.rasterize_revealed(
+        let nothing = rasterizer.rasterize_posed(
             "AAAA",
             &text_style,
-            TextReveal::Characters {
-                shown_fraction: 0.0,
-            },
+            appearing(TextAnimationStyle::TypeOn, 0.0),
         );
         assert_eq!(
             half.dimensions(),
@@ -849,11 +337,11 @@ mod tests {
         let text_style = style(BUNDLED_FONT_FAMILY, TextAlignment::Left);
         let visible_pixels = |shown_fraction| {
             rasterizer
-                .rasterize_revealed(
+                .rasterize_posed(
                     "one two
 three four",
                     &text_style,
-                    TextReveal::Words { shown_fraction },
+                    appearing(TextAnimationStyle::WordByWord, shown_fraction),
                 )
                 .pixels()
                 .filter(|pixel| pixel[3] > 0)
@@ -866,13 +354,11 @@ three four",
             "{counts:?}"
         );
         // Half the words: the first line only.
-        let first_line_only = rasterizer.rasterize_revealed(
+        let first_line_only = rasterizer.rasterize_posed(
             "one two
 three four",
             &text_style,
-            TextReveal::Words {
-                shown_fraction: 0.5,
-            },
+            appearing(TextAnimationStyle::WordByWord, 0.5),
         );
         let line_height = (64.0 * LINE_HEIGHT_RATIO) as u32;
         assert!(visible_bounds(&first_line_only, line_height..first_line_only.height()).is_none());
@@ -913,11 +399,11 @@ three four",
         assert!(rasterizer.has_font_family(BUNDLED_FONT_FAMILY));
         assert!(rasterizer.has_font_family("inter"));
         assert!(!rasterizer.has_font_family("No Such Font Family"));
-        // Inter and the fallback font draw the same word differently.
+        // A family nobody has is drawn in Inter, on every computer.
         let inter = rasterizer.rasterize("Kadr", &style(BUNDLED_FONT_FAMILY, TextAlignment::Left));
-        let fallback =
+        let unknown =
             rasterizer.rasterize("Kadr", &style("No Such Font Family", TextAlignment::Left));
-        assert_ne!(inter, fallback);
+        assert_eq!(inter, unknown);
     }
 
     fn styled(change: impl FnOnce(&mut TextStyle)) -> TextStyle {
@@ -1074,14 +560,8 @@ three four",
         let bold_style = styled(|text_style| text_style.is_bold = true);
         let real_bold = rasterizer.rasterize("Kadr", &bold_style);
         // Pretend Inter has no bold face: its letters are then thickened too.
-        rasterizer.font_faces.insert(
-            "inter".to_string(),
-            FontFaceSupport {
-                is_installed: true,
-                has_bold_face: false,
-                has_italic_face: false,
-            },
-        );
+        let mut rasterizer = TextRasterizer::new();
+        rasterizer.makes_every_bold = true;
         let thickened = rasterizer.rasterize("Kadr", &bold_style);
         let ink = |picture: &RgbaImage| picture.pixels().filter(|pixel| pixel[3] > 128).count();
         assert!(ink(&thickened) > ink(&real_bold));
@@ -1145,18 +625,283 @@ three four",
                 width_in_pixels: 5.0,
             });
         });
-        let half = rasterizer.rasterize_revealed(
+        let half = rasterizer.rasterize_posed(
             "AAAA",
             &outlined,
-            TextReveal::Characters {
-                shown_fraction: 0.5,
-            },
+            appearing(TextAnimationStyle::TypeOn, 0.5),
         );
         let right_half_has_ink = half
             .enumerate_pixels()
             .any(|(column, _, pixel)| column > half.width() * 7 / 10 && pixel[3] > 0);
         assert!(!right_half_has_ink);
         assert!(half.pixels().any(is_dark));
+    }
+
+    fn full_style() -> TextStyle {
+        use kadr_core::text_style::{TextBackground, TextGlow, TextOutline, TextShadow};
+        styled(|text_style| {
+            text_style.outline = Some(TextOutline {
+                color: Color::BLACK,
+                width_in_pixels: 4.0,
+            });
+            text_style.shadow = Some(TextShadow {
+                color: Color::from_rgb(0, 0, 0),
+                offset_x_in_pixels: 5.0,
+                offset_y_in_pixels: 7.5,
+                softness_in_pixels: 12.0,
+            });
+            text_style.glow = Some(TextGlow {
+                color: Color::from_rgb(0, 200, 255),
+                radius_in_pixels: 24.0,
+                strength: 0.8,
+            });
+            text_style.background = Some(TextBackground {
+                color: Color::from_hex("#20202080").unwrap(),
+                padding_in_pixels: 10.0,
+                corner_radius_in_pixels: 12.0,
+            });
+            text_style.is_underlined = true;
+        })
+    }
+
+    /// The rows of `inner`, centred on `outer`, side by side with its own.
+    fn largest_difference_when_centred(inner: &RgbaImage, outer: &RgbaImage) -> u8 {
+        let (extra_x, extra_y) = (
+            outer.width() - inner.width(),
+            outer.height() - inner.height(),
+        );
+        assert_eq!((extra_x % 2, extra_y % 2), (0, 0), "the middle never moves");
+        inner
+            .enumerate_pixels()
+            .map(|(column, row, pixel)| {
+                let other = outer.get_pixel(column + extra_x / 2, row + extra_y / 2);
+                // An invisible pixel has no colour to compare.
+                let is_seen = pixel[3] > 0 || other[3] > 0;
+                (0..4)
+                    .map(|channel| pixel[channel].abs_diff(other[channel]))
+                    .filter(|_| is_seen)
+                    .max()
+                    .unwrap_or(0)
+            })
+            .max()
+            .unwrap_or(0)
+    }
+
+    #[test]
+    fn every_entry_ends_on_the_still_picture_and_starts_from_nothing() {
+        let mut rasterizer = TextRasterizer::new();
+        for text_style in [styled(|_| {}), full_style()] {
+            let still = rasterizer.rasterize("Two\nlines here", &text_style);
+            for animation in TextAnimationStyle::ALL {
+                let mut at = |shown| {
+                    let moment = kadr_core::text_animation::TextAnimationMoment::Edge {
+                        style: animation,
+                        phase: kadr_core::transition::EdgePhase::Entering { progress: shown },
+                    };
+                    let (motion, pose) = crate::text_animation_frame(moment, 64.0);
+                    let picture = rasterizer.rasterize_posed("Two\nlines here", &text_style, pose);
+                    (motion, picture)
+                };
+                let (_, ended) = at(1.0);
+                assert_eq!(
+                    largest_difference_when_centred(&still, &ended),
+                    0,
+                    "{} does not end still",
+                    animation.id()
+                );
+                let (motion, started) = at(0.0);
+                // The cursor waits for the first letter.
+                let has_cursor = animation == TextAnimationStyle::CursorTyping;
+                assert!(
+                    has_cursor
+                        || motion.opacity_multiplier == 0.0
+                        || started.pixels().all(|p| p[3] == 0),
+                    "{} starts with something",
+                    animation.id()
+                );
+                let (motion, halfway) = at(0.5);
+                assert!(
+                    motion.opacity_multiplier > 0.0 && halfway.pixels().any(|p| p[3] > 60),
+                    "{} shows nothing halfway",
+                    animation.id()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn letters_that_fly_in_are_never_cut() {
+        let mut rasterizer = TextRasterizer::new();
+        let poses = TextAnimationStyle::ALL
+            .into_iter()
+            .flat_map(|style| [0.1, 0.3, 0.5, 0.7].map(|shown| appearing(style, shown)))
+            .chain(TextLoopStyle::ALL.into_iter().flat_map(|style| {
+                [0.1, 0.35, 0.6, 0.85].map(|turns| TextPose::Loop {
+                    style,
+                    turns,
+                    strength: 1.0,
+                })
+            }));
+        for text_style in [styled(|_| {}), full_style()] {
+            for pose in poses.clone() {
+                let picture = rasterizer.rasterize_posed("Hop là", &text_style, pose);
+                let (last_column, last_row) = (picture.width() - 1, picture.height() - 1);
+                let edge_ink = picture
+                    .enumerate_pixels()
+                    .filter(|(column, row, _)| {
+                        [0, last_column].contains(column) || [0, last_row].contains(row)
+                    })
+                    .map(|(_, _, pixel)| pixel[3])
+                    .max();
+                assert!(edge_ink <= Some(3), "{pose:?} is cut: {edge_ink:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_loop_moves_letters_and_rests_without_strength() {
+        let mut rasterizer = TextRasterizer::new();
+        let text_style = full_style();
+        let still = rasterizer.rasterize("Loop", &text_style);
+        for style in TextLoopStyle::ALL {
+            let mut drawn = |strength| {
+                let pose = TextPose::Loop {
+                    style,
+                    turns: 0.3,
+                    strength,
+                };
+                rasterizer.rasterize_posed("Loop", &text_style, pose)
+            };
+            let resting = drawn(0.0);
+            assert_eq!(largest_difference_when_centred(&still, &resting), 0);
+        }
+        let rainbow = rasterizer.rasterize_posed(
+            "Loop",
+            &styled(|_| {}),
+            TextPose::Loop {
+                style: TextLoopStyle::Rainbow,
+                turns: 0.3,
+                strength: 1.0,
+            },
+        );
+        let is_vivid = |pixel: &Rgba<u8>| {
+            let channels = [pixel[0], pixel[1], pixel[2]];
+            pixel[3] == 255
+                && channels.iter().max() > channels.iter().min().map(|low| low + 150).as_ref()
+        };
+        assert!(
+            rainbow.pixels().any(is_vivid),
+            "white letters take the colours"
+        );
+    }
+
+    #[test]
+    fn letters_without_a_colour_are_hollow() {
+        use kadr_core::text_style::TextOutline;
+        let mut rasterizer = TextRasterizer::new();
+        let hollow = styled(|text_style| {
+            text_style.color.alpha = 0;
+            text_style.outline = Some(TextOutline {
+                color: Color::from_rgb(255, 0, 0),
+                width_in_pixels: 3.0,
+            });
+        });
+        let filled = styled(|text_style| {
+            text_style.outline = hollow.outline;
+        });
+        let opaque_pixels = |picture: &RgbaImage| {
+            let pixels = picture.pixels();
+            pixels.filter(|pixel| pixel.0[3] > 200).count()
+        };
+        let hollow = rasterizer.rasterize("H", &hollow);
+        let filled = rasterizer.rasterize("H", &filled);
+        assert_eq!(hollow.dimensions(), filled.dimensions());
+        assert!(opaque_pixels(&hollow) > 0);
+        assert!(opaque_pixels(&hollow) * 4 < opaque_pixels(&filled) * 3);
+    }
+
+    #[test]
+    fn a_fading_outlined_letter_keeps_its_look() {
+        use kadr_core::text_style::TextOutline;
+        let mut rasterizer = TextRasterizer::new();
+        let outlined = styled(|text_style| {
+            text_style.outline = Some(TextOutline {
+                color: Color::BLACK,
+                width_in_pixels: 6.0,
+            });
+        });
+        // Halfway through typing its only letter, the whole picture is the still
+        // one at half its opacity: the outline does not show through the letter.
+        let still = rasterizer.rasterize("H", &outlined);
+        let half =
+            rasterizer.rasterize_posed("H", &outlined, appearing(TextAnimationStyle::TypeOn, 0.5));
+        for (whole, faded) in still.pixels().zip(half.pixels()) {
+            assert!(
+                faded[3].abs_diff(whole[3] / 2) <= 3,
+                "{whole:?} became {faded:?}"
+            );
+            if whole[3] == 255 && whole[0] == 255 {
+                assert!(faded[0] >= 250, "{whole:?} became {faded:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn letters_words_and_lines_are_counted_in_reading_order() {
+        let mut rasterizer = TextRasterizer::new();
+        let layout = rasterizer.layout_of(
+            "Été à\nla mer",
+            &styled(|text_style| text_style.is_underlined = true),
+        );
+        assert_eq!(layout.letters.len(), 9, "spaces are not letters");
+        assert_eq!(layout.words.len(), 4);
+        assert_eq!(layout.lines.len(), 2);
+        let words: Vec<usize> = layout.letters.iter().map(|(_, word)| *word).collect();
+        assert_eq!(words, [0, 0, 0, 1, 2, 2, 3, 3, 3]);
+        assert_eq!(layout.cursor_stops.len(), 10);
+        // The same text is not laid out twice.
+        let again = rasterizer.layout_of(
+            "Été à\nla mer",
+            &styled(|text_style| text_style.is_underlined = true),
+        );
+        assert!(Arc::ptr_eq(&layout, &again));
+    }
+
+    #[test]
+    fn emoji_keep_their_colours_in_a_moving_text() {
+        let mut rasterizer = TextRasterizer::new();
+        let mut colorful_pixels = |pose| {
+            rasterizer
+                .rasterize_posed("A 🎉", &styled(|_| {}), pose)
+                .pixels()
+                .filter(|pixel| pixel[3] > 200 && pixel[0].abs_diff(pixel[2]) > 60)
+                .count()
+        };
+        let still = colorful_pixels(TextPose::Still);
+        // A computer without a colour emoji font (CI's Linux) draws none.
+        if still > 0 {
+            for style in [TextAnimationStyle::RotateIn, TextAnimationStyle::BlurIn] {
+                assert!(
+                    colorful_pixels(appearing(style, 0.9)) > still / 2,
+                    "{}",
+                    style.id()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_text_is_measured_without_being_drawn() {
+        let mut rasterizer = TextRasterizer::new();
+        let text_style = full_style();
+        let picture = rasterizer.rasterize("Two\nlines here", &text_style);
+        assert_eq!(
+            rasterizer.picture_size("Two\nlines here", &text_style),
+            picture.dimensions()
+        );
+        let (width, height) = rasterizer.size_of_lines("Two\nlines here", &text_style);
+        assert!(width > 200.0 && width < picture.width() as f32);
+        assert!((height - 2.0 * 64.0 * LINE_HEIGHT_RATIO).abs() < 1.0);
     }
 
     #[test]

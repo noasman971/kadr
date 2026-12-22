@@ -1,9 +1,10 @@
-//! What titles and subtitles draw around their letters: outline, shadow,
-//! glow and background box (decision record 0090).
+//! What subtitles draw around their letters: outline, shadow and glow
+//! (decision record 0090), and the outline of the titles' letters. Titles are
+//! drawn piece by piece in `text_drawing.rs`, box included, to look the same.
 //!
 //! Everything works on a **coverage plane**: how much of each pixel the
 //! letters cover, from 0 to 1, whatever their colour. Effects are computed
-//! from it and painted under the letters, from the bottom: box, shadow, glow,
+//! from it and painted under the letters, from the bottom: shadow, glow,
 //! outline. The pictures are made on the CPU and drawn as layers, so the GPU
 //! and CPU renderers show the same effects.
 //!
@@ -15,7 +16,6 @@
 //!   Gaussian and cost the same whatever the radius. The glow is brightened
 //!   as if drawn several times (`1 − (1 − blurred)^n`), so it is strong near
 //!   the letters and fades smoothly: never a hard halo.
-//! - The **box** is a rounded rectangle, anti-aliased by its exact distance.
 
 use image::{Rgba, RgbaImage};
 use kadr_core::color::Color;
@@ -182,33 +182,6 @@ pub(crate) fn glow_coverage(blurred_letters: &CoveragePlane, strength: f32) -> C
 
 /// How many times the blurred letters are drawn for a glow at strength 1.
 const GLOW_LAYERS_AT_FULL_STRENGTH: f32 = 6.0;
-
-/// A box from `(left, top)` to `(right, bottom)`, with corners rounded to
-/// `corner_radius`, anti-aliased by the distance of each pixel's centre to
-/// its edge.
-pub(crate) fn rounded_box_coverage(
-    width: u32,
-    height: u32,
-    (left, top, right, bottom): (f32, f32, f32, f32),
-    corner_radius: f32,
-) -> CoveragePlane {
-    let mut plane = CoveragePlane::empty(width, height);
-    let half_width = ((right - left) / 2.0).max(0.0);
-    let half_height = ((bottom - top) / 2.0).max(0.0);
-    let radius = corner_radius.clamp(0.0, half_width.min(half_height));
-    let (centre_x, centre_y) = ((left + right) / 2.0, (top + bottom) / 2.0);
-    for row in 0..plane.height {
-        for column in 0..plane.width {
-            let distance_x = (column as f32 + 0.5 - centre_x).abs() - (half_width - radius);
-            let distance_y = (row as f32 + 0.5 - centre_y).abs() - (half_height - radius);
-            let outside = (distance_x.max(0.0).powi(2) + distance_y.max(0.0).powi(2)).sqrt();
-            let inside = distance_x.max(distance_y).min(0.0);
-            let signed_distance = outside + inside - radius;
-            plane.values[row * plane.width + column] = (0.5 - signed_distance).clamp(0.0, 1.0);
-        }
-    }
-    plane
-}
 
 /// Draws `color` where `coverage` says, over what `picture` already holds.
 pub(crate) fn paint_over(picture: &mut RgbaImage, coverage: &CoveragePlane, color: Color) {
@@ -393,18 +366,6 @@ mod tests {
             assert!(pair[1] - pair[0] < 0.34, "{strong_column:?}");
         }
         assert_eq!(glow_coverage(&soft, 0.0).values.iter().sum::<f32>(), 0.0);
-    }
-
-    #[test]
-    fn a_rounded_box_has_soft_round_corners() {
-        let plane = rounded_box_coverage(40, 30, (5.0, 5.0, 35.0, 25.0), 8.0);
-        let at = |column: usize, row: usize| plane.values[row * 40 + column];
-        assert_eq!(at(20, 15), 1.0);
-        assert_eq!(at(2, 15), 0.0);
-        assert_eq!(at(5, 5), 0.0, "the corner is cut");
-        assert_eq!(at(20, 5), 1.0, "the top edge is straight");
-        let square = rounded_box_coverage(40, 30, (5.0, 5.0, 35.0, 25.0), 0.0);
-        assert_eq!(square.values[5 * 40 + 5], 1.0);
     }
 
     #[test]
