@@ -14,7 +14,7 @@
 //! frames ahead while the edit plays, are rendered in the order asked, so the
 //! next frames are ready before their time comes.
 //!
-//! The thumbnail thread makes two kinds of pictures too ([`ThumbnailLine`]): the
+//! The thumbnail thread makes two kinds of pictures too (`ThumbnailLine`): the
 //! timeline's, the last asked first, then the home screen's covers, the first
 //! asked first.
 //!
@@ -166,6 +166,13 @@ impl<Job: Send + 'static> WorkerThread<Job> {
             let _ = answered.recv_timeout(CLOSE_FILES_TIMEOUT);
         }
     }
+
+    /// Forgets the pictures of the project waiting, then closes the files.
+    fn leave_project(&self) {
+        // A thread that stopped has nothing waiting and no file open.
+        let _ = self.jobs.send(WorkerRequest::ProjectLeft);
+        self.close_files();
+    }
 }
 
 impl<Job> Drop for WorkerThread<Job> {
@@ -210,6 +217,13 @@ impl PreviewWorker {
     /// Blocks for a moment: call it off the interface's thread.
     pub fn close_files(&self) {
         self.worker.close_files();
+    }
+
+    /// Leaves the project: answers the frames still waiting "superseded", which
+    /// would open its files again, then closes them. Their decoders are free for
+    /// other uses, of which a phone has few. Blocks as [`Self::close_files`] does.
+    pub fn leave_project(&self) {
+        self.worker.leave_project();
     }
 
     /// Asks for a frame; the answer arrives on the returned channel.
@@ -268,6 +282,13 @@ impl ThumbnailWorker {
     /// call it off the interface's thread.
     pub fn close_files(&self) {
         self.worker.close_files();
+    }
+
+    /// Leaves the project: drops its thumbnails still waiting
+    /// ([`Self::forget_timeline_thumbnails`]), then closes every open file, those
+    /// of covers too (they reopen). Blocks as [`Self::close_files`] does.
+    pub fn leave_project(&self) {
+        self.worker.leave_project();
     }
 
     /// Drops the timeline's thumbnails still waiting, answered "superseded":

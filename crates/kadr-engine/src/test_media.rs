@@ -4,8 +4,23 @@
 //! built with), MediaCodec on Android (the `mediacodec` feature). The integration
 //! tests make the same choice in `tests/support/mod.rs`.
 
+//!
+//! [`UnreliableVideos`] stands for a phone short of decoders, which no real file
+//! can show on the computer.
+
 // Test helpers panic with the error on failure, which is how a test should fail.
 #![allow(clippy::expect_used)]
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+use kadr_core::media_asset::{MediaAssetDescription, MediaKind, PictureSize};
+use kadr_core::time::{FrameRate, TimeSpan, Timestamp};
+use kadr_media::{
+    AudioBuffer, AudioSegmentRequest, ExportSink, ExportSinkSettings, MediaBackend, MediaError,
+    VideoFrame, VideoFrameSource,
+};
 
 /// The media backend the unit tests use: FFmpeg on the development machine.
 #[cfg(not(target_os = "android"))]
@@ -25,4 +40,137 @@ pub(crate) fn test_media_backend() -> TestMediaBackend {
 #[cfg(all(target_os = "android", feature = "mediacodec"))]
 pub(crate) fn test_media_backend() -> TestMediaBackend {
     TestMediaBackend::new()
+}
+
+/// Videos of plain pictures, whose decoders stop working when the test says so
+/// ([`Self::take_decoders_back`]), as Android's do when it needs them elsewhere:
+/// they then fail for ever, and a new one works.
+#[derive(Default)]
+pub(crate) struct UnreliableVideos {
+    /// The file no decoder can read, if any.
+    unreadable: Option<PathBuf>,
+    opened: Mutex<Vec<PathBuf>>,
+    decoders: Arc<DecoderCounts>,
+}
+
+#[derive(Default)]
+struct DecoderCounts {
+    /// How many times the decoders were taken back.
+    times_taken_back: AtomicUsize,
+    open: AtomicUsize,
+    most_open: AtomicUsize,
+}
+
+impl UnreliableVideos {
+    /// Videos of which no decoder can read `file_path`.
+    pub(crate) fn with_unreadable(file_path: &Path) -> Self {
+        Self {
+            unreadable: Some(file_path.to_path_buf()),
+            ..Self::default()
+        }
+    }
+
+    /// Makes every open decoder fail from now on.
+    pub(crate) fn take_decoders_back(&self) {
+        self.decoders
+            .times_taken_back
+            .fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// The files opened since the last call, in order.
+    pub(crate) fn files_opened(&self) -> Vec<PathBuf> {
+        std::mem::take(&mut *self.opened.lock().expect("no test thread panicked"))
+    }
+
+    /// The most decoders open at once so far.
+    pub(crate) fn most_decoders_open(&self) -> usize {
+        self.decoders.most_open.load(Ordering::SeqCst)
+    }
+
+    /// The description of a one-minute video of this backend.
+    pub(crate) fn description_of(file_path: &Path) -> MediaAssetDescription {
+        MediaAssetDescription {
+            file_path: file_path.to_path_buf(),
+            display_name: "a video".to_string(),
+            kind: MediaKind::Video,
+            duration: Some(TimeSpan::from_whole_seconds(60)),
+            picture_size: Some(PictureSize {
+                width_in_pixels: 16,
+                height_in_pixels: 8,
+            }),
+            frame_rate: Some(FrameRate::FPS_30),
+            audio_format: None,
+        }
+    }
+}
+
+struct UnreliableDecoder {
+    file_path: PathBuf,
+    is_readable: bool,
+    opened_after: usize,
+    decoders: Arc<DecoderCounts>,
+}
+
+impl VideoFrameSource for UnreliableDecoder {
+    fn frame_at(&mut self, _: Timestamp) -> Result<Arc<VideoFrame>, MediaError> {
+        let times_taken_back = self.decoders.times_taken_back.load(Ordering::SeqCst);
+        if !self.is_readable || times_taken_back != self.opened_after {
+            return Err(MediaError::DecodingFailed {
+                file_path: self.file_path.clone(),
+                reason: "the decoder was taken back".to_string(),
+            });
+        }
+        Ok(Arc::new(VideoFrame::Rgba(image::RgbaImage::from_pixel(
+            16,
+            8,
+            image::Rgba([200, 100, 50, 255]),
+        ))))
+    }
+}
+
+impl Drop for UnreliableDecoder {
+    fn drop(&mut self) {
+        self.decoders.open.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+impl MediaBackend for UnreliableVideos {
+    fn probe(&self, file_path: &Path) -> Result<MediaAssetDescription, MediaError> {
+        Ok(Self::description_of(file_path))
+    }
+
+    fn open_video_source(&self, file_path: &Path) -> Result<Box<dyn VideoFrameSource>, MediaError> {
+        self.opened
+            .lock()
+            .expect("no test thread panicked")
+            .push(file_path.to_path_buf());
+        let open_now = self.decoders.open.fetch_add(1, Ordering::SeqCst) + 1;
+        self.decoders
+            .most_open
+            .fetch_max(open_now, Ordering::SeqCst);
+        Ok(Box::new(UnreliableDecoder {
+            file_path: file_path.to_path_buf(),
+            is_readable: self.unreadable.as_deref() != Some(file_path),
+            opened_after: self.decoders.times_taken_back.load(Ordering::SeqCst),
+            decoders: Arc::clone(&self.decoders),
+        }))
+    }
+
+    fn decode_audio_segment(
+        &self,
+        request: &AudioSegmentRequest,
+    ) -> Result<AudioBuffer, MediaError> {
+        Err(MediaError::NoAudioStream {
+            file_path: request.file_path.clone(),
+        })
+    }
+
+    fn create_export_sink(
+        &self,
+        _: &ExportSinkSettings,
+    ) -> Result<Box<dyn ExportSink>, MediaError> {
+        Err(MediaError::InvalidRequest {
+            reason: "nothing is exported".to_string(),
+        })
+    }
 }
