@@ -107,12 +107,10 @@
     }
   }
 
-  $effect(() => {
-    sheetSpace.height = dims ? 0 : height + (keyboard?.covers ?? 0);
-  });
-  onDestroy(() => {
-    sheetSpace.height = 0;
-  });
+  // Another sheet may be open under this one: each has its own place.
+  const place = Symbol("sheet");
+  $effect(() => sheetSpace.cover(place, dims ? 0 : height + (keyboard?.covers ?? 0)));
+  onDestroy(() => sheetSpace.close(place));
 </script>
 
 <div class="backdrop" class:dims role="presentation" onclick={closeUnlessLocked}></div>
