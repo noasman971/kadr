@@ -356,14 +356,14 @@
       drawClipName(context, clip.name, Math.max(left, hasSoundTracks ? SPEAKER_SIZE + 12 : 0) + 6, clipTop + 6, color);
       context.restore();
       if (isSelected) {
-        if (trimmed?.clipId !== clip.id) {
-          drawKeyframes(context, clip, clipTop + clipHeight, where, color);
-        }
         context.fillStyle = color("--color-accent");
         for (const x of [left, right]) {
           context.beginPath();
           context.roundRect(x - HANDLE_WIDTH / 2, clipTop - 2, HANDLE_WIDTH, clipHeight + 4, 4);
           context.fill();
+        }
+        if (trimmed?.clipId !== clip.id) {
+          drawKeyframes(context, clip, clipTop + clipHeight, where, color);
         }
       }
     }
@@ -572,14 +572,14 @@
       context.fillText(sound.name, Math.max(left, 0) + 7, lane.top + lane.height / 2);
       context.restore();
       if (isSelected) {
-        if (audioDragged?.clipId !== sound.id) {
-          drawKeyframes(context, sound, lane.top + lane.height, where, color);
-        }
         context.fillStyle = color("--color-accent");
         for (const x of [left, right]) {
           context.beginPath();
           context.roundRect(x - HANDLE_WIDTH / 2, lane.top - 2, HANDLE_WIDTH, lane.height + 4, 4);
           context.fill();
+        }
+        if (audioDragged?.clipId !== sound.id) {
+          drawKeyframes(context, sound, lane.top + lane.height, where, color);
         }
       }
     }
@@ -755,14 +755,14 @@
       context.fillText(titleLine(clip), Math.max(left, 0) + 7, lane.top + lane.height / 2);
       context.restore();
       if (isSelected) {
-        if (titleChanged?.clipId !== clip.id) {
-          drawKeyframes(context, clip, lane.top + lane.height, where, color);
-        }
         context.fillStyle = color("--color-accent");
         for (const x of [left, right]) {
           context.beginPath();
           context.roundRect(x - HANDLE_WIDTH / 2, lane.top - 2, HANDLE_WIDTH, lane.height + 4, 4);
           context.fill();
+        }
+        if (titleChanged?.clipId !== clip.id) {
+          drawKeyframes(context, clip, lane.top + lane.height, where, color);
         }
       }
     }

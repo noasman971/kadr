@@ -670,6 +670,25 @@ and is final; the videos the project uses stay in the app's `Media` folder,
 since other projects may show them. The back end refuses both for the project
 being edited (`project_file_commands.rs`).
 
+Checked on the API 36 emulator (2026-12-22) with real touch events:
+- `clip_a (3)` was renamed "Plage été"; "PAUSE" was refused beside a project
+  called "pause", and "a/b" could not be sent. *Keep it* kept `clip_a (2)`,
+  *Delete* removed its file, and its video stayed in `Media`.
+- The diamond keyed the five values at 0 s in one undo step; a pinch at 2 s set
+  the size's second keyframe at exactly half; the arrows went from one to the
+  other; *Slows down* eased the stretch; removing the keyframe at 2 s and one
+  undo brought it back. In the *Sound* sheet, the volume was keyed at 100 % at
+  0 s and 0 % at 3 s.
+- In the export (4 s, H.264 and AAC, 55 s on the emulator), the picture's width
+  is within a pixel of the curve at seven moments (720 at 0 s, 450 at 1 s, 360
+  from 2 s), and the sound within 0.5 % of the source's level times the line
+  from 1 to 0, silent from 3 s.
+- The first keyframe was hidden by the clip's trim handle: the marks are drawn
+  over the handles since.
+
+A script's tap must send the finger's two events together: on a busy computer, one
+that waits between them becomes a long press and opens the clip's menu.
+
 Every change is one undo step, saved at once (the desktop's editing layer,
 `kadr-app-backend`). *Export* first asks **what to export**: the **video**, the
 **sound alone**, a **GIF** or the **picture** at the playhead (phase 9p,

@@ -158,6 +158,6 @@
 
   .danger {
     background: var(--color-danger);
-    color: var(--color-bg);
+    color: var(--color-bg-app);
   }
 </style>
