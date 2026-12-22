@@ -18,6 +18,9 @@
 //! - [`tracking_job`] and [`blur_results`]: following a box drawn on the
 //!   preview in the background, for a new tracked blur or the correction of
 //!   one, and adding the result to the project it started on;
+//! - [`stabilization_job`] and [`stabilization_results`]: measuring the
+//!   camera's motion through a clip in the background, to steady it, and
+//!   adding the result to the project it started on;
 //! - [`export_job`]: the export running in the background;
 //! - [`loudness_jobs`]: measuring how loud clips sound in the background, and
 //!   bringing them to a loudness target (decision record 0086);
@@ -58,6 +61,8 @@ pub mod silence_search;
 pub mod sound_view;
 #[cfg(feature = "speech")]
 pub mod speech_jobs;
+pub mod stabilization_job;
+pub mod stabilization_results;
 pub mod title_overlay;
 pub mod tracking_job;
 

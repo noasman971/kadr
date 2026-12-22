@@ -22,6 +22,7 @@
     type PictureValues,
   } from "../gestures/pictureGestures";
   import { translate } from "../i18n/translate";
+  import { swallowClickAfterLift } from "../gestures/ghostClick";
   import { editorSession } from "../state/editorSession.svelte";
 
   /** A finger that moved less than this (CSS pixels) tapped. */
@@ -211,6 +212,8 @@
     gesture = null;
     if (!finished.moved) {
       draggedMatrix = null;
+      // The words' sheet opens under the finger's click.
+      swallowClickAfterLift(window, { x: event.clientX, y: event.clientY });
       tool.open("words");
       return;
     }

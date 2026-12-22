@@ -28,6 +28,8 @@
 //!   built-in looks (decision record 0150);
 //! - [`export_choices`]: the export sheet's resolution, frame rate, quality
 //!   and codec, GIFs and still pictures (decision record 0152);
+//! - [`picture_commands`]: the picture tool's stabilisation and colour looks
+//!   from `.cube` files (phase 9n, decision record 0153);
 //! - [`media_picker`]: videos from the phone's photo picker (decision 0048);
 //! - [`gallery`]: exports moved into the phone's gallery and shared (decision
 //!   0049);
@@ -59,6 +61,7 @@ pub mod frame_protocol;
 pub mod gallery;
 pub mod loudness_commands;
 pub mod media_picker;
+pub mod picture_commands;
 pub mod preview_engine;
 pub mod project_file_commands;
 pub mod proxy_maker;
@@ -79,6 +82,7 @@ use kadr_app_backend::media_workers::ThumbnailWorker;
 use kadr_app_backend::playback_sound::PlaybackSound;
 use kadr_app_backend::silence_search::SilenceSearches;
 use kadr_app_backend::speech_jobs::Transcriptions;
+use kadr_app_backend::stabilization_job::StabilizationJobs;
 use kadr_app_backend::tracking_job::TrackingJobs;
 use kadr_engine::{MediaBackend, create_platform_media_backend};
 use tauri::{App, Manager};
@@ -126,6 +130,7 @@ fn start() -> Result<(), tauri::Error> {
                 sound: Arc::new(PlaybackSound::new()),
                 transcriptions: Transcriptions::default(),
                 tracking: TrackingJobs::default(),
+                stabilization: StabilizationJobs::default(),
                 loudness_measures: LoudnessMeasures::default(),
                 silence_searches: SilenceSearches::default(),
                 beat_analyses: BeatAnalyses::default(),
@@ -162,6 +167,11 @@ fn start() -> Result<(), tauri::Error> {
             blur_commands::get_clip_overlay,
             blur_commands::start_region_tracking,
             blur_commands::cancel_region_tracking,
+            picture_commands::start_clip_stabilization,
+            picture_commands::cancel_clip_stabilization,
+            picture_commands::choose_clip_lut_file,
+            picture_commands::replace_clip_video,
+            picture_commands::pick_clip_color,
             loudness_commands::normalize_clip_loudness,
             loudness_commands::stop_loudness_measure,
             sound_tool_commands::find_clip_silences,

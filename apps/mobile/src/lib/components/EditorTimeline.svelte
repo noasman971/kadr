@@ -27,6 +27,10 @@
   filled when the cut has a transition: a tap on it opens the cut's
   transition sheet.
 
+  A long press on a clip of the main track, released without moving, opens
+  its menu (phase 9n, decision record 0153): Duplicate, Freeze frame, Replace,
+  Mirror.
+
   The selected clip, title or sound shows its keyframes as small diamonds
   (phase 9r, decision record 0144): the time row's arrows jump between them.
 -->
@@ -39,6 +43,7 @@
   import { TICKS_PER_SECOND, ticksPerFrame } from "$desktop/time/ticks";
 
   import { getThumbnail } from "../api/editorBackend";
+  import { swallowClickAfterLift } from "../gestures/ghostClick";
   import { PICTURE_VALUES, SOUND_VALUES, keyframeOffsetsOfValues } from "../state/keyframeTool.svelte";
   import { cutUnderFinger, cutsOf } from "../editing/cutMarks";
   import {
@@ -149,7 +154,13 @@
       }
     | { kind: "audioMove"; clip: ClipView; startX: number; startY: number; isTapSoFar: boolean }
     | { kind: "audioTrim"; clip: ClipView; edge: ClipEdge; startX: number }
-    | { kind: "reorder" }
+    | {
+        kind: "reorder";
+        startX: number;
+        startY: number;
+        /** Whether the finger is still where it pressed: lifted so, the clip's menu opens (phase 9n). */
+        isTapSoFar: boolean;
+      }
     | { kind: "pinch"; distanceAtStart: number; zoomAtStart: number };
   let gesture: Gesture = { kind: "none" };
 
@@ -1007,7 +1018,8 @@
 
   /**
    * Lifts `clipId` for reordering once the finger has stayed still long
-   * enough; a slide or a second finger before then stops it.
+   * enough; a slide or a second finger before then stops it. Lifted without
+   * moving, the press opens the clip's menu instead (phase 9n).
    */
   function startLongPress(clipId: number): void {
     stopLongPress();
@@ -1020,7 +1032,7 @@
       }
       const fingerX = finger.x - (canvas?.getBoundingClientRect().left ?? 0);
       const pressedPlace = placeOf(track, clipId);
-      gesture = { kind: "reorder" };
+      gesture = { kind: "reorder", startX: gesture.startX, startY: gesture.startY, isTapSoFar: true };
       reorder = { clipId, place: pressedPlace, fingerX, row: reorderRowFor(track.clips.length, cssWidth, pressedPlace, fingerX) };
       editorSession.select(clipId);
     }, LONG_PRESS_MILLISECONDS);
@@ -1085,6 +1097,10 @@
         titleChange = { clipId: title.id, times: { startTicks, endTicks: startTicks + title.durationTicks } };
       }
     } else if (gesture.kind === "reorder" && reorder) {
+      if (gesture.isTapSoFar && isTap(gesture.startX, gesture.startY, event.clientX, event.clientY)) {
+        return;
+      }
+      gesture.isTapSoFar = false;
       const track = mainTrackOf(view);
       const fingerX = localX(event);
       reorder = { ...reorder, fingerX, place: placeAtX(fingerX, reorder.row, track?.clips.length ?? 0) };
@@ -1125,6 +1141,14 @@
       cancelTrim();
       return;
     }
+    if (finished.kind === "reorder" && reorder && finished.isTapSoFar) {
+      // A long press lifted where it pressed: the clip's menu, under the finger.
+      const { clipId } = reorder;
+      reorder = null;
+      swallowClickAfterLift(window, { x: event.clientX, y: event.clientY });
+      editorSession.clipMenu.open(clipId);
+      return;
+    }
     if (finished.kind === "reorder" && reorder) {
       const { clipId, place: newPlace } = reorder;
       void editorSession.reorderClip(clipId, newPlace).finally(() => {
@@ -1156,6 +1180,8 @@
       trim = null;
       cueTrim = null;
       titleChange = null;
+      // A tap may open a sheet under the finger, which the click after it would press.
+      swallowClickAfterLift(window, { x: event.clientX, y: event.clientY });
       tapAt(event);
     } else if (finished.kind === "title" && titleChange && view) {
       const { times } = titleChange;

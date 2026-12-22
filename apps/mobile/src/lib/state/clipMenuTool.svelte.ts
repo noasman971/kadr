@@ -1,0 +1,156 @@
+// The clip menu (phase 9n, decision record 0153): a long press on a clip of
+// the touch timeline, released without moving, opens a sheet with Duplicate,
+// Freeze frame, Replace and Mirror. Each is one undo step on the clip and the
+// opening the menu was opened on; the sheet closes before its action runs.
+
+import type { ClipView, EditNotice, EditRequest, EditResponse, ProjectView } from "$desktop/api/types";
+
+import * as backend from "../api/editorBackend";
+import { canFreeze, duplicateRequestOf, freezeFrameRequestAt, mirrorRequestOf, showsPicture } from "../editing/clipMenu";
+import { clipOfView } from "../editing/cutMarks";
+import { frameRateOf } from "../editing/mainTrack";
+import { translate } from "../i18n/translate";
+
+/** What the menu needs of the editor. */
+export interface ClipMenuHost {
+  readonly view: ProjectView | null;
+  readonly playheadTicks: number;
+  notice: string | null;
+  pause(): void;
+  select(clipId: number | null): void;
+  edit(request: EditRequest, openingIdentity: number | null): Promise<number[]>;
+  sendChange(change: () => Promise<EditResponse | null>): Promise<number[]>;
+}
+
+/** What a replaced video lost, as a sentence; `null` when it lost nothing. */
+export function replacementNoticeOf(notices: EditNotice[]): string | null {
+  for (const notice of notices) {
+    if (notice.type === "mediaReplaced") {
+      if (notice.removedEffectCount > 0) {
+        return translate("clipMenu.replacedEffectsRemoved", { count: notice.removedEffectCount });
+      }
+      if (notice.wasShortened) {
+        return translate("clipMenu.replacedShorter");
+      }
+    }
+  }
+  return null;
+}
+
+export class ClipMenuTool {
+  /** The clip the open menu is about; `null` while it is closed. */
+  clipId = $state<number | null>(null);
+
+  private openingIdentity: number | null = null;
+
+  constructor(private readonly host: ClipMenuHost) {}
+
+  /** The menu's clip, while it is in the opening the menu was opened on. */
+  get clip(): ClipView | null {
+    const view = this.host.view;
+    if (!view || this.clipId === null || view.openingIdentity !== this.openingIdentity) {
+      return null;
+    }
+    return clipOfView(view, this.clipId) ?? null;
+  }
+
+  get isOpen(): boolean {
+    return this.clip !== null;
+  }
+
+  get canFreeze(): boolean {
+    const clip = this.clip;
+    return clip !== null && canFreeze(clip);
+  }
+
+  get canMirror(): boolean {
+    const clip = this.clip;
+    return clip !== null && showsPicture(clip);
+  }
+
+  get canReplace(): boolean {
+    return this.clip?.kind === "video";
+  }
+
+  /** Opens the menu on clip `clipId`, which becomes the selection. */
+  open(clipId: number): void {
+    const view = this.host.view;
+    if (!view || !clipOfView(view, clipId)) {
+      return;
+    }
+    this.host.pause();
+    this.host.select(clipId);
+    this.clipId = clipId;
+    this.openingIdentity = view.openingIdentity;
+  }
+
+  close(): void {
+    this.clipId = null;
+  }
+
+  /** One copy, just after the clip; the copy is selected. */
+  async duplicate(): Promise<void> {
+    const clip = this.takeClip();
+    if (clip) {
+      const created = await this.host.edit(duplicateRequestOf(clip), this.openingIdentity);
+      if (created[0] !== undefined) {
+        this.host.select(created[0]);
+      }
+    }
+  }
+
+  /** The picture at the playhead held for three seconds, after it; the freeze frame is selected. */
+  async freeze(): Promise<void> {
+    const clip = this.takeClip();
+    const view = this.host.view;
+    if (clip && view && canFreeze(clip)) {
+      const request = freezeFrameRequestAt(clip, this.host.playheadTicks, frameRateOf(view));
+      const created = await this.host.edit(request, this.openingIdentity);
+      if (created[0] !== undefined) {
+        this.host.select(created[0]);
+      }
+    }
+  }
+
+  async mirror(): Promise<void> {
+    const clip = this.takeClip();
+    if (clip && showsPicture(clip)) {
+      await this.host.edit(mirrorRequestOf(clip), this.openingIdentity);
+    }
+  }
+
+  /**
+   * Another video from the phone in the clip's place: `mediaFileName` of
+   * the media folder, or one chosen with the photo picker.
+   */
+  async replace(mediaFileName: string | null = null): Promise<void> {
+    const clip = this.takeClip();
+    if (!clip || clip.kind !== "video") {
+      return;
+    }
+    const openingIdentity = this.openingIdentity;
+    let notices: EditNotice[] = [];
+    await this.host.sendChange(async () => {
+      const response = await backend.replaceClipVideo(clip.id, mediaFileName, openingIdentity);
+      notices = response?.outcome.notices ?? [];
+      return response;
+    });
+    const notice = replacementNoticeOf(notices);
+    if (notice) {
+      this.host.notice = notice;
+    }
+  }
+
+  /** The project was left (closed, or another opened). */
+  forget(): void {
+    this.clipId = null;
+    this.openingIdentity = null;
+  }
+
+  /** The menu's clip, closing the menu: its action runs after. */
+  private takeClip(): ClipView | null {
+    const clip = this.clip;
+    this.clipId = null;
+    return clip;
+  }
+}
