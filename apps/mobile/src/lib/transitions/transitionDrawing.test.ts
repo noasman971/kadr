@@ -8,7 +8,7 @@ import type { TransitionDirection, TransitionKind } from "$desktop/api/types";
 import { TRANSITION_KINDS, directionsFor } from "$desktop/transitions/transitions";
 
 import { PointContext, namedPicture, type Shown } from "./pointContext";
-import { drawTransition } from "./transitionDrawing";
+import { drawTransition, type TileStyle } from "./transitionDrawing";
 
 const SIZE = 100;
 const PAIR = { leaving: namedPicture("leaving", SIZE), arriving: namedPicture("arriving", SIZE) };
@@ -16,16 +16,12 @@ const PAIR = { leaving: namedPicture("leaving", SIZE), arriving: namedPicture("a
 const PLACES = [0.6, 12.3, 27.1, 41.7, 50.4, 63.9, 78.2, 90.1, 99.4];
 const GRID = PLACES.flatMap((y) => PLACES.map((x): [number, number] => [x, y]));
 
-const STYLES = TRANSITION_KINDS.flatMap((kind) => {
+const STYLES = TRANSITION_KINDS.flatMap((kind): TileStyle[] => {
   const directions = directionsFor(kind);
   return directions.length > 0 ? directions.map((direction) => ({ kind, direction })) : [{ kind, direction: null }];
 });
 
-function drawn(
-  style: { kind: TransitionKind; direction: TransitionDirection | null },
-  progress: number,
-  points = GRID,
-): Shown[] {
+function drawn(style: TileStyle, progress: number, points = GRID): Shown[] {
   const context = new PointContext(points);
   drawTransition(context, style, progress, PAIR, SIZE);
   return context.read();

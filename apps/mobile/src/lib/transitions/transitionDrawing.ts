@@ -912,3 +912,9 @@ const DRAWINGS: Record<TransitionKind, (scene: Scene) => void> = {
   heatHaze,
   shake,
 };
+
+/** The moment that shows a style best on a tile that does not move: halfway, unless both pictures are hidden there. */
+export function stillProgressOf(kind: TransitionKind): number {
+  const hidesBothHalfway: TransitionKind[] = ["dipToBlack", "dipToWhite", "blink"];
+  return hidesBothHalfway.includes(kind) ? 0.3 : 0.5;
+}

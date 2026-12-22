@@ -11,6 +11,7 @@
 
 import {
   isCommandError,
+  type EditNotice,
   type EditRequest,
   type EditResponse,
   type ExportEvent,
@@ -462,15 +463,17 @@ export class EditorSession {
   /**
    * Plays from the playhead (from the start when it is at the end) with its
    * sound, which is the clock: each frame is shown when its sound is heard
-   * (decision 0049). Without a sound output it plays silently.
+   * (decision 0049). Without a sound output it plays silently. Plays up to
+   * `untilTicks`, the end by default; answers whether it got there.
    */
-  async play(): Promise<void> {
+  async play(untilTicks: number | null = null): Promise<boolean> {
     const view = this.view;
     if (!view || view.durationTicks <= 0) {
-      return;
+      return false;
     }
     const frameRate = frameRateOf(view);
-    const frameCount = frameIndexAt(Math.max(0, view.durationTicks - 1), frameRate) + 1;
+    const endTicks = Math.min(untilTicks ?? view.durationTicks, view.durationTicks);
+    const frameCount = frameIndexAt(Math.max(0, endTicks - 1), frameRate) + 1;
     let firstFrame = frameIndexAt(snapToFrame(this.playheadTicks, frameRate), frameRate);
     if (firstFrame >= frameCount - 1) {
       firstFrame = 0;
@@ -480,9 +483,9 @@ export class EditorSession {
     this.isPlaying = true;
     // Started in the tap's own task: the web view lets sound start only there.
     const startTicks = ticksOfFrame(firstFrame, frameRate);
-    const hasSound = await this.sound.start(startTicks, view.durationTicks, view.settings.audioSampleRate);
+    const hasSound = await this.sound.start(startTicks, endTicks, view.settings.audioSampleRate);
     if (generation !== this.playbackGeneration) {
-      return;
+      return false;
     }
     const size = this.frameSize();
     const record = await playFrames(
@@ -507,12 +510,28 @@ export class EditorSession {
     if (record.failures[0]) {
       this.failure = record.failures[0].message;
     }
-    if (generation === this.playbackGeneration) {
-      // The end: the last frame's sound has been heard, and the output can rest.
-      this.isPlaying = false;
-      this.sound.stop();
-      this.sharpenShownFrame();
+    if (generation !== this.playbackGeneration) {
+      return false;
     }
+    // The end: the last frame's sound has been heard, and the output can rest.
+    this.isPlaying = false;
+    this.sound.stop();
+    this.sharpenShownFrame();
+    return true;
+  }
+
+  /**
+   * Plays from `startTicks` to `endTicks` once (a transition just chosen);
+   * answers whether it got there: not when paused, or started again meanwhile.
+   */
+  async playStretch(startTicks: number, endTicks: number): Promise<boolean> {
+    const view = this.view;
+    if (!view) {
+      return false;
+    }
+    this.pause();
+    this.playheadTicks = Math.min(snapToFrame(Math.max(0, startTicks), frameRateOf(view)), lastFrameStartOf(view));
+    return this.play(endTicks);
   }
 
   /** Selects a clip of the main track, a subtitle cue, a sound or a title (`null`: none); a title comes onto the preview. */
@@ -679,6 +698,24 @@ export class EditorSession {
         this.failure = describeEditorFailure(error);
         this.dropTrial();
         return [];
+      }
+    });
+  }
+
+  /**
+   * Sends one edit, after those asked before it, for the opening
+   * `openingIdentity`; answers what the back end notes about it, `null` when
+   * it was refused.
+   */
+  async editForNotices(request: EditRequest, openingIdentity: number | null): Promise<EditNotice[] | null> {
+    return this.inOrder(async () => {
+      try {
+        const response = await backend.applyEdit(request, openingIdentity);
+        this.acceptView(response.view);
+        return response.outcome.notices;
+      } catch (error) {
+        this.failure = describeEditorFailure(error);
+        return null;
       }
     });
   }
