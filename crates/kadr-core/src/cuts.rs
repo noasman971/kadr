@@ -237,9 +237,10 @@ pub(crate) fn video_tracks(project: &Project) -> impl Iterator<Item = &Track> {
 }
 
 /// How long `clip` could go on past its end before its file runs out (its
-/// beginning, when it plays backwards), on the timeline; `None` without a limit (texts and still images hold as they are,
-/// files of unknown length are trusted).
-fn source_left_after_end(project: &Project, clip: &Clip) -> Option<TimeSpan> {
+/// beginning, when it plays backwards), on the timeline; `None` without a limit
+/// (texts, still images and freeze frames hold as they are, files of unknown
+/// length are trusted).
+pub fn source_left_after_end(project: &Project, clip: &Clip) -> Option<TimeSpan> {
     let ClipContent::Media(segment) = &clip.content else {
         return None;
     };

@@ -7,7 +7,9 @@
 //!
 //! The motion of each picture comes from `kadr-render`
 //! ([`transition_motion`], [`text_animation_frame`]); this module only decides
-//! which clips take part and at which moment of each one.
+//! which clips take part and at which moment of each one. For the styles that
+//! combine the two pictures instead of moving them (decision record 0154), it
+//! also says which clip leaves, which one arrives and how far the style is.
 
 use kadr_core::clip::{Clip, ClipContent};
 use kadr_core::media_asset::PictureSize;
@@ -15,7 +17,7 @@ use kadr_core::time::{TimeSpan, Timestamp};
 use kadr_core::timeline::Track;
 use kadr_core::transition::{EdgePhase, fitted_edge_durations};
 use kadr_render::{
-    LayerMotion, LayerPlacement, TextReveal, TransitionRole, text_animation_frame,
+    CombinedMoment, LayerMotion, LayerPlacement, TextReveal, TransitionRole, text_animation_frame,
     transition_motion,
 };
 
@@ -42,7 +44,66 @@ impl PlannedClipLayer<'_> {
     }
 }
 
-/// The pictures `track` shows at `timeline_time`, from bottom to top.
+/// The pictures a track shows at one moment.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct TrackPicture<'project> {
+    /// From bottom to top. During a transition that combines them, the clip that
+    /// leaves comes first.
+    pub(crate) layers: Vec<PlannedClipLayer<'project>>,
+    /// The transition combining the layers, if its style does.
+    pub(crate) combination: Option<PlannedCombination>,
+}
+
+/// A transition that combines the pictures of a track.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct PlannedCombination {
+    /// The style and how far it is.
+    pub(crate) moment: CombinedMoment,
+    /// How many of the track's layers leave (0 or 1); the others arrive.
+    pub(crate) leaving_layer_count: usize,
+}
+
+/// What `track` shows at `timeline_time`.
+pub(crate) fn plan_track_picture(
+    track: &Track,
+    timeline_time: Timestamp,
+    canvas_size: PictureSize,
+) -> TrackPicture<'_> {
+    let layers = plan_track_layers(track, timeline_time, canvas_size);
+    // The clip whose transition it is, wherever it is among the layers.
+    let transition_now = clip_under_playhead(track, timeline_time).and_then(|clip| {
+        let (style, phase) = clip.transition_at(time_inside_clip(clip, timeline_time))?;
+        Some((clip, phase, CombinedMoment::at_phase(style, phase)?))
+    });
+    let Some((clip, phase, moment)) = transition_now else {
+        return TrackPicture {
+            layers,
+            combination: None,
+        };
+    };
+    let transitioning_clip_leaves = matches!(phase, EdgePhase::Leaving { .. });
+    let (leaving, arriving): (Vec<_>, Vec<_>) = layers
+        .into_iter()
+        .partition(|layer| (layer.clip.id == clip.id) == transitioning_clip_leaves);
+    TrackPicture {
+        combination: Some(PlannedCombination {
+            moment,
+            leaving_layer_count: leaving.len(),
+        }),
+        layers: leaving.into_iter().chain(arriving).collect(),
+    }
+}
+
+/// How far `timeline_time` is from `clip`'s start, kept inside the clip.
+fn time_inside_clip(clip: &Clip, timeline_time: Timestamp) -> TimeSpan {
+    timeline_time
+        .span_since(clip.timeline_start)
+        .unwrap_or(TimeSpan::ZERO)
+        .min(clip.timeline_duration())
+}
+
+/// The clips whose pictures `track` shows at `timeline_time`, from bottom to
+/// top for the styles that move them.
 pub(crate) fn plan_track_layers(
     track: &Track,
     timeline_time: Timestamp,
@@ -80,10 +141,7 @@ pub(crate) fn plan_clip_layer(
     timeline_time: Timestamp,
     canvas_size: PictureSize,
 ) -> PlannedClipLayer<'_> {
-    let time_in_clip = timeline_time
-        .span_since(clip.timeline_start)
-        .unwrap_or(TimeSpan::ZERO)
-        .min(clip.timeline_duration());
+    let time_in_clip = time_inside_clip(clip, timeline_time);
     let (motion, text_reveal) = match &clip.content {
         ClipContent::Text(text_content) => text_content.animation_at(time_in_clip).map_or(
             (LayerMotion::NONE, TextReveal::Everything),
@@ -290,6 +348,61 @@ mod tests {
         assert_eq!(layers[0].time_in_clip, TimeSpan::from_whole_seconds(2));
         assert!((layers[0].motion.offset_x_in_pixels + 960.0).abs() < 1e-3);
         assert!((layers[1].motion.offset_x_in_pixels - 960.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_combining_transition_says_which_picture_leaves() {
+        let (mut session, [first, second, third]) = three_clips();
+        let wipe = TransitionStyle::Wipe {
+            direction: SlideDirection::Left,
+        };
+        let planned = |session: &EditSession, at_millisecond: u64| {
+            let track = &session.project().timeline().tracks()[0];
+            let picture = plan_track_picture(track, milliseconds(at_millisecond), CANVAS);
+            let clip_ids: Vec<ClipId> = picture.layers.iter().map(|layer| layer.clip.id).collect();
+            assert!(
+                picture
+                    .layers
+                    .iter()
+                    .all(|layer| layer.motion == LayerMotion::NONE)
+            );
+            (clip_ids, picture.combination)
+        };
+
+        set_transition(&mut session, second, ClipEdge::Start, wipe);
+        let (clip_ids, combination) = planned(&session, 2_250);
+        let combination = combination.unwrap();
+        assert_eq!(clip_ids, vec![first, second]);
+        assert_eq!(combination.leaving_layer_count, 1);
+        assert_eq!(combination.moment.style(), wipe);
+        assert!((combination.moment.progress() - 0.5).abs() < 1e-3);
+        assert_eq!(planned(&session, 2_600), (vec![second], None));
+
+        // Alone at its entry: nothing leaves. At its exit: nothing arrives.
+        set_transition(&mut session, third, ClipEdge::Start, wipe);
+        set_transition(&mut session, third, ClipEdge::End, wipe);
+        let (clip_ids, combination) = planned(&session, 6_250);
+        assert_eq!(clip_ids, vec![third]);
+        assert_eq!(combination.unwrap().leaving_layer_count, 0);
+        let (clip_ids, combination) = planned(&session, 7_750);
+        assert_eq!(clip_ids, vec![third]);
+        assert_eq!(combination.unwrap().leaving_layer_count, 1);
+    }
+
+    #[test]
+    fn at_an_exit_the_transitioning_clip_leaves() {
+        let (mut session, [first, second, _]) = three_clips();
+        set_transition(
+            &mut session,
+            first,
+            ClipEdge::End,
+            TransitionStyle::CircleOpen,
+        );
+        let track = &session.project().timeline().tracks()[0];
+        let picture = plan_track_picture(track, milliseconds(1_750), CANVAS);
+        let clip_ids: Vec<ClipId> = picture.layers.iter().map(|layer| layer.clip.id).collect();
+        assert_eq!(clip_ids, vec![first, second]);
+        assert_eq!(picture.combination.unwrap().leaving_layer_count, 1);
     }
 
     #[test]

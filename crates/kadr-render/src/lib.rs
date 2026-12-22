@@ -15,6 +15,8 @@
 //!   placement at a given moment.
 //! - [`transition_motion`] and [`text_animation_frame`] move layers during
 //!   transitions and text animations.
+//! - [`LayerTransition`] combines the pictures of the two clips of a cut for the
+//!   transitions that need both at once (wipes, blurs, light, noise…).
 //! - [`ColorLookupTable`] reads `.cube` colour LUTs; a layer applies one after its
 //!   colour adjustments ([`LayerColorLut`]).
 //! - [`PictureEffects`]: a layer's chroma key, sharpening and vignette; its
@@ -49,6 +51,7 @@ pub mod renderer;
 pub mod subtitles;
 pub mod text;
 mod text_effects;
+pub mod transition_combining;
 pub mod transitions;
 
 pub use background_fill::{BackgroundFillLayer, BackgroundFillPicture, background_fill_layer};
@@ -71,6 +74,7 @@ pub use renderer::{
 };
 pub use subtitles::SubtitlePicture;
 pub use text::{BUNDLED_FONT_FAMILY, FontFaceSupport, TextRasterizer};
+pub use transition_combining::{CombinedMoment, LayerTransition};
 pub use transitions::{
     LayerMotion, TextReveal, TransitionRole, text_animation_frame, transition_motion,
 };

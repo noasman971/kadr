@@ -7,7 +7,9 @@
 //! 2. layers are drawn onto an RGBA canvas, each as a quad placed by the same
 //!    geometry as the CPU renderer, blended with straight alpha; a layer in
 //!    another blend mode reads a copy of the canvas made just before it (the
-//!    pass ends, the canvas is copied, a new pass starts);
+//!    pass ends, the canvas is copied, a new pass starts); the two sides of a
+//!    transition are first drawn into textures of their own, then combined over
+//!    the canvas (`transitions.rs`);
 //! 3. two passes convert the canvas into the Y, U and V planes the encoder takes
 //!    (BT.709, limited range);
 //! 4. the three planes are copied back to the CPU.
@@ -19,6 +21,7 @@
 mod device;
 mod pipelines;
 mod resources;
+mod transitions;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc;
@@ -38,7 +41,9 @@ use crate::color_adjustment::{MAXIMUM_COLOR_ADJUSTMENTS_PER_LAYER, shader_values
 use crate::color_lookup_table::{LayerColorLut, NO_LUT_SHADER_ROWS};
 use crate::layers::{COVERED_EDGE_MARGIN_IN_PIXELS, CanvasDescription, LayerGeometry, VisualLayer};
 use crate::renderer::{FrameRenderer, RenderError, pass_through_frame};
+use crate::transition_combining::{DrawingStep, LayerTransition, drawing_steps};
 use kadr_core::compositing::BlendMode;
+use transitions::{PreparedTransition, TransitionDrawing};
 
 /// Renders frames on the GPU.
 pub struct GpuRenderer {
@@ -56,6 +61,29 @@ pub struct GpuRenderer {
     color_lut_textures: HashMap<u64, TextureWithView>,
     layer_slots: Vec<LayerSlot>,
     output_targets: Option<OutputTargets>,
+    transition_drawing: TransitionDrawing,
+}
+
+/// One thing to draw over the canvas, ready.
+enum PreparedStep {
+    Layer(PreparedLayer),
+    Transition(PreparedTransition),
+}
+
+impl PreparedStep {
+    /// Whether it reads the canvas below it, from a copy made just before.
+    fn reads_backdrop(&self) -> bool {
+        match self {
+            Self::Layer(prepared_layer) => prepared_layer.reads_backdrop,
+            Self::Transition(transition) => transition.reads_backdrop,
+        }
+    }
+
+    /// Whether the canvas's pass must end before it: something is copied or
+    /// drawn elsewhere first.
+    fn starts_a_pass(&self) -> bool {
+        self.reads_backdrop() || matches!(self, Self::Transition(_))
+    }
 }
 
 /// A layer ready to draw: which program, with which bindings.
@@ -84,6 +112,7 @@ impl GpuRenderer {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
+        let transition_drawing = TransitionDrawing::new(&device);
         let placeholder_plane = create_texture(
             &device,
             "Kadr placeholder plane",
@@ -104,6 +133,7 @@ impl GpuRenderer {
             color_lut_textures: HashMap::new(),
             layer_slots: Vec::new(),
             output_targets: None,
+            transition_drawing,
         })
     }
 
@@ -132,12 +162,15 @@ impl GpuRenderer {
         })
     }
 
-    /// Uploads one layer's picture and uniforms; `None` if the layer shows nothing.
+    /// Uploads one layer's picture and uniforms, to be drawn in `blend_mode`
+    /// (the layer's own, or normal inside a transition's side); `None` if the
+    /// layer shows nothing.
     fn prepare_layer(
         &mut self,
         slot_index: usize,
         canvas: &CanvasDescription,
         layer: &VisualLayer<'_>,
+        blend_mode: BlendMode,
     ) -> Option<PreparedLayer> {
         let opacity = layer.placement.clamped_opacity();
         let picture = layer.picture;
@@ -157,7 +190,7 @@ impl GpuRenderer {
         if let Some(color_lut) = color_lut {
             self.upload_color_lut(color_lut);
         }
-        let uniforms = layer_uniforms(canvas, &geometry, layer, opacity, color_lut);
+        let uniforms = layer_uniforms(canvas, &geometry, layer, (opacity, blend_mode), color_lut);
         self.layer_slots[slot_index].upload_picture(&self.device, &self.queue, picture);
         let slot = &self.layer_slots[slot_index];
         self.queue
@@ -216,7 +249,7 @@ impl GpuRenderer {
         });
         Some(PreparedLayer {
             is_yuv,
-            reads_backdrop: layer.placement.blend_mode != BlendMode::Normal,
+            reads_backdrop: blend_mode != BlendMode::Normal,
             bind_group,
         })
     }
@@ -248,11 +281,67 @@ impl GpuRenderer {
             .retain(|fingerprint, _| in_use.contains(fingerprint));
     }
 
-    /// Records the drawing of every layer and the conversion to YUV planes.
+    /// Prepares everything to draw, from the bottom.
+    fn prepare_steps(
+        &mut self,
+        canvas: &CanvasDescription,
+        layers: &[VisualLayer<'_>],
+        transitions: &[LayerTransition],
+    ) -> Vec<PreparedStep> {
+        let mut steps = Vec::new();
+        let mut transition_count = 0;
+        for step in drawing_steps(layers, transitions) {
+            match step {
+                DrawingStep::Layer(index) => {
+                    let layer = &layers[index];
+                    steps.extend(
+                        self.prepare_layer(index, canvas, layer, layer.placement.blend_mode)
+                            .map(PreparedStep::Layer),
+                    );
+                }
+                DrawingStep::Transition(transition) => {
+                    let mut prepare_side = |side_layers: std::ops::Range<usize>| {
+                        side_layers
+                            .filter_map(|index| {
+                                self.prepare_layer(index, canvas, &layers[index], BlendMode::Normal)
+                            })
+                            .collect::<Vec<PreparedLayer>>()
+                    };
+                    let leaving_layers = prepare_side(transition.leaving_layers.clone());
+                    let arriving_layers = prepare_side(transition.arriving_layers.clone());
+                    let Some(targets) = self.output_targets.as_ref() else {
+                        continue;
+                    };
+                    let prepared = self.transition_drawing.prepare(
+                        &self.device,
+                        &self.queue,
+                        canvas,
+                        targets,
+                        (transition_count, transition),
+                        (leaving_layers, arriving_layers),
+                    );
+                    transition_count += 1;
+                    steps.push(PreparedStep::Transition(prepared));
+                }
+            }
+        }
+        steps
+    }
+
+    /// Draws layers in an open pass.
+    fn draw_layers(&self, pass: &mut wgpu::RenderPass<'_>, prepared_layers: &[PreparedLayer]) {
+        for prepared_layer in prepared_layers {
+            pass.set_pipeline(self.pipeline_of(prepared_layer));
+            pass.set_bind_group(0, &prepared_layer.bind_group, &[]);
+            pass.draw(0..4, 0..1);
+        }
+    }
+
+    /// Records the drawing of every step and the conversion to YUV planes.
     fn record_frame(
         &self,
         canvas: &CanvasDescription,
-        prepared_layers: &[PreparedLayer],
+        steps: &[PreparedStep],
         targets: &OutputTargets,
     ) -> wgpu::CommandBuffer {
         let mut encoder = self
@@ -267,30 +356,51 @@ impl GpuRenderer {
             b: f64::from(background.blue) / 255.0,
             a: 1.0,
         };
-        // A layer reading the backdrop starts a new pass, after the canvas is
-        // copied; the first pass clears the canvas, even when it draws nothing.
+        // A step reading the backdrop starts a new pass, after the canvas is
+        // copied, and so does a transition, after its sides are drawn; the first
+        // pass clears the canvas, even when it draws nothing.
         let mut pass_starts = vec![0];
         pass_starts.extend(
-            prepared_layers
+            steps
                 .iter()
                 .enumerate()
-                .filter(|(_, prepared_layer)| prepared_layer.reads_backdrop)
+                .filter(|(_, step)| step.starts_a_pass())
                 .map(|(index, _)| index),
         );
-        pass_starts.push(prepared_layers.len());
+        pass_starts.push(steps.len());
         for (pass_index, bounds) in pass_starts.windows(2).enumerate() {
             let load = if pass_index == 0 {
                 wgpu::LoadOp::Clear(clear_color)
             } else {
-                copy_canvas_to_backdrop(&mut encoder, targets);
+                if let Some(PreparedStep::Transition(transition)) = steps.get(bounds[0]) {
+                    self.transition_drawing.record_sides(
+                        &mut encoder,
+                        transition,
+                        |pass, side_layers| {
+                            self.draw_layers(pass, side_layers);
+                        },
+                    );
+                }
+                if steps
+                    .get(bounds[0])
+                    .is_some_and(PreparedStep::reads_backdrop)
+                {
+                    copy_canvas_to_backdrop(&mut encoder, targets);
+                }
                 wgpu::LoadOp::Load
             };
             let mut canvas_pass =
                 begin_pass(&mut encoder, "Kadr layers", &[&targets.canvas.view], load);
-            for prepared_layer in &prepared_layers[bounds[0]..bounds[1]] {
-                canvas_pass.set_pipeline(self.pipeline_of(prepared_layer));
-                canvas_pass.set_bind_group(0, &prepared_layer.bind_group, &[]);
-                canvas_pass.draw(0..4, 0..1);
+            for step in &steps[bounds[0]..bounds[1]] {
+                match step {
+                    PreparedStep::Layer(prepared_layer) => {
+                        self.draw_layers(&mut canvas_pass, std::slice::from_ref(prepared_layer));
+                    }
+                    PreparedStep::Transition(transition) => {
+                        self.transition_drawing
+                            .draw_combined(&mut canvas_pass, transition);
+                    }
+                }
             }
         }
         {
@@ -383,7 +493,7 @@ fn layer_uniforms(
     canvas: &CanvasDescription,
     geometry: &LayerGeometry,
     layer: &VisualLayer<'_>,
-    opacity: f32,
+    (opacity, blend_mode): (f32, BlendMode),
     color_lut: Option<LayerColorLut<'_>>,
 ) -> Vec<f32> {
     let picture = layer.picture;
@@ -410,7 +520,7 @@ fn layer_uniforms(
         VideoFrame::Rgba(_) => [[0.0; 4]; 3],
     };
     uniforms.extend(yuv_to_rgb_rows.as_flattened());
-    uniforms.extend([opacity, shader_index(layer.placement.blend_mode), 0.0, 0.0]);
+    uniforms.extend([opacity, shader_index(blend_mode), 0.0, 0.0]);
     let adjustment_count = color_adjustments
         .len()
         .min(MAXIMUM_COLOR_ADJUSTMENTS_PER_LAYER);
@@ -485,12 +595,13 @@ impl FrameRenderer for GpuRenderer {
         self.adapter_description.clone()
     }
 
-    fn render_frame(
+    fn render_frame_with_transitions(
         &mut self,
         canvas: &CanvasDescription,
         layers: &[VisualLayer<'_>],
+        transitions: &[LayerTransition],
     ) -> Result<VideoFrame, RenderError> {
-        if let Some(frame) = pass_through_frame(canvas, layers) {
+        if let Some(frame) = pass_through_frame(canvas, layers, transitions) {
             return Ok(frame);
         }
         let error_scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
@@ -498,18 +609,14 @@ impl FrameRenderer for GpuRenderer {
         self.output_targets_for(canvas_size);
 
         self.keep_only_color_luts_of(layers);
-        let prepared_layers: Vec<PreparedLayer> = layers
-            .iter()
-            .enumerate()
-            .filter_map(|(slot_index, layer)| self.prepare_layer(slot_index, canvas, layer))
-            .collect();
+        let steps = self.prepare_steps(canvas, layers, transitions);
         let targets = self
             .output_targets
             .as_ref()
             .ok_or_else(|| RenderError::GpuFailure {
                 reason: "the output targets were not created".to_string(),
             })?;
-        let commands = self.record_frame(canvas, &prepared_layers, targets);
+        let commands = self.record_frame(canvas, &steps, targets);
         self.queue.submit([commands]);
         let [y_plane, u_plane, v_plane] = read_output_planes(&self.device, targets)?;
 

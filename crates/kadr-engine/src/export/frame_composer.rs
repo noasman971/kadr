@@ -31,7 +31,11 @@
 //!
 //! Transitions and text animations move layers (see [`super::clip_layers`]); a
 //! clip shown under its neighbour's transition reads its source past its cut,
-//! holding the file's first or last frame where the file ends.
+//! holding the file's first or last frame where the file ends. Transitions that
+//! combine the two pictures (decision record 0154) are handed to the renderer
+//! with the layers of each side, a clip's background fill on its clip's side.
+//! Tracked blurs are drawn into the source pictures before either, so a
+//! transition never shows what a blur hides.
 //!
 //! Subtitle tracks show their cue under the playhead, drawn with the track's
 //! style and placed by it ([`TextRasterizer::rasterize_subtitle`]). Only the cues
@@ -60,12 +64,14 @@ use kadr_core::timeline::{Track, TrackKind};
 use kadr_media::{MediaBackend, MediaError, VideoFrame, VideoFrameSource};
 use kadr_render::{
     BackgroundFillPicture, CanvasDescription, ColorLookupTable, CoveringWindow, FrameRenderer,
-    HiddenRegion, LayerColorLut, LayerPlacement, LayerSizing, PictureEffects, RenderError,
-    SourceCorrection, TextRasterizer, TextReveal, VisualLayer, background_fill_layer, hide_regions,
-    is_drawn_as_it_is,
+    HiddenRegion, LayerColorLut, LayerPlacement, LayerSizing, LayerTransition, PictureEffects,
+    RenderError, SourceCorrection, TextRasterizer, TextReveal, VisualLayer, background_fill_layer,
+    hide_regions, is_drawn_as_it_is,
 };
 
-use super::clip_layers::{PlannedClipLayer, clip_under_playhead, plan_track_layers};
+use super::clip_layers::{
+    PlannedClipLayer, PlannedCombination, clip_under_playhead, plan_track_picture,
+};
 use crate::color_grading::{ColorTableError, ColorTableLibrary, applied_color_lut_of};
 use crate::proxies::{ReadyProxies, hidden_region_for_picture_size};
 use crate::reversed_frames::ReversedFrameSource;
@@ -102,6 +108,40 @@ struct PreparedLayer {
     picture_effects: PictureEffects,
     /// Where the clip above hides this layer (a background fill under its clip).
     covered_by: Option<CoveringWindow>,
+}
+
+/// The transition of a track whose layers are those of `layers` from
+/// `first_layer` on, the arriving clip's from `first_arriving_layer` on.
+///
+/// It blends with the tracks below in the clips' blend mode; when they differ,
+/// in the leaving clip's until halfway, then in the arriving one's.
+fn transition_of_layers(
+    combination: PlannedCombination,
+    layers: &[PreparedLayer],
+    first_layer: usize,
+    first_arriving_layer: usize,
+) -> LayerTransition {
+    let leaving_layers = first_layer..first_arriving_layer;
+    let arriving_layers = first_arriving_layer..layers.len();
+    // A clip's own layer is above its background fill.
+    let mode_of = |side: &std::ops::Range<usize>| {
+        side.clone()
+            .next_back()
+            .and_then(|index| layers.get(index))
+            .map(|layer| layer.placement.blend_mode)
+    };
+    let (leaving_mode, arriving_mode) = (mode_of(&leaving_layers), mode_of(&arriving_layers));
+    let blend_mode = if combination.moment.progress() < 0.5 {
+        leaving_mode.or(arriving_mode)
+    } else {
+        arriving_mode.or(leaving_mode)
+    };
+    LayerTransition {
+        leaving_layers,
+        arriving_layers,
+        moment: combination.moment,
+        blend_mode: blend_mode.unwrap_or_default(),
+    }
 }
 
 /// Renders timeline pictures, keeping decoders, text pictures and LUTs between frames.
@@ -185,6 +225,7 @@ impl FrameComposer {
     ) -> Result<VideoFrame, Error> {
         let settings = project.settings();
         let mut prepared_layers: Vec<PreparedLayer> = Vec::new();
+        let mut transitions: Vec<LayerTransition> = Vec::new();
         let mut clips_shown = HashSet::new();
         let visible_tracks = project
             .timeline()
@@ -200,7 +241,11 @@ impl FrameComposer {
                 }
                 continue;
             }
-            for planned_layer in plan_track_layers(track, timeline_time, settings.canvas_size) {
+            let track_picture = plan_track_picture(track, timeline_time, settings.canvas_size);
+            let first_layer = prepared_layers.len();
+            // Where the layers of the clip that arrives start.
+            let mut first_arriving_layer = first_layer;
+            for (index, planned_layer) in track_picture.layers.into_iter().enumerate() {
                 let clip = planned_layer.clip;
                 clips_shown.insert(clip.id);
                 let picture = self.source_picture_of(
@@ -232,7 +277,21 @@ impl FrameComposer {
                     ));
                     prepared_layers.push(clip_layer);
                 }
+                if track_picture
+                    .combination
+                    .is_some_and(|combination| index < combination.leaving_layer_count)
+                {
+                    first_arriving_layer = prepared_layers.len();
+                }
             }
+            transitions.extend(track_picture.combination.map(|combination| {
+                transition_of_layers(
+                    combination,
+                    &prepared_layers,
+                    first_layer,
+                    first_arriving_layer,
+                )
+            }));
         }
         // A clip that is not in the picture (over, transitions included, or
         // deleted) frees its decoder.
@@ -264,8 +323,14 @@ impl FrameComposer {
                 covered_by: layer.covered_by,
             })
             .collect();
-        if drawn_size == settings.canvas_size || is_drawn_as_it_is(&full_canvas, &layers) {
-            return Ok(self.renderer.render_frame(&full_canvas, &layers)?);
+        let is_drawn_whole = drawn_size == settings.canvas_size
+            || (transitions.is_empty() && is_drawn_as_it_is(&full_canvas, &layers));
+        if is_drawn_whole {
+            return Ok(self.renderer.render_frame_with_transitions(
+                &full_canvas,
+                &layers,
+                &transitions,
+            )?);
         }
         let canvas_scale = CanvasScale::between(settings.canvas_size, drawn_size);
         for layer in &mut layers {
@@ -278,7 +343,9 @@ impl FrameComposer {
             size: drawn_size,
             ..full_canvas
         };
-        Ok(self.renderer.render_frame(&drawn_canvas, &layers)?)
+        Ok(self
+            .renderer
+            .render_frame_with_transitions(&drawn_canvas, &layers, &transitions)?)
     }
 
     /// The layer of the cue `track` shows at `timeline_time`, if any, drawn

@@ -105,7 +105,37 @@ async fn transitions_are_removed_and_refusals_are_explained() {
             json!({ "clip_id": second, "style": "fade", "direction": "left" }),
         )
         .await;
-    assert!(refused.contains("a fade has no direction"), "{refused}");
+    assert!(
+        refused.contains("the fade transition has no direction"),
+        "{refused}"
+    );
+    let refused = server
+        .call_error(
+            "add_transition",
+            json!({ "clip_id": second, "style": "split_doors", "direction": "left" }),
+        )
+        .await;
+    assert!(
+        refused.contains(r#"goes "horizontal", "vertical""#),
+        "{refused}"
+    );
+    let refused = server
+        .call_error(
+            "add_transition",
+            json!({ "clip_id": second, "style": "star_wipe" }),
+        )
+        .await;
+    assert!(refused.contains("\"whip_pan\""), "{refused}");
+    server
+        .call_ok(
+            "add_transition",
+            json!({ "clip_id": second, "style": "whip_pan", "direction": "down" }),
+        )
+        .await;
+    let panned = clip_view(&server, second).await;
+    assert_eq!(panned["start_transition"]["style"], "whip_pan");
+    assert_eq!(panned["start_transition"]["direction"], "down");
+    server.call_ok("undo", json!({})).await;
     let refused = server
         .call_error(
             "add_transitions_at_cuts",

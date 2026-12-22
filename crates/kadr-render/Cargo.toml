@@ -21,6 +21,8 @@ wgpu.workspace = true
 
 [dev-dependencies]
 criterion.workspace = true
+# The example `transition_gallery` writes a PNG.
+image = { workspace = true, features = ["png"] }
 
 [[bench]]
 name = "render_frame"

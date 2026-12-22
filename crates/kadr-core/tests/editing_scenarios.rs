@@ -19,13 +19,15 @@ use kadr_core::color::Color;
 use kadr_core::commands::{
     AddClip, AddEffect, AddTrack, ClipEdge, CreatedObjectsExt, EditCommand, ImportMedia, MoveClip,
     RemoveClip, ReplaceEffect, SetBeatMarkers, SetClipDirection, SetClipFlip, SetClipPropertyValue,
-    SetClipSpeed, SetClipSpeedRamp, SetClipText, SetClipTransition, SetKeyframe, SetSoundEffects,
-    SetSoundFades, SetSpeedKeepsPitch, SetTextAnimation, SplitClip, TrackPosition, TrimClip,
+    SetClipSpeed, SetClipSpeedRamp, SetClipText, SetClipTransition, SetKeyframe, SetLentPictures,
+    SetSoundEffects, SetSoundFades, SetSpeedKeepsPitch, SetTextAnimation, SplitClip, TrackPosition,
+    TrimClip,
 };
 use kadr_core::commands::{
     AddSubtitleCues, SetClipBackgroundFill, SetClipBlendMode, SetSubtitleStyle,
 };
 use kadr_core::compositing::{BackgroundFill, BlendMode};
+use kadr_core::cuts::{TransitionSelection, find_cuts};
 use kadr_core::effect::{
     BlurOffStretch, BlurShape, BlurStyle, CameraPathSample, ColorAdjustment, ColorLut, EffectKind,
     HandPlacedBox, PixelRegion, RegionSample, RegionSampleOrigin, Sharpen, Stabilization,
@@ -94,8 +96,40 @@ fn background_music() -> MediaAssetDescription {
 /// fill, sharpening, a vignette, a blend mode, a clip played backwards and a
 /// speed curve, and (phase 8p) a telephone voice with an echo on the curved
 /// cut, its pitch choice off (it applies once the cut plays at one speed
-/// again), and the music's beats.
+/// again), and the music's beats; last, one of the newer transitions at a cut,
+/// with pictures lent by the clip before it.
 fn edit_a_vertical_interview(session: &mut EditSession) {
+    edit_a_vertical_interview_before_many_transitions(session);
+    let (clip_before_id, clip_after_id) =
+        find_cuts(session.project(), &TransitionSelection::WholeTimeline)
+            .unwrap()
+            .into_iter()
+            .filter(kadr_core::cuts::Cut::takes_transition)
+            .find_map(|cut| cut.clip_before_id.zip(Some(cut.clip_after_id)))
+            .unwrap();
+    session
+        .execute(SetClipTransition::new(
+            clip_after_id,
+            ClipEdge::Start,
+            Some(Transition {
+                style: TransitionStyle::WhipPan {
+                    direction: SlideDirection::Left,
+                },
+                duration: TimeSpan::from_milliseconds(600),
+            }),
+        ))
+        .unwrap();
+    session
+        .execute(SetLentPictures::new(
+            clip_before_id,
+            TimeSpan::from_milliseconds(200),
+        ))
+        .unwrap();
+}
+
+/// The same edit as it was possible with fades, slides and zooms only
+/// (format 13): with boxes placed by hand and stretches without blur.
+fn edit_a_vertical_interview_before_many_transitions(session: &mut EditSession) {
     edit_a_vertical_interview_before_blur_boxes(session);
     // The face blur gets a box placed by hand at 3 s, and hides nothing from
     // 3.5 s, where the face has left the picture (decision record 0130).
@@ -745,8 +779,9 @@ fn a_full_edit_can_be_undone_and_redone_step_by_step() {
     // freeze frame on it, its scale and its flip, 1 background fill, 1
     // sharpening, 1 vignette, 1 blend mode, 1 reversal and 1 speed curve, and
     // (phase 8p) 1 voice preset, 1 echo, 1 pitch choice and 1 set of beat
-    // markers, and 1 blur with a box placed by hand and a stretch without blur.
-    assert_eq!(undone_step_count, 45);
+    // markers, 1 blur with a box placed by hand and a stretch without blur, and
+    // 1 transition of a newer style with the pictures lent to it.
+    assert_eq!(undone_step_count, 47);
 
     while session.can_redo() {
         session.redo().unwrap();
@@ -909,6 +944,22 @@ fn a_format_5_file_is_upgraded_to_the_same_project() {
     assert!(format_5_file.contains("\"format_version\": 5"));
     assert_eq!(
         &load_project_from_json(format_5_file).unwrap(),
+        session.project()
+    );
+}
+
+#[test]
+fn a_format_13_file_is_upgraded_to_the_same_project() {
+    let mut session =
+        EditSession::new(Project::new(ProjectSettings::vertical_1080x1920())).unwrap();
+    edit_a_vertical_interview_before_many_transitions(&mut session);
+
+    // The snapshot of this edit saved before the newer transition styles and
+    // lent pictures changed the format.
+    let format_13_file = include_str!("fixtures/vertical_interview_format_13.kadr");
+    assert!(format_13_file.contains("\"format_version\": 13"));
+    assert_eq!(
+        &load_project_from_json(format_13_file).unwrap(),
         session.project()
     );
 }

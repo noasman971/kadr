@@ -222,6 +222,12 @@ impl TimeSpan {
         self.ticks == 0
     }
 
+    /// [`Self::is_zero`] by reference, to leave spans of zero out of the file
+    /// (`#[serde(skip_serializing_if = …)]`).
+    pub(crate) const fn is_zero_ref(&self) -> bool {
+        self.is_zero()
+    }
+
     /// The length in seconds, **for display only**: never compute with it.
     pub fn as_seconds(self) -> f64 {
         self.ticks as f64 / TICKS_PER_SECOND as f64

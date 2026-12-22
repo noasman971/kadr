@@ -19,9 +19,10 @@ use kadr_core::history::{EditSession, Transaction};
 use kadr_core::ids::{ClipId, TrackId};
 use kadr_core::project::Project;
 use kadr_core::time::TimeSpan;
-use kadr_core::transition::{SlideDirection, Transition, TransitionStyle, ZoomDirection};
+use kadr_core::transition::{Transition, TransitionDirection, TransitionKind, TransitionStyle};
 use kadr_engine::FramesNeverAnalysedByBlur;
-use serde::{Deserialize, Serialize};
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::{BlurOfClip, EditNotice, EditOutcome};
 
@@ -47,43 +48,74 @@ impl From<EdgeChoice> for ClipEdge {
     }
 }
 
-/// What a picture does during a transition.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum TransitionKindChoice {
-    /// Fades (a cross-dissolve at a cut).
-    Fade,
-    /// Slides in, pushing the clip before it.
-    Slide,
-    /// Grows or shrinks while fading.
-    Zoom,
+/// A kind of transition, named in requests and views in camelCase
+/// (`"whipPan"`): the kinds of [`TransitionKind`], with no list of their own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TransitionKindChoice(pub TransitionKind);
+
+/// Which way a transition goes, named like [`TransitionKindChoice`]
+/// (`"left"`, `"in"`, `"horizontal"`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TransitionDirectionChoice(pub TransitionDirection);
+
+/// `whip_pan` as `whipPan`.
+fn camel_case_of(snake_case_name: &str) -> String {
+    let mut name = String::with_capacity(snake_case_name.len());
+    let mut starts_a_word = false;
+    for character in snake_case_name.chars() {
+        if character == '_' {
+            starts_a_word = true;
+        } else if starts_a_word {
+            name.push(character.to_ascii_uppercase());
+            starts_a_word = false;
+        } else {
+            name.push(character);
+        }
+    }
+    name
 }
 
-/// Which way a slide or a zoom goes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum TransitionDirectionChoice {
-    /// Slide: pictures move to the left.
-    Left,
-    /// Slide: pictures move to the right.
-    Right,
-    /// Slide: pictures move up.
-    Up,
-    /// Slide: pictures move down.
-    Down,
-    /// Zoom: pictures grow.
-    In,
-    /// Zoom: pictures shrink.
-    Out,
+impl Serialize for TransitionKindChoice {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&camel_case_of(self.0.name()))
+    }
+}
+
+impl<'de> Deserialize<'de> for TransitionKindChoice {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let name = String::deserialize(deserializer)?;
+        TransitionKind::ALL
+            .iter()
+            .find(|kind| camel_case_of(kind.name()) == name)
+            .map(|&kind| Self(kind))
+            .ok_or_else(|| D::Error::custom(format!("unknown kind of transition `{name}`")))
+    }
+}
+
+impl Serialize for TransitionDirectionChoice {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&camel_case_of(self.0.name()))
+    }
+}
+
+impl<'de> Deserialize<'de> for TransitionDirectionChoice {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let name = String::deserialize(deserializer)?;
+        TransitionDirection::ALL
+            .iter()
+            .find(|direction| camel_case_of(direction.name()) == name)
+            .map(|&direction| Self(direction))
+            .ok_or_else(|| D::Error::custom(format!("unknown transition direction `{name}`")))
+    }
 }
 
 /// A transition as the interface shows it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TransitionView {
-    /// Fade, slide or zoom.
+    /// What the pictures do.
     pub kind: TransitionKindChoice,
-    /// The direction of a slide or a zoom; `None` for a fade.
+    /// Its direction; `None` for a kind that has none.
     pub direction: Option<TransitionDirectionChoice>,
     /// How long it lasts.
     pub duration_ticks: u64,
@@ -92,36 +124,11 @@ pub struct TransitionView {
 impl TransitionView {
     /// The view of `transition`.
     pub fn of(transition: Transition) -> Self {
-        let (kind, direction) = kind_and_direction_of(transition.style);
         Self {
-            kind,
-            direction,
+            kind: TransitionKindChoice(transition.style.kind()),
+            direction: transition.style.direction().map(TransitionDirectionChoice),
             duration_ticks: transition.duration.ticks(),
         }
-    }
-}
-
-fn kind_and_direction_of(
-    style: TransitionStyle,
-) -> (TransitionKindChoice, Option<TransitionDirectionChoice>) {
-    match style {
-        TransitionStyle::Fade => (TransitionKindChoice::Fade, None),
-        TransitionStyle::Slide { direction } => (
-            TransitionKindChoice::Slide,
-            Some(match direction {
-                SlideDirection::Left => TransitionDirectionChoice::Left,
-                SlideDirection::Right => TransitionDirectionChoice::Right,
-                SlideDirection::Up => TransitionDirectionChoice::Up,
-                SlideDirection::Down => TransitionDirectionChoice::Down,
-            }),
-        ),
-        TransitionStyle::Zoom { direction } => (
-            TransitionKindChoice::Zoom,
-            Some(match direction {
-                ZoomDirection::In => TransitionDirectionChoice::In,
-                ZoomDirection::Out => TransitionDirectionChoice::Out,
-            }),
-        ),
     }
 }
 
@@ -130,9 +137,9 @@ fn kind_and_direction_of(
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TransitionChanges {
-    /// Fade, slide or zoom.
+    /// What the pictures do.
     pub kind: Option<TransitionKindChoice>,
-    /// The direction of a slide or a zoom.
+    /// Which way.
     pub direction: Option<TransitionDirectionChoice>,
     /// How long it lasts.
     pub duration_ticks: Option<u64>,
@@ -141,33 +148,18 @@ pub struct TransitionChanges {
 impl TransitionChanges {
     /// `current` (or a new half-second fade) with these changes. A direction
     /// that does not fit the kind (a zoom "left") gives the kind's default one.
-    fn applied_to(self, current: Option<Transition>) -> Transition {
+    pub(super) fn applied_to(self, current: Option<Transition>) -> Transition {
         let current = current.unwrap_or(Transition {
             style: TransitionStyle::Fade,
             duration: NEW_TRANSITION_DURATION,
         });
-        let (current_kind, current_direction) = kind_and_direction_of(current.style);
-        let kind = self.kind.unwrap_or(current_kind);
-        let direction = self.direction.or(current_direction);
-        let style = match kind {
-            TransitionKindChoice::Fade => TransitionStyle::Fade,
-            TransitionKindChoice::Slide => TransitionStyle::Slide {
-                direction: match direction {
-                    Some(TransitionDirectionChoice::Right) => SlideDirection::Right,
-                    Some(TransitionDirectionChoice::Up) => SlideDirection::Up,
-                    Some(TransitionDirectionChoice::Down) => SlideDirection::Down,
-                    _ => SlideDirection::Left,
-                },
-            },
-            TransitionKindChoice::Zoom => TransitionStyle::Zoom {
-                direction: match direction {
-                    Some(TransitionDirectionChoice::Out) => ZoomDirection::Out,
-                    _ => ZoomDirection::In,
-                },
-            },
-        };
+        let kind = self.kind.map_or(current.style.kind(), |choice| choice.0);
+        let direction = self
+            .direction
+            .map(|choice| choice.0)
+            .or(current.style.direction());
         Transition {
-            style,
+            style: TransitionStyle::of_kind(kind, direction),
             duration: self
                 .duration_ticks
                 .map_or(current.duration, TimeSpan::from_ticks),
@@ -194,9 +186,9 @@ pub enum TransitionSource {
     },
     /// A transition chosen in the interface.
     Chosen {
-        /// Fade, slide or zoom.
+        /// What the pictures do.
         kind: TransitionKindChoice,
-        /// The direction of a slide or a zoom (its default when `None`).
+        /// Which way (the kind's default when `None`).
         direction: Option<TransitionDirectionChoice>,
         /// How long it lasts.
         duration_ticks: u64,
@@ -205,7 +197,7 @@ pub enum TransitionSource {
 
 impl TransitionSource {
     /// The transition, read from `project` for an edge.
-    fn transition_in(
+    pub(super) fn transition_in(
         self,
         project: &Project,
         selection: &TransitionSelection,
@@ -269,7 +261,7 @@ impl TransitionScope {
 }
 
 /// The transition at `edge` of a clip in `project`, wherever it is stored.
-fn transition_at_edge(
+pub(super) fn transition_at_edge(
     project: &Project,
     clip_id: ClipId,
     edge: ClipEdge,
@@ -285,7 +277,7 @@ fn transition_at_edge(
 
 /// Sets `transition` at an edge already resolved by [`edge_holding_transition`]:
 /// a start also clears the exit of the clip before it, so a cut has one transition.
-fn set_transition_at(
+pub(super) fn set_transition_at(
     transaction: &mut Transaction<'_>,
     holder_id: ClipId,
     holder_edge: ClipEdge,
@@ -307,7 +299,7 @@ fn set_transition_at(
 
 /// The notice naming the tracked blurs of `project` that show more frames
 /// they never analysed than `before` (taken at the start of the change).
-fn frames_never_analysed_notice(
+pub(super) fn frames_never_analysed_notice(
     before: &FramesNeverAnalysedByBlur,
     project: &Project,
 ) -> Option<EditNotice> {
@@ -320,7 +312,10 @@ fn frames_never_analysed_notice(
 }
 
 /// The outcome of a change with no notice of its own.
-fn outcome_of_change(before: &FramesNeverAnalysedByBlur, project: &Project) -> EditOutcome {
+pub(super) fn outcome_of_change(
+    before: &FramesNeverAnalysedByBlur,
+    project: &Project,
+) -> EditOutcome {
     EditOutcome {
         notices: frames_never_analysed_notice(before, project)
             .into_iter()
@@ -414,6 +409,7 @@ pub fn apply_transition_to_cuts(
         let mut notices = vec![EditNotice::TransitionsApplied {
             cut_count: changed.len(),
             held_frame_cut_count,
+            skipped_cut_count: 0,
         }];
         notices.extend(frames_never_analysed_notice(
             &never_analysed_before,
@@ -453,6 +449,7 @@ mod tests {
     use kadr_core::project::ProjectSettings;
     use kadr_core::time::{FrameRate, Timestamp};
     use kadr_core::timeline::TrackKind;
+    use kadr_core::transition::{SlideDirection, ZoomDirection};
     use std::path::PathBuf;
 
     /// Three 2-second clips of a 4-second video touching at 2 s and 4 s; the
@@ -558,7 +555,7 @@ mod tests {
             third,
             EdgeChoice::End,
             TransitionChanges {
-                kind: Some(TransitionKindChoice::Zoom),
+                kind: Some(TransitionKindChoice(TransitionKind::Zoom)),
                 ..TransitionChanges::default()
             },
         )
@@ -576,11 +573,74 @@ mod tests {
         assert_eq!(exit_of(&session, third), None);
     }
 
+    /// `transitions.ts` lists the styles by category for both apps' front ends.
+    #[test]
+    fn the_front_ends_list_the_same_styles_and_directions() {
+        let listed = include_str!("../../../../apps/desktop/src/lib/transitions/transitions.ts");
+        let start = listed.find("const STYLES").expect("the list of styles");
+        let end = start + listed[start..].find("\n};").expect("its end");
+        let mut found = Vec::new();
+        for line in listed[start..end].lines() {
+            let Some((name, directions)) = line.trim().trim_end_matches(',').split_once(": ")
+            else {
+                continue;
+            };
+            let directions: &[&str] = match directions {
+                "NO_DIRECTION" => &[],
+                "FOUR_WAYS" => &["left", "right", "up", "down"],
+                "IN_OR_OUT" => &["in", "out"],
+                "TWO_AXES" => &["horizontal", "vertical"],
+                _ => continue,
+            };
+            found.push((name.to_string(), directions.to_vec()));
+        }
+        found.sort();
+        let mut expected: Vec<(String, Vec<&str>)> = TransitionKind::ALL
+            .iter()
+            .map(|&kind| {
+                let name = serde_json::to_value(TransitionKindChoice(kind)).unwrap();
+                let directions = kind.directions().iter().map(|one| one.name()).collect();
+                (name.as_str().unwrap().to_string(), directions)
+            })
+            .collect();
+        expected.sort();
+        assert_eq!(found, expected);
+    }
+
+    #[test]
+    fn every_style_is_named_in_camel_case_and_read_back() {
+        for style in TransitionStyle::all() {
+            let view = TransitionView::of(Transition {
+                style,
+                duration: NEW_TRANSITION_DURATION,
+            });
+            let changes: TransitionChanges = serde_json::from_value(serde_json::json!({
+                "kind": view.kind,
+                "direction": view.direction,
+            }))
+            .unwrap();
+            assert_eq!(changes.applied_to(None).style, style);
+        }
+        let whip_pan = TransitionView::of(Transition {
+            style: TransitionStyle::WhipPan {
+                direction: SlideDirection::Up,
+            },
+            duration: NEW_TRANSITION_DURATION,
+        });
+        let json = serde_json::to_value(whip_pan).unwrap();
+        assert_eq!(json["kind"], "whipPan");
+        assert_eq!(json["direction"], "up");
+        assert!(
+            serde_json::from_value::<TransitionChanges>(serde_json::json!({ "kind": "whip_pan" }))
+                .is_err()
+        );
+    }
+
     #[test]
     fn a_kind_change_keeps_a_direction_only_when_it_fits() {
         let slide_up = TransitionChanges {
-            kind: Some(TransitionKindChoice::Slide),
-            direction: Some(TransitionDirectionChoice::Up),
+            kind: Some(TransitionKindChoice(TransitionKind::Slide)),
+            direction: Some(TransitionDirectionChoice(TransitionDirection::Up)),
             duration_ticks: None,
         }
         .applied_to(None);
@@ -591,7 +651,7 @@ mod tests {
             }
         );
         let zoom = TransitionChanges {
-            kind: Some(TransitionKindChoice::Zoom),
+            kind: Some(TransitionKindChoice(TransitionKind::Zoom)),
             ..TransitionChanges::default()
         }
         .applied_to(Some(slide_up));
@@ -612,7 +672,7 @@ mod tests {
             second,
             EdgeChoice::Start,
             TransitionChanges {
-                kind: Some(TransitionKindChoice::Slide),
+                kind: Some(TransitionKindChoice(TransitionKind::Slide)),
                 ..TransitionChanges::default()
             },
         )
@@ -632,7 +692,8 @@ mod tests {
             outcome.notices,
             vec![EditNotice::TransitionsApplied {
                 cut_count: 2,
-                held_frame_cut_count: 1
+                held_frame_cut_count: 1,
+                skipped_cut_count: 0,
             }]
         );
         assert_eq!(entry_of(&session, third), entry_of(&session, second));
@@ -722,7 +783,7 @@ mod tests {
         let outcome = apply_transition_to_cuts(
             &mut session,
             TransitionSource::Chosen {
-                kind: TransitionKindChoice::Fade,
+                kind: TransitionKindChoice(TransitionKind::Fade),
                 direction: None,
                 duration_ticks: TimeSpan::from_whole_seconds(1).ticks(),
             },

@@ -8,8 +8,10 @@
 //! sharpening), applies the layer's effects in the order of
 //! `docs/rendering.md` (sharpening, chroma key, colour adjustments, LUT,
 //! vignette), and blends it over what is already on the canvas with the
-//! layer's blend mode. Rows are processed in parallel. The result is
-//! converted to BT.709 YUV 4:2:0.
+//! layer's blend mode. Rows are processed in parallel. The two sides of a
+//! transition are drawn the same way into two transparent pictures, which
+//! `transition_combining` combines over the canvas. The result is converted to
+//! BT.709 YUV 4:2:0.
 
 use std::borrow::Cow;
 
@@ -25,6 +27,9 @@ use crate::color_lookup_table::LayerColorLut;
 use crate::layers::{CanvasDescription, LayerGeometry, VisualLayer, WindowPoint, is_well_inside};
 use crate::picture_effects::{apply_chroma_key, sharpened, vignette_factor};
 use crate::renderer::{FrameRenderer, RenderError, pass_through_frame};
+use crate::transition_combining::combine::draw_combined;
+use crate::transition_combining::sides::SidePicture;
+use crate::transition_combining::{DrawingStep, LayerTransition, drawing_steps, side_level_count};
 
 /// Bytes in one RGBA pixel.
 const BYTES_PER_PIXEL: usize = 4;
@@ -40,15 +45,16 @@ impl FrameRenderer for CpuRenderer {
         "CPU".to_string()
     }
 
-    fn render_frame(
+    fn render_frame_with_transitions(
         &mut self,
         canvas: &CanvasDescription,
         layers: &[VisualLayer<'_>],
+        transitions: &[LayerTransition],
     ) -> Result<VideoFrame, RenderError> {
-        if let Some(frame) = pass_through_frame(canvas, layers) {
+        if let Some(frame) = pass_through_frame(canvas, layers, transitions) {
             return Ok(frame);
         }
-        let rgba_canvas = composite_layers_to_rgba(canvas, layers);
+        let rgba_canvas = composite_with_transitions_to_rgba(canvas, layers, transitions);
         Ok(VideoFrame::Yuv420(YuvPicture::from_rgba(
             &rgba_canvas,
             YuvColorSpace::BT709_LIMITED,
@@ -63,6 +69,16 @@ pub fn composite_layers_to_rgba(
     canvas: &CanvasDescription,
     layers: &[VisualLayer<'_>],
 ) -> RgbaImage {
+    composite_with_transitions_to_rgba(canvas, layers, &[])
+}
+
+/// [`composite_layers_to_rgba`], combining the layers of `transitions` (see
+/// [`FrameRenderer::render_frame_with_transitions`]).
+pub fn composite_with_transitions_to_rgba(
+    canvas: &CanvasDescription,
+    layers: &[VisualLayer<'_>],
+    transitions: &[LayerTransition],
+) -> RgbaImage {
     let background = canvas.background;
     let opaque_background = Rgba([background.red, background.green, background.blue, 255]);
     let mut canvas_pixels = RgbaImage::from_pixel(
@@ -70,11 +86,53 @@ pub fn composite_layers_to_rgba(
         canvas.size.height_in_pixels,
         opaque_background,
     );
-    for layer in layers {
-        let rgba_picture: Cow<'_, RgbaImage> = layer.picture.to_rgba();
-        draw_layer(&mut canvas_pixels, &rgba_picture, layer, canvas);
+    for step in drawing_steps(layers, transitions) {
+        match step {
+            DrawingStep::Layer(index) => {
+                let layer = &layers[index];
+                let blend_mode = layer.placement.blend_mode;
+                let rgba_picture: Cow<'_, RgbaImage> = layer.picture.to_rgba();
+                draw_layer(&mut canvas_pixels, &rgba_picture, layer, canvas, blend_mode);
+            }
+            DrawingStep::Transition(transition) => {
+                draw_transition(&mut canvas_pixels, layers, transition, canvas);
+            }
+        }
     }
     canvas_pixels
+}
+
+/// Draws the two sides of `transition`, combines them and lays the result over
+/// the canvas.
+fn draw_transition(
+    canvas_pixels: &mut RgbaImage,
+    layers: &[VisualLayer<'_>],
+    transition: &LayerTransition,
+    canvas: &CanvasDescription,
+) {
+    let settings = transition.moment.settings(canvas.size);
+    let draw_side = |side_layers: &[VisualLayer<'_>]| {
+        let mut side = RgbaImage::new(canvas.size.width_in_pixels, canvas.size.height_in_pixels);
+        for layer in side_layers {
+            let rgba_picture: Cow<'_, RgbaImage> = layer.picture.to_rgba();
+            draw_layer(&mut side, &rgba_picture, layer, canvas, BlendMode::Normal);
+        }
+        side
+    };
+    let leaving = draw_side(&layers[transition.leaving_layers.clone()]);
+    let arriving = draw_side(&layers[transition.arriving_layers.clone()]);
+    let level_count = if settings.reads_reduced_sides {
+        side_level_count(canvas)
+    } else {
+        1
+    };
+    draw_combined(
+        canvas_pixels,
+        &settings,
+        &SidePicture::new(&leaving, level_count),
+        &SidePicture::new(&arriving, level_count),
+        transition.blend_mode,
+    );
 }
 
 /// The visible part of the source picture as whole pixel indexes (both ends
@@ -216,8 +274,8 @@ fn shaded(
     [red, green, blue, alpha * FULL_CHANNEL]
 }
 
-/// Blends a straight-alpha colour (0–255 channels) onto an opaque canvas
-/// pixel, with the layer's opacity and blend mode.
+/// Blends a straight-alpha colour (0–255 channels) onto a canvas pixel, with
+/// the layer's opacity and blend mode.
 fn blend_over(destination: &mut [u8], source: [f32; 4], opacity: f32, mode: BlendMode) {
     let coverage = (source[3] / FULL_CHANNEL) * opacity;
     blend_onto(
@@ -228,11 +286,14 @@ fn blend_over(destination: &mut [u8], source: [f32; 4], opacity: f32, mode: Blen
     );
 }
 
+/// Draws `picture`, the layer's, over the canvas or over a transition's side,
+/// in `blend_mode` (the layer's own, or normal inside a side).
 fn draw_layer(
     canvas_pixels: &mut RgbaImage,
     picture: &RgbaImage,
     layer: &VisualLayer<'_>,
     canvas: &CanvasDescription,
+    blend_mode: BlendMode,
 ) {
     let placement = &layer.placement;
     let opacity = placement.clamped_opacity();
@@ -249,7 +310,7 @@ fn draw_layer(
         .and_then(|window| window.corners_around(canvas.size));
     let is_plain_copy = covering_corners.is_none()
         && !layer.picture_effects.changes_picture()
-        && placement.blend_mode == BlendMode::Normal;
+        && blend_mode == BlendMode::Normal;
     if is_plain_copy
         && geometry.maps_pixels_one_to_one(
             canvas.size,
@@ -287,7 +348,7 @@ fn draw_layer(
                         &mut row_bytes[pixel_start..pixel_start + BYTES_PER_PIXEL],
                         color,
                         opacity,
-                        placement.blend_mode,
+                        blend_mode,
                     );
                 }
             }

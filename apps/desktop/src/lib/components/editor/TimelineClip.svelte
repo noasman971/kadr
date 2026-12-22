@@ -9,10 +9,9 @@
   Never colour alone: every clip has an icon and a name (docs/ux.md).
 -->
 <script lang="ts">
-  import type { ClipValueName, ClipView, MediaView, TransitionKind } from "../../api/types";
+  import type { ClipValueName, ClipView, MediaView } from "../../api/types";
   import { rangeOnClipBox, unsureRangeDescriptionKey, unsureRangesOfClip } from "../../blur/unsureMoments";
   import { t, translations } from "../../i18n/i18n.svelte";
-  import type { MessageKey } from "../../i18n/messages.en";
   import { transitionMarksOf } from "../../transitions/transitions";
   import { keyframeOffsetsOf } from "../../keyframes/keyframes";
   import { beatMarksOf } from "../../sound/beatMarks";
@@ -68,11 +67,6 @@
     freezeFrame: "snowflake",
     text: "type",
     subtitle: "captions",
-  };
-  const TRANSITION_NAMES: Record<TransitionKind, MessageKey> = {
-    fade: "transitions.kind.fade",
-    slide: "transitions.kind.slide",
-    zoom: "transitions.kind.zoom",
   };
   /** Height of the label row and of the waveform under pictures. */
   const LABEL_HEIGHT_IN_PIXELS = 18;
@@ -422,7 +416,7 @@
       style:left="{mark.left}px"
       style:width="{mark.width}px"
       data-transition={t("transitions.timelineMark", {
-        kind: t(TRANSITION_NAMES[mark.transition.kind]),
+        kind: t(`transitions.kind.${mark.transition.kind}`),
         seconds: translations.formatNumber(mark.transition.durationTicks / TICKS_PER_SECOND, 2),
       })}
       aria-hidden="true"

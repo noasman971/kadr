@@ -425,7 +425,7 @@ describe("the Undo of a notice announcing the user's own step", () => {
       },
     },
     {
-      notice: { type: "transitionsApplied", cutCount: 3, heldFrameCutCount: 0 },
+      notice: { type: "transitionsApplied", cutCount: 3, heldFrameCutCount: 0, skippedCutCount: 0 },
       send: (response) => {
         backend.applyEdit.mockResolvedValueOnce(response);
         return editor.edit({

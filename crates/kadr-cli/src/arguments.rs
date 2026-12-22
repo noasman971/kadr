@@ -1,11 +1,13 @@
 //! The command-line arguments, declared with `clap`.
 
 use std::path::PathBuf;
+use std::sync::LazyLock;
 
+use clap::builder::PossibleValue;
 use clap::{Parser, Subcommand, ValueEnum};
 use kadr_core::effect::Stabilization;
 use kadr_core::text_animation::TextAnimationStyle;
-use kadr_core::transition::{SlideDirection, TransitionStyle, ZoomDirection};
+use kadr_core::transition::{SlideDirection, TransitionStyle};
 use kadr_engine::silence_analysis::{
     DEFAULT_MINIMUM_SILENCE_IN_SECONDS, DEFAULT_SILENCE_THRESHOLD_IN_DECIBELS,
 };
@@ -321,39 +323,42 @@ pub enum CanvasFormat {
     Square,
 }
 
-/// The transitions `assemble --transition` offers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-pub enum TransitionChoice {
-    /// Fade from black, or dissolve from the previous clip.
-    Fade,
-    /// Come in from the right, pushing the previous clip to the left.
-    SlideLeft,
-    /// Come in from the left, pushing the previous clip to the right.
-    SlideRight,
-    /// Come in from the bottom, pushing the previous clip up.
-    SlideUp,
-    /// Come in from the top, pushing the previous clip down.
-    SlideDown,
-    /// Grow into place while the previous clip grows away.
-    ZoomIn,
-    /// Shrink into place while the previous clip shrinks away.
-    ZoomOut,
+/// The name of a style on the command line: `whip-pan-up`.
+fn transition_name(style: TransitionStyle) -> String {
+    let kind = style.kind().name().replace('_', "-");
+    match style.direction() {
+        Some(direction) => format!("{kind}-{}", direction.name()),
+        None => kind,
+    }
 }
+
+/// A transition `assemble --transition` offers: every style in every direction,
+/// named like `fade`, `dip-to-black` or `slide-left`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TransitionChoice(TransitionStyle);
 
 impl TransitionChoice {
     /// The transition style it stands for.
     pub fn style(self) -> TransitionStyle {
-        let slide = |direction| TransitionStyle::Slide { direction };
-        let zoom = |direction| TransitionStyle::Zoom { direction };
-        match self {
-            TransitionChoice::Fade => TransitionStyle::Fade,
-            TransitionChoice::SlideLeft => slide(SlideDirection::Left),
-            TransitionChoice::SlideRight => slide(SlideDirection::Right),
-            TransitionChoice::SlideUp => slide(SlideDirection::Up),
-            TransitionChoice::SlideDown => slide(SlideDirection::Down),
-            TransitionChoice::ZoomIn => zoom(ZoomDirection::In),
-            TransitionChoice::ZoomOut => zoom(ZoomDirection::Out),
-        }
+        self.0
+    }
+}
+
+impl ValueEnum for TransitionChoice {
+    fn value_variants<'variants>() -> &'variants [Self] {
+        static CHOICES: LazyLock<Vec<TransitionChoice>> =
+            LazyLock::new(|| TransitionStyle::all().map(TransitionChoice).collect());
+        &CHOICES
+    }
+
+    fn to_possible_value(&self) -> Option<PossibleValue> {
+        static NAMES: LazyLock<Vec<(TransitionStyle, String)>> = LazyLock::new(|| {
+            TransitionStyle::all()
+                .map(|style| (style, transition_name(style)))
+                .collect()
+        });
+        let (_, name) = NAMES.iter().find(|(style, _)| *style == self.0)?;
+        Some(PossibleValue::new(name.as_str()))
     }
 }
 
@@ -638,6 +643,39 @@ mod tests {
     }
 
     #[test]
+    fn assemble_takes_every_transition_by_name() {
+        for (name, style) in [
+            ("fade", TransitionStyle::Fade),
+            ("dip-to-black", TransitionStyle::DipToBlack),
+            (
+                "whip-pan-up",
+                TransitionStyle::WhipPan {
+                    direction: SlideDirection::Up,
+                },
+            ),
+        ] {
+            let parsed = CommandLine::try_parse_from([
+                "kadr-cli",
+                "assemble",
+                "-o",
+                "out.kadr",
+                "--transition",
+                name,
+                "a.mp4",
+            ])
+            .unwrap();
+            let Command::Assemble { transition, .. } = parsed.command else {
+                panic!("expected the assemble command");
+            };
+            assert_eq!(transition.map(TransitionChoice::style), Some(style));
+        }
+        assert_eq!(
+            TransitionChoice::value_variants().len(),
+            TransitionStyle::all().count()
+        );
+    }
+
+    #[test]
     fn assemble_takes_a_lut_and_its_strength() {
         let parsed = CommandLine::try_parse_from([
             "kadr-cli",
@@ -687,7 +725,12 @@ mod tests {
         else {
             panic!("expected the assemble command");
         };
-        assert_eq!(transition, Some(TransitionChoice::SlideLeft));
+        assert_eq!(
+            transition,
+            Some(TransitionChoice(TransitionStyle::Slide {
+                direction: SlideDirection::Left,
+            }))
+        );
         assert_eq!(transition_seconds, 0.5);
         assert_eq!(title.as_deref(), Some("Hello"));
         assert_eq!(title_animation.style(), TextAnimationStyle::WordByWord);

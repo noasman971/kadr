@@ -809,6 +809,14 @@ pub struct Clip {
     pub entry_transition: Option<Transition>,
     /// How the picture leaves, over the clip's last moments (videos and images).
     pub exit_transition: Option<Transition>,
+    /// How much of its end the clip lent to the transition of the clip after
+    /// it: its end was moved earlier by this much, so that its last pictures
+    /// play under that transition instead of alone before it (decision record
+    /// 0154). Giving them back moves the end later again; moving the end later
+    /// by hand takes them back first. Zero, and left out of the file, for a
+    /// clip that lent nothing.
+    #[serde(default, skip_serializing_if = "TimeSpan::is_zero_ref")]
+    pub lent_to_transition: TimeSpan,
     /// How the sound rises at the clip's start and falls at its end (clips with
     /// sound). Multiplies [`Clip::volume_multiplier`].
     pub sound_fades: SoundFades,
@@ -833,6 +841,7 @@ impl Clip {
             effects: Vec::new(),
             entry_transition: None,
             exit_transition: None,
+            lent_to_transition: TimeSpan::ZERO,
             sound_fades: SoundFades::NONE,
             beat_markers: None,
         }
@@ -1055,10 +1064,12 @@ impl Clip {
         let (first_content, second_content) = self.split_content_at(offset_from_start);
 
         // The entry and the fade-in stay at the start of the first part, the
-        // exit and the fade-out at the end of the second part.
+        // exit, the fade-out and the pictures lent past the end at the end of
+        // the second part.
         let mut first_part = self.clone();
         first_part.content = first_content;
         first_part.exit_transition = None;
+        first_part.lent_to_transition = TimeSpan::ZERO;
         first_part.sound_fades.fade_out = TimeSpan::ZERO;
 
         let mut second_part = self.clone();
@@ -1230,7 +1241,8 @@ impl Clip {
     /// keeping its start in place.
     ///
     /// Extending past the end of the source file is caught later by the
-    /// project validation, which knows the file's duration.
+    /// project validation, which knows the file's duration. The pictures the
+    /// clip lent to a transition are taken back first.
     ///
     /// # Errors
     ///
@@ -1255,12 +1267,19 @@ impl Clip {
             ClipContent::Subtitle(cue) => cue.duration = new_duration,
             ClipContent::FrozenFrame(frozen_frame) => frozen_frame.duration = new_duration,
         }
+        if let Some(added) = new_end.span_since(self.timeline_end()) {
+            trimmed_clip.lent_to_transition = self
+                .lent_to_transition
+                .checked_sub(added)
+                .unwrap_or(TimeSpan::ZERO);
+        }
         Ok(trimmed_clip)
     }
 
     /// An exact copy of the clip placed at `timeline_start`: same content,
     /// settings, keyframes, effects and transitions, with a new identifier for
-    /// the copy and for each of its effects, from `id_allocator`.
+    /// the copy and for each of its effects, from `id_allocator`. The copy has
+    /// lent nothing: another clip follows it.
     pub fn copy_with_new_identifiers(
         &self,
         timeline_start: Timestamp,
@@ -1269,6 +1288,7 @@ impl Clip {
         let mut copy = self.clone();
         copy.id = ClipId::from_raw(id_allocator.allocate_raw_id());
         copy.timeline_start = timeline_start;
+        copy.lent_to_transition = TimeSpan::ZERO;
         for effect in &mut copy.effects {
             effect.id = EffectId::from_raw(id_allocator.allocate_raw_id());
         }
@@ -1364,6 +1384,8 @@ impl Clip {
             if is_last {
                 if kept_range.end() < remaining.timeline_end() {
                     remaining = remaining.with_end_moved_to(kept_range.end())?;
+                    // What was lent followed a part removed from the edit.
+                    remaining.lent_to_transition = TimeSpan::ZERO;
                 }
                 pieces.push(remaining);
                 break;
@@ -2100,5 +2122,46 @@ mod tests {
         assert!(!AnimatableProperty::Opacity.accepts_value(1.5));
         assert!(!AnimatableProperty::Scale.accepts_value(0.0));
         assert!(!AnimatableProperty::Rotation.accepts_value(f32::NAN));
+    }
+
+    /// Seconds 2–6 of a file, at 10 s, having lent half a second.
+    fn lending_clip() -> Clip {
+        let mut clip = media_clip(1, MediaAssetId::from_raw(9), 2, 6, 10);
+        clip.lent_to_transition = TimeSpan::from_milliseconds(500);
+        clip
+    }
+
+    #[test]
+    fn moving_the_end_later_takes_lent_pictures_back_first() {
+        let clip = lending_clip();
+        let later_by = |milliseconds| {
+            clip.with_end_moved_to(clip.timeline_end() + TimeSpan::from_milliseconds(milliseconds))
+                .unwrap()
+                .lent_to_transition
+        };
+        assert_eq!(later_by(200), TimeSpan::from_milliseconds(300));
+        assert_eq!(later_by(500), TimeSpan::ZERO);
+        assert_eq!(later_by(900), TimeSpan::ZERO);
+        // Trimmed shorter by hand, it can still have them back.
+        let shorter = clip.with_end_moved_to(seconds(12)).unwrap();
+        assert_eq!(shorter.lent_to_transition, clip.lent_to_transition);
+    }
+
+    #[test]
+    fn the_part_ending_where_the_clip_did_keeps_what_it_lent() {
+        let mut id_allocator = IdAllocator::default();
+        id_allocator.allocate_raw_id();
+        let clip = lending_clip();
+        let (first, second) = clip.split_at(seconds(12), &mut id_allocator).unwrap();
+        assert_eq!(first.lent_to_transition, TimeSpan::ZERO);
+        assert_eq!(second.lent_to_transition, clip.lent_to_transition);
+
+        let copy = clip.copy_with_new_identifiers(seconds(20), &mut id_allocator);
+        assert_eq!(copy.lent_to_transition, TimeSpan::ZERO);
+
+        // Its end cut out: what was lent followed a part no longer there.
+        let end_part = TimeRange::new(seconds(13), seconds(14)).unwrap();
+        let pieces = clip.without_parts(&[end_part], &mut id_allocator).unwrap();
+        assert_eq!(pieces.last().unwrap().lent_to_transition, TimeSpan::ZERO);
     }
 }
