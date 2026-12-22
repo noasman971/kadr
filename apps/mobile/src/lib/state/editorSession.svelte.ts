@@ -1114,20 +1114,25 @@ export class EditorSession {
     }
   }
 
+  /**
+   * Undoes or redoes a step of the project shown now, once the changes asked
+   * before are answered: the step is the one there is then (a second quick tap
+   * undoes the one before), and nothing happens when there is none left.
+   */
   private async historyStep(
     step: (openingIdentity: number | null) => Promise<ProjectView>,
     done: "undone" | "redone",
   ): Promise<void> {
-    const view = this.view;
-    if (!view) {
-      return;
-    }
-    const label = done === "undone" ? view.undoLabel : view.redoLabel;
-    if (label === null) {
-      return;
-    }
-    const openingIdentity = view.openingIdentity;
+    const openingIdentity = this.view?.openingIdentity ?? null;
     await this.inOrder(async () => {
+      const view = this.view;
+      if (!view || view.openingIdentity !== openingIdentity) {
+        return;
+      }
+      const label = done === "undone" ? view.undoLabel : view.redoLabel;
+      if (label === null) {
+        return;
+      }
       try {
         this.acceptChange(await step(openingIdentity));
         this.notice = translate(done === "undone" ? "editor.undone" : "editor.redone", { step: translateUndoLabel(label) });

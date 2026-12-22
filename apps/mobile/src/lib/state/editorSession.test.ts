@@ -1433,6 +1433,51 @@ describe("a clip held by a finger when added files come", () => {
   });
 });
 
+describe("undo tapped twice quickly", () => {
+  const undone = (label: string) => translate("editor.undone", { step: translateUndoLabel(label) });
+
+  /** A session with `labels` to undo, the last one first, and what it said after each undo. */
+  async function sessionToUndo(labels: string[]) {
+    const session = await sessionWithAProject();
+    session.view = { ...projectView(2), undoLabel: labels.at(-1) ?? null };
+    let revision = 2;
+    const said: (string | null)[] = [];
+    backend.undo.mockImplementation(async () => {
+      said.push(session.notice);
+      if (labels.pop() === undefined) {
+        throw { code: "nothingToUndo", details: "" };
+      }
+      revision += 1;
+      return { ...projectView(revision), undoLabel: labels.at(-1) ?? null };
+    });
+    return { session, said };
+  }
+
+  it("names each step it undoes", async () => {
+    const { session, said } = await sessionToUndo(["Split clip", "Change speed"]);
+    await Promise.all([session.undo(), session.undo()]);
+    expect([...said, session.notice]).toEqual([null, undone("Change speed"), undone("Split clip")]);
+    expect(undone("Change speed")).not.toBe(undone("Split clip"));
+  });
+
+  it("undoes the only step left once, without an error", async () => {
+    const { session } = await sessionToUndo(["Split clip"]);
+    await Promise.all([session.undo(), session.undo()]);
+    expect(backend.undo).toHaveBeenCalledTimes(1);
+    expect(session.failure).toBeNull();
+    expect(session.notice).toBe(undone("Split clip"));
+  });
+
+  it("undoes nothing in the project opened since", async () => {
+    const { session } = await sessionToUndo(["Split clip"]);
+    backend.openProject.mockResolvedValue({ ...projectView(1, 8), undoLabel: "Change speed" });
+    const opening = session.openProject("Other.kadr");
+    await Promise.all([opening, session.undo()]);
+    expect(backend.undo).not.toHaveBeenCalled();
+    expect(session.failure).toBeNull();
+  });
+});
+
 describe("a project left while something is on its way", () => {
   /** What the back end was asked about projects, in order. */
   let asked: string[];
