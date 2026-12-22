@@ -51,7 +51,8 @@ pub async fn start_page<R: Runtime>(
         .as_ref()
         .map(|open_project| open_project.view());
     if view.is_some() {
-        state.stop_analyses_of_project_left();
+        state.stop_timeline_pictures();
+        state.stop_analyses();
     }
     let export = state.export_follower.take_up(move |event| {
         let _ = on_export_event.send(event);

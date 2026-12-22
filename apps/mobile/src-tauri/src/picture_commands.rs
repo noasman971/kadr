@@ -8,7 +8,7 @@
 //! and `stabilization_results`): one analysis at a time on its own thread, its
 //! result added as one undo step only to the opening it started on, and only
 //! while the clip still shows what was analysed. Opening, creating or closing
-//! a project stops it (`MobileState::stop_analyses_of_project_left`).
+//! a project stops it (`MobileState::replace_project`).
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -221,11 +221,13 @@ pub async fn replace_clip_video<R: Runtime>(
         Ok(description)
     })
     .await?;
-    let response = edit_and_show(&state, opening_identity, |session, _| {
-        import_and_replace_clip_media(session, clip_id, description)
-    })?;
-    state.proxies.make_proxies_of_too(&[shown_video]);
-    Ok(Some(response))
+    edit_and_show(&state, opening_identity, |session, _| {
+        let outcome = import_and_replace_clip_media(session, clip_id, description)?;
+        // Now, while no other project can take this one's place.
+        state.proxies.make_proxies_of_too(&[shown_video]);
+        Ok(outcome)
+    })
+    .map(Some)
 }
 
 /// Imports `description` (unless the project has its file already) and makes
