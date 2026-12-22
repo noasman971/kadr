@@ -71,6 +71,7 @@ rewritten: if a decision changes, a new record supersedes the old one.
 | [0130](0130-blur-boxes-placed-by-hand-and-stretches-without-blur.md) | Tracked blurs: boxes placed by hand pin the tracked path (shifted towards them between pins), and stretches without blur chosen by the user; format 13 | Accepted |
 | [0131](0131-preview-playback-asks-frames-ahead.md) | The desktop preview asks playback frames about 200 ms ahead and draws each when the playhead reaches it; the preview thread keeps playback frames in order, a still frame replaces them | Accepted |
 | [0154](0154-many-transitions-and-borrowed-pictures.md) | Thirty more transition styles, combining two whole pictures in one function written in WGSL and Rust; on the phone, a clip with no pictures left lends its last ones instead of holding a frame | Accepted |
+| [0155](0155-letter-animations-templates-and-fonts.md) | Titles animated letter by letter in a pose drawn into their picture, loops, text templates as plain data, and 34 bundled font families; format 15 | Accepted |
 
 ## Template
 

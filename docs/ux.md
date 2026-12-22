@@ -238,7 +238,7 @@ while another tab is shown. ← and → move between tabs.
 | **Chroma key** | The key colour (a colour field, or the eyedropper: see [Key out a green screen](#key-out-a-green-screen-phase-8o)), then similarity, softness and spill removal (0–100 %), *Remove the chroma key* | Videos, pictures and freeze frames |
 | **Text** | Words, font, size, colour, alignment, duration | Titles |
 | **Style** | A ready-made or saved look, *Save this look…*; bold, italic, underline, case, letter and line spacing; outline, shadow, glow and box, each with its settings (see [Style a title](#style-a-title-phase-8l)) | Titles |
-| **Animation** | *Entry* and *Exit*, each: kind (none, fade, slide, pop, type on, word by word), direction for a slide (up, down, left, right), duration (0.04–60 s), *Remove*. The exit plays its kind backwards. Entry and exit longer than the title together are shortened in proportion when drawn, and the section says so | Titles |
+| **Animation** | *In between*: a loop and its speed. *Entry* and *Exit*, each: kind (none or one of 28), direction for a slide (up, down, left, right), duration (0.04–60 s), *Remove*. The exit plays its kind backwards. Entry and exit longer than the title together are shortened in proportion when drawn, and the section says so | Titles |
 | **Stabilise** | *Stabilise* measures the camera's motion; then the smoothing, the enlargement, on / off, delete, *Analyse again* (see [Steadying a shaky clip](#steadying-a-shaky-clip-phase-8d)) | Videos |
 | **Blur** | Each tracked blur: style, strength, shape, margin, on / off, delete; the box at the playhead to place by hand, and where the blur hides nothing; *Add* starts the blur tool (see [Blurring a face](#blurring-a-face-phase-7)) | Videos |
 
@@ -347,7 +347,14 @@ the inspector's text field focused. The *Text* tab offers a few ready-made style
 The inspector's **Animation** section (phase 8j) sets how the title appears and
 disappears: choosing a kind starts a 0.8-second animation (a slide goes up), whose
 direction and duration can then be changed; *Remove* (or the kind *None*) takes it
-away. Titles take animations, never transitions (decision 0050).
+away. The kinds are grouped by what moves: the whole title, its lines, its words or
+its letters. *In between* (decision record 0155) makes the title move while it stays
+(*Pulse*, *Wave*, *Rainbow*…); *Once every* sets its speed. Titles take animations,
+never transitions (decision 0050).
+
+The *Font* list (titles and subtitles) starts with the fonts that are part of Kadr, by
+kind (*Bold*, *Elegant*, *Handwritten*, *Retro & fun*, *Tech*): they look the same on
+every computer and phone. The computer's own follow.
 
 ### Style a title (phase 8l)
 
@@ -358,8 +365,9 @@ The inspector's **Style** section, under *Text* (decision records 0090 and 0091)
 
 | Element | What it does |
 |---|---|
-| *Look* | A list of Kadr's looks (*Soft shadow*, *Bold outline*, *Caption box*, *Highlighter*, *Neon*, *Cinematic*, *Pop*) and, under *Saved*, the user's. Choosing one gives the title that look at once (one undo step), keeping its words, size, alignment, position and animations; the look's sizes follow the title's size |
-| *Save this look…* | A name field: *Save* keeps the title's whole look under that name, offered from then on for every title, in every project (and to Claude). A name already saved shows *Replace* and says so; a built-in look's name, an empty name or one over 60 characters is refused with the reason |
+| *Template* | Ready-made titles that already move, by category (*Trending*, *Titles*, *Vlog*, *Social*, *Elegant*, *Retro*, *Fun*). Choosing one changes the font, the look, the size and the animations at once (one undo step) and, unless the title was moved, its place; the words and the timing stay |
+| *Look* | A list of Kadr's 23 looks (*Soft shadow*, *Bold outline*, *Sticker*, *Neon sign*, *Gold*…) and, under *Saved*, the user's. Choosing one gives the title that look at once (one undo step), keeping its words, size, alignment, position and animations (a saved look that was made from a moving title brings its animations); the look's sizes follow the title's size |
+| *Save this look…* | A name field: *Save* keeps the title's whole look, and its animations if it has some, under that name, offered from then on for every title, in every project (and to Claude). A name already saved shows *Replace* and says so; a built-in look's name, an empty name or one over 60 characters is refused with the reason |
 | *Saved looks (n)* | The saved looks, each with a bin to delete it (titles already styled with it keep their look) |
 | **B** / *I* / U | Bold, italic, underline. The tooltip says whether the font's own bold or italic is used or Kadr makes it (thickened or slanted letters); a line under the buttons says so too, and when the font is not on this computer |
 | *Case* | *As typed*, *UPPERCASE*, *lowercase*, *Title Case*: only what is shown changes, the words stay as typed |

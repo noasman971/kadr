@@ -339,7 +339,7 @@ fn written_templates() -> Vec<TextTemplate> {
             Category::Trending,
             letters("Poppins", WHITE).in_bold().with_background(
                 Color::from_rgb(255, 72, 88),
-                20.0,
+                32.0,
                 22.0,
             ),
             0.085,
@@ -406,7 +406,7 @@ fn written_templates() -> Vec<TextTemplate> {
             Category::Titles,
             letters("Inter", INK)
                 .in_bold()
-                .with_background(WHITE, 26.0, 0.0),
+                .with_background(WHITE, 36.0, 0.0),
             0.055,
             0.32,
             moves((Edge::Wipe, 600), None, (Edge::Wipe, 400)),
@@ -495,7 +495,7 @@ fn written_templates() -> Vec<TextTemplate> {
         template(
             "follow_pill",
             Category::Social,
-            letters("Poppins", INK).with_background(WHITE, 26.0, 100.0),
+            letters("Poppins", INK).with_background(WHITE, 42.0, 110.0),
             0.065,
             0.32,
             moves(
@@ -509,7 +509,7 @@ fn written_templates() -> Vec<TextTemplate> {
             Category::Social,
             letters("League Spartan", WHITE).in_bold().with_background(
                 Color::from_rgb(31, 94, 255),
-                28.0,
+                40.0,
                 24.0,
             ),
             0.085,
@@ -521,7 +521,7 @@ fn written_templates() -> Vec<TextTemplate> {
             Category::Social,
             letters("Rubik Mono One", INK).with_background(
                 Color::from_rgb(200, 255, 46),
-                20.0,
+                30.0,
                 0.0,
             ),
             0.1,
@@ -539,7 +539,7 @@ fn written_templates() -> Vec<TextTemplate> {
                 .in_bold()
                 .in_uppercase()
                 .with_letter_spacing(2.0)
-                .with_background(Color::from_rgb(214, 32, 28), 18.0, 0.0),
+                .with_background(Color::from_rgb(214, 32, 28), 30.0, 0.0),
             0.085,
             0.32,
             moves(
@@ -637,7 +637,7 @@ fn written_templates() -> Vec<TextTemplate> {
             Category::Retro,
             letters("Special Elite", Color::from_rgb(28, 26, 23)).with_background(
                 Color::from_rgb(244, 236, 216),
-                26.0,
+                38.0,
                 3.0,
             ),
             0.075,

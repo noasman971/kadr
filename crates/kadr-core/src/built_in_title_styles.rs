@@ -91,7 +91,7 @@ pub fn built_in_title_style_presets() -> Vec<TitleStylePreset> {
             letters("Anton", white)
                 .in_uppercase()
                 .with_letter_spacing(1.5)
-                .with_background(Color::from_rgb(215, 38, 30), 18.0, 0.0),
+                .with_background(Color::from_rgb(215, 38, 30), 28.0, 0.0),
         ),
         (
             "hollow",
@@ -120,7 +120,7 @@ pub fn built_in_title_style_presets() -> Vec<TitleStylePreset> {
         ),
         (
             "pill",
-            letters("Poppins", INK).with_background(white, 24.0, 90.0),
+            letters("Poppins", INK).with_background(white, 38.0, 100.0),
         ),
         (
             "neon_sign",
@@ -163,7 +163,7 @@ pub fn built_in_title_style_presets() -> Vec<TitleStylePreset> {
             "typewriter",
             letters("Special Elite", Color::from_rgb(28, 26, 23)).with_background(
                 Color::from_rgb(244, 236, 216),
-                20.0,
+                32.0,
                 3.0,
             ),
         ),

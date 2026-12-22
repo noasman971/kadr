@@ -85,16 +85,63 @@ drawn like any other layer — but at their **native size**: one picture pixel p
 pixel (`LayerSizing::NativePixels`), so a 64-pixel font is 64 pixels tall in the video,
 before the clip's own scale. Videos and images keep `FitInsideCanvas`.
 
-- **Inter is bundled** (`crates/kadr-render/assets/fonts/InterVariable.ttf`, SIL Open
-  Font License 1.1), so the default style looks the same on every machine. The variable
-  font names itself "Inter Variable"; styles asking for "Inter" are redirected to it.
-- **System fonts** are loaded too: they serve other families a user picks and the
-  characters Inter lacks (emoji, many scripts). An unknown family falls back to an
-  existing font instead of drawing nothing.
+- **34 font families are bundled** (`crates/kadr-render/assets/fonts/`, listed in
+  `font_library.rs`, decision record 0155; licences beside them and in
+  `THIRD_PARTY_LICENSES.md`), Inter being the default one. A bundled family is always
+  drawn from Kadr's file, so it looks the same on every machine. Inter's variable font
+  names itself "Inter Variable"; styles asking for "Inter" are redirected to it.
+- **System fonts** serve the other families a user picks and the characters the bundled
+  fonts lack (emoji, many scripts). They are looked for once per program, the first time
+  a title needs one. A family found nowhere is drawn in Inter.
 - Line breaks start new lines; lines are not wrapped. Alignment (left, centre, right)
   lines each line up within the widest one.
 - The export rasterises each text clip once and reuses the picture while its words and
   style stay the same.
+
+### Animated titles
+
+Decision record 0155. A title whose letters move is drawn again on every frame, on one
+thread:
+
+1. `text_layout.rs` lays the text out **once and whole** and keeps, for each glyph, its
+   small picture and its outline.
+2. `text_motion.rs` gives each unit (the text, a line, a word, a letter) its motion at
+   that moment: a pure function, in font sizes and degrees.
+3. `text_drawing.rs` copies or resamples the glyphs' pictures where they go, blurs the
+   shadow and the glow from them at a half to an eighth of the size, and mixes the
+   layers row by row. The picture grows equally on both sides when letters fly outside.
+
+What moves the whole picture (a fade, a zoom, a drift) is a `LayerMotion` instead: the
+renderers move the picture and nothing is drawn again.
+
+Measured on the owner's laptop (Core Ultra 9 185H) on 2026-12-22, release build, one
+thread, while other builds kept the processor at 97 %: read these as upper bounds, not
+as what a quiet computer does. A two-line title for a 1080 × 1920 canvas (Inter bold,
+150 pixels, an outline of 8 and a soft shadow), the middle time of 60 frames, in two
+sittings:
+
+| Drawn again on every frame | Time per frame |
+|---|---|
+| Most letter, word and line animations and loops | 7 to 15 ms |
+| `stretch` | 13 ms |
+| `blur_by_letter` | 11 to 15 ms |
+| `glow_pulse` (a title without a glow of its own) | 16 to 17 ms |
+| `blur_in` | 21 ms |
+| `glow_in` (a title without a glow of its own) | 30 to 36 ms |
+
+The goal of well under 10 ms was not shown: `glow_in` and `blur_in` are clearly above
+it, and the others need measuring again on a quiet computer, then on a phone. The
+slowest ones are those with a wide blur.
+
+Twelve template tiles of 320 × 180 take 33 to 34 ms together (45 to 143 ms the first
+time). Fonts: making a `TextRasterizer` 0.4 to 13 ms, the first title 18 to 80 ms, the
+first one in another bundled font 27 to 51 ms, looking for the computer's fonts (194
+families) 125 ms, once. A small program held 5.1 MB before drawing, 8.5 MB after a title
+in Inter and 21.9 MB after a title in each of the 34 families.
+
+```powershell
+cargo run --release -p kadr-engine --example text_contact_sheets -- <folder> --times
+```
 
 ### Title styling (phase 8l)
 
