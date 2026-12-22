@@ -31,6 +31,7 @@ mod blur_settings;
 mod clip_operations;
 mod clip_settings;
 mod compositing;
+mod cut_transitions;
 mod keyframes;
 mod later_clips;
 mod project_settings;
@@ -57,6 +58,7 @@ pub use clip_settings::{
 pub use compositing::{
     BackgroundFillChanges, BackgroundFillKindChoice, BlendModeChoice, ChromaKeyChanges,
 };
+pub(crate) use cut_transitions::LongestTransitions;
 pub use keyframes::KeyframeCurve;
 pub use project_settings::{FrameRateChoice, ProjectSettingsChanges};
 pub use silences::TickRange;
@@ -670,6 +672,41 @@ pub enum EditRequest {
         /// The timeline, a track or clips.
         scope: TransitionScope,
     },
+    /// Sets or changes the transition at one edge of a clip (at a cut, the
+    /// cut's own) without ever holding a picture (decision record 0154): on the
+    /// phone's main track, the clip before the cut ends earlier when its file
+    /// has too few pictures left, and the later clips close up. The duration is
+    /// shortened to `transitions.longestTransitionTicks` of the view.
+    SetTransitionAtCut {
+        /// The clip.
+        clip_id: ClipId,
+        /// Its start or its end.
+        edge: EdgeChoice,
+        /// The settings that change.
+        changes: TransitionChanges,
+    },
+    /// Removes the transition at one edge of a clip (at a cut, the cut's), and
+    /// gives back the pictures lent to it.
+    RemoveTransitionAtCut {
+        /// The clip.
+        clip_id: ClipId,
+        /// Its start or its end.
+        edge: EdgeChoice,
+    },
+    /// Puts a transition at every cut of a track as `SetTransitionAtCut` does,
+    /// each shortened to the longest one its clips allow.
+    ApplyTransitionAtEveryCut {
+        /// The track.
+        track_id: TrackId,
+        /// The transition.
+        source: TransitionSource,
+    },
+    /// Removes the transitions at every cut of a track, and gives back the
+    /// pictures lent to them.
+    RemoveTransitionsAtEveryCut {
+        /// The track.
+        track_id: TrackId,
+    },
     /// Changes how strongly a stabilisation smooths the camera's motion (the
     /// enlargement follows): only the settings named.
     SetStabilizationSettings {
@@ -795,6 +832,8 @@ pub enum EditNotice {
         /// At how many of them the clip before holds its last frame, having no
         /// pictures left past the cut.
         held_frame_cut_count: usize,
+        /// How many cuts got none, their clips being too short.
+        skipped_cut_count: usize,
     },
     /// Tracked blurs that a transition change (one set, made longer, or a
     /// neighbour removed) made show frames they never analysed: their box
@@ -1219,6 +1258,20 @@ pub fn apply_edit_request(
             transitions::apply_transition_to_cuts(session, *source, scope)
         }
         EditRequest::RemoveTransitions { scope } => transitions::remove_transitions(session, scope),
+        EditRequest::SetTransitionAtCut {
+            clip_id,
+            edge,
+            changes,
+        } => cut_transitions::set_transition_at_cut(session, *clip_id, *edge, *changes),
+        EditRequest::RemoveTransitionAtCut { clip_id, edge } => {
+            cut_transitions::remove_transition_at_cut(session, *clip_id, *edge)
+        }
+        EditRequest::ApplyTransitionAtEveryCut { track_id, source } => {
+            cut_transitions::apply_transition_at_every_cut(session, *track_id, *source)
+        }
+        EditRequest::RemoveTransitionsAtEveryCut { track_id } => {
+            cut_transitions::remove_transitions_at_every_cut(session, *track_id)
+        }
         EditRequest::SetStabilizationSettings {
             clip_id,
             effect_id,

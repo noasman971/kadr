@@ -68,6 +68,9 @@ function videoClip(id: number): ClipView {
       previousClipId: null,
       nextClipId: null,
       heldFrameTicks: 0,
+      handleTicks: null,
+      borrowedTicks: 0,
+      longestTransitionTicks: { start: 0, end: 0 },
     },
   };
 }

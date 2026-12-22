@@ -36,8 +36,9 @@ use serde::Serialize;
 use crate::blur_overlay::ConfidenceView;
 use crate::editing::{
     BackdropChoice, BackgroundFillKindChoice, BackgroundView, BlendModeChoice, BlurSettings,
-    DirectionChoice, GlowView, KeyframeCurve, LetterCaseChoice, OutlineView, PlacementChoice,
-    ShadowView, SpeedCurveView, TextAnimationsView, TransitionView, source_time_map_of,
+    DirectionChoice, GlowView, KeyframeCurve, LetterCaseChoice, LongestTransitions, OutlineView,
+    PlacementChoice, ShadowView, SpeedCurveView, TextAnimationsView, TransitionView,
+    source_time_map_of,
 };
 use crate::sound_view::{BeatsView, SoundEffectView, beats_of, keeps_pitch_of, sound_effects_of};
 
@@ -691,6 +692,26 @@ pub struct ClipTransitionsView {
     /// How long the previous clip's last frame is held during the entry,
     /// because its file has no more pictures past the cut.
     pub held_frame_ticks: u64,
+    /// How long the previous clip's file goes on past the cut; `None` without a
+    /// limit (a photo, a freeze frame) or without a previous clip.
+    pub handle_ticks: Option<u64>,
+    /// How much the previous clip ends earlier to lend its last pictures to the
+    /// entry (`setTransitionAtCut`): already out of the timeline's length.
+    pub borrowed_ticks: u64,
+    /// The longest transitions that show only real pictures.
+    pub longest_transition_ticks: LongestTransitionsView,
+}
+
+/// The longest transitions at a clip's edges that show only real pictures, what
+/// the clip before a cut can lend included (`setTransitionAtCut` shortens to
+/// them). 0: no transition fits there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LongestTransitionsView {
+    /// At the clip's start.
+    pub start: u64,
+    /// At its end: at a cut, the same as the next clip's `start`.
+    pub end: u64,
 }
 
 /// The cuts of the timeline, found once per view.
@@ -721,6 +742,12 @@ impl CutIndex {
 
     fn transitions_of(&self, project: &Project, track: &Track, clip: &Clip) -> ClipTransitionsView {
         let cut_before = self.by_clip_after.get(&clip.id);
+        let lent_by_previous_clip = cut_before
+            .and_then(|cut| project.require_clip(cut.clip_before_id?).ok())
+            .map_or(0, |(_, previous_clip)| {
+                previous_clip.lent_to_transition.ticks()
+            });
+        let longest = LongestTransitions::of(project, track, clip);
         ClipTransitionsView {
             can_have_transitions: reason_clip_takes_no_transition(project, track, clip).is_none(),
             entry: clip.entry_transition.map(TransitionView::of),
@@ -728,6 +755,14 @@ impl CutIndex {
             previous_clip_id: cut_before.and_then(|cut| cut.clip_before_id),
             next_clip_id: self.next_clip_by_clip_before.get(&clip.id).copied(),
             held_frame_ticks: cut_before.map_or(0, |cut| cut.held_frame_duration(project).ticks()),
+            handle_ticks: cut_before
+                .and_then(|cut| cut.source_left_after_cut)
+                .map(TimeSpan::ticks),
+            borrowed_ticks: lent_by_previous_clip,
+            longest_transition_ticks: LongestTransitionsView {
+                start: longest.at_start.ticks(),
+                end: longest.at_end.ticks(),
+            },
         }
     }
 }

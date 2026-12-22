@@ -57,6 +57,9 @@ function clip(id: number, kind: ClipView["kind"], startSeconds: number, duration
       previousClipId: null,
       nextClipId: null,
       heldFrameTicks: 0,
+      handleTicks: null,
+      borrowedTicks: 0,
+      longestTransitionTicks: { start: 0, end: 0 },
     },
   };
 }
