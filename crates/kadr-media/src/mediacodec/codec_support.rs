@@ -24,6 +24,7 @@ use super::picture_layout::{
     CropRectangle, PictureBufferLayout, PictureFormatEntries, PictureLayoutError,
 };
 use super::reading_report::DescribedOutput;
+use super::software_decoding::{DecoderChoice, software_decoder_names};
 
 /// Format entry: the codec type, for example `video/avc`.
 pub(crate) const KEY_MIME: &str = "mime";
@@ -111,7 +112,10 @@ pub(crate) fn mime_type_of(format: &mut MediaFormat) -> Option<String> {
 ///
 /// Fails when Android has no decoder for the track's codec, or it cannot start.
 pub(crate) fn start_decoder(track_format: &mut MediaFormat) -> Result<MediaCodec, String> {
-    start_with_retries(|| start_decoder_once(track_format), std::thread::sleep)
+    start_with_retries(
+        || start_decoder_once(track_format, DecoderChoice::Phone),
+        std::thread::sleep,
+    )
 }
 
 /// Creates, configures and starts a decoder for a track, or says why it did not. A
@@ -119,14 +123,21 @@ pub(crate) fn start_decoder(track_format: &mut MediaFormat) -> Result<MediaCodec
 ///
 /// # Errors
 ///
-/// Fails when Android has no decoder for the track's codec, or it cannot start.
+/// Fails when Android has no such decoder for the track's codec, or it cannot start.
 pub(crate) fn start_decoder_once(
     track_format: &mut MediaFormat,
+    choice: DecoderChoice,
 ) -> Result<MediaCodec, StartFailure> {
     let mime_type = mime_type_of(track_format).ok_or_else(|| {
         StartFailure::NoSuchCodec("the track does not say which codec it uses".to_string())
     })?;
-    let decoder = MediaCodec::from_decoder_type(&mime_type).ok_or_else(|| {
+    let decoder = match choice {
+        DecoderChoice::Phone => MediaCodec::from_decoder_type(&mime_type),
+        DecoderChoice::Software => software_decoder_names(&mime_type)
+            .iter()
+            .find_map(|name| MediaCodec::from_codec_name(name)),
+    }
+    .ok_or_else(|| {
         StartFailure::NoSuchCodec(format!("this phone has no decoder for {mime_type}"))
     })?;
     decoder

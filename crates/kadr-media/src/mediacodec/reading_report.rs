@@ -49,6 +49,8 @@ pub(crate) struct ReadingReport {
     /// Why 10 bits were given up, when they were: here, or for an earlier video of
     /// the same kind when 8 were asked for first.
     pub(crate) ten_bit_failure: Option<String>,
+    /// Why the phone's decoder was given up for Android's own, when it was.
+    pub(crate) phone_decoder_failure: Option<String>,
     /// The decoder's name, when Android gives it.
     pub(crate) decoder_name: Option<String>,
     /// What the decoder said of its pictures, if it got that far.
@@ -79,6 +81,9 @@ impl fmt::Display for ReadingReport {
         )?;
         if let Some(reason) = &self.ten_bit_failure {
             write!(formatter, " (10 bits given up: {reason})")?;
+        }
+        if let Some(reason) = &self.phone_decoder_failure {
+            write!(formatter, " (the phone's decoder given up: {reason})")?;
         }
         if let Some(output) = &self.output {
             write!(
@@ -198,6 +203,7 @@ mod tests {
             first_depth_asked: RequestedDepth::TenBits,
             depth_used: RequestedDepth::TenBits,
             ten_bit_failure: None,
+            phone_decoder_failure: None,
             decoder_name: Some("c2.qti.hevc.decoder".to_string()),
             output: Some(output),
             picture_colors: Some(picture_colors_for(
@@ -255,6 +261,19 @@ mod tests {
                 .to_string()
                 .ends_with("read with 10 bits; failed: the codec stopped responding")
         );
+    }
+
+    #[test]
+    fn a_video_read_in_software_says_why() {
+        let report = ReadingReport {
+            phone_decoder_failure: Some("waiting for the decoder: ErrorUnknown".to_string()),
+            decoder_name: Some("c2.android.hevc.decoder".to_string()),
+            ..hdr_report()
+        };
+        assert!(report.to_string().contains(
+            "decoder c2.android.hevc.decoder, asked for 10 bits, read with 10 bits \
+             (the phone's decoder given up: waiting for the decoder: ErrorUnknown); pictures:"
+        ));
     }
 
     #[test]

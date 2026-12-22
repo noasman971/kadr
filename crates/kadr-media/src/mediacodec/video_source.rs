@@ -61,6 +61,9 @@ use super::picture_layout::{
 use super::probe::{TrackKind, find_track, picture_orientation_of, read_stored_picture_size};
 use super::reading_report::{ReadingReport, reason_without_path, send};
 use super::rotation::orientation_for_described_size;
+use super::software_decoding::{
+    DecoderChoice, first_decoder_choice, remember_software_is_needed, software_decoder_names,
+};
 use super::stream_details::{TEN_BITS, profile_bit_depth};
 use super::ten_bit_decoding::{
     RequestedDepth, VideoKind, known_ten_bit_failure, needed_depth, remember_ten_bit_failure,
@@ -111,6 +114,12 @@ pub(crate) struct MediaCodecVideoFrameSource {
     track_index: usize,
     /// The decoder; `None` when it was closed to start another, which failed.
     decoder: Option<MediaCodec>,
+    /// Whose decoder it is.
+    decoder_choice: DecoderChoice,
+    /// Why the phone's decoder was given up for Android's, when it was here.
+    phone_decoder_failure: Option<String>,
+    /// The depth the video's pictures need.
+    needed_depth: RequestedDepth,
     /// The depth the decoder was started with.
     requested_depth: RequestedDepth,
     /// The depth the first decoder was asked for.
@@ -212,11 +221,18 @@ impl MediaCodecVideoFrameSource {
         } else {
             needed_depth
         };
+        let decoder_choice = first_decoder_choice(
+            &video_kind,
+            (stored_size.width_in_pixels, stored_size.height_in_pixels),
+        );
         let mut source = Self {
             file_path: file_path.to_path_buf(),
             extractor,
             track_index,
             decoder: None,
+            decoder_choice,
+            phone_decoder_failure: None,
+            needed_depth,
             requested_depth: first_depth_asked,
             first_depth_asked,
             ten_bit_failure,
@@ -239,7 +255,15 @@ impl MediaCodecVideoFrameSource {
             upcoming_frame: None,
             spare_bytes: Vec::new(),
         };
-        let started = source.start_decoder_again(first_depth_asked);
+        let mut started = source.start_decoder_again(first_depth_asked);
+        if let Err(error) = &started
+            && source.can_try_the_software_decoder()
+        {
+            // The phone's may only be busy with other videos: not remembered.
+            source.phone_decoder_failure = Some(reason_without_path(error));
+            source.decoder_choice = DecoderChoice::Software;
+            started = source.start_decoder_again(needed_depth);
+        }
         source.report_unless_done(started.as_ref().err());
         started.map(|()| source)
     }
@@ -303,7 +327,7 @@ impl MediaCodecVideoFrameSource {
             .extractor
             .track_format(self.track_index)
             .ok_or_else(|| decoding_failure(&self.file_path, "reading the video track again"))?;
-        let started = start_picture_decoder(&mut track_format, wanted_depth)
+        let started = start_picture_decoder(&mut track_format, wanted_depth, self.decoder_choice)
             .map_err(|reason| decoding_failure(&self.file_path, reason))?;
         self.decoder = Some(started.decoder);
         self.requested_depth = started.depth;
@@ -316,7 +340,19 @@ impl MediaCodecVideoFrameSource {
     /// Goes back to where decoding last started, with a decoder asked for 8 bits:
     /// for one that took the request for 10 bits, then failed.
     fn decode_again_with_eight_bits(&mut self) -> Result<(), MediaError> {
-        self.start_decoder_again(RequestedDepth::EightBits)?;
+        self.decode_again_with(RequestedDepth::EightBits)
+    }
+
+    /// Goes back to where decoding last started, with Android's own decoder in
+    /// place of the phone's.
+    fn decode_again_in_software(&mut self) -> Result<(), MediaError> {
+        self.decoder_choice = DecoderChoice::Software;
+        self.decode_again_with(self.needed_depth)
+    }
+
+    /// Goes back to where decoding last started, with a new decoder.
+    fn decode_again_with(&mut self, wanted_depth: RequestedDepth) -> Result<(), MediaError> {
+        self.start_decoder_again(wanted_depth)?;
         self.extractor
             .seek_to_keyframe_before(self.last_jump_in_microseconds)
             .map_err(|reason| decoding_failure(&self.file_path, reason))?;
@@ -348,7 +384,8 @@ impl MediaCodecVideoFrameSource {
 
     /// Decodes the next frame, or returns `None` at the end of the video. A decoder
     /// asked for 10 bits that fails before its first picture is given a second
-    /// chance with 8.
+    /// chance with 8, and a phone's decoder that gives no picture at all is
+    /// replaced with Android's own.
     fn decode_next_frame(&mut self) -> Result<Option<DecodedFrame>, MediaError> {
         let mut decoded_frame = self.decode_next_frame_as_requested();
         if self.is_waiting_for_first_ten_bit_picture()
@@ -358,6 +395,29 @@ impl MediaCodecVideoFrameSource {
             decoded_frame = self
                 .decode_again_with_eight_bits()
                 .and_then(|()| self.decode_next_frame_as_requested());
+        }
+        if let Err(error) = &decoded_frame
+            && self.can_try_the_software_decoder()
+        {
+            let phone_failure = reason_without_path(error);
+            let (depth_failure, phone_depth) = (self.ten_bit_failure.take(), self.requested_depth);
+            let in_software = self
+                .decode_again_in_software()
+                .and_then(|()| self.decode_next_frame_as_requested());
+            self.phone_decoder_failure = Some(phone_failure);
+            if matches!(in_software, Ok(Some(_))) {
+                remember_software_is_needed(
+                    &self.video_kind,
+                    (
+                        self.stored_size.width_in_pixels,
+                        self.stored_size.height_in_pixels,
+                    ),
+                );
+                decoded_frame = in_software;
+            } else {
+                // Neither reads it: the phone's failure is the one to tell.
+                (self.ten_bit_failure, self.requested_depth) = (depth_failure, phone_depth);
+            }
         }
         if matches!(decoded_frame, Ok(Some(_))) && !self.has_given_picture {
             self.has_given_picture = true;
@@ -377,6 +437,14 @@ impl MediaCodecVideoFrameSource {
     /// Whether 10 bits were asked for and no picture came yet: 8 can still be.
     fn is_waiting_for_first_ten_bit_picture(&self) -> bool {
         self.requested_depth == RequestedDepth::TenBits && !self.has_given_picture
+    }
+
+    /// Whether the phone's decoder failed without a picture, and Android has one of
+    /// its own for this codec.
+    fn can_try_the_software_decoder(&self) -> bool {
+        self.decoder_choice == DecoderChoice::Phone
+            && !self.has_given_picture
+            && !software_decoder_names(&self.video_kind.mime_type).is_empty()
     }
 
     /// Tells the app's log, once, how the video is read: when its first picture
@@ -400,6 +468,7 @@ impl MediaCodecVideoFrameSource {
             first_depth_asked: self.first_depth_asked,
             depth_used: self.requested_depth,
             ten_bit_failure: self.ten_bit_failure.clone(),
+            phone_decoder_failure: self.phone_decoder_failure.clone(),
             decoder_name: self
                 .decoder
                 .as_ref()
@@ -417,7 +486,9 @@ impl MediaCodecVideoFrameSource {
     /// Decodes the next frame with the decoder as it is, or returns `None` at the
     /// end of the video.
     fn decode_next_frame_as_requested(&mut self) -> Result<Option<DecodedFrame>, MediaError> {
-        let mut stall_watch = if self.is_waiting_for_first_ten_bit_picture() {
+        let mut stall_watch = if self.decoder_choice == DecoderChoice::Phone
+            && self.is_waiting_for_first_ten_bit_picture()
+        {
             StallWatch::with_limit(FIRST_TEN_BIT_PICTURE_TIMEOUT)
         } else {
             StallWatch::new()
@@ -733,9 +804,10 @@ struct StartedDecoder {
 fn start_picture_decoder(
     track_format: &mut MediaFormat,
     wanted_depth: RequestedDepth,
+    choice: DecoderChoice,
 ) -> Result<StartedDecoder, String> {
     start_with_retries(
-        || start_picture_decoder_once(track_format, wanted_depth),
+        || start_picture_decoder_once(track_format, wanted_depth, choice),
         std::thread::sleep,
     )
 }
@@ -747,11 +819,12 @@ fn start_picture_decoder(
 fn start_picture_decoder_once(
     track_format: &mut MediaFormat,
     wanted_depth: RequestedDepth,
+    choice: DecoderChoice,
 ) -> Result<StartedDecoder, StartFailure> {
     let mut ten_bit_failure = None;
     if wanted_depth == RequestedDepth::TenBits {
         track_format.set_i32(KEY_COLOR_FORMAT, COLOR_FORMAT_YUV_P010);
-        match start_decoder_once(track_format) {
+        match start_decoder_once(track_format, choice) {
             Ok(decoder) => {
                 return Ok(StartedDecoder {
                     decoder,
@@ -764,7 +837,7 @@ fn start_picture_decoder_once(
         }
     }
     track_format.set_i32(KEY_COLOR_FORMAT, COLOR_FORMAT_YUV420_FLEXIBLE);
-    start_decoder_once(track_format).map(|decoder| StartedDecoder {
+    start_decoder_once(track_format, choice).map(|decoder| StartedDecoder {
         decoder,
         depth: RequestedDepth::EightBits,
         ten_bit_failure,
