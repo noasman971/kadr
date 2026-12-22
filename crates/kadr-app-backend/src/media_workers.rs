@@ -514,7 +514,7 @@ mod tests {
         assert_eq!(threads_seen, (1, 1, true));
     }
 
-    fn thumbnail_job(second: i64) -> (ThumbnailJob, Receiver<PictureReply>) {
+    fn thumbnail_job(second: u64) -> (ThumbnailJob, Receiver<PictureReply>) {
         let (reply, answer) = mpsc::channel();
         let job = ThumbnailJob {
             file_path: PathBuf::from("a.mp4"),
