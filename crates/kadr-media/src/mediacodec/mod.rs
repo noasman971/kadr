@@ -156,6 +156,14 @@ mod android_backend {
             audio_segment::decode_audio_segment(request)
         }
 
+        fn stream_audio_segment(
+            &self,
+            request: &AudioSegmentRequest,
+            on_samples: &mut dyn FnMut(&[f32]),
+        ) -> Result<(), MediaError> {
+            audio_segment::stream_audio_segment(request, on_samples)
+        }
+
         fn create_export_sink(
             &self,
             settings: &ExportSinkSettings,

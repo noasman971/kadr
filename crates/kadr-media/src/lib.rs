@@ -7,7 +7,8 @@
 //!   frame rate, sound format);
 //! - [`MediaBackend::open_video_source`]: read the exact picture shown at any time;
 //! - [`MediaBackend::decode_audio_segment`]: decode a range of sound, at any
-//!   speed, as stereo;
+//!   speed, as stereo, or a whole file's as it is decoded with
+//!   [`MediaBackend::stream_audio_segment`];
 //! - [`MediaBackend::create_export_sink`]: write an MP4 file (H.264 or HEVC, with
 //!   AAC sound), with a hardware encoder when one is available;
 //! - [`MediaBackend::create_sound_export_sink`]: write the sound alone (AAC in
@@ -56,6 +57,12 @@ pub mod picture_shrinking;
 #[cfg(any(feature = "ffmpeg", all(feature = "mediacodec", target_os = "android")))]
 mod picture_turning;
 pub mod sound_processing;
+#[cfg(any(
+    feature = "ffmpeg",
+    all(feature = "mediacodec", target_os = "android"),
+    test
+))]
+mod sound_streaming;
 pub mod test_patterns;
 pub mod video_frame;
 mod wav_sink;

@@ -10,7 +10,8 @@
 //! ```
 //!
 //! The result is then padded or cut to the exact length requested, so a clip's
-//! sound always lasts exactly as long as the clip.
+//! sound always lasts exactly as long as the clip. It comes out as it is
+//! decoded ([`stream_audio_segment`]); [`decode_audio_segment`] gathers it.
 
 use std::path::Path;
 
@@ -26,6 +27,7 @@ use super::{decoding_failure, open_input_file};
 use crate::audio_buffer::{AudioBuffer, STEREO_CHANNEL_COUNT};
 use crate::backend::AudioSegmentRequest;
 use crate::error::MediaError;
+use crate::sound_streaming::ExactLengthOutput;
 
 /// Decoding continues this long past the end of the range, so the trim filter
 /// receives every sample it needs even if packets are slightly out of order.
@@ -42,6 +44,23 @@ const BYTES_PER_FLOAT_SAMPLE: usize = 4;
 pub(crate) fn decode_audio_segment(
     request: &AudioSegmentRequest,
 ) -> Result<AudioBuffer, MediaError> {
+    let mut interleaved_samples =
+        Vec::with_capacity(request.output_samples_per_channel * STEREO_CHANNEL_COUNT);
+    stream_audio_segment(request, &mut |samples| {
+        interleaved_samples.extend_from_slice(samples);
+    })?;
+    Ok(AudioBuffer::from_interleaved_stereo(
+        request.output_sample_rate_in_hertz,
+        interleaved_samples,
+    ))
+}
+
+/// Decodes the requested range of a file's sound and hands it to `on_samples`
+/// as the filters give it: about one compressed frame of sound at a time.
+pub(crate) fn stream_audio_segment(
+    request: &AudioSegmentRequest,
+    on_samples: &mut dyn FnMut(&[f32]),
+) -> Result<(), MediaError> {
     validate_request(request)?;
     let file_path = request.file_path.as_path();
     let mut input = open_input_file(file_path)?;
@@ -77,9 +96,8 @@ pub(crate) fn decode_audio_segment(
         stream_time_base,
         stream_start_in_stream_units,
         stop_after: request.source_end + DECODING_MARGIN_AFTER_RANGE,
-        interleaved_samples: Vec::with_capacity(
-            request.output_samples_per_channel * STEREO_CHANNEL_COUNT,
-        ),
+        output: ExactLengthOutput::new(request.output_samples_per_channel, on_samples),
+        converted_samples: Vec::new(),
         filters_have_ended: false,
     };
 
@@ -96,13 +114,8 @@ pub(crate) fn decode_audio_segment(
         }
     }
     segment_decoder.finish(&mut filter_graph)?;
-
-    let mut result = AudioBuffer::from_interleaved_stereo(
-        request.output_sample_rate_in_hertz,
-        segment_decoder.interleaved_samples,
-    );
-    result.resize(request.output_samples_per_channel);
-    Ok(result)
+    segment_decoder.output.finish();
+    Ok(())
 }
 
 fn validate_request(request: &AudioSegmentRequest) -> Result<(), MediaError> {
@@ -123,13 +136,15 @@ fn validate_request(request: &AudioSegmentRequest) -> Result<(), MediaError> {
 }
 
 /// The decoding state of one segment.
-struct SegmentDecoder<'path> {
-    file_path: &'path Path,
+struct SegmentDecoder<'segment> {
+    file_path: &'segment Path,
     decoder: ffmpeg::decoder::Audio,
     stream_time_base: Rational,
     stream_start_in_stream_units: i64,
     stop_after: Timestamp,
-    interleaved_samples: Vec<f32>,
+    output: ExactLengthOutput<'segment>,
+    /// Kept between frames to be filled again: one frame's samples.
+    converted_samples: Vec<f32>,
     /// Set once the trim filter has passed the end of the range: the filters
     /// then refuse any more sound, which is expected.
     filters_have_ended: bool,
@@ -196,7 +211,7 @@ impl SegmentDecoder<'_> {
         self.collect_filtered_samples(filter_graph)
     }
 
-    /// Appends every frame the filters have ready.
+    /// Hands over every frame the filters have ready.
     fn collect_filtered_samples(
         &mut self,
         filter_graph: &mut ffmpeg::filter::Graph,
@@ -209,8 +224,10 @@ impl SegmentDecoder<'_> {
             let interleaved_value_count = filtered_frame.samples() * STEREO_CHANNEL_COUNT;
             let bytes = &filtered_frame.data(0)[..interleaved_value_count * BYTES_PER_FLOAT_SAMPLE];
             let (sample_bytes, _) = bytes.as_chunks::<BYTES_PER_FLOAT_SAMPLE>();
-            self.interleaved_samples
+            self.converted_samples.clear();
+            self.converted_samples
                 .extend(sample_bytes.iter().map(|bytes| f32::from_ne_bytes(*bytes)));
+            self.output.give(&self.converted_samples);
         }
         Ok(())
     }

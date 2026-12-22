@@ -23,10 +23,13 @@
   Its look is dark, the picture the only colours (decision records 0145 and
   0147): what the editor has to say floats over the preview, so that nothing
   moves; an open sheet makes the preview smaller rather than hide it; and the
-  preview can take the whole screen.
+  preview can take the whole screen, the picture alone then: a tap on it plays
+  or pauses, and nothing on it can be selected or moved.
 -->
 <script lang="ts">
   import { onMount, untrack } from "svelte";
+
+  import { ticksPerFrame } from "$desktop/time/ticks";
 
   import BlurOverlay from "./BlurOverlay.svelte";
   import BlurPanel from "./BlurPanel.svelte";
@@ -57,6 +60,7 @@
   import ToolRow from "./ToolRow.svelte";
   import TransitionSheet from "./TransitionSheet.svelte";
   import { clockOf } from "../editing/clock";
+  import { frameRateOf } from "../editing/mainTrack";
   import { translate } from "../i18n/translate";
   import { addBackStep } from "../state/backSteps";
   import { editorSession } from "../state/editorSession.svelte";
@@ -110,16 +114,11 @@
     loadingLabel ?? translate(view && view.durationTicks === 0 ? "editor.noFrame" : "editor.loadingProject"),
   );
 
-  function openFullScreen(): void {
-    editorSession.select(null);
-    isFullScreen = true;
-  }
-
   // The phone's back button: out of the project, the selection first, and out
-  // of the full screen; the sheets put their own steps after these.
-  onMount(() => addBackStep(() => void editorSession.closeProject()));
-  $effect(() => (editorSession.selectedClipId === null ? undefined : addBackStep(() => editorSession.select(null))));
-  $effect(() => (isFullScreen ? addBackStep(() => (isFullScreen = false)) : undefined));
+  // of the full screen; the panels and the sheets put their own steps over these.
+  onMount(() => addBackStep(() => void editorSession.closeProject(), "project"));
+  $effect(() => (editorSession.selectedClipId === null ? undefined : addBackStep(() => editorSession.select(null), "selection")));
+  $effect(() => (isFullScreen ? addBackStep(() => (isFullScreen = false), "fullScreen") : undefined));
 
   // Leaving the app (home button, another app, the screen turned off) pauses
   // playback: its sound would otherwise go on in the background.
@@ -148,7 +147,7 @@
 <main class="editor" class:full-screen={isFullScreen} style:--preview-cover={`${cover}px`}>
   {#if !isFullScreen}
     <header class="top-bar" bind:this={topBar}>
-      <button class="icon-button" type="button" aria-label={translate("editor.back")} disabled={!view} onclick={() => editorSession.closeProject()}>
+      <button class="icon-button" type="button" aria-label={translate("editor.back")} onclick={() => editorSession.closeProject()}>
         <Icon name="close" size={24} />
       </button>
       <button class="size" type="button" aria-label={translate("editor.exportSettings")} disabled={isEmpty} onclick={() => editorSession.chooseExport()}>
@@ -164,9 +163,14 @@
   {/if}
 
   <PreviewSurface target={editorSession} label={translate("editor.preview")} placeholder={previewPlaceholder}>
-    <BlurOverlay />
-    <PlaceOverlay />
-    <ClipPictureOverlay />
+    {#if isFullScreen}
+      <!-- The play button below does the same for a keyboard and a screen reader. -->
+      <div class="whole-picture" role="presentation" onclick={() => editorSession.togglePlayback()}></div>
+    {:else}
+      <BlurOverlay />
+      <PlaceOverlay />
+      <ClipPictureOverlay />
+    {/if}
     <EditorNotice
       failure={editorSession.failure}
       notice={editorSession.notice ?? (view ? loadingLabel : null)}
@@ -181,7 +185,7 @@
         value={editorSession.playheadTicks}
         minimum={0}
         maximum={view?.durationTicks ?? 0}
-        step={1}
+        step={view ? ticksPerFrame(frameRateOf(view)) : 1}
         isBare
         format={clockOf}
         onMove={(ticks) => ticks !== null && editorSession.seek(ticks)}
@@ -197,7 +201,7 @@
         type="button"
         aria-label={translate(isFullScreen ? "editor.leaveFullScreen" : "editor.fullScreen")}
         disabled={isEmpty || isOnAPanel}
-        onclick={() => (isFullScreen ? (isFullScreen = false) : openFullScreen())}
+        onclick={() => (isFullScreen = !isFullScreen)}
       >
         <Icon name={isFullScreen ? "minimize" : "stretch"} size={18} />
       </button>
@@ -230,9 +234,9 @@
     </div>
   </div>
 
-  {#if !isFullScreen}
-    <EditorTimeline />
+  <EditorTimeline isHidden={isFullScreen} />
 
+  {#if !isFullScreen}
     {#if blurPhase === "drawing" || blurPhase === "tracking"}
       <BlurPanel />
     {:else if picturePhase === "cropping" || picturePhase === "pickingKey"}
@@ -380,6 +384,11 @@
   .export:active span,
   .size:active span {
     opacity: 0.8;
+  }
+
+  .whole-picture {
+    position: absolute;
+    inset: 0;
   }
 
   .scrub {

@@ -65,7 +65,9 @@ pub async fn delete_project(state: State<'_, MobileState>, file_name: String) ->
 
 /// The picture the home screen shows for the project file `file_name`: the
 /// start of its first clip, within `max_width` × `max_height` pixels, as
-/// `get_thumbnail` answers it. The project is only read, never opened.
+/// `get_thumbnail` answers it. The project is only read, never opened. The home
+/// screen asks for every cover at once, the ones in sight first: they are made
+/// in that order, whichever project is read first.
 ///
 /// # Errors
 ///
@@ -78,6 +80,7 @@ pub async fn get_project_cover(
     max_width: u32,
     max_height: u32,
 ) -> CommandResult<Response> {
+    let turn = state.thumbnails.take_cover_turn();
     let project_path = state.folders.project_path(&file_name)?;
     let (media_path, source_time) = run_blocking(move || {
         let project = load_project_file(&project_path).map_err(|error| {
@@ -91,7 +94,8 @@ pub async fn get_project_cover(
         })
     })
     .await?;
-    let answer = state.thumbnails.request_thumbnail(
+    let answer = state.thumbnails.request_cover(
+        turn,
         media_path,
         source_time,
         bounded_size(max_width, max_height, LARGEST_THUMBNAIL_SIDE_IN_PIXELS),

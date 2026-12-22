@@ -5,6 +5,9 @@
 //! time, the video under the playhead first, and none is forgotten. The video
 //! being made is only stopped when the project that needs it is left: stopping
 //! it for a more urgent one would throw away what is already done.
+//!
+//! The queue also remembers every video of the open project, its proxy made or
+//! not: trimming the proxies' folder leaves theirs.
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -18,6 +21,8 @@ pub struct ProxyQueue {
     making: Option<PathBuf>,
     /// Whether the proxy being made is no longer wanted.
     is_making_unwanted: bool,
+    /// Every video of the open project, its turn passed or not.
+    project_videos: Vec<PathBuf>,
 }
 
 impl ProxyQueue {
@@ -35,6 +40,7 @@ impl ProxyQueue {
             .making
             .as_ref()
             .is_some_and(|making| was_unwanted || !file_paths.contains(making));
+        self.project_videos.clear();
         self.add(file_paths);
         left
     }
@@ -47,7 +53,15 @@ impl ProxyQueue {
             if !is_being_made && !self.waiting.contains(file_path) {
                 self.waiting.push_back(file_path.clone());
             }
+            if !self.project_videos.contains(file_path) {
+                self.project_videos.push(file_path.clone());
+            }
         }
+    }
+
+    /// Every video of the open project, its proxy made, waiting or refused.
+    pub fn project_videos(&self) -> &[PathBuf] {
+        &self.project_videos
     }
 
     /// Makes the proxy of `file_path` the next one, if it is waiting: the
@@ -142,6 +156,18 @@ mod tests {
         queue.finish();
         assert!(!queue.should_stop_making());
         assert_eq!(all_in_order(&mut queue), paths(&["b"]));
+    }
+
+    #[test]
+    fn the_open_project_s_videos_are_remembered_once_their_turn_is_passed() {
+        let mut queue = ProxyQueue::default();
+        queue.replace(&paths(&["a", "b"]));
+        queue.start_next();
+        queue.finish();
+        queue.add(&paths(&["c", "a"]));
+        assert_eq!(queue.project_videos(), paths(&["a", "b", "c"]));
+        queue.replace(&paths(&["b", "d"]));
+        assert_eq!(queue.project_videos(), paths(&["b", "d"]));
     }
 
     #[test]

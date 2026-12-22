@@ -44,7 +44,7 @@
   /** The finger pulling the sheet down: where it started, and how far it went. */
   let pull = $state<{ pointerId: number; startY: number; distance: number } | null>(null);
 
-  onMount(() => addBackStep(closeUnlessLocked));
+  onMount(() => addBackStep(closeUnlessLocked, "sheet"));
 
   function closeUnlessLocked(): void {
     if (!isLocked) {

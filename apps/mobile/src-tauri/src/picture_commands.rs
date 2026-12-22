@@ -202,6 +202,7 @@ pub async fn replace_clip_video<R: Runtime>(
         return Ok(None);
     };
     let backend = Arc::clone(&state.backend);
+    let shown_video = video_path.clone();
     let description = run_blocking(move || {
         let description = backend.probe(&video_path).map_err(|error| {
             CommandError::new(ErrorCode::MediaUnreadable, error).about_file(&video_path)
@@ -216,10 +217,11 @@ pub async fn replace_clip_video<R: Runtime>(
         Ok(description)
     })
     .await?;
-    edit_and_show(&state, opening_identity, |session, _| {
+    let response = edit_and_show(&state, opening_identity, |session, _| {
         import_and_replace_clip_media(session, clip_id, description)
-    })
-    .map(Some)
+    })?;
+    state.proxies.make_proxies_of_too(&[shown_video]);
+    Ok(Some(response))
 }
 
 /// Imports `description` (unless the project has its file already) and makes

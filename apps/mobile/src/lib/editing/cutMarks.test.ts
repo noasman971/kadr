@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { ClipView, TrackView, TransitionView } from "$desktop/api/types";
 import { TICKS_PER_SECOND, ticksPerFrame } from "$desktop/time/ticks";
 
-import { CUT_REACH_IN_CSS_PIXELS, cutUnderFinger, cutsOf, momentShowingEntry, passesCut } from "./cutMarks";
+import { CUT_REACH_IN_CSS_PIXELS, cutUnderFinger, cutsOf, markedCutsOf, momentShowingEntry, passesCut } from "./cutMarks";
 
 const SECOND = TICKS_PER_SECOND;
 const THIRTY_FPS = { numerator: 30, denominator: 1 };
@@ -65,6 +65,26 @@ describe("the cuts of the main track", () => {
     expect(cutUnderFinger(65, cuts, xOf)?.after.id).toBe(2);
     expect(cutUnderFinger(115, cuts, xOf)?.after.id).toBe(3);
     expect(cutUnderFinger(60 + CUT_REACH_IN_CSS_PIXELS + 1, cuts, xOf)).toBeNull();
+  });
+});
+
+describe("the marks of the cuts", () => {
+  const clips = track([
+    clip(1, 0, 1, { next: 2 }),
+    clip(2, 1, 2, { previous: 1, next: 3 }),
+    clip(3, 2, 3, { previous: 2, next: 4 }),
+    clip(4, 3, 4, { previous: 3 }),
+  ]);
+  const secondsMarked = (selectedClipId: number | null) => markedCutsOf(clips, selectedClipId).map((cut) => cut.ticks / SECOND);
+
+  it("give way to the selected clip's handles", () => {
+    expect(secondsMarked(2)).toEqual([3]);
+    expect(secondsMarked(4)).toEqual([1, 2]);
+  });
+
+  it("are on every cut when no clip of the track is selected", () => {
+    expect(secondsMarked(null)).toEqual([1, 2, 3]);
+    expect(secondsMarked(99)).toEqual([1, 2, 3]);
   });
 });
 

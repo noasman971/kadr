@@ -14,6 +14,10 @@
 //! frames ahead while the edit plays, are rendered in the order asked, so the
 //! next frames are ready before their time comes.
 //!
+//! The thumbnail thread makes two kinds of pictures too ([`ThumbnailLine`]): the
+//! timeline's, the last asked first, then the home screen's covers, the first
+//! asked first.
+//!
 //! The preview thread runs its parallel loops (shrinking the picture, converting
 //! it, composing on the CPU) on itself alone, not on rayon's pool of one thread
 //! per core: a loop over the cores ends with its slowest piece, and while other
@@ -27,9 +31,10 @@
 //! Dropping a worker ends its thread and waits for it: nothing the thread holds
 //! (decoders, a GPU device) outlives its owner.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread::{self, JoinHandle};
 
@@ -86,8 +91,26 @@ pub struct PreviewJob {
     pub reply: Sender<PictureReply>,
 }
 
+/// A cover's place among the covers: the first asked is made first
+/// ([`ThumbnailWorker::take_cover_turn`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct CoverTurn(u64);
+
+/// What a thumbnail is for, which decides how it waits for its turn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ThumbnailUse {
+    /// A tile of the timeline: the last asked is made first. On a timeline
+    /// sliding under a finger, the last ones asked are the ones in sight.
+    Timeline,
+    /// A project's cover on the home screen: made once no tile waits, in the
+    /// order of the turns. They are all asked at once, the ones in sight first.
+    Cover(CoverTurn),
+}
+
 /// A request for a thumbnail.
 pub struct ThumbnailJob {
+    /// What it is for.
+    pub shown_in: ThumbnailUse,
     /// The video or picture file.
     pub file_path: PathBuf,
     /// Time from the start of the file.
@@ -102,6 +125,9 @@ pub struct ThumbnailJob {
 enum WorkerRequest<Job> {
     /// A picture.
     Picture(Job),
+    /// The project is left: answer the pictures of it still waiting
+    /// "superseded".
+    ProjectLeft,
     /// Close every open file, then answer.
     CloseFiles(Sender<()>),
 }
@@ -214,6 +240,8 @@ impl PreviewWorker {
 /// Sends jobs to the thumbnail thread.
 pub struct ThumbnailWorker {
     worker: WorkerThread<ThumbnailJob>,
+    /// Counts the covers' turns.
+    next_cover_turn: AtomicU64,
 }
 
 impl ThumbnailWorker {
@@ -230,7 +258,10 @@ impl ThumbnailWorker {
         let worker = WorkerThread::start("kadr-thumbnails", move |jobs| {
             run_thumbnail_thread(backend.as_ref(), proxies, jobs);
         })?;
-        Ok(Self { worker })
+        Ok(Self {
+            worker,
+            next_cover_turn: AtomicU64::new(0),
+        })
     }
 
     /// Closes every file the thumbnail thread holds open. Blocks for a moment:
@@ -239,15 +270,57 @@ impl ThumbnailWorker {
         self.worker.close_files();
     }
 
-    /// Asks for a thumbnail; the answer arrives on the returned channel.
+    /// Drops the timeline's thumbnails still waiting, answered "superseded":
+    /// the project is left, and another one's pictures are waited for. Covers
+    /// stay in line: the home screen may be showing.
+    pub fn forget_timeline_thumbnails(&self) {
+        // A thread that stopped has nothing waiting.
+        let _ = self.worker.jobs.send(WorkerRequest::ProjectLeft);
+    }
+
+    /// Asks for a thumbnail of the timeline; the answer arrives on the returned
+    /// channel.
     pub fn request_thumbnail(
         &self,
         file_path: PathBuf,
         source_time: Timestamp,
         maximum_size: PictureSize,
     ) -> Receiver<PictureReply> {
+        self.request_picture(ThumbnailUse::Timeline, file_path, source_time, maximum_size)
+    }
+
+    /// The next cover's turn. Taken as soon as a cover is asked for: what it
+    /// shows is read from its project first, which takes longer for some.
+    pub fn take_cover_turn(&self) -> CoverTurn {
+        CoverTurn(self.next_cover_turn.fetch_add(1, Ordering::Relaxed))
+    }
+
+    /// Asks for the cover of `turn`; the answer arrives on the returned channel.
+    pub fn request_cover(
+        &self,
+        turn: CoverTurn,
+        file_path: PathBuf,
+        source_time: Timestamp,
+        maximum_size: PictureSize,
+    ) -> Receiver<PictureReply> {
+        self.request_picture(
+            ThumbnailUse::Cover(turn),
+            file_path,
+            source_time,
+            maximum_size,
+        )
+    }
+
+    fn request_picture(
+        &self,
+        shown_in: ThumbnailUse,
+        file_path: PathBuf,
+        source_time: Timestamp,
+        maximum_size: PictureSize,
+    ) -> Receiver<PictureReply> {
         let (reply, answer) = mpsc::channel();
         let job = ThumbnailJob {
+            shown_in,
             file_path,
             source_time,
             maximum_size,
@@ -330,6 +403,7 @@ fn take_preview_request(
 ) {
     match request {
         WorkerRequest::Picture(job) => put_preview_job_in_line(job, waiting_jobs),
+        WorkerRequest::ProjectLeft => supersede_waiting_frames(waiting_jobs),
         WorkerRequest::CloseFiles(answer) => {
             renderer.close_open_files();
             let _ = answer.send(());
@@ -341,14 +415,18 @@ fn take_preview_request(
 /// waiting before it "superseded".
 fn put_preview_job_in_line(job: PreviewJob, waiting_jobs: &mut VecDeque<PreviewJob>) {
     if job.kind == PreviewFrameKind::Still {
-        for older_job in waiting_jobs.drain(..) {
-            let _ = older_job.reply.send(Err(CommandError::new(
-                ErrorCode::Superseded,
-                "a newer frame was asked for",
-            )));
-        }
+        supersede_waiting_frames(waiting_jobs);
     }
     waiting_jobs.push_back(job);
+}
+
+fn supersede_waiting_frames(waiting_jobs: &mut VecDeque<PreviewJob>) {
+    for older_job in waiting_jobs.drain(..) {
+        let _ = older_job.reply.send(Err(CommandError::new(
+            ErrorCode::Superseded,
+            "a newer frame was asked for",
+        )));
+    }
 }
 
 fn answer_every_job_with_error(jobs: &Receiver<WorkerRequest<PreviewJob>>, details: &str) {
@@ -359,6 +437,7 @@ fn answer_every_job_with_error(jobs: &Receiver<WorkerRequest<PreviewJob>>, detai
                     .reply
                     .send(Err(CommandError::new(ErrorCode::PreviewFailed, details)));
             }
+            WorkerRequest::ProjectLeft => {}
             WorkerRequest::CloseFiles(answer) => {
                 let _ = answer.send(());
             }
@@ -366,28 +445,76 @@ fn answer_every_job_with_error(jobs: &Receiver<WorkerRequest<PreviewJob>>, detai
     }
 }
 
+/// The thumbnails waiting for their turn (see [`ThumbnailUse`]).
+#[derive(Default)]
+struct ThumbnailLine {
+    /// The timeline's, the last asked at the end.
+    for_the_timeline: Vec<ThumbnailJob>,
+    covers: BTreeMap<CoverTurn, ThumbnailJob>,
+}
+
+impl ThumbnailLine {
+    fn add(&mut self, job: ThumbnailJob) {
+        match job.shown_in {
+            ThumbnailUse::Timeline => self.for_the_timeline.push(job),
+            ThumbnailUse::Cover(turn) => {
+                self.covers.insert(turn, job);
+            }
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.for_the_timeline.is_empty() && self.covers.is_empty()
+    }
+
+    /// Takes the next thumbnail to make out of the line.
+    fn take_next(&mut self) -> Option<ThumbnailJob> {
+        self.for_the_timeline
+            .pop()
+            .or_else(|| self.covers.pop_first().map(|(_, job)| job))
+    }
+
+    /// Answers the timeline's thumbnails "superseded".
+    fn forget_the_timeline(&mut self) {
+        for job in self.for_the_timeline.drain(..) {
+            let _ = job.reply.send(Err(CommandError::new(
+                ErrorCode::Superseded,
+                "the project this thumbnail was for is left",
+            )));
+        }
+    }
+}
+
+/// What the thumbnail thread does next.
+enum ThumbnailWork {
+    /// Makes a thumbnail.
+    Make(ThumbnailJob),
+    /// Closes every open file, then answers.
+    CloseFiles(Sender<()>),
+}
+
 /// The next thing to do on the thumbnail thread, waiting for one when there is
-/// nothing: closing the files as soon as it is asked, otherwise the thumbnail
-/// asked last. On a timeline sliding under a finger, the last ones asked are
-/// the ones in sight; the others wait. `None` once nobody can ask any more.
-fn take_newest_thumbnail_request(
+/// nothing: closing the files as soon as it is asked, otherwise the next
+/// thumbnail of the line. `None` once nobody can ask any more.
+fn next_thumbnail_work(
     jobs: &Receiver<WorkerRequest<ThumbnailJob>>,
-    waiting_jobs: &mut Vec<ThumbnailJob>,
-) -> Option<WorkerRequest<ThumbnailJob>> {
+    line: &mut ThumbnailLine,
+) -> Option<ThumbnailWork> {
     loop {
-        let request = if waiting_jobs.is_empty() {
+        let request = if line.is_empty() {
             jobs.recv().ok()?
         } else {
             match jobs.try_recv() {
                 Ok(request) => request,
-                Err(TryRecvError::Empty) => return waiting_jobs.pop().map(WorkerRequest::Picture),
+                Err(TryRecvError::Empty) => return line.take_next().map(ThumbnailWork::Make),
                 // The owner is gone, and waits for this thread to end.
                 Err(TryRecvError::Disconnected) => return None,
             }
         };
         match request {
-            WorkerRequest::Picture(job) => waiting_jobs.push(job),
-            close_files @ WorkerRequest::CloseFiles(_) => return Some(close_files),
+            WorkerRequest::Picture(job) => line.add(job),
+            WorkerRequest::ProjectLeft => line.forget_the_timeline(),
+            WorkerRequest::CloseFiles(answer) => return Some(ThumbnailWork::CloseFiles(answer)),
         }
     }
 }
@@ -399,11 +526,11 @@ fn run_thumbnail_thread(
 ) {
     let mut thumbnail_maker = ThumbnailMaker::new();
     thumbnail_maker.use_proxies(proxies);
-    let mut waiting_jobs = Vec::new();
-    while let Some(request) = take_newest_thumbnail_request(jobs, &mut waiting_jobs) {
-        let job = match request {
-            WorkerRequest::Picture(job) => job,
-            WorkerRequest::CloseFiles(answer) => {
+    let mut line = ThumbnailLine::default();
+    while let Some(work) = next_thumbnail_work(jobs, &mut line) {
+        let job = match work {
+            ThumbnailWork::Make(job) => job,
+            ThumbnailWork::CloseFiles(answer) => {
                 thumbnail_maker.close_open_files();
                 let _ = answer.send(());
                 continue;
@@ -423,7 +550,7 @@ fn run_thumbnail_thread(
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::AtomicBool;
     use std::time::Duration;
 
     use kadr_core::project::ProjectSettings;
@@ -514,9 +641,13 @@ mod tests {
         assert_eq!(threads_seen, (1, 1, true));
     }
 
-    fn thumbnail_job(second: u64) -> (ThumbnailJob, Receiver<PictureReply>) {
+    fn thumbnail_job(
+        shown_in: ThumbnailUse,
+        second: u64,
+    ) -> (ThumbnailJob, Receiver<PictureReply>) {
         let (reply, answer) = mpsc::channel();
         let job = ThumbnailJob {
+            shown_in,
             file_path: PathBuf::from("a.mp4"),
             source_time: Timestamp::from_whole_seconds(second),
             maximum_size: bounded_size(64, 64, LARGEST_THUMBNAIL_SIDE_IN_PIXELS),
@@ -525,41 +656,87 @@ mod tests {
         (job, answer)
     }
 
-    #[test]
-    fn the_thumbnail_asked_last_is_made_first_and_closing_files_does_not_wait() {
-        let (sender, jobs) = mpsc::channel();
-        let mut waiting_jobs = Vec::new();
-        for second in [1, 2, 3] {
-            sender
-                .send(WorkerRequest::Picture(thumbnail_job(second).0))
-                .unwrap();
-        }
-        let second_taken = |request: Option<WorkerRequest<ThumbnailJob>>| match request {
-            Some(WorkerRequest::Picture(job)) => Some(job.source_time),
+    /// The second of its file the next thumbnail made shows, or `None` when
+    /// the thread has something else to do.
+    fn second_made_next(
+        jobs: &Receiver<WorkerRequest<ThumbnailJob>>,
+        line: &mut ThumbnailLine,
+    ) -> Option<u64> {
+        match next_thumbnail_work(jobs, line) {
+            Some(ThumbnailWork::Make(job)) => {
+                Some(job.source_time.ticks() / Timestamp::from_whole_seconds(1).ticks())
+            }
             _ => None,
+        }
+    }
+
+    #[test]
+    fn the_timeline_s_thumbnail_asked_last_is_made_first_and_closing_files_does_not_wait() {
+        let (sender, jobs) = mpsc::channel();
+        let mut line = ThumbnailLine::default();
+        let ask = |second| {
+            let (job, _) = thumbnail_job(ThumbnailUse::Timeline, second);
+            sender.send(WorkerRequest::Picture(job)).unwrap();
         };
-        assert_eq!(
-            second_taken(take_newest_thumbnail_request(&jobs, &mut waiting_jobs)),
-            Some(Timestamp::from_whole_seconds(3))
-        );
-        sender
-            .send(WorkerRequest::Picture(thumbnail_job(4).0))
-            .unwrap();
+        for second in [1, 2, 3] {
+            ask(second);
+        }
+        assert_eq!(second_made_next(&jobs, &mut line), Some(3));
+        ask(4);
         sender
             .send(WorkerRequest::CloseFiles(mpsc::channel().0))
             .unwrap();
         assert!(matches!(
-            take_newest_thumbnail_request(&jobs, &mut waiting_jobs),
-            Some(WorkerRequest::CloseFiles(_))
+            next_thumbnail_work(&jobs, &mut line),
+            Some(ThumbnailWork::CloseFiles(_))
         ));
         for expected in [4, 2, 1] {
-            assert_eq!(
-                second_taken(take_newest_thumbnail_request(&jobs, &mut waiting_jobs)),
-                Some(Timestamp::from_whole_seconds(expected))
-            );
+            assert_eq!(second_made_next(&jobs, &mut line), Some(expected));
         }
         drop(sender);
-        assert!(take_newest_thumbnail_request(&jobs, &mut waiting_jobs).is_none());
+        assert!(next_thumbnail_work(&jobs, &mut line).is_none());
+    }
+
+    #[test]
+    fn covers_are_made_in_the_order_asked_once_no_timeline_thumbnail_waits() {
+        let (sender, jobs) = mpsc::channel();
+        let mut line = ThumbnailLine::default();
+        let ask = |shown_in, second| {
+            let (job, _) = thumbnail_job(shown_in, second);
+            sender.send(WorkerRequest::Picture(job)).unwrap();
+        };
+        // The covers' projects were read in another order than asked: the
+        // second one's took longer.
+        for turn in [1, 3, 4, 2] {
+            ask(ThumbnailUse::Cover(CoverTurn(turn)), turn);
+        }
+        assert_eq!(second_made_next(&jobs, &mut line), Some(1));
+        ask(ThumbnailUse::Timeline, 10);
+        ask(ThumbnailUse::Timeline, 11);
+        for expected in [11, 10, 2, 3, 4] {
+            assert_eq!(second_made_next(&jobs, &mut line), Some(expected));
+        }
+    }
+
+    #[test]
+    fn a_project_left_has_its_thumbnails_answered_at_once_and_not_made() {
+        let (sender, jobs) = mpsc::channel();
+        let mut line = ThumbnailLine::default();
+        let ask = |shown_in, second| {
+            let (job, answer) = thumbnail_job(shown_in, second);
+            sender.send(WorkerRequest::Picture(job)).unwrap();
+            answer
+        };
+        let left = [1, 2, 3].map(|second| ask(ThumbnailUse::Timeline, second));
+        let cover = ask(ThumbnailUse::Cover(CoverTurn(0)), 20);
+        sender.send(WorkerRequest::ProjectLeft).unwrap();
+        let next_project_s = ask(ThumbnailUse::Timeline, 4);
+
+        assert_eq!(second_made_next(&jobs, &mut line), Some(4));
+        assert!(left.iter().all(was_superseded));
+        assert_eq!(second_made_next(&jobs, &mut line), Some(20));
+        // Their pictures were made, not superseded: nothing was answered here.
+        assert!(!was_superseded(&next_project_s) && !was_superseded(&cover));
     }
 
     #[test]

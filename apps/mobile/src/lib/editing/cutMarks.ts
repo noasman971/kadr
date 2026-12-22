@@ -38,6 +38,14 @@ export function cutsOf(track: TrackView): Cut[] {
 }
 
 /**
+ * The cuts of `track` that show their mark, drawn and tapped: at the edges of
+ * the clip `selectedClipId`, its handles are there instead.
+ */
+export function markedCutsOf(track: TrackView, selectedClipId: number | null): Cut[] {
+  return cutsOf(track).filter(({ before, after }) => before.id !== selectedClipId && after.id !== selectedClipId);
+}
+
+/**
  * The cut nearest to `x` (CSS pixels from the timeline's left) within
  * `CUT_REACH_IN_CSS_PIXELS`, given where each tick is (`xOfTicks`); `null`
  * when none is that close.

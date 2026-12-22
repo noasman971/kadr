@@ -7,8 +7,17 @@
 /** Leaves what put the step here. */
 export type BackStep = () => void;
 
-/** The steps into the app, the last one last. */
-const steps: BackStep[] = [];
+/**
+ * What lies over what on the screen, the lowest first. The top one is left
+ * first, whatever the order the steps came in: Svelte mounts a sheet before
+ * the screen under it runs the effect that saw the selection change.
+ */
+const LEVELS = ["project", "selection", "fullScreen", "panel", "sheet"] as const;
+
+export type BackLevel = (typeof LEVELS)[number];
+
+/** The steps into the app, the top one last. */
+const steps: Array<{ goBack: BackStep; height: number }> = [];
 
 declare global {
   interface Window {
@@ -17,24 +26,29 @@ declare global {
   }
 }
 
-/** Adds a step to go back from; the function returned takes it away. */
-export function addBackStep(step: BackStep): () => void {
-  steps.push(step);
+/**
+ * Adds a step to go back from, over those of its `level` already there; the
+ * function returned takes it away. A panel in place of the tools needs no level.
+ */
+export function addBackStep(goBack: BackStep, level: BackLevel = "panel"): () => void {
+  const step = { goBack, height: LEVELS.indexOf(level) };
+  const above = steps.findIndex((other) => other.height > step.height);
+  steps.splice(above < 0 ? steps.length : above, 0, step);
   return () => {
-    const place = steps.lastIndexOf(step);
+    const place = steps.indexOf(step);
     if (place >= 0) {
       steps.splice(place, 1);
     }
   };
 }
 
-/** Goes back from the last step; answers `false` when there is none, and the app can be left. */
+/** Goes back from the top step; answers `false` when there is none, and the app can be left. */
 export function goBackOneStep(): boolean {
-  const last = steps[steps.length - 1];
-  if (!last) {
+  const top = steps[steps.length - 1];
+  if (!top) {
     return false;
   }
-  last();
+  top.goBack();
   return true;
 }
 

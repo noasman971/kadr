@@ -1,8 +1,8 @@
 // The editor's automatic subtitles, export choice (decision records 0125 and
 // 0126), subtitle cues on the timeline (phase 9i), blur tool (phase 9j,
 // decision record 0140), subtitles by hand, silences and beats (phase 9q,
-// decision record 0143), and the home screen's projects renamed and deleted
-// (phase 9r, decision record 0144), with the back end mocked: what is asked of
+// decision record 0143), the home screen's projects renamed and deleted (phase 9r,
+// decision record 0144), and a project left while it loads, with the back end mocked: what is asked of
 // it, and what the sheets show.
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -46,6 +46,7 @@ import { translate, translateDesktopText } from "../i18n/translate";
 
 const backend = vi.hoisted(() => ({
   openProject: vi.fn<(fileName: string) => Promise<ProjectView>>(),
+  closeProject: vi.fn<() => Promise<void>>(),
   applyEdit: vi.fn<(request: EditRequest, openingIdentity: number | null) => Promise<EditResponse>>(),
   listSpeechModels: vi.fn<() => Promise<SpeechModelsView>>(),
   transcribeSpeech:
@@ -842,6 +843,298 @@ describe("adding media and music", () => {
     expect(session.isAllMuted).toBe(false);
     await session.setAllMuted(true);
     expect(backend.applyEdit).toHaveBeenLastCalledWith({ type: "setAllTracksMuted", isMuted: true }, 7);
+  });
+});
+
+describe("a project left while something is on its way", () => {
+  /** What the back end was asked about projects, in order. */
+  let asked: string[];
+
+  /** The answers to the picker, each held back until the test gives it, and what the picker says of its copies. */
+  function heldBackPickers() {
+    const pickers: { answer: ReturnType<typeof pendingAnswer<PickedFiles>>; say: (progress: PickProgress) => void }[] = [];
+    backend.pickSeveral.mockImplementation((say) => {
+      const answer = pendingAnswer<PickedFiles>();
+      pickers.push({ answer, say });
+      return answer.promise;
+    });
+    return pickers;
+  }
+
+  /** Lets every answer given so far reach the session. */
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+  const listed = (name: string): ProjectSummary => ({ fileName: `${name}.kadr`, name, savedAtMilliseconds: 1 });
+
+  beforeEach(() => {
+    asked = [];
+    backend.appFacts.mockResolvedValue({ canPickVideos: true, canShare: true, mediaFolder: "Media" });
+    backend.listMediaVideos.mockResolvedValue([]);
+    backend.listProjects.mockResolvedValue([]);
+    backend.closeProject.mockImplementation(() => {
+      asked.push("close");
+      return Promise.resolve();
+    });
+    backend.openProject.mockImplementation((fileName) => {
+      asked.push(`open ${fileName}`);
+      return Promise.resolve(projectView(1, 9));
+    });
+  });
+
+  it("gives the home screen back at once while a new project's files are copied, and never starts it", async () => {
+    const session = new EditorSession();
+    const pickers = heldBackPickers();
+    const creating = session.pickAndCreateProject();
+    pickers[0]?.say({ copied: 3, total: 20 });
+
+    const leaving = session.closeProject();
+    expect(session.loading).toBeNull();
+    expect(session.isBusy).toBe(false);
+    expect(session.notice).toBe(translate("home.projectNotCreated"));
+    await leaving;
+
+    pickers[0]?.say({ copied: 4, total: 20 });
+    expect(session.loading).toBeNull();
+    pickers[0]?.answer.resolve({ names: ["a.mp4", "b.mp4"], failedCount: 18 });
+    expect(await creating).toBe(false);
+    expect(backend.createProject).not.toHaveBeenCalled();
+    expect(session.view).toBeNull();
+    expect(session.notice).toBe(translate("home.projectNotCreated"));
+  });
+
+  it("shows nothing of the copies left behind in the project started next", async () => {
+    const session = new EditorSession();
+    const pickers = heldBackPickers();
+    const first = session.pickAndCreateProject();
+    pickers[0]?.say({ copied: 3, total: 20 });
+    await session.closeProject();
+
+    const second = session.pickAndCreateProject();
+    expect(session.notice).toBeNull();
+    pickers[1]?.say({ copied: 1, total: 2 });
+    pickers[0]?.say({ copied: 4, total: 20 });
+    expect(session.loading).toEqual({ what: "project", copied: 1, total: 2 });
+    pickers[0]?.answer.reject(new Error("no space left"));
+    await first;
+    expect(session.loading).toEqual({ what: "project", copied: 1, total: 2 });
+    expect(session.isBusy).toBe(true);
+    expect(session.failure).toBeNull();
+
+    backend.createProject.mockResolvedValue({ view: projectView(1, 8), leftOut: [] });
+    pickers[1]?.answer.resolve({ names: ["c.mp4", "d.mp4"], failedCount: 0 });
+    expect(await second).toBe(true);
+    expect(backend.createProject.mock.calls).toEqual([[["c.mp4", "d.mp4"]]]);
+    expect(session.view?.openingIdentity).toBe(8);
+    expect(session.isBusy).toBe(false);
+  });
+
+  it("closes a project created meanwhile, before the one the user opens next, which stays open", async () => {
+    const session = new EditorSession();
+    const created = pendingAnswer<ProjectStarted>();
+    backend.createProject.mockImplementation(() => {
+      asked.push("create");
+      return created.promise;
+    });
+    const creating = session.createProject("a.mp4");
+    await settle();
+    const leaving = session.closeProject();
+    expect(session.loading).toBeNull();
+    const opening = session.openProject("Interview.kadr");
+    await settle();
+    // The back end is still making the first one: opening another now could be undone by it.
+    expect(asked).toEqual(["create"]);
+
+    backend.listProjects.mockResolvedValue([listed("a"), listed("Interview")]);
+    created.resolve({ view: projectView(1, 8), leftOut: ["a.mp4"] });
+    expect(await creating).toBe(false);
+    expect(await opening).toBe(true);
+    await leaving;
+    expect(asked).toEqual(["create", "close", "open Interview.kadr"]);
+    expect(session.view?.openingIdentity).toBe(9);
+    expect(session.notice).toBeNull();
+    // The project was saved: the home screen lists it.
+    expect(session.projects.map((project) => project.name)).toEqual(["a", "Interview"]);
+  });
+
+  it("never shows a project left while it opens, nor why it could not open", async () => {
+    const session = new EditorSession();
+    for (const end of ["opened", "failed"] as const) {
+      const opened = pendingAnswer<ProjectView>();
+      backend.openProject.mockReturnValueOnce(opened.promise);
+      const opening = session.openProject("Interview.kadr");
+      await settle();
+      const leaving = session.closeProject();
+      expect(session.loading).toBeNull();
+      expect(session.isBusy).toBe(false);
+      if (end === "opened") {
+        opened.resolve(projectView());
+      } else {
+        opened.reject(new Error("damaged"));
+      }
+      expect(await opening).toBe(false);
+      await leaving;
+      expect(session.view).toBeNull();
+      expect(session.failure).toBeNull();
+      expect(session.notice).toBeNull();
+    }
+    expect(asked).toEqual(["close", "close"]);
+  });
+
+  it("never starts a project left while it waits for the one left before it", async () => {
+    const session = new EditorSession();
+    const created = pendingAnswer<ProjectStarted>();
+    backend.createProject.mockReturnValue(created.promise);
+    const first = session.createProject("a.mp4");
+    await settle();
+    void session.closeProject();
+    const pickers = heldBackPickers();
+    const second = session.pickAndCreateProject();
+    pickers[0]?.say({ copied: 1, total: 1 });
+    pickers[0]?.answer.resolve({ names: ["b.mp4"], failedCount: 0 });
+    await settle();
+    void session.closeProject();
+    expect(session.notice).toBe(translate("home.projectNotCreated"));
+    created.resolve({ view: projectView(1, 8), leftOut: [] });
+    expect(await Promise.all([first, second])).toEqual([false, false]);
+    expect(backend.createProject.mock.calls).toEqual([[["a.mp4"]]]);
+    expect(session.view).toBeNull();
+  });
+
+  it("renames a project only once the one left while it opened is closed", async () => {
+    const session = new EditorSession();
+    const opened = pendingAnswer<ProjectView>();
+    backend.openProject.mockReturnValueOnce(opened.promise);
+    void session.openProject("Interview.kadr");
+    await settle();
+    void session.closeProject();
+    backend.renameProject.mockImplementation(() => {
+      asked.push("rename");
+      return Promise.resolve("Holidays.kadr");
+    });
+    const renaming = session.renameProject("Interview.kadr", "Holidays");
+    await settle();
+    expect(asked).toEqual([]);
+    opened.resolve(projectView());
+    expect(await renaming).toBe(true);
+    expect(asked).toEqual(["close", "rename"]);
+  });
+
+  it("says at once which added files are lost, and only once", async () => {
+    const session = await sessionWithMusic();
+    const pickers = heldBackPickers();
+    const adding = session.addMedia();
+    pickers[0]?.say({ copied: 3, total: 20 });
+    await session.closeProject();
+    const words = translate("home.filesNotAdded", { count: 20, name: "Interview" });
+    expect(session.view).toBeNull();
+    expect(session.isBusy).toBe(false);
+    expect(session.notice).toBe(words);
+
+    const shown = session.noticesShown;
+    pickers[0]?.say({ copied: 20, total: 20 });
+    pickers[0]?.answer.resolve({ names: ["a.mp4"], failedCount: 19 });
+    await adding;
+    expect(backend.addMediaFiles).not.toHaveBeenCalled();
+    expect(session.loading).toBeNull();
+    expect(session.noticesShown).toBe(shown);
+  });
+
+  it("adds the files whose copies ended before the project was left, then closes it without a word", async () => {
+    const session = await sessionWithMusic();
+    const added = pendingAnswer<MediaAdded>();
+    backend.addMediaFiles.mockImplementation(() => {
+      asked.push("add");
+      return added.promise;
+    });
+    const pickers = heldBackPickers();
+    const adding = session.addMedia();
+    pickers[0]?.say({ copied: 2, total: 2 });
+    pickers[0]?.answer.resolve({ names: ["a.mp4", "b.mp4"], failedCount: 0 });
+    await settle();
+    const leaving = session.closeProject();
+    await settle();
+    expect(asked).toEqual(["add"]);
+    added.resolve({
+      view: projectWithMusic(2),
+      outcome: { createdClipIds: [40], notices: [] },
+      leftOut: [],
+    } as unknown as MediaAdded);
+    await Promise.all([adding, leaving]);
+    expect(asked).toEqual(["add", "close"]);
+    expect(session.view).toBeNull();
+    expect(session.selectedClipId).toBeNull();
+    expect(session.notice).toBeNull();
+  });
+
+  it("says which files are missing, or why none could be added, even when the project is being left", async () => {
+    const leaveWhileAdding = async (end: (added: ReturnType<typeof pendingAnswer<MediaAdded>>) => void) => {
+      const session = await sessionWithMusic();
+      const added = pendingAnswer<MediaAdded>();
+      backend.addMediaFiles.mockReturnValueOnce(added.promise);
+      backend.pickSeveral.mockResolvedValueOnce({ names: ["a.mp4", "b.mp4"], failedCount: 0 });
+      const adding = session.addMedia();
+      await settle();
+      const leaving = session.closeProject();
+      end(added);
+      await Promise.all([adding, leaving]);
+      expect(session.view).toBeNull();
+      return session;
+    };
+
+    const outcome = { createdClipIds: [40], notices: [] };
+    const left = await leaveWhileAdding((added) =>
+      added.resolve({ view: projectWithMusic(2), outcome, leftOut: ["b.mp4"] } as unknown as MediaAdded),
+    );
+    expect(left.notice).toBe(translate("editor.oneFileLeftOut"));
+
+    const failed = await leaveWhileAdding((added) => added.reject(new Error("unreadable")));
+    expect(failed.failure).toContain("unreadable");
+  });
+
+  it("says music is lost once it is known, wherever the user is then, and nothing when none was chosen", async () => {
+    const session = await sessionWithMusic();
+    backend.openProject.mockResolvedValue(projectView(1, 9));
+    const words = translate("home.oneFileNotAdded", { name: "Interview" });
+    const leaveWhileChoosing = async () => {
+      const picked = pendingAnswer<string | null>();
+      backend.pickMedia.mockReturnValueOnce(picked.promise);
+      const adding = session.addMusic();
+      await session.closeProject();
+      expect(session.notice).toBeNull();
+      return { picked, adding };
+    };
+
+    const chosen = await leaveWhileChoosing();
+    const opening = session.openProject("Other.kadr");
+    chosen.picked.resolve("song.mp3");
+    await Promise.all([chosen.adding, opening]);
+    expect(session.view?.openingIdentity).toBe(9);
+    expect(session.notice).toBe(words);
+    expect(backend.addMediaFiles).not.toHaveBeenCalled();
+
+    // Known while the project is still being closed: said once it is.
+    const closed = pendingAnswer<void>();
+    backend.closeProject.mockReturnValueOnce(closed.promise);
+    backend.pickMedia.mockResolvedValueOnce("song.mp3");
+    const adding = session.addMusic();
+    const leaving = session.closeProject();
+    await settle();
+    closed.resolve();
+    await Promise.all([adding, leaving]);
+    expect(session.view).toBeNull();
+    expect(session.notice).toBe(words);
+
+    await session.openProject("Other.kadr");
+    const failed = await leaveWhileChoosing();
+    failed.picked.reject(new Error("no space left"));
+    await failed.adding;
+    expect(session.notice).toBe(words);
+
+    await session.openProject("Other.kadr");
+    const cancelled = await leaveWhileChoosing();
+    cancelled.picked.resolve(null);
+    await cancelled.adding;
+    expect(session.notice).toBeNull();
   });
 });
 
