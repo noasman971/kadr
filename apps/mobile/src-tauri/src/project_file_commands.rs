@@ -109,7 +109,7 @@ pub async fn get_project_cover(
 /// video, photo or freeze frame, on the lowest track when two start together.
 fn cover_of(project: &Project) -> Option<(PathBuf, Timestamp)> {
     let clip = project
-        .timeline
+        .timeline()
         .tracks()
         .iter()
         .filter(|track| track.kind == TrackKind::Video)
