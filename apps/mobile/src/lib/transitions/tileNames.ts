@@ -1,5 +1,5 @@
 // A transition's name under its tile: the computer's, or a shorter one where
-// that one is wider than a tile on a phone.
+// that one is wider than a tile on a phone (74 CSS pixels on a screen of 360).
 
 import type { TransitionKind } from "$desktop/api/types";
 
@@ -12,6 +12,7 @@ const SHORT_NAMES: Partial<Record<TransitionKind, MobileMessageKey>> = {
   cover: "transition.short.cover",
   shrink: "transition.short.shrink",
   whipPan: "transition.short.whipPan",
+  blurDissolve: "transition.short.blurDissolve",
   lightFade: "transition.short.lightFade",
   filmBurn: "transition.short.filmBurn",
   diagonalWipe: "transition.short.diagonalWipe",
@@ -19,6 +20,7 @@ const SHORT_NAMES: Partial<Record<TransitionKind, MobileMessageKey>> = {
   circleClose: "transition.short.circleClose",
   clockWipe: "transition.short.clockWipe",
   noiseDissolve: "transition.short.noiseDissolve",
+  vapourWipe: "transition.short.vapourWipe",
 };
 
 /** The name of `kind` that fits under its tile. */
