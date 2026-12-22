@@ -52,7 +52,7 @@ export interface TitleToolHost {
   failure: string | null;
   select(clipId: number | null): void;
   seek(ticks: number): void;
-  play(): Promise<void>;
+  play(): Promise<unknown>;
   pause(): void;
   edit(request: EditRequest, openingIdentity: number | null): Promise<number[]>;
   /** Shows on the preview the edit `change` sends, without making it. */

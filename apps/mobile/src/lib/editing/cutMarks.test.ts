@@ -8,7 +8,6 @@ import {
   cutUnderFinger,
   cutsOf,
   markedCutsOf,
-  momentShowingEntry,
   passesCut,
   stretchOfTransition,
 } from "./cutMarks";
