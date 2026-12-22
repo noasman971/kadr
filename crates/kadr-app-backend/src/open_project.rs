@@ -455,7 +455,8 @@ fn changed_clip_ids(before: &Project, after: &Project) -> Vec<ClipId> {
 mod tests {
     use super::*;
     use crate::editing::{
-        EditRequest, MediaPlacement, apply_edit_request, import_and_place_media, import_media_files,
+        EditRequest, MediaPlacement, apply_edit_request, import_and_place_media,
+        import_and_place_media_files, import_media_files,
     };
     use kadr_core::commands::{AddTrack, TrackPosition};
     use kadr_core::ids::ClipId;
@@ -569,6 +570,127 @@ mod tests {
         open_project.undo().unwrap();
         open_project.undo().unwrap();
         assert!(open_project.view().adopts_first_video_format);
+    }
+
+    #[test]
+    fn several_files_go_one_after_the_other_in_one_undo_step() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut open_project = OpenProject::create(
+            directory.path().join("Several.kadr"),
+            ProjectSettings::landscape_1080p(),
+            true,
+        )
+        .unwrap();
+        let file = |name: &str, kind: MediaKind, seconds: Option<u64>| MediaAssetDescription {
+            file_path: PathBuf::from(format!("C:/videos/{name}")),
+            display_name: name.to_string(),
+            kind,
+            duration: seconds.map(TimeSpan::from_whole_seconds),
+            picture_size: Some(PictureSize {
+                width_in_pixels: 1080,
+                height_in_pixels: 1920,
+            }),
+            frame_rate: (kind == MediaKind::Video).then_some(FrameRate::FPS_25),
+            audio_format: None,
+        };
+        let names = |open_project: &OpenProject| -> Vec<String> {
+            let project = open_project.snapshot();
+            let mut clips: Vec<_> = project.timeline().tracks()[0].clips().iter().collect();
+            clips.sort_by_key(|clip| clip.timeline_start);
+            let mut end = Timestamp::ZERO;
+            clips
+                .into_iter()
+                .map(|clip| {
+                    assert_eq!(clip.timeline_start, end, "a gap or an overlap");
+                    end = clip.timeline_end();
+                    let media_id = clip.media_asset_id().unwrap();
+                    project
+                        .media_asset(media_id)
+                        .unwrap()
+                        .description
+                        .display_name
+                        .clone()
+                })
+                .collect()
+        };
+
+        // A photo chosen first does not keep the first video from setting the
+        // project's format.
+        let first_ones = open_project
+            .edit(|session, adopts| {
+                import_and_place_media_files(
+                    session,
+                    adopts,
+                    vec![
+                        file("photo.jpg", MediaKind::Image, None),
+                        file("a.mp4", MediaKind::Video, Some(4)),
+                        file("b.mp4", MediaKind::Video, Some(2)),
+                    ],
+                    MediaPlacement::AtEndOfFirstTrack,
+                )
+            })
+            .unwrap()
+            .created_clip_ids;
+        assert_eq!(names(&open_project), ["photo.jpg", "a.mp4", "b.mp4"]);
+        assert_eq!(
+            open_project
+                .snapshot()
+                .settings()
+                .canvas_size
+                .height_in_pixels,
+            1920
+        );
+
+        // Between two clips, in the order chosen; the same file twice is one media.
+        open_project
+            .edit(|session, adopts| {
+                import_and_place_media_files(
+                    session,
+                    adopts,
+                    vec![
+                        file("c.mp4", MediaKind::Video, Some(1)),
+                        file("a.mp4", MediaKind::Video, Some(4)),
+                    ],
+                    MediaPlacement::InsertedBefore {
+                        clip_id: Some(first_ones[1]),
+                    },
+                )
+            })
+            .unwrap();
+        assert_eq!(
+            names(&open_project),
+            ["photo.jpg", "c.mp4", "a.mp4", "a.mp4", "b.mp4"]
+        );
+        assert_eq!(open_project.snapshot().media_assets().len(), 4);
+        assert_eq!(open_project.view().undo_label.as_deref(), Some("addClips"));
+
+        // One undo takes them all back.
+        open_project.undo().unwrap();
+        assert_eq!(names(&open_project), ["photo.jpg", "a.mp4", "b.mp4"]);
+        assert_eq!(open_project.snapshot().media_assets().len(), 3);
+
+        // At a moment of a track, each starts where the one before it ends.
+        let track_id = open_project.snapshot().timeline().tracks()[0].id;
+        open_project
+            .edit(|session, adopts| {
+                import_and_place_media_files(
+                    session,
+                    adopts,
+                    vec![
+                        file("d.mp4", MediaKind::Video, Some(1)),
+                        file("e.mp4", MediaKind::Video, Some(1)),
+                    ],
+                    MediaPlacement::At {
+                        track_id: Some(track_id),
+                        start_ticks: Timestamp::from_whole_seconds(11).ticks(),
+                    },
+                )
+            })
+            .unwrap();
+        assert_eq!(
+            names(&open_project),
+            ["photo.jpg", "a.mp4", "b.mp4", "d.mp4", "e.mp4"]
+        );
     }
 
     #[test]

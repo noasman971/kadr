@@ -23,7 +23,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::Instant;
 
-use kadr_core::media_asset::PictureSize;
+use kadr_core::media_asset::{MediaKind, PictureSize};
 use kadr_core::project::{Project, ProjectSettings};
 use kadr_core::time::{FrameRate, TimeSpan, Timestamp};
 use kadr_engine::preview::PreviewRenderer;
@@ -33,6 +33,7 @@ use kadr_engine::{MediaBackend, RendererPreference, create_platform_media_backen
 use serde::Serialize;
 
 use crate::command_error::{CommandError, CommandResult, ErrorCode};
+use crate::proxy_maker::PreviewUse;
 use crate::report_log::log_text;
 use crate::timed_frame::{EngineFrameTimes, RequestArrival, encode_timed_preview_frame};
 
@@ -90,21 +91,27 @@ enum EngineRequest {
 /// Sends requests to the preview thread.
 pub struct PreviewEngine {
     requests: Sender<EngineRequest>,
+    /// Told of every frame asked: the proxies being made give way.
+    preview_use: PreviewUse,
 }
 
 impl PreviewEngine {
     /// Starts the preview thread, which reads the videos' proxies listed in
-    /// `proxies` instead of the videos.
+    /// `proxies` instead of the videos, and tells `preview_use` what it shows.
     ///
     /// # Errors
     ///
     /// When the system cannot start a thread.
-    pub fn start(proxies: Arc<ReadyProxies>) -> std::io::Result<Self> {
+    pub fn start(proxies: Arc<ReadyProxies>, preview_use: PreviewUse) -> std::io::Result<Self> {
         let (requests, received_requests) = mpsc::channel();
+        let thread_use = preview_use.clone();
         thread::Builder::new()
             .name("kadr-preview".to_string())
-            .spawn(move || run_preview_thread(&received_requests, proxies))?;
-        Ok(Self { requests })
+            .spawn(move || run_preview_thread(&received_requests, proxies, &thread_use))?;
+        Ok(Self {
+            requests,
+            preview_use,
+        })
     }
 
     /// Opens `file_path` as a project; the answer arrives on the returned channel.
@@ -138,6 +145,7 @@ impl PreviewEngine {
         maximum_size: PictureSize,
         arrival: RequestArrival,
     ) -> Receiver<CommandResult<Vec<u8>>> {
+        self.preview_use.note_frame();
         let (reply, answer) = mpsc::channel();
         let request = EngineRequest::Render {
             timeline_time,
@@ -165,7 +173,11 @@ struct PreviewThread {
     project: Option<Arc<Project>>,
 }
 
-fn run_preview_thread(requests: &Receiver<EngineRequest>, proxies: Arc<ReadyProxies>) {
+fn run_preview_thread(
+    requests: &Receiver<EngineRequest>,
+    proxies: Arc<ReadyProxies>,
+    preview_use: &PreviewUse,
+) {
     let started = Instant::now();
     let backend = match create_platform_media_backend() {
         Ok(backend) => backend,
@@ -212,7 +224,16 @@ fn run_preview_thread(requests: &Receiver<EngineRequest>, proxies: Arc<ReadyProx
                 arrival,
                 reply,
             } => {
-                let _ = reply.send(preview.render(timeline_time, maximum_size, arrival));
+                if let Some(project) = &preview.project {
+                    for file_path in videos_shown_at(project, timeline_time) {
+                        preview_use.note_video_shown(file_path);
+                    }
+                }
+                let frame = preview.render(timeline_time, maximum_size, arrival);
+                // A frame from a large original takes a while: the preview is
+                // in use until it is made.
+                preview_use.note_frame();
+                let _ = reply.send(frame);
             }
         }
     }
@@ -299,6 +320,17 @@ impl PreviewThread {
         };
         Ok(encode_timed_preview_frame(&picture, times))
     }
+}
+
+/// The files of the videos `project` shows at `timeline_time`, on any track.
+fn videos_shown_at(project: &Project, timeline_time: Timestamp) -> impl Iterator<Item = &Path> {
+    project
+        .timeline()
+        .all_clips()
+        .filter(move |(_, clip)| clip.contains_timeline_time(timeline_time))
+        .filter_map(|(_, clip)| project.media_asset(clip.media_asset_id()?))
+        .filter(|media_asset| media_asset.description.kind == MediaKind::Video)
+        .map(|media_asset| media_asset.description.file_path.as_path())
 }
 
 fn answer_every_request_with(requests: &Receiver<EngineRequest>, error: &CommandError) {

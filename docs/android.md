@@ -406,7 +406,8 @@ under the finger (a box drawn 260 px high came out 224 px).
 
 **Media and music** (phase 9k, [decision
 0141](decisions/0141-mobile-media-music-and-reordering.md)): with nothing
-selected, *Add* opens the photo picker for a video or a photo and inserts it at
+selected, *Add* opens the photo picker for videos and photos (several at once,
+[decision 0146](decisions/0146-several-videos-and-a-quick-opening.md)) and inserts them at
 the main track's cut nearest the playhead (`InsertTimeInTrack`, then the clip,
 one undo step); *Music* opens the system's file picker for a sound and starts it
 at the playhead on a sound lane under the main track. `MediaPickerPlugin.kt`

@@ -68,6 +68,7 @@ pub mod picture_commands;
 pub mod preview_engine;
 pub mod project_file_commands;
 pub mod proxy_maker;
+pub mod proxy_queue;
 pub mod report_log;
 pub mod sound_tool_commands;
 pub mod speech_commands;
@@ -123,7 +124,7 @@ fn start() -> Result<(), tauri::Error> {
             let proxies = ProxyMaker::start(folders.proxies_folder())?;
             let backend: Arc<dyn MediaBackend> = Arc::from(create_platform_media_backend()?);
             app.manage(MobileState {
-                engine: PreviewEngine::start(proxies.ready_proxies())?,
+                engine: PreviewEngine::start(proxies.ready_proxies(), proxies.preview_use())?,
                 thumbnails: ThumbnailWorker::start(Arc::clone(&backend), proxies.ready_proxies())?,
                 folders,
                 trial,
@@ -148,9 +149,9 @@ fn start() -> Result<(), tauri::Error> {
             editor_commands::app_facts,
             editor_commands::list_projects,
             editor_commands::list_media_videos,
-            editor_commands::pick_video,
+            editor_commands::pick_several,
             editor_commands::pick_media,
-            editor_commands::add_media_file,
+            editor_commands::add_media_files,
             editor_commands::get_thumbnail,
             editor_commands::publish_export,
             editor_commands::share_export,

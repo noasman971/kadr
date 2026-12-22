@@ -1,5 +1,5 @@
 //! The editor's Tauri commands (decision records 0047 and 0049): the projects'
-//! list, a new project from a video, opening and closing, edits, undo and redo,
+//! list, a new project from videos and photos, opening and closing, edits, undo and redo,
 //! the sound while it plays, the timeline's thumbnails, the export, moved into
 //! the gallery and shared.
 //!
@@ -8,11 +8,12 @@
 //! view's thread never waits. Edits, undo and redo carry the `openingIdentity`
 //! of the view they were made on, and are refused on another opening.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use kadr_app_backend::command_error::{CommandError, CommandResult, ErrorCode};
 use kadr_app_backend::editing::{
-    EditRequest, EditResponse, MediaPlacement, apply_edit_request, import_and_place_media,
+    EditRequest, EditResponse, MediaPlacement, apply_edit_request, import_and_place_media_files,
 };
 use kadr_app_backend::export_job::{ExportEvent, ExportStarted};
 use kadr_app_backend::media_workers::{LARGEST_THUMBNAIL_SIDE_IN_PIXELS, bounded_size};
@@ -20,6 +21,7 @@ use kadr_app_backend::open_project::OpenProject;
 use kadr_app_backend::project_view::ProjectView;
 use kadr_core::ids::MediaAssetId;
 use kadr_core::media_asset::MediaKind;
+use kadr_core::project::Project;
 use kadr_core::time::Timestamp;
 use serde::Serialize;
 use tauri::ipc::{Channel, Response};
@@ -28,10 +30,12 @@ use tauri::{AppHandle, Runtime, State};
 use crate::app_folders::{MediaVideo, ProjectSummary};
 use crate::app_state::MobileState;
 use crate::editor::{
-    MobileExportFormat, create_project_from_video, export_settings, media_file_path,
+    MobileExportFormat, ReadFiles, create_project_from_files, export_settings, media_file_path,
+    read_files,
 };
 use crate::export_choices::ExportChoices;
 use crate::gallery::{GalleryVideo, SharedVideo};
+use crate::media_picker::{PickProgress, PickedFiles};
 
 /// What the front end needs to know about the app.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -71,20 +75,46 @@ pub async fn list_media_videos(state: State<'_, MobileState>) -> CommandResult<V
     run_blocking(move || folders.list_media_videos()).await
 }
 
-/// Opens the system's photo picker and copies the chosen video into the media
-/// folder (decision 0048); answers the copy's file name, `None` when the user
-/// cancelled.
+/// Opens the system's photo picker, where several videos and photos can be
+/// chosen, and copies them into the media folder (decisions 0048 and 0146);
+/// answers the copies' file names in the order chosen, none when the user
+/// cancelled. `on_progress` hears when the picker closes with files chosen,
+/// then each copy made.
 #[tauri::command]
-pub async fn pick_video<R: Runtime>(
+pub async fn pick_several<R: Runtime>(
     app: AppHandle<R>,
     state: State<'_, MobileState>,
-) -> CommandResult<Option<String>> {
+    on_progress: Channel<PickProgress>,
+) -> CommandResult<PickedFiles> {
     let media_folder = state.folders.media_folder();
-    let picked = run_blocking(move || crate::media_picker::pick_video(&app, &media_folder)).await?;
-    Ok(picked.and_then(|path| {
-        path.file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-    }))
+    run_blocking(move || {
+        crate::media_picker::pick_several(&app, &media_folder, move |progress| {
+            // The page may have reloaded meanwhile: nobody is listening then.
+            let _ = on_progress.send(progress);
+        })
+    })
+    .await
+}
+
+/// What adding files to the open project answers.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaAdded {
+    /// The edit's answer: the new view, and the clips made.
+    #[serde(flatten)]
+    pub response: EditResponse,
+    /// The names of the files that could not be read.
+    pub left_out: Vec<String>,
+}
+
+/// What starting a project answers.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectStarted {
+    /// The new project.
+    pub view: ProjectView,
+    /// The names of the files that could not be read.
+    pub left_out: Vec<String>,
 }
 
 /// Opens the picker for `kind` (a video or photo to add, or music) and copies
@@ -109,31 +139,35 @@ pub async fn pick_media<R: Runtime>(
     }))
 }
 
-/// Adds the media folder's file `file_name` (a video, a photo or a sound) to
-/// the project of `opening_identity` at `placement`, its import and its
-/// placement one undo step (decision 0141), and starts its proxy when it is a
-/// video.
+/// Adds the media folder's files `file_names` (videos, photos, or a sound) to
+/// the project of `opening_identity`, one after the other from `placement` on,
+/// their import and their placement one undo step (decisions 0141 and 0146),
+/// and has the videos' proxies made.
 #[tauri::command]
-pub async fn add_media_file(
+pub async fn add_media_files(
     state: State<'_, MobileState>,
-    file_name: String,
+    file_names: Vec<String>,
     placement: MediaPlacement,
     opening_identity: Option<u64>,
-) -> CommandResult<EditResponse> {
-    let file_path = state.folders.media_folder_file_path(&file_name)?;
+) -> CommandResult<MediaAdded> {
+    let file_paths = file_names
+        .iter()
+        .map(|file_name| state.folders.media_folder_file_path(file_name))
+        .collect::<CommandResult<Vec<_>>>()?;
     let backend = Arc::clone(&state.backend);
-    let probed_path = file_path.clone();
-    let description = run_blocking(move || {
-        backend.probe(&probed_path).map_err(|error| {
-            CommandError::new(ErrorCode::MediaUnreadable, error).about_file(&probed_path)
-        })
-    })
-    .await?;
-    let is_video = description.kind == MediaKind::Video;
+    let ReadFiles {
+        descriptions,
+        left_out,
+    } = run_blocking(move || read_files(backend.as_ref(), &file_paths)).await?;
+    let videos: Vec<PathBuf> = descriptions
+        .iter()
+        .filter(|description| description.kind == MediaKind::Video)
+        .map(|description| description.file_path.clone())
+        .collect();
     let response = state.editor.with_open_project(|open_project| {
         open_project.check_shown_opening(opening_identity)?;
         let outcome = open_project.edit(|session, adopts_format| {
-            import_and_place_media(session, adopts_format, description, placement)
+            import_and_place_media_files(session, adopts_format, descriptions, placement)
         })?;
         state
             .engine
@@ -143,27 +177,37 @@ pub async fn add_media_file(
             outcome,
         })
     })?;
-    if is_video {
-        state.proxies.make_proxy_of(file_path);
-    }
-    Ok(response)
+    state.proxies.make_proxies_of_too(&videos);
+    Ok(MediaAdded { response, left_out })
 }
 
-/// Starts a project from the media folder's video `media_file_name` and opens
-/// it (replacing the open one).
+/// Starts a project from the media folder's files `media_file_names` (videos
+/// and photos, one after the other) and opens it (replacing the open one).
 #[tauri::command]
 pub async fn create_project(
     state: State<'_, MobileState>,
-    media_file_name: String,
-) -> CommandResult<ProjectView> {
-    let video_path = state.folders.media_video_path(&media_file_name)?;
-    let project_path = state.folders.new_project_path_for(&video_path);
+    media_file_names: Vec<String>,
+) -> CommandResult<ProjectStarted> {
+    let file_paths = media_file_names
+        .iter()
+        .map(|file_name| state.folders.media_folder_file_path(file_name))
+        .collect::<CommandResult<Vec<_>>>()?;
+    let first = file_paths.first().ok_or_else(|| {
+        CommandError::new(
+            ErrorCode::MediaUnreadable,
+            "a project starts from a video or a photo",
+        )
+    })?;
+    let project_path = state.folders.new_project_path_for(first);
     let backend = Arc::clone(&state.backend);
-    let open_project = run_blocking(move || {
-        create_project_from_video(backend.as_ref(), &video_path, project_path)
+    let (open_project, left_out) = run_blocking(move || {
+        create_project_from_files(read_files(backend.as_ref(), &file_paths)?, project_path)
     })
     .await?;
-    Ok(show_project(&state, open_project))
+    Ok(ProjectStarted {
+        view: show_project(&state, open_project),
+        left_out,
+    })
 }
 
 /// Opens the project file `file_name` of the projects' folder (replacing the
@@ -384,18 +428,37 @@ fn show_project(state: &MobileState, open_project: OpenProject) -> ProjectView {
     state
         .engine
         .show_project(Some(open_project.snapshot()), true);
-    for media_asset in open_project.project().media_assets() {
-        if media_asset.description.kind == MediaKind::Video {
-            state
-                .proxies
-                .make_proxy_of(media_asset.description.file_path.clone());
-        }
-    }
+    state
+        .proxies
+        .make_only_proxies_of(&videos_in_timeline_order(open_project.project()));
     state.editor.replace(Some(open_project));
     // After the replacement: an analysis starting in between would
     // otherwise see the old opening and run on.
     state.stop_analyses_of_project_left();
     view
+}
+
+/// The files of the videos `project` uses, the ones shown first coming first:
+/// the order their proxies are made in.
+fn videos_in_timeline_order(project: &Project) -> Vec<PathBuf> {
+    let mut clips: Vec<_> = project
+        .timeline()
+        .all_clips()
+        .filter_map(|(_, clip)| Some((clip.timeline_start, clip.media_asset_id()?)))
+        .collect();
+    clips.sort_by_key(|(start, _)| *start);
+    let shown = clips
+        .into_iter()
+        .filter_map(|(_, media_id)| project.media_asset(media_id));
+    let mut videos: Vec<PathBuf> = Vec::new();
+    // Media no clip shows any more come last: an undo can bring them back.
+    for media_asset in shown.chain(project.media_assets()) {
+        let description = &media_asset.description;
+        if description.kind == MediaKind::Video && !videos.contains(&description.file_path) {
+            videos.push(description.file_path.clone());
+        }
+    }
+    videos
 }
 
 /// Runs `work` on a blocking task.

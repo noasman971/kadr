@@ -416,6 +416,14 @@ impl VideoFrameSource for MediaCodecVideoFrameSource {
         }
         self.current_frame_converted(source_time)
     }
+
+    fn quick_frame_near(&mut self, source_time: Timestamp) -> Result<Arc<VideoFrame>, MediaError> {
+        if !self.current_frame_covers(source_time) {
+            self.jump_to_keyframe_before(source_time)?;
+            self.current_frame = self.decode_next_frame()?;
+        }
+        self.current_frame_converted(source_time)
+    }
 }
 
 /// Creates and starts a decoder for a video track, asking for "flexible" YUV

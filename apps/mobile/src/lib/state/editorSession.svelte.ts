@@ -32,7 +32,7 @@ import type {
   MediaVideo,
   MobileExportChoices,
   MobileExportFormat,
-  PickedKind,
+  PickedFiles,
   ProjectSummary,
 } from "../api/editorBackend";
 import { fetchTimedPreviewFrame } from "../api/mobileBackend";
@@ -125,6 +125,17 @@ export type TranscriptionState =
   | { phase: "running"; stage: TranscriptionStage; fraction: number }
   | { phase: "failed"; message: string; details: string };
 
+/**
+ * What the editor waits for (decision record 0146): a project being opened or
+ * started, whose editor is shown at once, empty, or files being added to the
+ * open one. `total` is 0 while there is nothing to count.
+ */
+export interface Loading {
+  what: "project" | "files";
+  copied: number;
+  total: number;
+}
+
 /** The cue whose words the sheet edits, and the opening it belongs to. */
 export interface CueWordsEditing {
   clipId: number;
@@ -147,6 +158,8 @@ export class EditorSession {
   cueWords = $state<CueWordsEditing | null>(null);
   /** A project is being created, opened or picked. */
   isBusy = $state(false);
+  /** What is on its way into the editor (`null`: nothing). */
+  loading = $state<Loading | null>(null);
   failure = $state<string | null>(null);
   #notice = $state<string | null>(null);
   /**
@@ -310,14 +323,18 @@ export class EditorSession {
     }
   }
 
-  /** Opens the photo picker, then starts a project from the chosen video. */
-  async pickVideoAndCreateProject(): Promise<boolean> {
+  /**
+   * Opens the photo picker, then starts a project from the chosen videos and
+   * photos, one after the other. The editor is shown as soon as the picker
+   * closes, and says how many files are copied.
+   */
+  async pickAndCreateProject(): Promise<boolean> {
     return this.whileBusy(async () => {
-      const fileName = await backend.pickVideo();
-      if (fileName === null) {
+      const picked = await backend.pickSeveral((progress) => (this.loading = { what: "project", ...progress }));
+      if (picked.names.length === 0) {
         return false;
       }
-      this.showProject(await backend.createProject(fileName));
+      await this.startProject(picked.names, picked.failedCount);
       return true;
     });
   }
@@ -325,16 +342,31 @@ export class EditorSession {
   /** Starts a project from a video of the app's media folder. */
   async createProject(mediaFileName: string): Promise<boolean> {
     return this.whileBusy(async () => {
-      this.showProject(await backend.createProject(mediaFileName));
+      this.loading = { what: "project", copied: 0, total: 0 };
+      await this.startProject([mediaFileName], 0);
       return true;
     });
   }
 
+  private async startProject(mediaFileNames: string[], failedCount: number): Promise<void> {
+    const started = await backend.createProject(mediaFileNames);
+    this.showProject(started.view);
+    this.tellFilesLeftOut(started.leftOut.length + failedCount);
+  }
+
   async openProject(fileName: string): Promise<boolean> {
     return this.whileBusy(async () => {
+      this.loading = { what: "project", copied: 0, total: 0 };
       this.showProject(await backend.openProject(fileName));
       return true;
     });
+  }
+
+  /** Says that some of the chosen files are missing from the timeline. */
+  private tellFilesLeftOut(count: number): void {
+    if (count > 0) {
+      this.notice = translate(count === 1 ? "editor.oneFileLeftOut" : "editor.filesLeftOut", { count });
+    }
   }
 
   /** Renames a project of the home screen; answers whether it was. */
@@ -520,18 +552,27 @@ export class EditorSession {
   }
 
   /**
-   * *Add* (phase 9k, decision record 0141): a video or a photo chosen in the
-   * photo picker, inserted at the main track's cut nearest the playhead, the
-   * later clips moving on; its import and placement one undo step. The new
-   * clip is selected.
+   * *Add* (phase 9k, decision records 0141 and 0146): videos and photos chosen
+   * in the photo picker, inserted one after the other at the main track's cut
+   * nearest the playhead, the later clips moving on; their import and placement
+   * one undo step. A clip added alone is selected.
    */
   async addMedia(): Promise<void> {
-    await this.addPickedFile("visual", (view) => insertionAt(view, this.playheadTicks));
+    await this.addPickedFiles(
+      () => backend.pickSeveral((progress) => (this.loading = { what: "files", ...progress })),
+      (view) => insertionAt(view, this.playheadTicks),
+    );
   }
 
   /** *Music*: a sound chosen in the file picker, starting at the playhead on a sound lane. */
   async addMusic(): Promise<void> {
-    await this.addPickedFile("sound", (view) => musicPlacementAt(view, this.playheadTicks));
+    await this.addPickedFiles(
+      async () => {
+        const fileName = await backend.pickMedia("sound");
+        return { names: fileName === null ? [] : [fileName], failedCount: 0 };
+      },
+      (view) => musicPlacementAt(view, this.playheadTicks),
+    );
   }
 
   /** Mutes every track that plays sound, or lets them all play again. */
@@ -1013,19 +1054,22 @@ export class EditorSession {
   }
 
   /**
-   * Lets the user choose a file of `kind` and adds it where `placementIn` says
-   * for the view at the moment it is sent (after the edits asked before it),
-   * to the opening the tool was used in; selects the new clip.
+   * Lets the user choose files with `pick` and adds them where `placementIn`
+   * says for the view at the moment they are sent (after the edits asked before
+   * them), to the opening the tool was used in; selects a clip added alone.
    */
-  private async addPickedFile(kind: PickedKind, placementIn: (view: ProjectView) => MediaPlacement): Promise<void> {
+  private async addPickedFiles(
+    pick: () => Promise<PickedFiles>,
+    placementIn: (view: ProjectView) => MediaPlacement,
+  ): Promise<void> {
     const openingIdentity = this.view?.openingIdentity ?? null;
     if (openingIdentity === null) {
       return;
     }
     this.pause();
     await this.whileBusy(async () => {
-      const fileName = await backend.pickMedia(kind);
-      if (fileName === null) {
+      const picked = await pick();
+      if (picked.names.length === 0) {
         return false;
       }
       const created = await this.inOrder(async () => {
@@ -1033,11 +1077,12 @@ export class EditorSession {
         if (!view || view.openingIdentity !== openingIdentity) {
           return [];
         }
-        const response = await backend.addMediaFile(fileName, placementIn(view), openingIdentity);
-        this.acceptView(response.view);
-        return response.outcome.createdClipIds;
+        const added = await backend.addMediaFiles(picked.names, placementIn(view), openingIdentity);
+        this.acceptView(added.view);
+        this.tellFilesLeftOut(added.leftOut.length + picked.failedCount);
+        return added.outcome.createdClipIds;
       });
-      this.selectedClipId = created[0] ?? this.selectedClipId;
+      this.selectedClipId = created.length === 1 ? (created[0] ?? null) : created.length > 1 ? null : this.selectedClipId;
       return true;
     });
   }
@@ -1052,6 +1097,7 @@ export class EditorSession {
       return false;
     } finally {
       this.isBusy = false;
+      this.loading = null;
     }
   }
 

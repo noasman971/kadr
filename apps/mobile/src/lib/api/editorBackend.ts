@@ -102,12 +102,29 @@ export function listMediaVideos(): Promise<MediaVideo[]> {
   return invoke("list_media_videos");
 }
 
-/** Opens the photo picker; answers the file name of the copy, `null` when cancelled. */
-export function pickVideo(): Promise<string | null> {
-  return invoke("pick_video");
+/** How far the copies of the chosen files are: 0 copied when the picker has just closed. */
+export interface PickProgress {
+  copied: number;
+  total: number;
 }
 
-/** What a picker offers: a video or a photo (*Add*), or a sound (*Music*). */
+/** The copies of the chosen files in the media folder, in the order chosen; none when cancelled. */
+export interface PickedFiles {
+  names: string[];
+  /** How many of the chosen files could not be copied. */
+  failedCount: number;
+}
+
+/**
+ * Opens the photo picker, where several videos and photos can be chosen
+ * (decision record 0146), and copies them into the media folder.
+ */
+export function pickSeveral(onProgress: (progress: PickProgress) => void): Promise<PickedFiles> {
+  const channel = new Channel<PickProgress>();
+  channel.onmessage = onProgress;
+  return invoke("pick_several", { onProgress: channel });
+}
+
 /** What the picker offers: a video, a video or a photo, a sound, or an `.srt` file (decision record 0143). */
 export type PickedKind = "video" | "visual" | "sound" | "subtitles";
 
@@ -122,18 +139,32 @@ export function pickMedia(kind: PickedKind): Promise<string | null> {
   return invoke("pick_media", { kind });
 }
 
-/** Adds the media folder's file to the open project at `placement`: one undo step (decision record 0141). */
-export function addMediaFile(
-  fileName: string,
-  placement: MediaPlacement,
-  openingIdentity: number | null,
-): Promise<EditResponse> {
-  return invoke("add_media_file", { fileName, placement, openingIdentity });
+/** What adding files answers: the edit's answer, and the files that could not be read. */
+export interface MediaAdded extends EditResponse {
+  leftOut: string[];
 }
 
-/** Starts a project from the media folder's video and opens it. */
-export function createProject(mediaFileName: string): Promise<ProjectView> {
-  return invoke("create_project", { mediaFileName });
+/**
+ * Adds the media folder's files to the open project, one after the other from
+ * `placement` on: one undo step (decision records 0141 and 0146).
+ */
+export function addMediaFiles(
+  fileNames: string[],
+  placement: MediaPlacement,
+  openingIdentity: number | null,
+): Promise<MediaAdded> {
+  return invoke("add_media_files", { fileNames, placement, openingIdentity });
+}
+
+/** What starting a project answers: its view, and the files that could not be read. */
+export interface ProjectStarted {
+  view: ProjectView;
+  leftOut: string[];
+}
+
+/** Starts a project from the media folder's videos and photos, one after the other, and opens it. */
+export function createProject(mediaFileNames: string[]): Promise<ProjectStarted> {
+  return invoke("create_project", { mediaFileNames });
 }
 
 export function openProject(fileName: string): Promise<ProjectView> {

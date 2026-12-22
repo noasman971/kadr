@@ -30,7 +30,7 @@
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread::{self, JoinHandle};
 
 use kadr_core::media_asset::PictureSize;
@@ -366,6 +366,32 @@ fn answer_every_job_with_error(jobs: &Receiver<WorkerRequest<PreviewJob>>, detai
     }
 }
 
+/// The next thing to do on the thumbnail thread, waiting for one when there is
+/// nothing: closing the files as soon as it is asked, otherwise the thumbnail
+/// asked last. On a timeline sliding under a finger, the last ones asked are
+/// the ones in sight; the others wait. `None` once nobody can ask any more.
+fn take_newest_thumbnail_request(
+    jobs: &Receiver<WorkerRequest<ThumbnailJob>>,
+    waiting_jobs: &mut Vec<ThumbnailJob>,
+) -> Option<WorkerRequest<ThumbnailJob>> {
+    loop {
+        let request = if waiting_jobs.is_empty() {
+            jobs.recv().ok()?
+        } else {
+            match jobs.try_recv() {
+                Ok(request) => request,
+                Err(TryRecvError::Empty) => return waiting_jobs.pop().map(WorkerRequest::Picture),
+                // The owner is gone, and waits for this thread to end.
+                Err(TryRecvError::Disconnected) => return None,
+            }
+        };
+        match request {
+            WorkerRequest::Picture(job) => waiting_jobs.push(job),
+            close_files @ WorkerRequest::CloseFiles(_) => return Some(close_files),
+        }
+    }
+}
+
 fn run_thumbnail_thread(
     backend: &dyn MediaBackend,
     proxies: Arc<ReadyProxies>,
@@ -373,7 +399,8 @@ fn run_thumbnail_thread(
 ) {
     let mut thumbnail_maker = ThumbnailMaker::new();
     thumbnail_maker.use_proxies(proxies);
-    while let Ok(request) = jobs.recv() {
+    let mut waiting_jobs = Vec::new();
+    while let Some(request) = take_newest_thumbnail_request(jobs, &mut waiting_jobs) {
         let job = match request {
             WorkerRequest::Picture(job) => job,
             WorkerRequest::CloseFiles(answer) => {
@@ -485,6 +512,54 @@ mod tests {
         .join()
         .unwrap();
         assert_eq!(threads_seen, (1, 1, true));
+    }
+
+    fn thumbnail_job(second: i64) -> (ThumbnailJob, Receiver<PictureReply>) {
+        let (reply, answer) = mpsc::channel();
+        let job = ThumbnailJob {
+            file_path: PathBuf::from("a.mp4"),
+            source_time: Timestamp::from_whole_seconds(second),
+            maximum_size: bounded_size(64, 64, LARGEST_THUMBNAIL_SIDE_IN_PIXELS),
+            reply,
+        };
+        (job, answer)
+    }
+
+    #[test]
+    fn the_thumbnail_asked_last_is_made_first_and_closing_files_does_not_wait() {
+        let (sender, jobs) = mpsc::channel();
+        let mut waiting_jobs = Vec::new();
+        for second in [1, 2, 3] {
+            sender
+                .send(WorkerRequest::Picture(thumbnail_job(second).0))
+                .unwrap();
+        }
+        let second_taken = |request: Option<WorkerRequest<ThumbnailJob>>| match request {
+            Some(WorkerRequest::Picture(job)) => Some(job.source_time),
+            _ => None,
+        };
+        assert_eq!(
+            second_taken(take_newest_thumbnail_request(&jobs, &mut waiting_jobs)),
+            Some(Timestamp::from_whole_seconds(3))
+        );
+        sender
+            .send(WorkerRequest::Picture(thumbnail_job(4).0))
+            .unwrap();
+        sender
+            .send(WorkerRequest::CloseFiles(mpsc::channel().0))
+            .unwrap();
+        assert!(matches!(
+            take_newest_thumbnail_request(&jobs, &mut waiting_jobs),
+            Some(WorkerRequest::CloseFiles(_))
+        ));
+        for expected in [4, 2, 1] {
+            assert_eq!(
+                second_taken(take_newest_thumbnail_request(&jobs, &mut waiting_jobs)),
+                Some(Timestamp::from_whole_seconds(expected))
+            );
+        }
+        drop(sender);
+        assert!(take_newest_thumbnail_request(&jobs, &mut waiting_jobs).is_none());
     }
 
     #[test]

@@ -23,7 +23,10 @@ use kadr_media::test_patterns::{
     BeepPattern, TestVideoDescription, read_frame_index_barcode, write_test_video,
 };
 use kadr_mobile_lib::app_folders::AppFolders;
-use kadr_mobile_lib::editor::{MobileExportFormat, create_project_from_video, export_settings};
+use kadr_mobile_lib::editor::{
+    MobileExportFormat, create_project_from_files, create_project_from_video, export_settings,
+    read_files,
+};
 
 const FRAMES_PER_SECOND: u32 = 30;
 const SECOND: u64 = TICKS_PER_SECOND;
@@ -189,4 +192,49 @@ fn a_video_is_cut_saved_reopened_and_exported() {
             "timeline frame {timeline_frame}"
         );
     }
+}
+
+#[test]
+fn several_files_start_one_project_in_the_order_chosen() {
+    let directory = tempfile::tempdir().unwrap();
+    let folders = AppFolders::create(directory.path().join("app")).unwrap();
+    let backend = backend();
+    let video = barcode_video(&folders, backend.as_ref());
+    let photo = folders.media_folder().join("IMG_0002.png");
+    image::RgbaImage::from_pixel(60, 80, image::Rgba([200, 40, 40, 255]))
+        .save(&photo)
+        .unwrap();
+    let damaged = folders.media_folder().join("VID_0003.mp4");
+    std::fs::write(&damaged, b"not a video").unwrap();
+
+    // The upright photo first: the video still sets the format.
+    let chosen = [photo.clone(), damaged.clone(), video.clone()];
+    let files = read_files(backend.as_ref(), &chosen).unwrap();
+    let (open_project, left_out) =
+        create_project_from_files(files, folders.new_project_path_for(&photo)).unwrap();
+    assert_eq!(left_out, ["VID_0003.mp4"]);
+    let view = open_project.view();
+    assert_eq!(view.name, "IMG_0002");
+    assert_eq!(view.undo_label, None, "a new project has no history");
+    assert_eq!(
+        (view.settings.canvas_width, view.settings.canvas_height),
+        (320, 240)
+    );
+    let clips = clips(&open_project);
+    assert_eq!(clips.len(), 2);
+    assert_eq!(clips[1], (clips[0].1, 4 * SECOND), "one after the other");
+
+    // Photos alone: upright like the first one.
+    let files = read_files(backend.as_ref(), std::slice::from_ref(&photo)).unwrap();
+    let (photo_project, _) =
+        create_project_from_files(files, folders.new_project_path_for(&photo)).unwrap();
+    let settings = photo_project.view().settings;
+    assert_eq!(
+        (settings.canvas_width, settings.canvas_height),
+        (1080, 1920)
+    );
+
+    // Nothing that can be read: the first file is named.
+    let refused = read_files(backend.as_ref(), &[damaged]).unwrap_err();
+    assert_eq!(refused.file_name.as_deref(), Some("VID_0003.mp4"));
 }
