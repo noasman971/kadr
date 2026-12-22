@@ -277,20 +277,26 @@ export class PictureTool {
     }
   }
 
-  /** Makes the clip's own colour at (`sourceX`, `sourceY`), at the playhead, the key colour. */
+  /**
+   * Makes the clip's own colour at (`sourceX`, `sourceY`), at the playhead, the
+   * key colour of that clip; dropped if the tool is on another one by the answer.
+   */
   async pickKeyColorAt(sourceX: number, sourceY: number): Promise<void> {
-    const clipId = this.clipId;
+    const { clipId, openingIdentity } = this;
     if (this.phase !== "pickingKey" || clipId === null) {
       return;
     }
     this.phase = "sheet";
+    const isStillOnIt = () => this.clip !== null && this.clipId === clipId && this.openingIdentity === openingIdentity;
     try {
       const keyColor = await backend.pickClipColor(clipId, this.host.playheadTicks, sourceX, sourceY);
-      if (this.clip) {
+      if (isStillOnIt()) {
         await this.setKeyColor(keyColor);
       }
     } catch (error) {
-      this.host.failure = describeEditorFailure(error);
+      if (isStillOnIt()) {
+        this.host.failure = describeEditorFailure(error);
+      }
     }
   }
 
