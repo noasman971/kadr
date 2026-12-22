@@ -17,7 +17,7 @@
 //!
 //! The modules that do arithmetic only (`aac_timing`, `codec_waiting`,
 //! `color_tags`, `frame_rate`, `media_time`, `pcm`, `picture_layout`, `rotation`, `still_image`,
-//! `stream_details`) are compiled on the development machine too,
+//! `stream_details`, `ten_bit_decoding`) are compiled on the development machine too,
 //! so their tests run without a phone. The others call Android and only exist when
 //! building for it. Only `extractor` and `muxer` contain `unsafe` code (decision
 //! record 0042).
@@ -48,6 +48,8 @@ mod rotation;
 mod still_image;
 #[cfg(any(target_os = "android", test))]
 mod stream_details;
+#[cfg(any(target_os = "android", test))]
+mod ten_bit_decoding;
 
 #[cfg(target_os = "android")]
 mod audio_segment;
