@@ -42,6 +42,7 @@
 
 pub mod animation;
 pub mod beat_markers;
+mod built_in_title_styles;
 pub mod clip;
 pub mod color;
 pub mod commands;

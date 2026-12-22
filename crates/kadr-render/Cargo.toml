@@ -16,6 +16,7 @@ kadr-media.workspace = true
 pollster.workspace = true
 rayon.workspace = true
 thiserror.workspace = true
+unicode-script.workspace = true
 wgpu.workspace = true
 
 

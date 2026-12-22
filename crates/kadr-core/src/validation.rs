@@ -27,7 +27,9 @@ use crate::sound_effect::{
 use crate::sound_fades::MAXIMUM_SOUND_FADE_DURATION;
 use crate::speed_ramp::LATEST_CURVE_TIME;
 use crate::subtitle::{SubtitleBackdrop, SubtitleCue, SubtitleStyle};
-use crate::text_animation::{LONGEST_LOOP_PERIOD, SHORTEST_LOOP_PERIOD, TextAnimation};
+use crate::text_animation::{
+    LONGEST_LOOP_PERIOD, SHORTEST_LOOP_PERIOD, TextAnimation, TextAnimationSet, TextLoopAnimation,
+};
 use crate::text_style::{
     MAXIMUM_BACKGROUND_LENGTH_IN_PIXELS, MAXIMUM_BLUR_IN_PIXELS, MAXIMUM_LETTER_SPACING_IN_PIXELS,
     MAXIMUM_LINE_SPACING, MAXIMUM_OUTLINE_WIDTH_IN_PIXELS, MAXIMUM_SHADOW_OFFSET_IN_PIXELS,
@@ -1053,10 +1055,7 @@ fn validate_text_animations(clip_id: ClipId, text: &TextContent) -> Result<(), V
         ("end", text.exit_animation),
     ];
     for (edge_name, animation) in edges {
-        let Some(TextAnimation { duration, .. }) = animation else {
-            continue;
-        };
-        if let Some(reason) = find_edge_duration_problem(duration) {
+        if let Some(reason) = animation.and_then(find_text_animation_problem) {
             return Err(ValidationError::InvalidTextAnimation {
                 clip_id,
                 edge_name,
@@ -1064,19 +1063,35 @@ fn validate_text_animations(clip_id: ClipId, text: &TextContent) -> Result<(), V
             });
         }
     }
-    if let Some(looping) = text.loop_animation
-        && !(SHORTEST_LOOP_PERIOD..=LONGEST_LOOP_PERIOD).contains(&looping.period)
-    {
-        return Err(ValidationError::InvalidTextLoop {
-            clip_id,
-            reason: format!(
-                "it must take from {:.1} s to {:.0} s to repeat",
-                SHORTEST_LOOP_PERIOD.as_seconds(),
-                LONGEST_LOOP_PERIOD.as_seconds()
-            ),
-        });
+    if let Some(reason) = text.loop_animation.and_then(find_text_loop_problem) {
+        return Err(ValidationError::InvalidTextLoop { clip_id, reason });
     }
     Ok(())
+}
+
+fn find_text_animation_problem(animation: TextAnimation) -> Option<String> {
+    find_edge_duration_problem(animation.duration)
+}
+
+fn find_text_loop_problem(looping: TextLoopAnimation) -> Option<String> {
+    let is_usable = (SHORTEST_LOOP_PERIOD..=LONGEST_LOOP_PERIOD).contains(&looping.period);
+    (!is_usable).then(|| {
+        format!(
+            "it must take from {:.1} s to {:.0} s to repeat",
+            SHORTEST_LOOP_PERIOD.as_seconds(),
+            LONGEST_LOOP_PERIOD.as_seconds()
+        )
+    })
+}
+
+/// Why a title could not have these animations, or `None` when it could: the
+/// rules of projects, for animations kept outside one (a saved look).
+pub fn find_text_animations_problem(animations: &TextAnimationSet) -> Option<String> {
+    [animations.entry, animations.exit]
+        .into_iter()
+        .flatten()
+        .find_map(find_text_animation_problem)
+        .or_else(|| animations.looping.and_then(find_text_loop_problem))
 }
 
 // ----- Transitions -----
@@ -1715,7 +1730,7 @@ mod tests {
     use crate::media_asset::PictureSize;
     use crate::media_asset::test_samples::{logo_image, one_minute_music, ten_second_video};
     use crate::project_file::{ProjectFileError, load_project_from_json, save_project_to_json};
-    use crate::text_animation::{TextAnimationStyle, TextLoopAnimation, TextLoopStyle};
+    use crate::text_animation::{TextAnimationStyle, TextLoopStyle};
     use crate::time::TimeSpan;
     use crate::transition::TransitionStyle;
 
