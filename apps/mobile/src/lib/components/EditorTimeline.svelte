@@ -36,6 +36,7 @@
 
   import type { ClipView, TrackView } from "$desktop/api/types";
   import { rangeOnClipBox, unsureRangesOfClip } from "$desktop/blur/unsureMoments";
+  import { beatMarksOf } from "$desktop/sound/beatMarks";
   import { TICKS_PER_SECOND, ticksPerFrame } from "$desktop/time/ticks";
 
   import { getThumbnail } from "../api/editorBackend";
@@ -106,6 +107,8 @@
   const HANDLE_WIDTH = 14;
   /** A moment to check stays visible however far the timeline is zoomed out. */
   const MOMENT_TO_CHECK_MINIMUM_WIDTH = 3;
+  /** The span over which the timeline's scale is measured for beat markers: one second, in ticks. */
+  const BEAT_SCALE_TICKS = 705_600_000;
   /** The mute-all speaker's size, in CSS pixels (a thumb's target). */
   const SPEAKER_SIZE = 44;
 
@@ -334,6 +337,7 @@
       context.fill();
       drawThumbnails(context, clip, { left, right, top: clipTop, height: clipHeight }, width, zoom, trimmed);
       drawMomentsToCheck(context, clip, { left, right, bottom: clipTop + clipHeight }, where, color);
+      drawBeats(context, clip, { left, right, top: clipTop, height: clipHeight }, where, color);
       context.beginPath();
       context.roundRect(left + 1, clipTop, Math.max(2, right - left - 2), clipHeight, 6);
       context.stroke();
@@ -457,6 +461,34 @@
   }
 
   /**
+   * A clip's beat markers (phase 9q, decision record 0112): thin lines rising
+   * from its bottom, taller for the more marked beats, as on the computer
+   * (`$desktop/sound/beatMarks.ts` leaves out the ones too close together).
+   */
+  function drawBeats(
+    context: CanvasRenderingContext2D,
+    clip: ClipView,
+    box: { left: number; right: number; top: number; height: number },
+    where: TimelinePlace,
+    color: (name: string) => string,
+  ): void {
+    if (!clip.beats) {
+      return;
+    }
+    const clipLeft = xOf(clip.startTicks, where);
+    const pixelsPerTick = (xOf(clip.startTicks + BEAT_SCALE_TICKS, where) - clipLeft) / BEAT_SCALE_TICKS;
+    const marks = beatMarksOf(clip, pixelsPerTick, box.left - clipLeft, box.right - clipLeft);
+    context.save();
+    context.globalAlpha *= 0.75;
+    context.fillStyle = color("--color-over-video");
+    for (const mark of marks) {
+      const markHeight = box.height * (0.35 + mark.strength * 0.4);
+      context.fillRect(Math.round(clipLeft + mark.left), box.top + box.height - markHeight, 1.5, markHeight);
+    }
+    context.restore();
+  }
+
+  /**
    * A sound lane's clips: blocks with their names, the selected one outlined
    * with its handles, the one a finger moves or trims at its new times; a muted
    * track's paler.
@@ -492,6 +524,9 @@
       context.roundRect(left + 1, lane.top, Math.max(2, right - left - 2), lane.height, 5);
       context.fill();
       context.stroke();
+      if (!(audioDragged && audioDragged.clipId === sound.id)) {
+        drawBeats(context, sound, { left, right, top: lane.top, height: lane.height }, where, color);
+      }
       context.save();
       context.beginPath();
       context.rect(left + 4, lane.top, Math.max(0, right - left - 8), lane.height);

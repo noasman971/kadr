@@ -1,11 +1,15 @@
 //! What the app's commands share: its folders, the preview, thumbnail and
 //! proxy threads, the media backend, the project being edited, its sound, its
-//! transcriptions, the blur tool's analysis and the stabilisation's.
+//! transcriptions, the blur tool's analysis, the stabilisation's and the Sound
+//! sheet's.
 
 use std::sync::Arc;
 
+use kadr_app_backend::beat_jobs::BeatAnalyses;
+use kadr_app_backend::loudness_jobs::LoudnessMeasures;
 use kadr_app_backend::media_workers::ThumbnailWorker;
 use kadr_app_backend::playback_sound::PlaybackSound;
+use kadr_app_backend::silence_search::SilenceSearches;
 use kadr_app_backend::speech_jobs::Transcriptions;
 use kadr_app_backend::stabilization_job::StabilizationJobs;
 use kadr_app_backend::tracking_job::TrackingJobs;
@@ -46,16 +50,26 @@ pub struct MobileState {
     /// The picture tool's stabilisation (phase 9n): opening, creating or
     /// closing a project stops the running one.
     pub stabilization: StabilizationJobs,
+    /// The Sound sheet's loudness measure (decision 0142): opening, creating
+    /// or closing a project stops the running one.
+    pub loudness_measures: LoudnessMeasures,
+    /// The Sound sheet's search for a clip's silences (decision 0143).
+    pub silence_searches: SilenceSearches,
+    /// The Sound sheet's search for a clip's beats (decision 0143).
+    pub beat_analyses: BeatAnalyses,
 }
 
 impl MobileState {
     /// Stops the analyses of the project left (a transcription, the blur
-    /// tool's tracking, a stabilisation). Call it **after** replacing or closing the project: an
-    /// analysis starting in between would otherwise see the old opening and
-    /// run on.
+    /// tool's tracking, a stabilisation, the Sound sheet's analyses). Call it
+    /// **after** replacing or closing the project: an analysis starting in
+    /// between would otherwise see the old opening and run on.
     pub fn stop_analyses_of_project_left(&self) {
         self.transcriptions.stop_all();
         self.tracking.cancel();
         self.stabilization.cancel();
+        self.loudness_measures.stop_all();
+        self.silence_searches.stop_all();
+        self.beat_analyses.stop_all();
     }
 }

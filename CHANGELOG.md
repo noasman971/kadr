@@ -28,6 +28,37 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
 - The stabilisation's job and the code adding its result moved from the
   desktop app into `kadr-app-backend`, which both apps use.
 
+### Added (subtitles by hand, silences and beats on the phone)
+
+- The mobile editor's Subtitles sheet (phase 9q, decision record 0143) adds a
+  cue at the playhead and opens its words, or imports an `.srt` file chosen
+  in the phone's files (Android's document picker, no permission), its cues
+  on a new subtitle track in one undo step.
+- A selected cue's *Style* tool changes its track's size, letter colour,
+  bold, what is behind the letters, top or bottom, and capitals.
+- The *Sound* sheet finds a clip's silences in the background, the shortest
+  one to shorten chosen from 0.3 to 2 s, and cuts them out in one undo step,
+  the clips after it following. It also finds the clip's beats in the
+  background, and the touch timeline draws their markers.
+- The silence search (`silence_search.rs`) and the beat detection
+  (`beat_jobs.rs`) moved into the shared editing layer, `kadr-app-backend`.
+
+### Added (a clip's sound and speed on the phone)
+
+- The mobile editor's *Sound* tool (phase 9m, decision record 0142), for a
+  video with sound or a sound on a sound lane: the volume, the fades, a voice
+  preset, the clip's effects turned off or removed, *Even out the loudness*
+  (measured in the background, then one undo step) and *Extract the sound*.
+- Its *Speed* tool, for a video or a sound: a few speeds as buttons and a
+  slider for the others, the ready-made speed curves, playing backwards and
+  whether voices keep their pitch. On the main track the clips after it
+  follow its end, in the same undo step (`movesLaterClips`, with the new
+  `RemoveTimeFromTrack` command).
+- The loudness measure (`loudness_jobs.rs`) moved into the shared editing
+  layer, `kadr-app-backend`.
+- On the phone, two notices in a row with the same words ("Undone: change the
+  speed") each stay their whole moment; the second faded early.
+
 ### Added (format and export choices on the phone)
 
 - The mobile editor chooses the project's format (phase 9p, decision record

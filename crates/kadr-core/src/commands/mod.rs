@@ -52,7 +52,7 @@ pub use subtitle_commands::{
     SetSubtitleCueText, SetSubtitleCueTiming, SetSubtitleStyle,
 };
 pub use track_commands::{AddTrack, RemoveTrack, SetTrackHidden, SetTrackMuted, TrackPosition};
-pub use track_order_commands::{InsertTimeInTrack, MoveClipInTrackOrder};
+pub use track_order_commands::{InsertTimeInTrack, MoveClipInTrackOrder, RemoveTimeFromTrack};
 pub use transition_commands::{
     RemoveTransitions, SetClipTransition, SetTextAnimation, SetTransitionsAtCuts,
 };

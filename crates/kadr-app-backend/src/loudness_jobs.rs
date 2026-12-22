@@ -1,5 +1,6 @@
 //! Measuring the loudness of clips in the background, and bringing them to a
-//! loudness target, for the inspectors' Sound sections (decision record 0086).
+//! loudness target, for the desktop inspectors' Sound sections and the phone's Sound
+//! sheet (decision records 0086 and 0142).
 //!
 //! The sound is measured on a snapshot of the project, so the window stays
 //! usable meanwhile. Normalising then changes the volumes in one undo step,

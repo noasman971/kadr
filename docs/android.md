@@ -578,6 +578,69 @@ selected, *Format* opens a sheet for the project's shape (9:16, 16:9, 1:1,
 rate, each one undo step that names only what changes (`setCanvasSize`,
 `setProjectSettings`).
 
+**A clip's sound and speed** ([decision 0142](decisions/0142-mobile-sound-and-speed.md)).
+With a video or a sound selected, *Sound* opens a sheet with the clip's volume
+(up to 200 %, or more when it is louder already), its fades in and out, five
+ready-made voices (deeper, higher, robot, telephone, radio) whose effects are
+listed with a switch and a bin each, *Even out the loudness* (−14 LUFS, measured
+in the background with its progress and *Stop*, the desktop's `loudness_jobs`
+moved into `kadr-app-backend`) and, for a video with sound on the main track,
+*Extract the sound*, which puts it on a sound lane and selects it. *Speed* opens
+another: 0.5× to 3× in one touch, a slider from 0.1× to 16× (logarithmic), five
+ready-made speed curves, *Play backwards* and *Voices keep their pitch*. On the
+main track the clips after it follow its new length in the same undo step
+(`RemoveTimeFromTrack`, the reverse of `InsertTimeInTrack`); on a sound lane the
+other sounds stay where they are.
+
+Checked on the API 36 emulator with real touches, on `clip_a` (4 s, 440 Hz) and
+`clip_b` (3 s, 660 Hz, added after it): a curve (`clip_a` 0–3.738 s, `clip_b`
+following), none, 2× (`clip_a` 0–2 s, `clip_b` 2–5 s), the pitch switch off, the
+slider to 0.44× (`clip_a` 0–9.091 s, `clip_b` after it) and back to 2×; `clip_b`
+played backwards at 50 % with a 1 s fade in, the *Robot* voice with one of its
+effects off, then none, then evened out (its volume went to 186 %, "Loudness
+evened out."); `clip_a`'s sound extracted onto a lane (0–2 s, 2×, its pitch still
+following the speed). The export (80 s on the emulator) plays 880 Hz from 0 to
+2 s (440 Hz at 2× without keeping the pitch), then 660 Hz rising over a second
+from 2 s; `clip_b`'s part measures −14.0 LUFS (FFmpeg's `ebur128`). Its frame at
+2 s matches `clip_b`'s last frame (36.0 dB, 14.6 dB against its first) and its
+last frame `clip_b`'s first (36.2 dB); its frame at 1 s matches `clip_a`'s at
+2 s (37.9 dB, 25.8 dB against its frame at 1 s). Fifteen undos took every step
+back one at a time, to `clip_a` alone at 0–4 s. Two undos in a row with the same
+words ("Undone: change the speed") showed the second notice for half its time:
+the screen now counts notices rather than comparing their words.
+
+**Subtitles by hand, silences and beats** ([decision 0143](decisions/0143-mobile-subtitles-and-sound-tools.md)).
+*Subtitles* (with nothing selected) opens a sheet that adds a subtitle at the
+playhead and opens its words, or imports an `.srt` file chosen in the phone's
+files (Android's document picker, no permission; the copy goes to the app's
+`Imports` folder and is deleted once read), its cues on a new subtitle track
+named after the file; the automatic subtitles follow below. With a cue
+selected, *Style* changes its track's size, colour, bold, what is behind the
+letters, top or bottom, and capitals, each one undo step that names only what
+changes (`setSubtitleStyle`). The *Sound* sheet finds a clip's silences in the
+background (the desktop's `silence_search` moved into `kadr-app-backend`; the
+shortest one to shorten is 0.3, 0.5, 1 or 2 s) and cuts them out in one undo
+step, the clips after it following; it also finds the clip's beats (the
+desktop's `beat_jobs` moved too), drawn as thin marks on the touch timeline.
+
+Checked on the API 36 emulator with real touches, on `pause.mp4` (6 s, 440 Hz
+with 2 s of silence from 2 s) and `beats.mp3` (8 s, a 1 kHz click every half
+second): the search found one silence (2.1–3.9 s, the 0.2 s pause kept), and
+the cut left two clips, 0–2.1 s and 2.1–4.2 s; the music, added with *Music*,
+got 15 beats at 120 BPM (0.503 s, 1.003 s…), marked on its lane; a cue added at
+1 s (1–3 s) had its words changed, then its track went to the top, in a box, in
+bold yellow capitals; `talk.srt`, picked in the document picker, came as a
+track of three cues at the file's times, its first cue selected. The export
+plays 440 Hz from 0 to 2.0 s and from 2.2 to 4.2 s with a click every half
+second to the end, and shows the styled cue at the top and the imported cues
+at the bottom (`<b>` drawn bold); fourteen undos stepped back to the single
+clip. The first export attempt failed on the emulator's decoder ("giving a
+sample to the decoder: ErrorUnknown"); the second, unchanged, passed.
+
+With the keyboard up, the web view pans its visual viewport (by 336 px there):
+a script that touches what `getBoundingClientRect` gives must subtract
+`visualViewport.offsetTop`, or its first touch after typing lands elsewhere.
+
 Every change is one undo step, saved at once (the desktop's editing layer,
 `kadr-app-backend`). *Export* first asks **what to export**: the **video**, the
 **sound alone**, a **GIF** or the **picture** at the playhead (phase 9p,

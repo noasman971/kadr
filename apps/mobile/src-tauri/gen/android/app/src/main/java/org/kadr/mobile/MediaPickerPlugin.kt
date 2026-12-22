@@ -27,7 +27,8 @@ import java.util.Locale
 
 /**
  * What `pickVideo` is asked: the folder the chosen file is copied into, and
- * what to choose (`video`, `visual` for a video or a photo, `sound` for music).
+ * what to choose (`video`, `visual` for a video or a photo, `sound` for music,
+ * `subtitles` for an `.srt` file).
  */
 @InvokeArg
 class PickVideoArgs {
@@ -49,6 +50,16 @@ const val KIND_VISUAL = "visual"
 
 /** A sound (the editor's *Music*). */
 const val KIND_SOUND = "sound"
+
+/** An `.srt` subtitle file (the subtitles sheet's *Import*, decision record 0143). */
+const val KIND_SUBTITLES = "subtitles"
+
+/**
+ * The types an `.srt` file is given: file managers and cloud apps know no
+ * single one, and many call it plain text or bytes. The name is checked
+ * after the copy (`subtitle_file_commands.rs`).
+ */
+private val SUBTITLE_FILE_TYPES = arrayOf("application/x-subrip", "text/plain", "application/octet-stream")
 
 /**
  * Lets the user choose a video or a photo with the system's photo picker, or a
@@ -77,6 +88,12 @@ class MediaPickerPlugin(private val activity: Activity) : Plugin(activity) {
         Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
           addCategory(Intent.CATEGORY_OPENABLE)
           type = "audio/*"
+        }
+      } else if (kind == KIND_SUBTITLES) {
+        Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+          addCategory(Intent.CATEGORY_OPENABLE)
+          type = "*/*"
+          putExtra(Intent.EXTRA_MIME_TYPES, SUBTITLE_FILE_TYPES)
         }
       } else {
         // AndroidX opens the photo picker where the phone has one, and the

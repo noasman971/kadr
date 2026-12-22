@@ -32,6 +32,7 @@ mod clip_operations;
 mod clip_settings;
 mod compositing;
 mod keyframes;
+mod later_clips;
 mod project_settings;
 mod silences;
 mod sound;
@@ -345,6 +346,11 @@ pub enum EditRequest {
         clip_id: ClipId,
         /// Multiplier: 0.5 slower, 2 faster.
         speed: f64,
+        /// The later clips of its track follow its end (a phone's magnetic
+        /// main track, decision record 0142); they stay where they are by
+        /// default, and a longer clip may then not run into the next one.
+        #[serde(default)]
+        moves_later_clips: bool,
     },
     /// Plays a clip backwards or forwards.
     SetClipDirection {
@@ -364,6 +370,10 @@ pub enum EditRequest {
         /// The points of a curve, from 0 (the clip's start) to 1 (its end).
         #[serde(default)]
         points: Option<Vec<SpeedPointRequest>>,
+        /// The later clips of its track follow its end, as with
+        /// [`EditRequest::SetClipSpeed`].
+        #[serde(default)]
+        moves_later_clips: bool,
     },
     /// Changes one point of a clip's speed curve (its index in the project
     /// view): the settings given change, the others keep the value they have in
@@ -1003,9 +1013,11 @@ pub fn apply_edit_request(
         EditRequest::ResetClipPicture { clip_id } => {
             clip_settings::reset_clip_picture(session, *clip_id)
         }
-        EditRequest::SetClipSpeed { clip_id, speed } => {
-            clip_settings::set_clip_speed(session, *clip_id, *speed)
-        }
+        EditRequest::SetClipSpeed {
+            clip_id,
+            speed,
+            moves_later_clips,
+        } => clip_settings::set_clip_speed(session, *clip_id, *speed, *moves_later_clips),
         EditRequest::SetClipDirection { clip_id, direction } => {
             time_settings::set_clip_direction(session, *clip_id, *direction)
         }
@@ -1013,7 +1025,14 @@ pub fn apply_edit_request(
             clip_id,
             preset,
             points,
-        } => time_settings::set_clip_speed_curve(session, *clip_id, *preset, points.as_deref()),
+            moves_later_clips,
+        } => time_settings::set_clip_speed_curve(
+            session,
+            *clip_id,
+            *preset,
+            points.as_deref(),
+            *moves_later_clips,
+        ),
         EditRequest::SetSpeedCurvePoint {
             clip_id,
             index,
@@ -2614,6 +2633,7 @@ mod tests {
             EditRequest::SetClipSpeed {
                 clip_id: clip_ids[1],
                 speed: 2.0,
+                moves_later_clips: false,
             },
         )
         .unwrap();
@@ -2628,9 +2648,103 @@ mod tests {
             EditRequest::SetClipSpeed {
                 clip_id: clip_ids[0],
                 speed: 0.5,
+                moves_later_clips: false,
             },
         );
         assert!(refused.is_err());
+    }
+
+    #[test]
+    fn on_a_magnetic_track_the_later_clips_follow_a_new_speed_in_one_step() {
+        let (mut session, clip_ids) = arranged_session();
+        let (first, second) = (clip_ids[0], clip_ids[1]);
+        // The first clip (0–3 s) played at half speed lasts 6 s: the second
+        // (3–7 s) moves to 6 s, in the same undo step.
+        apply(
+            &mut session,
+            EditRequest::SetClipSpeed {
+                clip_id: first,
+                speed: 0.5,
+                moves_later_clips: true,
+            },
+        )
+        .unwrap();
+        assert_eq!(session.next_undo_label(), Some("changeSpeed"));
+        let seconds = |value| Timestamp::from_whole_seconds(value);
+        assert_eq!(
+            clip_start_and_end(&session, first),
+            (seconds(0), seconds(6))
+        );
+        assert_eq!(
+            clip_start_and_end(&session, second),
+            (seconds(6), seconds(10))
+        );
+        assert_eq!(
+            clip_start_and_end(&session, clip_ids[2]),
+            (seconds(0), seconds(9)),
+            "the music on its own track stays"
+        );
+        // Three times faster it lasts 1 s, and the gap closes.
+        apply(
+            &mut session,
+            EditRequest::SetClipSpeed {
+                clip_id: first,
+                speed: 3.0,
+                moves_later_clips: true,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            clip_start_and_end(&session, second),
+            (seconds(1), seconds(5))
+        );
+        // A curve slower on average pushes it again; removing it brings it back.
+        let slower = [0.0, 1.0].map(|position| SpeedPointRequest {
+            position,
+            speed: 0.5,
+            curve: SpeedCurveShape::Linear,
+        });
+        apply(
+            &mut session,
+            EditRequest::SetClipSpeedCurve {
+                clip_id: first,
+                preset: None,
+                points: Some(slower.to_vec()),
+                moves_later_clips: true,
+            },
+        )
+        .unwrap();
+        assert_eq!(session.next_undo_label(), Some("changeSpeedCurve"));
+        assert_eq!(
+            clip_start_and_end(&session, second),
+            (seconds(6), seconds(10))
+        );
+        apply(
+            &mut session,
+            EditRequest::SetClipSpeedCurve {
+                clip_id: first,
+                preset: None,
+                points: None,
+                moves_later_clips: true,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            clip_start_and_end(&session, second),
+            (seconds(3), seconds(7))
+        );
+        // Each change was one step.
+        for _ in 0..4 {
+            session.undo().unwrap();
+        }
+        assert_eq!(
+            clip_start_and_end(&session, first),
+            (seconds(0), seconds(3))
+        );
+        assert_eq!(
+            clip_start_and_end(&session, second),
+            (seconds(3), seconds(7))
+        );
     }
 
     #[test]
@@ -2661,6 +2775,7 @@ mod tests {
                 clip_id: second,
                 preset: Some(SpeedPresetChoice::FlashIn),
                 points: None,
+                moves_later_clips: false,
             },
         )
         .unwrap();
@@ -2724,6 +2839,7 @@ mod tests {
                 clip_id: second,
                 preset: None,
                 points: None,
+                moves_later_clips: false,
             },
         )
         .unwrap();
@@ -2751,6 +2867,7 @@ mod tests {
                 clip_id: clip_ids[0],
                 preset: None,
                 points: Some(slower.to_vec()),
+                moves_later_clips: false,
             },
         );
         assert!(refused.is_err());

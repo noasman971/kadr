@@ -163,6 +163,19 @@ pub enum EditError {
         clip_end: Timestamp,
     },
 
+    /// A stretch of a track to remove is not empty.
+    #[error(
+        "only an empty stretch of a track can be removed: clip {clip_id} runs into {removed_start} to {removed_end}"
+    )]
+    RemovedTimeNotEmpty {
+        /// A clip running into the stretch.
+        clip_id: ClipId,
+        /// Where the stretch starts.
+        removed_start: Timestamp,
+        /// Where the stretch ends.
+        removed_end: Timestamp,
+    },
+
     /// Trimming would leave nothing of the clip.
     #[error(
         "moving an edge of clip {clip_id} to {requested_time} would leave the clip empty; to delete it, remove it instead"

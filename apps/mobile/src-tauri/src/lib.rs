@@ -19,6 +19,11 @@
 //!   the app's own folder, downloaded only once the user agreed;
 //! - [`blur_commands`]: the blur tool, following a box drawn on the preview
 //!   with a finger (decision record 0140);
+//! - [`sound_tool_commands`]: the Sound sheet's silences and beats, and
+//!   [`subtitle_file_commands`]: subtitles from an `.srt` file (decision
+//!   record 0143);
+//! - [`loudness_commands`]: the Sound sheet's *Even out the loudness*
+//!   (decision record 0142);
 //! - [`title_commands`]: the title tool's box on the preview and Kadr's
 //!   built-in looks (decision record 0150);
 //! - [`export_choices`]: the export sheet's resolution, frame rate, quality
@@ -54,12 +59,15 @@ pub mod editor_commands;
 pub mod export_choices;
 pub mod frame_protocol;
 pub mod gallery;
+pub mod loudness_commands;
 pub mod media_picker;
 pub mod picture_commands;
 pub mod preview_engine;
 pub mod proxy_maker;
 pub mod report_log;
+pub mod sound_tool_commands;
 pub mod speech_commands;
+pub mod subtitle_file_commands;
 pub mod timed_frame;
 pub mod title_commands;
 pub mod trial_folder;
@@ -67,8 +75,11 @@ pub mod trial_folder;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use kadr_app_backend::beat_jobs::BeatAnalyses;
+use kadr_app_backend::loudness_jobs::LoudnessMeasures;
 use kadr_app_backend::media_workers::ThumbnailWorker;
 use kadr_app_backend::playback_sound::PlaybackSound;
+use kadr_app_backend::silence_search::SilenceSearches;
 use kadr_app_backend::speech_jobs::Transcriptions;
 use kadr_app_backend::stabilization_job::StabilizationJobs;
 use kadr_app_backend::tracking_job::TrackingJobs;
@@ -119,6 +130,9 @@ fn start() -> Result<(), tauri::Error> {
                 transcriptions: Transcriptions::default(),
                 tracking: TrackingJobs::default(),
                 stabilization: StabilizationJobs::default(),
+                loudness_measures: LoudnessMeasures::default(),
+                silence_searches: SilenceSearches::default(),
+                beat_analyses: BeatAnalyses::default(),
             });
             Ok(())
         })
@@ -157,6 +171,13 @@ fn start() -> Result<(), tauri::Error> {
             picture_commands::choose_clip_lut_file,
             picture_commands::replace_clip_video,
             picture_commands::pick_clip_color,
+            loudness_commands::normalize_clip_loudness,
+            loudness_commands::stop_loudness_measure,
+            sound_tool_commands::find_clip_silences,
+            sound_tool_commands::stop_silence_search,
+            sound_tool_commands::detect_clip_beats,
+            sound_tool_commands::stop_beat_detection,
+            subtitle_file_commands::import_subtitle_file,
             title_commands::get_title_overlay,
             export_choices::get_export_formats,
             title_commands::apply_title_style,

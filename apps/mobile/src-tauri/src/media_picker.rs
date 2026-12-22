@@ -1,5 +1,6 @@
 //! Files from the phone (decision records 0048 and 0141): the system's photo
-//! picker for videos and photos, and its file picker for sounds (music),
+//! picker for videos and photos, and its file picker for sounds (music) and
+//! subtitle files,
 //! opened by the app's own Kotlin plugin (`MediaPickerPlugin.kt`), which copies
 //! the chosen file into the app's media folder and answers the copy's path.
 //! No permission is needed. On the computer there is no picker: the app offers
@@ -35,6 +36,8 @@ pub enum PickedKind {
     Visual,
     /// A sound, in the file picker (*Music*).
     Sound,
+    /// An `.srt` subtitle file, in the file picker (decision record 0143).
+    Subtitles,
 }
 
 /// What the plugin is asked.

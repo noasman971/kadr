@@ -17,7 +17,7 @@ use kadr_core::speed_ramp::{SpeedInterpolation, SpeedRamp, SpeedRampPreset, Spee
 use kadr_core::time::TICKS_PER_SECOND;
 use serde::{Deserialize, Serialize};
 
-use super::EditOutcome;
+use super::{EditOutcome, later_clips};
 
 /// Which way a clip plays, as the interface names it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -234,7 +234,8 @@ pub fn set_clip_direction(
 /// Makes the clip's speed follow `preset` or `points` (the preset when both are
 /// given), or removes its curve when neither is (normal speed). Its length
 /// follows; later clips stay where they are, so a longer clip that would
-/// overlap is refused.
+/// overlap is refused, unless `moves_later_clips` (a phone's magnetic main
+/// track, decision record 0142): they then follow its end.
 ///
 /// # Errors
 ///
@@ -246,6 +247,7 @@ pub fn set_clip_speed_curve(
     clip_id: ClipId,
     preset: Option<SpeedPresetChoice>,
     points: Option<&[SpeedPointRequest]>,
+    moves_later_clips: bool,
 ) -> Result<EditOutcome, EditError> {
     let shape = match (preset, points) {
         (Some(preset), _) => Some(SpeedRampPreset::from(preset).shape()),
@@ -262,7 +264,12 @@ pub fn set_clip_speed_curve(
         (None, None) => None,
     };
     session.transaction("changeSpeedCurve", |transaction| {
-        transaction.execute(SetClipSpeedRamp::new(clip_id, shape))?;
+        later_clips::execute_with_later_clips_following(
+            transaction,
+            clip_id,
+            moves_later_clips,
+            || SetClipSpeedRamp::new(clip_id, shape.clone()),
+        )?;
         Ok(EditOutcome::default())
     })
 }
@@ -367,7 +374,7 @@ pub fn remove_speed_curve_point(
     }
     shape.remove(index);
     if shape.is_empty() {
-        return set_clip_speed_curve(session, clip_id, None, None);
+        return set_clip_speed_curve(session, clip_id, None, None, false);
     }
     set_curve_shape(session, clip_id, shape)
 }

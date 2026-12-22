@@ -857,6 +857,13 @@ Details: [docs/architecture.md](docs/architecture.md).
   /sdcard/x.png` got a Windows path): run such adb commands from PowerShell, or set
   `MSYS_NO_PATHCONV=1`. Screenshots: `screencap` to the device, then `adb pull`
   (a redirected `exec-out` in PowerShell 5 writes UTF-16 and breaks the PNG).
+  With `MSYS_NO_PATHCONV=1`, `adb push` no longer finds a computer file named
+  `/c/Users/…` either: give it as `C:/Users/…`.
+- A file pushed into the emulator's shared storage (`/sdcard/Download`,
+  `/sdcard/Music`) is for Android's pickers once MediaStore knows it: index it
+  with `adb shell content call --uri content://media --method scan_volume --arg
+  external_primary`, and check with `content query --uri
+  content://media/external/downloads` (or `audio/media`).
 - The headless emulator (`-no-window`) runs the web view, WebGL and
   `requestAnimationFrame` normally: the trial measures there without a screen.
 - `MainActivity` handles `uiMode` changes itself (Tauri's manifest), so switching
@@ -1016,6 +1023,16 @@ Details: [docs/architecture.md](docs/architecture.md).
 - Svelte 5's `$state` wraps plain objects in proxies: after `this.state = {
   video }`, `this.state.video === video` is false. Compare an id or a path
   (the mobile export's move into the gallery compares its file path).
+- A Svelte `$effect` does not run again when a `$state` gets the value it
+  already has: the mobile notice's timer followed the words, and a second
+  "Undone: change the speed" faded with the first one's timer. Follow a
+  counter (`noticesShown`) when the same value means a new event.
+- A phone edit that changes a main-track clip's length (its speed, its speed
+  curve) must keep the main track magnetic: run it through
+  `later_clips::execute_with_later_clips_following` (`kadr-app-backend`), which
+  inserts time before the clip grows (a transaction validates after each
+  command) or removes the empty stretch after it shrinks
+  (`RemoveTimeFromTrack`), in the same undo step (decision 0142).
 - Comparing an export with its source with FFmpeg's `psnr`: FFmpeg 7.1 and later
   convert between the inputs' colour spaces first, and an untagged HD source is
   read as BT.601 there but as BT.709 by Kadr (`YuvMatrix::assumed_for_height`).

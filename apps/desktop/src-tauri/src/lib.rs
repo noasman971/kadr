@@ -29,22 +29,19 @@
 //! frames, thumbnails, playback sound) lives in `kadr-engine`.
 
 pub mod app_state;
-pub mod beat_jobs;
 pub mod claude_link;
 pub mod claude_setup;
 pub mod commands;
-pub mod loudness_jobs;
 pub mod proxy_jobs;
 pub mod recent_projects;
-pub mod silence_search;
 pub mod speech_jobs;
 
 // The editing layer both apps share (decision record 0047), under the names
 // the desktop always gave it.
 pub use kadr_app_backend::{
-    binary_messages, blur_overlay, blur_results, command_error, editing, export_job, media_workers,
-    open_project, playback_sound, project_view, sound_view, stabilization_job,
-    stabilization_results, tracking_job,
+    beat_jobs, binary_messages, blur_overlay, blur_results, command_error, editing, export_job,
+    loudness_jobs, media_workers, open_project, playback_sound, project_view, silence_search,
+    sound_view, stabilization_job, stabilization_results, tracking_job,
 };
 
 use tauri::{Emitter, Manager};

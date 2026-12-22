@@ -40,6 +40,9 @@ pub const EXPORTS_FOLDER_NAME: &str = "Exports";
 pub const PROXIES_FOLDER_NAME: &str = "Proxies";
 /// The speech models' folder.
 pub const SPEECH_MODELS_FOLDER_NAME: &str = "SpeechModels";
+/// The folder of files read once and deleted: an `.srt` file being imported
+/// (decision record 0143).
+pub const IMPORTS_FOLDER_NAME: &str = "Imports";
 /// The extensions of exports: videos, sounds, GIFs and pictures
 /// ([`crate::editor::MobileExportFormat`]).
 const EXPORT_EXTENSIONS: [&str; 5] = ["mp4", "mp3", "gif", "png", "jpg"];
@@ -75,7 +78,7 @@ pub struct AppFolders {
 }
 
 impl AppFolders {
-    /// The app's folder at `root`, with its five folders created if they do not
+    /// The app's folder at `root`, with its six folders created if they do not
     /// exist yet.
     ///
     /// # Errors
@@ -89,6 +92,7 @@ impl AppFolders {
             folders.exports_folder(),
             folders.proxies_folder(),
             folders.speech_models_folder(),
+            folders.imports_folder(),
         ] {
             fs::create_dir_all(folder)?;
         }
@@ -123,6 +127,35 @@ impl AppFolders {
     /// Where the speech models go once downloaded.
     pub fn speech_models_folder(&self) -> PathBuf {
         self.root.join(SPEECH_MODELS_FOLDER_NAME)
+    }
+
+    /// Where a file chosen to be read once (an `.srt` file) is copied, apart
+    /// from the projects' videos: it is deleted once read.
+    pub fn imports_folder(&self) -> PathBuf {
+        self.root.join(IMPORTS_FOLDER_NAME)
+    }
+
+    /// The path of the imports folder's file called `file_name`.
+    ///
+    /// # Errors
+    ///
+    /// When `file_name` is not a plain file name, or no such file exists.
+    pub fn imports_folder_file_path(&self, file_name: &str) -> CommandResult<PathBuf> {
+        if !is_plain_file_name(file_name) {
+            return Err(CommandError::new(
+                ErrorCode::SubtitlesUnreadable,
+                format!("{file_name} is not the name of a file being imported"),
+            ));
+        }
+        let path = self.imports_folder().join(file_name);
+        if !path.is_file() {
+            return Err(CommandError::new(
+                ErrorCode::SubtitlesUnreadable,
+                format!("no file called {file_name} is being imported"),
+            )
+            .about_file(&path));
+        }
+        Ok(path)
     }
 
     /// The projects, the last saved first.
@@ -356,7 +389,7 @@ mod tests {
     }
 
     #[test]
-    fn creates_its_five_folders() {
+    fn creates_its_six_folders() {
         let (_root, folders) = folders();
         for folder in [
             folders.projects_folder(),
@@ -364,6 +397,7 @@ mod tests {
             folders.exports_folder(),
             folders.proxies_folder(),
             folders.speech_models_folder(),
+            folders.imports_folder(),
         ] {
             assert!(folder.is_dir(), "{} was not created", folder.display());
         }

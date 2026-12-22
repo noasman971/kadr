@@ -75,9 +75,11 @@ import { describeEditorFailure, translate, translateUndoLabel } from "../i18n/tr
 import type { MobileMessageKey } from "../i18n/messages.en";
 import { BlurTool } from "./blurTool.svelte";
 import { ClipMenuTool } from "./clipMenuTool.svelte";
+import { ClipSettingsTool } from "./clipSettings.svelte";
 import { ExportChoicesTool } from "./exportChoices.svelte";
 import { FormatTool } from "./formatTool.svelte";
 import { PictureTool } from "./pictureTool.svelte";
+import { SubtitleTools } from "./subtitleTools.svelte";
 import { TitleTool } from "./titleTool.svelte";
 import { TransitionTool } from "./transitionTool.svelte";
 
@@ -145,8 +147,25 @@ export class EditorSession {
   /** A project is being created, opened or picked. */
   isBusy = $state(false);
   failure = $state<string | null>(null);
+  #notice = $state<string | null>(null);
+  /**
+   * How many notices were shown: the screen fades each one after a moment,
+   * and the same words twice in a row are two notices (two undos of a speed
+   * change), so it follows this number rather than the words.
+   */
+  noticesShown = $state(0);
+
   /** A short message after an undo or redo ("Undone: split a clip"). */
-  notice = $state<string | null>(null);
+  get notice(): string | null {
+    return this.#notice;
+  }
+
+  set notice(words: string | null) {
+    this.#notice = words;
+    if (words !== null) {
+      this.noticesShown += 1;
+    }
+  }
   previewArea = $state<PreviewArea>({ cssWidth: 0, cssHeight: 0, devicePixelRatio: 1 });
   exportState = $state<ExportState>({ phase: "idle" });
   transcription = $state<TranscriptionState>({ phase: "closed" });
@@ -164,6 +183,10 @@ export class EditorSession {
 
   /** The blur tool (phase 9j): a clip's blurs, a box drawn on the preview and followed. */
   readonly blur: BlurTool = new BlurTool(this);
+  /** The Sound and Speed sheets (phase 9m, decision record 0142). */
+  readonly settings: ClipSettingsTool = new ClipSettingsTool(this);
+  /** Subtitles by hand (phase 9q, decision record 0143): a cue at the playhead, an `.srt` file, a track's style. */
+  readonly subtitleTools: SubtitleTools = new SubtitleTools(this);
   /** The title tool (phase 9l): new titles, their words, look and animations, moved and pinched on the preview. */
   readonly title: TitleTool = new TitleTool(this);
   /** The transition tool (phase 9o): a cut's transition, or a clip's start or end. */
@@ -285,10 +308,12 @@ export class EditorSession {
   /** Leaves the project (it is saved) for the home screen. */
   async closeProject(): Promise<void> {
     this.pause();
-    // The back end stops its transcription and its blur analysis when the
-    // project closes.
+    // The back end stops its transcription, its blur analysis and its
+    // loudness measure when the project closes.
     this.forgetTranscription();
     this.blur.forget();
+    this.settings.forget();
+    this.subtitleTools.forget();
     this.title.forget();
     this.transition.forget();
     this.format.forget();
@@ -393,7 +418,7 @@ export class EditorSession {
     }
   }
 
-  /** Selects a clip of the main track, a subtitle cue or a title (`null`: none); a title comes onto the preview. */
+  /** Selects a clip of the main track, a subtitle cue, a sound or a title (`null`: none); a title comes onto the preview. */
   select(clipId: number | null): void {
     this.selectedClipId = clipId;
     if (this.selectedTitle) {
@@ -853,10 +878,12 @@ export class EditorSession {
   /** Shows a newly opened project from its start. */
   private showProject(view: ProjectView): void {
     this.pause();
-    // The back end stops the transcription and the blur analysis of the
-    // project left.
+    // The back end stops the transcription, the blur analysis and the
+    // loudness measure of the project left.
     this.forgetTranscription();
     this.blur.forget();
+    this.settings.forget();
+    this.subtitleTools.forget();
     this.title.forget();
     this.transition.forget();
     this.format.forget();
@@ -897,6 +924,8 @@ export class EditorSession {
       this.cueWords = null;
     }
     this.blur.viewChanged();
+    this.settings.viewChanged();
+    this.subtitleTools.viewChanged();
     this.title.viewChanged();
     this.transition.viewChanged();
     this.exportChoices.viewChanged();

@@ -1,11 +1,13 @@
 // The editor's automatic subtitles, export choice (decision records 0125 and
-// 0126), subtitle cues on the timeline (phase 9i) and blur tool (phase 9j,
-// decision record 0140), with the back end mocked: what is asked of it, and
+// 0126), subtitle cues on the timeline (phase 9i), blur tool (phase 9j,
+// decision record 0140), and subtitles by hand, silences and beats (phase 9q,
+// decision record 0143), with the back end mocked: what is asked of it, and
 // what the sheets show.
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type {
+  NormalizeLoudnessResponse,
   BlurShapeChoice,
   ClipOverlay,
   EditRequest,
@@ -14,6 +16,8 @@ import type {
   ExportFormats,
   ExportStarted,
   ProjectView,
+  SilencePlan,
+  SilenceSearchSettings,
   SourceRegion,
   SpeechModelsView,
   TrackedBlurView,
@@ -25,6 +29,7 @@ import type {
 } from "$desktop/api/types";
 
 import type { MediaPlacement, MobileExportChoices, MobileExportFormat, PickedKind } from "../api/editorBackend";
+import { translate, translateDesktopText } from "../i18n/translate";
 
 const backend = vi.hoisted(() => ({
   openProject: vi.fn<(fileName: string) => Promise<ProjectView>>(),
@@ -67,6 +72,30 @@ const backend = vi.hoisted(() => ({
   pickMedia: vi.fn<(kind: PickedKind) => Promise<string | null>>(),
   addMediaFile:
     vi.fn<(fileName: string, placement: MediaPlacement, openingIdentity: number | null) => Promise<EditResponse>>(),
+  normalizeClipLoudness:
+    vi.fn<
+      (
+        clipIds: number[],
+        targetLufs: number,
+        openingIdentity: number | null,
+        onProgress: (fraction: number) => void,
+      ) => Promise<NormalizeLoudnessResponse>
+    >(),
+  stopLoudnessMeasure: vi.fn<() => Promise<void>>(),
+  findClipSilences:
+    vi.fn<
+      (
+        clipId: number,
+        settings: SilenceSearchSettings,
+        openingIdentity: number | null,
+        onProgress: (fraction: number) => void,
+      ) => Promise<SilencePlan>
+    >(),
+  stopSilenceSearch: vi.fn<() => Promise<void>>(),
+  detectClipBeats:
+    vi.fn<(clipId: number, openingIdentity: number | null, onProgress: (fraction: number) => void) => Promise<ProjectView>>(),
+  stopBeatDetection: vi.fn<() => Promise<void>>(),
+  importSubtitleFile: vi.fn<(fileName: string, openingIdentity: number | null) => Promise<EditResponse>>(),
 }));
 
 vi.mock("../api/editorBackend", () => backend);
@@ -667,5 +696,330 @@ describe("adding media and music", () => {
     expect(session.isAllMuted).toBe(false);
     await session.setAllMuted(true);
     expect(backend.applyEdit).toHaveBeenLastCalledWith({ type: "setAllTracksMuted", isMuted: true }, 7);
+  });
+});
+
+describe("notices", () => {
+  it("count the same words shown twice as two notices, so each one gets its moment", async () => {
+    const session = await sessionWithAProject();
+    const shownBefore = session.noticesShown;
+    session.notice = "Undone: change the speed";
+    session.notice = "Undone: change the speed";
+    session.notice = null;
+    expect(session.noticesShown).toBe(shownBefore + 2);
+    expect(session.notice).toBeNull();
+  });
+});
+
+describe("the Sound and Speed sheets", () => {
+  /** The project with a sound on a sound lane (track 7, clip 9) under its video. */
+  function viewWithASound(revision: number): ProjectView {
+    const view = projectView(revision);
+    return {
+      ...view,
+      tracks: [
+        ...view.tracks,
+        {
+          id: 7,
+          kind: "audio",
+          name: "Audio",
+          isMuted: false,
+          hasSound: true,
+          isHidden: false,
+          subtitleStyle: null,
+          clips: [{ id: 9, trackId: 7, kind: "audio", startTicks: 0, durationTicks: 705_600_000 * 3 }],
+        },
+      ],
+    } as ProjectView;
+  }
+
+  it("send a main-track clip's speed with its later clips following, a sound's without", async () => {
+    const session = await sessionWithAProject();
+    backend.applyEdit.mockResolvedValue({ view: viewWithASound(2), outcome: { createdClipIds: [] } } as unknown as EditResponse);
+    session.settings.open("speed", 3);
+    await session.settings.setSpeed(2);
+    expect(backend.applyEdit).toHaveBeenLastCalledWith({ type: "setClipSpeed", clipId: 3, speed: 2, movesLaterClips: true }, 7);
+    session.settings.open("speed", 9);
+    await session.settings.setSpeedCurve("hero");
+    expect(backend.applyEdit).toHaveBeenLastCalledWith(
+      { type: "setClipSpeedCurve", clipId: 9, preset: "hero", movesLaterClips: false },
+      7,
+    );
+  });
+
+  it("close when another project opens, and send nothing for it", async () => {
+    const session = await sessionWithAProject();
+    session.settings.open("sound", 3);
+    backend.openProject.mockResolvedValue(projectView(1, 8));
+    await session.openProject("Other.kadr");
+    expect(session.settings.sheet).toBeNull();
+    backend.applyEdit.mockClear();
+    await session.settings.setVolume(50);
+    expect(backend.applyEdit).not.toHaveBeenCalled();
+  });
+
+  it("even out the loudness in the background and say what it did", async () => {
+    const session = await sessionWithAProject();
+    session.settings.open("sound", 3);
+    const answer = pendingAnswer<NormalizeLoudnessResponse>();
+    backend.normalizeClipLoudness.mockReturnValue(answer.promise);
+    const running = session.settings.evenOutLoudness();
+    expect(backend.normalizeClipLoudness).toHaveBeenCalledWith([3], -14, 7, expect.any(Function));
+    const onProgress = backend.normalizeClipLoudness.mock.calls[0]?.[3];
+    onProgress?.(0.5);
+    expect(session.settings.loudness).toEqual({ phase: "measuring", fraction: 0.5 });
+    answer.resolve({
+      view: projectView(2),
+      report: {
+        clips: [{ clipId: 3, loudnessLufs: -22, volumeFactor: 2.5, loudnessAfterLufs: -14, isLimitedByMaximumVolume: false }],
+        changedClipCount: 1,
+      },
+    });
+    await running;
+    expect(session.settings.loudness).toEqual({ phase: "idle" });
+    expect(session.notice).toBe(translate("sound.evenedOut"));
+    expect(session.view?.revision).toBe(2);
+  });
+
+  it("stop measuring when the sheet closes, and ignore the late answer", async () => {
+    const session = await sessionWithAProject();
+    session.settings.open("sound", 3);
+    const answer = pendingAnswer<NormalizeLoudnessResponse>();
+    backend.normalizeClipLoudness.mockReturnValue(answer.promise);
+    backend.stopLoudnessMeasure.mockResolvedValue(undefined);
+    const running = session.settings.evenOutLoudness();
+    session.settings.close();
+    expect(backend.stopLoudnessMeasure).toHaveBeenCalled();
+    answer.reject({ code: "superseded", details: "stopped" });
+    await running;
+    expect(session.failure).toBeNull();
+    expect(session.notice).toBeNull();
+  });
+
+  it("select the extracted sound on its lane and close the sheet", async () => {
+    const session = await sessionWithAProject();
+    session.select(3);
+    session.settings.open("sound", 3);
+    backend.applyEdit.mockResolvedValue({ view: viewWithASound(2), outcome: { createdClipIds: [9] } } as unknown as EditResponse);
+    await session.settings.extractSound();
+    expect(backend.applyEdit).toHaveBeenLastCalledWith({ type: "extractAudio", clipId: 3 }, 7);
+    expect(session.selectedClipId).toBe(9);
+    expect(session.selectedAudioClip?.clip.id).toBe(9);
+    expect(session.settings.sheet).toBeNull();
+  });
+});
+
+describe("the Sound sheet's silences and beats", () => {
+  const SECOND = 705_600_000;
+  const PLAN: SilencePlan = {
+    cuts: [
+      { startTicks: 2 * SECOND, endTicks: 3 * SECOND },
+      { startTicks: 6 * SECOND, endTicks: 7 * SECOND },
+    ],
+    removedTicks: 2 * SECOND,
+    wholeClipIsSilent: false,
+  };
+
+  it("find the silences, then cut them out in one edit and say how much is gone", async () => {
+    const session = await sessionWithAProject();
+    session.settings.open("sound", 3);
+    const answer = pendingAnswer<SilencePlan>();
+    backend.findClipSilences.mockReturnValue(answer.promise);
+    const searching = session.settings.analyses.setShortestSilence(1);
+    expect(backend.findClipSilences).toHaveBeenCalledWith(
+      3,
+      { thresholdInDecibels: -40, minimumSilenceInSeconds: 1, keptPauseInSeconds: 0.2 },
+      7,
+      expect.any(Function),
+    );
+    backend.findClipSilences.mock.calls[0]?.[3](0.25);
+    expect(session.settings.analyses.silences).toEqual({ phase: "searching", fraction: 0.25 });
+    answer.resolve(PLAN);
+    await searching;
+    expect(session.settings.analyses.cuts).toEqual(PLAN.cuts);
+
+    backend.applyEdit.mockResolvedValue({ view: projectView(2), outcome: { createdClipIds: [] } } as unknown as EditResponse);
+    await session.settings.analyses.cutSilences();
+    expect(backend.applyEdit).toHaveBeenLastCalledWith({ type: "removeSilences", clipId: 3, cuts: PLAN.cuts }, 7);
+    expect(session.notice).toBe(translate("sound.silencesCut", { count: 2, seconds: "2" }));
+    expect(session.settings.analyses.silences).toEqual({ phase: "idle" });
+  });
+
+  it("say a single silence in the singular", async () => {
+    const session = await sessionWithAProject();
+    session.settings.open("sound", 3);
+    backend.findClipSilences.mockResolvedValue({ ...PLAN, cuts: PLAN.cuts.slice(0, 1), removedTicks: SECOND });
+    await session.settings.analyses.findSilences();
+    backend.applyEdit.mockResolvedValue({ view: projectView(2), outcome: { createdClipIds: [] } } as unknown as EditResponse);
+    await session.settings.analyses.cutSilences();
+    expect(session.notice).toBe(translate("sound.silenceCut", { seconds: "1" }));
+  });
+
+  it("send no cuts found before the clip changed", async () => {
+    const session = await sessionWithAProject();
+    session.settings.open("sound", 3);
+    backend.findClipSilences.mockResolvedValue(PLAN);
+    await session.settings.analyses.findSilences();
+    // An undo trims the clip while the sheet is open.
+    const trimmed = projectView(2);
+    const clip = trimmed.tracks[0]?.clips[0];
+    if (clip) {
+      clip.durationTicks = 5 * SECOND;
+    }
+    backend.applyEdit.mockResolvedValue({ view: trimmed, outcome: { createdClipIds: [] } } as unknown as EditResponse);
+    await session.edit({ type: "removeBeats", clipId: 3 });
+    backend.applyEdit.mockClear();
+    expect(session.settings.analyses.cuts).toBeNull();
+    await session.settings.analyses.cutSilences();
+    expect(backend.applyEdit).not.toHaveBeenCalled();
+  });
+
+  it("stop the search when the sheet closes, and ignore its late answer", async () => {
+    const session = await sessionWithAProject();
+    session.settings.open("sound", 3);
+    const answer = pendingAnswer<SilencePlan>();
+    backend.findClipSilences.mockReturnValue(answer.promise);
+    backend.stopSilenceSearch.mockResolvedValue(undefined);
+    const searching = session.settings.analyses.findSilences();
+    session.settings.close();
+    expect(backend.stopSilenceSearch).toHaveBeenCalled();
+    answer.resolve(PLAN);
+    await searching;
+    expect(session.settings.analyses.silences).toEqual({ phase: "idle" });
+  });
+
+  it("mark the beats found and say how many, then forget them in one edit", async () => {
+    const session = await sessionWithAProject();
+    session.settings.open("sound", 3);
+    const withBeats = projectView(2);
+    const clip = withBeats.tracks[0]?.clips[0];
+    if (clip) {
+      clip.beats = { tempoBpm: 120.4, beatTicks: [0, SECOND / 2, SECOND], strengths: [1, 0.5, 0.8] };
+    }
+    backend.detectClipBeats.mockResolvedValue(withBeats);
+    await session.settings.analyses.detectBeats();
+    expect(backend.detectClipBeats).toHaveBeenCalledWith(3, 7, expect.any(Function));
+    expect(session.view?.revision).toBe(2);
+    expect(session.notice).toBe(translateDesktopText("beats.found", { count: 3, tempo: 120 }));
+    expect(session.settings.analyses.beats).toEqual({ phase: "idle" });
+
+    backend.applyEdit.mockResolvedValue({ view: projectView(3), outcome: { createdClipIds: [] } } as unknown as EditResponse);
+    await session.settings.analyses.forgetBeats();
+    expect(backend.applyEdit).toHaveBeenLastCalledWith({ type: "removeBeats", clipId: 3 }, 7);
+  });
+
+  it("show no beats' answer that came after a stop", async () => {
+    const session = await sessionWithAProject();
+    session.settings.open("sound", 3);
+    const answer = pendingAnswer<ProjectView>();
+    backend.detectClipBeats.mockReturnValue(answer.promise);
+    backend.stopBeatDetection.mockResolvedValue(undefined);
+    const detecting = session.settings.analyses.detectBeats();
+    await session.settings.analyses.stopBeats();
+    answer.reject({ code: "superseded", details: "stopped" });
+    await detecting;
+    expect(session.failure).toBeNull();
+    expect(session.notice).toBeNull();
+    expect(session.settings.analyses.beats).toEqual({ phase: "idle" });
+  });
+});
+
+describe("subtitles by hand", () => {
+  /** The project with a subtitle track (track 5) holding cue 11. */
+  function viewWithACue(revision: number, openingIdentity = 7): ProjectView {
+    const view = projectView(revision, openingIdentity);
+    return {
+      ...view,
+      tracks: [
+        ...view.tracks,
+        {
+          id: 5,
+          kind: "subtitle",
+          name: "Subtitles",
+          isMuted: false,
+          hasSound: false,
+          isHidden: false,
+          subtitleStyle: {
+            fontFamily: "Inter",
+            fontSize: 64,
+            isBold: true,
+            letterCase: "asTyped",
+            textColor: "#FFFFFFFF",
+            backdrop: "outline",
+            placement: "bottom",
+          },
+          clips: [{ id: 11, trackId: 5, kind: "subtitle", startTicks: 0, durationTicks: 705_600_000, cueText: "Hello" }],
+        },
+      ],
+    } as unknown as ProjectView;
+  }
+
+  it("add a cue at the playhead, select it and open its words", async () => {
+    const session = await sessionWithAProject();
+    await session.openSubtitles();
+    session.seek(705_600_000 * 2);
+    backend.applyEdit.mockResolvedValue({ view: viewWithACue(2), outcome: { createdClipIds: [11] } } as unknown as EditResponse);
+    await session.subtitleTools.addHere();
+    expect(backend.applyEdit).toHaveBeenLastCalledWith(
+      {
+        type: "addSubtitleCue",
+        startTicks: session.playheadTicks,
+        trackId: null,
+        text: translateDesktopText("subtitles.newCueText"),
+      },
+      7,
+    );
+    expect(session.transcription.phase).toBe("closed");
+    expect(session.selectedCue?.cue.id).toBe(11);
+    expect(session.cueWords?.clipId).toBe(11);
+  });
+
+  it("import the .srt file the user chose, and select its first cue", async () => {
+    const session = await sessionWithAProject();
+    await session.openSubtitles();
+    backend.pickMedia.mockResolvedValue("talk.srt");
+    backend.importSubtitleFile.mockResolvedValue({
+      view: viewWithACue(2),
+      outcome: { createdClipIds: [11] },
+    } as unknown as EditResponse);
+    await session.subtitleTools.importFile();
+    expect(backend.pickMedia).toHaveBeenCalledWith("subtitles");
+    expect(backend.importSubtitleFile).toHaveBeenCalledWith("talk.srt", 7);
+    expect(session.selectedCue?.cue.id).toBe(11);
+    expect(session.transcription.phase).toBe("closed");
+    expect(session.notice).toBe(translate("subtitles.imported", { count: 1 }));
+  });
+
+  it("change only the style setting touched, for the track the sheet was opened on", async () => {
+    const session = await sessionWithAProject();
+    backend.applyEdit.mockResolvedValue({ view: viewWithACue(2), outcome: { createdClipIds: [] } } as unknown as EditResponse);
+    await session.edit({ type: "removeBeats", clipId: 3 });
+    session.subtitleTools.openStyle(5);
+    await session.subtitleTools.setPlacement("top");
+    expect(backend.applyEdit).toHaveBeenLastCalledWith(
+      { type: "setSubtitleStyle", trackId: 5, changes: { placement: "top" } },
+      7,
+    );
+    backend.applyEdit.mockClear();
+    // The track already draws white letters, in bold.
+    await session.subtitleTools.setTextColor("#ffffff");
+    await session.subtitleTools.setBold(true);
+    expect(backend.applyEdit).not.toHaveBeenCalled();
+    await session.subtitleTools.setTextColor("#FFD400");
+    expect(backend.applyEdit).toHaveBeenLastCalledWith(
+      { type: "setSubtitleStyle", trackId: 5, changes: { textColor: "#FFD400FF" } },
+      7,
+    );
+  });
+
+  it("close the style sheet when another project opens", async () => {
+    const session = await sessionWithAProject();
+    backend.applyEdit.mockResolvedValue({ view: viewWithACue(2), outcome: { createdClipIds: [] } } as unknown as EditResponse);
+    await session.edit({ type: "removeBeats", clipId: 3 });
+    session.subtitleTools.openStyle(5);
+    expect(session.subtitleTools.styleTrack?.id).toBe(5);
+    backend.openProject.mockResolvedValue(viewWithACue(1, 8));
+    await session.openProject("Other.kadr");
+    expect(session.subtitleTools.styleTrackId).toBeNull();
   });
 });
