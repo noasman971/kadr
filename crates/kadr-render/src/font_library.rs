@@ -395,7 +395,7 @@ impl Fonts {
     /// The fonts to write `text` in `family` with: the bundled ones when they
     /// are enough, so that a bundled family looks the same everywhere and the
     /// system's fonts are looked for only when they are needed.
-    pub(crate) fn to_write(&mut self, text: &str, family: &str) -> &mut FontSet {
+    pub(crate) fn font_set_for(&mut self, text: &str, family: &str) -> &mut FontSet {
         if bundled_font_named(family).is_some() && self.bundled.can_write(family, text) {
             &mut self.bundled
         } else {
@@ -499,7 +499,7 @@ mod tests {
             fonts.bundled.can_write(family, text),
             "{family} and Inter lack a letter of {text}"
         );
-        let set = fonts.to_write(text, family);
+        let set = fonts.font_set_for(text, family);
         let face = set.face_for(family, is_bold, false);
         let mut buffer =
             cosmic_text::Buffer::new(&mut set.font_system, cosmic_text::Metrics::new(64.0, 77.0));

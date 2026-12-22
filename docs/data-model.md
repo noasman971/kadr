@@ -96,9 +96,9 @@ a style (each field optional, each effect removed or changed); the app and Claud
 tools both read their requests into it. Named looks (`TitleStylePreset`, decision
 record 0091) are copied into a title, never referenced.
 
-A text's content also holds its `entry_animation` and `exit_animation` (fade, slide,
-pop, type-on, word by word). Both are explained in
-[transitions-and-text-animations.md](transitions-and-text-animations.md).
+A text's content also holds its `entry_animation`, its `exit_animation` (28 styles) and
+since format 14 its `loop_animation` (12 styles, each with a `period`). They are explained
+in [transitions-and-text-animations.md](transitions-and-text-animations.md).
 
 The duration of a media clip is computed, not stored: source range ÷ speed. Speeds are
 exact fractions too (1.5× is stored as 3/2). A freeze frame's duration is stored, like
@@ -333,10 +333,11 @@ is kept as a snapshot test in
   | 11 | `direction` and `speed_ramp` on every media clip (phase 8q, decision records 0115 and 0116). Older clips play forwards, without a speed curve |
   | 12 | Sound effects (`equalizer`, `echo`, `reverb`, `pitch_shift` effects), `keeps_pitch` on media segments (true: older clips keep their pitch) and `beat_markers` on every clip (none) (phase 8p) |
   | 13 | `hand_placed_boxes` and `off_stretches` in tracked blurs, left out when empty (nothing to rewrite) (decision 0130) |
+  | 14 | `loop_animation` on every text (none) and the new text animation styles (decision 0155) |
 
-  The snapshots of versions 1 to 12 are kept as
+  The snapshots of versions 1 to 13 are kept as
   `crates/kadr-core/tests/fixtures/vertical_interview_format_1.kadr` to
-  `…_format_12.kadr`; tests check they still open as the same project.
+  `…_format_13.kadr`; tests check they still open as the same project.
 - `kadr_core::srt` reads and writes `.srt` subtitle files (text to cues and back);
   reading them from disk is `kadr_engine::subtitle_files`.
 - A file from a **newer** Kadr is refused with a message asking to update, rather than

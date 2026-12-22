@@ -370,9 +370,19 @@ styles sized from the canvas height. The inspector then focuses their words.
 
 A title's **Animation** section (phase 8j, `TextAnimationInspector.svelte`) sets its
 entry and exit: kind, slide direction, duration (`setTextAnimation`, with only what
-changes, and `removeTextAnimation`; back end `editing/text_animations.rs`). The view
-gives each text clip `textAnimations` (`entry`, `exit`). Like the other sections, it
-keeps the clip's id and the project's opening from its creation.
+changes, and `removeTextAnimation`; back end `editing/text_animations.rs`), and its
+loop (`setTextLoop`, `removeTextLoop`). The view gives each text clip `textAnimations`
+(`entry`, `loop`, `exit`). Like the other sections, it keeps the clip's id and the
+project's opening from its creation.
+
+What the title tools offer (templates, looks, animations, fonts, decision record 0155)
+comes from the back end by id (`get_text_library`, `kadr-app-backend`'s
+`text_library.rs`); the words are in the messages (`textTemplate.name.…`,
+`titleStyle.preset.…`, `textAnimation.kind.…`, `textLoop.kind.…`, `font.category.…`), which
+a test of `text_library.rs` checks in both languages. The helpers in
+`src/lib/titles/textLibrary.ts` put them in groups; the phone imports the same file.
+`get_text_tiles` answers small moving pictures of them, and `list_installed_fonts` the
+computer's own fonts, which take a moment the first time.
 
 The **project inspector** (phase 8j, `ProjectFormatInspector.svelte`, created again
 for each opening) changes the format:

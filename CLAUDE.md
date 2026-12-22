@@ -928,6 +928,17 @@ Details: [docs/architecture.md](docs/architecture.md).
 - `cosmic-text`'s `with_pixels` gives mask glyphs the colour **without its alpha**:
   a 50 % white title was drawn opaque. Draw glyphs through
   `TextRasterizer::draw_glyph`, which applies it.
+- `cosmic-text` asked for a **weight a family lacks** (Anton in bold, Poppins in
+  regular) silently draws another family. `TextRasterizer` first picks a weight the
+  family has (`font_library.rs`, `ChosenFace`): never pass a style's weight straight to
+  `Attrs`. Bundled families are drawn from Kadr's files only; adding one is described
+  in `crates/kadr-render/README.md`.
+- **Title animations** (decision record 0155): a style is a variant and its id in
+  `kadr-core`'s `text_animation.rs` (`ALL`), its motion in `kadr-render`'s
+  `text_motion.rs`, a choice in `kadr-app-backend`'s `editing/text_animations.rs` and
+  its words in both languages. What moves the whole picture is a `LayerMotion`, never a
+  pose: a pose draws the letters again on every frame. After a change, look at the
+  sheets of `kadr-engine`'s example `text_contact_sheets`.
 - `cosmic-text`'s letter spacing is also added after each line's last letter: the
   measured width and the underline leave it out, or alignment shifts.
 - Saved title looks (decision 0091) live in `title-style-presets.json` in the app's

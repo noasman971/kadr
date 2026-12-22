@@ -125,7 +125,7 @@ impl TextRasterizer {
     pub fn size_of_lines(&mut self, text: &str, style: &TextStyle) -> (f32, f32) {
         let shown_text = style.letter_case.applied_to(text);
         let thickens_letters = style.is_bold && !self.has_bold_face(&style.font_family);
-        let fonts = self.fonts.to_write(&shown_text, &style.font_family);
+        let fonts = self.fonts.font_set_for(&shown_text, &style.font_family);
         text_layout::size_of_lines(fonts, &shown_text, style, thickens_letters)
     }
 
@@ -143,7 +143,7 @@ impl TextRasterizer {
         }
         let shown_text = style.letter_case.applied_to(text);
         let thickens_letters = style.is_bold && !self.has_bold_face(&style.font_family);
-        let fonts = self.fonts.to_write(&shown_text, &style.font_family);
+        let fonts = self.fonts.font_set_for(&shown_text, &style.font_family);
         let layout = Arc::new(TextLayout::of(fonts, &shown_text, style, thickens_letters));
         if self.layouts.len() >= KEPT_LAYOUTS {
             self.layouts.remove(0);
@@ -793,6 +793,31 @@ three four",
             rainbow.pixels().any(is_vivid),
             "white letters take the colours"
         );
+    }
+
+    #[test]
+    fn letters_without_a_colour_are_hollow() {
+        use kadr_core::text_style::TextOutline;
+        let mut rasterizer = TextRasterizer::new();
+        let hollow = styled(|text_style| {
+            text_style.color.alpha = 0;
+            text_style.outline = Some(TextOutline {
+                color: Color::from_rgb(255, 0, 0),
+                width_in_pixels: 3.0,
+            });
+        });
+        let filled = styled(|text_style| {
+            text_style.outline = hollow.outline;
+        });
+        let opaque_pixels = |picture: &RgbaImage| {
+            let pixels = picture.pixels();
+            pixels.filter(|pixel| pixel.0[3] > 200).count()
+        };
+        let hollow = rasterizer.rasterize("H", &hollow);
+        let filled = rasterizer.rasterize("H", &filled);
+        assert_eq!(hollow.dimensions(), filled.dimensions());
+        assert!(opaque_pixels(&hollow) > 0);
+        assert!(opaque_pixels(&hollow) * 4 < opaque_pixels(&filled) * 3);
     }
 
     #[test]

@@ -132,9 +132,10 @@ impl TextUnitMotion {
 pub struct TextLook {
     /// Space added between letters, in font sizes (negative: closer).
     pub extra_letter_spacing_in_font_sizes: f32,
-    /// Multiplies the glow's strength. A text without a glow gets one, in its
-    /// letters' colour, above 1.
+    /// Multiplies the strength of the text's own glow.
     pub glow_multiplier: f32,
+    /// How strong a glow, in its letters' colour, is lent to a text without one.
+    pub lent_glow: f32,
     /// The opacity of the background box, which stays whole while letters move.
     pub box_opacity: f32,
     /// How much of the picture is uncovered, from its left edge.
@@ -148,6 +149,7 @@ impl TextLook {
     pub const NONE: Self = Self {
         extra_letter_spacing_in_font_sizes: 0.0,
         glow_multiplier: 1.0,
+        lent_glow: 0.0,
         box_opacity: 1.0,
         uncovered_fraction: 1.0,
         cursor_after_letters: None,
@@ -508,6 +510,7 @@ fn edge_look(style: TextAnimationStyle, shown: f32, letter_count: usize) -> Text
         },
         TextAnimationStyle::GlowIn => TextLook {
             glow_multiplier: 1.0 + 2.4 * (1.0 - shown).powi(2),
+            lent_glow: 2.4 * (1.0 - shown).powi(2),
             box_opacity: 1.0,
             ..look
         },
@@ -763,10 +766,14 @@ impl TextPose {
                 style: TextLoopStyle::GlowPulse,
                 turns,
                 strength,
-            } => TextLook {
-                glow_multiplier: 1.0 + 0.85 * strength * (fraction_of_turn(turns) * TAU).sin(),
-                ..TextLook::NONE
-            },
+            } => {
+                let angle = fraction_of_turn(turns) * TAU;
+                TextLook {
+                    glow_multiplier: 1.0 + 0.85 * strength * angle.sin(),
+                    lent_glow: strength * (0.5 - 0.5 * angle.cos()),
+                    ..TextLook::NONE
+                }
+            }
             TextPose::Still | TextPose::Loop { .. } => TextLook::NONE,
         }
     }
@@ -933,6 +940,7 @@ mod tests {
             let end_look = end_pose.look(9);
             assert_close(end_look.extra_letter_spacing_in_font_sizes, 0.0);
             assert_close(end_look.glow_multiplier, 1.0);
+            assert_close(end_look.lent_glow, 0.0);
             assert_close(end_look.box_opacity, 1.0);
             assert_close(end_look.uncovered_fraction, 1.0);
             assert_eq!(end_look.cursor_after_letters, None, "{name}");
@@ -1069,6 +1077,7 @@ mod tests {
             assert_close(resting.offset_x_in_pixels, 0.0);
             assert_close(resting.offset_y_in_pixels, 0.0);
             assert_close(resting_pose.look(7).glow_multiplier, 1.0);
+            assert_close(resting_pose.look(7).lent_glow, 0.0);
             for place in places(7) {
                 let rest = distance_from_rest(&resting_pose.unit_motion(place));
                 assert!(rest < 1e-3, "{}: {rest}", style.id());
