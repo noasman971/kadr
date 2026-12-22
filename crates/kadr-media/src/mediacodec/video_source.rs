@@ -40,10 +40,12 @@ use ndk::media::media_format::MediaFormat;
 
 use super::codec_support::{
     BUFFER_FLAG_END_OF_STREAM, CODEC_POLL_TIMEOUT, CodecOutput, FeedOutcome, KEY_COLOR_FORMAT,
-    KEY_PROFILE, StallWatch, color_entries_of, color_space_of, crop_of, feed_decoder, mime_type_of,
-    next_output, picture_layout_of, start_decoder,
+    KEY_PROFILE, StallWatch, color_entries_of, crop_of, feed_decoder, mime_type_of, next_output,
+    picture_layout_of, start_decoder,
 };
-use super::color_tags::is_decoded_with_ten_bits;
+use super::color_tags::{
+    ColorEntries, PictureColors, is_decoded_with_ten_bits, picture_colors_for,
+};
 use super::extractor::MediaExtractor;
 use super::media_time::{
     FRAME_START_TOLERANCE, MAXIMUM_FORWARD_DECODING_DISTANCE,
@@ -55,8 +57,9 @@ use super::picture_layout::{
 };
 use super::probe::{TrackKind, find_track, picture_orientation_of, read_stored_picture_size};
 use super::rotation::orientation_for_described_size;
+use super::stream_details::{TEN_BITS, profile_bit_depth};
 use crate::backend::VideoFrameSource;
-use crate::dynamic_range::{ColorTags, SdrConverter, SourceColors, StoredPicture};
+use crate::dynamic_range::{SampleStorage, SdrConverter, StoredPicture};
 use crate::error::MediaError;
 use crate::picture_shrinking::shrink_yuv_picture_to;
 use crate::picture_turning::turned_upright;
@@ -76,10 +79,8 @@ enum RequestedDepth {
 struct DecodedPictureFormat {
     layout: PictureBufferLayout,
     crop: CropRectangle,
-    /// What the values of an ordinary picture mean.
-    color_space: YuvColorSpace,
-    /// What those of an HDR or BT.2020 picture mean, to convert it to SDR.
-    colors_to_convert: Option<SourceColors>,
+    /// What the pictures' values mean.
+    colors: PictureColors,
 }
 
 /// A decoded frame, copied out of the decoder's buffer.
@@ -110,7 +111,9 @@ pub(crate) struct MediaCodecVideoFrameSource {
     /// The depth the decoder was started with.
     requested_depth: RequestedDepth,
     /// The colours the file announces, for a decoder that says nothing.
-    track_colors: ColorTags,
+    track_colors: ColorEntries,
+    /// Whether the track's profile has 10 bits.
+    has_ten_bit_profile: bool,
     sdr_converter: SdrConverter,
     /// Whether a picture has been decoded since the file was opened.
     has_given_picture: bool,
@@ -183,11 +186,9 @@ impl MediaCodecVideoFrameSource {
             described_size,
         );
         let color_entries = color_entries_of(&track_format);
-        let has_ten_bits_to_convert = is_decoded_with_ten_bits(
-            &mime_type_of(&mut track_format).unwrap_or_default(),
-            track_format.i32(KEY_PROFILE),
-            color_entries,
-        );
+        let mime_type = mime_type_of(&mut track_format).unwrap_or_default();
+        let profile = track_format.i32(KEY_PROFILE);
+        let has_ten_bits_to_convert = is_decoded_with_ten_bits(&mime_type, profile, color_entries);
         let wanted_depth = if has_ten_bits_to_convert {
             RequestedDepth::TenBits
         } else {
@@ -201,7 +202,8 @@ impl MediaCodecVideoFrameSource {
             track_index,
             decoder,
             requested_depth,
-            track_colors: color_entries.tags(),
+            track_colors: color_entries,
+            has_ten_bit_profile: profile_bit_depth(&mime_type, profile) == Some(TEN_BITS),
             sdr_converter: SdrConverter::default(),
             has_given_picture: false,
             last_jump_in_microseconds: stream_start_in_microseconds,
@@ -433,14 +435,16 @@ impl MediaCodecVideoFrameSource {
         let layout = picture_layout_of(&output_format)
             .map_err(|error| decoding_failure(&self.file_path, error.to_string()))?;
         let crop = crop_of(&output_format, &layout);
-        let color_tags = color_entries_of(&output_format)
-            .tags()
-            .or(self.track_colors);
+        let has_ten_bits = layout.storage != SampleStorage::EightBits || self.has_ten_bit_profile;
         Ok(DecodedPictureFormat {
             layout,
             crop,
-            color_space: color_space_of(&output_format, (crop.width, crop.height)),
-            colors_to_convert: color_tags.colors_to_convert(),
+            colors: picture_colors_for(
+                color_entries_of(&output_format),
+                self.track_colors,
+                has_ten_bits,
+                (crop.width, crop.height),
+            ),
         })
     }
 
@@ -504,7 +508,8 @@ impl DecodedFrame {
         file_path: &Path,
     ) -> Result<Option<StoredPicture<'_>>, MediaError> {
         self.format
-            .colors_to_convert
+            .colors
+            .to_convert
             .map(|colors| {
                 self.format
                     .layout
@@ -542,7 +547,7 @@ fn converted(
             .read_picture(
                 &frame.raw_bytes,
                 frame.format.crop,
-                frame.format.color_space,
+                frame.format.colors.color_space,
             )
             .map_err(|error| decoding_failure(file_path, error.to_string()))?,
     };

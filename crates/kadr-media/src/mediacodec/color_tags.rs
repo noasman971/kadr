@@ -1,10 +1,11 @@
 //! What Android says about a video's colours (`MediaFormat`'s `color-standard`,
-//! `color-range` and `color-transfer` entries), and which videos are decoded with
-//! their 10 bits to be converted to SDR (decision record 0072).
+//! `color-range` and `color-transfer` entries), what its decoded pictures' values
+//! then mean ([`picture_colors_for`]), and which videos are decoded with their 10
+//! bits to be converted to SDR (decision record 0072).
 
-use super::stream_details::sample_layout_for;
-use crate::dynamic_range::{ColorTags, SourceMatrix, SourcePrimaries, TransferCurve};
-use crate::video_frame::YuvRange;
+use super::stream_details::{TEN_BITS, sample_layout_for};
+use crate::dynamic_range::{ColorTags, SourceColors, SourceMatrix, SourcePrimaries, TransferCurve};
+use crate::video_frame::{YuvColorSpace, YuvMatrix, YuvRange};
 
 /// `MediaFormat.COLOR_STANDARD_BT709`.
 pub(crate) const COLOR_STANDARD_BT709: i32 = 1;
@@ -14,6 +15,28 @@ pub(crate) const COLOR_STANDARD_BT601_PAL: i32 = 2;
 pub(crate) const COLOR_STANDARD_BT601_NTSC: i32 = 4;
 /// `MediaFormat.COLOR_STANDARD_BT2020`.
 const COLOR_STANDARD_BT2020: i32 = 6;
+/// BT.601 (625 lines) primaries with BT.709's matrix. Like the next ones, a number
+/// Android uses without documenting it in `MediaFormat` (AOSP, `ColorUtils.h`).
+const COLOR_STANDARD_BT601_625_UNADJUSTED: i32 = 3;
+/// BT.601 (525 lines) primaries with the SMPTE 240M matrix, very close to BT.709's.
+const COLOR_STANDARD_BT601_525_UNADJUSTED: i32 = 5;
+/// BT.2020 with constant luminance.
+const COLOR_STANDARD_BT2020_CONSTANT: i32 = 7;
+/// BT.470 (system M), whose matrix is BT.601's but for a rounding.
+const COLOR_STANDARD_BT470M: i32 = 8;
+/// Display P3 primaries with BT.601's matrix.
+const COLOR_STANDARD_DISPLAY_P3: i32 = 10;
+/// First of the numbers Android makes up for the pairs of primaries and matrix no
+/// standard has: `start + primaries + matrix × count of primaries`
+/// (`ColorUtils::wrapColorAspectsIntoColorStandard`).
+const COLOR_STANDARD_EXTENDED_START: i32 = 64;
+/// How many primaries, and how many matrices, the extended numbers count.
+const EXTENDED_PRIMARIES_AND_MATRICES: i32 = 7;
+/// First of the numbers for pairs with values Android does not know:
+/// `start + primaries + matrix × 256`.
+const COLOR_STANDARD_VENDOR_START: i32 = 0x1_0000;
+/// How many primaries, and how many matrices, the vendor numbers count.
+const VENDOR_PRIMARIES_AND_MATRICES: i32 = 0x100;
 /// `MediaFormat.COLOR_RANGE_FULL`.
 pub(crate) const COLOR_RANGE_FULL: i32 = 1;
 /// `MediaFormat.COLOR_RANGE_LIMITED`.
@@ -36,27 +59,114 @@ pub(crate) struct ColorEntries {
     pub(crate) transfer: Option<i32>,
 }
 
+/// What a `color-standard` number stands for, as far as Kadr knows its parts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct StandardColors {
+    matrix: Option<SourceMatrix>,
+    primaries: Option<SourcePrimaries>,
+}
+
+impl StandardColors {
+    /// Whether the matrix or the primaries are BT.2020's.
+    fn is_bt2020(self) -> bool {
+        self.matrix == Some(SourceMatrix::Bt2020) || self.primaries == Some(SourcePrimaries::Bt2020)
+    }
+}
+
+/// What the `color-standard` number `standard` stands for; `None` when it says
+/// nothing (0) or nothing Kadr knows.
+fn standard_colors_of(standard: i32) -> Option<StandardColors> {
+    let (matrix, primaries) = match standard {
+        COLOR_STANDARD_BT709 => (Some(SourceMatrix::Bt709), Some(SourcePrimaries::Bt709)),
+        COLOR_STANDARD_BT601_PAL
+        | COLOR_STANDARD_BT601_NTSC
+        | COLOR_STANDARD_BT470M
+        | COLOR_STANDARD_DISPLAY_P3 => (Some(SourceMatrix::Bt601), None),
+        COLOR_STANDARD_BT601_625_UNADJUSTED | COLOR_STANDARD_BT601_525_UNADJUSTED => {
+            (Some(SourceMatrix::Bt709), None)
+        }
+        COLOR_STANDARD_BT2020 | COLOR_STANDARD_BT2020_CONSTANT => {
+            (Some(SourceMatrix::Bt2020), Some(SourcePrimaries::Bt2020))
+        }
+        _ => paired_standard_colors_of(standard)?,
+    };
+    (matrix.is_some() || primaries.is_some()).then_some(StandardColors { matrix, primaries })
+}
+
+/// The matrix and primaries of a number Android made up for a pair no standard
+/// has, for example BT.709 primaries with BT.601's matrix.
+fn paired_standard_colors_of(
+    standard: i32,
+) -> Option<(Option<SourceMatrix>, Option<SourcePrimaries>)> {
+    let (start, count) = if standard >= COLOR_STANDARD_VENDOR_START {
+        (COLOR_STANDARD_VENDOR_START, VENDOR_PRIMARIES_AND_MATRICES)
+    } else {
+        (
+            COLOR_STANDARD_EXTENDED_START,
+            EXTENDED_PRIMARIES_AND_MATRICES,
+        )
+    };
+    let pair = standard.checked_sub(start)?;
+    if !(0..count * count).contains(&pair) {
+        return None;
+    }
+    // The numbers of AOSP's `ColorAspects::Primaries` and `MatrixCoeffs`.
+    let primaries = match pair % count {
+        1 => Some(SourcePrimaries::Bt709),
+        6 => Some(SourcePrimaries::Bt2020),
+        _ => None,
+    };
+    let matrix = match pair / count {
+        // SMPTE 240M (4) is very close to BT.709.
+        1 | 4 => Some(SourceMatrix::Bt709),
+        // BT.470 (2) is BT.601 but for a rounding.
+        2 | 3 => Some(SourceMatrix::Bt601),
+        5 | 6 => Some(SourceMatrix::Bt2020),
+        _ => None,
+    };
+    Some((matrix, primaries))
+}
+
 impl ColorEntries {
+    /// These entries, each one that says nothing Kadr knows taken from `fallback`.
+    /// The standard names the matrix and the primaries together: they are never
+    /// taken one from each side.
+    fn or(self, fallback: Self) -> Self {
+        let says_a_standard = self.standard_colors().is_some();
+        let tags = self.tags();
+        Self {
+            standard: if says_a_standard {
+                self.standard
+            } else {
+                fallback.standard
+            },
+            range: tags.range.and(self.range).or(fallback.range),
+            transfer: tags.transfer.and(self.transfer).or(fallback.transfer),
+        }
+    }
+
+    /// What the `color-standard` entry stands for, when it says something.
+    fn standard_colors(self) -> Option<StandardColors> {
+        self.standard.and_then(standard_colors_of)
+    }
+
+    /// Whether the `color-standard` entry says BT.2020.
+    fn says_bt2020(self) -> bool {
+        self.standard_colors()
+            .is_some_and(StandardColors::is_bt2020)
+    }
+
     /// The entries in Kadr's words. Android gives 0 for "not said".
     pub(crate) fn tags(self) -> ColorTags {
-        let (matrix, primaries) = match self.standard {
-            Some(COLOR_STANDARD_BT709) => (Some(SourceMatrix::Bt709), Some(SourcePrimaries::Bt709)),
-            Some(COLOR_STANDARD_BT601_PAL | COLOR_STANDARD_BT601_NTSC) => {
-                (Some(SourceMatrix::Bt601), None)
-            }
-            Some(COLOR_STANDARD_BT2020) => {
-                (Some(SourceMatrix::Bt2020), Some(SourcePrimaries::Bt2020))
-            }
-            _ => (None, None),
-        };
+        let standard = self.standard_colors().unwrap_or_default();
         ColorTags {
-            matrix,
+            matrix: standard.matrix,
             range: match self.range {
                 Some(COLOR_RANGE_FULL) => Some(YuvRange::Full),
                 Some(COLOR_RANGE_LIMITED) => Some(YuvRange::Limited),
                 _ => None,
             },
-            primaries,
+            primaries: standard.primaries,
             transfer: match self.transfer {
                 Some(COLOR_TRANSFER_HLG) => Some(TransferCurve::Hlg),
                 Some(COLOR_TRANSFER_ST2084) => Some(TransferCurve::Pq),
@@ -67,6 +177,82 @@ impl ColorEntries {
     }
 }
 
+/// What the values of a video's decoded pictures mean.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PictureColors {
+    /// Those of an ordinary picture.
+    pub(crate) color_space: YuvColorSpace,
+    /// Those of an HDR or BT.2020 picture, to convert it to SDR.
+    pub(crate) to_convert: Option<SourceColors>,
+}
+
+/// What the values of pictures of `width` × `height` mean, from what the decoder
+/// says of its `output`, else from what the file says of its `track`, entry by
+/// entry, else as video players assume. `has_ten_bits`: whether the file's
+/// pictures, or the decoded ones, have 10 bits per sample.
+///
+/// Two answers of a decoder are not taken as they come:
+///
+/// - BT.2020 without an HDR curve, for an 8-bit video whose track does not say it:
+///   Android takes untagged 4K videos to be BT.2020, and converting an ordinary
+///   one would redden it. The standard then counts as not said;
+/// - another standard than the track's, with no curve: the decoder converted the
+///   pictures, so the track's HDR curve is no longer theirs. The curve is SDR.
+pub(crate) fn picture_colors_for(
+    output: ColorEntries,
+    track: ColorEntries,
+    has_ten_bits: bool,
+    (width, height): (usize, usize),
+) -> PictureColors {
+    let has_hdr_curve = matches!(
+        output.or(track).tags().transfer,
+        Some(TransferCurve::Hlg | TransferCurve::Pq)
+    );
+    let is_doubtful_bt2020 =
+        output.says_bt2020() && !has_hdr_curve && !has_ten_bits && !track.says_bt2020();
+    let output = ColorEntries {
+        standard: output.standard.filter(|_| !is_doubtful_bt2020),
+        ..output
+    };
+    let mut entries = output.or(track);
+    if was_converted_by_the_decoder(output, track) {
+        entries.transfer = Some(COLOR_TRANSFER_SDR_VIDEO);
+    }
+    let tags = entries.tags();
+    PictureColors {
+        color_space: ordinary_color_space(tags, width, height),
+        to_convert: tags.colors_to_convert(),
+    }
+}
+
+/// Whether the decoder names an ordinary standard that is not the track's, and no
+/// curve: it gave up the track's colours, and its HDR curve with them.
+fn was_converted_by_the_decoder(output: ColorEntries, track: ColorEntries) -> bool {
+    let (Some(output_colors), Some(track_colors)) =
+        (output.standard_colors(), track.standard_colors())
+    else {
+        return false;
+    };
+    output_colors != track_colors && !output_colors.is_bt2020() && output.tags().transfer.is_none()
+}
+
+/// The colour space of a picture that is shown as it is. What the entries leave
+/// out is what video players assume: limited range, and a matrix that depends on
+/// the picture's size.
+fn ordinary_color_space(tags: ColorTags, width: usize, height: usize) -> YuvColorSpace {
+    let in_pixels = |side: usize| u32::try_from(side).unwrap_or(u32::MAX);
+    YuvColorSpace {
+        matrix: match tags.matrix {
+            Some(SourceMatrix::Bt709) => YuvMatrix::Bt709,
+            Some(SourceMatrix::Bt601) => YuvMatrix::Bt601,
+            Some(SourceMatrix::Bt2020) | None => {
+                YuvMatrix::assumed_for_size(in_pixels(width), in_pixels(height))
+            }
+        },
+        range: tags.range.unwrap_or(YuvRange::Limited),
+    }
+}
+
 /// Whether a track's pictures are asked of the decoder with 10 bits: those to
 /// convert to SDR, when the track has them. Other videos are decoded as before.
 pub(crate) fn is_decoded_with_ten_bits(
@@ -74,7 +260,6 @@ pub(crate) fn is_decoded_with_ten_bits(
     profile: Option<i32>,
     entries: ColorEntries,
 ) -> bool {
-    const TEN_BITS: u8 = 10;
     let (bits_per_sample, _) = sample_layout_for(mime_type, profile, entries.transfer);
     bits_per_sample == TEN_BITS && entries.tags().colors_to_convert().is_some()
 }
@@ -167,13 +352,179 @@ mod tests {
             COLOR_TRANSFER_HLG,
         );
         assert_eq!(output.tags(), ColorTags::default());
-        assert_eq!(output.tags().or(track.tags()), track.tags());
+        assert_eq!(output.or(track), track);
         // A decoder that already gives SDR pictures is believed.
         let sdr_output = entries(
             COLOR_STANDARD_BT709,
             COLOR_RANGE_LIMITED,
             COLOR_TRANSFER_SDR_VIDEO,
         );
-        assert_eq!(sdr_output.tags().or(track.tags()).colors_to_convert(), None);
+        assert_eq!(sdr_output.or(track), sdr_output);
+        assert_eq!(colors_to_convert(sdr_output, track, true), None);
+    }
+
+    /// The size of a Full HD picture.
+    const FULL_HD: (usize, usize) = (1920, 1080);
+
+    /// A `color-standard` alone.
+    fn only_standard(standard: i32) -> ColorEntries {
+        ColorEntries {
+            standard: Some(standard),
+            ..ColorEntries::default()
+        }
+    }
+
+    fn colors_to_convert(
+        output: ColorEntries,
+        track: ColorEntries,
+        has_ten_bits: bool,
+    ) -> Option<SourceColors> {
+        picture_colors_for(output, track, has_ten_bits, FULL_HD).to_convert
+    }
+
+    fn ordinary(matrix: YuvMatrix, range: YuvRange) -> PictureColors {
+        PictureColors {
+            color_space: YuvColorSpace { matrix, range },
+            to_convert: None,
+        }
+    }
+
+    #[test]
+    fn a_silent_decoder_leaves_the_tracks_matrix_and_range() {
+        let track = entries(
+            COLOR_STANDARD_BT601_NTSC,
+            COLOR_RANGE_FULL,
+            COLOR_TRANSFER_SDR_VIDEO,
+        );
+        let full_range_bt601 = ordinary(YuvMatrix::Bt601, YuvRange::Full);
+        for silent_output in [ColorEntries::default(), entries(0, 0, 0)] {
+            assert_eq!(
+                picture_colors_for(silent_output, track, false, FULL_HD),
+                full_range_bt601
+            );
+        }
+        // Entry by entry: a decoder that only leaves out the range.
+        assert_eq!(
+            picture_colors_for(
+                only_standard(COLOR_STANDARD_BT601_PAL),
+                track,
+                false,
+                FULL_HD
+            ),
+            full_range_bt601
+        );
+        // What the decoder says comes first.
+        assert_eq!(
+            picture_colors_for(
+                entries(COLOR_STANDARD_BT709, COLOR_RANGE_LIMITED, 0),
+                track,
+                false,
+                FULL_HD
+            ),
+            ordinary(YuvMatrix::Bt709, YuvRange::Limited)
+        );
+    }
+
+    #[test]
+    fn a_video_nothing_describes_is_read_as_players_do() {
+        let silent = ColorEntries::default();
+        for (size, matrix) in [
+            (FULL_HD, YuvMatrix::Bt709),
+            ((1280, 534), YuvMatrix::Bt709),
+            ((640, 480), YuvMatrix::Bt601),
+        ] {
+            assert_eq!(
+                picture_colors_for(silent, silent, false, size),
+                ordinary(matrix, YuvRange::Limited),
+                "{size:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_decoder_alone_does_not_make_an_ordinary_video_bt2020() {
+        let silent = ColorEntries::default();
+        let bt709 = entries(
+            COLOR_STANDARD_BT709,
+            COLOR_RANGE_LIMITED,
+            COLOR_TRANSFER_SDR_VIDEO,
+        );
+        for bt2020 in [
+            only_standard(COLOR_STANDARD_BT2020),
+            entries(
+                COLOR_STANDARD_BT2020,
+                COLOR_RANGE_LIMITED,
+                COLOR_TRANSFER_SDR_VIDEO,
+            ),
+        ] {
+            for track in [silent, bt709] {
+                assert_eq!(
+                    picture_colors_for(bt2020, track, false, (3840, 2160)),
+                    ordinary(YuvMatrix::Bt709, YuvRange::Limited)
+                );
+            }
+            // The track says it too, or the pictures have 10 bits.
+            assert!(colors_to_convert(bt2020, bt2020, false).is_some());
+            assert!(colors_to_convert(bt2020, silent, true).is_some());
+        }
+        // HDR curves are believed, whoever says them.
+        let hlg = entries(COLOR_STANDARD_BT2020, 0, COLOR_TRANSFER_HLG);
+        assert!(colors_to_convert(hlg, silent, false).is_some());
+    }
+
+    #[test]
+    fn pictures_the_decoder_converted_are_not_converted_again() {
+        let track = entries(
+            COLOR_STANDARD_BT2020,
+            COLOR_RANGE_LIMITED,
+            COLOR_TRANSFER_HLG,
+        );
+        for (standard, matrix) in [
+            (COLOR_STANDARD_BT709, YuvMatrix::Bt709),
+            (COLOR_STANDARD_BT601_PAL, YuvMatrix::Bt601),
+        ] {
+            assert_eq!(
+                picture_colors_for(only_standard(standard), track, true, FULL_HD),
+                ordinary(matrix, YuvRange::Limited)
+            );
+        }
+        // One that names the same standard only left the curve out.
+        let hlg = colors_to_convert(only_standard(COLOR_STANDARD_BT2020), track, true);
+        assert_eq!(hlg.map(|colors| colors.transfer), Some(TransferCurve::Hlg));
+        // So did one with a curve of its own beside another standard.
+        let own_curve = entries(COLOR_STANDARD_BT709, 0, COLOR_TRANSFER_HLG);
+        assert!(colors_to_convert(own_curve, track, true).is_some());
+    }
+
+    #[test]
+    fn numbers_android_makes_up_for_mixed_standards_tell_the_matrix() {
+        let colors = |matrix, primaries| Some(StandardColors { matrix, primaries });
+        // BT.709 primaries (1) with BT.601's matrix (3).
+        assert_eq!(
+            standard_colors_of(64 + 1 + 3 * 7),
+            colors(Some(SourceMatrix::Bt601), Some(SourcePrimaries::Bt709))
+        );
+        // BT.2020 primaries (6) with BT.709's matrix (1).
+        assert_eq!(
+            standard_colors_of(64 + 6 + 7),
+            colors(Some(SourceMatrix::Bt709), Some(SourcePrimaries::Bt2020))
+        );
+        // The same, as a phone maker's number.
+        assert_eq!(
+            standard_colors_of(0x1_0000 + 6 + 0x100),
+            colors(Some(SourceMatrix::Bt709), Some(SourcePrimaries::Bt2020))
+        );
+        // PAL primaries with BT.709's matrix have a number of their own.
+        assert_eq!(
+            standard_colors_of(3),
+            colors(Some(SourceMatrix::Bt709), None)
+        );
+        for says_nothing in [i32::MIN, -1, 0, 9, 63, 64, 64 + 49, 0x2_0000, i32::MAX] {
+            assert_eq!(standard_colors_of(says_nothing), None, "{says_nothing}");
+        }
+        assert_eq!(
+            picture_colors_for(only_standard(86), ColorEntries::default(), false, FULL_HD),
+            ordinary(YuvMatrix::Bt601, YuvRange::Limited)
+        );
     }
 }

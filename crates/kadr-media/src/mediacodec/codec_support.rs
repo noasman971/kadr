@@ -1,5 +1,5 @@
 //! What the decoders and encoders of the Android backend share: the names of
-//! format entries, reading picture layouts and colour spaces from a format,
+//! format entries, reading picture layouts and colour entries from a format,
 //! starting a decoder, and the synchronous "give a sample, take a result" loop of
 //! `MediaCodec`.
 //!
@@ -18,15 +18,11 @@ use ndk::media::media_format::MediaFormat;
 
 pub(crate) use super::codec_waiting::{CODEC_POLL_TIMEOUT, StallWatch};
 use super::codec_waiting::{StartFailure, start_with_retries};
-use super::color_tags::{
-    COLOR_RANGE_FULL, COLOR_STANDARD_BT601_NTSC, COLOR_STANDARD_BT601_PAL, COLOR_STANDARD_BT709,
-    ColorEntries,
-};
+use super::color_tags::ColorEntries;
 use super::extractor::MediaExtractor;
 use super::picture_layout::{
     CropRectangle, PictureBufferLayout, PictureFormatEntries, PictureLayoutError,
 };
-use crate::video_frame::{YuvColorSpace, YuvMatrix, YuvRange};
 
 /// Format entry: the codec type, for example `video/avc`.
 pub(crate) const KEY_MIME: &str = "mime";
@@ -188,26 +184,6 @@ pub(crate) fn color_entries_of(format: &MediaFormat) -> ColorEntries {
         range: format.i32(KEY_COLOR_RANGE),
         transfer: format.i32(KEY_COLOR_TRANSFER),
     }
-}
-
-/// The colour space a format announces, or the one video players assume. HDR and
-/// BT.2020 pictures are not read in it: they are converted to SDR (decision
-/// record 0072).
-pub(crate) fn color_space_of(
-    format: &MediaFormat,
-    (picture_width, picture_height): (usize, usize),
-) -> YuvColorSpace {
-    let in_pixels = |side: usize| u32::try_from(side).unwrap_or(u32::MAX);
-    let matrix = match format.i32(KEY_COLOR_STANDARD) {
-        Some(COLOR_STANDARD_BT709) => YuvMatrix::Bt709,
-        Some(COLOR_STANDARD_BT601_PAL | COLOR_STANDARD_BT601_NTSC) => YuvMatrix::Bt601,
-        _ => YuvMatrix::assumed_for_size(in_pixels(picture_width), in_pixels(picture_height)),
-    };
-    let range = match format.i32(KEY_COLOR_RANGE) {
-        Some(COLOR_RANGE_FULL) => YuvRange::Full,
-        _ => YuvRange::Limited,
-    };
-    YuvColorSpace { matrix, range }
 }
 
 /// What feeding a decoder did.
