@@ -52,14 +52,14 @@
   .primary {
     min-height: var(--touch-target);
     padding: 0 18px;
-    border-radius: 24px;
+    border-radius: var(--control-radius);
     font: inherit;
     font-weight: var(--font-weight-semibold);
   }
 
   .secondary {
-    border: 1px solid var(--color-border-strong);
-    background: transparent;
+    border: none;
+    background: var(--color-bg-active);
     color: var(--color-text);
   }
 

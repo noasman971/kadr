@@ -1,18 +1,43 @@
 /*
- * The mobile app's own sizes, on top of the desktop's colour tokens
+ * The mobile app's own look, on top of the desktop's tokens
  * ($desktop/styles/tokens.css): touch targets of 44 px at least, larger text,
- * the main tools at the bottom within thumb reach (specification, "Mobile").
+ * the main tools at the bottom within thumb reach (specification, "Mobile"),
+ * and one dark theme (decision record 0145). Its greys are neutral and nearly
+ * black, so that the video holds the only colours; white marks what is chosen
+ * or selected, and the accent is kept for the screen's one main action.
  */
+:root,
+[data-theme="dark"] {
+  --color-bg-app: #0d0d0f;
+  --color-bg-panel: #151518;
+  --color-bg-raised: #1b1b1f;
+  --color-bg-hover: #252529;
+  --color-bg-active: #2d2d33;
+  --color-bg-inset: #0d0d0f;
+  --color-border: #26262b;
+  --color-border-strong: #3d3d45;
+  --color-text: #f6f6f7;
+  --color-text-secondary: #b0b0b8;
+  --color-text-muted: #8c8c95;
+  --color-playhead: #ffffff;
+  /* What is chosen (a chip, a swatch, a slider) and what is selected (a clip). */
+  --color-chosen: #ffffff;
+  --color-on-chosen: #000000;
+  --shadow-popover: 0 -8px 28px rgba(0, 0, 0, 0.55);
+}
+
 :root {
   --font-ui: system-ui, "Roboto", "Segoe UI", sans-serif;
   --touch-target: 48px;
   --touch-target-small: 44px;
   --touch-target-large: 64px;
   --font-size-label: 13px;
+  --font-size-tool: 11px;
   --font-size-body: 15px;
   --font-size-title: 17px;
   --strip-height: 72px;
-  --sheet-radius: 18px;
+  --sheet-radius: 16px;
+  --control-radius: 10px;
   --safe-top: env(safe-area-inset-top, 0px);
   --safe-bottom: env(safe-area-inset-bottom, 0px);
 }
@@ -45,6 +70,49 @@ body {
 button {
   font: inherit;
   color: inherit;
+}
+
+/* A slider: a thin line, white up to a white thumb. */
+input[type="range"],
+input[type="radio"],
+progress {
+  accent-color: var(--color-chosen);
+}
+
+/* An on/off setting: a switch, white when on. */
+.switch input[type="checkbox"] {
+  appearance: none;
+  flex: 0 0 auto;
+  width: 46px;
+  height: 28px;
+  margin: 0;
+  padding: 3px;
+  border-radius: 14px;
+  background: var(--color-border-strong);
+  transition: background var(--duration-fast) var(--easing-standard);
+}
+
+.switch input[type="checkbox"]::before {
+  content: "";
+  display: block;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--color-text-secondary);
+  transition: transform var(--duration-fast) var(--easing-standard);
+}
+
+.switch input[type="checkbox"]:checked {
+  background: var(--color-chosen);
+}
+
+.switch input[type="checkbox"]:checked::before {
+  background: var(--color-on-chosen);
+  transform: translateX(18px);
+}
+
+.switch input[type="checkbox"]:disabled {
+  opacity: 0.4;
 }
 
 :focus-visible {

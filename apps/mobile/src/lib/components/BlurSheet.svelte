@@ -178,12 +178,6 @@
     min-height: var(--touch-target);
   }
 
-  .switch input {
-    width: 44px;
-    height: 26px;
-    accent-color: var(--color-accent);
-  }
-
   .status {
     display: flex;
     align-items: center;
@@ -222,7 +216,6 @@
   input[type="range"] {
     width: 100%;
     min-height: var(--touch-target-small);
-    accent-color: var(--color-accent);
   }
 
   .choices {
@@ -233,16 +226,16 @@
   .choices button {
     flex: 1 1 0;
     min-height: var(--touch-target-small);
-    border: 1px solid var(--color-border);
-    border-radius: 12px;
+    border: none;
+    border-radius: var(--control-radius);
     background: var(--color-bg-active);
     color: var(--color-text);
     font: inherit;
   }
 
   .choices button.chosen {
-    border-color: var(--color-accent);
-    background: var(--color-accent-soft);
+    background: var(--color-chosen);
+    color: var(--color-on-chosen);
     font-weight: var(--font-weight-semibold);
   }
 
@@ -255,14 +248,14 @@
     gap: 6px;
     min-height: var(--touch-target-small);
     padding: 0 16px;
-    border-radius: 22px;
+    border-radius: var(--control-radius);
     font: inherit;
     font-weight: var(--font-weight-semibold);
   }
 
   .secondary {
-    border: 1px solid var(--color-border-strong);
-    background: transparent;
+    border: none;
+    background: var(--color-bg-active);
     color: var(--color-text);
   }
 

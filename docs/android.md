@@ -950,7 +950,7 @@ computer), with:
 - play / pause at the clip's frame rate, previous and next frame;
 - a scrub bar dragged with a finger, and a timeline strip under it that follows the
   finger and zooms with a two-finger pinch;
-- measurements, and light and dark themes that follow the system.
+- measurements, in the app's one dark theme (decision 0145).
 
 ### Building and running it
 

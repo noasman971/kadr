@@ -73,6 +73,5 @@
   input[type="range"] {
     width: 100%;
     min-height: var(--touch-target-small);
-    accent-color: var(--color-accent);
   }
 </style>

@@ -37,7 +37,7 @@
   }
 </script>
 
-<BottomSheet title={translate("export.title")} onClose={close}>
+<BottomSheet dims title={translate("export.title")} onClose={close}>
   <div class="body">
     {#if state.phase === "choosing"}
       <ExportChoicesPanel />
@@ -86,7 +86,6 @@
     display: flex;
     flex-direction: column;
     gap: 12px;
-    padding: 8px 20px 20px;
   }
 
   p {
@@ -102,13 +101,12 @@
   progress {
     width: 100%;
     height: 8px;
-    accent-color: var(--color-accent);
   }
 
   button {
     min-height: var(--touch-target);
     border: none;
-    border-radius: 12px;
+    border-radius: var(--control-radius);
     font-weight: 600;
   }
 

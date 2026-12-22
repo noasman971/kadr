@@ -86,8 +86,8 @@
   textarea {
     min-height: 88px;
     padding: 10px 12px;
-    border: 1px solid var(--color-border, var(--color-bg-active));
-    border-radius: 12px;
+    border: none;
+    border-radius: var(--control-radius);
     background: var(--color-bg-active);
     color: var(--color-text);
     font: inherit;
@@ -109,7 +109,7 @@
   .actions button {
     min-height: var(--touch-target);
     border: none;
-    border-radius: 12px;
+    border-radius: var(--control-radius);
     font-weight: 600;
   }
 

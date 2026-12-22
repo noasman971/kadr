@@ -22,7 +22,7 @@
   }
 </script>
 
-<BottomSheet title="Videos" {onClose}>
+<BottomSheet dims title="Videos" {onClose}>
   {#if session.listing && session.listing.videos.length > 0}
     <ul>
       {#each session.listing.videos as video (video.name)}

@@ -151,7 +151,6 @@
     display: flex;
     flex-direction: column;
     gap: 12px;
-    padding: 8px 20px 20px;
   }
 
   p {
@@ -190,8 +189,8 @@
   select {
     min-height: var(--touch-target);
     padding: 0 12px;
-    border: 1px solid var(--color-border, var(--color-bg-active));
-    border-radius: 12px;
+    border: none;
+    border-radius: var(--control-radius);
     background: var(--color-bg-active);
     color: var(--color-text);
     font: inherit;
@@ -220,7 +219,6 @@
   .model input {
     width: 20px;
     height: 20px;
-    accent-color: var(--color-accent);
   }
 
   .model-name {
@@ -230,13 +228,12 @@
   progress {
     width: 100%;
     height: 8px;
-    accent-color: var(--color-accent);
   }
 
   button {
     min-height: var(--touch-target);
     border: none;
-    border-radius: 12px;
+    border-radius: var(--control-radius);
     font-weight: 600;
   }
 

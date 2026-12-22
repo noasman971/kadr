@@ -133,7 +133,7 @@
   }
 
   .swatch.chosen {
-    border-color: var(--color-accent);
-    box-shadow: 0 0 0 2px var(--color-accent);
+    border-color: var(--color-bg-raised);
+    box-shadow: 0 0 0 2px var(--color-chosen);
   }
 </style>

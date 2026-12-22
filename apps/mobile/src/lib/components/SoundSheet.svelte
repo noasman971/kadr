@@ -319,8 +319,8 @@
   .curve {
     min-height: var(--touch-target-small);
     padding: 0 12px;
-    border: 1px solid var(--color-border);
-    border-radius: 12px;
+    border: none;
+    border-radius: var(--control-radius);
     background: var(--color-bg-active);
     color: var(--color-text);
     font: inherit;
@@ -335,7 +335,6 @@
   progress {
     width: 100%;
     min-height: var(--touch-target-small);
-    accent-color: var(--color-accent);
   }
 
   .choices {
@@ -347,16 +346,16 @@
   .choices button {
     flex: 1 1 28%;
     min-height: var(--touch-target-small);
-    border: 1px solid var(--color-border);
-    border-radius: 12px;
+    border: none;
+    border-radius: var(--control-radius);
     background: var(--color-bg-active);
     color: var(--color-text);
     font: inherit;
   }
 
   .choices button.chosen {
-    border-color: var(--color-accent);
-    background: var(--color-accent-soft);
+    background: var(--color-chosen);
+    color: var(--color-on-chosen);
     font-weight: var(--font-weight-semibold);
   }
 
@@ -383,12 +382,6 @@
     min-height: var(--touch-target);
   }
 
-  .switch input {
-    width: 44px;
-    height: 26px;
-    accent-color: var(--color-accent);
-  }
-
   .icon-button {
     display: flex;
     align-items: center;
@@ -407,9 +400,9 @@
     gap: 6px;
     min-height: var(--touch-target-small);
     padding: 0 16px;
-    border: 1px solid var(--color-border-strong);
-    border-radius: 22px;
-    background: transparent;
+    border: none;
+    border-radius: var(--control-radius);
+    background: var(--color-bg-active);
     color: var(--color-text);
     font: inherit;
     font-weight: var(--font-weight-semibold);

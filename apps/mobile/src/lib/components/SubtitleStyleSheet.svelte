@@ -169,14 +169,13 @@
   }
 
   .swatch.chosen {
-    border-color: var(--color-accent);
-    box-shadow: 0 0 0 2px var(--color-accent);
+    border-color: var(--color-bg-raised);
+    box-shadow: 0 0 0 2px var(--color-chosen);
   }
 
   input[type="range"] {
     width: 100%;
     min-height: var(--touch-target-small);
-    accent-color: var(--color-accent);
   }
 
   .switch {
@@ -184,11 +183,5 @@
     align-items: center;
     justify-content: space-between;
     min-height: var(--touch-target);
-  }
-
-  .switch input {
-    width: 44px;
-    height: 26px;
-    accent-color: var(--color-accent);
   }
 </style>

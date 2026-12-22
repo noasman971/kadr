@@ -116,7 +116,6 @@
   progress {
     width: 100%;
     height: 8px;
-    accent-color: var(--color-accent);
   }
 
   .choices {
@@ -128,16 +127,16 @@
   .choices button {
     min-width: 96px;
     min-height: var(--touch-target-small);
-    border: 1px solid var(--color-border);
-    border-radius: 12px;
+    border: none;
+    border-radius: var(--control-radius);
     background: var(--color-bg-active);
     color: var(--color-text);
     font: inherit;
   }
 
   .choices button.chosen {
-    border-color: var(--color-accent);
-    background: var(--color-accent-soft);
+    background: var(--color-chosen);
+    color: var(--color-on-chosen);
     font-weight: var(--font-weight-semibold);
   }
 
@@ -151,14 +150,14 @@
   .primary {
     min-height: var(--touch-target);
     padding: 0 18px;
-    border-radius: 24px;
+    border-radius: var(--control-radius);
     font: inherit;
     font-weight: var(--font-weight-semibold);
   }
 
   .secondary {
-    border: 1px solid var(--color-border-strong);
-    background: transparent;
+    border: none;
+    background: var(--color-bg-active);
     color: var(--color-text);
   }
 

@@ -41,7 +41,7 @@
   }
 </script>
 
-<BottomSheet title={opened.name} {onClose}>
+<BottomSheet dims title={opened.name} {onClose}>
   <div class="project-sheet">
     {#if editorSession.failure}
       <p class="failure" role="alert">{editorSession.failure}</p>
@@ -95,8 +95,8 @@
   input {
     min-height: var(--touch-target);
     padding: 0 12px;
-    border: 1px solid var(--color-border);
-    border-radius: 12px;
+    border: none;
+    border-radius: var(--control-radius);
     background: var(--color-bg-active);
     color: var(--color-text);
     font: inherit;
@@ -132,7 +132,7 @@
     gap: 8px;
     min-height: var(--touch-target);
     border: none;
-    border-radius: 12px;
+    border-radius: var(--control-radius);
     font: inherit;
     font-weight: 600;
   }
@@ -158,6 +158,6 @@
 
   .danger {
     background: var(--color-danger);
-    color: var(--color-bg);
+    color: var(--color-bg-app);
   }
 </style>

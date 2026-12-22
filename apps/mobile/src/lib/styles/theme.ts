@@ -1,13 +1,7 @@
-// Light and dark themes follow the system's setting, live.
+// The mobile app has one theme, dark (decision record 0145): the picture stands
+// out better, and an editor held in the hand is mostly picture.
 
-const DARK_SCHEME_QUERY = "(prefers-color-scheme: dark)";
-
-/** Sets `data-theme` on `<html>` from the system's choice, and keeps it in step. */
-export function followSystemTheme(): void {
-  const query = window.matchMedia(DARK_SCHEME_QUERY);
-  const apply = () => {
-    document.documentElement.dataset.theme = query.matches ? "dark" : "light";
-  };
-  apply();
-  query.addEventListener("change", apply);
+/** Marks the page dark, whatever the system's setting. */
+export function applyDarkTheme(): void {
+  document.documentElement.dataset.theme = "dark";
 }

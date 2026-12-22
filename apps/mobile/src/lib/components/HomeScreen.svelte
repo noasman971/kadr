@@ -9,6 +9,7 @@
 
   import BottomSheet from "./BottomSheet.svelte";
   import Icon from "./Icon.svelte";
+  import ProjectCover from "./ProjectCover.svelte";
   import ProjectSheet from "./ProjectSheet.svelte";
   import type { ProjectSummary } from "../api/editorBackend";
   import { translate } from "../i18n/translate";
@@ -82,7 +83,7 @@
           disabled={editorSession.isBusy}
           onclick={() => editorSession.openProject(project.fileName)}
         >
-          <Icon name="film" size={22} />
+          <ProjectCover {project} />
           <span class="name">{project.name}</span>
           <span class="saved">{savedAt(project.savedAtMilliseconds)}</span>
         </button>
@@ -112,7 +113,7 @@
   </footer>
 
   {#if isChoosingVideo}
-    <BottomSheet title={translate("home.chooseVideo")} onClose={() => (isChoosingVideo = false)}>
+    <BottomSheet dims title={translate("home.chooseVideo")} onClose={() => (isChoosingVideo = false)}>
       {#if editorSession.facts.canPickVideos}
         <button class="pick" type="button" onclick={pickFromPhone}>
           <Icon name="image" size={22} />
@@ -157,11 +158,17 @@
 
   h1 {
     margin: 0;
-    font-size: 22px;
+    font-size: 26px;
+    letter-spacing: -0.02em;
+  }
+
+  .project .name {
+    align-self: end;
+    font-weight: var(--font-weight-medium);
   }
 
   h3 {
-    margin: 16px 20px 4px;
+    margin: 16px 0 4px;
     font-size: var(--font-size-label);
     color: var(--color-text-secondary);
     font-weight: 600;
@@ -193,6 +200,10 @@
   .projects {
     flex: 1 1 auto;
     overflow-y: auto;
+  }
+
+  .videos {
+    margin: 0 -12px;
   }
 
   .row {
@@ -232,7 +243,7 @@
     min-height: var(--touch-target-large);
     padding: 8px 12px;
     border: none;
-    border-radius: 12px;
+    border-radius: var(--control-radius);
     background: none;
     text-align: left;
   }
@@ -245,7 +256,8 @@
 
   .project .saved {
     grid-column: 2;
-    color: var(--color-text-secondary);
+    align-self: start;
+    color: var(--color-text-muted);
     font-size: var(--font-size-label);
   }
 
@@ -259,9 +271,8 @@
   }
 
   .pick {
-    margin: 8px 12px 0;
-    width: calc(100% - 24px);
-    background: var(--color-accent-soft);
+    margin-top: 8px;
+    background: var(--color-bg-active);
   }
 
   .name {
@@ -293,7 +304,7 @@
     gap: 8px;
     min-height: var(--touch-target-large);
     border: none;
-    border-radius: 16px;
+    border-radius: var(--control-radius);
     background: var(--color-accent);
     color: var(--color-on-accent);
     font-size: var(--font-size-title);
