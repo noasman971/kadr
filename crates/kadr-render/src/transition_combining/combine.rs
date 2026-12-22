@@ -333,7 +333,7 @@ impl<'side> Combiner<'side> {
     }
 
     /// `place` from the canvas's centre, in shorter sides.
-    fn from_centre(&self, place: Vec2) -> Vec2 {
+    fn offset_from_centre(&self, place: Vec2) -> Vec2 {
         (place - Vec2::both(0.5)).times(self.size) * (1.0 / self.shorter_side)
     }
 
@@ -342,7 +342,7 @@ impl<'side> Combiner<'side> {
     /// How much of the arriving picture shows at `place`.
     fn arrived_part(&self, place: Vec2) -> f32 {
         let eased = ease(self.progress);
-        let centred = self.from_centre(place);
+        let centred = self.offset_from_centre(place);
         let half = self.size * (0.5 / self.shorter_side);
         // Behind an edge going from 0 to `end`, `softness` wide on each side.
         let behind_edge = |distance: f32, end: f32, softness: f32| {
@@ -432,7 +432,7 @@ impl<'side> Combiner<'side> {
     fn film_burn(&self, column: u32, row: u32, place: Vec2) -> Vec4 {
         let progress = self.progress;
         let drift = vec2(progress * 1.4, -progress * 0.6);
-        let ragged = clouds(self.from_centre(place) * 2.4 + drift, 41) - 0.5;
+        let ragged = clouds(self.offset_from_centre(place) * 2.4 + drift, 41) - 0.5;
         let front = mix(-0.5, 1.5, progress);
         let position = place.x + ragged * 0.6;
         let heat = decoration(progress) * (1.0 - ((position - front).abs() / 0.6).clamp(0.0, 1.0));
@@ -585,7 +585,7 @@ impl<'side> Combiner<'side> {
         let middle = bell(self.progress);
         let spread = 0.4 * middle * middle;
         let fraction = soft_step(0.42, 0.58, self.progress);
-        let from_centre = self.from_centre(place) * (1.0 / (1.0 + 0.35 * middle));
+        let from_centre = self.offset_from_centre(place) * (1.0 / (1.0 + 0.35 * middle));
         let spacing = from_centre.length() * self.shorter_side * spread / LINE_POINTS as f32;
         let level = Self::level_for(spacing / 1.6);
         let small_turn = spread / LINE_POINTS as f32;
@@ -622,7 +622,7 @@ impl<'side> Combiner<'side> {
             .sample(leaving_place, Self::level_for(1.0 / scale));
         // The shadow of the shrinking picture, a little below it.
         let half = self.size * (0.5 * scale / self.shorter_side);
-        let centred = self.from_centre(place) - vec2(0.0, 0.02);
+        let centred = self.offset_from_centre(place) - vec2(0.0, 0.02);
         let outside = vec2(centred.x.abs(), centred.y.abs()) - half;
         let distance = outside.map(|value| value.max(0.0)).length();
         let shadow = 0.55
@@ -775,7 +775,7 @@ impl<'side> Combiner<'side> {
         const SOFTNESS: f32 = 0.2;
         const RAGGEDNESS: f32 = 0.6;
         let drift = self.step * (-1.1 * self.progress);
-        let mist = clouds(self.from_centre(place) * 3.4 + drift, 23) - 0.5;
+        let mist = clouds(self.offset_from_centre(place) * 3.4 + drift, 23) - 0.5;
         let reach = RAGGEDNESS * 0.5 + SOFTNESS;
         // No easing: the mist is thin at first and at the end.
         let edge = mix(-reach, 1.0 + reach, self.progress);
@@ -818,7 +818,7 @@ impl<'side> Combiner<'side> {
 
     fn heat_haze(&self, place: Vec2) -> Vec4 {
         let power = bell(self.progress);
-        let centred = self.from_centre(place);
+        let centred = self.offset_from_centre(place);
         let rising = vec2(0.0, self.progress * 5.0);
         let grain = centred.times(vec2(9.0, 5.0)) + rising;
         let bend = vec2(ripple(grain, 31), ripple(grain, 37)) * (0.07 * power * self.shorter_side);
@@ -841,7 +841,7 @@ impl<'side> Combiner<'side> {
         ) * power;
         let (sine, cosine) = ((progress * 27.0).sin() * 0.06 * power).sin_cos();
         let zoom = 1.0 + 0.2 * power;
-        let turned = self.from_centre(place).turned(cosine, sine) * (1.0 / zoom);
+        let turned = self.offset_from_centre(place).turned(cosine, sine) * (1.0 / zoom);
         let to_place = Vec2::both(self.shorter_side).over(self.size);
         let level = Self::level_for(speed.length() * self.shorter_side / (POINTS as f32 * 1.6));
         let fraction = soft_step(0.42, 0.58, progress);

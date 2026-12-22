@@ -190,7 +190,7 @@ fn draw_sheet() -> RgbaImage {
     for (index, style) in styles.into_iter().enumerate() {
         let block_x = i64::from(index as u32 / row_count * block_width + TILE_GAP);
         let block_y = i64::from(index as u32 % row_count * block_height);
-        let label = rasterizer.rasterize(&style.display_name(), &label_style);
+        let label = rasterizer.rasterize(style.display_name(), &label_style);
         imageops::overlay(&mut sheet, &label, block_x, block_y + 2);
         for (position, progress) in SHOWN_PROGRESS.into_iter().enumerate() {
             let frame = draw_moment(

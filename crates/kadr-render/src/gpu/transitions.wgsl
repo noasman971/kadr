@@ -132,7 +132,7 @@ fn along(place: vec2<f32>, step: vec2<f32>) -> f32 {
     return dot(place - CENTRE, step) + 0.5;
 }
 
-fn from_centre(place: vec2<f32>) -> vec2<f32> {
+fn offset_from_centre(place: vec2<f32>) -> vec2<f32> {
     return (place - CENTRE) * settings.canvas.xy / settings.canvas.z;
 }
 
@@ -223,30 +223,30 @@ fn diagonal_wipe(place: vec2<f32>) -> vec4<f32> {
 
 fn circle_open(place: vec2<f32>) -> vec4<f32> {
     let half = length(settings.canvas.xy * (0.5 / settings.canvas.z));
-    return masked(place, behind_edge(length(from_centre(place)), half, 0.02));
+    return masked(place, behind_edge(length(offset_from_centre(place)), half, 0.02));
 }
 
 fn circle_close(place: vec2<f32>) -> vec4<f32> {
     let half = length(settings.canvas.xy * (0.5 / settings.canvas.z));
     let edge = mix(half + 0.02, -0.02, ease(settings.style.y));
-    return masked(place, soft_step(edge - 0.02, edge + 0.02, length(from_centre(place))));
+    return masked(place, soft_step(edge - 0.02, edge + 0.02, length(offset_from_centre(place))));
 }
 
 fn diamond(place: vec2<f32>) -> vec4<f32> {
     let half = settings.canvas.xy * (0.5 / settings.canvas.z);
-    let centred = abs(from_centre(place));
+    let centred = abs(offset_from_centre(place));
     return masked(place, behind_edge(centred.x + centred.y, half.x + half.y, 0.025));
 }
 
 fn clock_wipe(place: vec2<f32>) -> vec4<f32> {
-    let centred = from_centre(place);
+    let centred = offset_from_centre(place);
     let angle = atan2(centred.x, -centred.y);
     let clockwise = select(angle, angle + TURN, angle < 0.0);
     return masked(place, behind_edge(clockwise / TURN, 1.0, 0.012));
 }
 
 fn noise_dissolve(place: vec2<f32>) -> vec4<f32> {
-    return masked(place, behind_edge(clouds(from_centre(place) * 5.0, 11), 1.0, 0.12));
+    return masked(place, behind_edge(clouds(offset_from_centre(place) * 5.0, 11), 1.0, 0.12));
 }
 
 // ----- Basic and light -----
@@ -291,7 +291,7 @@ fn light_fade(place: vec2<f32>) -> vec4<f32> {
 fn film_burn(place: vec2<f32>) -> vec4<f32> {
     let progress = settings.style.y;
     let drift = vec2<f32>(progress * 1.4, -progress * 0.6);
-    let ragged = clouds(from_centre(place) * 2.4 + drift, 41) - 0.5;
+    let ragged = clouds(offset_from_centre(place) * 2.4 + drift, 41) - 0.5;
     let front = mix(-0.5, 1.5, progress);
     let position = place.x + ragged * 0.6;
     let heat = decoration(progress) * (1.0 - clamp(abs(position - front) / 0.6, 0.0, 1.0));
@@ -422,7 +422,7 @@ fn spin(place: vec2<f32>) -> vec4<f32> {
     let middle = bell(progress);
     let spread = 0.4 * middle * middle;
     let fraction = soft_step(0.42, 0.58, progress);
-    let centred = from_centre(place) * (1.0 / (1.0 + 0.35 * middle));
+    let centred = offset_from_centre(place) * (1.0 / (1.0 + 0.35 * middle));
     let spacing = length(centred) * settings.canvas.z * spread / f32(LINE_POINTS);
     let level = level_for(spacing / 1.6);
     let small_turn = spread / f32(LINE_POINTS);
@@ -451,7 +451,7 @@ fn shrink(place: vec2<f32>) -> vec4<f32> {
     let leaving_place = CENTRE + (place - CENTRE) * (1.0 / scale);
     let leaving = leaving_at(leaving_place, level_for(1.0 / scale));
     let half = settings.canvas.xy * (0.5 * scale / settings.canvas.z);
-    let centred = from_centre(place) - vec2<f32>(0.0, 0.02);
+    let centred = offset_from_centre(place) - vec2<f32>(0.0, 0.02);
     let distance = length(max(abs(centred) - half, vec2<f32>(0.0)));
     let shadow = 0.55 * exp(-distance / 0.07) * soft_step(0.0, 0.1, progress) * fading * leaving.a;
     let behind_place = CENTRE + (place - CENTRE) * (1.0 / (1.12 - 0.12 * eased));
@@ -592,7 +592,7 @@ fn vapour_wipe(place: vec2<f32>) -> vec4<f32> {
     let progress = settings.style.y;
     let step = settings.style.zw;
     let drift = step * (-1.1 * progress);
-    let mist = clouds(from_centre(place) * 3.4 + drift, 23) - 0.5;
+    let mist = clouds(offset_from_centre(place) * 3.4 + drift, 23) - 0.5;
     let reach = raggedness * 0.5 + softness;
     let edge = mix(-reach, 1.0 + reach, progress);
     let position = along(place, step) + mist * raggedness;
@@ -626,7 +626,7 @@ fn wave(place: vec2<f32>) -> vec4<f32> {
 fn heat_haze(place: vec2<f32>) -> vec4<f32> {
     let progress = settings.style.y;
     let power = bell(progress);
-    let grain = from_centre(place) * vec2<f32>(9.0, 5.0) + vec2<f32>(0.0, progress * 5.0);
+    let grain = offset_from_centre(place) * vec2<f32>(9.0, 5.0) + vec2<f32>(0.0, progress * 5.0);
     let bend = vec2<f32>(ripple(grain, 31), ripple(grain, 37)) * (0.07 * power * settings.canvas.z);
     let bent = mirrored(place + bend / settings.canvas.xy);
     let level = level_for(1.0 + 0.004 * power * settings.canvas.z);
@@ -641,7 +641,7 @@ fn shake(place: vec2<f32>) -> vec4<f32> {
     let speed = vec2<f32>(cos(progress * 40.0) * 0.05, -sin(progress * 33.0 + 1.0) * 0.04) * power;
     let angle = sin(progress * 27.0) * 0.06 * power;
     let zoom = 1.0 + 0.2 * power;
-    let turned_point = turned(from_centre(place), cos(angle), sin(angle)) * (1.0 / zoom);
+    let turned_point = turned(offset_from_centre(place), cos(angle), sin(angle)) * (1.0 / zoom);
     let to_place = vec2<f32>(settings.canvas.z) / settings.canvas.xy;
     let level = level_for(length(speed) * settings.canvas.z / (f32(points) * 1.6));
     let fraction = soft_step(0.42, 0.58, progress);
