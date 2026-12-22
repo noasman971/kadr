@@ -16,6 +16,7 @@ import {
   exportChoicesFor,
   gifPictureSize,
   pictureSizeOf,
+  videoBitsPerSecond,
   type ExportChoice,
   type PictureSize,
 } from "$desktop/export/exportSizes";
@@ -29,12 +30,10 @@ export type ExportKind = "video" | "sound" | "gif" | "picture";
 /** A still picture's file: lossless, or compressed. */
 export type PictureFormat = "png" | "jpeg";
 
-/** The qualities the phone offers: no bit rate typed by hand, no draft. */
-export type MobileExportQuality = "smaller" | "recommended" | "higher";
+/** The bit rates the sheet offers besides the recommended one, in megabits per second. */
+export const BIT_RATES: readonly number[] = [5, 10, 20, 50, 100];
 
-export const MOBILE_EXPORT_QUALITIES: readonly MobileExportQuality[] = ["smaller", "recommended", "higher"];
-
-/** The frame rates the sheet offers besides the project's own. */
+/** The frame rates the sheet offers, besides the project's own when it is another. */
 export const EXPORT_FRAME_RATES: readonly FrameRateChoice[] = ["24", "25", "30", "50", "60"];
 
 /** What the sheet has chosen. */
@@ -44,7 +43,8 @@ export interface ExportSheetChoices {
   size: ExportSize;
   /** A video's frames per second; `null` for the project's. */
   frameRate: FrameRateChoice | null;
-  quality: MobileExportQuality;
+  /** A video's bit rate; `null` for the recommended one. */
+  megabitsPerSecond: number | null;
   codec: ExportVideoCodec;
   gifShorterSide: number;
   gifFramesPerSecond: number;
@@ -55,7 +55,7 @@ export const DEFAULT_EXPORT_SHEET_CHOICES: ExportSheetChoices = {
   kind: "video",
   size: "project",
   frameRate: null,
-  quality: "recommended",
+  megabitsPerSecond: null,
   codec: "h264",
   gifShorterSide: DEFAULT_GIF_SHORTER_SIDE,
   gifFramesPerSecond: DEFAULT_GIF_FRAME_RATE,
@@ -75,9 +75,57 @@ export function exportSizesOf(canvas: PictureSize): ExportChoice[] {
   return exportChoicesFor(canvas).projectShape;
 }
 
+/** How people name a size: "1080p", "2K", "4K", by its shorter side. */
+export function resolutionNameOf(picture: PictureSize): string {
+  const shorterSide = Math.min(picture.width, picture.height);
+  return shorterSide === 2160 ? "4K" : shorterSide === 1440 ? "2K" : `${shorterSide}p`;
+}
+
+/** The sizes from the smallest to the largest: the steps of the resolution's slider. */
+export function sizeStepsOf(canvas: PictureSize): ExportChoice[] {
+  const shorterSide = ({ picture }: ExportChoice) => Math.min(picture.width, picture.height);
+  return exportSizesOf(canvas).sort((first, second) => shorterSide(first) - shorterSide(second));
+}
+
+/**
+ * The steps of the frame rate's slider, slowest first: the usual ones, and the
+ * project's own (`null`) in its place.
+ */
+export function frameRateStepsOf(view: ProjectView): Array<{ choice: FrameRateChoice | null; framesPerSecond: number }> {
+  const own = framesPerSecondOf(null, view);
+  return [
+    { choice: null, framesPerSecond: own },
+    ...EXPORT_FRAME_RATES.map((choice) => ({ choice, framesPerSecond: framesPerSecondOf(choice, view) })).filter(
+      ({ framesPerSecond }) => framesPerSecond !== own,
+    ),
+  ].sort((first, second) => first.framesPerSecond - second.framesPerSecond);
+}
+
+/** The steps of the bit rate's slider: the recommended one (`null`) stands where its value does. */
+export function bitRateStepsAround(recommended: number): Array<number | null> {
+  const lower = BIT_RATES.filter((rate) => rate < recommended);
+  return [...lower, null, ...BIT_RATES.slice(lower.length)];
+}
+
+/** The bit rate Kadr recommends for what is chosen, in megabits per second. */
+export function recommendedMegabitsPerSecond(choices: ExportSheetChoices, view: ProjectView, formats: ExportFormats | null): number {
+  return (
+    videoBitsPerSecond(pictureSizeOf(choices.size, canvasOf(view)), framesPerSecondOf(choices.frameRate, view), {
+      codec: codecOf(choices, formats),
+      quality: "recommended",
+      customMegabitsPerSecond: 0,
+    }) / 1_000_000
+  );
+}
+
 /** Whether the phone writes HEVC (an encoder answered when it was started). */
 export function writesHevc(formats: ExportFormats | null): boolean {
   return formats?.videoCodecs.some((codec) => codec.codec === "hevc" && codec.isAvailable) ?? false;
+}
+
+/** The codec the export takes: one the phone does not write falls back to H.264. */
+function codecOf(choices: ExportSheetChoices, formats: ExportFormats | null): ExportVideoCodec {
+  return choices.codec === "hevc" && writesHevc(formats) ? "hevc" : "h264";
 }
 
 /** The frames per second of `choice`, or the project's. */
@@ -130,9 +178,10 @@ export function exportRequestOf(
         format: "mp4",
         choices: {
           size: choices.size,
-          quality: choices.quality,
-          // A codec the phone does not write falls back to H.264.
-          videoCodec: choices.codec === "hevc" && writesHevc(formats) ? "hevc" : "h264",
+          ...(choices.megabitsPerSecond === null
+            ? { quality: "recommended" as const }
+            : { quality: "custom" as const, customMegabitsPerSecond: choices.megabitsPerSecond }),
+          videoCodec: codecOf(choices, formats),
           ...(choices.frameRate ? { frameRate: choices.frameRate } : {}),
         },
       };
@@ -146,9 +195,9 @@ export function estimatedExportBytes(choices: ExportSheetChoices, view: ProjectV
   switch (choices.kind) {
     case "video":
       return estimatedFileSizeInBytes(pictureSizeOf(choices.size, canvas), framesPerSecondOf(choices.frameRate, view), seconds, {
-        codec: choices.codec === "hevc" && writesHevc(formats) ? "hevc" : "h264",
-        quality: choices.quality,
-        customMegabitsPerSecond: 0,
+        codec: codecOf(choices, formats),
+        quality: choices.megabitsPerSecond === null ? "recommended" : "custom",
+        customMegabitsPerSecond: choices.megabitsPerSecond ?? 0,
       });
     case "sound":
       return estimatedSoundFileSizeInBytes("mp3", seconds, view.settings.audioSampleRate);

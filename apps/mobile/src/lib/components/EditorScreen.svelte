@@ -88,8 +88,6 @@
   /** What the diamond beside the play button keys: the picture of a clip or a title, a sound's volume. */
   const keyed = $derived(isOnAPanel ? null : editorSession.keyframes.selection);
   const isEmpty = $derived(!view || view.durationTicks === 0);
-  /** The export's height as people name it ("1080p"): the shorter side of the video it writes. */
-  const exportSize = $derived(view ? `${Math.min(view.settings.canvasWidth, view.settings.canvasHeight)}p` : "");
   /** The preview takes the whole screen. */
   let isFullScreen = $state(false);
 
@@ -154,7 +152,7 @@
         <Icon name="close" size={24} />
       </button>
       <button class="size" type="button" aria-label={translate("editor.exportSettings")} disabled={isEmpty} onclick={() => editorSession.chooseExport()}>
-        <span>{exportSize}<Icon name="chevronDown" size={16} /></span>
+        <span>{editorSession.exportChoices.sizeName}<Icon name="chevronDown" size={16} /></span>
       </button>
       <button class="export" type="button" onclick={() => editorSession.chooseExport()} disabled={isEmpty}>
         <span>{translate("editor.export")}</span>

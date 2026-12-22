@@ -11,11 +11,13 @@
   import type { MobileExportFormat } from "../api/editorBackend";
   import BottomSheet from "./BottomSheet.svelte";
   import ExportChoicesPanel from "./ExportChoicesPanel.svelte";
+  import Icon from "./Icon.svelte";
   import type { MobileMessageKey } from "../i18n/messages.en";
-  import { translate } from "../i18n/translate";
+  import { formatNumber, translate } from "../i18n/translate";
   import { editorSession } from "../state/editorSession.svelte";
 
   const state = $derived(editorSession.exportState);
+  const percent = $derived(state.phase === "running" ? Math.floor(state.fraction * 100) : 0);
 
   function savingMessageOf(format: MobileExportFormat): MobileMessageKey {
     switch (format) {
@@ -27,32 +29,32 @@
         return "export.savingPicture";
     }
   }
-
-  function close(): void {
-    if (state.phase === "running") {
-      void editorSession.cancelExport();
-    } else {
-      editorSession.dismissExport();
-    }
-  }
 </script>
 
-<BottomSheet dims title={translate("export.title")} onClose={close}>
-  <div class="body">
+<BottomSheet
+  dims
+  isLocked={state.phase === "running" || state.phase === "saving"}
+  title={translate("export.title")}
+  onClose={() => editorSession.dismissExport()}
+>
+  <div class:centred={state.phase !== "choosing"}>
     {#if state.phase === "choosing"}
       <ExportChoicesPanel />
     {:else if state.phase === "running"}
-      <p role="status">{translate("export.running", { percent: Math.floor(state.fraction * 100) })}</p>
+      <p class="percent" role="status" aria-label={translate("export.running", { percent })}>{percent}<span>%</span></p>
       <progress max="1" value={state.fraction}></progress>
+      <p class="detail">{translate("export.stayOpen")}</p>
       <button type="button" class="secondary" onclick={() => editorSession.cancelExport()}>{translate("export.cancel")}</button>
     {:else if state.phase === "saving"}
-      <p role="status">{translate(savingMessageOf(state.format))}</p>
+      <p class="percent" aria-hidden="true">100<span>%</span></p>
       <progress></progress>
+      <p class="detail" role="status">{translate(savingMessageOf(state.format))}</p>
     {:else if state.phase === "finished"}
-      <p role="status">{translate("export.finished", { seconds: state.video.elapsedSeconds.toFixed(1) })}</p>
-      {#if state.gallery}
-        <p class="detail">{translate("export.inGallery", { place: `${state.gallery.folder}/${state.gallery.name}` })}</p>
-      {:else}
+      <span class="mark"><Icon name="check" size={30} /></span>
+      <p class="outcome" role="status">
+        {state.gallery ? translate("export.inGallery") : translate("export.finished")}
+      </p>
+      {#if !state.gallery}
         <p class="detail">{translate("export.where", { path: state.video.filePath })}</p>
       {/if}
       {#if state.galleryFailure}
@@ -60,36 +62,59 @@
       {/if}
       <p class="detail">
         {translate("export.size", {
-          megabytes: (state.video.fileSizeInBytes / 1_000_000).toFixed(1),
-          encoder: state.video.encoderName,
+          megabytes: formatNumber(state.video.fileSizeInBytes / 1_000_000, 1),
+          seconds: formatNumber(state.video.elapsedSeconds, 0),
         })}
       </p>
-      {#if editorSession.facts.canShare}
-        <button type="button" class="primary" onclick={() => editorSession.shareExport()}>{translate("export.share")}</button>
-        <button type="button" class="secondary" onclick={() => editorSession.dismissExport()}>{translate("export.close")}</button>
-      {:else}
-        <button type="button" class="primary" onclick={() => editorSession.dismissExport()}>{translate("export.close")}</button>
-      {/if}
+      <div class="actions">
+        <button type="button" class={editorSession.facts.canShare ? "secondary" : "primary"} onclick={() => editorSession.dismissExport()}>
+          {translate("export.close")}
+        </button>
+        {#if editorSession.facts.canShare}
+          <button type="button" class="primary" onclick={() => editorSession.shareExport()}>{translate("export.share")}</button>
+        {/if}
+      </div>
     {:else if state.phase === "failed"}
-      <p role="alert">{translate("export.failed")}</p>
+      <p class="outcome" role="alert">{translate("export.failed")}</p>
       <p class="detail">{state.details}</p>
-      <button type="button" class="primary" onclick={() => editorSession.dismissExport()}>{translate("export.close")}</button>
+      <button type="button" class="secondary" onclick={() => editorSession.dismissExport()}>{translate("export.close")}</button>
     {:else if state.phase === "cancelled"}
-      <p role="status">{translate("export.cancelled")}</p>
-      <button type="button" class="primary" onclick={() => editorSession.dismissExport()}>{translate("export.close")}</button>
+      <p class="outcome" role="status">{translate("export.cancelled")}</p>
+      <button type="button" class="secondary" onclick={() => editorSession.dismissExport()}>{translate("export.close")}</button>
     {/if}
   </div>
 </BottomSheet>
 
 <style>
-  .body {
+  .centred {
     display: flex;
     flex-direction: column;
-    gap: 12px;
+    align-items: center;
+    gap: 14px;
+    padding-top: 4px;
+    text-align: center;
   }
 
   p {
     margin: 0;
+  }
+
+  .percent {
+    font-size: 52px;
+    font-weight: 300;
+    font-variant-numeric: tabular-nums;
+    line-height: 1.1;
+  }
+
+  .percent span {
+    margin-left: 4px;
+    color: var(--color-text-secondary);
+    font-size: 22px;
+  }
+
+  .outcome {
+    font-size: 18px;
+    font-weight: var(--font-weight-semibold);
   }
 
   .detail {
@@ -98,16 +123,64 @@
     overflow-wrap: anywhere;
   }
 
+  .mark {
+    display: grid;
+    place-items: center;
+    width: 64px;
+    height: 64px;
+    border-radius: 50%;
+    background: var(--color-chosen);
+    color: var(--color-on-chosen);
+  }
+
   progress {
+    appearance: none;
     width: 100%;
-    height: 8px;
+    height: 4px;
+    border: none;
+    border-radius: 2px;
+    overflow: hidden;
+    background: var(--color-bg-active);
+  }
+
+  progress::-webkit-progress-bar {
+    background: var(--color-bg-active);
+  }
+
+  progress::-webkit-progress-value {
+    background: var(--color-chosen);
+    transition: width var(--duration-normal) linear;
+  }
+
+  progress:indeterminate {
+    animation: breathe 1.2s ease-in-out infinite alternate;
+  }
+
+  @keyframes breathe {
+    to {
+      background: var(--color-chosen);
+    }
+  }
+
+  .actions {
+    display: flex;
+    gap: 10px;
+    width: 100%;
+    padding-top: 6px;
+  }
+
+  .actions button {
+    flex: 1;
   }
 
   button {
+    min-width: 148px;
     min-height: var(--touch-target);
+    padding: 0 24px;
     border: none;
-    border-radius: var(--control-radius);
-    font-weight: 600;
+    border-radius: var(--radius-full);
+    font: inherit;
+    font-weight: var(--font-weight-semibold);
   }
 
   .primary {
@@ -117,5 +190,6 @@
 
   .secondary {
     background: var(--color-bg-active);
+    color: var(--color-text);
   }
 </style>
