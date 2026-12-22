@@ -3,7 +3,7 @@ source: crates/kadr-core/tests/editing_scenarios.rs
 expression: json_text
 ---
 {
-  "format_version": 13,
+  "format_version": 14,
   "project": {
     "settings": {
       "canvas_size": {
@@ -227,6 +227,7 @@ expression: json_text
                 "duration": 352800000
               },
               "exit_transition": null,
+              "lent_to_transition": 141120000,
               "sound_fades": {
                 "fade_in": 0,
                 "fade_out": 0
@@ -389,10 +390,10 @@ expression: json_text
               ],
               "entry_transition": {
                 "style": {
-                  "type": "slide",
+                  "type": "whip_pan",
                   "direction": "left"
                 },
-                "duration": 282240000
+                "duration": 423360000
               },
               "exit_transition": {
                 "style": {
