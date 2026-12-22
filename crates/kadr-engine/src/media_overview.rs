@@ -11,6 +11,7 @@
 //!   and keeps the loudest value of each short slice: enough to draw a waveform at
 //!   any zoom, for a few kilobytes per minute. The sound is looked at as it is
 //!   decoded and never held whole: an hour of it would fill a phone's memory.
+//!   [`compute_waveform_peaks_while`] gives up a long one nobody waits for.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -162,6 +163,11 @@ impl ThumbnailMaker {
 /// The sample rate sound is decoded at for waveforms: plenty to find peaks
 /// 100 times per second, and six times less work than 48 kHz.
 const WAVEFORM_ANALYSIS_SAMPLE_RATE_IN_HERTZ: u32 = 8_000;
+/// A long sound is read this much at a time: reading cannot stop in the middle
+/// of a range. Whole seconds, so each range starts on a sample. Shorter ranges
+/// would cost more: a phone passes over the frames of an MP3 from its start to
+/// find where a range begins.
+const WAVEFORM_PIECE_IN_SECONDS: u64 = 600;
 
 /// The loudness outline of a file's sound.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -184,34 +190,108 @@ pub fn compute_waveform_peaks(
     description: &MediaAssetDescription,
     peaks_per_second: u32,
 ) -> Result<WaveformPeaks, MediaError> {
-    let peaks_per_second = peaks_per_second.clamp(1, 1_000);
-    let duration = match description.duration {
-        Some(duration) if description.has_audio() && !duration.is_zero() => duration,
-        _ => {
-            return Err(MediaError::NoAudioStream {
-                file_path: description.file_path.clone(),
-            });
+    let mut reading = WaveformReading::start(description, peaks_per_second)?;
+    while reading.has_more() {
+        reading.read_next_piece(backend)?;
+    }
+    Ok(reading.finish())
+}
+
+/// The waveform [`compute_waveform_peaks`] gives, unless `is_wanted` answers
+/// `false` before one of its ranges of ten minutes is read: `None` then.
+///
+/// # Errors
+///
+/// Fails when the file has no sound or cannot be decoded.
+pub fn compute_waveform_peaks_while(
+    backend: &dyn MediaBackend,
+    description: &MediaAssetDescription,
+    peaks_per_second: u32,
+    is_wanted: impl Fn() -> bool,
+) -> Result<Option<WaveformPeaks>, MediaError> {
+    let mut reading = WaveformReading::start(description, peaks_per_second)?;
+    while reading.has_more() {
+        if !is_wanted() {
+            return Ok(None);
         }
-    };
-    let file_end = Timestamp::ZERO + duration;
-    let sample_count = sample_index_at(file_end, WAVEFORM_ANALYSIS_SAMPLE_RATE_IN_HERTZ);
-    let mut collector =
-        PeakCollector::new(sample_count, peak_count_for(duration, peaks_per_second));
-    backend.stream_audio_segment(
-        &AudioSegmentRequest {
-            file_path: description.file_path.clone(),
-            source_start: Timestamp::ZERO,
-            source_end: file_end,
-            speed: PlaybackSpeed::NORMAL,
-            output_sample_rate_in_hertz: WAVEFORM_ANALYSIS_SAMPLE_RATE_IN_HERTZ,
-            output_samples_per_channel: sample_count,
-        },
-        &mut |samples| collector.read(samples),
-    )?;
-    Ok(WaveformPeaks {
-        peaks_per_second,
-        peaks: collector.finish(),
-    })
+        reading.read_next_piece(backend)?;
+    }
+    Ok(Some(reading.finish()))
+}
+
+/// A file's sound, read a range at a time into its waveform.
+struct WaveformReading<'file> {
+    file_path: &'file Path,
+    file_end: Timestamp,
+    /// Where the next range starts.
+    next_start: Timestamp,
+    peaks_per_second: u32,
+    collector: PeakCollector,
+}
+
+impl<'file> WaveformReading<'file> {
+    fn start(
+        description: &'file MediaAssetDescription,
+        peaks_per_second: u32,
+    ) -> Result<Self, MediaError> {
+        let peaks_per_second = peaks_per_second.clamp(1, 1_000);
+        let duration = match description.duration {
+            Some(duration) if description.has_audio() && !duration.is_zero() => duration,
+            _ => {
+                return Err(MediaError::NoAudioStream {
+                    file_path: description.file_path.clone(),
+                });
+            }
+        };
+        let file_end = Timestamp::ZERO + duration;
+        Ok(Self {
+            file_path: &description.file_path,
+            file_end,
+            next_start: Timestamp::ZERO,
+            peaks_per_second,
+            collector: PeakCollector::new(
+                sample_index_at(file_end, WAVEFORM_ANALYSIS_SAMPLE_RATE_IN_HERTZ),
+                peak_count_for(duration, peaks_per_second),
+            ),
+        })
+    }
+
+    fn has_more(&self) -> bool {
+        self.next_start < self.file_end
+    }
+
+    /// Reads the next range: the rest of the sound when little more is left.
+    fn read_next_piece(&mut self, backend: &dyn MediaBackend) -> Result<(), MediaError> {
+        let start = self.next_start;
+        let piece = TimeSpan::from_whole_seconds(WAVEFORM_PIECE_IN_SECONDS);
+        let half_a_piece = TimeSpan::from_whole_seconds(WAVEFORM_PIECE_IN_SECONDS / 2);
+        let end = if start + piece + half_a_piece < self.file_end {
+            start + piece
+        } else {
+            self.file_end
+        };
+        let sample_at = |time| sample_index_at(time, WAVEFORM_ANALYSIS_SAMPLE_RATE_IN_HERTZ);
+        backend.stream_audio_segment(
+            &AudioSegmentRequest {
+                file_path: self.file_path.to_path_buf(),
+                source_start: start,
+                source_end: end,
+                speed: PlaybackSpeed::NORMAL,
+                output_sample_rate_in_hertz: WAVEFORM_ANALYSIS_SAMPLE_RATE_IN_HERTZ,
+                output_samples_per_channel: sample_at(end) - sample_at(start),
+            },
+            &mut |samples| self.collector.read(samples),
+        )?;
+        self.next_start = end;
+        Ok(())
+    }
+
+    fn finish(self) -> WaveformPeaks {
+        WaveformPeaks {
+            peaks_per_second: self.peaks_per_second,
+            peaks: self.collector.finish(),
+        }
+    }
 }
 
 /// Number of peaks covering `duration` (a partial last slice counts).
@@ -411,6 +491,105 @@ mod tests {
         for (second, slice) in clicks.into_iter().enumerate() {
             assert!(slice.abs_diff(second * 100) <= 1, "{second} s: {slice}");
         }
+    }
+
+    /// A sound heard in each second whose number is even, whose ranges are
+    /// noted.
+    #[derive(Default)]
+    struct EverySecondSecond {
+        ranges: std::sync::Mutex<Vec<(f64, f64)>>,
+    }
+
+    impl MediaBackend for EverySecondSecond {
+        fn probe(&self, _: &Path) -> Result<MediaAssetDescription, MediaError> {
+            unreachable!("the sound is described by hand")
+        }
+
+        fn open_video_source(&self, _: &Path) -> Result<Box<dyn VideoFrameSource>, MediaError> {
+            unreachable!("sound only")
+        }
+
+        fn decode_audio_segment(
+            &self,
+            request: &AudioSegmentRequest,
+        ) -> Result<kadr_media::AudioBuffer, MediaError> {
+            let rate = request.output_sample_rate_in_hertz;
+            self.ranges.lock().unwrap().push((
+                request.source_start.as_seconds(),
+                request.source_end.as_seconds(),
+            ));
+            let first_sample = sample_index_at(request.source_start, rate);
+            let samples = (0..request.output_samples_per_channel)
+                .flat_map(|index| {
+                    let second = (first_sample + index) / rate as usize;
+                    [if second.is_multiple_of(2) { 1.0 } else { 0.0 }; 2]
+                })
+                .collect();
+            Ok(kadr_media::AudioBuffer::from_interleaved_stereo(
+                rate, samples,
+            ))
+        }
+
+        fn create_export_sink(
+            &self,
+            _: &kadr_media::ExportSinkSettings,
+        ) -> Result<Box<dyn kadr_media::ExportSink>, MediaError> {
+            unreachable!("nothing is exported")
+        }
+    }
+
+    fn sound_lasting(duration: TimeSpan) -> MediaAssetDescription {
+        MediaAssetDescription {
+            kind: kadr_core::media_asset::MediaKind::Audio,
+            duration: Some(duration),
+            picture_size: None,
+            frame_rate: None,
+            audio_format: Some(kadr_core::media_asset::AudioFormat {
+                sample_rate_in_hertz: 48_000,
+                channel_count: 2,
+            }),
+            ..UnreliableVideos::description_of(Path::new("long.m4a"))
+        }
+    }
+
+    #[test]
+    fn a_long_sound_is_read_a_range_at_a_time_and_its_peaks_keep_their_places() {
+        let backend = EverySecondSecond::default();
+        let sound = sound_lasting(TimeSpan::from_milliseconds(1_801_005));
+        let waveform = compute_waveform_peaks(&backend, &sound, 10).unwrap();
+        // The rest goes with the last range, rather than making a short one.
+        assert_eq!(
+            *backend.ranges.lock().unwrap(),
+            [(0.0, 600.0), (600.0, 1_200.0), (1_200.0, 1_801.005)]
+        );
+        assert_eq!(waveform.peaks.len(), 18_011);
+        // The slices of a sound that is not a whole number of them are a hair
+        // shorter: the ones at a second's edges hear both sides.
+        for (index, peak) in waveform.peaks.iter().enumerate() {
+            let place_in_second = index % 10;
+            if (1..9).contains(&place_in_second) {
+                let expected = if index / 10 % 2 == 0 { 255 } else { 0 };
+                assert_eq!(*peak, expected, "peak {index}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_waveform_of_a_long_sound_nobody_waits_for_is_given_up() {
+        let backend = EverySecondSecond::default();
+        let sound = sound_lasting(TimeSpan::from_whole_seconds(3_600));
+        let range_count = || backend.ranges.lock().unwrap().len();
+        let waveform =
+            compute_waveform_peaks_while(&backend, &sound, 10, || range_count() < 2).unwrap();
+        assert_eq!(waveform, None);
+        assert_eq!(range_count(), 2);
+
+        let short = sound_lasting(TimeSpan::from_whole_seconds(20));
+        let whole = compute_waveform_peaks_while(&backend, &short, 10, || true).unwrap();
+        assert_eq!(
+            whole.as_ref(),
+            compute_waveform_peaks(&backend, &short, 10).ok().as_ref()
+        );
     }
 
     #[test]
