@@ -8,6 +8,26 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
 
 ## [Unreleased]
 
+### Added (many transitions)
+
+- Thirty more transitions, for thirty-three in all (decision record 0154): dips to
+  black and white, cover, reveal, stretch, spin, shrink, blur dissolve, zoom blur,
+  whip pan, white flash, light fade, film burn, wipes, circles, diamond, clock wipe,
+  blinds, split doors, slices, blink, pixelate, glitch, noise dissolve, vapour wipe,
+  wave, heat haze and shake, many of them in several directions. The computer's
+  inspector lists them by category; Claude's `add_transition` and
+  `add_transitions_at_cuts` and `kadr-cli assemble --transition` offer them all.
+- For the phone, transitions that never freeze a picture: when the clip before a cut
+  has no pictures left, it ends earlier and its last ones play during the transition.
+  Changing or removing the transition gives them back. The edit requests are ready
+  (`setTransitionAtCut` and three others); the phone's sheet comes next.
+
+### Changed (many transitions)
+
+- Project files are now format 14. Older files open as before.
+- The computer's transition duration stops where the clip before the cut has no more
+  pictures, unless it has none at all.
+
 ### Changed (the phone's look)
 
 - The mobile app has one dark look (phase 9s, decision record 0145): neutral,

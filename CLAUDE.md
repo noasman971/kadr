@@ -509,6 +509,20 @@ Details: [docs/architecture.md](docs/architecture.md).
   resolve an edge with `cuts::edge_holding_transition` and change many cuts with
   `SetTransitionsAtCuts` / `RemoveTransitions` (one undo step), never a loop of
   `SetClipTransition` or an exit set at a cut.
+- **Transition styles** (decision 0154): fade, slide and zoom move layers; the
+  thirty others combine two whole pictures in `combine`, written twice
+  (`kadr-render/src/transition_combining/combine.rs`, the reference, and
+  `gpu/transitions.wgsl`): change both together. A side with no picture
+  (nothing before the cut) still covers what is under it: laying it over the other
+  side by its own alpha showed the arriving clip whole from the first frame of a
+  reveal. A new style also goes in `transitions.ts` (both apps' list, compared by a
+  test of `kadr-app-backend`), in the English and French messages and in
+  `add_transition`'s description. Look at `transition_gallery -- sheet` after a
+  change.
+- A transition of the phone may have **borrowed** pictures: the clip before the cut
+  ends earlier by `Clip::lent_to_transition`. On the phone's main track, set and
+  remove transitions with `editing/cut_transitions.rs` (`setTransitionAtCut`…),
+  which gives them back, never with `setEdgeTransition`, which moves nothing.
 - File format changes: bump `CURRENT_FORMAT_VERSION`, add a `Migration`, keep the
   previous snapshot as a fixture in `crates/kadr-core/tests/fixtures/` (format 1:
   `vertical_interview_format_1.kadr`) with a test that it still opens. A new enum

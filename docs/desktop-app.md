@@ -394,7 +394,7 @@ for each opening) changes the format:
 
 ## Transitions
 
-Phase 8i, decision records 0050 and 0058; the model is in
+Phase 8i, decision records 0050, 0058 and 0154; the model is in
 [transitions-and-text-animations.md](transitions-and-text-animations.md). Back end:
 `editing/transitions.rs`; front end: `TransitionInspector.svelte` (its edits in
 `src/lib/state/transitionEdits.ts`), `ProjectTransitions.svelte`,
@@ -405,8 +405,12 @@ Phase 8i, decision records 0050 and 0058; the model is in
   changes the next clip's start (`transitionAtEdge`), so both clips of a cut show
   the same transition. Each edge says what it plays over ("Cut from “A”",
   "Appears over what is below"…).
-- Each edge has a kind (*None*, *Fade*, *Slide*, *Zoom*), a direction for slides
-  (left, right, up, down) and zooms (in, out), and a duration (0.04 to 60 s).
+- Each edge has a kind (*None* or one of 33 styles, grouped by category in the
+  list: basic, movement, blur, light, shapes, effects), a direction for the styles
+  that have some, and a duration (0.04 to 60 s). The styles, categories and
+  directions are in `transitions.ts`, which the phone imports too
+  (`TRANSITION_CATEGORIES`, `directionsFor`); a test of `kadr-app-backend` compares
+  them with the engine's.
   Choosing a kind sends `setEdgeTransition` with `changes: { kind }` only; the back
   end reads the direction and duration from the project as it is then, keeps them
   when they fit, and otherwise uses the kind's default (a fade of 0.5 s for a new
@@ -414,7 +418,10 @@ Phase 8i, decision records 0050 and 0058; the model is in
   end of a clip into the start of the next one (`edge_holding_transition`).
 - Where the clip before a cut has no picture left past it, its last frame is
   held: the view carries `heldFrameTicks` (from `Cut::held_frame_duration`) and the
-  inspector shows a warning under the start.
+  inspector shows a warning under the start. The duration field stops at what the
+  clip before has left (`handleTicks`), so that no picture is held; when it has
+  nothing left, any duration goes, with the warning
+  (`longestTicksWithoutHolding`).
 - **Every cut at once**, one undo step each (`SetTransitionsAtCuts`,
   `RemoveTransitions`):
   - From a clip: the copy button of an edge sends `applyTransitionToCuts` with
@@ -427,8 +434,8 @@ Phase 8i, decision records 0050 and 0058; the model is in
     (the whole timeline, the selected clips, or one video track), sent whole as
     `source: { type: "chosen", … }`: those values are the user's, not a copy of the
     project.
-  - The answer's notice `transitionsApplied` counts the cuts and the cuts with a
-    held frame; the toast says both and offers *Undo*.
+  - The answer's notice `transitionsApplied` counts the cuts, the cuts with a
+    held frame (and, for the phone's request, those skipped); the toast says both and offers *Undo*.
 - A transition shows the clip touching it past its cut: a blurred clip may then
   show frames its blur never analysed, where the box stays put. Every transition
   change (`setEdgeTransition`, `removeEdgeTransition`, `applyTransitionToCuts`,
