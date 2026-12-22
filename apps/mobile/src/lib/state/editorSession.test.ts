@@ -855,6 +855,24 @@ describe("notices", () => {
     expect(session.noticesShown).toBe(shownBefore + 2);
     expect(session.notice).toBeNull();
   });
+
+  it("come back from the edit that asked for them, and a refused one says why", async () => {
+    const session = await sessionWithAProject();
+    const notices = [{ type: "transitionsApplied", cutCount: 2, heldFrameCutCount: 0, skippedCutCount: 1 }];
+    backend.applyEdit.mockResolvedValue({
+      view: projectView(2),
+      outcome: { createdClipIds: [], notices },
+    } as unknown as EditResponse);
+    const request: EditRequest = { type: "removeTransitionsAtEveryCut", trackId: 1 };
+
+    expect(await session.editForNotices(request, 7)).toEqual(notices);
+    expect(backend.applyEdit).toHaveBeenCalledWith(request, 7);
+    expect(session.view?.revision).toBe(2);
+
+    backend.applyEdit.mockRejectedValue(new Error("refused"));
+    expect(await session.editForNotices(request, 7)).toBeNull();
+    expect(session.failure).not.toBeNull();
+  });
 });
 
 describe("the Sound and Speed sheets", () => {

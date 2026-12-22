@@ -10,8 +10,8 @@ export type PlainPicture = readonly [top: string, bottom: string];
 /** Two calm gradients, until the real pictures arrive. */
 export const WAITING_LEAVING: PlainPicture = ["#5b6b84", "#2b3444"];
 export const WAITING_ARRIVING: PlainPicture = ["#c3a78c", "#6d5548"];
-/** What is beside a free edge: nothing. */
-export const NO_PICTURE: PlainPicture = ["#000000", "#000000"];
+/** What is beside a free edge: nothing. Dark, but not the black of a picture that is missing. */
+export const NO_PICTURE: PlainPicture = ["#34343a", "#202024"];
 
 type PictureCanvas = HTMLCanvasElement;
 

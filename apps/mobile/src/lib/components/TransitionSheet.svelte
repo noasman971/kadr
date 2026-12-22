@@ -141,7 +141,7 @@
     return lastPair;
   });
 
-  /** The picture of `frame`, black where the edge has none; `undefined` while it is made. */
+  /** The picture of `frame`, a plain dark one where the edge has none; `undefined` while it is made. */
   function pictureOf(frame: FrameOfFile | null): TilePicture | undefined {
     if (!frame) {
       return nothing;
@@ -353,10 +353,20 @@
     border-bottom: 1px solid var(--color-border);
   }
 
-  /* The six families side by side on most phones; they scroll on the narrowest. */
+  /* The six families side by side; they scroll where the words are longer. */
   .tabs :global(button) {
     flex: 1 0 auto;
     padding: 0 7px;
+  }
+
+  @media (max-width: 385px) {
+    .tabs {
+      padding: 0 8px;
+    }
+
+    .tabs :global(button) {
+      padding: 0 4px;
+    }
   }
 
   /* Over the content's own margins, so that the settings stay against the sheet's bottom. */
