@@ -96,6 +96,8 @@ pub const STILL_IMAGE_DURATION: TimeSpan = TimeSpan::from_whole_seconds(5);
 pub const ADD_FIRST_VIDEO_UNDO_LABEL: &str = "addFirstVideo";
 /// Undo label of the other steps that place a media file.
 const ADD_CLIP_UNDO_LABEL: &str = "addClip";
+/// The undo label of adding several files at once.
+const ADD_CLIPS_UNDO_LABEL: &str = "addClips";
 
 /// The smallest and largest canvas sides the engine accepts (see `kadr_core::validation`).
 const MINIMUM_CANVAS_SIDE_IN_PIXELS: u32 = 16;
@@ -1334,33 +1336,102 @@ pub fn import_and_place_media(
     description: MediaAssetDescription,
     placement: MediaPlacement,
 ) -> Result<EditOutcome, EditError> {
-    let should_adopt_format = *adopts_first_video_format && description.kind == MediaKind::Video;
-    let outcome = session.transaction(placing_undo_label(should_adopt_format), |transaction| {
-        let existing = transaction
-            .project()
-            .media_assets()
-            .iter()
-            .find(|media_asset| media_asset.description.file_path == description.file_path)
-            .map(|media_asset| media_asset.id);
-        let media_id = match existing {
-            Some(media_id) => media_id,
-            None => transaction
-                .execute(ImportMedia::new(description.clone()))?
-                .first_media_asset_id()
-                .ok_or_else(missing_created_object)?,
-        };
-        place_media(
-            transaction,
-            &description,
-            media_id,
-            should_adopt_format,
-            placement,
-        )
+    import_and_place_media_files(
+        session,
+        adopts_first_video_format,
+        vec![description],
+        placement,
+    )
+}
+
+/// Imports several already-probed files and places them one after the other, in
+/// the order given, as **one** undo step: the phone's pickers let several files
+/// be chosen at once (decision record 0146). The first goes where `placement`
+/// says, each next one right after the one before it. The first video among
+/// them sets the format of a project that waits for one.
+///
+/// # Errors
+///
+/// The engine's refusal, as for one file; nothing is imported then.
+pub fn import_and_place_media_files(
+    session: &mut EditSession,
+    adopts_first_video_format: &mut bool,
+    descriptions: Vec<MediaAssetDescription>,
+    placement: MediaPlacement,
+) -> Result<EditOutcome, EditError> {
+    let first_video = descriptions
+        .iter()
+        .position(|description| description.kind == MediaKind::Video)
+        .filter(|_| *adopts_first_video_format);
+    let undo_label = match (first_video, descriptions.len()) {
+        (Some(_), _) => ADD_FIRST_VIDEO_UNDO_LABEL,
+        (None, 0 | 1) => ADD_CLIP_UNDO_LABEL,
+        (None, _) => ADD_CLIPS_UNDO_LABEL,
+    };
+    let outcome = session.transaction(undo_label, |transaction| {
+        let mut all = EditOutcome::default();
+        let mut next_placement = placement;
+        for (index, description) in descriptions.iter().enumerate() {
+            let media_id = imported_media_id(transaction, description)?;
+            let placed = place_media(
+                transaction,
+                description,
+                media_id,
+                first_video == Some(index),
+                next_placement,
+            )?;
+            if let Some(clip_id) = placed.created_clip_ids.first() {
+                next_placement = placement_after(transaction.project(), next_placement, *clip_id)?;
+            }
+            all.created_clip_ids.extend(placed.created_clip_ids);
+            all.notices.extend(placed.notices);
+        }
+        Ok(all)
     })?;
-    if should_adopt_format {
+    if first_video.is_some() {
         *adopts_first_video_format = false;
     }
     Ok(outcome)
+}
+
+/// The project's media for the file `description` names, imported if needed.
+fn imported_media_id(
+    transaction: &mut Transaction<'_>,
+    description: &MediaAssetDescription,
+) -> Result<MediaAssetId, EditError> {
+    let existing = transaction
+        .project()
+        .media_assets()
+        .iter()
+        .find(|media_asset| media_asset.description.file_path == description.file_path)
+        .map(|media_asset| media_asset.id);
+    match existing {
+        Some(media_id) => Ok(media_id),
+        None => transaction
+            .execute(ImportMedia::new(description.clone()))?
+            .first_media_asset_id()
+            .ok_or_else(missing_created_object),
+    }
+}
+
+/// Where the file after the one just placed as `clip_id` goes: right after it
+/// on its track for a moment of the timeline; the other placements already say
+/// so (the end of the track, or before the same clip).
+fn placement_after(
+    project: &Project,
+    placement: MediaPlacement,
+    clip_id: ClipId,
+) -> Result<MediaPlacement, EditError> {
+    match placement {
+        MediaPlacement::At { .. } => {
+            let (track, clip) = project.require_clip(clip_id)?;
+            Ok(MediaPlacement::At {
+                track_id: Some(track.id),
+                start_ticks: clip.timeline_end().ticks(),
+            })
+        }
+        MediaPlacement::AtEndOfFirstTrack | MediaPlacement::InsertedBefore { .. } => Ok(placement),
+    }
 }
 
 /// The undo label of placing a file: the first video names the format it sets.

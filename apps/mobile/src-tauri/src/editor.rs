@@ -2,15 +2,15 @@
 //!
 //! It is the desktop's editing layer (`kadr_app_backend`): the same edit
 //! requests, history and project view, the project saved after every change.
-//! A project starts from one video, which sets its format; the main track is
-//! magnetic, so the front end splits with `splitClips`, deletes with
+//! A project starts from one or several videos and photos, the first video
+//! setting its format (decision record 0146); the main track is magnetic, so the front end splits with `splitClips`, deletes with
 //! `removeClips` and `closeGaps`, and trims with `rippleTrimClip`.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
 use kadr_app_backend::command_error::{CommandError, CommandResult, ErrorCode};
-use kadr_app_backend::editing::{EditRequest, apply_edit_request, import_media_files};
+use kadr_app_backend::editing::{MediaPlacement, import_and_place_media_files};
 use kadr_app_backend::export_job::{
     ExportFileFormat, ExportJobs, ExportQuality, ExportSettings, ExportSize, ExportVideoCodec,
 };
@@ -18,7 +18,7 @@ use kadr_app_backend::lock_shared;
 use kadr_app_backend::open_project::OpenProject;
 use kadr_core::history::EditSession;
 use kadr_core::ids::MediaAssetId;
-use kadr_core::media_asset::MediaKind;
+use kadr_core::media_asset::{MediaAssetDescription, PictureSize};
 use kadr_core::project::{Project, ProjectSettings};
 use kadr_engine::MediaBackend;
 use serde::Deserialize;
@@ -63,43 +63,121 @@ impl Editor {
     }
 }
 
-/// Probes `video_path` and builds the project it starts: the video on the main
-/// track, the project's format (size and frame rate) following it, saved as a
-/// new file at `project_path` and opened with an empty history.
+/// The files chosen together that can be edited, and the ones left out.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReadFiles {
+    /// What each file that can be read is, in the order chosen.
+    pub descriptions: Vec<MediaAssetDescription>,
+    /// The names of the files that cannot be read.
+    pub left_out: Vec<String>,
+}
+
+/// Reads what `file_paths` are, in that order. One file that cannot be read
+/// does not hold back the others chosen with it: it is left out, and named.
 ///
 /// # Errors
 ///
-/// When the file is not a video the backend reads, or the project cannot be
+/// When there is no file, or none of them can be read (the first one's error).
+pub fn read_files(backend: &dyn MediaBackend, file_paths: &[PathBuf]) -> CommandResult<ReadFiles> {
+    let mut files = ReadFiles {
+        descriptions: Vec::new(),
+        left_out: Vec::new(),
+    };
+    let mut first_error = None;
+    for file_path in file_paths {
+        match backend.probe(file_path) {
+            Ok(description) => files.descriptions.push(description),
+            Err(error) => {
+                files.left_out.push(name_of(file_path));
+                first_error.get_or_insert_with(|| {
+                    CommandError::new(ErrorCode::MediaUnreadable, error).about_file(file_path)
+                });
+            }
+        }
+    }
+    if files.descriptions.is_empty() {
+        return Err(first_error.unwrap_or_else(|| {
+            CommandError::new(ErrorCode::MediaUnreadable, "no file was chosen")
+        }));
+    }
+    Ok(files)
+}
+
+/// The file's name, without its folder.
+fn name_of(file_path: &Path) -> String {
+    file_path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// Builds the project the videos and photos `files` start: one after the other
+/// on the main track, the project's format (size and frame rate) following the
+/// first video, saved as a new file at `project_path` and opened with an empty
+/// history. With photos only, the project is upright or lying like the first
+/// one. Files with no pictures (a sound) are left out too.
+///
+/// # Errors
+///
+/// When none of the files has pictures, or the project cannot be saved.
+pub fn create_project_from_files(
+    files: ReadFiles,
+    project_path: PathBuf,
+) -> CommandResult<(OpenProject, Vec<String>)> {
+    let ReadFiles {
+        descriptions,
+        mut left_out,
+    } = files;
+    let (shown, silent): (Vec<_>, Vec<_>) = descriptions
+        .into_iter()
+        .partition(|description| description.picture_size.is_some());
+    left_out.extend(
+        silent
+            .iter()
+            .map(|description| name_of(&description.file_path)),
+    );
+    let first_size = shown
+        .first()
+        .and_then(|description| description.picture_size)
+        .ok_or_else(|| {
+            CommandError::new(
+                ErrorCode::MediaUnreadable,
+                format!("{} has no pictures to edit", left_out.join(", ")),
+            )
+        })?;
+    let mut settings = ProjectSettings::landscape_1080p();
+    if first_size.height_in_pixels > first_size.width_in_pixels {
+        settings.canvas_size = PictureSize {
+            width_in_pixels: settings.canvas_size.height_in_pixels,
+            height_in_pixels: settings.canvas_size.width_in_pixels,
+        };
+    }
+    let mut session = EditSession::new(Project::new(settings)).map_err(CommandError::internal)?;
+    let mut adopts_first_video_format = true;
+    import_and_place_media_files(
+        &mut session,
+        &mut adopts_first_video_format,
+        shown,
+        MediaPlacement::AtEndOfFirstTrack,
+    )?;
+    let open_project =
+        OpenProject::create_with_project(project_path, session.project().clone(), false)?;
+    Ok((open_project, left_out))
+}
+
+/// The project one video starts ([`create_project_from_files`]).
+///
+/// # Errors
+///
+/// When the file has no pictures the backend reads, or the project cannot be
 /// saved.
 pub fn create_project_from_video(
     backend: &dyn MediaBackend,
     video_path: &Path,
     project_path: PathBuf,
 ) -> CommandResult<OpenProject> {
-    let description = backend.probe(video_path).map_err(|error| {
-        CommandError::new(ErrorCode::MediaUnreadable, error).about_file(video_path)
-    })?;
-    if description.kind != MediaKind::Video || description.picture_size.is_none() {
-        return Err(CommandError::new(
-            ErrorCode::MediaUnreadable,
-            format!("{} has no pictures to edit", video_path.display()),
-        )
-        .about_file(video_path));
-    }
-    let mut session = EditSession::new(Project::new(ProjectSettings::landscape_1080p()))
-        .map_err(CommandError::internal)?;
-    let media_ids = import_media_files(&mut session, vec![description])?;
-    let media_id = media_ids
-        .first()
-        .copied()
-        .ok_or_else(|| CommandError::internal("the video was not imported"))?;
-    let mut adopts_first_video_format = true;
-    apply_edit_request(
-        &mut session,
-        &mut adopts_first_video_format,
-        &EditRequest::AddMediaAtEnd { media_id },
-    )?;
-    OpenProject::create_with_project(project_path, session.project().clone(), false)
+    let files = read_files(backend, &[video_path.to_path_buf()])?;
+    create_project_from_files(files, project_path).map(|(open_project, _)| open_project)
 }
 
 /// The file of `project`'s media `media_id`, whose thumbnails the touch

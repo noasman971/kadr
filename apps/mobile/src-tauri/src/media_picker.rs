@@ -3,6 +3,8 @@
 //! subtitle files,
 //! opened by the app's own Kotlin plugin (`MediaPickerPlugin.kt`), which copies
 //! the chosen file into the app's media folder and answers the copy's path.
+//! Several videos and photos can be chosen at once, in the order the user taps
+//! them (decision 0146); the copies are reported one by one.
 //! No permission is needed. On the computer there is no picker: the app offers
 //! the videos of its media folder instead. The same plugin opens the system's
 //! file picker for other files, such as a colour look (phase 9n).
@@ -10,12 +12,9 @@
 use std::path::{Path, PathBuf};
 
 use kadr_app_backend::command_error::{CommandError, CommandResult, ErrorCode};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use tauri::plugin::{PluginApi, TauriPlugin};
 use tauri::{AppHandle, Runtime};
-
-#[cfg(target_os = "android")]
-use serde::Serialize;
 
 /// The Kotlin plugin's package and class (registered in [`register`]).
 #[cfg(target_os = "android")]
@@ -30,9 +29,9 @@ pub const PLUGIN_NAME: &str = "media-picker";
 #[cfg_attr(target_os = "android", derive(Serialize))]
 #[serde(rename_all = "camelCase")]
 pub enum PickedKind {
-    /// A video, in the photo picker (a new project's).
+    /// A video, in the photo picker (*Replace*).
     Video,
-    /// A video or a photo, in the photo picker (*Add*).
+    /// A video or a photo, in the photo picker.
     Visual,
     /// A sound, in the file picker (*Music*).
     Sound,
@@ -47,6 +46,37 @@ pub enum PickedKind {
 struct PickVideoArguments<'folder> {
     destination_folder: &'folder str,
     kind: PickedKind,
+}
+
+/// How far the copies of the chosen files are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PickProgress {
+    /// Files copied so far (0: the user has just closed the picker).
+    pub copied: u32,
+    /// Files chosen.
+    pub total: u32,
+}
+
+/// What `pickSeveral` is asked.
+#[cfg(target_os = "android")]
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PickSeveralArguments<'folder> {
+    destination_folder: &'folder str,
+    /// Hears a [`PickProgress`] when the picker closes, then after each copy.
+    on_progress: tauri::ipc::Channel<PickProgress>,
+}
+
+/// What choosing several files gives.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PickedFiles {
+    /// The copies' names in the folder, in the order chosen; none when the
+    /// user cancelled.
+    pub names: Vec<String>,
+    /// How many of the chosen files could not be copied.
+    pub failed_count: u32,
 }
 
 /// What `pickFile` is asked.
@@ -94,19 +124,52 @@ fn register_picker<R: Runtime>(_app: &AppHandle<R>, _api: PluginApi<R, ()>) -> S
 #[cfg(target_os = "android")]
 struct MediaPicker<R: Runtime>(tauri::plugin::PluginHandle<R>);
 
-/// Opens the photo picker and waits for the chosen video to be copied into
-/// `media_folder`; answers the copy's path, `None` when the user cancelled.
-/// Blocks: call it from a blocking task.
+/// Opens the photo picker, where several videos and photos can be chosen, and
+/// waits for them to be copied into `media_folder`; answers the copies in the
+/// order the user chose them, none when they cancelled. `on_progress` hears
+/// when the picker closes with files chosen, then each copy made. Blocks: call
+/// it from a blocking task.
 ///
 /// # Errors
 ///
-/// When the picker cannot open or the copy fails, and on platforms without a
-/// photo picker.
-pub fn pick_video<R: Runtime>(
+/// When the picker cannot open or no file could be copied, and on platforms
+/// without a photo picker.
+pub fn pick_several<R: Runtime>(
     app: &AppHandle<R>,
     media_folder: &Path,
-) -> CommandResult<Option<PathBuf>> {
-    pick_media(app, media_folder, PickedKind::Video)
+    on_progress: impl Fn(PickProgress) + Send + Sync + 'static,
+) -> CommandResult<PickedFiles> {
+    #[cfg(target_os = "android")]
+    {
+        use tauri::Manager;
+        let picker = app
+            .try_state::<MediaPicker<R>>()
+            .ok_or_else(|| CommandError::internal("the photo picker plugin is not registered"))?;
+        let folder = media_folder.to_string_lossy();
+        picker
+            .0
+            .run_mobile_plugin(
+                "pickSeveral",
+                PickSeveralArguments {
+                    destination_folder: &folder,
+                    on_progress: tauri::ipc::Channel::new(move |body| {
+                        if let Ok(progress) = body.deserialize::<PickProgress>() {
+                            on_progress(progress);
+                        }
+                        Ok(())
+                    }),
+                },
+            )
+            .map_err(|error| CommandError::new(ErrorCode::MediaUnreadable, error))
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (app, media_folder, on_progress);
+        Err(CommandError::new(
+            ErrorCode::MediaUnreadable,
+            "this platform has no photo picker: put videos in the app's media folder",
+        ))
+    }
 }
 
 /// Opens the picker for `kind` and waits for the chosen file to be copied into

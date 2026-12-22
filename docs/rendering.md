@@ -20,6 +20,9 @@ flowchart LR
 
 - 8-bit YUV 4:2:0 sources are copied plane by plane, with no conversion.
 - Other YUV layouts (4:2:2, 10-bit…) are converted to 8-bit 4:2:0 by swscale.
+- HDR and BT.2020 videos are converted to SDR BT.709 by the media backend (decision
+  record [0072](decisions/0072-hdr-videos-become-sdr-at-the-decoder.md)): the renderers
+  only ever get SDR pictures.
 - RGB and transparent pictures become RGBA.
 - **Pass-through**: a single opaque video already at the canvas size and in BT.709 is
   handed to the encoder untouched — nothing is drawn at all. A colour effect or a

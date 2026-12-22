@@ -25,8 +25,9 @@ use crate::proxies::ReadyProxies;
 /// Files whose decoder a [`ThumbnailMaker`] keeps open at once.
 ///
 /// A timeline rarely shows more than a handful of different files at a time;
-/// each open decoder holds a few frames of memory.
-const MAXIMUM_OPEN_THUMBNAIL_SOURCES: usize = 6;
+/// each open decoder holds a few frames of memory. A phone has a limited number
+/// of hardware decoders, which the preview needs first.
+const MAXIMUM_OPEN_THUMBNAIL_SOURCES: usize = if cfg!(target_os = "android") { 2 } else { 6 };
 
 /// Makes thumbnails of video and image files, keeping recent decoders open.
 ///
@@ -51,7 +52,10 @@ impl ThumbnailMaker {
     }
 
     /// The picture of `file_path` at `source_time` (from the start of the file),
-    /// shrunk to fit inside `maximum_size`. Still images ignore the time.
+    /// shrunk to fit inside `maximum_size`. Still images ignore the time. Read
+    /// from an original on a phone, it may be the keyframe a moment earlier
+    /// (decision record 0146): the exact one would decode up to a second of
+    /// pictures for each thumbnail.
     ///
     /// # Errors
     ///
@@ -80,7 +84,7 @@ impl ThumbnailMaker {
             }
         }
         let source = self.source_for(backend, file_path, false)?;
-        let frame = source.frame_at(source_time)?;
+        let frame = source.quick_frame_near(source_time)?;
         Ok(shrink_frame_to_rgba(&frame, maximum_size))
     }
 

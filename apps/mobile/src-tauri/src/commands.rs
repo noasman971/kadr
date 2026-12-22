@@ -39,7 +39,7 @@ pub async fn open_trial_video(
 ) -> CommandResult<OpenedVideo> {
     let file_path = state.trial.video_path(&name)?;
     let opened = wait_for(state.engine.open_video(file_path.clone())).await?;
-    state.proxies.make_proxy_of(file_path);
+    state.proxies.make_only_proxies_of(&[file_path]);
     Ok(opened)
 }
 

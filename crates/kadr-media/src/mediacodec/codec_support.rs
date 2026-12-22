@@ -15,6 +15,10 @@ use ndk::media::media_codec::{
 };
 use ndk::media::media_format::MediaFormat;
 
+use super::color_tags::{
+    COLOR_RANGE_FULL, COLOR_STANDARD_BT601_NTSC, COLOR_STANDARD_BT601_PAL, COLOR_STANDARD_BT709,
+    ColorEntries,
+};
 use super::extractor::MediaExtractor;
 use super::picture_layout::{
     CropRectangle, PictureBufferLayout, PictureFormatEntries, PictureLayoutError,
@@ -77,19 +81,6 @@ pub(crate) const KEY_PROFILE: &str = "profile";
 /// Format entry: largest input buffer an encoder must accept.
 pub(crate) const KEY_MAXIMUM_INPUT_SIZE: &str = "max-input-size";
 
-/// `MediaFormat.COLOR_STANDARD_BT709`.
-pub(crate) const COLOR_STANDARD_BT709: i32 = 1;
-/// `MediaFormat.COLOR_STANDARD_BT601_PAL`.
-const COLOR_STANDARD_BT601_PAL: i32 = 2;
-/// `MediaFormat.COLOR_STANDARD_BT601_NTSC`.
-pub(crate) const COLOR_STANDARD_BT601_NTSC: i32 = 4;
-/// `MediaFormat.COLOR_RANGE_FULL`.
-pub(crate) const COLOR_RANGE_FULL: i32 = 1;
-/// `MediaFormat.COLOR_RANGE_LIMITED`.
-pub(crate) const COLOR_RANGE_LIMITED: i32 = 2;
-/// `MediaFormat.COLOR_TRANSFER_SDR_VIDEO`: the BT.709 transfer curve.
-pub(crate) const COLOR_TRANSFER_SDR_VIDEO: i32 = 3;
-
 /// `AMEDIACODEC_BUFFER_FLAG_CODEC_CONFIG`: set-up data, not a sample.
 pub(crate) const BUFFER_FLAG_CODEC_CONFIG: u32 = 2;
 /// `AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM`.
@@ -137,11 +128,11 @@ pub(crate) fn start_decoder(track_format: &mut MediaFormat) -> Result<MediaCodec
     Ok(decoder)
 }
 
-/// The layout of the pictures a codec format describes.
+/// The layout of the pictures a decoder's format describes.
 ///
 /// # Errors
 ///
-/// Fails when the layout is not one Kadr can read or write.
+/// Fails when the layout is not one Kadr can read.
 pub(crate) fn picture_layout_of(
     format: &MediaFormat,
 ) -> Result<PictureBufferLayout, PictureLayoutError> {
@@ -156,6 +147,17 @@ pub(crate) fn picture_layout_of(
     PictureBufferLayout::from_format(entries, format.buffer(KEY_IMAGE_DATA))
 }
 
+/// The layout an encoder's format expects pictures in.
+///
+/// # Errors
+///
+/// Fails when the layout is not one Kadr can write.
+pub(crate) fn encoder_picture_layout_of(
+    format: &MediaFormat,
+) -> Result<PictureBufferLayout, PictureLayoutError> {
+    picture_layout_of(format)?.for_an_encoder()
+}
+
 /// The visible part of the pictures: the `crop` entry, or the whole coded picture.
 pub(crate) fn crop_of(format: &MediaFormat, layout: &PictureBufferLayout) -> CropRectangle {
     format
@@ -166,7 +168,18 @@ pub(crate) fn crop_of(format: &MediaFormat, layout: &PictureBufferLayout) -> Cro
         .unwrap_or_else(|| CropRectangle::whole_picture(layout.coded_width, layout.coded_height))
 }
 
-/// The colour space a format announces, or the one video players assume.
+/// The colour entries of a track's or a decoder's format.
+pub(crate) fn color_entries_of(format: &MediaFormat) -> ColorEntries {
+    ColorEntries {
+        standard: format.i32(KEY_COLOR_STANDARD),
+        range: format.i32(KEY_COLOR_RANGE),
+        transfer: format.i32(KEY_COLOR_TRANSFER),
+    }
+}
+
+/// The colour space a format announces, or the one video players assume. HDR and
+/// BT.2020 pictures are not read in it: they are converted to SDR (decision
+/// record 0072).
 pub(crate) fn color_space_of(format: &MediaFormat, picture_height: usize) -> YuvColorSpace {
     let matrix = match format.i32(KEY_COLOR_STANDARD) {
         Some(COLOR_STANDARD_BT709) => YuvMatrix::Bt709,

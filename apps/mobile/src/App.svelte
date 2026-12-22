@@ -84,7 +84,7 @@
 {#if screen === "measure"}
   <MeasureScreen onBack={leaveMeasureScreen} />
 {:else if screen === "home"}
-  {#if editorSession.view}
+  {#if editorSession.view || editorSession.loading?.what === "project"}
     <EditorScreen />
   {:else}
     <HomeScreen onMeasure={openMeasureScreen} />

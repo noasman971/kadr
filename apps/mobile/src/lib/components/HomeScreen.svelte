@@ -34,7 +34,7 @@
 
   async function pickFromPhone(): Promise<void> {
     isChoosingVideo = false;
-    await editorSession.pickVideoAndCreateProject();
+    await editorSession.pickAndCreateProject();
   }
 
   async function startFrom(fileName: string): Promise<void> {
