@@ -1102,7 +1102,8 @@ export class EditorSession {
         if (number === this.transcriptionNumber) {
           this.transcription = { phase: "closed" };
         }
-        this.notice = translate("subtitles.added", { count: transcript.cues.length });
+        const count = transcript.cues.length;
+        this.notice = translate(count === 1 ? "subtitles.oneAdded" : "subtitles.added", { count });
       } catch (error) {
         if (number === this.transcriptionNumber) {
           this.transcription = {

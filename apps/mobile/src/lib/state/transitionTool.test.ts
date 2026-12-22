@@ -8,7 +8,7 @@ import type { ClipView, EditNotice, EditRequest, ProjectView, TransitionView } f
 import { TICKS_PER_SECOND, ticksPerFrame } from "$desktop/time/ticks";
 
 import { TransitionTool } from "./transitionTool.svelte";
-import { translate, translateDesktopText } from "../i18n/translate";
+import { translate } from "../i18n/translate";
 
 const SECOND = TICKS_PER_SECOND;
 const FRAME = ticksPerFrame({ numerator: 30, denominator: 1 });
@@ -229,8 +229,8 @@ describe("the durations offered", () => {
 });
 
 describe("every cut", () => {
-  const applied = (skippedCutCount: number): EditNotice[] => [
-    { type: "transitionsApplied", cutCount: 2, heldFrameCutCount: 0, skippedCutCount },
+  const applied = (skippedCutCount: number, cutCount = 2, heldFrameCutCount = 0): EditNotice[] => [
+    { type: "transitionsApplied", cutCount, heldFrameCutCount, skippedCutCount },
   ];
 
   it("gets the sheet's transition, and the notice says how many were skipped", async () => {
@@ -238,7 +238,7 @@ describe("every cut", () => {
     editor.view = projectView(7, true);
     const tool = new TransitionTool(editor);
     tool.openAtCut(1);
-    const done = translateDesktopText("toast.transitionsApplied", { count: 2 });
+    const done = translate("transition.applied", { count: 2 });
 
     editor.notices = applied(0);
     await tool.applyToEveryCut();
@@ -252,10 +252,25 @@ describe("every cut", () => {
 
     editor.notices = applied(1);
     await tool.applyToEveryCut();
-    expect(editor.notice).toBe(`${done}. ${translate("transition.oneSkipped")}`);
+    expect(editor.notice).toBe(`${done} ${translate("transition.oneSkipped")}`);
     editor.notices = applied(3);
     await tool.applyToEveryCut();
-    expect(editor.notice).toBe(`${done}. ${translate("transition.skipped", { count: 3 })}`);
+    expect(editor.notice).toBe(`${done} ${translate("transition.skipped", { count: 3 })}`);
+  });
+
+  it("is counted in the singular when it is alone, and says when a last frame is held", async () => {
+    const editor = standInEditor();
+    editor.view = projectView(7, true);
+    const tool = new TransitionTool(editor);
+    tool.openAtCut(1);
+    editor.notices = applied(0, 1);
+    await tool.applyToEveryCut();
+    expect(editor.notice).toBe(translate("transition.oneApplied"));
+    editor.notices = applied(1, 4, 1);
+    await tool.applyToEveryCut();
+    expect(editor.notice).toBe(
+      [translate("transition.applied", { count: 4 }), translate("transition.oneHeld"), translate("transition.oneSkipped")].join(" "),
+    );
   });
 
   it("loses its transition from a cut without one", async () => {

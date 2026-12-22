@@ -26,8 +26,9 @@ export interface ClipMenuHost {
 export function replacementNoticeOf(notices: EditNotice[]): string | null {
   for (const notice of notices) {
     if (notice.type === "mediaReplaced") {
-      if (notice.removedEffectCount > 0) {
-        return translate("clipMenu.replacedEffectsRemoved", { count: notice.removedEffectCount });
+      const count = notice.removedEffectCount;
+      if (count > 0) {
+        return translate(count === 1 ? "clipMenu.replacedOneEffectRemoved" : "clipMenu.replacedEffectsRemoved", { count });
       }
       if (notice.wasShortened) {
         return translate("clipMenu.replacedShorter");

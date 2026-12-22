@@ -422,10 +422,7 @@ export class PictureTool {
       case "finished":
         this.host.acceptAnalysisView(event.view);
         this.steadying = null;
-        this.host.notice =
-          event.unmeasuredFrameCount === 0
-            ? translate("picture.steadied", { percent: Math.round((event.zoomFactor - 1) * 100) })
-            : translate("picture.steadiedWithGaps", { count: event.unmeasuredFrameCount });
+        this.host.notice = wordsOfSteadied(event.zoomFactor, event.unmeasuredFrameCount);
         return;
       case "failed":
         this.steadying = null;
@@ -437,4 +434,14 @@ export class PictureTool {
         return;
     }
   }
+}
+
+/** What a stabilisation did: how much it enlarged the picture, or on how many frames it could not follow the camera. */
+function wordsOfSteadied(zoomFactor: number, unmeasuredFrameCount: number): string {
+  if (unmeasuredFrameCount === 0) {
+    return translate("picture.steadied", { percent: Math.round((zoomFactor - 1) * 100) });
+  }
+  return translate(unmeasuredFrameCount === 1 ? "picture.steadiedWithOneGap" : "picture.steadiedWithGaps", {
+    count: unmeasuredFrameCount,
+  });
 }
