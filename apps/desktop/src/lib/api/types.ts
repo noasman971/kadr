@@ -1342,6 +1342,7 @@ export type ErrorCode =
   | "projectNameTaken"
   | "projectChanged"
   | "mediaUnreadable"
+  | "storageFull"
   | "lutUnreadable"
   | "subtitlesUnreadable"
   | "subtitlesNotSaved"

@@ -139,6 +139,8 @@ export const mobileFrenchMessages: MobileMessages = {
   "editor.fileUnreadable": "Ce fichier n'a pas pu être copié ou lu. S'il est en ligne, vérifiez votre connexion, puis réessayez.",
   "editor.oneFileLeftOut": "Un fichier n'a pas pu être lu : il n'est pas dans le projet.",
   "editor.filesLeftOut": "{count} fichiers n'ont pas pu être lus : ils ne sont pas dans le projet.",
+  "editor.oneFileWithoutSpace": "Un fichier n'est pas dans le projet : il n'y a plus assez de place sur votre téléphone. Libérez de l'espace, puis ajoutez-le de nouveau.",
+  "editor.filesWithoutSpace": "{count} fichiers ne sont pas dans le projet : il n'y a plus assez de place sur votre téléphone. Libérez de l'espace, puis ajoutez-les de nouveau.",
   "editor.loadingFiles": "Import {copied} / {total}",
   "editor.loadingProject": "Ouverture…",
   "editor.music": "Musique",

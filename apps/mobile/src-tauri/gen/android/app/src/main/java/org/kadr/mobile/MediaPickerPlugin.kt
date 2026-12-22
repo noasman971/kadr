@@ -10,6 +10,8 @@ import android.media.ExifInterface
 import android.net.Uri
 import android.os.StatFs
 import android.provider.OpenableColumns
+import android.system.ErrnoException
+import android.system.OsConstants
 import android.webkit.MimeTypeMap
 import androidx.activity.result.ActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -100,9 +102,13 @@ private val SUBTITLE_FILE_TYPES = arrayOf("application/x-subrip", "text/plain", 
  * `pickVideo` and waits for its answer: `{ "path": "…" }`, or `{}` when the
  * user closed the picker without choosing. `pickSeveral` lets several videos and
  * photos be chosen, numbered in the order they are tapped (decision record
- * 0146), and answers `{ "names": ["…"], "failedCount": 0 }`. `pickFile` does the same with the
- * system's file picker, for any file (a colour look, phase 9n), kept under its
- * own name as it is.
+ * 0146), and answers `{ "names": ["…"], "failedCount": 0, "noSpaceCount": 0 }`
+ * (the files not copied, and how many of them for want of space). `pickFile`
+ * does the same with the system's file picker, for any file (a colour look,
+ * phase 9n), kept under its own name as it is.
+ *
+ * A call whose copies failed is refused with the code `STORAGE_FULL` when the
+ * phone has no space left for them.
  *
  * `stopCopies` gives up every copy under way, for a page that no longer waits
  * for them: what was copied is deleted, and the call that asked is refused with
@@ -174,7 +180,7 @@ class MediaPickerPlugin(private val activity: Activity) : Plugin(activity) {
     Thread {
       val copies = mutableListOf<File>()
       try {
-        var firstFailure: Exception? = null
+        val failures = mutableListOf<Exception>()
         uris.forEachIndexed { index, uri ->
           try {
             copies.add(copyIntoFolder(uri, File(arguments.destinationFolder), round))
@@ -183,16 +189,22 @@ class MediaPickerPlugin(private val activity: Activity) : Plugin(activity) {
           } catch (exception: Exception) {
             // The others are still wanted: this one is counted, and told.
             Logger.error("Kadr: a chosen file could not be copied: ${exception.message}")
-            firstFailure = firstFailure ?: exception
+            failures.add(exception)
           }
           report(index + 1)
         }
         if (copies.isEmpty()) {
-          throw firstFailure ?: IOException("the chosen files could not be copied")
+          throw failures.firstOrNull { it is StorageFullException } ?: failures.first()
         }
         checkIsStillWanted(round)
         val names = JSArray().apply { copies.forEach { put(it.name) } }
-        answer(invoke, JSObject().put("names", names).put("failedCount", uris.size - copies.size))
+        answer(
+          invoke,
+          JSObject()
+            .put("names", names)
+            .put("failedCount", failures.size)
+            .put("noSpaceCount", failures.count { it is StorageFullException })
+        )
       } catch (exception: Exception) {
         // Nobody will use the copies of a pick given up.
         copies.forEach { it.delete() }
@@ -297,8 +309,12 @@ class MediaPickerPlugin(private val activity: Activity) : Plugin(activity) {
     PickMark.clear(activity, invoke.id)
     if (exception is CopyStoppedException) {
       invoke.reject(exception.message, COPY_STOPPED)
+      return
+    }
+    Logger.error("Kadr: $whatFailed: ${exception.message}")
+    if (exception is StorageFullException) {
+      invoke.reject(exception.message, STORAGE_FULL)
     } else {
-      Logger.error("Kadr: $whatFailed: ${exception.message}")
       invoke.reject(exception.message ?: whatFailed)
     }
   }
@@ -349,17 +365,34 @@ class MediaPickerPlugin(private val activity: Activity) : Plugin(activity) {
    * space left) never looks like a video.
    */
   private fun writeCopy(folder: File, name: String, write: (OutputStream) -> Unit): File {
-    val copy = reserveNameIn(folder, name)
-    val partial = unfinishedFileOf(copy)
+    var partial: File? = null
     try {
+      val copy = reserveNameIn(folder, name)
+      partial = unfinishedFileOf(copy)
       partial.outputStream().use(write)
       if (!partial.renameTo(copy)) {
         throw IOException("the copy could not be named ${copy.name}")
       }
+      return copy
+    } catch (stopped: CopyStoppedException) {
+      throw stopped
+    } catch (exception: Exception) {
+      // Asked before the unfinished copy is deleted, which gives its space back.
+      throw if (isForWantOfSpace(exception, folder)) StorageFullException(exception) else exception
     } finally {
-      partial.delete()
+      partial?.delete()
     }
-    return copy
+  }
+
+  /**
+   * Whether a copy into `folder` failed with `exception` because the storage is
+   * full: the system says so, or hardly anything is left there (a photo written
+   * again fails without saying why).
+   */
+  private fun isForWantOfSpace(exception: Exception, folder: File): Boolean {
+    val isSaid = generateSequence<Throwable>(exception) { it.cause }
+      .any { it is ErrnoException && (it.errno == OsConstants.ENOSPC || it.errno == OsConstants.EDQUOT) }
+    return isSaid || StatFs(folder.path).availableBytes < COPY_BUFFER_SIZE
   }
 
   /** The file a copy that will be `copy` is written into. */
@@ -508,6 +541,10 @@ class MediaPickerPlugin(private val activity: Activity) : Plugin(activity) {
   /** The page gave up the copies under way. */
   private class CopyStoppedException : IOException("the copy was stopped")
 
+  /** The phone has no space left for a copy. */
+  private class StorageFullException(cause: Exception) :
+    IOException("no space is left for the copy: ${cause.message}", cause)
+
   private companion object {
     const val COPY_BUFFER_SIZE = 1024 * 1024
 
@@ -524,5 +561,8 @@ class MediaPickerPlugin(private val activity: Activity) : Plugin(activity) {
 
     /** The code a call is refused with once its copies are given up (`media_picker.rs`). */
     const val COPY_STOPPED = "copyStopped"
+
+    /** The code a call is refused with when the phone has no space left for its copies (`media_picker.rs`). */
+    const val STORAGE_FULL = "storageFull"
   }
 }

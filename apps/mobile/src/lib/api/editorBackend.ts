@@ -154,6 +154,8 @@ export interface PickedFiles {
   names: string[];
   /** How many of the chosen files could not be copied. */
   failedCount: number;
+  /** How many of these found no space left on the phone. */
+  noSpaceCount: number;
 }
 
 /**

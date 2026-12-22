@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { mobileEnglishMessages } from "./messages.en";
 import { mobileFrenchMessages } from "./messages.fr";
-import { describeEditorFailure, translate, translateUndoLabel } from "./translate";
+import { describeEditorFailure, translate, translateErrorCode, translateUndoLabel } from "./translate";
 
 describe("the mobile texts", () => {
   it("fill their placeholders", () => {
@@ -20,8 +20,18 @@ describe("the mobile texts", () => {
   });
 
   it("say a file that could not be copied, whose name the phone does not give", () => {
-    const sentence = describeEditorFailure({ code: "mediaUnreadable", details: "Unable to resolve host" });
-    expect(sentence).toBe(translate("editor.fileUnreadable"));
+    for (const code of ["mediaUnreadable", "lutUnreadable", "subtitlesUnreadable"]) {
+      const sentence = describeEditorFailure({ code, details: "Unable to resolve host", fileName: null });
+      expect(sentence, code).toBe(translate("editor.fileUnreadable"));
+    }
+    const look = describeEditorFailure({ code: "lutUnreadable", details: "no size", fileName: "Warm.cube" });
+    expect(look).toContain("“Warm.cube”");
+  });
+
+  it("say that the phone is full rather than blame the file or the connection", () => {
+    const sentence = describeEditorFailure({ code: "storageFull", details: "ENOSPC", fileName: null });
+    expect(sentence).toBe(translateErrorCode("storageFull"));
+    expect(sentence).not.toContain("ENOSPC");
   });
 
   it("speak to the user as \"vous\", and never leave a plural in brackets", () => {

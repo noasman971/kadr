@@ -149,6 +149,9 @@ interface Load {
   copyingCount: number;
 }
 
+/** What the pickers answer when no file was chosen, or none had to be. */
+const NOTHING_PICKED: PickedFiles = { names: [], failedCount: 0, noSpaceCount: 0 };
+
 /** The cue whose words the sheet edits, and the opening it belongs to. */
 export interface CueWordsEditing {
   clipId: number;
@@ -414,7 +417,7 @@ export class EditorSession {
       if (picked.names.length === 0) {
         return false;
       }
-      return this.bringProject(load, () => backend.createProject(picked.names), picked.failedCount);
+      return this.bringProject(load, () => backend.createProject(picked.names), picked);
     });
   }
 
@@ -440,7 +443,11 @@ export class EditorSession {
    * while it was on its way must have come, and been closed by that leaving,
    * before the next one is asked for.
    */
-  private async bringProject(load: Load, bring: () => Promise<ProjectStarted>, failedCount = 0): Promise<boolean> {
+  private async bringProject(
+    load: Load,
+    bring: () => Promise<ProjectStarted>,
+    picked: PickedFiles = NOTHING_PICKED,
+  ): Promise<boolean> {
     return this.inOrder(async () => {
       if (this.load !== load) {
         return false;
@@ -452,7 +459,7 @@ export class EditorSession {
         return false;
       }
       this.showProject(view);
-      this.tellFilesLeftOut(leftOut.length + failedCount);
+      this.tellFilesLeftOut(leftOut, picked);
       return true;
     });
   }
@@ -465,10 +472,27 @@ export class EditorSession {
     }
   }
 
-  /** Says that some of the chosen files are missing from the timeline. */
-  private tellFilesLeftOut(count: number): void {
-    if (count > 0) {
-      this.keepNotice(translate(count === 1 ? "editor.oneFileLeftOut" : "editor.filesLeftOut", { count }));
+  /**
+   * Says that some of the chosen files are missing from the timeline: those
+   * `leftOut`, which could not be read, and those of `picked` that were not copied,
+   * for want of space or not.
+   */
+  private tellFilesLeftOut(leftOut: string[], picked: PickedFiles): void {
+    const { noSpaceCount } = picked;
+    const unreadableCount = leftOut.length + picked.failedCount - noSpaceCount;
+    const sentences: string[] = [];
+    if (unreadableCount > 0) {
+      sentences.push(
+        translate(unreadableCount === 1 ? "editor.oneFileLeftOut" : "editor.filesLeftOut", { count: unreadableCount }),
+      );
+    }
+    if (noSpaceCount > 0) {
+      sentences.push(
+        translate(noSpaceCount === 1 ? "editor.oneFileWithoutSpace" : "editor.filesWithoutSpace", { count: noSpaceCount }),
+      );
+    }
+    if (sentences.length > 0) {
+      this.keepNotice(sentences.join(" "));
     }
   }
 
@@ -727,7 +751,7 @@ export class EditorSession {
     await this.addPickedFiles(
       async () => {
         const fileName = await backend.pickMedia("sound");
-        return { names: fileName === null ? [] : [fileName], failedCount: 0 };
+        return { ...NOTHING_PICKED, names: fileName === null ? [] : [fileName] };
       },
       (view) => musicPlacementAt(view, this.playheadTicks),
     );
@@ -1323,7 +1347,7 @@ export class EditorSession {
         if (this.load === load) {
           throw error;
         }
-        return { names: [], failedCount: 1 };
+        return { ...NOTHING_PICKED, failedCount: 1 };
       });
       const chosenCount = picked.names.length + picked.failedCount;
       if (this.load !== load) {
@@ -1396,7 +1420,7 @@ export class EditorSession {
     try {
       const added = await backend.addMediaFiles(picked.names, placementIn(view), openingIdentity);
       this.acceptView(added.view);
-      this.tellFilesLeftOut(added.leftOut.length + picked.failedCount);
+      this.tellFilesLeftOut(added.leftOut, picked);
       const created = added.outcome.createdClipIds;
       if (created.length > 0) {
         this.selectedClipId = created.length === 1 ? (created[0] ?? null) : null;

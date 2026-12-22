@@ -140,6 +140,8 @@ export const mobileEnglishMessages = {
   "editor.fileUnreadable": "This file could not be copied or read. If it is stored online, check your connection, then try again.",
   "editor.oneFileLeftOut": "One file could not be read: it is not in the project.",
   "editor.filesLeftOut": "{count} files could not be read: they are not in the project.",
+  "editor.oneFileWithoutSpace": "One file is not in the project: there is not enough space left on your phone. Free some space, then add it again.",
+  "editor.filesWithoutSpace": "{count} files are not in the project: there is not enough space left on your phone. Free some space, then add them again.",
   "editor.loadingFiles": "Importing {copied} / {total}",
   "editor.loadingProject": "Opening…",
   "editor.music": "Music",
