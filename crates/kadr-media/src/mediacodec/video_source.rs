@@ -439,7 +439,7 @@ impl MediaCodecVideoFrameSource {
         Ok(DecodedPictureFormat {
             layout,
             crop,
-            color_space: color_space_of(&output_format, crop.height),
+            color_space: color_space_of(&output_format, (crop.width, crop.height)),
             colors_to_convert: color_tags.colors_to_convert(),
         })
     }

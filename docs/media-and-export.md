@@ -246,7 +246,7 @@ export never reads it.
     `video_source.rs` reads them, so `frame_at(t)` shows the same frame in both files,
     variable frame rates included;
   - tagged with the colour matrix and range the source is read in (an untagged
-    picture under 720 lines would otherwise be read as BT.601);
+    picture smaller than HD would otherwise be read as BT.601);
   - RGB sources (screen recordings, PNG or QuickTime Animation videos), which are
     read as RGBA with no matrix, are shrunk as RGBA and converted to BT.709 by
     `YuvPicture::from_rgba`, the export's own conversion, then tagged BT.709:
