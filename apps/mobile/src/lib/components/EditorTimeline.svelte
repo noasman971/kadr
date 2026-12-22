@@ -1299,9 +1299,10 @@
       return;
     }
     if (finished.kind === "reorder" && reorder) {
-      const { clipId, place: newPlace } = reorder;
-      void editorSession.reorderClip(clipId, newPlace).finally(() => {
-        reorder = null;
+      const sent = reorder;
+      void editorSession.reorderClip(sent.clipId, sent.place).finally(() => {
+        // Another finger's gesture may have started meanwhile: only what was sent is over.
+        reorder = reorder === sent ? null : reorder;
       });
       return;
     }
@@ -1312,11 +1313,11 @@
         tapAt(event);
       } else if (dragged && finished.kind === "audioMove") {
         void editorSession.moveAudioClip(dragged.clipId, dragged.times.startTicks).finally(() => {
-          audioDrag = null;
+          audioDrag = audioDrag === dragged ? null : audioDrag;
         });
       } else if (dragged && finished.kind === "audioTrim") {
         void editorSession.trimAudioClip(dragged.clipId, finished.edge, dragged.times).finally(() => {
-          audioDrag = null;
+          audioDrag = audioDrag === dragged ? null : audioDrag;
         });
       }
       return;
@@ -1333,21 +1334,23 @@
       swallowClickAfterLift(window, { x: event.clientX, y: event.clientY });
       tapAt(event);
     } else if (finished.kind === "title" && titleChange && view) {
-      const { times } = titleChange;
+      const changed = titleChange;
+      const { times } = changed;
       const request =
         finished.edge === null ? titleMoveRequestOf(finished.title, times.startTicks) : titleTrimRequestOf(finished.title, times);
       const sent = request ? editorSession.edit(request, view.openingIdentity) : Promise.resolve([]);
       void sent.finally(() => {
-        titleChange = null;
+        titleChange = titleChange === changed ? null : titleChange;
       });
     } else if (finished.kind === "trim" && trim) {
-      const { clipId, edge, durationTicks } = trim;
-      void editorSession.trimClip(clipId, edge, durationTicks).finally(() => {
-        trim = null;
+      const sent = trim;
+      void editorSession.trimClip(sent.clipId, sent.edge, sent.durationTicks).finally(() => {
+        trim = trim === sent ? null : trim;
       });
     } else if (finished.kind === "cueTrim" && cueTrim) {
-      void editorSession.retimeCue(cueTrim.clipId, finished.edge, cueTrim.movedTicks).finally(() => {
-        cueTrim = null;
+      const sent = cueTrim;
+      void editorSession.retimeCue(sent.clipId, finished.edge, sent.movedTicks).finally(() => {
+        cueTrim = cueTrim === sent ? null : cueTrim;
       });
     }
   }

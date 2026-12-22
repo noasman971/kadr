@@ -59,7 +59,11 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
 - The *Picture*, *Sound* and *Speed* sheets bring the playhead onto their clip, so
   that what they change is seen. A colour picked for the key goes to its clip only.
 - Added files go where the playhead was at the tap, and no longer take the selection
-  from an open sheet.
+  from an open sheet. Trimming or moving a clip while they are on their way changes
+  the clip under the finger, not the one just added.
+- Two quick taps on *Undo* or *Redo* each name the step they undo or redo.
+- The preview follows a second drag of the same slider or title while the first
+  change is still being made.
 - Choosing a file for *Replace*, a look or an `.srt` no longer holds back the other
   edits, and a copy that failed is told.
 - Leaving a project stops the copies under way and deletes them. Files left half

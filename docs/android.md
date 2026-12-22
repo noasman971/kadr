@@ -1012,7 +1012,7 @@ the `Media` folder is the quicker way. **From a script**, through Chrome DevTool
 as for the trial ("Measuring"), `window.kadrEditor` is the editor's state:
 `createProject(<file name in Media>)`, `openProject(<file name in Projects>)`,
 `seek(<ticks>)`, `splitAtPlayhead()`, `select(<clip id>)`, `deleteSelected()`,
-`trimSelected("start" | "end", <new duration in ticks>)`, `undo()`, `redo()`,
+`trimClip(<clip id>, "start" | "end", <new duration in ticks>)`, `undo()`, `redo()`,
 `togglePlayback()`, `loading`, `tryOut(() => window.kadrEditor.edit(<request>))` and
 `dropTrial()` (an edit shown on the preview and not made), `chooseExport()`,
 `startExport("mp4" | "mp3" | "gif" | "png" | "jpeg", <choices>)`,
@@ -1023,7 +1023,7 @@ gifFramesPerSecond, pictureFormat })`, `exportChoices.start()`,
 `exportState`, `shareExport()`, `openSubtitles()`, `chosenSpeechModel`,
 `chosenSpeechLanguage`, `startTranscription(<allow the download>)`,
 `transcription`, `stopTranscription()`, and for cues `select(<cue id>)`,
-`selectedCue`, `retimeSelectedCue({ startTicks, endTicks })`, `openCueWords()`,
+`selectedCue`, `retimeCue(<cue id>, "start" | "end", <ticks moved>)`, `openCueWords()`,
 `cueWords` and `saveCueWords(<words>)`, and for titles `title.openNewTitle()`,
 `title.type(<words>)`, `title.commitWords()`, `selectedTitle`, `title.open("words" |
 "templates" | "fonts" | "style" | "effects" | "animations" | "presets")`,
