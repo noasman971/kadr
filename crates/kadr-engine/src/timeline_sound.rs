@@ -7,11 +7,11 @@
 //! same volumes and sound fades), and keeps the sound of recent clips so
 //! playing again does not decode again.
 //!
-//! On a phone, a long clip played as it is decoded is decoded in parts of a few
-//! seconds, around what is asked: Play starts at once and the memory used does
-//! not grow with the clip. The parts are cut so that they give the same samples
-//! as the whole (`sound_parts.rs`), which needs a backend that places any range
-//! exactly (`CUTS_LONG_CLIPS`).
+//! A long clip played as it is decoded is decoded in parts of a few seconds,
+//! around what is asked: Play starts at once and the memory used does not grow
+//! with the clip. The parts are cut so that they give the same samples as the
+//! whole (`sound_parts.rs`), which every backend allows by placing any range
+//! exactly.
 //!
 //! Any other clip's sound is made whole the first time it is heard: decoding a
 //! range in the middle of it would restart the time-stretching filter at every
@@ -41,10 +41,6 @@ const MINUTES_KEPT: usize = if cfg!(target_os = "android") { 3 } else { 10 };
 /// Samples per channel of decoded sound a mixer keeps, at 48 kHz.
 const MAXIMUM_CACHED_SAMPLES_PER_CHANNEL: usize = 48_000 * 60 * MINUTES_KEPT;
 
-/// Whether long clips are decoded in parts. The computer keeps them whole: it has
-/// the memory, and its backend's AAC ranges come up to a frame (21 ms) early when
-/// they do not start with the file, so the parts would not meet.
-const CUTS_LONG_CLIPS: bool = cfg!(target_os = "android");
 /// The length of a long clip's parts for playback: short enough to be decoded
 /// before the user notices, long enough to open the file rarely.
 const PLAYBACK_PART_IN_SECONDS: u64 = 10;
@@ -127,8 +123,8 @@ pub struct TimelineSoundMixer {
     clip_sounds: Vec<CachedClipSound>,
     /// The most samples per channel kept, or `None` for no limit.
     maximum_cached_samples_per_channel: Option<usize>,
-    /// How long the parts of a long clip are, or `None` to keep it whole.
-    part_length_in_seconds: Option<u64>,
+    /// How long the parts of a long clip are.
+    part_length_in_seconds: u64,
     /// Counts the ranges mixed: what the last one used is never forgotten for
     /// lack of room, or clips heard together would push each other out and be
     /// decoded again for every range.
@@ -140,7 +136,7 @@ impl Default for TimelineSoundMixer {
         Self {
             clip_sounds: Vec::new(),
             maximum_cached_samples_per_channel: Some(MAXIMUM_CACHED_SAMPLES_PER_CHANNEL),
-            part_length_in_seconds: CUTS_LONG_CLIPS.then_some(PLAYBACK_PART_IN_SECONDS),
+            part_length_in_seconds: PLAYBACK_PART_IN_SECONDS,
             request_count: 0,
         }
     }
@@ -159,7 +155,7 @@ impl TimelineSoundMixer {
     pub fn without_cache_limit() -> Self {
         Self {
             maximum_cached_samples_per_channel: None,
-            part_length_in_seconds: CUTS_LONG_CLIPS.then_some(START_TO_END_PART_IN_SECONDS),
+            part_length_in_seconds: START_TO_END_PART_IN_SECONDS,
             ..Self::default()
         }
     }

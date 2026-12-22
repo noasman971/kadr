@@ -72,22 +72,19 @@ struct PartLength {
 
 /// The parts of the sound `recipe` makes, each lasting `part_length_in_seconds`
 /// but the last. A sound that needs what comes before it, or no longer than a
-/// part, has a single one: itself. So does any sound without a part length.
-pub(crate) fn parts_of(recipe: ClipSoundRecipe, part_length_in_seconds: Option<u64>) -> SoundParts {
+/// part, has a single one: itself.
+pub(crate) fn parts_of(recipe: ClipSoundRecipe, part_length_in_seconds: u64) -> SoundParts {
     let sample_rate = recipe.decoding.output_sample_rate_in_hertz as usize;
-    let part_length = part_length_in_seconds
-        .map(|seconds| PartLength {
-            in_seconds: seconds,
-            in_samples: sample_rate * seconds as usize,
-        })
-        .filter(|length| {
-            length.in_samples > 0
-                && !recipe.needs_the_whole_sound()
-                && recipe.samples_per_channel() > length.in_samples
-        });
+    let length = PartLength {
+        in_seconds: part_length_in_seconds,
+        in_samples: sample_rate * part_length_in_seconds as usize,
+    };
+    let is_cut = length.in_samples > 0
+        && !recipe.needs_the_whole_sound()
+        && recipe.samples_per_channel() > length.in_samples;
     SoundParts {
         whole: recipe,
-        part_length,
+        part_length: is_cut.then_some(length),
     }
 }
 
@@ -204,7 +201,7 @@ mod tests {
     #[test]
     fn the_parts_follow_each_other_to_the_clip_s_end() {
         let recipe = plain_recipe(25);
-        let parts: Vec<SoundPart> = parts_of(recipe.clone(), Some(10))
+        let parts: Vec<SoundPart> = parts_of(recipe.clone(), 10)
             .heard_between(0, usize::MAX)
             .collect();
         let ranges: Vec<_> = parts
@@ -241,7 +238,7 @@ mod tests {
 
     #[test]
     fn only_the_parts_heard_are_given() {
-        let parts = parts_of(plain_recipe(60), Some(10));
+        let parts = parts_of(plain_recipe(60), 10);
         let heard = |first: usize, end: usize| -> Vec<usize> {
             parts
                 .heard_between(first, end)
@@ -258,7 +255,7 @@ mod tests {
     #[test]
     fn a_short_or_processed_sound_stays_whole() {
         let whole_of = |recipe: ClipSoundRecipe| {
-            let parts: Vec<SoundPart> = parts_of(recipe.clone(), Some(10))
+            let parts: Vec<SoundPart> = parts_of(recipe.clone(), 10)
                 .heard_between(0, usize::MAX)
                 .collect();
             parts.len() == 1 && parts[0].recipe == recipe && parts[0].samples_before == 0

@@ -9,6 +9,11 @@
 //!         → aformat (32-bit float, stereo) → result
 //! ```
 //!
+//! `asetpts` counts from the first sample `atrim` receives: if the decoder gave
+//! nothing for the start of the range, the rest would come early. So decoding
+//! starts a little before the range ([`DECODING_MARGIN_BEFORE_RANGE`]) and `atrim`
+//! alone decides, to the sample, where the range starts.
+//!
 //! The result is then padded or cut to the exact length requested, so a clip's
 //! sound always lasts exactly as long as the clip. It comes out as it is
 //! decoded ([`stream_audio_segment`]); [`decode_audio_segment`] gathers it.
@@ -28,6 +33,21 @@ use crate::audio_buffer::{AudioBuffer, STEREO_CHANNEL_COUNT};
 use crate::backend::AudioSegmentRequest;
 use crate::error::MediaError;
 use crate::sound_streaming::ExactLengthOutput;
+
+/// Decoding starts this long before the range, because a compressed sound cannot
+/// be decoded from any place at once:
+///
+/// - An AAC frame needs the one before it: the decoder gives nothing for the first
+///   one after a jump. A frame lasts 21 ms at 48 kHz but 128 ms at 8 kHz, as in
+///   voice recordings, and the encoder's priming at the start of the file, left
+///   out too, up to twice that.
+/// - An MP3 frame may keep a part of its sound in the frames before it (the bit
+///   reservoir) and comes out damaged without them. That is a frame or two back
+///   at the usual bit rates, but five frames of 72 ms, and one more to overlap,
+///   at the lowest (8 kbit/s at 8 kHz).
+///
+/// Half a second covers them all.
+const DECODING_MARGIN_BEFORE_RANGE: TimeSpan = TimeSpan::from_milliseconds(500);
 
 /// Decoding continues this long past the end of the range, so the trim filter
 /// receives every sample it needs even if packets are slightly out of order.
@@ -78,11 +98,17 @@ pub(crate) fn stream_audio_segment(
         .map_err(|error| decoding_failure(file_path, "opening the audio decoder", error))?;
     decoder.set_packet_time_base(stream_time_base);
 
-    if request.source_start > Timestamp::ZERO {
+    // Near the start of the file, there is nothing to jump over: it is read from
+    // its first packet, as the whole sound is.
+    let decoding_start = request
+        .source_start
+        .checked_sub(DECODING_MARGIN_BEFORE_RANGE)
+        .unwrap_or(Timestamp::ZERO);
+    if decoding_start > Timestamp::ZERO {
         let stream_start =
             timestamp_from_stream_units(stream_start_in_stream_units, stream_time_base);
         let target = microseconds_from_timestamp(
-            stream_start + TimeSpan::from_ticks(request.source_start.ticks()),
+            stream_start + TimeSpan::from_ticks(decoding_start.ticks()),
         );
         input.seek(target, ..target).map_err(|error| {
             decoding_failure(file_path, "jumping to the start of the range", error)

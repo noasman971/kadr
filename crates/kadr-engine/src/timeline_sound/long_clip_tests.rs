@@ -27,24 +27,39 @@ use crate::test_media::test_media_backend;
 const PROJECT_RATE: usize = 48_000;
 const FILE_LENGTH_IN_SECONDS: u64 = 23;
 
-/// A 440 Hz tone under noise: any gap, shift or jump shows.
-fn tone_and_noise(sample_rate: u32, frame_count: usize) -> AudioBuffer {
+/// How loud the noise of a test file in `format` is, and how far apart two
+/// readings of the same sample may be. An AAC encoder may keep only the level of
+/// a noisy band, for which the decoder draws other noise after each jump
+/// (`sound_parts.rs`): AAC gets no noise of its own, and room for the little drawn
+/// in the bands without sound. A part one sample off would be 0.015 apart.
+fn noise_level_and_tolerance_for(format: SoundFileFormat) -> (f32, f32) {
+    match format {
+        SoundFileFormat::AacInM4a => (0.0, 0.001),
+        SoundFileFormat::Wav | SoundFileFormat::Mp3 => (0.2, 0.0),
+    }
+}
+
+/// A tone rising from 300 Hz to 3 750 Hz under noise: any gap, shift or jump
+/// shows.
+fn rising_tone_and_noise(sample_rate: u32, frame_count: usize, noise_level: f32) -> AudioBuffer {
     let mut noise_state = 0x2545_F491_u32;
     let samples = (0..frame_count)
         .flat_map(|frame| {
             noise_state ^= noise_state << 13;
             noise_state ^= noise_state >> 17;
             noise_state ^= noise_state << 5;
-            let noise = noise_state as f32 / u32::MAX as f32 - 0.5;
-            let phase = std::f64::consts::TAU * 440.0 * frame as f64 / f64::from(sample_rate);
+            let noise = (noise_state as f32 / u32::MAX as f32 - 0.5) * noise_level;
+            let time = frame as f64 / f64::from(sample_rate);
+            let phase = std::f64::consts::TAU * (300.0 * time + 75.0 * time * time);
             let tone = phase.sin() as f32 * 0.4;
-            [tone + noise * 0.2, tone - noise * 0.2]
+            [tone + noise, tone - noise]
         })
         .collect();
     AudioBuffer::from_interleaved_stereo(sample_rate, samples)
 }
 
-/// A file of [`tone_and_noise`], or `None` when this backend cannot write it.
+/// A file of [`rising_tone_and_noise`], or `None` when this backend cannot write
+/// it.
 fn write_long_sound(
     backend: &dyn MediaBackend,
     directory: &Path,
@@ -67,8 +82,9 @@ fn write_long_sound(
         })
         .unwrap();
     let frame_count = (u64::from(sample_rate) * FILE_LENGTH_IN_SECONDS) as usize;
-    sink.write_audio(&tone_and_noise(sample_rate, frame_count))
-        .unwrap();
+    let (noise_level, _) = noise_level_and_tolerance_for(format);
+    let sound = rising_tone_and_noise(sample_rate, frame_count, noise_level);
+    sink.write_audio(&sound).unwrap();
     sink.finish().unwrap();
     Some(output_path)
 }
@@ -121,14 +137,6 @@ fn sound_description(file_path: PathBuf, seconds: u64) -> MediaAssetDescription 
     }
 }
 
-/// The mixer a phone plays with, whatever the tests run on.
-fn mixer_in_parts() -> TimelineSoundMixer {
-    TimelineSoundMixer {
-        part_length_in_seconds: Some(PLAYBACK_PART_IN_SECONDS),
-        ..TimelineSoundMixer::new()
-    }
-}
-
 /// The timeline mixed `chunk_length` samples at a time, from `first_sample`.
 fn heard_in_chunks(
     mixer: &mut TimelineSoundMixer,
@@ -175,20 +183,14 @@ fn a_long_clip_played_in_parts_is_the_export_sample_for_sample() {
     // 48 kHz, and of microseconds at none.
     let third_of_a_second = Timestamp::from_ticks(TICKS_PER_SECOND / 3);
     let odd_end = Timestamp::from_ticks(TICKS_PER_SECOND * 22 + TICKS_PER_SECOND / 7);
-    let mut sounds = vec![
+    let sounds = [
         (SoundFileFormat::Wav, 44_100),
         (SoundFileFormat::Wav, 48_000),
         (SoundFileFormat::Wav, 22_050),
         (SoundFileFormat::Mp3, 44_100),
+        (SoundFileFormat::AacInM4a, 44_100),
+        (SoundFileFormat::AacInM4a, 48_000),
     ];
-    // FFmpeg's AAC ranges come up to a frame early when they do not start with
-    // the file: the computer does not cut long clips.
-    if CUTS_LONG_CLIPS {
-        sounds.extend([
-            (SoundFileFormat::AacInM4a, 44_100),
-            (SoundFileFormat::AacInM4a, 48_000),
-        ]);
-    }
     for (format, sample_rate) in sounds {
         let Some(file) = write_long_sound(&backend, directory.path(), format, sample_rate) else {
             continue;
@@ -197,7 +199,7 @@ fn a_long_clip_played_in_parts_is_the_export_sample_for_sample() {
         let project = project_playing(&description, third_of_a_second, odd_end, 1);
         let export = mix_timeline_sound(&project, &backend, &ExportCancellation::new()).unwrap();
 
-        let mut mixer = mixer_in_parts();
+        let mut mixer = TimelineSoundMixer::new();
         let playback = heard_in_chunks(
             &mut mixer,
             &project,
@@ -208,8 +210,9 @@ fn a_long_clip_played_in_parts_is_the_export_sample_for_sample() {
 
         assert_eq!(mixer.clip_sounds.len(), 3, "the clip was cut in parts");
         let (difference, sample) = largest_difference(&playback, export.interleaved_samples());
+        let (_, tolerance) = noise_level_and_tolerance_for(format);
         assert!(
-            difference == 0.0,
+            difference <= tolerance,
             "{format:?} at {sample_rate} Hz: {difference} apart at sample {sample}"
         );
     }
@@ -299,7 +302,7 @@ fn hour_long_project(track_count: usize) -> Project {
 fn playing_from_the_middle_of_an_hour_decodes_only_what_is_around() {
     let backend = SyntheticSound::new(sample_number);
     let project = hour_long_project(1);
-    let mut mixer = mixer_in_parts();
+    let mut mixer = TimelineSoundMixer::new();
     let start = 1_825 * PROJECT_RATE;
 
     let heard = heard_in_chunks(
@@ -339,7 +342,7 @@ fn playing_from_the_middle_of_an_hour_decodes_only_what_is_around() {
 fn an_hour_of_sound_never_fills_more_than_the_limit() {
     let backend = SyntheticSound::new(sample_number);
     let project = hour_long_project(1);
-    let mut mixer = mixer_in_parts();
+    let mut mixer = TimelineSoundMixer::new();
     let mut most_kept = 0;
     for second in (0..3_600).step_by(5) {
         let heard = mixer
@@ -369,7 +372,7 @@ fn clips_heard_together_are_decoded_once_even_beyond_the_limit() {
     let project = hour_long_project(3);
     let mut mixer = TimelineSoundMixer {
         maximum_cached_samples_per_channel: Some(PROJECT_RATE),
-        ..mixer_in_parts()
+        ..TimelineSoundMixer::new()
     };
     heard_in_chunks(
         &mut mixer,
@@ -417,7 +420,7 @@ fn parts_the_decoder_places_a_little_apart_meet_without_a_click() {
     let backend = SyntheticSound::new(quiet_tone);
     let project = hour_long_project(1);
     let heard = heard_in_chunks(
-        &mut mixer_in_parts(),
+        &mut TimelineSoundMixer::new(),
         &project,
         &backend,
         0..65 * PROJECT_RATE,
@@ -438,7 +441,7 @@ fn parts_the_decoder_places_a_little_apart_meet_without_a_click() {
 fn what_is_heard_next_can_be_made_ahead() {
     let backend = SyntheticSound::new(sample_number);
     let project = hour_long_project(1);
-    let mut mixer = mixer_in_parts();
+    let mut mixer = TimelineSoundMixer::new();
     let at = |second: usize| second * PROJECT_RATE;
     mixer
         .mix_range(&project, &backend, at(3), PROJECT_RATE)
@@ -462,10 +465,7 @@ fn what_is_heard_next_can_be_made_ahead() {
 fn reading_from_start_to_end_keeps_one_part_at_a_time() {
     let backend = SyntheticSound::new(sample_number);
     let project = hour_long_project(1);
-    let mut mixer = TimelineSoundMixer {
-        part_length_in_seconds: Some(START_TO_END_PART_IN_SECONDS),
-        ..TimelineSoundMixer::without_cache_limit()
-    };
+    let mut mixer = TimelineSoundMixer::without_cache_limit();
     let sample_rate = 16_000;
     let chunk = 30 * sample_rate;
     for index in 0..120 {
