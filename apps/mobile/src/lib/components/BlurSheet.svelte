@@ -10,6 +10,7 @@
 
   import BottomSheet from "./BottomSheet.svelte";
   import Icon from "./Icon.svelte";
+  import Slider from "./Slider.svelte";
   import { translate } from "../i18n/translate";
   import { strengthLimitsOf } from "../state/blurTool.svelte";
   import { editorSession } from "../state/editorSession.svelte";
@@ -28,20 +29,8 @@
   /** The slider goes this far, or to the blur's own strength when it is stronger (set on the computer). */
   const SLIDER_MAXIMUM = 150;
 
-  /** The strength shown while a finger moves the slider, before it is sent. */
-  let movingStrength = $state<{ effectId: number; value: number } | null>(null);
-
-  function strengthShown(blur: TrackedBlurView): number {
-    return movingStrength?.effectId === blur.effectId ? movingStrength.value : blur.settings.strength;
-  }
-
   function sliderMaximum(blur: TrackedBlurView): number {
     return Math.min(Math.max(SLIDER_MAXIMUM, blur.settings.strength), strengthLimitsOf(blur.settings.style).maximum);
-  }
-
-  function commitStrength(blur: TrackedBlurView, value: number): void {
-    movingStrength = null;
-    void tool.setStrength(blur, value);
   }
 </script>
 
@@ -100,18 +89,14 @@
           </div>
         </div>
 
-        <label class="setting">
-          <span class="label">{translate("blur.strength")} <span class="value">{strengthShown(blur)}</span></span>
-          <input
-            type="range"
-            min={strengthLimitsOf(blur.settings.style).minimum}
-            max={sliderMaximum(blur)}
-            step="1"
-            value={strengthShown(blur)}
-            oninput={(event) => (movingStrength = { effectId: blur.effectId, value: Number(event.currentTarget.value) })}
-            onchange={(event) => commitStrength(blur, Number(event.currentTarget.value))}
-          />
-        </label>
+        <Slider
+          label={translate("blur.strength")}
+          value={blur.settings.strength}
+          minimum={strengthLimitsOf(blur.settings.style).minimum}
+          maximum={sliderMaximum(blur)}
+          step={1}
+          onCommit={(value) => void tool.setStrength(blur, value)}
+        />
 
         <div class="setting">
           <span class="label">{translate("blur.shape")}</span>
@@ -206,16 +191,6 @@
   .label {
     font-size: var(--font-size-label);
     color: var(--color-text-secondary);
-  }
-
-  .value {
-    color: var(--color-text);
-    font-variant-numeric: tabular-nums;
-  }
-
-  input[type="range"] {
-    width: 100%;
-    min-height: var(--touch-target-small);
   }
 
   .choices {

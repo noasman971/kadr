@@ -1,6 +1,5 @@
 //! Everything the app keeps while it runs, shared by the Tauri commands.
 
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -20,6 +19,7 @@ use crate::silence_search::SilenceSearches;
 use crate::speech_jobs::Transcriptions;
 use crate::stabilization_job::StabilizationJobs;
 use crate::tracking_job::TrackingJobs;
+use crate::waveforms::Waveforms;
 
 /// The app's state, managed by Tauri.
 pub struct AppState {
@@ -34,7 +34,7 @@ pub struct AppState {
     /// Mixes playback sound, keeping decoded clips.
     pub timeline_sound: Arc<PlaybackSound>,
     /// Encoded waveforms, by file.
-    pub waveforms: Arc<Mutex<HashMap<PathBuf, Arc<Vec<u8>>>>>,
+    pub waveforms: Arc<Waveforms>,
     /// Where the recent-projects list lives.
     pub configuration_folder: PathBuf,
     /// Where new projects are created (`Documents/Kadr`).
@@ -128,7 +128,7 @@ impl AppState {
             backend,
             open_project: Mutex::new(None),
             timeline_sound: Arc::new(PlaybackSound::new()),
-            waveforms: Arc::new(Mutex::new(HashMap::new())),
+            waveforms: Arc::default(),
             configuration_folder,
             projects_folder,
             exports: ExportJobs::default(),

@@ -5,10 +5,15 @@
   within reach, to find the frame to work on.
 -->
 <script lang="ts">
+  import { onMount } from "svelte";
+
   import { translate } from "../i18n/translate";
+  import { addBackStep } from "../state/backSteps";
   import { editorSession } from "../state/editorSession.svelte";
 
   const tool = editorSession.picture;
+
+  onMount(() => addBackStep(() => (tool.phase === "cropping" ? tool.finishCropping() : tool.cancelPickingKeyColor())));
 </script>
 
 <section class="panel" aria-label={translate("picture.title")}>
@@ -30,9 +35,9 @@
     display: flex;
     flex-direction: column;
     gap: 8px;
-    padding: 8px 16px calc(8px + var(--safe-bottom));
+    padding: 14px 16px calc(12px + var(--safe-bottom));
     background: var(--color-bg-raised);
-    border-top: 1px solid var(--color-border);
+    border-radius: var(--sheet-radius) var(--sheet-radius) 0 0;
   }
 
   .hint {
@@ -45,13 +50,13 @@
   .buttons {
     display: flex;
     gap: 8px;
-    justify-content: flex-end;
   }
 
   .secondary,
   .primary {
+    flex: 1 1 0;
     min-height: var(--touch-target);
-    padding: 0 18px;
+    padding: 0 12px;
     border-radius: var(--control-radius);
     font: inherit;
     font-weight: var(--font-weight-semibold);

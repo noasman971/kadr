@@ -11,6 +11,7 @@
 
   import BottomSheet from "./BottomSheet.svelte";
   import ChoiceChips from "./ChoiceChips.svelte";
+  import Slider from "./Slider.svelte";
   import { translate, translateDesktopText } from "../i18n/translate";
   import { editorSession } from "../state/editorSession.svelte";
   import { TITLE_COLORS } from "../state/titleTool.svelte";
@@ -34,18 +35,10 @@
     { value: "top", label: translateDesktopText("subtitles.placement.top") },
   ];
 
-  /** The size shown while a finger moves the slider, before it is sent. */
-  let movingSize = $state<number | null>(null);
-  const sizeShown = $derived(movingSize ?? Math.round(style?.fontSize ?? 0));
   const smallest = $derived(Math.round(canvasHeight * SMALLEST_SUBTITLE_SIZE_FRACTION));
   const largest = $derived(
     Math.max(Math.round(canvasHeight * LARGEST_SUBTITLE_SIZE_FRACTION), Math.round(style?.fontSize ?? 0)),
   );
-
-  function commitSize(pixels: number): void {
-    movingSize = null;
-    void tools.setFontSize(pixels);
-  }
 </script>
 
 <BottomSheet title={translateDesktopText("subtitles.style")} onClose={() => tools.closeStyle()}>
@@ -53,18 +46,14 @@
     <div class="style">
       <p class="hint">{translateDesktopText("subtitles.styleHint")}</p>
 
-      <label class="setting">
-        <span class="label">{translate("title.size")} <span class="value">{sizeShown}</span></span>
-        <input
-          type="range"
-          min={smallest}
-          max={largest}
-          step="1"
-          value={sizeShown}
-          oninput={(event) => (movingSize = Number(event.currentTarget.value))}
-          onchange={(event) => commitSize(Number(event.currentTarget.value))}
-        />
-      </label>
+      <Slider
+        label={translate("title.size")}
+        value={Math.round(style.fontSize)}
+        minimum={smallest}
+        maximum={largest}
+        step={1}
+        onCommit={(pixels) => void tools.setFontSize(pixels)}
+      />
 
       <div class="setting">
         <span class="label">{translate("title.color")}</span>
@@ -150,11 +139,6 @@
     margin: 0;
   }
 
-  .value {
-    color: var(--color-text);
-    font-variant-numeric: tabular-nums;
-  }
-
   .swatches {
     display: flex;
     flex-wrap: wrap;
@@ -171,11 +155,6 @@
   .swatch.chosen {
     border-color: var(--color-bg-raised);
     box-shadow: 0 0 0 2px var(--color-chosen);
-  }
-
-  input[type="range"] {
-    width: 100%;
-    min-height: var(--touch-target-small);
   }
 
   .switch {

@@ -383,6 +383,29 @@ pub async fn get_thumbnail(
     Ok(Response::new(bytes))
 }
 
+/// The waveform of media `media_id`'s sound, drawn on the timeline's sound
+/// lanes (made once, then kept), in the project of `opening_identity` only.
+#[tauri::command]
+pub async fn get_waveform(
+    state: State<'_, MobileState>,
+    opening_identity: Option<u64>,
+    media_id: MediaAssetId,
+) -> CommandResult<Response> {
+    let description = state.editor.with_open_project(|open_project| {
+        open_project.check_shown_opening(opening_identity)?;
+        open_project
+            .project()
+            .media_asset(media_id)
+            .map(|media_asset| media_asset.description.clone())
+            .ok_or_else(|| CommandError::internal(format!("media {media_id} does not exist")))
+    })?;
+    let waveforms = Arc::clone(&state.waveforms);
+    let backend = Arc::clone(&state.backend);
+    let encoded =
+        run_blocking(move || waveforms.encoded_waveform_of(backend.as_ref(), &description)).await?;
+    Ok(Response::new(encoded.as_ref().clone()))
+}
+
 /// Moves the finished export `export_file_name` of the exports' folder into
 /// the phone's gallery (decision 0049) and answers where it went; `None` when
 /// it stays in the app's folder (Android 9, the computer).

@@ -1,14 +1,16 @@
 <!--
   A sheet rising from the bottom of the screen, within thumb reach. Tapping
-  outside it or the close button closes it. A tool's sheet leaves the preview in
-  sight above it (decision record 0145); one that asks a question of its own
-  (`dims`) darkens the rest of the screen and may be taller.
+  outside it, its check mark, the phone's back button or pulling its top down
+  closes it: what it changes is already done. A tool's sheet leaves the preview
+  in sight above it (decision record 0145); one that asks a question of its own
+  (`dims`) darkens the rest of the screen, may be taller, and has a cross.
 -->
 <script lang="ts">
-  import { onDestroy, type Snippet } from "svelte";
+  import { onDestroy, onMount, type Snippet } from "svelte";
 
   import Icon from "./Icon.svelte";
   import { translate } from "../i18n/translate";
+  import { addBackStep } from "../state/backSteps";
   import { sheetSpace } from "../state/sheetSpace.svelte";
 
   interface Props {
@@ -21,7 +23,39 @@
 
   let { title, onClose, dims = false, children }: Props = $props();
 
+  /** How far the top is pulled down before the sheet closes, in CSS pixels. */
+  const PULL_TO_CLOSE = 70;
+
   let height = $state(0);
+  /** The finger pulling the sheet down: where it started, and how far it went. */
+  let pull = $state<{ pointerId: number; startY: number; distance: number } | null>(null);
+
+  onMount(() => addBackStep(() => onClose()));
+
+  function startPulling(event: PointerEvent): void {
+    if (event.target instanceof Element && event.target.closest("button")) {
+      return;
+    }
+    (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+    pull = { pointerId: event.pointerId, startY: event.clientY, distance: 0 };
+  }
+
+  function pullDown(event: PointerEvent): void {
+    if (pull?.pointerId === event.pointerId) {
+      pull = { ...pull, distance: Math.max(0, event.clientY - pull.startY) };
+    }
+  }
+
+  function stopPulling(event: PointerEvent): void {
+    if (pull?.pointerId !== event.pointerId) {
+      return;
+    }
+    const isFar = event.type === "pointerup" && pull.distance > PULL_TO_CLOSE;
+    pull = null;
+    if (isFar) {
+      onClose();
+    }
+  }
 
   $effect(() => {
     sheetSpace.height = dims ? 0 : height;
@@ -32,11 +66,20 @@
 </script>
 
 <div class="backdrop" class:dims role="presentation" onclick={onClose}></div>
-<div class="sheet" class:dims role="dialog" aria-modal="true" aria-label={title} bind:offsetHeight={height}>
-  <header>
+<div
+  class="sheet"
+  class:dims
+  class:pulled={pull !== null}
+  role="dialog"
+  aria-modal="true"
+  aria-label={title}
+  bind:offsetHeight={height}
+  style:transform={pull ? `translateY(${pull.distance}px)` : null}
+>
+  <header role="presentation" onpointerdown={startPulling} onpointermove={pullDown} onpointerup={stopPulling} onpointercancel={stopPulling}>
     <h2>{title}</h2>
-    <button class="close" type="button" aria-label={translate("sheet.close")} onclick={onClose}>
-      <Icon name="close" size={22} />
+    <button class="close" type="button" aria-label={translate(dims ? "sheet.close" : "sheet.done")} onclick={onClose}>
+      <Icon name={dims ? "close" : "check"} size={22} />
     </button>
   </header>
   <div class="content">
@@ -65,9 +108,21 @@
     flex-direction: column;
     background: var(--color-bg-raised);
     border-radius: var(--sheet-radius) var(--sheet-radius) 0 0;
-    box-shadow: var(--shadow-popover);
     padding-bottom: var(--safe-bottom);
     z-index: 11;
+    transition: transform var(--duration-normal) var(--easing-standard);
+    animation: rise var(--duration-normal) var(--easing-standard);
+  }
+
+  .sheet.pulled {
+    transition: none;
+  }
+
+  @keyframes rise {
+    from {
+      transform: translateY(40%);
+      opacity: 0;
+    }
   }
 
   .sheet.dims {
@@ -78,7 +133,8 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 4px 4px 0 20px;
+    padding: 4px 6px 0 20px;
+    touch-action: none;
   }
 
   h2 {
@@ -95,7 +151,7 @@
     border: none;
     border-radius: var(--radius-full);
     background: transparent;
-    color: var(--color-text-secondary);
+    color: var(--color-text);
   }
 
   .close:active {

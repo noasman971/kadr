@@ -14,7 +14,7 @@
   import BottomSheet from "./BottomSheet.svelte";
   import ChoiceChips from "./ChoiceChips.svelte";
   import Icon from "./Icon.svelte";
-  import PictureSlider from "./PictureSlider.svelte";
+  import Slider from "./Slider.svelte";
   import {
     ADVANCED_COLOR_SLIDERS,
     BASIC_COLOR_SLIDERS,
@@ -73,12 +73,13 @@
 
 {#snippet colorSlider(slider: ColorSlider)}
   {#if color}
-    <PictureSlider
+    <Slider
       label={translateDesktopText(SLIDER_LABELS[slider.name])}
       value={shownValueOf(slider, color)}
       minimum={slider.minimum}
       maximum={slider.maximum}
       step={slider.step}
+      neutral={slider.name === "contrast" || slider.name === "saturation" ? 100 : 0}
       unit={UNITS[slider.name] ?? ""}
       onCommit={(shown) => commitColor(slider, shown)}
     />
@@ -121,7 +122,7 @@
           {#if clip.colorLut.isMissing}
             <p class="hint warning">{translateDesktopText("inspector.lutMissing", { name: `“${clip.colorLut.fileName}”` })}</p>
           {/if}
-          <PictureSlider
+          <Slider
             label={translateDesktopText("inspector.lutStrength")}
             value={Math.round(clip.colorLut.strength * 100)}
             minimum={0}
@@ -176,7 +177,7 @@
           onChoose={(kind: BackgroundFillKind) => void tool.setBackground({ kind })}
         />
         {#if clip.backgroundFill?.kind === "blurredCopy"}
-          <PictureSlider
+          <Slider
             label={translateDesktopText("compositing.fillBlur")}
             value={Math.round((clip.backgroundFill.blurStrength ?? 0.5) * 100)}
             minimum={0}
@@ -225,7 +226,7 @@
             <span class="dot" style:background={clip.chromaKey.keyColor}></span>
             {translateDesktopText("chromaKey.color")} {clip.chromaKey.keyColor}
           </p>
-          <PictureSlider
+          <Slider
             label={translateDesktopText("chromaKey.similarity")}
             value={Math.round(clip.chromaKey.similarity * 100)}
             minimum={0}
@@ -234,7 +235,7 @@
             unit=" %"
             onCommit={(percent) => void tool.setKey({ similarity: percent / 100 })}
           />
-          <PictureSlider
+          <Slider
             label={translateDesktopText("chromaKey.softness")}
             value={Math.round(clip.chromaKey.softness * 100)}
             minimum={0}
@@ -243,7 +244,7 @@
             unit=" %"
             onCommit={(percent) => void tool.setKey({ softness: percent / 100 })}
           />
-          <PictureSlider
+          <Slider
             label={translateDesktopText("chromaKey.spill")}
             value={Math.round(clip.chromaKey.spillSuppression * 100)}
             minimum={0}
@@ -295,7 +296,7 @@
           {#if stabilization.unmeasuredRanges.length > 0}
             <p class="hint">{translateDesktopText("stabilize.unmeasured", { count: stabilization.unmeasuredRanges.length })}</p>
           {/if}
-          <PictureSlider
+          <Slider
             label={translateDesktopText("stabilize.smoothing")}
             value={stabilization.smoothingInSeconds}
             minimum={STABILIZATION_SMOOTHING_RANGE.minimum}

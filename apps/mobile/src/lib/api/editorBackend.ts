@@ -5,7 +5,7 @@
 
 import { Channel, invoke } from "@tauri-apps/api/core";
 
-import { decodeRgbaPicture, decodeSound } from "$desktop/api/binaryMessages";
+import { decodeRgbaPicture, decodeSound, decodeWaveform, type Waveform } from "$desktop/api/binaryMessages";
 import type {
   BlurShapeChoice,
   ClipOverlay,
@@ -295,6 +295,11 @@ export async function getThumbnail(
   });
   const picture = decodeRgbaPicture(buffer);
   return createImageBitmap(new ImageData(picture.pixels, picture.width, picture.height));
+}
+
+/** The waveform of media `mediaId`'s sound, in the project of `openingIdentity` only; made once, then kept. */
+export async function getWaveform(openingIdentity: number | null, mediaId: number): Promise<Waveform> {
+  return decodeWaveform(await invoke<ArrayBuffer>("get_waveform", { openingIdentity, mediaId }));
 }
 
 /**

@@ -126,6 +126,7 @@ fn start() -> Result<(), tauri::Error> {
             app.manage(MobileState {
                 engine: PreviewEngine::start(proxies.ready_proxies(), proxies.preview_use())?,
                 thumbnails: ThumbnailWorker::start(Arc::clone(&backend), proxies.ready_proxies())?,
+                waveforms: Arc::default(),
                 folders,
                 trial,
                 proxies,
@@ -153,6 +154,7 @@ fn start() -> Result<(), tauri::Error> {
             editor_commands::pick_media,
             editor_commands::add_media_files,
             editor_commands::get_thumbnail,
+            editor_commands::get_waveform,
             editor_commands::publish_export,
             editor_commands::share_export,
             editor_commands::create_project,

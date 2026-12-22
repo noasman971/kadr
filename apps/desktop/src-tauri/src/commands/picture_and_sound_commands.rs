@@ -2,20 +2,17 @@
 //! waveforms, playback sound. They all answer raw bytes (see
 //! [`crate::binary_messages`]) and do their work off the interface's thread.
 
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 
 use kadr_core::ids::{ClipId, MediaAssetId};
 use kadr_core::media_asset::MediaAssetDescription;
 use kadr_core::time::Timestamp;
-use kadr_engine::media_overview::compute_waveform_peaks;
 use kadr_engine::still_frames::clip_color_around;
 use tauri::State;
 use tauri::ipc::Response;
 
-use crate::app_state::{AppState, lock_shared};
-use crate::binary_messages::encode_waveform;
+use crate::app_state::AppState;
 use crate::command_error::{CommandError, CommandResult, ErrorCode};
 use crate::media_workers::{
     LARGEST_THUMBNAIL_SIDE_IN_PIXELS, PictureReply, PreviewFrameKind, bounded_size,
@@ -23,8 +20,6 @@ use crate::media_workers::{
 
 /// Preview frames are never larger than 4K, whatever the interface asks.
 const LARGEST_PREVIEW_SIDE_IN_PIXELS: u32 = 3840;
-/// Waveforms describe each second with this many peaks: one per 10 ms.
-const WAVEFORM_PEAKS_PER_SECOND: u32 = 100;
 
 /// The preview frame of the open project at `time_ticks`, fitting `max_width × max_height`.
 /// `for_playback` asks for one of the next frames of playback, rendered in the
@@ -108,22 +103,12 @@ pub async fn get_waveform(
 ) -> CommandResult<Response> {
     let description = media_description(&state, media_id)?;
     let waveforms = Arc::clone(&state.waveforms);
-    if let Some(encoded) = lock_shared(&waveforms).get(&description.file_path) {
-        return Ok(Response::new(encoded.as_ref().clone()));
-    }
     let backend = Arc::clone(&state.backend);
-    let file_path: PathBuf = description.file_path.clone();
     let encoded = tauri::async_runtime::spawn_blocking(move || {
-        compute_waveform_peaks(backend.as_ref(), &description, WAVEFORM_PEAKS_PER_SECOND)
-            .map(|waveform| Arc::new(encode_waveform(&waveform)))
-            .map_err(|error| {
-                CommandError::new(ErrorCode::PreviewFailed, error)
-                    .about_file(&description.file_path)
-            })
+        waveforms.encoded_waveform_of(backend.as_ref(), &description)
     })
     .await
     .map_err(CommandError::internal)??;
-    lock_shared(&waveforms).insert(file_path, Arc::clone(&encoded));
     Ok(Response::new(encoded.as_ref().clone()))
 }
 

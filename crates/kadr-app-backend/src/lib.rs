@@ -34,6 +34,7 @@
 //!   front ends;
 //! - [`media_workers`]: the threads owning decoders (the preview, the
 //!   thumbnails);
+//! - [`waveforms`]: the waveforms drawn on sound clips, each made once;
 //! - [`command_error`]: failures, as the front ends receive them;
 //! - `speech_jobs` (with the `speech` feature): automatic subtitles in the
 //!   background, each app choosing where its speech models live.
@@ -65,6 +66,7 @@ pub mod stabilization_job;
 pub mod stabilization_results;
 pub mod title_overlay;
 pub mod tracking_job;
+pub mod waveforms;
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 

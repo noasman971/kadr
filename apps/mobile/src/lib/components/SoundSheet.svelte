@@ -14,6 +14,7 @@
   import BottomSheet from "./BottomSheet.svelte";
   import Icon from "./Icon.svelte";
   import KeyframeBar from "./KeyframeBar.svelte";
+  import Slider from "./Slider.svelte";
   import {
     VOICE_PRESETS,
     canExtractSound,
@@ -46,20 +47,16 @@
     pitchShift: "sound.effect.pitchShift",
   };
 
-  type Slider = "volume" | "fadeIn" | "fadeOut";
-
   const clip = $derived(tool.clip);
   const view = $derived(editorSession.view);
-  /** The value a finger is moving, shown before it is sent. */
-  let moving = $state<{ slider: Slider; value: number } | null>(null);
 
   const volume = $derived(clip ? volumePercentAt(clip, editorSession.playheadTicks) : 100);
   const fadeMaximum = $derived(clip ? fadeSliderMaximumSeconds(clip) : 1);
-  const fades = $derived<Array<{ slider: "fadeIn" | "fadeOut"; label: MobileMessageKey; ticks: number }>>(
+  const fades = $derived<Array<{ edge: "in" | "out"; label: MobileMessageKey; ticks: number }>>(
     clip
       ? [
-          { slider: "fadeIn", label: "sound.fadeIn", ticks: clip.soundFades.fadeInTicks },
-          { slider: "fadeOut", label: "sound.fadeOut", ticks: clip.soundFades.fadeOutTicks },
+          { edge: "in", label: "sound.fadeIn", ticks: clip.soundFades.fadeInTicks },
+          { edge: "out", label: "sound.fadeOut", ticks: clip.soundFades.fadeOutTicks },
         ]
       : [],
   );
@@ -82,39 +79,20 @@
   function percentOf(fraction: number): number {
     return Math.round(Math.min(1, Math.max(0, fraction)) * 100);
   }
-
-  function shown(slider: Slider, value: number): number {
-    return moving?.slider === slider ? moving.value : value;
-  }
-
-  function commit(slider: Slider, value: number): void {
-    moving = null;
-    if (slider === "volume") {
-      void tool.setVolume(value);
-    } else {
-      void tool.setFade(slider === "fadeIn" ? "in" : "out", value);
-    }
-  }
 </script>
 
 <BottomSheet title={translate("sound.title")} onClose={() => tool.close()}>
   {#if clip}
     <div class="settings">
-      <label class="setting">
-        <span class="label">
-          {translate("sound.volume")}
-          <span class="value">{translate("sound.volumeValue", { value: shown("volume", volume) })}</span>
-        </span>
-        <input
-          type="range"
-          min="0"
-          max={volumeSliderMaximum(volume)}
-          step="5"
-          value={shown("volume", volume)}
-          oninput={(event) => (moving = { slider: "volume", value: Number(event.currentTarget.value) })}
-          onchange={(event) => commit("volume", Number(event.currentTarget.value))}
-        />
-      </label>
+      <Slider
+        label={translate("sound.volume")}
+        value={volume}
+        minimum={0}
+        maximum={volumeSliderMaximum(volume)}
+        step={5}
+        format={(value) => translate("sound.volumeValue", { value })}
+        onCommit={(value) => void tool.setVolume(value)}
+      />
       <div class="keyed">
         <span class="hint">{translate("keyframes.volumeHint")}</span>
         <KeyframeBar target={{ clip, values: SOUND_VALUES }} label={translate("keyframes.ofVolume")} />
@@ -126,23 +104,16 @@
         {/if}
       </div>
 
-      {#each fades as fade (fade.slider)}
-        {@const seconds = Math.min(secondsOf(fade.ticks), fadeMaximum)}
-        <label class="setting">
-          <span class="label">
-            {translate(fade.label)}
-            <span class="value">{translate("sound.seconds", { value: formatNumber(shown(fade.slider, seconds), 1) })}</span>
-          </span>
-          <input
-            type="range"
-            min="0"
-            max={fadeMaximum}
-            step="0.1"
-            value={shown(fade.slider, seconds)}
-            oninput={(event) => (moving = { slider: fade.slider, value: Number(event.currentTarget.value) })}
-            onchange={(event) => commit(fade.slider, Number(event.currentTarget.value))}
-          />
-        </label>
+      {#each fades as fade (fade.edge)}
+        <Slider
+          label={translate(fade.label)}
+          value={Math.min(secondsOf(fade.ticks), fadeMaximum)}
+          minimum={0}
+          maximum={fadeMaximum}
+          step={0.1}
+          format={(value) => translate("sound.seconds", { value: formatNumber(value, 1) })}
+          onCommit={(value) => void tool.setFade(fade.edge, value)}
+        />
       {/each}
 
       <div class="setting">
@@ -301,11 +272,6 @@
     color: var(--color-text-secondary);
   }
 
-  .value {
-    color: var(--color-text);
-    font-variant-numeric: tabular-nums;
-  }
-
   .keyed {
     display: flex;
     align-items: center;
@@ -331,7 +297,6 @@
     color: var(--color-text-secondary);
   }
 
-  input[type="range"],
   progress {
     width: 100%;
     min-height: var(--touch-target-small);
