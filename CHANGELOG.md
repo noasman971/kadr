@@ -8,6 +8,27 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
 
 ## [Unreleased]
 
+### Added (richer titles)
+
+- Text templates (decision record 0155): 33 titles that already move, in seven
+  categories, applied in one step. The words, the timing and a place chosen by
+  hand stay.
+- 23 more ways for a title to appear and disappear, moving the whole title, its
+  lines, its words or its letters, and 12 loops it plays while it stays, each
+  with its own speed. File format 14.
+- 33 more font families are part of Kadr, offered first in the font lists: they
+  look the same on every computer and phone.
+- 16 more ready-made looks, and saved looks now keep the title's animations.
+- Claude's `add_text` and `edit_text` take a `template` and a `loop_animation`;
+  `list_title_styles` lists the templates and Kadr's fonts too.
+
+### Changed (richer titles)
+
+- A title in a font that neither Kadr nor the computer has is drawn in Inter,
+  instead of a font chosen by the system.
+- A title whose letters are fully transparent and have an outline is hollow; the
+  outline used to fill the letters.
+
 ### Changed (the phone's look)
 
 - The mobile app has one dark look (phase 9s, decision record 0145): neutral,

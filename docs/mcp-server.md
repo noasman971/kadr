@@ -188,9 +188,9 @@ key only the user can read: `claude-link.key` in the app's local data folder
 
 | Tool | What it does |
 |---|---|
-| `add_text` | A text from `start_time_in_seconds` for `duration_in_seconds`, on a "Texts" track above the videos; size (default canvas height ÷ 16), colour, font, alignment, centre position, `entry_animation` and `exit_animation` (below), and its look: a `preset` (a named look from `list_title_styles`) and/or a `style` object (below). |
-| `edit_text` | Words, style, look (`preset`, `style`) and animations of a text clip; only what is given changes, in one undo step. |
-| `list_title_styles` | The named looks: Kadr's seven (`soft_shadow`, `bold_outline`, `caption_box`, `highlight`, `neon`, `cinematic`, `pop`, each with a one-line description), then those the user saved in the app, each with its whole style at the size it was made for. Decision record 0091. |
+| `add_text` | A text from `start_time_in_seconds` for `duration_in_seconds`, on a "Texts" track above the videos; size (default canvas height ÷ 16), colour, font, alignment, centre position, `entry_animation`, `exit_animation` and `loop_animation` (below), and its look: a `template` (a ready-made moving title from `list_title_styles`), a `preset` (a named look from the same list) and/or a `style` object (below). |
+| `edit_text` | Words, style, look (`template`, `preset`, `style`) and animations of a text clip; only what is given changes, in one undo step. |
+| `list_title_styles` | `templates`: Kadr's 33 moving titles, each with its category and a one-line description. `styles`: the named looks, Kadr's 23 with a one-line description, then those the user saved in the app, each with its whole style at the size it was made for (`moves` when it brings animations). `fonts`: the 34 families that are part of Kadr, by category. Decision records 0091 and 0155. |
 | `add_color_adjustment` | Exposure (stops), contrast, `highlights` and `shadows` (−1 to 1), saturation, `hue_in_degrees` (−180 to 180), temperature, `tint` (−1 green to 1 magenta); with `effect_id`, changes an existing one. Applied after sharpening and the chroma key, before the LUT and the vignette (decision record 0108). |
 | `add_color_lut` | The look of a `.cube` file (`lut_file_path`), at a `strength` from 0 to 1, applied after the colour adjustments. The file must be inside the allowed folders and named `.cube`; it is read before the project changes, so a wrong file is reported with its line number. One per clip: with `effect_id`, changes the file or the strength. Answers the LUT's title and size. |
 | `remove_effect` | Removes one effect (colour adjustment, colour LUT, chroma key, sharpening, vignette, blur or stabilisation). |
@@ -198,13 +198,16 @@ key only the user can read: `claude-link.key` in the app's local data folder
 Text animations (phase 8j, model in
 [transitions-and-text-animations.md](transitions-and-text-animations.md)):
 `entry_animation` and `exit_animation` are each `{ "style", "direction",
-"duration_in_seconds" }`. `style` is `fade`, `slide`, `pop`, `type_on` (letters one
-after another), `word_by_word`, or `none` to remove it; `direction`, for a slide
-only, `up` (default), `down`, `left` or `right`; `duration_in_seconds` more than 0
+"duration_in_seconds" }`. `style` is one of the 28 styles (`fade`, `slide`,
+`type_on`, `rise_by_letter`…, read from the engine, so a new one is offered at
+once), or `none` to remove it; `direction`, for a slide only, `up` (default), `down`, `left` or `right`; `duration_in_seconds` more than 0
 and at most 60. What is left out keeps the text's current value (a new animation
 is a 0.8-second fade). The exit plays its style backwards. A direction on another
 style, or `none` with a direction or duration, is refused with the parameter named.
-`get_clip` and `get_timeline` show a text's `entry_animation` and `exit_animation`.
+`loop_animation` is `{ "style", "period_in_seconds" }`: one of the 12 loops or
+`none`, and how long it takes once (0.2 to 60 s; a new style starts at its own
+speed). `get_clip` and `get_timeline` show a text's `entry_animation`,
+`loop_animation` and `exit_animation`.
 `add_transition` on a text is refused with a pointer to these parameters: texts
 take animations, never transitions.
 
@@ -228,7 +231,10 @@ what is left out (outline 6 % of the size, black; shadow 60 % black, 4 % down, 8
 soft; glow 25 % of the size at strength 0.6; box 60 % black, padding 25 %, corners
 15 %). Colours are `#RRGGBB` or `#RRGGBBAA`.
 
-`preset` takes a built-in id or a saved name, in any case. It is applied first, then
+`template` is applied before everything else: it sets the font, the size (or takes the
+`font_size_in_pixels` given), the look, the three animations and, for `edit_text`
+only while the text was never moved, the place.
+`preset` takes a built-in id or a saved name, in any case. It is applied next, then
 the other values given: the text keeps its own size (or the `font_size_in_pixels`
 given) and alignment, and the preset's lengths are scaled from the size it was made
 for. The user's saved looks are in `title-style-presets.json` next to
