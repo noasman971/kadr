@@ -241,6 +241,8 @@ export class EditorSession {
   /** The project being left, with what to say of its files on the home screen; `null` when none is. */
   private closing: { filesNotice: string | null } | null = null;
   private isShowingFrame = false;
+  /** Why the last frame could not be shown: no longer said once another one is. */
+  private frameFailure: string | null = null;
   private wantedTicks: number | null = null;
   /** The edit under a finger, or the words being typed: shown by the preview and not made yet (`tryOut`, `tryWords`). */
   private trial: EditRequest | null = null;
@@ -1616,8 +1618,13 @@ export class EditorSession {
           }
           this.renderer?.draw(decodeTimedPreviewFrame(buffer).frame);
           this.hasFrame = true;
+          if (this.failure === this.frameFailure) {
+            this.failure = null;
+          }
+          this.frameFailure = null;
         } catch (error) {
-          this.failure = describeEditorFailure(error);
+          this.frameFailure = describeEditorFailure(error);
+          this.failure = this.frameFailure;
         }
       }
     } finally {

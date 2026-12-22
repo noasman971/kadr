@@ -358,6 +358,25 @@ describe("the preview's frame", () => {
     expect(askedFrames()[2]).toEqual([ONE_SECOND, 800, 1000]);
   });
 
+  it("no longer says a frame failed once another one shows, and keeps other failures", async () => {
+    const session = new EditorSession();
+    session.previewArea = area(400, 500);
+    await session.openProject("Interview.kadr");
+    await vi.waitFor(() => expect(session.hasFrame).toBe(true));
+
+    preview.fetchTimedPreviewFrame.mockRejectedValueOnce(new Error("the decoder stopped"));
+    session.seek(ONE_SECOND);
+    await vi.waitFor(() => expect(session.failure).not.toBeNull());
+    session.seek(2 * ONE_SECOND);
+    await vi.waitFor(() => expect(session.failure).toBeNull());
+
+    session.failure = "The project could not be saved.";
+    session.seek(ONE_SECOND);
+    await vi.waitFor(() => expect(askedFrames()).toHaveLength(4));
+    await Promise.resolve();
+    expect(session.failure).toBe("The project could not be saved.");
+  });
+
   it("shows an edit under a finger without making it, until it is made or dropped", async () => {
     const session = new EditorSession();
     session.previewArea = area(400, 500);
