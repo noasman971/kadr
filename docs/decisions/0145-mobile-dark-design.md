@@ -31,9 +31,10 @@ people the light one, which the owner did not want.
 ## Decision
 
 - **Option 2, always dark.** `mobile.css` redefines the colour tokens; every
-  component keeps using tokens only. Android's bars and start window are black
+  component keeps using tokens only. Android's bars and start window are dark
   whatever the system's theme (`MainActivity.kt`, `themes.xml`), so the app does
-  not open with a white flash.
+  not open with a white flash. The background is a step above black (`#0d0d0f`):
+  on pure black, a black canvas's edges could not be seen.
 - **Three meanings, three colours.** White marks what is chosen (a chip, a
   swatch, a slider) and what is selected on the timeline (its outline and
   handles), as well as the playhead. The accent is kept for a screen's one main
@@ -46,6 +47,9 @@ people the light one, which the owner did not want.
   clip menu) darken the screen instead (`dims`).
 - **The tool row starts with a way back** to the whole project's tools when
   something is selected; tapping an empty place of the timeline still does it.
+- **The home screen shows each project's first picture**: the start of its first
+  clip, made by the thumbnail thread (`get_project_cover`). The project file is
+  only read, never opened, and nothing new is written in it.
 - **Touch targets stay 44 px or more**, even where what is drawn is smaller (the
   *Export* button).
 
