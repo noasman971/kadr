@@ -513,6 +513,102 @@ describe("the export", () => {
   });
 });
 
+describe("changes counted from what a clip shows", () => {
+  /** The project whose clip is turned by `rotation`, mirrored or not. */
+  function viewWithPicture(revision: number, rotation: number, isFlippedHorizontally: boolean): ProjectView {
+    const view = projectView(revision);
+    const clip = view.tracks[0]?.clips[0];
+    if (clip) {
+      Object.assign(clip, {
+        hasPicture: true,
+        positionX: { value: 0, keyframes: [] },
+        positionY: { value: 0, keyframes: [] },
+        scale: { value: 1, keyframes: [] },
+        rotation: { value: rotation, keyframes: [] },
+        isFlippedHorizontally,
+        isFlippedVertically: false,
+        speedCurve: null,
+      });
+    }
+    return view;
+  }
+
+  async function sessionOnAPicture() {
+    const session = new EditorSession();
+    backend.openProject.mockResolvedValue(viewWithPicture(1, 0, false));
+    await session.openProject("Interview.kadr");
+    session.select(3);
+    session.picture.open("frame");
+    return session;
+  }
+
+  const answered = (view: ProjectView) => ({ view, outcome: { createdClipIds: [], notices: [] } }) as unknown as EditResponse;
+  /** The requests sent, in order. */
+  const sent = () => backend.applyEdit.mock.calls.map(([request]) => request);
+
+  it("turn the picture twice for two quick taps on Turn", async () => {
+    const session = await sessionOnAPicture();
+    const first = pendingAnswer<EditResponse>();
+    backend.applyEdit.mockReturnValueOnce(first.promise).mockResolvedValueOnce(answered(viewWithPicture(3, 180, false)));
+    const turns = Promise.all([session.picture.turnQuarter(), session.picture.turnQuarter()]);
+    await vi.waitFor(() => expect(backend.applyEdit).toHaveBeenCalledTimes(1));
+    first.resolve(answered(viewWithPicture(2, 90, false)));
+    await turns;
+    expect(sent()).toMatchObject([
+      { type: "setClipValues", clipId: 3, changes: [{ value: "rotation", amount: 90 }] },
+      { type: "setClipValues", clipId: 3, changes: [{ value: "rotation", amount: -180 }] },
+    ]);
+  });
+
+  it("mirror the picture and back for two quick taps on Mirror", async () => {
+    const session = await sessionOnAPicture();
+    const first = pendingAnswer<EditResponse>();
+    backend.applyEdit.mockReturnValueOnce(first.promise).mockResolvedValueOnce(answered(viewWithPicture(3, 0, false)));
+    const mirrors = Promise.all([session.picture.mirror("horizontally"), session.picture.mirror("horizontally")]);
+    await vi.waitFor(() => expect(backend.applyEdit).toHaveBeenCalledTimes(1));
+    first.resolve(answered(viewWithPicture(2, 0, true)));
+    await mirrors;
+    expect(sent()).toEqual([
+      { type: "setClipFlip", clipId: 3, horizontally: true },
+      { type: "setClipFlip", clipId: 3, horizontally: false },
+    ]);
+  });
+
+  it("send nothing once another project is open", async () => {
+    const session = await sessionOnAPicture();
+    const requestFor = vi.fn(() => null);
+    backend.openProject.mockResolvedValue(projectView(1, 8));
+    await session.openProject("Other.kadr");
+    expect(await session.editInTurn(requestFor, 7)).toEqual([]);
+    expect(requestFor).not.toHaveBeenCalled();
+    expect(backend.applyEdit).not.toHaveBeenCalled();
+  });
+
+  it("leave the speed of a clip that follows no curve when None is tapped", async () => {
+    const session = await sessionOnAPicture();
+    session.settings.open("speed", 3);
+    await session.settings.setSpeedCurve(null);
+    expect(backend.applyEdit).not.toHaveBeenCalled();
+
+    // None right after a curve takes that curve away, though the view did not show it yet.
+    const withCurve = viewWithPicture(2, 0, false);
+    const clip = withCurve.tracks[0]?.clips[0];
+    if (clip) {
+      clip.speedCurve = { points: [] } as unknown as typeof clip.speedCurve;
+    }
+    const curve = pendingAnswer<EditResponse>();
+    backend.applyEdit.mockReturnValueOnce(curve.promise).mockResolvedValueOnce(answered(viewWithPicture(3, 0, false)));
+    const changes = Promise.all([session.settings.setSpeedCurve("hero"), session.settings.setSpeedCurve(null)]);
+    await vi.waitFor(() => expect(backend.applyEdit).toHaveBeenCalledTimes(1));
+    curve.resolve(answered(withCurve));
+    await changes;
+    expect(sent()).toEqual([
+      { type: "setClipSpeedCurve", clipId: 3, preset: "hero", movesLaterClips: true },
+      { type: "setClipSpeedCurve", clipId: 3, movesLaterClips: true },
+    ]);
+  });
+});
+
 const SECOND_IN_TICKS = 705_600_000;
 
 /** A blur of the video clip, unsure from 2 s to 3 s. */

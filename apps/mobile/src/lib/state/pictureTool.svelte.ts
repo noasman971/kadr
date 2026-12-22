@@ -28,7 +28,7 @@ import type {
 import * as backend from "../api/editorBackend";
 import { clipOfView } from "../editing/cutMarks";
 import { cropChanges } from "../editing/pictureSettings";
-import { changedValues, pictureValuesAt, type PictureValues } from "../gestures/pictureGestures";
+import { changedValues, pictureValuesAt } from "../gestures/pictureGestures";
 import { describeEditorFailure, translate } from "../i18n/translate";
 
 /** What the tool needs of the editor. */
@@ -40,6 +40,8 @@ export interface PictureToolHost {
   failure: string | null;
   pause(): void;
   edit(request: EditRequest, openingIdentity: number | null): Promise<number[]>;
+  /** Sends the edit made of the view as the edits asked before it left it. */
+  editInTurn(requestFor: (view: ProjectView) => EditRequest | null, openingIdentity: number | null): Promise<number[]>;
   sendChange(change: () => Promise<EditResponse | null>): Promise<number[]>;
   /** Shows the view an analysis answered with, as an edit's. */
   acceptAnalysisView(view: ProjectView): void;
@@ -186,25 +188,21 @@ export class PictureTool {
   // Frame.
 
   async mirror(direction: "horizontally" | "vertically"): Promise<void> {
-    const clip = this.clip;
-    if (!clip) {
-      return;
-    }
-    const request: EditRequest =
+    await this.changeInTurn((clip) =>
       direction === "horizontally"
         ? { type: "setClipFlip", clipId: clip.id, horizontally: !clip.isFlippedHorizontally }
-        : { type: "setClipFlip", clipId: clip.id, vertically: !clip.isFlippedVertically };
-    await this.host.edit(request, this.openingIdentity);
+        : { type: "setClipFlip", clipId: clip.id, vertically: !clip.isFlippedVertically },
+    );
   }
 
   /** Turns the picture a quarter clockwise, at the playhead (a keyframe there when its turn is animated). */
   async turnQuarter(): Promise<void> {
-    const clip = this.clip;
-    if (!clip) {
-      return;
-    }
-    const before = pictureValuesAt(clip, this.host.playheadTicks);
-    await this.place(clip.id, before, { ...before, rotation: quarterTurnFrom(before.rotation) }, this.openingIdentity);
+    const timeTicks = this.host.playheadTicks;
+    await this.changeInTurn((clip) => {
+      const before = pictureValuesAt(clip, timeTicks);
+      const changes = changedValues(before, { ...before, rotation: quarterTurnFrom(before.rotation) });
+      return { type: "setClipValues", clipId: clip.id, changes, timeTicks };
+    });
   }
 
   /** Puts the position, size, turn, crop and mirroring back. */
@@ -235,23 +233,6 @@ export class PictureTool {
     if (this.phase === "cropping") {
       this.phase = "sheet";
     }
-  }
-
-  /**
-   * A finger moved or pinched the picture of `clipId` from `before` to
-   * `after`: one undo step, a keyframe at the playhead for animated values.
-   */
-  async place(
-    clipId: number,
-    before: PictureValues,
-    after: PictureValues,
-    openingIdentity: number | null = this.host.view?.openingIdentity ?? null,
-  ): Promise<void> {
-    const changes = changedValues(before, after);
-    if (changes.length === 0) {
-      return;
-    }
-    await this.host.edit({ type: "setClipValues", clipId, changes, timeTicks: this.host.playheadTicks }, openingIdentity);
   }
 
   // Background.
@@ -400,6 +381,20 @@ export class PictureTool {
   private async change(request: (clipId: number) => EditRequest): Promise<void> {
     if (this.clipId !== null && this.clip) {
       await this.host.edit(request(this.clipId), this.openingIdentity);
+    }
+  }
+
+  /**
+   * Sends a change counted from what the clip shows once the changes asked
+   * before it are made: two quick taps on *Turn* turn it twice.
+   */
+  private async changeInTurn(requestFor: (clip: ClipView) => EditRequest): Promise<void> {
+    const { clipId, openingIdentity } = this;
+    if (clipId !== null && this.clip) {
+      await this.host.editInTurn((view) => {
+        const clip = clipOfView(view, clipId);
+        return clip ? requestFor(clip) : null;
+      }, openingIdentity);
     }
   }
 

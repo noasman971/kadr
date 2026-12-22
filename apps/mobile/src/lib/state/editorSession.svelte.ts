@@ -236,10 +236,10 @@ export class EditorSession {
   private load: Load | null = null;
   private isShowingFrame = false;
   private wantedTicks: number | null = null;
-  /** The moment and the size of the last frame asked or played. */
   /** The edit under a finger, shown by the preview and not made yet (`tryOut`). */
   private trial: EditRequest | null = null;
   private isTryingOut = false;
+  /** The moment and the size of the last frame asked or played. */
   private lastAskedFrame: { ticks: number; size: PixelSize } | null = null;
   /** Bumped on every play, pause and seek, so an old playback knows it must stop. */
   private playbackGeneration = 0;
@@ -755,17 +755,39 @@ export class EditorSession {
       this.trial = movedOntoKeyframe(request, this.view);
       return [];
     }
+    return this.inOrder(() => this.applyInTurn(request, openingIdentity));
+  }
+
+  /**
+   * Sends the edit `requestFor` makes of the view once the edits asked before
+   * it are answered: a change counted from what a clip shows (a quarter turn, a
+   * mirror) then counts twice when tapped twice, however fast. Nothing is sent
+   * when `requestFor` answers `null`, or once the project of `openingIdentity`
+   * is no longer the one shown. Not for a change shown live (`tryOut`), which
+   * must be known at once.
+   */
+  async editInTurn(
+    requestFor: (view: ProjectView) => EditRequest | null,
+    openingIdentity: number | null,
+  ): Promise<number[]> {
     return this.inOrder(async () => {
-      try {
-        const response = await backend.applyEdit(movedOntoKeyframe(request, this.view), openingIdentity);
-        this.acceptView(response.view);
-        return response.outcome.createdClipIds;
-      } catch (error) {
-        this.failure = describeEditorFailure(error);
-        this.dropTrial();
-        return [];
-      }
+      const view = this.view;
+      const request = view && view.openingIdentity === openingIdentity ? requestFor(view) : null;
+      return request ? this.applyInTurn(request, openingIdentity) : [];
     });
+  }
+
+  /** Has the back end make `request`, whose turn has come, and shows its view or why it was refused. */
+  private async applyInTurn(request: EditRequest, openingIdentity: number | null): Promise<number[]> {
+    try {
+      const response = await backend.applyEdit(movedOntoKeyframe(request, this.view), openingIdentity);
+      this.acceptView(response.view);
+      return response.outcome.createdClipIds;
+    } catch (error) {
+      this.failure = describeEditorFailure(error);
+      this.dropTrial();
+      return [];
+    }
   }
 
   /**

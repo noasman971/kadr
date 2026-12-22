@@ -54,6 +54,10 @@ function standInEditor() {
       editor.sent.push({ request, openingIdentity });
       return editor.created;
     },
+    async editInTurn(requestFor: (view: ProjectView) => EditRequest | null, openingIdentity: number | null) {
+      const request = editor.view && requestFor(editor.view);
+      return request ? editor.edit(request, openingIdentity) : [];
+    },
     async sendChange(change: () => Promise<EditResponse | null>) {
       const response = await change();
       if (response) {

@@ -19,6 +19,8 @@ export interface ClipMenuHost {
   pause(): void;
   select(clipId: number | null): void;
   edit(request: EditRequest, openingIdentity: number | null): Promise<number[]>;
+  /** Sends the edit made of the view as the edits asked before it left it. */
+  editInTurn(requestFor: (view: ProjectView) => EditRequest | null, openingIdentity: number | null): Promise<number[]>;
   sendChange(change: () => Promise<EditResponse | null>): Promise<number[]>;
 }
 
@@ -116,7 +118,10 @@ export class ClipMenuTool {
   async mirror(): Promise<void> {
     const clip = this.takeClip();
     if (clip && showsPicture(clip)) {
-      await this.host.edit(mirrorRequestOf(clip), this.openingIdentity);
+      await this.host.editInTurn((view) => {
+        const mirrored = clipOfView(view, clip.id);
+        return mirrored ? mirrorRequestOf(mirrored) : null;
+      }, this.openingIdentity);
     }
   }
 

@@ -45,6 +45,8 @@ export interface ClipSettingsHost {
   pause(): void;
   select(clipId: number | null): void;
   edit(request: EditRequest, openingIdentity: number | null): Promise<number[]>;
+  /** Sends the edit made of the view as the edits asked before it left it. */
+  editInTurn(requestFor: (view: ProjectView) => EditRequest | null, openingIdentity: number | null): Promise<number[]>;
   /** Shows the view a background job answered with, as an edit's. */
   acceptAnalysisView(view: ProjectView): void;
 }
@@ -148,8 +150,20 @@ export class ClipSettingsTool {
     return this.changeInView((view, clip) => speedRequest(view, clip, speed));
   }
 
-  setSpeedCurve(preset: SpeedPreset | null): Promise<void> {
-    return this.changeInView((view, clip) => speedCurveRequest(view, clip, preset));
+  /**
+   * Gives the clip a ready-made speed curve, or none (`null`): normal speed
+   * again. *None* is lit for every clip without a curve and does nothing to it:
+   * it would take away the speed chosen above.
+   */
+  async setSpeedCurve(preset: SpeedPreset | null): Promise<void> {
+    const { clipId, openingIdentity } = this;
+    if (this.clip === null) {
+      return;
+    }
+    await this.host.editInTurn((view) => {
+      const clip = clipId === null ? undefined : findClip(view, clipId);
+      return clip && (preset !== null || clip.speedCurve) ? speedCurveRequest(view, clip, preset) : null;
+    }, openingIdentity);
   }
 
   setBackwards(isBackwards: boolean): Promise<void> {
