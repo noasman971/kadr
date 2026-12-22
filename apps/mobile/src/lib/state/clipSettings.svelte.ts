@@ -19,6 +19,8 @@ import {
 import { findClip } from "$desktop/blur/blurTarget";
 
 import * as backend from "../api/editorBackend";
+import { momentComingOnto } from "../editing/clipMoments";
+import { frameRateOf } from "../editing/mainTrack";
 import {
   LOUDNESS_TARGET_LUFS,
   directionRequest,
@@ -43,8 +45,11 @@ export interface ClipSettingsHost {
   notice: string | null;
   failure: string | null;
   pause(): void;
+  seek(ticks: number): void;
   select(clipId: number | null): void;
   edit(request: EditRequest, openingIdentity: number | null): Promise<number[]>;
+  /** Sends the edit made of the view as the edits asked before it left it. */
+  editInTurn(requestFor: (view: ProjectView) => EditRequest | null, openingIdentity: number | null): Promise<number[]>;
   /** Shows the view a background job answered with, as an edit's. */
   acceptAnalysisView(view: ProjectView): void;
 }
@@ -92,7 +97,10 @@ export class ClipSettingsTool {
     return findClip(view, this.clipId) ?? null;
   }
 
-  /** Opens `sheet` on clip `clipId` of the view shown; playback pauses. */
+  /**
+   * Opens `sheet` on clip `clipId` of the view shown; playback pauses, and the
+   * playhead comes onto the clip: a volume with keyframes changes where it is.
+   */
   open(sheet: ClipSheet, clipId: number): void {
     this.host.pause();
     if (this.clipId !== clipId) {
@@ -100,7 +108,13 @@ export class ClipSettingsTool {
     }
     this.sheet = sheet;
     this.clipId = clipId;
-    this.openingIdentity = this.host.view?.openingIdentity ?? null;
+    const view = this.host.view;
+    this.openingIdentity = view?.openingIdentity ?? null;
+    const clip = this.clip;
+    const moment = view && clip ? momentComingOnto(clip, this.host.playheadTicks, frameRateOf(view)) : null;
+    if (moment !== null) {
+      this.host.seek(moment);
+    }
   }
 
   /** Closes the sheet; a running loudness measure, silence search or beat detection stops. */
@@ -148,8 +162,20 @@ export class ClipSettingsTool {
     return this.changeInView((view, clip) => speedRequest(view, clip, speed));
   }
 
-  setSpeedCurve(preset: SpeedPreset | null): Promise<void> {
-    return this.changeInView((view, clip) => speedCurveRequest(view, clip, preset));
+  /**
+   * Gives the clip a ready-made speed curve, or none (`null`): normal speed
+   * again. *None* is lit for every clip without a curve and does nothing to it:
+   * it would take away the speed chosen above.
+   */
+  async setSpeedCurve(preset: SpeedPreset | null): Promise<void> {
+    const { clipId, openingIdentity } = this;
+    if (this.clip === null) {
+      return;
+    }
+    await this.host.editInTurn((view) => {
+      const clip = clipId === null ? undefined : findClip(view, clipId);
+      return clip && (preset !== null || clip.speedCurve) ? speedCurveRequest(view, clip, preset) : null;
+    }, openingIdentity);
   }
 
   setBackwards(isBackwards: boolean): Promise<void> {
@@ -170,7 +196,8 @@ export class ClipSettingsTool {
     const created = await this.host.edit(extractSoundRequest(clip), opening);
     const sound = created[0];
     if (sound !== undefined && this.host.view?.openingIdentity === opening) {
-      this.closeWithoutStopping();
+      // Beats still being found would land as a step after the extraction, which Undo would then leave.
+      this.close();
       this.host.select(sound);
       this.host.notice = translate("sound.extracted");
     }
@@ -195,10 +222,11 @@ export class ClipSettingsTool {
           }
         },
       );
+      // The project changed, even if the sheet was closed just before.
+      this.host.acceptAnalysisView(response.view);
       if (number !== this.measureNumber) {
         return;
       }
-      this.host.acceptAnalysisView(response.view);
       this.host.notice = translate(LOUDNESS_NOTICES[loudnessOutcomeOf(response.report, clip.id)]);
     } catch (error) {
       if (number === this.measureNumber && !(isCommandError(error) && error.code === "superseded")) {

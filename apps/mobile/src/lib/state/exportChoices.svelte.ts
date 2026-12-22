@@ -4,8 +4,9 @@
 // HEVC, offered only when the phone has an encoder for it
 // (`get_export_formats`, asked once). The back end checks the whole export
 // (`check_file_export`) before it starts, so a choice the phone cannot write
-// is refused at once. The choices stay from one export to the next; a size
-// the new project does not offer goes back to the project's.
+// is refused at once. The choices stay from one export to the next; one the
+// new project does not offer (a size, a frame rate, the sound alone of a silent
+// one) goes back to the usual one.
 
 import type { ExportFormats, ProjectView } from "$desktop/api/types";
 import type { ExportChoice } from "$desktop/export/exportSizes";
@@ -31,6 +32,8 @@ import {
 export interface ExportChoicesHost {
   readonly view: ProjectView | null;
   readonly playheadTicks: number;
+  /** Whether the timeline has something to listen to. */
+  readonly hasSound: boolean;
   startExport(format: MobileExportFormat, choices: MobileExportChoices): Promise<void>;
 }
 
@@ -115,10 +118,23 @@ export class ExportChoicesTool {
     await this.host.startExport(request.format, request.choices);
   }
 
-  /** The project changed: a size it no longer offers goes back to the project's. */
+  /**
+   * The project changed: a size or a frame rate it no longer offers goes back
+   * to the project's (30 frames per second is no step of its own in a project
+   * at 30), and the sound alone of a project without sound to the video.
+   */
   viewChanged(): void {
-    if (this.host.view && !this.sizes.some((choice) => choice.size === this.choices.size)) {
+    if (!this.host.view) {
+      return;
+    }
+    if (!this.sizes.some((choice) => choice.size === this.choices.size)) {
       this.choose({ size: "project" });
+    }
+    if (!this.frameRateSteps.some((step) => step.choice === this.choices.frameRate)) {
+      this.choose({ frameRate: null });
+    }
+    if (this.choices.kind === "sound" && !this.host.hasSound) {
+      this.choose({ kind: "video" });
     }
   }
 }

@@ -5,7 +5,7 @@
 // decision record 0144), and a project left while it loads, with the back end mocked: what is asked of
 // it, and what the sheets show.
 
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type {
   NormalizeLoudnessResponse,
@@ -68,7 +68,13 @@ const backend = vi.hoisted(() => ({
         onEvent: (event: ExportEvent) => void,
       ) => Promise<ExportStarted>
     >(),
+  cancelExport: vi.fn<() => Promise<void>>(),
+  publishExport: vi.fn<(fileName: string) => Promise<null>>(),
   getExportFormats: vi.fn<() => Promise<ExportFormats>>(),
+  replaceClipVideo:
+    vi.fn<(clipId: number, mediaFileName: string | null, openingIdentity: number | null) => Promise<EditResponse | null>>(),
+  chooseClipLutFile:
+    vi.fn<(clipId: number, fileName: string | null, openingIdentity: number | null) => Promise<EditResponse | null>>(),
   getClipOverlay: vi.fn<(clipId: number, timeTicks: number) => Promise<ClipOverlay | null>>(),
   startRegionTracking:
     vi.fn<
@@ -129,6 +135,7 @@ const preview = vi.hoisted(() => ({
 vi.mock("../api/mobileBackend", () => preview);
 
 const { EditorSession } = await import("./editorSession.svelte");
+const { ENGINE_TIMINGS_LENGTH } = await import("../api/timedPreviewFrame");
 
 /** A promise the test settles by hand, standing for an answer still on its way. */
 function pendingAnswer<Answer>() {
@@ -510,6 +517,279 @@ describe("the export", () => {
     await session.startExport("mp3");
     expect(backend.startExport).toHaveBeenCalledWith(7, "mp3", {}, expect.any(Function));
     expect(session.exportState).toMatchObject({ phase: "running", format: "mp3", filePath: "Exports/Interview.mp3" });
+  });
+
+  it("runs from the tap on, so that a second tap starts no other export", async () => {
+    const session = await sessionWithAProject();
+    const answer = pendingAnswer<ExportStarted>();
+    backend.startExport.mockReturnValue(answer.promise);
+    const starting = session.startExport("mp4");
+    expect(session.exportState).toEqual({ phase: "running", format: "mp4", fraction: 0, filePath: "" });
+    await session.startExport("mp4");
+    answer.resolve({ filePath: "Exports/Interview.mp4" } as ExportStarted);
+    await starting;
+    expect(backend.startExport).toHaveBeenCalledTimes(1);
+  });
+
+  it("stays finished when it ended before its start was answered", async () => {
+    const session = await sessionWithAProject();
+    const answer = pendingAnswer<ExportStarted>();
+    backend.startExport.mockReturnValue(answer.promise);
+    backend.publishExport.mockResolvedValue(null);
+    const starting = session.startExport("png");
+    await vi.waitFor(() => expect(backend.startExport).toHaveBeenCalled());
+    backend.startExport.mock.calls[0]?.[3]({
+      type: "finished",
+      filePath: "Exports/Interview.png",
+      fileSizeInBytes: 1_000,
+      elapsedSeconds: 0.1,
+      encoderName: "png",
+    } as ExportEvent);
+    answer.resolve({ filePath: "Exports/Interview.png" } as ExportStarted);
+    await starting;
+    await vi.waitFor(() => expect(session.exportState.phase).toBe("finished"));
+  });
+
+  it("is cancelled once started when Cancel is tapped while it starts, and not at all when it never did", async () => {
+    const session = await sessionWithAProject();
+    backend.cancelExport.mockResolvedValue(undefined);
+    const answer = pendingAnswer<ExportStarted>();
+    backend.startExport.mockReturnValue(answer.promise);
+    const starting = session.startExport("mp4");
+    const cancelling = session.cancelExport();
+    await vi.waitFor(() => expect(backend.startExport).toHaveBeenCalled());
+    expect(backend.cancelExport).not.toHaveBeenCalled();
+    answer.resolve({ filePath: "Exports/Interview.mp4" } as ExportStarted);
+    await Promise.all([starting, cancelling]);
+    expect(backend.cancelExport).toHaveBeenCalledTimes(1);
+
+    const second = await sessionWithAProject();
+    backend.startExport.mockRejectedValue(new Error("no encoder"));
+    const failing = second.startExport("mp4");
+    await Promise.all([failing, second.cancelExport()]);
+    expect(second.exportState.phase).toBe("failed");
+    expect(backend.cancelExport).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("changes counted from what a clip shows", () => {
+  /** The project whose clip is turned by `rotation`, mirrored or not. */
+  function viewWithPicture(revision: number, rotation: number, isFlippedHorizontally: boolean): ProjectView {
+    const view = projectView(revision);
+    const clip = view.tracks[0]?.clips[0];
+    if (clip) {
+      Object.assign(clip, {
+        hasPicture: true,
+        positionX: { value: 0, keyframes: [] },
+        positionY: { value: 0, keyframes: [] },
+        scale: { value: 1, keyframes: [] },
+        rotation: { value: rotation, keyframes: [] },
+        isFlippedHorizontally,
+        isFlippedVertically: false,
+        speedCurve: null,
+      });
+    }
+    return view;
+  }
+
+  async function sessionOnAPicture() {
+    const session = new EditorSession();
+    backend.openProject.mockResolvedValue(viewWithPicture(1, 0, false));
+    await session.openProject("Interview.kadr");
+    session.select(3);
+    session.picture.open("frame");
+    return session;
+  }
+
+  const answered = (view: ProjectView) => ({ view, outcome: { createdClipIds: [], notices: [] } }) as unknown as EditResponse;
+  /** The requests sent, in order. */
+  const sent = () => backend.applyEdit.mock.calls.map(([request]) => request);
+
+  it("turn the picture twice for two quick taps on Turn", async () => {
+    const session = await sessionOnAPicture();
+    const first = pendingAnswer<EditResponse>();
+    backend.applyEdit.mockReturnValueOnce(first.promise).mockResolvedValueOnce(answered(viewWithPicture(3, 180, false)));
+    const turns = Promise.all([session.picture.turnQuarter(), session.picture.turnQuarter()]);
+    await vi.waitFor(() => expect(backend.applyEdit).toHaveBeenCalledTimes(1));
+    first.resolve(answered(viewWithPicture(2, 90, false)));
+    await turns;
+    expect(sent()).toMatchObject([
+      { type: "setClipValues", clipId: 3, changes: [{ value: "rotation", amount: 90 }] },
+      { type: "setClipValues", clipId: 3, changes: [{ value: "rotation", amount: -180 }] },
+    ]);
+  });
+
+  it("mirror the picture and back for two quick taps on Mirror", async () => {
+    const session = await sessionOnAPicture();
+    const first = pendingAnswer<EditResponse>();
+    backend.applyEdit.mockReturnValueOnce(first.promise).mockResolvedValueOnce(answered(viewWithPicture(3, 0, false)));
+    const mirrors = Promise.all([session.picture.mirror("horizontally"), session.picture.mirror("horizontally")]);
+    await vi.waitFor(() => expect(backend.applyEdit).toHaveBeenCalledTimes(1));
+    first.resolve(answered(viewWithPicture(2, 0, true)));
+    await mirrors;
+    expect(sent()).toEqual([
+      { type: "setClipFlip", clipId: 3, horizontally: true },
+      { type: "setClipFlip", clipId: 3, horizontally: false },
+    ]);
+  });
+
+  it("send nothing once another project is open", async () => {
+    const session = await sessionOnAPicture();
+    const requestFor = vi.fn(() => null);
+    backend.openProject.mockResolvedValue(projectView(1, 8));
+    await session.openProject("Other.kadr");
+    expect(await session.editInTurn(requestFor, 7)).toEqual([]);
+    expect(requestFor).not.toHaveBeenCalled();
+    expect(backend.applyEdit).not.toHaveBeenCalled();
+  });
+
+  it("leave the speed of a clip that follows no curve when None is tapped", async () => {
+    const session = await sessionOnAPicture();
+    session.settings.open("speed", 3);
+    await session.settings.setSpeedCurve(null);
+    expect(backend.applyEdit).not.toHaveBeenCalled();
+
+    // None right after a curve takes that curve away, though the view did not show it yet.
+    const withCurve = viewWithPicture(2, 0, false);
+    const clip = withCurve.tracks[0]?.clips[0];
+    if (clip) {
+      clip.speedCurve = { points: [] } as unknown as typeof clip.speedCurve;
+    }
+    const curve = pendingAnswer<EditResponse>();
+    backend.applyEdit.mockReturnValueOnce(curve.promise).mockResolvedValueOnce(answered(viewWithPicture(3, 0, false)));
+    const changes = Promise.all([session.settings.setSpeedCurve("hero"), session.settings.setSpeedCurve(null)]);
+    await vi.waitFor(() => expect(backend.applyEdit).toHaveBeenCalledTimes(1));
+    curve.resolve(answered(withCurve));
+    await changes;
+    expect(sent()).toEqual([
+      { type: "setClipSpeedCurve", clipId: 3, preset: "hero", movesLaterClips: true },
+      { type: "setClipSpeedCurve", clipId: 3, movesLaterClips: true },
+    ]);
+  });
+});
+
+describe("a file chosen for a change", () => {
+  const answered = (revision: number) =>
+    ({ view: projectView(revision), outcome: { createdClipIds: [], notices: [] } }) as unknown as EditResponse;
+
+  it("does not hold back the other edits while it is chosen and copied", async () => {
+    const session = await sessionWithAProject();
+    const picked = pendingAnswer<string | null>();
+    backend.pickMedia.mockReturnValue(picked.promise);
+    backend.replaceClipVideo.mockResolvedValue(answered(3));
+    backend.applyEdit.mockResolvedValue(answered(2));
+    session.clipMenu.open(3);
+    const replacing = session.clipMenu.replace();
+    expect(session.isBusy).toBe(true);
+    await session.edit({ type: "removeBeats", clipId: 3 });
+    expect(session.view?.revision).toBe(2);
+    expect(backend.replaceClipVideo).not.toHaveBeenCalled();
+
+    picked.resolve("VID_2.mp4");
+    await replacing;
+    expect(backend.replaceClipVideo).toHaveBeenCalledWith(3, "VID_2.mp4", 7);
+    expect(session.view?.revision).toBe(3);
+    expect(session.isBusy).toBe(false);
+  });
+
+  it("changes nothing once its project was left, and says the file was not added", async () => {
+    const session = await sessionWithAProject();
+    backend.closeProject.mockResolvedValue(undefined);
+    const picked = pendingAnswer<string | null>();
+    backend.pickMedia.mockReturnValue(picked.promise);
+    session.clipMenu.open(3);
+    const replacing = session.clipMenu.replace();
+    await session.closeProject();
+    picked.resolve("VID_2.mp4");
+    await replacing;
+    expect(backend.replaceClipVideo).not.toHaveBeenCalled();
+    expect(session.view).toBeNull();
+    expect(session.notice).toContain("Interview");
+  });
+
+  it("gives a clip its look without holding back the other edits, and never goes back to an older view", async () => {
+    const session = new EditorSession();
+    const opened = projectView();
+    Object.assign(opened.tracks[0]?.clips[0] ?? {}, { hasPicture: true });
+    backend.openProject.mockResolvedValue(opened);
+    await session.openProject("Interview.kadr");
+    session.select(3);
+    session.picture.open("color");
+    const look = pendingAnswer<EditResponse | null>();
+    backend.chooseClipLutFile.mockReturnValue(look.promise);
+    backend.applyEdit.mockResolvedValue(answered(3));
+    const choosing = session.picture.chooseLook();
+    await session.edit({ type: "removeBeats", clipId: 3 });
+    expect(session.view?.revision).toBe(3);
+    look.resolve(answered(2));
+    await choosing;
+    expect(backend.chooseClipLutFile).toHaveBeenCalledWith(3, null, 7);
+    expect(session.view?.revision).toBe(3);
+    expect(session.notice).toBe(translate("picture.lookAdded"));
+  });
+});
+
+describe("playing a stretch", () => {
+  const SECOND = 705_600_000;
+  const FRAME = SECOND / 30;
+
+  /** A 2 × 2 frame, as the back end answers one. */
+  function timedFrame(): ArrayBuffer {
+    const bytes = new Uint8Array(ENGINE_TIMINGS_LENGTH + 8 + 4 + 1 + 1);
+    const view = new DataView(bytes.buffer);
+    view.setUint32(ENGINE_TIMINGS_LENGTH, 2, true);
+    view.setUint32(ENGINE_TIMINGS_LENGTH + 4, 2, true);
+    return bytes.buffer;
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.stubGlobal("requestAnimationFrame", (callback: (now: number) => void) =>
+      setTimeout(() => callback(performance.now()), 16),
+    );
+    preview.fetchTimedPreviewFrame.mockImplementation(async () => timedFrame());
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    preview.fetchTimedPreviewFrame.mockImplementation(() => new Promise(() => undefined));
+  });
+
+  it("plays from its start to its end, not to the project's", async () => {
+    const session = await sessionWithAProject();
+    session.seek(8 * SECOND);
+    await vi.runAllTimersAsync();
+    preview.fetchTimedPreviewFrame.mockClear();
+
+    const playing = session.playStretch(2 * SECOND + FRAME / 2, 3 * SECOND);
+    // It starts on a frame, the one its start falls in.
+    expect(session.playheadTicks).toBe(2 * SECOND);
+    expect(session.isPlaying).toBe(true);
+    await vi.runAllTimersAsync();
+    expect(await playing).toBe(true);
+    expect(session.isPlaying).toBe(false);
+    expect(session.playheadTicks).toBe(3 * SECOND - FRAME);
+    const asked = preview.fetchTimedPreviewFrame.mock.calls.map(([ticks]) => ticks);
+    expect(Math.min(...asked)).toBe(2 * SECOND);
+    expect(Math.max(...asked)).toBe(3 * SECOND - FRAME);
+  });
+
+  it("answers that it did not get to its end when paused", async () => {
+    const session = await sessionWithAProject();
+    const playing = session.playStretch(2 * SECOND, 6 * SECOND);
+    await vi.advanceTimersByTimeAsync(1_000);
+    session.pause();
+    await vi.runAllTimersAsync();
+    expect(await playing).toBe(false);
+    expect(session.playheadTicks).toBeGreaterThan(2 * SECOND);
+    expect(session.playheadTicks).toBeLessThan(6 * SECOND - FRAME);
+  });
+
+  it("does nothing without a project", async () => {
+    const session = new EditorSession();
+    expect(await session.playStretch(0, SECOND)).toBe(false);
+    expect(preview.fetchTimedPreviewFrame).not.toHaveBeenCalled();
   });
 });
 
@@ -1264,6 +1544,39 @@ describe("the Sound and Speed sheets", () => {
     expect(session.selectedAudioClip?.clip.id).toBe(9);
     expect(session.settings.sheet).toBeNull();
   });
+
+  it("stop finding beats when the sound is extracted: no step comes after it", async () => {
+    const session = await sessionWithAProject();
+    session.settings.open("sound", 3);
+    const beats = pendingAnswer<ProjectView>();
+    backend.detectClipBeats.mockReturnValue(beats.promise);
+    backend.stopBeatDetection.mockResolvedValue(undefined);
+    const detecting = session.settings.analyses.detectBeats();
+    backend.applyEdit.mockResolvedValue({ view: viewWithASound(2), outcome: { createdClipIds: [9] } } as unknown as EditResponse);
+    await session.settings.extractSound();
+    expect(backend.stopBeatDetection).toHaveBeenCalledTimes(1);
+    beats.reject({ code: "superseded", details: "stopped" });
+    await detecting;
+    expect(session.failure).toBeNull();
+    expect(session.notice).toBe(translate("sound.extracted"));
+  });
+
+  it("bring the playhead onto their clip", async () => {
+    const session = new EditorSession();
+    const opened = viewWithASound(1);
+    const clip = opened.tracks[1]?.clips[0];
+    if (clip) {
+      clip.startTicks = 705_600_000 * 4;
+    }
+    backend.openProject.mockResolvedValue(opened);
+    await session.openProject("Interview.kadr");
+    session.settings.open("sound", 9);
+    expect(session.playheadTicks).toBe(705_600_000 * 4);
+    session.settings.close();
+    session.seek(705_600_000 * 5);
+    session.settings.open("sound", 9);
+    expect(session.playheadTicks).toBe(705_600_000 * 5);
+  });
 });
 
 describe("the Sound sheet's silences and beats", () => {
@@ -1379,6 +1692,30 @@ describe("the Sound sheet's silences and beats", () => {
     expect(session.notice).toBeNull();
     expect(session.settings.analyses.beats).toEqual({ phase: "idle" });
   });
+
+  it("show the beats marked just before a stop, without a word, but never reopen a closed project", async () => {
+    const session = await sessionWithAProject();
+    backend.stopBeatDetection.mockResolvedValue(undefined);
+    backend.closeProject.mockResolvedValue(undefined);
+    session.settings.open("sound", 3);
+    const landed = pendingAnswer<ProjectView>();
+    backend.detectClipBeats.mockReturnValue(landed.promise);
+    const detecting = session.settings.analyses.detectBeats();
+    session.settings.close();
+    landed.resolve(projectView(2));
+    await detecting;
+    expect(session.view?.revision).toBe(2);
+    expect(session.notice).toBeNull();
+
+    session.settings.open("sound", 3);
+    const late = pendingAnswer<ProjectView>();
+    backend.detectClipBeats.mockReturnValue(late.promise);
+    const second = session.settings.analyses.detectBeats();
+    await session.closeProject();
+    late.resolve(projectView(3));
+    await second;
+    expect(session.view).toBeNull();
+  });
 });
 
 describe("subtitles by hand", () => {
@@ -1447,6 +1784,15 @@ describe("subtitles by hand", () => {
     expect(session.notice).toBe(translate("subtitles.imported", { count: 1 }));
   });
 
+  it("say why when the .srt file could not be copied, and wait for nothing more", async () => {
+    const session = await sessionWithAProject();
+    backend.pickMedia.mockRejectedValue({ code: "mediaUnreadable", details: "the chosen file could not be copied" });
+    await session.subtitleTools.importFile();
+    expect(session.failure).toBe(translate("editor.fileUnreadable"));
+    expect(session.isBusy).toBe(false);
+    expect(backend.importSubtitleFile).not.toHaveBeenCalled();
+  });
+
   it("change only the style setting touched, for the track the sheet was opened on", async () => {
     const session = await sessionWithAProject();
     backend.applyEdit.mockResolvedValue({ view: viewWithACue(2), outcome: { createdClipIds: [] } } as unknown as EditResponse);
@@ -1511,5 +1857,28 @@ describe("the home screen's projects", () => {
     expect(session.failure).toContain("“Holidays”");
     expect(session.isBusy).toBe(false);
     expect(backend.listProjects).not.toHaveBeenCalled();
+  });
+
+  it("wait until the project an earlier page left open is closed, even when that fails", async () => {
+    const session = new EditorSession();
+    const closing = pendingAnswer<void>();
+    backend.closeProject.mockReturnValue(closing.promise);
+    backend.renameProject.mockResolvedValue("Holidays.kadr");
+    backend.listProjects.mockResolvedValue([listed("Holidays")]);
+    const starting = session.closeProjectOfEarlierPage();
+    const renaming = session.renameProject("IMG_1234.kadr", "Holidays");
+    await vi.waitFor(() => expect(backend.closeProject).toHaveBeenCalledTimes(1));
+    expect(backend.renameProject).not.toHaveBeenCalled();
+    closing.reject(new Error("no answer"));
+    await starting;
+    expect(await renaming).toBe(true);
+    expect(session.failure).toBeNull();
+  });
+
+  it("never close a project the user has already opened", async () => {
+    const session = await sessionWithAProject();
+    await session.closeProjectOfEarlierPage();
+    expect(backend.closeProject).not.toHaveBeenCalled();
+    expect(session.view).not.toBeNull();
   });
 });

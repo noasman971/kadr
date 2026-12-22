@@ -26,7 +26,7 @@ import { transitionAtEdge } from "$desktop/transitions/transitions";
 import { clipOfView, cutsOf, stretchOfTransition } from "../editing/cutMarks";
 import { frameRateOf } from "../editing/mainTrack";
 import { durationStepsOf } from "../editing/transitionDurations";
-import { translate, translateDesktopText } from "../i18n/translate";
+import { translate } from "../i18n/translate";
 
 /** What the tool needs of the editor. */
 export interface TransitionToolHost {
@@ -259,18 +259,13 @@ function wordsOfApplied(notices: EditNotice[]): string | null {
   if (!applied) {
     return null;
   }
-  const words =
-    applied.heldFrameCutCount > 0
-      ? translateDesktopText("toast.transitionsAppliedWithHeldFrames", {
-          count: applied.cutCount,
-          heldCount: applied.heldFrameCutCount,
-        })
-      : translateDesktopText("toast.transitionsApplied", { count: applied.cutCount });
-  if (applied.skippedCutCount === 0) {
-    return words;
+  const { cutCount, heldFrameCutCount, skippedCutCount } = applied;
+  const sentences = [translate(cutCount === 1 ? "transition.oneApplied" : "transition.applied", { count: cutCount })];
+  if (heldFrameCutCount > 0) {
+    sentences.push(translate(heldFrameCutCount === 1 ? "transition.oneHeld" : "transition.held", { count: heldFrameCutCount }));
   }
-  const skipped = translate(applied.skippedCutCount === 1 ? "transition.oneSkipped" : "transition.skipped", {
-    count: applied.skippedCutCount,
-  });
-  return `${words}. ${skipped}`;
+  if (skippedCutCount > 0) {
+    sentences.push(translate(skippedCutCount === 1 ? "transition.oneSkipped" : "transition.skipped", { count: skippedCutCount }));
+  }
+  return sentences.join(" ");
 }

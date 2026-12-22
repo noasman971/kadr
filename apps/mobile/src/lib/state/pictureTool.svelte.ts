@@ -26,9 +26,11 @@ import type {
 } from "$desktop/api/types";
 
 import * as backend from "../api/editorBackend";
+import { momentComingOnto } from "../editing/clipMoments";
 import { clipOfView } from "../editing/cutMarks";
+import { frameRateOf } from "../editing/mainTrack";
 import { cropChanges } from "../editing/pictureSettings";
-import { changedValues, pictureValuesAt, type PictureValues } from "../gestures/pictureGestures";
+import { changedValues, pictureValuesAt } from "../gestures/pictureGestures";
 import { describeEditorFailure, translate } from "../i18n/translate";
 
 /** What the tool needs of the editor. */
@@ -39,8 +41,13 @@ export interface PictureToolHost {
   notice: string | null;
   failure: string | null;
   pause(): void;
+  seek(ticks: number): void;
   edit(request: EditRequest, openingIdentity: number | null): Promise<number[]>;
+  /** Sends the edit made of the view as the edits asked before it left it. */
+  editInTurn(requestFor: (view: ProjectView) => EditRequest | null, openingIdentity: number | null): Promise<number[]>;
   sendChange(change: () => Promise<EditResponse | null>): Promise<number[]>;
+  /** Has the user choose a file, the other edits going on meanwhile; `null` when none came. */
+  whilePicking<Picked>(pick: () => Promise<Picked | null>): Promise<Picked | null>;
   /** Shows the view an analysis answered with, as an edit's. */
   acceptAnalysisView(view: ProjectView): void;
 }
@@ -117,20 +124,26 @@ export class PictureTool {
 
   /**
    * Opens the sheet on the selected clip, on `tab`: by default where it was
-   * left for that clip, and on the colour for another one.
+   * left for that clip, and on the colour for another one. The playhead comes
+   * onto the clip, so that the preview shows what the sheet changes.
    */
   open(tab?: PictureTab): void {
+    const view = this.host.view;
     const clip = this.selectedPictureClip;
-    if (!clip) {
+    if (!view || !clip) {
       return;
     }
-    const openingIdentity = this.host.view?.openingIdentity ?? null;
+    const { openingIdentity } = view;
     const sameClip = clip.id === this.clipId && openingIdentity === this.openingIdentity;
     this.host.pause();
     this.clipId = clip.id;
     this.openingIdentity = openingIdentity;
     this.tab = tab ?? (sameClip ? this.tab : "color");
     this.phase = "sheet";
+    const moment = momentComingOnto(clip, this.host.playheadTicks, frameRateOf(view));
+    if (moment !== null) {
+      this.host.seek(moment);
+    }
   }
 
   close(): void {
@@ -158,19 +171,20 @@ export class PictureTool {
 
   // Look.
 
-  /** Opens the phone's file picker for a `.cube` look; nothing changes when it is closed. */
+  /**
+   * Opens the phone's file picker for a `.cube` look; nothing changes when it
+   * is closed. The back end gives the look to the clip as soon as its file is
+   * copied, in one step only this clip's look takes part in: the other edits
+   * do not wait for the picker, and only the answer takes its turn.
+   */
   async chooseLook(fileName: string | null = null): Promise<void> {
     const { clipId, openingIdentity } = this;
     if (clipId === null || !this.clip) {
       return;
     }
-    let chosen = false;
-    await this.host.sendChange(async () => {
-      const response = await backend.chooseClipLutFile(clipId, fileName, openingIdentity);
-      chosen = response !== null;
-      return response;
-    });
-    if (chosen) {
+    const response = await this.host.whilePicking(() => backend.chooseClipLutFile(clipId, fileName, openingIdentity));
+    if (response) {
+      await this.host.sendChange(() => Promise.resolve(response));
       this.host.notice = translate("picture.lookAdded");
     }
   }
@@ -186,25 +200,21 @@ export class PictureTool {
   // Frame.
 
   async mirror(direction: "horizontally" | "vertically"): Promise<void> {
-    const clip = this.clip;
-    if (!clip) {
-      return;
-    }
-    const request: EditRequest =
+    await this.changeInTurn((clip) =>
       direction === "horizontally"
         ? { type: "setClipFlip", clipId: clip.id, horizontally: !clip.isFlippedHorizontally }
-        : { type: "setClipFlip", clipId: clip.id, vertically: !clip.isFlippedVertically };
-    await this.host.edit(request, this.openingIdentity);
+        : { type: "setClipFlip", clipId: clip.id, vertically: !clip.isFlippedVertically },
+    );
   }
 
   /** Turns the picture a quarter clockwise, at the playhead (a keyframe there when its turn is animated). */
   async turnQuarter(): Promise<void> {
-    const clip = this.clip;
-    if (!clip) {
-      return;
-    }
-    const before = pictureValuesAt(clip, this.host.playheadTicks);
-    await this.place(clip.id, before, { ...before, rotation: quarterTurnFrom(before.rotation) }, this.openingIdentity);
+    const timeTicks = this.host.playheadTicks;
+    await this.changeInTurn((clip) => {
+      const before = pictureValuesAt(clip, timeTicks);
+      const changes = changedValues(before, { ...before, rotation: quarterTurnFrom(before.rotation) });
+      return { type: "setClipValues", clipId: clip.id, changes, timeTicks };
+    });
   }
 
   /** Puts the position, size, turn, crop and mirroring back. */
@@ -235,23 +245,6 @@ export class PictureTool {
     if (this.phase === "cropping") {
       this.phase = "sheet";
     }
-  }
-
-  /**
-   * A finger moved or pinched the picture of `clipId` from `before` to
-   * `after`: one undo step, a keyframe at the playhead for animated values.
-   */
-  async place(
-    clipId: number,
-    before: PictureValues,
-    after: PictureValues,
-    openingIdentity: number | null = this.host.view?.openingIdentity ?? null,
-  ): Promise<void> {
-    const changes = changedValues(before, after);
-    if (changes.length === 0) {
-      return;
-    }
-    await this.host.edit({ type: "setClipValues", clipId, changes, timeTicks: this.host.playheadTicks }, openingIdentity);
   }
 
   // Background.
@@ -403,6 +396,20 @@ export class PictureTool {
     }
   }
 
+  /**
+   * Sends a change counted from what the clip shows once the changes asked
+   * before it are made: two quick taps on *Turn* turn it twice.
+   */
+  private async changeInTurn(requestFor: (clip: ClipView) => EditRequest): Promise<void> {
+    const { clipId, openingIdentity } = this;
+    if (clipId !== null && this.clip) {
+      await this.host.editInTurn((view) => {
+        const clip = clipOfView(view, clipId);
+        return clip ? requestFor(clip) : null;
+      }, openingIdentity);
+    }
+  }
+
   private async changeStabilization(request: (clipId: number, effectId: number) => EditRequest): Promise<void> {
     const stabilization = this.clip?.stabilization;
     if (this.clipId !== null && stabilization) {
@@ -422,10 +429,7 @@ export class PictureTool {
       case "finished":
         this.host.acceptAnalysisView(event.view);
         this.steadying = null;
-        this.host.notice =
-          event.unmeasuredFrameCount === 0
-            ? translate("picture.steadied", { percent: Math.round((event.zoomFactor - 1) * 100) })
-            : translate("picture.steadiedWithGaps", { count: event.unmeasuredFrameCount });
+        this.host.notice = wordsOfSteadied(event.zoomFactor, event.unmeasuredFrameCount);
         return;
       case "failed":
         this.steadying = null;
@@ -437,4 +441,14 @@ export class PictureTool {
         return;
     }
   }
+}
+
+/** What a stabilisation did: how much it enlarged the picture, or on how many frames it could not follow the camera. */
+function wordsOfSteadied(zoomFactor: number, unmeasuredFrameCount: number): string {
+  if (unmeasuredFrameCount === 0) {
+    return translate("picture.steadied", { percent: Math.round((zoomFactor - 1) * 100) });
+  }
+  return translate(unmeasuredFrameCount === 1 ? "picture.steadiedWithOneGap" : "picture.steadiedWithGaps", {
+    count: unmeasuredFrameCount,
+  });
 }

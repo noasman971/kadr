@@ -70,9 +70,19 @@ function standInEditor() {
     sent: [] as Array<{ request: EditRequest; openingIdentity: number | null }>,
     accepted: [] as ProjectView[],
     pause() {},
+    seek(ticks: number) {
+      editor.playheadTicks = ticks;
+    },
     async edit(request: EditRequest, openingIdentity: number | null) {
       editor.sent.push({ request, openingIdentity });
       return [];
+    },
+    async editInTurn(requestFor: (view: ProjectView) => EditRequest | null, openingIdentity: number | null) {
+      const request = editor.view && requestFor(editor.view);
+      return request ? editor.edit(request, openingIdentity) : [];
+    },
+    whilePicking<Picked>(pick: () => Promise<Picked | null>) {
+      return pick();
     },
     async sendChange(change: () => Promise<EditResponse | null>) {
       const response = await change();
@@ -134,6 +144,18 @@ describe("the picture sheet", () => {
     const tool = new PictureTool(editor);
     tool.open();
     expect(tool.phase).toBe("closed");
+  });
+
+  it("brings the playhead onto its clip, so that the preview shows what changes", () => {
+    const editor = standInEditor();
+    editor.view = projectView(7, videoClip({ startTicks: 2 * SECOND }));
+    const tool = new PictureTool(editor);
+    tool.open();
+    expect(editor.playheadTicks).toBe(2 * SECOND);
+    tool.close();
+    editor.playheadTicks = 3 * SECOND;
+    tool.open();
+    expect(editor.playheadTicks).toBe(3 * SECOND);
   });
 
   it("closes, sending nothing more, once another project is shown", async () => {

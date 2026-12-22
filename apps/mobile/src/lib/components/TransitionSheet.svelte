@@ -8,7 +8,7 @@
   clips have.
 -->
 <script lang="ts">
-  import { tick, untrack } from "svelte";
+  import { onDestroy, tick, untrack } from "svelte";
 
   import type { ClipEdgeName, TransitionDirection, TransitionKind } from "$desktop/api/types";
   import type { MessageKey } from "$desktop/i18n/messages.en";
@@ -116,13 +116,23 @@
   /** Counts the pictures arrived: reading it shows them. */
   let arrivals = $state(0);
   const pictures = new ThumbnailCache<TilePicture>({
-    fetchThumbnail: async (wanted) =>
-      tilePictureOf(
-        await getThumbnail(openingIdentity, wanted.mediaId, wanted.sourceTimeTicks, wanted.maxWidth, wanted.maxHeight),
-        side,
-      ),
+    fetchThumbnail: async (wanted) => {
+      const picture = await getThumbnail(
+        openingIdentity,
+        wanted.mediaId,
+        wanted.sourceTimeTicks,
+        wanted.maxWidth,
+        wanted.maxHeight,
+      );
+      try {
+        return tilePictureOf(picture, side);
+      } finally {
+        picture.close();
+      }
+    },
     onArrived: () => (arrivals += 1),
   });
+  onDestroy(() => pictures.clear());
 
   /** The last pair shown: it stays while a picture of the cut just changed is made. */
   let lastPair = waiting;

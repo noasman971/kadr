@@ -31,6 +31,7 @@ import { snapToFrame } from "$desktop/time/ticks";
 
 import * as backend from "../api/editorBackend";
 import { canFollow } from "../blur/blurGestures";
+import { momentComingOnto } from "../editing/clipMoments";
 import { frameRateOf } from "../editing/mainTrack";
 import { describeEditorFailure, translate } from "../i18n/translate";
 
@@ -126,9 +127,9 @@ export class BlurTool {
     this.host.pause();
     this.clipId = clipId;
     this.openingIdentity = view.openingIdentity;
-    const end = clip.startTicks + clip.durationTicks;
-    if (this.host.playheadTicks < clip.startTicks || this.host.playheadTicks >= end) {
-      this.host.seek(clip.startTicks);
+    const moment = momentComingOnto(clip, this.host.playheadTicks, frameRateOf(view));
+    if (moment !== null) {
+      this.host.seek(moment);
     }
     if (clip.trackedBlurs.length === 0) {
       void this.startDrawing(null);

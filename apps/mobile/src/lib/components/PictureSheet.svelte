@@ -135,7 +135,7 @@
           />
         {/if}
         <div class="actions">
-          <button class="secondary" type="button" onclick={() => void tool.chooseLook()}>
+          <button class="secondary" type="button" disabled={editorSession.isBusy} onclick={() => void tool.chooseLook()}>
             <Icon name="palette" size={18} />
             {translate(clip.colorLut ? "picture.lookChange" : "picture.lookChoose")}
           </button>
@@ -420,6 +420,10 @@
     border: none;
     background: var(--color-bg-active);
     color: var(--color-text);
+  }
+
+  .secondary:disabled {
+    opacity: 0.4;
   }
 
   .secondary[aria-pressed="true"] {

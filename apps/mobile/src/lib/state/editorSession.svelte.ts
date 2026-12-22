@@ -232,14 +232,16 @@ export class EditorSession {
   private renderer: FrameRenderer | null = null;
   private readonly sound = new SoundPlayer(this.soundDependencies());
   private lastChange: Promise<unknown> = Promise.resolve();
+  /** The last export's start: over once the back end has answered. */
+  private exportStart: Promise<void> = Promise.resolve();
   /** What the user waits for now (`null`: nothing). */
   private load: Load | null = null;
   private isShowingFrame = false;
   private wantedTicks: number | null = null;
-  /** The moment and the size of the last frame asked or played. */
   /** The edit under a finger, shown by the preview and not made yet (`tryOut`). */
   private trial: EditRequest | null = null;
   private isTryingOut = false;
+  /** The moment and the size of the last frame asked or played. */
   private lastAskedFrame: { ticks: number; size: PixelSize } | null = null;
   /** Bumped on every play, pause and seek, so an old playback knows it must stop. */
   private playbackGeneration = 0;
@@ -323,6 +325,22 @@ export class EditorSession {
     if (size.width > asked.size.width || size.height > asked.size.height) {
       void this.showFrame(asked.ticks);
     }
+  }
+
+  /**
+   * The page has just started, with no project shown. The back end may still
+   * hold one open: Android makes the activity again for some changes of the
+   * phone's settings, and the page starts over while the back end lives on. It
+   * is closed (it is saved), or renaming and deleting it would be refused.
+   * What the user does next takes its turn after this.
+   */
+  async closeProjectOfEarlierPage(): Promise<void> {
+    if (this.view || this.load) {
+      return;
+    }
+    // Without an answer, the home screen works as before, and says why a
+    // project cannot be renamed.
+    await this.inOrder(() => backend.closeProject()).catch(() => undefined);
   }
 
   /** Reads what the home screen lists. */
@@ -755,17 +773,39 @@ export class EditorSession {
       this.trial = movedOntoKeyframe(request, this.view);
       return [];
     }
+    return this.inOrder(() => this.applyInTurn(request, openingIdentity));
+  }
+
+  /**
+   * Sends the edit `requestFor` makes of the view once the edits asked before
+   * it are answered: a change counted from what a clip shows (a quarter turn, a
+   * mirror) then counts twice when tapped twice, however fast. Nothing is sent
+   * when `requestFor` answers `null`, or once the project of `openingIdentity`
+   * is no longer the one shown. Not for a change shown live (`tryOut`), which
+   * must be known at once.
+   */
+  async editInTurn(
+    requestFor: (view: ProjectView) => EditRequest | null,
+    openingIdentity: number | null,
+  ): Promise<number[]> {
     return this.inOrder(async () => {
-      try {
-        const response = await backend.applyEdit(movedOntoKeyframe(request, this.view), openingIdentity);
-        this.acceptView(response.view);
-        return response.outcome.createdClipIds;
-      } catch (error) {
-        this.failure = describeEditorFailure(error);
-        this.dropTrial();
-        return [];
-      }
+      const view = this.view;
+      const request = view && view.openingIdentity === openingIdentity ? requestFor(view) : null;
+      return request ? this.applyInTurn(request, openingIdentity) : [];
     });
+  }
+
+  /** Has the back end make `request`, whose turn has come, and shows its view or why it was refused. */
+  private async applyInTurn(request: EditRequest, openingIdentity: number | null): Promise<number[]> {
+    try {
+      const response = await backend.applyEdit(movedOntoKeyframe(request, this.view), openingIdentity);
+      this.acceptView(response.view);
+      return response.outcome.createdClipIds;
+    } catch (error) {
+      this.failure = describeEditorFailure(error);
+      this.dropTrial();
+      return [];
+    }
   }
 
   /**
@@ -819,9 +859,9 @@ export class EditorSession {
 
   /**
    * Sends a change made by another command than `apply_edit` (a title's
-   * built-in look, a clip's colour look), after the edits asked before it;
-   * answers the clips it created. A change answering `null` changed nothing
-   * (a picker closed).
+   * saved look, a clip's other video), after the edits asked before it; answers
+   * the clips it created. The edits asked after it wait for it: a file is
+   * chosen and copied before, with `whilePicking`.
    */
   async sendChange(change: () => Promise<EditResponse | null>): Promise<number[]> {
     return this.inOrder(async () => {
@@ -839,9 +879,11 @@ export class EditorSession {
     });
   }
 
-  /** Shows the view an analysis answered with (a blur followed), as an edit's. */
+  /** Shows the view an analysis answered with (a blur followed), as an edit's; never once its project was closed. */
   acceptAnalysisView(view: ProjectView): void {
-    this.acceptView(view);
+    if (this.view) {
+      this.acceptView(view);
+    }
   }
 
   async undo(): Promise<void> {
@@ -874,22 +916,32 @@ export class EditorSession {
       return;
     }
     this.pause();
+    // From the tap on: the back end may take a second to answer (it tries the
+    // phone's encoders first), and a second tap must not start another export.
+    this.exportState = { phase: "running", format, fraction: 0, filePath: "" };
     const openingIdentity = this.view?.openingIdentity ?? null;
-    await this.inOrder(async () => {
+    this.exportStart = this.inOrder(async () => {
       try {
         const started = await backend.startExport(openingIdentity, format, choices, (event) =>
           this.followExport(event, format),
         );
-        // Progress may already have come; keep it.
-        const fraction = this.exportState.phase === "running" ? this.exportState.fraction : 0;
-        this.exportState = { phase: "running", format, fraction, filePath: started.filePath };
+        // A short export may have ended before this answer: its end stays.
+        if (this.exportState.phase === "running") {
+          this.exportState = { ...this.exportState, filePath: started.filePath };
+        }
       } catch (error) {
         this.exportState = { phase: "failed", details: describeEditorFailure(error) };
       }
     });
+    await this.exportStart;
   }
 
+  /** Stops the running export, or the one being started as soon as it runs. */
   async cancelExport(): Promise<void> {
+    await this.exportStart;
+    if (this.exportState.phase !== "running") {
+      return;
+    }
     try {
       await backend.cancelExport();
     } catch (error) {
@@ -1102,7 +1154,8 @@ export class EditorSession {
         if (number === this.transcriptionNumber) {
           this.transcription = { phase: "closed" };
         }
-        this.notice = translate("subtitles.added", { count: transcript.cues.length });
+        const count = transcript.cues.length;
+        this.notice = translate(count === 1 ? "subtitles.oneAdded" : "subtitles.added", { count });
       } catch (error) {
         if (number === this.transcriptionNumber) {
           this.transcription = {
@@ -1233,6 +1286,43 @@ export class EditorSession {
       await this.inOrder(() => this.placeFiles(picked, placementIn, project.openingIdentity));
       return true;
     });
+  }
+
+  /**
+   * Has the user choose a file with `pick` for a change of the open project (a
+   * clip's other video, a colour look, an `.srt` file) and waits for its copy,
+   * outside the changes' queue: the other edits go on meanwhile. Answers what
+   * `pick` did; `null` when the user closed the picker, and when the file could
+   * not be copied or the project was left meanwhile, which is said. One picker
+   * at a time: it does nothing while other files are on their way.
+   */
+  async whilePicking<Picked>(pick: () => Promise<Picked | null>): Promise<Picked | null> {
+    const project = this.view;
+    if (!project || this.isBusy) {
+      return null;
+    }
+    this.pause();
+    let chosen: Picked | null = null;
+    await this.whileBusy(async (load) => {
+      this.loading = { what: "files", copied: 0, total: 1 };
+      let picked: Picked | null;
+      try {
+        picked = await pick();
+      } catch (error) {
+        if (this.load === load) {
+          throw error;
+        }
+        this.notice = filesNotAdded(1, project.name);
+        return false;
+      }
+      if (this.load !== load) {
+        this.notice = picked === null ? this.notice : filesNotAdded(1, project.name);
+        return false;
+      }
+      chosen = picked;
+      return true;
+    });
+    return chosen;
   }
 
   /** Adds copied files to the project of `openingIdentity`; selects a clip added alone. */

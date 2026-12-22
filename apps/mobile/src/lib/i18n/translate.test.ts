@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 
+import { mobileEnglishMessages } from "./messages.en";
+import { mobileFrenchMessages } from "./messages.fr";
 import { describeEditorFailure, translate, translateUndoLabel } from "./translate";
 
 describe("the mobile texts", () => {
@@ -15,5 +17,22 @@ describe("the mobile texts", () => {
     expect(sentence).not.toContain("{name}");
     expect(describeEditorFailure({ code: "notACode", details: "the engine's words" })).toBe("the engine's words");
     expect(describeEditorFailure(new Error("broken"))).toBe("broken");
+  });
+
+  it("say a file that could not be copied, whose name the phone does not give", () => {
+    const sentence = describeEditorFailure({ code: "mediaUnreadable", details: "Unable to resolve host" });
+    expect(sentence).toBe(translate("editor.fileUnreadable"));
+  });
+
+  it("speak to the user as \"vous\", and never leave a plural in brackets", () => {
+    const familiar = /(^|[^\p{L}])(tu|te|toi|ton|ta|tes|[\p{L}]+-(?:toi|en|le|la|les))(?=[^\p{L}]|$)/iu;
+    for (const [key, words] of Object.entries(mobileFrenchMessages)) {
+      const found = familiar.exec(words)?.[2];
+      // "enregistrez-le" is polite, "enregistre-le" is not.
+      expect(found === undefined || /ez-/.test(found), `${key}: ${words}`).toBe(true);
+    }
+    for (const words of [...Object.values(mobileFrenchMessages), ...Object.values(mobileEnglishMessages)]) {
+      expect(words).not.toMatch(/\(\p{L}{1,2}\)/u);
+    }
   });
 });

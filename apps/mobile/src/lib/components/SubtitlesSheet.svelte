@@ -117,7 +117,12 @@
         <button type="button" class="secondary" onclick={() => void editorSession.subtitleTools.addHere()}>
           {translate("subtitles.addHere")}
         </button>
-        <button type="button" class="secondary" onclick={() => void editorSession.subtitleTools.importFile()}>
+        <button
+          type="button"
+          class="secondary"
+          disabled={editorSession.isBusy}
+          onclick={() => void editorSession.subtitleTools.importFile()}
+        >
           {translate("subtitles.importFile")}
         </button>
       </div>
