@@ -9,7 +9,9 @@
 //!
 //! 1. Each output sample sits at a fractional position of the input
 //!    (`output_index × input_units / output_units`, computed exactly with
-//!    integers).
+//!    integers), counted from the input's start, or from the sample a range
+//!    starts at ([`StereoResampler::starting_at`]): the same range converted
+//!    with more or less sound before it gives the same samples.
 //! 2. Its value is the sum of the input samples around that position, each
 //!    weighted by the ideal low-pass filter `sinc`, cut to a few samples on each
 //!    side by a Blackman window so that it stays short.
@@ -45,6 +47,8 @@ pub struct StereoResampler {
     input_units: u64,
     /// Output samples for `input_units` input samples.
     output_units: u64,
+    /// The input sample the first output one stands on.
+    first_input_frame: u64,
     /// Input samples used on each side, widened when there are fewer output samples.
     half_width_in_input_samples: usize,
     /// The windowed sinc from distance 0 to `half_width_in_input_samples`.
@@ -86,9 +90,19 @@ impl StereoResampler {
         Self {
             input_units,
             output_units,
+            first_input_frame: 0,
             half_width_in_input_samples,
             kernel_table,
         }
+    }
+
+    /// The same converter with its first output sample exactly on input sample
+    /// `first_input_frame`. The input before it is not given, but it still
+    /// counts in the samples around the first ones.
+    #[must_use]
+    pub fn starting_at(mut self, first_input_frame: u64) -> Self {
+        self.first_input_frame = first_input_frame;
+        self
     }
 
     /// Converts interleaved stereo samples. With [`Self::new`], the result lasts
@@ -96,7 +110,7 @@ impl StereoResampler {
     /// [`Self::fitting_length`], it has exactly the length asked for.
     pub fn resample(&self, interleaved_input: &[f32]) -> Vec<f32> {
         if self.is_a_copy() {
-            return interleaved_input.to_vec();
+            return without_the_first(interleaved_input, self.first_input_frame).to_vec();
         }
         let input_frame_count = interleaved_input.len() / STEREO_CHANNEL_COUNT;
         let output_frame_count = self.output_frame_count_for(input_frame_count as u64);
@@ -117,10 +131,11 @@ impl StereoResampler {
         self.input_units == self.output_units || self.input_units == 0
     }
 
-    /// Output samples per channel lasting `input_frame_count` input samples
-    /// (rounded up).
+    /// Output samples per channel lasting `input_frame_count` input samples, less
+    /// those before the first one converted (rounded up).
     fn output_frame_count_for(&self, input_frame_count: u64) -> u64 {
-        (u128::from(input_frame_count) * u128::from(self.output_units))
+        let converted_frame_count = input_frame_count.saturating_sub(self.first_input_frame);
+        (u128::from(converted_frame_count) * u128::from(self.output_units))
             .div_ceil(u128::from(self.input_units)) as u64
     }
 
@@ -128,7 +143,8 @@ impl StereoResampler {
     /// whole part and a fraction.
     fn input_position_of(&self, output_index: u64) -> (u64, f64) {
         let scaled_position = u128::from(output_index) * u128::from(self.input_units);
-        let whole_position = (scaled_position / u128::from(self.output_units)) as u64;
+        let whole_position =
+            self.first_input_frame + (scaled_position / u128::from(self.output_units)) as u64;
         let fraction =
             (scaled_position % u128::from(self.output_units)) as f64 / self.output_units as f64;
         (whole_position, fraction)
@@ -168,6 +184,14 @@ impl StereoResampler {
     }
 }
 
+/// `interleaved_samples` without the first `frame_count` samples per channel.
+fn without_the_first(interleaved_samples: &[f32], frame_count: u64) -> &[f32] {
+    let left_out = usize::try_from(frame_count)
+        .unwrap_or(usize::MAX)
+        .saturating_mul(STEREO_CHANNEL_COUNT);
+    interleaved_samples.get(left_out..).unwrap_or_default()
+}
+
 /// Changes the sample rate of a sound that comes piece by piece. Whatever the
 /// pieces, the samples given are exactly those [`StereoResampler::resample`]
 /// gives for the whole sound: each keeps its exact position counted from the
@@ -178,7 +202,8 @@ pub struct StreamingResampler {
     resampler: StereoResampler,
     /// The input still needed, interleaved.
     kept_input: Vec<f32>,
-    /// Where `kept_input` starts in the whole input, in samples per channel.
+    /// Where `kept_input` starts in the whole input, in samples per channel (what
+    /// is copied is not kept: the end of the input so far).
     first_kept_frame: u64,
     /// Output samples per channel given so far.
     given_frame_count: u64,
@@ -196,11 +221,25 @@ impl StreamingResampler {
         }
     }
 
+    /// The same converter with its first output sample exactly on input sample
+    /// `first_input_frame`, as [`StereoResampler::starting_at`]: call it before
+    /// any [`Self::push`].
+    #[must_use]
+    pub fn starting_at(mut self, first_input_frame: u64) -> Self {
+        self.resampler = self.resampler.starting_at(first_input_frame);
+        self
+    }
+
     /// Takes the next interleaved stereo samples (whole pairs) and gives the
     /// converted ones that are ready.
     pub fn push(&mut self, interleaved_input: &[f32]) -> Vec<f32> {
         if self.resampler.is_a_copy() {
-            return interleaved_input.to_vec();
+            let frames_before_the_first = self
+                .resampler
+                .first_input_frame
+                .saturating_sub(self.first_kept_frame);
+            self.first_kept_frame += (interleaved_input.len() / STEREO_CHANNEL_COUNT) as u64;
+            return without_the_first(interleaved_input, frames_before_the_first).to_vec();
         }
         self.kept_input.extend_from_slice(interleaved_input);
         let end_frame = self.end_of_input();
@@ -393,26 +432,61 @@ mod tests {
             (48_000, 8_000, 40),
             (48_000, 8_000, 0),
         ] {
-            let input = noise_like_sound(frame_count);
-            let whole = StereoResampler::new(input_rate, output_rate).resample(&input);
-            for piece_length in [1, 97, 1_024, 7_000] {
-                let mut resampler = StreamingResampler::new(input_rate, output_rate);
-                let mut most_kept = 0;
-                let mut pieces = Vec::new();
-                for piece in input.chunks(piece_length * STEREO_CHANNEL_COUNT) {
-                    pieces.extend(resampler.push(piece));
-                    most_kept = most_kept.max(resampler.kept_input.len() / STEREO_CHANNEL_COUNT);
-                }
-                pieces.extend(resampler.finish());
+            for first_frame in [0, 1, 1_103, 40_000] {
+                check_pieces_against_the_whole(input_rate, output_rate, frame_count, first_frame);
+            }
+        }
+    }
+
+    fn check_pieces_against_the_whole(
+        input_rate: u32,
+        output_rate: u32,
+        frame_count: usize,
+        first_frame: u64,
+    ) {
+        let input = noise_like_sound(frame_count);
+        let whole = StereoResampler::new(input_rate, output_rate)
+            .starting_at(first_frame)
+            .resample(&input);
+        for piece_length in [1, 97, 1_024, 7_000] {
+            let mut resampler =
+                StreamingResampler::new(input_rate, output_rate).starting_at(first_frame);
+            let mut most_kept = 0;
+            let mut pieces = Vec::new();
+            for piece in input.chunks(piece_length * STEREO_CHANNEL_COUNT) {
+                pieces.extend(resampler.push(piece));
+                most_kept = most_kept.max(resampler.kept_input.len() / STEREO_CHANNEL_COUNT);
+            }
+            pieces.extend(resampler.finish());
+            assert!(
+                pieces == whole,
+                "{frame_count} samples from {input_rate} to {output_rate} Hz in pieces of \
+                 {piece_length}, from {first_frame}: {} values instead of {}",
+                pieces.len(),
+                whole.len()
+            );
+            // The filter's width on each side, 96 samples from 48 to 8 kHz.
+            assert!(most_kept <= 2 * 96 + 1, "{most_kept} samples kept");
+        }
+    }
+
+    #[test]
+    fn a_range_converts_the_same_whatever_the_sound_before_it() {
+        for (input_rate, output_rate) in [(44_100, 48_000), (48_000, 44_100), (22_050, 48_000)] {
+            let input = noise_like_sound(30_000);
+            let range_start = 20_011;
+            let with_everything_before = StereoResampler::new(input_rate, output_rate)
+                .starting_at(range_start)
+                .resample(&input);
+            for frames_before in [100, 997, 1_024, 5_000] {
+                let decoded_from = range_start as usize - frames_before;
+                let with_less_before = StereoResampler::new(input_rate, output_rate)
+                    .starting_at(frames_before as u64)
+                    .resample(&input[decoded_from * STEREO_CHANNEL_COUNT..]);
                 assert!(
-                    pieces == whole,
-                    "{frame_count} samples from {input_rate} to {output_rate} Hz in pieces of \
-                     {piece_length}: {} values instead of {}",
-                    pieces.len(),
-                    whole.len()
+                    with_less_before == with_everything_before,
+                    "{input_rate} to {output_rate} Hz, {frames_before} samples before"
                 );
-                // The filter's width on each side, 96 samples from 48 to 8 kHz.
-                assert!(most_kept <= 2 * 96 + 1, "{most_kept} samples kept");
             }
         }
     }

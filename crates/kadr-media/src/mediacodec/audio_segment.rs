@@ -27,6 +27,13 @@
 //! and every later buffer 40 ms ahead of its sound. What comes out always begins
 //! with the sound of the first frame given, at that frame's time: with the tag,
 //! the delays left out are exactly the samples that come before it.
+//!
+//! That needs the first frame's time, and after a jump Android's MP3 extractor
+//! gives the time it was asked for, not the one of the frame it landed on (a file's
+//! table of contents places it a fraction of a second away at worst). Kadr does
+//! not jump in an MP3: it passes over the compressed frames before the range,
+//! without decoding them ([`pass_mp3_frames_before`]). Every read is then timed
+//! by the same count, from the start of the file.
 
 use std::path::Path;
 
@@ -51,12 +58,16 @@ use crate::backend::AudioSegmentRequest;
 use crate::error::MediaError;
 use crate::sound_processing::resampling::StereoResampler;
 use crate::sound_processing::time_stretch::stretch_stereo;
-use crate::sound_streaming::{ExactLengthOutput, SILENCE_PIECE_IN_FRAMES, SoundFitter};
+use crate::sound_streaming::{
+    ExactLengthOutput, SILENCE_PIECE_IN_FRAMES, SoundFitter, samples_before_range,
+};
 
 /// Sound decoded on each side of the requested range.
 const DECODING_MARGIN: TimeSpan = TimeSpan::from_milliseconds(100);
 /// A gap between two decoded buffers larger than this is filled with silence.
 const LARGEST_IGNORED_GAP_IN_MICROSECONDS: i64 = 1_000;
+/// The longest MP3 frame: 576 samples at 8 kHz, or 1 152 at 16 kHz.
+const LONGEST_MP3_FRAME_IN_MICROSECONDS: i64 = 72_000;
 
 /// Decodes the requested range of a file's sound.
 pub(crate) fn decode_audio_segment(
@@ -144,9 +155,11 @@ impl DecodedSound {
     /// Source samples per channel between the first decoded one and
     /// `source_start`; negative when the sound starts after it.
     fn lead_in_in_samples(&self, source_start: Timestamp) -> i64 {
-        let lead_in_in_microseconds =
-            microseconds_from_timestamp(source_start) - self.first_sample_time_in_microseconds;
-        lead_in_in_microseconds * i64::from(self.sample_rate_in_hertz) / 1_000_000
+        samples_before_range(
+            source_start,
+            self.first_sample_time_in_microseconds,
+            self.sample_rate_in_hertz,
+        )
     }
 }
 
@@ -220,17 +233,16 @@ fn open_sound_decoder(
         non_negative_value_of(&track_format, KEY_ENCODER_DELAY),
         non_negative_value_of(&track_format, KEY_SAMPLE_RATE),
     );
-    if read_from > 0 {
+    let is_mp3 = mime_type_of(&mut track_format).as_deref() == Some(MP3_MIME_TYPE);
+    if is_mp3 {
+        pass_mp3_frames_before(&mut extractor, stream_start_in_microseconds + read_from);
+    } else if read_from > 0 {
         extractor
             .seek_to_keyframe_before(stream_start_in_microseconds + read_from)
             .map_err(|reason| decoding_failure(file_path, reason))?;
     }
     let timing = match extractor.sample_time_in_microseconds() {
-        Some(first_input_time)
-            if mime_type_of(&mut track_format).as_deref() == Some(MP3_MIME_TYPE) =>
-        {
-            SoundTiming::CountedFrom(first_input_time)
-        }
+        Some(first_input_time) if is_mp3 => SoundTiming::CountedFrom(first_input_time),
         _ => SoundTiming::FromTheDecoder,
     };
     let decoder =
@@ -250,6 +262,22 @@ fn open_sound_decoder(
             first_sample_time_in_microseconds: microseconds_from_timestamp(decode_from),
         },
     })
+}
+
+/// Moves `extractor`, at the start of an MP3 track, to the last frames before
+/// `time_in_microseconds`, reading each frame on the way but decoding none: the
+/// extractor's times are right only as long as it did not jump (see the module's
+/// documentation).
+fn pass_mp3_frames_before(extractor: &mut MediaExtractor, time_in_microseconds: i64) {
+    let last_start_wanted = time_in_microseconds - LONGEST_MP3_FRAME_IN_MICROSECONDS;
+    while extractor
+        .sample_time_in_microseconds()
+        .is_some_and(|frame_time| frame_time < last_start_wanted)
+    {
+        if !extractor.advance() {
+            return;
+        }
+    }
 }
 
 impl SoundDecoder<'_> {
@@ -359,8 +387,11 @@ impl SoundDecoder<'_> {
             + sample_start_in_microseconds(sound.decoded_frame_count() as u64, sample_rate);
         let gap_in_microseconds = buffer_time_in_microseconds - expected_time;
         if gap_in_microseconds > LARGEST_IGNORED_GAP_IN_MICROSECONDS {
-            let mut missing_frames =
-                (gap_in_microseconds as u128 * u128::from(sample_rate) / 1_000_000) as usize;
+            // The closest whole number of samples: the times are rounded down to
+            // the microsecond, and a sample too few would move all that follows.
+            let mut missing_frames = (gap_in_microseconds as u128 * u128::from(sample_rate)
+                + 500_000)
+                .div_euclid(1_000_000) as usize;
             while missing_frames > 0 {
                 let silent_frames = missing_frames.min(SILENCE_PIECE_IN_FRAMES);
                 let length_with_silence =
@@ -424,19 +455,15 @@ fn fit_to_request(decoded: DecodedSound, request: &AudioSegmentRequest) -> Audio
             std::iter::repeat_n(0.0, silence_frames * STEREO_CHANNEL_COUNT),
         );
     }
-    let lead_in_source_samples = lead_in_source_samples.max(0) as f64;
-
     let stretched = stretch_stereo(&samples, source_rate, speed);
-    let resampled = StereoResampler::new(source_rate, output_rate).resample(&stretched);
-    let lead_in_output_samples = (lead_in_source_samples / speed * f64::from(output_rate)
-        / f64::from(source_rate))
-    .round() as usize;
-
-    let start = (lead_in_output_samples * STEREO_CHANNEL_COUNT).min(resampled.len());
-    let end =
-        (start + request.output_samples_per_channel * STEREO_CHANNEL_COUNT).min(resampled.len());
-    let mut result =
-        AudioBuffer::from_interleaved_stereo(output_rate, resampled[start..end].to_vec());
+    drop(samples);
+    // The range starts on this sample of the stretched sound (exactly, at
+    // normal speed).
+    let lead_in_stretched_samples = (lead_in_source_samples.max(0) as f64 / speed).round() as u64;
+    let resampled = StereoResampler::new(source_rate, output_rate)
+        .starting_at(lead_in_stretched_samples)
+        .resample(&stretched);
+    let mut result = AudioBuffer::from_interleaved_stereo(output_rate, resampled);
     result.resize(request.output_samples_per_channel);
     result
 }
