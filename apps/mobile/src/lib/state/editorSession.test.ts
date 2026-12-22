@@ -112,6 +112,7 @@ const backend = vi.hoisted(() => ({
     vi.fn<(clipId: number, openingIdentity: number | null, onProgress: (fraction: number) => void) => Promise<ProjectView>>(),
   stopBeatDetection: vi.fn<() => Promise<void>>(),
   importSubtitleFile: vi.fn<(fileName: string, openingIdentity: number | null) => Promise<EditResponse>>(),
+  stopCopies: vi.fn<() => Promise<void>>(),
   appFacts: vi.fn<() => Promise<AppFacts>>(),
   listProjects: vi.fn<() => Promise<ProjectSummary[]>>(),
   listMediaVideos: vi.fn<() => Promise<MediaVideo[]>>(),
@@ -204,6 +205,7 @@ beforeEach(() => {
   backend.listSpeechModels.mockResolvedValue(MODELS);
   backend.stopTranscription.mockResolvedValue(undefined);
   backend.getExportFormats.mockResolvedValue({ videoCodecs: [], soundFormats: [] });
+  backend.stopCopies.mockResolvedValue(undefined);
 });
 
 describe("the preview's frame", () => {
@@ -895,6 +897,8 @@ describe("a project left while something is on its way", () => {
 
     pickers[0]?.say({ copied: 4, total: 20 });
     expect(session.loading).toBeNull();
+    // The copies stop, but these were just done.
+    expect(backend.stopCopies).toHaveBeenCalledOnce();
     pickers[0]?.answer.resolve({ names: ["a.mp4", "b.mp4"], failedCount: 18 });
     expect(await creating).toBe(false);
     expect(backend.createProject).not.toHaveBeenCalled();
@@ -914,7 +918,8 @@ describe("a project left while something is on its way", () => {
     pickers[1]?.say({ copied: 1, total: 2 });
     pickers[0]?.say({ copied: 4, total: 20 });
     expect(session.loading).toEqual({ what: "project", copied: 1, total: 2 });
-    pickers[0]?.answer.reject(new Error("no space left"));
+    // What a pick whose copies were stopped answers.
+    pickers[0]?.answer.reject({ code: "superseded", details: "the copy was stopped", fileName: null });
     await first;
     expect(session.loading).toEqual({ what: "project", copied: 1, total: 2 });
     expect(session.isBusy).toBe(true);

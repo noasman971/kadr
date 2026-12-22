@@ -30,7 +30,7 @@ use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, Runtime, State};
 
 use crate::app_state::MobileState;
-use crate::media_picker::PickedKind;
+use crate::media_picker::{PickedKind, nothing_once_stopped};
 
 /// The folder of the app's colour looks, beside its media.
 pub const LOOKS_FOLDER_NAME: &str = "Looks";
@@ -140,7 +140,7 @@ pub async fn choose_clip_lut_file<R: Runtime>(
     let looks_folder = state.folders.root().join(LOOKS_FOLDER_NAME);
     let chosen = run_blocking(move || match file_name {
         Some(name) => look_file_in(&looks_folder, &name).map(Some),
-        None => crate::media_picker::pick_file(&app, &looks_folder),
+        None => nothing_once_stopped(crate::media_picker::pick_file(&app, &looks_folder)),
     })
     .await?;
     let Some(file_path) = chosen else {
@@ -193,7 +193,11 @@ pub async fn replace_clip_video<R: Runtime>(
         None => {
             let media_folder = state.folders.media_folder();
             run_blocking(move || {
-                crate::media_picker::pick_media(&app, &media_folder, PickedKind::Video)
+                nothing_once_stopped(crate::media_picker::pick_media(
+                    &app,
+                    &media_folder,
+                    PickedKind::Video,
+                ))
             })
             .await?
         }

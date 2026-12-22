@@ -30,6 +30,7 @@ use kadr_engine::title_style_presets::TITLE_STYLE_PRESETS_FILE_NAME;
 use serde::Serialize;
 
 use crate::editor::MobileExportFormat;
+use crate::picture_commands::LOOKS_FOLDER_NAME;
 use crate::trial_folder::is_video_name;
 
 /// The projects' folder.
@@ -45,6 +46,17 @@ pub const SPEECH_MODELS_FOLDER_NAME: &str = "SpeechModels";
 /// The folder of files read once and deleted: an `.srt` file being imported
 /// (decision record 0143).
 pub const IMPORTS_FOLDER_NAME: &str = "Imports";
+/// What the name of a file still being written ends with, by folder: a copy of
+/// a chosen file (`PickedFileNames.kt`), an export and a proxy
+/// (`kadr-engine`, which give the file its own name once it is whole). The
+/// speech models are left out: a download cut short goes on where it stopped.
+const UNFINISHED_FILES: [(&str, &str); 5] = [
+    (MEDIA_FOLDER_NAME, ".part"),
+    (IMPORTS_FOLDER_NAME, ".part"),
+    (LOOKS_FOLDER_NAME, ".part"),
+    (EXPORTS_FOLDER_NAME, ".exporting"),
+    (PROXIES_FOLDER_NAME, ".making"),
+];
 /// The extensions of exports: videos, sounds, GIFs and pictures
 /// ([`crate::editor::MobileExportFormat`]).
 const EXPORT_EXTENSIONS: [&str; 5] = ["mp4", "mp3", "gif", "png", "jpg"];
@@ -105,6 +117,39 @@ impl AppFolders {
             fs::create_dir_all(folder)?;
         }
         Ok(folders)
+    }
+
+    /// Deletes the files that copies, exports and proxies left half written when
+    /// the app was closed in the middle of them, and answers how many bytes that
+    /// frees. Call it when the app starts, before anything can write there.
+    pub fn delete_unfinished_files(&self) -> u64 {
+        let mut freed_bytes = 0;
+        for (folder_name, unfinished_ending) in UNFINISHED_FILES {
+            let folder = self.root.join(folder_name);
+            // A folder made later (the colour looks') has nothing to delete.
+            for (file_name, metadata) in files_of(&folder).unwrap_or_default() {
+                if file_name.ends_with(unfinished_ending)
+                    && fs::remove_file(folder.join(&file_name)).is_ok()
+                {
+                    freed_bytes += metadata.len();
+                }
+            }
+        }
+        freed_bytes
+    }
+
+    /// The finished exports still in the app's folder, by name. When the app
+    /// starts, on a phone with a gallery, they are the ones an earlier run had no
+    /// time to move there.
+    pub fn finished_exports(&self) -> Vec<PathBuf> {
+        let mut exports: Vec<PathBuf> = files_of(&self.exports_folder())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|(file_name, _)| is_export_name(file_name))
+            .map(|(file_name, _)| self.exports_folder().join(file_name))
+            .collect();
+        exports.sort();
+        exports
     }
 
     /// Where the app's folder is.
@@ -369,16 +414,7 @@ impl AppFolders {
     /// When `file_name` is not a plain MP4 or MP3 file name, or no such export
     /// exists (moved into the gallery already, say).
     pub fn export_path(&self, file_name: &str) -> CommandResult<PathBuf> {
-        let is_export_name = EXPORT_EXTENSIONS
-            .iter()
-            .any(|extension| has_extension(Path::new(file_name), extension));
-        if !is_plain_file_name(file_name) || !is_export_name {
-            return Err(CommandError::new(
-                ErrorCode::ExportFailed,
-                format!("{file_name} is not the name of an export in the app's folder"),
-            ));
-        }
-        let path = self.exports_folder().join(file_name);
+        let path = self.export_path_named(file_name)?;
         if !path.is_file() {
             return Err(CommandError::new(
                 ErrorCode::ExportFailed,
@@ -387,6 +423,22 @@ impl AppFolders {
             .about_file(&path));
         }
         Ok(path)
+    }
+
+    /// Where the export called `file_name` is, or was before it was moved into
+    /// the gallery.
+    ///
+    /// # Errors
+    ///
+    /// When `file_name` is not a plain file name of an export.
+    pub fn export_path_named(&self, file_name: &str) -> CommandResult<PathBuf> {
+        if !is_plain_file_name(file_name) || !is_export_name(file_name) {
+            return Err(CommandError::new(
+                ErrorCode::ExportFailed,
+                format!("{file_name} is not the name of an export in the app's folder"),
+            ));
+        }
+        Ok(self.exports_folder().join(file_name))
     }
 
     /// A path for the export of the project `project_name` in `format`, with a
@@ -428,6 +480,13 @@ fn has_extension(path: &Path, extension: &str) -> bool {
     path.extension()
         .and_then(|found| found.to_str())
         .is_some_and(|found| found.eq_ignore_ascii_case(extension))
+}
+
+/// Whether an export can be called `file_name`, by its extension.
+fn is_export_name(file_name: &str) -> bool {
+    EXPORT_EXTENSIONS
+        .iter()
+        .any(|extension| has_extension(Path::new(file_name), extension))
 }
 
 /// Whether `name` names a file without any folder: not empty, no separator,
@@ -636,6 +695,58 @@ mod tests {
                 ErrorCode::ExportFailed,
                 "{name}"
             );
+        }
+    }
+
+    #[test]
+    fn what_a_closed_app_left_half_written_is_deleted_and_nothing_else() {
+        let (_root, folders) = folders();
+        let looks = folders.root().join(LOOKS_FOLDER_NAME);
+        fs::create_dir_all(&looks).unwrap();
+        let unfinished = [
+            folders.media_folder().join("VID_1.mp4.part"),
+            folders.imports_folder().join("film.srt.part"),
+            looks.join("warm.cube.part"),
+            folders.exports_folder().join("Holidays.mp4.exporting"),
+            folders.proxies_folder().join("1a2b.4242.making"),
+        ];
+        let kept = [
+            folders.media_folder().join("VID_1.mp4"),
+            folders.media_folder().join("part.mp4"),
+            folders.exports_folder().join("Holidays.mp4"),
+            folders.exports_folder().join("Birthday.mp3"),
+            folders.proxies_folder().join("1a2b.mp4"),
+            folders.projects_folder().join("Holidays.kadr"),
+            // A download goes on where it stopped.
+            folders.speech_models_folder().join("ggml-tiny.bin.part"),
+        ];
+        for path in unfinished.iter().chain(&kept) {
+            fs::write(path, "123").unwrap();
+        }
+        assert_eq!(folders.delete_unfinished_files(), 15);
+        assert!(unfinished.iter().all(|path| !path.exists()));
+        assert!(kept.iter().all(|path| path.exists()));
+        assert_eq!(folders.delete_unfinished_files(), 0);
+        // Whole, and never moved into the gallery.
+        assert_eq!(
+            folders.finished_exports(),
+            [
+                folders.exports_folder().join("Birthday.mp3"),
+                folders.exports_folder().join("Holidays.mp4"),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_export_moved_away_still_has_a_place() {
+        let (_root, folders) = folders();
+        assert!(folders.export_path("Holidays.mp4").is_err());
+        assert_eq!(
+            folders.export_path_named("Holidays.mp4").unwrap(),
+            folders.exports_folder().join("Holidays.mp4")
+        );
+        for name in ["../Media/Clip.mp4", "Holidays", "Holidays.mp4.exporting"] {
+            assert!(folders.export_path_named(name).is_err(), "{name}");
         }
     }
 

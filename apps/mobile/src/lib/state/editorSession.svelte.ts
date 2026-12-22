@@ -473,12 +473,15 @@ export class EditorSession {
 
   /**
    * Stops waiting for what is on its way: the screen can be used again at once.
-   * The phone still copies the files chosen (nothing stops its picker's
-   * copies), but nothing will use them: answers the words that say so, `null`
-   * when no file is lost.
+   * The copies of the files chosen stop too, and those made are deleted, since
+   * nothing will use them: answers the words that say so, `null` when no file
+   * is lost.
    */
   private leaveLoad(): string | null {
     const copyingCount = this.load?.copyingCount ?? 0;
+    // Also those a tool asked for (a video replacing a clip's). Copies that
+    // could not be stopped only take storage.
+    void backend.stopCopies().catch(() => undefined);
     this.endLoad();
     if (copyingCount === 0) {
       return null;

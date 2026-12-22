@@ -35,7 +35,7 @@ use crate::editor::{
 };
 use crate::export_choices::ExportChoices;
 use crate::gallery::{GalleryVideo, SharedVideo};
-use crate::media_picker::{PickProgress, PickedFiles};
+use crate::media_picker::{PickProgress, PickedFiles, PickedKind, nothing_once_stopped};
 
 /// What the front end needs to know about the app.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -120,23 +120,38 @@ pub struct ProjectStarted {
 /// Opens the picker for `kind` (a video or photo to add, or music) and copies
 /// the chosen file into the media folder (decision 0141), or an `.srt` file
 /// into the imports folder (decision 0143); answers the copy's file name,
-/// `None` when the user cancelled.
+/// `None` when the user cancelled. Refused with `superseded` when
+/// [`stop_copies`] gave the copy up: the page says that the sound was not added.
 #[tauri::command]
 pub async fn pick_media<R: Runtime>(
     app: AppHandle<R>,
     state: State<'_, MobileState>,
-    kind: crate::media_picker::PickedKind,
+    kind: PickedKind,
 ) -> CommandResult<Option<String>> {
     let destination = match kind {
-        crate::media_picker::PickedKind::Subtitles => state.folders.imports_folder(),
+        PickedKind::Subtitles => state.folders.imports_folder(),
         _ => state.folders.media_folder(),
     };
-    let picked =
-        run_blocking(move || crate::media_picker::pick_media(&app, &destination, kind)).await?;
+    let picked = run_blocking(move || {
+        let picked = crate::media_picker::pick_media(&app, &destination, kind);
+        match kind {
+            // Its page has nothing to say about a file it no longer waits for.
+            PickedKind::Subtitles => nothing_once_stopped(picked),
+            _ => picked,
+        }
+    })
+    .await?;
     Ok(picked.and_then(|path| {
         path.file_name()
             .map(|name| name.to_string_lossy().into_owned())
     }))
+}
+
+/// Stops the copies of the files chosen, whose project the user left: nothing
+/// would use them, and they take storage and battery.
+#[tauri::command]
+pub async fn stop_copies<R: Runtime>(app: AppHandle<R>) -> CommandResult<()> {
+    run_blocking(move || crate::media_picker::stop_copies(&app)).await
 }
 
 /// Adds the media folder's files `file_names` (videos, photos, or a sound) to

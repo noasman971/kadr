@@ -21,6 +21,7 @@ class MainActivity : TauriActivity() {
     super.onWebViewCreate(webView)
     webView.addJavascriptInterface(HapticFeedback(webView), HapticFeedback.PAGE_NAME)
     webView.addJavascriptInterface(PhoneScreen(this), PhoneScreen.PAGE_NAME)
+    PickMark.forgetPage()
     goBackInThePageFirst(webView)
   }
 

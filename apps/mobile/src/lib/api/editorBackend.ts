@@ -127,6 +127,14 @@ export function pickSeveral(onProgress: (progress: PickProgress) => void): Promi
   return invoke("pick_several", { onProgress: channel });
 }
 
+/**
+ * Stops the copies of the files chosen, which the user no longer waits for;
+ * the pick under way fails with a `superseded` error.
+ */
+export function stopCopies(): Promise<void> {
+  return invoke("stop_copies");
+}
+
 /** What the picker offers: a video, a video or a photo, a sound, or an `.srt` file (decision record 0143). */
 export type PickedKind = "video" | "visual" | "sound" | "subtitles";
 

@@ -122,6 +122,13 @@ fn start() -> Result<(), tauri::Error> {
         .plugin(gallery::plugin())
         .setup(|app| {
             let folders = AppFolders::create(app_folder_root(app)?)?;
+            // Before any command can copy or export: they need the state below.
+            let freed_bytes = folders.delete_unfinished_files();
+            if freed_bytes > 0 {
+                report_log::log_text(&format!(
+                    "deleted {freed_bytes} bytes of unfinished copies and exports"
+                ));
+            }
             let trial = TrialFolder::create(trial_folder_root(app)?)?;
             let storage_app = app.handle().clone();
             let proxies = ProxyMaker::start(folders.proxies_folder(), move |folder| {
@@ -157,6 +164,7 @@ fn start() -> Result<(), tauri::Error> {
             editor_commands::list_media_videos,
             editor_commands::pick_several,
             editor_commands::pick_media,
+            editor_commands::stop_copies,
             editor_commands::add_media_files,
             editor_commands::get_thumbnail,
             editor_commands::get_waveform,
