@@ -1,5 +1,6 @@
 // The phone's short vibrations (decision record 0147): a light one when what a
-// finger moves snaps into place, a firmer one when a long press takes hold.
+// finger moves lands somewhere (a guide, a cut, a slider's step), a firmer one
+// when a long press takes hold.
 // Android's side (`HapticFeedback.kt`) asks the system for its own effects, so
 // a phone set to give no touch feedback stays still; on a computer nothing
 // happens.
@@ -20,7 +21,11 @@ function phoneHaptics(): PhoneHaptics | undefined {
   return typeof window === "undefined" ? undefined : window.KadrHaptics;
 }
 
-/** Something snapped into place, or passed a step. */
+/**
+ * Something landed in place, or a slider passed a step. One whose steps are too
+ * close to be told apart ticks only at the value that changes nothing
+ * (`isFelt`, `sliderGesture.ts`).
+ */
 export function hapticTick(): void {
   phoneHaptics()?.tick();
 }
