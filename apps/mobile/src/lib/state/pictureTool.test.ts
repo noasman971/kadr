@@ -9,7 +9,8 @@ import { TICKS_PER_SECOND } from "$desktop/time/ticks";
 
 const backend = vi.hoisted(() => ({
   getClipOverlay: vi.fn<(clipId: number, timeTicks: number) => Promise<ClipOverlay | null>>(),
-  chooseClipLutFile: vi.fn<(clipId: number, fileName: string | null, openingIdentity: number | null) => Promise<EditResponse | null>>(),
+  pickLookFile: vi.fn<() => Promise<string | null>>(),
+  chooseClipLutFile: vi.fn<(clipId: number, fileName: string, openingIdentity: number | null) => Promise<EditResponse>>(),
   pickClipColor: vi.fn<(clipId: number, timeTicks: number, sourceX: number, sourceY: number) => Promise<string>>(),
   startClipStabilization:
     vi.fn<(clipId: number, openingIdentity: number | null, onEvent: (event: StabilizationEvent) => void) => Promise<void>>(),
@@ -201,14 +202,16 @@ describe("a colour look", () => {
     const editor = standInEditor();
     const tool = new PictureTool(editor);
     tool.open("look");
-    backend.chooseClipLutFile.mockResolvedValueOnce(null);
+    backend.pickLookFile.mockResolvedValueOnce(null);
     await tool.chooseLook();
+    expect(backend.chooseClipLutFile).not.toHaveBeenCalled();
     expect(editor.notice).toBeNull();
 
+    backend.pickLookFile.mockResolvedValueOnce("Warm.cube");
     const withLook = projectView(7, videoClip({ colorLut: { fileName: "Warm.cube" } as ClipView["colorLut"] }));
     backend.chooseClipLutFile.mockResolvedValueOnce({ view: withLook, outcome: { createdClipIds: [], notices: [] } });
     await tool.chooseLook();
-    expect(backend.chooseClipLutFile).toHaveBeenLastCalledWith(2, null, 7);
+    expect(backend.chooseClipLutFile).toHaveBeenLastCalledWith(2, "Warm.cube", 7);
     expect(editor.view).toBe(withLook);
     expect(editor.notice).toBe(translate("picture.lookAdded"));
   });

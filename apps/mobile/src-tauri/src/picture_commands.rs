@@ -120,40 +120,41 @@ pub async fn pick_clip_color(
     .await
 }
 
-/// Gives clip `clip_id` the colour look of a `.cube` file, as one undo step:
-/// the clip's look takes this file and keeps its strength, or a look is added
-/// at full strength. The file is `file_name` of the app's looks folder when
-/// given (the computer, scripts); otherwise the system's file picker opens and
-/// the chosen file is copied there first (Android). Answers `None` when the
-/// user closed the picker. Only in the project of `opening_identity`.
+/// Opens the system's file picker and copies the chosen `.cube` file into the
+/// app's looks folder (Android): answers its name there, which
+/// [`choose_clip_lut_file`] takes, or `None` when the user closed the picker.
+/// Changes no project, so edits go on while the picker is open. A file that is not
+/// a colour look is refused, and its copy deleted.
 #[tauri::command]
-pub async fn choose_clip_lut_file<R: Runtime>(
+pub async fn pick_look_file<R: Runtime>(
     app: AppHandle<R>,
     state: State<'_, MobileState>,
-    clip_id: ClipId,
-    file_name: Option<String>,
-    opening_identity: Option<u64>,
-) -> CommandResult<Option<EditResponse>> {
-    state
-        .editor
-        .with_open_project(|open_project| open_project.check_shown_opening(opening_identity))?;
+) -> CommandResult<Option<String>> {
     let looks_folder = state.folders.root().join(LOOKS_FOLDER_NAME);
-    let chosen = run_blocking(move || match file_name {
-        Some(name) => look_file_in(&looks_folder, &name).map(Some),
-        None => nothing_once_stopped(crate::media_picker::pick_file(&app, &looks_folder)),
-    })
-    .await?;
-    let Some(file_path) = chosen else {
-        return Ok(None);
-    };
-    check_look_extension(&file_path)?;
-    let path_to_read = file_path.clone();
     run_blocking(move || {
-        load_color_lookup_table(&path_to_read)
-            .map(|_| ())
-            .map_err(|error| {
-                CommandError::new(ErrorCode::LutUnreadable, error).about_file(&path_to_read)
-            })
+        nothing_once_stopped(crate::media_picker::pick_file(&app, &looks_folder))?
+            .map(|copy| name_of_copied_look(&copy))
+            .transpose()
+    })
+    .await
+}
+
+/// Gives clip `clip_id` the colour look of the `.cube` file `file_name` of the
+/// app's looks folder, as one undo step: the clip's look takes this file and keeps
+/// its strength, or a look is added at full strength. Only in the project of
+/// `opening_identity`.
+#[tauri::command]
+pub async fn choose_clip_lut_file(
+    state: State<'_, MobileState>,
+    clip_id: ClipId,
+    file_name: String,
+    opening_identity: Option<u64>,
+) -> CommandResult<EditResponse> {
+    let looks_folder = state.folders.root().join(LOOKS_FOLDER_NAME);
+    let file_path = run_blocking(move || {
+        let file_path = look_file_in(&looks_folder, &file_name)?;
+        check_look(&file_path)?;
+        Ok(file_path)
     })
     .await?;
     let request = EditRequest::SetClipLut {
@@ -166,7 +167,6 @@ pub async fn choose_clip_lut_file<R: Runtime>(
     edit_and_show(&state, opening_identity, |session, adopts_format| {
         kadr_app_backend::editing::apply_edit_request(session, adopts_format, &request)
     })
-    .map(Some)
 }
 
 /// Replaces the video clip `clip_id` shows with another, as one undo step:
@@ -314,20 +314,38 @@ fn look_file_in(folder: &Path, file_name: &str) -> CommandResult<PathBuf> {
     Ok(path)
 }
 
-/// Refuses a chosen file that is not a `.cube` look (the picker shows every file).
-fn check_look_extension(file_path: &Path) -> CommandResult<()> {
-    let is_look = file_path
+/// The name of `copy`, just copied into the looks folder; a file that is not a
+/// colour look is deleted instead: nothing would ever use it.
+fn name_of_copied_look(copy: &Path) -> CommandResult<String> {
+    if let Err(refusal) = check_look(copy) {
+        // At worst it stays there, unused.
+        let _ = std::fs::remove_file(copy);
+        return Err(refusal);
+    }
+    copy.file_name()
+        .and_then(|name| name.to_str())
+        .map(str::to_string)
+        .ok_or_else(|| CommandError::internal("the copied look has no readable name"))
+}
+
+/// Refuses a file that is not a colour look Kadr can read (the picker shows every
+/// file).
+fn check_look(file_path: &Path) -> CommandResult<()> {
+    let is_named_as_one = file_path
         .extension()
         .is_some_and(|extension| extension.eq_ignore_ascii_case(LOOK_EXTENSION));
-    if is_look {
-        Ok(())
+    let refusal = if is_named_as_one {
+        match load_color_lookup_table(file_path) {
+            Ok(_) => return Ok(()),
+            Err(error) => CommandError::new(ErrorCode::LutUnreadable, error),
+        }
     } else {
-        Err(CommandError::new(
+        CommandError::new(
             ErrorCode::LutUnreadable,
             "a colour look is a .cube file: this one is not",
         )
-        .about_file(file_path))
-    }
+    };
+    Err(refusal.about_file(file_path))
 }
 
 /// Runs `work` off the async threads.
@@ -426,7 +444,26 @@ mod tests {
         assert!(look_file_in(folder.path(), "Warm.cube").is_ok());
         assert!(look_file_in(folder.path(), "Cold.cube").is_err());
         assert!(look_file_in(folder.path(), "../Warm.cube").is_err());
-        assert!(check_look_extension(Path::new("a/Warm.CUBE")).is_ok());
-        assert!(check_look_extension(Path::new("a/Warm.png")).is_err());
+    }
+
+    #[test]
+    fn a_picked_look_keeps_its_name_and_the_copy_of_another_file_is_deleted() {
+        let folder = tempfile::tempdir().unwrap();
+        let identity = "LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n";
+        let copied = |name: &str, content: &str| {
+            let copy = folder.path().join(name);
+            std::fs::write(&copy, content).unwrap();
+            copy
+        };
+        let look = copied("Warm.CUBE", identity);
+        assert_eq!(name_of_copied_look(&look).unwrap(), "Warm.CUBE");
+        assert!(look.is_file());
+        // Not named as a look, then named as one but unreadable.
+        for (name, content) in [("Warm.png", identity), ("Broken.cube", "LUT_3D_SIZE 2\n")] {
+            let copy = copied(name, content);
+            let refusal = name_of_copied_look(&copy).unwrap_err();
+            assert_eq!(refusal.code, ErrorCode::LutUnreadable);
+            assert!(!copy.exists(), "{name} is of no use to the app");
+        }
     }
 }

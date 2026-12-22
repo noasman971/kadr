@@ -75,8 +75,8 @@ const backend = vi.hoisted(() => ({
   getExportFormats: vi.fn<() => Promise<ExportFormats>>(),
   replaceClipVideo:
     vi.fn<(clipId: number, mediaFileName: string | null, openingIdentity: number | null) => Promise<EditResponse | null>>(),
-  chooseClipLutFile:
-    vi.fn<(clipId: number, fileName: string | null, openingIdentity: number | null) => Promise<EditResponse | null>>(),
+  pickLookFile: vi.fn<() => Promise<string | null>>(),
+  chooseClipLutFile: vi.fn<(clipId: number, fileName: string, openingIdentity: number | null) => Promise<EditResponse>>(),
   getClipOverlay: vi.fn<(clipId: number, timeTicks: number) => Promise<ClipOverlay | null>>(),
   startRegionTracking:
     vi.fn<
@@ -808,7 +808,7 @@ describe("a file chosen for a change", () => {
     expect(session.notice).toContain("Interview");
   });
 
-  it("gives a clip its look without holding back the other edits, and never goes back to an older view", async () => {
+  it("gives a clip its look in its turn, without holding back the other edits during the picker", async () => {
     const session = new EditorSession();
     const opened = projectView();
     Object.assign(opened.tracks[0]?.clips[0] ?? {}, { hasPicture: true });
@@ -816,17 +816,41 @@ describe("a file chosen for a change", () => {
     await session.openProject("Interview.kadr");
     session.select(3);
     session.picture.open("color");
-    const look = pendingAnswer<EditResponse | null>();
-    backend.chooseClipLutFile.mockReturnValue(look.promise);
-    backend.applyEdit.mockResolvedValue(answered(3));
+    const picker = pendingAnswer<string | null>();
+    backend.pickLookFile.mockReturnValue(picker.promise);
+    backend.applyEdit.mockResolvedValueOnce(answered(2));
     const choosing = session.picture.chooseLook();
     await session.edit({ type: "removeBeats", clipId: 3 });
-    expect(session.view?.revision).toBe(3);
-    look.resolve(answered(2));
-    await choosing;
-    expect(backend.chooseClipLutFile).toHaveBeenCalledWith(3, null, 7);
-    expect(session.view?.revision).toBe(3);
+    expect(session.view?.revision).toBe(2);
+
+    // An edit under way when the file is there: the look waits for its answer.
+    const edit = pendingAnswer<EditResponse>();
+    backend.applyEdit.mockReturnValueOnce(edit.promise);
+    const editing = session.edit({ type: "removeBeats", clipId: 3 });
+    backend.chooseClipLutFile.mockResolvedValueOnce(answered(4));
+    picker.resolve("Warm.cube");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(backend.chooseClipLutFile).not.toHaveBeenCalled();
+    edit.resolve(answered(3));
+    await Promise.all([editing, choosing]);
+    expect(backend.chooseClipLutFile).toHaveBeenCalledWith(3, "Warm.cube", 7);
+    expect(session.view?.revision).toBe(4);
     expect(session.notice).toBe(translate("picture.lookAdded"));
+  });
+
+  it("says why a look was refused, and not that it was added", async () => {
+    const session = new EditorSession();
+    const opened = projectView();
+    Object.assign(opened.tracks[0]?.clips[0] ?? {}, { hasPicture: true });
+    backend.openProject.mockResolvedValue(opened);
+    await session.openProject("Interview.kadr");
+    session.select(3);
+    session.picture.open("color");
+    backend.pickLookFile.mockResolvedValue("Warm.cube");
+    backend.chooseClipLutFile.mockRejectedValue({ code: "editRefused", details: "clip 3 does not exist" });
+    await session.picture.chooseLook();
+    expect(session.failure).not.toBeNull();
+    expect(session.notice).toBeNull();
   });
 });
 
