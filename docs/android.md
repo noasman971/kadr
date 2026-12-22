@@ -284,7 +284,9 @@ on a phone, a small video whose every frame is a keyframe
   are the export's meanwhile. The *Measure* screen's top bar shows
   `proxy 40 %`, then `proxy 1280×720`, and the preview reads it from then on. The folder
   keeps at most 2 GB, the least recently used deleted first and the open project's never,
-  and always leaves 1 GB free on the phone. Proxies made by an older version of Kadr
+  and always leaves 1 GB free on the phone: other projects' proxies are deleted to make
+  room, unless all of them would not be enough. The preview lists only the open
+  project's proxies. Proxies made by an older version of Kadr
   (`PROXY_FORMAT_VERSION`) are deleted once, when the app first needs one.
   A measurement waits until the proxy is made (`Making the proxy… 40 %`), then reads
   it, or the original with `"proxies": "off"`.
@@ -695,8 +697,8 @@ and *Steady* each open on their own tab. *Colour*: exposure, contrast, saturatio
 and temperature, the rest under *Advanced*, each slider shown on the preview while
 it moves and one undo step when the finger leaves it (`setClipColor`), and *Reset
 the colour*. *Look*: the system's file picker (`pickFile`, any file) copies a
-`.cube` file into the app's `Looks` folder and gives it to the clip
-(`choose_clip_lut_file`), with its strength and *Remove*. *Frame*: mirror
+`.cube` file into the app's `Looks` folder (`pick_look_file`, which refuses a file
+that is not one) and gives it to the clip (`choose_clip_lut_file`), with its strength and *Remove*. *Frame*: mirror
 either way, a quarter turn, reset, and *Crop on the picture*, where a handle
 in the middle of each edge of the picture on the preview crops that side
 (`setClipCrop`). *Background*: none, a blurred copy and its strength, or a

@@ -35,7 +35,8 @@ paths; its commands only lock its state and call them. The mobile app's
 `blur_commands.rs` does the same with its own state: `get_clip_overlay`,
 `start_region_tracking` and `cancel_region_tracking`, the analysis kept in
 `MobileState::tracking` and stopped when a project is opened, created or
-closed (`stop_analyses_of_project_left`, after the project is replaced).
+closed (`MobileState::stop_analyses`, called by `replace_project` after the project
+is replaced).
 
 **On the phone, the box is drawn with a finger on the preview.** An SVG lies
 over the picture with the canvas's size as its `viewBox`, so it is fitted like

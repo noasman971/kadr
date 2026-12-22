@@ -42,6 +42,11 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
 - The transitions' and the text's sheets start under half of the screen and grow to
   what they show when pulled up. A preview that can still be used stays above them.
 - Sliders tick at each step when their steps are far enough apart to be felt.
+- While a project plays, the sound that comes next is prepared ahead.
+- Leaving a project closes its videos and frees its sounds, and starting a video or a
+  GIF export does the same for the preview: the phone's few decoders go to the export.
+- Thumbnails scrolled past on a fast-moving timeline are no longer all made: those in
+  sight come first.
 
 ### Fixed (the phone's editor, second pass)
 
@@ -101,6 +106,28 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
 - Videos that do not say their colours are read as BT.709 from 1280 pixels wide, not
   only from 720 lines, on the computer too: a wide film had slightly wrong colours.
 - Proxies made by an older version of Kadr are deleted.
+- On a nearly full phone, the proxies of other projects are deleted to make room for
+  the open project's, which got none.
+- The waveform of a long sound is given up when its project is left, instead of holding
+  back the next project's.
+- A look is applied in its turn among the edits, and a chosen file that is not a look
+  is not kept.
+- Turning or folding the phone with the text sheet open no longer makes the page act as
+  if the keyboard were up.
+
+### Fixed (the sound of trimmed clips on the computer)
+
+- The sound of a clip that does not start at the beginning of its file could come early,
+  in the preview and in exports: by up to 22 ms in the AAC files measured at 44.1 and
+  48 kHz, and 62 ms at 16 kHz, as in voice recordings. It now starts on the exact sample.
+- The first 7 to 56 ms of a trimmed MP3 were damaged. They are the file's own sound now.
+
+### Changed (playing long clips on the computer)
+
+- Pressing Play on a long clip no longer decodes its whole sound first, but ten seconds
+  at a time around the playhead, as on the phone: about 0.15 s instead of 20 s on an
+  hour-long video, and at most ten minutes of sound kept in memory. A clip with sound
+  effects or another speed is still decoded whole.
 
 ### Added (placing and seeing on the phone)
 

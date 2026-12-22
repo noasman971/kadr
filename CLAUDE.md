@@ -581,6 +581,13 @@ Details: [docs/architecture.md](docs/architecture.md).
   `handle_holding_first_frame`, never the forward rule. The curve's integral uses
   big integers and its inverse a binary search: map once per frame or block,
   never per sample (the sound stretch takes a closure per output block).
+- FFmpeg sound ranges: never jump exactly to a range's start. After a jump the AAC
+  decoder gives nothing for the first frame and the MP3 one a damaged frame, and
+  `asetpts=PTS-STARTPTS` closes the gap: the sound came up to a frame early (62 ms at
+  16 kHz). `DECODING_MARGIN_BEFORE_RANGE` covers it, `sound_range_start.rs` checks it.
+- Tests comparing two readings of an AAC file use a tone without noise and a small
+  tolerance (0.001): FFmpeg's encoder may keep only the level of a noisy band, and the
+  decoder draws that noise anew after each jump.
 - The WSOLA (`kadr-media/src/sound_processing/time_stretch.rs`) centres each piece on the input
   moment the mapping gives for the middle of its place in the output. Placed by
   its start, a piece's content played `d × (1 − 1/speed)` late `d` into it: beeps
@@ -1122,6 +1129,11 @@ Details: [docs/architecture.md](docs/architecture.md).
   come included, when the opening changes: every mobile project's media
   numbers start at 1, so an answer for the old project would show another
   video's frames.
+- **Mobile back end:** never call `Editor::replace` from a command. Opening, creating
+  and closing go through `MobileState::replace_project`, which frees what the project
+  left held, and an export's start through `make_room_for_an_export`. Take what a
+  request needs (snapshot, sound, waveform ticket) inside `with_open_project`, or a
+  late call reaches the next project.
 - Svelte 5's `$state` wraps plain objects in proxies: after `this.state = {
   video }`, `this.state.video === video` is false. Compare an id or a path
   (the mobile export's move into the gallery compares its file path).

@@ -77,6 +77,10 @@ decoder → atrim (range) → asetpts (restart at 0) → atempo (speed, pitch ke
         → aresample (project rate) → aformat (float, stereo) → padded / cut to length
 ```
 
+Decoding starts 500 ms before the range (`DECODING_MARGIN_BEFORE_RANGE`), and `atrim`
+leaves that out: an AAC decoder gives nothing for the first frame after a jump and an
+MP3 decoder a damaged one, and `asetpts` would close the gap, bringing the sound early.
+
 Clip positions in samples are computed with the same rounding for every clip, so
 clips placed end to end leave no gap. Volumes (constant or keyframed) are applied
 while mixing.
