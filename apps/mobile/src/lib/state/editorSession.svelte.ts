@@ -99,8 +99,8 @@ export interface ExportedVideo {
  * Where the export stands. The user first chooses the video or its sound alone
  * (`choosing`). Once written, the file is moved into the gallery (`saving`,
  * decision record 0049); `gallery` says where it went, `null` when it stayed in
- * the app's folder (Android 9, the computer, or a failure, which
- * `galleryFailure` explains).
+ * the app's folder (Android 9, the computer, or a gallery that did not take it:
+ * `hasGalleryFailed`).
  */
 export type ExportState =
   | { phase: "idle" }
@@ -112,7 +112,7 @@ export type ExportState =
       format: MobileExportFormat;
       video: ExportedVideo;
       gallery: GalleryVideo | null;
-      galleryFailure: string | null;
+      hasGalleryFailed: boolean;
     }
   | { phase: "failed"; details: string }
   | { phase: "cancelled" };
@@ -1004,20 +1004,21 @@ export class EditorSession {
   }
 
   /**
-   * Moves the finished export into the gallery (decision record 0049); when
-   * that fails, it stays in the app's folder and the sheet says why.
+   * Moves the finished export into the gallery (decision record 0049). When
+   * that fails, it stays in the app's folder until Kadr starts again and tries
+   * again: the sheet says so. The back end logs why.
    */
   private async moveIntoGallery(video: ExportedVideo, format: MobileExportFormat): Promise<void> {
     let gallery: GalleryVideo | null = null;
-    let galleryFailure: string | null = null;
+    let hasGalleryFailed = false;
     try {
       gallery = await backend.publishExport(fileNameOf(video.filePath));
-    } catch (error) {
-      galleryFailure = describeEditorFailure(error);
+    } catch {
+      hasGalleryFailed = true;
     }
     // State objects are proxies: compare the export's path, not the object.
     if (this.exportState.phase === "saving" && this.exportState.video.filePath === video.filePath) {
-      this.exportState = { phase: "finished", format, video, gallery, galleryFailure };
+      this.exportState = { phase: "finished", format, video, gallery, hasGalleryFailed };
     }
   }
 

@@ -50,7 +50,7 @@ export const mobileEnglishMessages = {
   "export.where": "Saved in {path}",
   "export.saving": "Putting the video in your gallery…",
   "export.inGallery": "It is in your gallery",
-  "export.galleryFailed": "It could not be put in your gallery and stays in the app's folder: {details}",
+  "export.galleryFailed": "It could not be put in your gallery, perhaps because your phone is short of space. Free some, and Kadr will try again the next time it starts.",
   "export.share": "Share",
   "export.shareTitle": "Share the video",
   "export.size": "{megabytes} MB, exported in {seconds} s",

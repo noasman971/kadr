@@ -49,7 +49,7 @@ export const mobileFrenchMessages: MobileMessages = {
   "export.where": "Enregistré dans {path}",
   "export.saving": "Ajout de la vidéo à votre galerie…",
   "export.inGallery": "C'est dans votre galerie",
-  "export.galleryFailed": "Elle n'a pas pu être ajoutée à votre galerie et reste dans le dossier de l'app : {details}",
+  "export.galleryFailed": "L'export n'a pas pu être ajouté à votre galerie, peut-être faute de place sur votre téléphone. Libérez de l'espace : Kadr réessaiera à son prochain démarrage.",
   "export.share": "Partager",
   "export.shareTitle": "Partager la vidéo",
   "export.size": "{megabytes} Mo, exporté en {seconds} s",

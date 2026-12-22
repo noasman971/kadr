@@ -266,7 +266,7 @@ describe("a page that starts", () => {
     say(FINISHED);
     await vi.waitFor(() => expect(session.exportState.phase).toBe("finished"));
     expect(backend.publishExport.mock.calls).toEqual([["Interview.mp4"]]);
-    expect(session.exportState).toMatchObject({ gallery: IN_GALLERY, galleryFailure: null });
+    expect(session.exportState).toMatchObject({ gallery: IN_GALLERY, hasGalleryFailed: false });
     session.dismissExport();
     expect(backend.forgetExport).toHaveBeenCalledOnce();
   });
@@ -649,6 +649,25 @@ describe("the export", () => {
     answer.resolve({ filePath: "Exports/Interview.png" } as ExportStarted);
     await starting;
     await vi.waitFor(() => expect(session.exportState.phase).toBe("finished"));
+  });
+
+  it("is finished even when the gallery does not take it, and never says that it is not", async () => {
+    const session = await sessionWithAProject();
+    backend.startExport.mockResolvedValue({ filePath: "Exports/Interview.mp4" } as ExportStarted);
+    backend.publishExport.mockRejectedValue({ code: "exportFailed", details: "ENOSPC", fileName: "Interview.mp4" });
+    await session.startExport("mp4");
+    backend.startExport.mock.calls[0]?.[3]({
+      type: "finished",
+      filePath: "Exports/Interview.mp4",
+      fileSizeInBytes: 1_000,
+      elapsedSeconds: 3,
+      encoderName: "c2.android.avc.encoder",
+    } as ExportEvent);
+    await vi.waitFor(() => expect(session.exportState.phase).toBe("finished"));
+    expect(session.exportState).toMatchObject({ gallery: null, hasGalleryFailed: true });
+    expect(session.failure).toBeNull();
+    // The sheet's words take nothing from the error: the export itself did not fail.
+    expect(translate("export.galleryFailed")).not.toMatch(/\{\w+\}/);
   });
 
   it("is cancelled once started when Cancel is tapped while it starts, and not at all when it never did", async () => {

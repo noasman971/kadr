@@ -57,8 +57,8 @@
       {#if !state.gallery}
         <p class="detail">{translate("export.where", { path: state.video.filePath })}</p>
       {/if}
-      {#if state.galleryFailure}
-        <p class="detail" role="alert">{translate("export.galleryFailed", { details: state.galleryFailure })}</p>
+      {#if state.hasGalleryFailed}
+        <p class="detail" role="alert">{translate("export.galleryFailed")}</p>
       {/if}
       <p class="detail">
         {translate("export.size", {
