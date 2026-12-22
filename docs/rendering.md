@@ -380,10 +380,11 @@ cargo run --release -p kadr-render --example transition_gallery -- times
 
 Measured on the laptop (Core Ultra 9 185H, Intel Arc, 2026-12-22): one frame halfway
 through the transition, where the blurs are the longest, the fastest of fifteen, with
-the picture read back. Other builds kept the computer busy during the whole sitting:
-the CPU columns, spread over every core, are upper bounds and do not rank the styles
-(two sittings gave some of them three times apart); the GPU columns moved much less.
-No phone has been measured.
+the picture read back. It is one sitting, while other builds kept the computer busy:
+read every number as an upper bound, and do not rank close styles by them, above all
+on the CPU, whose work is spread over every core. Earlier sittings, which took the
+middle frame of fifteen, gave the same style up to five times apart on both.
+Measure again on a quiet computer before optimising. No phone has been measured.
 
 | Style | CPU 720p | CPU 1080p | GPU 720p | GPU 1080p |
 |---|---|---|---|---|
