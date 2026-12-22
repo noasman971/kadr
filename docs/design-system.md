@@ -11,9 +11,10 @@ this is in [mockups/index.html](mockups/index.html).
 - **Dark theme by default** (the picture stands out better), light theme available.
   Both themes define the same tokens.
 - **The mobile app is always dark** and has its own neutral greys (`apps/mobile`,
-  `mobile.css`, [decision 0145](decisions/0145-mobile-dark-design.md)): white
-  (`--color-chosen`) marks what is chosen or selected, the accent only the
-  screen's main action, transitions and keyframes.
+  `mobile.css`, decisions [0145](decisions/0145-mobile-dark-design.md) and
+  [0147](decisions/0147-mobile-placing-live-edits-and-calmer-editor.md)): white
+  marks what is chosen or selected and is the accent too, for the screen's main
+  action; only the timeline's lanes have colours, one for each kind of clip.
 - **One icon family:** [Lucide](https://lucide.dev) (ISC license), 16 px, stroke 2.
   Every icon button has a tooltip with its shortcut and an `aria-label`.
 - **One typeface:** Inter, bundled with the app (SIL Open Font License), with

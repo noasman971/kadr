@@ -275,7 +275,10 @@ on a phone, a small video whose every frame is a keyframe
   analysis. Nothing about proxies goes into `.kadr` files.
 - **The app** (`apps/mobile/src-tauri/src/proxy_maker.rs`): opening a project, or
   a video on the *Measure* screen, finds each video's proxy in the app's `Proxies`
-  folder or makes it, on a thread of its own; the *Measure* screen's top bar shows
+  folder or makes it, on a thread of its own, one after the other
+  ([decision 0146](decisions/0146-several-videos-and-a-quick-opening.md)): in
+  timeline order, the video under the playhead first, and more slowly while the
+  preview is asked for frames. The *Measure* screen's top bar shows
   `proxy 40 %`, then `proxy 1280×720`, and the preview reads it from then on. The folder keeps at most 2 GB, least recently used first.
   A measurement waits until the proxy is made (`Making the proxy… 40 %`), then reads
   it, or the original with `"proxies": "off"`.
@@ -297,42 +300,105 @@ adb -s emulator-5560 shell "cd /data/local/tmp && chmod +x preview_frame_times &
 
 ## Mobile editor
 
-`apps/mobile` is the mobile editor's first slice
-([decision 0047](decisions/0047-mobile-editor-first-slice.md)): the trial below
-grew into it, and stays as its *Measure* screen. The app starts on the
-**projects** (the last saved first); *New project* starts one from a video, chosen
-in the system's **photo picker** on a phone ([decision
-0048](decisions/0048-phone-videos-copied-into-the-app-folder.md): the video is
-copied into the app's folder, no permission needed) or among the videos already in
-the app's `Media` folder. The project takes the video's size and frame rate (a
-phone's vertical video gives a vertical project). The **editor** shows:
+`apps/mobile` is the mobile editor. Its first slice
+([decision 0047](decisions/0047-mobile-editor-first-slice.md)) grew out of the
+trial below, which stays as its *Measure* screen; its look and layout are those of
+decisions [0145](decisions/0145-mobile-dark-design.md) and
+[0147](decisions/0147-mobile-placing-live-edits-and-calmer-editor.md).
 
-- the project's name, undo, redo and *Export* on top;
-- the preview, drawn like the trial's (the frame protocol, the desktop's WebGL
-  renderer, two frames ahead while playing, the videos' proxies once made);
-- the playhead's time and the project's length, and play / pause between them;
+The app starts on the **projects**, the last saved first, as large covers (the
+start of each one's first clip) with their name and when they were saved. *New
+project* opens the system's **photo picker** at once: several videos and photos can
+be chosen ([decision 0146](decisions/0146-several-videos-and-a-quick-opening.md)),
+copied into the app's folder with no permission needed ([decision
+0048](decisions/0048-phone-videos-copied-into-the-app-folder.md)), and they go one
+after the other in the order they were tapped. The project takes the first video's
+size and frame rate (a phone's vertical video gives a vertical project); photos
+alone give a 1080p project, upright or lying like the first one. The editor is
+shown as soon as the picker closes, with a thin line that fills up as the files are
+copied; a file that cannot be read is left out, and the editor says how many were.
+*More*, at the top, lists the videos already in the app's `Media` folder, each of
+which starts a project, and opens *Measure*; on a computer, which has no photo
+picker, *New project* opens it too.
+
+The **editor** shows, from top to bottom:
+
+- a cross back to the projects, the project's size ("1080p") and *Export*, the last
+  two opening the export sheet;
+- the **preview**, drawn like the trial's (the frame protocol, the desktop's WebGL
+  renderer, two frames ahead while playing, the videos' proxies once made). What the
+  editor has to say ("Undone: …", or a failure, which stays until it is closed)
+  floats over its bottom, so nothing moves when it comes and goes;
+- the **transport row**: full screen, the playhead's time and the project's length,
+  play / pause, the diamond that keys the selection (phase 9r, below), undo and redo.
+  **Full screen** leaves the preview, a slider to move through the project, the time
+  and play / pause;
 - the **touch timeline**: the main track's clips under a playhead fixed in the
   middle. One finger slides the timeline (the preview follows), two pinch to zoom,
-  a tap selects a clip. The selected clip shows a handle on each edge: dragging one
-  shows the new edge's frame, and letting go **trims** it, the rest of the track
-  following (`rippleTrimClip`). Each clip is tiled with **thumbnails** of the
-  moments of its file it shows (decision 0049: `get_thumbnail`, the desktop's
-  thumbnail thread, reading the proxy once made), its name on a plate at its top
-  left. Above it, each **subtitle track** is a lane of cues, the top track first
-  (phase 9i, below), and above them each **title track** a lane of titles
-  (phase 9l, below);
+  a tap selects a clip. The selected clip has a white frame, its length in its
+  corner and a handle outside each edge: dragging one shows the new edge's frame,
+  and letting go **trims** it, the rest of the track following (`rippleTrimClip`).
+  Each clip is tiled with **thumbnails** of the moments of its file it shows
+  (decision 0049: `get_thumbnail`, the desktop's thumbnail thread), read from the
+  proxy once made and, before that, from the keyframe before each moment (decision
+  0146). Above it, each **subtitle track** is a lane of cues, the top track first
+  (phase 9i, below), and above them each **title track** a lane of titles (phase 9l,
+  below); under it, each **audio track** is a lane of sounds with their waveforms
+  (phase 9k, below);
 - a row of **tools that follow the selection** ([decision
-  0140](decisions/0140-mobile-blur-and-contextual-tools.md)), which the thumb
-  scrolls when it outgrows the screen: *Split* at the playhead (`splitClips`)
-  always; with nothing selected, *Text* (phase 9l, below), *Automatic
-  subtitles* and *Format* (phase 9p, below); with a clip, *Blur* (phase 9j, below),
-  *Picture* (phase 9n, below), *Transition* (phase 9o, below) and *Delete* the clip, the gap closing (`removeClips` with
-  `closeGaps`); with a subtitle cue, *Change
-  the words* and *Delete*; with a title, *Words*, *Style*, *Animation* and
-  *Delete*.
+  0140](decisions/0140-mobile-blur-and-contextual-tools.md), `ToolRow.svelte`),
+  which the thumb scrolls when it outgrows the screen. With something selected, it
+  starts with a way back to the whole project's tools.
 
-Beside the play button, a **diamond and two arrows** key what is selected
-(phase 9r, below).
+| Selected | Tools |
+|---|---|
+| Nothing | *Split* at the playhead, *Music*, *Text*, *Subtitles*; *Blur*, *Colour* and *Look* for the main track's clip under the playhead, which they select; *Format* |
+| A clip of the main track | *Split*, *Speed*, *Sound*, *Delete* (the gap closes: `removeClips` with `closeGaps`), *Blur*, *Colour*, *Look*, *Frame*, *Background*, *Transition*, *Duplicate*, *Replace*, *Freeze frame*, *Mirror*, *Key*, *Blend*, *Steady*, without those the clip cannot take |
+| A sound | *Split*, *Sound*, *Speed*, *Delete* |
+| A title | *Words*, *Style*, *Animation*, *Split*, *Delete* |
+| A subtitle cue | *Change the words*, *Style*, *Split*, *Delete* |
+
+*Curve* joins them while the playhead is between two keyframes of a clip, a title or
+a sound.
+
+**Placing on the preview** (decision 0147, `PlaceOverlay.svelte`): the selected
+title or clip has a box on the preview. **One finger moves it, two pinch and turn
+it**, and letting go sends the change as one undo step (`setClipValues`, a keyframe
+at the playhead for an animated value). A title's box has a button at each corner:
+delete, change the words, duplicate, and a handle that turns and resizes it around
+its middle with one finger. What moves lands on the middle of the picture, on its
+edges, or in line with the middle and the edges of the other titles and clips shown
+at that moment, when it comes less than 7 CSS pixels from them: a yellow line shows
+it and the phone ticks (`gestures/alignmentGuides.ts`). Its edges count only while
+it is upright, or a quarter turn, and one finger moves it. It also lands on quarter
+turns (within 5°) and, when resized, on its own size (within 3 %). A tap selects
+what is under it, the top one first; on the selected title it opens its words, and
+beside everything it lets the selection go. A title can still be placed while the
+sheet of its words, style or animation is open.
+
+**Edits shown under the finger** (decision 0147): while a finger places something,
+or moves a slider of the picture, blur or subtitle style sheets, the preview shows
+the edit before it is made. `editorSession.tryOut` runs the tool's change, keeps the
+edit it would send, and asks the playhead's frame with it (the frame protocol's
+`trial`, "How a frame travels" below); the back end renders a copy of the project
+after that edit (`kadr_app_backend::trial_edit`) and changes nothing else: no undo
+step, no save. The change is made once, when the finger lifts. While playing,
+nothing is tried out. The other sliders (sound, speed, transitions, a title's style
+and animation) are sent when the finger lifts, without a trial.
+
+**Vibrations and the back button** (decision 0147): `MainActivity.kt` gives the page
+the system's own touch effects (`HapticFeedback.kt`, `window.KadrHaptics`), so no
+permission is needed and a phone set to give no touch feedback stays still. A light
+tick goes with a guide, a cut the playhead passes while a finger slides the
+timeline, a keyframe tapped, a new place while a clip is reordered and a slider that
+passes the value changing nothing; a firmer one with the long press that lifts a
+clip. The phone's **back button** asks the page first (`window.kadrGoBack`,
+`state/backSteps.ts`): it closes the open sheet or panel, then lets the selection
+go, leaves the full screen, closes the project, and only then leaves the app.
+
+None of decisions 0146 and 0147 has run on the emulator or a phone yet, and their
+Kotlin has not been compiled (2026-12-22). The checks told below, dated before, were
+made with the layout before them: the edits are described as they were tapped then.
 
 **Subtitle cues on the timeline** (phase 9i): the timeline grows by one 30-pixel
 lane per subtitle track, each cue a block with its words. A tap selects a cue;
@@ -350,8 +416,8 @@ nearest to the cut, `split_cue_text_at_fraction`) and *Delete* removes
 it, the later cues staying where they are (`removeClips` without `closeGaps`).
 The geometry and the requests are pure functions
 (`apps/mobile/src/lib/editing/subtitleLanes.ts`), tested with the editor's state
-(`editorSession.test.ts`). Adding a cue by hand and the subtitles' style stay on
-the computer for now.
+(`editorSession.test.ts`). Adding a cue by hand and the subtitles' style came with
+phase 9q (below).
 
 Checked on the API 36 emulator (2026-12-16) with real touch events through
 DevTools, on the three cues the automatic subtitles had made:
@@ -405,20 +471,25 @@ panel's hint changed height when the overlay came, which resized the preview
 under the finger (a box drawn 260 px high came out 224 px).
 
 **Media and music** (phase 9k, [decision
-0141](decisions/0141-mobile-media-music-and-reordering.md)): with nothing
-selected, *Add* opens the photo picker for videos and photos (several at once,
-[decision 0146](decisions/0146-several-videos-and-a-quick-opening.md)) and inserts them at
-the main track's cut nearest the playhead (`InsertTimeInTrack`, then the clip,
-one undo step); *Music* opens the system's file picker for a sound and starts it
-at the playhead on a sound lane under the main track. `MediaPickerPlugin.kt`
-copies the chosen file into `Media/`, and rewrites a HEIC photo, or one stored
-on its side with an EXIF orientation, as an upright JPEG (`ImageDecoder`): the
-engine reads PNG, JPEG and WebP as stored. A tap selects a sound; the selected
+0141](decisions/0141-mobile-media-music-and-reordering.md)): the plus over the
+timeline's right end (*Add* in the checks below) opens the photo picker for videos
+and photos, several at once, and inserts them one after the other at the main track's cut
+nearest the playhead (`InsertTimeInTrack`, then the clips, one undo step); a clip
+added alone is selected. *Music* opens the system's file picker for a sound and
+starts it at the playhead on a sound lane under the main track; so does a tap on
+*Add a sound*, the empty lane shown while the project has none. Each sound shows its
+**waveform** (decision 0147): `get_waveform`, the computer's (`waveforms.rs`, moved
+into `kadr-app-backend`), made once per file and kept while the app runs, drawn as
+thin bars that follow the clip's speed and direction (`editing/waveformBars.ts`).
+`MediaPickerPlugin.kt` copies the chosen files into `Media/`, and rewrites a HEIC
+photo, or one stored on its side with an EXIF orientation, as an upright JPEG
+(`ImageDecoder`): the engine reads PNG, JPEG and WebP as stored. A tap selects a sound; the selected
 sound follows a finger along its lane, its handles trim it, and *Split* and
 *Delete* leave the rest of its lane in place. A long press (450 ms) on a
 main-track clip turns the track into a row of blocks, one per clip; the clip
 goes where the finger lets it go (`MoveClipInTrackOrder`, its cues with it). The
-speaker at the left of the main track mutes every track that plays sound.
+speaker just before the first clip, which slides away with it, mutes every track
+that plays sound.
 
 Checked on the API 36 emulator (2026-12-21) with real touch events through
 DevTools and taps in the system's pickers (`adb shell input tap`), on a project
@@ -440,8 +511,7 @@ started from a 4-second video with a 440 Hz tone:
   44.5 dB from its source at 1.5 s.
 - Seven undos took back each step one at a time, to the starting project.
 A tap 6 px right of the speaker was taken by it (WebView snaps nearby taps onto
-buttons), and muted everything: one undo puts it back. The speaker first hid the
-start of the clip names; they now start right of it. A HEIC photo was not
+buttons), and muted everything: one undo puts it back. A HEIC photo was not
 checked: the emulator's gallery has none.
 
 **Titles** (phase 9l, [decision
@@ -451,21 +521,17 @@ big word), and *Add* puts a three-second title at the playhead's frame
 (`addTitle`, on a *Titles* track above the videos). Each title track is a
 30-pixel lane above the subtitle lanes. A tap selects a title, and the
 playhead comes onto it (after its entry animation) so the preview shows it
-with a dashed box: **one finger on the title moves it, two fingers pinch it
-larger or smaller and turn it** (landing on upright within 5°), and letting
-go sends the change as one undo step (`setClipValues`, a keyframe at the
-playhead for an animated value). The box is the rendered picture's
-(`get_title_overlay`: the words rasterised, placed like the renderer places
-them). A tap on the title opens its words; a tap beside it lets it go. On
-the lane, the selected title's handles move its edges and a finger on it
-moves it, between the clips around it (`trimClip`, `moveClip`; nothing else
-moves). *Style* gives one of the computer's seven built-in looks
+with its box, which fingers move, pinch and turn ("Placing on the preview"
+above). The box is the rendered picture's (`get_title_overlay`: the words
+rasterised, placed like the renderer places them). On the lane, the selected
+title's handles move its edges and a finger on it moves it, between the clips
+around it (`trimClip`, `moveClip`; nothing else moves). *Style* gives one of the computer's seven built-in looks
 (`apply_title_style`), a colour, the size and bold; *Animation* the entry and
 exit (fade, slide and its direction, pop, type on, word by word, or none) and
 their durations, with the desktop's edits (`textAnimationEdits.ts`). *Split*
 cuts a selected title at the playhead and *Delete* leaves its place empty.
 The lanes and requests are pure functions (`editing/titleLanes.ts`), the
-gestures too (`gestures/pictureGestures.ts`), and the tool's state
+gestures' geometry too (`gestures/pictureGestures.ts`), and the tool's state
 (`state/titleTool.svelte.ts`) is tested with a stand-in editor. Fonts,
 alignment and the looks' own settings (outline, shadow, glow, box) stay on
 the computer for now.
@@ -486,8 +552,9 @@ DevTools, on a 720 × 1280 video of 8 s:
 
 **Transitions** (phase 9o, [decision
 0151](decisions/0151-mobile-transitions-at-cut-marks.md)): each cut of the
-main track has a small mark in the lane's middle, filled when the cut has a
-transition. A tap on it (within 16 CSS pixels), or *Transition* with a clip
+main track has a small white mark in the lane's middle, with a bow tie when the
+cut has a transition and a line otherwise (none is drawn under the selected clip's
+handles). A tap on it (within 16 CSS pixels), or *Transition* with a clip
 selected (the cut after it, or its start for the last clip), opens a sheet
 for one edge, with *Start* and *End* to switch: the kind (none, fade, slide,
 zoom), its direction, its duration (0.1 to 3 s), *Apply to every cut*
@@ -510,11 +577,12 @@ DevTools, on a 720 × 1280 video of 8 s cut at 4 s:
   and 5.5 s, 16 to 21 dB from 4.2 s to 4.8 s, where the picture zooms.
 
 **A clip's picture** (phase 9n, [decision
-0153](decisions/0153-mobile-picture-tool-and-clip-menu.md)): with a clip
-selected, *Picture* opens a sheet with a chip per group. *Colour*: exposure,
-contrast, saturation and temperature, the rest under *Advanced*, each slider
-one undo step when the finger leaves it (`setClipColor`), and *Reset the
-colour*. *Look*: the system's file picker (`pickFile`, any file) copies a
+0153](decisions/0153-mobile-picture-tool-and-clip-menu.md)): one sheet with a tab
+per group, which the tools *Colour*, *Look*, *Frame*, *Background*, *Key*, *Blend*
+and *Steady* each open on their own tab. *Colour*: exposure, contrast, saturation
+and temperature, the rest under *Advanced*, each slider shown on the preview while
+it moves and one undo step when the finger leaves it (`setClipColor`), and *Reset
+the colour*. *Look*: the system's file picker (`pickFile`, any file) copies a
 `.cube` file into the app's `Looks` folder and gives it to the clip
 (`choose_clip_lut_file`), with its strength and *Remove*. *Frame*: mirror
 either way, a quarter turn, reset, and *Crop on the picture*, where a handle
@@ -525,13 +593,13 @@ the screen's colour (`pick_clip_color`), then similarity, softness and spill
 removal. *Blend*: the nine modes. *Steady*: the stabilisation in the
 background (`start_clip_stabilization`, the desktop's job, now in
 `kadr-app-backend`), its progress and *Stop*, then its smoothing, on/off,
-*Analyse again* and *Delete*. With no sheet open, **one finger moves the
-selected clip's picture on the preview and two pinch and turn it**, as for
-titles (`setClipValues`). **A long press on a clip of the timeline,
-released without moving, opens its menu** (moved, it reorders the track):
-*Duplicate*, *Freeze frame* (the
-picture at the playhead held 3 s), *Replace* (a video from the photo picker,
-imported and shown in one undo step, `replace_clip_video`) and *Mirror*.
+*Analyse again* and *Delete*. With no sheet open, fingers move, pinch and turn
+the selected clip's picture on the preview ("Placing on the preview" above). **A
+long press on a clip of the timeline, released without moving, opens its menu**
+(moved, it reorders the track): *Duplicate*, *Freeze frame* (the picture at the
+playhead held 3 s), *Replace* (a video from the photo picker,
+imported and shown in one undo step, `replace_clip_video`) and *Mirror*, which are
+in the tool row too.
 The settings and requests are pure functions (`editing/pictureSettings.ts`,
 `editing/clipMenu.ts`); the tools' states (`state/pictureTool.svelte.ts`,
 `state/clipMenuTool.svelte.ts`) are tested with a stand-in editor.
@@ -614,11 +682,11 @@ words ("Undone: change the speed") showed the second notice for half its time:
 the screen now counts notices rather than comparing their words.
 
 **Subtitles by hand, silences and beats** ([decision 0143](decisions/0143-mobile-subtitles-and-sound-tools.md)).
-*Subtitles* (with nothing selected) opens a sheet that adds a subtitle at the
-playhead and opens its words, or imports an `.srt` file chosen in the phone's
-files (Android's document picker, no permission; the copy goes to the app's
-`Imports` folder and is deleted once read), its cues on a new subtitle track
-named after the file; the automatic subtitles follow below. With a cue
+*Subtitles* (with nothing selected) opens a sheet that starts with the automatic
+subtitles (below); under *By hand*, it adds a subtitle at the playhead and opens its
+words, or imports an `.srt` file chosen in the phone's files (Android's document
+picker, no permission; the copy goes to the app's `Imports` folder and is deleted
+once read), its cues on a new subtitle track named after the file. With a cue
 selected, *Style* changes its track's size, colour, bold, what is behind the
 letters, top or bottom, and capitals, each one undo step that names only what
 changes (`setSubtitleStyle`). The *Sound* sheet finds a clip's silences in the
@@ -647,16 +715,16 @@ a script that touches what `getBoundingClientRect` gives must subtract
 
 **Keyframes** (phase 9r, [decision
 0144](decisions/0144-mobile-keyframes-and-projects.md)). With a clip or a title
-selected, the diamond beside the play button keys its picture at the playhead:
+selected, the diamond of the transport row keys its picture at the playhead:
 position, size, rotation and opacity, in one undo step (`addKeyframes`). A
 sound's keys its volume, and so does the diamond of the *Sound* sheet, *Volume
-over time*, for a video. Filled, the diamond removes the keyframe; the arrows
-jump to the one before and the one after. Once a value has keyframes, changing
-it (a finger on the preview, a slider) sets one at the playhead, as on the
-computer. Between two keyframes, *Curve* chooses how the change goes: steady,
+over time*, for a video. Filled, the diamond removes the keyframe. The timeline
+marks the selected clip's keyframes with small diamonds, and a tap on one takes the
+playhead there (decision 0147); the *Sound* sheet has two arrows for that. Once a
+value has keyframes, changing it (a finger on the preview, a slider) sets one at the
+playhead, as on the computer. Between two keyframes, *Curve* chooses how the change goes: steady,
 starting slowly, slowing down, smooth, or jumping at the end
-(`setKeyframesCurve`). The timeline marks the selected clip's keyframes with
-small diamonds.
+(`setKeyframesCurve`).
 
 The keyframe under the playhead is the closest one **less than a frame away**:
 the playhead stands on frame starts, and a clip may start between two.
@@ -818,8 +886,9 @@ as for the trial ("Measuring"), `window.kadrEditor` is the editor's state:
 `createProject(<file name in Media>)`, `openProject(<file name in Projects>)`,
 `seek(<ticks>)`, `splitAtPlayhead()`, `select(<clip id>)`, `deleteSelected()`,
 `trimSelected("start" | "end", <new duration in ticks>)`, `undo()`, `redo()`,
-`togglePlayback()`, `chooseExport()`, `startExport("mp4" | "mp3" | "gif" | "png" |
-"jpeg", <choices>)`, `exportChoices.choose({ kind, size, frameRate, quality, codec,
+`togglePlayback()`, `loading`, `tryOut(() => window.kadrEditor.edit(<request>))` and
+`dropTrial()` (an edit shown on the preview and not made), `chooseExport()`,
+`startExport("mp4" | "mp3" | "gif" | "png" | "jpeg", <choices>)`, `exportChoices.choose({ kind, size, frameRate, quality, codec,
 gifShorterSide, gifFramesPerSecond, pictureFormat })`, `exportChoices.start()`,
 `exportChoices.formats`, `format.open()`, `format.chooseShape(<shape>)`,
 `format.chooseBackground(<#RRGGBB>)`, `format.chooseFrameRate(<"30"…>)`,
@@ -843,8 +912,9 @@ id>)`, `transition.target`, `transition.chooseKind(<kind> | "none")`,
 `picture.steadying`, and for the clip menu `clipMenu.open(<clip id>)`,
 `clipMenu.duplicate()`, `clipMenu.freeze()`, `clipMenu.replace(<file name in Media> |
 null)` and `clipMenu.mirror()`
-(705,600,000 ticks per second); DevTools' `Input.dispatchTouchEvent` drives the timeline's gestures with
-real touch events.
+(705,600,000 ticks per second). `window.kadrGoBack()` does what the phone's back
+button does in the page, and answers whether there was a step to go back. DevTools'
+`Input.dispatchTouchEvent` drives the timeline's gestures with real touch events.
 
 ### The editor on the emulator
 
@@ -1150,7 +1220,10 @@ custom protocol (`plugin:__TAURI_CHANNEL__|fetch`, served by
 `ByteArrayInputStream` that the web view reads). With `protocol`, the page fetches
 the frame directly (`http://kadr-frame.localhost/frame?time=…&width=…&height=…`):
 one request through `shouldInterceptRequest`, no `postMessage` and no `eval`, the
-same copies.
+same copies. The editor adds `&trial=…` to see the frame as an edit would make it
+(decision 0147): the edit request's JSON, each byte as two hexadecimal digits, so
+that nothing in it has to be escaped. A trial that cannot be read answers 400; one
+the project refuses gives the frame of the project as it is.
 
 ### Pass criteria
 
@@ -1683,8 +1756,7 @@ model offered first and the thread count.
   thread count (the engine always takes the processor's, at most 8). The app's
   sheet, the models in its own folder, `libc++_shared.so` in the APK and the
   cues on the touch timeline (moved, cut, deleted, their words changed) are
-  done ("Mobile editor" above). Still to do there: adding a cue by hand and
-  the subtitles' style.
+  done ("Mobile editor" above).
 - **MP3 read from the middle** (decision 0126, "Reading MP3 back on Android"):
   after a jump, Android's MP3 extractor reports the time it was asked for, not
   the time of the frame it landed on (26 ms off on a 4-second file; possibly
@@ -1699,7 +1771,8 @@ model offered first and the thread count.
   touch timeline, split, trim, delete, undo, an MP4 export) works on the
   emulator, and its second slice (decision 0049) gives playback its sound, in
   sync on the emulator, moves exports into the gallery, with a *Share*
-  button, and tiles the timeline's clips with thumbnails. Next: the editor on
+  button, and tiles the timeline's clips with thumbnails. Next: the second pass
+  (decisions 0146 and 0147) built and checked on the emulator, then the editor on
   the owner's phone (scrubbing with proxies, playback with its sound, an export
   with the hardware encoder, found in the gallery and shared), exports into the
   gallery checked on Android 9 (an API 28 emulator or phone), a tool that frees

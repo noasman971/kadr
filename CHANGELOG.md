@@ -8,6 +8,40 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
 
 ## [Unreleased]
 
+### Added (placing and seeing on the phone)
+
+- Alignment guides on the mobile editor's preview (decision record 0147): a title
+  or a clip moved with a finger lands on the middle or the edges of the picture, or
+  in line with what else is shown, with a yellow line and a tick of the phone.
+- The preview follows the finger: a title or a clip being placed, and the sliders of
+  a clip's picture, of a blur and of the subtitles' style, show their effect before
+  it is made. It is still one undo step, made when the finger lifts.
+- A selected title has buttons at its corners: delete, change its words, duplicate,
+  and a handle that turns and resizes it with one finger. A tap on the preview
+  selects the title or the clip under it.
+- Sounds show their waveforms on the touch timeline, a tap on a keyframe's mark
+  takes the playhead there, and the selected clip says how long it is.
+- The preview can take the whole screen, with a slider to move through the project.
+- Short vibrations, following the phone's own touch feedback setting: on a guide, a
+  cut, a keyframe, a new place while reordering, a slider's middle, a long press.
+- The phone's back button closes what is open one thing at a time (a sheet, the
+  selection, the project) before it leaves the app.
+
+### Changed (the phone's editor and home screen)
+
+- The mobile editor is calmer: no violet, no hints, no file names on the clips.
+  Undo, redo and the keyframe's diamond stand in the play button's row, messages
+  float over the preview instead of moving what is under them, and white is the only
+  accent.
+- The tool row holds every tool of what is selected: a clip's colour, look, frame,
+  background, key, blend mode and stabilisation each have theirs, as do *Duplicate*,
+  *Replace*, *Freeze frame* and *Mirror*. With nothing selected, *Blur*, *Colour* and
+  *Look* act on the clip under the playhead.
+- A plus on the timeline adds videos and photos, and an empty lane offers a sound.
+- The home screen shows the projects as large covers with when they were saved, and
+  *New project* opens the photo picker at once.
+- Sheets close by pulling their top down, too.
+
 ### Added (several videos at once on the phone)
 
 - The mobile editor's photo picker chooses several videos and photos at once, for

@@ -90,7 +90,9 @@ It is the source of truth for scope, phases and rules.
   phase 8 part 2 0080–0119 in blocks of five (8j 0080, 8k 0085, 8l 0090, 8m 0095,
   8n 0100, 8o 0105, 8p 0110, 8q 0115); phase 9h 0125–0129; the owner's
   requests of 2026-12-17 (blur by hand, blur speed) 0130–0139; the mobile
-  catch-up (9j–9r, the owner's request of 2026-12-21) 0140–0159.
+  catch-up (9j–9r, the owner's request of 2026-12-21) 0140–0159, the second pass
+  on the phone's editor (9t) included: 0146 and 0147. Taken by branches under way
+  on 2026-12-22: 0072 (HDR colours), 0154 (many transitions), 0155 (rich text).
 
 ## Commands
 
@@ -871,14 +873,28 @@ Details: [docs/architecture.md](docs/architecture.md).
   `onConfigurationChanged`. The mobile app is always dark (decision 0145), so
   both bars are `SystemBarStyle.dark`, never plain `enableEdgeToEdge()`, which
   follows the system and draws dark icons on black.
-- **The mobile look** (decision 0145): a component uses the tokens, white
-  (`--color-chosen`) for a chosen state, the accent only for a main action. A
+- **The mobile look** (decisions 0145 and 0147): a component uses the tokens,
+  white (`--color-chosen`) for a chosen state; the accent, for a main action, is
+  white too, and only the timeline's lanes have colours. A
   sheet that acts on the preview reports its height (`BottomSheet`,
   `sheetSpace`) and the preview shrinks above it; one that does not takes
   `dims`. To see a front-end change in the installed APK without the 25-minute
   build, run the new `vite build`'s code in the page through DevTools (Android's
   web view answers its own files before DevTools' `Fetch` sees them); its screen
   captures leave the canvases out, `adb shell screencap` does not.
+- **Edits tried out under a finger** (decision 0147): `editorSession.tryOut` (and a
+  `Slider` with `showsLive`) catches only an edit that reaches `editorSession.edit`
+  before the tool's first `await`. One sent through `sendChange` or a command of its
+  own (a look, a title's built-in style) would be made for real at every movement.
+- **The phone's back button** (`apps/mobile`, `state/backSteps.ts`) leaves the last
+  step added: a panel or screen that is not a `BottomSheet` calls `addBackStep` when
+  it mounts, or the button leaves what is under it (the selection, the project).
+- **The phone's proxies are a queue** (decision 0146): another project calls
+  `make_only_proxies_of`, files added to the open one `make_proxies_of_too`. Never
+  stop the proxy being made for a newer video: of twenty, only the last was made.
+- On Android a thumbnail read from an original is the keyframe before its moment
+  (`VideoFrameSource::quick_frame_near`), up to a second early: a test that checks a
+  thumbnail's exact picture there needs the video's proxy.
 - **Measuring on the emulator** (docs/android.md, "Measurements"): its H.264
   decoder is `c2.goldfish.h264.decoder`, which decodes on the PC with FFmpeg, and
   with `-gpu swiftshader_indirect` the web view's WebGL runs on the PC's processor
