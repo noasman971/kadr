@@ -122,6 +122,11 @@ unimplemented = "warn"
 # vision code even in debug builds so that `cargo test` stays quick.
 opt-level = 2
 
+[profile.dev.package.kadr-render]
+# The CPU renderer is the reference of the GPU tests, which draw every transition
+# style at several moments: optimise it too, for the same reason.
+opt-level = 2
+
 [profile.dev.package.rustfft]
 opt-level = 3
 

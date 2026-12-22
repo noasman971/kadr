@@ -17,6 +17,7 @@ use crate::error::EditError;
 use crate::ids::ClipId;
 use crate::project::Project;
 use crate::text_animation::{TextAnimation, TextLoopAnimation};
+use crate::time::TimeSpan;
 use crate::transition::Transition;
 
 /// Sets, replaces or removes the transition at one edge of a video or image clip.
@@ -228,6 +229,53 @@ impl EditCommand for RemoveTransitions {
         let label = self.label();
         self.change_record
             .restore_previous_versions(project, &label)
+    }
+}
+
+/// Records how much of its end a clip lent to the transition of the clip after
+/// it (decision record 0154). Moving the end is another command's work
+/// ([`RippleTrimClip`](super::RippleTrimClip)): this one only writes down what
+/// giving the pictures back should add.
+#[derive(Debug)]
+pub struct SetLentPictures {
+    clip_id: ClipId,
+    lent: TimeSpan,
+    change_record: ClipChangeRecord,
+}
+
+impl SetLentPictures {
+    /// Prepares the change.
+    pub fn new(clip_id: ClipId, lent: TimeSpan) -> Self {
+        Self {
+            clip_id,
+            lent,
+            change_record: ClipChangeRecord::default(),
+        }
+    }
+}
+
+impl EditCommand for SetLentPictures {
+    fn label(&self) -> String {
+        format!(
+            "Lend {} of clip {} to the next transition",
+            self.lent, self.clip_id
+        )
+    }
+
+    fn apply(&mut self, project: &mut Project) -> Result<Vec<CreatedObject>, EditError> {
+        let lent = self.lent;
+        self.change_record
+            .replace_clip(project, self.clip_id, |clip| {
+                let mut new_version = clip.clone();
+                new_version.lent_to_transition = lent;
+                Ok(new_version)
+            })?;
+        Ok(Vec::new())
+    }
+
+    fn revert(&mut self, project: &mut Project) -> Result<(), EditError> {
+        let label = self.label();
+        self.change_record.restore_previous_version(project, &label)
     }
 }
 
@@ -848,5 +896,17 @@ mod tests {
             SetTextAnimation::new(clip_id, ClipEdge::End, None).label(),
             "Remove the animation when the text of clip 4 disappears"
         );
+    }
+
+    #[test]
+    fn lent_pictures_are_recorded_and_undone() {
+        let fixture = fixture();
+        let lent = TimeSpan::from_milliseconds(300);
+        let clip_id = fixture.project.timeline().all_clips().next().unwrap().1.id;
+        let (project, created) =
+            apply_and_check_revert(&fixture.project, SetLentPictures::new(clip_id, lent));
+        assert!(created.is_empty());
+        let (_, clip) = project.require_clip(clip_id).unwrap();
+        assert_eq!(clip.lent_to_transition, lent);
     }
 }

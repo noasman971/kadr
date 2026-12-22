@@ -15,11 +15,16 @@
 //! [`text_animation`](crate::text_animation): [`fitted_edge_durations`] and
 //! [`edge_phase_at`].
 //!
+//! The styles themselves are in [`transition_style`](crate::transition_style).
+//!
 //! Decision record: `docs/decisions/0050-transitions-at-clip-edges.md`.
 
 use serde::{Deserialize, Serialize};
 
 use crate::time::TimeSpan;
+pub use crate::transition_style::{
+    SlideDirection, SplitAxis, TransitionDirection, TransitionKind, TransitionStyle, ZoomDirection,
+};
 
 /// The longest transition or text animation allowed.
 pub const MAXIMUM_EDGE_ANIMATION_DURATION: TimeSpan = TimeSpan::from_whole_seconds(60);
@@ -31,73 +36,6 @@ pub struct Transition {
     pub style: TransitionStyle,
     /// How long it takes, from the clip's edge.
     pub duration: TimeSpan,
-}
-
-/// What a picture does during a transition.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum TransitionStyle {
-    /// The picture fades in or out. Over a clip touching it on the same track,
-    /// this is a dissolve.
-    Fade,
-    /// The picture slides in from one side of the canvas, or out to the other.
-    /// A clip touching it on the same track is pushed along.
-    Slide {
-        /// Which way the pictures move.
-        direction: SlideDirection,
-    },
-    /// The picture grows or shrinks while fading.
-    Zoom {
-        /// Whether pictures grow (in) or shrink (out).
-        direction: ZoomDirection,
-    },
-}
-
-impl TransitionStyle {
-    /// A short name for messages, for example `"slide"`.
-    pub fn display_name(&self) -> &'static str {
-        match self {
-            TransitionStyle::Fade => "fade",
-            TransitionStyle::Slide { .. } => "slide",
-            TransitionStyle::Zoom { .. } => "zoom",
-        }
-    }
-}
-
-/// The direction pictures move in during a slide.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SlideDirection {
-    /// Towards the left: an entering picture comes from the right edge.
-    Left,
-    /// Towards the right: an entering picture comes from the left edge.
-    Right,
-    /// Upwards: an entering picture comes from the bottom edge.
-    Up,
-    /// Downwards: an entering picture comes from the top edge.
-    Down,
-}
-
-impl SlideDirection {
-    /// The direction as a unit step on the canvas (x to the right, y downwards).
-    pub fn unit_step(self) -> (f32, f32) {
-        match self {
-            SlideDirection::Left => (-1.0, 0.0),
-            SlideDirection::Right => (1.0, 0.0),
-            SlideDirection::Up => (0.0, -1.0),
-            SlideDirection::Down => (0.0, 1.0),
-        }
-    }
-}
-
-/// Whether pictures grow or shrink during a zoom.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ZoomDirection {
-    /// Pictures grow, as if the camera moved forwards.
-    In,
-    /// Pictures shrink, as if the camera moved backwards.
-    Out,
 }
 
 /// Where a clip is in its entry or exit at one moment.
@@ -272,11 +210,5 @@ mod tests {
             edge_phase_at(milliseconds(9_000), clip_duration, entry, None),
             EdgePhase::Settled,
         );
-    }
-
-    #[test]
-    fn slide_directions_point_the_right_way_on_a_canvas_with_y_down() {
-        assert_eq!(SlideDirection::Left.unit_step(), (-1.0, 0.0));
-        assert_eq!(SlideDirection::Up.unit_step(), (0.0, -1.0));
     }
 }

@@ -9,7 +9,7 @@
 //! which is the usual "over" for [`BlendMode::Normal`]. The canvas below is
 //! always opaque, so the backdrop's own transparency never comes into it.
 //!
-//! The GPU applies the same formulas in `blend_channels` (`layers.wgsl`),
+//! The GPU applies the same formulas in `blended` (`gpu/blend_modes.wgsl`),
 //! reading the canvas below from a copy taken just before the layer is drawn.
 
 use kadr_core::compositing::BlendMode;
@@ -74,8 +74,9 @@ fn soft_light(backdrop: f32, source: f32) -> f32 {
     }
 }
 
-/// Blends a straight-alpha colour (0–255 channels) onto an opaque canvas
-/// pixel with `mode`, `coverage` (0 to 1) of the way.
+/// Blends a straight-alpha colour (0–255 channels) onto a canvas pixel with
+/// `mode`, `coverage` (0 to 1) of the way. The canvas is opaque, or the side of a
+/// transition: transparent where nothing is drawn, with premultiplied alpha.
 pub(crate) fn blend_onto(destination: &mut [u8], source: [f32; 3], coverage: f32, mode: BlendMode) {
     if coverage <= 0.0 {
         return;
@@ -96,7 +97,8 @@ pub(crate) fn blend_onto(destination: &mut [u8], source: [f32; 3], coverage: f32
         let mixed = blended * coverage + backdrop * (1.0 - coverage);
         destination[channel] = mixed.round().clamp(0.0, FULL_CHANNEL) as u8;
     }
-    destination[3] = 255;
+    let alpha = FULL_CHANNEL * coverage + f32::from(destination[3]) * (1.0 - coverage);
+    destination[3] = alpha.round().clamp(0.0, FULL_CHANNEL) as u8;
 }
 
 #[cfg(test)]

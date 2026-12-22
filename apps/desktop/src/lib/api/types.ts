@@ -637,15 +637,52 @@ export interface TextAnimationsView {
 /** The frame rates the project inspector offers. */
 export type FrameRateChoice = "23.976" | "24" | "25" | "29.97" | "30" | "50" | "59.94" | "60";
 
-export type TransitionKind = "fade" | "slide" | "zoom";
-/** `left`, `right`, `up`, `down` for a slide; `in`, `out` for a zoom. */
-export type TransitionDirection = "left" | "right" | "up" | "down" | "in" | "out";
+/** Every transition style (`kadr_core::transition_style`); its categories and directions are in `transitions/transitions.ts`. */
+export type TransitionKind =
+  | "fade"
+  | "dipToBlack"
+  | "dipToWhite"
+  | "slide"
+  | "zoom"
+  | "cover"
+  | "reveal"
+  | "stretch"
+  | "spin"
+  | "shrink"
+  | "blurDissolve"
+  | "zoomBlur"
+  | "whipPan"
+  | "whiteFlash"
+  | "lightFade"
+  | "filmBurn"
+  | "wipe"
+  | "diagonalWipe"
+  | "circleOpen"
+  | "circleClose"
+  | "diamond"
+  | "clockWipe"
+  | "blinds"
+  | "splitDoors"
+  | "slices"
+  | "blink"
+  | "pixelate"
+  | "glitch"
+  | "noiseDissolve"
+  | "vapourWipe"
+  | "wave"
+  | "heatHaze"
+  | "shake";
+/**
+ * Which way a style goes: `left`, `right`, `up`, `down` for a movement or an
+ * edge; `in`, `out` for a zoom; `horizontal`, `vertical` for slats and doors.
+ */
+export type TransitionDirection = "left" | "right" | "up" | "down" | "in" | "out" | "horizontal" | "vertical";
 export type ClipEdgeName = "start" | "end";
 
 /** A transition at one clip edge (`editing/transitions.rs`). */
 export interface TransitionView {
   kind: TransitionKind;
-  /** `null` for a fade. */
+  /** `null` for a kind that has none. */
   direction: TransitionDirection | null;
   durationTicks: number;
 }
@@ -665,6 +702,16 @@ export interface ClipTransitionsView {
   nextClipId: number | null;
   /** How long the previous clip's last frame is held during the entry (its file ends). */
   heldFrameTicks: number;
+  /** How long the previous clip's file goes on past the cut; `null` without a limit (a photo) or a previous clip. */
+  handleTicks: number | null;
+  /** How much the previous clip ends earlier to lend its last pictures to the entry (`setTransitionAtCut`). */
+  borrowedTicks: number;
+  /**
+   * The longest transitions that show only real pictures, at the clip's start
+   * and at its end (at a cut, the next clip's start), pictures lent by the clip
+   * before the cut included. `setTransitionAtCut` shortens to them; 0: none fits.
+   */
+  longestTransitionTicks: { start: number; end: number };
 }
 
 /**
@@ -960,7 +1007,19 @@ export type EditRequest =
   | { type: "removeEdgeTransition"; clipId: number; edge: ClipEdgeName }
   /** Puts a transition at every cut of `scope` (one undo step). */
   | { type: "applyTransitionToCuts"; source: TransitionSource; scope: TransitionScope }
-  | { type: "removeTransitions"; scope: TransitionScope };
+  | { type: "removeTransitions"; scope: TransitionScope }
+  /**
+   * The phone's transitions, which never hold a picture (decision record 0154):
+   * on the main track, the clip before the cut ends earlier when its file has
+   * too few pictures left, and the later clips close up. Only what changes; the
+   * duration is shortened to `transitions.longestTransitionTicks`.
+   */
+  | { type: "setTransitionAtCut"; clipId: number; edge: ClipEdgeName; changes: Partial<TransitionView> }
+  /** Gives back the pictures lent to it. */
+  | { type: "removeTransitionAtCut"; clipId: number; edge: ClipEdgeName }
+  /** At every cut of a track, each shortened to its own longest duration (one undo step). */
+  | { type: "applyTransitionAtEveryCut"; trackId: number; source: TransitionSource }
+  | { type: "removeTransitionsAtEveryCut"; trackId: number };
 
 /** A stretch of the timeline, in ticks: `startTicks` included, `endTicks` excluded. */
 export interface TickRange {
@@ -1222,6 +1281,8 @@ export type EditNotice =
       cutCount: number;
       /** Cuts where the clip before holds its last frame (its file ends). */
       heldFrameCutCount: number;
+      /** Cuts whose clips are too short for one (`applyTransitionAtEveryCut`). */
+      skippedCutCount: number;
     }
   | {
       /**

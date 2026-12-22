@@ -338,27 +338,63 @@ effect's measured camera path at the frame's source time.
 
 ## Transitions and text animations
 
-Transitions (fade, slide, zoom) and text animations (fade, slide, pop, type-on, word
-by word) need no shader of their own: they only change a layer's opacity, position
-and scale (`LayerMotion`, from `transitions.rs`), and type-on texts are rasterised
-with part of their letters. During a transition the clip touching the edge is drawn
-underneath, its picture continuing past its cut. Details:
+Three transitions (fade, slide, zoom) and the text animations (fade, slide, pop,
+type-on, word by word) need no shader of their own: they only change a layer's
+opacity, position and scale (`LayerMotion`, from `transitions.rs`), and type-on
+texts are rasterised with part of their letters. During a transition the clip
+touching the edge is drawn underneath, its picture continuing past its cut. Details:
 [transitions-and-text-animations.md](transitions-and-text-animations.md).
+
+### Combined transitions
+
+The thirty other transitions mix two whole pictures (decision record 0154).
+`FrameRenderer::render_frame_with_transitions` takes the layers and, for each such
+transition, a `LayerTransition`: which layers it covers, how many of them belong to
+the leaving side, and a `CombinedMoment` (the style and how far it is). It then:
+
+1. draws the leaving layers on a transparent canvas-sized picture with premultiplied
+   alpha, and the arriving ones on another, exactly as they are drawn on the canvas
+   (tracked blurs, colours and keys included);
+2. for the styles that read reduced copies (blurs, pixelate, shrink…), makes the
+   levels of each side, each half the size of the one before
+   (`gpu/reduced_sides.wgsl`, `transition_combining/sides.rs`);
+3. runs `combine` for every pixel and lays the result over the canvas, in the clip's
+   blend mode (the leaving clip's in the first half, the arriving one's in the
+   second).
+
+`transition_combining/combine.rs` is the reference and `gpu/transitions.wgsl` the
+same functions with the same names and constants: change both together. Blurs read a
+fixed number of points (12 on a disc, 14 along a line or an arc) in the level whose
+pixels are as large as the space between two points, so their cost does not depend on
+their size. Noise comes from an integer hash (`hash`), the same on every processor.
+
+No shortcut that copies a picture untouched is taken during a transition
+(`pass_through_frame` and the composer's `is_drawn_as_it_is`).
+
+To look at every style, or to measure them:
+
+```powershell
+cargo run --release -p kadr-render --example transition_gallery -- sheet transitions.png
+cargo run --release -p kadr-render --example transition_gallery -- times
+```
+
+Measured speeds: to come.
 
 ## GPU matches CPU
 
 `crates/kadr-render/tests/gpu_matches_cpu.rs` renders the same scenes on both and
 compares the Y, U and V planes: mean difference under 1.5 and fewer than 2 % of values
-off by more than 10. Scenes include colour adjustments, colour LUTs, dissolves,
-pushes, zooms, animated texts, a title with every style effect at once, subtitles
-with an outline or a box, a shadow and a glow, stabilised videos, every blend mode
-(a blended layer between normal ones), two chroma keys, sharpening and a vignette on
-a transformed layer, tint, hue, highlights and shadows, the four kinds of background
-fill and a clip dissolving in over its own fill. Two stricter tests draw a smooth RGBA gradient of the canvas size with a
-LUT, one of them stabilised, and allow a difference of at most 2. Remaining
-differences are expected: the GPU
-interpolates colour planes smoothly where the CPU reuses each 2×2 block's colour, and
-the edges of rotated layers round differently.
+off by more than 10. Scenes include colour adjustments, colour LUTs, dissolves, pushes,
+zooms, animated texts, a title with every style effect at once, subtitles with an
+outline or a box, a shadow and a glow, stabilised videos, every blend mode (a blended
+layer between normal ones), two chroma keys, sharpening and a vignette on a transformed
+layer, tint, hue, highlights and shadows, the four kinds of background fill, a clip
+dissolving in over its own fill, and every combined transition (at seven moments, two
+for the other directions) alone and between other layers. Two stricter tests draw a
+smooth RGBA gradient of the canvas size with a LUT, one of them stabilised, and allow a
+difference of at most 2. Remaining differences are expected: the GPU interpolates
+colour planes smoothly where the CPU reuses each 2×2 block's colour, and the edges of
+rotated layers round differently.
 
 On a real export (17 s, four sources of different sizes and frame rates), the GPU and
 CPU files differ by a PSNR of 47 dB on average (52 dB on brightness): invisible.

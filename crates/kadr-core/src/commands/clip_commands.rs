@@ -412,6 +412,16 @@ impl EditCommand for SetClipSpeed {
                 let mut new_version = clip.clone();
                 match &mut new_version.content {
                     ClipContent::Media(segment) => {
+                        // The same pictures stay lent, for their new length.
+                        new_version.lent_to_transition = if segment.has_constant_speed() {
+                            new_speed.timeline_span_for_source_span(
+                                segment
+                                    .speed
+                                    .source_span_for_timeline_span(clip.lent_to_transition),
+                            )
+                        } else {
+                            TimeSpan::ZERO
+                        };
                         segment.speed = new_speed;
                         segment.speed_ramp = None;
                     }
@@ -494,6 +504,11 @@ impl EditCommand for SetClipDirection {
             .replace_clip(project, self.clip_id, |clip| {
                 let mut new_version = clip.clone();
                 if let ClipContent::Media(segment) = &mut new_version.content {
+                    if segment.direction.is_reversed() != direction.is_reversed() {
+                        // The clip now ends where it started: what it lent is
+                        // before its start.
+                        new_version.lent_to_transition = TimeSpan::ZERO;
+                    }
                     segment.direction = direction;
                 }
                 Ok(new_version)
@@ -573,6 +588,7 @@ impl EditCommand for SetClipSpeedRamp {
                 }
                 segment.speed = PlaybackSpeed::NORMAL;
                 segment.speed_ramp = ramp;
+                new_version.lent_to_transition = TimeSpan::ZERO;
             }
             Ok(new_version)
         })?;
@@ -1246,5 +1262,30 @@ mod tests {
                 "{moment}"
             );
         }
+    }
+
+    #[test]
+    fn a_change_of_speed_keeps_the_same_pictures_lent() {
+        let fixture = fixture();
+        let lent = |milliseconds| TimeSpan::from_milliseconds(milliseconds);
+        let lent_after = |project: &Project| {
+            let (_, clip) = project.require_clip(fixture.video_clip_id).unwrap();
+            clip.lent_to_transition
+        };
+        let (project, _) = apply_and_check_revert(
+            &fixture.project,
+            crate::commands::SetLentPictures::new(fixture.video_clip_id, lent(600)),
+        );
+        let double_speed = PlaybackSpeed::from_fraction(2, 1).unwrap();
+        let (faster, _) = apply_and_check_revert(
+            &project,
+            SetClipSpeed::new(fixture.video_clip_id, double_speed),
+        );
+        assert_eq!(lent_after(&faster), lent(300));
+        let (backwards, _) = apply_and_check_revert(
+            &project,
+            SetClipDirection::new(fixture.video_clip_id, PlaybackDirection::Reversed),
+        );
+        assert_eq!(lent_after(&backwards), TimeSpan::ZERO);
     }
 }

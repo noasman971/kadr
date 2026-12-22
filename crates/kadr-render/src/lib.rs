@@ -19,6 +19,8 @@
 //! - [`transition_motion`] moves layers during transitions;
 //!   [`text_animation_frame`] moves a text's picture and says how its letters
 //!   move.
+//! - [`LayerTransition`] combines the pictures of the two clips of a cut for the
+//!   transitions that need both at once (wipes, blurs, light, noise…).
 //! - [`ColorLookupTable`] reads `.cube` colour LUTs; a layer applies one after its
 //!   colour adjustments ([`LayerColorLut`]).
 //! - [`PictureEffects`]: a layer's chroma key, sharpening and vignette; its
@@ -58,6 +60,7 @@ mod text_effects;
 mod text_layout;
 pub mod text_motion;
 mod text_tile;
+pub mod transition_combining;
 pub mod transitions;
 
 pub use background_fill::{BackgroundFillLayer, BackgroundFillPicture, background_fill_layer};
@@ -86,4 +89,5 @@ pub use subtitles::SubtitlePicture;
 pub use text::TextRasterizer;
 pub use text_motion::{TextPose, text_animation_frame};
 pub use text_tile::draw_text_tile;
+pub use transition_combining::{CombinedMoment, LayerTransition};
 pub use transitions::{LayerMotion, TransitionRole, transition_motion};

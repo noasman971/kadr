@@ -5,6 +5,7 @@ use kadr_media::{VideoFrame, YuvColorSpace};
 use crate::cpu_compositor::CpuRenderer;
 use crate::gpu::GpuRenderer;
 use crate::layers::{CanvasDescription, LayerGeometry, VisualLayer};
+use crate::transition_combining::LayerTransition;
 
 /// Why a frame could not be rendered.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
@@ -40,6 +41,22 @@ pub trait FrameRenderer {
         &mut self,
         canvas: &CanvasDescription,
         layers: &[VisualLayer<'_>],
+    ) -> Result<VideoFrame, RenderError> {
+        self.render_frame_with_transitions(canvas, layers, &[])
+    }
+
+    /// [`Self::render_frame`], where each of `transitions` combines some of the
+    /// layers instead of drawing them one over the other. Transitions are in the
+    /// order of their layers and share none.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the GPU fails.
+    fn render_frame_with_transitions(
+        &mut self,
+        canvas: &CanvasDescription,
+        layers: &[VisualLayer<'_>],
+        transitions: &[LayerTransition],
     ) -> Result<VideoFrame, RenderError>;
 }
 
@@ -75,11 +92,16 @@ pub fn create_renderer(
 
 /// The most common case, handled without drawing anything: a single opaque
 /// video already at the canvas size, already in the output colour space. The
-/// frame is then the source picture itself.
+/// frame is then the source picture itself. Never during a transition that
+/// combines pictures.
 pub(crate) fn pass_through_frame(
     canvas: &CanvasDescription,
     layers: &[VisualLayer<'_>],
+    transitions: &[LayerTransition],
 ) -> Option<VideoFrame> {
+    if !transitions.is_empty() {
+        return None;
+    }
     let [layer] = layers else {
         return None;
     };
@@ -88,7 +110,8 @@ pub(crate) fn pass_through_frame(
 
 /// Whether rendering `layers` on `canvas` draws nothing and hands over the one
 /// picture as it is (a single opaque video at the canvas size, in the output
-/// colour space, colours unchanged): the cheapest frame there is.
+/// colour space, colours unchanged): the cheapest frame there is. The caller
+/// checks that no [`LayerTransition`] is on.
 pub fn is_drawn_as_it_is(canvas: &CanvasDescription, layers: &[VisualLayer<'_>]) -> bool {
     let [layer] = layers else {
         return false;

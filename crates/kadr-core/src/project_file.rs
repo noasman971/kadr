@@ -41,8 +41,9 @@ use crate::validation::{ValidationError, validate_project};
 /// | 11 | Media clips played backwards and speed curves (phase 8q) |
 /// | 12 | Sound effects (equaliser, echo, reverb, pitch shift), the pitch choice of a speed change, and beat markers on clips (phase 8p) |
 /// | 13 | Boxes placed by hand and stretches without blur in tracked blurs (decision record 0130) |
-/// | 14 | Letter by letter text animations, and looping ones (decision record 0155) |
-pub const CURRENT_FORMAT_VERSION: u32 = 14;
+/// | 14 | Thirty more transition styles, and pictures lent to the next clip's transition (decision record 0154) |
+/// | 15 | Letter by letter text animations, and looping ones (decision record 0155) |
+pub const CURRENT_FORMAT_VERSION: u32 = 15;
 
 /// The recommended file extension, without the dot.
 pub const PROJECT_FILE_EXTENSION: &str = "kadr";
@@ -156,6 +157,10 @@ pub const MIGRATIONS: &[Migration] = &[
     },
     Migration {
         from_version: 13,
+        upgrade_document: allow_more_transitions_and_lent_pictures,
+    },
+    Migration {
+        from_version: 14,
         upgrade_document: add_loop_animation_to_texts,
     },
 ];
@@ -453,7 +458,17 @@ fn allow_hand_placed_blur_boxes_and_off_stretches(_document: &mut Value) -> Resu
     Ok(())
 }
 
-/// Version 13 → 14: every text gets `loop_animation`, empty (`null`). The new
+/// Version 13 → 14: thirty more transition styles, and clips that lent their
+/// last pictures to the transition of the clip after them (decision record
+/// 0154). The three older styles keep their names, and a clip that lent
+/// nothing leaves the field out, as every clip of an older file does: nothing
+/// to rewrite. The version still goes up, so an older Kadr says "newer version"
+/// rather than "damaged file" on a style it does not know.
+fn allow_more_transitions_and_lent_pictures(_document: &mut Value) -> Result<(), String> {
+    Ok(())
+}
+
+/// Version 14 → 15: every text gets `loop_animation`, empty (`null`). The new
 /// entry and exit styles need nothing: older files have none.
 fn add_loop_animation_to_texts(document: &mut Value) -> Result<(), String> {
     let tracks = document
@@ -768,6 +783,37 @@ mod tests {
     /// before boxes placed by hand and stretches without blur changed the format.
     const VERSION_12_FILE: &str =
         include_str!("../tests/fixtures/vertical_interview_format_12.kadr");
+
+    /// A version 13 file, kept from the editing scenario's snapshot before the
+    /// new transition styles and lent pictures changed the format.
+    const VERSION_13_FILE: &str =
+        include_str!("../tests/fixtures/vertical_interview_format_13.kadr");
+
+    #[test]
+    fn version_13_files_are_upgraded_with_the_same_transitions_and_nothing_lent() {
+        use crate::transition::{TransitionKind, TransitionStyle};
+        let project = load_project_from_json(VERSION_13_FILE).unwrap();
+        let clips: Vec<_> = project.timeline().all_clips().collect();
+        assert!(
+            clips
+                .iter()
+                .all(|(_, clip)| clip.lent_to_transition.is_zero())
+        );
+        let styles: Vec<TransitionStyle> = clips
+            .iter()
+            .flat_map(|(_, clip)| [clip.entry_transition, clip.exit_transition])
+            .flatten()
+            .map(|transition| transition.style)
+            .collect();
+        assert!(!styles.is_empty());
+        assert!(styles.iter().all(|style| matches!(
+            style.kind(),
+            TransitionKind::Fade | TransitionKind::Slide | TransitionKind::Zoom
+        )));
+        let saved_again = save_project_to_json(&project).unwrap();
+        assert!(!saved_again.contains("lent_to_transition"));
+        assert_eq!(load_project_from_json(&saved_again).unwrap(), project);
+    }
 
     #[test]
     fn version_12_files_are_upgraded_with_blurs_as_they_were() {

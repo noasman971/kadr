@@ -256,13 +256,17 @@ to `get_frame` without `clip_id` to look at the result. `get_clip` lists the eff
 
 Edge transitions (decision records 0050 and 0058, model in
 [transitions-and-text-animations.md](transitions-and-text-animations.md)): `style`
-`fade` (default), `slide` with `direction` `left` (default), `right`, `up` or
-`down`, or `zoom` with `in` (default) or `out`; `duration_in_seconds` 0.5 by
-default, at most 60. A cut has one transition, the start of the clip after it.
+`fade` (default) or one of the 32 others ([the
+list](transitions-and-text-animations.md#the-styles), decision record 0154), named
+as in project files (`dip_to_black`, `whip_pan`…); `direction` for the styles that
+have some, the first of the list by default (`left`, `in` or `horizontal`);
+`duration_in_seconds` 0.5 by default, at most 60. A cut has one transition, the
+start of the clip after it. Claude's tools never move a clip for a transition: they
+do not lend pictures as the phone does, and say where a last frame is held.
 
 | Tool | What it does |
 |---|---|
-| `add_transition` | One transition at `edge` `start` (default) or `end` of a video or image `clip_id`. At a cut, the clip before keeps showing underneath (a fade is a dissolve, a slide pushes it out); `end` at a cut sets the next clip's start. With nothing touching, the clip appears from (or goes into) what is below it. A direction that does not fit the style (a fade with a direction) is refused. |
+| `add_transition` | One transition at `edge` `start` (default) or `end` of a video or image `clip_id`. At a cut, the clip before keeps showing underneath (a fade is a dissolve, a slide pushes it out); `end` at a cut sets the next clip's start. With nothing touching, the clip appears from (or goes into) what is below it. A direction that does not fit the style (a fade with a direction, a wipe going `in`) is refused, with the ones that do. |
 | `add_transitions_at_cuts` | The same transition at every cut of the timeline, of `track_ids`, or at both edges of `clip_ids`, one undo step (`SetTransitionsAtCuts`). Cuts into a text are skipped. The answer counts the cuts and names those where the clip before has no video left, whose last frame is held, and for how long. Like those of `add_transition` and `remove_transitions`, it also names the tracked blurs the change made show frames they never analysed, to check and correct with `blur_region` (see [Blurring a face](#blurring-a-face)). |
 | `remove_transitions` | The transitions of one `clip_id` (both edges, or `edge`; at a cut also the neighbour's touching edge), of `track_ids`, or of the whole timeline (`everywhere: true`), one undo step. Fades made by the old `add_transition` (before phase 8i) are opacity keyframes: the answer points them out, to remove with `set_keyframes`. |
 

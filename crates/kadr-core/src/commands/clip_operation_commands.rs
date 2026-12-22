@@ -218,8 +218,10 @@ impl MediaReplacement {
 
         let mut new_version = clip.clone();
         new_version.content = ClipContent::Media(new_segment);
-        // The beats were found in the old media's sound.
+        // The beats were found in the old media's sound, and the pictures lent
+        // to a transition were the old media's.
         new_version.beat_markers = None;
+        new_version.lent_to_transition = TimeSpan::ZERO;
         let keeps_effect = |effect: &Effect| {
             let followed_old_pictures = matches!(
                 effect.kind,
@@ -392,6 +394,8 @@ impl EditCommand for FreezeFrame {
             // Nothing to cut: the still goes after, leaving as the clip did.
             let mut kept_clip = clip.clone();
             still.exit_transition = kept_clip.exit_transition.take();
+            // The still follows the clip now.
+            kept_clip.lent_to_transition = TimeSpan::ZERO;
             pieces.push(kept_clip);
         } else {
             let (first_part, mut second_part) = clip.split_at(self.at, &mut id_allocator_after)?;

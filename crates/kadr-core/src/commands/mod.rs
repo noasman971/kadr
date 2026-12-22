@@ -54,7 +54,7 @@ pub use subtitle_commands::{
 pub use track_commands::{AddTrack, RemoveTrack, SetTrackHidden, SetTrackMuted, TrackPosition};
 pub use track_order_commands::{InsertTimeInTrack, MoveClipInTrackOrder, RemoveTimeFromTrack};
 pub use transition_commands::{
-    RemoveTransitions, SetClipTransition, SetTextAnimation, SetTextLoopAnimation,
+    RemoveTransitions, SetClipTransition, SetLentPictures, SetTextAnimation, SetTextLoopAnimation,
     SetTransitionsAtCuts,
 };
 
