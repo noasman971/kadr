@@ -51,7 +51,11 @@ It is the source of truth for scope, phases and rules.
   each: 9j the blur by tracking and tools that follow the selection (decision
   0140), then media and music, titles, sound and speed, picture,
   transitions, format and export, subtitles and automatic tools, keyframes
-  and projects.
+  and projects. 9s gives it one dark look (decision 0145). **9t redesigns it after
+  the owner's trial of 2026-12-22**: several videos at once (0146), a calmer editor
+  with guides and live edits (0147), HDR videos in their right colours (0072), many
+  transitions (0154), rich text (0155), an export panel with stepped sliders; checked
+  on the emulator, the owner's phone is next.
   Phase 10 (iOS) needs a Mac.
 - **[docs/status.md](docs/status.md) says where each phase stands, how to resume on
   another computer, and the prompt to start each session with: read it first.**
@@ -90,9 +94,9 @@ It is the source of truth for scope, phases and rules.
   phase 8 part 2 0080–0119 in blocks of five (8j 0080, 8k 0085, 8l 0090, 8m 0095,
   8n 0100, 8o 0105, 8p 0110, 8q 0115); phase 9h 0125–0129; the owner's
   requests of 2026-12-17 (blur by hand, blur speed) 0130–0139; the mobile
-  catch-up (9j–9r, the owner's request of 2026-12-21) 0140–0159, the second pass
-  on the phone's editor (9t) included: 0146 and 0147. Taken by branches under way
-  on 2026-12-22: 0072 (HDR colours), 0154 (many transitions), 0155 (rich text).
+  catch-up (9j–9r, the owner's request of 2026-12-21) 0140–0159, the redesign of
+  the phone's editor (9t) included: it took 0146, 0147, 0154 and 0155, and 0072 for
+  the HDR colours. Free in that block: 0148, 0149, 0156 to 0159.
 
 ## Commands
 
@@ -760,9 +764,10 @@ Details: [docs/architecture.md](docs/architecture.md).
   delay and padding, the framework holds the padding back so the times on the
   decoder's buffers run ahead of their sound (unevenly at first), and after a
   jump the extractor reports the time asked for, not the frame's. MP3 sound is
-  timed by counting samples from the first frame given (`audio_segment.rs`);
-  reads from the middle are still approximate (decision 0126). Check MP3 timing
-  against FFmpeg on the computer, never against the phone's own reading.
+  timed by counting samples from the first frame given (`audio_segment.rs`), so
+  never jump in an MP3: `pass_mp3_frames_before` passes over the compressed frames
+  before the range (decision 0126). Check MP3 timing against FFmpeg on the
+  computer, never against the phone's own reading.
 - Rustdoc links to an item that exists only with a feature (`crate::FfmpegBackend`)
   break `cargo doc --no-default-features`: name it in backticks instead.
 - `kadr-media` code that the engine uses outside the backends (`picture_shrinking`)
@@ -893,22 +898,54 @@ Details: [docs/architecture.md](docs/architecture.md).
   `onConfigurationChanged`. The mobile app is always dark (decision 0145), so
   both bars are `SystemBarStyle.dark`, never plain `enableEdgeToEdge()`, which
   follows the system and draws dark icons on black.
-- **The mobile look** (decisions 0145 and 0147): a component uses the tokens,
-  white (`--color-chosen`) for a chosen state; the accent, for a main action, is
-  white too, and only the timeline's lanes have colours. A
-  sheet that acts on the preview reports its height (`BottomSheet`,
-  `sheetSpace`) and the preview shrinks above it; one that does not takes
-  `dims`. To see a front-end change in the installed APK without the 25-minute
-  build, run the new `vite build`'s code in the page through DevTools (Android's
-  web view answers its own files before DevTools' `Fetch` sees them); its screen
-  captures leave the canvases out, `adb shell screencap` does not.
+- **The mobile look** (decisions 0145 and 0147): a component uses the tokens, white
+  (`--color-chosen`) for a chosen state; the accent, for a main action, is white too,
+  and only the timeline's lanes have colours. A sheet that acts on the preview reports
+  its height (`BottomSheet`, `sheetSpace`) and the preview shrinks above it; one that
+  does not takes `dims`, and one with grids of tiles `grows`. To see a front-end
+  change in the installed APK without the 25-minute build, run the new `vite build`'s
+  code in the page through DevTools (Android's web view answers its own files before
+  DevTools' `Fetch` sees them); its screen captures leave the canvases out, `adb shell
+  screencap` does not.
 - **Edits tried out under a finger** (decision 0147): `editorSession.tryOut` (and a
   `Slider` with `showsLive`) catches only an edit that reaches `editorSession.edit`
   before the tool's first `await`. One sent through `sendChange` or a command of its
   own (a look, a title's built-in style) would be made for real at every movement.
-- **The phone's back button** (`apps/mobile`, `state/backSteps.ts`) leaves the last
-  step added: a panel or screen that is not a `BottomSheet` calls `addBackStep` when
-  it mounts, or the button leaves what is under it (the selection, the project).
+- **Edits counted from what a clip shows** (a quarter turn, a mirror, a speed curve)
+  go through `editorSession.editInTurn`, which makes the request once the edits
+  before it are answered: built at the tap, two quick taps count as one. It cannot
+  be tried out. Choosing or copying a file goes through `whilePicking`, before the
+  edit is sent, never inside `sendChange`: the queue would wait for the picker.
+- **Chromium's range input takes the value under the finger at pointer down**, so
+  scrolling a sheet changed what the finger landed on. A new slider on the phone goes
+  through `SliderGesture` (`gestures/sliderGesture.ts`) and, when it sends edits,
+  `SliderValue` (`Slider.svelte` uses both, `StepSlider.svelte` the gesture alone).
+- In a sheet of tiles, look for the chosen one with `.grid [aria-checked=true]`: the
+  settings under the tiles have checked radios of their own.
+- **The phone's back button** (`apps/mobile`, `state/backSteps.ts`) leaves the
+  highest step, by level (project, selection, full screen, panel, sheet), not the
+  last added: a panel or screen that is not a `BottomSheet` calls `addBackStep` with
+  its level when it mounts, or the button leaves what is under it.
+- **A phone's web view may be old.** Android's gives a page the bars'
+  heights (`env(safe-area-inset-*)`) only since version 136, and shrinks the visual
+  viewport for the keyboard only since 139 (the API 36 emulator has 133). A
+  full-screen page uses `--safe-top` and `--safe-bottom` (`mobile.css`), which also
+  take what `ScreenEdges.kt` says, never `env()` alone.
+- **`MainActivity`'s `configChanges`** (`AndroidManifest.xml`) lists what Android may
+  change without making the activity again (letters, display size, language…). A
+  change left out restarts the page, and what it held in memory is lost; the back end
+  goes on, and `start_page` gives the new page the open project and the export.
+- **An object given to the page** (`addJavascriptInterface`) needs
+  `@JavascriptInterface` on its methods and to be in `org.kadr.mobile`:
+  `proguard-rules.pro` keeps those only, and a release build drops the others, which
+  only the page calls.
+- **A new long task on the phone** goes in `needsScreenOn`
+  (`state/screenOn.svelte.ts`), or the screen turns off in the middle of it and stops
+  the page's animation frames.
+- **The emulator reads no HEVC in 10 bits**: `c2.goldfish.hevc.decoder` and
+  `c2.android.hevc.decoder` both refuse. Test HDR there with VP9 profile 2, and HEVC
+  on a phone, where `adb logcat -s Kadr` says how each video was read (docs/android.md,
+  "Colours, and the log line of each video").
 - **The phone's proxies are a queue** (decision 0146): another project calls
   `make_only_proxies_of`, files added to the open one `make_proxies_of_too`. Never
   stop the proxy being made for a newer video: of twenty, only the last was made.
@@ -1100,7 +1137,7 @@ Details: [docs/architecture.md](docs/architecture.md).
   (`RemoveTimeFromTrack`), in the same undo step (decision 0142).
 - Comparing an export with its source with FFmpeg's `psnr`: FFmpeg 7.1 and later
   convert between the inputs' colour spaces first, and an untagged HD source is
-  read as BT.601 there but as BT.709 by Kadr (`YuvMatrix::assumed_for_height`).
+  read as BT.601 there but as BT.709 by Kadr (`YuvMatrix::assumed_for_size`).
   The cut looked off by 18 dB (22 instead of 41) until the source was tagged
   like Kadr reads it: `[1:v]setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv,...`.
   Compare YUV values, not PNGs, for the same reason.

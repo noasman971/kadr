@@ -301,7 +301,7 @@ A `.kadr` file is indented JSON:
 
 ```json
 {
-  "format_version": 14,
+  "format_version": 15,
   "project": {
     "settings": { "canvas_size": { "width_in_pixels": 1080, "height_in_pixels": 1920 }, … },
     "media_assets": [ … ],

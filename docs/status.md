@@ -1,15 +1,16 @@
 # Status, and how to resume
 
-Last updated: **2026-12-10**, on the desktop PC: phase 9c (the Tauri Android trial)
-is merged (#39), and phase 8, part 2 (CapCut-level features) has started in
-parallel sessions. Before that: 2026-12-04, with the review fixes of phases 7 and 8
-(#36).
+Last updated: **2026-12-22**, on the desktop PC: the phone's editor is redesigned
+(9t, pull requests: PR_NUMBERS), checked on the API 36 emulator, and waits for the
+owner's phone. Before that: 2026-12-10, with phase 9c (the Tauri Android trial, #39)
+and the start of phase 8, part 2 (CapCut-level features); 2026-12-04, with the review
+fixes of phases 7 and 8 (#36).
 
 This page says where every phase stands and how to pick the work up on another
 computer. Each open pull request starts with a **"Status for resuming"** section,
 which is more detailed and is the reference for its phase.
 
-## Work in progress on 2026-12-10 (read this first)
+## Work in progress on 2026-12-22 (read this first)
 
 Phases 8a–8l, 8n and 9a–9d are merged, and so is `kadr-mcp` in the desktop installers
 (#40, phase 7's last piece). Work runs in parallel sessions, at most three building
@@ -38,14 +39,15 @@ at once (memory), each ending in its own pull request into `main`:
 | 9n, a clip's picture on the phone | Merged (#73, decision 0153): *Picture* sets a clip's colour (four sliders, the rest under *Advanced*), a `.cube` look from the phone's files, mirror, quarter turn and crop by dragging its edges on the preview, background, chroma key (with a colour tapped on the picture), blend mode and stabilisation (its job moved into `kadr-app-backend`); a selected clip is moved and pinched on the preview; a long press on a clip opens Duplicate, Freeze frame, Replace and Mirror |
 | 9r, keyframes and projects on the phone | Merged (#75, decision 0144): a diamond and two arrows beside the play button key the selection's picture or a sound's volume, *Curve* eases them, the touch timeline marks them; the home screen renames and deletes projects; Android 9 asks for the storage permission at the first export (compiled, not run: no Android 9 here); checked on the API 36 emulator with real touches (the exported picture within a pixel of the curve, the sound within 0.5 %) |
 | 9s, one dark look for the phone | Merged (#76, decision 0145), the owner's choice of 2026-12-21 ("dark, in the manner of CapCut"): neutral greys on every screen, white for what is chosen, the preview shrunk above an open sheet instead of hidden, a way back at the start of the tool row, switches, and each project's first picture on the home screen. No feature changes |
-| 9t, the second pass on the phone's editor | After the owner's trial of 2026-12-22, two pull requests to open: several videos at once and a quick opening (decision 0146), then the design (decision 0147: a calmer editor and home screen, alignment guides that tick, edits shown under the finger, waveforms, the back button). **Nothing checked on the emulator or a phone yet** |
-| Under way beside 9t | One branch each: the colours of HDR videos (decision 0072), many more transitions limited to the frames left (0154), CapCut-level text (0155), an export panel with sliders |
+| 9t, the phone's editor redesigned after the owner's trial of 2026-12-22 | pull requests: PR_NUMBERS. Several videos at once and a quick opening (decision 0146); HDR videos in their right colours, and Android's software decoder when the phone's gives no picture (0072); thirty-three transitions that never freeze a picture (0154, file format 14); 33 text templates, letter animations and loops, 33 more font families and one text sheet (0155, file format 15); a calmer editor and home screen, guides that tick, edits shown under the finger, waveforms, the back button (0147); an export panel with stepped sliders; then a second pass of fixes on all of it. Checked on the API 36 emulator with real touches (the list is in "Phase 9"). **Nothing of it has run on the owner's phone yet** |
 
 **Waiting for the owner:** the end test of phase 7 (then `v0.8.0`), the checks of
 8h and 8i before phase 8 is validated (then `v0.9.0`). The phone run of the Tauri
 trial is done: the owner accepted decision 0044 on 2026-12-11 (see "Phase 9").
-Next, the trial with proxies (9e, merged) and the mobile editor on the owner's phone:
-`.\scripts\run-android-trial.ps1 -Serial <phone> -Abi arm64-v8a`.
+Next, the trial with proxies (9e, merged) and the redesigned mobile editor (9t) on the
+owner's phone: `.\scripts\run-android-trial.ps1 -Serial <phone> -Abi arm64-v8a`. For
+the colours the owner found wrong, a two-second video straight from the phone's camera
+is needed: HDR is their likely cause, not a proven one (decision 0072).
 
 **The owner's decisions of 2026-12-10:**
 
@@ -721,9 +723,10 @@ Rules for these sessions:
   measured (docs/android.md, "Speed on the emulator"). The MediaCodec backend
   writes MP3 with LAME compiled into Kadr: exported on the emulator and checked
   with FFmpeg on the computer (exact length, beeps in place). Doing so found
-  that Android read MP3 files 37 ms late and 40 ms too long: fixed for reads
-  from a file's start; reads from the middle are still approximate (decision
-  0126). The second part (branch `feature/phase-9h-mobile-speech-mp3`) gives
+  that Android read MP3 files 37 ms late and 40 ms too long: fixed. Reads from
+  the middle, still approximate then, are timed since 9t by counting the file's
+  frames from its start (decision 0126).
+  The second part (branch `feature/phase-9h-mobile-speech-mp3`) gives
   the mobile editor its interface: a captions button opens the automatic
   subtitles sheet (language, model with its size, a download only after the
   button that names its size and source; the fast model offered first), and
@@ -736,8 +739,9 @@ Rules for these sessions:
   back whole by FFmpeg (docs/android.md, "Automatic subtitles and the sound
   alone").
   **Left:** the phone's speed with tiny, base and small (those two downloaded
-  only with the owner's OK) to confirm the model offered first, and exact MP3
-  jumps (the subtitle tracks on the touch timeline are 9i).
+  only with the owner's OK) to confirm the model offered first, and the time a
+  read near the end of a long MP3 takes on a phone (the subtitle tracks on the
+  touch timeline are 9i).
 - 9i, subtitle cues on the mobile timeline (#61, branch
   `feature/phase-9i-mobile-subtitle-timeline`, checked on the API 36 emulator
   with real touches): each subtitle track is a lane
@@ -765,22 +769,51 @@ Rules for these sessions:
   in its own worktree, build folder and emulator; whoever merges second merges
   `main` and resolves the shared files (the tool row, the messages, the
   editor's state).
-- **9t, the second pass on the phone's editor.** The owner tried the first APK on
-  their phone on 2026-12-22: one video at a time, a slow opening, a look they found
-  cheap, nothing to tell when a title is centred. Two branches answer:
-  `feature/mobile-several-videos` (decision 0146) and, on top of it,
-  `feature/mobile-editor-design` (decision 0147, docs/android.md, "Mobile editor").
-  HDR colours (0072), many transitions (0154), rich text (0155) and the export panel
-  are separate branches under way; the sheets that grow and the grids of tiles made
-  here wait for them, and no screen uses them yet.
-  **Left:** compiling the Kotlin, the APK, the emulator with real touches, then the
-  owner's phone: nothing of 9t has been checked on a device.
+- **9t, the phone's editor redesigned** (pull requests: PR_NUMBERS). The owner tried
+  the first APK on their phone on 2026-12-22: one video at a time, a slow opening,
+  colours that looked filtered, a look they found cheap, nothing to tell when a title is
+  centred. The answer, all in docs/android.md, "Mobile editor":
+  - several videos at once, and a project that opens at once (decision 0146);
+  - a calmer editor and home screen, placing on the preview with guides that tick, edits
+    shown under the finger, waveforms, the back button (decision 0147);
+  - HDR videos converted to SDR, one log line per opened video, and Android's software
+    decoder when the phone's gives no picture (decision 0072);
+  - thirty-three transitions, with pictures borrowed from the clip before when it has
+    none left (decision 0154, file format 14);
+  - text templates, letter animations, loops, fonts and one text sheet (decision 0155,
+    file format 15);
+  - an export panel with stepped sliders (resolution, frames per second, bit rate);
+  - a second pass of fixes: sheets that leave a preview to look at, sliders that a
+    scroll does not move, the project kept when Android starts the page again, the
+    status bar and the keyboard on older web views, sound decoded in parts, decoders
+    that failed replaced (CHANGELOG.md has them all).
+
+  Checked on the API 36 emulator on 2026-12-22, with real touches:
+  - a new project from Android's photo picker, with one video, then with twelve at once
+    in the order they were chosen; playing; dragging the timeline;
+  - the back button: the sheet, then the selection, then the project;
+  - the transitions' sheet: six tabs, tiles showing the user's own pictures, one
+    transition applied, then put at 11 cuts;
+  - the text sheet: six tabs (33 templates, 34 fonts, 24 effects, 29 animations, *My
+    styles*); a title placed with the centre guides, one undo step per drag, then
+    resized and turned with two fingers;
+  - every tool's sheet opened; nothing covered by the status bar or the keyboard any
+    more; the screen kept on only while playing;
+  - bigger letters, another display size, the page reloaded, the app left and opened
+    again: the project was kept each time;
+  - an MP4 export of 31 s with transitions and titles, into the gallery
+    (`Movies/Kadr`);
+  - an HLG chart in VP9 10-bit beside its SDR original (decision 0072 has the values).
+
+  **Left:** the owner's phone, where nothing of 9t has run: above all HEVC HDR videos,
+  which the emulator cannot read, and a two-second video straight from its camera, whose
+  log line (`adb logcat -s Kadr`) says whether HDR was the cause of the colours.
 - The computer needs the Android SDK, an NDK (r30 on the laptop, 27.1 from Android
   Studio on the desktop PC), `cargo-ndk` and the `aarch64-linux-android` target,
   plus an emulator image for the device tests. docs/android.md, "Setting up the
   toolchain", gives the versions and how they were installed.
 - **Resume with:** *"Resume phase 9 of Kadr: read CLAUDE.md, docs/status.md and
   docs/android.md, start from `main`, then continue with the next step: the
-  trial with proxies and the mobile editor on the owner's phone (decisions 0046
-  and 0047), the device tests on the owner's phone, then the editor's next
-  slice (docs/android.md, "What is left")."*
+  redesigned mobile editor (9t) and the trial with proxies on the owner's phone
+  (decisions 0046, 0072 and 0147), the device tests on the owner's phone, then
+  what is left (docs/android.md, "What is left")."*

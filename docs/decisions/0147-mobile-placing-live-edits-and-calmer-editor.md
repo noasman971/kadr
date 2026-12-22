@@ -52,8 +52,9 @@ phone editors share, never another app's names, drawings or assets (decision 014
   project with it (`kadr_app_backend::trial_edit::project_after`). No undo step,
   nothing saved, and nothing to clean up in the back end, which keeps no trial from
   one frame to the next. The change is made once, when the finger lifts. A refused
-  trial shows the project as it is. A title, a clip's picture, and the sliders of
-  the picture, blur and subtitle style sheets use it.
+  trial shows the project as it is. A title, its words while they are typed, a clip's
+  picture, and the sliders of the picture, blur, title style and subtitle style sheets
+  use it.
 - **One overlay places titles and clips** (`PlaceOverlay.svelte`,
   `placeGesture.svelte.ts`), instead of one each. One finger moves, two pinch and
   turn; a title's box has a button at each corner: delete, change the words,
@@ -68,8 +69,13 @@ phone editors share, never another app's names, drawings or assets (decision 014
 - **Vibrations are the system's own** (option 2, `HapticFeedback.kt`): no
   permission, and a phone set to give no touch feedback stays still. A light tick
   for what lands, for a cut or a keyframe reached on the timeline, for a new place
-  while reordering, and for a slider going through the value that changes nothing;
-  a firmer one when a long press lifts a clip.
+  while reordering, and for a slider: at each step when they are at least 16 CSS pixels
+  apart, else only at the value that changes nothing. A firmer one when a long press
+  lifts a clip.
+- **A slider is moved, never brushed** (`gestures/sliderGesture.ts`). The browser's own
+  takes the value under the finger as soon as it touches, so scrolling a sheet changed
+  what the finger landed on. Kadr's moves after 6 CSS pixels, more sideways than up or
+  down, or on a tap; a scroll that takes the touch over puts the value back.
 - **The preview, the timeline and one row of tools take the whole screen.** Undo,
   redo and the keyframe's diamond join play in one row; what the editor has to say
   floats over the preview, so nothing moves; the hints are gone. The preview can
@@ -86,7 +92,7 @@ phone editors share, never another app's names, drawings or assets (decision 014
   a sound. A tap on a keyframe's mark goes there, which replaces the two arrows of
   decision 0144 for the selection.
 - **The back button undoes the last step into the app** (`backSteps.ts`): the open
-  sheet, the selection, the full screen, then the project. `MainActivity.kt` asks
+  sheet, the full screen, the selection, then the project. `MainActivity.kt` asks
   the page first, and leaves the app only when no step is left; the app stays ready
   to come back to.
 - **The home screen** is a large *New project*, which opens the photo picker at
@@ -95,10 +101,10 @@ phone editors share, never another app's names, drawings or assets (decision 014
 
 ## Left out
 
-- **Trials for the rest.** The title's *Style* and *Animation* sheets and the
-  *Transition* sheet keep their plain sliders: they are being rebuilt with the rich
-  text (0155) and the many transitions (0154). `TileGrid` and the sheets that grow
-  (`BottomSheet`, `grows`) are ready for them, and no screen uses either yet.
+- **Trials for animations and transitions.** Their sliders (durations, a loop's
+  period) are sent when the finger lifts, and the preview then plays the result: a
+  still frame would say nothing about them. Their sheets, `TileGrid` and the sheets that
+  grow (`BottomSheet`, `grows`) are those of decisions 0154 and 0155.
 - **Sound and speed** sliders are sent when the finger lifts: a picture says
   nothing about them. A crop's outline follows the finger, not the picture.
 - **Subtitles** are neither placed on the preview nor lined up with.
@@ -113,8 +119,13 @@ phone editors share, never another app's names, drawings or assets (decision 014
   waits for something. A change sent another way (`sendChange`: a look, a title's
   built-in style) would be made for real at each movement.
 - Whatever can be left has to add its step (`addBackStep`), or the back button
-  leaves what is under it. `BottomSheet` does it for every sheet.
+  leaves what is under it. `BottomSheet` does it for every sheet. Steps have levels
+  (project, selection, full screen, panel, sheet) and the highest is left first,
+  whatever the order they came in: Svelte may mount a sheet before the screen under it
+  notes a new selection.
 - A sound's waveform reads the whole file the first time, one file at a time; the
   lane shows its block alone meanwhile.
-- The Kotlin (vibrations, back button, picker) has not been compiled, and nothing
-  here has run on the emulator or a phone yet.
+- Checked on the API 36 emulator on 2026-12-22, with real touches (docs/status.md,
+  "Phase 9"): the back button, a title placed with the guides, one undo step per drag,
+  every tool's sheet. Whether the ticks feel right can only be told on a phone, where
+  nothing here has run yet.

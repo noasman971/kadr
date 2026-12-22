@@ -44,7 +44,11 @@ people the light one, which the owner did not want.
   `BottomSheet` reports its height (`state/sheetSpace.svelte.ts`) and the editor
   shrinks the preview above it, so a colour, a crop or a title is seen while it
   changes. Sheets that do not act on the preview (export, a project's name, the
-  clip menu) darken the screen instead (`dims`).
+  clip menu) darken the screen instead (`dims`). A sheet takes 54 % of the screen at
+  most, 80 % when it `dims`. One with grids of tiles (`grows`: transitions, text) starts
+  at 46 % and grows to what its tab shows when its top is pulled up, always leaving a
+  preview of 160 CSS pixels above it. With a sheet over another one, the preview makes
+  room for the tallest.
 - **The tool row starts with a way back** to the whole project's tools when
   something is selected; tapping an empty place of the timeline still does it.
 - **The home screen shows each project's first picture**: the start of its first

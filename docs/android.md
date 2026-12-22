@@ -12,7 +12,7 @@ trial that shows the engine's preview frames: see "Tauri app (trial)".
 | `kadr-core` | Builds and runs as is: no platform code |
 | `kadr-vision` | Builds and runs as is: plain Rust arithmetic |
 | `kadr-render` | `wgpu` picks Vulkan, or OpenGL ES when the phone has no usable Vulkan driver; the CPU renderer is the fallback |
-| `kadr-media` | The MediaCodec backend (`mediacodec` feature, [decision 0042](decisions/0042-mediacodec-through-the-ndk.md)) instead of FFmpeg: probing, hardware decoding, proxies (decision 0046), sound at any speed, H.264 or HEVC and AAC export (phase 8n: the phone's HEVC encoder, then `c2.android.hevc.encoder` from Android 10; which encoders start is measured once), the sound alone as M4A, WAV or MP3 (Android has no MP3 encoder: LAME is compiled into Kadr, [decision 0126](decisions/0126-mp3-with-lame-compiled-into-kadr-on-android.md)), still pictures. Its tests run on the emulator (see "Running the tests on the emulator or a phone") |
+| `kadr-media` | The MediaCodec backend (`mediacodec` feature, [decision 0042](decisions/0042-mediacodec-through-the-ndk.md)) instead of FFmpeg: probing, hardware decoding (HDR videos become SDR, and Android's software decoder reads what the phone's refuses, [decision 0072](decisions/0072-hdr-videos-become-sdr-at-the-decoder.md), "Colours, and the log line of each video" below), proxies (decision 0046), sound at any speed, H.264 or HEVC and AAC export (phase 8n: the phone's HEVC encoder, then `c2.android.hevc.encoder` from Android 10; which encoders start is measured once), the sound alone as M4A, WAV or MP3 (Android has no MP3 encoder: LAME is compiled into Kadr, [decision 0126](decisions/0126-mp3-with-lame-compiled-into-kadr-on-android.md)), still pictures. Its tests run on the emulator (see "Running the tests on the emulator or a phone") |
 | `kadr-engine` | Builds without FFmpeg, with the `mediacodec` feature (`--no-default-features --features mediacodec`), and with speech recognition when the `speech` feature is asked for (see "Speech recognition" below); `create_platform_media_backend()` then gives the MediaCodec backend. The rest builds as is (export, animated GIFs and still pictures, which the engine writes in Rust (decisions 0101, 0102), preview, proxies, blur tracking, stabilisation, silence removal, subtitle files): it reads and writes media only through the `MediaBackend` traits. Its tests run on the emulator with the MediaCodec backend ([decision 0045](decisions/0045-engine-tests-run-on-the-platforms-backend.md)), proxies and automatic subtitles included. The MediaCodec backend makes proxies too: small videos whose every frame is a keyframe, for quick jumps ([decision 0046](decisions/0046-all-keyframe-proxies-on-android.md), "Proxies" below) |
 | `kadr-speech` | whisper.cpp built with the NDK through a CMake toolchain file of Kadr's ([decision 0125](decisions/0125-whisper-cpp-built-for-android-with-the-ndk.md), "Speech recognition" below); its tests run on the emulator with a model copied from the computer |
 | `kadr-cli`, `kadr-mcp`, `kadr-tools` | Desktop only |
@@ -278,8 +278,14 @@ on a phone, a small video whose every frame is a keyframe
   folder or makes it, on a thread of its own, one after the other
   ([decision 0146](decisions/0146-several-videos-and-a-quick-opening.md)): in
   timeline order, the video under the playhead first, and more slowly while the
-  preview is asked for frames. The *Measure* screen's top bar shows
-  `proxy 40 %`, then `proxy 1280×720`, and the preview reads it from then on. The folder keeps at most 2 GB, least recently used first.
+  preview is asked for frames. Its pictures are worked on by two threads of its own
+  (three from eight cores), so the preview does not wait behind them. A video or GIF
+  export stops the proxy being made and starts it again afterwards: the phone's codecs
+  are the export's meanwhile. The *Measure* screen's top bar shows
+  `proxy 40 %`, then `proxy 1280×720`, and the preview reads it from then on. The folder
+  keeps at most 2 GB, the least recently used deleted first and the open project's never,
+  and always leaves 1 GB free on the phone. Proxies made by an older version of Kadr
+  (`PROXY_FORMAT_VERSION`) are deleted once, when the app first needs one.
   A measurement waits until the proxy is made (`Making the proxy… 40 %`), then reads
   it, or the original with `"proxies": "off"`.
 
@@ -297,6 +303,47 @@ adb -s emulator-5560 shell "cd /data/local/tmp && chmod +x preview_frame_times &
 
 `--size` is the preview's size in device pixels (the trial's preview area on a
 1080 × 2400 screen); the proxy is made in a temporary folder and deleted at the end.
+
+## Colours, and the log line of each video
+
+Videos filmed in HDR (HLG or PQ, BT.2020 colours, 10 bits) become ordinary BT.709 ones as
+they are decoded ([decision 0072](decisions/0072-hdr-videos-become-sdr-at-the-decoder.md)).
+What a phone's decoder does with them differs from one to the next, and a wrong guess
+looks like a filter over the picture. So Kadr writes one line per video or proxy it opens,
+in the phone's log (`MediaBackend::report_opened_videos_to`), never with a file's name:
+
+```powershell
+adb logcat -s Kadr
+```
+
+```text
+video opened: video/hevc, profile 2, 3840x2160, standard 6, range 2, transfer 7;
+  decoder c2.qti.hevc.decoder, asked for 10 bits, read with 10 bits;
+  pictures: color-format 54, android._color-format -, image-data yes, standard 6, range 2, transfer 7;
+  converted to SDR from Hlg, matrix Bt2020, primaries Bt2020, Limited
+```
+
+(One line in the log.) The first part is what the file says, `pictures` what the decoder
+gives, and the end what Kadr made of it: `shown as Bt709, Limited` for an ordinary video.
+
+| Number | Meaning |
+|---|---|
+| standard | 1 = BT.709, 2 and 4 = BT.601, 6 = BT.2020 |
+| range | 1 = full, 2 = limited |
+| transfer | 3 = SDR, 6 = PQ (HDR10), 7 = HLG |
+
+`(10 bits given up: …)` says why the decoder was asked for 8 bits instead, and `(the
+phone's decoder given up: …)` why **Android's software decoder** reads the video
+(`mediacodec/software_decoding.rs`): the phone's could not start, or started and gave no
+picture. The second case is remembered for the videos of the same codec, profile and size
+until Kadr closes. A decoder that does not start is asked for again for about a second
+first, since it may only be busy (`codec_waiting.rs`).
+
+Checked in the app on the API 36 emulator (2026-12-22), with an HLG chart in VP9 10-bit
+beside its SDR original: a skin of 194, 148, 129 is shown as 180, 141, 122, a grey of 128
+as 120, and white, 255, as 224. **The emulator has no HEVC decoder that reads 10 bits**
+(`c2.goldfish.hevc.decoder` and `c2.android.hevc.decoder` both refuse): use VP9 profile 2
+there, and a phone for HEVC HDR videos.
 
 ## Mobile editor
 
@@ -355,7 +402,7 @@ The **editor** shows, from top to bottom:
 | Nothing | *Split* at the playhead, *Music*, *Text*, *Subtitles*; *Blur*, *Colour* and *Look* for the main track's clip under the playhead, which they select; *Format* |
 | A clip of the main track | *Split*, *Speed*, *Sound*, *Delete* (the gap closes: `removeClips` with `closeGaps`), *Blur*, *Colour*, *Look*, *Frame*, *Background*, *Transition*, *Duplicate*, *Replace*, *Freeze frame*, *Mirror*, *Key*, *Blend*, *Steady*, without those the clip cannot take |
 | A sound | *Split*, *Sound*, *Speed*, *Delete* |
-| A title | *Words*, *Style*, *Animation*, *Split*, *Delete* |
+| A title | *Words*, *Style* and *Animation*, which open the one text sheet on its words, its *Style* tab or its *Animations* tab; *Split*, *Delete* |
 | A subtitle cue | *Change the words*, *Style*, *Split*, *Delete* |
 
 *Curve* joins them while the playhead is between two keyframes of a clip, a title or
@@ -374,31 +421,79 @@ it is upright, or a quarter turn, and one finger moves it. It also lands on quar
 turns (within 5°) and, when resized, on its own size (within 3 %). A tap selects
 what is under it, the top one first; on the selected title it opens its words, and
 beside everything it lets the selection go. A title can still be placed while the
-sheet of its words, style or animation is open.
+text sheet is open on it.
 
-**Edits shown under the finger** (decision 0147): while a finger places something,
-or moves a slider of the picture, blur or subtitle style sheets, the preview shows
-the edit before it is made. `editorSession.tryOut` runs the tool's change, keeps the
-edit it would send, and asks the playhead's frame with it (the frame protocol's
-`trial`, "How a frame travels" below); the back end renders a copy of the project
-after that edit (`kadr_app_backend::trial_edit`) and changes nothing else: no undo
-step, no save. The change is made once, when the finger lifts. While playing,
-nothing is tried out. The other sliders (sound, speed, transitions, a title's style
-and animation) are sent when the finger lifts, without a trial.
+**Edits shown under the finger** (decision 0147): while a finger places something, or
+moves a slider of the picture, blur, title style or subtitle style sheets, and while a
+title's words are typed, the preview shows the edit before it is made.
+`editorSession.tryOut` runs the tool's change, keeps the edit it would send, and asks
+the playhead's frame with it (the frame protocol's `trial`, "How a frame travels"
+below); the back end renders a copy of the project after that edit
+(`kadr_app_backend::trial_edit`) and changes nothing else: no undo step, no save. The
+change is made once, when the finger lifts. While playing, nothing is tried out. The
+other sliders (sound, speed, the durations of transitions and of a title's animations)
+are sent when the finger lifts, without a trial; a transition or an animation then
+plays once.
+
+**Sliders** (`gestures/sliderGesture.ts`): the browser's own takes the value under the
+finger as soon as it touches, so scrolling a sheet changed what the finger landed on.
+Kadr's moves once the finger has gone 6 CSS pixels, more sideways than up or down, or on
+a tap; a scroll that takes the touch over puts the value back. It ticks at each step
+when steps are at least 16 CSS pixels apart, otherwise only at the value that changes
+nothing. A value let go stays shown until the change is made, and a correction made
+meanwhile waits its turn (`gestures/sliderValue.svelte.ts`).
+
+**Sheets and the preview** (`BottomSheet.svelte`, `state/sheetSpace.svelte.ts`): the
+preview shrinks above an open sheet, which takes 54 % of the screen at most. The
+transitions' and the text's sheets start at 46 % and grow, when their top is pulled up,
+to what their tab shows, always leaving a preview of 160 CSS pixels. Sheets that have
+nothing to show on the preview (the export's…) darken it instead, up to 80 %.
 
 **Vibrations and the back button** (decision 0147): `MainActivity.kt` gives the page
 the system's own touch effects (`HapticFeedback.kt`, `window.KadrHaptics`), so no
 permission is needed and a phone set to give no touch feedback stays still. A light
 tick goes with a guide, a cut the playhead passes while a finger slides the
 timeline, a keyframe tapped, a new place while a clip is reordered and a slider that
-passes the value changing nothing; a firmer one with the long press that lifts a
-clip. The phone's **back button** asks the page first (`window.kadrGoBack`,
-`state/backSteps.ts`): it closes the open sheet or panel, then lets the selection
-go, leaves the full screen, closes the project, and only then leaves the app.
+passes its steps or the value changing nothing; a firmer one with the long press that
+lifts a clip. The phone's **back button** asks the page first (`window.kadrGoBack`,
+`state/backSteps.ts`): it closes the open sheet or panel, leaves the full screen, then
+lets the selection go, closes the project, and only then leaves the app.
 
-None of decisions 0146 and 0147 has run on the emulator or a phone yet, and their
-Kotlin has not been compiled (2026-12-22). The checks told below, dated before, were
-made with the layout before them: the edits are described as they were tapped then.
+**The page and the phone.** `MainActivity.kt` handles every change of the phone it can (its
+direction, size, letters, language, dark mode: `configChanges` in the manifest) without
+starting the page again. When Android starts it again all the same, `start_page`
+(`page_commands.rs`) gives the new page the open project and the export under way, and
+the analyses that were running stop. An export finished meanwhile still goes to the
+gallery, at the next start at the latest. The app says so when Android closed Kadr while
+files were being chosen: those files are lost (`PickMark.kt`).
+
+- **The screen stays on** only while something runs that needs it: playing, loading,
+  exporting, analysing, measuring (`needsScreenOn` in `state/screenOn.svelte.ts`,
+  `PhoneScreen.kt`).
+- **Status bar, navigation bar and keyboard.** Android's web view gives a page the bars'
+  heights (`env(safe-area-inset-*)`) only since version 136, and makes room for the
+  keyboard only since 139; the API 36 emulator has 133. `ScreenEdges.kt` therefore gives
+  them to the page (`window.KadrScreenEdges`), `state/screenEdges.ts` writes them in the
+  style sheet, and `--safe-top` and `--safe-bottom` (`mobile.css`) take the larger of
+  the two answers. A full-screen page uses these two, never `env()` alone.
+
+Checked on the API 36 emulator (2026-12-22) with real touches:
+- A new project from the photo picker with one video, then with twelve at once, which
+  came in the order they were chosen.
+- Playing, dragging the timeline, and the back button: the sheet, the selection, then the
+  project.
+- The transitions' sheet: its six tabs, their tiles showing the user's own pictures, one
+  transition applied, then put at 11 cuts.
+- The text sheet: its six tabs (33 templates, 34 fonts, 24 effects, 29 animations, *My
+  styles*), a title placed with the centre guides, one undo step per drag, then resized
+  and turned with two fingers.
+- Every tool's sheet opened; neither the status bar nor the keyboard covers anything.
+- Bigger letters, another display size, the page reloaded, the app left and opened again:
+  the project was kept each time. The screen was kept on only while playing.
+- An MP4 export of 31 s with transitions and titles, into the gallery (`Movies/Kadr`).
+
+None of it has run on a phone yet. The checks told below, dated before, were made with the
+layout before decisions 0146 and 0147: the edits are described as they were tapped then.
 
 **Subtitle cues on the timeline** (phase 9i): the timeline grows by one 30-pixel
 lane per subtitle track, each cue a block with its words. A tap selects a cue;
@@ -481,9 +576,12 @@ starts it at the playhead on a sound lane under the main track; so does a tap on
 **waveform** (decision 0147): `get_waveform`, the computer's (`waveforms.rs`, moved
 into `kadr-app-backend`), made once per file and kept while the app runs, drawn as
 thin bars that follow the clip's speed and direction (`editing/waveformBars.ts`).
-`MediaPickerPlugin.kt` copies the chosen files into `Media/`, and rewrites a HEIC
-photo, or one stored on its side with an EXIF orientation, as an upright JPEG
-(`ImageDecoder`): the engine reads PNG, JPEG and WebP as stored. A tap selects a sound; the selected
+`MediaPickerPlugin.kt` copies the chosen files into `Media/` (as `<name>.part` until
+they are whole), and rewrites a HEIC photo, or one stored on its side with an EXIF
+orientation, upright (`ImageDecoder`): the engine reads PNG, JPEG and WebP as stored. The
+rewritten photo is a JPEG, or a PNG when it is transparent, made smaller above the area
+of 4320 × 3240 pixels or 8192 pixels on a side (`PhotoSizes`). Leaving the project stops
+the copies and deletes what they had written. A tap selects a sound; the selected
 sound follows a finger along its lane, its handles trim it, and *Split* and
 *Delete* leave the rest of its lane in place. A long press (450 ms) on a
 main-track clip turns the track into a row of blocks, one per clip; the clip
@@ -532,19 +630,18 @@ The lanes and requests are pure functions (`editing/titleLanes.ts`), the
 gestures' geometry too (`gestures/pictureGestures.ts`), and the tool's state
 (`state/titleTool.svelte.ts`) is tested with a stand-in editor.
 
-**The text sheet** (`TextSheet.svelte`) holds everything about a title: its
-words in a field that stays on top, above the keyboard too, then six tabs.
-*Templates*, *Effects* and *Animations* (in, out, loop) are grids of tiles
-that move, *Fonts* names each drawn in its own font, *Style* ready looks, then
-colours and sliders for the text, its outline, glow, shadow and background,
-and *My styles* the looks saved on the phone (`title-style-presets.json` in the
-app's own folder). It opens at half height, so the title can still be moved on
-the preview, and pulling its top makes it tall. Typing and sliding are shown as
-trials (`tryOut`); the words are one undo step once typed. The tiles' pictures
-come from `get_text_tiles` (`text_commands.rs`); one player asks for them
-(`titles/tilePlayer.ts`): only tiles on screen, at most 12 pictures a second,
-one request at a time, each cycle kept in bounded memory, nothing while the
-preview plays.
+**The text sheet** (`TextSheet.svelte`) holds everything about a title: its words in a
+field that stays on top, above the keyboard too, then six tabs. *Templates*, *Effects*
+and *Animations* (in, out, loop) are grids of tiles that move, *Fonts* names each
+drawn in its own font, *Style* ready looks, then colours and sliders for the text, its
+outline, glow, shadow and background, and *My styles* the looks saved on the phone
+(`title-style-presets.json` in the app's own folder). It opens under half of the
+screen, so the title can still be moved on the preview, and pulling its top makes it
+taller ("Sheets and the preview" above). Typing and the *Style* sliders are shown as
+trials (`tryWords`, `tryOut`); the words are one undo step once typed. The tiles'
+pictures come from `get_text_tiles` (`text_commands.rs`); one player asks for them
+(`titles/tilePlayer.ts`): only tiles on screen, at most 12 pictures a second, one
+request at a time, each cycle kept in bounded memory, nothing while the preview plays.
 
 Checked on the API 36 emulator (2026-12-21, before the text sheet replaced the
 sheets for words, style and animation) with real touch events through
@@ -774,20 +871,24 @@ A script's tap must send the finger's two events together: on a busy computer, o
 that waits between them becomes a long press and opens the clip's menu.
 
 Every change is one undo step, saved at once (the desktop's editing layer,
-`kadr-app-backend`). *Export* first asks **what to export**: the **video**, the
-**sound alone**, a **GIF** or the **picture** at the playhead (phase 9p,
+`kadr-app-backend`). *Export* opens a panel with a tab for **what to export**: the
+**video**, a **GIF**, the **sound alone** or the **picture** at the playhead (phase 9p,
 decision 0152). The video is an MP4 (H.264 and AAC, the phone's hardware
-encoder; `kadr_engine::export_file` with MediaCodec) at the project's size or
-480p to 4K in its shape, the project's frame rate or 24 to 60, a smaller,
-recommended or sharper quality, and HEVC when the phone has an encoder for it
-(`get_export_formats`, asked once when the sheet first opens); the sound an
-MP3 (256 kbit/s, LAME compiled into Kadr, [decision
+encoder; `kadr_engine::export_file` with MediaCodec). Sliders with named steps
+(`StepSlider.svelte`) choose its resolution, the project's or 480p to 4K in its shape,
+its frames per second, the project's or 24 to 60, and its bit rate, 5 to 100 Mbit/s or
+*Auto*, the recommended one, which stands at its rank; HEVC is offered when the phone has
+an encoder for it (`get_export_formats`, asked once when the sheet first opens). The
+sound is an MP3 (256 kbit/s, LAME compiled into Kadr, [decision
 0126](decisions/0126-mp3-with-lame-compiled-into-kadr-on-android.md)); a GIF
 240, 320 or 480 pixels on its shorter side at 10 to 25 frames per second, of
 the whole timeline or, past a minute, of the minute from the playhead; a
 picture in JPEG or PNG at the chosen size. All are named after the project,
-with their progress and *Cancel*, and an estimate of the file's size before
-it starts. The back end refuses at once (`check_file_export`, in
+with their progress and *Cancel*, and an estimate of the file's size that stays in sight
+beside the button before it starts. Once it runs, only *Cancel* stops it, not a touch
+beside the sheet nor the back button. An export that stops on a file the phone could not
+read names it (`ExportEvent::Failed`, `unreadable_file_name`), for the user to replace or
+delete its clip. The back end refuses at once (`check_file_export`, in
 `ExportJobs::start`) what the phone cannot write. The sound is offered only
 when the timeline has some. GIFs and pictures go to the gallery's
 `Pictures/Kadr`.
@@ -827,31 +928,37 @@ preview, the export and the touch timeline show them. The work is the desktop's 
 choosing its model folder and the model it offers first.
 
 **Playback has its sound** ([decision
-0049](decisions/0049-mobile-editor-second-slice.md)): the back end mixes the
-project's sound a second at a time (`get_timeline_sound`, the desktop's
-`TimelineSoundMixer`, so the phone hears what the export writes: volumes, fades,
-sound effects), and the front end plays it with Web Audio two seconds ahead
-(`soundPlayer.ts`). The sound is the clock, as on the computer (decision 0022): the
-frame player shows each frame in the slot in which its sound is heard
-(`AudioContext.getOutputTimestamp`, which counts the output's latency, about 0.3 s
-on the emulator), and skips the frames whose answer is expected after their slot
-has begun, so a slow device shows fewer frames rather than each one late. A web
-view whose sound does not start within 1.5 s plays on the screen's clock, silent.
+0049](decisions/0049-mobile-editor-second-slice.md)): the back end mixes the project's
+sound a second at a time (`get_timeline_sound`, the desktop's `TimelineSoundMixer`, so
+the phone hears what the export writes: volumes, fades, sound effects), and the front
+end plays it with Web Audio two seconds ahead (`soundPlayer.ts`). A long clip's sound
+is decoded in **parts of ten seconds** around what is asked
+(`kadr-engine/src/sound_parts.rs`), so Play starts at once and the memory does not
+grow with the clip: three minutes of sound are kept, 70 MB. A clip with sound effects,
+or at another speed with its pitch kept, is still made whole the first time it is
+heard. The computer decodes whole clips, as before. The sound is the clock, as on the
+computer (decision 0022): the frame player shows each frame in the slot in which its
+sound is heard (`AudioContext.getOutputTimestamp`, which counts the output's latency,
+about 0.3 s on the emulator), and skips the frames whose answer is expected after
+their slot has begun, so a slow device shows fewer frames rather than each one late. A
+web view whose sound does not start within 1.5 s plays on the screen's clock, silent.
 Leaving the app (the screen turned off, another app) pauses.
 
-**Exports go to the gallery** (decision 0049): once written, the export is moved
-into the phone's gallery, in `Movies/Kadr`, or `Music/Kadr` for a sound
-(`GalleryPlugin.kt`: a pending `MediaStore` entry, filled, published, then the
-app's copy deleted; Android 10 and later need no permission for the app's own
-files), and the sheet says where it went (`Movies/Kadr/<name>.mp4`; the gallery
-adds a number when the name is taken). *Share* opens the system's share sheet on
-it. On Android 9, writing there needs the storage permission
-(`WRITE_EXTERNAL_STORAGE`, declared with `maxSdkVersion="28"`), asked for at the
-first export (phase 9r, decision 0144): the export is copied into the public
-folder, indexed with `MediaScannerConnection`, then deleted from the app's.
-Refused, it stays in the app's `Exports` folder and *Share* sends it through the
-app's `FileProvider`. This path is compiled but has not run on Android 9. On the
-computer, nothing moves and nothing is shared.
+**Exports go to the gallery** (decision 0049): once written, the export is moved into
+the phone's gallery, in `Movies/Kadr`, or `Music/Kadr` for a sound
+(`GalleryPlugin.kt`: a pending `MediaStore` entry, filled, published, then the app's
+copy deleted; Android 10 and later need no permission for the app's own files), and
+the sheet says where it went (`Movies/Kadr/<name>.mp4`; the gallery adds a number when
+the name is taken, and Kadr the date and time when the gallery refuses it). Each
+export is moved once, by its own thread or by the page (`export_follow.rs`), so one
+that finishes while the page starts again gets there too. *Share* opens the system's
+share sheet on it. On Android 9, writing there needs the storage permission
+(`WRITE_EXTERNAL_STORAGE`, declared with `maxSdkVersion="28"`), asked for at the first
+export (phase 9r, decision 0144): the export is copied into the public folder, indexed
+with `MediaScannerConnection`, then deleted from the app's. Refused, it stays in the
+app's `Exports` folder and *Share* sends it through the app's `FileProvider`. This
+path is compiled but has not run on Android 9. On the computer, nothing moves and
+nothing is shared.
 
 The playhead always stands on a frame's start, and at most on the last frame's
 (`lastFrameStartOf`): one tick before the end, the preview asked the file for a
@@ -862,7 +969,9 @@ frame after the cut.
 Android's photo picker hides the chosen file's own name and gives its number in
 the gallery (`34.mp4`). The plugin (`MediaPickerPlugin.kt`) then names the copy
 the way the phone's camera names videos (`VID_20261211_162503.mp4`), or the
-project would be called "34".
+project would be called "34". Only videos and pictures get such a name: a sound called
+"01" keeps it. Names keep their accents, alphabets and emoji; only the letters a file
+name cannot hold are replaced.
 
 The **app's folder** is `/sdcard/Android/data/org.kadr.mobile/files` on a phone
 (`getExternalFilesDir`: no permission, and `adb` reaches it with a release APK),
@@ -873,9 +982,12 @@ the app's local data folder on a computer (or `KADR_MOBILE_APP_FOLDER`):
 | `Projects/<name>.kadr` | The projects |
 | `Media/` | The videos they show: copies of the videos picked on the phone, or videos put there by hand (`adb push`) |
 | `Exports/<name>.mp4`, `<name>.mp3` | The exports (`<name> (2).mp4` when the name is taken), until they are moved into the gallery (Android 10 and later) |
-| `Proxies/` | The videos' proxies (decision 0046), at most 2 GB |
+| `Proxies/` | The videos' proxies (decision 0046), at most 2 GB, the open project's aside |
 | `SpeechModels/` | The automatic subtitles' models, downloaded only once the user agreed (60 to 574 MB each) |
 | `Movies/` | The trial's videos, measurement requests and reports ("Tauri app (trial)" below) |
+
+Files left half written (`*.part`, `*.exporting`, `*.making`) are deleted the next time the
+app starts.
 
 **Trying it on the emulator** (the same steps on a phone, with `-Abi arm64-v8a`):
 
@@ -903,8 +1015,9 @@ as for the trial ("Measuring"), `window.kadrEditor` is the editor's state:
 `trimSelected("start" | "end", <new duration in ticks>)`, `undo()`, `redo()`,
 `togglePlayback()`, `loading`, `tryOut(() => window.kadrEditor.edit(<request>))` and
 `dropTrial()` (an edit shown on the preview and not made), `chooseExport()`,
-`startExport("mp4" | "mp3" | "gif" | "png" | "jpeg", <choices>)`, `exportChoices.choose({ kind, size, frameRate, quality, codec,
-gifShorterSide, gifFramesPerSecond, pictureFormat })`, `exportChoices.start()`,
+`startExport("mp4" | "mp3" | "gif" | "png" | "jpeg", <choices>)`,
+`exportChoices.choose({ kind, size, frameRate, megabitsPerSecond, codec, gifShorterSide,
+gifFramesPerSecond, pictureFormat })`, `exportChoices.start()`,
 `exportChoices.formats`, `format.open()`, `format.chooseShape(<shape>)`,
 `format.chooseBackground(<#RRGGBB>)`, `format.chooseFrameRate(<"30"…>)`,
 `exportState`, `shareExport()`, `openSubtitles()`, `chosenSpeechModel`,
@@ -912,9 +1025,11 @@ gifShorterSide, gifFramesPerSecond, pictureFormat })`, `exportChoices.start()`,
 `transcription`, `stopTranscription()`, and for cues `select(<cue id>)`,
 `selectedCue`, `retimeSelectedCue({ startTicks, endTicks })`, `openCueWords()`,
 `cueWords` and `saveCueWords(<words>)`, and for titles `title.openNewTitle()`,
-`title.addTitle(<words>, "title" | "subtitle" | "bigWord")`, `selectedTitle`,
-`title.open("words" | "style" | "animation")`, `title.overlay`, `title.place(<clip
-id>, <values before>, <values after>)`, `title.applyLook(<name>)`, and for
+`title.type(<words>)`, `title.commitWords()`, `selectedTitle`, `title.open("words" |
+"templates" | "fonts" | "style" | "effects" | "animations" | "presets")`,
+`title.chooseTemplate(<id>)`, `title.chooseEffect(<id> | null)`, `title.overlay`,
+`title.place(<clip id>, <values before>, <values after>)`,
+`title.applySavedLook(<name>)`, and for
 transitions `transition.openAtCut(<clip before>)`, `transition.openForClip(<clip
 id>)`, `transition.target`, `transition.chooseKind(<kind> | "none")`,
 `transition.setDirection(<direction>)`, `transition.setDuration(<ticks>)` and
@@ -1734,11 +1849,13 @@ model offered first and the thread count.
 ## What is left
 
 - **HDR videos on a phone** (decision record 0072): the decoder is asked for 10 bits
-  (P010) for videos tagged HLG, PQ or BT.2020, and for 8 when it refuses. Only the
-  arithmetic is tested, on the computer. On a phone, run
+  (P010) for videos tagged HLG, PQ or BT.2020, and for 8 when it refuses. The arithmetic
+  is tested on the computer, and VP9 in 10 bits was checked on the emulator ("Colours, and
+  the log line of each video" above); HEVC, what phones film in, could not be. On a phone,
+  open a two-second video straight from its camera, read its log line, compare it in Kadr
+  with the gallery, and time a frame; then run
   `scripts/run-android-tests.ps1 -Packages kadr-engine` (its `hdr_export` test reads
-  the two HDR fixtures with MediaCodec), then compare one of its own HDR videos in
-  Kadr with the gallery, and time a frame.
+  the two HDR fixtures with MediaCodec).
 - **The MediaCodec backend on older Android and on phones**: tested on the API 36
   emulator only. Exported sound writes the AAC priming frames at negative times (an
   edit list) from Android 11 on. Android 9 and 10's MP4 writer would **abort the
@@ -1778,13 +1895,11 @@ model offered first and the thread count.
   sheet, the models in its own folder, `libc++_shared.so` in the APK and the
   cues on the touch timeline (moved, cut, deleted, their words changed) are
   done ("Mobile editor" above).
-- **MP3 read from the middle** (decision 0126, "Reading MP3 back on Android"):
-  after a jump, Android's MP3 extractor reports the time it was asked for, not
-  the time of the frame it landed on (26 ms off on a 4-second file; possibly
-  more on long files, through the Xing table of contents). Reads from a file's
-  start are exact. An exact reader would index the file's frames itself (their
-  headers give their lengths and the LAME tag the delays) and feed the decoder,
-  instead of the extractor; measure on a long song before and after.
+- **The end of a long MP3** (decision 0126, "Reading MP3 back on Android"): Kadr no
+  longer jumps in an MP3, whose jumps came up to a fraction of a second away. It passes
+  over the compressed frames before the range, without decoding them, and counts the
+  samples, so every read is timed like one from the start. Time a read near the end of a
+  long song on a phone; if it is slow, keep an index of the file's frames.
 - **The Android app**: the interface stays in Tauri, frames through the web view
   ([decision 0044](decisions/0044-mobile-interface-in-tauri.md), accepted on
   2026-12-11 after the phone played every frame on time). The editor's first
@@ -1792,8 +1907,8 @@ model offered first and the thread count.
   touch timeline, split, trim, delete, undo, an MP4 export) works on the
   emulator, and its second slice (decision 0049) gives playback its sound, in
   sync on the emulator, moves exports into the gallery, with a *Share*
-  button, and tiles the timeline's clips with thumbnails. Next: the second pass
-  (decisions 0146 and 0147) built and checked on the emulator, then the editor on
+  button, and tiles the timeline's clips with thumbnails. Its redesign (decisions
+  0146, 0147, 0154 and 0155) is checked on the emulator. Next: the editor on
   the owner's phone (scrubbing with proxies, playback with its sound, an export
   with the hardware encoder, found in the gallery and shared), exports into the
   gallery checked on Android 9 (an API 28 emulator or phone), a tool that frees

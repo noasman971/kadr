@@ -262,7 +262,7 @@ and, inside a text's content:
 "exit_animation": null
 ```
 
-(`loop_animation` since format version 14.)
+(`loop_animation` since format version 15.)
 
 Durations are in ticks (705 600 000 per second).
 

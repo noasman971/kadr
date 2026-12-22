@@ -82,6 +82,14 @@ BT.709 with 8 bits. Questions to answer: where HDR becomes SDR, and how.
   another one started with 8 bits, converted the same way. Once those 8-bit pictures
   come, the failure is remembered until Kadr closes: the next videos of the same codec
   and profile are asked for 8 bits at once.
+- **When the phone's decoder gives no picture at all**, Android's own is tried
+  (`software_decoding.rs`: `c2.android.hevc.decoder` and its like for H.264, VP9, VP8 and
+  AV1; none for Dolby Vision). It runs on the processor, so it is slower and only the
+  second choice; without it the clip stays black and an export that holds it fails. A
+  decoder that refuses to start may only be busy, so that is forgotten; one that starts
+  and gives nothing is remembered until Kadr closes, by codec, profile and stored size,
+  once Android's has given a picture. When neither works, the phone's failure is the one
+  told.
 - **On Android, what the values mean** is what the decoder's output format says, entry by
   entry (standard, range, curve), or else the track, or else what players assume. So is
   an ordinary video's matrix and range: a decoder that leaves out the range no longer
@@ -99,7 +107,8 @@ BT.709 with 8 bits. Questions to answer: where HDR becomes SDR, and how.
 - **One log line per opened video** on Android (`reading_report`, given to the app by
   `MediaBackend::report_opened_videos_to`): codec type, profile and size; the track's
   standard, range and transfer; the decoder's name, the depth asked for, the depth
-  obtained and why 10 bits were given up; the output's colour format, whether it has an
+  obtained and why 10 bits, or the phone's decoder, were given up; the output's colour
+  format, whether it has an
   `image-data`, and its own standard, range and transfer; then what Kadr made of them. No
   file name. It tells apart what looks the same on the screen: an SDR video, an HDR one
   decoded with 8 bits, and a decoder that announces other colours than the file.
@@ -125,12 +134,18 @@ BT.709 with 8 bits. Questions to answer: where HDR becomes SDR, and how.
   quiet computer has been measured. It weighs on exports of 4K HDR clips; the preview
   plays 4K from proxies, already converted, once they are made. The desktop's preview
   thread runs its loops alone (decision 0131), so there the one-thread times count. The
-  phone's preview runs them on rayon's shared pool, beside the proxy maker's: before a
-  video's proxy is ready, both convert HDR pictures at the same time.
+  phone's preview runs them on rayon's shared threads, and the proxy maker on two or
+  three of its own (`proxy_maker.rs`): before a video's proxy is ready, both convert HDR
+  pictures at the same time, but the preview does not wait behind the proxy.
 - Nothing was done for still pictures (HDR photos, gain maps). On the computer they
   share the videos' code, so one that FFmpeg gives as YUV with HDR tags is converted.
 - Dynamic metadata (HDR10+, Dolby Vision) and a file's own peak are ignored: 1000 cd/m²
   is white for every file.
+- Checked in the app on the API 36 emulator (2026-12-22), with an HLG chart in VP9 10-bit
+  beside its SDR original: a skin of 194, 148, 129 is shown as 180, 141, 122, a grey of
+  128 as 120, and white, 255, as 224, the reference white kept under white. HEVC could not
+  be checked there: neither of the emulator's HEVC decoders (`c2.goldfish.hevc.decoder`,
+  `c2.android.hevc.decoder`) reads 10 bits.
 - To check on a phone, no emulator or computer can tell: what the log line says of the
   owner's own videos (above all whether they are HDR at all), that the phone's decoder
   gives P010 as Android describes it, how long a frame takes, and the look of the result.

@@ -8,14 +8,105 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
 
 ## [Unreleased]
 
+### Added (the phone's export panel)
+
+- The mobile editor's export sheet has four tabs (*Video*, *GIF*, *Sound only*,
+  *Picture*), and sliders with named steps for the resolution, the frames per second
+  and the bit rate, which starts on *Auto*, the one Kadr recommends. The size to
+  expect and the *Export* button stay in sight.
+- An export that fails because of a file names it: "This phone could not read “…”.
+  Replace or delete the clip that uses it, then export again."
+
+### Changed (the phone's export panel)
+
+- The bit rate, from 5 to 100 Mbit/s, replaces the three qualities (smaller,
+  recommended, sharper).
+- While an export runs, a touch beside the sheet or the back button no longer stops
+  it: *Cancel* does.
+
+### Added (reading a phone's videos)
+
+- A video the phone's decoder gives no picture of is read with Android's own software
+  decoder, when it has one for that codec (decision record 0072). It is slower, and
+  only used for the videos that need it.
+- On Android, Kadr writes one line per video it opens in the phone's log
+  (`adb logcat -s Kadr`): its codec and colours, the decoder used and how its pictures
+  were read. It never holds a file's name.
+
+### Changed (the phone's editor, second pass)
+
+- The screen stays on only while Kadr plays, loads, exports, analyses or measures.
+  The rest of the time, the phone's own timeout applies.
+- Proxies wait while a video or a GIF is exported, and use two or three threads of
+  their own, so the preview does not wait behind them.
+- The transitions' and the text's sheets start under half of the screen and grow to
+  what they show when pulled up. A preview that can still be used stays above them.
+- Sliders tick at each step when their steps are far enough apart to be felt.
+
+### Fixed (the phone's editor, second pass)
+
+- The page no longer goes under the status bar, the navigation bar or the keyboard on
+  phones with an older web view.
+- Another font size, display size or language no longer starts the page again. When
+  Android does start it again, the open project and the export under way are shown
+  again, and a finished export still reaches the gallery.
+- Scrolling a sheet with a finger on a slider no longer changes the slider. A slider
+  stays where it was let go, and a quick correction is kept.
+- The words typed for a title are kept when it is moved, when its style changes, when
+  an import ends and when the project is left.
+- Two quick taps on *Turn* or *Mirror* count as two, and the speed curve *None* keeps
+  the clip's speed.
+- The *Picture*, *Sound* and *Speed* sheets bring the playhead onto their clip, so
+  that what they change is seen. A colour picked for the key goes to its clip only.
+- Added files go where the playhead was at the tap, and no longer take the selection
+  from an open sheet.
+- Choosing a file for *Replace*, a look or an `.srt` no longer holds back the other
+  edits, and a copy that failed is told.
+- Leaving a project stops the copies under way and deletes them. Files left half
+  written are deleted the next time the app starts. When Android closed Kadr while
+  files were being chosen, Kadr says so.
+- Large photos stored on their side are made smaller instead of filling the memory,
+  and transparent pictures stay transparent.
+- Names keep their accents, alphabets and emoji, and a sound called "01" keeps its
+  name. When the gallery refuses an export's name, the date and time are added to it.
+- A second tap on *Export*, a very short export and *Cancel* while an export starts
+  no longer confuse the export sheet, which also forgets a frame rate or a sound the
+  project does not have.
+- Thumbnails and waveforms that could not be made are asked for again, and pictures
+  no longer shown give their memory back.
+- "This picture could not be shown." goes away once another frame shows, and messages
+  no longer follow the user to the home screen.
+- Extracting a clip's sound stops the search for its beats, which would have added a
+  step after it.
+- The preview keeps its place when a sheet opened over another one closes, another
+  family of transitions opens at its top, and long names take two lines.
+- Messages count properly ("1 video", "2 videos"), in English and in French.
+
+### Fixed (videos and sounds on Android)
+
+- "The codec stopped responding" no longer appears after Android froze the app in the
+  background, and a decoder the phone refuses because it is busy is asked for again
+  for about a second.
+- A decoder that stopped working is closed and replaced once by a new one, instead of
+  leaving its clip without pictures. The decoders of clips no longer shown close
+  before new ones open.
+- Playing a long clip starts at once: its sound is decoded in parts of ten seconds
+  around the playhead instead of whole.
+- The sound of an MP3 cut in its middle is in its place: it could come a fraction of a
+  second early or late.
+- Videos that do not say their colours are read as BT.709 from 1280 pixels wide, not
+  only from 720 lines, on the computer too: a wide film had slightly wrong colours.
+- Proxies made by an older version of Kadr are deleted.
+
 ### Added (placing and seeing on the phone)
 
 - Alignment guides on the mobile editor's preview (decision record 0147): a title
   or a clip moved with a finger lands on the middle or the edges of the picture, or
   in line with what else is shown, with a yellow line and a tick of the phone.
-- The preview follows the finger: a title or a clip being placed, and the sliders of
-  a clip's picture, of a blur and of the subtitles' style, show their effect before
-  it is made. It is still one undo step, made when the finger lifts.
+- The preview follows the finger: a title or a clip being placed, the words being
+  typed, and the sliders of a clip's picture, of a blur, of a title's style and of the
+  subtitles' style show their effect before it is made. It is still one undo step,
+  made when the finger lifts.
 - A selected title has buttons at its corners: delete, change its words, duplicate,
   and a handle that turns and resizes it with one finger. A tap on the preview
   selects the title or the clip under it.
@@ -23,7 +114,8 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   takes the playhead there, and the selected clip says how long it is.
 - The preview can take the whole screen, with a slider to move through the project.
 - Short vibrations, following the phone's own touch feedback setting: on a guide, a
-  cut, a keyframe, a new place while reordering, a slider's middle, a long press.
+  cut, a keyframe, a new place while reordering, a slider's middle or steps, a long
+  press.
 - The phone's back button closes what is open one thing at a time (a sheet, the
   selection, the project) before it leaves the app.
 
@@ -65,6 +157,11 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   Android (decision record 0072): the preview, thumbnails, proxies, exports and
   Claude's pictures show them as an ordinary screen should, highlights compressed.
   Proxies made before are made again. Other videos are read exactly as before.
+- On Android, the colours come from the file when the phone's decoder does not repeat
+  them, and pictures the decoder has already converted are not converted twice. A
+  Dolby Vision file is read from its plain second track when it has one.
+- A phone whose decoder gives no 10-bit picture falls back to 8 bits after 2 seconds
+  instead of 10, and Kadr remembers it for the next videos of that kind.
 
 ### Added (many transitions)
 
@@ -85,7 +182,8 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
 
 ### Changed (many transitions)
 
-- Project files are now format 14. Older files open as before.
+- Project files are now format 14, and format 15 with the richer titles below. Older
+  files open as before.
 - The computer's transition duration stops where the clip before the cut has no more
   pictures, unless it has none at all.
 

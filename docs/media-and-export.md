@@ -59,7 +59,10 @@ BT.2020**, and nothing else in Kadr knows HDR exists.
 - **FFmpeg**: `yuv420p10le` pictures are read from their 16-bit planes, other layouts
   go through swscale to `yuv420p10le` first.
 - **MediaCodec**: the decoder is asked for 10 bits (P010), and for 8 when it refuses;
-  the colours are those its output format announces, or else the track's.
+  the colours are those its output format announces, or else the track's. A video the
+  phone's decoder gives no picture of is read with Android's software decoder. The phone's
+  log has a line for each video opened ([android.md](android.md), "Colours, and the log
+  line of each video").
 - **Proxies** are shrunk with their 10 bits, then converted: they are ordinary
   BT.709 videos.
 - Nothing special is done for still pictures (HDR photos).
