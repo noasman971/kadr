@@ -30,8 +30,8 @@ use std::fs;
 use std::io;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use kadr_core::effect::{BlurStyle, PixelRegion};
@@ -290,8 +290,14 @@ impl SourceFingerprint {
     /// The name of the proxy in the cache: a hash of the fingerprint and of the
     /// proxy format version, as 16 hexadecimal digits.
     fn cache_key(&self) -> String {
+        self.cache_key_in_version(PROXY_FORMAT_VERSION)
+    }
+
+    /// The name the proxy had in version `format_version`: names have been made
+    /// the same way in every version.
+    fn cache_key_in_version(&self, format_version: u32) -> String {
         let mut hash = FnvHash::new();
-        hash.write(&PROXY_FORMAT_VERSION.to_le_bytes());
+        hash.write(&format_version.to_le_bytes());
         hash.write(self.canonical_path.to_string_lossy().as_bytes());
         hash.write(&[0]);
         hash.write(&self.length_in_bytes.to_le_bytes());
@@ -438,10 +444,15 @@ pub enum ProxyMakingOutcome {
 
 /// The folder of proxies: `<key>.mp4`, and `<key>.json` describing its source
 /// and the format it was made in.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// Proxies of an older format version are never found again, the version being
+/// part of their name: the cache deletes them when it is first used.
+#[derive(Debug, Clone)]
 pub struct ProxyCache {
     folder: PathBuf,
     format: ProxyFormat,
+    /// Shared by this cache's copies.
+    has_looked_for_older_versions: Arc<AtomicBool>,
 }
 
 /// File name endings in the cache.
@@ -458,7 +469,11 @@ impl ProxyCache {
 
     /// The cache in `folder`, making and using proxies in `format` only.
     pub fn with_format(folder: PathBuf, format: ProxyFormat) -> Self {
-        Self { folder, format }
+        Self {
+            folder,
+            format,
+            has_looked_for_older_versions: Arc::default(),
+        }
     }
 
     /// Where the proxies are.
@@ -482,6 +497,7 @@ impl ProxyCache {
     /// The proxy of `source_path` as the file is now, if the cache has one.
     /// Finding it marks it as used (the cache trims the least recently used).
     pub fn ready_proxy_of(&self, source_path: &Path) -> Option<ReadyProxy> {
+        self.remove_older_versions_once();
         let fingerprint = SourceFingerprint::of(source_path).ok()?;
         let key = fingerprint.cache_key();
         let proxy_path = self.proxy_path_for(&key);
@@ -521,6 +537,7 @@ impl ProxyCache {
         source: &MediaAssetDescription,
         mut on_progress: impl FnMut(ProxyProgress) -> ControlFlow<()>,
     ) -> Result<ProxyMakingOutcome, ProxyError> {
+        self.remove_older_versions_once();
         let source_path = source.file_path.as_path();
         if !source.has_picture() || source.kind != MediaKind::Video {
             return Err(MediaError::NoVideoStream {
@@ -665,6 +682,22 @@ impl ProxyCache {
         self.remove_entries(removed, kept_proxies)
     }
 
+    /// Deletes the proxies of older format versions, the first time it is called.
+    fn remove_older_versions_once(&self) {
+        if self
+            .has_looked_for_older_versions
+            .swap(true, Ordering::Relaxed)
+        {
+            return;
+        }
+        let of_older_versions = self
+            .entries()
+            .into_iter()
+            .filter(CacheEntry::is_a_proxy_of_an_older_version)
+            .collect();
+        self.remove_entries(of_older_versions, &HashSet::new());
+    }
+
     fn remove_entries(&self, entries: Vec<CacheEntry>, kept_proxies: &HashSet<PathBuf>) -> u64 {
         let mut freed = 0;
         for entry in entries {
@@ -736,6 +769,26 @@ struct CacheEntry {
     description_path: Option<PathBuf>,
     length_in_bytes: u64,
     last_used: SystemTime,
+}
+
+impl CacheEntry {
+    /// Whether Kadr made this file, in an older version of the format: its
+    /// description says so, and its name is the one that version gave it. Any
+    /// other file stays, and so do the proxies of a newer Kadr.
+    fn is_a_proxy_of_an_older_version(&self) -> bool {
+        let Some(description) = self
+            .description_path
+            .as_deref()
+            .and_then(|path| fs::read(path).ok())
+            .and_then(|text| serde_json::from_slice::<ProxyDescription>(&text).ok())
+        else {
+            return false;
+        };
+        let version = description.format_version;
+        let name = self.proxy_path.file_stem().and_then(|stem| stem.to_str());
+        version < PROXY_FORMAT_VERSION
+            && name == Some(description.source.cache_key_in_version(version).as_str())
+    }
 }
 
 /// Writes a proxy's description atomically (a temporary file, then a rename).
@@ -1136,6 +1189,57 @@ mod tests {
             SourceFingerprint::of(&moved).unwrap().cache_key(),
             second.cache_key()
         );
+    }
+
+    #[test]
+    fn proxies_of_older_versions_go_when_the_cache_is_first_used_and_nothing_else_does() {
+        let folder = tempfile::tempdir().unwrap();
+        let cache = ProxyCache::new(folder.path().join("proxies"));
+        fs::create_dir_all(cache.folder()).unwrap();
+        let put_proxy = |source_name: &str, format_version: u32, named_as_version: u32| {
+            let source = folder.path().join(source_name);
+            fs::write(&source, source_name).unwrap();
+            let fingerprint = SourceFingerprint::of(&source).unwrap();
+            let key = fingerprint.cache_key_in_version(named_as_version);
+            let paths = [cache.proxy_path_for(&key), cache.description_path_for(&key)];
+            fs::write(&paths[0], b"proxy").unwrap();
+            let description = ProxyDescription {
+                format_version,
+                source: fingerprint,
+                width_in_pixels: 1280,
+                height_in_pixels: 720,
+                made_as: cache.format().made_as(),
+            };
+            write_description(&paths[1], &description).unwrap();
+            paths
+        };
+        let version = PROXY_FORMAT_VERSION;
+        let older = put_proxy("older.mp4", version - 1, version - 1);
+        let much_older = put_proxy("much_older.mp4", 1, 1);
+        let current = put_proxy("current.mp4", version, version);
+        let newer = put_proxy("newer.mp4", version + 1, version + 1);
+        // Not under the name Kadr would have given it.
+        let renamed = put_proxy("renamed.mp4", version - 1, version + 7);
+        let holiday = cache.folder().join("holiday.mp4");
+        fs::write(&holiday, b"a video someone put here").unwrap();
+
+        let ready = cache.ready_proxy_of(&folder.path().join("current.mp4"));
+
+        assert_eq!(ready.unwrap().proxy_path, current[0]);
+        for path in older.iter().chain(&much_older) {
+            assert!(!path.exists(), "{} is still there", path.display());
+        }
+        for path in current.iter().chain(&newer).chain(&renamed) {
+            assert!(path.exists(), "{} is gone", path.display());
+        }
+        assert!(holiday.exists());
+
+        // Once: a copy of the cache does not look again.
+        let late = put_proxy("late.mp4", version - 1, version - 1);
+        cache
+            .clone()
+            .ready_proxy_of(&folder.path().join("late.mp4"));
+        assert!(late[0].exists());
     }
 
     #[test]
