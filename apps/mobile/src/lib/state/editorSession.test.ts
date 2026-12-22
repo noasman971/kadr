@@ -44,7 +44,7 @@ import type {
   ProjectStarted,
   ProjectSummary,
 } from "../api/editorBackend";
-import { translate, translateDesktopText } from "../i18n/translate";
+import { translate, translateDesktopText, translateUndoLabel } from "../i18n/translate";
 
 const backend = vi.hoisted(() => ({
   openProject: vi.fn<(fileName: string) => Promise<ProjectView>>(),
@@ -91,6 +91,7 @@ const backend = vi.hoisted(() => ({
       ) => Promise<{ clipId: number }>
     >(),
   cancelRegionTracking: vi.fn<() => Promise<void>>(),
+  undo: vi.fn<(openingIdentity: number | null) => Promise<ProjectView>>(),
   pickMedia: vi.fn<(kind: PickedKind) => Promise<string | null>>(),
   pickSeveral: vi.fn<(onProgress: (progress: PickProgress) => void) => Promise<PickedFiles>>(),
   createProject: vi.fn<(mediaFileNames: string[]) => Promise<ProjectStarted>>(),
@@ -380,6 +381,194 @@ describe("the preview's frame", () => {
     expect(backend.applyEdit).toHaveBeenCalledWith(louder, 7);
     await vi.waitFor(() => expect(askedFrames()).toHaveLength(5));
     expect(lastTrial()).toBeNull();
+  });
+});
+
+describe("the words typed in a title", () => {
+  const PLACED = { positionX: 0, positionY: 0, scale: 1, rotation: 0 };
+  /** What the back end holds: the titles over the video, and what they say. */
+  let project: { revision: number; titles: Array<{ id: number; words: string }> };
+  /** The answers held back, for the test to give, when it holds them. */
+  let held: Array<() => void> | null;
+
+  const viewNow = (): ProjectView => {
+    const view = projectView(project.revision);
+    const clips = project.titles.map(({ id, words }) => ({
+      id,
+      trackId: 2,
+      kind: "text",
+      startTicks: 0,
+      durationTicks: view.durationTicks,
+      text: { text: words, fontSize: 96 },
+      positionX: { value: 0, keyframes: [] },
+      positionY: { value: 0, keyframes: [] },
+      scale: { value: 1, keyframes: [] },
+      rotation: { value: 0, keyframes: [] },
+    }));
+    return { ...view, tracks: [{ ...view.tracks[0], id: 2, name: "Titles", hasSound: false, clips }, ...view.tracks] } as unknown as ProjectView;
+  };
+
+  /** What the preview was last asked to show: the words tried out, a move, or the project itself. */
+  const shown = () => {
+    const trial = preview.fetchTimedPreviewFrame.mock.calls.at(-1)?.[3] ?? null;
+    if (trial?.type === "setClipText") {
+      return trial.changes.text ?? trial.changes;
+    }
+    return trial?.type === "addTitle" ? `new: ${trial.text}` : (trial?.type ?? "project");
+  };
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+  const sent = () => backend.applyEdit.mock.calls.map(([request]) => request);
+  const words = (text: string): EditRequest => ({ type: "setClipText", clipId: 5, changes: { text } });
+
+  beforeEach(() => {
+    project = { revision: 1, titles: [{ id: 5, words: "Hello" }] };
+    held = null;
+    preview.fetchTimedPreviewFrame.mockReset();
+    preview.fetchTimedPreviewFrame.mockResolvedValue(new ArrayBuffer(0));
+    backend.openProject.mockImplementation(async () => viewNow());
+    backend.applyEdit.mockReset();
+    backend.applyEdit.mockImplementation(async (request) => {
+      if (held) {
+        await new Promise<void>((resolve) => held?.push(resolve));
+      }
+      const createdClipIds: number[] = [];
+      if (request.type === "setClipText" && request.changes.text != null) {
+        const title = project.titles.find(({ id }) => id === request.clipId);
+        Object.assign(title ?? {}, { words: request.changes.text });
+      } else if (request.type === "addTitle") {
+        project.titles.push({ id: 9, words: request.text });
+        createdClipIds.push(9);
+      }
+      project.revision += 1;
+      return { view: viewNow(), outcome: { createdClipIds, notices: [] } } as unknown as EditResponse;
+    });
+  });
+
+  async function sessionTyping(typed: string) {
+    const session = new EditorSession();
+    session.previewArea = { cssWidth: 400, cssHeight: 500, devicePixelRatio: 1 };
+    await session.openProject("Interview.kadr");
+    session.select(5);
+    session.title.open();
+    session.title.type(typed);
+    await settle();
+    expect(shown()).toBe(typed);
+    return session;
+  }
+
+  /** A finger on the title of the text sheet is now at `positionX`. */
+  const drag = (session: Awaited<ReturnType<typeof sessionTyping>>, positionX: number) =>
+    session.tryOut(() => session.title.place(5, PLACED, { ...PLACED, positionX }));
+
+  it("are made first when a finger moves it, and never leave the preview", async () => {
+    const session = await sessionTyping("Bonjour");
+    held = [];
+    drag(session, 10);
+    drag(session, 20);
+    await settle();
+    expect(session.title.words).toBe("Bonjour");
+    // The project does not have them yet: they still show, where the title was.
+    expect(shown()).toBe("Bonjour");
+    held.shift()?.();
+    await settle();
+    // Then the move under the finger, though it has not moved since.
+    expect(shown()).toBe("setClipValues");
+
+    const placing = session.title.place(5, PLACED, { ...PLACED, positionX: 20 });
+    await settle();
+    expect(shown()).toBe("setClipValues");
+    held.shift()?.();
+    await placing;
+    await settle();
+    expect(shown()).toBe("project");
+    expect(session.title.words).toBe("Bonjour");
+    // Two undo steps: the words, then the move.
+    expect(sent().map((request) => request.type)).toEqual(["setClipText", "setClipValues"]);
+  });
+
+  it("show at once when they are typed on while the ones before are being made", async () => {
+    const session = await sessionTyping("Bonjour");
+    held = [];
+    void session.title.commitWords();
+    session.title.type("Bonjour !");
+    await settle();
+    expect(shown()).toBe("Bonjour !");
+    // The words the title had, typed again before the answer, are new ones.
+    session.title.type("Hello");
+    void session.title.commitWords();
+    held.shift()?.();
+    await settle();
+    expect(session.title.words).toBe("Hello");
+    held.shift()?.();
+    await settle();
+    expect(sent()).toEqual([words("Bonjour"), words("Hello")]);
+    expect(session.title.words).toBe("Hello");
+    expect(shown()).toBe("project");
+  });
+
+  it("stay when an import ends meanwhile, with the title selected", async () => {
+    const session = await sessionTyping("Bonjour");
+    backend.pickSeveral.mockResolvedValue({ names: ["a.mp4"], failedCount: 0 });
+    backend.addMediaFiles.mockImplementation(async () => {
+      project.revision += 1;
+      return { view: viewNow(), outcome: { createdClipIds: [3], notices: [] }, leftOut: [] } as unknown as MediaAdded;
+    });
+    await session.addMedia();
+    await settle();
+    expect(shown()).toBe("Bonjour");
+    expect(session.title.words).toBe("Bonjour");
+    expect(session.selectedClipId).toBe(5);
+  });
+
+  it("show again when what a finger tried out is dropped", async () => {
+    const session = await sessionTyping("Bonjour");
+    drag(session, 10);
+    session.title.type("Bonjour !");
+    session.dropTrial();
+    await settle();
+    expect(shown()).toBe("Bonjour !");
+  });
+
+  it("are saved when the project is left with the sheet open", async () => {
+    backend.closeProject.mockResolvedValue(undefined);
+    const session = await sessionTyping("Bonjour");
+    await session.closeProject();
+    expect(project.titles).toEqual([{ id: 5, words: "Bonjour" }]);
+    expect(session.view).toBeNull();
+  });
+
+  it("are saved when the project is left before their title is added", async () => {
+    backend.closeProject.mockResolvedValue(undefined);
+    const session = new EditorSession();
+    await session.openProject("Interview.kadr");
+    session.title.openNewTitle();
+    session.title.type("Hi");
+    void session.title.commitWords();
+    session.title.type("Hi there");
+    await session.closeProject();
+    expect(project.titles.at(-1)).toEqual({ id: 9, words: "Hi there" });
+    expect(session.view).toBeNull();
+    expect(session.selectedClipId).toBeNull();
+  });
+
+  it("show once, not over the title being added with the ones before", async () => {
+    const session = new EditorSession();
+    session.previewArea = { cssWidth: 400, cssHeight: 500, devicePixelRatio: 1 };
+    await session.openProject("Interview.kadr");
+    session.title.openNewTitle();
+    session.title.type("Hi");
+    held = [];
+    void session.title.commitWords();
+    session.title.type("Hi there");
+    await settle();
+    expect(shown()).toBe("new: Hi");
+    held.shift()?.();
+    preview.fetchTimedPreviewFrame.mockClear();
+    await settle();
+    const trials = preview.fetchTimedPreviewFrame.mock.calls.map(([, , , trial]) => trial?.type ?? "project");
+    expect(trials).not.toContain("addTitle");
+    expect(shown()).toBe("Hi there");
+    expect(session.selectedClipId).toBe(9);
   });
 });
 
@@ -1171,6 +1360,40 @@ describe("adding media and music", () => {
     expect(session.failure).not.toBeNull();
   });
 
+  it("adds files where the playhead was at the tap, wherever it is once they are copied", async () => {
+    const session = await sessionWithMusic();
+    const chosen = pendingAnswer<PickedFiles>();
+    backend.pickSeveral.mockReturnValue(chosen.promise);
+    session.seek(9.9 * SECOND);
+    const adding = session.addMedia();
+    session.seek(0);
+    chosen.resolve({ names: ["IMG_1.jpg"], failedCount: 0 });
+    await adding;
+    expect(backend.addMediaFiles).toHaveBeenLastCalledWith(["IMG_1.jpg"], { kind: "insertedBefore", clipId: null }, 7);
+
+    const music = pendingAnswer<string | null>();
+    backend.pickMedia.mockReturnValue(music.promise);
+    session.seek(9 * SECOND);
+    const addingMusic = session.addMusic();
+    session.seek(0);
+    music.resolve("song.mp3");
+    await addingMusic;
+    expect(backend.addMediaFiles.mock.calls.at(-1)?.[1]).toMatchObject({ kind: "at", startTicks: 9 * SECOND });
+  });
+
+  it("leaves the selection to the sheet open on it when the files come", async () => {
+    const session = await sessionWithMusic();
+    const chosen = pendingAnswer<PickedFiles>();
+    backend.pickSeveral.mockReturnValue(chosen.promise);
+    session.select(3);
+    const adding = session.addMedia();
+    session.settings.open("speed", 3);
+    expect(session.settings.sheet).toBe("speed");
+    chosen.resolve({ names: ["IMG_1.jpg"], failedCount: 0 });
+    await adding;
+    expect(session.selectedClipId).toBe(3);
+  });
+
   it("starts chosen music at the playhead, on a new lane when the one there is taken", async () => {
     const session = await sessionWithMusic();
     session.seek(2 * SECOND);
@@ -1421,6 +1644,24 @@ describe("a project left while something is on its way", () => {
     expect(backend.addMediaFiles).not.toHaveBeenCalled();
     expect(session.loading).toBeNull();
     expect(session.noticesShown).toBe(shown);
+  });
+
+  it("does not say on the home screen what an undo answered meanwhile undid", async () => {
+    const session = await sessionWithMusic();
+    session.view = { ...projectWithMusic(2), undoLabel: "Split clip" };
+    const undone = pendingAnswer<ProjectView>();
+    backend.undo.mockReturnValue(undone.promise);
+    const undoing = session.undo();
+    const leaving = session.closeProject();
+    undone.resolve({ ...projectWithMusic(3), redoLabel: "Split clip" });
+    let saidMeanwhile: string | null = null;
+    backend.closeProject.mockImplementation(async () => {
+      saidMeanwhile = session.notice;
+    });
+    await Promise.all([undoing, leaving]);
+    expect(saidMeanwhile).toBe(translate("editor.undone", { step: translateUndoLabel("Split clip") }));
+    expect(session.view).toBeNull();
+    expect(session.notice).toBeNull();
   });
 
   it("adds the files whose copies ended before the project was left, then closes it without a word", async () => {

@@ -74,10 +74,8 @@ export class SliderValue {
   /** The slider goes away: a value still under the finger is never sent. */
   forget(): void {
     this.sendings += 1;
-    if (this.moving !== null) {
+    if (this.moving !== null || this.sent !== null) {
       this.putBack();
-    } else if (this.sent !== null) {
-      this.host.moved(null);
     }
   }
 

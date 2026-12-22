@@ -5,7 +5,9 @@
 // preview, where one finger moves it and two pinch it, sheet open or not.
 //
 // Words are tried out on the preview letter by letter, and sent once: when the
-// field is left, before any other change, and as the sheet closes.
+// field is left, before any other change is made or tried out, and as the sheet
+// closes. The field and the preview always say the same: words the project does
+// not have yet show again whatever changes meanwhile (an import that ends).
 //
 // The sheet keeps the title and the opening it was opened on: every request
 // names them, never the selection or the view of the moment (a project opened
@@ -55,8 +57,13 @@ export interface TitleToolHost {
   play(): Promise<unknown>;
   pause(): void;
   edit(request: EditRequest, openingIdentity: number | null): Promise<number[]>;
-  /** Shows on the preview the edit `change` sends, without making it. */
-  tryOut(change: () => unknown): void;
+  /** Sends the edit made of the view as the edits asked before it left it. */
+  editInTurn(
+    requestFor: (view: ProjectView) => EditRequest | null | Promise<EditRequest | null>,
+    openingIdentity: number | null,
+  ): Promise<number[]>;
+  /** Shows on the preview the words `request` would give, without making it; `null` for the project's. */
+  tryWords(request: EditRequest | null): void;
   /** Shows the project as it is again. */
   dropTrial(): void;
   /** Sends a change made by another command than `apply_edit`, in order with the edits. */
@@ -94,6 +101,8 @@ export class TitleTool {
 
   private openingIdentity: number | null = null;
   private hasUnsentWords = false;
+  /** The last words sent, until they are answered: the project still says the ones before. */
+  private sentWords: { words: string } | null = null;
   /** Where a new title goes: the playhead when the sheet was opened. */
   private newTitleTicks = 0;
   /** The title on its way: choices made meanwhile wait for it, and never add another. */
@@ -120,8 +129,7 @@ export class TitleTool {
     if (!view || this.clipId === null || view.openingIdentity !== this.openingIdentity) {
       return null;
     }
-    const clip = findClip(view, this.clipId);
-    return clip?.kind === "text" ? clip : null;
+    return textClipOf(view, this.clipId);
   }
 
   // ----- The sheet -----
@@ -155,6 +163,7 @@ export class TitleTool {
   }
 
   private openOn(view: ProjectView, clipId: number | null, tab: TextTab, startsTyping: boolean): void {
+    void this.commitWords();
     this.host.pause();
     this.sheetNumber += 1;
     this.openingIdentity = view.openingIdentity;
@@ -162,6 +171,7 @@ export class TitleTool {
     this.creation = null;
     this.words = "";
     this.hasUnsentWords = false;
+    this.sentWords = null;
     this.chosen = null;
     this.motion = null;
     this.tab = tab;
@@ -173,12 +183,13 @@ export class TitleTool {
   close(): void {
     if (this.isOpen) {
       this.endMotion();
+      // Closed first: nothing it tried out shows again.
+      this.isOpen = false;
       if (this.hasUnsentWords) {
         void this.commitWords();
       } else {
         this.host.dropTrial();
       }
-      this.isOpen = false;
       this.isTrying = false;
     }
   }
@@ -206,12 +217,28 @@ export class TitleTool {
   }
 
   private tryWords(): void {
+    if (this.creation) {
+      // The title is being added: tried out now, these words would show over it. They do once it is there.
+      return;
+    }
     this.isTrying = true;
-    this.host.tryOut(() => {
-      const title = this.title;
-      const request = title ? titleWordsRequestOf(title, this.wordsOrPlaceholder) : this.newTitleRequest();
-      return request && this.host.edit(request, this.openingIdentity);
-    });
+    const title = this.title;
+    this.host.tryWords(title ? titleWordsRequestOf(title, this.wordsOrPlaceholder) : this.newTitleRequest());
+  }
+
+  /** Shows again on the preview what the field says and the project does not, when something else was shown meanwhile. */
+  showTypedWords(): void {
+    if (this.isOpen && (this.hasUnsentWords || this.clipId === null)) {
+      this.tryWords();
+    }
+  }
+
+  /** The project changed: the field says its words, unless newer ones are typed or on their way. */
+  private followProject(): void {
+    this.showTypedWords();
+    if (this.title && !this.hasUnsentWords && !this.sentWords) {
+      this.words = typedWordsOf(this.title);
+    }
   }
 
   /** Sends the words typed, once; empty ones change nothing. */
@@ -221,29 +248,31 @@ export class TitleTool {
     }
     this.hasUnsentWords = false;
     this.isTrying = false;
-    const title = this.title;
-    if (this.words.trim() === "") {
-      this.words = title ? typedWordsOf(title) : "";
+    const { words, clipId, creation, openingIdentity } = this;
+    if (words.trim() === "") {
+      this.words = this.sentWords?.words ?? (this.title ? typedWordsOf(this.title) : "");
       this.host.dropTrial();
-    } else if (title) {
-      await this.sendWords(title);
-    } else if (this.creation) {
-      await this.creation;
-      const created = this.title;
-      if (created) {
-        await this.sendWords(created);
-      }
-    } else {
-      await this.create(this.newTitleRequest());
+      return;
     }
-  }
-
-  private async sendWords(title: ClipView): Promise<void> {
-    const request = titleWordsRequestOf(title, this.words);
-    if (request) {
-      await this.host.edit(request, this.openingIdentity);
-    } else {
-      this.host.dropTrial();
+    if (clipId === null && !creation) {
+      await this.create(this.newTitleRequest());
+      return;
+    }
+    const sent = { words };
+    this.sentWords = sent;
+    // Asked now, even for a title still being added: the project may be left
+    // next. Compared with what the title says once the edits before are made.
+    await this.host.editInTurn(async (view) => {
+      const titleId = clipId ?? (await creation);
+      const title = titleId === null ? null : textClipOf(view, titleId);
+      return title && titleWordsRequestOf(title, words);
+    }, openingIdentity);
+    if (this.sentWords === sent) {
+      this.sentWords = null;
+      // Refused, they are still typed, and sent again with the next change.
+      const isRefused = this.isOpen && this.title !== null && titleWordsRequestOf(this.title, words) !== null;
+      this.hasUnsentWords ||= isRefused;
+      this.followProject();
     }
   }
 
@@ -263,22 +292,26 @@ export class TitleTool {
     return this.clipId !== null ? Promise.resolve(this.clipId) : (this.creation ?? this.create(this.newTitleRequest()));
   }
 
-  /** Adds the title with `request`, one undo step, and selects it. */
+  /** Adds the title with `request`, one undo step, and selects it; answers it even once another sheet is open. */
   private create(request: EditRequest | null): Promise<number | null> {
     if (!request || this.host.view?.openingIdentity !== this.openingIdentity) {
       return Promise.resolve(null);
     }
+    const hasWords = this.words.trim() !== "";
     this.hasUnsentWords = false;
     this.isTrying = false;
     const sheet = this.sheetNumber;
     const creation = this.host.edit(request, this.openingIdentity).then(([created]) => {
-      if (sheet !== this.sheetNumber) {
-        return null;
-      }
-      this.creation = null;
-      if (created !== undefined) {
-        this.clipId = created;
-        this.host.select(created);
+      if (sheet === this.sheetNumber) {
+        this.creation = null;
+        if (created !== undefined) {
+          this.clipId = created;
+          this.host.select(created);
+        } else {
+          // Refused, its words are still typed, and sent again with the next change.
+          this.hasUnsentWords ||= this.isOpen && hasWords;
+        }
+        this.followProject();
       }
       return created ?? null;
     });
@@ -406,12 +439,14 @@ export class TitleTool {
 
   /**
    * A slider moved to `value`, or was left (`null`): what it tries out needs
-   * the words sent and the title there.
+   * the words sent and the title there. Asked at each move: words can be typed
+   * between two.
    */
   sliderMoved(value: number | null): void {
-    if (value !== null && !this.isTrying) {
+    if (value !== null) {
       this.endMotion();
-      void this.onTitle(async () => undefined);
+      void this.commitWords();
+      void this.titleId();
     }
     this.isTrying = value !== null;
   }
@@ -562,6 +597,7 @@ export class TitleTool {
     this.isOpen = false;
     this.isTrying = false;
     this.hasUnsentWords = false;
+    this.sentWords = null;
     this.motion = null;
     this.creation = null;
     this.clipId = null;
@@ -569,7 +605,7 @@ export class TitleTool {
     this.overlay = null;
   }
 
-  /** A new view: the sheet closes when its title is gone (deleted, or another opening shown). */
+  /** A new view: the sheet closes when its title is gone (deleted, or another opening shown), its words with it. */
   viewChanged(): void {
     if (!this.isOpen) {
       return;
@@ -577,11 +613,13 @@ export class TitleTool {
     const isElsewhere = this.host.view?.openingIdentity !== this.openingIdentity;
     if (isElsewhere || (this.clipId !== null && this.title === null)) {
       this.hasUnsentWords = false;
+      this.sentWords = null;
       this.motion = null;
       this.isTrying = false;
       this.isOpen = false;
-    } else if (this.title && !this.hasUnsentWords) {
-      this.words = typedWordsOf(this.title);
+      this.host.dropTrial();
+    } else {
+      this.followProject();
     }
   }
 
@@ -595,6 +633,12 @@ export class TitleTool {
       },
     };
   }
+}
+
+/** Title `clipId`, on whichever track it is. */
+function textClipOf(view: ProjectView, clipId: number): ClipView | null {
+  const clip = findClip(view, clipId);
+  return clip?.kind === "text" ? clip : null;
 }
 
 /** What the field shows for `title`: nothing while it only says "Your text". */
