@@ -892,7 +892,7 @@ impl Clip {
     /// The transition playing `time_in_clip` after the clip's start, with where
     /// it is, or `None` while the picture is settled. Times past the clip's edges
     /// are clamped to them. Transitions longer than the clip are shortened to fit
-    /// (see [`fitted_edge_durations`](crate::transition::fitted_edge_durations)).
+    /// (see [`fitted_edge_durations`]).
     pub fn transition_at(&self, time_in_clip: TimeSpan) -> Option<(TransitionStyle, EdgePhase)> {
         let style_and_duration =
             |transition: Option<Transition>| transition.map(|it| (it.style, it.duration));

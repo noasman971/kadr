@@ -162,10 +162,10 @@ slide is the exception and goes on the same way.
 
 | Moves | Styles |
 |---|---|
-| The whole title | `fade`; `slide` (`up`, `down`, `left`, `right`: 1.5 font sizes, fading in); `pop` (grows from nothing, 10 % too large, settles); `zoom_in`; `zoom_out` (shrinks into place); `blur_in`; `glow_in` (a bright light calms down); `wipe` (uncovered from the left behind a soft edge); `swing` (a hanging sign coming to rest); `spin_in`; `stamp` (falls from a large size, then shakes); `stretch` and `tracking_expand` (the letters close in, or spread from the middle) |
+| The whole title | `fade`; `slide` (`up`, `down`, `left`, `right`: 1.5 font sizes, fading in); `pop` (grows from nothing, 10 % too large, settles); `zoom_in`; `zoom_out` (shrinks into place); `blur_in`; `glow_in` (a bright light calms down); `wipe` (uncovered from the left behind a soft edge); `swing` (a hanging sign coming to rest); `spin_in`; `stamp` (falls from a large size, then shakes) |
 | Line by line | `line_reveal` (each line rises out of a hidden edge under it) |
 | Word by word | `word_by_word` (fades in); `word_pop`; `elastic_slide` (shoots in and springs back) |
-| Letter by letter | `type_on`; `cursor_typing` (with a blinking cursor); `rise_by_letter`; `drop_by_letter` (falls and bounces); `wave_in`; `bounce_by_letter`; `blur_by_letter`; `rotate_in`; `flip` (turns over like a card); `random_letters` (fades in, in no order); `neon_flicker` |
+| Letter by letter | `type_on`; `cursor_typing` (with a blinking cursor); `rise_by_letter`; `drop_by_letter` (falls and bounces); `wave_in`; `bounce_by_letter`; `blur_by_letter`; `rotate_in`; `flip` (turns over like a card); `random_letters` (fades in, in no order); `neon_flicker`; `stretch` and `tracking_expand` (the letters close in, or spread from the middle) |
 
 | Loop | What the title does, once every *period* |
 |---|---|
