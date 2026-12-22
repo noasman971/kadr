@@ -54,11 +54,10 @@
       <p class="outcome" role="status">
         {state.gallery ? translate("export.inGallery") : translate("export.finished")}
       </p>
-      {#if !state.gallery}
-        <p class="detail">{translate("export.where", { path: state.video.filePath })}</p>
-      {/if}
       {#if state.hasGalleryFailed}
         <p class="detail" role="alert">{translate("export.galleryFailed")}</p>
+      {:else if !state.gallery}
+        <p class="detail">{translate("export.where", { path: state.video.filePath })}</p>
       {/if}
       <p class="detail">
         {translate("export.size", {
