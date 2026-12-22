@@ -106,9 +106,9 @@ cargo ndk --target arm64-v8a --platform 28 doc -p kadr-media -p kadr-engine --no
 cargo ndk --target arm64-v8a --platform 28 test --no-run -p kadr-core -p kadr-vision -p kadr-render -p kadr-media -p kadr-engine --no-default-features --features kadr-engine/mediacodec
 ```
 
-The MediaCodec backend's arithmetic (picture layouts, colour entries, resampling, time stretch,
-frame rates, rotations, AAC frame times) compiles on the development machine too, so
-its tests run without a phone:
+The MediaCodec backend's arithmetic (picture layouts, colour entries, resampling,
+time stretch, frame rates, rotations, AAC frame times) compiles on the development
+machine too, so its tests run without a phone:
 
 ```powershell
 cargo test -p kadr-media --no-default-features --features mediacodec --lib
