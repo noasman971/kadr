@@ -37,6 +37,13 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
 - Claude's `add_text` and `edit_text` take a `template` and a `loop_animation`;
   `list_title_styles` lists the templates and Kadr's fonts too.
 
+### Changed (one text sheet on the phone)
+
+- The mobile editor has one sheet for a title instead of three: its words on
+  top, then templates, fonts, style, effects, animations and the user's saved
+  looks, in tiles that show what they do. The title can be moved on the preview
+  while the sheet is open.
+
 ### Changed (richer titles)
 
 - A title in a font that neither Kadr nor the computer has is drawn in Inter,
