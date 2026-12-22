@@ -31,11 +31,13 @@ import type {
 
 import type {
   AppFacts,
+  GalleryVideo,
   MediaAdded,
   MediaPlacement,
   MediaVideo,
   MobileExportChoices,
   MobileExportFormat,
+  PageStart,
   PickedFiles,
   PickedKind,
   PickProgress,
@@ -113,6 +115,10 @@ const backend = vi.hoisted(() => ({
   stopBeatDetection: vi.fn<() => Promise<void>>(),
   importSubtitleFile: vi.fn<(fileName: string, openingIdentity: number | null) => Promise<EditResponse>>(),
   stopCopies: vi.fn<() => Promise<void>>(),
+  startPage: vi.fn<(onExportEvent: (event: ExportEvent) => void) => Promise<PageStart>>(),
+  forgetExport: vi.fn<() => Promise<void>>(),
+  publishWaitingExports: vi.fn<() => Promise<number>>(),
+  publishExport: vi.fn<(exportFileName: string) => Promise<GalleryVideo | null>>(),
   appFacts: vi.fn<() => Promise<AppFacts>>(),
   listProjects: vi.fn<() => Promise<ProjectSummary[]>>(),
   listMediaVideos: vi.fn<() => Promise<MediaVideo[]>>(),
@@ -206,6 +212,100 @@ beforeEach(() => {
   backend.stopTranscription.mockResolvedValue(undefined);
   backend.getExportFormats.mockResolvedValue({ videoCodecs: [], soundFormats: [] });
   backend.stopCopies.mockResolvedValue(undefined);
+  backend.startPage.mockResolvedValue({ view: null, export: null, isPickLost: false });
+  backend.forgetExport.mockResolvedValue(undefined);
+  backend.publishWaitingExports.mockResolvedValue(0);
+});
+
+describe("a page that starts", () => {
+  const PROGRESS: ExportEvent = { type: "progress", encodedFrameCount: 30, totalFrameCount: 120, elapsedSeconds: 2 };
+  const FINISHED: ExportEvent = {
+    type: "finished",
+    filePath: "/sdcard/Exports/Interview.mp4",
+    fileSizeInBytes: 1000,
+    videoFrameCount: 120,
+    elapsedSeconds: 8,
+    encoderName: "c2.android.avc.encoder",
+    warnings: [],
+  } as unknown as ExportEvent;
+  const IN_GALLERY: GalleryVideo = { uri: "content://media/42", folder: "Movies/Kadr", name: "Interview.mp4" };
+
+  beforeEach(() => {
+    backend.appFacts.mockResolvedValue({ canPickVideos: true, canShare: true, mediaFolder: "Media" });
+    backend.listMediaVideos.mockResolvedValue([]);
+    backend.listProjects.mockResolvedValue([]);
+    backend.publishExport.mockResolvedValue(IN_GALLERY);
+  });
+
+  it("shows the project and the export of the page before it, then hears the rest", async () => {
+    let say: (event: ExportEvent) => void = () => undefined;
+    backend.startPage.mockImplementation((onExportEvent) => {
+      say = onExportEvent;
+      return Promise.resolve({
+        view: projectView(4),
+        export: { format: "mp4", filePath: "/sdcard/Exports/Interview.mp4", lastEvent: PROGRESS },
+        isPickLost: false,
+      });
+    });
+    const session = new EditorSession();
+    await session.loadHome();
+    expect(session.view?.revision).toBe(4);
+    expect(session.exportState).toEqual({
+      phase: "running",
+      format: "mp4",
+      fraction: 0.25,
+      filePath: "/sdcard/Exports/Interview.mp4",
+    });
+
+    say(FINISHED);
+    await vi.waitFor(() => expect(session.exportState.phase).toBe("finished"));
+    expect(backend.publishExport.mock.calls).toEqual([["Interview.mp4"]]);
+    expect(session.exportState).toMatchObject({ gallery: IN_GALLERY, galleryFailure: null });
+    session.dismissExport();
+    expect(backend.forgetExport).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the order of what the export says while the page asks for it", async () => {
+    backend.startPage.mockImplementation((onExportEvent) => {
+      onExportEvent({ type: "cancelled" });
+      return Promise.resolve({
+        view: projectView(),
+        export: { format: "mp4", filePath: "/sdcard/Exports/Interview.mp4", lastEvent: PROGRESS },
+        isPickLost: false,
+      });
+    });
+    const session = new EditorSession();
+    await session.loadHome();
+    expect(session.exportState).toEqual({ phase: "cancelled" });
+  });
+
+  it("says that the files being chosen were lost, and that an earlier export reached the gallery", async () => {
+    backend.startPage.mockResolvedValue({ view: null, export: null, isPickLost: true });
+    backend.publishWaitingExports.mockResolvedValue(1);
+    const session = new EditorSession();
+    await session.loadHome();
+    expect(session.view).toBeNull();
+    expect(session.notice).toBe(`${translate("home.pickLost")} ${translate("home.oneExportSaved", { count: 1 })}`);
+
+    // Asked once: the home screen lists its projects again after each one.
+    await session.loadHome();
+    expect(backend.startPage).toHaveBeenCalledOnce();
+    expect(backend.publishWaitingExports).toHaveBeenCalledOnce();
+  });
+
+  it("leaves alone the project opened while it asked", async () => {
+    const start = pendingAnswer<PageStart>();
+    backend.startPage.mockReturnValue(start.promise);
+    backend.openProject.mockResolvedValue(projectView(1, 9));
+    const session = new EditorSession();
+    const loading = session.loadHome();
+    await vi.waitFor(() => expect(backend.startPage).toHaveBeenCalledOnce());
+    const opening = session.openProject("Interview.kadr");
+    start.resolve({ view: projectView(4, 7), export: null, isPickLost: true });
+    await Promise.all([loading, opening]);
+    expect(session.view?.openingIdentity).toBe(9);
+    expect(session.notice).toBeNull();
+  });
 });
 
 describe("the preview's frame", () => {

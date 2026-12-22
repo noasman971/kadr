@@ -13,8 +13,10 @@
         android:label="@string/app_name"
         android:theme="@style/Theme.kadr_mobile"
         android:usesCleartextTraffic="${usesCleartextTraffic}">
+        <!-- Recreating the activity would start the page again: it handles every
+             change of the phone's settings itself. -->
         <activity
-            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode|density|fontScale|fontWeightAdjustment|layoutDirection|navigation|touchscreen"
             android:launchMode="singleTask"
             android:label="@string/main_activity_title"
             android:name=".MainActivity"
