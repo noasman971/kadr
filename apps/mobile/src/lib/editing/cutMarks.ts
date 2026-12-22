@@ -4,8 +4,9 @@
 // (decision record 0058). Pure functions of the project view, tested without
 // a back end or a screen.
 
-import type { ClipView, ProjectView, TrackView, TransitionView } from "$desktop/api/types";
-import { snapToFrame, type FrameRate } from "$desktop/time/ticks";
+import type { ClipEdgeName, ClipView, ProjectView, TrackView, TransitionView } from "$desktop/api/types";
+import { TICKS_PER_SECOND, snapToFrame, type FrameRate } from "$desktop/time/ticks";
+import { neighbourAtEdge, transitionAtEdge } from "$desktop/transitions/transitions";
 
 /** How far from a cut (CSS pixels) a tap still opens it. */
 export const CUT_REACH_IN_CSS_PIXELS = 16;
@@ -63,17 +64,40 @@ export function cutUnderFinger(x: number, cuts: Cut[], xOfTicks: (ticks: number)
   return nearest;
 }
 
+/** How much of the edit plays before and after a transition just chosen. */
+const TICKS_AROUND_TRANSITION = TICKS_PER_SECOND / 2;
+
+/** Where a transition is shown on the preview, in ticks. */
+export interface TransitionStretch {
+  /** Its middle, on a frame's start: where the preview rests. The edge itself when it has none. */
+  middleTicks: number;
+  /** From a little before it to a little after. */
+  playFromTicks: number;
+  playToTicks: number;
+}
+
 /**
- * Where the preview shows a clip's entry best: halfway through it, on a
- * frame's start; the clip's start when it has none.
+ * Where the transition at `edge` of `clip` is on the timeline: from the cut on
+ * for an entry (a cut's transition is the entry of the clip after it), up to
+ * the end of the clip for an exit.
  */
-export function momentShowingEntry(clip: ClipView, frameRate: FrameRate): number {
-  const entry = clip.transitions.entry;
-  if (!entry) {
-    return clip.startTicks;
-  }
-  const middle = clip.startTicks + Math.min(entry.durationTicks, clip.durationTicks) / 2;
-  return Math.max(clip.startTicks, snapToFrame(middle, frameRate));
+export function stretchOfTransition(
+  view: ProjectView,
+  clip: ClipView,
+  edge: ClipEdgeName,
+  frameRate: FrameRate,
+): TransitionStretch {
+  const entering = edge === "start" ? clip : neighbourAtEdge(view, clip, "end");
+  const holder = entering ?? clip;
+  const lasts = Math.min(transitionAtEdge(view, clip, edge)?.durationTicks ?? 0, holder.durationTicks);
+  const holderEnd = holder.startTicks + holder.durationTicks;
+  const start = entering ? entering.startTicks : holderEnd - lasts;
+  const middle = Math.min(start + lasts / 2, holderEnd - 1);
+  return {
+    middleTicks: Math.max(holder.startTicks, snapToFrame(middle, frameRate)),
+    playFromTicks: Math.max(0, start - TICKS_AROUND_TRANSITION),
+    playToTicks: Math.min(view.durationTicks, start + lasts + TICKS_AROUND_TRANSITION),
+  };
 }
 
 /** The clip of `view` with id `clipId` on any track. */

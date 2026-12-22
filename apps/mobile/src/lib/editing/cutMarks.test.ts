@@ -1,9 +1,17 @@
 import { describe, expect, it } from "vitest";
 
-import type { ClipView, TrackView, TransitionView } from "$desktop/api/types";
+import type { ClipView, ProjectView, TrackView, TransitionView } from "$desktop/api/types";
 import { TICKS_PER_SECOND, ticksPerFrame } from "$desktop/time/ticks";
 
-import { CUT_REACH_IN_CSS_PIXELS, cutUnderFinger, cutsOf, markedCutsOf, momentShowingEntry, passesCut } from "./cutMarks";
+import {
+  CUT_REACH_IN_CSS_PIXELS,
+  cutUnderFinger,
+  cutsOf,
+  markedCutsOf,
+  momentShowingEntry,
+  passesCut,
+  stretchOfTransition,
+} from "./cutMarks";
 
 const SECOND = TICKS_PER_SECOND;
 const THIRTY_FPS = { numerator: 30, denominator: 1 };
@@ -99,9 +107,35 @@ describe("the playhead under a finger", () => {
   });
 });
 
-describe("the moment the preview shows", () => {
-  it("is halfway through the entry, on a frame's start", () => {
-    expect(momentShowingEntry(clip(2, 3, 5, { entry: FADE }), THIRTY_FPS)).toBe(3 * SECOND + SECOND / 4 - ((SECOND / 4) % FRAME));
-    expect(momentShowingEntry(clip(2, 3, 5), THIRTY_FPS)).toBe(3 * SECOND);
+describe("where the preview shows a transition", () => {
+  const view = (clips: ClipView[]) => ({ durationTicks: 8 * SECOND, tracks: [track(clips)] }) as unknown as ProjectView;
+
+  it("rests halfway through a cut's transition, on a frame's start, and plays a little around it", () => {
+    const before = clip(1, 0, 3, { next: 2 });
+    const after = clip(2, 3, 5, { previous: 1, entry: FADE });
+    const stretch = {
+      middleTicks: 3 * SECOND + SECOND / 4 - ((SECOND / 4) % FRAME),
+      playFromTicks: 2.5 * SECOND,
+      playToTicks: 4 * SECOND,
+    };
+    expect(stretchOfTransition(view([before, after]), before, "end", THIRTY_FPS)).toEqual(stretch);
+    expect(stretchOfTransition(view([before, after]), after, "start", THIRTY_FPS)).toEqual(stretch);
+  });
+
+  it("rests on the cut without one", () => {
+    const before = clip(1, 0, 3, { next: 2 });
+    const after = clip(2, 3, 5, { previous: 1 });
+    expect(stretchOfTransition(view([before, after]), before, "end", THIRTY_FPS).middleTicks).toBe(3 * SECOND);
+  });
+
+  it("stays inside the edit at its start and its end", () => {
+    const first = clip(1, 0, 3, { entry: FADE });
+    const last = clip(3, 5, 8);
+    last.transitions.exit = FADE;
+    expect(stretchOfTransition(view([first]), first, "start", THIRTY_FPS).playFromTicks).toBe(0);
+    const exit = stretchOfTransition(view([last]), last, "end", THIRTY_FPS);
+    expect(exit.playFromTicks).toBe(7 * SECOND);
+    expect(exit.playToTicks).toBe(8 * SECOND);
+    expect(exit.middleTicks).toBe(7.75 * SECOND - ((SECOND / 4) % FRAME === 0 ? 0 : (7.75 * SECOND) % FRAME));
   });
 });

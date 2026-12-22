@@ -555,14 +555,18 @@ DevTools, on a 720 × 1280 video of 8 s:
 main track has a small white mark in the lane's middle, with a bow tie when the
 cut has a transition and a line otherwise (none is drawn under the selected clip's
 handles). A tap on it (within 16 CSS pixels), or *Transition* with a clip
-selected (the cut after it, or its start for the last clip), opens a sheet
-for one edge, with *Start* and *End* to switch: the kind (none, fade, slide,
-zoom), its direction, its duration (0.1 to 3 s), *Apply to every cut*
-(`applyTransitionToCuts` on the clip's track, one undo step) and *Remove*.
-A cut's transition is the entry of the clip after it (decision 0058); the
-preview goes halfway through it after each change. The edits are the
-desktop's (`transitionEdits.ts`, given the phone's editor), the cuts and
-their marks pure functions (`editing/cutMarks.ts`). A finger on a selected
+selected (the cut after it, or its start for the last clip, with *Start* and
+*End* to switch), opens a sheet for one edge. Since decision
+[0154](decisions/0154-many-transitions-and-borrowed-pictures.md), it shows
+every style in six tabs, as tiles moving the cut's own two pictures
+(`lib/transitions/`: the drawings by style, one shared clock), then the
+duration and the direction, and *Apply to every cut*. The duration goes from
+0.1 s to the longest one with real pictures, 1.5 s at most
+(`editing/transitionDurations.ts`). A cut's transition is the entry of the
+clip after it (decision 0058); each change plays once on the preview, which
+then rests in the transition's middle. The edits are the phone's own
+(`setTransitionAtCut` and three others), the cuts and their marks pure
+functions (`editing/cutMarks.ts`). A finger on a selected
 clip's handle trims once it leaves a tap's reach, so a tap on a cut under a
 handle still opens it.
 
@@ -902,7 +906,7 @@ gifShorterSide, gifFramesPerSecond, pictureFormat })`, `exportChoices.start()`,
 id>, <values before>, <values after>)`, `title.applyLook(<name>)`, and for
 transitions `transition.openAtCut(<clip before>)`, `transition.openForClip(<clip
 id>)`, `transition.target`, `transition.chooseKind(<kind> | "none")`,
-`transition.setDirection(<direction>)`, `transition.setDuration(<seconds>)` and
+`transition.setDirection(<direction>)`, `transition.setDuration(<ticks>)` and
 `transition.applyToEveryCut()`, and for a clip's picture `picture.open(<tab>)`,
 `picture.phase`, `picture.overlay`, `picture.setColor({ … })`,
 `picture.chooseLook(<file name in Looks> | null)`, `picture.mirror("horizontally" |

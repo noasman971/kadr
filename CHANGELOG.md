@@ -77,8 +77,11 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   `add_transitions_at_cuts` and `kadr-cli assemble --transition` offer them all.
 - For the phone, transitions that never freeze a picture: when the clip before a cut
   has no pictures left, it ends earlier and its last ones play during the transition.
-  Changing or removing the transition gives them back. The edit requests are ready
-  (`setTransitionAtCut` and three others); the phone's sheet comes next.
+  Changing or removing the transition gives them back.
+- The phone's transition sheet has them all, in tabs: each tile moves the cut's own
+  two pictures the way the transition does. A tap applies it and plays it at once.
+  The duration stops at the last picture the clips have, and *Apply to every cut*
+  says how many cuts were too short for it.
 
 ### Changed (many transitions)
 
