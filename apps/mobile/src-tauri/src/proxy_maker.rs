@@ -10,13 +10,17 @@
 //! video, and the preview thread must go on answering meanwhile. It makes one
 //! proxy after the other ([`ProxyQueue`]), the video under the playhead first,
 //! and slows down while the preview is asked for frames ([`PreviewUse`]):
-//! both decode with the phone's one video chip. Proxies stay in the app's
+//! both decode with the phone's one video chip. Its loops over a picture
+//! (shrinking it, turning HDR into SDR) run on a few threads of its own, so a
+//! preview frame never waits behind them, and it stops for an export
+//! ([`ProxyMaker::pause`]). Proxies stay in the app's
 //! `Proxies` folder, so a video's proxy is made once and found again when the
 //! app starts next. The folder is trimmed to a size, but never of a proxy the
 //! open project uses; and none is made that would fill the phone's storage.
 
 use std::collections::{HashMap, HashSet};
 use std::io;
+use std::num::NonZeroUsize;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -40,6 +44,17 @@ const PREVIEW_IN_USE_FOR: Duration = Duration::from_millis(400);
 /// preview is in use. It goes on, slowly: someone who scrubs without a pause
 /// still gets the proxies that make scrubbing quick.
 const WAIT_PER_FRAME_WHILE_PREVIEW_IN_USE: Duration = Duration::from_millis(60);
+
+/// The threads that work on the pictures of the proxy being made, the proxy
+/// thread included: more where the processor has many cores.
+const FEWEST_PROXY_THREADS: usize = 2;
+const MOST_PROXY_THREADS: usize = 3;
+/// From this many cores on, a proxy takes [`MOST_PROXY_THREADS`] of them.
+const CORES_FOR_MOST_PROXY_THREADS: usize = 8;
+
+/// How long [`ProxyMaker::pause`] waits for the proxy being made to stop: it
+/// does between two frames.
+const LONGEST_WAIT_FOR_A_STOP: Duration = Duration::from_secs(2);
 
 /// The most the proxies folder keeps, the open project's proxies aside; the
 /// least recently used go first.
@@ -209,6 +224,13 @@ impl SharedProxies {
         }
     }
 
+    /// The proxy being made is finished, or stopped: whoever waits for its
+    /// codecs goes on.
+    fn finish_making(&self) {
+        self.queue().finish();
+        self.has_changed.notify_all();
+    }
+
     /// Lists `proxy` for the preview and says it is ready.
     fn use_proxy(&self, proxy: ReadyProxy) -> ProxyStatus {
         let status = ProxyStatus::Ready {
@@ -237,6 +259,18 @@ impl PreviewUse {
     /// if it is still waiting.
     pub fn note_video_shown(&self, file_path: &Path) {
         self.shared.queue().put_first(file_path);
+    }
+}
+
+/// Holds the proxies back until it is dropped ([`ProxyMaker::pause`]).
+pub struct ProxyPause {
+    shared: Arc<SharedProxies>,
+}
+
+impl Drop for ProxyPause {
+    fn drop(&mut self) {
+        self.shared.queue().resume();
+        self.shared.has_changed.notify_all();
     }
 }
 
@@ -308,6 +342,24 @@ impl ProxyMaker {
         self.shared.announce(file_paths);
         self.shared.queue().add(file_paths);
         self.shared.has_changed.notify_all();
+    }
+
+    /// Makes no proxy while the answer is kept: an export needs the phone's
+    /// codecs. The proxy being made stops, and starts again afterwards; waits a
+    /// moment for its decoder and encoder to close. Call it off the interface's
+    /// thread.
+    pub fn pause(&self) -> ProxyPause {
+        let mut queue = self.shared.queue();
+        queue.pause();
+        let pause = ProxyPause {
+            shared: Arc::clone(&self.shared),
+        };
+        drop(
+            self.shared
+                .has_changed
+                .wait_timeout_while(queue, LONGEST_WAIT_FOR_A_STOP, |queue| queue.is_making()),
+        );
+        pause
     }
 
     /// Where the proxy of `file_path` stands (`None`: never asked for).
@@ -396,7 +448,32 @@ fn expected_proxy_size_in_bytes(
     (pixels * frames_per_second * seconds * PROXY_BITS_PER_PIXEL / 8.0) as u64
 }
 
+/// How many threads a proxy's pictures are worked on by, of `core_count`.
+fn proxy_thread_count(core_count: usize) -> usize {
+    if core_count >= CORES_FOR_MOST_PROXY_THREADS {
+        MOST_PROXY_THREADS
+    } else {
+        FEWEST_PROXY_THREADS
+    }
+}
+
+/// Makes the parallel loops this thread starts run on a few threads of its own,
+/// which end with the answer: the preview's run on rayon's shared threads, and
+/// would wait behind them (decision record 0131 measured such waits on the
+/// computer). `None` (never seen) leaves them on the shared threads.
+fn run_parallel_loops_on_few_threads() -> Option<rayon::ThreadPool> {
+    let core_count = thread::available_parallelism().map_or(1, NonZeroUsize::get);
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(proxy_thread_count(core_count))
+        .thread_name(|index| format!("kadr-proxies-{index}"))
+        .use_current_thread()
+        .build()
+        .ok()
+}
+
 fn run_proxy_thread(shared: &SharedProxies, store: &ProxyStore) {
+    // Kept until the thread ends: dropping it ends the pool.
+    let _few_threads = run_parallel_loops_on_few_threads();
     let backend = match create_platform_media_backend() {
         Ok(backend) => backend,
         Err(error) => {
@@ -409,7 +486,7 @@ fn run_proxy_thread(shared: &SharedProxies, store: &ProxyStore) {
                         message: message.clone(),
                     },
                 );
-                shared.queue().finish();
+                shared.finish_making();
             }
             return;
         }
@@ -417,14 +494,14 @@ fn run_proxy_thread(shared: &SharedProxies, store: &ProxyStore) {
     while let Some(file_path) = shared.wait_for_next() {
         match proxy_status_after_making(backend.as_ref(), store, shared, &file_path) {
             Some(status) => shared.set_status(&file_path, status),
-            // Stopped: the project that needed it was left.
+            // Stopped: the project that needed it was left, or an export runs.
             None => {
                 if !shared.queue().is_waiting(&file_path) {
                     shared.forget_unfinished(&file_path);
                 }
             }
         }
-        shared.queue().finish();
+        shared.finish_making();
     }
 }
 
@@ -652,6 +729,45 @@ mod tests {
             thread::sleep(Duration::from_millis(5));
         }
         drop(maker);
+    }
+
+    #[test]
+    fn proxies_wait_for_the_end_of_a_pause() {
+        let folder = tempfile::tempdir().unwrap();
+        let maker = ProxyMaker::start(folder.path().join("Proxies"), |_| None).unwrap();
+        let video = folder.path().join("missing.mp4");
+        let has_failed = || matches!(maker.status_of(&video), Some(ProxyStatus::Failed { .. }));
+
+        let pause = maker.pause();
+        maker.make_only_proxies_of(std::slice::from_ref(&video));
+        thread::sleep(Duration::from_millis(100));
+        assert_eq!(
+            maker.status_of(&video),
+            Some(ProxyStatus::Making { fraction: 0.0 })
+        );
+        drop(pause);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !has_failed() {
+            assert!(Instant::now() < deadline, "the pause never ended");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn a_proxy_works_on_a_few_threads_of_its_own() {
+        assert_eq!(proxy_thread_count(1), 2);
+        assert_eq!(proxy_thread_count(6), 2);
+        assert_eq!(proxy_thread_count(8), 3);
+        assert_eq!(proxy_thread_count(22), 3);
+        let threads_of_loops = thread::spawn(|| {
+            let _few_threads = run_parallel_loops_on_few_threads();
+            rayon::current_num_threads()
+        });
+        let core_count = thread::available_parallelism().map_or(1, NonZeroUsize::get);
+        assert_eq!(
+            threads_of_loops.join().unwrap(),
+            proxy_thread_count(core_count)
+        );
     }
 
     #[test]

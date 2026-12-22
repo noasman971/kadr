@@ -40,6 +40,8 @@ tauri-build.workspace = true
 kadr-app-backend = { workspace = true, features = ["speech"] }
 kadr-core.workspace = true
 kadr-media.workspace = true
+# The proxies work on a few threads of their own (`proxy_maker.rs`).
+rayon.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tauri.workspace = true
