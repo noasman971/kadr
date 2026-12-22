@@ -44,6 +44,7 @@
   import LoadingLine from "./LoadingLine.svelte";
   import PicturePanel from "./PicturePanel.svelte";
   import PictureSheet from "./PictureSheet.svelte";
+  import PlaceOverlay from "./PlaceOverlay.svelte";
   import PreviewSurface from "./PreviewSurface.svelte";
   import Slider from "./Slider.svelte";
   import SoundSheet from "./SoundSheet.svelte";
@@ -51,7 +52,6 @@
   import SubtitleStyleSheet from "./SubtitleStyleSheet.svelte";
   import SubtitlesSheet from "./SubtitlesSheet.svelte";
   import TitleAnimationSheet from "./TitleAnimationSheet.svelte";
-  import TitleOverlay from "./TitleOverlay.svelte";
   import TitleStyleSheet from "./TitleStyleSheet.svelte";
   import TitleWordsSheet from "./TitleWordsSheet.svelte";
   import ToolRow from "./ToolRow.svelte";
@@ -167,7 +167,7 @@
 
   <PreviewSurface target={editorSession} label={translate("editor.preview")} placeholder={previewPlaceholder}>
     <BlurOverlay />
-    <TitleOverlay />
+    <PlaceOverlay />
     <ClipPictureOverlay />
     <EditorNotice
       failure={editorSession.failure}

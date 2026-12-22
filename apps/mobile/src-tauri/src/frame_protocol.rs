@@ -13,9 +13,13 @@
 //! answer allows every origin: it holds nothing but a picture of the open
 //! project. It is never cached: after an edit, the same time shows another
 //! picture.
+//!
+//! `&trial=<hex>` asks for the frame as an edit would make it (decision record
+//! 0147): the bytes of the edit request's JSON, two hexadecimal digits each.
 
 use std::collections::HashMap;
 
+use kadr_app_backend::editing::EditRequest;
 use kadr_core::media_asset::PictureSize;
 use kadr_core::time::Timestamp;
 use tauri::http::{Request, Response, StatusCode, header};
@@ -31,10 +35,12 @@ use crate::timed_frame::RequestArrival;
 pub const FRAME_PROTOCOL_SCHEME: &str = "kadr-frame";
 
 /// What a frame request asks for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 struct FrameQuery {
     time: Timestamp,
     maximum_size: PictureSize,
+    /// An edit under a finger, not made yet.
+    trial: Option<Box<EditRequest>>,
 }
 
 /// Answers a request to the frame protocol, from another thread once the
@@ -59,7 +65,7 @@ pub fn answer_frame_request<R: Runtime>(
     };
     let answer = state
         .engine
-        .render_frame(query.time, query.maximum_size, arrival);
+        .render_frame(query.time, query.maximum_size, query.trial, arrival);
     tauri::async_runtime::spawn(async move {
         let response = match wait_for(answer).await {
             Ok(bytes) => frame_response(bytes),
@@ -96,7 +102,27 @@ fn frame_query_of(query: &str) -> CommandResult<FrameQuery> {
             width_in_pixels: side("width")?,
             height_in_pixels: side("height")?,
         },
+        trial: fields.get("trial").copied().map(trial_of).transpose()?,
     })
+}
+
+/// The edit request whose JSON `hexadecimal` spells.
+fn trial_of(hexadecimal: &str) -> CommandResult<Box<EditRequest>> {
+    let refused = |details: String| CommandError::new(ErrorCode::InvalidRequest, details);
+    let bytes = hexadecimal
+        .as_bytes()
+        .chunks(2)
+        .map(|digits| {
+            std::str::from_utf8(digits)
+                .ok()
+                .filter(|digits| digits.len() == 2)
+                .and_then(|digits| u8::from_str_radix(digits, 16).ok())
+        })
+        .collect::<Option<Vec<u8>>>()
+        .ok_or_else(|| refused("a trial is spelt in hexadecimal digits".to_string()))?;
+    serde_json::from_slice(&bytes)
+        .map(Box::new)
+        .map_err(|error| refused(format!("a trial is an edit request: {error}")))
 }
 
 fn frame_response(bytes: Vec<u8>) -> Response<Vec<u8>> {
@@ -144,8 +170,28 @@ mod tests {
                     width_in_pixels: 1080,
                     height_in_pixels: 3840,
                 },
+                trial: None,
             }
         );
+    }
+
+    #[test]
+    fn reads_an_edit_to_try() {
+        let spelt: String = br#"{"type":"removeClips","clipIds":[7]}"#
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        let query = frame_query_of(&format!("time=0&width=1&height=1&trial={spelt}")).unwrap();
+        assert!(matches!(
+            query.trial.as_deref(),
+            Some(EditRequest::RemoveClips { .. })
+        ));
+        for refused in ["7b7", "zz", "7b7d"] {
+            assert!(
+                frame_query_of(&format!("time=0&width=1&height=1&trial={refused}")).is_err(),
+                "{refused}"
+            );
+        }
     }
 
     #[test]

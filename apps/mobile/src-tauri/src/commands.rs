@@ -81,6 +81,7 @@ pub async fn render_timed_preview_frame(
             width_in_pixels: bounded_side(max_width),
             height_in_pixels: bounded_side(max_height),
         },
+        None,
         arrival,
     );
     wait_for(answer).await.map(Response::new)

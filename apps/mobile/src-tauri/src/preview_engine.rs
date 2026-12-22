@@ -23,6 +23,8 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::Instant;
 
+use kadr_app_backend::editing::EditRequest;
+use kadr_app_backend::trial_edit::project_after;
 use kadr_core::media_asset::{MediaKind, PictureSize};
 use kadr_core::project::{Project, ProjectSettings};
 use kadr_core::time::{FrameRate, TimeSpan, Timestamp};
@@ -83,6 +85,8 @@ enum EngineRequest {
     Render {
         timeline_time: Timestamp,
         maximum_size: PictureSize,
+        /// An edit under a finger, not made yet: the frame shows it as made.
+        trial: Option<Box<EditRequest>>,
         arrival: RequestArrival,
         reply: Sender<CommandResult<Vec<u8>>>,
     },
@@ -138,11 +142,13 @@ impl PreviewEngine {
 
     /// Asks for the frame at `timeline_time`, fitting `maximum_size`, received
     /// at `arrival`; the encoded answer ([`crate::timed_frame`]) arrives on the
-    /// returned channel.
+    /// returned channel. With a `trial`, the frame is as this edit would make
+    /// it; the project does not change.
     pub fn render_frame(
         &self,
         timeline_time: Timestamp,
         maximum_size: PictureSize,
+        trial: Option<Box<EditRequest>>,
         arrival: RequestArrival,
     ) -> Receiver<CommandResult<Vec<u8>>> {
         self.preview_use.note_frame();
@@ -150,6 +156,7 @@ impl PreviewEngine {
         let request = EngineRequest::Render {
             timeline_time,
             maximum_size,
+            trial,
             arrival,
             reply,
         };
@@ -221,6 +228,7 @@ fn run_preview_thread(
             EngineRequest::Render {
                 timeline_time,
                 maximum_size,
+                trial,
                 arrival,
                 reply,
             } => {
@@ -229,7 +237,7 @@ fn run_preview_thread(
                         preview_use.note_video_shown(file_path);
                     }
                 }
-                let frame = preview.render(timeline_time, maximum_size, arrival);
+                let frame = preview.render(timeline_time, maximum_size, trial.as_deref(), arrival);
                 // A frame from a large original takes a while: the preview is
                 // in use until it is made.
                 preview_use.note_frame();
@@ -300,6 +308,7 @@ impl PreviewThread {
         &mut self,
         timeline_time: Timestamp,
         maximum_size: PictureSize,
+        trial: Option<&EditRequest>,
         arrival: RequestArrival,
     ) -> CommandResult<Vec<u8>> {
         let started = Instant::now();
@@ -309,9 +318,12 @@ impl PreviewThread {
                 "open a video before asking for frames",
             )
         })?;
+        // A refused trial shows the project as it is.
+        let tried = trial.and_then(|request| project_after(project, request));
+        let shown = tried.as_ref().unwrap_or(project);
         let picture = self
             .renderer
-            .render_frame(project, self.backend.as_ref(), timeline_time, maximum_size)
+            .render_frame(shown, self.backend.as_ref(), timeline_time, maximum_size)
             .map_err(|error| CommandError::new(ErrorCode::PreviewFailed, error))?;
         let times = EngineFrameTimes {
             received_at: arrival.wall_clock,

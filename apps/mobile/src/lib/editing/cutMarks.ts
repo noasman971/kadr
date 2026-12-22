@@ -78,3 +78,8 @@ export function clipOfView(view: ProjectView, clipId: number): ClipView | undefi
   }
   return undefined;
 }
+
+/** Whether the playhead going from `from` to `to` reaches or passes one of `cuts`: the phone ticks. */
+export function passesCut(cuts: Cut[], from: number, to: number): boolean {
+  return cuts.some(({ ticks }) => (from < ticks && ticks <= to) || (to <= ticks && ticks < from));
+}

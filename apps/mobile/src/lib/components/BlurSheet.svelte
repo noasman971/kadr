@@ -95,6 +95,7 @@
           minimum={strengthLimitsOf(blur.settings.style).minimum}
           maximum={sliderMaximum(blur)}
           step={1}
+          showsLive
           onCommit={(value) => void tool.setStrength(blur, value)}
         />
 

@@ -81,6 +81,7 @@
       step={slider.step}
       neutral={slider.name === "contrast" || slider.name === "saturation" ? 100 : 0}
       unit={UNITS[slider.name] ?? ""}
+      showsLive
       onCommit={(shown) => commitColor(slider, shown)}
     />
   {/if}
@@ -129,6 +130,7 @@
             maximum={100}
             step={1}
             unit=" %"
+            showsLive
             onCommit={(percent) => void tool.setLookStrength(percent / 100)}
           />
         {/if}
@@ -184,6 +186,7 @@
             maximum={100}
             step={1}
             unit=" %"
+            showsLive
             onCommit={(percent) => void tool.setBackground({ blurStrength: percent / 100 })}
           />
         {:else if clip.backgroundFill?.kind === "color"}
@@ -233,6 +236,7 @@
             maximum={100}
             step={1}
             unit=" %"
+            showsLive
             onCommit={(percent) => void tool.setKey({ similarity: percent / 100 })}
           />
           <Slider
@@ -242,6 +246,7 @@
             maximum={100}
             step={1}
             unit=" %"
+            showsLive
             onCommit={(percent) => void tool.setKey({ softness: percent / 100 })}
           />
           <Slider
@@ -251,6 +256,7 @@
             maximum={100}
             step={1}
             unit=" %"
+            showsLive
             onCommit={(percent) => void tool.setKey({ spillSuppression: percent / 100 })}
           />
           <button class="delete" type="button" onclick={() => void tool.removeKey()}>
@@ -303,6 +309,7 @@
             maximum={3}
             step={0.1}
             unit=" s"
+            showsLive
             onCommit={(seconds) => void tool.setSmoothing(seconds)}
           />
           <div class="actions">

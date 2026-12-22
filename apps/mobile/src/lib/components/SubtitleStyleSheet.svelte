@@ -52,6 +52,7 @@
         minimum={smallest}
         maximum={largest}
         step={1}
+        showsLive
         onCommit={(pixels) => void tools.setFontSize(pixels)}
       />
 

@@ -52,7 +52,7 @@
   import { swallowClickAfterLift } from "../gestures/ghostClick";
   import { hapticGrab, hapticTick } from "../gestures/haptics";
   import { PICTURE_VALUES, SOUND_VALUES, keyframeOffsetsOfValues } from "../state/keyframeTool.svelte";
-  import { cutUnderFinger, cutsOf } from "../editing/cutMarks";
+  import { cutUnderFinger, cutsOf, passesCut } from "../editing/cutMarks";
   import {
     AUDIO_LANE_STEP,
     audioStartAfterMove,
@@ -1183,9 +1183,13 @@
       }
       gesture.isTapSoFar = false;
       stopLongPress();
-      editorSession.seek(
-        ticksAfterStripDrag(gesture.ticksAtStart, event.clientX - gesture.startX, pixelsPerSecond, view.durationTicks, TICKS_PER_SECOND),
-      );
+      const from = editorSession.playheadTicks;
+      const to = ticksAfterStripDrag(gesture.ticksAtStart, event.clientX - gesture.startX, pixelsPerSecond, view.durationTicks, TICKS_PER_SECOND);
+      const track = mainTrackOf(view);
+      if (track && passesCut(cutsOf(track), from, to)) {
+        hapticTick();
+      }
+      editorSession.seek(to);
     } else if (gesture.kind === "trim") {
       // A finger that stays within a tap's reach of a handle taps (the cut's mark under it).
       if (gesture.isTapSoFar && isTap(gesture.startX, gesture.startY, event.clientX, event.clientY)) {

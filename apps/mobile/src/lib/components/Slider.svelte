@@ -3,10 +3,14 @@
   a round thumb, with its name and its value above it. A value that goes both
   ways is filled from the one that changes nothing (`neutral`), which ticks
   under the finger. The value follows the finger and is sent once, when the
-  finger leaves, as one undo step.
+  finger leaves, as one undo step; `showsLive` ones show it on the preview
+  meanwhile.
 -->
 <script lang="ts">
+  import { onDestroy } from "svelte";
+
   import { hapticTick } from "../gestures/haptics";
+  import { editorSession } from "../state/editorSession.svelte";
 
   interface Props {
     label: string;
@@ -23,12 +27,14 @@
     /** Hides the name and the value, which are still read aloud. */
     isBare?: boolean;
     disabled?: boolean;
+    /** Shows on the preview what `onCommit` would do with the value under the finger. */
+    showsLive?: boolean;
     /** Hears each value under the finger, then `null` when it leaves. */
     onMove?: (value: number | null) => void;
     onCommit: (value: number) => void;
   }
 
-  let { label, value, minimum, maximum, step, neutral = 0, format, unit = "", isBare = false, disabled = false, onMove, onCommit }: Props = $props();
+  let { label, value, minimum, maximum, step, neutral = 0, format, unit = "", isBare = false, disabled = false, showsLive = false, onMove, onCommit }: Props = $props();
 
   /** The value under the finger, before it is sent. */
   let moving = $state<number | null>(null);
@@ -59,6 +65,9 @@
     }
     moving = number;
     onMove?.(number);
+    if (showsLive) {
+      editorSession.tryOut(() => onCommit(number));
+    }
   }
 
   function commit(number: number): void {
@@ -66,8 +75,17 @@
     onMove?.(null);
     if (number !== value) {
       onCommit(number);
+    } else if (showsLive) {
+      editorSession.dropTrial();
     }
   }
+
+  // Taken away under the finger: the value was never sent.
+  onDestroy(() => {
+    if (moving !== null && showsLive) {
+      editorSession.dropTrial();
+    }
+  });
 </script>
 
 <label class="slider">

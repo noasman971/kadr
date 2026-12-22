@@ -222,6 +222,9 @@ export class EditorSession {
   private isShowingFrame = false;
   private wantedTicks: number | null = null;
   /** The moment and the size of the last frame asked or played. */
+  /** The edit under a finger, shown by the preview and not made yet (`tryOut`). */
+  private trial: EditRequest | null = null;
+  private isTryingOut = false;
   private lastAskedFrame: { ticks: number; size: PixelSize } | null = null;
   /** Bumped on every play, pause and seek, so an old playback knows it must stop. */
   private playbackGeneration = 0;
@@ -663,6 +666,10 @@ export class EditorSession {
    * the playhead changes the keyframe under it, when there is one.
    */
   async edit(request: EditRequest, openingIdentity: number | null = this.view?.openingIdentity ?? null): Promise<number[]> {
+    if (this.isTryingOut) {
+      this.trial = movedOntoKeyframe(request, this.view);
+      return [];
+    }
     return this.inOrder(async () => {
       try {
         const response = await backend.applyEdit(movedOntoKeyframe(request, this.view), openingIdentity);
@@ -670,9 +677,41 @@ export class EditorSession {
         return response.outcome.createdClipIds;
       } catch (error) {
         this.failure = describeEditorFailure(error);
+        this.dropTrial();
         return [];
       }
     });
+  }
+
+  /**
+   * Shows on the preview what `change` would do, without doing it: the edit it
+   * sends goes to the next frames asked instead of the project (decision record
+   * 0147). A slider or a finger on a title calls this as it moves, then makes
+   * the change once, when it lifts; `dropTrial` forgets it.
+   */
+  tryOut(change: () => unknown): void {
+    if (this.isPlaying) {
+      return;
+    }
+    this.trial = null;
+    this.isTryingOut = true;
+    try {
+      // The tools send their edit before they first wait for anything.
+      change();
+    } finally {
+      this.isTryingOut = false;
+    }
+    void this.showFrame(this.playheadTicks);
+  }
+
+  /** Shows the project as it is again, when an edit was being tried out. */
+  dropTrial(): void {
+    if (this.trial) {
+      this.trial = null;
+      if (!this.isPlaying) {
+        void this.showFrame(this.playheadTicks);
+      }
+    }
   }
 
   /**
@@ -1014,6 +1053,7 @@ export class EditorSession {
       return;
     }
     this.view = view;
+    this.trial = null;
     const track = mainTrackOf(view);
     const selected = this.selectedClipId;
     if (
@@ -1189,7 +1229,7 @@ export class EditorSession {
         const size = this.frameSize();
         this.lastAskedFrame = { ticks: wanted, size };
         try {
-          const buffer = await fetchTimedPreviewFrame(wanted, size.width, size.height);
+          const buffer = await fetchTimedPreviewFrame(wanted, size.width, size.height, this.trial);
           if (this.isPlaying || !this.view) {
             continue;
           }
