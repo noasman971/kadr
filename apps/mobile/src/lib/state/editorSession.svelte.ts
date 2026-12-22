@@ -114,7 +114,7 @@ export type ExportState =
       gallery: GalleryVideo | null;
       galleryFailure: string | null;
     }
-  | { phase: "failed"; details: string }
+  | { phase: "failed"; details: string; unreadableFileName?: string | null }
   | { phase: "cancelled" };
 
 /**
@@ -1041,7 +1041,7 @@ export class EditorSession {
         break;
       }
       case "failed":
-        this.exportState = { phase: "failed", details: event.details };
+        this.exportState = { phase: "failed", details: event.details, unreadableFileName: event.unreadableFileName };
         break;
       case "cancelled":
         this.exportState = { phase: "cancelled" };

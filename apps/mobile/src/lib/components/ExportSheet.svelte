@@ -76,6 +76,9 @@
       </div>
     {:else if state.phase === "failed"}
       <p class="outcome" role="alert">{translate("export.failed")}</p>
+      {#if state.unreadableFileName}
+        <p>{translate("export.unreadableFile", { name: state.unreadableFileName })}</p>
+      {/if}
       <p class="detail">{state.details}</p>
       <button type="button" class="secondary" onclick={() => editorSession.dismissExport()}>{translate("export.close")}</button>
     {:else if state.phase === "cancelled"}

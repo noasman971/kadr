@@ -55,6 +55,7 @@ export const mobileEnglishMessages = {
   "export.shareTitle": "Share the video",
   "export.size": "{megabytes} MB, exported in {seconds} s",
   "export.failed": "The export failed.",
+  "export.unreadableFile": "This phone could not read “{name}”. Replace or delete the clip that uses it, then export again.",
   "export.cancelled": "The export was cancelled.",
   "export.close": "Close",
   "export.video": "Video",

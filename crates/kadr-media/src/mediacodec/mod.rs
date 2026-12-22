@@ -52,6 +52,7 @@ mod reading_report;
 #[cfg(any(target_os = "android", test))]
 mod rotation;
 #[cfg(any(target_os = "android", test))]
+mod software_decoding;
 mod still_image;
 #[cfg(any(target_os = "android", test))]
 mod stream_details;
