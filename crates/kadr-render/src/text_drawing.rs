@@ -315,12 +315,10 @@ fn shown_glow(style: &TextStyle, look: &TextLook, font_size: f32) -> Option<Show
                 * finite_or_zero(glow.strength).clamp(0.0, 1.0)
                 * look.glow_multiplier,
         }),
-        None if look.glow_multiplier > 1.0 => Some(ShownGlow {
+        None if look.lent_glow > 0.0 => Some(ShownGlow {
             color: style.color,
             radius_in_pixels: BORROWED_GLOW_RADIUS * font_size,
-            layer_count: GLOW_LAYERS_AT_FULL_STRENGTH
-                * BORROWED_GLOW_STRENGTH
-                * (look.glow_multiplier - 1.0),
+            layer_count: GLOW_LAYERS_AT_FULL_STRENGTH * BORROWED_GLOW_STRENGTH * look.lent_glow,
         }),
         None => None,
     }
@@ -562,6 +560,10 @@ impl<'buffers> Planes<'buffers> {
         let mut mixed = RowOfPixels::new(width);
         let mut coverage = vec![0.0_f32; width];
         let mut light_row = LightRowBuffers::default();
+        // Letters without any colour are hollow: their outline goes around them
+        // instead of filling them.
+        let is_hollow = style.color.alpha == 0;
+        let mut around_letters = vec![0_u8; if is_hollow { width } else { 0 }];
         for (row, target) in pixels.chunks_exact_mut(width * 4).enumerate() {
             mixed.clear();
             if let Some((rounded, color)) = &background
@@ -580,10 +582,20 @@ impl<'buffers> Planes<'buffers> {
                 mixed.paint(&coverage, *color, 1.0);
             }
             let plane_row = row * width..(row + 1) * width;
-            if let Some((plane, color)) = &outline {
-                mixed.paint_bytes(&plane[plane_row.clone()], *color);
-            }
             let fill = &self.fill[plane_row.clone()];
+            if let Some((plane, color)) = &outline {
+                let covered = &plane[plane_row.clone()];
+                if is_hollow {
+                    for ((around, covered), fill) in
+                        around_letters.iter_mut().zip(covered).zip(fill)
+                    {
+                        *around = (u16::from(*covered) * u16::from(255 - *fill) / 255) as u8;
+                    }
+                    mixed.paint_bytes(&around_letters, *color);
+                } else {
+                    mixed.paint_bytes(covered, *color);
+                }
+            }
             match &self.colors {
                 Some(colors) => mixed.paint_colors(fill, &colors[plane_row], style.color.alpha),
                 None => mixed.paint_bytes(fill, style.color),

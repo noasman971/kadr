@@ -69,7 +69,7 @@ impl TextRasterizer {
         let maximum_width = style
             .maximum_line_width_in_pixels(canvas_size.width_in_pixels)
             .max(font_size);
-        let fonts = self.fonts.to_write(cue_text, &style.font_family);
+        let fonts = self.fonts.font_set_for(cue_text, &style.font_family);
         let base_weight = if style.is_bold {
             Weight::BOLD
         } else {
