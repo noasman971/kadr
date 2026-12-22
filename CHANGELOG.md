@@ -22,6 +22,14 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   is in use, and thumbnails decode one picture instead of up to a second of them.
 - The editor is shown as soon as the videos are chosen, with a line that says how
   many are copied, instead of leaving the home screen in place.
+### Fixed (videos filmed in HDR)
+
+- Videos a phone films in HDR (HLG or PQ, BT.2020 colours, 10 bits) had wrong
+  colours everywhere, as if a filter had been applied: they were read as ordinary
+  BT.709. They are now converted to SDR as they are decoded, on the computer and on
+  Android (decision record 0072): the preview, thumbnails, proxies, exports and
+  Claude's pictures show them as an ordinary screen should, highlights compressed.
+  Proxies made before are made again. Other videos are read exactly as before.
 
 ### Changed (the phone's look)
 

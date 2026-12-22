@@ -18,6 +18,10 @@
 //! very conversion the export applies to its canvas: the preview shows the
 //! colours the export writes. (swscale alone would use BT.601 coefficients.)
 //!
+//! HDR and BT.2020 pictures are shrunk with their 10 bits, then converted to SDR
+//! (decision record 0072) as the reader converts them: their proxy is an ordinary
+//! BT.709 video.
+//!
 //! Videos whose pictures may be transparent get no proxy: H.264 pictures are
 //! opaque, and the preview would draw what lies under the alpha.
 //! [`VideoStreamDetails::has_transparency`] says so before, and making one is
@@ -35,7 +39,8 @@ use kadr_core::time::Timestamp;
 
 use super::display_matrix::picture_orientation_of;
 use super::picture_conversion::{
-    color_space_of, copy_rgba_plane, has_transparency, is_full_range_format, is_read_as_rgba,
+    FORMAT_CONVERTED_TO_SDR, color_space_of, colors_after_scaling, colors_to_convert_of,
+    converted_to_sdr, copy_rgba_plane, has_transparency, is_full_range_format, is_read_as_rgba,
 };
 use super::probe::read_frame_rate;
 use super::time_conversion::timestamp_from_stream_units;
@@ -46,6 +51,7 @@ use super::{
 use crate::backend::{
     ChromaSubsampling, VideoProxyOutcome, VideoProxySettings, VideoStreamDetails,
 };
+use crate::dynamic_range::SdrConverter;
 use crate::error::MediaError;
 use crate::picture_turning::{SourcePlane, turn_plane};
 use crate::video_frame::{YuvColorSpace, YuvMatrix, YuvPicture, YuvRange};
@@ -66,9 +72,11 @@ const PROXY_SLICES_PER_FRAME: u32 = 4;
 const OPENH264_BITS_PER_PIXEL: f64 = 0.15;
 /// Frame rate assumed for the last frame's duration when the file gives none.
 const FALLBACK_FRAMES_PER_SECOND: i64 = 30;
-/// The colour space of proxies of RGB pictures: the export's, so that the same
-/// coefficients turn the source's RGB into YUV for the preview and the export.
-const RGB_SOURCE_PROXY_COLOR_SPACE: YuvColorSpace = YuvColorSpace::BT709_LIMITED;
+/// The colour space of proxies of pictures Kadr converts itself. For RGB ones, it
+/// is the export's, so that the same coefficients turn the source's RGB into YUV
+/// for the preview and the export; HDR ones are converted to it wherever they are
+/// read.
+const CONVERTED_PROXY_COLOR_SPACE: YuvColorSpace = YuvColorSpace::BT709_LIMITED;
 
 /// Describes the picture stream of `file_path`.
 pub(crate) fn describe_video_stream(file_path: &Path) -> Result<VideoStreamDetails, MediaError> {
@@ -302,11 +310,13 @@ struct ProxyWriter {
     /// How the source's pictures are turned, once shrunk.
     orientation: PictureOrientation,
     shrinker: Option<PictureShrinker>,
+    sdr_converter: SdrConverter,
 }
 
 /// A swscale context for one source format and size.
 struct PictureShrinker {
     source_format: Pixel,
+    target_format: Pixel,
     source_width: u32,
     source_height: u32,
     scaler: ffmpeg::software::scaling::Context,
@@ -394,19 +404,30 @@ impl ProxyWriter {
             picture_size: settings.picture_size,
             orientation: source.orientation,
             shrinker: None,
+            sdr_converter: SdrConverter::default(),
         })
     }
 
     /// `picture` at the proxy's size, upright, as 8-bit YUV 4:2:0. It is shrunk
-    /// first: there is then less to turn. RGB pictures are shrunk as RGBA, then
-    /// converted with [`RGB_SOURCE_PROXY_COLOR_SPACE`]'s coefficients.
+    /// first: there is then less to convert and to turn. RGB pictures are shrunk as
+    /// RGBA, HDR and BT.2020 ones with 10 bits, then converted to
+    /// [`CONVERTED_PROXY_COLOR_SPACE`].
     fn shrink(
         &mut self,
         picture: &ffmpeg::frame::Video,
     ) -> Result<ffmpeg::frame::Video, MediaError> {
         let is_rgb = is_read_as_rgba(picture.format());
+        let colors_to_convert = colors_to_convert_of(picture);
+        let target_format = if is_rgb {
+            Pixel::RGBA
+        } else if colors_to_convert.is_some() {
+            FORMAT_CONVERTED_TO_SDR
+        } else {
+            Pixel::YUV420P
+        };
         let matches_picture = self.shrinker.as_ref().is_some_and(|shrinker| {
             shrinker.source_format == picture.format()
+                && shrinker.target_format == target_format
                 && shrinker.source_width == picture.width()
                 && shrinker.source_height == picture.height()
         });
@@ -416,7 +437,7 @@ impl ProxyWriter {
                 picture.format(),
                 picture.width(),
                 picture.height(),
-                if is_rgb { Pixel::RGBA } else { Pixel::YUV420P },
+                target_format,
                 shrunk_size.width_in_pixels,
                 shrunk_size.height_in_pixels,
                 ffmpeg::software::scaling::Flags::BICUBIC,
@@ -426,6 +447,7 @@ impl ProxyWriter {
             })?;
             self.shrinker = Some(PictureShrinker {
                 source_format: picture.format(),
+                target_format,
                 source_width: picture.width(),
                 source_height: picture.height(),
                 scaler,
@@ -445,6 +467,13 @@ impl ProxyWriter {
             .map_err(|error| encoding_failure(&self.output_path, "shrinking a picture", error))?;
         if is_rgb {
             shrunk = yuv420p_picture_from_rgba(&shrunk, &self.output_path)?;
+        } else if let Some(colors) = colors_to_convert {
+            let colors = colors_after_scaling(picture.format(), colors);
+            let converted =
+                converted_to_sdr(&mut self.sdr_converter, &shrunk, colors).map_err(|error| {
+                    encoding_failure(&self.output_path, "converting an HDR picture", error)
+                })?;
+            shrunk = yuv420p_picture_of(&converted);
         }
         if self.orientation.is_upright() {
             Ok(shrunk)
@@ -499,7 +528,7 @@ impl ProxyWriter {
     }
 }
 
-/// An FFmpeg RGBA picture as 8-bit YUV 4:2:0 in [`RGB_SOURCE_PROXY_COLOR_SPACE`],
+/// An FFmpeg RGBA picture as 8-bit YUV 4:2:0 in [`CONVERTED_PROXY_COLOR_SPACE`],
 /// converted by [`YuvPicture::from_rgba`] as the export converts its canvas.
 fn yuv420p_picture_from_rgba(
     rgba_picture: &ffmpeg::frame::Video,
@@ -507,10 +536,17 @@ fn yuv420p_picture_from_rgba(
 ) -> Result<ffmpeg::frame::Video, MediaError> {
     let image = copy_rgba_plane(rgba_picture, output_path)
         .map_err(|error| encoding_failure(output_path, "converting a picture", error))?;
-    let converted = YuvPicture::from_rgba(&image, RGB_SOURCE_PROXY_COLOR_SPACE);
+    Ok(yuv420p_picture_of(&YuvPicture::from_rgba(
+        &image,
+        CONVERTED_PROXY_COLOR_SPACE,
+    )))
+}
+
+/// A picture as an FFmpeg one, to encode it.
+fn yuv420p_picture_of(converted: &YuvPicture) -> ffmpeg::frame::Video {
     let (width, height) = (converted.width(), converted.height());
     let mut picture = ffmpeg::frame::Video::new(Pixel::YUV420P, width, height);
-    let (matrix, range) = color_tags_of(RGB_SOURCE_PROXY_COLOR_SPACE);
+    let (matrix, range) = color_tags_of(converted.color_space());
     picture.set_color_space(matrix);
     picture.set_color_range(range);
     let chroma_width = YuvPicture::chroma_width(width) as usize;
@@ -526,7 +562,7 @@ fn yuv420p_picture_from_rgba(
             destination[row * stride..row * stride + row_length].copy_from_slice(values);
         }
     }
-    Ok(picture)
+    picture
 }
 
 /// An 8-bit YUV 4:2:0 picture turned by `orientation`, of `turned_size`.
@@ -632,10 +668,11 @@ fn open_proxy_encoder(
 /// The colour space a proxy of `picture`'s video is tagged with: for YUV
 /// pictures, the one they are read in (`picture_conversion.rs`), as the scaler
 /// keeps the values, except the old full-range `yuvj` formats, which it turns
-/// into limited range; for RGB pictures, the one they are converted to.
+/// into limited range; for RGB, HDR and BT.2020 pictures, the one they are
+/// converted to.
 fn proxy_color_space_of(picture: &ffmpeg::frame::Video) -> YuvColorSpace {
-    if is_read_as_rgba(picture.format()) {
-        return RGB_SOURCE_PROXY_COLOR_SPACE;
+    if is_read_as_rgba(picture.format()) || colors_to_convert_of(picture).is_some() {
+        return CONVERTED_PROXY_COLOR_SPACE;
     }
     let mut color_space = color_space_of(picture);
     if is_full_range_format(picture.format()) {

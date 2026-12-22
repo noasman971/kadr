@@ -19,11 +19,16 @@
 //!    encoders, for their input) names the layout of its byte buffers in the
 //!    `android._color-format` entry: planar on the emulator's encoders.
 //!
+//! Samples have 8 bits, or 10 for the HDR videos decoded as P010 (decision record
+//! 0072): 16-bit little-endian numbers with the sample in their high bits, U and V
+//! side by side. Encoders are only given 8 bits.
+//!
 //! Nothing here calls Android: the layouts are plain numbers, so they are tested
 //! on the development machine.
 
 use std::mem::MaybeUninit;
 
+use crate::dynamic_range::{PlaneSource, SampleStorage, SourceColors, StoredPicture};
 use crate::video_frame::{YuvColorSpace, YuvPicture};
 
 /// `MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Planar`: I420.
@@ -44,6 +49,9 @@ const COLOR_FORMAT_QCOM_YUV420_SEMI_PLANAR_32M: i32 = 0x7FA3_0C04;
 /// `COLOR_FormatYUV420Flexible`: "any YUV 4:2:0 layout, described by `image-data`".
 /// This is what Kadr asks encoders for, as every Android encoder must accept it.
 pub(crate) const COLOR_FORMAT_YUV420_FLEXIBLE: i32 = 0x7F42_0888;
+/// `COLOR_FormatYUVP010`: 10 bits per sample, U and V side by side (Android 13
+/// and later). This is what Kadr asks decoders for HDR videos.
+pub(crate) const COLOR_FORMAT_YUV_P010: i32 = 54;
 
 /// Qualcomm "Venus" row alignment, in bytes.
 const QCOM_32M_ROW_ALIGNMENT: usize = 128;
@@ -55,8 +63,6 @@ const QCOM_32M_PLANE_ALIGNMENT: usize = 32;
 const MEDIA_IMAGE2_SIZE_IN_BYTES: usize = 6 * 4 + 4 * 5 * 4;
 /// `MediaImage2::MEDIA_IMAGE_TYPE_YUV`.
 const MEDIA_IMAGE_TYPE_YUV: u32 = 1;
-/// Bits per sample Kadr reads and writes.
-const SUPPORTED_BIT_DEPTH: u32 = 8;
 
 /// How one plane (Y, U or V) is stored.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,6 +85,8 @@ pub(crate) struct PictureBufferLayout {
     pub(crate) coded_height: usize,
     /// The Y, U and V planes, in this order.
     pub(crate) planes: [PlaneLayout; 3],
+    /// How each sample is stored.
+    pub(crate) storage: SampleStorage,
 }
 
 /// The part of the coded picture that is the real picture.
@@ -147,6 +155,9 @@ pub(crate) enum PictureLayoutError {
         /// Bytes in the buffer.
         available: usize,
     },
+    /// An encoder asks for pictures of 10 bits.
+    #[error("the encoder asks for 10-bit pictures, and Kadr's have 8 bits")]
+    TenBitEncoder,
     /// The crop rectangle goes past the coded picture.
     #[error("the picture's crop rectangle goes past the decoded picture")]
     CropOutsidePicture,
@@ -190,7 +201,7 @@ impl PictureBufferLayout {
     ///
     /// # Errors
     ///
-    /// Fails when neither describes an 8-bit YUV 4:2:0 layout Kadr can use.
+    /// Fails when neither describes a YUV 4:2:0 layout of 8 or 10 bits Kadr can use.
     pub(crate) fn from_format(
         entries: PictureFormatEntries,
         image_data: Option<&[u8]>,
@@ -202,7 +213,8 @@ impl PictureBufferLayout {
     }
 
     /// Reads a `MediaImage2` structure (native byte order: little endian on every
-    /// Android processor). `None` when it is not 8-bit YUV 4:2:0 with positive steps.
+    /// Android processor). `None` when it is not YUV 4:2:0 of 8 bits, or of 10 bits in
+    /// 16 (the structure's samples are always in the high bits), with positive steps.
     pub(crate) fn from_media_image2(bytes: &[u8]) -> Option<Self> {
         if bytes.len() < MEDIA_IMAGE2_SIZE_IN_BYTES {
             return None;
@@ -218,13 +230,14 @@ impl PictureBufferLayout {
         };
         let (image_type, plane_count, width, height, bit_depth, allocated_bit_depth) =
             (field(0), field(1), field(2), field(3), field(4), field(5));
-        let is_eight_bit_yuv = image_type == MEDIA_IMAGE_TYPE_YUV
-            && plane_count == 3
-            && bit_depth == SUPPORTED_BIT_DEPTH
-            && allocated_bit_depth == SUPPORTED_BIT_DEPTH;
-        if !is_eight_bit_yuv {
+        if image_type != MEDIA_IMAGE_TYPE_YUV || plane_count != 3 {
             return None;
         }
+        let storage = match (bit_depth, allocated_bit_depth) {
+            (8, 8) => SampleStorage::EightBits,
+            (10, 16) => SampleStorage::TenBitsHigh,
+            _ => return None,
+        };
         const FIELDS_BEFORE_PLANES: usize = 6;
         const FIELDS_PER_PLANE: usize = 5;
         let read_plane = |plane_index: usize, expected_subsampling: u32| -> Option<PlaneLayout> {
@@ -249,6 +262,7 @@ impl PictureBufferLayout {
             coded_width: usize::try_from(width).ok()?,
             coded_height: usize::try_from(height).ok()?,
             planes: [read_plane(0, 1)?, read_plane(1, 2)?, read_plane(2, 2)?],
+            storage,
         })
     }
 
@@ -268,11 +282,17 @@ impl PictureBufferLayout {
             }
             _ => color_format,
         };
+        let storage = if color_format == COLOR_FORMAT_YUV_P010 {
+            SampleStorage::TenBitsHigh
+        } else {
+            SampleStorage::EightBits
+        };
+        let sample_size = storage.bytes_per_sample();
         let is_qcom_32m = color_format == COLOR_FORMAT_QCOM_YUV420_SEMI_PLANAR_32M;
         let default_stride = if is_qcom_32m {
             width.next_multiple_of(QCOM_32M_ROW_ALIGNMENT)
         } else {
-            width
+            width * sample_size
         };
         let default_slice_height = if is_qcom_32m {
             height.next_multiple_of(QCOM_32M_PLANE_ALIGNMENT)
@@ -286,14 +306,24 @@ impl PictureBufferLayout {
                 | COLOR_FORMAT_TI_YUV420_PACKED_SEMI_PLANAR
                 | COLOR_FORMAT_QCOM_YUV420_SEMI_PLANAR
                 | COLOR_FORMAT_QCOM_YUV420_SEMI_PLANAR_32M
+                | COLOR_FORMAT_YUV_P010
         );
-        // An interleaved U and V row holds two bytes per colour sample: with an odd
+        // An interleaved U and V row holds two samples per colour sample: with an odd
         // width, one more than a brightness row.
         let minimum_stride = if is_semi_planar {
-            width.next_multiple_of(2)
+            width.next_multiple_of(2) * sample_size
         } else {
             width
         };
+        // Android counts strides in bytes. One of two-byte samples too short for a
+        // row can only be a count of pixels.
+        let stride = stride.map(|stride| {
+            if stride < minimum_stride {
+                stride * sample_size
+            } else {
+                stride
+            }
+        });
         // Some decoders announce a stride or slice height smaller than the picture
         // (or zero): the picture size is the floor.
         let stride = stride.unwrap_or(default_stride).max(minimum_stride);
@@ -301,7 +331,7 @@ impl PictureBufferLayout {
         let luma_size = stride * slice_height;
         let luma = PlaneLayout {
             offset_in_bytes: 0,
-            pixel_step_in_bytes: 1,
+            pixel_step_in_bytes: sample_size,
             row_step_in_bytes: stride,
         };
         let planes = match color_format {
@@ -309,12 +339,12 @@ impl PictureBufferLayout {
                 luma,
                 PlaneLayout {
                     offset_in_bytes: luma_size,
-                    pixel_step_in_bytes: 2,
+                    pixel_step_in_bytes: 2 * sample_size,
                     row_step_in_bytes: stride,
                 },
                 PlaneLayout {
-                    offset_in_bytes: luma_size + 1,
-                    pixel_step_in_bytes: 2,
+                    offset_in_bytes: luma_size + sample_size,
+                    pixel_step_in_bytes: 2 * sample_size,
                     row_step_in_bytes: stride,
                 },
             ],
@@ -341,7 +371,20 @@ impl PictureBufferLayout {
             coded_width: width,
             coded_height: height,
             planes,
+            storage,
         })
+    }
+
+    /// The layout, if pictures can be written in it for an encoder.
+    ///
+    /// # Errors
+    ///
+    /// Fails for 10-bit layouts: Kadr's pictures have 8 bits.
+    pub(crate) fn for_an_encoder(self) -> Result<Self, PictureLayoutError> {
+        match self.storage {
+            SampleStorage::EightBits => Ok(self),
+            _ => Err(PictureLayoutError::TenBitEncoder),
+        }
     }
 
     /// One past the last byte the planes of a `width × height` picture reach.
@@ -362,7 +405,7 @@ impl PictureBufferLayout {
                 plane.offset_in_bytes
                     + (rows - 1) * plane.row_step_in_bytes
                     + (columns - 1) * plane.pixel_step_in_bytes
-                    + 1
+                    + self.storage.bytes_per_sample()
             })
             .max()
             .unwrap_or(0)
@@ -373,18 +416,16 @@ impl PictureBufferLayout {
         self.bytes_reached(self.coded_width, self.coded_height)
     }
 
-    /// Copies the `crop` part of the picture in `buffer` into a tightly packed
-    /// [`YuvPicture`].
+    /// The samples of the `crop` part of the picture in each plane of `buffer`.
     ///
     /// # Errors
     ///
     /// Fails when the crop goes past the coded picture or the buffer is too small.
-    pub(crate) fn read_picture(
+    pub(crate) fn visible_windows(
         &self,
         buffer: &[u8],
         crop: CropRectangle,
-        color_space: YuvColorSpace,
-    ) -> Result<YuvPicture, PictureLayoutError> {
+    ) -> Result<[PlaneWindow; 3], PictureLayoutError> {
         let crop_fits = crop.left + crop.width <= self.coded_width
             && crop.top + crop.height <= self.coded_height
             && crop.width > 0
@@ -399,26 +440,74 @@ impl PictureBufferLayout {
                 available: buffer.len(),
             });
         }
-        let (width, height) = (crop.width, crop.height);
-        let (chroma_width, chroma_height) = (width.div_ceil(2), height.div_ceil(2));
         let luma_window = PlaneWindow {
             first_column: crop.left,
             first_row: crop.top,
-            columns: width,
-            rows: height,
+            columns: crop.width,
+            rows: crop.height,
         };
         let chroma_window = PlaneWindow {
             first_column: crop.left / 2,
             first_row: crop.top / 2,
-            columns: chroma_width,
-            rows: chroma_height,
+            columns: crop.width.div_ceil(2),
+            rows: crop.height.div_ceil(2),
         };
-        let y_plane = gather_plane(buffer, self.planes[0], luma_window);
-        let u_plane = gather_plane(buffer, self.planes[1], chroma_window);
-        let v_plane = gather_plane(buffer, self.planes[2], chroma_window);
+        Ok([luma_window, chroma_window, chroma_window])
+    }
+
+    /// The `crop` part of the HDR or BT.2020 picture in `buffer`, to convert to
+    /// SDR: its samples are read where they are.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the crop goes past the coded picture or the buffer is too small.
+    pub(crate) fn picture_to_convert<'buffer>(
+        &self,
+        buffer: &'buffer [u8],
+        crop: CropRectangle,
+        colors: SourceColors,
+    ) -> Result<StoredPicture<'buffer>, PictureLayoutError> {
+        let windows = self.visible_windows(buffer, crop)?;
+        Ok(StoredPicture {
+            width: crop.width,
+            height: crop.height,
+            planes: std::array::from_fn(|index| {
+                let plane = self.planes[index];
+                PlaneSource::Buffer {
+                    bytes: &buffer[plane.first_byte_of(windows[index])..],
+                    row_step: plane.row_step_in_bytes,
+                    pixel_step: plane.pixel_step_in_bytes,
+                    storage: self.storage,
+                }
+            }),
+            bit_depth: self.storage.bit_depth(),
+            colors,
+        })
+    }
+
+    /// Copies the `crop` part of the picture in `buffer` into a tightly packed
+    /// [`YuvPicture`], samples of 10 bits being rounded to 8.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the crop goes past the coded picture or the buffer is too small.
+    pub(crate) fn read_picture(
+        &self,
+        buffer: &[u8],
+        crop: CropRectangle,
+        color_space: YuvColorSpace,
+    ) -> Result<YuvPicture, PictureLayoutError> {
+        let windows = self.visible_windows(buffer, crop)?;
+        let [y_plane, u_plane, v_plane] = std::array::from_fn(|index| {
+            let (plane, window) = (self.planes[index], windows[index]);
+            match self.storage {
+                SampleStorage::EightBits => gather_plane(buffer, plane, window),
+                _ => gather_plane_in_eight_bits(buffer, plane, window),
+            }
+        });
         YuvPicture::from_planes(
-            width as u32,
-            height as u32,
+            crop.width as u32,
+            crop.height as u32,
             y_plane,
             u_plane,
             v_plane,
@@ -497,11 +586,20 @@ impl WritableByte for MaybeUninit<u8> {
 
 /// The samples of a plane to read.
 #[derive(Debug, Clone, Copy)]
-struct PlaneWindow {
+pub(crate) struct PlaneWindow {
     first_column: usize,
     first_row: usize,
     columns: usize,
     rows: usize,
+}
+
+impl PlaneLayout {
+    /// Where the first sample of `window` is, from the start of the buffer.
+    fn first_byte_of(&self, window: PlaneWindow) -> usize {
+        self.offset_in_bytes
+            + window.first_row * self.row_step_in_bytes
+            + window.first_column * self.pixel_step_in_bytes
+    }
 }
 
 /// Copies a window of a plane into a tightly packed vector. The caller checked
@@ -520,6 +618,24 @@ fn gather_plane(buffer: &[u8], plane: PlaneLayout, window: PlaneWindow) -> Vec<u
                     .map(|column| buffer[row_start + column * plane.pixel_step_in_bytes]),
             );
         }
+    }
+    samples
+}
+
+/// Like [`gather_plane`], for samples of 10 bits in the high part of 16, each
+/// rounded to 8 bits.
+fn gather_plane_in_eight_bits(buffer: &[u8], plane: PlaneLayout, window: PlaneWindow) -> Vec<u8> {
+    /// Half of the lowest bit kept.
+    const ROUNDING: u16 = 0x80;
+    let first_byte = plane.first_byte_of(window);
+    let mut samples = Vec::with_capacity(window.columns * window.rows);
+    for row in 0..window.rows {
+        let row_start = first_byte + row * plane.row_step_in_bytes;
+        samples.extend((0..window.columns).map(|column| {
+            let start = row_start + column * plane.pixel_step_in_bytes;
+            let stored = u16::from_le_bytes([buffer[start], buffer[start + 1]]);
+            (stored.saturating_add(ROUNDING) >> 8) as u8
+        }));
     }
     samples
 }
@@ -544,6 +660,8 @@ fn scatter_plane<Byte: WritableByte>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dynamic_range::{SourceMatrix, SourcePrimaries, TransferCurve};
+    use crate::video_frame::YuvRange;
 
     const COLOR_SPACE: YuvColorSpace = YuvColorSpace::BT709_LIMITED;
 
@@ -710,6 +828,156 @@ mod tests {
         let error = PictureBufferLayout::from_color_format(entries(8, 8, 0x7FA3_0C03)).unwrap_err();
 
         assert!(error.to_string().contains("0x7fa30c03"));
+    }
+
+    const HLG: SourceColors = SourceColors {
+        matrix: SourceMatrix::Bt2020,
+        range: YuvRange::Limited,
+        primaries: SourcePrimaries::Bt2020,
+        transfer: TransferCurve::Hlg,
+    };
+
+    /// A P010 buffer of a `width` × `height` picture with rows of `stride` bytes and
+    /// `slice_height` rows of Y: Y = 100 + 10·row + column, U = 500 + …, V = 700 + ….
+    fn p010_buffer(width: usize, height: usize, stride: usize, slice_height: usize) -> Vec<u8> {
+        let mut buffer = vec![0xEE_u8; stride * (slice_height + height.div_ceil(2))];
+        let mut store = |start: usize, sample: usize| {
+            let number = (sample as u16) << 6;
+            buffer[start..start + 2].copy_from_slice(&number.to_le_bytes());
+        };
+        for row in 0..height {
+            for column in 0..width {
+                store(row * stride + column * 2, 100 + 10 * row + column);
+            }
+        }
+        for row in 0..height.div_ceil(2) {
+            for column in 0..width.div_ceil(2) {
+                let start = (slice_height + row) * stride + column * 4;
+                store(start, 500 + 10 * row + column);
+                store(start + 2, 700 + 10 * row + column);
+            }
+        }
+        buffer
+    }
+
+    /// The samples of a picture to convert, at their own depth.
+    fn samples_of(picture: &StoredPicture<'_>) -> [Vec<u16>; 3] {
+        picture
+            .shrunk_to(picture.width, picture.height)
+            .into_planes()
+    }
+
+    #[test]
+    fn p010_is_read_with_its_ten_bits_through_padding_and_crop() {
+        let (width, height, stride, slice_height) = (8, 6, 32, 8);
+        let layout = PictureBufferLayout::from_format(
+            PictureFormatEntries {
+                stride: Some(stride),
+                slice_height: Some(slice_height),
+                ..entries(width, height, COLOR_FORMAT_YUV_P010)
+            },
+            None,
+        )
+        .unwrap();
+        let buffer = p010_buffer(width, height, stride, slice_height);
+        let crop = CropRectangle::from_inclusive_bounds(2, 2, 5, 3).unwrap();
+
+        let picture = layout.picture_to_convert(&buffer, crop, HLG).unwrap();
+
+        assert_eq!((picture.width, picture.height), (4, 2));
+        assert_eq!((picture.bit_depth, picture.colors), (10, HLG));
+        assert_eq!(
+            samples_of(&picture),
+            [
+                vec![122, 123, 124, 125, 132, 133, 134, 135],
+                vec![511, 512],
+                vec![711, 712],
+            ]
+        );
+        assert!(matches!(
+            layout.picture_to_convert(&buffer[..buffer.len() / 2], crop, HLG),
+            Err(PictureLayoutError::BufferTooSmall { .. })
+        ));
+    }
+
+    #[test]
+    fn a_p010_stride_is_in_bytes_or_else_in_pixels() {
+        let layout_with_stride = |stride| {
+            PictureBufferLayout::from_format(
+                PictureFormatEntries {
+                    stride,
+                    ..entries(1920, 1080, COLOR_FORMAT_YUV_P010)
+                },
+                None,
+            )
+            .unwrap()
+        };
+        let row_steps = [None, Some(3840), Some(4096), Some(1920), Some(2048)]
+            .map(|stride| layout_with_stride(stride).planes[0].row_step_in_bytes);
+        assert_eq!(row_steps, [3840, 3840, 4096, 3840, 4096]);
+        let layout = layout_with_stride(Some(4096));
+        assert_eq!(layout.planes[1].offset_in_bytes, 4096 * 1080);
+        assert_eq!(layout.planes[2].offset_in_bytes, 4096 * 1080 + 2);
+        assert_eq!(layout.planes[2].pixel_step_in_bytes, 4);
+    }
+
+    #[test]
+    fn ten_bits_become_eight_when_nothing_is_to_convert() {
+        let layout =
+            PictureBufferLayout::from_format(entries(2, 2, COLOR_FORMAT_YUV_P010), None).unwrap();
+        let buffer: Vec<u8> = [64_u16, 65, 66, 1023, 512, 514]
+            .iter()
+            .flat_map(|sample| (sample << 6).to_le_bytes())
+            .collect();
+
+        let picture = layout
+            .read_picture(&buffer, CropRectangle::whole_picture(2, 2), COLOR_SPACE)
+            .unwrap();
+
+        assert_eq!(picture.y_plane(), &[16, 16, 17, 255]);
+        assert_eq!(
+            (picture.u_plane(), picture.v_plane()),
+            (&[128][..], &[129][..])
+        );
+    }
+
+    #[test]
+    fn image_data_describes_p010() {
+        let (width, height) = (8, 6);
+        let mut image_data = media_image2_bytes(
+            width as u32,
+            height as u32,
+            [(0, 2, 16, 1), (96, 4, 16, 2), (98, 4, 16, 2)],
+        );
+        (image_data[16], image_data[20]) = (10, 16);
+        // The structure is believed before a colour format Kadr does not know.
+        let layout =
+            PictureBufferLayout::from_format(entries(8, 6, 0x7FA3_0C0A), Some(&image_data))
+                .unwrap();
+        assert_eq!(
+            layout,
+            PictureBufferLayout::from_format(entries(8, 6, COLOR_FORMAT_YUV_P010), None).unwrap()
+        );
+        let buffer = p010_buffer(width, height, 16, height);
+        let whole = CropRectangle::whole_picture(width, height);
+        let [_, u_samples, v_samples] =
+            samples_of(&layout.picture_to_convert(&buffer, whole, HLG).unwrap());
+        assert_eq!(u_samples[..4], [500, 501, 502, 503]);
+        assert_eq!(v_samples[8..], [720, 721, 722, 723]);
+    }
+
+    #[test]
+    fn encoders_are_not_given_ten_bits() {
+        let ten_bits =
+            PictureBufferLayout::from_format(entries(8, 6, COLOR_FORMAT_YUV_P010), None).unwrap();
+        assert_eq!(
+            ten_bits.for_an_encoder(),
+            Err(PictureLayoutError::TenBitEncoder)
+        );
+        let eight_bits =
+            PictureBufferLayout::from_format(entries(8, 6, COLOR_FORMAT_YUV420_PLANAR), None)
+                .unwrap();
+        assert_eq!(eight_bits.for_an_encoder(), Ok(eight_bits));
     }
 
     /// Encodes a `MediaImage2` structure as a codec would.

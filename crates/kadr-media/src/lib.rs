@@ -28,7 +28,9 @@
 //! (stereo, 32-bit float).
 //!
 //! Pictures and their sizes are always **upright**: the rotation a phone writes in
-//! its videos is applied as they are decoded (decision record 0070).
+//! its videos is applied as they are decoded (decision record 0070). They are always
+//! **SDR** too: HDR and BT.2020 videos are converted to BT.709 as they are decoded
+//! (decision record 0072).
 //!
 //! ## Rules for this crate
 //!
@@ -44,6 +46,12 @@
 
 pub mod audio_buffer;
 pub mod backend;
+#[cfg(any(
+    feature = "ffmpeg",
+    all(feature = "mediacodec", target_os = "android"),
+    test
+))]
+mod dynamic_range;
 pub mod error;
 pub mod export_formats;
 #[cfg(feature = "ffmpeg")]

@@ -24,12 +24,13 @@ use ndk::media::media_format::MediaFormat;
 
 use super::aac_timing::{AacPriming, final_samples_to_encode};
 use super::codec_support::{
-    BUFFER_FLAG_CODEC_CONFIG, BUFFER_FLAG_END_OF_STREAM, CODEC_POLL_TIMEOUT, COLOR_RANGE_LIMITED,
-    COLOR_STANDARD_BT709, COLOR_TRANSFER_SDR_VIDEO, CodecOutput, KEY_AAC_PROFILE, KEY_BIT_RATE,
-    KEY_CHANNEL_COUNT, KEY_COLOR_FORMAT, KEY_COLOR_RANGE, KEY_COLOR_STANDARD, KEY_COLOR_TRANSFER,
-    KEY_FRAME_RATE, KEY_HEIGHT, KEY_KEYFRAME_INTERVAL, KEY_MAXIMUM_INPUT_SIZE, KEY_MIME,
-    KEY_SAMPLE_RATE, KEY_WIDTH, StallWatch, codec_failure, next_output, picture_layout_of,
+    BUFFER_FLAG_CODEC_CONFIG, BUFFER_FLAG_END_OF_STREAM, CODEC_POLL_TIMEOUT, CodecOutput,
+    KEY_AAC_PROFILE, KEY_BIT_RATE, KEY_CHANNEL_COUNT, KEY_COLOR_FORMAT, KEY_COLOR_RANGE,
+    KEY_COLOR_STANDARD, KEY_COLOR_TRANSFER, KEY_FRAME_RATE, KEY_HEIGHT, KEY_KEYFRAME_INTERVAL,
+    KEY_MAXIMUM_INPUT_SIZE, KEY_MIME, KEY_SAMPLE_RATE, KEY_WIDTH, StallWatch, codec_failure,
+    encoder_picture_layout_of, next_output,
 };
+use super::color_tags::{COLOR_RANGE_LIMITED, COLOR_STANDARD_BT709, COLOR_TRANSFER_SDR_VIDEO};
 use super::media_time::{frame_start_in_microseconds, sample_start_in_microseconds};
 use super::muxer::Mp4Muxer;
 use super::pcm::encode_signed_16_bit;
@@ -835,7 +836,7 @@ fn start_video_encoder(
         .start()
         .map_err(|error| codec_failure("starting", error))?;
     let input_format = encoder.input_format();
-    let layout = picture_layout_of(&input_format)
+    let layout = encoder_picture_layout_of(&input_format)
         .map_err(|error| format!("{error}; its input format: {input_format}"))?;
     Ok((encoder, layout))
 }

@@ -49,6 +49,10 @@ name = "ffmpeg_export_formats"
 required-features = ["ffmpeg"]
 
 [[test]]
+name = "hdr_videos"
+required-features = ["ffmpeg"]
+
+[[test]]
 name = "phone_rotation"
 required-features = ["ffmpeg"]
 
