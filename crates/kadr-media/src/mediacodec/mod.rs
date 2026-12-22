@@ -15,8 +15,8 @@
 //! | Describing pictures | codec, upright size and frame rate as probing, bit depth and colour detail from the track's profile (`stream_details`) |
 //! | Proxies | decoded in order (`video_source`), shrunk by Kadr's box filter, written as all-keyframe H.264 with the phone's encoder and MP4 writer (`video_proxy`, decision record 0046); read back jumping to the frame asked for |
 //!
-//! The modules that do arithmetic only (`aac_timing`, `color_tags`, `frame_rate`,
-//! `media_time`, `pcm`, `picture_layout`, `rotation`, `still_image`,
+//! The modules that do arithmetic only (`aac_timing`, `codec_waiting`,
+//! `color_tags`, `frame_rate`, `media_time`, `pcm`, `picture_layout`, `rotation`, `still_image`,
 //! `stream_details`) are compiled on the development machine too,
 //! so their tests run without a phone. The others call Android and only exist when
 //! building for it. Only `extractor` and `muxer` contain `unsafe` code (decision
@@ -30,6 +30,8 @@
 
 #[cfg(any(target_os = "android", test))]
 mod aac_timing;
+#[cfg(any(target_os = "android", test))]
+mod codec_waiting;
 #[cfg(any(target_os = "android", test))]
 mod color_tags;
 #[cfg(any(target_os = "android", test))]
