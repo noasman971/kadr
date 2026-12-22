@@ -81,6 +81,9 @@ function standInEditor() {
       const request = editor.view && requestFor(editor.view);
       return request ? editor.edit(request, openingIdentity) : [];
     },
+    whilePicking<Picked>(pick: () => Promise<Picked | null>) {
+      return pick();
+    },
     async sendChange(change: () => Promise<EditResponse | null>) {
       const response = await change();
       if (response) {

@@ -32,7 +32,7 @@
         </button>
       {/if}
       {#if menu.canReplace}
-        <button class="item" type="button" role="menuitem" onclick={() => void menu.replace()}>
+        <button class="item" type="button" role="menuitem" disabled={editorSession.isBusy} onclick={() => void menu.replace()}>
           <Icon name="film" size={22} />
           <span class="words">
             {translate("clipMenu.replace")}
@@ -72,6 +72,10 @@
 
   .item:last-child {
     border-bottom: none;
+  }
+
+  .item:disabled {
+    opacity: 0.4;
   }
 
   .words {

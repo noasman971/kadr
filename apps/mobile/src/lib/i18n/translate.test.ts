@@ -19,6 +19,11 @@ describe("the mobile texts", () => {
     expect(describeEditorFailure(new Error("broken"))).toBe("broken");
   });
 
+  it("say a file that could not be copied, whose name the phone does not give", () => {
+    const sentence = describeEditorFailure({ code: "mediaUnreadable", details: "Unable to resolve host" });
+    expect(sentence).toBe(translate("editor.fileUnreadable"));
+  });
+
   it("speak to the user as \"vous\", and never leave a plural in brackets", () => {
     const familiar = /(^|[^\p{L}])(tu|te|toi|ton|ta|tes|[\p{L}]+-(?:toi|en|le|la|les))(?=[^\p{L}]|$)/iu;
     for (const [key, words] of Object.entries(mobileFrenchMessages)) {

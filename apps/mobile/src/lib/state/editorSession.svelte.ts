@@ -843,9 +843,9 @@ export class EditorSession {
 
   /**
    * Sends a change made by another command than `apply_edit` (a title's
-   * built-in look, a clip's colour look), after the edits asked before it;
-   * answers the clips it created. A change answering `null` changed nothing
-   * (a picker closed).
+   * saved look, a clip's other video), after the edits asked before it; answers
+   * the clips it created. The edits asked after it wait for it: a file is
+   * chosen and copied before, with `whilePicking`.
    */
   async sendChange(change: () => Promise<EditResponse | null>): Promise<number[]> {
     return this.inOrder(async () => {
@@ -1270,6 +1270,43 @@ export class EditorSession {
       await this.inOrder(() => this.placeFiles(picked, placementIn, project.openingIdentity));
       return true;
     });
+  }
+
+  /**
+   * Has the user choose a file with `pick` for a change of the open project (a
+   * clip's other video, a colour look, an `.srt` file) and waits for its copy,
+   * outside the changes' queue: the other edits go on meanwhile. Answers what
+   * `pick` did; `null` when the user closed the picker, and when the file could
+   * not be copied or the project was left meanwhile, which is said. One picker
+   * at a time: it does nothing while other files are on their way.
+   */
+  async whilePicking<Picked>(pick: () => Promise<Picked | null>): Promise<Picked | null> {
+    const project = this.view;
+    if (!project || this.isBusy) {
+      return null;
+    }
+    this.pause();
+    let chosen: Picked | null = null;
+    await this.whileBusy(async (load) => {
+      this.loading = { what: "files", copied: 0, total: 1 };
+      let picked: Picked | null;
+      try {
+        picked = await pick();
+      } catch (error) {
+        if (this.load === load) {
+          throw error;
+        }
+        this.notice = filesNotAdded(1, project.name);
+        return false;
+      }
+      if (this.load !== load) {
+        this.notice = picked === null ? this.notice : filesNotAdded(1, project.name);
+        return false;
+      }
+      chosen = picked;
+      return true;
+    });
+    return chosen;
   }
 
   /** Adds copied files to the project of `openingIdentity`; selects a clip added alone. */

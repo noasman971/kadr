@@ -8,6 +8,7 @@ import type { ClipView, EditRequest, EditResponse, ProjectView } from "$desktop/
 import { TICKS_PER_SECOND } from "$desktop/time/ticks";
 
 const backend = vi.hoisted(() => ({
+  pickMedia: vi.fn<(kind: string) => Promise<string | null>>(),
   replaceClipVideo:
     vi.fn<(clipId: number, mediaFileName: string | null, openingIdentity: number | null) => Promise<EditResponse | null>>(),
 }));
@@ -57,6 +58,9 @@ function standInEditor() {
     async editInTurn(requestFor: (view: ProjectView) => EditRequest | null, openingIdentity: number | null) {
       const request = editor.view && requestFor(editor.view);
       return request ? editor.edit(request, openingIdentity) : [];
+    },
+    whilePicking<Picked>(pick: () => Promise<Picked | null>) {
+      return pick();
     },
     async sendChange(change: () => Promise<EditResponse | null>) {
       const response = await change();
@@ -123,15 +127,32 @@ describe("the clip menu", () => {
     const menu = new ClipMenuTool(editor);
     menu.open(2);
     const replaced = projectView();
+    backend.pickMedia.mockResolvedValueOnce("VID_2.mp4");
     backend.replaceClipVideo.mockResolvedValueOnce({
       view: replaced,
       outcome: { createdClipIds: [], notices: [{ type: "mediaReplaced", removedEffectCount: 1, wasShortened: false }] },
     });
     await menu.replace();
-    expect(backend.replaceClipVideo).toHaveBeenCalledWith(2, null, 7);
+    expect(backend.pickMedia).toHaveBeenCalledWith("video");
+    expect(backend.replaceClipVideo).toHaveBeenCalledWith(2, "VID_2.mp4", 7);
     expect(editor.view).toBe(replaced);
     expect(editor.notice).toBe(replacementNoticeOf([{ type: "mediaReplaced", removedEffectCount: 1, wasShortened: false }]));
     expect(editor.notice).toContain("1");
+  });
+
+  it("replaces nothing when the picker is closed, and opens none for a video already in the app", async () => {
+    const editor = standInEditor();
+    const menu = new ClipMenuTool(editor);
+    menu.open(2);
+    backend.pickMedia.mockResolvedValueOnce(null);
+    await menu.replace();
+    expect(backend.replaceClipVideo).not.toHaveBeenCalled();
+
+    menu.open(2);
+    backend.replaceClipVideo.mockResolvedValueOnce(null);
+    await menu.replace("VID_3.mp4");
+    expect(backend.pickMedia).toHaveBeenCalledTimes(1);
+    expect(backend.replaceClipVideo).toHaveBeenCalledWith(2, "VID_3.mp4", 7);
   });
 
   it("does nothing once another project is shown", async () => {

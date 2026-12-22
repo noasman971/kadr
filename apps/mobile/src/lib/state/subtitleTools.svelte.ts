@@ -36,6 +36,8 @@ export interface SubtitleToolsHost {
   edit(request: EditRequest, openingIdentity: number | null): Promise<number[]>;
   /** Sends a change made by another command than `apply_edit`, in order. */
   sendChange(change: () => Promise<EditResponse>): Promise<number[]>;
+  /** Has the user choose a file, and says why when it could not be copied; `null` when none came. */
+  whilePicking<Picked>(pick: () => Promise<Picked | null>): Promise<Picked | null>;
   /** Closes the subtitles sheet (the automatic subtitles' choice). */
   closeSubtitles(): void;
   /** Opens the sheet that changes the selected cue's words. */
@@ -111,12 +113,12 @@ export class SubtitleTools {
   /**
    * Lets the user choose an `.srt` file, then adds its cues on a new subtitle
    * track (one undo step) and selects the first one. Nothing happens when the
-   * user closes the picker.
+   * user closes the picker; a file that cannot be copied is said.
    */
   async importFile(): Promise<void> {
     const opening = this.host.view?.openingIdentity ?? null;
-    const fileName = await backend.pickMedia("subtitles");
-    if (fileName === null || this.host.view?.openingIdentity !== opening) {
+    const fileName = await this.host.whilePicking(() => backend.pickMedia("subtitles"));
+    if (fileName === null) {
       return;
     }
     const created = await this.host.sendChange(() => backend.importSubtitleFile(fileName, opening));

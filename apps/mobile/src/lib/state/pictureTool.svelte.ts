@@ -46,6 +46,8 @@ export interface PictureToolHost {
   /** Sends the edit made of the view as the edits asked before it left it. */
   editInTurn(requestFor: (view: ProjectView) => EditRequest | null, openingIdentity: number | null): Promise<number[]>;
   sendChange(change: () => Promise<EditResponse | null>): Promise<number[]>;
+  /** Has the user choose a file, the other edits going on meanwhile; `null` when none came. */
+  whilePicking<Picked>(pick: () => Promise<Picked | null>): Promise<Picked | null>;
   /** Shows the view an analysis answered with, as an edit's. */
   acceptAnalysisView(view: ProjectView): void;
 }
@@ -169,19 +171,20 @@ export class PictureTool {
 
   // Look.
 
-  /** Opens the phone's file picker for a `.cube` look; nothing changes when it is closed. */
+  /**
+   * Opens the phone's file picker for a `.cube` look; nothing changes when it
+   * is closed. The back end gives the look to the clip as soon as its file is
+   * copied, in one step only this clip's look takes part in: the other edits
+   * do not wait for the picker, and only the answer takes its turn.
+   */
   async chooseLook(fileName: string | null = null): Promise<void> {
     const { clipId, openingIdentity } = this;
     if (clipId === null || !this.clip) {
       return;
     }
-    let chosen = false;
-    await this.host.sendChange(async () => {
-      const response = await backend.chooseClipLutFile(clipId, fileName, openingIdentity);
-      chosen = response !== null;
-      return response;
-    });
-    if (chosen) {
+    const response = await this.host.whilePicking(() => backend.chooseClipLutFile(clipId, fileName, openingIdentity));
+    if (response) {
+      await this.host.sendChange(() => Promise.resolve(response));
       this.host.notice = translate("picture.lookAdded");
     }
   }

@@ -134,6 +134,7 @@ export const mobileEnglishMessages = {
   "blur.correctedOneToCheck": "Blur corrected. 1 moment still to check.",
   "blur.correctedToCheck": "Blur corrected. {count} moments still to check.",
   "blur.stopped": "Stopped: nothing was added.",
+  "editor.fileUnreadable": "This file could not be copied or read. If it is stored online, check your connection, then try again.",
   "editor.oneFileLeftOut": "One file could not be read: it is not in the project.",
   "editor.filesLeftOut": "{count} files could not be read: they are not in the project.",
   "editor.loadingFiles": "Importing {copied} / {total}",

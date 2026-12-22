@@ -71,6 +71,10 @@ const backend = vi.hoisted(() => ({
   cancelExport: vi.fn<() => Promise<void>>(),
   publishExport: vi.fn<(fileName: string) => Promise<null>>(),
   getExportFormats: vi.fn<() => Promise<ExportFormats>>(),
+  replaceClipVideo:
+    vi.fn<(clipId: number, mediaFileName: string | null, openingIdentity: number | null) => Promise<EditResponse | null>>(),
+  chooseClipLutFile:
+    vi.fn<(clipId: number, fileName: string | null, openingIdentity: number | null) => Promise<EditResponse | null>>(),
   getClipOverlay: vi.fn<(clipId: number, timeTicks: number) => Promise<ClipOverlay | null>>(),
   startRegionTracking:
     vi.fn<
@@ -660,6 +664,67 @@ describe("changes counted from what a clip shows", () => {
       { type: "setClipSpeedCurve", clipId: 3, preset: "hero", movesLaterClips: true },
       { type: "setClipSpeedCurve", clipId: 3, movesLaterClips: true },
     ]);
+  });
+});
+
+describe("a file chosen for a change", () => {
+  const answered = (revision: number) =>
+    ({ view: projectView(revision), outcome: { createdClipIds: [], notices: [] } }) as unknown as EditResponse;
+
+  it("does not hold back the other edits while it is chosen and copied", async () => {
+    const session = await sessionWithAProject();
+    const picked = pendingAnswer<string | null>();
+    backend.pickMedia.mockReturnValue(picked.promise);
+    backend.replaceClipVideo.mockResolvedValue(answered(3));
+    backend.applyEdit.mockResolvedValue(answered(2));
+    session.clipMenu.open(3);
+    const replacing = session.clipMenu.replace();
+    expect(session.isBusy).toBe(true);
+    await session.edit({ type: "removeBeats", clipId: 3 });
+    expect(session.view?.revision).toBe(2);
+    expect(backend.replaceClipVideo).not.toHaveBeenCalled();
+
+    picked.resolve("VID_2.mp4");
+    await replacing;
+    expect(backend.replaceClipVideo).toHaveBeenCalledWith(3, "VID_2.mp4", 7);
+    expect(session.view?.revision).toBe(3);
+    expect(session.isBusy).toBe(false);
+  });
+
+  it("changes nothing once its project was left, and says the file was not added", async () => {
+    const session = await sessionWithAProject();
+    backend.closeProject.mockResolvedValue(undefined);
+    const picked = pendingAnswer<string | null>();
+    backend.pickMedia.mockReturnValue(picked.promise);
+    session.clipMenu.open(3);
+    const replacing = session.clipMenu.replace();
+    await session.closeProject();
+    picked.resolve("VID_2.mp4");
+    await replacing;
+    expect(backend.replaceClipVideo).not.toHaveBeenCalled();
+    expect(session.view).toBeNull();
+    expect(session.notice).toContain("Interview");
+  });
+
+  it("gives a clip its look without holding back the other edits, and never goes back to an older view", async () => {
+    const session = new EditorSession();
+    const opened = projectView();
+    Object.assign(opened.tracks[0]?.clips[0] ?? {}, { hasPicture: true });
+    backend.openProject.mockResolvedValue(opened);
+    await session.openProject("Interview.kadr");
+    session.select(3);
+    session.picture.open("color");
+    const look = pendingAnswer<EditResponse | null>();
+    backend.chooseClipLutFile.mockReturnValue(look.promise);
+    backend.applyEdit.mockResolvedValue(answered(3));
+    const choosing = session.picture.chooseLook();
+    await session.edit({ type: "removeBeats", clipId: 3 });
+    expect(session.view?.revision).toBe(3);
+    look.resolve(answered(2));
+    await choosing;
+    expect(backend.chooseClipLutFile).toHaveBeenCalledWith(3, null, 7);
+    expect(session.view?.revision).toBe(3);
+    expect(session.notice).toBe(translate("picture.lookAdded"));
   });
 });
 
@@ -1652,6 +1717,15 @@ describe("subtitles by hand", () => {
     expect(session.selectedCue?.cue.id).toBe(11);
     expect(session.transcription.phase).toBe("closed");
     expect(session.notice).toBe(translate("subtitles.imported", { count: 1 }));
+  });
+
+  it("say why when the .srt file could not be copied, and wait for nothing more", async () => {
+    const session = await sessionWithAProject();
+    backend.pickMedia.mockRejectedValue({ code: "mediaUnreadable", details: "the chosen file could not be copied" });
+    await session.subtitleTools.importFile();
+    expect(session.failure).toBe(translate("editor.fileUnreadable"));
+    expect(session.isBusy).toBe(false);
+    expect(backend.importSubtitleFile).not.toHaveBeenCalled();
   });
 
   it("change only the style setting touched, for the track the sheet was opened on", async () => {
