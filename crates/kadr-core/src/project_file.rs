@@ -757,14 +757,14 @@ mod tests {
     /// before sound fades changed the format.
     const VERSION_7_FILE: &str = include_str!("../tests/fixtures/vertical_interview_format_7.kadr");
 
-    /// A version 13 file, kept from the editing scenario's snapshot before
+    /// A version 14 file, kept from the editing scenario's snapshot before
     /// looping text animations changed the format.
-    const VERSION_13_FILE: &str =
-        include_str!("../tests/fixtures/vertical_interview_format_13.kadr");
+    const VERSION_14_FILE: &str =
+        include_str!("../tests/fixtures/vertical_interview_format_14.kadr");
 
     #[test]
-    fn version_13_files_are_upgraded_with_texts_that_do_not_loop() {
-        let project = load_project_from_json(VERSION_13_FILE).unwrap();
+    fn version_14_files_are_upgraded_with_texts_that_do_not_loop() {
+        let project = load_project_from_json(VERSION_14_FILE).unwrap();
         let mut text_count = 0;
         for (_, clip) in project.timeline().all_clips() {
             if let crate::clip::ClipContent::Text(text) = &clip.content {
