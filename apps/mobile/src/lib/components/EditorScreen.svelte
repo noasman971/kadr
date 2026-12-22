@@ -48,6 +48,7 @@
   import Icon from "./Icon.svelte";
   import KeyframeBar from "./KeyframeBar.svelte";
   import KeyframeCurveSheet from "./KeyframeCurveSheet.svelte";
+  import LoadingLine from "./LoadingLine.svelte";
   import PicturePanel from "./PicturePanel.svelte";
   import PictureSheet from "./PictureSheet.svelte";
   import PreviewSurface from "./PreviewSurface.svelte";
@@ -109,6 +110,25 @@
   /** The clip or sound the Sound and Speed tools act on. */
   const selectedMedia = $derived(editorSession.selectedClip ?? editorSession.selectedAudioClip?.clip ?? null);
 
+  /** What the editor waits for, in words (`null`: nothing). */
+  const loadingLabel = $derived.by(() => {
+    const loading = editorSession.loading;
+    if (loading === null) {
+      return null;
+    }
+    // A single file: its number says nothing.
+    return loading.total > 1 && loading.copied < loading.total
+      ? translate("editor.loadingFiles", { copied: loading.copied, total: loading.total })
+      : translate("editor.loadingProject");
+  });
+  const loadingFraction = $derived(
+    editorSession.loading && editorSession.loading.total > 1 ? editorSession.loading.copied / editorSession.loading.total : null,
+  );
+  /** What stands in the preview before its first frame. */
+  const previewPlaceholder = $derived(
+    loadingLabel ?? translate(view && view.durationTicks === 0 ? "editor.noFrame" : "editor.loadingProject"),
+  );
+
   // Leaving the app (home button, another app, the screen turned off) pauses
   // playback: its sound would otherwise go on in the background.
   onMount(() => {
@@ -135,7 +155,7 @@
 
 <main class="editor" style:--preview-cover={`${cover}px`}>
   <header class="top-bar" bind:this={topBar}>
-    <button class="icon-button" type="button" aria-label={translate("editor.back")} onclick={() => editorSession.closeProject()}>
+    <button class="icon-button" type="button" aria-label={translate("editor.back")} disabled={!view} onclick={() => editorSession.closeProject()}>
       <Icon name="chevronLeft" size={26} />
     </button>
     <span class="name">{view?.name ?? ""}</span>
@@ -161,8 +181,11 @@
       <span>{translate("editor.export")}</span>
     </button>
   </header>
+  {#if loadingLabel}
+    <LoadingLine label={loadingLabel} fraction={loadingFraction} />
+  {/if}
 
-  <PreviewSurface target={editorSession} label={translate("editor.preview")} placeholder={translate("editor.noFrame")}>
+  <PreviewSurface target={editorSession} label={translate("editor.preview")} placeholder={previewPlaceholder}>
     <BlurOverlay />
     <TitleOverlay />
     <ClipPictureOverlay />
@@ -196,6 +219,8 @@
         {translate("failure.dismiss")}
       </button>
     </p>
+  {:else if loadingLabel && view}
+    <p class="message" role="status">{loadingLabel}</p>
   {:else if editorSession.notice}
     <p class="message" role="status">{editorSession.notice}</p>
   {:else if blurPhase === "drawing" || blurPhase === "tracking"}

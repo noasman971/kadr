@@ -10,13 +10,16 @@ import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
 import androidx.activity.result.ActivityResult
 import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts.PickMultipleVisualMedia
 import androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia
 import app.tauri.Logger
 import app.tauri.annotation.ActivityCallback
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
 import app.tauri.annotation.TauriPlugin
+import app.tauri.plugin.Channel
 import app.tauri.plugin.Invoke
+import app.tauri.plugin.JSArray
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
 import java.io.File
@@ -34,6 +37,16 @@ import java.util.Locale
 class PickVideoArgs {
   lateinit var destinationFolder: String
   var kind: String = KIND_VIDEO
+}
+
+/**
+ * What `pickSeveral` is asked: the folder the chosen files are copied into, and
+ * where it says how many of them are (`{ "copied": 3, "total": 21 }`).
+ */
+@InvokeArg
+class PickSeveralArgs {
+  lateinit var destinationFolder: String
+  lateinit var onProgress: Channel
 }
 
 /** What `pickFile` is asked: the folder the chosen file is copied into. */
@@ -72,7 +85,9 @@ private val SUBTITLE_FILE_TYPES = arrayOf("application/x-subrip", "text/plain", 
  *
  * Registered from Rust (`kadr-mobile`, `media_picker.rs`), which calls
  * `pickVideo` and waits for its answer: `{ "path": "…" }`, or `{}` when the
- * user closed the picker without choosing. `pickFile` does the same with the
+ * user closed the picker without choosing. `pickSeveral` lets several videos and
+ * photos be chosen, numbered in the order they are tapped (decision record
+ * 0146), and answers `{ "names": ["…"], "failedCount": 0 }`. `pickFile` does the same with the
  * system's file picker, for any file (a colour look, phase 9n), kept under its
  * own name as it is.
  */
@@ -105,6 +120,54 @@ class MediaPickerPlugin(private val activity: Activity) : Plugin(activity) {
     } catch (exception: Exception) {
       invoke.reject(exception.message ?: "the photo picker could not open")
     }
+  }
+
+  @Command
+  fun pickSeveral(invoke: Invoke) {
+    try {
+      val request = PickVisualMediaRequest.Builder()
+        .setMediaType(PickVisualMedia.ImageAndVideo)
+        // The picker numbers the chosen ones: the order of the clips.
+        .setOrderedSelection(true)
+        .build()
+      startActivityForResult(invoke, PickMultipleVisualMedia().createIntent(activity, request), "severalPicked")
+    } catch (exception: Exception) {
+      invoke.reject(exception.message ?: "the photo picker could not open")
+    }
+  }
+
+  @ActivityCallback
+  fun severalPicked(invoke: Invoke, result: ActivityResult) {
+    val uris = PickMultipleVisualMedia().parseResult(result.resultCode, result.data)
+    if (uris.isEmpty()) {
+      invoke.resolve(JSObject())
+      return
+    }
+    val arguments = invoke.parseArgs(PickSeveralArgs::class.java)
+    fun report(copied: Int) {
+      arguments.onProgress.send(JSObject().put("copied", copied).put("total", uris.size))
+    }
+    report(0)
+    // Phone videos can weigh gigabytes: copy them away from the interface's thread.
+    Thread {
+      val names = JSArray()
+      var firstFailure: String? = null
+      uris.forEachIndexed { index, uri ->
+        try {
+          names.put(copyIntoFolder(uri, File(arguments.destinationFolder)).name)
+        } catch (exception: Exception) {
+          // The others are still wanted: this one is counted, and told.
+          Logger.error("Kadr: a chosen file could not be copied: ${exception.message}")
+          firstFailure = firstFailure ?: exception.message ?: "a chosen file could not be copied"
+        }
+        report(index + 1)
+      }
+      if (names.length() == 0) {
+        invoke.reject(firstFailure ?: "the chosen files could not be copied")
+      } else {
+        invoke.resolve(JSObject().put("names", names).put("failedCount", uris.size - names.length()))
+      }
+    }.start()
   }
 
   @Command

@@ -877,6 +877,7 @@ export const frenchMessages: Messages = {
   "textAnimation.remove": "Supprimer cette animation",
   "textAnimation.shortened": "Le titre est plus court que ses deux animations : elles sont raccourcies en proportion.",
   "undo.addClip": "ajouter un clip",
+  "undo.addClips": "ajouter plusieurs clips",
   "undo.addFirstVideo": "ajouter la première vidéo (et son format)",
   "undo.importMedia": "importer des fichiers",
   "undo.moveClip": "déplacer un clip",

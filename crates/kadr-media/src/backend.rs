@@ -276,6 +276,19 @@ pub trait VideoFrameSource {
     ///
     /// Fails when the file cannot be decoded at that point.
     fn frame_at(&mut self, source_time: Timestamp) -> Result<Arc<VideoFrame>, MediaError>;
+
+    /// A picture shown a little before `source_time` at most, whichever is the
+    /// quickest to give: for a thumbnail, where a fraction of a second does not
+    /// show. A phone gives the keyframe before that time, decoding one picture
+    /// instead of up to a second of them; other sources give
+    /// [`frame_at`](Self::frame_at)'s.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the file cannot be decoded at that point.
+    fn quick_frame_near(&mut self, source_time: Timestamp) -> Result<Arc<VideoFrame>, MediaError> {
+        self.frame_at(source_time)
+    }
 }
 
 /// A request to decode part of a file's sound.

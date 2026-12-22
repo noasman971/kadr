@@ -31,11 +31,15 @@ import type {
 
 import type {
   AppFacts,
+  MediaAdded,
   MediaPlacement,
   MediaVideo,
   MobileExportChoices,
   MobileExportFormat,
+  PickedFiles,
   PickedKind,
+  PickProgress,
+  ProjectStarted,
   ProjectSummary,
 } from "../api/editorBackend";
 import { translate, translateDesktopText } from "../i18n/translate";
@@ -79,8 +83,10 @@ const backend = vi.hoisted(() => ({
     >(),
   cancelRegionTracking: vi.fn<() => Promise<void>>(),
   pickMedia: vi.fn<(kind: PickedKind) => Promise<string | null>>(),
-  addMediaFile:
-    vi.fn<(fileName: string, placement: MediaPlacement, openingIdentity: number | null) => Promise<EditResponse>>(),
+  pickSeveral: vi.fn<(onProgress: (progress: PickProgress) => void) => Promise<PickedFiles>>(),
+  createProject: vi.fn<(mediaFileNames: string[]) => Promise<ProjectStarted>>(),
+  addMediaFiles:
+    vi.fn<(fileNames: string[], placement: MediaPlacement, openingIdentity: number | null) => Promise<MediaAdded>>(),
   normalizeClipLoudness:
     vi.fn<
       (
@@ -692,7 +698,7 @@ async function sessionWithMusic() {
   await session.openProject("Interview.kadr");
   const answer = { view: projectWithMusic(2), outcome: { createdClipIds: [40], notices: [] } } as unknown as EditResponse;
   backend.applyEdit.mockResolvedValue(answer);
-  backend.addMediaFile.mockResolvedValue(answer);
+  backend.addMediaFiles.mockResolvedValue({ ...answer, leftOut: [] });
   return session;
 }
 
@@ -700,11 +706,60 @@ describe("adding media and music", () => {
   it("inserts a chosen video or photo at the cut nearest the playhead, and selects it", async () => {
     const session = await sessionWithMusic();
     session.seek(3 * SECOND);
-    backend.pickMedia.mockResolvedValue("IMG_1.jpg");
+    backend.pickSeveral.mockResolvedValue({ names: ["IMG_1.jpg"], failedCount: 0 });
     await session.addMedia();
-    expect(backend.pickMedia).toHaveBeenCalledWith("visual");
-    expect(backend.addMediaFile).toHaveBeenCalledWith("IMG_1.jpg", { kind: "insertedBefore", clipId: 4 }, 7);
+    expect(backend.addMediaFiles).toHaveBeenCalledWith(["IMG_1.jpg"], { kind: "insertedBefore", clipId: 4 }, 7);
     expect(session.selectedClipId).toBe(40);
+    expect(session.notice).toBeNull();
+  });
+
+  it("adds several files at once, says how far their copies are, and which ones are missing", async () => {
+    const session = await sessionWithMusic();
+    session.select(3);
+    const seen: unknown[] = [];
+    backend.pickSeveral.mockImplementation((onProgress) => {
+      onProgress({ copied: 1, total: 3 });
+      seen.push({ ...session.loading });
+      return Promise.resolve({ names: ["a.mp4", "b.mp4"], failedCount: 1 });
+    });
+    const answer = await backend.addMediaFiles([], { kind: "atEndOfFirstTrack" }, 7);
+    backend.addMediaFiles.mockResolvedValue({
+      ...answer,
+      outcome: { ...answer.outcome, createdClipIds: [40, 41] },
+      leftOut: ["b.mp4"],
+    });
+    await session.addMedia();
+    expect(seen).toEqual([{ what: "files", copied: 1, total: 3 }]);
+    expect(backend.addMediaFiles).toHaveBeenLastCalledWith(["a.mp4", "b.mp4"], { kind: "insertedBefore", clipId: 3 }, 7);
+    expect(session.loading).toBeNull();
+    expect(session.selectedClipId).toBeNull();
+    expect(session.notice).toContain("2");
+  });
+
+  it("starts a project from the files chosen, in their order, the editor shown while they are copied", async () => {
+    const session = new EditorSession();
+    const seen: unknown[] = [];
+    backend.pickSeveral.mockImplementation((onProgress) => {
+      onProgress({ copied: 0, total: 2 });
+      seen.push({ ...session.loading });
+      return Promise.resolve({ names: ["b.mp4", "a.mp4"], failedCount: 0 });
+    });
+    backend.createProject.mockResolvedValue({ view: projectWithMusic(), leftOut: [] });
+    expect(await session.pickAndCreateProject()).toBe(true);
+    expect(seen).toEqual([{ what: "project", copied: 0, total: 2 }]);
+    expect(backend.createProject).toHaveBeenCalledWith(["b.mp4", "a.mp4"]);
+    expect(session.view?.openingIdentity).toBe(7);
+    expect(session.loading).toBeNull();
+  });
+
+  it("goes back to the projects when a project cannot be started", async () => {
+    const session = new EditorSession();
+    backend.pickSeveral.mockResolvedValue({ names: ["a.mp4"], failedCount: 0 });
+    backend.createProject.mockRejectedValue(new Error("no space left"));
+    expect(await session.pickAndCreateProject()).toBe(false);
+    expect(session.view).toBeNull();
+    expect(session.loading).toBeNull();
+    expect(session.failure).not.toBeNull();
   });
 
   it("starts chosen music at the playhead, on a new lane when the one there is taken", async () => {
@@ -713,14 +768,17 @@ describe("adding media and music", () => {
     backend.pickMedia.mockResolvedValue("song.mp3");
     await session.addMusic();
     expect(backend.pickMedia).toHaveBeenCalledWith("sound");
-    expect(backend.addMediaFile).toHaveBeenCalledWith("song.mp3", { kind: "at", trackId: null, startTicks: 2 * SECOND }, 7);
+    expect(backend.addMediaFiles).toHaveBeenCalledWith(["song.mp3"], { kind: "at", trackId: null, startTicks: 2 * SECOND }, 7);
   });
 
   it("adds nothing when the picker is closed", async () => {
     const session = await sessionWithMusic();
+    backend.addMediaFiles.mockClear();
+    backend.pickSeveral.mockResolvedValue({ names: [], failedCount: 0 });
     backend.pickMedia.mockResolvedValue(null);
     await session.addMedia();
-    expect(backend.addMediaFile).not.toHaveBeenCalled();
+    await session.addMusic();
+    expect(backend.addMediaFiles).not.toHaveBeenCalled();
     expect(session.failure).toBeNull();
   });
 

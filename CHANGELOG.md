@@ -8,6 +8,21 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
 
 ## [Unreleased]
 
+### Added (several videos at once on the phone)
+
+- The mobile editor's photo picker chooses several videos and photos at once, for
+  a new project and for *Add* (decision record 0146): they go one after the other
+  in the order they were tapped, in one undo step. A file that cannot be read is
+  left out, and the editor says so.
+
+### Fixed (opening a project on the phone)
+
+- Opening a project no longer makes the app lag: its videos' proxies are made one
+  after the other instead of cancelling each other, more slowly while the preview
+  is in use, and thumbnails decode one picture instead of up to a second of them.
+- The editor is shown as soon as the videos are chosen, with a line that says how
+  many are copied, instead of leaving the home screen in place.
+
 ### Changed (the phone's look)
 
 - The mobile app has one dark look (phase 9s, decision record 0145): neutral,

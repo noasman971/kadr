@@ -1,4 +1,5 @@
-//! The thread that makes the open video's proxy (decisions 0055 and 0046).
+//! The thread that makes the open project's proxies (decisions 0055, 0046 and
+//! 0146).
 //!
 //! On a phone, every opaque video gets a small proxy whose frames are all
 //! keyframes, so a jump decodes one frame instead of everything since the
@@ -6,26 +7,36 @@
 //! [`ReadyProxies`]; a measurement can turn proxies off to compare.
 //!
 //! The thread has a media backend of its own: making a proxy decodes the whole
-//! video, and the preview thread must go on answering meanwhile. Proxies stay
-//! in the trial folder's `proxies` folder ([`crate::trial_folder`]), so a video's
-//! proxy is made once and found again when the app starts next. Asking for
-//! another video's proxy stops the one being made.
+//! video, and the preview thread must go on answering meanwhile. It makes one
+//! proxy after the other ([`ProxyQueue`]), the video under the playhead first,
+//! and slows down while the preview is asked for frames ([`PreviewUse`]):
+//! both decode with the phone's one video chip. Proxies stay in the app's
+//! `Proxies` folder, so a video's proxy is made once and found again when the
+//! app starts next.
 
 use std::collections::HashMap;
 use std::io;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::thread;
-use std::time::Instant;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 use kadr_engine::proxies::{ProxyCache, ProxyMakingOutcome, ReadyProxies, ReadyProxy};
 use kadr_engine::{MediaBackend, create_platform_media_backend};
 use serde::Serialize;
 
+use crate::proxy_queue::ProxyQueue;
 use crate::report_log::log_text;
+
+/// How long after a frame was asked the preview still counts as in use: longer
+/// than the time between two frames of a finger sliding the timeline.
+const PREVIEW_IN_USE_FOR: Duration = Duration::from_millis(400);
+/// How long the proxy being made waits after each of its frames while the
+/// preview is in use. It goes on, slowly: someone who scrubs without a pause
+/// still gets the proxies that make scrubbing quick.
+const WAIT_PER_FRAME_WHILE_PREVIEW_IN_USE: Duration = Duration::from_millis(60);
 
 /// The most the proxies folder keeps; the least recently used go first.
 const PROXY_FOLDER_LIMIT_IN_BYTES: u64 = 2 * 1024 * 1024 * 1024;
@@ -60,14 +71,56 @@ pub enum ProxyStatus {
     },
 }
 
+/// When the preview was last asked for a frame: the proxies give way to it.
+#[derive(Debug)]
+struct PreviewActivity {
+    started: Instant,
+    /// Milliseconds after `started`, plus one; 0 when never asked.
+    last_asked: AtomicU64,
+}
+
+impl Default for PreviewActivity {
+    fn default() -> Self {
+        Self {
+            started: Instant::now(),
+            last_asked: AtomicU64::new(0),
+        }
+    }
+}
+
+impl PreviewActivity {
+    /// The preview is asked for a frame, or has just made one.
+    fn note(&self) {
+        let milliseconds = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        self.last_asked
+            .store(milliseconds.saturating_add(1), Ordering::Relaxed);
+    }
+
+    /// Whether the preview was asked for a frame a moment ago.
+    fn is_in_use(&self) -> bool {
+        let last_asked = self.last_asked.load(Ordering::Relaxed);
+        last_asked > 0
+            && self
+                .started
+                .elapsed()
+                .saturating_sub(Duration::from_millis(last_asked - 1))
+                < PREVIEW_IN_USE_FOR
+    }
+}
+
 /// What the proxy thread and the commands share.
 struct SharedProxies {
     /// The proxies the preview may read.
     ready: Arc<ReadyProxies>,
     /// Where each video's proxy stands, by the video's path.
     statuses: Mutex<HashMap<PathBuf, ProxyStatus>>,
-    /// The number of the latest request: older ones are dropped or stopped.
-    latest_request: AtomicU64,
+    /// The videos whose proxies are wanted.
+    queue: Mutex<ProxyQueue>,
+    /// Wakes the thread when a video is wanted, or when the app closes.
+    has_changed: Condvar,
+    /// Whether the app is closing: the thread ends.
+    is_closing: AtomicBool,
+    preview_activity: PreviewActivity,
 }
 
 impl SharedProxies {
@@ -75,12 +128,57 @@ impl SharedProxies {
         self.statuses.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    fn queue(&self) -> MutexGuard<'_, ProxyQueue> {
+        self.queue.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn set_status(&self, file_path: &Path, status: ProxyStatus) {
         self.statuses().insert(file_path.to_path_buf(), status);
     }
 
-    fn is_latest(&self, request_number: u64) -> bool {
-        self.latest_request.load(Ordering::Relaxed) == request_number
+    /// Says that the proxies of `file_paths` are coming, except those already
+    /// ready or not needed.
+    fn announce(&self, file_paths: &[PathBuf]) {
+        let mut statuses = self.statuses();
+        for file_path in file_paths {
+            let is_settled = matches!(
+                statuses.get(file_path),
+                Some(ProxyStatus::Ready { .. } | ProxyStatus::NotNeeded)
+            );
+            if !is_settled {
+                statuses.insert(file_path.clone(), ProxyStatus::Making { fraction: 0.0 });
+            }
+        }
+    }
+
+    /// Forgets the status of a video whose proxy will not be made.
+    fn forget_unfinished(&self, file_path: &Path) {
+        let mut statuses = self.statuses();
+        if matches!(statuses.get(file_path), Some(ProxyStatus::Making { .. })) {
+            statuses.remove(file_path);
+        }
+    }
+
+    /// Whether the proxy being made should stop.
+    fn should_stop_making(&self) -> bool {
+        self.is_closing.load(Ordering::Relaxed) || self.queue().should_stop_making()
+    }
+
+    /// Waits for the next video whose proxy is wanted; `None` when the app closes.
+    fn wait_for_next(&self) -> Option<PathBuf> {
+        let mut queue = self.queue();
+        loop {
+            if self.is_closing.load(Ordering::Relaxed) {
+                return None;
+            }
+            if let Some(file_path) = queue.start_next() {
+                return Some(file_path);
+            }
+            queue = self
+                .has_changed
+                .wait(queue)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
     }
 
     /// Lists `proxy` for the preview and says it is ready.
@@ -94,16 +192,31 @@ impl SharedProxies {
     }
 }
 
-/// A video whose proxy is wanted.
-struct ProxyRequest {
-    file_path: PathBuf,
-    number: u64,
+/// Tells the proxy thread what the preview does, from the preview's threads.
+#[derive(Clone)]
+pub struct PreviewUse {
+    shared: Arc<SharedProxies>,
+}
+
+impl PreviewUse {
+    /// The preview is asked for a frame, or has just made one: the proxy being
+    /// made slows down for a moment.
+    pub fn note_frame(&self) {
+        self.shared.preview_activity.note();
+    }
+
+    /// The preview shows the video `file_path`: its proxy is the next one made,
+    /// if it is still waiting.
+    pub fn note_video_shown(&self, file_path: &Path) {
+        self.shared.queue().put_first(file_path);
+    }
 }
 
 /// Makes proxies on a thread of its own and keeps the list the preview reads.
 pub struct ProxyMaker {
-    requests: Sender<ProxyRequest>,
     shared: Arc<SharedProxies>,
+    /// `None` once joined.
+    thread: Option<JoinHandle<()>>,
 }
 
 impl ProxyMaker {
@@ -117,16 +230,19 @@ impl ProxyMaker {
         let shared = Arc::new(SharedProxies {
             ready: Arc::new(ReadyProxies::new()),
             statuses: Mutex::new(HashMap::new()),
-            latest_request: AtomicU64::new(0),
+            queue: Mutex::new(ProxyQueue::default()),
+            has_changed: Condvar::new(),
+            is_closing: AtomicBool::new(false),
+            preview_activity: PreviewActivity::default(),
         });
-        let (requests, received_requests) = mpsc::channel();
         let thread_shared = Arc::clone(&shared);
-        thread::Builder::new()
+        let thread = thread::Builder::new()
             .name("kadr-proxies".to_string())
-            .spawn(move || {
-                run_proxy_thread(&received_requests, &thread_shared, &ProxyCache::new(folder));
-            })?;
-        Ok(Self { requests, shared })
+            .spawn(move || run_proxy_thread(&thread_shared, &ProxyCache::new(folder)))?;
+        Ok(Self {
+            shared,
+            thread: Some(thread),
+        })
     }
 
     /// The proxies the preview reads (see [`ReadyProxies`]).
@@ -134,29 +250,34 @@ impl ProxyMaker {
         Arc::clone(&self.shared.ready)
     }
 
-    /// Finds or makes the proxy of `file_path`, stopping the one being made
-    /// for another video.
-    pub fn make_proxy_of(&self, file_path: PathBuf) {
-        let number = self.shared.latest_request.fetch_add(1, Ordering::Relaxed) + 1;
+    /// What the preview tells the proxies: when it is in use, and which videos
+    /// it shows.
+    pub fn preview_use(&self) -> PreviewUse {
+        PreviewUse {
+            shared: Arc::clone(&self.shared),
+        }
+    }
+
+    /// Finds or makes the proxies of the videos `file_paths`, in that order, and
+    /// of no other: another project is open, and what only the last one needed
+    /// stops.
+    pub fn make_only_proxies_of(&self, file_paths: &[PathBuf]) {
         // Said at once, so the front end never sees a video it opened without
         // a status.
-        if !matches!(
-            self.status_of(&file_path),
-            Some(ProxyStatus::Ready { .. } | ProxyStatus::NotNeeded)
-        ) {
-            self.shared
-                .set_status(&file_path, ProxyStatus::Making { fraction: 0.0 });
+        self.shared.announce(file_paths);
+        let left = self.shared.queue().replace(file_paths);
+        for file_path in left {
+            self.shared.forget_unfinished(&file_path);
         }
-        if let Err(mpsc::SendError(request)) =
-            self.requests.send(ProxyRequest { file_path, number })
-        {
-            self.shared.set_status(
-                &request.file_path,
-                ProxyStatus::Failed {
-                    message: "the proxy thread has stopped".to_string(),
-                },
-            );
-        }
+        self.shared.has_changed.notify_all();
+    }
+
+    /// Finds or makes the proxies of videos added to the open project, after
+    /// the ones it waits for.
+    pub fn make_proxies_of_too(&self, file_paths: &[PathBuf]) {
+        self.shared.announce(file_paths);
+        self.shared.queue().add(file_paths);
+        self.shared.has_changed.notify_all();
     }
 
     /// Where the proxy of `file_path` stands (`None`: never asked for).
@@ -170,46 +291,63 @@ impl ProxyMaker {
     }
 }
 
-fn run_proxy_thread(requests: &Receiver<ProxyRequest>, shared: &SharedProxies, cache: &ProxyCache) {
+impl Drop for ProxyMaker {
+    /// Ends the thread and waits for it: it holds decoders, and must not
+    /// outlive its owner (CLAUDE.md, "Pitfalls").
+    fn drop(&mut self) {
+        {
+            // Set under the queue's lock, or the thread could miss it between
+            // its check and its wait.
+            let _queue = self.shared.queue();
+            self.shared.is_closing.store(true, Ordering::Relaxed);
+        }
+        self.shared.has_changed.notify_all();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+fn run_proxy_thread(shared: &SharedProxies, cache: &ProxyCache) {
     let backend = match create_platform_media_backend() {
         Ok(backend) => backend,
         Err(error) => {
             let message = format!("no media backend to make proxies with: {error}");
             log_text(&message);
-            while let Ok(request) = requests.recv() {
+            while let Some(file_path) = shared.wait_for_next() {
                 shared.set_status(
-                    &request.file_path,
+                    &file_path,
                     ProxyStatus::Failed {
                         message: message.clone(),
                     },
                 );
+                shared.queue().finish();
             }
             return;
         }
     };
-    while let Ok(request) = requests.recv() {
-        if !shared.is_latest(request.number) {
-            continue;
-        }
-        match proxy_status_after_making(backend.as_ref(), cache, shared, &request) {
-            Some(status) => shared.set_status(&request.file_path, status),
-            // Stopped for a newer request: this video's proxy was not made.
+    while let Some(file_path) = shared.wait_for_next() {
+        match proxy_status_after_making(backend.as_ref(), cache, shared, &file_path) {
+            Some(status) => shared.set_status(&file_path, status),
+            // Stopped: the project that needed it was left.
             None => {
-                shared.statuses().remove(&request.file_path);
+                if !shared.queue().is_waiting(&file_path) {
+                    shared.forget_unfinished(&file_path);
+                }
             }
         }
+        shared.queue().finish();
     }
 }
 
 /// Finds the proxy of the requested video in the cache or makes it; `None`
-/// when a newer request stopped it.
+/// when it was stopped.
 fn proxy_status_after_making(
     backend: &dyn MediaBackend,
     cache: &ProxyCache,
     shared: &SharedProxies,
-    request: &ProxyRequest,
+    file_path: &Path,
 ) -> Option<ProxyStatus> {
-    let file_path = request.file_path.as_path();
     if let Some(proxy) = cache.ready_proxy_of(file_path) {
         return Some(shared.use_proxy(proxy));
     }
@@ -229,8 +367,11 @@ fn proxy_status_after_making(
     }
     let started = Instant::now();
     let outcome = cache.make_proxy(backend, &description, |progress| {
-        if !shared.is_latest(request.number) {
+        if shared.should_stop_making() {
             return ControlFlow::Break(());
+        }
+        if shared.preview_activity.is_in_use() {
+            thread::sleep(WAIT_PER_FRAME_WHILE_PREVIEW_IN_USE);
         }
         shared.set_status(
             file_path,
@@ -269,6 +410,37 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+
+    #[test]
+    fn the_preview_counts_as_in_use_for_a_moment_after_each_frame() {
+        let activity = PreviewActivity::default();
+        assert!(!activity.is_in_use());
+        activity.note();
+        assert!(activity.is_in_use());
+        thread::sleep(PREVIEW_IN_USE_FOR + Duration::from_millis(50));
+        assert!(!activity.is_in_use());
+    }
+
+    #[test]
+    fn every_video_asked_at_once_gets_an_answer_and_dropping_the_maker_ends_its_thread() {
+        let folder = tempfile::tempdir().unwrap();
+        let maker = ProxyMaker::start(folder.path().join("Proxies")).unwrap();
+        // Files that do not exist: each fails, none is forgotten.
+        let videos: Vec<PathBuf> = (0..5)
+            .map(|number| folder.path().join(format!("missing-{number}.mp4")))
+            .collect();
+        maker.make_only_proxies_of(&videos[..3]);
+        maker.make_proxies_of_too(&videos[3..]);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while videos
+            .iter()
+            .any(|video| !matches!(maker.status_of(video), Some(ProxyStatus::Failed { .. })))
+        {
+            assert!(Instant::now() < deadline, "a video got no answer");
+            thread::sleep(Duration::from_millis(5));
+        }
+        drop(maker);
+    }
 
     #[test]
     fn statuses_reach_the_front_end_in_the_shape_it_reads() {

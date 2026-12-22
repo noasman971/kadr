@@ -877,6 +877,7 @@ export const englishMessages = {
   "textAnimation.remove": "Remove this animation",
   "textAnimation.shortened": "The title is shorter than its two animations: both are shortened in proportion.",
   "undo.addClip": "add a clip",
+  "undo.addClips": "add several clips",
   "undo.addFirstVideo": "add the first video (and its format)",
   "undo.importMedia": "import files",
   "undo.moveClip": "move a clip",
