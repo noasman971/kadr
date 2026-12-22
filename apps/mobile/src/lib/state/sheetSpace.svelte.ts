@@ -28,6 +28,9 @@ export const sheetSpace = new SheetSpace();
 /** The empty space left between the preview and the sheet, in CSS pixels. */
 export const GAP_ABOVE_SHEET = 12;
 
+/** What an open sheet leaves of the preview at least, in CSS pixels. */
+export const SMALLEST_PREVIEW_HEIGHT = 160;
+
 /**
  * How much shorter the preview gets, so that a sheet of `sheetHeight` pixels
  * does not cover it: `preview` is where it stands with no sheet open,
