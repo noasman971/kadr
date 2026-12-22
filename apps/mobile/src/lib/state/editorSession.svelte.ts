@@ -182,6 +182,12 @@ export class EditorSession {
    */
   noticesShown = $state(0);
 
+  /**
+   * Whether the notice stays until the user closes it (`keepNotice`), or
+   * something else is said: the others fade by themselves.
+   */
+  isNoticeKept = $state(false);
+
   /** A short message after an undo or redo ("Undone: split a clip"). */
   get notice(): string | null {
     return this.#notice;
@@ -189,10 +195,22 @@ export class EditorSession {
 
   set notice(words: string | null) {
     this.#notice = words;
+    this.isNoticeKept = false;
     if (words !== null) {
       this.noticesShown += 1;
     }
   }
+
+  /**
+   * Says `words` until the user closes them: which of the files chosen are
+   * missing is said nowhere else, and the user may be in another app while
+   * they are copied.
+   */
+  private keepNotice(words: string): void {
+    this.notice = words;
+    this.isNoticeKept = true;
+  }
+
   private measuredPreviewArea = $state<PreviewArea>({ cssWidth: 0, cssHeight: 0, devicePixelRatio: 1 });
   exportState = $state<ExportState>({ phase: "idle" });
   transcription = $state<TranscriptionState>({ phase: "closed" });
@@ -373,7 +391,7 @@ export class EditorSession {
         }
       }
       if (start.isPickLost && isFree) {
-        this.notice = translate("home.pickLost");
+        this.keepNotice(translate("home.pickLost"));
       }
       const savedCount = await backend.publishWaitingExports();
       if (savedCount > 0 && !this.view && !this.load) {
@@ -450,7 +468,7 @@ export class EditorSession {
   /** Says that some of the chosen files are missing from the timeline. */
   private tellFilesLeftOut(count: number): void {
     if (count > 0) {
-      this.notice = translate(count === 1 ? "editor.oneFileLeftOut" : "editor.filesLeftOut", { count });
+      this.keepNotice(translate(count === 1 ? "editor.oneFileLeftOut" : "editor.filesLeftOut", { count }));
     }
   }
 
@@ -485,8 +503,11 @@ export class EditorSession {
    * was already making or opening is closed once it comes.
    */
   async closeProject(): Promise<void> {
+    this.notice = null;
     const lostFiles = this.leaveLoad();
-    this.notice = lostFiles;
+    if (lostFiles !== null) {
+      this.keepNotice(lostFiles);
+    }
     this.pause();
     // The back end stops its transcription, its blur analysis and its
     // loudness measure when the project closes.
@@ -507,9 +528,11 @@ export class EditorSession {
         this.hasFrame = false;
         this.selectedClipId = null;
         this.cueWords = null;
-        // Said again on the home screen: the editor's own notices fade. What
-        // the last change had to say meanwhile (a file left out) stays too.
-        this.notice = lostFiles ?? this.notice;
+        // Said again on the home screen, over what the editor said meanwhile.
+        // Otherwise what the last change had to say (a file left out) stays.
+        if (lostFiles !== null) {
+          this.keepNotice(lostFiles);
+        }
       }
     });
     await this.loadHome();
@@ -1306,7 +1329,7 @@ export class EditorSession {
       if (this.load !== load) {
         // Leaving has already told it when the copies were known to be under way.
         if (load.copyingCount === 0 && chosenCount > 0) {
-          this.notice = filesNotAdded(chosenCount, project.name);
+          this.keepNotice(filesNotAdded(chosenCount, project.name));
         }
         return false;
       }
@@ -1344,11 +1367,14 @@ export class EditorSession {
         if (this.load === load) {
           throw error;
         }
-        this.notice = filesNotAdded(1, project.name);
+        // The copy was stopped, or failed: either way nobody waited for it.
+        this.keepNotice(filesNotAdded(1, project.name));
         return false;
       }
       if (this.load !== load) {
-        this.notice = picked === null ? this.notice : filesNotAdded(1, project.name);
+        if (picked !== null) {
+          this.keepNotice(filesNotAdded(1, project.name));
+        }
         return false;
       }
       chosen = picked;

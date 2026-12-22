@@ -1,7 +1,8 @@
 <!--
   What the editor has to say (decision record 0147), floating over the bottom
   of the preview so that nothing moves when it comes and goes: what is under
-  way, what was just undone, or what failed, which stays until it is closed.
+  way, what was just undone, or what stays until it is closed, a failure or
+  files that are missing.
 -->
 <script lang="ts">
   import Icon from "./Icon.svelte";
@@ -11,18 +12,30 @@
     failure: string | null;
     /** What is said when nothing failed. */
     notice: string | null;
+    /** Whether the notice stays until it is closed. */
+    isNoticeKept: boolean;
     onDismiss: () => void;
+    onDismissNotice: () => void;
   }
 
-  let { failure, notice, onDismiss }: Props = $props();
+  let { failure, notice, isNoticeKept, onDismiss, onDismissNotice }: Props = $props();
 </script>
 
+{#snippet closeButton(onClose: () => void)}
+  <button type="button" aria-label={translate("failure.dismiss")} onclick={onClose}>
+    <Icon name="close" size={18} />
+  </button>
+{/snippet}
+
 {#if failure}
-  <div class="notice failure" role="alert">
+  <div class="notice closable failure" role="alert">
     <span>{failure}</span>
-    <button type="button" aria-label={translate("failure.dismiss")} onclick={onDismiss}>
-      <Icon name="close" size={18} />
-    </button>
+    {@render closeButton(onDismiss)}
+  </div>
+{:else if notice && isNoticeKept}
+  <div class="notice closable" role="status">
+    <span>{notice}</span>
+    {@render closeButton(onDismissNotice)}
   </div>
 {:else if notice}
   <div class="notice" role="status"><span>{notice}</span></div>
@@ -47,14 +60,17 @@
     animation: rise var(--duration-normal) var(--easing-standard);
   }
 
-  .failure {
+  .closable {
     display: flex;
     align-items: center;
     gap: 4px;
     padding: 6px 6px 6px 16px;
-    background: #4a1518;
     text-align: start;
     pointer-events: auto;
+  }
+
+  .failure {
+    background: #4a1518;
   }
 
   button {

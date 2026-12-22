@@ -1537,6 +1537,8 @@ describe("a project left while something is on its way", () => {
     await Promise.all([chosen.adding, opening]);
     expect(session.view?.openingIdentity).toBe(9);
     expect(session.notice).toBe(words);
+    // In another project's editor, where a notice would fade.
+    expect(session.isNoticeKept).toBe(true);
     expect(backend.addMediaFiles).not.toHaveBeenCalled();
 
     // Known while the project is still being closed: said once it is.
@@ -1574,6 +1576,26 @@ describe("notices", () => {
     session.notice = null;
     expect(session.noticesShown).toBe(shownBefore + 2);
     expect(session.notice).toBeNull();
+  });
+
+  it("stay until they are closed when they say that files are missing, and fade otherwise", async () => {
+    const session = await sessionWithAProject();
+    session.notice = "Undone: change the speed";
+    expect(session.isNoticeKept).toBe(false);
+
+    backend.pickSeveral.mockResolvedValue({ names: ["a.mp4", "b.mp4"], failedCount: 1 });
+    backend.addMediaFiles.mockResolvedValue({
+      view: projectView(2),
+      outcome: { createdClipIds: [], notices: [] },
+      leftOut: [],
+    } as unknown as MediaAdded);
+    await session.addMedia();
+    expect(session.notice).toBe(translate("editor.oneFileLeftOut"));
+    expect(session.isNoticeKept).toBe(true);
+
+    // Something else said takes its place, and fades as usual.
+    session.notice = "Undone: add files";
+    expect(session.isNoticeKept).toBe(false);
   });
 
   it("come back from the edit that asked for them, and a refused one says why", async () => {
