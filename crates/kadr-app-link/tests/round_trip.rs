@@ -9,7 +9,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use kadr_app_link::server::serve_at;
 use kadr_app_link::{
@@ -18,6 +18,9 @@ use kadr_app_link::{
 };
 use kadr_tools::ToolOutput;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+/// How long a test waits for the app it opened before failing.
+const APP_START_TIMEOUT: Duration = Duration::from_secs(30);
 
 fn unique_address(name: &str) -> LinkAddress {
     let unique = format!("kadr-app-test-{name}-{}", std::process::id());
@@ -47,6 +50,26 @@ fn request(tool_name: &str, protocol_version: u32) -> LinkRequest {
     }
 }
 
+/// Waits until the app started at `address` listens there: making its key file
+/// and its pipe can take longer than any fixed pause on a busy computer.
+async fn wait_until_the_app_listens(address: &LinkAddress) {
+    let started = Instant::now();
+    loop {
+        let asked = address.clone();
+        let listens = tokio::task::spawn_blocking(move || something_listens_at(&asked))
+            .await
+            .unwrap();
+        if listens {
+            return;
+        }
+        assert!(
+            started.elapsed() < APP_START_TIMEOUT,
+            "the app did not start listening"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
 /// An app at `endpoint` that answers every call, counting them in `calls`.
 async fn open_app(endpoint: &LinkEndpoint, calls: Arc<AtomicUsize>) {
     tokio::spawn(serve_at(
@@ -61,7 +84,7 @@ async fn open_app(endpoint: &LinkEndpoint, calls: Arc<AtomicUsize>) {
             LinkResponse::from_tool_output(&output, Some(PathBuf::from("C:/Videos/edit.kadr")))
         }),
     ));
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    wait_until_the_app_listens(&endpoint.address).await;
 }
 
 async fn send_from_a_blocking_thread(

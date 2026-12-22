@@ -282,8 +282,11 @@ mod tests {
     use tokio::io::AsyncReadExt;
 
     use super::*;
-    use crate::client::send_to_app_at;
+    use crate::client::{send_to_app_at, something_listens_at};
     use crate::protocol::tool_output_from;
+
+    /// How long a test waits for the app it opened before failing.
+    const APP_START_TIMEOUT: Duration = Duration::from_secs(30);
 
     fn test_endpoint(name: &str, key_folder: &Path) -> LinkEndpoint {
         let unique = format!("kadr-app-test-server-{name}-{}", std::process::id());
@@ -295,6 +298,26 @@ mod tests {
         LinkEndpoint {
             address,
             key_file: key_folder.join("claude-link.key"),
+        }
+    }
+
+    /// Waits until the app started at `address` listens there: making its key file
+    /// and its pipe can take longer than any fixed pause on a busy computer.
+    async fn wait_until_the_app_listens(address: &LinkAddress) {
+        let started = Instant::now();
+        loop {
+            let asked = address.clone();
+            let listens = tokio::task::spawn_blocking(move || something_listens_at(&asked))
+                .await
+                .unwrap();
+            if listens {
+                return;
+            }
+            assert!(
+                started.elapsed() < APP_START_TIMEOUT,
+                "the app did not start listening"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
     }
 
@@ -313,7 +336,7 @@ mod tests {
             }),
             client_time_limit,
         ));
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        wait_until_the_app_listens(&endpoint.address).await;
         app
     }
 
