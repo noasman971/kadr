@@ -30,6 +30,7 @@
 
 use std::path::Path;
 
+use kadr_core::clip::PlaybackSpeed;
 use kadr_core::time::{TimeSpan, Timestamp};
 use ndk::media::media_codec::MediaCodec;
 use ndk::media::media_format::MediaFormat;
