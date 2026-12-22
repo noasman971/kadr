@@ -32,6 +32,7 @@
   import { editorSession } from "../state/editorSession.svelte";
   import { framesAtEdge, type FrameOfFile } from "../transitions/cutFrames";
   import { TileClock } from "../transitions/tileClock";
+  import { tileNameOf } from "../transitions/tileNames";
   import {
     NO_PICTURE,
     WAITING_ARRIVING,
@@ -48,6 +49,8 @@
   // ----- The grid -----
 
   const COLUMNS = 4;
+  /** A little wider than high: two rows show above the duration at the sheet's first height. */
+  const TILE_PROPORTION = 1.15;
   /** The tiles' share of the sheet: its sides and the gaps between columns. */
   const TILE_MARGINS = 2 * 20 + 3 * 8;
   /** The pixels of a tile's side: sharp enough at two for each CSS pixel. */
@@ -66,7 +69,7 @@
     NONE,
     ...(TRANSITION_CATEGORIES.find((listed) => listed.category === category)?.kinds ?? []).map((kind) => ({
       id: kind,
-      name: translateDesktopText(`transitions.kind.${kind}` as MessageKey),
+      name: tileNameOf(kind),
     })),
   ]);
 
@@ -233,13 +236,14 @@
     </div>
   {/snippet}
 
-  <div class="styles" bind:this={grid}>
+  <div class="styles" class:none-fits={steps.length === 0} bind:this={grid}>
     <TileGrid
       label={translateDesktopText("transitions.kind")}
       items={tiles}
       chosen={transition?.kind ?? "none"}
       onChoose={(item) => void tool.chooseKind(item.id)}
       columns={COLUMNS}
+      aspectRatio={TILE_PROPORTION}
     >
       {#snippet tile(item)}
         {#if item.id === "none"}
@@ -345,17 +349,29 @@
   }
 
   .tabs {
-    padding: 0 8px;
+    padding: 0 12px;
     border-bottom: 1px solid var(--color-border);
+  }
+
+  /* The six families side by side on most phones; they scroll on the narrowest. */
+  .tabs :global(button) {
+    flex: 1 0 auto;
+    padding: 0 7px;
   }
 
   /* Over the content's own margins, so that the settings stay against the sheet's bottom. */
   .styles {
     display: flex;
     flex-direction: column;
-    min-height: 100%;
+    box-sizing: border-box;
+    min-height: calc(100% + 20px);
     margin: 0 -20px -20px;
-    padding: 12px 20px 0;
+    padding: 8px 20px 0;
+  }
+
+  /* None can be chosen: the sentence under them says why. */
+  .none-fits :global(canvas) {
+    opacity: 0.35;
   }
 
   .none {
@@ -364,13 +380,25 @@
 
   .settings {
     position: sticky;
-    bottom: 0;
+    bottom: -20px;
     display: flex;
     align-items: flex-end;
     gap: 16px;
     margin: auto -20px 0;
-    padding: 12px 20px 8px;
+    padding: 8px 20px 6px;
     background: var(--color-bg-raised);
+  }
+
+  /* What scrolls fades out before it goes under them. */
+  .settings::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 100%;
+    height: 8px;
+    background: linear-gradient(to top, var(--color-bg-raised), transparent);
+    pointer-events: none;
   }
 
   .no-room {
