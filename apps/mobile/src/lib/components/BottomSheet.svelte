@@ -7,8 +7,8 @@
   with much to show (`grows`) keeps one height from tab to tab, and its top
   pulled up makes it tall: as tall as what it shows, and never over the smallest
   preview, whose notices stay in sight. Pulled down, it goes back, then closes.
-  While the keyboard is up, one with a field (`keyboard`) keeps only its top,
-  above it.
+  While the keyboard is up, one with a field (`keyboard`) stands above it; one
+  that grows keeps only its top, where its field is.
 -->
 <script lang="ts">
   import { onDestroy, onMount, type Snippet } from "svelte";
@@ -131,6 +131,7 @@
   class:pulled={pull !== null}
   class:above-keyboard={isAboveKeyboard}
   style:bottom={isAboveKeyboard ? `${keyboard?.covers ?? 0}px` : null}
+  style:--covered={isAboveKeyboard ? `${keyboard?.covers ?? 0}px` : null}
   role="dialog"
   aria-modal="true"
   aria-label={title}
@@ -229,13 +230,17 @@
     flex: 1 1 auto;
   }
 
-  .sheet.grows.above-keyboard {
-    height: auto;
-    min-height: 0;
+  .sheet.above-keyboard {
+    max-height: calc(100% - var(--safe-top) - var(--covered));
     padding-bottom: 0;
   }
 
-  .above-keyboard .content {
+  .sheet.grows.above-keyboard {
+    height: auto;
+    min-height: 0;
+  }
+
+  .grows.above-keyboard .content {
     display: none;
   }
 

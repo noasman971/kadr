@@ -16,6 +16,7 @@
   import { savedWhen } from "../editing/savedWhen";
   import { translate } from "../i18n/translate";
   import { editorSession } from "../state/editorSession.svelte";
+  import { keyboardSpace } from "../state/keyboardSpace.svelte";
 
   interface Props {
     /** Opens the measurement screen (the phase 9 trial's harness). */
@@ -62,7 +63,7 @@
   }
 </script>
 
-<main class="home">
+<main class="home" style:transform={keyboardSpace.slidBy > 0 ? `translateY(${keyboardSpace.slidBy}px)` : null}>
   <header>
     <h1>Kadr</h1>
     <button class="round" type="button" aria-label={translate("home.more")} onclick={() => (isMoreOpen = true)}>
