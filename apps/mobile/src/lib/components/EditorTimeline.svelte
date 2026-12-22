@@ -221,6 +221,7 @@
         });
       }
     },
+    onForgotten: (picture) => picture.close(),
   });
 
   const waveforms = new WaveformCache({
@@ -244,6 +245,7 @@
   onDestroy(() => {
     resizeObserver?.disconnect();
     stopLongPress();
+    thumbnails.clear();
   });
 
   $effect(() => {
