@@ -1,16 +1,23 @@
 <!--
   The app's slider (decision record 0147): a thin track filled in white up to
   a round thumb, with its name and its value above it. A value that goes both
-  ways is filled from the one that changes nothing (`neutral`), which ticks
-  under the finger. The value follows the finger and is sent once, when the
-  finger leaves, as one undo step; `showsLive` ones show it on the preview
-  meanwhile.
+  ways is filled from the one that changes nothing (`neutral`). Steps far
+  enough apart tick under the finger; closer ones only tick at that value.
+
+  The finger slides sideways or taps, and still scrolls the sheet up and down
+  (`gestures/sliderGesture.ts`). The value follows it and is sent once, when it
+  leaves, as one undo step; `showsLive` ones show it on the preview meanwhile.
 -->
 <script lang="ts">
   import { onDestroy } from "svelte";
 
   import { hapticTick } from "../gestures/haptics";
+  import { SliderGesture, isFelt, type SliderScale } from "../gestures/sliderGesture";
+  import { SliderValue } from "../gestures/sliderValue.svelte";
   import { editorSession } from "../state/editorSession.svelte";
+
+  /** The thumb's width in CSS pixels. */
+  const THUMB = 22;
 
   interface Props {
     label: string;
@@ -29,16 +36,25 @@
     disabled?: boolean;
     /** Shows on the preview what `onCommit` would do with the value under the finger. */
     showsLive?: boolean;
-    /** Hears each value under the finger, then `null` when it leaves. */
+    /** Hears each value under the finger, then `null` once it left and the edit it made, if any, was answered. */
     onMove?: (value: number | null) => void;
     onCommit: (value: number) => void;
   }
 
   let { label, value, minimum, maximum, step, neutral = 0, format, unit = "", isBare = false, disabled = false, showsLive = false, onMove, onCommit }: Props = $props();
 
-  /** The value under the finger, before it is sent. */
-  let moving = $state<number | null>(null);
-  const shown = $derived(moving ?? value);
+  const held = new SliderValue({
+    get value() {
+      return value;
+    },
+    tryOut: (number) => showsLive && editorSession.tryOut(() => onCommit(number)),
+    dropTrial: () => showsLive && editorSession.dropTrial(),
+    send: (number) => onCommit(number),
+    // A change that changes nothing waits for its turn, after the edits asked before it.
+    editsAnswered: () => editorSession.sendChange(() => Promise.resolve(null)),
+    moved: (number) => onMove?.(number),
+  });
+  const shown = $derived(held.shown);
   const origin = $derived(Math.min(Math.max(neutral, minimum), maximum));
 
   function fractionOf(number: number): number {
@@ -58,37 +74,33 @@
     return `${number.toLocaleString(undefined, { minimumFractionDigits: decimals, maximumFractionDigits: decimals })}${unit}`;
   }
 
-  function move(number: number): void {
-    const before = shown;
-    if (origin > minimum && before !== origin && (number === origin || before > origin !== number > origin)) {
+  /** Where the thumb's middle goes: from half a thumb inside one end to half a thumb inside the other. */
+  function scaleOf(input: HTMLInputElement): SliderScale {
+    const { left, width } = input.getBoundingClientRect();
+    return { left: left + THUMB / 2, width: width - THUMB, minimum, maximum, step };
+  }
+
+  function slide(number: number, scale: SliderScale): void {
+    if (isFelt(shown, number, scale, origin > minimum ? origin : null)) {
       hapticTick();
     }
-    moving = number;
-    onMove?.(number);
-    if (showsLive) {
-      editorSession.tryOut(() => onCommit(number));
-    }
+    held.slide(number);
   }
 
-  function commit(number: number): void {
-    moving = null;
-    onMove?.(null);
-    if (number !== value) {
-      onCommit(number);
-    } else if (showsLive) {
-      editorSession.dropTrial();
-    }
-  }
-
-  // Taken away under the finger: the value was never sent.
-  onDestroy(() => {
-    if (moving !== null && showsLive) {
-      editorSession.dropTrial();
-    }
+  const gesture = new SliderGesture({
+    scaleOf,
+    shown: () => shown,
+    slide,
+    finish: (number) => void held.finish(number),
+    putBack: () => held.putBack(),
   });
+
+  onDestroy(() => held.forget());
 </script>
 
-<label class="slider">
+<svelte:window onscrollcapture={(event) => gesture.scrolled(event.timeStamp)} />
+
+<label class="slider" style:--thumb={`${THUMB}px`}>
   {#if !isBare}
     <span class="name">
       {label}
@@ -104,10 +116,10 @@
     {step}
     {disabled}
     value={shown}
+    class:held={held.isMoving}
     style:--from={filled.from}
     style:--to={filled.to}
-    oninput={(event) => move(Number(event.currentTarget.value))}
-    onchange={(event) => commit(Number(event.currentTarget.value))}
+    {...gesture.handlers}
   />
 </label>
 
@@ -115,7 +127,6 @@
   .slider {
     display: flex;
     flex-direction: column;
-    --thumb: 22px;
   }
 
   .name {
@@ -147,6 +158,7 @@
         var(--color-border-strong) var(--end)
       )
       center / 100% 3px no-repeat;
+    /* Up and down, the finger scrolls the sheet. */
     touch-action: pan-y;
   }
 
@@ -165,7 +177,7 @@
     transition: transform var(--duration-fast) var(--easing-standard);
   }
 
-  input:active::-webkit-slider-thumb {
+  input.held::-webkit-slider-thumb {
     transform: scale(1.2);
   }
 

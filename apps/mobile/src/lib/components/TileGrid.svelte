@@ -2,7 +2,8 @@
   A grid of pictures to choose from, one of them chosen (a radio group): the
   transitions, a title's templates, looks and animations, the fonts. Each tile
   draws itself (`tile`), with its name under it, or inside it alone when the
-  tile already says it (`hidesNames`).
+  tile already says it (`hidesNames`). A name too long for its tile takes a
+  second line.
 -->
 <script lang="ts" generics="Item extends { id: string; name: string }">
   import type { Snippet } from "svelte";
@@ -77,10 +78,17 @@
   }
 
   .name {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    /* A little of the gap between tiles too. */
+    margin: 0 -3px -1px;
+    /* The tail of a "g" is not cut. */
+    padding-bottom: 1px;
     overflow: hidden;
     text-align: center;
     text-overflow: ellipsis;
-    white-space: nowrap;
   }
 
   .chosen {

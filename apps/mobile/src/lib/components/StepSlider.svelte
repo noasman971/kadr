@@ -1,10 +1,12 @@
 <!--
   A slider with a few named steps (the export's resolution, frame rate and bit
-  rate): the finger lands on the nearest one, which ticks, and each name can be
-  tapped. The thumb is large enough for a thumb.
+  rate): sliding or tapping, the finger lands on the nearest one, and each name
+  can be tapped; every new step ticks. A finger going up or down scrolls the
+  sheet instead (`gestures/sliderGesture.ts`).
 -->
 <script lang="ts" generics="Value">
   import { hapticTick } from "../gestures/haptics";
+  import { SliderGesture } from "../gestures/sliderGesture";
 
   interface Props {
     label: string;
@@ -20,6 +22,8 @@
   const last = $derived(Math.max(1, steps.length - 1));
   const index = $derived(Math.max(0, steps.findIndex((step) => step.value === chosen)));
 
+  let rail: HTMLElement | undefined = $state();
+
   function choose(next: number): void {
     const step = steps[next];
     if (step && next !== index) {
@@ -27,7 +31,25 @@
       onChoose(step.value);
     }
   }
+
+  const gesture = new SliderGesture({
+    scaleOf: () => {
+      const { left, width } = rail?.getBoundingClientRect() ?? { left: 0, width: 0 };
+      return { left, width, minimum: 0, maximum: last, step: 1 };
+    },
+    shown: () => index,
+    slide: choose,
+    finish: () => undefined,
+    putBack: (before) => {
+      const step = steps[before];
+      if (step) {
+        onChoose(step.value);
+      }
+    },
+  });
 </script>
+
+<svelte:window onscrollcapture={(event) => gesture.scrolled(event.timeStamp)} />
 
 <div class="setting">
   <div class="words">
@@ -35,7 +57,7 @@
     {#if hint}<span class="hint">{hint}</span>{/if}
   </div>
   <div class="slider" style:--part={index / last}>
-    <div class="rail" aria-hidden="true">
+    <div class="rail" aria-hidden="true" bind:this={rail}>
       {#each steps as step, place (place)}
         <span class="dot" class:passed={place <= index} style:left={`${(place / last) * 100}%`}></span>
       {/each}
@@ -48,7 +70,7 @@
       value={index}
       aria-label={label}
       aria-valuetext={steps[index]?.name}
-      oninput={(event) => choose(event.currentTarget.valueAsNumber)}
+      {...gesture.handlers}
     />
     <span class="thumb" aria-hidden="true"></span>
   </div>

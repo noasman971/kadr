@@ -5,8 +5,10 @@
   in sight above it (decision record 0145); one that asks a question of its own
   (`dims`) darkens the rest of the screen, may be taller, and has a cross. One
   with much to show (`grows`) keeps one height from tab to tab, and its top
-  pulled up makes it tall; pulled down, it goes back, then closes. While the
-  keyboard is up, one with a field (`keyboard`) keeps only its top, above it.
+  pulled up makes it tall: as tall as what it shows, and never over the smallest
+  preview, whose notices stay in sight. Pulled down, it goes back, then closes.
+  While the keyboard is up, one with a field (`keyboard`) keeps only its top,
+  above it.
 -->
 <script lang="ts">
   import { onDestroy, onMount, type Snippet } from "svelte";
@@ -15,7 +17,7 @@
   import { translate } from "../i18n/translate";
   import { addBackStep } from "../state/backSteps";
   import type { KeyboardSpace } from "../state/keyboardSpace.svelte";
-  import { sheetSpace } from "../state/sheetSpace.svelte";
+  import { GAP_ABOVE_SHEET, SMALLEST_PREVIEW_HEIGHT, sheetSpace } from "../state/sheetSpace.svelte";
 
   interface Props {
     title: string;
@@ -24,7 +26,7 @@
     dims?: boolean;
     /** Stays until its own buttons say otherwise: a touch beside it must not stop an export. */
     isLocked?: boolean;
-    /** Keeps its height whatever it shows, and grows when its top is pulled up. */
+    /** Keeps its height whatever it shows, and grows up to what it shows when its top is pulled up. */
     grows?: boolean;
     /** Stands in the title's place, beside the check mark (a text field). */
     heading?: Snippet;
@@ -53,10 +55,15 @@
   const PULL_START = 8;
   /** How far it is pulled up before a sheet that grows is tall. */
   const PULL_TO_GROW = 30;
+  /** The height of a sheet that grows before it is pulled up, in percent of the screen's. */
+  const FIRST_HEIGHT = 46;
+  /** What a tall sheet leaves above it, in CSS pixels: the editor's top bar (48) and the smallest preview. */
+  const ABOVE_TALL_SHEET = 48 + SMALLEST_PREVIEW_HEIGHT + GAP_ABOVE_SHEET;
 
   let isTall = $state(false);
   const isAboveKeyboard = $derived(keyboard?.isUp ?? false);
 
+  let sheet: HTMLElement | undefined = $state();
   let height = $state(0);
   /** The finger pulling the sheet down: where it started, and how far it went. */
   let pull = $state<{ pointerId: number; startY: number; distance: number } | null>(null);
@@ -85,7 +92,7 @@
     }
     if (pull?.pointerId === event.pointerId) {
       const distance = event.clientY - pull.startY;
-      pull = { ...pull, distance: grows && !isTall ? distance : Math.max(0, distance) };
+      pull = { ...pull, distance: grows && !isTall && !isAboveKeyboard ? distance : Math.max(0, distance) };
     }
   }
 
@@ -95,11 +102,13 @@
       return;
     }
     const distance = event.type === "pointerup" ? pull.distance : 0;
+    // Pulled up, one that shows little stays as it was: it has nothing to go back from.
+    const hasGrown = (sheet?.offsetHeight ?? 0) > Math.ceil((window.innerHeight * FIRST_HEIGHT) / 100);
     pull = null;
     if (distance < -PULL_TO_GROW) {
-      isTall = true;
+      isTall = hasGrown;
     } else if (distance > PULL_TO_CLOSE) {
-      if (isTall) {
+      if (isTall && hasGrown) {
         isTall = false;
       } else {
         closeUnlessLocked();
@@ -107,12 +116,10 @@
     }
   }
 
-  $effect(() => {
-    sheetSpace.height = dims ? 0 : height + (keyboard?.covers ?? 0);
-  });
-  onDestroy(() => {
-    sheetSpace.height = 0;
-  });
+  // Another sheet may be open under this one: each has its own place.
+  const place = Symbol("sheet");
+  $effect(() => sheetSpace.cover(place, dims ? 0 : height + (keyboard?.covers ?? 0)));
+  onDestroy(() => sheetSpace.close(place));
 </script>
 
 <div class="backdrop" class:dims role="presentation" onclick={closeUnlessLocked}></div>
@@ -127,9 +134,12 @@
   role="dialog"
   aria-modal="true"
   aria-label={title}
+  bind:this={sheet}
   bind:offsetHeight={height}
   style:transform={pull && pull.distance > 0 ? `translateY(${pull.distance}px)` : null}
   style:--pulled-up={pull && pull.distance < 0 ? `${-pull.distance}px` : null}
+  style:--first-height={`${FIRST_HEIGHT}%`}
+  style:--above-tall={`${ABOVE_TALL_SHEET}px`}
 >
   <div class="top" role="presentation" onpointerdown={startPulling} onpointermove={pullDown} onpointerup={stopPulling} onpointercancel={stopPulling}>
     <header>
@@ -196,16 +206,19 @@
     max-height: 80%;
   }
 
+  /* Its height is what the finger asks for, no more than what it shows needs, and no less than the first one. */
   .sheet.grows {
-    height: calc(46% + var(--pulled-up, 0px));
-    max-height: 88%;
+    --tallest: calc(100% - var(--safe-top) - var(--above-tall));
+    height: min(var(--first-height) + var(--pulled-up, 0px), var(--tallest));
+    min-height: var(--first-height);
+    max-height: max-content;
     transition:
       height var(--duration-normal) var(--easing-standard),
       transform var(--duration-normal) var(--easing-standard);
   }
 
   .sheet.grows.tall {
-    height: 88%;
+    height: var(--tallest);
   }
 
   .sheet.grows.pulled {
@@ -213,11 +226,12 @@
   }
 
   .grows .content {
-    flex: 1;
+    flex: 1 1 auto;
   }
 
   .sheet.grows.above-keyboard {
     height: auto;
+    min-height: 0;
     padding-bottom: 0;
   }
 

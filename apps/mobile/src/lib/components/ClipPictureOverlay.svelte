@@ -276,7 +276,7 @@
     inset: 0;
     width: 100%;
     height: 100%;
-    /* Fingers move, pinch and crop the picture: no scroll, no zoom. */
+    /* Fingers crop the picture or point at a colour: no scroll, no zoom. */
     touch-action: none;
   }
 

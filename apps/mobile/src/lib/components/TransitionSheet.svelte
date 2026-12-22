@@ -87,7 +87,8 @@
     void category;
     void tick().then(() => {
       const scroller = grid?.parentElement;
-      const chosen = grid?.querySelector<HTMLElement>("[aria-checked=true]");
+      // Among the tiles: the settings under them have a chosen direction.
+      const chosen = grid?.querySelector<HTMLElement>(".grid [aria-checked=true]");
       if (scroller) {
         scroller.scrollTop = 0;
       }
@@ -373,6 +374,8 @@
   .styles {
     display: flex;
     flex-direction: column;
+    /* What fades out above the settings is not the last names. */
+    gap: 8px;
     box-sizing: border-box;
     min-height: calc(100% + 20px);
     margin: 0 -20px -20px;

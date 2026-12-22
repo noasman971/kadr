@@ -64,10 +64,7 @@
   import { addBackStep } from "../state/backSteps";
   import { editorSession } from "../state/editorSession.svelte";
   import { keyboardSpace } from "../state/keyboardSpace.svelte";
-  import { previewCover, sheetSpace } from "../state/sheetSpace.svelte";
-
-  /** What an open sheet leaves of the preview at least, in CSS pixels. */
-  const SMALLEST_PREVIEW_HEIGHT = 160;
+  import { SMALLEST_PREVIEW_HEIGHT, previewCover, sheetSpace } from "../state/sheetSpace.svelte";
 
   let topBar: HTMLElement | undefined = $state();
   let timeRow: HTMLElement | undefined = $state();
