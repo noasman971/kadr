@@ -15,7 +15,7 @@ use kadr_core::effect::{BlurShape, BlurStyle, Effect, EffectKind};
 use kadr_core::media_asset::{MediaAsset, MediaAssetDescription, MediaKind, PictureSize};
 use kadr_core::project::{Project, ProjectSettings};
 use kadr_core::speed_ramp::SpeedRamp;
-use kadr_core::text_animation::{TextAnimation, TextAnimationStyle};
+use kadr_core::text_animation::{TextAnimation, TextAnimationStyle, TextLoopAnimation};
 use kadr_core::text_style::{LetterCase, TextBackground, TextGlow, TextOutline, TextShadow};
 use kadr_core::time::FrameRate;
 use kadr_core::timeline::{Track, TrackKind};
@@ -249,6 +249,9 @@ pub(crate) struct ClipSummaryView {
     /// How a text appears, over its first moments.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) entry_animation: Option<TextAnimationView>,
+    /// What a text does again and again in between.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) loop_animation: Option<TextLoopView>,
     /// How a text disappears, over its last moments.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) exit_animation: Option<TextAnimationView>,
@@ -320,7 +323,7 @@ fn direction_name(segment: &MediaSegment) -> Option<&'static str> {
 /// How a text appears or disappears, in the words of `add_text` and `edit_text`.
 #[derive(Debug, Serialize)]
 pub(crate) struct TextAnimationView {
-    /// "fade", "slide", "pop", "type_on" or "word_by_word".
+    /// "fade", "slide", "rise_by_letter"…
     pub(crate) style: &'static str,
     /// "up", "down", "left" or "right" for slides.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -330,19 +333,31 @@ pub(crate) struct TextAnimationView {
 
 impl TextAnimationView {
     pub(crate) fn of(animation: TextAnimation) -> Self {
-        let (style, direction) = match animation.style {
-            TextAnimationStyle::Fade => ("fade", None),
-            TextAnimationStyle::Slide { direction } => {
-                ("slide", Some(slide_direction_name(direction)))
-            }
-            TextAnimationStyle::Pop => ("pop", None),
-            TextAnimationStyle::TypeOn => ("type_on", None),
-            TextAnimationStyle::WordByWord => ("word_by_word", None),
+        let direction = match animation.style {
+            TextAnimationStyle::Slide { direction } => Some(slide_direction_name(direction)),
+            _ => None,
         };
         Self {
-            style,
+            style: animation.style.id(),
             direction,
             duration_in_seconds: seconds_in(animation.duration),
+        }
+    }
+}
+
+/// What a text does while it stays, in the words of `add_text` and `edit_text`.
+#[derive(Debug, Serialize)]
+pub(crate) struct TextLoopView {
+    /// "pulse", "wave", "rainbow"…
+    pub(crate) style: &'static str,
+    pub(crate) period_in_seconds: f64,
+}
+
+impl TextLoopView {
+    pub(crate) fn of(looping: TextLoopAnimation) -> Self {
+        Self {
+            style: looping.style.id(),
+            period_in_seconds: seconds_in(looping.period),
         }
     }
 }
@@ -414,6 +429,7 @@ impl ClipSummaryView {
             start_transition: clip.entry_transition.map(TransitionView::of),
             end_transition: clip.exit_transition.map(TransitionView::of),
             entry_animation: None,
+            loop_animation: None,
             exit_animation: None,
         };
         match &clip.content {
@@ -443,6 +459,7 @@ impl ClipSummaryView {
             ClipContent::Text(text_content) => {
                 summary.shows = text_content.text.clone();
                 summary.entry_animation = text_content.entry_animation.map(TextAnimationView::of);
+                summary.loop_animation = text_content.loop_animation.map(TextLoopView::of);
                 summary.exit_animation = text_content.exit_animation.map(TextAnimationView::of);
             }
             ClipContent::Subtitle(cue) => summary.shows = cue.text.clone(),

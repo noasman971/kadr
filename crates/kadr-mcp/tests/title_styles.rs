@@ -12,7 +12,9 @@ use std::fs;
 
 use kadr_core::clip::TextStyle;
 use kadr_core::color::Color;
+use kadr_core::text_animation::{TextAnimationSet, TextLoopAnimation, TextLoopStyle};
 use kadr_core::text_style::{LetterCase, TextBackground};
+use kadr_core::time::TimeSpan;
 use kadr_engine::title_style_presets::{TITLE_STYLE_PRESETS_FILE_NAME, save_title_style_preset};
 use serde_json::{Value, json};
 use support::{TestServer, images_of, json_details, text_of};
@@ -147,6 +149,91 @@ async fn a_title_takes_a_whole_style_and_says_how_bold_and_italic_are_drawn() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_template_makes_a_finished_title_and_values_given_replace_its_own() {
+    let server = TestServer::start().await;
+    vertical_project(&server).await;
+
+    let listed = server.call_ok("list_title_styles", json!({})).await;
+    let details = json_details(&listed);
+    let templates = details["templates"].as_array().unwrap();
+    assert!(templates.len() >= 30, "{listed}");
+    assert_eq!(templates[0]["name"], "bold_caption");
+    assert_eq!(templates[0]["category"], "trending");
+    assert_eq!(details["fonts"][0]["category"], "bold");
+    assert_eq!(details["fonts"][0]["families"][0], "Inter");
+
+    let added = json_details(
+        &server
+            .call_ok(
+                "add_text",
+                json!({ "text": "Lisbonne", "template": "night_neon", "color": "#FFFFFF" }),
+            )
+            .await,
+    );
+    let style = &added["text_style"];
+    assert_eq!(style["font_family"], "Pacifico");
+    assert_eq!(style["color"], "#FFFFFFFF");
+    assert_eq!(style["glow"]["color"], "#FF2E88FF");
+    assert_eq!(added["entry_animation"]["style"], "neon_flicker");
+    assert_eq!(added["loop_animation"]["style"], "glow_pulse");
+    assert_eq!(added["loop_animation"]["period_in_seconds"], 2.2);
+
+    // Another template on the same title: its words stay, its place follows.
+    let clip_id = added["clip_id"].as_u64().unwrap();
+    let edited = json_details(
+        &server
+            .call_ok(
+                "edit_text",
+                json!({ "clip_id": clip_id, "template": "name_strip",
+                        "entry_animation": { "style": "cursor_typing" },
+                        "loop_animation": { "style": "shake" } }),
+            )
+            .await,
+    );
+    assert_eq!(edited["shows"], "Lisbonne");
+    assert_eq!(edited["text_style"]["background"]["color"], "#FFFFFFFF");
+    assert!(edited["text_style"].get("glow").is_none());
+    assert_eq!(edited["entry_animation"]["style"], "cursor_typing");
+    assert_eq!(edited["exit_animation"]["style"], "wipe");
+    assert_eq!(edited["loop_animation"]["period_in_seconds"], 0.6);
+    assert_eq!(added["transform"]["center_y_in_pixels"], 320.0);
+    assert_eq!(edited["transform"]["center_y_in_pixels"], 525.0);
+
+    // One setting of the loop at a time; "none" stops it.
+    let faster = json_details(
+        &server
+            .call_ok(
+                "edit_text",
+                json!({ "clip_id": clip_id, "loop_animation": { "period_in_seconds": 0.4 } }),
+            )
+            .await,
+    );
+    assert_eq!(faster["loop_animation"]["style"], "shake");
+    assert_eq!(faster["loop_animation"]["period_in_seconds"], 0.4);
+    let still = json_details(
+        &server
+            .call_ok(
+                "edit_text",
+                json!({ "clip_id": clip_id, "loop_animation": { "style": "none" } }),
+            )
+            .await,
+    );
+    assert!(still.get("loop_animation").is_none());
+
+    let error = server
+        .call_error("add_text", json!({ "text": "Hi", "template": "sparkles" }))
+        .await;
+    assert!(error.contains("list_title_styles"), "{error}");
+    let error = server
+        .call_error(
+            "edit_text",
+            json!({ "clip_id": clip_id, "loop_animation": { "style": "waves" } }),
+        )
+        .await;
+    assert!(error.contains("rainbow"), "{error}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn misspelt_and_contradictory_style_settings_are_reported() {
     let server = TestServer::start().await;
     vertical_project(&server).await;
@@ -193,7 +280,14 @@ async fn named_styles_are_listed_and_applied_keeping_size_and_alignment() {
         }),
         ..TextStyle::default()
     };
-    save_title_style_preset(&presets_file, "Brand", &brand).unwrap();
+    let slow_pulse = TextAnimationSet {
+        looping: Some(TextLoopAnimation {
+            style: TextLoopStyle::Pulse,
+            period: TimeSpan::from_whole_seconds(3),
+        }),
+        ..TextAnimationSet::default()
+    };
+    save_title_style_preset(&presets_file, "Brand", &brand, &slow_pulse).unwrap();
     let file_for_server = presets_file.clone();
     let server = TestServer::start_with(move |toolbox| {
         toolbox.set_title_style_presets_file(Some(file_for_server));
@@ -203,15 +297,17 @@ async fn named_styles_are_listed_and_applied_keeping_size_and_alignment() {
 
     let listed = server.call_ok("list_title_styles", json!({})).await;
     assert!(
-        listed.contains("7 built-in title styles and 1 saved"),
+        listed.contains("23 built-in title styles and 1 saved"),
         "{listed}"
     );
     let styles = json_details(&listed)["styles"].as_array().unwrap().clone();
     assert_eq!(styles[4]["name"], "neon");
     assert_eq!(styles[4]["built_in"], true);
     assert!(styles[4]["description"].as_str().unwrap().contains("glow"));
-    assert_eq!(styles[7]["name"], "Brand");
-    assert_eq!(styles[7]["built_in"], false);
+    assert_eq!(styles[23]["name"], "Brand");
+    assert_eq!(styles[23]["built_in"], false);
+    assert_eq!(styles[23]["moves"], true);
+    assert_eq!(styles[23]["style"]["case"], "title_case");
 
     // A built-in look at the size asked for: its lengths are scaled to it.
     let neon = json_details(
@@ -249,6 +345,9 @@ async fn named_styles_are_listed_and_applied_keeping_size_and_alignment() {
     assert_eq!(style["case"], "title_case");
     assert!(style.get("glow").is_none(), "{style}");
     assert_eq!(style["background"]["padding_in_pixels"], 10.0);
+    // It was saved from a title that moves.
+    assert_eq!(branded["loop_animation"]["style"], "pulse");
+    assert_eq!(branded["loop_animation"]["period_in_seconds"], 3.0);
     assert!(pixels_near(&server, 1.0, [20, 20, 120]).await > 200);
 
     // Without a settings file, only Kadr's looks are offered.
@@ -256,7 +355,7 @@ async fn named_styles_are_listed_and_applied_keeping_size_and_alignment() {
     let plain = TestServer::start().await;
     let listed = plain.call_ok("list_title_styles", json!({})).await;
     assert!(
-        listed.contains("7 built-in title styles and 0 saved"),
+        listed.contains("23 built-in title styles and 0 saved"),
         "{listed}"
     );
     assert!(listed.contains("no settings file"), "{listed}");
