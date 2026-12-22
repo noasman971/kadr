@@ -401,6 +401,40 @@ describe("the preview's frame", () => {
     await vi.waitFor(() => expect(askedFrames()).toHaveLength(5));
     expect(lastTrial()).toBeNull();
   });
+
+  it("follows a finger that changes the same thing again before the first change is made", async () => {
+    const session = new EditorSession();
+    session.previewArea = area(400, 500);
+    await session.openProject("Interview.kadr");
+    await vi.waitFor(() => expect(askedFrames()).toHaveLength(1));
+    const contrastOf = (contrast: number): EditRequest => ({ type: "setClipColor", clipId: 3, changes: { contrast } });
+    // Files being added hold back every change asked after them.
+    const added = pendingAnswer<EditResponse | null>();
+    const adding = session.sendChange(() => added.promise);
+    const answers = [contrastOf(1.5), contrastOf(1.2)].map((request, index) => {
+      const answer = pendingAnswer<EditResponse>();
+      backend.applyEdit.mockReturnValueOnce(answer.promise);
+      const view = projectView(index + 2);
+      return { request, give: () => answer.resolve({ view, outcome: { createdClipIds: [], notices: [] } } as unknown as EditResponse) };
+    });
+
+    session.tryOut(() => session.edit(contrastOf(1.5)));
+    const first = session.edit(contrastOf(1.5));
+    session.tryOut(() => session.edit(contrastOf(1.2)));
+    await vi.waitFor(() => expect(lastTrial()).toEqual(contrastOf(1.2)));
+    const second = session.edit(contrastOf(1.2));
+
+    added.resolve(null);
+    await adding;
+    answers[0]?.give();
+    await first;
+    await vi.waitFor(() => expect(askedFrames().length).toBeGreaterThan(3));
+    expect(lastTrial()).toEqual(contrastOf(1.2));
+    answers[1]?.give();
+    await second;
+    await vi.waitFor(() => expect(lastTrial()).toBeNull());
+    expect(backend.applyEdit.mock.calls.map(([request]) => request)).toEqual(answers.map(({ request }) => request));
+  });
 });
 
 describe("the words typed in a title", () => {
@@ -732,20 +766,20 @@ describe("subtitle cues on the timeline", () => {
     expect(session.selectedCue?.cue.id).toBe(20);
     expect(session.selectedClip).toBeNull();
 
-    await session.retimeSelectedCue({ startTicks: SECOND / 2, endTicks: 3 * SECOND });
+    await session.retimeCue(20, "start", -SECOND / 2);
     expect(session.selectedClipId).toBe(20);
   });
 
   it("move only the edge a finger moved, and nothing when it did not move", async () => {
     const session = await sessionWithCues();
     session.select(20);
-    await session.retimeSelectedCue({ startTicks: SECOND / 2, endTicks: 3 * SECOND });
+    await session.retimeCue(20, "start", -SECOND / 2);
     expect(backend.applyEdit).toHaveBeenCalledWith(
       { type: "setSubtitleCue", clipId: 20, changes: { startTicks: SECOND / 2 } },
       7,
     );
     backend.applyEdit.mockClear();
-    await session.retimeSelectedCue({ startTicks: SECOND, endTicks: 3 * SECOND });
+    await session.retimeCue(20, "start", 0);
     expect(backend.applyEdit).not.toHaveBeenCalled();
   });
 
@@ -1462,9 +1496,9 @@ describe("adding media and music", () => {
     session.select(30);
     expect(session.selectedAudioClip?.clip.id).toBe(30);
     expect(session.selectedClip).toBeNull();
-    await session.moveSelectedAudioClip(2 * SECOND);
+    await session.moveAudioClip(30, 2 * SECOND);
     expect(backend.applyEdit).toHaveBeenLastCalledWith({ type: "moveClip", clipId: 30, trackId: 5, startTicks: 2 * SECOND }, 7);
-    await session.trimSelectedAudioClip("end", { startTicks: SECOND, endTicks: 3 * SECOND });
+    await session.trimAudioClip(30, "end", { startTicks: SECOND, endTicks: 3 * SECOND });
     expect(backend.applyEdit).toHaveBeenLastCalledWith({ type: "trimClip", clipId: 30, edge: "end", timeTicks: 3 * SECOND }, 7);
 
     session.select(30);
@@ -1490,6 +1524,135 @@ describe("adding media and music", () => {
     expect(session.isAllMuted).toBe(false);
     await session.setAllMuted(true);
     expect(backend.applyEdit).toHaveBeenLastCalledWith({ type: "setAllTracksMuted", isMuted: true }, 7);
+  });
+});
+
+describe("a clip held by a finger when added files come", () => {
+  /**
+   * Runs `lift` once files asked before have been added, with clip `heldId`
+   * selected and held meanwhile, the project then being `after`; answers what
+   * was sent.
+   */
+  async function liftedAfterImport(
+    session: Awaited<ReturnType<typeof sessionWithMusic>>,
+    heldId: number,
+    after: ProjectView,
+    lift: () => Promise<void>,
+  ) {
+    const added = pendingAnswer<MediaAdded>();
+    backend.pickSeveral.mockResolvedValue({ names: ["long.mp4"], failedCount: 0 });
+    backend.addMediaFiles.mockReturnValue(added.promise);
+    session.select(heldId);
+    const adding = session.addMedia();
+    session.heldClipId = heldId;
+    added.resolve({ view: after, outcome: { createdClipIds: [4], notices: [] }, leftOut: [] } as unknown as MediaAdded);
+    await adding;
+    expect(session.selectedClipId).toBe(heldId);
+    session.heldClipId = null;
+    // Even when the selection was taken since.
+    session.select(4);
+    await lift();
+    return backend.applyEdit.mock.calls.map(([request]) => request);
+  }
+
+  it("is the one trimmed on the main track", async () => {
+    const session = await sessionWithMusic();
+    const sent = await liftedAfterImport(session, 3, projectWithMusic(2), () => session.trimClip(3, "end", 2 * SECOND));
+    expect(sent).toEqual([{ type: "rippleTrimClip", clipId: 3, edge: "end", durationTicks: 2 * SECOND }]);
+  });
+
+  it("is the sound moved", async () => {
+    const session = await sessionWithMusic();
+    const sent = await liftedAfterImport(session, 30, projectWithMusic(2), () => session.moveAudioClip(30, 2 * SECOND));
+    expect(sent).toEqual([{ type: "moveClip", clipId: 30, trackId: 5, startTicks: 2 * SECOND }]);
+  });
+
+  it("is the sound trimmed", async () => {
+    const session = await sessionWithMusic();
+    const times = { startTicks: SECOND, endTicks: 3 * SECOND };
+    const sent = await liftedAfterImport(session, 30, projectWithMusic(2), () => session.trimAudioClip(30, "end", times));
+    expect(sent).toEqual([{ type: "trimClip", clipId: 30, edge: "end", timeTicks: 3 * SECOND }]);
+  });
+
+  /** The project with cues whose main track and cues moved by five seconds: a video was added before them. */
+  function cuesAfterAnInsertion(): ProjectView {
+    const view = projectWithCues(2);
+    view.durationTicks += 5 * SECOND;
+    for (const clip of view.tracks.flatMap((track) => track.clips)) {
+      clip.startTicks += 5 * SECOND;
+    }
+    view.tracks[1]?.clips.unshift({ id: 4, trackId: 1, kind: "video", startTicks: 0, durationTicks: 5 * SECOND } as never);
+    return view;
+  }
+
+  it("is the cue timed again, from where the files moved it", async () => {
+    const session = await sessionWithCues();
+    const sent = await liftedAfterImport(session, 20, cuesAfterAnInsertion(), () => session.retimeCue(20, "end", -SECOND));
+    expect(sent).toEqual([{ type: "setSubtitleCue", clipId: 20, changes: { endTicks: 7 * SECOND } }]);
+  });
+
+  it("is timed from there too when the finger lifts before the files are in", async () => {
+    const session = await sessionWithCues();
+    const added = pendingAnswer<MediaAdded>();
+    backend.pickSeveral.mockResolvedValue({ names: ["long.mp4"], failedCount: 0 });
+    backend.addMediaFiles.mockReturnValue(added.promise);
+    const adding = session.addMedia();
+    await vi.waitFor(() => expect(backend.addMediaFiles).toHaveBeenCalled());
+    const retiming = session.retimeCue(20, "end", -SECOND);
+    added.resolve({
+      view: cuesAfterAnInsertion(),
+      outcome: { createdClipIds: [4], notices: [] },
+      leftOut: [],
+    } as unknown as MediaAdded);
+    await Promise.all([adding, retiming]);
+    expect(backend.applyEdit.mock.calls.map(([request]) => request)).toEqual([
+      { type: "setSubtitleCue", clipId: 20, changes: { endTicks: 7 * SECOND } },
+    ]);
+  });
+});
+
+describe("undo tapped twice quickly", () => {
+  const undone = (label: string) => translate("editor.undone", { step: translateUndoLabel(label) });
+
+  /** A session with `labels` to undo, the last one first, and what it said after each undo. */
+  async function sessionToUndo(labels: string[]) {
+    const session = await sessionWithAProject();
+    session.view = { ...projectView(2), undoLabel: labels.at(-1) ?? null };
+    let revision = 2;
+    const said: (string | null)[] = [];
+    backend.undo.mockImplementation(async () => {
+      said.push(session.notice);
+      if (labels.pop() === undefined) {
+        throw { code: "nothingToUndo", details: "" };
+      }
+      revision += 1;
+      return { ...projectView(revision), undoLabel: labels.at(-1) ?? null };
+    });
+    return { session, said };
+  }
+
+  it("names each step it undoes", async () => {
+    const { session, said } = await sessionToUndo(["Split clip", "Change speed"]);
+    await Promise.all([session.undo(), session.undo()]);
+    expect([...said, session.notice]).toEqual([null, undone("Change speed"), undone("Split clip")]);
+    expect(undone("Change speed")).not.toBe(undone("Split clip"));
+  });
+
+  it("undoes the only step left once, without an error", async () => {
+    const { session } = await sessionToUndo(["Split clip"]);
+    await Promise.all([session.undo(), session.undo()]);
+    expect(backend.undo).toHaveBeenCalledTimes(1);
+    expect(session.failure).toBeNull();
+    expect(session.notice).toBe(undone("Split clip"));
+  });
+
+  it("undoes nothing in the project opened since", async () => {
+    const { session } = await sessionToUndo(["Split clip"]);
+    backend.openProject.mockResolvedValue({ ...projectView(1, 8), undoLabel: "Change speed" });
+    const opening = session.openProject("Other.kadr");
+    await Promise.all([opening, session.undo()]);
+    expect(backend.undo).not.toHaveBeenCalled();
+    expect(session.failure).toBeNull();
   });
 });
 

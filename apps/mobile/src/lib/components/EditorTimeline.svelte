@@ -62,7 +62,7 @@
     audioTracksOf,
     type ClipTimes,
   } from "../editing/audioLanes";
-  import { clipAt, durationAfterTrim, frameRateOf, mainTrackOf, type ClipEdge } from "../editing/mainTrack";
+  import { clipAt, clipOf, durationAfterTrim, frameRateOf, mainTrackOf, type ClipEdge } from "../editing/mainTrack";
   import {
     LONG_PRESS_MILLISECONDS,
     clipsInNewOrder,
@@ -74,6 +74,7 @@
   import {
     SUBTITLE_LANE_STEP,
     cueAt,
+    cueOf,
     cueTimesAfterTrim,
     laneUnderFinger,
     subtitleTracksOf,
@@ -148,8 +149,8 @@
   let cssHeight = $state(0);
   /** The clip being trimmed and its length so far (`null`: none). */
   let trim = $state<{ clipId: number; edge: ClipEdge; durationTicks: number } | null>(null);
-  /** The cue whose edge a finger moves and its times so far (`null`: none). */
-  let cueTrim = $state<{ clipId: number; times: CueTimes } | null>(null);
+  /** The cue whose edge a finger moves, how far and its times so far (`null`: none). */
+  let cueTrim = $state<{ clipId: number; movedTicks: number; times: CueTimes } | null>(null);
   /** The title whose edge or place a finger moves and its times so far (`null`: none). */
   let titleChange = $state<{ clipId: number; times: ClipTimes } | null>(null);
   /** The sound a finger moves or trims and its times so far (`null`: none). */
@@ -186,6 +187,12 @@
       }
     | { kind: "pinch"; distanceAtStart: number; zoomAtStart: number };
   let gesture: Gesture = { kind: "none" };
+
+  /** The fingers do `next` from now on, holding `heldClipId` when it changes a clip: the session leaves it selected. */
+  function startGesture(next: Gesture, heldClipId: number | null = null): void {
+    gesture = next;
+    editorSession.heldClipId = heldClipId;
+  }
 
   const view = $derived(editorSession.view);
   const subtitleTracks = $derived(view ? subtitleTracksOf(view) : []);
@@ -245,6 +252,7 @@
   onDestroy(() => {
     resizeObserver?.disconnect();
     stopLongPress();
+    startGesture({ kind: "none" });
     thumbnails.clear();
   });
 
@@ -1065,7 +1073,7 @@
       cancelTrim();
       const [first, second] = [...fingers.values()];
       if (first && second) {
-        gesture = { kind: "pinch", distanceAtStart: distanceBetween(first, second), zoomAtStart: pixelsPerSecond };
+        startGesture({ kind: "pinch", distanceAtStart: distanceBetween(first, second), zoomAtStart: pixelsPerSecond });
       }
       return;
     }
@@ -1078,7 +1086,7 @@
       const ticks = ticksAtX(localX(event), place());
       const isOnTitle = ticks >= title.startTicks && ticks < title.startTicks + title.durationTicks;
       if (edge || isOnTitle) {
-        gesture = { kind: "title", title, track, edge, startX: event.clientX, startY: event.clientY, isTapSoFar: true };
+        startGesture({ kind: "title", title, track, edge, startX: event.clientX, startY: event.clientY, isTapSoFar: true }, title.id);
         return;
       }
     }
@@ -1087,8 +1095,9 @@
       selectedCue && isOnLaneOf(event, selectedCue.track.id) ? edgeUnderFinger(localX(event), selectedCue.cue, place()) : null;
     if (selectedCue && cueEdge) {
       const { cue } = selectedCue;
-      gesture = { kind: "cueTrim", cue, edge: cueEdge, startX: event.clientX, startY: event.clientY, isTapSoFar: true };
-      cueTrim = { clipId: cue.id, times: { startTicks: cue.startTicks, endTicks: cue.startTicks + cue.durationTicks } };
+      startGesture({ kind: "cueTrim", cue, edge: cueEdge, startX: event.clientX, startY: event.clientY, isTapSoFar: true }, cue.id);
+      const times = { startTicks: cue.startTicks, endTicks: cue.startTicks + cue.durationTicks };
+      cueTrim = { clipId: cue.id, movedTicks: 0, times };
       return;
     }
     if (pressSelectedSound(event)) {
@@ -1098,17 +1107,17 @@
     const isOnMainLane = laneUnderFinger(localY(event), lanes())?.kind === "main";
     const edge = selected && isOnMainLane ? edgeUnderFinger(localX(event), selected, place()) : null;
     if (selected && edge) {
-      gesture = { kind: "trim", clip: selected, edge, startX: event.clientX, startY: event.clientY, isTapSoFar: true };
+      startGesture({ kind: "trim", clip: selected, edge, startX: event.clientX, startY: event.clientY, isTapSoFar: true }, selected.id);
       trim = { clipId: selected.id, edge, durationTicks: selected.durationTicks };
       return;
     }
-    gesture = {
+    startGesture({
       kind: "slide",
       startX: event.clientX,
       startY: event.clientY,
       ticksAtStart: editorSession.playheadTicks,
       isTapSoFar: true,
-    };
+    });
     const track = mainTrackOf(view);
     const pressed = isOnMainLane && track ? clipAt(track, ticksAtX(localX(event), place())) : null;
     if (pressed) {
@@ -1131,7 +1140,7 @@
     const times = { startTicks: clip.startTicks, endTicks: clip.startTicks + clip.durationTicks };
     const edge = edgeUnderFinger(localX(event), clip, place());
     if (edge) {
-      gesture = { kind: "audioTrim", clip, edge, startX: event.clientX };
+      startGesture({ kind: "audioTrim", clip, edge, startX: event.clientX }, clip.id);
       audioDrag = { clipId: clip.id, times };
       return true;
     }
@@ -1139,7 +1148,7 @@
     if (ticks < times.startTicks || ticks >= times.endTicks) {
       return false;
     }
-    gesture = { kind: "audioMove", clip, startX: event.clientX, startY: event.clientY, isTapSoFar: true };
+    startGesture({ kind: "audioMove", clip, startX: event.clientX, startY: event.clientY, isTapSoFar: true }, clip.id);
     return true;
   }
 
@@ -1159,7 +1168,7 @@
       }
       const fingerX = finger.x - (canvas?.getBoundingClientRect().left ?? 0);
       const pressedPlace = placeOf(track, clipId);
-      gesture = { kind: "reorder", startX: gesture.startX, startY: gesture.startY, isTapSoFar: true };
+      startGesture({ kind: "reorder", startX: gesture.startX, startY: gesture.startY, isTapSoFar: true }, clipId);
       reorder = { clipId, place: pressedPlace, fingerX, row: reorderRowFor(track.clips.length, cssWidth, pressedPlace, fingerX) };
       hapticGrab();
       editorSession.select(clipId);
@@ -1197,10 +1206,13 @@
         return;
       }
       gesture.isTapSoFar = false;
+      const track = mainTrackOf(view);
+      // Where it is now: files added before it meanwhile moved it.
+      const clip = (track && clipOf(track, gesture.clip.id)) ?? gesture.clip;
       const moved = ticksOfMove(event.clientX - gesture.startX, pixelsPerSecond);
-      const durationTicks = durationAfterTrim(gesture.clip, gesture.edge, moved, frameRateOf(view));
-      trim = { clipId: gesture.clip.id, edge: gesture.edge, durationTicks };
-      showEdgeFrame(gesture.clip, gesture.edge, durationTicks);
+      const durationTicks = durationAfterTrim(clip, gesture.edge, moved, frameRateOf(view));
+      trim = { clipId: clip.id, edge: gesture.edge, durationTicks };
+      showEdgeFrame(clip, gesture.edge, durationTicks);
     } else if (gesture.kind === "cueTrim") {
       // A finger that has not left the tap's reach may still be a tap (a second
       // tap on a short cue lands within reach of its handles).
@@ -1208,12 +1220,13 @@
         return;
       }
       gesture.isTapSoFar = false;
-      const { cue, edge, startX } = gesture;
-      const track = subtitleTracks.find((candidate) => candidate.id === cue.trackId);
-      if (track) {
-        const moved = ticksOfMove(event.clientX - startX, pixelsPerSecond);
-        const times = cueTimesAfterTrim(track, cue, edge, moved, frameRateOf(view), view.durationTicks);
-        cueTrim = { clipId: cue.id, times };
+      const { edge, startX } = gesture;
+      const found = cueOf(view, gesture.cue.id);
+      if (found) {
+        const { track, cue } = found;
+        const movedTicks = ticksOfMove(event.clientX - startX, pixelsPerSecond);
+        const times = cueTimesAfterTrim(track, cue, edge, movedTicks, frameRateOf(view), view.durationTicks);
+        cueTrim = { clipId: cue.id, movedTicks, times };
       }
     } else if (gesture.kind === "title") {
       if (gesture.isTapSoFar && isTap(gesture.startX, gesture.startY, event.clientX, event.clientY)) {
@@ -1271,7 +1284,7 @@
       return;
     }
     const finished = gesture;
-    gesture = { kind: "none" };
+    startGesture({ kind: "none" });
     stopLongPress();
     if (event.type === "pointercancel") {
       cancelTrim();
@@ -1298,11 +1311,11 @@
         audioDrag = null;
         tapAt(event);
       } else if (dragged && finished.kind === "audioMove") {
-        void editorSession.moveSelectedAudioClip(dragged.times.startTicks).finally(() => {
+        void editorSession.moveAudioClip(dragged.clipId, dragged.times.startTicks).finally(() => {
           audioDrag = null;
         });
       } else if (dragged && finished.kind === "audioTrim") {
-        void editorSession.trimSelectedAudioClip(finished.edge, dragged.times).finally(() => {
+        void editorSession.trimAudioClip(dragged.clipId, finished.edge, dragged.times).finally(() => {
           audioDrag = null;
         });
       }
@@ -1328,13 +1341,12 @@
         titleChange = null;
       });
     } else if (finished.kind === "trim" && trim) {
-      const { edge, durationTicks } = trim;
-      void editorSession.trimSelected(edge, durationTicks).finally(() => {
+      const { clipId, edge, durationTicks } = trim;
+      void editorSession.trimClip(clipId, edge, durationTicks).finally(() => {
         trim = null;
       });
     } else if (finished.kind === "cueTrim" && cueTrim) {
-      const { times } = cueTrim;
-      void editorSession.retimeSelectedCue(times).finally(() => {
+      void editorSession.retimeCue(cueTrim.clipId, finished.edge, cueTrim.movedTicks).finally(() => {
         cueTrim = null;
       });
     }
