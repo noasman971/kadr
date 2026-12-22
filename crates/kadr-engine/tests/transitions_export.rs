@@ -10,9 +10,14 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use image::{Rgba, RgbaImage};
+use kadr_core::color::Color;
 use kadr_core::commands::{
-    AddClip, AddTrack, ClipEdge, CreatedObjectsExt, ImportMedia, SetClipTransition,
+    AddClip, AddEffect, AddTrack, ClipEdge, CreatedObjectsExt, ImportMedia, SetClipTransition,
     SetTextAnimation, TrackPosition,
+};
+use kadr_core::effect::{
+    BlurShape, BlurStyle, EffectKind, PixelRegion, RegionSample, RegionSampleOrigin, TrackedBlur,
+    TrackingConfidence,
 };
 use kadr_core::history::EditSession;
 use kadr_core::ids::{ClipId, TrackId};
@@ -21,7 +26,8 @@ use kadr_core::project::{Project, ProjectSettings};
 use kadr_core::text_animation::{TextAnimation, TextAnimationStyle};
 use kadr_core::time::{FrameRate, TimeSpan, Timestamp};
 use kadr_core::timeline::TrackKind;
-use kadr_core::transition::{SlideDirection, Transition, TransitionStyle};
+use kadr_core::transition::{SlideDirection, Transition, TransitionKind, TransitionStyle};
+use kadr_engine::still_frames::timeline_pictures_at;
 use kadr_engine::{ExportCancellation, ExportRequest, RendererPreference, export_project};
 use kadr_media::{
     EncodingSpeed, ExportSinkSettings, MediaBackend, VideoCodec, VideoEncoderPreference,
@@ -38,7 +44,6 @@ const BLUE: [u8; 3] = [0, 0, 255];
 /// Colour tolerance after the H.264 round trip.
 const COLOUR_TOLERANCE: u8 = 40;
 
-/// A one-second video entirely of one colour.
 /// Makes the tests of this file render one at a time: the calling test waits for
 /// its turn, and keeps it until its thread ends.
 ///
@@ -59,7 +64,15 @@ fn wait_for_a_turn_on_the_gpu() {
     });
 }
 
+/// A one-second video entirely of one colour.
 fn solid_colour_video(directory: &Path, name: &str, color: [u8; 3]) -> PathBuf {
+    let [red, green, blue] = color;
+    let picture = RgbaImage::from_pixel(WIDTH, HEIGHT, Rgba([red, green, blue, 255]));
+    still_video(directory, name, picture)
+}
+
+/// A one-second video showing `picture`, as large as the canvas.
+fn still_video(directory: &Path, name: &str, picture: RgbaImage) -> PathBuf {
     let path = directory.join(name);
     let backend = test_media_backend();
     let mut sink = backend
@@ -75,12 +88,7 @@ fn solid_colour_video(directory: &Path, name: &str, color: [u8; 3]) -> PathBuf {
             encoding_speed: EncodingSpeed::Fast,
         })
         .unwrap();
-    let [red, green, blue] = color;
-    let picture = VideoFrame::Rgba(RgbaImage::from_pixel(
-        WIDTH,
-        HEIGHT,
-        Rgba([red, green, blue, 255]),
-    ));
+    let picture = VideoFrame::Rgba(picture);
     for _ in 0..25 {
         sink.write_video_frame(&picture).unwrap();
     }
@@ -273,6 +281,152 @@ fn a_fade_with_nothing_before_starts_from_the_background() {
     assert_colour_close(colours[0][0], [0, 0, 0], "first frame");
     assert_colour_close(colours[1][0], [128, 0, 0], "halfway");
     assert_colour_close(colours[2][0], RED, "after the fade");
+}
+
+/// A lone video as large as the canvas is copied untouched, except during its
+/// transitions: here through white, from and into the background.
+#[test]
+fn a_dip_to_white_at_free_edges_goes_from_the_background_and_back() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut edited = EditedProject::new();
+    let clip_id = edited.add_video(&solid_colour_video(directory.path(), "red.mp4", RED), 0);
+    for edge in [ClipEdge::Start, ClipEdge::End] {
+        edited
+            .session
+            .execute(SetClipTransition::new(
+                clip_id,
+                edge,
+                Some(Transition {
+                    style: TransitionStyle::DipToWhite,
+                    duration: TimeSpan::from_milliseconds(400),
+                }),
+            ))
+            .unwrap();
+    }
+    for renderer_preference in [
+        RendererPreference::CpuOnly,
+        RendererPreference::GpuIfAvailable,
+    ] {
+        let colours = edited.export_and_read(
+            directory.path(),
+            renderer_preference,
+            &[0, 200, 500, 800, 980],
+            &[WIDTH / 2],
+        );
+        assert_colour_close(colours[0][0], [0, 0, 0], "first frame");
+        assert_colour_close(colours[1][0], [255, 255, 255], "halfway in");
+        assert_colour_close(colours[2][0], RED, "between the two");
+        assert_colour_close(colours[3][0], [255, 255, 255], "halfway out");
+        assert_colour_close(colours[4][0], [0, 0, 0], "last frame");
+    }
+}
+
+/// A red square ("the face") in the middle of a green picture.
+fn face_video(directory: &Path) -> PathBuf {
+    let picture = RgbaImage::from_fn(WIDTH, HEIGHT, |x, y| {
+        if (130..190).contains(&x) && (90..150).contains(&y) {
+            Rgba([255, 0, 0, 255])
+        } else {
+            Rgba([0, 255, 0, 255])
+        }
+    });
+    still_video(directory, "face.mp4", picture)
+}
+
+/// Hides the square of [`face_video`] under the green around it.
+fn blur_over_the_face() -> EffectKind {
+    let sample_at = |second| RegionSample {
+        source_time: Timestamp::from_whole_seconds(second),
+        region: PixelRegion {
+            left_in_pixels: 130.0,
+            top_in_pixels: 90.0,
+            width_in_pixels: 60.0,
+            height_in_pixels: 60.0,
+        },
+        confidence: TrackingConfidence::Confident,
+        origin: RegionSampleOrigin::Tracker,
+    };
+    EffectKind::TrackedBlur(TrackedBlur {
+        style: BlurStyle::SolidFill {
+            color: Color::from_rgb(0, 255, 0),
+        },
+        shape: BlurShape::Rectangle,
+        margin_in_percent: 20.0,
+        edge_softness_in_pixels: 0.0,
+        region_samples: vec![sample_at(0), sample_at(1)],
+        hand_placed_boxes: Vec::new(),
+        off_stretches: Vec::new(),
+    })
+}
+
+/// How many pixels of `picture` show the red of the face.
+fn face_pixel_count(picture: &RgbaImage) -> usize {
+    picture
+        .pixels()
+        .filter(|pixel| pixel[0] > 110 && pixel[1] < 70 && pixel[2] < 70)
+        .count()
+}
+
+/// Privacy: whatever a transition does with the two pictures, a face hidden by
+/// a tracked blur is hidden before, on the side leaving and on the one arriving.
+#[test]
+fn a_blurred_face_stays_hidden_during_every_transition() {
+    let directory = tempfile::tempdir().unwrap();
+    let face = face_video(directory.path());
+    let blue = solid_colour_video(directory.path(), "blue.mp4", BLUE);
+    let moments = [1_200, 1_370].map(Timestamp::from_milliseconds);
+    let mut shown_without_blur = 0;
+    for face_leaves in [true, false] {
+        let mut edited = EditedProject::new();
+        let videos = if face_leaves {
+            [&face, &blue]
+        } else {
+            [&blue, &face]
+        };
+        let first_clip_id = edited.add_video(videos[0], 0);
+        let second_clip_id = edited.add_video(videos[1], 1);
+        let face_pixels = |edited: &EditedProject, preference| -> usize {
+            wait_for_a_turn_on_the_gpu();
+            timeline_pictures_at(
+                edited.session.project(),
+                &test_media_backend(),
+                preference,
+                &moments,
+            )
+            .unwrap()
+            .iter()
+            .map(face_pixel_count)
+            .sum()
+        };
+        // Without the blur, the test does see the face.
+        edited.set_entry_transition(second_clip_id, TransitionStyle::CircleOpen, 600);
+        shown_without_blur += face_pixels(&edited, RendererPreference::CpuOnly);
+        let face_clip_id = if face_leaves {
+            first_clip_id
+        } else {
+            second_clip_id
+        };
+        edited
+            .session
+            .execute(AddEffect::new(face_clip_id, blur_over_the_face()))
+            .unwrap();
+        for &kind in TransitionKind::ALL {
+            let style = TransitionStyle::of_kind(kind, None);
+            edited.set_entry_transition(second_clip_id, style, 600);
+            let shown = face_pixels(&edited, RendererPreference::CpuOnly);
+            assert_eq!(shown, 0, "{style:?}, the face leaves: {face_leaves}");
+        }
+        for kind in [TransitionKind::WhipPan, TransitionKind::Shrink] {
+            let style = TransitionStyle::of_kind(kind, None);
+            edited.set_entry_transition(second_clip_id, style, 600);
+            let shown = face_pixels(&edited, RendererPreference::GpuIfAvailable);
+            assert_eq!(
+                shown, 0,
+                "{style:?} on the GPU, the face leaves: {face_leaves}"
+            );
+        }
+    }
+    assert!(shown_without_blur > 1_000, "{shown_without_blur}");
 }
 
 #[test]
