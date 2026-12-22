@@ -425,7 +425,49 @@ cargo run --release -p kadr-render --example transition_gallery -- sheet transit
 cargo run --release -p kadr-render --example transition_gallery -- times
 ```
 
-Measured speeds: to come.
+Measured on the laptop (Core Ultra 9 185H, Intel Arc, 2026-12-22): one frame halfway
+through the transition, where the blurs are the longest, the fastest of fifteen, with
+the picture read back. It is one sitting, while other builds kept the computer busy:
+read every number as an upper bound, and do not rank close styles by them, above all
+on the CPU, whose work is spread over every core. Earlier sittings, which took the
+middle frame of fifteen, gave the same style up to five times apart on both.
+Measure again on a quiet computer before optimising. No phone has been measured.
+
+| Style | CPU 720p | CPU 1080p | GPU 720p | GPU 1080p |
+|---|---|---|---|---|
+| fade | 132.9 ms | 115.7 ms | 1.9 ms | 5.7 ms |
+| dip to black | 108.4 ms | 207.9 ms | 3.3 ms | 7.7 ms |
+| dip to white | 170.1 ms | 461.5 ms | 3.2 ms | 7.3 ms |
+| slide | 133.5 ms | 323.5 ms | 2.1 ms | 10.3 ms |
+| zoom | 244.3 ms | 184.7 ms | 1.9 ms | 5.1 ms |
+| cover | 177.9 ms | 176.0 ms | 2.5 ms | 5.5 ms |
+| reveal | 60.3 ms | 257.3 ms | 4.1 ms | 8.7 ms |
+| stretch | 167.1 ms | 338.5 ms | 2.9 ms | 6.4 ms |
+| spin | 646.2 ms | 1916.4 ms | 4.7 ms | 14.8 ms |
+| shrink | 399.1 ms | 521.3 ms | 3.6 ms | 6.7 ms |
+| blur dissolve | 485.6 ms | 1267.9 ms | 4.3 ms | 10.3 ms |
+| zoom blur | 997.5 ms | 1882.7 ms | 4.3 ms | 9.4 ms |
+| whip pan | 655.0 ms | 810.6 ms | 4.0 ms | 14.9 ms |
+| white flash | 66.9 ms | 440.6 ms | 2.4 ms | 7.8 ms |
+| light fade | 800.1 ms | 1123.4 ms | 5.3 ms | 9.9 ms |
+| film burn | 225.9 ms | 652.7 ms | 4.5 ms | 6.2 ms |
+| wipe | 170.0 ms | 320.8 ms | 2.6 ms | 6.1 ms |
+| diagonal wipe | 185.4 ms | 138.0 ms | 2.5 ms | 4.9 ms |
+| circle opening | 197.7 ms | 288.0 ms | 2.5 ms | 6.6 ms |
+| circle closing | 140.2 ms | 283.8 ms | 2.3 ms | 5.0 ms |
+| diamond | 136.1 ms | 206.7 ms | 3.6 ms | 6.2 ms |
+| clock wipe | 152.8 ms | 331.9 ms | 2.3 ms | 5.7 ms |
+| blinds | 60.8 ms | 368.3 ms | 2.6 ms | 5.6 ms |
+| split doors | 91.7 ms | 267.8 ms | 2.6 ms | 6.3 ms |
+| slices | 357.4 ms | 311.3 ms | 3.1 ms | 7.6 ms |
+| blink | 829.5 ms | 922.3 ms | 4.6 ms | 12.7 ms |
+| pixelate | 483.7 ms | 1473.0 ms | 3.8 ms | 7.0 ms |
+| glitch | 356.9 ms | 553.1 ms | 2.6 ms | 10.5 ms |
+| noise dissolve | 340.5 ms | 468.2 ms | 2.6 ms | 8.9 ms |
+| vapour wipe | 385.2 ms | 452.1 ms | 2.5 ms | 6.8 ms |
+| wave | 217.1 ms | 278.7 ms | 2.5 ms | 6.4 ms |
+| heat haze | 299.9 ms | 579.0 ms | 3.6 ms | 8.1 ms |
+| shake | 217.3 ms | 597.9 ms | 2.9 ms | 5.9 ms |
 
 ## GPU matches CPU
 

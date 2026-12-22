@@ -213,7 +213,9 @@ fn draw_sheet() -> RgbaImage {
     sheet
 }
 
-/// The middle of the times taken by frames all along the transition.
+/// The time of the fastest of fifteen frames halfway through the transition, where
+/// the blurs are the longest. The fastest, because the others also measure what
+/// else the computer is doing.
 fn milliseconds_per_frame(
     renderer: &mut dyn FrameRenderer,
     canvas: &CanvasDescription,
@@ -222,16 +224,13 @@ fn milliseconds_per_frame(
 ) -> f64 {
     // A first frame makes the programs and textures.
     draw_moment(renderer, canvas, pictures, style, 0.5);
-    let mut times: Vec<f64> = (0..15)
-        .map(|index| {
-            let progress = (index as f32 + 0.5) / 15.0;
+    (0..15)
+        .map(|_| {
             let start = Instant::now();
-            draw_moment(renderer, canvas, pictures, style, progress);
+            draw_moment(renderer, canvas, pictures, style, 0.5);
             start.elapsed().as_secs_f64() * 1_000.0
         })
-        .collect();
-    times.sort_by(f64::total_cmp);
-    times[times.len() / 2]
+        .fold(f64::INFINITY, f64::min)
 }
 
 fn print_times() {
