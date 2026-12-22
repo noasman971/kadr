@@ -14,6 +14,7 @@
 //! | `Exports/<name>.mp4`, `<name>.mp3` | The exported videos and sounds, until they are moved into the phone's gallery (decision 0049) |
 //! | `Proxies/` | The videos' proxies ([`crate::proxy_maker`], decision 0046) |
 //! | `SpeechModels/` | The automatic subtitles' speech models, downloaded only once the user agreed (decision 0125) |
+//! | `title-style-presets.json` | The title looks saved from the text sheet, for every project (decisions 0091 and 0155) |
 //!
 //! The front end names projects and videos by file name only: a name with a
 //! folder in it is refused, so nothing outside these folders is opened.
@@ -25,6 +26,7 @@ use std::time::UNIX_EPOCH;
 
 use kadr_app_backend::command_error::{CommandError, CommandResult, ErrorCode};
 use kadr_app_backend::open_project::PROJECT_FILE_EXTENSION;
+use kadr_engine::title_style_presets::TITLE_STYLE_PRESETS_FILE_NAME;
 use serde::Serialize;
 
 use crate::editor::MobileExportFormat;
@@ -133,6 +135,12 @@ impl AppFolders {
     /// Where the speech models go once downloaded.
     pub fn speech_models_folder(&self) -> PathBuf {
         self.root.join(SPEECH_MODELS_FOLDER_NAME)
+    }
+
+    /// The file of the title looks saved on this phone; it does not exist
+    /// before the first one.
+    pub fn title_styles_file(&self) -> PathBuf {
+        self.root.join(TITLE_STYLE_PRESETS_FILE_NAME)
     }
 
     /// Where a file chosen to be read once (an `.srt` file) is copied, apart

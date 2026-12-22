@@ -1361,7 +1361,7 @@
       const tapped = titleTrack ? laneClipAt(titleTrack, ticks) : null;
       const title = tapped?.kind === "text" ? tapped : null;
       if (title && title.id === editorSession.selectedClipId) {
-        editorSession.title.open("words");
+        editorSession.title.open();
       } else {
         editorSession.select(title?.id ?? null);
       }

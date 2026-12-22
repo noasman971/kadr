@@ -516,27 +516,38 @@ checked: the emulator's gallery has none.
 
 **Titles** (phase 9l, [decision
 0150](decisions/0150-mobile-titles-moved-and-pinched-on-the-preview.md)):
-*Text* opens a sheet for the words and the kind of title (title, subtitle,
-big word), and *Add* puts a three-second title at the playhead's frame
-(`addTitle`, on a *Titles* track above the videos). Each title track is a
-30-pixel lane above the subtitle lanes. A tap selects a title, and the
+*Text* opens the text sheet (below) on a title that does not exist yet: the
+first words or the first choice put a three-second title at the playhead's
+frame (`addTitle`, on a *Titles* track above the videos). Each title track is
+a 30-pixel lane above the subtitle lanes. A tap selects a title, and the
 playhead comes onto it (after its entry animation) so the preview shows it
 with its box, which fingers move, pinch and turn ("Placing on the preview"
-above). The box is the rendered picture's (`get_title_overlay`: the words
-rasterised, placed like the renderer places them). On the lane, the selected
-title's handles move its edges and a finger on it moves it, between the clips
-around it (`trimClip`, `moveClip`; nothing else moves). *Style* gives one of the computer's seven built-in looks
-(`apply_title_style`), a colour, the size and bold; *Animation* the entry and
-exit (fade, slide and its direction, pop, type on, word by word, or none) and
-their durations, with the desktop's edits (`textAnimationEdits.ts`). *Split*
-cuts a selected title at the playhead and *Delete* leaves its place empty.
+above). The box is the rendered picture's
+(`get_title_overlay`: the words rasterised, placed like the renderer places
+them). On the lane, the selected title's handles move its edges and a finger on it
+moves it, between the clips around it (`trimClip`, `moveClip`; nothing else
+moves). *Split* cuts a selected title at the playhead and *Delete* leaves its
+place empty.
 The lanes and requests are pure functions (`editing/titleLanes.ts`), the
 gestures' geometry too (`gestures/pictureGestures.ts`), and the tool's state
-(`state/titleTool.svelte.ts`) is tested with a stand-in editor. Fonts,
-alignment and the looks' own settings (outline, shadow, glow, box) stay on
-the computer for now.
+(`state/titleTool.svelte.ts`) is tested with a stand-in editor.
 
-Checked on the API 36 emulator (2026-12-21) with real touch events through
+**The text sheet** (`TextSheet.svelte`) holds everything about a title: its
+words in a field that stays on top, above the keyboard too, then six tabs.
+*Templates*, *Effects* and *Animations* (in, out, loop) are grids of tiles
+that move, *Fonts* names each drawn in its own font, *Style* ready looks, then
+colours and sliders for the text, its outline, glow, shadow and background,
+and *My styles* the looks saved on the phone (`title-style-presets.json` in the
+app's own folder). It opens at half height, so the title can still be moved on
+the preview, and pulling its top makes it tall. Typing and sliding are shown as
+trials (`tryOut`); the words are one undo step once typed. The tiles' pictures
+come from `get_text_tiles` (`text_commands.rs`); one player asks for them
+(`titles/tilePlayer.ts`): only tiles on screen, at most 12 pictures a second,
+one request at a time, each cycle kept in bounded memory, nothing while the
+preview plays.
+
+Checked on the API 36 emulator (2026-12-21, before the text sheet replaced the
+sheets for words, style and animation) with real touch events through
 DevTools, on a 720 × 1280 video of 8 s:
 - *Text*, words typed, *Big word* and *Add* put a 3 s title at 1 s on a new
   *Titles* track; the preview showed its dashed box.

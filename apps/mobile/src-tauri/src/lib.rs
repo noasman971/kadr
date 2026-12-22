@@ -24,8 +24,9 @@
 //!   record 0143);
 //! - [`loudness_commands`]: the Sound sheet's *Even out the loudness*
 //!   (decision record 0142);
-//! - [`title_commands`]: the title tool's box on the preview and Kadr's
-//!   built-in looks (decision record 0150);
+//! - [`title_commands`]: the title tool's box on the preview (decision record
+//!   0150), and [`text_commands`]: what the text sheet offers, its moving
+//!   pictures and the looks saved on the phone (decision record 0155);
 //! - [`export_choices`]: the export sheet's resolution, frame rate, quality
 //!   and codec, GIFs and still pictures (decision record 0152);
 //! - [`picture_commands`]: the picture tool's stabilisation and colour looks
@@ -73,6 +74,7 @@ pub mod report_log;
 pub mod sound_tool_commands;
 pub mod speech_commands;
 pub mod subtitle_file_commands;
+pub mod text_commands;
 pub mod timed_frame;
 pub mod title_commands;
 pub mod trial_folder;
@@ -193,7 +195,11 @@ fn start() -> Result<(), tauri::Error> {
             project_file_commands::get_project_cover,
             title_commands::get_title_overlay,
             export_choices::get_export_formats,
-            title_commands::apply_title_style,
+            text_commands::get_text_library,
+            text_commands::get_text_tiles,
+            text_commands::apply_title_style,
+            text_commands::save_title_style,
+            text_commands::delete_title_style,
             commands::list_trial_videos,
             commands::open_trial_video,
             commands::render_timed_preview_frame,

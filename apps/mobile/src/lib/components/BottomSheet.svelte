@@ -5,7 +5,8 @@
   in sight above it (decision record 0145); one that asks a question of its own
   (`dims`) darkens the rest of the screen, may be taller, and has a cross. One
   with much to show (`grows`) keeps one height from tab to tab, and its top
-  pulled up makes it tall; pulled down, it goes back, then closes.
+  pulled up makes it tall; pulled down, it goes back, then closes. While the
+  keyboard is up, one with a field (`keyboard`) keeps only its top, above it.
 -->
 <script lang="ts">
   import { onDestroy, onMount, type Snippet } from "svelte";
@@ -13,6 +14,7 @@
   import Icon from "./Icon.svelte";
   import { translate } from "../i18n/translate";
   import { addBackStep } from "../state/backSteps";
+  import type { KeyboardSpace } from "../state/keyboardSpace.svelte";
   import { sheetSpace } from "../state/sheetSpace.svelte";
 
   interface Props {
@@ -28,21 +30,38 @@
     heading?: Snippet;
     /** Stays under the title while the rest scrolls (tabs). */
     pinned?: Snippet;
+    /** The keyboard's place, for a sheet with a field. */
+    keyboard?: KeyboardSpace;
     children: Snippet;
   }
 
-  let { title, onClose, dims = false, isLocked = false, grows = false, heading, pinned, children }: Props = $props();
+  let {
+    title,
+    onClose,
+    dims = false,
+    isLocked = false,
+    grows = false,
+    heading,
+    pinned,
+    keyboard,
+    children,
+  }: Props = $props();
 
   /** How far the top is pulled down before the sheet closes, in CSS pixels. */
   const PULL_TO_CLOSE = 70;
+  /** How far a finger moves before it pulls rather than taps: a sheet's field and tabs are pulled too. */
+  const PULL_START = 8;
   /** How far it is pulled up before a sheet that grows is tall. */
   const PULL_TO_GROW = 30;
 
   let isTall = $state(false);
+  const isAboveKeyboard = $derived(keyboard?.isUp ?? false);
 
   let height = $state(0);
   /** The finger pulling the sheet down: where it started, and how far it went. */
   let pull = $state<{ pointerId: number; startY: number; distance: number } | null>(null);
+  /** A finger down on the top that has not pulled yet. */
+  let touched: { pointerId: number; startY: number } | null = null;
 
   onMount(() => addBackStep(closeUnlessLocked, "sheet"));
 
@@ -53,14 +72,17 @@
   }
 
   function startPulling(event: PointerEvent): void {
-    if (event.target instanceof Element && event.target.closest("button, input, textarea")) {
-      return;
-    }
-    (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
-    pull = { pointerId: event.pointerId, startY: event.clientY, distance: 0 };
+    // A finger in the words being typed moves the cursor.
+    const isElsewhere = event.target instanceof Element && event.target.closest("input, textarea:focus");
+    touched = isElsewhere ? null : { pointerId: event.pointerId, startY: event.clientY };
   }
 
   function pullDown(event: PointerEvent): void {
+    if (touched?.pointerId === event.pointerId && Math.abs(event.clientY - touched.startY) > PULL_START) {
+      (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+      pull = { ...touched, distance: 0 };
+      touched = null;
+    }
     if (pull?.pointerId === event.pointerId) {
       const distance = event.clientY - pull.startY;
       pull = { ...pull, distance: grows && !isTall ? distance : Math.max(0, distance) };
@@ -68,6 +90,7 @@
   }
 
   function stopPulling(event: PointerEvent): void {
+    touched = null;
     if (pull?.pointerId !== event.pointerId) {
       return;
     }
@@ -85,7 +108,7 @@
   }
 
   $effect(() => {
-    sheetSpace.height = dims ? 0 : height;
+    sheetSpace.height = dims ? 0 : height + (keyboard?.covers ?? 0);
   });
   onDestroy(() => {
     sheetSpace.height = 0;
@@ -99,6 +122,8 @@
   class:grows
   class:tall={isTall}
   class:pulled={pull !== null}
+  class:above-keyboard={isAboveKeyboard}
+  style:bottom={isAboveKeyboard ? `${keyboard?.covers ?? 0}px` : null}
   role="dialog"
   aria-modal="true"
   aria-label={title}
@@ -106,22 +131,24 @@
   style:transform={pull && pull.distance > 0 ? `translateY(${pull.distance}px)` : null}
   style:--pulled-up={pull && pull.distance < 0 ? `${-pull.distance}px` : null}
 >
-  <header role="presentation" onpointerdown={startPulling} onpointermove={pullDown} onpointerup={stopPulling} onpointercancel={stopPulling}>
-    {#if grows}
-      <span class="grip" aria-hidden="true"></span>
-    {/if}
-    {#if heading}
-      {@render heading()}
-    {:else}
-      <h2>{title}</h2>
-    {/if}
-    {#if !isLocked}
-      <button class="close" type="button" aria-label={translate(dims ? "sheet.close" : "sheet.done")} onclick={onClose}>
-        <Icon name={dims ? "close" : "check"} size={22} />
-      </button>
-    {/if}
-  </header>
-  {@render pinned?.()}
+  <div class="top" role="presentation" onpointerdown={startPulling} onpointermove={pullDown} onpointerup={stopPulling} onpointercancel={stopPulling}>
+    <header>
+      {#if grows}
+        <span class="grip" aria-hidden="true"></span>
+      {/if}
+      {#if heading}
+        {@render heading()}
+      {:else}
+        <h2>{title}</h2>
+      {/if}
+      {#if !isLocked}
+        <button class="close" type="button" aria-label={translate(dims ? "sheet.close" : "sheet.done")} onclick={onClose}>
+          <Icon name={dims ? "close" : "check"} size={22} />
+        </button>
+      {/if}
+    </header>
+    {@render pinned?.()}
+  </div>
   <div class="content">
     {@render children()}
   </div>
@@ -189,6 +216,15 @@
     flex: 1;
   }
 
+  .sheet.grows.above-keyboard {
+    height: auto;
+    padding-bottom: 0;
+  }
+
+  .above-keyboard .content {
+    display: none;
+  }
+
   .grip {
     position: absolute;
     top: 6px;
@@ -204,13 +240,17 @@
     padding-top: 10px;
   }
 
+  .top {
+    /* Tabs still scroll sideways. */
+    touch-action: pan-x;
+  }
+
   header {
     display: flex;
     align-items: center;
     justify-content: space-between;
     min-height: calc(var(--touch-target) + 4px);
     padding: 4px 6px 0 20px;
-    touch-action: none;
   }
 
   h2 {

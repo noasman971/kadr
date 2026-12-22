@@ -449,14 +449,6 @@ export function getTitleOverlay(clipId: number, timeTicks: number): Promise<Titl
 }
 
 /**
- * Gives title `clipId` Kadr's built-in look `name` (`bold_outline`…), as one
- * undo step, in the project of `openingIdentity` only.
- */
-export function applyTitleStyle(clipId: number, name: string, openingIdentity: number | null): Promise<EditResponse> {
-  return invoke("apply_title_style", { clipId, name, openingIdentity });
-}
-
-/**
  * Measures the camera's motion through clip `clipId` in the background (phase
  * 9n): when it ends, the clip is steadied (or its stabilisation analysed
  * again) as one undo step; `onEvent` hears the progress and the end. Only in
