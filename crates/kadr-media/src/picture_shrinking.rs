@@ -16,17 +16,36 @@ use rayon::prelude::*;
 
 use crate::video_frame::YuvPicture;
 
-/// One picture plane: rows of `width` pixels, `channel_count` bytes each,
+/// A number a plane is made of: 8 bits, or up to 16 for the pictures of 10-bit
+/// videos that are shrunk before their conversion (decision record 0072).
+pub trait PlaneSample: Copy + Default + Send + Sync + Into<u32> {
+    /// The sample of an average, which never exceeds the averaged samples.
+    fn from_average(average: u32) -> Self;
+}
+
+impl PlaneSample for u8 {
+    fn from_average(average: u32) -> Self {
+        average as u8
+    }
+}
+
+impl PlaneSample for u16 {
+    fn from_average(average: u32) -> Self {
+        average as u16
+    }
+}
+
+/// One picture plane: rows of `width` pixels, `channel_count` samples each,
 /// tightly packed.
 #[derive(Debug, Clone, Copy)]
-pub struct PlaneSamples<'plane> {
-    /// The plane's bytes, `width × height × channel_count` of them.
-    pub samples: &'plane [u8],
+pub struct PlaneSamples<'plane, Sample = u8> {
+    /// The plane's samples, `width × height × channel_count` of them.
+    pub samples: &'plane [Sample],
     /// Pixels per row.
     pub width: u32,
     /// Rows.
     pub height: u32,
-    /// Bytes per pixel: 1 for a YUV plane, 4 for RGBA.
+    /// Samples per pixel: 1 for a YUV plane, 4 for RGBA.
     pub channel_count: usize,
 }
 
@@ -48,11 +67,15 @@ fn covered_source_ranges(source_length: u32, target_length: u32) -> Vec<(usize, 
 /// The plane `source` at `target_width × target_height`: each pixel is the
 /// average of the source pixels it covers, channel by channel, rounded to the
 /// nearest value. A larger target repeats source pixels (nearest neighbour).
-pub fn shrink_plane(source: &PlaneSamples<'_>, target_width: u32, target_height: u32) -> Vec<u8> {
+pub fn shrink_plane<Sample: PlaneSample>(
+    source: &PlaneSamples<'_, Sample>,
+    target_width: u32,
+    target_height: u32,
+) -> Vec<Sample> {
     let channel_count = source.channel_count;
     let source_row_length = source.width as usize * channel_count;
     let target_row_length = target_width as usize * channel_count;
-    let mut target = vec![0; target_row_length * target_height as usize];
+    let mut target = vec![Sample::default(); target_row_length * target_height as usize];
     if source.width == 0 || source.height == 0 || target_row_length == 0 {
         return target;
     }
@@ -71,8 +94,9 @@ pub fn shrink_plane(source: &PlaneSamples<'_>, target_width: u32, target_height:
                 {
                     for source_column in first_column..end_column {
                         for channel in 0..channel_count {
-                            totals[target_column * channel_count + channel] +=
-                                u32::from(row_samples[source_column * channel_count + channel]);
+                            let sample: u32 =
+                                row_samples[source_column * channel_count + channel].into();
+                            totals[target_column * channel_count + channel] += sample;
                         }
                     }
                 }
@@ -83,8 +107,9 @@ pub fn shrink_plane(source: &PlaneSamples<'_>, target_width: u32, target_height:
                 for channel in 0..channel_count {
                     let index = target_column * channel_count + channel;
                     // Rounded to the nearest value.
-                    target_row[index] =
-                        ((totals[index] + covered_pixel_count / 2) / covered_pixel_count) as u8;
+                    target_row[index] = Sample::from_average(
+                        (totals[index] + covered_pixel_count / 2) / covered_pixel_count,
+                    );
                 }
             }
         });

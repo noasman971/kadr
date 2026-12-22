@@ -13,6 +13,7 @@
 //! file look heavy. Codec names are FFmpeg's, so both backends describe a file
 //! alike.
 
+use super::color_tags::{COLOR_TRANSFER_HLG, COLOR_TRANSFER_ST2084};
 use crate::backend::ChromaSubsampling;
 
 /// `MediaCodecInfo.CodecProfileLevel.AVCProfileHigh10`.
@@ -27,10 +28,6 @@ const HEVC_10_BIT_PROFILES: [i32; 3] = [0x2, 0x1000, 0x2000];
 const VP9_10_BIT_PROFILES: [i32; 6] = [0x4, 0x8, 0x1000, 0x2000, 0x4000, 0x8000];
 /// `AV1ProfileMain10`, `AV1ProfileMain10HDR10` and `AV1ProfileMain10HDR10Plus`.
 const AV1_10_BIT_PROFILES: [i32; 3] = [0x2, 0x1000, 0x2000];
-/// `MediaFormat.COLOR_TRANSFER_ST2084` (HDR10's curve).
-const COLOR_TRANSFER_ST2084: i32 = 6;
-/// `MediaFormat.COLOR_TRANSFER_HLG` (hybrid log-gamma, phones' HDR).
-const COLOR_TRANSFER_HLG: i32 = 7;
 
 /// Bits per sample of most videos.
 const EIGHT_BITS: u8 = 8;

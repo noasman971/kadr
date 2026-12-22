@@ -4,9 +4,10 @@
 //! - The source is decoded in order with the decoder the preview uses
 //!   (`video_source`), each picture upright and at its own time.
 //! - Pictures are shrunk with Kadr's box filter
-//!   ([`shrink_yuv_picture_to`]): Android has no picture scaler such as
+//!   ([`crate::picture_shrinking`]): Android has no picture scaler such as
 //!   FFmpeg's swscale. They keep their colour space, which the proxy is tagged
-//!   with.
+//!   with; HDR ones are shrunk first, then converted to SDR, so their proxy is an
+//!   ordinary BT.709 video (decision record 0072).
 //! - The phone's H.264 encoder writes them (the hardware one first, then
 //!   Android's own), Baseline profile when the encoder takes it (no B-frames, no
 //!   CABAC), with a keyframe at least every `frames_per_keyframe` frames: a
@@ -29,11 +30,14 @@ use ndk::media::media_codec::{MediaCodec, MediaCodecDirection};
 use ndk::media::media_format::MediaFormat;
 
 use super::codec_support::{
-    BUFFER_FLAG_CODEC_CONFIG, BUFFER_FLAG_END_OF_STREAM, CODEC_POLL_TIMEOUT, COLOR_RANGE_FULL,
-    COLOR_RANGE_LIMITED, COLOR_STANDARD_BT601_NTSC, COLOR_STANDARD_BT709, COLOR_TRANSFER_SDR_VIDEO,
-    CodecOutput, KEY_BIT_RATE, KEY_COLOR_FORMAT, KEY_COLOR_RANGE, KEY_COLOR_STANDARD,
-    KEY_COLOR_TRANSFER, KEY_FRAME_RATE, KEY_HEIGHT, KEY_KEYFRAME_INTERVAL, KEY_MIME, KEY_PROFILE,
-    KEY_WIDTH, StallWatch, codec_failure, next_output, picture_layout_of,
+    BUFFER_FLAG_CODEC_CONFIG, BUFFER_FLAG_END_OF_STREAM, CODEC_POLL_TIMEOUT, CodecOutput,
+    KEY_BIT_RATE, KEY_COLOR_FORMAT, KEY_COLOR_RANGE, KEY_COLOR_STANDARD, KEY_COLOR_TRANSFER,
+    KEY_FRAME_RATE, KEY_HEIGHT, KEY_KEYFRAME_INTERVAL, KEY_MIME, KEY_PROFILE, KEY_WIDTH,
+    StallWatch, codec_failure, encoder_picture_layout_of, next_output,
+};
+use super::color_tags::{
+    COLOR_RANGE_FULL, COLOR_RANGE_LIMITED, COLOR_STANDARD_BT601_NTSC, COLOR_STANDARD_BT709,
+    COLOR_TRANSFER_SDR_VIDEO,
 };
 use super::media_time::timestamp_from_microseconds;
 use super::mp4_sink::{software_video_encoders, unsigned_time, wait_for_input_buffer};
@@ -44,8 +48,7 @@ use super::video_source::{FrameInOrder, MediaCodecVideoFrameSource};
 use crate::backend::{VideoProxyOutcome, VideoProxySettings};
 use crate::error::MediaError;
 use crate::export_formats::VideoCodec;
-use crate::picture_shrinking::shrink_yuv_picture_to;
-use crate::video_frame::{VideoFrame, YuvColorSpace, YuvMatrix, YuvPicture, YuvRange};
+use crate::video_frame::{YuvColorSpace, YuvMatrix, YuvPicture, YuvRange};
 
 /// The codec type of H.264 pictures.
 const H264_MIME_TYPE: &str = "video/avc";
@@ -77,11 +80,10 @@ pub(crate) fn make_video_proxy(
     while let Some(FrameInOrder {
         time_in_microseconds,
         picture,
-    }) = source.next_frame_in_order()?
+    }) = source.next_frame_in_order(settings.picture_size)?
     {
         // `video_source` counts a time before the first frame as zero.
         let time_in_microseconds = time_in_microseconds.max(0);
-        let picture = shrunk_picture(&picture, settings.picture_size);
         let writer = match &mut writer {
             Some(writer) => writer,
             None => writer.insert(ProxyWriter::create(
@@ -126,19 +128,6 @@ pub(crate) fn make_video_proxy(
 struct TimedPicture {
     time_in_microseconds: i64,
     picture: YuvPicture,
-}
-
-/// `frame` as YUV 4:2:0 at `size`. Android's decoders only give YUV; a picture
-/// given as RGBA would be converted with BT.709, as the export converts its
-/// canvas.
-fn shrunk_picture(frame: &VideoFrame, size: PictureSize) -> YuvPicture {
-    match frame {
-        VideoFrame::Yuv420(picture) => shrink_yuv_picture_to(picture, size),
-        VideoFrame::Rgba(image) => shrink_yuv_picture_to(
-            &YuvPicture::from_rgba(image, YuvColorSpace::BT709_LIMITED),
-            size,
-        ),
-    }
 }
 
 /// What the proxy's encoder is set up with.
@@ -414,7 +403,7 @@ fn start_proxy_encoder(
         .start()
         .map_err(|error| codec_failure("starting", error))?;
     let input_format = encoder.input_format();
-    let layout = picture_layout_of(&input_format)
+    let layout = encoder_picture_layout_of(&input_format)
         .map_err(|error| format!("{error}; its input format: {input_format}"))?;
     Ok((encoder, layout))
 }
@@ -443,6 +432,7 @@ mod tests {
     };
     use crate::export_formats::VideoQuality;
     use crate::test_patterns::{frame_index_barcode_yuv, read_frame_index_barcode};
+    use crate::video_frame::VideoFrame;
 
     const SAMPLE_RATE: u32 = 48_000;
 
