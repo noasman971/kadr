@@ -329,22 +329,6 @@ export class EditorSession {
     }
   }
 
-  /**
-   * The page has just started, with no project shown. The back end may still
-   * hold one open: Android makes the activity again for some changes of the
-   * phone's settings, and the page starts over while the back end lives on. It
-   * is closed (it is saved), or renaming and deleting it would be refused.
-   * What the user does next takes its turn after this.
-   */
-  async closeProjectOfEarlierPage(): Promise<void> {
-    if (this.view || this.load) {
-      return;
-    }
-    // Without an answer, the home screen works as before, and says why a
-    // project cannot be renamed.
-    await this.inOrder(() => backend.closeProject()).catch(() => undefined);
-  }
-
   /** Reads what the home screen lists. */
   async loadHome(): Promise<void> {
     try {

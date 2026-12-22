@@ -54,8 +54,10 @@
   --strip-height: 72px;
   --sheet-radius: 16px;
   --control-radius: 10px;
-  --safe-top: env(safe-area-inset-top, 0px);
-  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  /* What Android says itself (`state/screenEdges.ts`) serves the web views
+     too old to give a page its safe areas. */
+  --safe-top: max(env(safe-area-inset-top, 0px), var(--system-bar-top, 0px));
+  --safe-bottom: max(env(safe-area-inset-bottom, 0px), var(--system-bar-bottom, 0px));
 }
 
 *,

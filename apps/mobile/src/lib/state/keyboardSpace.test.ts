@@ -18,4 +18,11 @@ describe("the keyboard's space", () => {
   it("covers nothing of a page already made smaller", () => {
     expect(keyboardSpaceOf(915, 579, { height: 579, offsetTop: 0 })).toEqual({ isUp: true, covers: 0, slidBy: 0 });
   });
+
+  it("is what Android says when the web view says nothing of its keyboard", () => {
+    expect(keyboardSpaceOf(915, 915, { height: 915, offsetTop: 0 }, 336)).toEqual({ isUp: true, covers: 336, slidBy: 0 });
+    // Said twice, it counts once.
+    expect(keyboardSpaceOf(915, 915, { height: 579, offsetTop: 0 }, 336)).toEqual({ isUp: true, covers: 336, slidBy: 0 });
+    expect(keyboardSpaceOf(915, 579, { height: 579, offsetTop: 0 }, 336)).toEqual({ isUp: true, covers: 0, slidBy: 0 });
+  });
 });

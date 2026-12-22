@@ -124,7 +124,6 @@ const backend = vi.hoisted(() => ({
   startPage: vi.fn<(onExportEvent: (event: ExportEvent) => void) => Promise<PageStart>>(),
   forgetExport: vi.fn<() => Promise<void>>(),
   publishWaitingExports: vi.fn<() => Promise<number>>(),
-  publishExport: vi.fn<(exportFileName: string) => Promise<GalleryVideo | null>>(),
   appFacts: vi.fn<() => Promise<AppFacts>>(),
   listProjects: vi.fn<() => Promise<ProjectSummary[]>>(),
   listMediaVideos: vi.fn<() => Promise<MediaVideo[]>>(),
@@ -1962,28 +1961,5 @@ describe("the home screen's projects", () => {
     expect(session.failure).toContain("“Holidays”");
     expect(session.isBusy).toBe(false);
     expect(backend.listProjects).not.toHaveBeenCalled();
-  });
-
-  it("wait until the project an earlier page left open is closed, even when that fails", async () => {
-    const session = new EditorSession();
-    const closing = pendingAnswer<void>();
-    backend.closeProject.mockReturnValue(closing.promise);
-    backend.renameProject.mockResolvedValue("Holidays.kadr");
-    backend.listProjects.mockResolvedValue([listed("Holidays")]);
-    const starting = session.closeProjectOfEarlierPage();
-    const renaming = session.renameProject("IMG_1234.kadr", "Holidays");
-    await vi.waitFor(() => expect(backend.closeProject).toHaveBeenCalledTimes(1));
-    expect(backend.renameProject).not.toHaveBeenCalled();
-    closing.reject(new Error("no answer"));
-    await starting;
-    expect(await renaming).toBe(true);
-    expect(session.failure).toBeNull();
-  });
-
-  it("never close a project the user has already opened", async () => {
-    const session = await sessionWithAProject();
-    await session.closeProjectOfEarlierPage();
-    expect(backend.closeProject).not.toHaveBeenCalled();
-    expect(session.view).not.toBeNull();
   });
 });

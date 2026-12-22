@@ -16,11 +16,14 @@ class MainActivity : TauriActivity() {
 
   // The page asks for its vibrations directly: through Rust and a plugin, a
   // tick would come after the line it goes with (decision record 0147). It says
-  // directly too when the screen must stay on.
+  // directly too when the screen must stay on, and asks what the bars cover.
   override fun onWebViewCreate(webView: WebView) {
     super.onWebViewCreate(webView)
     webView.addJavascriptInterface(HapticFeedback(webView), HapticFeedback.PAGE_NAME)
     webView.addJavascriptInterface(PhoneScreen(this), PhoneScreen.PAGE_NAME)
+    val screenEdges = ScreenEdges(webView)
+    webView.addJavascriptInterface(screenEdges, ScreenEdges.PAGE_NAME)
+    screenEdges.follow()
     PickMark.forgetPage()
     goBackInThePageFirst(webView)
   }

@@ -137,11 +137,14 @@ fn start() -> Result<(), tauri::Error> {
             }
             let waiting_exports = Mutex::new(folders.finished_exports());
             let trial = TrialFolder::create(trial_folder_root(app)?)?;
+            let backend: Arc<dyn MediaBackend> = Arc::from(create_platform_media_backend()?);
+            // One line in the log per opened video: how its colours are read.
+            // Before the proxy maker starts, which opens videos too.
+            backend.report_opened_videos_to(report_log::log_text);
             let storage_app = app.handle().clone();
             let proxies = ProxyMaker::start(folders.proxies_folder(), move |folder| {
                 media_picker::free_space_in(&storage_app, folder)
             })?;
-            let backend: Arc<dyn MediaBackend> = Arc::from(create_platform_media_backend()?);
             app.manage(MobileState {
                 engine: PreviewEngine::start(proxies.ready_proxies(), proxies.preview_use())?,
                 thumbnails: ThumbnailWorker::start(Arc::clone(&backend), proxies.ready_proxies())?,
