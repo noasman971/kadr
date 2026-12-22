@@ -19,7 +19,7 @@
 //! - [`beat_markers`]: the beats found in a clip's sound, by source time;
 //! - [`transition`]: how videos and images enter and leave the picture;
 //! - [`sound_fades`]: how a clip's sound rises at its start and falls at its end;
-//! - [`text_animation`]: how texts appear and disappear;
+//! - [`text_animation`]: how texts appear, live and disappear;
 //! - [`text_style`]: outline, shadow, glow, box, case and spacing of texts,
 //!   and title style presets;
 //! - [`subtitle`]: subtitle cues and the style a subtitle track gives them;

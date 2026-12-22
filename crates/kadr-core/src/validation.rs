@@ -27,7 +27,7 @@ use crate::sound_effect::{
 use crate::sound_fades::MAXIMUM_SOUND_FADE_DURATION;
 use crate::speed_ramp::LATEST_CURVE_TIME;
 use crate::subtitle::{SubtitleBackdrop, SubtitleCue, SubtitleStyle};
-use crate::text_animation::TextAnimation;
+use crate::text_animation::{LONGEST_LOOP_PERIOD, SHORTEST_LOOP_PERIOD, TextAnimation};
 use crate::text_style::{
     MAXIMUM_BACKGROUND_LENGTH_IN_PIXELS, MAXIMUM_BLUR_IN_PIXELS, MAXIMUM_LETTER_SPACING_IN_PIXELS,
     MAXIMUM_LINE_SPACING, MAXIMUM_OUTLINE_WIDTH_IN_PIXELS, MAXIMUM_SHADOW_OFFSET_IN_PIXELS,
@@ -313,6 +313,15 @@ pub enum ValidationError {
         clip_id: ClipId,
         /// `"start"` or `"end"`.
         edge_name: &'static str,
+        /// What is wrong.
+        reason: String,
+    },
+
+    /// A text's looping animation is invalid.
+    #[error("the looping animation of text clip {clip_id} is invalid: {reason}")]
+    InvalidTextLoop {
+        /// The clip.
+        clip_id: ClipId,
         /// What is wrong.
         reason: String,
     },
@@ -1055,6 +1064,18 @@ fn validate_text_animations(clip_id: ClipId, text: &TextContent) -> Result<(), V
             });
         }
     }
+    if let Some(looping) = text.loop_animation
+        && !(SHORTEST_LOOP_PERIOD..=LONGEST_LOOP_PERIOD).contains(&looping.period)
+    {
+        return Err(ValidationError::InvalidTextLoop {
+            clip_id,
+            reason: format!(
+                "it must take from {:.1} s to {:.0} s to repeat",
+                SHORTEST_LOOP_PERIOD.as_seconds(),
+                LONGEST_LOOP_PERIOD.as_seconds()
+            ),
+        });
+    }
     Ok(())
 }
 
@@ -1682,7 +1703,7 @@ mod tests {
     use crate::commands::{
         AddClip, AddEffect, AddTrack, ChangeProjectSettings, ClipEdge, CreatedObjectsExt,
         ImportMedia, RemoveEffect, SetClipCrop, SetClipText, SetClipTransition, SetTextAnimation,
-        SplitClip, TrackPosition, TrimClip,
+        SetTextLoopAnimation, SplitClip, TrackPosition, TrimClip,
     };
     use crate::effect::test_samples::stabilization_of_frames;
     use crate::effect::{
@@ -1694,7 +1715,7 @@ mod tests {
     use crate::media_asset::PictureSize;
     use crate::media_asset::test_samples::{logo_image, one_minute_music, ten_second_video};
     use crate::project_file::{ProjectFileError, load_project_from_json, save_project_to_json};
-    use crate::text_animation::TextAnimationStyle;
+    use crate::text_animation::{TextAnimationStyle, TextLoopAnimation, TextLoopStyle};
     use crate::time::TimeSpan;
     use crate::transition::TransitionStyle;
 
@@ -2662,6 +2683,29 @@ mod tests {
                 "the animation at the end of text clip {text_clip_id} is invalid: it lasts no time at all"
             )
         );
+
+        // A loop that repeats too fast would flash.
+        for (milliseconds, is_allowed) in
+            [(100, false), (200, true), (60_000, true), (61_000, false)]
+        {
+            let looping = TextLoopAnimation {
+                style: TextLoopStyle::Blink,
+                period: TimeSpan::from_milliseconds(milliseconds),
+            };
+            let result = fixture
+                .session
+                .execute(SetTextLoopAnimation::new(text_clip_id, Some(looping)));
+            if is_allowed {
+                result.unwrap();
+            } else {
+                assert_eq!(
+                    refused_rule(result).to_string(),
+                    format!(
+                        "the looping animation of text clip {text_clip_id} is invalid: it must take from 0.2 s to 60 s to repeat"
+                    )
+                );
+            }
+        }
     }
 
     #[test]
