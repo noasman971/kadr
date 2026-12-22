@@ -510,6 +510,8 @@ export class EditorSession {
     const closing = (this.closing ??= { filesNotice: null });
     closing.filesNotice = lostFiles ?? closing.filesNotice;
     this.notice = closing.filesNotice;
+    // What was refused in the editor is over; what fails from now on is said at home.
+    this.failure = null;
     this.pause();
     // The back end stops its transcription, its blur analysis and its
     // loudness measure when the project closes.

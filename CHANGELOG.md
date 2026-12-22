@@ -85,6 +85,7 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   no longer shown give their memory back.
 - "This picture could not be shown." goes away once another frame shows, and messages
   no longer follow the user to the home screen.
+- *Add a subtitle here* opens the subtitle already there, instead of refusing.
 - Extracting a clip's sound stops the search for its beats, which would have added a
   step after it.
 - The preview keeps its place when a sheet opened over another one closes, another

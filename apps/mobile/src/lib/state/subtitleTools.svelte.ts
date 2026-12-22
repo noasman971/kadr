@@ -19,7 +19,7 @@ import type {
 } from "$desktop/api/types";
 
 import * as backend from "../api/editorBackend";
-import { cueOf } from "../editing/subtitleLanes";
+import { cueAt, cueOf, subtitleTracksOf } from "../editing/subtitleLanes";
 import { translate, translateDesktopText } from "../i18n/translate";
 
 /** Font sizes the style sheet's slider reaches, as fractions of the canvas height. */
@@ -86,13 +86,25 @@ export class SubtitleTools {
     return view.tracks.find((track) => track.id === this.styleTrackId && track.subtitleStyle !== null) ?? null;
   }
 
-  /** Adds a cue at the playhead, selects it and opens its words (one undo step). */
+  /**
+   * Adds a cue at the playhead, selects it and opens its words (one undo step).
+   * Where the track that would take it shows a cue already, opens that one's.
+   */
   async addHere(): Promise<void> {
     const view = this.host.view;
     if (!view) {
       return;
     }
     const opening = view.openingIdentity;
+    // The back end adds to the top subtitle track, the first one of the view.
+    const topTrack = subtitleTracksOf(view)[0];
+    const cueThere = topTrack ? cueAt(topTrack, this.host.playheadTicks) : null;
+    if (cueThere) {
+      this.host.closeSubtitles();
+      this.host.select(cueThere.id);
+      this.host.openCueWords();
+      return;
+    }
     const created = await this.host.edit(
       {
         type: "addSubtitleCue",

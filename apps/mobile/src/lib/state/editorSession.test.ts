@@ -1852,6 +1852,14 @@ describe("a project left while something is on its way", () => {
     expect(session.noticesShown).toBe(shown);
   });
 
+  it("does not say on the home screen what was refused in the editor", async () => {
+    const session = await sessionWithAProject();
+    session.failure = "This change is not possible here.";
+    await session.closeProject();
+    expect(session.view).toBeNull();
+    expect(session.failure).toBeNull();
+  });
+
   it("does not say on the home screen what an undo answered meanwhile undid", async () => {
     const session = await sessionWithMusic();
     session.view = { ...projectWithMusic(2), undoLabel: "Split clip" };
@@ -2316,6 +2324,22 @@ describe("subtitles by hand", () => {
     );
     expect(session.transcription.phase).toBe("closed");
     expect(session.selectedCue?.cue.id).toBe(11);
+    expect(session.cueWords?.clipId).toBe(11);
+  });
+
+  it("open the words of the cue already there instead of being refused a second one", async () => {
+    const session = await sessionWithAProject();
+    backend.applyEdit.mockResolvedValue({ view: viewWithACue(2), outcome: { createdClipIds: [11] } } as unknown as EditResponse);
+    session.seek(0);
+    await session.subtitleTools.addHere();
+    session.closeCueWords();
+    backend.applyEdit.mockClear();
+
+    await session.openSubtitles();
+    session.seek(705_600_000 / 2);
+    await session.subtitleTools.addHere();
+    expect(backend.applyEdit).not.toHaveBeenCalled();
+    expect(session.transcription.phase).toBe("closed");
     expect(session.cueWords?.clipId).toBe(11);
   });
 
