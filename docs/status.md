@@ -36,9 +36,10 @@ at once (memory), each ending in its own pull request into `main`:
 | 9m, a clip's sound and speed on the phone | Merged (#72, decision 0142): *Sound* (volume, fades, five voices and their effects, the loudness evened out in the background, the sound extracted onto a lane) and *Speed* (0.5× to 3×, a slider from 0.1× to 16×, five speed curves, backwards, the pitch kept or not), the main track's later clips following a new length in the same undo step (`RemoveTimeFromTrack`); checked on the API 36 emulator with real touches (2× without the pitch kept plays 880 Hz, a reversed clip's frames come last to first, the evened-out clip measures −14.0 LUFS, every step undone one at a time) |
 | 9q, subtitles by hand, silences and beats on the phone | Merged (#74, decision 0143): *Subtitles* adds a cue at the playhead or imports an `.srt` file (Android's document picker), a cue's *Style* (size, colour, bold, outline or box, top or bottom, capitals), and the *Sound* sheet's silences cut out and beats marked on the touch timeline (`silence_search` and `beat_jobs` moved into `kadr-app-backend`); checked on the API 36 emulator with real touches (one silence cut to a 0.2 s pause, 15 beats at 120 BPM, three imported cues at the file's times, the styled cue drawn in the export, every step undone) |
 | 9n, a clip's picture on the phone | Merged (#73, decision 0153): *Picture* sets a clip's colour (four sliders, the rest under *Advanced*), a `.cube` look from the phone's files, mirror, quarter turn and crop by dragging its edges on the preview, background, chroma key (with a colour tapped on the picture), blend mode and stabilisation (its job moved into `kadr-app-backend`); a selected clip is moved and pinched on the preview; a long press on a clip opens Duplicate, Freeze frame, Replace and Mirror |
-| 9r, keyframes and projects on the phone | Pull request #75 (decision 0144): a diamond and two arrows beside the play button key the selection's picture or a sound's volume, *Curve* eases them, the touch timeline marks them; the home screen renames and deletes projects; Android 9 asks for the storage permission at the first export (compiled, not run: no Android 9 here); checked on the API 36 emulator with real touches (the exported picture within a pixel of the curve, the sound within 0.5 %) |
-| 9s, one dark look for the phone | Pull request #76 (decision 0145), the owner's choice of 2026-12-21 ("dark, in the manner of CapCut"): neutral greys on every screen, white for what is chosen, the preview shrunk above an open sheet instead of hidden, a way back at the start of the tool row, switches, and each project's first picture on the home screen. No feature changes |
-| After the owner's trial of 2026-12-22 | Their request: several videos at once and a quick opening (decision 0146), the colours of HDR videos (0072), many more transitions limited to the frames left (0154), CapCut-level text (0155), an export panel with sliders, alignment guides, and a finer design. One pull request each |
+| 9r, keyframes and projects on the phone | Merged (#75, decision 0144): a diamond and two arrows beside the play button key the selection's picture or a sound's volume, *Curve* eases them, the touch timeline marks them; the home screen renames and deletes projects; Android 9 asks for the storage permission at the first export (compiled, not run: no Android 9 here); checked on the API 36 emulator with real touches (the exported picture within a pixel of the curve, the sound within 0.5 %) |
+| 9s, one dark look for the phone | Merged (#76, decision 0145), the owner's choice of 2026-12-21 ("dark, in the manner of CapCut"): neutral greys on every screen, white for what is chosen, the preview shrunk above an open sheet instead of hidden, a way back at the start of the tool row, switches, and each project's first picture on the home screen. No feature changes |
+| 9t, the second pass on the phone's editor | After the owner's trial of 2026-12-22, two pull requests to open: several videos at once and a quick opening (decision 0146), then the design (decision 0147: a calmer editor and home screen, alignment guides that tick, edits shown under the finger, waveforms, the back button). **Nothing checked on the emulator or a phone yet** |
+| Under way beside 9t | One branch each: the colours of HDR videos (decision 0072), many more transitions limited to the frames left (0154), CapCut-level text (0155), an export panel with sliders |
 
 **Waiting for the owner:** the end test of phase 7 (then `v0.8.0`), the checks of
 8h and 8i before phase 8 is validated (then `v0.9.0`). The phone run of the Tauri
@@ -764,6 +765,16 @@ Rules for these sessions:
   in its own worktree, build folder and emulator; whoever merges second merges
   `main` and resolves the shared files (the tool row, the messages, the
   editor's state).
+- **9t, the second pass on the phone's editor.** The owner tried the first APK on
+  their phone on 2026-12-22: one video at a time, a slow opening, a look they found
+  cheap, nothing to tell when a title is centred. Two branches answer:
+  `feature/mobile-several-videos` (decision 0146) and, on top of it,
+  `feature/mobile-editor-design` (decision 0147, docs/android.md, "Mobile editor").
+  HDR colours (0072), many transitions (0154), rich text (0155) and the export panel
+  are separate branches under way; the sheets that grow and the grids of tiles made
+  here wait for them, and no screen uses them yet.
+  **Left:** compiling the Kotlin, the APK, the emulator with real touches, then the
+  owner's phone: nothing of 9t has been checked on a device.
 - The computer needs the Android SDK, an NDK (r30 on the laptop, 27.1 from Android
   Studio on the desktop PC), `cargo-ndk` and the `aarch64-linux-android` target,
   plus an emulator image for the device tests. docs/android.md, "Setting up the

@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { ClipView, TrackView, TransitionView } from "$desktop/api/types";
 import { TICKS_PER_SECOND, ticksPerFrame } from "$desktop/time/ticks";
 
-import { CUT_REACH_IN_CSS_PIXELS, cutUnderFinger, cutsOf, momentShowingEntry } from "./cutMarks";
+import { CUT_REACH_IN_CSS_PIXELS, cutUnderFinger, cutsOf, momentShowingEntry, passesCut } from "./cutMarks";
 
 const SECOND = TICKS_PER_SECOND;
 const THIRTY_FPS = { numerator: 30, denominator: 1 };
@@ -65,6 +65,17 @@ describe("the cuts of the main track", () => {
     expect(cutUnderFinger(65, cuts, xOf)?.after.id).toBe(2);
     expect(cutUnderFinger(115, cuts, xOf)?.after.id).toBe(3);
     expect(cutUnderFinger(60 + CUT_REACH_IN_CSS_PIXELS + 1, cuts, xOf)).toBeNull();
+  });
+});
+
+describe("the playhead under a finger", () => {
+  const cuts = cutsOf(track([clip(1, 0, 3, { next: 2 }), clip(2, 3, 5, { previous: 1 })]));
+
+  it("ticks once at a cut, reached or passed either way", () => {
+    expect(passesCut(cuts, 2.9 * SECOND, 3 * SECOND)).toBe(true);
+    expect(passesCut(cuts, 3 * SECOND, 3.1 * SECOND)).toBe(false);
+    expect(passesCut(cuts, 3.1 * SECOND, 2.8 * SECOND)).toBe(true);
+    expect(passesCut(cuts, 1 * SECOND, 2 * SECOND)).toBe(false);
   });
 });
 

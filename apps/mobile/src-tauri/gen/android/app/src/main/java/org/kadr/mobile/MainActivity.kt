@@ -4,6 +4,8 @@ import android.content.res.Configuration
 import android.graphics.Color
 import android.os.Bundle
 import android.view.WindowManager
+import android.webkit.WebView
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 
@@ -17,6 +19,29 @@ class MainActivity : TauriActivity() {
     // so the trial keeps the screen on while it is shown. The editor will keep
     // it on only while it plays.
     window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+  }
+
+  // The page asks for its vibrations directly: through Rust and a plugin, a
+  // tick would come after the line it goes with (decision record 0147).
+  override fun onWebViewCreate(webView: WebView) {
+    super.onWebViewCreate(webView)
+    webView.addJavascriptInterface(HapticFeedback(webView), HapticFeedback.PAGE_NAME)
+    goBackInThePageFirst(webView)
+  }
+
+  // The back button closes the page's sheet, then its project (`backSteps.ts`),
+  // and only then leaves the app, which stays ready to come back to. Added
+  // after Tauri's own callback, it is asked before it.
+  private fun goBackInThePageFirst(webView: WebView) {
+    onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+      override fun handleOnBackPressed() {
+        webView.evaluateJavascript("window.kadrGoBack?.() === true") { wentBack ->
+          if (wentBack != "true") {
+            moveTaskToBack(true)
+          }
+        }
+      }
+    })
   }
 
   // The activity handles `uiMode` changes itself (AndroidManifest.xml), so it is

@@ -121,9 +121,9 @@ const backend = vi.hoisted(() => ({
 vi.mock("../api/editorBackend", () => backend);
 // The preview's frames never come, unless a test about them says otherwise.
 const preview = vi.hoisted(() => ({
-  fetchTimedPreviewFrame: vi.fn<(timeTicks: number, maxWidth: number, maxHeight: number) => Promise<ArrayBuffer>>(
-    () => new Promise(() => undefined),
-  ),
+  fetchTimedPreviewFrame: vi.fn<
+    (timeTicks: number, maxWidth: number, maxHeight: number, trial: EditRequest | null) => Promise<ArrayBuffer>
+  >(() => new Promise(() => undefined)),
 }));
 vi.mock("../api/mobileBackend", () => preview);
 
@@ -209,7 +209,9 @@ describe("the preview's frame", () => {
   const ONE_SECOND = 705_600_000;
   const area = (cssWidth: number, cssHeight: number) => ({ cssWidth, cssHeight, devicePixelRatio: 2 });
   /** The frames asked so far, as `[ticks, width, height]`. */
-  const askedFrames = () => preview.fetchTimedPreviewFrame.mock.calls;
+  const askedFrames = () => preview.fetchTimedPreviewFrame.mock.calls.map(([ticks, width, height]) => [ticks, width, height]);
+  /** The edit the last frame was asked with, not made yet. */
+  const lastTrial = () => preview.fetchTimedPreviewFrame.mock.calls.at(-1)?.[3];
 
   beforeEach(() => {
     preview.fetchTimedPreviewFrame.mockReset();
@@ -244,6 +246,31 @@ describe("the preview's frame", () => {
     session.previewArea = area(400, 500);
     await vi.waitFor(() => expect(askedFrames()).toHaveLength(3));
     expect(askedFrames()[2]).toEqual([ONE_SECOND, 800, 1000]);
+  });
+
+  it("shows an edit under a finger without making it, until it is made or dropped", async () => {
+    const session = new EditorSession();
+    session.previewArea = area(400, 500);
+    await session.openProject("Interview.kadr");
+    await vi.waitFor(() => expect(askedFrames()).toHaveLength(1));
+    const louder: EditRequest = { type: "setClipColor", clipId: 3, changes: { contrast: 1.5 } };
+
+    session.tryOut(() => session.edit(louder));
+    await vi.waitFor(() => expect(askedFrames()).toHaveLength(2));
+    expect(lastTrial()).toEqual(louder);
+    expect(backend.applyEdit).not.toHaveBeenCalled();
+
+    session.dropTrial();
+    await vi.waitFor(() => expect(askedFrames()).toHaveLength(3));
+    expect(lastTrial()).toBeNull();
+
+    session.tryOut(() => session.edit(louder));
+    await vi.waitFor(() => expect(askedFrames()).toHaveLength(4));
+    backend.applyEdit.mockResolvedValue({ view: projectView(2), outcome: { createdClipIds: [], notices: [] } } as unknown as EditResponse);
+    await session.edit(louder);
+    expect(backend.applyEdit).toHaveBeenCalledWith(louder, 7);
+    await vi.waitFor(() => expect(askedFrames()).toHaveLength(5));
+    expect(lastTrial()).toBeNull();
   });
 });
 

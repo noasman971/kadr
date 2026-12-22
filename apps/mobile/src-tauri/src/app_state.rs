@@ -13,6 +13,7 @@ use kadr_app_backend::silence_search::SilenceSearches;
 use kadr_app_backend::speech_jobs::Transcriptions;
 use kadr_app_backend::stabilization_job::StabilizationJobs;
 use kadr_app_backend::tracking_job::TrackingJobs;
+use kadr_app_backend::waveforms::Waveforms;
 use kadr_engine::MediaBackend;
 
 use crate::app_folders::AppFolders;
@@ -41,6 +42,8 @@ pub struct MobileState {
     /// The thread making the touch timeline's thumbnails (decision 0049), from
     /// the videos' proxies once made; the desktop's.
     pub thumbnails: ThumbnailWorker,
+    /// The waveforms drawn on the timeline's sound lanes.
+    pub waveforms: Arc<Waveforms>,
     /// The automatic subtitles' transcriptions (decision 0125): opening,
     /// creating or closing a project stops the running one.
     pub transcriptions: Transcriptions,

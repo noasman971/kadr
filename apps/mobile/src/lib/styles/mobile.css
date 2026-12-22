@@ -2,23 +2,39 @@
  * The mobile app's own look, on top of the desktop's tokens
  * ($desktop/styles/tokens.css): touch targets of 44 px at least, larger text,
  * the main tools at the bottom within thumb reach (specification, "Mobile"),
- * and one dark theme (decision record 0145). Its greys are neutral and nearly
- * black, so that the video holds the only colours; white marks what is chosen
- * or selected, and the accent is kept for the screen's one main action.
+ * and one dark theme (decision records 0145 and 0147). Its greys are neutral
+ * and nearly black, so that the video holds the only colours; white is the
+ * accent: what is chosen or selected, and the screen's one main action. The
+ * timeline's lanes alone have colours, one for each kind of clip.
  */
 :root,
 [data-theme="dark"] {
-  --color-bg-app: #0d0d0f;
-  --color-bg-panel: #151518;
-  --color-bg-raised: #1b1b1f;
-  --color-bg-hover: #252529;
-  --color-bg-active: #2d2d33;
-  --color-bg-inset: #0d0d0f;
-  --color-border: #26262b;
-  --color-border-strong: #3d3d45;
-  --color-text: #f6f6f7;
-  --color-text-secondary: #b0b0b8;
-  --color-text-muted: #97979f;
+  --color-bg-app: #0a0a0a;
+  --color-bg-panel: #131313;
+  --color-bg-raised: #1b1b1b;
+  --color-bg-hover: #262626;
+  --color-bg-active: #2e2e2e;
+  --color-bg-inset: #0a0a0a;
+  --color-border: #272727;
+  --color-border-strong: #444444;
+  --color-text: #f7f7f7;
+  --color-text-secondary: #b4b4b4;
+  --color-text-muted: #969696;
+  --color-accent: #ffffff;
+  --color-accent-hover: #e6e6e6;
+  --color-accent-text: #ffffff;
+  --color-accent-soft: rgba(255, 255, 255, 0.14);
+  --color-on-accent: #000000;
+  --color-focus-ring: #ffffff;
+  /* The timeline: each kind of clip its colour, white words readable on it. */
+  --color-clip-video: #2a2a2a;
+  --color-clip-image: #2a2a2a;
+  --color-clip-text: #b04f2c;
+  --color-clip-subtitle: #87662a;
+  --color-clip-audio: #1c5f68;
+  --color-clip-audio-edge: #7cc7cf;
+  /* What a dragged element is lined up with. */
+  --color-guide: #ffd166;
   --color-playhead: #ffffff;
   /* What is chosen (a chip, a swatch, a slider) and what is selected (a clip). */
   --color-chosen: #ffffff;
