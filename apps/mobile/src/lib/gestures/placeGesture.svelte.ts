@@ -89,6 +89,22 @@ export class PlaceGesture {
     return this.isHeld && this.matrix !== null;
   }
 
+  /**
+   * Where `picture` is drawn now. A title whose words changed under the finger
+   * has another size than when the gesture took it: its middle stays the same.
+   */
+  matrixOf(picture: PlacedPicture): AffineMatrix {
+    const matrix = this.matrix;
+    const taken = this.holding?.start.picture ?? this.left?.picture;
+    if (!matrix || !taken) {
+      return matrix ?? picture.matrix;
+    }
+    const middle = pictureCentre(matrix, taken.width, taken.height);
+    const now = pictureCentre(matrix, picture.width, picture.height);
+    const [a, b, c, d, x, y] = matrix;
+    return [a, b, c, d, x + middle.x - now.x, y + middle.y - now.y];
+  }
+
   holds(pointerId: number): boolean {
     return this.holding?.fingers.has(pointerId) ?? false;
   }

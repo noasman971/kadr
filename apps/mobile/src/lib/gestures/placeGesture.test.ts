@@ -88,6 +88,17 @@ describe("placing a picture with fingers", () => {
     expect(gesture.matrix).toBeNull();
   });
 
+  it("keeps the box on its middle when the title's words change under the finger", () => {
+    const { gesture } = begun();
+    const shorter = { ...START.picture, width: 120 };
+    expect(gesture.matrixOf(shorter)).toEqual(START.picture.matrix);
+    moveTo(gesture, 1, 460, 830);
+    expect(gesture.matrixOf(START.picture)).toEqual([1, 0, 0, 1, 360, 780]);
+    expect(gesture.matrixOf(shorter)).toEqual([1, 0, 0, 1, 400, 780]);
+    gesture.lift(1);
+    expect(gesture.matrixOf(shorter)).toEqual([1, 0, 0, 1, 400, 780]);
+  });
+
   it("does nothing when the corner handle is tapped", () => {
     const { gesture } = begun(true);
     moveTo(gesture, 1, 606, 800);

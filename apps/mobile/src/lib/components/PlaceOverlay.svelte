@@ -42,13 +42,13 @@
   const title = $derived(editorSession.title.selected?.title ?? null);
   const clip = $derived(title ?? editorSession.picture.selectedPictureClip);
   const isSheetOpen = $derived(sheetSpace.height > 0);
-  /** A title is still placed while its sheet is open, but where words or a size are tried out: its box is not there yet. */
+  /** While the text sheet is open, the title it works on is still placed, and nothing else. */
   const isShown = $derived(
     settings !== null &&
       !editorSession.isPlaying &&
       editorSession.blur.state.phase === "closed" &&
       editorSession.picture.phase === "closed" &&
-      (!isSheetOpen || (editorSession.title.isOpen && editorSession.title.title !== null && title !== null)),
+      (!isSheetOpen || (editorSession.title.isOpen && title !== null && title.id === editorSession.title.title?.id)),
   );
 
   const gesture = new PlaceGesture();
@@ -121,7 +121,7 @@
     if (!picture) {
       return null;
     }
-    const matrix = gesture.matrix ?? picture.matrix;
+    const matrix = gesture.matrixOf(picture);
     const { width, height } = picture;
     return [
       { x: 0, y: 0 },
@@ -269,6 +269,8 @@
     if (point) {
       const placing = gesture.move(event.pointerId, point, { x: event.clientX, y: event.clientY });
       if (placing) {
+        // Words still being typed are sent first, or the title would move with its old ones.
+        void editorSession.title.commitWords();
         // The picture itself follows the finger, not only its box.
         editorSession.tryOut(() => editorSession.title.place(placing.clipId, placing.before, placing.after));
       }
@@ -363,6 +365,7 @@
         <line class="guide" x1={guide.from} x2={guide.to} y1={guide.at} y2={guide.at} vector-effect="non-scaling-stroke" />
       {/if}
     {/each}
+    <!-- Around words or a size being tried out, the box would not fit: it is the project's. -->
     {#if outline && !editorSession.title.isTrying}
       <polygon class="box" points={outline} vector-effect="non-scaling-stroke" />
     {/if}
