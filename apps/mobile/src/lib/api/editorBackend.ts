@@ -92,6 +92,45 @@ export interface MediaVideo {
   sizeInBytes: number;
 }
 
+/** How the last export stands (`src-tauri/src/export_follow.rs`). */
+export interface ExportStanding {
+  format: MobileExportFormat;
+  filePath: string;
+  /** The last thing it said; `null` before its first progress. */
+  lastEvent: ExportEvent | null;
+}
+
+/** What an earlier page of the same run was doing (`src-tauri/src/page_commands.rs`). */
+export interface PageStart {
+  /** The project it was editing, still open in the back end. */
+  view: ProjectView | null;
+  /** Its export, under way or ended without a page to say so. */
+  export: ExportStanding | null;
+  /** Whether files were being chosen or copied: they were added nowhere. */
+  isPickLost: boolean;
+}
+
+/**
+ * Takes up what an earlier page was doing, since Android can make the page
+ * again, or end the app, at any moment; `onExportEvent` hears the rest of its
+ * export.
+ */
+export function startPage(onExportEvent: (event: ExportEvent) => void): Promise<PageStart> {
+  const channel = new Channel<ExportEvent>();
+  channel.onmessage = onExportEvent;
+  return invoke("start_page", { onExportEvent: channel });
+}
+
+/** Says that the end of the last export was shown: a page that starts will not show it again. */
+export function forgetExport(): Promise<void> {
+  return invoke("forget_export");
+}
+
+/** Moves into the gallery the exports the app was closed too soon to move; answers how many. */
+export function publishWaitingExports(): Promise<number> {
+  return invoke("publish_waiting_exports");
+}
+
 export function appFacts(): Promise<AppFacts> {
   return invoke("app_facts");
 }
@@ -125,6 +164,14 @@ export function pickSeveral(onProgress: (progress: PickProgress) => void): Promi
   const channel = new Channel<PickProgress>();
   channel.onmessage = onProgress;
   return invoke("pick_several", { onProgress: channel });
+}
+
+/**
+ * Stops the copies of the files chosen, which the user no longer waits for;
+ * the pick under way fails with a `superseded` error.
+ */
+export function stopCopies(): Promise<void> {
+  return invoke("stop_copies");
 }
 
 /** What the picker offers: a video, a video or a photo, a sound, or an `.srt` file (decision record 0143). */

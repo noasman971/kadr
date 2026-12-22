@@ -3,6 +3,8 @@ package org.kadr.mobile
 import android.app.Activity
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.ColorSpace
 import android.graphics.ImageDecoder
 import android.media.ExifInterface
 import android.net.Uri
@@ -25,9 +27,12 @@ import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * What `pickVideo` is asked: the folder the chosen file is copied into, and
@@ -87,8 +92,9 @@ private val SUBTITLE_FILE_TYPES = arrayOf("application/x-subrip", "text/plain", 
  * (decision records 0048 and 0141): Kadr's engine and its projects name media
  * by path, and the pickers only give a `content://` address, readable while the
  * app runs. Neither needs a permission. A photo the engine would read wrong
- * (HEIC, or a camera's JPEG stored on its side with an EXIF orientation) is
- * copied as an upright JPEG instead.
+ * (HEIC, or a camera's JPEG stored on its side with an EXIF orientation), or
+ * too large for a phone (`PhotoSizes`), is written again instead: an upright
+ * JPEG, or a PNG when it is transparent.
  *
  * Registered from Rust (`kadr-mobile`, `media_picker.rs`), which calls
  * `pickVideo` and waits for its answer: `{ "path": "…" }`, or `{}` when the
@@ -97,9 +103,17 @@ private val SUBTITLE_FILE_TYPES = arrayOf("application/x-subrip", "text/plain", 
  * 0146), and answers `{ "names": ["…"], "failedCount": 0 }`. `pickFile` does the same with the
  * system's file picker, for any file (a colour look, phase 9n), kept under its
  * own name as it is.
+ *
+ * `stopCopies` gives up every copy under way, for a page that no longer waits
+ * for them: what was copied is deleted, and the call that asked is refused with
+ * the code `COPY_STOPPED`. `takeLostPick` is what a page asks when it starts
+ * (`PickMark`).
  */
 @TauriPlugin
 class MediaPickerPlugin(private val activity: Activity) : Plugin(activity) {
+  /** Goes up each time the copies under way are given up: a copy started in an older round stops. */
+  private val copyRound = AtomicInteger(0)
+
   @Command
   fun pickVideo(invoke: Invoke) {
     try {
@@ -123,9 +137,9 @@ class MediaPickerPlugin(private val activity: Activity) : Plugin(activity) {
         val shown = if (kind == KIND_VISUAL) PickVisualMedia.ImageAndVideo else PickVisualMedia.VideoOnly
         PickVisualMedia().createIntent(activity, PickVisualMediaRequest(shown))
       }
-      startActivityForResult(invoke, intent, "videoPicked")
+      openPicker(invoke, intent, "videoPicked")
     } catch (exception: Exception) {
-      invoke.reject(exception.message ?: "the photo picker could not open")
+      refuse(invoke, exception, "the photo picker could not open")
     }
   }
 
@@ -137,9 +151,9 @@ class MediaPickerPlugin(private val activity: Activity) : Plugin(activity) {
         // The picker numbers the chosen ones: the order of the clips.
         .setOrderedSelection(true)
         .build()
-      startActivityForResult(invoke, PickMultipleVisualMedia().createIntent(activity, request), "severalPicked")
+      openPicker(invoke, PickMultipleVisualMedia().createIntent(activity, request), "severalPicked")
     } catch (exception: Exception) {
-      invoke.reject(exception.message ?: "the photo picker could not open")
+      refuse(invoke, exception, "the photo picker could not open")
     }
   }
 
@@ -147,34 +161,62 @@ class MediaPickerPlugin(private val activity: Activity) : Plugin(activity) {
   fun severalPicked(invoke: Invoke, result: ActivityResult) {
     val uris = PickMultipleVisualMedia().parseResult(result.resultCode, result.data)
     if (uris.isEmpty()) {
-      invoke.resolve(JSObject())
+      answer(invoke, JSObject())
       return
     }
     val arguments = invoke.parseArgs(PickSeveralArgs::class.java)
+    val round = copyRound.get()
     fun report(copied: Int) {
       arguments.onProgress.send(JSObject().put("copied", copied).put("total", uris.size))
     }
     report(0)
     // Phone videos can weigh gigabytes: copy them away from the interface's thread.
     Thread {
-      val names = JSArray()
-      var firstFailure: String? = null
-      uris.forEachIndexed { index, uri ->
-        try {
-          names.put(copyIntoFolder(uri, File(arguments.destinationFolder)).name)
-        } catch (exception: Exception) {
-          // The others are still wanted: this one is counted, and told.
-          Logger.error("Kadr: a chosen file could not be copied: ${exception.message}")
-          firstFailure = firstFailure ?: exception.message ?: "a chosen file could not be copied"
+      val copies = mutableListOf<File>()
+      try {
+        var firstFailure: Exception? = null
+        uris.forEachIndexed { index, uri ->
+          try {
+            copies.add(copyIntoFolder(uri, File(arguments.destinationFolder), round))
+          } catch (stopped: CopyStoppedException) {
+            throw stopped
+          } catch (exception: Exception) {
+            // The others are still wanted: this one is counted, and told.
+            Logger.error("Kadr: a chosen file could not be copied: ${exception.message}")
+            firstFailure = firstFailure ?: exception
+          }
+          report(index + 1)
         }
-        report(index + 1)
-      }
-      if (names.length() == 0) {
-        invoke.reject(firstFailure ?: "the chosen files could not be copied")
-      } else {
-        invoke.resolve(JSObject().put("names", names).put("failedCount", uris.size - names.length()))
+        if (copies.isEmpty()) {
+          throw firstFailure ?: IOException("the chosen files could not be copied")
+        }
+        checkIsStillWanted(round)
+        val names = JSArray().apply { copies.forEach { put(it.name) } }
+        answer(invoke, JSObject().put("names", names).put("failedCount", uris.size - copies.size))
+      } catch (exception: Exception) {
+        // Nobody will use the copies of a pick given up.
+        copies.forEach { it.delete() }
+        refuse(invoke, exception, "the chosen files could not be copied")
       }
     }.start()
+  }
+
+  /** Gives up the copies under way: the page that asked for them no longer waits. */
+  @Command
+  fun stopCopies(invoke: Invoke) {
+    copyRound.incrementAndGet()
+    invoke.resolve(JSObject())
+  }
+
+  /**
+   * Whether files were being chosen or copied for a page that was closed
+   * meanwhile (`{ "isLost": true }`), asked by a page that starts: it waits for
+   * no copy yet, so those still under way stop.
+   */
+  @Command
+  fun takeLostPick(invoke: Invoke) {
+    copyRound.incrementAndGet()
+    invoke.resolve(JSObject().put("isLost", PickMark.take(activity)))
   }
 
   @Command
@@ -185,9 +227,9 @@ class MediaPickerPlugin(private val activity: Activity) : Plugin(activity) {
         addCategory(Intent.CATEGORY_OPENABLE)
         type = "*/*"
       }
-      startActivityForResult(invoke, intent, "filePicked")
+      openPicker(invoke, intent, "filePicked")
     } catch (exception: Exception) {
-      invoke.reject(exception.message ?: "the file picker could not open")
+      refuse(invoke, exception, "the file picker could not open")
     }
   }
 
@@ -210,66 +252,107 @@ class MediaPickerPlugin(private val activity: Activity) : Plugin(activity) {
   fun filePicked(invoke: Invoke, result: ActivityResult) {
     val uri = result.data?.data
     if (result.resultCode != Activity.RESULT_OK || uri == null) {
-      invoke.resolve(JSObject())
+      answer(invoke, JSObject())
       return
     }
-    val destinationFolder = invoke.parseArgs(PickFileArgs::class.java).destinationFolder
-    Thread {
-      try {
-        val copy = copyIntoFolder(uri, File(destinationFolder), plainFileNameOf(uri))
-        invoke.resolve(JSObject().put("path", copy.absolutePath))
-      } catch (exception: Exception) {
-        Logger.error("Kadr: the chosen file could not be copied: ${exception.message}")
-        invoke.reject(exception.message ?: "the chosen file could not be copied")
-      }
-    }.start()
+    val folder = File(invoke.parseArgs(PickFileArgs::class.java).destinationFolder)
+    copyChosenFile(invoke) { round -> copyIntoFolder(uri, folder, round, plainFileNameOf(uri)) }
   }
 
   @ActivityCallback
   fun videoPicked(invoke: Invoke, result: ActivityResult) {
     val uri = result.data?.data
     if (result.resultCode != Activity.RESULT_OK || uri == null) {
-      invoke.resolve(JSObject())
+      answer(invoke, JSObject())
       return
     }
-    val arguments = invoke.parseArgs(PickVideoArgs::class.java)
-    // A phone video can weigh gigabytes: copy it away from the interface's thread.
+    val folder = File(invoke.parseArgs(PickVideoArgs::class.java).destinationFolder)
+    copyChosenFile(invoke) { round -> copyIntoFolder(uri, folder, round) }
+  }
+
+  /** Runs `copy` away from the interface's thread (a phone video can weigh gigabytes) and answers the copy's path. */
+  private fun copyChosenFile(invoke: Invoke, copy: (round: Int) -> File) {
+    val round = copyRound.get()
     Thread {
       try {
-        val copy = copyIntoFolder(uri, File(arguments.destinationFolder))
-        invoke.resolve(JSObject().put("path", copy.absolutePath))
+        answer(invoke, JSObject().put("path", copy(round).absolutePath))
       } catch (exception: Exception) {
-        Logger.error("Kadr: the chosen video could not be copied: ${exception.message}")
-        invoke.reject(exception.message ?: "the chosen video could not be copied")
+        refuse(invoke, exception, "the chosen file could not be copied")
       }
     }.start()
+  }
+
+  /** Opens a picker; the page's wait for its files is remembered until `answer` or `refuse`. */
+  private fun openPicker(invoke: Invoke, picker: Intent, callbackName: String) {
+    PickMark.put(activity, invoke.id)
+    startActivityForResult(invoke, picker, callbackName)
+  }
+
+  private fun answer(invoke: Invoke, result: JSObject) {
+    PickMark.clear(activity, invoke.id)
+    invoke.resolve(result)
+  }
+
+  private fun refuse(invoke: Invoke, exception: Exception, whatFailed: String) {
+    PickMark.clear(activity, invoke.id)
+    if (exception is CopyStoppedException) {
+      invoke.reject(exception.message, COPY_STOPPED)
+    } else {
+      Logger.error("Kadr: $whatFailed: ${exception.message}")
+      invoke.reject(exception.message ?: whatFailed)
+    }
+  }
+
+  /** Throws when the copies of `round` were given up. */
+  private fun checkIsStillWanted(round: Int) {
+    if (round != copyRound.get()) {
+      throw CopyStoppedException()
+    }
   }
 
   /**
    * Copies the content at `uri` into `folder` and returns the copy: as it is
    * under `plainName` when one is given (any file), or else under its own name,
-   * a photo the engine would read wrong rewritten as an upright JPEG.
+   * a photo the engine would read wrong or too large for a phone written again.
+   * Stops as soon as the copies of `round` are given up.
    */
-  private fun copyIntoFolder(uri: Uri, folder: File, plainName: String? = null): File {
+  private fun copyIntoFolder(uri: Uri, folder: File, round: Int, plainName: String? = null): File {
     if (!folder.isDirectory && !folder.mkdirs()) {
       throw IOException("the folder ${folder.absolutePath} could not be created")
     }
+    checkIsStillWanted(round)
     val type = activity.contentResolver.getType(uri) ?: ""
-    val isRewritten =
-      plainName == null && type.startsWith("image/") && (type !in PHOTO_TYPES_READ_AS_THEY_ARE || isTurnedByExif(uri))
-    val name = plainName ?: fileNameOf(uri)
-    val copy = freeFileIn(folder, if (isRewritten) "${name.substringBeforeLast('.')}.jpg" else name)
-    // Written under another name first: a copy cut short (no space left) never
-    // looks like a video.
-    val partial = File(folder, "${copy.name}.part")
+    val name = plainName ?: fileNameOf(uri, type)
+    val photo = if (plainName == null && type.startsWith(IMAGE_TYPES)) photoToWriteAgain(uri, type) else null
     try {
-      if (isRewritten) {
-        writeUprightJpeg(uri, partial)
-      } else {
-        val input = activity.contentResolver.openInputStream(uri)
-          ?: throw IOException("the chosen file could not be read")
-        input.use { source -> partial.outputStream().use { source.copyTo(it, COPY_BUFFER_SIZE) } }
+      return when {
+        photo == null -> writeCopy(folder, name) { target ->
+          val input = activity.contentResolver.openInputStream(uri)
+            ?: throw IOException("the chosen file could not be read")
+          input.use { source -> copyWhileWanted(source, target, round) }
+        }
+        photo.hasAlpha() -> writeCopy(folder, "${PickedFileNames.stemOf(name)}.png") { target ->
+          writePhoto(photo, Bitmap.CompressFormat.PNG, target)
+        }
+        else -> writeCopy(folder, "${PickedFileNames.stemOf(name)}.jpg") { target ->
+          writePhoto(photo, Bitmap.CompressFormat.JPEG, target)
+        }
       }
+    } finally {
+      photo?.recycle()
+    }
+  }
+
+  /**
+   * Has `write` fill a new file of `folder` called `name`, or "name (2)" and so
+   * on when it is taken. Written under another name first: a copy cut short (no
+   * space left) never looks like a video.
+   */
+  private fun writeCopy(folder: File, name: String, write: (OutputStream) -> Unit): File {
+    val copy = reserveNameIn(folder, name)
+    val partial = unfinishedFileOf(copy)
+    try {
+      partial.outputStream().use(write)
       if (!partial.renameTo(copy)) {
         throw IOException("the copy could not be named ${copy.name}")
       }
@@ -277,6 +360,52 @@ class MediaPickerPlugin(private val activity: Activity) : Plugin(activity) {
       partial.delete()
     }
     return copy
+  }
+
+  /** The file a copy that will be `copy` is written into. */
+  private fun unfinishedFileOf(copy: File) = File(copy.parentFile, "${copy.name}${PickedFileNames.UNFINISHED_SUFFIX}")
+
+  /**
+   * The first free name for `name` in `folder`, kept by making its unfinished
+   * file at once: two copies can run together (one just given up, one of the
+   * next project), and must never write the same file.
+   */
+  @Synchronized
+  private fun reserveNameIn(folder: File, name: String): File {
+    val copy = freeFileIn(folder, name)
+    if (!unfinishedFileOf(copy).createNewFile()) {
+      throw IOException("the copy ${copy.name} could not be started")
+    }
+    return copy
+  }
+
+  /** Copies `source` into `target`, stopping between two buffers once the copies of `round` are given up. */
+  private fun copyWhileWanted(source: InputStream, target: OutputStream, round: Int) {
+    val buffer = ByteArray(COPY_BUFFER_SIZE)
+    while (true) {
+      checkIsStillWanted(round)
+      val count = source.read(buffer)
+      if (count < 0) {
+        return
+      }
+      target.write(buffer, 0, count)
+    }
+  }
+
+  /**
+   * The photo at `uri` upright and at the size it is kept at, when the engine
+   * cannot take the file as it is; `null` when it can. Only the file's header
+   * is read to tell.
+   */
+  private fun photoToWriteAgain(uri: Uri, type: String): Bitmap? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    activity.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+    val isKeptWhole = PhotoSizes.scaleOf(bounds.outWidth, bounds.outHeight) == 1.0
+    return if (type in PHOTO_TYPES_READ_AS_THEY_ARE && isKeptWhole && !isTurnedByExif(uri)) {
+      null
+    } else {
+      decodeUprightPhoto(uri)
+    }
   }
 
   /**
@@ -295,97 +424,105 @@ class MediaPickerPlugin(private val activity: Activity) : Plugin(activity) {
     }
 
   /**
-   * Decodes the photo upright (`ImageDecoder` applies its EXIF orientation),
-   * at most `LARGEST_PHOTO_SIDE` pixels on its longer side, and writes it into
-   * `destination` as a JPEG.
+   * Decodes the photo upright (`ImageDecoder` applies its EXIF orientation), at
+   * the size photos are kept at (`PhotoSizes`), in the colours the engine reads
+   * a photo in (sRGB). A large photo is never decoded whole: told its final size
+   * before it starts, the decoder skips pixels as `inSampleSize` would.
    */
-  private fun writeUprightJpeg(uri: Uri, destination: File) {
+  private fun decodeUprightPhoto(uri: Uri): Bitmap {
     val source = ImageDecoder.createSource(activity.contentResolver, uri)
-    val bitmap = ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
-      val longest = maxOf(info.size.width, info.size.height)
-      if (longest > LARGEST_PHOTO_SIDE) {
-        val scale = LARGEST_PHOTO_SIDE.toDouble() / longest
-        decoder.setTargetSize(
-          (info.size.width * scale).toInt().coerceAtLeast(1),
-          (info.size.height * scale).toInt().coerceAtLeast(1),
-        )
-      }
-      decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-    }
     try {
-      destination.outputStream().use { output ->
-        if (!bitmap.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, output)) {
-          throw IOException("the photo could not be written")
+      return ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+        val scale = PhotoSizes.scaleOf(info.size.width, info.size.height)
+        if (scale < 1.0) {
+          decoder.setTargetSize(
+            PhotoSizes.scaled(info.size.width, scale),
+            PhotoSizes.scaled(info.size.height, scale),
+          )
         }
+        decoder.setTargetColorSpace(ColorSpace.get(ColorSpace.Named.SRGB))
+        decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
       }
-    } finally {
-      bitmap.recycle()
+    } catch (error: OutOfMemoryError) {
+      throw IOException("the photo is too large for this phone's memory")
     }
   }
 
-  /** The name the picker gives, made safe for a file, with an extension. */
-  private fun fileNameOf(uri: Uri): String {
-    val shownName = activity.contentResolver
+  private fun writePhoto(photo: Bitmap, format: Bitmap.CompressFormat, target: OutputStream) {
+    if (!photo.compress(format, PHOTO_QUALITY, target)) {
+      throw IOException("the photo could not be written")
+    }
+  }
+
+  /** The name the picker gives the file; empty when it gives none. */
+  private fun shownNameOf(uri: Uri): String =
+    activity.contentResolver
       .query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
       ?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
-    val safeName = (shownName ?: "")
-      .replace(Regex("[^A-Za-z0-9._ -]"), "_")
-      .trim()
-    val stem = safeName.substringBeforeLast('.').trim()
-    val extension = if (safeName.contains('.')) safeName.substringAfterLast('.') else extensionOf(uri)
+      ?: ""
+
+  /** The name the picker gives, made safe for a file, with an extension. */
+  private fun fileNameOf(uri: Uri, type: String): String {
+    val name = PickedFileNames.safe(shownNameOf(uri))
+    val extension = PickedFileNames.extensionOf(name).ifEmpty { extensionOf(type) }
+    val stem = PickedFileNames.stemOf(name)
     // The photo picker hides the file's own name and gives its number in the
-    // gallery ("34.mp4"), which would name the project "34".
-    val readableStem = if (stem.all { it.isDigit() }) importedName(uri) else stem
-    return "$readableStem.${extension.ifEmpty { "mp4" }}"
+    // gallery ("34.mp4"), which would name the project "34". A song really can
+    // be called "01".
+    val isNumberInGallery = type.startsWith(IMAGE_TYPES) || type.startsWith(VIDEO_TYPES)
+    val isUnnamed = stem.isEmpty() || (isNumberInGallery && stem.all { it.isDigit() })
+    return "${if (isUnnamed) importedName(type) else stem}.$extension"
   }
 
   /** The name the picker gives, made safe for a file; `file` when it gives none. */
-  private fun plainFileNameOf(uri: Uri): String {
-    val shownName = activity.contentResolver
-      .query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-      ?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
-    return (shownName ?: "")
-      .replace(Regex("[^A-Za-z0-9._ -]"), "_")
-      .trim()
-      .ifEmpty { "file" }
-  }
+  private fun plainFileNameOf(uri: Uri): String = PickedFileNames.safe(shownNameOf(uri)).ifEmpty { "file" }
 
-  /** The extension of the content's type, `mp4` when it has none. */
-  private fun extensionOf(uri: Uri): String =
-    activity.contentResolver.getType(uri)
-      ?.let { MimeTypeMap.getSingleton().getExtensionFromMimeType(it) }
-      ?: "mp4"
+  /** The extension of files of `type`, `mp4` when it has none. */
+  private fun extensionOf(type: String): String =
+    MimeTypeMap.getSingleton().getExtensionFromMimeType(type) ?: "mp4"
 
   /** A name like the phone's camera gives its videos and photos, from the moment of the import. */
-  private fun importedName(uri: Uri): String {
-    val isPhoto = activity.contentResolver.getType(uri)?.startsWith("image/") == true
-    val prefix = if (isPhoto) "IMG_" else "VID_"
+  private fun importedName(type: String): String {
+    val prefix = when {
+      type.startsWith(IMAGE_TYPES) -> "IMG_"
+      type.startsWith(SOUND_TYPES) -> "AUD_"
+      else -> "VID_"
+    }
     return prefix + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.ROOT).format(Date())
   }
 
-  /** `name` in `folder`, or "name (2)", "name (3)"… when it is taken. */
+  /** `name` in `folder`, or "name (2)", "name (3)"… when a file or a copy under way has it. */
   private fun freeFileIn(folder: File, name: String): File {
     val dot = name.lastIndexOf('.')
     val stem = if (dot > 0) name.substring(0, dot) else name
     val extension = if (dot > 0) name.substring(dot) else ""
     var candidate = File(folder, name)
     var number = 2
-    while (candidate.exists()) {
+    while (candidate.exists() || unfinishedFileOf(candidate).exists()) {
       candidate = File(folder, "$stem ($number)$extension")
       number += 1
     }
     return candidate
   }
 
+  /** The page gave up the copies under way. */
+  private class CopyStoppedException : IOException("the copy was stopped")
+
   private companion object {
     const val COPY_BUFFER_SIZE = 1024 * 1024
 
-    /** Photos Kadr's engine reads itself (`still_image.rs`); others are rewritten as JPEG. */
+    /** Photos Kadr's engine reads itself (`still_image.rs`); others are written again. */
     val PHOTO_TYPES_READ_AS_THEY_ARE = setOf("image/jpeg", "image/png", "image/webp")
 
-    /** A rewritten photo's longer side at most, in pixels: twice a 4K frame's height. */
-    const val LARGEST_PHOTO_SIDE = 4320
+    /** A JPEG written again; a PNG loses nothing whatever it says. */
+    const val PHOTO_QUALITY = 95
 
-    const val JPEG_QUALITY = 95
+    /** How the types of photos, videos and sounds start. */
+    const val IMAGE_TYPES = "image/"
+    const val VIDEO_TYPES = "video/"
+    const val SOUND_TYPES = "audio/"
+
+    /** The code a call is refused with once its copies are given up (`media_picker.rs`). */
+    const val COPY_STOPPED = "copyStopped"
   }
 }

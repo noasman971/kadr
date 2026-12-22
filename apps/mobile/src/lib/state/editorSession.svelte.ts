@@ -236,6 +236,8 @@ export class EditorSession {
   private exportStart: Promise<void> = Promise.resolve();
   /** What the user waits for now (`null`: nothing). */
   private load: Load | null = null;
+  /** Whether what an earlier page was doing was asked for (`takeUpAgain`). */
+  private hasTakenUp = false;
   private isShowingFrame = false;
   private wantedTicks: number | null = null;
   /** The edit under a finger, shown by the preview and not made yet (`tryOut`). */
@@ -354,6 +356,46 @@ export class EditorSession {
       this.facts = facts;
       this.projects = projects;
       this.mediaVideos = mediaVideos;
+    } catch (error) {
+      this.failure = describeEditorFailure(error);
+    }
+    if (!this.hasTakenUp) {
+      this.hasTakenUp = true;
+      await this.takeUpAgain();
+    }
+  }
+
+  /**
+   * Shows again what an earlier page was doing, once, when this one starts:
+   * the project it was editing and its export. Says that files being chosen
+   * were lost, and that an export of an earlier run reached the gallery.
+   */
+  private async takeUpAgain(): Promise<void> {
+    const heardEvents: ExportEvent[] = [];
+    let hear = (event: ExportEvent): void => {
+      heardEvents.push(event);
+    };
+    try {
+      const start = await this.inOrder(() => backend.startPage((event) => hear(event)));
+      const isFree = !this.view && !this.load;
+      if (start.view && isFree) {
+        this.showProject(start.view);
+        const standing = start.export;
+        if (standing) {
+          this.exportState = { phase: "running", format: standing.format, fraction: 0, filePath: standing.filePath };
+          hear = (event) => this.followExport(event, standing.format);
+          const missedEvents = standing.lastEvent ? [standing.lastEvent, ...heardEvents] : heardEvents;
+          missedEvents.forEach(hear);
+        }
+      }
+      if (start.isPickLost && isFree) {
+        this.notice = translate("home.pickLost");
+      }
+      const savedCount = await backend.publishWaitingExports();
+      if (savedCount > 0 && !this.view && !this.load) {
+        const words = translate(savedCount === 1 ? "home.oneExportSaved" : "home.exportsSaved", { count: savedCount });
+        this.notice = this.notice ? `${this.notice} ${words}` : words;
+      }
     } catch (error) {
       this.failure = describeEditorFailure(error);
     }
@@ -491,12 +533,15 @@ export class EditorSession {
 
   /**
    * Stops waiting for what is on its way: the screen can be used again at once.
-   * The phone still copies the files chosen (nothing stops its picker's
-   * copies), but nothing will use them: answers the words that say so, `null`
-   * when no file is lost.
+   * The copies of the files chosen stop too, and those made are deleted, since
+   * nothing will use them: answers the words that say so, `null` when no file
+   * is lost.
    */
   private leaveLoad(): string | null {
     const copyingCount = this.load?.copyingCount ?? 0;
+    // Also those a tool asked for (a video replacing a clip's). Copies that
+    // could not be stopped only take storage.
+    void backend.stopCopies().catch(() => undefined);
     this.endLoad();
     if (copyingCount === 0) {
       return null;
@@ -953,6 +998,8 @@ export class EditorSession {
   dismissExport(): void {
     if (this.exportState.phase !== "running" && this.exportState.phase !== "saving") {
       this.exportState = { phase: "idle" };
+      // Only a page that starts would show it again.
+      void backend.forgetExport().catch(() => undefined);
     }
   }
 

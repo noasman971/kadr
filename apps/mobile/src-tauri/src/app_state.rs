@@ -3,7 +3,8 @@
 //! transcriptions, the blur tool's analysis, the stabilisation's and the Sound
 //! sheet's.
 
-use std::sync::Arc;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
 use kadr_app_backend::beat_jobs::BeatAnalyses;
 use kadr_app_backend::loudness_jobs::LoudnessMeasures;
@@ -18,6 +19,7 @@ use kadr_engine::MediaBackend;
 
 use crate::app_folders::AppFolders;
 use crate::editor::Editor;
+use crate::export_follow::{ExportFollower, GalleryMoves};
 use crate::preview_engine::PreviewEngine;
 use crate::proxy_maker::ProxyMaker;
 use crate::trial_folder::TrialFolder;
@@ -37,6 +39,13 @@ pub struct MobileState {
     pub backend: Arc<dyn MediaBackend>,
     /// The project being edited and the export slot.
     pub editor: Arc<Editor>,
+    /// How the last export stands, for a page that starts in the middle of it.
+    pub export_follower: ExportFollower,
+    /// The exports moved into the phone's gallery.
+    pub gallery_moves: GalleryMoves,
+    /// The exports an earlier run of the app finished without moving them into
+    /// the gallery; taken by the first page that asks.
+    pub waiting_exports: Mutex<Vec<PathBuf>>,
     /// Mixes the project's sound while it plays (decision 0049).
     pub sound: Arc<PlaybackSound>,
     /// The thread making the touch timeline's thumbnails (decision 0049), from

@@ -24,11 +24,19 @@ import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
 import java.io.File
 import java.io.IOException
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
-/** What `publishVideo` is asked: the finished export in the app's folder. */
+/**
+ * What `publishVideo` is asked: the finished export in the app's folder, and
+ * whether Android 9's question may be asked now (not for an export of an earlier
+ * run, which nobody waits for).
+ */
 @InvokeArg
 class PublishVideoArgs {
   lateinit var filePath: String
+  var asksPermission: Boolean = true
 }
 
 /** What `shareVideo` is asked: the gallery's entry, or else a file of the app's folder. */
@@ -73,7 +81,11 @@ class GalleryPlugin(private val activity: Activity) : Plugin(activity) {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q &&
       getPermissionState(STORAGE_PERMISSION) != PermissionState.GRANTED
     ) {
-      requestPermissionForAlias(STORAGE_PERMISSION, invoke, "publishOnceAnswered")
+      if (invoke.parseArgs(PublishVideoArgs::class.java).asksPermission) {
+        requestPermissionForAlias(STORAGE_PERMISSION, invoke, "publishOnceAnswered")
+      } else {
+        invoke.resolve(JSObject())
+      }
       return
     }
     publish(invoke)
@@ -139,39 +151,20 @@ class GalleryPlugin(private val activity: Activity) : Plugin(activity) {
     if (!file.isFile) {
       throw IOException("${file.absolutePath} does not exist")
     }
-    val resolver = activity.contentResolver
-    val kind = kindOfFile(file)
-    val folder = "${kind.galleryDirectory}/$GALLERY_FOLDER"
-    val pending = ContentValues().apply {
-      put(MediaStore.MediaColumns.DISPLAY_NAME, file.name)
-      put(MediaStore.MediaColumns.MIME_TYPE, kind.mimeTypeOf(file))
-      put(MediaStore.MediaColumns.RELATIVE_PATH, folder)
-      put(MediaStore.MediaColumns.IS_PENDING, 1)
-    }
-    val collection = when (kind) {
-      ExportKind.SOUND -> MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-      ExportKind.PICTURE -> MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-      ExportKind.VIDEO -> MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-    }
-    val uri = resolver.insert(collection, pending)
-      ?: throw IOException("the gallery refused a new file")
-    try {
-      val output = resolver.openOutputStream(uri)
-        ?: throw IOException("the gallery's file could not be opened")
-      output.use { target -> file.inputStream().use { source -> source.copyTo(target, COPY_BUFFER_SIZE) } }
-      val published = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
-      resolver.update(uri, published, null, null)
-    } catch (exception: Exception) {
-      // A half-written entry would show in the gallery as a broken file.
-      resolver.delete(uri, null, null)
-      throw exception
+    val folder = galleryFolderOf(kindOfFile(file))
+    val uri = try {
+      copyIntoGallery(file, file.name, folder)
+    } catch (refusal: NameRefusedException) {
+      // The gallery numbers the exports of a same name, but only a few dozen.
+      Logger.error("Kadr: the gallery refused the name ${file.name}: ${refusal.message}")
+      copyIntoGallery(file, datedNameOf(file), folder)
     }
     // The gallery's copy is the export from now on.
     if (!file.delete()) {
       Logger.error("Kadr: ${file.absolutePath} stayed in the app's folder")
     }
     // The gallery renames a file whose name is taken ("Name (1).mp4").
-    val name = resolver
+    val name = activity.contentResolver
       .query(uri, arrayOf(MediaStore.MediaColumns.DISPLAY_NAME), null, null, null)
       ?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
       ?: file.name
@@ -181,6 +174,65 @@ class GalleryPlugin(private val activity: Activity) : Plugin(activity) {
       put("name", name)
     }
   }
+
+  /**
+   * Copies `file` into a new entry of the gallery's `folder` called `name`, seen
+   * by the other apps once it is whole, and answers the entry's address.
+   */
+  @RequiresApi(Build.VERSION_CODES.Q)
+  private fun copyIntoGallery(file: File, name: String, folder: String): Uri {
+    val resolver = activity.contentResolver
+    val kind = kindOfFile(file)
+    val pending = ContentValues().apply {
+      put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+      put(MediaStore.MediaColumns.MIME_TYPE, kind.mimeTypeOf(file))
+      put(MediaStore.MediaColumns.RELATIVE_PATH, folder)
+      put(MediaStore.MediaColumns.IS_PENDING, 1)
+    }
+    val collection = when (kind) {
+      ExportKind.SOUND -> MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+      ExportKind.PICTURE -> MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+      ExportKind.VIDEO -> MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+    }
+    val uri = refusedForItsName { resolver.insert(collection, pending) }
+      ?: throw NameRefusedException("the gallery refused a new file")
+    try {
+      val output = resolver.openOutputStream(uri)
+        ?: throw IOException("the gallery's file could not be opened")
+      output.use { target -> file.inputStream().use { source -> source.copyTo(target, COPY_BUFFER_SIZE) } }
+      val published = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
+      refusedForItsName { resolver.update(uri, published, null, null) }
+    } catch (exception: Exception) {
+      // A half-written entry would show in the gallery as a broken file.
+      resolver.delete(uri, null, null)
+      throw exception
+    }
+    return uri
+  }
+
+  /**
+   * Runs `write`, a change of the gallery's entries. It fails with one kind of
+   * error or another, by the phone's version, when it finds no free name for the
+   * file; a full storage fails while the file is copied instead.
+   */
+  private fun <Result> refusedForItsName(write: () -> Result): Result =
+    try {
+      write()
+    } catch (exception: RuntimeException) {
+      throw NameRefusedException(exception.message ?: exception.toString())
+    }
+
+  /** The gallery took no file of that name. */
+  private class NameRefusedException(message: String) : IOException(message)
+
+  /** The export's name with the date and time added, which no other export has. */
+  private fun datedNameOf(file: File): String {
+    val now = SimpleDateFormat("yyyy-MM-dd HH.mm.ss", Locale.ROOT).format(Date())
+    return "${file.nameWithoutExtension} $now.${file.extension}"
+  }
+
+  /** Where the gallery keeps the exports of `kind`, as the phone's file apps show it. */
+  private fun galleryFolderOf(kind: ExportKind) = "${kind.galleryDirectory}/$GALLERY_FOLDER"
 
   /**
    * Android 9: copies the export into the phone's shared folder, has the gallery
@@ -218,7 +270,7 @@ class GalleryPlugin(private val activity: Activity) : Plugin(activity) {
         }
         invoke.resolve(JSObject().apply {
           put("uri", uri.toString())
-          put("folder", "${kind.galleryDirectory}/$GALLERY_FOLDER")
+          put("folder", galleryFolderOf(kind))
           put("name", target.name)
         })
       }

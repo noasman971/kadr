@@ -75,12 +75,22 @@ impl SharedVideo {
     }
 }
 
+/// Whether Android 9's question about the storage permission may be asked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PermissionQuestion {
+    /// The user has just exported: they expect it.
+    Asked,
+    /// Nobody waits for the export: it stays in the app's folder instead.
+    LeftForLater,
+}
+
 /// What `publishVideo` is asked.
 #[cfg(target_os = "android")]
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct PublishVideoArguments<'path> {
     file_path: &'path str,
+    asks_permission: bool,
 }
 
 /// What it answers: the gallery's video, or nothing on Android 9 when the user
@@ -152,6 +162,7 @@ pub const fn has_gallery() -> bool {
 pub fn publish_video<R: Runtime>(
     app: &AppHandle<R>,
     export_path: &Path,
+    permission_question: PermissionQuestion,
 ) -> CommandResult<Option<GalleryVideo>> {
     #[cfg(target_os = "android")]
     {
@@ -163,6 +174,7 @@ pub fn publish_video<R: Runtime>(
                 "publishVideo",
                 PublishVideoArguments {
                     file_path: &file_path,
+                    asks_permission: permission_question == PermissionQuestion::Asked,
                 },
             )
             .map_err(|error| {
@@ -175,7 +187,12 @@ pub fn publish_video<R: Runtime>(
     }
     #[cfg(not(target_os = "android"))]
     {
-        let _ = (app, export_path, ErrorCode::ExportFailed);
+        let _ = (
+            app,
+            export_path,
+            permission_question,
+            ErrorCode::ExportFailed,
+        );
         Ok(None)
     }
 }

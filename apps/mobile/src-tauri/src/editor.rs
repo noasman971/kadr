@@ -21,7 +21,7 @@ use kadr_core::ids::MediaAssetId;
 use kadr_core::media_asset::{MediaAssetDescription, PictureSize};
 use kadr_core::project::{Project, ProjectSettings};
 use kadr_engine::MediaBackend;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 /// The project being edited, if any, and the export slot.
 #[derive(Default)]
@@ -200,7 +200,7 @@ pub fn media_file_path(project: &Project, media_id: MediaAssetId) -> CommandResu
 }
 
 /// What the phone exports (decision records 0047, 0126 and 0152).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum MobileExportFormat {
     /// The video: H.264 (or HEVC) in MP4.
@@ -226,6 +226,13 @@ impl MobileExportFormat {
             Self::Png => "png",
             Self::Jpeg => "jpg",
         }
+    }
+
+    /// Whether the export draws the whole timeline, which takes minutes and as
+    /// many of the phone's codecs as it gives an app: the proxies wait for its
+    /// end. The sound alone and one picture leave them going.
+    pub const fn draws_the_timeline(self) -> bool {
+        matches!(self, Self::Mp4 | Self::Gif)
     }
 }
 

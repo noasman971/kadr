@@ -37,6 +37,9 @@
 //! - [`media_picker`]: videos from the phone's photo picker (decision 0048);
 //! - [`gallery`]: exports moved into the phone's gallery and shared (decision
 //!   0049);
+//! - [`export_follow`] and [`page_commands`]: exports that reach the gallery
+//!   even when Android makes the page again or closes the app, and what a page
+//!   that starts takes up again;
 //! - [`app_state`]: what the commands share;
 //! - [`trial_folder`]: the videos the trial can open, the measurement a script
 //!   asks for, the reports;
@@ -61,10 +64,12 @@ pub mod commands;
 pub mod editor;
 pub mod editor_commands;
 pub mod export_choices;
+pub mod export_follow;
 pub mod frame_protocol;
 pub mod gallery;
 pub mod loudness_commands;
 pub mod media_picker;
+pub mod page_commands;
 pub mod picture_commands;
 pub mod preview_engine;
 pub mod project_file_commands;
@@ -80,7 +85,7 @@ pub mod title_commands;
 pub mod trial_folder;
 
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use kadr_app_backend::beat_jobs::BeatAnalyses;
 use kadr_app_backend::loudness_jobs::LoudnessMeasures;
@@ -96,6 +101,7 @@ use tauri::{App, Manager};
 use crate::app_folders::AppFolders;
 use crate::app_state::MobileState;
 use crate::editor::Editor;
+use crate::export_follow::{ExportFollower, GalleryMoves};
 use crate::preview_engine::PreviewEngine;
 use crate::proxy_maker::ProxyMaker;
 use crate::trial_folder::TrialFolder;
@@ -122,6 +128,14 @@ fn start() -> Result<(), tauri::Error> {
         .plugin(gallery::plugin())
         .setup(|app| {
             let folders = AppFolders::create(app_folder_root(app)?)?;
+            // Before any command can copy or export: they need the state below.
+            let freed_bytes = folders.delete_unfinished_files();
+            if freed_bytes > 0 {
+                report_log::log_text(&format!(
+                    "deleted {freed_bytes} bytes of unfinished copies and exports"
+                ));
+            }
+            let waiting_exports = Mutex::new(folders.finished_exports());
             let trial = TrialFolder::create(trial_folder_root(app)?)?;
             let storage_app = app.handle().clone();
             let proxies = ProxyMaker::start(folders.proxies_folder(), move |folder| {
@@ -137,6 +151,9 @@ fn start() -> Result<(), tauri::Error> {
                 proxies,
                 backend,
                 editor: Arc::new(Editor::default()),
+                export_follower: ExportFollower::default(),
+                gallery_moves: GalleryMoves::default(),
+                waiting_exports,
                 sound: Arc::new(PlaybackSound::new()),
                 transcriptions: Transcriptions::default(),
                 tracking: TrackingJobs::default(),
@@ -152,11 +169,15 @@ fn start() -> Result<(), tauri::Error> {
             frame_protocol::answer_frame_request,
         )
         .invoke_handler(tauri::generate_handler![
+            page_commands::start_page,
+            page_commands::forget_export,
+            page_commands::publish_waiting_exports,
             editor_commands::app_facts,
             editor_commands::list_projects,
             editor_commands::list_media_videos,
             editor_commands::pick_several,
             editor_commands::pick_media,
+            editor_commands::stop_copies,
             editor_commands::add_media_files,
             editor_commands::get_thumbnail,
             editor_commands::get_waveform,
