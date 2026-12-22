@@ -153,7 +153,8 @@ mod tests {
 
     #[test]
     fn a_projects_cover_is_the_start_of_its_first_clip() {
-        // Its first clip shows the interview from 2 s; a title starts with it.
+        // Its first clip plays the interview backwards from 8 s to 2 s, so it
+        // starts on the last moment before 8 s; a title starts with it.
         let interview = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../../crates/kadr-core/tests/fixtures/vertical_interview_format_12.kadr");
         let project = load_project_file(&interview).unwrap();
@@ -161,7 +162,7 @@ mod tests {
             cover_of(&project),
             Some((
                 PathBuf::from("footage/interview.mp4"),
-                Timestamp::from_ticks(2 * 705_600_000)
+                Timestamp::from_ticks(8 * 705_600_000 - 1)
             ))
         );
 
