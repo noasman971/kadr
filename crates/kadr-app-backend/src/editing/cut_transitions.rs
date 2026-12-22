@@ -847,7 +847,8 @@ mod tests {
 
     #[test]
     fn speed_direction_and_speed_curves_are_followed() {
-        let changes: [(&str, fn(&mut Timeline, ClipId)); 3] = [
+        type ClipChange = fn(&mut Timeline, ClipId);
+        let changes: [(&str, ClipChange); 3] = [
             ("twice as fast", |timeline, clip_id| {
                 let speed = PlaybackSpeed::from_multiplier(2.0).unwrap();
                 timeline
