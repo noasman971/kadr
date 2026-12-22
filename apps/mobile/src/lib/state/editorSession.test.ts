@@ -113,8 +113,13 @@ const backend = vi.hoisted(() => ({
 }));
 
 vi.mock("../api/editorBackend", () => backend);
-// The preview's frames never come: the tests look at the sheets only.
-vi.mock("../api/mobileBackend", () => ({ fetchTimedPreviewFrame: () => new Promise(() => undefined) }));
+// The preview's frames never come, unless a test about them says otherwise.
+const preview = vi.hoisted(() => ({
+  fetchTimedPreviewFrame: vi.fn<(timeTicks: number, maxWidth: number, maxHeight: number) => Promise<ArrayBuffer>>(
+    () => new Promise(() => undefined),
+  ),
+}));
+vi.mock("../api/mobileBackend", () => preview);
 
 const { EditorSession } = await import("./editorSession.svelte");
 
@@ -192,6 +197,48 @@ beforeEach(() => {
   backend.listSpeechModels.mockResolvedValue(MODELS);
   backend.stopTranscription.mockResolvedValue(undefined);
   backend.getExportFormats.mockResolvedValue({ videoCodecs: [], soundFormats: [] });
+});
+
+describe("the preview's frame", () => {
+  const ONE_SECOND = 705_600_000;
+  const area = (cssWidth: number, cssHeight: number) => ({ cssWidth, cssHeight, devicePixelRatio: 2 });
+  /** The frames asked so far, as `[ticks, width, height]`. */
+  const askedFrames = () => preview.fetchTimedPreviewFrame.mock.calls;
+
+  beforeEach(() => {
+    preview.fetchTimedPreviewFrame.mockReset();
+    preview.fetchTimedPreviewFrame.mockResolvedValue(new ArrayBuffer(0));
+    backend.openProject.mockResolvedValue(projectView());
+  });
+
+  it("is asked once the preview is measured, never at an unknown size", async () => {
+    const session = new EditorSession();
+    await session.openProject("Interview.kadr");
+    expect(askedFrames()).toEqual([]);
+
+    session.previewArea = area(400, 500);
+    await vi.waitFor(() => expect(session.hasFrame).toBe(true));
+    expect(askedFrames()).toEqual([[0, 800, 1000]]);
+  });
+
+  it("is asked again when a sheet that shrank the preview closes", async () => {
+    const session = new EditorSession();
+    session.previewArea = area(400, 500);
+    await session.openProject("Interview.kadr");
+    await vi.waitFor(() => expect(askedFrames()).toHaveLength(1));
+
+    session.previewArea = area(400, 300);
+    await Promise.resolve();
+    expect(askedFrames()).toHaveLength(1);
+
+    session.seek(ONE_SECOND);
+    await vi.waitFor(() => expect(askedFrames()).toHaveLength(2));
+    expect(askedFrames()[1]).toEqual([ONE_SECOND, 800, 600]);
+
+    session.previewArea = area(400, 500);
+    await vi.waitFor(() => expect(askedFrames()).toHaveLength(3));
+    expect(askedFrames()[2]).toEqual([ONE_SECOND, 800, 1000]);
+  });
 });
 
 describe("automatic subtitles", () => {

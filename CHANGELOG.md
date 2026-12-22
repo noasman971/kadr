@@ -20,6 +20,12 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   project's tools. On/off settings are switches, the *Picture* sheet's groups
   are tabs, and the hints fit on one line.
 
+### Fixed (the phone's look)
+
+- The first project opened after the app started could show a blurred picture
+  until the playhead moved: its first frame was asked before the preview had a
+  size.
+
 ### Added (the phone's look)
 
 - The home screen shows each project's first picture.

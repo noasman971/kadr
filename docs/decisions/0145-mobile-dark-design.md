@@ -60,5 +60,7 @@ people the light one, which the owner did not want.
 - A new component gets the look by using the tokens and the shared pieces
   (`BottomSheet`, `ChoiceChips`); one that picks the accent for a chosen state
   would break the rule above.
-- The preview asks for new frames, at the smaller size, when a sheet opens or
-  closes.
+- A frame asked while a sheet is open has the shrunk preview's size. When the
+  preview grows back, or is measured for the first time, the session asks the
+  frame again (`previewArea` in `editorSession.svelte.ts`); otherwise it would
+  stay blurred until the playhead moves.
