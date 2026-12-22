@@ -71,7 +71,7 @@ const backend = vi.hoisted(() => ({
       ) => Promise<ExportStarted>
     >(),
   cancelExport: vi.fn<() => Promise<void>>(),
-  publishExport: vi.fn<(fileName: string) => Promise<null>>(),
+  publishExport: vi.fn<(exportFileName: string) => Promise<GalleryVideo | null>>(),
   getExportFormats: vi.fn<() => Promise<ExportFormats>>(),
   replaceClipVideo:
     vi.fn<(clipId: number, mediaFileName: string | null, openingIdentity: number | null) => Promise<EditResponse | null>>(),
