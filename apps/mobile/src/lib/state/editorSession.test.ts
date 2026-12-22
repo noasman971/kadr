@@ -827,6 +827,39 @@ describe("a file chosen for a change", () => {
     expect(session.notice).toContain("Interview");
   });
 
+  it("says that a look or an .srt file was not added when its copy stopped with the project left", async () => {
+    // What the back end answers once the copy was stopped.
+    const stopped = { code: "superseded", details: "the copy was stopped", fileName: null };
+    backend.closeProject.mockResolvedValue(undefined);
+    const words = translate("home.oneFileNotAdded", { name: "Interview" });
+    const leaveWhileCopying = async (
+      picker: typeof backend.pickLookFile | typeof backend.pickMedia,
+      choose: (session: InstanceType<typeof EditorSession>) => Promise<void>,
+    ) => {
+      const session = new EditorSession();
+      const opened = projectView();
+      Object.assign(opened.tracks[0]?.clips[0] ?? {}, { hasPicture: true });
+      backend.openProject.mockResolvedValue(opened);
+      await session.openProject("Interview.kadr");
+      session.select(3);
+      session.picture.open("color");
+      const picked = pendingAnswer<string | null>();
+      picker.mockReturnValueOnce(picked.promise);
+      const choosing = choose(session);
+      await session.closeProject();
+      picked.reject(stopped);
+      await choosing;
+      expect(session.view).toBeNull();
+      expect(session.notice).toBe(words);
+      expect(session.failure).toBeNull();
+    };
+    await leaveWhileCopying(backend.pickLookFile, (session) => session.picture.chooseLook());
+    await leaveWhileCopying(backend.pickMedia, (session) => session.subtitleTools.importFile());
+    expect(backend.pickMedia).toHaveBeenCalledWith("subtitles");
+    expect(backend.chooseClipLutFile).not.toHaveBeenCalled();
+    expect(backend.importSubtitleFile).not.toHaveBeenCalled();
+  });
+
   it("gives a clip its look in its turn, without holding back the other edits during the picker", async () => {
     const session = new EditorSession();
     const opened = projectView();

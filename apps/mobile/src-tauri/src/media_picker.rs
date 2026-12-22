@@ -181,22 +181,6 @@ fn refused_pick(error: tauri::plugin::mobile::PluginInvokeError, code: ErrorCode
     }
 }
 
-/// What `picked` answers, `None` as when the user closed the picker once its
-/// copies were stopped: for a change of a project that is being left, where
-/// nobody waits for an explanation.
-///
-/// # Errors
-///
-/// `picked`'s own error, when the copy failed.
-pub fn nothing_once_stopped<Picked>(
-    picked: CommandResult<Option<Picked>>,
-) -> CommandResult<Option<Picked>> {
-    match picked {
-        Err(error) if error.code == ErrorCode::Superseded => Ok(None),
-        picked => picked,
-    }
-}
-
 /// Stops the copies of the files chosen, for a project the user left: what is
 /// copied already is deleted, and the call that waits for them fails with
 /// [`ErrorCode::Superseded`]. Nothing happens when none is under way, nor on the
@@ -388,22 +372,5 @@ pub fn pick_file<R: Runtime>(app: &AppHandle<R>, folder: &Path) -> CommandResult
             ErrorCode::LutUnreadable,
             "this platform has no file picker: put the file in the app's folder",
         ))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_pick_given_up_is_a_picker_closed_and_a_failed_one_is_told() {
-        assert_eq!(nothing_once_stopped(Ok(Some(3))).unwrap(), Some(3));
-        let stopped = CommandError::new(ErrorCode::Superseded, "the copy was stopped");
-        assert_eq!(nothing_once_stopped::<u32>(Err(stopped)).unwrap(), None);
-        let failed = CommandError::new(ErrorCode::MediaUnreadable, "no space left");
-        assert_eq!(
-            nothing_once_stopped::<u32>(Err(failed)).unwrap_err().code,
-            ErrorCode::MediaUnreadable
-        );
     }
 }
