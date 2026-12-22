@@ -177,14 +177,16 @@ export class TilePlayer {
 
   /** Asks for the picture of each of `tiles` at its `placeOf`, and keeps them. */
   private async film(tiles: Tile[], placeOf: (tile: Tile) => number): Promise<Map<Tile, RgbaPicture>> {
-    const asked = tiles.slice(0, MOST_TILES_ASKED).map((tile) => ({ tile, place: placeOf(tile) }));
+    // Each film is taken now: one forgotten meanwhile is not filled again.
+    const asked = tiles
+      .slice(0, MOST_TILES_ASKED)
+      .map((tile) => ({ tile, place: placeOf(tile), film: this.filmOf(keyOf(tile)) }));
     const fresh = new Map<Tile, RgbaPicture>();
     if (asked.length === 0) {
       return fresh;
     }
     const pictures = await this.ask(asked.map(({ tile, place }) => requestOf(tile, place)));
-    asked.forEach(({ tile, place }, index) => {
-      const film = this.filmOf(keyOf(tile));
+    asked.forEach(({ tile, place, film }, index) => {
       const picture = pictures[index];
       if (!picture) {
         film.hasFailed = true;

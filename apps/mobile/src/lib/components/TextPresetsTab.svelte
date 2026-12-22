@@ -3,6 +3,8 @@
   in one tap, and one is taken away through *Edit* or a long press.
 -->
 <script lang="ts">
+  import { tick } from "svelte";
+
   import type { TextLibraryView } from "$desktop/api/types";
 
   import Icon from "./Icon.svelte";
@@ -32,10 +34,16 @@
     }
   });
 
+  async function remove(name: string): Promise<void> {
+    await tool.deleteSavedLook(name);
+    // Its tile is gone: a look saved later under this name is drawn anew.
+    await tick();
+    textTiles.forget({ kind: "titleStyle", name });
+  }
+
   function choose(name: string): void {
     if (isEditing) {
-      textTiles.forget({ kind: "titleStyle", name });
-      void tool.deleteSavedLook(name);
+      void remove(name);
     } else {
       void tool.applySavedLook(name);
     }

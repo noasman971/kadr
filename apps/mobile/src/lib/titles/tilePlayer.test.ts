@@ -182,6 +182,27 @@ describe("the tile player", () => {
     expect(asked.slice(3).flat().every((request) => request.text === "good")).toBe(true);
   });
 
+  it("draws a forgotten tile anew, even when its picture was on its way", async () => {
+    const answers: Array<(pictures: RgbaPicture[]) => void> = [];
+    const player = new TilePlayer({
+      ask: () => new Promise((resolve) => answers.push(resolve)),
+      now: () => 0,
+      wait: () => settled(),
+      moves: () => true,
+    });
+    const hide = player.show(tileOf("one", null));
+    player.play();
+    hide();
+    player.forget({ kind: "template", id: "one" });
+    answers[0]?.([pictureOf({ subject: { kind: "template", id: "one" }, text: "one", width: 2, height: 2, timeTicks: 0 })]);
+    await settled();
+    const again = tileOf("one", null);
+    player.show(again);
+    await settled();
+    expect(again.drawn).toEqual([]);
+    expect(answers).toHaveLength(2);
+  });
+
   it("shows only whole words to someone who asked for less motion", async () => {
     const { player, asked, isWaiting } = standInPlayer({ moves: false });
     player.show(tileOf("one", 1, 0.5));
