@@ -359,74 +359,90 @@ fn blur_over_the_face() -> EffectKind {
     })
 }
 
-/// How many pixels of `picture` show the red of the face.
-fn face_pixel_count(picture: &RgbaImage) -> usize {
-    picture
+/// How many pixels of two pictures clearly differ.
+fn differing_pixel_count(first: &RgbaImage, second: &RgbaImage) -> usize {
+    first
         .pixels()
-        .filter(|pixel| pixel[0] > 110 && pixel[1] < 70 && pixel[2] < 70)
+        .zip(second.pixels())
+        .filter(|(first, second)| {
+            (0..3).any(|channel| first[channel].abs_diff(second[channel]) > 50)
+        })
         .count()
 }
 
 /// Privacy: whatever a transition does with the two pictures, a face hidden by
 /// a tracked blur is hidden before, on the side leaving and on the one arriving.
+/// The blur paints the face like what is around it, so each picture must be the
+/// one a video without any face gives (some styles bring red light of their own).
 #[test]
 fn a_blurred_face_stays_hidden_during_every_transition() {
     let directory = tempfile::tempdir().unwrap();
     let face = face_video(directory.path());
+    let faceless = solid_colour_video(directory.path(), "green.mp4", [0, 255, 0]);
     let blue = solid_colour_video(directory.path(), "blue.mp4", BLUE);
-    let moments = [1_200, 1_370].map(Timestamp::from_milliseconds);
-    let mut shown_without_blur = 0;
-    for face_leaves in [true, false] {
-        let mut edited = EditedProject::new();
-        let videos = if face_leaves {
-            [&face, &blue]
-        } else {
-            [&blue, &face]
+    // The transition lasts 0.6 s from 1 s on: a moment showing each side.
+    for (face_leaves, milliseconds) in [(true, 1_230), (false, 1_370)] {
+        let edit_with = |video: &Path| {
+            let mut edited = EditedProject::new();
+            let videos = if face_leaves {
+                [video, &blue]
+            } else {
+                [&blue, video]
+            };
+            let clip_ids = [
+                edited.add_video(videos[0], 0),
+                edited.add_video(videos[1], 1),
+            ];
+            (edited, clip_ids)
         };
-        let first_clip_id = edited.add_video(videos[0], 0);
-        let second_clip_id = edited.add_video(videos[1], 1);
-        let face_pixels = |edited: &EditedProject, preference| -> usize {
+        let (mut with_face, [first_clip_id, second_clip_id]) = edit_with(&face);
+        let (mut without_face, [_, faceless_second_clip_id]) = edit_with(&faceless);
+        let mut face_pixels_during = |with_face: &mut EditedProject, style, preference| {
             wait_for_a_turn_on_the_gpu();
-            timeline_pictures_at(
-                edited.session.project(),
-                &test_media_backend(),
-                preference,
-                &moments,
-            )
-            .unwrap()
-            .iter()
-            .map(face_pixel_count)
-            .sum()
+            with_face.set_entry_transition(second_clip_id, style, 600);
+            without_face.set_entry_transition(faceless_second_clip_id, style, 600);
+            let picture_of = |edited: &EditedProject| {
+                timeline_pictures_at(
+                    edited.session.project(),
+                    &test_media_backend(),
+                    preference,
+                    &[Timestamp::from_milliseconds(milliseconds)],
+                )
+                .unwrap()
+                .remove(0)
+            };
+            differing_pixel_count(&picture_of(with_face), &picture_of(&without_face))
         };
         // Without the blur, the test does see the face.
-        edited.set_entry_transition(second_clip_id, TransitionStyle::CircleOpen, 600);
-        shown_without_blur += face_pixels(&edited, RendererPreference::CpuOnly);
+        let seen = face_pixels_during(
+            &mut with_face,
+            TransitionStyle::Fade,
+            RendererPreference::CpuOnly,
+        );
+        assert!(seen > 1_000, "only {seen} pixels of the face are seen");
         let face_clip_id = if face_leaves {
             first_clip_id
         } else {
             second_clip_id
         };
-        edited
+        with_face
             .session
             .execute(AddEffect::new(face_clip_id, blur_over_the_face()))
             .unwrap();
-        for &kind in TransitionKind::ALL {
+        let on_the_cpu = TransitionKind::ALL
+            .iter()
+            .map(|&kind| (kind, RendererPreference::CpuOnly));
+        let on_the_gpu = [TransitionKind::WhipPan, TransitionKind::Shrink]
+            .map(|kind| (kind, RendererPreference::GpuIfAvailable));
+        for (kind, preference) in on_the_cpu.chain(on_the_gpu) {
             let style = TransitionStyle::of_kind(kind, None);
-            edited.set_entry_transition(second_clip_id, style, 600);
-            let shown = face_pixels(&edited, RendererPreference::CpuOnly);
-            assert_eq!(shown, 0, "{style:?}, the face leaves: {face_leaves}");
-        }
-        for kind in [TransitionKind::WhipPan, TransitionKind::Shrink] {
-            let style = TransitionStyle::of_kind(kind, None);
-            edited.set_entry_transition(second_clip_id, style, 600);
-            let shown = face_pixels(&edited, RendererPreference::GpuIfAvailable);
+            let seen = face_pixels_during(&mut with_face, style, preference);
             assert_eq!(
-                shown, 0,
-                "{style:?} on the GPU, the face leaves: {face_leaves}"
+                seen, 0,
+                "{style:?}, {preference:?}, the face leaves: {face_leaves}"
             );
         }
     }
-    assert!(shown_without_blur > 1_000, "{shown_without_blur}");
 }
 
 #[test]
