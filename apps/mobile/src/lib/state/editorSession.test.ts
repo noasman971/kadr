@@ -42,7 +42,7 @@ import type {
   ProjectStarted,
   ProjectSummary,
 } from "../api/editorBackend";
-import { translate, translateDesktopText } from "../i18n/translate";
+import { translate, translateDesktopText, translateUndoLabel } from "../i18n/translate";
 
 const backend = vi.hoisted(() => ({
   openProject: vi.fn<(fileName: string) => Promise<ProjectView>>(),
@@ -89,6 +89,7 @@ const backend = vi.hoisted(() => ({
       ) => Promise<{ clipId: number }>
     >(),
   cancelRegionTracking: vi.fn<() => Promise<void>>(),
+  undo: vi.fn<(openingIdentity: number | null) => Promise<ProjectView>>(),
   pickMedia: vi.fn<(kind: PickedKind) => Promise<string | null>>(),
   pickSeveral: vi.fn<(onProgress: (progress: PickProgress) => void) => Promise<PickedFiles>>(),
   createProject: vi.fn<(mediaFileNames: string[]) => Promise<ProjectStarted>>(),
@@ -1317,6 +1318,24 @@ describe("a project left while something is on its way", () => {
     expect(backend.addMediaFiles).not.toHaveBeenCalled();
     expect(session.loading).toBeNull();
     expect(session.noticesShown).toBe(shown);
+  });
+
+  it("does not say on the home screen what an undo answered meanwhile undid", async () => {
+    const session = await sessionWithMusic();
+    session.view = { ...projectWithMusic(2), undoLabel: "Split clip" };
+    const undone = pendingAnswer<ProjectView>();
+    backend.undo.mockReturnValue(undone.promise);
+    const undoing = session.undo();
+    const leaving = session.closeProject();
+    undone.resolve({ ...projectWithMusic(3), redoLabel: "Split clip" });
+    let saidMeanwhile: string | null = null;
+    backend.closeProject.mockImplementation(async () => {
+      saidMeanwhile = session.notice;
+    });
+    await Promise.all([undoing, leaving]);
+    expect(saidMeanwhile).toBe(translate("editor.undone", { step: translateUndoLabel("Split clip") }));
+    expect(session.view).toBeNull();
+    expect(session.notice).toBeNull();
   });
 
   it("adds the files whose copies ended before the project was left, then closes it without a word", async () => {

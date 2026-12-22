@@ -236,6 +236,8 @@ export class EditorSession {
   private exportStart: Promise<void> = Promise.resolve();
   /** What the user waits for now (`null`: nothing). */
   private load: Load | null = null;
+  /** The project being left, with what to say of its files on the home screen; `null` when none is. */
+  private closing: { filesNotice: string | null } | null = null;
   private isShowingFrame = false;
   private wantedTicks: number | null = null;
   /** The edit under a finger, shown by the preview and not made yet (`tryOut`). */
@@ -424,7 +426,15 @@ export class EditorSession {
   /** Says that some of the chosen files are missing from the timeline. */
   private tellFilesLeftOut(count: number): void {
     if (count > 0) {
-      this.notice = translate(count === 1 ? "editor.oneFileLeftOut" : "editor.filesLeftOut", { count });
+      this.tellOfFiles(translate(count === 1 ? "editor.oneFileLeftOut" : "editor.filesLeftOut", { count }));
+    }
+  }
+
+  /** Says what became of the files chosen; again on the home screen when the project is being left. */
+  private tellOfFiles(words: string): void {
+    this.notice = words;
+    if (this.closing) {
+      this.closing.filesNotice = words;
     }
   }
 
@@ -460,7 +470,10 @@ export class EditorSession {
    */
   async closeProject(): Promise<void> {
     const lostFiles = this.leaveLoad();
-    this.notice = lostFiles;
+    // Tapped twice, the second tap says again what the first one said.
+    const closing = (this.closing ??= { filesNotice: null });
+    closing.filesNotice = lostFiles ?? closing.filesNotice;
+    this.notice = closing.filesNotice;
     this.pause();
     // The back end stops its transcription, its blur analysis and its
     // loudness measure when the project closes.
@@ -475,15 +488,19 @@ export class EditorSession {
     this.picture.forget();
     this.clipMenu.forget();
     await this.inOrder(async () => {
-      await backend.closeProject();
+      try {
+        await backend.closeProject();
+      } finally {
+        this.closing = null;
+      }
       if (this.view) {
         this.view = null;
         this.hasFrame = false;
         this.selectedClipId = null;
         this.cueWords = null;
-        // Said again on the home screen: the editor's own notices fade. What
-        // the last change had to say meanwhile (a file left out) stays too.
-        this.notice = lostFiles ?? this.notice;
+        // Said again on the home screen, where notices do not fade: only what
+        // is about files, not what the last change said (an undo).
+        this.notice = closing.filesNotice;
       }
     });
     await this.loadHome();
@@ -1274,7 +1291,7 @@ export class EditorSession {
       if (this.load !== load) {
         // Leaving has already told it when the copies were known to be under way.
         if (load.copyingCount === 0 && chosenCount > 0) {
-          this.notice = filesNotAdded(chosenCount, project.name);
+          this.tellOfFiles(filesNotAdded(chosenCount, project.name));
         }
         return false;
       }
@@ -1312,11 +1329,13 @@ export class EditorSession {
         if (this.load === load) {
           throw error;
         }
-        this.notice = filesNotAdded(1, project.name);
+        this.tellOfFiles(filesNotAdded(1, project.name));
         return false;
       }
       if (this.load !== load) {
-        this.notice = picked === null ? this.notice : filesNotAdded(1, project.name);
+        if (picked !== null) {
+          this.tellOfFiles(filesNotAdded(1, project.name));
+        }
         return false;
       }
       chosen = picked;
