@@ -64,6 +64,7 @@
   import { addBackStep } from "../state/backSteps";
   import { editorSession } from "../state/editorSession.svelte";
   import { keyboardSpace } from "../state/keyboardSpace.svelte";
+  import { onceRead } from "../state/noticeMoment";
   import { SMALLEST_PREVIEW_HEIGHT, previewCover, sheetSpace } from "../state/sheetSpace.svelte";
 
   let topBar: HTMLElement | undefined = $state();
@@ -133,11 +134,10 @@
   // shown: the same words shown again start the moment again.
   $effect(() => {
     void editorSession.noticesShown;
-    if (untrack(() => editorSession.notice) === null) {
+    if (untrack(() => editorSession.notice === null || editorSession.isNoticeKept)) {
       return;
     }
-    const timer = setTimeout(() => (editorSession.notice = null), 2500);
-    return () => clearTimeout(timer);
+    return onceRead(() => (editorSession.notice = null), document);
   });
 </script>
 
@@ -177,7 +177,9 @@
     <EditorNotice
       failure={editorSession.failure}
       notice={editorSession.notice ?? (view ? loadingLabel : null)}
+      isNoticeKept={editorSession.isNoticeKept}
       onDismiss={() => (editorSession.failure = null)}
+      onDismissNotice={() => (editorSession.notice = null)}
     />
   </PreviewSurface>
 

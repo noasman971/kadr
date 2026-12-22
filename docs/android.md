@@ -485,7 +485,7 @@ Checked on the API 36 emulator (2026-12-22) with real touches:
 - Playing, dragging the timeline, and the back button: the sheet, the selection, then the
   project.
 - The transitions' sheet: its six tabs, their tiles showing the user's own pictures, one
-  transition applied, then put at 11 cuts.
+  transition applied, then put at 10 cuts.
 - The text sheet: its six tabs (33 templates, 34 fonts, 24 effects, 29 animations, *My
   styles*), a title placed with the centre guides, one undo step per drag, then resized
   and turned with two fingers.

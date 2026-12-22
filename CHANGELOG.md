@@ -86,6 +86,12 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
 - "This picture could not be shown." goes away once another frame shows, and messages
   no longer follow the user to the home screen.
 - *Add a subtitle here* opens the subtitle already there, instead of refusing.
+- When the phone has no space left for the files chosen, Kadr says so, with how many are
+  missing for that reason. The message naming missing files stays until it is closed,
+  and the others no longer fade while Kadr is in the background.
+- When a finished export cannot be put in the gallery, the export sheet says that Kadr
+  will try again the next time it starts, instead of "The export did not finish".
+- A new export starts at once while an earlier one is still being put in the gallery.
 - Extracting a clip's sound stops the search for its beats, which would have added a
   step after it.
 - The preview keeps its place when a sheet opened over another one closes, another

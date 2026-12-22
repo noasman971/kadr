@@ -80,6 +80,8 @@ pub struct PickedFiles {
     pub names: Vec<String>,
     /// How many of the chosen files could not be copied.
     pub failed_count: u32,
+    /// How many of these found no space left on the phone.
+    pub no_space_count: u32,
 }
 
 /// What `pickFile` is asked.
@@ -99,8 +101,11 @@ struct PickedVideo {
 }
 
 /// The code the plugin refuses a call with once its copies were stopped.
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", test))]
 const COPY_STOPPED_CODE: &str = "copyStopped";
+/// The code it refuses a call with when the phone has no space left for a copy.
+#[cfg(any(target_os = "android", test))]
+const STORAGE_FULL_CODE: &str = "storageFull";
 
 /// What `takeLostPick` answers.
 #[cfg(target_os = "android")]
@@ -166,34 +171,27 @@ fn registered_picker<R: Runtime>(
         .ok_or_else(|| CommandError::internal("the photo picker plugin is not registered"))
 }
 
-/// The error of a refused pick: `code`, or [`ErrorCode::Superseded`] when its
-/// copies were stopped ([`stop_copies`]), which is no failure.
+/// The error of a refused pick, whatever the file was chosen for: what it holds
+/// is only read once it is copied.
 #[cfg(target_os = "android")]
-fn refused_pick(error: tauri::plugin::mobile::PluginInvokeError, code: ErrorCode) -> CommandError {
+fn refused_pick(error: tauri::plugin::mobile::PluginInvokeError) -> CommandError {
     use tauri::plugin::mobile::PluginInvokeError;
-    match &error {
-        PluginInvokeError::InvokeRejected(refusal)
-            if refusal.code.as_deref() == Some(COPY_STOPPED_CODE) =>
-        {
-            CommandError::new(ErrorCode::Superseded, error)
-        }
-        _ => CommandError::new(code, error),
-    }
+    let plugin_code = match &error {
+        PluginInvokeError::InvokeRejected(refusal) => refusal.code.as_deref(),
+        _ => None,
+    };
+    CommandError::new(code_of_refused_pick(plugin_code), error)
 }
 
-/// What `picked` answers, `None` as when the user closed the picker once its
-/// copies were stopped: for a change of a project that is being left, where
-/// nobody waits for an explanation.
-///
-/// # Errors
-///
-/// `picked`'s own error, when the copy failed.
-pub fn nothing_once_stopped<Picked>(
-    picked: CommandResult<Option<Picked>>,
-) -> CommandResult<Option<Picked>> {
-    match picked {
-        Err(error) if error.code == ErrorCode::Superseded => Ok(None),
-        picked => picked,
+/// What a pick refused with the plugin's `plugin_code` is for the page:
+/// [`ErrorCode::Superseded`] when its copies were stopped ([`stop_copies`]),
+/// which is no failure.
+#[cfg(any(target_os = "android", test))]
+fn code_of_refused_pick(plugin_code: Option<&str>) -> ErrorCode {
+    match plugin_code {
+        Some(COPY_STOPPED_CODE) => ErrorCode::Superseded,
+        Some(STORAGE_FULL_CODE) => ErrorCode::StorageFull,
+        _ => ErrorCode::MediaUnreadable,
     }
 }
 
@@ -272,7 +270,7 @@ pub fn pick_several<R: Runtime>(
                     }),
                 },
             )
-            .map_err(|error| refused_pick(error, ErrorCode::MediaUnreadable))
+            .map_err(refused_pick)
     }
     #[cfg(not(target_os = "android"))]
     {
@@ -309,7 +307,7 @@ pub fn pick_media<R: Runtime>(
                     kind,
                 },
             )
-            .map_err(|error| refused_pick(error, ErrorCode::MediaUnreadable))?;
+            .map_err(refused_pick)?;
         Ok(picked.path.map(PathBuf::from))
     }
     #[cfg(not(target_os = "android"))]
@@ -378,14 +376,14 @@ pub fn pick_file<R: Runtime>(app: &AppHandle<R>, folder: &Path) -> CommandResult
                     destination_folder: &destination,
                 },
             )
-            .map_err(|error| refused_pick(error, ErrorCode::LutUnreadable))?;
+            .map_err(refused_pick)?;
         Ok(picked.path.map(PathBuf::from))
     }
     #[cfg(not(target_os = "android"))]
     {
         let _ = (app, folder);
         Err(CommandError::new(
-            ErrorCode::LutUnreadable,
+            ErrorCode::MediaUnreadable,
             "this platform has no file picker: put the file in the app's folder",
         ))
     }
@@ -396,14 +394,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_pick_given_up_is_a_picker_closed_and_a_failed_one_is_told() {
-        assert_eq!(nothing_once_stopped(Ok(Some(3))).unwrap(), Some(3));
-        let stopped = CommandError::new(ErrorCode::Superseded, "the copy was stopped");
-        assert_eq!(nothing_once_stopped::<u32>(Err(stopped)).unwrap(), None);
-        let failed = CommandError::new(ErrorCode::MediaUnreadable, "no space left");
+    fn a_refused_pick_says_a_full_storage_apart_from_a_file_that_cannot_be_read() {
         assert_eq!(
-            nothing_once_stopped::<u32>(Err(failed)).unwrap_err().code,
-            ErrorCode::MediaUnreadable
+            code_of_refused_pick(Some("copyStopped")),
+            ErrorCode::Superseded
         );
+        assert_eq!(
+            code_of_refused_pick(Some("storageFull")),
+            ErrorCode::StorageFull
+        );
+        // A look's or a subtitle file's too: it was never read.
+        for other in [None, Some("somethingNew")] {
+            assert_eq!(code_of_refused_pick(other), ErrorCode::MediaUnreadable);
+        }
+    }
+
+    #[test]
+    fn the_files_without_space_are_counted_as_the_plugin_says_them() {
+        let picked: PickedFiles =
+            serde_json::from_str(r#"{"names":["a.mp4"],"failedCount":3,"noSpaceCount":2}"#)
+                .unwrap();
+        assert_eq!((picked.failed_count, picked.no_space_count), (3, 2));
+        // The user closed the picker.
+        let none: PickedFiles = serde_json::from_str("{}").unwrap();
+        assert_eq!(none, PickedFiles::default());
     }
 }

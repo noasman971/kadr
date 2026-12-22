@@ -100,8 +100,8 @@ export interface ExportedVideo {
  * Where the export stands. The user first chooses the video or its sound alone
  * (`choosing`). Once written, the file is moved into the gallery (`saving`,
  * decision record 0049); `gallery` says where it went, `null` when it stayed in
- * the app's folder (Android 9, the computer, or a failure, which
- * `galleryFailure` explains).
+ * the app's folder (Android 9, the computer, or a gallery that did not take it:
+ * `hasGalleryFailed`).
  */
 export type ExportState =
   | { phase: "idle" }
@@ -113,7 +113,7 @@ export type ExportState =
       format: MobileExportFormat;
       video: ExportedVideo;
       gallery: GalleryVideo | null;
-      galleryFailure: string | null;
+      hasGalleryFailed: boolean;
     }
   | { phase: "failed"; details: string; unreadableFileName?: string | null }
   | { phase: "cancelled" };
@@ -150,6 +150,9 @@ interface Load {
   copyingCount: number;
 }
 
+/** What the pickers answer when no file was chosen, or none had to be. */
+const NOTHING_PICKED: PickedFiles = { names: [], failedCount: 0, noSpaceCount: 0 };
+
 /** The cue whose words the sheet edits, and the opening it belongs to. */
 export interface CueWordsEditing {
   clipId: number;
@@ -185,6 +188,12 @@ export class EditorSession {
    */
   noticesShown = $state(0);
 
+  /**
+   * Whether the notice stays until the user closes it (`keepNotice`), or
+   * something else is said: the others fade by themselves.
+   */
+  isNoticeKept = $state(false);
+
   /** A short message after an undo or redo ("Undone: split a clip"). */
   get notice(): string | null {
     return this.#notice;
@@ -192,10 +201,25 @@ export class EditorSession {
 
   set notice(words: string | null) {
     this.#notice = words;
+    this.isNoticeKept = false;
     if (words !== null) {
       this.noticesShown += 1;
     }
   }
+
+  /**
+   * Says `words` until the user closes them: which of the files chosen are
+   * missing is said nowhere else, and the user may be in another app while
+   * they are copied. Again on the home screen when the project is being left.
+   */
+  private keepNotice(words: string): void {
+    this.notice = words;
+    this.isNoticeKept = true;
+    if (this.closing) {
+      this.closing.filesNotice = words;
+    }
+  }
+
   private measuredPreviewArea = $state<PreviewArea>({ cssWidth: 0, cssHeight: 0, devicePixelRatio: 1 });
   exportState = $state<ExportState>({ phase: "idle" });
   transcription = $state<TranscriptionState>({ phase: "closed" });
@@ -385,7 +409,7 @@ export class EditorSession {
         }
       }
       if (start.isPickLost && isFree) {
-        this.notice = translate("home.pickLost");
+        this.keepNotice(translate("home.pickLost"));
       }
       const savedCount = await backend.publishWaitingExports();
       if (savedCount > 0 && !this.view && !this.load) {
@@ -408,7 +432,7 @@ export class EditorSession {
       if (picked.names.length === 0) {
         return false;
       }
-      return this.bringProject(load, () => backend.createProject(picked.names), picked.failedCount);
+      return this.bringProject(load, () => backend.createProject(picked.names), picked);
     });
   }
 
@@ -434,7 +458,11 @@ export class EditorSession {
    * while it was on its way must have come, and been closed by that leaving,
    * before the next one is asked for.
    */
-  private async bringProject(load: Load, bring: () => Promise<ProjectStarted>, failedCount = 0): Promise<boolean> {
+  private async bringProject(
+    load: Load,
+    bring: () => Promise<ProjectStarted>,
+    picked: PickedFiles = NOTHING_PICKED,
+  ): Promise<boolean> {
     return this.inOrder(async () => {
       if (this.load !== load) {
         return false;
@@ -446,7 +474,7 @@ export class EditorSession {
         return false;
       }
       this.showProject(view);
-      this.tellFilesLeftOut(leftOut.length + failedCount);
+      this.tellFilesLeftOut(leftOut, picked);
       return true;
     });
   }
@@ -459,18 +487,27 @@ export class EditorSession {
     }
   }
 
-  /** Says that some of the chosen files are missing from the timeline. */
-  private tellFilesLeftOut(count: number): void {
-    if (count > 0) {
-      this.tellOfFiles(translate(count === 1 ? "editor.oneFileLeftOut" : "editor.filesLeftOut", { count }));
+  /**
+   * Says that some of the chosen files are missing from the timeline: those
+   * `leftOut`, which could not be read, and those of `picked` that were not copied,
+   * for want of space or not.
+   */
+  private tellFilesLeftOut(leftOut: string[], picked: PickedFiles): void {
+    const { noSpaceCount } = picked;
+    const unreadableCount = leftOut.length + picked.failedCount - noSpaceCount;
+    const sentences: string[] = [];
+    if (unreadableCount > 0) {
+      sentences.push(
+        translate(unreadableCount === 1 ? "editor.oneFileLeftOut" : "editor.filesLeftOut", { count: unreadableCount }),
+      );
     }
-  }
-
-  /** Says what became of the files chosen; again on the home screen when the project is being left. */
-  private tellOfFiles(words: string): void {
-    this.notice = words;
-    if (this.closing) {
-      this.closing.filesNotice = words;
+    if (noSpaceCount > 0) {
+      sentences.push(
+        translate(noSpaceCount === 1 ? "editor.oneFileWithoutSpace" : "editor.filesWithoutSpace", { count: noSpaceCount }),
+      );
+    }
+    if (sentences.length > 0) {
+      this.keepNotice(sentences.join(" "));
     }
   }
 
@@ -505,11 +542,14 @@ export class EditorSession {
    * was already making or opening is closed once it comes.
    */
   async closeProject(): Promise<void> {
+    this.notice = null;
     const lostFiles = this.leaveLoad();
     // Tapped twice, the second tap says again what the first one said.
     const closing = (this.closing ??= { filesNotice: null });
     closing.filesNotice = lostFiles ?? closing.filesNotice;
-    this.notice = closing.filesNotice;
+    if (closing.filesNotice !== null) {
+      this.keepNotice(closing.filesNotice);
+    }
     // What was refused in the editor is over; what fails from now on is said at home.
     this.failure = null;
     this.pause();
@@ -538,9 +578,12 @@ export class EditorSession {
         this.hasFrame = false;
         this.selectedClipId = null;
         this.cueWords = null;
-        // Said again on the home screen, where notices do not fade: only what
-        // is about files, not what the last change said (an undo).
-        this.notice = closing.filesNotice;
+        // Said again on the home screen: only what is about files, not what the
+        // last change said (an undo).
+        this.notice = null;
+        if (closing.filesNotice !== null) {
+          this.keepNotice(closing.filesNotice);
+        }
       }
     });
     await this.loadHome();
@@ -735,7 +778,7 @@ export class EditorSession {
     await this.addPickedFiles(
       async () => {
         const fileName = await backend.pickMedia("sound");
-        return { names: fileName === null ? [] : [fileName], failedCount: 0 };
+        return { ...NOTHING_PICKED, names: fileName === null ? [] : [fileName] };
       },
       musicPlacementAt,
     );
@@ -1104,20 +1147,21 @@ export class EditorSession {
   }
 
   /**
-   * Moves the finished export into the gallery (decision record 0049); when
-   * that fails, it stays in the app's folder and the sheet says why.
+   * Moves the finished export into the gallery (decision record 0049). When
+   * that fails, it stays in the app's folder until Kadr starts again and tries
+   * again: the sheet says so. The back end logs why.
    */
   private async moveIntoGallery(video: ExportedVideo, format: MobileExportFormat): Promise<void> {
     let gallery: GalleryVideo | null = null;
-    let galleryFailure: string | null = null;
+    let hasGalleryFailed = false;
     try {
       gallery = await backend.publishExport(fileNameOf(video.filePath));
-    } catch (error) {
-      galleryFailure = describeEditorFailure(error);
+    } catch {
+      hasGalleryFailed = true;
     }
     // State objects are proxies: compare the export's path, not the object.
     if (this.exportState.phase === "saving" && this.exportState.video.filePath === video.filePath) {
-      this.exportState = { phase: "finished", format, video, gallery, galleryFailure };
+      this.exportState = { phase: "finished", format, video, gallery, hasGalleryFailed };
     }
   }
 
@@ -1412,13 +1456,13 @@ export class EditorSession {
         if (this.load === load) {
           throw error;
         }
-        return { names: [], failedCount: 1 };
+        return { ...NOTHING_PICKED, failedCount: 1 };
       });
       const chosenCount = picked.names.length + picked.failedCount;
       if (this.load !== load) {
         // Leaving has already told it when the copies were known to be under way.
         if (load.copyingCount === 0 && chosenCount > 0) {
-          this.tellOfFiles(filesNotAdded(chosenCount, project.name));
+          this.keepNotice(filesNotAdded(chosenCount, project.name));
         }
         return false;
       }
@@ -1458,12 +1502,13 @@ export class EditorSession {
         if (this.load === load) {
           throw error;
         }
-        this.tellOfFiles(filesNotAdded(1, project.name));
+        // The copy was stopped, or failed: either way nobody waited for it.
+        this.keepNotice(filesNotAdded(1, project.name));
         return false;
       }
       if (this.load !== load) {
         if (picked !== null) {
-          this.tellOfFiles(filesNotAdded(1, project.name));
+          this.keepNotice(filesNotAdded(1, project.name));
         }
         return false;
       }
@@ -1489,7 +1534,7 @@ export class EditorSession {
     try {
       const added = await backend.addMediaFiles(picked.names, placementIn(view), openingIdentity);
       this.acceptView(added.view);
-      this.tellFilesLeftOut(added.leftOut.length + picked.failedCount);
+      this.tellFilesLeftOut(added.leftOut, picked);
       const created = added.outcome.createdClipIds;
       if (created.length > 0 && !this.isWorkingOnClip) {
         this.selectedClipId = created.length === 1 ? (created[0] ?? null) : null;

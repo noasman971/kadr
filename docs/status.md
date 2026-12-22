@@ -793,7 +793,7 @@ Rules for these sessions:
     in the order they were chosen; playing; dragging the timeline;
   - the back button: the sheet, then the selection, then the project;
   - the transitions' sheet: six tabs, tiles showing the user's own pictures, one
-    transition applied, then put at 11 cuts;
+    transition applied, then put at 10 cuts;
   - the text sheet: six tabs (33 templates, 34 fonts, 24 effects, 29 animations, *My
     styles*); a title placed with the centre guides, one undo step per drag, then
     resized and turned with two fingers;

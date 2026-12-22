@@ -44,7 +44,7 @@ import type {
   ProjectStarted,
   ProjectSummary,
 } from "../api/editorBackend";
-import { translate, translateDesktopText, translateUndoLabel } from "../i18n/translate";
+import { translate, translateDesktopText, translateErrorCode, translateUndoLabel } from "../i18n/translate";
 
 const backend = vi.hoisted(() => ({
   openProject: vi.fn<(fileName: string) => Promise<ProjectView>>(),
@@ -267,7 +267,7 @@ describe("a page that starts", () => {
     say(FINISHED);
     await vi.waitFor(() => expect(session.exportState.phase).toBe("finished"));
     expect(backend.publishExport.mock.calls).toEqual([["Interview.mp4"]]);
-    expect(session.exportState).toMatchObject({ gallery: IN_GALLERY, galleryFailure: null });
+    expect(session.exportState).toMatchObject({ gallery: IN_GALLERY, hasGalleryFailed: false });
     session.dismissExport();
     expect(backend.forgetExport).toHaveBeenCalledOnce();
   });
@@ -561,7 +561,7 @@ describe("the words typed in a title", () => {
 
   it("stay when an import ends meanwhile, with the title selected", async () => {
     const session = await sessionTyping("Bonjour");
-    backend.pickSeveral.mockResolvedValue({ names: ["a.mp4"], failedCount: 0 });
+    backend.pickSeveral.mockResolvedValue({ names: ["a.mp4"], failedCount: 0, noSpaceCount: 0 });
     backend.addMediaFiles.mockImplementation(async () => {
       project.revision += 1;
       return { view: viewNow(), outcome: { createdClipIds: [3], notices: [] }, leftOut: [] } as unknown as MediaAdded;
@@ -893,6 +893,25 @@ describe("the export", () => {
     await vi.waitFor(() => expect(session.exportState.phase).toBe("finished"));
   });
 
+  it("is finished even when the gallery does not take it, and never says that it is not", async () => {
+    const session = await sessionWithAProject();
+    backend.startExport.mockResolvedValue({ filePath: "Exports/Interview.mp4" } as ExportStarted);
+    backend.publishExport.mockRejectedValue({ code: "exportFailed", details: "ENOSPC", fileName: "Interview.mp4" });
+    await session.startExport("mp4");
+    backend.startExport.mock.calls[0]?.[3]({
+      type: "finished",
+      filePath: "Exports/Interview.mp4",
+      fileSizeInBytes: 1_000,
+      elapsedSeconds: 3,
+      encoderName: "c2.android.avc.encoder",
+    } as ExportEvent);
+    await vi.waitFor(() => expect(session.exportState.phase).toBe("finished"));
+    expect(session.exportState).toMatchObject({ gallery: null, hasGalleryFailed: true });
+    expect(session.failure).toBeNull();
+    // The sheet's words take nothing from the error: the export itself did not fail.
+    expect(translate("export.galleryFailed")).not.toMatch(/\{\w+\}/);
+  });
+
   it("is cancelled once started when Cancel is tapped while it starts, and not at all when it never did", async () => {
     const session = await sessionWithAProject();
     backend.cancelExport.mockResolvedValue(undefined);
@@ -1048,6 +1067,39 @@ describe("a file chosen for a change", () => {
     expect(backend.replaceClipVideo).not.toHaveBeenCalled();
     expect(session.view).toBeNull();
     expect(session.notice).toContain("Interview");
+  });
+
+  it("says that a look or an .srt file was not added when its copy stopped with the project left", async () => {
+    // What the back end answers once the copy was stopped.
+    const stopped = { code: "superseded", details: "the copy was stopped", fileName: null };
+    backend.closeProject.mockResolvedValue(undefined);
+    const words = translate("home.oneFileNotAdded", { name: "Interview" });
+    const leaveWhileCopying = async (
+      picker: typeof backend.pickLookFile | typeof backend.pickMedia,
+      choose: (session: InstanceType<typeof EditorSession>) => Promise<void>,
+    ) => {
+      const session = new EditorSession();
+      const opened = projectView();
+      Object.assign(opened.tracks[0]?.clips[0] ?? {}, { hasPicture: true });
+      backend.openProject.mockResolvedValue(opened);
+      await session.openProject("Interview.kadr");
+      session.select(3);
+      session.picture.open("color");
+      const picked = pendingAnswer<string | null>();
+      picker.mockReturnValueOnce(picked.promise);
+      const choosing = choose(session);
+      await session.closeProject();
+      picked.reject(stopped);
+      await choosing;
+      expect(session.view).toBeNull();
+      expect(session.notice).toBe(words);
+      expect(session.failure).toBeNull();
+    };
+    await leaveWhileCopying(backend.pickLookFile, (session) => session.picture.chooseLook());
+    await leaveWhileCopying(backend.pickMedia, (session) => session.subtitleTools.importFile());
+    expect(backend.pickMedia).toHaveBeenCalledWith("subtitles");
+    expect(backend.chooseClipLutFile).not.toHaveBeenCalled();
+    expect(backend.importSubtitleFile).not.toHaveBeenCalled();
   });
 
   it("gives a clip its look in its turn, without holding back the other edits during the picker", async () => {
@@ -1381,7 +1433,7 @@ describe("adding media and music", () => {
   it("inserts a chosen video or photo at the cut nearest the playhead, and selects it", async () => {
     const session = await sessionWithMusic();
     session.seek(3 * SECOND);
-    backend.pickSeveral.mockResolvedValue({ names: ["IMG_1.jpg"], failedCount: 0 });
+    backend.pickSeveral.mockResolvedValue({ names: ["IMG_1.jpg"], failedCount: 0, noSpaceCount: 0 });
     await session.addMedia();
     expect(backend.addMediaFiles).toHaveBeenCalledWith(["IMG_1.jpg"], { kind: "insertedBefore", clipId: 4 }, 7);
     expect(session.selectedClipId).toBe(40);
@@ -1395,7 +1447,7 @@ describe("adding media and music", () => {
     backend.pickSeveral.mockImplementation((onProgress) => {
       onProgress({ copied: 1, total: 3 });
       seen.push({ ...session.loading });
-      return Promise.resolve({ names: ["a.mp4", "b.mp4"], failedCount: 1 });
+      return Promise.resolve({ names: ["a.mp4", "b.mp4"], failedCount: 1, noSpaceCount: 0 });
     });
     const answer = await backend.addMediaFiles([], { kind: "atEndOfFirstTrack" }, 7);
     backend.addMediaFiles.mockResolvedValue({
@@ -1417,7 +1469,7 @@ describe("adding media and music", () => {
     backend.pickSeveral.mockImplementation((onProgress) => {
       onProgress({ copied: 0, total: 2 });
       seen.push({ ...session.loading });
-      return Promise.resolve({ names: ["b.mp4", "a.mp4"], failedCount: 0 });
+      return Promise.resolve({ names: ["b.mp4", "a.mp4"], failedCount: 0, noSpaceCount: 0 });
     });
     backend.createProject.mockResolvedValue({ view: projectWithMusic(), leftOut: [] });
     expect(await session.pickAndCreateProject()).toBe(true);
@@ -1427,9 +1479,33 @@ describe("adding media and music", () => {
     expect(session.loading).toBeNull();
   });
 
+  it("says which files found no space on the phone apart from those it cannot read", async () => {
+    const session = new EditorSession();
+    backend.pickSeveral.mockResolvedValue({ names: ["a.mp4", "b.mp4"], failedCount: 3, noSpaceCount: 2 });
+    backend.createProject.mockResolvedValue({ view: projectWithMusic(), leftOut: ["b.mp4"] });
+    await session.pickAndCreateProject();
+    const unreadable = translate("editor.filesLeftOut", { count: 2 });
+    expect(session.notice).toBe(`${unreadable} ${translate("editor.filesWithoutSpace", { count: 2 })}`);
+
+    backend.pickSeveral.mockResolvedValue({ names: ["c.mp4"], failedCount: 1, noSpaceCount: 1 });
+    backend.addMediaFiles.mockResolvedValue({
+      view: projectWithMusic(2),
+      outcome: { createdClipIds: [40], notices: [] },
+      leftOut: [],
+    } as unknown as MediaAdded);
+    await session.addMedia();
+    expect(session.notice).toBe(translate("editor.oneFileWithoutSpace"));
+
+    // None at all could be copied.
+    backend.pickSeveral.mockRejectedValue({ code: "storageFull", details: "ENOSPC", fileName: null });
+    await session.addMedia();
+    expect(session.failure).toBe(translateErrorCode("storageFull"));
+    expect(session.failure).not.toBeNull();
+  });
+
   it("goes back to the projects when a project cannot be started", async () => {
     const session = new EditorSession();
-    backend.pickSeveral.mockResolvedValue({ names: ["a.mp4"], failedCount: 0 });
+    backend.pickSeveral.mockResolvedValue({ names: ["a.mp4"], failedCount: 0, noSpaceCount: 0 });
     backend.createProject.mockRejectedValue(new Error("no space left"));
     expect(await session.pickAndCreateProject()).toBe(false);
     expect(session.view).toBeNull();
@@ -1444,7 +1520,7 @@ describe("adding media and music", () => {
     session.seek(9.9 * SECOND);
     const adding = session.addMedia();
     session.seek(0);
-    chosen.resolve({ names: ["IMG_1.jpg"], failedCount: 0 });
+    chosen.resolve({ names: ["IMG_1.jpg"], failedCount: 0, noSpaceCount: 0 });
     await adding;
     expect(backend.addMediaFiles).toHaveBeenLastCalledWith(["IMG_1.jpg"], { kind: "insertedBefore", clipId: null }, 7);
 
@@ -1466,7 +1542,7 @@ describe("adding media and music", () => {
     const adding = session.addMedia();
     session.settings.open("speed", 3);
     expect(session.settings.sheet).toBe("speed");
-    chosen.resolve({ names: ["IMG_1.jpg"], failedCount: 0 });
+    chosen.resolve({ names: ["IMG_1.jpg"], failedCount: 0, noSpaceCount: 0 });
     await adding;
     expect(session.selectedClipId).toBe(3);
   });
@@ -1483,7 +1559,7 @@ describe("adding media and music", () => {
   it("adds nothing when the picker is closed", async () => {
     const session = await sessionWithMusic();
     backend.addMediaFiles.mockClear();
-    backend.pickSeveral.mockResolvedValue({ names: [], failedCount: 0 });
+    backend.pickSeveral.mockResolvedValue({ names: [], failedCount: 0, noSpaceCount: 0 });
     backend.pickMedia.mockResolvedValue(null);
     await session.addMedia();
     await session.addMusic();
@@ -1540,7 +1616,7 @@ describe("a clip held by a finger when added files come", () => {
     lift: () => Promise<void>,
   ) {
     const added = pendingAnswer<MediaAdded>();
-    backend.pickSeveral.mockResolvedValue({ names: ["long.mp4"], failedCount: 0 });
+    backend.pickSeveral.mockResolvedValue({ names: ["long.mp4"], failedCount: 0, noSpaceCount: 0 });
     backend.addMediaFiles.mockReturnValue(added.promise);
     session.select(heldId);
     const adding = session.addMedia();
@@ -1594,7 +1670,7 @@ describe("a clip held by a finger when added files come", () => {
   it("is timed from there too when the finger lifts before the files are in", async () => {
     const session = await sessionWithCues();
     const added = pendingAnswer<MediaAdded>();
-    backend.pickSeveral.mockResolvedValue({ names: ["long.mp4"], failedCount: 0 });
+    backend.pickSeveral.mockResolvedValue({ names: ["long.mp4"], failedCount: 0, noSpaceCount: 0 });
     backend.addMediaFiles.mockReturnValue(added.promise);
     const adding = session.addMedia();
     await vi.waitFor(() => expect(backend.addMediaFiles).toHaveBeenCalled());
@@ -1707,7 +1783,7 @@ describe("a project left while something is on its way", () => {
     expect(session.loading).toBeNull();
     // The copies stop, but these were just done.
     expect(backend.stopCopies).toHaveBeenCalledOnce();
-    pickers[0]?.answer.resolve({ names: ["a.mp4", "b.mp4"], failedCount: 18 });
+    pickers[0]?.answer.resolve({ names: ["a.mp4", "b.mp4"], failedCount: 18, noSpaceCount: 0 });
     expect(await creating).toBe(false);
     expect(backend.createProject).not.toHaveBeenCalled();
     expect(session.view).toBeNull();
@@ -1734,7 +1810,7 @@ describe("a project left while something is on its way", () => {
     expect(session.failure).toBeNull();
 
     backend.createProject.mockResolvedValue({ view: projectView(1, 8), leftOut: [] });
-    pickers[1]?.answer.resolve({ names: ["c.mp4", "d.mp4"], failedCount: 0 });
+    pickers[1]?.answer.resolve({ names: ["c.mp4", "d.mp4"], failedCount: 0, noSpaceCount: 0 });
     expect(await second).toBe(true);
     expect(backend.createProject.mock.calls).toEqual([[["c.mp4", "d.mp4"]]]);
     expect(session.view?.openingIdentity).toBe(8);
@@ -1803,7 +1879,7 @@ describe("a project left while something is on its way", () => {
     const pickers = heldBackPickers();
     const second = session.pickAndCreateProject();
     pickers[0]?.say({ copied: 1, total: 1 });
-    pickers[0]?.answer.resolve({ names: ["b.mp4"], failedCount: 0 });
+    pickers[0]?.answer.resolve({ names: ["b.mp4"], failedCount: 0, noSpaceCount: 0 });
     await settle();
     void session.closeProject();
     expect(session.notice).toBe(translate("home.projectNotCreated"));
@@ -1845,7 +1921,7 @@ describe("a project left while something is on its way", () => {
 
     const shown = session.noticesShown;
     pickers[0]?.say({ copied: 20, total: 20 });
-    pickers[0]?.answer.resolve({ names: ["a.mp4"], failedCount: 19 });
+    pickers[0]?.answer.resolve({ names: ["a.mp4"], failedCount: 19, noSpaceCount: 0 });
     await adding;
     expect(backend.addMediaFiles).not.toHaveBeenCalled();
     expect(session.loading).toBeNull();
@@ -1888,7 +1964,7 @@ describe("a project left while something is on its way", () => {
     const pickers = heldBackPickers();
     const adding = session.addMedia();
     pickers[0]?.say({ copied: 2, total: 2 });
-    pickers[0]?.answer.resolve({ names: ["a.mp4", "b.mp4"], failedCount: 0 });
+    pickers[0]?.answer.resolve({ names: ["a.mp4", "b.mp4"], failedCount: 0, noSpaceCount: 0 });
     await settle();
     const leaving = session.closeProject();
     await settle();
@@ -1910,7 +1986,7 @@ describe("a project left while something is on its way", () => {
       const session = await sessionWithMusic();
       const added = pendingAnswer<MediaAdded>();
       backend.addMediaFiles.mockReturnValueOnce(added.promise);
-      backend.pickSeveral.mockResolvedValueOnce({ names: ["a.mp4", "b.mp4"], failedCount: 0 });
+      backend.pickSeveral.mockResolvedValueOnce({ names: ["a.mp4", "b.mp4"], failedCount: 0, noSpaceCount: 0 });
       const adding = session.addMedia();
       await settle();
       const leaving = session.closeProject();
@@ -1949,6 +2025,8 @@ describe("a project left while something is on its way", () => {
     await Promise.all([chosen.adding, opening]);
     expect(session.view?.openingIdentity).toBe(9);
     expect(session.notice).toBe(words);
+    // In another project's editor, where a notice would fade.
+    expect(session.isNoticeKept).toBe(true);
     expect(backend.addMediaFiles).not.toHaveBeenCalled();
 
     // Known while the project is still being closed: said once it is.
@@ -1986,6 +2064,26 @@ describe("notices", () => {
     session.notice = null;
     expect(session.noticesShown).toBe(shownBefore + 2);
     expect(session.notice).toBeNull();
+  });
+
+  it("stay until they are closed when they say that files are missing, and fade otherwise", async () => {
+    const session = await sessionWithAProject();
+    session.notice = "Undone: change the speed";
+    expect(session.isNoticeKept).toBe(false);
+
+    backend.pickSeveral.mockResolvedValue({ names: ["a.mp4", "b.mp4"], failedCount: 1, noSpaceCount: 0 });
+    backend.addMediaFiles.mockResolvedValue({
+      view: projectView(2),
+      outcome: { createdClipIds: [], notices: [] },
+      leftOut: [],
+    } as unknown as MediaAdded);
+    await session.addMedia();
+    expect(session.notice).toBe(translate("editor.oneFileLeftOut"));
+    expect(session.isNoticeKept).toBe(true);
+
+    // Something else said takes its place, and fades as usual.
+    session.notice = "Undone: add files";
+    expect(session.isNoticeKept).toBe(false);
   });
 
   it("come back from the edit that asked for them, and a refused one says why", async () => {

@@ -30,7 +30,7 @@ use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, Runtime, State};
 
 use crate::app_state::MobileState;
-use crate::media_picker::{PickedKind, nothing_once_stopped};
+use crate::media_picker::PickedKind;
 
 /// The folder of the app's colour looks, beside its media.
 pub const LOOKS_FOLDER_NAME: &str = "Looks";
@@ -124,7 +124,9 @@ pub async fn pick_clip_color(
 /// app's looks folder (Android): answers its name there, which
 /// [`choose_clip_lut_file`] takes, or `None` when the user closed the picker.
 /// Changes no project, so edits go on while the picker is open. A file that is not
-/// a colour look is refused, and its copy deleted.
+/// a colour look is refused, and its copy deleted. Refused with `superseded` when
+/// the project was left before the copy was done: the page says that the look was
+/// not added.
 #[tauri::command]
 pub async fn pick_look_file<R: Runtime>(
     app: AppHandle<R>,
@@ -132,7 +134,7 @@ pub async fn pick_look_file<R: Runtime>(
 ) -> CommandResult<Option<String>> {
     let looks_folder = state.folders.root().join(LOOKS_FOLDER_NAME);
     run_blocking(move || {
-        nothing_once_stopped(crate::media_picker::pick_file(&app, &looks_folder))?
+        crate::media_picker::pick_file(&app, &looks_folder)?
             .map(|copy| name_of_copied_look(&copy))
             .transpose()
     })
@@ -193,11 +195,7 @@ pub async fn replace_clip_video<R: Runtime>(
         None => {
             let media_folder = state.folders.media_folder();
             run_blocking(move || {
-                nothing_once_stopped(crate::media_picker::pick_media(
-                    &app,
-                    &media_folder,
-                    PickedKind::Video,
-                ))
+                crate::media_picker::pick_media(&app, &media_folder, PickedKind::Video)
             })
             .await?
         }

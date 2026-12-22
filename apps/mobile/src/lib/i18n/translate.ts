@@ -54,17 +54,17 @@ export function translateErrorCode(code: string): string | null {
 /**
  * A sentence for any failure: the desktop's sentence for a back-end error's
  * code, with the file's name; the engine's own words when there is none. The
- * phone's pickers do not name the file they could not copy: the desktop's
- * sentence would start with nothing.
+ * phone's pickers do not name the file they could not copy: a sentence that
+ * starts with the name would start with nothing.
  */
 export function describeEditorFailure(error: unknown): string {
   if (isCommandError(error)) {
-    if (error.code === "mediaUnreadable" && !error.fileName) {
-      return translate("editor.fileUnreadable");
-    }
     const sentence = translateErrorCode(error.code);
     if (sentence === null) {
       return error.details;
+    }
+    if (!error.fileName && sentence.startsWith("{name}")) {
+      return translate("editor.fileUnreadable");
     }
     return fill(sentence, { name: error.fileName ? `“${error.fileName}”` : "" })
       .replace(/\s+/g, " ")
