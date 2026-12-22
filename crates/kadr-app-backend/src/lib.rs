@@ -15,6 +15,8 @@
 //!   beats;
 //! - [`blur_overlay`]: what the preview draws on top of a blurred clip, and
 //!   [`title_overlay`] where a title's box is;
+//! - [`text_library`]: the templates, letterings, animations and fonts a title
+//!   tool offers, with their moving tiles, and the looks the user saved;
 //! - [`tracking_job`] and [`blur_results`]: following a box drawn on the
 //!   preview in the background, for a new tracked blur or the correction of
 //!   one, and adding the result to the project it started on;
@@ -66,6 +68,7 @@ pub mod sound_view;
 pub mod speech_jobs;
 pub mod stabilization_job;
 pub mod stabilization_results;
+pub mod text_library;
 pub mod title_overlay;
 pub mod tracking_job;
 pub mod trial_edit;

@@ -41,7 +41,8 @@ use crate::validation::{ValidationError, validate_project};
 /// | 11 | Media clips played backwards and speed curves (phase 8q) |
 /// | 12 | Sound effects (equaliser, echo, reverb, pitch shift), the pitch choice of a speed change, and beat markers on clips (phase 8p) |
 /// | 13 | Boxes placed by hand and stretches without blur in tracked blurs (decision record 0130) |
-pub const CURRENT_FORMAT_VERSION: u32 = 13;
+/// | 14 | Letter by letter text animations, and looping ones (decision record 0155) |
+pub const CURRENT_FORMAT_VERSION: u32 = 14;
 
 /// The recommended file extension, without the dot.
 pub const PROJECT_FILE_EXTENSION: &str = "kadr";
@@ -152,6 +153,10 @@ pub const MIGRATIONS: &[Migration] = &[
     Migration {
         from_version: 12,
         upgrade_document: allow_hand_placed_blur_boxes_and_off_stretches,
+    },
+    Migration {
+        from_version: 13,
+        upgrade_document: add_loop_animation_to_texts,
     },
 ];
 
@@ -448,6 +453,31 @@ fn allow_hand_placed_blur_boxes_and_off_stretches(_document: &mut Value) -> Resu
     Ok(())
 }
 
+/// Version 13 → 14: every text gets `loop_animation`, empty (`null`). The new
+/// entry and exit styles need nothing: older files have none.
+fn add_loop_animation_to_texts(document: &mut Value) -> Result<(), String> {
+    let tracks = document
+        .pointer_mut("/project/timeline/tracks")
+        .and_then(Value::as_array_mut)
+        .ok_or("the project has no list of tracks")?;
+    for track in tracks {
+        let clips = track
+            .get_mut("clips")
+            .and_then(Value::as_array_mut)
+            .ok_or("a track has no list of clips")?;
+        for clip in clips {
+            let content = clip
+                .get_mut("content")
+                .and_then(Value::as_object_mut)
+                .ok_or("a clip has no content")?;
+            if content.get("type").and_then(Value::as_str) == Some("text") {
+                content.insert("loop_animation".to_string(), Value::Null);
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The top of the file, as written.
 #[derive(Serialize)]
 struct ProjectFileContents<'project> {
@@ -711,6 +741,28 @@ mod tests {
     /// A version 7 file (phase 8l), kept from the editing scenario's snapshot
     /// before sound fades changed the format.
     const VERSION_7_FILE: &str = include_str!("../tests/fixtures/vertical_interview_format_7.kadr");
+
+    /// A version 13 file, kept from the editing scenario's snapshot before
+    /// looping text animations changed the format.
+    const VERSION_13_FILE: &str =
+        include_str!("../tests/fixtures/vertical_interview_format_13.kadr");
+
+    #[test]
+    fn version_13_files_are_upgraded_with_texts_that_do_not_loop() {
+        let project = load_project_from_json(VERSION_13_FILE).unwrap();
+        let mut text_count = 0;
+        for (_, clip) in project.timeline().all_clips() {
+            if let crate::clip::ClipContent::Text(text) = &clip.content {
+                assert_eq!(text.loop_animation, None);
+                assert!(text.exit_animation.is_some());
+                text_count += 1;
+            }
+        }
+        assert!(text_count > 0);
+        let saved_again = save_project_to_json(&project).unwrap();
+        assert!(saved_again.contains(&format!("\"format_version\": {CURRENT_FORMAT_VERSION}")));
+        assert_eq!(load_project_from_json(&saved_again).unwrap(), project);
+    }
 
     /// A version 12 file (phase 8p), kept from the editing scenario's snapshot
     /// before boxes placed by hand and stretches without blur changed the format.

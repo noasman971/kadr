@@ -28,10 +28,14 @@ use crate::ids::{ClipId, EffectId, IdAllocator, MediaAssetId};
 use crate::sound_fades::SoundFades;
 use crate::speed_ramp::{SpeedRamp, span_of_signed_ticks};
 use crate::subtitle::{SubtitleCue, split_cue_text_at_fraction};
-use crate::text_animation::{TextAnimation, TextAnimationStyle};
+use crate::text_animation::{
+    TextAnimation, TextAnimationMoment, TextAnimationSet, TextLoopAnimation, loop_moment,
+};
 use crate::text_style::{LetterCase, TextBackground, TextGlow, TextOutline, TextShadow};
 use crate::time::{TimeRange, TimeSpan, Timestamp};
-use crate::transition::{EdgePhase, Transition, TransitionStyle, active_edge_style};
+use crate::transition::{
+    EdgePhase, Transition, TransitionStyle, active_edge_style, fitted_edge_durations,
+};
 
 /// Error raised when a playback speed is out of range.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
@@ -613,6 +617,8 @@ pub struct TextContent {
     pub entry_animation: Option<TextAnimation>,
     /// How the text disappears, over its last moments.
     pub exit_animation: Option<TextAnimation>,
+    /// What the text does between the two, again and again.
+    pub loop_animation: Option<TextLoopAnimation>,
 }
 
 impl TextContent {
@@ -624,22 +630,58 @@ impl TextContent {
             style,
             entry_animation: None,
             exit_animation: None,
+            loop_animation: None,
         }
     }
 
     /// The animation playing `time_in_clip` after the text appears, with where it
-    /// is, or `None` while the text is still. Animations longer than the text
-    /// are shortened to fit (see
-    /// [`fitted_edge_durations`](crate::transition::fitted_edge_durations)).
-    pub fn animation_at(&self, time_in_clip: TimeSpan) -> Option<(TextAnimationStyle, EdgePhase)> {
+    /// is. The entry and the exit are shortened to fit a shorter text (see
+    /// [`fitted_edge_durations`]); the loop plays between them.
+    pub fn animation_at(&self, time_in_clip: TimeSpan) -> TextAnimationMoment {
         let style_and_duration =
             |animation: Option<TextAnimation>| animation.map(|it| (it.style, it.duration));
-        active_edge_style(
+        let edge = active_edge_style(
             style_and_duration(self.entry_animation),
             style_and_duration(self.exit_animation),
             time_in_clip,
             self.duration,
+        );
+        if let Some((style, phase)) = edge {
+            return TextAnimationMoment::Edge { style, phase };
+        }
+        let Some(loop_animation) = self.loop_animation else {
+            return TextAnimationMoment::Still;
+        };
+        let (entry_duration, exit_duration) = fitted_edge_durations(
+            self.entry_animation.map(|animation| animation.duration),
+            self.exit_animation.map(|animation| animation.duration),
+            self.duration,
+        );
+        let time_in_clip = time_in_clip.min(self.duration);
+        let time_since_start = time_in_clip
+            .checked_sub(entry_duration.unwrap_or(TimeSpan::ZERO))
+            .unwrap_or(TimeSpan::ZERO);
+        let time_before_exit = exit_duration.map(|exit_duration| {
+            self.duration
+                .checked_sub(exit_duration)
+                .and_then(|exit_start| exit_start.checked_sub(time_in_clip))
+                .unwrap_or(TimeSpan::ZERO)
+        });
+        loop_moment(
+            loop_animation,
+            time_since_start,
+            entry_duration.is_some(),
+            time_before_exit,
         )
+    }
+
+    /// How the text appears, lives and disappears.
+    pub fn animations(&self) -> TextAnimationSet {
+        TextAnimationSet {
+            entry: self.entry_animation,
+            looping: self.loop_animation,
+            exit: self.exit_animation,
+        }
     }
 }
 
@@ -1758,6 +1800,58 @@ mod tests {
             clip.with_end_moved_to(seconds(19)),
             Err(EditError::ExtendsBeforeSourceStart { .. })
         ));
+    }
+
+    #[test]
+    fn a_text_loops_between_its_entry_and_its_exit() {
+        use crate::text_animation::{TextAnimationStyle, TextLoopStyle};
+        let second = TimeSpan::from_whole_seconds(1);
+        let fade = TextAnimation {
+            style: TextAnimationStyle::Fade,
+            duration: second,
+        };
+        let still = TextContent::new(
+            "Hello",
+            TimeSpan::from_whole_seconds(8),
+            TextStyle::default(),
+        );
+        assert_eq!(still.animation_at(second), TextAnimationMoment::Still);
+        let text = TextContent {
+            entry_animation: Some(fade),
+            exit_animation: Some(fade),
+            loop_animation: Some(TextLoopAnimation {
+                style: TextLoopStyle::Float,
+                period: TimeSpan::from_whole_seconds(2),
+            }),
+            ..still.clone()
+        };
+        let moment = |milliseconds| text.animation_at(TimeSpan::from_milliseconds(milliseconds));
+        assert!(matches!(moment(500), TextAnimationMoment::Edge { .. }));
+        assert!(matches!(moment(7_500), TextAnimationMoment::Edge { .. }));
+        // It starts at rest where the entry ends, and rests again at the exit.
+        let turns_and_strength = |milliseconds| match moment(milliseconds) {
+            TextAnimationMoment::Loop {
+                turns, strength, ..
+            } => (turns, strength),
+            other => panic!("expected the loop, found {other:?}"),
+        };
+        assert_eq!(turns_and_strength(1_000), (0.0, 0.0));
+        assert_eq!(turns_and_strength(1_200).1, 0.5);
+        assert_eq!(turns_and_strength(4_000), (1.5, 1.0));
+        assert_eq!(turns_and_strength(6_800).1, 0.5);
+
+        // Alone, it plays in full from the first moment to the last.
+        let alone = TextContent {
+            entry_animation: None,
+            exit_animation: None,
+            ..text.clone()
+        };
+        for milliseconds in [0, 100, 7_999] {
+            assert!(matches!(
+                alone.animation_at(TimeSpan::from_milliseconds(milliseconds)),
+                TextAnimationMoment::Loop { strength: 1.0, .. }
+            ));
+        }
     }
 
     #[test]

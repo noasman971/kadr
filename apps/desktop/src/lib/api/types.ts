@@ -565,7 +565,50 @@ export interface NormalizeLoudnessResponse {
   report: LoudnessReport;
 }
 
-export type TextAnimationKind = "fade" | "slide" | "pop" | "typeOn" | "wordByWord";
+/** How a title appears; it disappears the same way backwards. */
+export type TextAnimationKind =
+  | "fade"
+  | "slide"
+  | "pop"
+  | "typeOn"
+  | "cursorTyping"
+  | "wordByWord"
+  | "wordPop"
+  | "riseByLetter"
+  | "dropByLetter"
+  | "waveIn"
+  | "bounceByLetter"
+  | "blurByLetter"
+  | "blurIn"
+  | "zoomIn"
+  | "zoomOut"
+  | "lineReveal"
+  | "wipe"
+  | "elasticSlide"
+  | "stretch"
+  | "trackingExpand"
+  | "rotateIn"
+  | "flip"
+  | "swing"
+  | "spinIn"
+  | "stamp"
+  | "randomLetters"
+  | "neonFlicker"
+  | "glowIn";
+/** What a title does again and again while it stays. */
+export type TextLoopKind =
+  | "pulse"
+  | "float"
+  | "swing"
+  | "wave"
+  | "bounce"
+  | "shake"
+  | "blink"
+  | "neonFlicker"
+  | "glowPulse"
+  | "rainbow"
+  | "jelly"
+  | "slowZoom";
 /** Which way a sliding title moves. */
 export type TextSlideDirection = "up" | "down" | "left" | "right";
 
@@ -577,9 +620,17 @@ export interface TextAnimationView {
   durationTicks: number;
 }
 
-/** A title's entry (over its first moments) and exit (over its last ones). */
+/** What a title does while it stays, once every `periodTicks`. */
+export interface TextLoopView {
+  kind: TextLoopKind;
+  periodTicks: number;
+}
+
+/** A title's entry (over its first moments), its exit (over its last ones), and its loop in between. */
 export interface TextAnimationsView {
   entry: TextAnimationView | null;
+  /** The back end always sends it (`null` for none). */
+  loop?: TextLoopView | null;
   exit: TextAnimationView | null;
 }
 
@@ -856,6 +907,15 @@ export type EditRequest =
   /** How a title appears (`start`) or disappears (`end`): only what changes; a new one starts as a 0.8 s fade. */
   | { type: "setTextAnimation"; clipId: number; edge: ClipEdgeName; changes: Partial<TextAnimationView> }
   | { type: "removeTextAnimation"; clipId: number; edge: ClipEdgeName }
+  /** What a title does while it stays: only what changes; another kind starts at its own speed. */
+  | { type: "setTextLoop"; clipId: number; changes: Partial<TextLoopView> }
+  | { type: "removeTextLoop"; clipId: number }
+  /** Gives a title a template's look, size, animations, and place unless the user moved it. */
+  | { type: "applyTextTemplate"; clipId: number; templateId: string }
+  | { type: "addTextTemplate"; startTicks: number; text: string; templateId: string }
+  /** Gives a title one of Kadr's letterings (a built-in look), keeping its size and animations. */
+  | { type: "applyTextEffect"; clipId: number; effectId: string }
+  | { type: "addTextEffect"; startTicks: number; text: string; effectId: string }
   | { type: "setBlurSettings"; clipId: number; effectId: number; changes: Partial<BlurSettings> }
   | { type: "setBlurEnabled"; clipId: number; effectId: number; isEnabled: boolean }
   | { type: "removeBlur"; clipId: number; effectId: number }
@@ -1052,11 +1112,21 @@ export type TextChanges = Partial<TextSettings> & {
   background?: EffectChange<TextBackgroundView>;
 };
 
-/** One named title style (`title_style_commands.rs`). */
+/** How a moving tile plays (`text_library.rs`). */
+export interface TileCycleView {
+  /** The time from one start to the next. */
+  durationTicks: number;
+  /** A moment when all the words show: the one to draw for a still picture. */
+  wholeAtTicks: number;
+}
+
+/** One named title style (`text_library.rs`). */
 export interface TitleStyleEntry {
   /** A built-in style's id (`bold_outline`), or the name the user gave. */
   name: string;
   isBuiltIn: boolean;
+  /** How its tile plays; `null` for a look without animations. */
+  cycle?: TileCycleView | null;
 }
 
 /** The named title styles on offer. */
@@ -1074,6 +1144,55 @@ export interface SavedTitleStyleResponse {
   styles: TitleStylesView;
   /** Whether a saved style of that name was replaced. */
   replaced: boolean;
+}
+
+/** One text template: a title that already moves, applied in one tap. */
+export interface TextTemplateEntry {
+  /** Its id (`big_headline`): `textTemplate.name.…` in the messages. */
+  id: string;
+  /** Its category's id (`titles`): `textTemplate.category.…`. */
+  category: string;
+  cycle: TileCycleView | null;
+}
+
+/** One font family that is part of Kadr. */
+export interface FontEntry {
+  family: string;
+  /** Its categories' ids, the main one first: `font.category.…`. */
+  categories: string[];
+}
+
+/** Everything the title tools offer (`text_library.rs`). */
+export interface TextLibraryView {
+  templateCategories: string[];
+  templates: TextTemplateEntry[];
+  /** Kadr's letterings ("effects"), then the looks the user saved. */
+  titleStyles: TitleStylesView;
+  /** The ways to appear or disappear; both edges take them all. */
+  animations: Array<{ kind: TextAnimationKind }>;
+  loops: Array<{ kind: TextLoopKind; defaultPeriodTicks: number }>;
+  fontCategories: string[];
+  /** Kadr's own fonts, Inter first. */
+  fonts: FontEntry[];
+}
+
+/** What a tile shows. */
+export type TextTileSubject =
+  | { kind: "template"; id: string }
+  | { kind: "titleStyle"; name: string }
+  | { kind: "entry"; animation: TextAnimationKind; direction?: TextSlideDirection }
+  | { kind: "exit"; animation: TextAnimationKind; direction?: TextSlideDirection }
+  | { kind: "loop"; animation: TextLoopKind }
+  | { kind: "font"; family: string };
+
+/** One tile to draw; its time may just grow, the tile starts again by itself. */
+export interface TextTileRequest {
+  subject: TextTileSubject;
+  text: string;
+  /** In real pixels, 1 to 1024 on each side. */
+  width: number;
+  height: number;
+  timeTicks: number;
 }
 
 /** Which faces a font has: bold and italic are otherwise made by Kadr. */

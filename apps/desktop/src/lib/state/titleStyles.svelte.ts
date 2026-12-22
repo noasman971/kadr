@@ -1,9 +1,10 @@
-// The named title styles (decision record 0091): Kadr's built-in looks and
-// those the user saved, kept in the app's settings (not in projects), and
-// which faces the fonts have.
+// What the title inspector offers: the text templates and Kadr's fonts
+// (decision record 0155), the named title styles (Kadr's built-in looks and
+// those the user saved, kept in the app's settings, not in projects, decision
+// record 0091), and which faces the fonts have.
 
 import { backend } from "../api/backend";
-import type { FontFacesView, TitleStylesView } from "../api/types";
+import type { FontFacesView, TextLibraryView, TitleStylesView } from "../api/types";
 import { quoted, t } from "../i18n/i18n.svelte";
 import { editor } from "./editor.svelte";
 import { toasts } from "./toasts.svelte";
@@ -11,8 +12,30 @@ import { toasts } from "./toasts.svelte";
 class TitleStyles {
   /** The styles on offer; `null` until first read. */
   view: TitleStylesView | null = $state(null);
+  /** The templates and fonts that are part of Kadr; `null` until read. */
+  library: TextLibraryView | null = $state(null);
+  /** The computer's own fonts; `null` until read. */
+  installedFonts: string[] | null = $state(null);
   /** Which faces each font has, by family (lower case), once asked. */
   fontFaces: Record<string, FontFacesView> = $state({});
+
+  /** Reads the templates and the fonts, once: they do not change while Kadr runs. */
+  async load(): Promise<void> {
+    if (this.library === null) {
+      try {
+        this.library = await backend.textLibrary();
+      } catch (error) {
+        editor.showError(error);
+      }
+    }
+    if (this.installedFonts === null) {
+      try {
+        this.installedFonts = await backend.installedFonts();
+      } catch {
+        // Kadr's own fonts are enough.
+      }
+    }
+  }
 
   /** Reads the styles again (another window, or Claude, may have changed them). */
   async refresh(): Promise<void> {

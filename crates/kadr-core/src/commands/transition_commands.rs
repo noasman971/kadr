@@ -16,7 +16,7 @@ use crate::cuts::{TransitionSelection, find_cuts, video_tracks};
 use crate::error::EditError;
 use crate::ids::ClipId;
 use crate::project::Project;
-use crate::text_animation::TextAnimation;
+use crate::text_animation::{TextAnimation, TextLoopAnimation};
 use crate::transition::Transition;
 
 /// Sets, replaces or removes the transition at one edge of a video or image clip.
@@ -333,6 +333,58 @@ impl EditCommand for SetTextAnimation {
     }
 }
 
+/// Sets, replaces or removes what a text clip does between its entry and its
+/// exit, again and again.
+#[derive(Debug)]
+pub struct SetTextLoopAnimation {
+    clip_id: ClipId,
+    animation: Option<TextLoopAnimation>,
+    change_record: ClipChangeRecord,
+}
+
+impl SetTextLoopAnimation {
+    /// Prepares the change. `None` leaves the text still.
+    pub fn new(clip_id: ClipId, animation: Option<TextLoopAnimation>) -> Self {
+        Self {
+            clip_id,
+            animation,
+            change_record: ClipChangeRecord::default(),
+        }
+    }
+}
+
+impl EditCommand for SetTextLoopAnimation {
+    fn label(&self) -> String {
+        match &self.animation {
+            Some(animation) => format!(
+                "Animate the text of clip {} while it stays ({})",
+                self.clip_id,
+                animation.style.display_name()
+            ),
+            None => format!("Remove the looping animation of clip {}", self.clip_id),
+        }
+    }
+
+    fn apply(&mut self, project: &mut Project) -> Result<Vec<CreatedObject>, EditError> {
+        let animation = self.animation;
+        self.change_record
+            .replace_clip(project, self.clip_id, |clip| {
+                let mut new_version = clip.clone();
+                let ClipContent::Text(text_content) = &mut new_version.content else {
+                    return Err(EditError::NotATextClip { clip_id: clip.id });
+                };
+                text_content.loop_animation = animation;
+                Ok(new_version)
+            })?;
+        Ok(Vec::new())
+    }
+
+    fn revert(&mut self, project: &mut Project) -> Result<(), EditError> {
+        let label = self.label();
+        self.change_record.restore_previous_version(project, &label)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -342,7 +394,7 @@ mod tests {
     use crate::history::EditSession;
     use crate::media_asset::test_samples::ten_second_video;
     use crate::project::ProjectSettings;
-    use crate::text_animation::TextAnimationStyle;
+    use crate::text_animation::{TextAnimationStyle, TextLoopStyle};
     use crate::time::{TimeSpan, Timestamp};
     use crate::timeline::TrackKind;
     use crate::transition::{SlideDirection, TransitionStyle};
@@ -456,6 +508,38 @@ mod tests {
         let error = apply_expecting_error(
             &fixture.project,
             SetTextAnimation::new(fixture.video_clip_id, ClipEdge::Start, Some(type_on)),
+        );
+        assert!(matches!(error, EditError::NotATextClip { .. }));
+    }
+
+    #[test]
+    fn a_loop_is_set_and_removed_on_texts_only() {
+        let fixture = fixture();
+        let floating = TextLoopAnimation {
+            style: TextLoopStyle::Float,
+            period: TextLoopStyle::Float.default_period(),
+        };
+        let loop_of = |project: &Project| {
+            let (_, clip) = project.require_clip(fixture.text_clip_id).unwrap();
+            let ClipContent::Text(text_content) = &clip.content else {
+                panic!("expected a text clip");
+            };
+            text_content.loop_animation
+        };
+        let (project, _) = apply_and_check_revert(
+            &fixture.project,
+            SetTextLoopAnimation::new(fixture.text_clip_id, Some(floating)),
+        );
+        assert_eq!(loop_of(&project), Some(floating));
+        let (project, _) = apply_and_check_revert(
+            &project,
+            SetTextLoopAnimation::new(fixture.text_clip_id, None),
+        );
+        assert_eq!(loop_of(&project), None);
+
+        let error = apply_expecting_error(
+            &fixture.project,
+            SetTextLoopAnimation::new(fixture.video_clip_id, Some(floating)),
         );
         assert!(matches!(error, EditError::NotATextClip { .. }));
     }

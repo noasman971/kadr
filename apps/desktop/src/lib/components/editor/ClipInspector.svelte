@@ -28,6 +28,7 @@
   import AnimatableField from "./AnimatableField.svelte";
   import BlurInspector from "./BlurInspector.svelte";
   import CompositingInspector from "./CompositingInspector.svelte";
+  import FontSelect from "./FontSelect.svelte";
   import StabilizationInspector from "./StabilizationInspector.svelte";
   import SoundInspector from "./SoundInspector.svelte";
   import SpeedInspector from "./SpeedInspector.svelte";
@@ -88,7 +89,6 @@
     text: "type",
     subtitle: "captions",
   };
-  const FONT_FAMILIES = ["Inter", "Arial", "Georgia", "Times New Roman", "Courier New", "Impact", "Segoe UI", "Verdana"];
   const ALIGNMENTS: Array<{ value: TextAlignment; icon: IconName; label: "inspector.alignLeft" | "inspector.alignCenter" | "inspector.alignRight" }> = [
     { value: "left", icon: "alignLeft", label: "inspector.alignLeft" },
     { value: "center", icon: "alignCenter", label: "inspector.alignCenter" },
@@ -510,11 +510,7 @@
     ></textarea>
     <label class="row">
       <span>{t("inspector.font")}</span>
-      <select value={text.fontFamily} onchange={(event) => setText({ fontFamily: event.currentTarget.value })}>
-        {#each FONT_FAMILIES.includes(text.fontFamily) ? FONT_FAMILIES : [text.fontFamily, ...FONT_FAMILIES] as family (family)}
-          <option value={family}>{family}</option>
-        {/each}
-      </select>
+      <FontSelect value={text.fontFamily} onChoose={(fontFamily) => setText({ fontFamily })} />
     </label>
     <NumberField label={t("inspector.fontSize")} unit="px" min={4} max={1000} value={text.fontSize} onCommit={(fontSize) => setText({ fontSize })} />
     <label class="row">
@@ -691,13 +687,6 @@
   }
   .row > span:first-child {
     color: var(--color-text-secondary);
-  }
-  select {
-    height: 28px;
-    border: 1px solid var(--color-border-strong);
-    border-radius: var(--radius-md);
-    background: var(--color-bg-inset);
-    padding: 0 6px;
   }
   input[type="color"] {
     width: 100%;

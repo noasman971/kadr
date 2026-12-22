@@ -16,7 +16,7 @@ use kadr_core::color::Color;
 use kadr_core::compositing::{BackgroundFill, BlendMode};
 use kadr_core::effect::{ChromaKey, ColorAdjustment, Sharpen, Vignette};
 use kadr_core::media_asset::PictureSize;
-use kadr_core::text_animation::TextAnimationStyle;
+use kadr_core::text_animation::{TextAnimationMoment, TextAnimationStyle};
 use kadr_core::transition::{EdgePhase, SlideDirection, TransitionStyle, ZoomDirection};
 use kadr_media::{VideoFrame, YuvColorSpace, YuvMatrix, YuvPicture, YuvRange};
 use kadr_render::{
@@ -768,13 +768,12 @@ fn an_animated_text_matches() {
     };
     let mut rasterizer = TextRasterizer::new();
     let mut layers_at = |animation, progress| {
-        let (motion, reveal) = text_animation_frame(
-            animation,
-            EdgePhase::Entering { progress },
-            style.font_size_in_pixels,
-        );
-        let text_picture =
-            VideoFrame::Rgba(rasterizer.rasterize_revealed("Hello Kadr", &style, reveal));
+        let moment = TextAnimationMoment::Edge {
+            style: animation,
+            phase: EdgePhase::Entering { progress },
+        };
+        let (motion, pose) = text_animation_frame(moment, style.font_size_in_pixels);
+        let text_picture = VideoFrame::Rgba(rasterizer.rasterize_posed("Hello Kadr", &style, pose));
         let placement = LayerPlacement {
             sizing: LayerSizing::NativePixels,
             ..LayerPlacement::FITTED
@@ -785,6 +784,8 @@ fn an_animated_text_matches() {
     for (scene_name, animation, progress) in [
         ("typed-on text", TextAnimationStyle::TypeOn, 0.55),
         ("popping text", TextAnimationStyle::Pop, 0.7),
+        ("spinning text", TextAnimationStyle::SpinIn, 0.4),
+        ("rising letters", TextAnimationStyle::RiseByLetter, 0.5),
         (
             "sliding text",
             TextAnimationStyle::Slide {

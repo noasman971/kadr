@@ -3,7 +3,7 @@ source: crates/kadr-core/tests/editing_scenarios.rs
 expression: json_text
 ---
 {
-  "format_version": 13,
+  "format_version": 14,
   "project": {
     "settings": {
       "canvas_size": {
@@ -448,12 +448,21 @@ expression: json_text
                     "corner_radius_in_pixels": 9.6
                   }
                 },
-                "entry_animation": null,
+                "entry_animation": {
+                  "style": {
+                    "type": "rise_by_letter"
+                  },
+                  "duration": 493920000
+                },
                 "exit_animation": {
                   "style": {
                     "type": "type_on"
                   },
                   "duration": 564480000
+                },
+                "loop_animation": {
+                  "style": "float",
+                  "period": 1693440000
                 }
               },
               "timeline_start": 0,

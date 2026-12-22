@@ -71,7 +71,8 @@ pub use subtitles::{
 pub use subtitles::{TranscribedCue, add_transcribed_subtitles};
 pub use text_animations::{
     NEW_TEXT_ANIMATION_DURATION, TextAnimationChanges, TextAnimationKindChoice, TextAnimationView,
-    TextAnimationsView, TextSlideDirectionChoice,
+    TextAnimationsView, TextLoopChanges, TextLoopKindChoice, TextLoopView,
+    TextSlideDirectionChoice,
 };
 pub use time_settings::{
     DirectionChoice, SpeedCurveShape, SpeedCurveView, SpeedPointChanges, SpeedPointRequest,
@@ -82,7 +83,9 @@ pub use title_style_settings::{
     LetterCaseChoice, OutlineChange, OutlineView, ShadowChange, ShadowView,
     apply_title_style_preset,
 };
-pub use titles::{TITLE_DURATION, TITLES_TRACK_NAME, TitleStyle};
+pub use titles::{
+    TITLE_DURATION, TITLES_TRACK_NAME, TextEffectChoice, TextTemplateChoice, TitleStyle,
+};
 pub use transitions::{
     EdgeChoice, NEW_TRANSITION_DURATION, TransitionChanges, TransitionDirectionChoice,
     TransitionKindChoice, TransitionScope, TransitionSource, TransitionView,
@@ -510,6 +513,57 @@ pub enum EditRequest {
         clip_id: ClipId,
         /// Its start (entry) or its end (exit).
         edge: EdgeChoice,
+    },
+    /// Sets or changes what a title does while it stays, again and again: the
+    /// settings given change, the others keep the value they have in the project
+    /// when the request is applied (a pulse at its own speed when there is
+    /// none).
+    SetTextLoop {
+        /// The title.
+        clip_id: ClipId,
+        /// The settings that change.
+        changes: TextLoopChanges,
+    },
+    /// Removes what a title does while it stays: it then stands still.
+    RemoveTextLoop {
+        /// The title.
+        clip_id: ClipId,
+    },
+    /// Gives a title a text template: its look, size, animations and, unless
+    /// the title was moved, its place. The words and the timing stay.
+    ApplyTextTemplate {
+        /// The title.
+        clip_id: ClipId,
+        /// The template's id.
+        template_id: TextTemplateChoice,
+    },
+    /// Adds a title made from a text template at `start_ticks` on a *Titles*
+    /// track.
+    AddTextTemplate {
+        /// Where it starts.
+        start_ticks: u64,
+        /// Its words.
+        text: String,
+        /// The template's id.
+        template_id: TextTemplateChoice,
+    },
+    /// Gives a title one of Kadr's letterings; its words, size, place, timing
+    /// and animations stay.
+    ApplyTextEffect {
+        /// The title.
+        clip_id: ClipId,
+        /// The lettering's id.
+        effect_id: TextEffectChoice,
+    },
+    /// Adds a title in one of Kadr's letterings at `start_ticks` on a *Titles*
+    /// track.
+    AddTextEffect {
+        /// Where it starts.
+        start_ticks: u64,
+        /// Its words.
+        text: String,
+        /// The lettering's id.
+        effect_id: TextEffectChoice,
     },
     /// Adds a title at `start_ticks` on a *Titles* track.
     AddTitle {
@@ -1159,6 +1213,39 @@ pub fn apply_edit_request(
         EditRequest::RemoveTextAnimation { clip_id, edge } => {
             text_animations::remove_text_animation(session, *clip_id, *edge)
         }
+        EditRequest::SetTextLoop { clip_id, changes } => {
+            text_animations::set_text_loop(session, *clip_id, *changes)
+        }
+        EditRequest::RemoveTextLoop { clip_id } => {
+            text_animations::remove_text_loop(session, *clip_id)
+        }
+        EditRequest::ApplyTextTemplate {
+            clip_id,
+            template_id,
+        } => titles::give_text_template(session, *clip_id, *template_id),
+        EditRequest::AddTextTemplate {
+            start_ticks,
+            text,
+            template_id,
+        } => titles::add_text_template(
+            session,
+            Timestamp::from_ticks(*start_ticks),
+            text,
+            *template_id,
+        ),
+        EditRequest::ApplyTextEffect { clip_id, effect_id } => {
+            titles::give_text_effect(session, *clip_id, effect_id)
+        }
+        EditRequest::AddTextEffect {
+            start_ticks,
+            text,
+            effect_id,
+        } => titles::add_text_effect(
+            session,
+            Timestamp::from_ticks(*start_ticks),
+            text,
+            effect_id,
+        ),
         EditRequest::SetBlurSettings {
             clip_id,
             effect_id,
@@ -1663,7 +1750,7 @@ fn missing_created_object() -> EditError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kadr_core::clip::{AnimatableProperty, ClipContent};
+    use kadr_core::clip::{AnimatableProperty, ClipContent, TextContent};
     use kadr_core::media_asset::AudioFormat;
     use kadr_core::time::FrameRate;
     use std::path::PathBuf;
@@ -3863,6 +3950,102 @@ mod tests {
         .unwrap()
         .created_clip_ids[0];
         (session, title)
+    }
+
+    fn text_of_clip(session: &EditSession, clip_id: ClipId) -> TextContent {
+        match &clip_of(session, clip_id).content {
+            ClipContent::Text(text) => text.clone(),
+            _ => panic!("clip {clip_id} is a title"),
+        }
+    }
+
+    fn text_request(json: serde_json::Value) -> EditRequest {
+        serde_json::from_value(json).unwrap()
+    }
+
+    #[test]
+    fn a_template_is_given_to_a_title_in_one_step() {
+        let (mut session, title) = session_with_a_title();
+        let before = session.project().clone();
+        apply(
+            &mut session,
+            text_request(serde_json::json!({
+                "type": "applyTextTemplate",
+                "clipId": title,
+                "templateId": "name_strip",
+            })),
+        )
+        .unwrap();
+        let text = text_of_clip(&session, title);
+        assert_eq!(text.text, "Hello");
+        assert!(text.style.background.is_some());
+        assert!(text.entry_animation.is_some() && text.exit_animation.is_some());
+        assert_eq!(session.next_undo_label(), Some("applyTextTemplate"));
+        session.undo().unwrap();
+        assert_eq!(session.project(), &before);
+
+        let unknown = serde_json::from_value::<EditRequest>(serde_json::json!({
+            "type": "applyTextTemplate",
+            "clipId": title,
+            "templateId": "no_such_template",
+        }));
+        assert!(
+            unknown
+                .unwrap_err()
+                .to_string()
+                .contains("no_such_template")
+        );
+    }
+
+    #[test]
+    fn a_lettering_keeps_the_size_and_the_animations() {
+        let (mut session, title) = session_with_a_title();
+        apply(
+            &mut session,
+            text_request(serde_json::json!({
+                "type": "setTextLoop",
+                "clipId": title,
+                "changes": { "kind": "glowPulse" },
+            })),
+        )
+        .unwrap();
+        let before = text_of_clip(&session, title);
+        apply(
+            &mut session,
+            text_request(serde_json::json!({
+                "type": "applyTextEffect",
+                "clipId": title,
+                "effectId": "sticker",
+            })),
+        )
+        .unwrap();
+        let after = text_of_clip(&session, title);
+        assert_eq!(after.style.font_family, "Titan One");
+        assert_eq!(
+            after.style.font_size_in_pixels,
+            before.style.font_size_in_pixels
+        );
+        assert_eq!(after.loop_animation, before.loop_animation);
+
+        // A new title in a lettering has the size of an ordinary title.
+        let added = apply(
+            &mut session,
+            text_request(serde_json::json!({
+                "type": "addTextEffect",
+                "startTicks": seconds(20),
+                "text": "Bonjour",
+                "effectId": "neon_sign",
+            })),
+        )
+        .unwrap()
+        .created_clip_ids[0];
+        let neon = text_of_clip(&session, added);
+        assert_eq!(neon.style.font_family, "Monoton");
+        assert_eq!(
+            neon.style.font_size_in_pixels,
+            before.style.font_size_in_pixels
+        );
+        assert_eq!(session.next_undo_label(), Some("addTitle"));
     }
 
     #[test]

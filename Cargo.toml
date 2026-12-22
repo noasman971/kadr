@@ -58,6 +58,8 @@ color_quant = "2.0.0"
 getrandom = "0.4.3"
 # Only the pixel buffer types and basic operations: no image file codecs.
 image = { version = "0.25.10", default-features = false }
+# The type of `cosmic-text`'s own fallback lists (already one of its dependencies).
+unicode-script = "0.5.9"
 # Android NDK bindings for the MediaCodec backend (decision 0042). API level 28 is the
 # oldest supported Android (decision 0041).
 ndk = { version = "0.9.0", default-features = false, features = ["media", "api-level-28"] }

@@ -20,7 +20,8 @@ use kadr_core::commands::{
     AddClip, AddEffect, AddTrack, ClipEdge, CreatedObjectsExt, EditCommand, ImportMedia, MoveClip,
     RemoveClip, ReplaceEffect, SetBeatMarkers, SetClipDirection, SetClipFlip, SetClipPropertyValue,
     SetClipSpeed, SetClipSpeedRamp, SetClipText, SetClipTransition, SetKeyframe, SetSoundEffects,
-    SetSoundFades, SetSpeedKeepsPitch, SetTextAnimation, SplitClip, TrackPosition, TrimClip,
+    SetSoundFades, SetSpeedKeepsPitch, SetTextAnimation, SetTextLoopAnimation, SplitClip,
+    TrackPosition, TrimClip,
 };
 use kadr_core::commands::{
     AddSubtitleCues, SetClipBackgroundFill, SetClipBlendMode, SetSubtitleStyle,
@@ -40,7 +41,9 @@ use kadr_core::sound_effect::{Echo, VoicePreset};
 use kadr_core::sound_fades::SoundFades;
 use kadr_core::speed_ramp::SpeedRampPreset;
 use kadr_core::subtitle::{SubtitleBackdrop, SubtitleStyle, TimedSubtitleCue};
-use kadr_core::text_animation::{TextAnimation, TextAnimationStyle};
+use kadr_core::text_animation::{
+    TextAnimation, TextAnimationStyle, TextLoopAnimation, TextLoopStyle,
+};
 use kadr_core::text_style::{
     BackgroundChanges, EffectChange, LetterCase, ShadowChanges, TextShadow, TextStyleChanges,
 };
@@ -94,8 +97,40 @@ fn background_music() -> MediaAssetDescription {
 /// fill, sharpening, a vignette, a blend mode, a clip played backwards and a
 /// speed curve, and (phase 8p) a telephone voice with an echo on the curved
 /// cut, its pitch choice off (it applies once the cut plays at one speed
-/// again), and the music's beats.
+/// again), and the music's beats, and a title that rises letter by letter then
+/// floats (decision record 0155).
 fn edit_a_vertical_interview(session: &mut EditSession) {
+    edit_a_vertical_interview_before_text_loops(session);
+    let title_clip_id = session
+        .project()
+        .timeline()
+        .all_clips()
+        .find_map(|(_, clip)| matches!(clip.content, ClipContent::Text(_)).then_some(clip.id))
+        .unwrap();
+    session
+        .execute(SetTextAnimation::new(
+            title_clip_id,
+            ClipEdge::Start,
+            Some(TextAnimation {
+                style: TextAnimationStyle::RiseByLetter,
+                duration: TimeSpan::from_milliseconds(700),
+            }),
+        ))
+        .unwrap();
+    session
+        .execute(SetTextLoopAnimation::new(
+            title_clip_id,
+            Some(TextLoopAnimation {
+                style: TextLoopStyle::Float,
+                period: TextLoopStyle::Float.default_period(),
+            }),
+        ))
+        .unwrap();
+}
+
+/// The same edit as it was possible before looping text animations (format
+/// 13): with a blur's box placed by hand and a stretch without blur.
+fn edit_a_vertical_interview_before_text_loops(session: &mut EditSession) {
     edit_a_vertical_interview_before_blur_boxes(session);
     // The face blur gets a box placed by hand at 3 s, and hides nothing from
     // 3.5 s, where the face has left the picture (decision record 0130).
@@ -745,8 +780,9 @@ fn a_full_edit_can_be_undone_and_redone_step_by_step() {
     // freeze frame on it, its scale and its flip, 1 background fill, 1
     // sharpening, 1 vignette, 1 blend mode, 1 reversal and 1 speed curve, and
     // (phase 8p) 1 voice preset, 1 echo, 1 pitch choice and 1 set of beat
-    // markers, and 1 blur with a box placed by hand and a stretch without blur.
-    assert_eq!(undone_step_count, 45);
+    // markers, 1 blur with a box placed by hand and a stretch without blur, and
+    // 1 letter by letter entry and 1 loop of the title.
+    assert_eq!(undone_step_count, 47);
 
     while session.can_redo() {
         session.redo().unwrap();
@@ -909,6 +945,22 @@ fn a_format_5_file_is_upgraded_to_the_same_project() {
     assert!(format_5_file.contains("\"format_version\": 5"));
     assert_eq!(
         &load_project_from_json(format_5_file).unwrap(),
+        session.project()
+    );
+}
+
+#[test]
+fn a_format_13_file_is_upgraded_to_the_same_project() {
+    let mut session =
+        EditSession::new(Project::new(ProjectSettings::vertical_1080x1920())).unwrap();
+    edit_a_vertical_interview_before_text_loops(&mut session);
+
+    // The snapshot of this edit saved before looping text animations changed
+    // the format.
+    let format_13_file = include_str!("fixtures/vertical_interview_format_13.kadr");
+    assert!(format_13_file.contains("\"format_version\": 13"));
+    assert_eq!(
+        &load_project_from_json(format_13_file).unwrap(),
         session.project()
     );
 }

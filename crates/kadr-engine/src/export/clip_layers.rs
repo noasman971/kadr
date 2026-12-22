@@ -15,8 +15,7 @@ use kadr_core::time::{TimeSpan, Timestamp};
 use kadr_core::timeline::Track;
 use kadr_core::transition::{EdgePhase, fitted_edge_durations};
 use kadr_render::{
-    LayerMotion, LayerPlacement, TextReveal, TransitionRole, text_animation_frame,
-    transition_motion,
+    LayerMotion, LayerPlacement, TextPose, TransitionRole, text_animation_frame, transition_motion,
 };
 
 /// One clip picture to draw for a track.
@@ -29,8 +28,8 @@ pub(crate) struct PlannedClipLayer<'project> {
     pub(crate) time_in_clip: TimeSpan,
     /// How the layer moves on top of its keyframes (transitions, text animations).
     pub(crate) motion: LayerMotion,
-    /// How much of a text clip is visible.
-    pub(crate) text_reveal: TextReveal,
+    /// How the letters of a text clip stand at that moment.
+    pub(crate) text_pose: TextPose,
 }
 
 impl PlannedClipLayer<'_> {
@@ -84,14 +83,12 @@ pub(crate) fn plan_clip_layer(
         .span_since(clip.timeline_start)
         .unwrap_or(TimeSpan::ZERO)
         .min(clip.timeline_duration());
-    let (motion, text_reveal) = match &clip.content {
-        ClipContent::Text(text_content) => text_content.animation_at(time_in_clip).map_or(
-            (LayerMotion::NONE, TextReveal::Everything),
-            |(style, phase)| {
-                text_animation_frame(style, phase, text_content.style.font_size_in_pixels)
-            },
+    let (motion, text_pose) = match &clip.content {
+        ClipContent::Text(text_content) => text_animation_frame(
+            text_content.animation_at(time_in_clip),
+            text_content.style.font_size_in_pixels,
         ),
-        ClipContent::Subtitle(_) => (LayerMotion::NONE, TextReveal::Everything),
+        ClipContent::Subtitle(_) => (LayerMotion::NONE, TextPose::Still),
         ClipContent::Media(_) | ClipContent::FrozenFrame(_) => {
             let motion =
                 clip.transition_at(time_in_clip)
@@ -103,14 +100,14 @@ pub(crate) fn plan_clip_layer(
                             canvas_size,
                         )
                     });
-            (motion, TextReveal::Everything)
+            (motion, TextPose::Still)
         }
     };
     PlannedClipLayer {
         clip,
         time_in_clip,
         motion,
-        text_reveal,
+        text_pose,
     }
 }
 

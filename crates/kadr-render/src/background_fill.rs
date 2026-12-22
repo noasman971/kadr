@@ -440,6 +440,7 @@ mod tests {
             offset_x_in_pixels: 12.0,
             offset_y_in_pixels: -4.0,
             scale_multiplier: 1.5,
+            rotation_in_degrees: 0.0,
         };
         let layer = background_fill_layer(
             &blurred(0.5),
