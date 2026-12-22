@@ -64,11 +64,11 @@ import { reorderRequestOf } from "../editing/mainTrackOrder";
 import {
   cueOf,
   cueTextRequestOf,
+  cueTimesAfterTrim,
   cueTimingRequestOf,
   removeCueRequestOf,
   splitCueRequestAt,
   type CueOnTrack,
-  type CueTimes,
 } from "../editing/subtitleLanes";
 import { splitTitleRequestAt, titleOf, type TitleOnTrack } from "../editing/titleLanes";
 import { DEFAULT_FRAMES_AHEAD, measuredSizes, type PreviewArea } from "../measurement/measurementRun";
@@ -167,6 +167,8 @@ export class EditorSession {
   hasFrame = $state(false);
   /** The selected clip of the main track, or subtitle cue (`null`: none). */
   selectedClipId = $state<number | null>(null);
+  /** The clip a finger trims, moves or lifts on the timeline (`null`: none). */
+  heldClipId: number | null = null;
   /** The cue whose words the sheet edits (`null`: the sheet is closed). */
   cueWords = $state<CueWordsEditing | null>(null);
   /** A project is being created, opened or picked. */
@@ -722,31 +724,38 @@ export class EditorSession {
     }
   }
 
-  /** Moves the selected sound clip to start at `startTicks` on its lane. */
-  async moveSelectedAudioClip(startTicks: number): Promise<void> {
-    const selected = this.selectedAudioClip;
-    const request = selected ? audioMoveRequestOf(selected.clip, startTicks) : null;
-    if (request) {
-      await this.edit(request);
-    }
+  // What a finger does to a clip of the timeline names the clip it held, never
+  // the selection: files added meanwhile can have taken it.
+
+  /** Moves the sound clip `clipId` to start at `startTicks` on its lane. */
+  async moveAudioClip(clipId: number, startTicks: number): Promise<void> {
+    await this.editShown((view) => {
+      const found = audioClipOf(view, clipId);
+      return found && audioMoveRequestOf(found.clip, startTicks);
+    });
   }
 
-  /** Trims the selected sound clip's `edge` to `times`, nothing else moving. */
-  async trimSelectedAudioClip(edge: ClipEdge, times: ClipTimes): Promise<void> {
-    const selected = this.selectedAudioClip;
-    const request = selected ? audioTrimRequestOf(selected.clip, edge, times) : null;
-    if (request) {
-      await this.edit(request);
-    }
+  /** Trims the `edge` of the sound clip `clipId` to `times`, nothing else moving. */
+  async trimAudioClip(clipId: number, edge: ClipEdge, times: ClipTimes): Promise<void> {
+    await this.editShown((view) => {
+      const found = audioClipOf(view, clipId);
+      return found && audioTrimRequestOf(found.clip, edge, times);
+    });
   }
 
-  /** Gives the selected cue new times (a finger moved one of its edges). */
-  async retimeSelectedCue(times: CueTimes): Promise<void> {
-    const selected = this.selectedCue;
-    const request = selected ? cueTimingRequestOf(selected.cue, times) : null;
-    if (request) {
-      await this.edit(request);
-    }
+  /**
+   * Moves the `edge` of the cue `clipId` by `movedTicks`, from where the cue is
+   * by then: files added before it meanwhile move it with the main track.
+   */
+  async retimeCue(clipId: number, edge: ClipEdge, movedTicks: number): Promise<void> {
+    await this.editShown((view) => {
+      const found = cueOf(view, clipId);
+      if (!found) {
+        return null;
+      }
+      const { track, cue } = found;
+      return cueTimingRequestOf(cue, cueTimesAfterTrim(track, cue, edge, movedTicks, frameRateOf(view), view.durationTicks));
+    });
   }
 
   /** Opens the sheet that changes the selected cue's words. */
@@ -779,13 +788,18 @@ export class EditorSession {
     this.cueWords = null;
   }
 
-  /** Trims the selected clip's `edge` so it lasts `durationTicks`, the rest of the track following. */
-  async trimSelected(edge: ClipEdge, durationTicks: number): Promise<void> {
-    const clip = this.selectedClip;
-    const request = clip ? rippleTrimRequestOf(clip, edge, durationTicks) : null;
-    if (request) {
-      await this.edit(request);
-    }
+  /** Trims the `edge` of the main track's clip `clipId` so it lasts `durationTicks`, the rest of the track following. */
+  async trimClip(clipId: number, edge: ClipEdge, durationTicks: number): Promise<void> {
+    await this.editShown((view) => {
+      const track = mainTrackOf(view);
+      const clip = track && clipOf(track, clipId);
+      return clip && rippleTrimRequestOf(clip, edge, durationTicks);
+    });
+  }
+
+  /** `editInTurn` for the project shown now. */
+  private editShown(requestFor: (view: ProjectView) => EditRequest | null): Promise<number[]> {
+    return this.editInTurn(requestFor, this.view?.openingIdentity ?? null);
   }
 
   /**
@@ -1449,6 +1463,7 @@ export class EditorSession {
   /** Whether a sheet or a panel is open on a clip, or a finger is changing one: the selection is not to be taken. */
   private get isWorkingOnClip(): boolean {
     return (
+      this.heldClipId !== null ||
       this.trial !== null ||
       this.title.isOpen ||
       this.picture.isOpen ||
