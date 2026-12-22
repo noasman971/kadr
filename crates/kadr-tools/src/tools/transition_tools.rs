@@ -6,16 +6,19 @@
 //! versions of `add_transition` are opacity keyframes: they keep playing, and
 //! `remove_transitions` points at `set_keyframes` to remove them.
 
+use std::borrow::Cow;
+
 use kadr_core::clip::{AnimatableProperty, Clip, ClipContent};
 use kadr_core::commands::{ClipEdge, RemoveTransitions, SetClipTransition, SetTransitionsAtCuts};
 use kadr_core::cuts::{Cut, TransitionSelection, edge_holding_transition, find_cuts};
 use kadr_core::ids::{ClipId, TrackId};
 use kadr_core::project::Project;
 use kadr_core::time::{TimeSpan, Timestamp};
-use kadr_core::transition::{SlideDirection, Transition, TransitionStyle, ZoomDirection};
+use kadr_core::transition::{Transition, TransitionDirection, TransitionKind, TransitionStyle};
 use kadr_engine::FramesNeverAnalysedByBlur;
-use schemars::JsonSchema;
-use serde::Deserialize;
+use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer};
 
 use crate::catalog::{ToolEffect, ToolEntry, declare_tool};
 use crate::output::{ToolError, ToolOutput};
@@ -56,34 +59,78 @@ const DEFAULT_TRANSITION_LENGTH_IN_SECONDS: f64 = 0.5;
 /// The most cuts named one by one in an answer.
 const MAXIMUM_CUTS_LISTED: usize = 30;
 
-/// What a picture does during a transition.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-enum StyleParameter {
-    /// Fades in or out; over the clip before it, a cross-dissolve.
-    Fade,
-    /// Slides in from one side, pushing the clip before it out.
-    Slide,
-    /// Grows or shrinks while fading.
-    Zoom,
+/// A style named by Claude: the names of [`TransitionKind`], in snake_case.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct StyleParameter(TransitionKind);
+
+/// A direction named by Claude: the names of [`TransitionDirection`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct DirectionParameter(TransitionDirection);
+
+/// The names separated by commas, each in quotes.
+fn quoted_names(names: impl IntoIterator<Item = &'static str>) -> String {
+    let quoted: Vec<String> = names
+        .into_iter()
+        .map(|name| format!("\"{name}\""))
+        .collect();
+    quoted.join(", ")
 }
 
-/// Which way a slide or a zoom goes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-enum DirectionParameter {
-    /// Slide: pictures move to the left (the new one comes from the right).
-    Left,
-    /// Slide: pictures move to the right.
-    Right,
-    /// Slide: pictures move up.
-    Up,
-    /// Slide: pictures move down.
-    Down,
-    /// Zoom: pictures grow.
-    In,
-    /// Zoom: pictures shrink.
-    Out,
+impl<'de> Deserialize<'de> for StyleParameter {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let name = String::deserialize(deserializer)?;
+        TransitionKind::ALL
+            .iter()
+            .find(|kind| kind.name() == name)
+            .map(|&kind| Self(kind))
+            .ok_or_else(|| {
+                D::Error::custom(format!(
+                    "unknown transition style \"{name}\", expected one of {}",
+                    quoted_names(TransitionKind::ALL.iter().map(|kind| kind.name()))
+                ))
+            })
+    }
+}
+
+impl<'de> Deserialize<'de> for DirectionParameter {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let name = String::deserialize(deserializer)?;
+        TransitionDirection::ALL
+            .iter()
+            .find(|direction| direction.name() == name)
+            .map(|&direction| Self(direction))
+            .ok_or_else(|| {
+                D::Error::custom(format!(
+                    "unknown transition direction \"{name}\", expected one of {}",
+                    quoted_names(TransitionDirection::ALL.iter().map(|one| one.name()))
+                ))
+            })
+    }
+}
+
+impl JsonSchema for StyleParameter {
+    fn schema_name() -> Cow<'static, str> {
+        "TransitionStyle".into()
+    }
+
+    fn json_schema(_generator: &mut SchemaGenerator) -> Schema {
+        let names: Vec<&str> = TransitionKind::ALL.iter().map(|kind| kind.name()).collect();
+        json_schema!({ "type": "string", "enum": names })
+    }
+}
+
+impl JsonSchema for DirectionParameter {
+    fn schema_name() -> Cow<'static, str> {
+        "TransitionDirection".into()
+    }
+
+    fn json_schema(_generator: &mut SchemaGenerator) -> Schema {
+        let names: Vec<&str> = TransitionDirection::ALL
+            .iter()
+            .map(|direction| direction.name())
+            .collect();
+        json_schema!({ "type": "string", "enum": names })
+    }
 }
 
 /// One edge of a clip.
@@ -115,60 +162,37 @@ fn transition_from(
         "duration_in_seconds",
         duration_in_seconds.unwrap_or(DEFAULT_TRANSITION_LENGTH_IN_SECONDS),
     )?;
-    let style = match style.unwrap_or(StyleParameter::Fade) {
-        StyleParameter::Fade => {
-            if direction.is_some() {
-                return Err(ToolError::new(
-                    "a fade has no direction: give direction only with \"slide\" or \"zoom\"",
-                ));
-            }
-            TransitionStyle::Fade
-        }
-        StyleParameter::Slide => TransitionStyle::Slide {
-            direction: match direction.unwrap_or(DirectionParameter::Left) {
-                DirectionParameter::Left => SlideDirection::Left,
-                DirectionParameter::Right => SlideDirection::Right,
-                DirectionParameter::Up => SlideDirection::Up,
-                DirectionParameter::Down => SlideDirection::Down,
-                DirectionParameter::In | DirectionParameter::Out => {
-                    return Err(ToolError::new(
-                        "a slide goes \"left\", \"right\", \"up\" or \"down\"",
-                    ));
-                }
-            },
-        },
-        StyleParameter::Zoom => TransitionStyle::Zoom {
-            direction: match direction.unwrap_or(DirectionParameter::In) {
-                DirectionParameter::In => ZoomDirection::In,
-                DirectionParameter::Out => ZoomDirection::Out,
-                _ => return Err(ToolError::new("a zoom goes \"in\" or \"out\"")),
-            },
-        },
-    };
+    let kind = style.map_or(TransitionKind::Fade, |style| style.0);
+    let direction = direction.map(|direction| direction.0);
+    let style = TransitionStyle::with_direction(kind, direction)
+        .ok_or_else(|| ToolError::new(unfit_direction_message(kind)))?;
     Ok(Transition { style, duration })
 }
 
-/// "a 0.5 s fade", "a 1 s slide to the left".
+/// Why a direction was refused: the kind has none, or has others.
+fn unfit_direction_message(kind: TransitionKind) -> String {
+    let name = kind.display_name();
+    if kind.directions().is_empty() {
+        return format!("the {name} transition has no direction: leave direction out");
+    }
+    format!(
+        "the {name} transition goes {}",
+        quoted_names(kind.directions().iter().map(|direction| direction.name()))
+    )
+}
+
+/// "a 0.5 s fade transition", "a 1 s slide transition (direction: left)".
 fn describe_transition(transition: Transition) -> String {
-    let what = match transition.style {
-        TransitionStyle::Fade => "fade".to_string(),
-        TransitionStyle::Slide { direction } => {
-            let towards = match direction {
-                SlideDirection::Left => "the left",
-                SlideDirection::Right => "the right",
-                SlideDirection::Up => "the top",
-                SlideDirection::Down => "the bottom",
-            };
-            format!("slide towards {towards}")
-        }
-        TransitionStyle::Zoom {
-            direction: ZoomDirection::In,
-        } => "zoom in".to_string(),
-        TransitionStyle::Zoom {
-            direction: ZoomDirection::Out,
-        } => "zoom out".to_string(),
-    };
-    format!("a {} s {what}", seconds_in(transition.duration))
+    let kind = transition.style.kind().display_name();
+    let direction = transition
+        .style
+        .direction()
+        .map(|direction| format!(" (direction: {})", direction.name()))
+        .unwrap_or_default();
+    format!(
+        "a {} s {kind} transition{direction}",
+        seconds_in(transition.duration)
+    )
 }
 
 // ----- add_transition -----
@@ -176,9 +200,20 @@ fn describe_transition(transition: Transition) -> String {
 const ADD_TRANSITION_DESCRIPTION: &str = "\
 Adds a transition at one edge of a video or image clip, replacing the one there: edge \"start\" \
 (default) plays over the clip's first moments, \"end\" over its last ones. Where another clip \
-of the same track touches that edge (a cut), it keeps showing underneath: a \"fade\" becomes a \
-cross-dissolve, a \"slide\" pushes the other clip out, a \"zoom\" grows (in) or shrinks (out) \
-out of it. A cut has one transition, played at the start of the clip after it, so \"end\" at a \
+of the same track touches that edge (a cut), both are seen during the transition: a \"fade\" \
+becomes a cross-dissolve, a \"slide\" pushes the other clip out. \
+Styles: basic: fade, dip_to_black, dip_to_white; movement: slide, zoom, cover (the new picture \
+slides over the old one), reveal (the old one slides away), stretch, spin, shrink; blur: \
+blur_dissolve, zoom_blur, whip_pan (a quick camera turn); light: white_flash, light_fade (the \
+highlights bloom), film_burn (a warm light sweeps over); shapes: wipe, diagonal_wipe, \
+circle_open, circle_close, diamond, clock_wipe, blinds, split_doors, slices, blink (an eyelid); \
+effects: pixelate, glitch, noise_dissolve, vapour_wipe (a misty edge), wave (a rippling edge), \
+heat_haze, shake. \
+Directions: slide, cover, reveal, stretch, whip_pan, wipe, diagonal_wipe, vapour_wipe and wave \
+go left (default), right, up or down, the way pictures or the edge move; zoom and zoom_blur go \
+in (default) or out; blinds and split_doors are horizontal (default) or vertical; the others \
+have none. \
+A cut has one transition, played at the start of the clip after it, so \"end\" at a \
 cut sets the next clip's start. With nothing touching, the clip appears from (or disappears \
 into) what is below it, black by default. The answer says where the clip before a cut has no \
 video left past it: its last frame is then held during the transition, and which tracked \
@@ -196,10 +231,11 @@ struct AddTransitionParameters {
     clip_id: u64,
     /// "start" (default) or "end".
     edge: Option<EdgeParameter>,
-    /// "fade" (default), "slide" or "zoom".
+    /// What the pictures do. Default "fade".
     style: Option<StyleParameter>,
-    /// For "slide": "left" (default), "right", "up" or "down", the way pictures move. For
-    /// "zoom": "in" (default, pictures grow) or "out".
+    /// Which way, for the styles that have directions: "left", "right", "up" or "down", the
+    /// way pictures (or the edge between them) move; "in" (pictures grow) or "out";
+    /// "horizontal" or "vertical". Default: the style's first one.
     direction: Option<DirectionParameter>,
     /// How long it lasts, in seconds, at most 60. Default 0.5.
     duration_in_seconds: Option<f64>,
@@ -318,7 +354,8 @@ const ADD_TRANSITIONS_AT_CUTS_DESCRIPTION: &str = "\
 Adds the same transition at every cut (where a clip ends and a video or image starts on the \
 same video track), as one undo step: on the whole timeline, or only on track_ids, or only at \
 the start and end of clip_ids. Each cut gets it at the start of the clip after it, replacing \
-any transition there; cuts into a text are left alone (texts take animations). The start of \
+any transition there (styles and directions: see add_transition); cuts into a text are left \
+alone (texts take animations). The start of \
 the timeline and the end of the last clip are not cuts: use add_transition with edge \"start\" \
 or \"end\" for a fade from or to black there. The answer lists the cuts, those where the \
 clip before has no video left past the cut (its last frame is held), and the tracked blurs \
@@ -333,10 +370,10 @@ struct AddTransitionsAtCutsParameters {
     track_ids: Option<Vec<u64>>,
     /// Only the cuts at the start or the end of these clips. Not with track_ids.
     clip_ids: Option<Vec<u64>>,
-    /// "fade" (default), "slide" or "zoom".
+    /// What the pictures do. Default "fade".
     style: Option<StyleParameter>,
-    /// For "slide": "left" (default), "right", "up" or "down". For "zoom": "in" (default) or
-    /// "out".
+    /// Which way, for the styles that have directions, as in add_transition. Default: the
+    /// style's first one.
     direction: Option<DirectionParameter>,
     /// How long each transition lasts, in seconds, at most 60. Default 0.5.
     duration_in_seconds: Option<f64>,
@@ -632,6 +669,66 @@ impl Removal {
             Removal::ClipEnd(clip_id) => {
                 format!("Removed the transition at the end of clip {clip_id}.")
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn every_style_is_offered_described_and_understood() {
+        let schema = serde_json::to_value(schemars::schema_for!(StyleParameter)).unwrap();
+        let offered = schema["enum"].as_array().unwrap();
+        assert_eq!(offered.len(), TransitionKind::ALL.len());
+        for style in TransitionStyle::all() {
+            let name = style.kind().name();
+            assert!(offered.contains(&json!(name)), "{name} is not offered");
+            assert!(
+                ADD_TRANSITION_DESCRIPTION.contains(name),
+                "{name} is not described"
+            );
+            let kind = serde_json::from_value(json!(name)).unwrap();
+            let direction = style
+                .direction()
+                .map(|direction| serde_json::from_value(json!(direction.name())).unwrap());
+            let transition = transition_from(Some(kind), direction, None).unwrap();
+            assert_eq!(transition.style, style);
+        }
+    }
+
+    #[test]
+    fn the_description_gives_each_style_its_directions() {
+        // The sentences on directions, with the kinds each one names.
+        let directions = ADD_TRANSITION_DESCRIPTION
+            .split_once("Directions: ")
+            .unwrap()
+            .1;
+        let (four_ways, rest) = directions.split_once("go left (default)").unwrap();
+        let (_, rest) = rest.split_once("; ").unwrap();
+        let (in_or_out, rest) = rest.split_once("go in (default)").unwrap();
+        let (_, rest) = rest.split_once("; ").unwrap();
+        let (two_axes, _) = rest.split_once("are horizontal (default)").unwrap();
+        let named_in = |sentence: &str| {
+            sentence
+                .split([' ', ','])
+                .filter_map(|word| TransitionKind::ALL.iter().find(|kind| kind.name() == word))
+                .copied()
+                .collect::<Vec<_>>()
+        };
+        for (sentence, first) in [
+            (four_ways, TransitionDirection::Left),
+            (in_or_out, TransitionDirection::In),
+            (two_axes, TransitionDirection::Horizontal),
+        ] {
+            let expected: Vec<TransitionKind> = TransitionKind::ALL
+                .iter()
+                .copied()
+                .filter(|kind| kind.directions().first() == Some(&first))
+                .collect();
+            assert_eq!(named_in(sentence), expected);
         }
     }
 }

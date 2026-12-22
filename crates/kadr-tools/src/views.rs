@@ -19,7 +19,7 @@ use kadr_core::text_animation::{TextAnimation, TextAnimationStyle};
 use kadr_core::text_style::{LetterCase, TextBackground, TextGlow, TextOutline, TextShadow};
 use kadr_core::time::FrameRate;
 use kadr_core::timeline::{Track, TrackKind};
-use kadr_core::transition::{SlideDirection, Transition, TransitionStyle, ZoomDirection};
+use kadr_core::transition::{SlideDirection, Transition, TransitionDirection};
 use kadr_engine::fonts::font_face_support;
 use kadr_engine::tracked_blur_frame_counts;
 use serde::Serialize;
@@ -360,9 +360,9 @@ fn slide_direction_name(direction: SlideDirection) -> &'static str {
 /// A transition at one clip edge.
 #[derive(Debug, Serialize)]
 pub(crate) struct TransitionView {
-    /// "fade", "slide" or "zoom".
+    /// As `add_transition` takes it: "fade", "whip_pan"…
     pub(crate) style: &'static str,
-    /// "left", "right", "up", "down" for slides; "in", "out" for zooms.
+    /// As `add_transition` takes it: "left", "in", "horizontal"…
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) direction: Option<&'static str>,
     pub(crate) duration_in_seconds: f64,
@@ -370,17 +370,9 @@ pub(crate) struct TransitionView {
 
 impl TransitionView {
     pub(crate) fn of(transition: Transition) -> Self {
-        let direction = match transition.style {
-            TransitionStyle::Fade => None,
-            TransitionStyle::Slide { direction } => Some(slide_direction_name(direction)),
-            TransitionStyle::Zoom { direction } => Some(match direction {
-                ZoomDirection::In => "in",
-                ZoomDirection::Out => "out",
-            }),
-        };
         Self {
-            style: transition.style.display_name(),
-            direction,
+            style: transition.style.kind().name(),
+            direction: transition.style.direction().map(TransitionDirection::name),
             duration_in_seconds: seconds_in(transition.duration),
         }
     }
