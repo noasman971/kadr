@@ -14,7 +14,7 @@
 //! frames ahead while the edit plays, are rendered in the order asked, so the
 //! next frames are ready before their time comes.
 //!
-//! The thumbnail thread makes two kinds of pictures too ([`ThumbnailLine`]): the
+//! The thumbnail thread makes two kinds of pictures too (`ThumbnailLine`): the
 //! timeline's, the last asked first, then the home screen's covers, the first
 //! asked first.
 //!
