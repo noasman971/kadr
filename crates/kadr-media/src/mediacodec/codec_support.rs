@@ -23,6 +23,7 @@ use super::extractor::MediaExtractor;
 use super::picture_layout::{
     CropRectangle, PictureBufferLayout, PictureFormatEntries, PictureLayoutError,
 };
+use super::reading_report::DescribedOutput;
 
 /// Format entry: the codec type, for example `video/avc`.
 pub(crate) const KEY_MIME: &str = "mime";
@@ -154,6 +155,16 @@ pub(crate) fn picture_layout_of(
         slice_height: positive_size_entry(format, KEY_SLICE_HEIGHT),
     };
     PictureBufferLayout::from_format(entries, format.buffer(KEY_IMAGE_DATA))
+}
+
+/// What a decoder's format says of its pictures, for the log.
+pub(crate) fn described_output_of(format: &MediaFormat) -> DescribedOutput {
+    DescribedOutput {
+        color_format: format.i32(KEY_COLOR_FORMAT),
+        byte_buffer_color_format: format.i32(KEY_BYTE_BUFFER_COLOR_FORMAT),
+        has_image_data: format.buffer(KEY_IMAGE_DATA).is_some(),
+        colors: color_entries_of(format),
+    }
 }
 
 /// The layout an encoder's format expects pictures in.

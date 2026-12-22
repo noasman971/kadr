@@ -22,7 +22,8 @@
 //! another is started as for any video, and its 8-bit pictures are converted
 //! instead; the next videos of the same kind are asked for 8 bits at once
 //! (`ten_bit_decoding`). What the pictures' values mean is what the decoder
-//! announces, or else what the file does (`color_tags`).
+//! announces, or else what the file does (`color_tags`). How each opened video is
+//! read is told to the app's log once (`reading_report`).
 //!
 //! A decoder is never emptied (`flush`) before it has given its first output:
 //! Android's `MediaCodec` then forgets the set-up it was started with (H.264's
@@ -43,8 +44,8 @@ use ndk::media::media_format::MediaFormat;
 
 use super::codec_support::{
     BUFFER_FLAG_END_OF_STREAM, CODEC_POLL_TIMEOUT, CodecOutput, FeedOutcome, KEY_COLOR_FORMAT,
-    KEY_PROFILE, StallWatch, color_entries_of, crop_of, feed_decoder, mime_type_of, next_output,
-    picture_layout_of, start_decoder_once,
+    KEY_PROFILE, StallWatch, color_entries_of, crop_of, described_output_of, feed_decoder,
+    mime_type_of, next_output, picture_layout_of, start_decoder_once,
 };
 use super::codec_waiting::{StartFailure, start_with_retries};
 use super::color_tags::{ColorEntries, PictureColors, picture_colors_for};
@@ -58,6 +59,7 @@ use super::picture_layout::{
     COLOR_FORMAT_YUV_P010, COLOR_FORMAT_YUV420_FLEXIBLE, CropRectangle, PictureBufferLayout,
 };
 use super::probe::{TrackKind, find_track, picture_orientation_of, read_stored_picture_size};
+use super::reading_report::{ReadingReport, reason_without_path, send};
 use super::rotation::orientation_for_described_size;
 use super::stream_details::{TEN_BITS, profile_bit_depth};
 use super::ten_bit_decoding::{
@@ -111,16 +113,22 @@ pub(crate) struct MediaCodecVideoFrameSource {
     decoder: Option<MediaCodec>,
     /// The depth the decoder was started with.
     requested_depth: RequestedDepth,
+    /// The depth the first decoder was asked for.
+    first_depth_asked: RequestedDepth,
     /// Why 10 bits were given up, when they were: here, or for an earlier video of
     /// the same kind.
     ten_bit_failure: Option<String>,
     /// The track's codec type and profile.
     video_kind: VideoKind,
+    /// The size the track says, before any rotation.
+    stored_size: PictureSize,
     /// The colours the file announces, for a decoder that says nothing.
     track_colors: ColorEntries,
     sdr_converter: SdrConverter,
     /// Whether a picture has been decoded since the file was opened.
     has_given_picture: bool,
+    /// Whether how the video is read was told to the app's log.
+    is_reported: bool,
     /// Where the extractor last jumped to, in the file's microseconds; the start
     /// of the video before any jump.
     last_jump_in_microseconds: i64,
@@ -210,11 +218,14 @@ impl MediaCodecVideoFrameSource {
             track_index,
             decoder: None,
             requested_depth: first_depth_asked,
+            first_depth_asked,
             ten_bit_failure,
             video_kind,
+            stored_size,
             track_colors,
             sdr_converter: SdrConverter::default(),
             has_given_picture: false,
+            is_reported: false,
             last_jump_in_microseconds: stream_start_in_microseconds,
             has_given_output: false,
             has_been_fed: false,
@@ -228,8 +239,9 @@ impl MediaCodecVideoFrameSource {
             upcoming_frame: None,
             spare_bytes: Vec::new(),
         };
-        source.start_decoder_again(first_depth_asked)?;
-        Ok(source)
+        let started = source.start_decoder_again(first_depth_asked);
+        source.report_unless_done(started.as_ref().err());
+        started.map(|()| source)
     }
 
     /// Whether the frame already on screen is still the right one.
@@ -342,7 +354,7 @@ impl MediaCodecVideoFrameSource {
         if self.is_waiting_for_first_ten_bit_picture()
             && let Err(error) = &decoded_frame
         {
-            self.ten_bit_failure = Some(error.to_string());
+            self.ten_bit_failure = Some(reason_without_path(error));
             decoded_frame = self
                 .decode_again_with_eight_bits()
                 .and_then(|()| self.decode_next_frame_as_requested());
@@ -355,6 +367,9 @@ impl MediaCodecVideoFrameSource {
                 // 8 bits work where 10 did not: only now is the depth to blame.
                 remember_ten_bit_failure(&self.video_kind, reason);
             }
+            self.report_unless_done(None);
+        } else if let Err(error) = &decoded_frame {
+            self.report_unless_done(Some(error));
         }
         decoded_frame
     }
@@ -362,6 +377,41 @@ impl MediaCodecVideoFrameSource {
     /// Whether 10 bits were asked for and no picture came yet: 8 can still be.
     fn is_waiting_for_first_ten_bit_picture(&self) -> bool {
         self.requested_depth == RequestedDepth::TenBits && !self.has_given_picture
+    }
+
+    /// Tells the app's log, once, how the video is read: when its first picture
+    /// comes, or when `failure` leaves it without one.
+    fn report_unless_done(&mut self, failure: Option<&MediaError>) {
+        let is_told_later = failure.is_none() && !self.has_given_picture;
+        if self.is_reported || is_told_later {
+            return;
+        }
+        self.is_reported = true;
+        let (width, height) = (
+            self.stored_size.width_in_pixels,
+            self.stored_size.height_in_pixels,
+        );
+        send(&ReadingReport {
+            is_proxy: self.maximum_forward_decoding_distance
+                == MAXIMUM_FORWARD_DECODING_DISTANCE_IN_PROXIES,
+            video_kind: self.video_kind.clone(),
+            stored_size: (width, height),
+            track_colors: self.track_colors,
+            first_depth_asked: self.first_depth_asked,
+            depth_used: self.requested_depth,
+            ten_bit_failure: self.ten_bit_failure.clone(),
+            decoder_name: self
+                .decoder
+                .as_ref()
+                .and_then(|decoder| decoder.name().ok()),
+            output: self
+                .decoder
+                .as_ref()
+                .filter(|_| self.has_given_output)
+                .map(|decoder| described_output_of(&decoder.output_format())),
+            picture_colors: self.picture_format.map(|format| format.colors),
+            failure: failure.map(reason_without_path),
+        });
     }
 
     /// Decodes the next frame with the decoder as it is, or returns `None` at the
