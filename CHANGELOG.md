@@ -8,6 +8,26 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
 
 ## [Unreleased]
 
+### Added (a clip's picture on the phone)
+
+- The mobile editor changes a clip's picture (phase 9n, decision record
+  0153): *Picture* sets its colour (exposure, contrast, saturation and
+  temperature first, the rest under *Advanced*), gives it a look from a
+  `.cube` file chosen in the phone's files, mirrors, turns and crops it (by
+  dragging its edges on the preview), fills the background around it, keys
+  out a green or blue screen (or a colour tapped on the picture), sets its
+  blend mode and steadies it in the background.
+- A selected clip is moved with one finger on the preview and pinched and
+  turned with two.
+- A long press on a clip of the timeline opens its menu: *Duplicate*,
+  *Freeze frame*, *Replace* (another video from the phone, one undo step)
+  and *Mirror*.
+
+### Changed (a clip's picture on the phone)
+
+- The stabilisation's job and the code adding its result moved from the
+  desktop app into `kadr-app-backend`, which both apps use.
+
 ### Added (subtitles by hand, silences and beats on the phone)
 
 - The mobile editor's Subtitles sheet (phase 9q, decision record 0143) adds a

@@ -325,8 +325,8 @@ phone's vertical video gives a vertical project). The **editor** shows:
   0140](decisions/0140-mobile-blur-and-contextual-tools.md)), which the thumb
   scrolls when it outgrows the screen: *Split* at the playhead (`splitClips`)
   always; with nothing selected, *Text* (phase 9l, below), *Automatic
-  subtitles* and *Format* (phase 9p, below); with a clip, *Blur* (phase 9j, below), *Transition* (phase 9o,
-  below) and *Delete* the clip, the gap closing (`removeClips` with
+  subtitles* and *Format* (phase 9p, below); with a clip, *Blur* (phase 9j, below),
+  *Picture* (phase 9n, below), *Transition* (phase 9o, below) and *Delete* the clip, the gap closing (`removeClips` with
   `closeGaps`); with a subtitle cue, *Change
   the words* and *Delete*; with a title, *Words*, *Style*, *Animation* and
   *Delete*.
@@ -504,6 +504,71 @@ DevTools, on a 720 × 1280 video of 8 s cut at 4 s:
 - The export with a 1 s *Zoom* (H.264 and AAC, 8 s, in `Movies/Kadr` in
   16 s), compared with the source with FFmpeg's `psnr`: 32 to 34 dB at 3.5 s
   and 5.5 s, 16 to 21 dB from 4.2 s to 4.8 s, where the picture zooms.
+
+**A clip's picture** (phase 9n, [decision
+0153](decisions/0153-mobile-picture-tool-and-clip-menu.md)): with a clip
+selected, *Picture* opens a sheet with a chip per group. *Colour*: exposure,
+contrast, saturation and temperature, the rest under *Advanced*, each slider
+one undo step when the finger leaves it (`setClipColor`), and *Reset the
+colour*. *Look*: the system's file picker (`pickFile`, any file) copies a
+`.cube` file into the app's `Looks` folder and gives it to the clip
+(`choose_clip_lut_file`), with its strength and *Remove*. *Frame*: mirror
+either way, a quarter turn, reset, and *Crop on the picture*, where a handle
+in the middle of each edge of the picture on the preview crops that side
+(`setClipCrop`). *Background*: none, a blurred copy and its strength, or a
+colour. *Key*: a green or blue screen, or *Pick on the picture* and a tap on
+the screen's colour (`pick_clip_color`), then similarity, softness and spill
+removal. *Blend*: the nine modes. *Steady*: the stabilisation in the
+background (`start_clip_stabilization`, the desktop's job, now in
+`kadr-app-backend`), its progress and *Stop*, then its smoothing, on/off,
+*Analyse again* and *Delete*. With no sheet open, **one finger moves the
+selected clip's picture on the preview and two pinch and turn it**, as for
+titles (`setClipValues`). **A long press on a clip of the timeline,
+released without moving, opens its menu** (moved, it reorders the track):
+*Duplicate*, *Freeze frame* (the
+picture at the playhead held 3 s), *Replace* (a video from the photo picker,
+imported and shown in one undo step, `replace_clip_video`) and *Mirror*.
+The settings and requests are pure functions (`editing/pictureSettings.ts`,
+`editing/clipMenu.ts`); the tools' states (`state/pictureTool.svelte.ts`,
+`state/clipMenuTool.svelte.ts`) are tested with a stand-in editor.
+
+Checked on the API 36 emulator (2026-12-21) with real touch events through
+DevTools, and the system's pickers with taps:
+- A long press on the second half of a cut video opened its menu.
+  *Replace* opened the photo picker, and the green-screen video tapped there
+  replaced the clip as one undo step (`replaceClipMedia`); *Undo* took the
+  import away with it, *Redo* brought both back. *Duplicate* added a copy,
+  selected; *Freeze frame* at 2 s held 3 s there; *Mirror* turned the
+  test pattern's timecode around.
+- *Key*, *Pick on the picture* and a tap on the green made `#00AF3E` the key
+  colour: the screen went transparent on the preview, and the sheet came
+  back open; the similarity slider went to 35 %.
+- *Colour*: exposure 1.0, saturation 149 %, temperature 39 and, under
+  *Advanced*, a 60 % vignette, all with a finger on the sliders.
+- *Look*: the file picker's *Swap.cube* (a look swapping red and blue) was
+  copied into `Looks` and shown.
+- *Crop on the picture*: the left handle dragged 60 CSS pixels cropped 17.6 %,
+  the top one 13.2 %; the cropped picture then fills the frame again, as on
+  the computer. With the sheet closed, two fingers pinched the picture to 0.6
+  and turned it 15°, one finger moved it, and *Background*, *Blurred* filled
+  the frame around it.
+- The export (15 s, H.264 and AAC), read with FFmpeg: at 1 s the cropped,
+  turned picture with its colours, red and blue swapped, over its blurred
+  copy; at 3 s the frozen frame; at 8.5 s the mirrored pattern on black where
+  the green was; at 12 s the copy.
+- *Steady* on a video shaken by up to 34 px a frame: the analysis's progress,
+  then "Enlarged by 10 %"; the smoothing slider made it 1.5 s. In the export
+  the motion from one frame to the next (phase correlation) fell from 31.5 px
+  on average to under the measure's 4 px.
+Found and fixed there: the long press opened the menu where the finger
+lifted, and the click the touch sent next pressed *Replace*, opening the
+photo picker. A tap that ends a gesture now lets that click die
+(`gestures/ghostClick.ts`).
+After merging 9k's media and music, checked again on a new APK: a long press
+lifted in place opened the menu and left the order alone, the same press
+dragged 200 CSS pixels to the left put the second clip first
+(`moveClipInTrackOrder`), and a title's lane, the cut's mark and the mute-all
+speaker shared the timeline.
 
 **Format** (phase 9p, [decision
 0152](decisions/0152-mobile-format-and-export-choices.md)): with nothing
@@ -716,7 +781,15 @@ id>, <values before>, <values after>)`, `title.applyLook(<name>)`, and for
 transitions `transition.openAtCut(<clip before>)`, `transition.openForClip(<clip
 id>)`, `transition.target`, `transition.chooseKind(<kind> | "none")`,
 `transition.setDirection(<direction>)`, `transition.setDuration(<seconds>)` and
-`transition.applyToEveryCut()`
+`transition.applyToEveryCut()`, and for a clip's picture `picture.open(<tab>)`,
+`picture.phase`, `picture.overlay`, `picture.setColor({ … })`,
+`picture.chooseLook(<file name in Looks> | null)`, `picture.mirror("horizontally" |
+"vertically")`, `picture.startCropping()`, `picture.crop(<before>, <after>)`,
+`picture.setBackground({ kind, blurStrength, color })`, `picture.setKeyColor(<#RRGGBB>)`,
+`picture.startPickingKeyColor()`, `picture.setBlendMode(<mode>)`, `picture.steady()`,
+`picture.steadying`, and for the clip menu `clipMenu.open(<clip id>)`,
+`clipMenu.duplicate()`, `clipMenu.freeze()`, `clipMenu.replace(<file name in Media> |
+null)` and `clipMenu.mirror()`
 (705,600,000 ticks per second); DevTools' `Input.dispatchTouchEvent` drives the timeline's gestures with
 real touch events.
 
