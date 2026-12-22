@@ -40,7 +40,10 @@
 //! - [`export_follow`] and [`page_commands`]: exports that reach the gallery
 //!   even when Android makes the page again or closes the app, and what a page
 //!   that starts takes up again;
-//! - [`app_state`]: what the commands share;
+//! - [`app_state`]: what the commands share, and what leaving a project or
+//!   starting an export frees;
+//! - [`thumbnail_requests`]: the timeline's thumbnails and the covers, waited for
+//!   without holding a thread each;
 //! - [`trial_folder`]: the videos the trial can open, the measurement a script
 //!   asks for, the reports;
 //! - [`preview_engine`]: the thread owning the media backend and the preview
@@ -80,30 +83,19 @@ pub mod sound_tool_commands;
 pub mod speech_commands;
 pub mod subtitle_file_commands;
 pub mod text_commands;
+pub mod thumbnail_requests;
 pub mod timed_frame;
 pub mod title_commands;
 pub mod trial_folder;
 
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
-use kadr_app_backend::beat_jobs::BeatAnalyses;
-use kadr_app_backend::loudness_jobs::LoudnessMeasures;
-use kadr_app_backend::media_workers::ThumbnailWorker;
-use kadr_app_backend::playback_sound::PlaybackSound;
-use kadr_app_backend::silence_search::SilenceSearches;
-use kadr_app_backend::speech_jobs::Transcriptions;
-use kadr_app_backend::stabilization_job::StabilizationJobs;
-use kadr_app_backend::tracking_job::TrackingJobs;
-use kadr_engine::{MediaBackend, create_platform_media_backend};
+use kadr_engine::{MediaBackend, RendererPreference, create_platform_media_backend};
 use tauri::{App, Manager};
 
 use crate::app_folders::AppFolders;
 use crate::app_state::MobileState;
-use crate::editor::Editor;
-use crate::export_follow::{ExportFollower, GalleryMoves};
-use crate::preview_engine::PreviewEngine;
-use crate::proxy_maker::ProxyMaker;
 use crate::trial_folder::TrialFolder;
 
 /// Names another app folder on the computer (not used on Android).
@@ -135,36 +127,19 @@ fn start() -> Result<(), tauri::Error> {
                     "deleted {freed_bytes} bytes of unfinished copies and exports"
                 ));
             }
-            let waiting_exports = Mutex::new(folders.finished_exports());
             let trial = TrialFolder::create(trial_folder_root(app)?)?;
             let backend: Arc<dyn MediaBackend> = Arc::from(create_platform_media_backend()?);
             // One line in the log per opened video: how its colours are read.
             // Before the proxy maker starts, which opens videos too.
             backend.report_opened_videos_to(report_log::log_text);
             let storage_app = app.handle().clone();
-            let proxies = ProxyMaker::start(folders.proxies_folder(), move |folder| {
-                media_picker::free_space_in(&storage_app, folder)
-            })?;
-            app.manage(MobileState {
-                engine: PreviewEngine::start(proxies.ready_proxies(), proxies.preview_use())?,
-                thumbnails: ThumbnailWorker::start(Arc::clone(&backend), proxies.ready_proxies())?,
-                waveforms: Arc::default(),
+            app.manage(MobileState::start(
                 folders,
                 trial,
-                proxies,
                 backend,
-                editor: Arc::new(Editor::default()),
-                export_follower: ExportFollower::default(),
-                gallery_moves: GalleryMoves::default(),
-                waiting_exports,
-                sound: Arc::new(PlaybackSound::new()),
-                transcriptions: Transcriptions::default(),
-                tracking: TrackingJobs::default(),
-                stabilization: StabilizationJobs::default(),
-                loudness_measures: LoudnessMeasures::default(),
-                silence_searches: SilenceSearches::default(),
-                beat_analyses: BeatAnalyses::default(),
-            });
+                RendererPreference::GpuIfAvailable,
+                move |folder| media_picker::free_space_in(&storage_app, folder),
+            )?);
             Ok(())
         })
         .register_asynchronous_uri_scheme_protocol(
@@ -205,6 +180,7 @@ fn start() -> Result<(), tauri::Error> {
             picture_commands::start_clip_stabilization,
             picture_commands::cancel_clip_stabilization,
             picture_commands::choose_clip_lut_file,
+            picture_commands::pick_look_file,
             picture_commands::replace_clip_video,
             picture_commands::pick_clip_color,
             loudness_commands::normalize_clip_loudness,

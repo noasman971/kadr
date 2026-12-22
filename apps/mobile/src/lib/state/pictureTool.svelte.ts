@@ -172,19 +172,27 @@ export class PictureTool {
   // Look.
 
   /**
-   * Opens the phone's file picker for a `.cube` look; nothing changes when it
-   * is closed. The back end gives the look to the clip as soon as its file is
-   * copied, in one step only this clip's look takes part in: the other edits
-   * do not wait for the picker, and only the answer takes its turn.
+   * Gives the clip a `.cube` look: `fileName` of the app's looks, or one chosen
+   * with the phone's file picker (nothing changes when it is closed). The other
+   * edits do not wait for the picker: only the look itself takes its turn
+   * (refused when the clip is gone by then).
    */
   async chooseLook(fileName: string | null = null): Promise<void> {
     const { clipId, openingIdentity } = this;
     if (clipId === null || !this.clip) {
       return;
     }
-    const response = await this.host.whilePicking(() => backend.chooseClipLutFile(clipId, fileName, openingIdentity));
-    if (response) {
-      await this.host.sendChange(() => Promise.resolve(response));
+    const lookName = fileName ?? (await this.host.whilePicking(() => backend.pickLookFile()));
+    if (lookName === null) {
+      return;
+    }
+    let isAdded = false;
+    await this.host.sendChange(async () => {
+      const response = await backend.chooseClipLutFile(clipId, lookName, openingIdentity);
+      isAdded = true;
+      return response;
+    });
+    if (isAdded) {
       this.host.notice = translate("picture.lookAdded");
     }
   }

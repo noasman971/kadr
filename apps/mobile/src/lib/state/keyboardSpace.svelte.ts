@@ -42,15 +42,37 @@ export function keyboardSpaceOf(
   return { isUp: true, covers: Math.max(0, Math.round(pageHeight - (fullHeight - taken))), slidBy: Math.max(0, Math.round(visible.offsetTop)) };
 }
 
+export interface PageSize {
+  width: number;
+  height: number;
+}
+
+/**
+ * The page's size without the keyboard: `full` was it until now, the page
+ * measures `page`, and `reported` is the keyboard's height as Android gives it.
+ * A page of another width was turned, or its phone folded: its old height says
+ * nothing any more, and taken for the full one, what the page lost would look
+ * like a keyboard. The same width shorter is a page made room in, under the
+ * keyboard, or a share of the screen, without it.
+ */
+export function fullPageSize(full: PageSize, page: PageSize, reported: number): PageSize {
+  const isSamePageUnderKeyboard = reported > 0 && page.width === full.width;
+  return isSamePageUnderKeyboard && page.height < full.height ? full : page;
+}
+
 /** Follows the keyboard until the function answered is called; started with the keyboard down. */
 export function followKeyboard(): () => void {
   const viewport = window.visualViewport;
   if (!viewport) {
     return () => undefined;
   }
-  const fullHeight = window.innerHeight;
+  const pageSize = (): PageSize => ({ width: window.innerWidth, height: window.innerHeight });
+  let full = pageSize();
   const measure = (): void => {
-    Object.assign(keyboardSpace, keyboardSpaceOf(fullHeight, window.innerHeight, viewport, keyboardHeight()));
+    const page = pageSize();
+    const reported = keyboardHeight();
+    full = fullPageSize(full, page, reported);
+    Object.assign(keyboardSpace, keyboardSpaceOf(full.height, page.height, viewport, reported));
   };
   viewport.addEventListener("resize", measure);
   viewport.addEventListener("scroll", measure);

@@ -16,7 +16,12 @@
 //! ([`ProxyMaker::pause`]). Proxies stay in the app's
 //! `Proxies` folder, so a video's proxy is made once and found again when the
 //! app starts next. The folder is trimmed to a size, but never of a proxy the
-//! open project uses; and none is made that would fill the phone's storage.
+//! open project uses. None is made that would fill the phone's storage: when it
+//! is nearly full, the other projects' proxies make room first, the least
+//! recently used going first.
+//!
+//! The preview reads the open project's proxies only: another project's are found
+//! again in the folder when it is opened.
 
 use std::collections::{HashMap, HashSet};
 use std::io;
@@ -179,6 +184,29 @@ impl SharedProxies {
         self.statuses().insert(file_path.to_path_buf(), status);
     }
 
+    /// Says where a video's proxy ended up, unless the open project does not use
+    /// that video: it was left meanwhile.
+    fn settle(&self, file_path: &Path, status: ProxyStatus) {
+        let queue = self.queue();
+        if queue.is_of_the_project(file_path) {
+            self.set_status(file_path, status);
+        }
+    }
+
+    /// Keeps the videos `file_paths` only, those of the project just opened: the
+    /// proxies of the last one are neither wanted, read, nor kept from the
+    /// folder's trimming any more.
+    fn open_project_of(&self, file_paths: &[PathBuf]) {
+        // Under the queue's lock: a proxy finished meanwhile is listed before it,
+        // or not at all ([`Self::use_proxy`]).
+        let mut queue = self.queue();
+        queue.replace(file_paths);
+        self.ready.keep_only(file_paths);
+        self.statuses()
+            .retain(|file_path, _| file_paths.contains(file_path));
+        self.announce(file_paths);
+    }
+
     /// Says that the proxies of `file_paths` are coming, except those already
     /// ready or not needed.
     fn announce(&self, file_paths: &[PathBuf]) {
@@ -231,14 +259,19 @@ impl SharedProxies {
         self.has_changed.notify_all();
     }
 
-    /// Lists `proxy` for the preview and says it is ready.
-    fn use_proxy(&self, proxy: ReadyProxy) -> ProxyStatus {
+    /// Lists `proxy` for the preview and says it is ready; `None` when the
+    /// project that uses its video was left meanwhile.
+    fn use_proxy(&self, proxy: ReadyProxy) -> Option<ProxyStatus> {
+        let queue = self.queue();
+        if !queue.is_of_the_project(&proxy.source_path) {
+            return None;
+        }
         let status = ProxyStatus::Ready {
             width_in_pixels: proxy.picture_size.width_in_pixels,
             height_in_pixels: proxy.picture_size.height_in_pixels,
         };
         self.ready.add(proxy);
-        status
+        Some(status)
     }
 }
 
@@ -324,15 +357,10 @@ impl ProxyMaker {
 
     /// Finds or makes the proxies of the videos `file_paths`, in that order, and
     /// of no other: another project is open, and what only the last one needed
-    /// stops.
+    /// stops. Their statuses are said at once, so the front end never sees a video
+    /// it opened without one.
     pub fn make_only_proxies_of(&self, file_paths: &[PathBuf]) {
-        // Said at once, so the front end never sees a video it opened without
-        // a status.
-        self.shared.announce(file_paths);
-        let left = self.shared.queue().replace(file_paths);
-        for file_path in left {
-            self.shared.forget_unfinished(&file_path);
-        }
+        self.shared.open_project_of(file_paths);
         self.shared.has_changed.notify_all();
     }
 
@@ -362,7 +390,8 @@ impl ProxyMaker {
         pause
     }
 
-    /// Where the proxy of `file_path` stands (`None`: never asked for).
+    /// Where the proxy of `file_path` stands (`None`: not a video of the project
+    /// opened last).
     pub fn status_of(&self, file_path: &Path) -> Option<ProxyStatus> {
         self.shared.statuses().get(file_path).cloned()
     }
@@ -397,36 +426,54 @@ struct ProxyStore {
 }
 
 impl ProxyStore {
-    /// Whether the proxy of the video `description` describes would leave the
-    /// phone enough room. True when the free space is not known.
-    fn has_room_for(
+    /// Whether the proxy of the video `description` describes leaves the phone
+    /// enough room, once other projects' proxies are deleted if that is what it
+    /// takes. True when the free space is not known.
+    fn makes_room_for(
         &self,
+        shared: &SharedProxies,
         description: &MediaAssetDescription,
         details: &VideoStreamDetails,
     ) -> bool {
-        let needed = expected_proxy_size_in_bytes(
+        let needed = FREE_SPACE_LEFT_IN_BYTES.saturating_add(expected_proxy_size_in_bytes(
             self.cache.format().picture_size_for(details.picture_size),
             details,
             description,
-        );
-        (self.free_space_in)(self.cache.folder())
-            .is_none_or(|free| free >= FREE_SPACE_LEFT_IN_BYTES.saturating_add(needed))
+        ));
+        let free_space = || (self.free_space_in)(self.cache.folder());
+        let missing = free_space().map_or(0, |free| needed.saturating_sub(free));
+        if missing == 0 {
+            return true;
+        }
+        let freed = self
+            .cache
+            .free_space(missing, &self.proxies_of_the_project(shared));
+        if freed == 0 {
+            return false;
+        }
+        log_text(&format!(
+            "deleted {freed} bytes of other projects' proxies: the storage is nearly full"
+        ));
+        // Read again: a file still open somewhere gives its room back later.
+        free_space().is_none_or(|free| free >= needed)
     }
 
     /// Deletes the least recently used proxies until the folder takes at most
-    /// `largest_size_in_bytes`, but none the preview reads or the open project
-    /// uses: those of its videos still waiting for their turn are not listed as
-    /// ready yet.
+    /// `largest_size_in_bytes`, but none of the open project's.
     fn trim(&self, shared: &SharedProxies, largest_size_in_bytes: u64) {
+        self.cache
+            .trim_to_size(largest_size_in_bytes, &self.proxies_of_the_project(shared));
+    }
+
+    /// The proxies made of the open project's videos, those still waiting for
+    /// their turn included: the preview does not read these yet.
+    fn proxies_of_the_project(&self, shared: &SharedProxies) -> HashSet<PathBuf> {
         let project_videos = shared.queue().project_videos().to_vec();
-        let mut kept: HashSet<PathBuf> = shared.ready.proxy_paths();
-        kept.extend(
-            project_videos
-                .iter()
-                .filter_map(|video| self.cache.ready_proxy_of(video))
-                .map(|proxy| proxy.proxy_path),
-        );
-        self.cache.trim_to_size(largest_size_in_bytes, &kept);
+        project_videos
+            .iter()
+            .filter_map(|video| self.cache.ready_proxy_of(video))
+            .map(|proxy| proxy.proxy_path)
+            .collect()
     }
 }
 
@@ -480,7 +527,7 @@ fn run_proxy_thread(shared: &SharedProxies, store: &ProxyStore) {
             let message = format!("no media backend to make proxies with: {error}");
             log_text(&message);
             while let Some(file_path) = shared.wait_for_next() {
-                shared.set_status(
+                shared.settle(
                     &file_path,
                     ProxyStatus::Failed {
                         message: message.clone(),
@@ -493,7 +540,7 @@ fn run_proxy_thread(shared: &SharedProxies, store: &ProxyStore) {
     };
     while let Some(file_path) = shared.wait_for_next() {
         match proxy_status_after_making(backend.as_ref(), store, shared, &file_path) {
-            Some(status) => shared.set_status(&file_path, status),
+            Some(status) => shared.settle(&file_path, status),
             // Stopped: the project that needed it was left, or an export runs.
             None => {
                 if !shared.queue().is_waiting(&file_path) {
@@ -515,7 +562,7 @@ fn proxy_status_after_making(
 ) -> Option<ProxyStatus> {
     let cache = &store.cache;
     if let Some(proxy) = cache.ready_proxy_of(file_path) {
-        return Some(shared.use_proxy(proxy));
+        return shared.use_proxy(proxy);
     }
     let failed = |error: &dyn std::fmt::Display| ProxyStatus::Failed {
         message: error.to_string(),
@@ -531,7 +578,7 @@ fn proxy_status_after_making(
     if cache.format().need_of(&details).is_none() {
         return Some(ProxyStatus::NotNeeded);
     }
-    if !store.has_room_for(&description, &details) {
+    if !store.makes_room_for(shared, &description, &details) {
         let message = "the storage is nearly full".to_string();
         log_text(&format!("no proxy of {}: {message}", file_path.display()));
         return Some(ProxyStatus::Failed { message });
@@ -563,7 +610,7 @@ fn proxy_status_after_making(
             ));
             let status = shared.use_proxy(proxy);
             store.trim(shared, PROXY_FOLDER_LIMIT_IN_BYTES);
-            Some(status)
+            status
         }
         Ok(ProxyMakingOutcome::Cancelled) => None,
         Err(error) => {
@@ -619,25 +666,39 @@ mod tests {
         }
     }
 
+    /// A half-second video called `name` in `folder`, its proxy made in `store`.
+    fn video_with_a_proxy(
+        backend: &dyn MediaBackend,
+        store: &ProxyStore,
+        folder: &Path,
+        name: &str,
+    ) -> PathBuf {
+        let video = short_video(backend, folder, name);
+        let description = backend.probe(&video).unwrap();
+        store
+            .cache
+            .make_proxy(backend, &description, |_| ControlFlow::Continue(()))
+            .unwrap();
+        assert!(store.cache.ready_proxy_of(&video).is_some());
+        video
+    }
+
+    /// The room `folder`'s files take.
+    fn size_of_files_in(folder: &Path) -> u64 {
+        std::fs::read_dir(folder).map_or(0, |files| {
+            files
+                .map(|file| file.unwrap().metadata().unwrap().len())
+                .sum()
+        })
+    }
+
     #[test]
     fn trimming_leaves_the_open_project_s_proxies_their_turn_come_or_not() {
         let folder = tempfile::tempdir().unwrap();
         let backend = create_platform_media_backend().unwrap();
         let store = phone_store(folder.path(), None);
-        let [being_made, waiting, of_another_project] = ["a.mp4", "b.mp4", "c.mp4"].map(|name| {
-            let video = short_video(backend.as_ref(), folder.path(), name);
-            let description = backend.probe(&video).unwrap();
-            store
-                .cache
-                .make_proxy(
-                    backend.as_ref(),
-                    &description,
-                    |_| ControlFlow::Continue(()),
-                )
-                .unwrap();
-            assert!(store.cache.ready_proxy_of(&video).is_some());
-            video
-        });
+        let [being_made, waiting, of_another_project] = ["a.mp4", "b.mp4", "c.mp4"]
+            .map(|name| video_with_a_proxy(backend.as_ref(), &store, folder.path(), name));
         // The project has just opened: the preview has none of its proxies yet.
         let shared = SharedProxies::new();
         shared
@@ -658,6 +719,7 @@ mod tests {
         let backend = create_platform_media_backend().unwrap();
         let video = short_video(backend.as_ref(), folder.path(), "a.mp4");
         let shared = SharedProxies::new();
+        shared.open_project_of(std::slice::from_ref(&video));
         let status_with = |free_space| {
             let store = phone_store(folder.path(), free_space);
             proxy_status_after_making(backend.as_ref(), &store, &shared, &video)
@@ -679,6 +741,87 @@ mod tests {
             status_with(Some(0)),
             Some(ProxyStatus::Ready { .. })
         ));
+    }
+
+    #[test]
+    fn a_nearly_full_phone_deletes_other_projects_proxies_when_that_makes_enough_room() {
+        let folder = tempfile::tempdir().unwrap();
+        let backend = create_platform_media_backend().unwrap();
+        let backend = backend.as_ref();
+        let mut store = phone_store(folder.path(), None);
+        let [ready, of_another_project] =
+            ["a.mp4", "b.mp4"].map(|name| video_with_a_proxy(backend, &store, folder.path(), name));
+        let opened = short_video(backend, folder.path(), "c.mp4");
+        let shared = SharedProxies::new();
+        shared.open_project_of(&[ready.clone(), opened.clone()]);
+        let expected_size = expected_proxy_size_in_bytes(
+            PictureSize {
+                width_in_pixels: 320,
+                height_in_pixels: 240,
+            },
+            &backend.describe_video_stream(&opened).unwrap(),
+            &backend.probe(&opened).unwrap(),
+        );
+        let used_before = size_of_files_in(store.cache.folder());
+        // A storage that lacks `missing` bytes for the proxy, until files go.
+        let storage_lacking = |missing: u64| -> FreeSpaceReader {
+            Box::new(move |proxies| {
+                let free_before = FREE_SPACE_LEFT_IN_BYTES + expected_size - missing;
+                Some(free_before + used_before - size_of_files_in(proxies))
+            })
+        };
+
+        // All the other project's proxies would not be enough: they stay.
+        store.free_space_in = storage_lacking(used_before);
+        assert!(matches!(
+            proxy_status_after_making(backend, &store, &shared, &opened),
+            Some(ProxyStatus::Failed { .. })
+        ));
+        assert!(store.cache.ready_proxy_of(&of_another_project).is_some());
+
+        store.free_space_in = storage_lacking(1);
+        assert!(matches!(
+            proxy_status_after_making(backend, &store, &shared, &opened),
+            Some(ProxyStatus::Ready { .. })
+        ));
+        assert!(store.cache.ready_proxy_of(&of_another_project).is_none());
+        assert!(store.cache.ready_proxy_of(&ready).is_some());
+    }
+
+    #[test]
+    fn the_preview_reads_the_open_project_s_proxies_only() {
+        let folder = tempfile::tempdir().unwrap();
+        let backend = create_platform_media_backend().unwrap();
+        let backend = backend.as_ref();
+        let store = phone_store(folder.path(), None);
+        let [of_both, of_the_first] =
+            ["a.mp4", "b.mp4"].map(|name| video_with_a_proxy(backend, &store, folder.path(), name));
+        let shared = SharedProxies::new();
+        let find = |video: &Path| proxy_status_after_making(backend, &store, &shared, video);
+        shared.open_project_of(&[of_both.clone(), of_the_first.clone()]);
+        for video in [&of_both, &of_the_first] {
+            let status = find(video).unwrap();
+            shared.settle(video, status);
+        }
+        assert!(shared.ready.proxy_for(&of_the_first).is_some());
+
+        shared.open_project_of(std::slice::from_ref(&of_both));
+        assert!(shared.ready.proxy_for(&of_both).is_some());
+        assert!(shared.ready.proxy_for(&of_the_first).is_none());
+        assert!(matches!(
+            shared.statuses().get(&of_both),
+            Some(ProxyStatus::Ready { .. })
+        ));
+
+        // The first project's proxy, found or finished too late, is not listed.
+        assert_eq!(find(&of_the_first), None);
+        shared.settle(&of_the_first, ProxyStatus::NotNeeded);
+        assert!(shared.ready.proxy_for(&of_the_first).is_none());
+        assert!(!shared.statuses().contains_key(&of_the_first));
+        // Nor kept: only the open project's proxies are.
+        store.trim(&shared, 0);
+        assert!(store.cache.ready_proxy_of(&of_both).is_some());
+        assert!(store.cache.ready_proxy_of(&of_the_first).is_none());
     }
 
     #[test]

@@ -665,21 +665,46 @@ impl ProxyCache {
     /// Deletes the least recently used proxies (except `kept_proxies`) until
     /// the cache takes at most `largest_size_in_bytes`. Returns the space freed.
     pub fn trim_to_size(&self, largest_size_in_bytes: u64, kept_proxies: &HashSet<PathBuf>) -> u64 {
-        let mut entries = self.entries();
-        let mut size: u64 = entries.iter().map(|entry| entry.length_in_bytes).sum();
-        entries.sort_by_key(|entry| entry.last_used);
-        let mut removed = Vec::new();
-        for entry in entries {
-            if size <= largest_size_in_bytes {
-                break;
-            }
-            if kept_proxies.contains(&entry.proxy_path) {
-                continue;
-            }
-            size = size.saturating_sub(entry.length_in_bytes);
-            removed.push(entry);
+        let excess = self.size_in_bytes().saturating_sub(largest_size_in_bytes);
+        self.remove_entries(
+            self.oldest_entries_taking(excess, kept_proxies),
+            kept_proxies,
+        )
+    }
+
+    /// Deletes the least recently used proxies (except `kept_proxies`) until
+    /// `needed_bytes` are freed; none when all of them together take less, since
+    /// losing them would be for nothing. Returns the space freed.
+    pub fn free_space(&self, needed_bytes: u64, kept_proxies: &HashSet<PathBuf>) -> u64 {
+        let entries = self.oldest_entries_taking(needed_bytes, kept_proxies);
+        let found: u64 = entries.iter().map(|entry| entry.length_in_bytes).sum();
+        if found < needed_bytes {
+            return 0;
         }
-        self.remove_entries(removed, kept_proxies)
+        self.remove_entries(entries, kept_proxies)
+    }
+
+    /// The least recently used entries (except `kept_proxies`) that take
+    /// `size_in_bytes` together, or all of them when they take less.
+    fn oldest_entries_taking(
+        &self,
+        size_in_bytes: u64,
+        kept_proxies: &HashSet<PathBuf>,
+    ) -> Vec<CacheEntry> {
+        let mut entries = self.entries();
+        entries.retain(|entry| !kept_proxies.contains(&entry.proxy_path));
+        entries.sort_by_key(|entry| entry.last_used);
+        let mut found = 0;
+        let count = entries
+            .iter()
+            .take_while(|entry| {
+                let is_needed = found < size_in_bytes;
+                found += entry.length_in_bytes;
+                is_needed
+            })
+            .count();
+        entries.truncate(count);
+        entries
     }
 
     /// Deletes the proxies of older format versions, the first time it is called.
@@ -876,6 +901,13 @@ impl ReadyProxies {
     /// Stops using every proxy.
     pub fn clear(&self) {
         self.lock().clear();
+    }
+
+    /// Stops using the proxies of every other source than `source_paths`: the
+    /// ones of a project that was left.
+    pub fn keep_only(&self, source_paths: &[PathBuf]) {
+        self.lock()
+            .retain(|source_path, _| source_paths.contains(source_path));
     }
 
     /// Turns the use of proxies on or off (they stay listed).
@@ -1345,10 +1377,10 @@ mod tests {
         assert_eq!(computer.frames_per_keyframe, PROXY_FRAMES_PER_KEYFRAME);
     }
 
-    #[test]
-    fn trimming_removes_the_least_recently_used_proxies_first() {
-        let folder = tempfile::tempdir().unwrap();
-        let cache = ProxyCache::new(folder.path().to_path_buf());
+    /// A cache in `folder` holding the proxies "old", "middle" and "new", of 102
+    /// bytes each, last used in that order.
+    fn cache_of_three_proxies(folder: &Path) -> ProxyCache {
+        let cache = ProxyCache::new(folder.to_path_buf());
         let now = SystemTime::now();
         for (index, key) in ["old", "middle", "new"].into_iter().enumerate() {
             fs::write(cache.proxy_path_for(key), vec![0; 100]).unwrap();
@@ -1361,6 +1393,28 @@ mod tests {
             file.set_modified(now - Duration::from_secs(1_000 - 100 * index as u64))
                 .unwrap();
         }
+        cache
+    }
+
+    #[test]
+    fn freeing_space_deletes_no_more_than_needed_and_nothing_when_it_is_not_enough() {
+        let folder = tempfile::tempdir().unwrap();
+        let cache = cache_of_three_proxies(folder.path());
+        let kept = HashSet::from([cache.proxy_path_for("old")]);
+        // "old" is kept: the two others take 204 bytes.
+        assert_eq!(cache.free_space(205, &kept), 0);
+        assert_eq!(cache.size_in_bytes(), 306);
+        assert_eq!(cache.free_space(0, &kept), 0);
+        assert_eq!(cache.free_space(100, &kept), 102);
+        assert!(cache.proxy_path_for("old").exists());
+        assert!(!cache.proxy_path_for("middle").exists());
+        assert!(cache.proxy_path_for("new").exists());
+    }
+
+    #[test]
+    fn trimming_removes_the_least_recently_used_proxies_first() {
+        let folder = tempfile::tempdir().unwrap();
+        let cache = cache_of_three_proxies(folder.path());
         let kept = HashSet::from([cache.proxy_path_for("old")]);
         let freed = cache.trim_to_size(150, &kept);
         assert_eq!(freed, 102 * 2);
@@ -1389,6 +1443,13 @@ mod tests {
         proxies.set_enabled(false);
         assert_eq!(proxies.proxy_for(&source), None);
         proxies.set_enabled(true);
+
+        // Another project is open, which shows the same video, then one that does not.
+        proxies.keep_only(&[PathBuf::from("other.mp4"), source.clone()]);
+        assert_eq!(proxies.listed_proxy_of(&source), Some(proxy.clone()));
+        proxies.keep_only(&[PathBuf::from("other.mp4")]);
+        assert_eq!(proxies.listed_proxy_of(&source), None);
+        proxies.add(proxy);
 
         fs::write(&source, b"other pictures").unwrap();
         // Pretend the last check was long ago.

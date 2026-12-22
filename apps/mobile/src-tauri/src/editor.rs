@@ -52,7 +52,9 @@ impl Editor {
         change(open_project)
     }
 
-    /// Makes `project` the open one (`None`: closes it).
+    /// Makes `project` the open one (`None`: closes it), and only that: the app's
+    /// commands go through `MobileState::replace_project`, which also stops and
+    /// frees what the project left was using.
     pub fn replace(&self, project: Option<OpenProject>) {
         *self.lock() = project;
     }

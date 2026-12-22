@@ -11,8 +11,12 @@
 //! a request is answered, [`PlaybackSound::prepare_after`] makes what will be
 //! heard next (the clip's next part, the next clip) without holding up the
 //! requests that come meanwhile.
+//!
+//! An app that opens one project after the other keeps its [`PlaybackSound`] in
+//! an [`OpenProjectSound`], which gives each project its own.
 
-use std::sync::{Condvar, Mutex, PoisonError, TryLockError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, PoisonError, TryLockError};
 
 use kadr_core::project::Project;
 use kadr_engine::timeline_sound::{SoundToPrepare, TimelineSoundMixer};
@@ -42,6 +46,34 @@ pub struct PlaybackSound {
     being_made: Mutex<Option<SoundToPrepare>>,
     /// Told when `being_made` changes.
     one_was_made: Condvar,
+    /// Whether nothing more is to be made ahead: another one took its place.
+    is_left: AtomicBool,
+}
+
+/// The sound of the open project, in an app that opens one after the other.
+///
+/// Leaving a project puts a new [`PlaybackSound`] in the place of its own, rather
+/// than emptying it: nobody waits for the sound it may be decoding, and what is
+/// made ahead for it, too late, neither fills the next one's memory nor takes its
+/// turn. The old one's memory is freed with the last request that uses it.
+#[derive(Default)]
+pub struct OpenProjectSound {
+    current: Mutex<Arc<PlaybackSound>>,
+}
+
+impl OpenProjectSound {
+    /// The open project's sound. Taken together with the project: later, another
+    /// one may be open.
+    pub fn current(&self) -> Arc<PlaybackSound> {
+        Arc::clone(&lock_shared(&self.current))
+    }
+
+    /// Forgets the sounds decoded, tens of megabytes, and makes no more of them
+    /// ahead: the project is left, or an export needs the room. Never waits.
+    pub fn forget_every_sound(&self) {
+        let left = std::mem::take(&mut *lock_shared(&self.current));
+        left.is_left.store(true, Ordering::SeqCst);
+    }
 }
 
 /// Says that a sound is being made, until dropped: nobody waits for ever, even
@@ -101,7 +133,8 @@ impl PlaybackSound {
     /// `sample_count` samples from `first_sample`, unless it is kept already.
     /// Call it from another blocking task once that request is answered: the
     /// requests that follow are answered meanwhile. Does nothing while an earlier
-    /// call is still at work.
+    /// call is still at work, and stops once the project is left
+    /// ([`OpenProjectSound::forget_every_sound`]).
     ///
     /// A sound that cannot be decoded is left for the request that needs it,
     /// which says so.
@@ -127,6 +160,9 @@ impl PlaybackSound {
             sample_rate * SECONDS_PREPARED_AHEAD,
         );
         for sound in sounds {
+            if self.is_left.load(Ordering::SeqCst) {
+                return;
+            }
             let _being_made = BeingMade::start(self, sound.clone());
             if let Ok(made) = sound.make(backend) {
                 lock_shared(&self.mixer).keep(made);
@@ -323,6 +359,32 @@ mod tests {
         sound.forget_every_sound();
         ask(1).unwrap();
         assert_eq!(backend.decoded.load(Ordering::SeqCst), 3);
+    }
+
+    #[test]
+    fn leaving_a_project_waits_for_no_sound_and_what_comes_late_for_it_does_nothing() {
+        let (backend, started, end_second) = slow_second_file();
+        let project = two_sounds();
+        let decoded_count = || backend.decoded.load(Ordering::SeqCst);
+        let open_project_sound = OpenProjectSound::default();
+        let left = open_project_sound.current();
+        thread::scope(|scope| {
+            let late = scope.spawn(|| left.mix_range(&project, &backend, sample_at(8), SECOND));
+            started.recv_timeout(TIMEOUT).unwrap();
+            // Its mixer is busy: neither leaving nor the next project waits for it.
+            open_project_sound.forget_every_sound();
+            let next = open_project_sound.current();
+            next.mix_range(&project, &backend, sample_at(1), SECOND)
+                .unwrap();
+            assert!(!late.is_finished());
+            end_second.send(true).unwrap();
+            assert!(late.join().unwrap().is_ok(), "it is still answered");
+        });
+        assert_eq!(decoded_count(), 2);
+
+        left.prepare_after(&project, &backend, sample_at(2), SECOND);
+        assert_eq!(decoded_count(), 2, "nothing is made ahead for it");
+        assert_eq!(Arc::strong_count(&left), 1, "nobody else keeps its sounds");
     }
 
     #[test]

@@ -33,12 +33,9 @@ pub struct ProxyQueue {
 
 impl ProxyQueue {
     /// Wants the proxies of `file_paths`, in that order, and no other: another
-    /// project is open. Answers the videos that were waiting or being made and
-    /// are not wanted any more.
-    pub fn replace(&mut self, file_paths: &[PathBuf]) -> Vec<PathBuf> {
-        let mut left: Vec<PathBuf> = self.waiting.drain(..).collect();
-        left.extend(self.making.clone());
-        left.retain(|file_path| !file_paths.contains(file_path));
+    /// project is open.
+    pub fn replace(&mut self, file_paths: &[PathBuf]) {
+        self.waiting.clear();
         // Once stopped, it stays so: the thread may have given it up already.
         // Wanted again, it waits for another turn.
         let was_unwanted = self.is_making_unwanted;
@@ -48,7 +45,6 @@ impl ProxyQueue {
             .is_some_and(|making| was_unwanted || !file_paths.contains(making));
         self.project_videos.clear();
         self.add(file_paths);
-        left
     }
 
     /// Wants the proxies of `file_paths` too, after the ones already waiting.
@@ -68,6 +64,11 @@ impl ProxyQueue {
     /// Every video of the open project, its proxy made, waiting or refused.
     pub fn project_videos(&self) -> &[PathBuf] {
         &self.project_videos
+    }
+
+    /// Whether the open project uses the video `file_path`.
+    pub fn is_of_the_project(&self, file_path: &Path) -> bool {
+        self.project_videos.iter().any(|video| video == file_path)
     }
 
     /// Makes the proxy of `file_path` the next one, if it is waiting: the
@@ -153,7 +154,7 @@ mod tests {
     #[test]
     fn every_video_of_a_project_gets_its_turn_in_order() {
         let mut queue = ProxyQueue::default();
-        assert!(queue.replace(&paths(&["a", "b", "c", "b"])).is_empty());
+        queue.replace(&paths(&["a", "b", "c", "b"]));
         assert_eq!(all_in_order(&mut queue), paths(&["a", "b", "c"]));
     }
 
@@ -185,7 +186,7 @@ mod tests {
         queue.replace(&paths(&["a", "b", "c"]));
         queue.start_next();
         // The next project shows "b" only: "a" stops, "c" is forgotten.
-        assert_eq!(queue.replace(&paths(&["b"])), paths(&["c", "a"]));
+        queue.replace(&paths(&["b"]));
         assert!(queue.should_stop_making());
         queue.finish();
         assert!(!queue.should_stop_making());
@@ -202,6 +203,8 @@ mod tests {
         assert_eq!(queue.project_videos(), paths(&["a", "b", "c"]));
         queue.replace(&paths(&["b", "d"]));
         assert_eq!(queue.project_videos(), paths(&["b", "d"]));
+        assert!(queue.is_of_the_project(Path::new("d")));
+        assert!(!queue.is_of_the_project(Path::new("a")));
     }
 
     #[test]
@@ -209,7 +212,7 @@ mod tests {
         let mut queue = ProxyQueue::default();
         queue.replace(&paths(&["a", "b"]));
         queue.start_next();
-        assert_eq!(queue.replace(&paths(&["c", "a"])), paths(&["b"]));
+        queue.replace(&paths(&["c", "a"]));
         assert!(!queue.should_stop_making());
         queue.finish();
         assert_eq!(all_in_order(&mut queue), paths(&["c"]));

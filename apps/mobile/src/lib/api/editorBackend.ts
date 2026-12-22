@@ -517,15 +517,20 @@ export function cancelClipStabilization(): Promise<void> {
 }
 
 /**
- * Gives clip `clipId` the colour look of a `.cube` file: `fileName` of the
- * app's `Looks` folder, or (`null`) one chosen with the system's file picker;
- * `null` when the picker was closed.
+ * Opens the system's file picker and copies the chosen `.cube` file into the
+ * app's `Looks` folder: its name there, for `chooseClipLutFile`, or `null` when
+ * the picker was closed. Changes no project.
  */
+export function pickLookFile(): Promise<string | null> {
+  return invoke("pick_look_file");
+}
+
+/** Gives clip `clipId` the colour look of the file `fileName` of the app's `Looks` folder. */
 export function chooseClipLutFile(
   clipId: number,
-  fileName: string | null,
+  fileName: string,
   openingIdentity: number | null,
-): Promise<EditResponse | null> {
+): Promise<EditResponse> {
   return invoke("choose_clip_lut_file", { clipId, fileName, openingIdentity });
 }
 
