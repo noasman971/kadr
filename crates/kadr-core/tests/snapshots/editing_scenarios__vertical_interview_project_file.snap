@@ -3,7 +3,7 @@ source: crates/kadr-core/tests/editing_scenarios.rs
 expression: json_text
 ---
 {
-  "format_version": 14,
+  "format_version": 15,
   "project": {
     "settings": {
       "canvas_size": {
