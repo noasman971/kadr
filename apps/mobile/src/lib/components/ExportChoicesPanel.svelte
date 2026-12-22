@@ -210,16 +210,16 @@
     justify-content: center;
     gap: 4px;
     min-height: 64px;
-    border: 1px solid var(--color-border);
-    border-radius: 12px;
+    border: none;
+    border-radius: var(--control-radius);
     background: var(--color-bg-active);
     color: var(--color-text);
     font: inherit;
   }
 
   .kind.chosen {
-    border-color: var(--color-accent);
-    background: var(--color-accent-soft);
+    background: var(--color-chosen);
+    color: var(--color-on-chosen);
     font-weight: var(--font-weight-semibold);
   }
 
@@ -251,7 +251,7 @@
   .primary {
     min-height: var(--touch-target);
     border: none;
-    border-radius: 12px;
+    border-radius: var(--control-radius);
     background: var(--color-accent);
     color: var(--color-on-accent);
     font-weight: 600;

@@ -109,6 +109,7 @@
   const RULER_HEIGHT = 22;
   const BOTTOM_MARGIN = 10;
   const HANDLE_WIDTH = 14;
+  const HANDLE_LINE_HEIGHT = 12;
   /** A moment to check stays visible however far the timeline is zoomed out. */
   const MOMENT_TO_CHECK_MINIMUM_WIDTH = 3;
   /** The span over which the timeline's scale is measured for beat markers: one second, in ticks. */
@@ -337,7 +338,7 @@
       const isSelected = clip.id === selectedClipId;
       const isPhoto = clip.kind === "image";
       context.fillStyle = color(isPhoto ? "--color-clip-image" : "--color-clip-video");
-      context.strokeStyle = isSelected ? color("--color-accent") : color(isPhoto ? "--color-clip-image-edge" : "--color-clip-video-edge");
+      context.strokeStyle = isSelected ? color("--color-chosen") : color(isPhoto ? "--color-clip-image-edge" : "--color-clip-video-edge");
       context.lineWidth = isSelected ? 3 : 1;
       context.beginPath();
       context.roundRect(left + 1, clipTop, Math.max(2, right - left - 2), clipHeight, 6);
@@ -356,12 +357,7 @@
       drawClipName(context, clip.name, Math.max(left, hasSoundTracks ? SPEAKER_SIZE + 12 : 0) + 6, clipTop + 6, color);
       context.restore();
       if (isSelected) {
-        context.fillStyle = color("--color-accent");
-        for (const x of [left, right]) {
-          context.beginPath();
-          context.roundRect(x - HANDLE_WIDTH / 2, clipTop - 2, HANDLE_WIDTH, clipHeight + 4, 4);
-          context.fill();
-        }
+        drawHandles(context, left, right, clipTop, clipHeight, color);
         if (trimmed?.clipId !== clip.id) {
           drawKeyframes(context, clip, clipTop + clipHeight, where, color);
         }
@@ -498,6 +494,28 @@
     context.restore();
   }
 
+  /** The two handles of what is selected: white, with a dark line showing where to hold them. */
+  function drawHandles(
+    context: CanvasRenderingContext2D,
+    left: number,
+    right: number,
+    top: number,
+    height: number,
+    color: (name: string) => string,
+  ): void {
+    const middle = top + height / 2;
+    for (const x of [left, right]) {
+      context.fillStyle = color("--color-chosen");
+      context.beginPath();
+      context.roundRect(x - HANDLE_WIDTH / 2, top - 2, HANDLE_WIDTH, height + 4, 4);
+      context.fill();
+      context.fillStyle = color("--color-on-chosen");
+      context.beginPath();
+      context.roundRect(x - 1, middle - HANDLE_LINE_HEIGHT / 2, 2, HANDLE_LINE_HEIGHT, 1);
+      context.fill();
+    }
+  }
+
   /** The moments of `clip` with a keyframe, its picture's and its volume's, as diamonds near its bottom edge. */
   function drawKeyframes(
     context: CanvasRenderingContext2D,
@@ -555,7 +573,7 @@
       const isSelected = sound.id === selectedClipId;
       context.globalAlpha = alphaBefore * (isMuted ? 0.5 : 1);
       context.fillStyle = color("--color-clip-audio");
-      context.strokeStyle = isSelected ? color("--color-accent") : color("--color-clip-audio-edge");
+      context.strokeStyle = isSelected ? color("--color-chosen") : color("--color-clip-audio-edge");
       context.lineWidth = isSelected ? 3 : 1;
       context.beginPath();
       context.roundRect(left + 1, lane.top, Math.max(2, right - left - 2), lane.height, 5);
@@ -572,12 +590,7 @@
       context.fillText(sound.name, Math.max(left, 0) + 7, lane.top + lane.height / 2);
       context.restore();
       if (isSelected) {
-        context.fillStyle = color("--color-accent");
-        for (const x of [left, right]) {
-          context.beginPath();
-          context.roundRect(x - HANDLE_WIDTH / 2, lane.top - 2, HANDLE_WIDTH, lane.height + 4, 4);
-          context.fill();
-        }
+        drawHandles(context, left, right, lane.top, lane.height, color);
         if (audioDragged?.clipId !== sound.id) {
           drawKeyframes(context, sound, lane.top + lane.height, where, color);
         }
@@ -655,7 +668,7 @@
         context.restore();
       }
     }
-    context.strokeStyle = isLifted ? color("--color-accent") : color("--color-clip-video-edge");
+    context.strokeStyle = isLifted ? color("--color-chosen") : color("--color-clip-video-edge");
     context.lineWidth = isLifted ? 3 : 1;
     context.beginPath();
     context.roundRect(left, top, size, size, 6);
@@ -688,7 +701,7 @@
       }
       const isSelected = cue.id === selectedClipId;
       context.fillStyle = color("--color-clip-subtitle");
-      context.strokeStyle = isSelected ? color("--color-accent") : color("--color-clip-subtitle-edge");
+      context.strokeStyle = isSelected ? color("--color-chosen") : color("--color-clip-subtitle-edge");
       context.lineWidth = isSelected ? 3 : 1;
       context.beginPath();
       context.roundRect(left + 1, lane.top, Math.max(2, right - left - 2), lane.height, 5);
@@ -702,12 +715,7 @@
       context.fillText(cueLine(cue), Math.max(left, 0) + 7, lane.top + lane.height / 2);
       context.restore();
       if (isSelected) {
-        context.fillStyle = color("--color-accent");
-        for (const x of [left, right]) {
-          context.beginPath();
-          context.roundRect(x - HANDLE_WIDTH / 2, lane.top - 2, HANDLE_WIDTH, lane.height + 4, 4);
-          context.fill();
-        }
+        drawHandles(context, left, right, lane.top, lane.height, color);
       }
     }
   }
@@ -741,7 +749,7 @@
       const isTitle = clip.kind === "text";
       const isSelected = clip.id === selectedClipId;
       context.fillStyle = color(isTitle ? "--color-clip-text" : "--color-clip-video");
-      context.strokeStyle = isSelected ? color("--color-accent") : color(isTitle ? "--color-clip-text-edge" : "--color-clip-video-edge");
+      context.strokeStyle = isSelected ? color("--color-chosen") : color(isTitle ? "--color-clip-text-edge" : "--color-clip-video-edge");
       context.lineWidth = isSelected ? 3 : 1;
       context.beginPath();
       context.roundRect(left + 1, lane.top, Math.max(2, right - left - 2), lane.height, 5);
@@ -755,12 +763,7 @@
       context.fillText(titleLine(clip), Math.max(left, 0) + 7, lane.top + lane.height / 2);
       context.restore();
       if (isSelected) {
-        context.fillStyle = color("--color-accent");
-        for (const x of [left, right]) {
-          context.beginPath();
-          context.roundRect(x - HANDLE_WIDTH / 2, lane.top - 2, HANDLE_WIDTH, lane.height + 4, 4);
-          context.fill();
-        }
+        drawHandles(context, left, right, lane.top, lane.height, color);
         if (titleChanged?.clipId !== clip.id) {
           drawKeyframes(context, clip, lane.top + lane.height, where, color);
         }
@@ -1320,8 +1323,6 @@
     );
     touch-action: none;
     background: var(--color-bg-panel);
-    border-top: 1px solid var(--color-border);
-    border-bottom: 1px solid var(--color-border);
   }
 
   /* Fixed at the left, over the main track, which slides under it. */
@@ -1333,7 +1334,7 @@
     display: grid;
     place-items: center;
     border: 1px solid var(--color-border-strong);
-    border-radius: 12px;
+    border-radius: var(--control-radius);
     background: color-mix(in srgb, var(--color-bg-panel) 85%, transparent);
     color: var(--color-text);
   }

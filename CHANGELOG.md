@@ -8,6 +8,28 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
 
 ## [Unreleased]
 
+### Changed (the phone's look)
+
+- The mobile app has one dark look (phase 9s, decision record 0145): neutral,
+  nearly black greys, white for what is chosen or selected, the accent for the
+  screen's one main action. Android's bars and start window are dark too,
+  whatever the system's theme.
+- An open sheet makes the preview smaller instead of hiding it, so a colour, a
+  crop or a title is seen while it changes.
+- With something selected, the tool row starts with a button back to the whole
+  project's tools. On/off settings are switches, the *Picture* sheet's groups
+  are tabs, and the hints fit on one line.
+
+### Fixed (the phone's look)
+
+- The first project opened after the app started could show a blurred picture
+  until the playhead moved: its first frame was asked before the preview had a
+  size.
+
+### Added (the phone's look)
+
+- The home screen shows each project's first picture.
+
 ### Added (keyframes and projects on the phone)
 
 - The mobile editor adds keyframes (phase 9r, decision record 0144): a diamond

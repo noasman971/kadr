@@ -1,13 +1,15 @@
 package org.kadr.mobile
 
 import android.content.res.Configuration
+import android.graphics.Color
 import android.os.Bundle
 import android.view.WindowManager
+import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 
 class MainActivity : TauriActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
-    enableEdgeToEdge()
+    drawBehindDarkBars()
     super.onCreate(savedInstanceState)
     // A measurement runs for a minute or more without a touch: a phone turning
     // its screen off meanwhile would stop the web view's animation frames, and
@@ -18,10 +20,19 @@ class MainActivity : TauriActivity() {
   }
 
   // The activity handles `uiMode` changes itself (AndroidManifest.xml), so it is
-  // not recreated when the system switches between light and dark: pick the
-  // status and navigation bar icon colours again, or they stay dark on dark.
+  // not recreated when the system switches between light and dark: ask for the
+  // light icons again, or they may turn dark on the app's black.
   override fun onConfigurationChanged(newConfig: Configuration) {
     super.onConfigurationChanged(newConfig)
-    enableEdgeToEdge()
+    drawBehindDarkBars()
+  }
+
+  // The app is always dark (decision record 0145): the status and navigation
+  // bars are see-through, with light icons, whatever the system's theme.
+  private fun drawBehindDarkBars() {
+    enableEdgeToEdge(
+      statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+      navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+    )
   }
 }

@@ -69,7 +69,7 @@ import {
 } from "../editing/subtitleLanes";
 import { splitTitleRequestAt, titleOf, type TitleOnTrack } from "../editing/titleLanes";
 import { DEFAULT_FRAMES_AHEAD, measuredSizes, type PreviewArea } from "../measurement/measurementRun";
-import { playFrames, type PlaybackRecord, type PlayerDependencies } from "../playback/framePlayer";
+import { playFrames, type PixelSize, type PlaybackRecord, type PlayerDependencies } from "../playback/framePlayer";
 import { SoundPlayer, type SoundDependencies } from "../playback/soundPlayer";
 import { describeEditorFailure, translate, translateUndoLabel } from "../i18n/translate";
 import type { MobileMessageKey } from "../i18n/messages.en";
@@ -167,7 +167,7 @@ export class EditorSession {
       this.noticesShown += 1;
     }
   }
-  previewArea = $state<PreviewArea>({ cssWidth: 0, cssHeight: 0, devicePixelRatio: 1 });
+  private measuredPreviewArea = $state<PreviewArea>({ cssWidth: 0, cssHeight: 0, devicePixelRatio: 1 });
   exportState = $state<ExportState>({ phase: "idle" });
   transcription = $state<TranscriptionState>({ phase: "closed" });
   /** The model chosen in the subtitles sheet (`null`: the one the phone offers first). */
@@ -208,6 +208,8 @@ export class EditorSession {
   private lastChange: Promise<unknown> = Promise.resolve();
   private isShowingFrame = false;
   private wantedTicks: number | null = null;
+  /** The moment and the size of the last frame asked or played. */
+  private lastAskedFrame: { ticks: number; size: PixelSize } | null = null;
   /** Bumped on every play, pause and seek, so an old playback knows it must stop. */
   private playbackGeneration = 0;
   /**
@@ -262,6 +264,33 @@ export class EditorSession {
     this.renderer = renderer;
     if (renderer && this.view) {
       void this.showFrame(this.playheadTicks);
+    }
+  }
+
+  /** The preview area's size, which frames are asked at. */
+  get previewArea(): PreviewArea {
+    return this.measuredPreviewArea;
+  }
+
+  /**
+   * The area is measured once it is on the screen, and an open sheet shrinks
+   * it: when it gets larger than the frame it shows, the frame is asked again,
+   * or it would stay blurred until the playhead moves.
+   */
+  set previewArea(area: PreviewArea) {
+    this.measuredPreviewArea = area;
+    this.sharpenShownFrame();
+  }
+
+  /** Asks the frame shown again when the preview area has room for a larger one. */
+  private sharpenShownFrame(): void {
+    const asked = this.lastAskedFrame;
+    if (!asked || this.isPlaying || !this.view) {
+      return;
+    }
+    const size = this.frameSize();
+    if (size.width > asked.size.width || size.height > asked.size.height) {
+      void this.showFrame(asked.ticks);
     }
   }
 
@@ -386,9 +415,13 @@ export class EditorSession {
   }
 
   pause(): void {
+    const wasPlaying = this.isPlaying;
     this.playbackGeneration += 1;
     this.isPlaying = false;
     this.sound.stop();
+    if (wasPlaying) {
+      this.sharpenShownFrame();
+    }
   }
 
   /**
@@ -416,18 +449,20 @@ export class EditorSession {
     if (generation !== this.playbackGeneration) {
       return;
     }
+    const size = this.frameSize();
     const record = await playFrames(
       {
         frameRate,
         firstFrameIndex: firstFrame,
         frameCount: frameCount - firstFrame,
-        size: this.frameSize(),
+        size,
         framesAhead: DEFAULT_FRAMES_AHEAD,
         shouldStop: () => generation !== this.playbackGeneration,
         slotZeroStartsAt: hasSound ? () => this.sound.heardAt(startTicks) : undefined,
         skipsFramesExpectedLate: true,
         onFrameShown: (_frameIndex, timeTicks) => {
           this.playheadTicks = timeTicks;
+          this.lastAskedFrame = { ticks: timeTicks, size };
           this.hasFrame = true;
         },
       },
@@ -441,6 +476,7 @@ export class EditorSession {
       // The end: the last frame's sound has been heard, and the output can rest.
       this.isPlaying = false;
       this.sound.stop();
+      this.sharpenShownFrame();
     }
   }
 
@@ -1099,7 +1135,13 @@ export class EditorSession {
         if (!this.view) {
           continue;
         }
+        if (this.previewArea.cssWidth === 0) {
+          // Not on the screen yet: asked again once the area is measured.
+          this.lastAskedFrame = { ticks: wanted, size: { width: 0, height: 0 } };
+          continue;
+        }
         const size = this.frameSize();
+        this.lastAskedFrame = { ticks: wanted, size };
         try {
           const buffer = await fetchTimedPreviewFrame(wanted, size.width, size.height);
           if (this.isPlaying || !this.view) {

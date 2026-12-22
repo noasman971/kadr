@@ -31,7 +31,8 @@
 //! - [`picture_commands`]: the picture tool's stabilisation and colour looks
 //!   from `.cube` files (phase 9n, decision record 0153);
 //! - [`project_file_commands`]: projects renamed and deleted from the home
-//!   screen (phase 9r, decision record 0144);
+//!   screen (phase 9r, decision record 0144), and their covers there (decision
+//!   record 0145);
 //! - [`media_picker`]: videos from the phone's photo picker (decision 0048);
 //! - [`gallery`]: exports moved into the phone's gallery and shared (decision
 //!   0049);
@@ -183,6 +184,7 @@ fn start() -> Result<(), tauri::Error> {
             subtitle_file_commands::import_subtitle_file,
             project_file_commands::rename_project,
             project_file_commands::delete_project,
+            project_file_commands::get_project_cover,
             title_commands::get_title_overlay,
             export_choices::get_export_formats,
             title_commands::apply_title_style,

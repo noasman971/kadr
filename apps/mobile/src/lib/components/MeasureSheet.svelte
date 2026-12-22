@@ -38,7 +38,7 @@
   }
 </script>
 
-<BottomSheet title="Measure" {onClose}>
+<BottomSheet dims title="Measure" {onClose}>
   {#if measurement.phase === "running"}
     <p class="progress" role="status">{measurement.progress}</p>
   {:else}

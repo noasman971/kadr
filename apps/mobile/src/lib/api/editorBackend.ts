@@ -267,6 +267,16 @@ export async function getThumbnail(
 }
 
 /**
+ * The picture the home screen shows for the project `fileName`, the start of
+ * its first clip, at most `maxSide` pixels on its longer side.
+ */
+export async function getProjectCover(fileName: string, maxSide: number): Promise<ImageBitmap> {
+  const buffer = await invoke<ArrayBuffer>("get_project_cover", { fileName, maxWidth: maxSide, maxHeight: maxSide });
+  const picture = decodeRgbaPicture(buffer);
+  return createImageBitmap(new ImageData(picture.pixels, picture.width, picture.height));
+}
+
+/**
  * `sampleCount` samples per channel of the open project's sound from
  * `firstSample` (at its sample rate): interleaved stereo, as the export mixes it.
  */

@@ -88,7 +88,7 @@
 <BottomSheet title={translate("picture.title")} onClose={() => tool.close()}>
   {#if clip && color}
     <div class="picture">
-      <ChoiceChips label={translate("picture.tabs")} options={TAB_OPTIONS} chosen={tool.tab} onChoose={(tab: PictureTab) => tool.chooseTab(tab)} wraps />
+      <ChoiceChips label={translate("picture.tabs")} options={TAB_OPTIONS} chosen={tool.tab} onChoose={(tab: PictureTab) => tool.chooseTab(tab)} asTabs />
 
       {#if tool.tab === "color"}
         {#each BASIC_COLOR_SLIDERS as slider (slider.name)}
@@ -380,13 +380,12 @@
   }
 
   .swatch.chosen {
-    border-color: var(--color-accent);
-    box-shadow: 0 0 0 2px var(--color-accent);
+    border-color: var(--color-bg-raised);
+    box-shadow: 0 0 0 2px var(--color-chosen);
   }
 
   progress {
     width: 100%;
-    accent-color: var(--color-accent);
   }
 
   .primary,
@@ -398,7 +397,7 @@
     gap: 6px;
     min-height: var(--touch-target-small);
     padding: 0 16px;
-    border-radius: 22px;
+    border-radius: var(--control-radius);
     font: inherit;
     font-weight: var(--font-weight-semibold);
   }
@@ -410,14 +409,14 @@
   }
 
   .secondary {
-    border: 1px solid var(--color-border-strong);
-    background: transparent;
+    border: none;
+    background: var(--color-bg-active);
     color: var(--color-text);
   }
 
   .secondary[aria-pressed="true"] {
-    border-color: var(--color-accent);
-    background: var(--color-bg-active);
+    background: var(--color-chosen);
+    color: var(--color-on-chosen);
   }
 
   .delete {

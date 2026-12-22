@@ -15,7 +15,7 @@
   const clip = $derived(menu.clip);
 </script>
 
-<BottomSheet title={clip?.name ?? translate("clipMenu.title")} onClose={() => menu.close()}>
+<BottomSheet dims title={clip?.name ?? translate("clipMenu.title")} onClose={() => menu.close()}>
   {#if clip}
     <div class="menu" role="menu" aria-label={translate("clipMenu.title")}>
       <button class="item" type="button" role="menuitem" onclick={() => void menu.duplicate()}>

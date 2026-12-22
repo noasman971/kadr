@@ -95,7 +95,7 @@
 
       <div class="setting">
         <span class="label">{translate("speed.curves")}</span>
-        <div class="choices" role="group" aria-label={translate("speed.curves")}>
+        <div class="choices curves" role="group" aria-label={translate("speed.curves")}>
           <button type="button" class:chosen={!followsCurve} onclick={() => void tool.setSpeedCurve(null)}>
             {translate("speed.curve.none")}
           </button>
@@ -163,7 +163,6 @@
   input[type="range"] {
     width: 100%;
     min-height: var(--touch-target-small);
-    accent-color: var(--color-accent);
   }
 
   .choices {
@@ -175,16 +174,21 @@
   .choices button {
     flex: 1 1 15%;
     min-height: var(--touch-target-small);
-    border: 1px solid var(--color-border);
-    border-radius: 12px;
+    border: none;
+    border-radius: var(--control-radius);
     background: var(--color-bg-active);
     color: var(--color-text);
     font: inherit;
   }
 
+  .choices.curves {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+  }
+
   .choices button.chosen {
-    border-color: var(--color-accent);
-    background: var(--color-accent-soft);
+    background: var(--color-chosen);
+    color: var(--color-on-chosen);
     font-weight: var(--font-weight-semibold);
   }
 
@@ -194,11 +198,5 @@
     justify-content: space-between;
     gap: 8px;
     min-height: var(--touch-target);
-  }
-
-  .switch input {
-    width: 44px;
-    height: 26px;
-    accent-color: var(--color-accent);
   }
 </style>

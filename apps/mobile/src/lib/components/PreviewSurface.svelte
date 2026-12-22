@@ -70,6 +70,8 @@
     position: relative;
     flex: 1 1 auto;
     min-height: 0;
+    /* The editor's open sheet, if any: the picture stays in sight above it. */
+    margin-bottom: var(--preview-cover, 0px);
     display: flex;
     align-items: center;
     justify-content: center;

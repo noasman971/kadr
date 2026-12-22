@@ -867,8 +867,18 @@ Details: [docs/architecture.md](docs/architecture.md).
 - The headless emulator (`-no-window`) runs the web view, WebGL and
   `requestAnimationFrame` normally: the trial measures there without a screen.
 - `MainActivity` handles `uiMode` changes itself (Tauri's manifest), so switching
-  the system to dark does not recreate it: it calls `enableEdgeToEdge()` again in
-  `onConfigurationChanged`, or the status bar icons stay dark on dark.
+  the system to dark does not recreate it: it asks for its bars again in
+  `onConfigurationChanged`. The mobile app is always dark (decision 0145), so
+  both bars are `SystemBarStyle.dark`, never plain `enableEdgeToEdge()`, which
+  follows the system and draws dark icons on black.
+- **The mobile look** (decision 0145): a component uses the tokens, white
+  (`--color-chosen`) for a chosen state, the accent only for a main action. A
+  sheet that acts on the preview reports its height (`BottomSheet`,
+  `sheetSpace`) and the preview shrinks above it; one that does not takes
+  `dims`. To see a front-end change in the installed APK without the 25-minute
+  build, run the new `vite build`'s code in the page through DevTools (Android's
+  web view answers its own files before DevTools' `Fetch` sees them); its screen
+  captures leave the canvases out, `adb shell screencap` does not.
 - **Measuring on the emulator** (docs/android.md, "Measurements"): its H.264
   decoder is `c2.goldfish.h264.decoder`, which decodes on the PC with FFmpeg, and
   with `-gpu swiftshader_indirect` the web view's WebGL runs on the PC's processor

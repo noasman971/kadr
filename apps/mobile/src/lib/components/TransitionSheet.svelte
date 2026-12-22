@@ -190,7 +190,6 @@
   input[type="range"] {
     width: 100%;
     min-height: var(--touch-target-small);
-    accent-color: var(--color-accent);
   }
 
   .actions {
@@ -207,14 +206,14 @@
     gap: 6px;
     min-height: var(--touch-target-small);
     padding: 0 16px;
-    border-radius: 22px;
+    border-radius: var(--control-radius);
     font: inherit;
     font-weight: var(--font-weight-semibold);
   }
 
   .secondary {
-    border: 1px solid var(--color-border-strong);
-    background: transparent;
+    border: none;
+    background: var(--color-bg-active);
     color: var(--color-text);
   }
 
