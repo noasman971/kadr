@@ -13,8 +13,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use kadr_app_link::client::something_listens_at;
 use kadr_app_link::server::serve_at;
 use kadr_app_link::{LinkAddress, LinkEndpoint, LinkKey, LinkRequest, LinkResponse};
 use kadr_engine::FfmpegBackend;
@@ -25,6 +26,9 @@ use rmcp::model::CallToolRequestParams;
 use rmcp::service::{RoleClient, RunningService};
 use serde_json::{Value, json};
 use support::{json_details, text_of, write_beeping_video};
+
+/// How long a test waits for the app it opened before failing.
+const APP_START_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// A pipe (or socket) of the test's own, with a key file in `key_folder`.
 fn unique_endpoint(test_name: &str, key_folder: &Path) -> LinkEndpoint {
@@ -45,6 +49,26 @@ fn toolbox_allowed_in(folder: &Path) -> KadrToolbox {
         AllowedFolders::new([folder.to_path_buf()]),
         Arc::new(FfmpegBackend::new().unwrap()),
     )
+}
+
+/// Waits until the app started at `address` listens there: making its key file
+/// and its pipe can take longer than any fixed pause on a busy computer.
+async fn wait_until_the_app_listens(address: &LinkAddress) {
+    let started = Instant::now();
+    loop {
+        let asked = address.clone();
+        let listens = tokio::task::spawn_blocking(move || something_listens_at(&asked))
+            .await
+            .unwrap();
+        if listens {
+            return;
+        }
+        assert!(
+            started.elapsed() < APP_START_TIMEOUT,
+            "the app did not start listening"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
 }
 
 /// A fake app at `endpoint`: it answers every call itself and reports
@@ -85,7 +109,7 @@ async fn open_recording_fake_app(
             LinkResponse::from_tool_output(&answer, project_file.clone())
         }),
     ));
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    wait_until_the_app_listens(&endpoint.address).await;
     app
 }
 
