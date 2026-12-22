@@ -3,6 +3,8 @@
 //! - [`ThumbnailMaker`] gives the picture of a video or image file at any time,
 //!   shrunk to a thumbnail. It keeps a few decoders open, so a filmstrip (many
 //!   thumbnails of the same file, in time order) does not reopen the file each time.
+//!   A decoder that fails is closed and opened again once: a phone takes back the
+//!   decoders of an app left in the background, and they never work again.
 //!   Given [`ReadyProxies`], it reads heavy videos from their proxies, which give
 //!   the same pictures, smaller and quicker (decision record 0055).
 //! - [`compute_waveform_peaks`] decodes a file's sound once, at a low sample rate,
@@ -18,7 +20,7 @@ use kadr_core::clip::PlaybackSpeed;
 use kadr_core::media_asset::{MediaAssetDescription, PictureSize};
 use kadr_core::time::{TimeSpan, Timestamp};
 use kadr_media::audio_buffer::{STEREO_CHANNEL_COUNT, sample_index_at, span_of_sample_count};
-use kadr_media::{AudioSegmentRequest, MediaBackend, MediaError, VideoFrameSource};
+use kadr_media::{AudioSegmentRequest, MediaBackend, MediaError, VideoFrame, VideoFrameSource};
 
 use crate::picture_scaling::shrink_frame_to_rgba;
 use crate::proxies::ReadyProxies;
@@ -73,9 +75,7 @@ impl ThumbnailMaker {
             .as_ref()
             .and_then(|proxies| proxies.proxy_for(file_path));
         if let Some(proxy) = proxy {
-            let from_proxy = self
-                .source_for(backend, &proxy.proxy_path, true)
-                .and_then(|source| source.frame_at(source_time));
+            let from_proxy = self.frame_read(backend, &proxy.proxy_path, true, source_time);
             if let Ok(frame) = from_proxy {
                 return Ok(shrink_frame_to_rgba(&frame, maximum_size));
             }
@@ -84,9 +84,36 @@ impl ThumbnailMaker {
                 proxies.remove(file_path);
             }
         }
-        let source = self.source_for(backend, file_path, false)?;
-        let frame = source.quick_frame_near(source_time)?;
+        let frame = self.frame_read(backend, file_path, false, source_time)?;
         Ok(shrink_frame_to_rgba(&frame, maximum_size))
+    }
+
+    /// The picture of a proxy at `source_time`, or a quick one of an original.
+    /// When that fails, the decoder is closed and a new one tried once.
+    fn frame_read(
+        &mut self,
+        backend: &dyn MediaBackend,
+        file_path: &Path,
+        is_proxy: bool,
+        source_time: Timestamp,
+    ) -> Result<Arc<VideoFrame>, MediaError> {
+        let mut read_once = || {
+            let frame = self
+                .source_for(backend, file_path, is_proxy)
+                .and_then(|source| {
+                    if is_proxy {
+                        source.frame_at(source_time)
+                    } else {
+                        source.quick_frame_near(source_time)
+                    }
+                });
+            if frame.is_err() {
+                self.open_sources
+                    .retain(|(open_path, _)| open_path != file_path);
+            }
+            frame
+        };
+        read_once().or_else(|_| read_once())
     }
 
     /// Closes every open decoder, so their files can be deleted (proxies).
@@ -106,6 +133,10 @@ impl ThumbnailMaker {
             .open_sources
             .iter()
             .position(|(open_path, _)| open_path == file_path);
+        // Room is made before another decoder is opened: a phone has few.
+        if position.is_none() && self.open_sources.len() >= MAXIMUM_OPEN_THUMBNAIL_SOURCES {
+            self.open_sources.remove(0);
+        }
         let entry = match position {
             Some(position) => self.open_sources.remove(position),
             None if is_proxy => (
@@ -117,9 +148,6 @@ impl ThumbnailMaker {
                 backend.open_video_source(file_path)?,
             ),
         };
-        if self.open_sources.len() >= MAXIMUM_OPEN_THUMBNAIL_SOURCES {
-            self.open_sources.remove(0);
-        }
         self.open_sources.push(entry);
         let (_, source) =
             self.open_sources
@@ -267,6 +295,50 @@ impl PeakCollector {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_media::UnreliableVideos;
+
+    fn thumbnail_of(
+        maker: &mut ThumbnailMaker,
+        backend: &UnreliableVideos,
+        file_name: &str,
+    ) -> Result<RgbaImage, MediaError> {
+        let size = PictureSize {
+            width_in_pixels: 8,
+            height_in_pixels: 8,
+        };
+        maker.thumbnail_at(backend, Path::new(file_name), Timestamp::ZERO, size)
+    }
+
+    #[test]
+    fn a_thumbnail_decoder_that_stopped_working_is_replaced() {
+        let backend = UnreliableVideos::default();
+        let mut maker = ThumbnailMaker::new();
+        thumbnail_of(&mut maker, &backend, "video.mp4").unwrap();
+        backend.take_decoders_back();
+        thumbnail_of(&mut maker, &backend, "video.mp4").unwrap();
+        thumbnail_of(&mut maker, &backend, "video.mp4").unwrap();
+        assert_eq!(backend.files_opened().len(), 2);
+        assert_eq!(backend.most_decoders_open(), 1);
+    }
+
+    #[test]
+    fn a_video_with_no_readable_picture_keeps_no_thumbnail_decoder() {
+        let backend = UnreliableVideos::with_unreadable(Path::new("broken.mp4"));
+        let mut maker = ThumbnailMaker::new();
+        assert!(thumbnail_of(&mut maker, &backend, "broken.mp4").is_err());
+        assert_eq!(backend.files_opened().len(), 2);
+        assert!(maker.open_sources.is_empty());
+    }
+
+    #[test]
+    fn thumbnails_never_hold_more_decoders_than_allowed() {
+        let backend = UnreliableVideos::default();
+        let mut maker = ThumbnailMaker::new();
+        for index in 0..=MAXIMUM_OPEN_THUMBNAIL_SOURCES {
+            thumbnail_of(&mut maker, &backend, &format!("{index}.mp4")).unwrap();
+        }
+        assert_eq!(backend.most_decoders_open(), MAXIMUM_OPEN_THUMBNAIL_SOURCES);
+    }
 
     /// The peaks of `samples`, whose sound comes `piece_length` samples per
     /// channel at a time.
