@@ -149,10 +149,11 @@ export class SoundAnalyses {
           this.beats = { phase: "detecting", fraction };
         }
       });
+      // The clip has its beats, even if the detection was stopped just before.
+      this.host.acceptAnalysisView(view);
       if (number !== this.detectionNumber) {
         return;
       }
-      this.host.acceptAnalysisView(view);
       const found = this.sheet.clip;
       if (found) {
         this.host.notice = beatsFoundNotice(found);

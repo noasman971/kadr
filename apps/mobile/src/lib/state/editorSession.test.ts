@@ -1414,6 +1414,39 @@ describe("the Sound and Speed sheets", () => {
     expect(session.selectedAudioClip?.clip.id).toBe(9);
     expect(session.settings.sheet).toBeNull();
   });
+
+  it("stop finding beats when the sound is extracted: no step comes after it", async () => {
+    const session = await sessionWithAProject();
+    session.settings.open("sound", 3);
+    const beats = pendingAnswer<ProjectView>();
+    backend.detectClipBeats.mockReturnValue(beats.promise);
+    backend.stopBeatDetection.mockResolvedValue(undefined);
+    const detecting = session.settings.analyses.detectBeats();
+    backend.applyEdit.mockResolvedValue({ view: viewWithASound(2), outcome: { createdClipIds: [9] } } as unknown as EditResponse);
+    await session.settings.extractSound();
+    expect(backend.stopBeatDetection).toHaveBeenCalledTimes(1);
+    beats.reject({ code: "superseded", details: "stopped" });
+    await detecting;
+    expect(session.failure).toBeNull();
+    expect(session.notice).toBe(translate("sound.extracted"));
+  });
+
+  it("bring the playhead onto their clip", async () => {
+    const session = new EditorSession();
+    const opened = viewWithASound(1);
+    const clip = opened.tracks[1]?.clips[0];
+    if (clip) {
+      clip.startTicks = 705_600_000 * 4;
+    }
+    backend.openProject.mockResolvedValue(opened);
+    await session.openProject("Interview.kadr");
+    session.settings.open("sound", 9);
+    expect(session.playheadTicks).toBe(705_600_000 * 4);
+    session.settings.close();
+    session.seek(705_600_000 * 5);
+    session.settings.open("sound", 9);
+    expect(session.playheadTicks).toBe(705_600_000 * 5);
+  });
 });
 
 describe("the Sound sheet's silences and beats", () => {
@@ -1528,6 +1561,30 @@ describe("the Sound sheet's silences and beats", () => {
     expect(session.failure).toBeNull();
     expect(session.notice).toBeNull();
     expect(session.settings.analyses.beats).toEqual({ phase: "idle" });
+  });
+
+  it("show the beats marked just before a stop, without a word, but never reopen a closed project", async () => {
+    const session = await sessionWithAProject();
+    backend.stopBeatDetection.mockResolvedValue(undefined);
+    backend.closeProject.mockResolvedValue(undefined);
+    session.settings.open("sound", 3);
+    const landed = pendingAnswer<ProjectView>();
+    backend.detectClipBeats.mockReturnValue(landed.promise);
+    const detecting = session.settings.analyses.detectBeats();
+    session.settings.close();
+    landed.resolve(projectView(2));
+    await detecting;
+    expect(session.view?.revision).toBe(2);
+    expect(session.notice).toBeNull();
+
+    session.settings.open("sound", 3);
+    const late = pendingAnswer<ProjectView>();
+    backend.detectClipBeats.mockReturnValue(late.promise);
+    const second = session.settings.analyses.detectBeats();
+    await session.closeProject();
+    late.resolve(projectView(3));
+    await second;
+    expect(session.view).toBeNull();
   });
 });
 

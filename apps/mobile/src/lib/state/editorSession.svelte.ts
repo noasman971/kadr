@@ -863,9 +863,11 @@ export class EditorSession {
     });
   }
 
-  /** Shows the view an analysis answered with (a blur followed), as an edit's. */
+  /** Shows the view an analysis answered with (a blur followed), as an edit's; never once its project was closed. */
   acceptAnalysisView(view: ProjectView): void {
-    this.acceptView(view);
+    if (this.view) {
+      this.acceptView(view);
+    }
   }
 
   async undo(): Promise<void> {

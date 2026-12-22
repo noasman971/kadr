@@ -26,7 +26,9 @@ import type {
 } from "$desktop/api/types";
 
 import * as backend from "../api/editorBackend";
+import { momentComingOnto } from "../editing/clipMoments";
 import { clipOfView } from "../editing/cutMarks";
+import { frameRateOf } from "../editing/mainTrack";
 import { cropChanges } from "../editing/pictureSettings";
 import { changedValues, pictureValuesAt } from "../gestures/pictureGestures";
 import { describeEditorFailure, translate } from "../i18n/translate";
@@ -39,6 +41,7 @@ export interface PictureToolHost {
   notice: string | null;
   failure: string | null;
   pause(): void;
+  seek(ticks: number): void;
   edit(request: EditRequest, openingIdentity: number | null): Promise<number[]>;
   /** Sends the edit made of the view as the edits asked before it left it. */
   editInTurn(requestFor: (view: ProjectView) => EditRequest | null, openingIdentity: number | null): Promise<number[]>;
@@ -119,20 +122,26 @@ export class PictureTool {
 
   /**
    * Opens the sheet on the selected clip, on `tab`: by default where it was
-   * left for that clip, and on the colour for another one.
+   * left for that clip, and on the colour for another one. The playhead comes
+   * onto the clip, so that the preview shows what the sheet changes.
    */
   open(tab?: PictureTab): void {
+    const view = this.host.view;
     const clip = this.selectedPictureClip;
-    if (!clip) {
+    if (!view || !clip) {
       return;
     }
-    const openingIdentity = this.host.view?.openingIdentity ?? null;
+    const { openingIdentity } = view;
     const sameClip = clip.id === this.clipId && openingIdentity === this.openingIdentity;
     this.host.pause();
     this.clipId = clip.id;
     this.openingIdentity = openingIdentity;
     this.tab = tab ?? (sameClip ? this.tab : "color");
     this.phase = "sheet";
+    const moment = momentComingOnto(clip, this.host.playheadTicks, frameRateOf(view));
+    if (moment !== null) {
+      this.host.seek(moment);
+    }
   }
 
   close(): void {
