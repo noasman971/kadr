@@ -331,6 +331,9 @@ phone's vertical video gives a vertical project). The **editor** shows:
   the words* and *Delete*; with a title, *Words*, *Style*, *Animation* and
   *Delete*.
 
+Beside the play button, a **diamond and two arrows** key what is selected
+(phase 9r, below).
+
 **Subtitle cues on the timeline** (phase 9i): the timeline grows by one 30-pixel
 lane per subtitle track, each cue a block with its words. A tap selects a cue;
 tapping it again, or *Change the words* in the tools, opens a
@@ -641,6 +644,32 @@ With the keyboard up, the web view pans its visual viewport (by 336 px there):
 a script that touches what `getBoundingClientRect` gives must subtract
 `visualViewport.offsetTop`, or its first touch after typing lands elsewhere.
 
+**Keyframes** (phase 9r, [decision
+0144](decisions/0144-mobile-keyframes-and-projects.md)). With a clip or a title
+selected, the diamond beside the play button keys its picture at the playhead:
+position, size, rotation and opacity, in one undo step (`addKeyframes`). A
+sound's keys its volume, and so does the diamond of the *Sound* sheet, *Volume
+over time*, for a video. Filled, the diamond removes the keyframe; the arrows
+jump to the one before and the one after. Once a value has keyframes, changing
+it (a finger on the preview, a slider) sets one at the playhead, as on the
+computer. Between two keyframes, *Curve* chooses how the change goes: steady,
+starting slowly, slowing down, smooth, or jumping at the end
+(`setKeyframesCurve`). The timeline marks the selected clip's keyframes with
+small diamonds.
+
+The keyframe under the playhead is the closest one **less than a frame away**:
+the playhead stands on frame starts, and a clip may start between two.
+`editorSession.edit` moves every value changed at the playhead onto that
+keyframe (`movedOntoKeyframe`, `state/keyframeTool.svelte.ts`), so no tool makes
+a second one beside it.
+
+**Renaming and deleting projects** (phase 9r): each project of the home screen
+has a *More* button. A name that another project has, whatever its capitals, is
+refused, and so are the letters a file name cannot hold. Deleting is asked twice
+and is final; the videos the project uses stay in the app's `Media` folder,
+since other projects may show them. The back end refuses both for the project
+being edited (`project_file_commands.rs`).
+
 Every change is one undo step, saved at once (the desktop's editing layer,
 `kadr-app-backend`). *Export* first asks **what to export**: the **video**, the
 **sound alone**, a **GIF** or the **picture** at the playhead (phase 9p,
@@ -712,10 +741,14 @@ into the phone's gallery, in `Movies/Kadr`, or `Music/Kadr` for a sound
 (`GalleryPlugin.kt`: a pending `MediaStore` entry, filled, published, then the
 app's copy deleted; Android 10 and later need no permission for the app's own
 files), and the sheet says where it went (`Movies/Kadr/<name>.mp4`; the gallery
-adds a number when the name is taken). *Share* opens the system's share sheet on it. On Android 9, writing there
-needs a storage permission the app does not ask for: the export stays in the
-app's `Exports` folder and *Share* sends it through the app's `FileProvider`. On
-the computer, nothing moves and nothing is shared.
+adds a number when the name is taken). *Share* opens the system's share sheet on
+it. On Android 9, writing there needs the storage permission
+(`WRITE_EXTERNAL_STORAGE`, declared with `maxSdkVersion="28"`), asked for at the
+first export (phase 9r, decision 0144): the export is copied into the public
+folder, indexed with `MediaScannerConnection`, then deleted from the app's.
+Refused, it stays in the app's `Exports` folder and *Share* sends it through the
+app's `FileProvider`. This path is compiled but has not run on Android 9. On the
+computer, nothing moves and nothing is shared.
 
 The playhead always stands on a frame's start, and at most on the last frame's
 (`lastFrameStartOf`): one tick before the end, the preview asked the file for a
@@ -1648,8 +1681,9 @@ model offered first and the thread count.
   sync on the emulator, moves exports into the gallery, with a *Share*
   button, and tiles the timeline's clips with thumbnails. Next: the editor on
   the owner's phone (scrubbing with proxies, playback with its sound, an export
-  with the hardware encoder, found in the gallery and shared), more tracks
-  (music, text), Android 9's gallery (a storage permission), a release key.
+  with the hardware encoder, found in the gallery and shared), exports into the
+  gallery checked on Android 9 (an API 28 emulator or phone), a tool that frees
+  the space of videos no project uses any more, a release key.
   A mid-range phone should be measured too before it ships.
 - **Claude on the phone**: a local MCP server cannot be reached from the phone's
   Claude app. The options will be studied and presented to the owner later.

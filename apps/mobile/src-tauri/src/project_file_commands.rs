@@ -45,10 +45,7 @@ pub async fn rename_project(
 ///
 /// When the project is open or does not exist, or cannot be deleted.
 #[tauri::command]
-pub async fn delete_project(
-    state: State<'_, MobileState>,
-    file_name: String,
-) -> CommandResult<()> {
+pub async fn delete_project(state: State<'_, MobileState>, file_name: String) -> CommandResult<()> {
     let folders = state.folders.clone();
     let editor = Arc::clone(&state.editor);
     run_blocking(move || {
@@ -98,9 +95,7 @@ mod tests {
         ));
 
         assert!(with_project_closed(&editor, &path, || Ok(())).is_err());
-        assert!(
-            with_project_closed(&editor, &folder.path().join("Other.kadr"), || Ok(())).is_ok()
-        );
+        assert!(with_project_closed(&editor, &folder.path().join("Other.kadr"), || Ok(())).is_ok());
 
         editor.replace(None);
         assert!(with_project_closed(&editor, &path, || Ok(())).is_ok());

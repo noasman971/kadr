@@ -247,11 +247,9 @@ impl AppFolders {
             ));
         }
         let new_file_name = format!("{new_name}.{PROJECT_FILE_EXTENSION}");
-        let is_taken = files_of(&self.projects_folder())?
-            .iter()
-            .any(|(other, _)| {
-                other != file_name && other.to_lowercase() == new_file_name.to_lowercase()
-            });
+        let is_taken = files_of(&self.projects_folder())?.iter().any(|(other, _)| {
+            other != file_name && other.to_lowercase() == new_file_name.to_lowercase()
+        });
         if is_taken {
             return Err(CommandError::new(
                 ErrorCode::ProjectNameTaken,
@@ -437,10 +435,9 @@ fn is_project_name(name: &str) -> bool {
         && name.len() <= LONGEST_PROJECT_NAME_IN_BYTES
         && !name.starts_with('.')
         && !name.ends_with('.')
-        && !name
-            .contains(|letter: char| {
-                letter.is_control() || CHARACTERS_REFUSED_IN_NAMES.contains(&letter)
-            })
+        && !name.contains(|letter: char| {
+            letter.is_control() || CHARACTERS_REFUSED_IN_NAMES.contains(&letter)
+        })
 }
 
 fn files_failed(error: io::Error) -> CommandError {
@@ -525,7 +522,9 @@ mod tests {
         assert!(folders.rename_project("birthday.kadr", "birthday").is_ok());
 
         let too_long = "a".repeat(LONGEST_PROJECT_NAME_IN_BYTES + 1);
-        for refused in ["", "   ", "../out", "a/b", "a:b", ".hidden", "a\nb", &too_long] {
+        for refused in [
+            "", "   ", "../out", "a/b", "a:b", ".hidden", "a\nb", &too_long,
+        ] {
             assert_eq!(
                 folders
                     .rename_project("birthday.kadr", refused)

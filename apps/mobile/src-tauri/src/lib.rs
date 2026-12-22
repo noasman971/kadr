@@ -30,6 +30,8 @@
 //!   and codec, GIFs and still pictures (decision record 0152);
 //! - [`picture_commands`]: the picture tool's stabilisation and colour looks
 //!   from `.cube` files (phase 9n, decision record 0153);
+//! - [`project_file_commands`]: projects renamed and deleted from the home
+//!   screen (phase 9r, decision record 0144);
 //! - [`media_picker`]: videos from the phone's photo picker (decision 0048);
 //! - [`gallery`]: exports moved into the phone's gallery and shared (decision
 //!   0049);
