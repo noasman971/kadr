@@ -17,7 +17,9 @@ use kadr_app_backend::editing::{
 };
 use kadr_app_backend::export_job::{ExportEvent, ExportStarted};
 use kadr_app_backend::lock_shared;
-use kadr_app_backend::media_workers::{LARGEST_THUMBNAIL_SIDE_IN_PIXELS, bounded_size};
+use kadr_app_backend::media_workers::{
+    LARGEST_THUMBNAIL_SIDE_IN_PIXELS, ThumbnailUse, bounded_size,
+};
 use kadr_app_backend::open_project::OpenProject;
 use kadr_app_backend::project_view::ProjectView;
 use kadr_core::ids::MediaAssetId;
@@ -39,6 +41,7 @@ use crate::gallery::{GalleryVideo, PermissionQuestion, SharedVideo};
 use crate::media_picker::{PickProgress, PickedFiles, PickedKind, nothing_once_stopped};
 use crate::proxy_maker::ProxyPause;
 use crate::report_log::log_text;
+use crate::thumbnail_requests::ThumbnailAsked;
 
 /// What the front end needs to know about the app.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -455,7 +458,8 @@ pub async fn get_timeline_sound(
 /// into its file, within `max_width × max_height`, for the touch timeline
 /// (decision 0049): its size, then RGBA rows. Refused when the project of
 /// `opening_identity` is no longer the open one, whose media numbers name
-/// other files.
+/// other files, and `superseded` when it is left, or many others are asked for,
+/// before its turn: the page asks for it again if it still shows it.
 #[tauri::command]
 pub async fn get_thumbnail(
     state: State<'_, MobileState>,
@@ -465,22 +469,19 @@ pub async fn get_thumbnail(
     max_width: u32,
     max_height: u32,
 ) -> CommandResult<Response> {
-    let file_path = state.editor.with_open_project(|open_project| {
+    let asked = state.editor.with_open_project(|open_project| {
         open_project.check_shown_opening(opening_identity)?;
-        media_file_path(open_project.project(), media_id)
+        // Asked at once, before the project can be left: leaving it drops the
+        // thumbnails asked until then.
+        Ok(ThumbnailAsked::of(
+            &state.thumbnails,
+            ThumbnailUse::Timeline,
+            media_file_path(open_project.project(), media_id)?,
+            Timestamp::from_ticks(source_time_ticks),
+            bounded_size(max_width, max_height, LARGEST_THUMBNAIL_SIDE_IN_PIXELS),
+        ))
     })?;
-    let answer = state.thumbnails.request_thumbnail(
-        file_path,
-        Timestamp::from_ticks(source_time_ticks),
-        bounded_size(max_width, max_height, LARGEST_THUMBNAIL_SIDE_IN_PIXELS),
-    );
-    let bytes = run_blocking(move || {
-        answer
-            .recv()
-            .map_err(|_| CommandError::internal("the thumbnail thread did not answer"))?
-    })
-    .await?;
-    Ok(Response::new(bytes))
+    asked.bytes().await.map(Response::new)
 }
 
 /// The waveform of media `media_id`'s sound, drawn on the timeline's sound

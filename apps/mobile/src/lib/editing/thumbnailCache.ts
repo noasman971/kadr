@@ -6,6 +6,13 @@
 // A thumbnail can fail for a while only: a phone lends few video decoders, and
 // refuses one more while an export or the proxies use them. It is asked again
 // after a moment, then less and less often, while it is still in sight.
+//
+// The back end drops the first ones asked (`superseded`) when many are waiting:
+// on a timeline sliding fast, they are out of sight by then. One still in sight
+// is asked again as soon as it is drawn, which the arrival of the ones asked
+// after it sees to.
+
+import { isCommandError } from "$desktop/api/types";
 
 /** Thumbnails kept: about 100 KB each on a phone's screen, a few tens of megabytes in all. */
 export const MAXIMUM_CACHED_THUMBNAILS = 300;
@@ -83,7 +90,8 @@ export class ThumbnailCache<Picture> {
   }
 
   private make(key: string, request: ThumbnailRequest, failureCount: number): void {
-    this.keep(key, { state: "making", failureCount });
+    const making: Entry<Picture> = { state: "making", failureCount };
+    this.keep(key, making);
     const generation = this.generation;
     this.source.fetchThumbnail(request).then(
       (picture) => {
@@ -94,9 +102,14 @@ export class ThumbnailCache<Picture> {
         this.keep(key, { state: "made", picture });
         this.source.onArrived();
       },
-      () => {
-        if (generation === this.generation) {
+      (error: unknown) => {
+        if (generation !== this.generation) {
+          return;
+        }
+        if (!(isCommandError(error) && error.code === "superseded")) {
           this.retryLater(key, failureCount + 1);
+        } else if (this.entries.get(key) === making) {
+          this.entries.delete(key);
         }
       },
     );

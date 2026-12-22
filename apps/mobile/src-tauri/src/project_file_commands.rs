@@ -10,7 +10,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use kadr_app_backend::command_error::{CommandError, CommandResult, ErrorCode};
-use kadr_app_backend::media_workers::{LARGEST_THUMBNAIL_SIDE_IN_PIXELS, bounded_size};
+use kadr_app_backend::media_workers::{
+    LARGEST_THUMBNAIL_SIDE_IN_PIXELS, ThumbnailUse, bounded_size,
+};
 use kadr_core::project::Project;
 use kadr_core::time::Timestamp;
 use kadr_core::timeline::TrackKind;
@@ -21,6 +23,7 @@ use tauri::ipc::Response;
 use crate::app_state::MobileState;
 use crate::editor::Editor;
 use crate::editor_commands::run_blocking;
+use crate::thumbnail_requests::ThumbnailAsked;
 
 /// Renames the project file `file_name` of the projects' folder to
 /// `new_name` and answers its new file name.
@@ -94,19 +97,14 @@ pub async fn get_project_cover(
         })
     })
     .await?;
-    let answer = state.thumbnails.request_cover(
-        turn,
+    let asked = ThumbnailAsked::of(
+        &state.thumbnails,
+        ThumbnailUse::Cover(turn),
         media_path,
         source_time,
         bounded_size(max_width, max_height, LARGEST_THUMBNAIL_SIDE_IN_PIXELS),
     );
-    let bytes = run_blocking(move || {
-        answer
-            .recv()
-            .map_err(|_| CommandError::internal("the thumbnail thread did not answer"))?
-    })
-    .await?;
-    Ok(Response::new(bytes))
+    asked.bytes().await.map(Response::new)
 }
 
 /// The file, and the moment of it, that `project` shows first: its earliest

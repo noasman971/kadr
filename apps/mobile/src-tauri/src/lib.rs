@@ -40,7 +40,10 @@
 //! - [`export_follow`] and [`page_commands`]: exports that reach the gallery
 //!   even when Android makes the page again or closes the app, and what a page
 //!   that starts takes up again;
-//! - [`app_state`]: what the commands share;
+//! - [`app_state`]: what the commands share, and what leaving a project or
+//!   starting an export frees;
+//! - [`thumbnail_requests`]: the timeline's thumbnails and the covers, waited for
+//!   without holding a thread each;
 //! - [`trial_folder`]: the videos the trial can open, the measurement a script
 //!   asks for, the reports;
 //! - [`preview_engine`]: the thread owning the media backend and the preview
@@ -80,6 +83,7 @@ pub mod sound_tool_commands;
 pub mod speech_commands;
 pub mod subtitle_file_commands;
 pub mod text_commands;
+pub mod thumbnail_requests;
 pub mod timed_frame;
 pub mod title_commands;
 pub mod trial_folder;

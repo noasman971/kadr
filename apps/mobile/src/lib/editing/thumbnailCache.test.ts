@@ -11,13 +11,18 @@ import {
 
 /** A back end whose answers the test gives by hand. */
 function fakeSource() {
-  const asked: Array<{ request: ThumbnailRequest; answer: (picture: string) => void; fail: () => void }> = [];
+  const asked: Array<{ request: ThumbnailRequest; answer: (picture: string) => void; fail: () => void; drop: () => void }> = [];
   const forgotten: string[] = [];
   let arrivals = 0;
   const source = {
     fetchThumbnail: (request: ThumbnailRequest) =>
       new Promise<string>((resolve, reject) => {
-        asked.push({ request, answer: resolve, fail: () => reject(new Error("unreadable")) });
+        asked.push({
+          request,
+          answer: resolve,
+          fail: () => reject(new Error("unreadable")),
+          drop: () => reject({ code: "superseded", details: "many thumbnails were asked for after it" }),
+        });
       }),
     onArrived: () => {
       arrivals += 1;
@@ -90,6 +95,23 @@ describe("the timeline's thumbnail cache", () => {
     cache.thumbnailFor(request(0));
     asked[2]?.answer("frame 0");
     await vi.advanceTimersByTimeAsync(0);
+    expect(cache.thumbnailFor(request(0))).toBe("frame 0");
+  });
+
+  it("asks a thumbnail the back end dropped again when it is next drawn, without waiting", async () => {
+    const { source, asked, arrivals } = fakeSource();
+    const cache = new ThumbnailCache(source);
+    cache.thumbnailFor(request(0));
+    cache.thumbnailFor(request(1));
+    asked[0]?.drop();
+    await settle();
+    // Out of sight, most often: nothing is drawn for it, and it takes no room.
+    expect(arrivals()).toBe(0);
+    expect(cache.size).toBe(1);
+    expect(cache.thumbnailFor(request(0))).toBeUndefined();
+    expect(asked).toHaveLength(3);
+    asked[2]?.answer("frame 0");
+    await settle();
     expect(cache.thumbnailFor(request(0))).toBe("frame 0");
   });
 
