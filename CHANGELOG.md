@@ -8,6 +8,21 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
 
 ## [Unreleased]
 
+### Added (edges that hold on the phone's timeline)
+
+- On the phone's timeline, the edge of a clip, a title, a subtitle or a sound lands on
+  the edges of the others, on the playhead and on the beats, and is held there until the
+  finger is clearly further: a yellow line crosses the lanes and the phone clicks. A
+  title that lands on the end of the video ends exactly with it (decision record 0148).
+- What is placed on the preview is held on its guides in the same way.
+
+### Fixed (vibrations that were not felt)
+
+- The phone's vibrations were too faint to be felt on some phones: Kadr now plays
+  Android's own clicks on the vibrator, a light one for a step and a firm one for what
+  lands. The app has the `VIBRATE` permission, which Android grants without asking; a
+  phone set to give no touch feedback stays still.
+
 ### Fixed (waiting and grain on a phone)
 
 - Large videos play and scrub at once on a phone, without waiting for their small copies:
