@@ -90,16 +90,24 @@ export function musicPlacementAt(view: ProjectView, playheadTicks: number): Medi
 /**
  * Where a sound clip starts once moved by `movedTicks` along its lane: on a
  * frame's start, never before the timeline's start, and never over the clips
- * before or after it (a finger stops at its neighbours).
+ * before or after it (a finger stops at its neighbours). `isExact` keeps the
+ * moment itself: another clip's edge, which may be between two frames.
  */
-export function audioStartAfterMove(track: TrackView, clip: ClipView, movedTicks: number, frameRate: FrameRate): number {
+export function audioStartAfterMove(
+  track: TrackView,
+  clip: ClipView,
+  movedTicks: number,
+  frameRate: FrameRate,
+  isExact = false,
+): number {
   const others = track.clips.filter((other) => other.id !== clip.id);
   const earliest = Math.max(0, ...others.filter((other) => other.startTicks < clip.startTicks).map(endOf));
   const latest = Math.min(
     Number.POSITIVE_INFINITY,
     ...others.filter((other) => other.startTicks > clip.startTicks).map((other) => other.startTicks - clip.durationTicks),
   );
-  const wanted = snapToFrame(Math.max(0, clip.startTicks + movedTicks), frameRate);
+  const moved = Math.max(0, clip.startTicks + movedTicks);
+  const wanted = isExact ? moved : snapToFrame(moved, frameRate);
   return Math.min(Math.max(wanted, earliest), latest);
 }
 
@@ -107,6 +115,7 @@ export function audioStartAfterMove(track: TrackView, clip: ClipView, movedTicks
  * Where a sound clip would start and end once its `edge` moved by
  * `movedTicks`: on a frame's start, at least one frame long, never past either
  * end of its file (at its speed), and never over its neighbours on its lane.
+ * `isExact` keeps the moment itself, as for a move.
  */
 export function audioTimesAfterTrim(
   track: TrackView,
@@ -114,6 +123,7 @@ export function audioTimesAfterTrim(
   edge: ClipEdge,
   movedTicks: number,
   frameRate: FrameRate,
+  isExact = false,
 ): ClipTimes {
   const frame = ticksPerFrame(frameRate);
   const speed = clip.speed > 0 ? clip.speed : 1;
@@ -123,7 +133,7 @@ export function audioTimesAfterTrim(
   if (edge === "start") {
     const fileBefore = (clip.sourceStartTicks ?? 0) / speed;
     const earliest = Math.max(0, start - fileBefore, ...others.filter((other) => other.startTicks < start).map(endOf));
-    const wanted = snapToFrame(start + movedTicks, frameRate);
+    const wanted = isExact ? start + movedTicks : snapToFrame(start + movedTicks, frameRate);
     return { startTicks: Math.min(Math.max(wanted, earliest), end - frame), endTicks: end };
   }
   const fileAfter =
@@ -134,7 +144,7 @@ export function audioTimesAfterTrim(
     end + fileAfter,
     ...others.filter((other) => other.startTicks >= end).map((other) => other.startTicks),
   );
-  const wanted = snapToFrame(end + movedTicks, frameRate);
+  const wanted = isExact ? end + movedTicks : snapToFrame(end + movedTicks, frameRate);
   return { startTicks: start, endTicks: Math.max(Math.min(wanted, latest), start + frame) };
 }
 

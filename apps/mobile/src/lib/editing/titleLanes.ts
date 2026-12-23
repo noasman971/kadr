@@ -96,7 +96,8 @@ export function titleWordsRequestOf(title: ClipView, text: string): EditRequest 
  * Where `title` would start and end once its `edge` moved by `movedTicks`
  * along the timeline (rightwards positive): on a frame's start, at least one
  * frame long, never over the clip before or after it on `track` (a track
- * holds one clip at a time), never before the timeline's start.
+ * holds one clip at a time), never before the timeline's start. `isExact` keeps
+ * the moment itself: another clip's edge, which may be between two frames.
  */
 export function titleTimesAfterTrim(
   track: TrackView,
@@ -104,20 +105,21 @@ export function titleTimesAfterTrim(
   edge: ClipEdge,
   movedTicks: number,
   frameRate: FrameRate,
+  isExact = false,
 ): ClipTimes {
   const oneFrame = ticksPerFrame(frameRate);
   const startTicks = title.startTicks;
   const endTicks = title.startTicks + title.durationTicks;
-  if (Math.abs(movedTicks) < oneFrame / 2) {
+  if (!isExact && Math.abs(movedTicks) < oneFrame / 2) {
     return { startTicks, endTicks };
   }
   const { previousEnd, nextStart } = neighboursOf(track, title);
   if (edge === "start") {
-    const wanted = nearestFrameStart(startTicks + movedTicks, frameRate);
+    const wanted = isExact ? startTicks + movedTicks : nearestFrameStart(startTicks + movedTicks, frameRate);
     const latest = Math.max(previousEnd, endTicks - oneFrame);
     return { startTicks: Math.min(Math.max(wanted, previousEnd), latest), endTicks };
   }
-  const wanted = nearestFrameStart(endTicks + movedTicks, frameRate);
+  const wanted = isExact ? endTicks + movedTicks : nearestFrameStart(endTicks + movedTicks, frameRate);
   const latest = nextStart ?? Number.POSITIVE_INFINITY;
   const earliest = Math.min(startTicks + oneFrame, latest);
   return { startTicks, endTicks: Math.max(Math.min(wanted, latest), earliest) };
@@ -126,15 +128,22 @@ export function titleTimesAfterTrim(
 /**
  * Where `title` would start once moved by `movedTicks` along its lane: on a
  * frame's start, never before the timeline's start, and only into the free
- * space between the clips around it (it stops against them).
+ * space between the clips around it (it stops against them). `isExact` keeps
+ * the moment itself, as for a trim.
  */
-export function titleStartAfterMove(track: TrackView, title: ClipView, movedTicks: number, frameRate: FrameRate): number {
+export function titleStartAfterMove(
+  track: TrackView,
+  title: ClipView,
+  movedTicks: number,
+  frameRate: FrameRate,
+  isExact = false,
+): number {
   const oneFrame = ticksPerFrame(frameRate);
-  if (Math.abs(movedTicks) < oneFrame / 2) {
+  if (!isExact && Math.abs(movedTicks) < oneFrame / 2) {
     return title.startTicks;
   }
   const { previousEnd, nextStart } = neighboursOf(track, title);
-  const wanted = nearestFrameStart(title.startTicks + movedTicks, frameRate);
+  const wanted = isExact ? title.startTicks + movedTicks : nearestFrameStart(title.startTicks + movedTicks, frameRate);
   const latest = nextStart === null ? Number.POSITIVE_INFINITY : nextStart - title.durationTicks;
   return Math.max(previousEnd, Math.min(wanted, Math.max(latest, previousEnd)));
 }

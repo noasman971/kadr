@@ -837,8 +837,8 @@ export class EditorSession {
   }
 
   /**
-   * Moves the `edge` of the cue `clipId` by `movedTicks`, from where the cue is
-   * by then: files added before it meanwhile move it with the main track.
+   * Moves the `edge` of the cue `clipId` by exactly `movedTicks`, from where the cue
+   * is by then: files added before it meanwhile move it with the main track.
    */
   async retimeCue(clipId: number, edge: ClipEdge, movedTicks: number): Promise<void> {
     await this.editShown((view) => {
@@ -847,7 +847,7 @@ export class EditorSession {
         return null;
       }
       const { track, cue } = found;
-      return cueTimingRequestOf(cue, cueTimesAfterTrim(track, cue, edge, movedTicks, frameRateOf(view), view.durationTicks));
+      return cueTimingRequestOf(cue, cueTimesAfterTrim(track, cue, edge, movedTicks, frameRateOf(view), view.durationTicks, true));
     });
   }
 

@@ -73,13 +73,20 @@ export function deleteRequestOf(clipId: number): EditRequest {
 /**
  * The duration `clip` would have once its `edge` moved by `movedTicks` along
  * the timeline (rightwards positive), in whole frames, at least one frame long
- * and within what its file holds before and after the part it shows.
+ * and within what its file holds before and after the part it shows. `isExact`
+ * keeps the moment itself: another clip's edge, which may be between two frames.
  */
-export function durationAfterTrim(clip: ClipView, edge: ClipEdge, movedTicks: number, frameRate: FrameRate): number {
+export function durationAfterTrim(
+  clip: ClipView,
+  edge: ClipEdge,
+  movedTicks: number,
+  frameRate: FrameRate,
+  isExact = false,
+): number {
   const oneFrame = ticksPerFrame(frameRate);
   const wanted = edge === "start" ? clip.durationTicks - movedTicks : clip.durationTicks + movedTicks;
   const longest = clip.durationTicks + uncoveredTicksBeyond(clip, edge);
-  const snapped = ticksOfFrame(Math.round(wanted / oneFrame), frameRate);
+  const snapped = isExact ? wanted : ticksOfFrame(Math.round(wanted / oneFrame), frameRate);
   return Math.min(Math.max(snapped, oneFrame), Math.max(longest, oneFrame));
 }
 

@@ -1,13 +1,13 @@
-// The phone's short vibrations (decision record 0147): a light one when what a
-// finger moves lands somewhere (a guide, a cut, a slider's step), a firmer one
-// when a long press takes hold.
-// Android's side (`HapticFeedback.kt`) asks the system for its own effects, so
-// a phone set to give no touch feedback stays still; on a computer nothing
-// happens.
+// The phone's short vibrations (decision records 0147 and 0148): a light click
+// when a finger passes a step or a cut, a firm one when what it moves lands in
+// line with something and holds there, or when a long press takes hold.
+// Android's side (`HapticFeedback.kt`) marks them as touch feedback, so a phone
+// set to give none stays still; on a computer nothing happens.
 
 /** What `MainActivity.kt` gives the page. */
 export interface PhoneHaptics {
   tick(): void;
+  land(): void;
   grab(): void;
 }
 
@@ -22,12 +22,17 @@ function phoneHaptics(): PhoneHaptics | undefined {
 }
 
 /**
- * Something landed in place, or a slider passed a step. One whose steps are too
- * close to be told apart ticks only at the value that changes nothing
- * (`isFelt`, `sliderGesture.ts`).
+ * A slider passed a step, the playhead a cut, a clip another place. A slider
+ * whose steps are too close to be told apart ticks only at the value that
+ * changes nothing (`isFelt`, `sliderGesture.ts`).
  */
 export function hapticTick(): void {
   phoneHaptics()?.tick();
+}
+
+/** What a finger moves landed in line with something, and holds there. */
+export function hapticLand(): void {
+  phoneHaptics()?.land();
 }
 
 /** A long press took hold of something. */

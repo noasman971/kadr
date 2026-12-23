@@ -1,21 +1,24 @@
 // Fingers placing a title or a clip's picture on the preview (decision records
 // 0150, 0153 and 0147): one moves it, two pinch and turn it, and one on the
 // box's corner handle turns and resizes it around its middle. It lands on the
-// alignment guides, upright, and at its own size, with a tick under the finger
-// each time. Nothing is sent while fingers move: the box is drawn from `matrix`
+// alignment guides, upright, and at its own size, with a click under the finger
+// each time, and holds on a guide until the finger is clearly further (decision
+// record 0148). Nothing is sent while fingers move: the box is drawn from `matrix`
 // until `settle`, once the edit was answered, and a gesture started before then
 // goes on from where the last one left the picture (`startFrom`).
 
 import type { AffineMatrix, Point } from "$desktop/blur/sourceMapping";
 
 import { alignmentOf, boundsOf, guideNames, type AlignmentGuide, type Bounds } from "./alignmentGuides";
-import { hapticTick } from "./haptics";
+import { hapticLand } from "./haptics";
 import { matrixAfterChange, pictureCentre, valuesAfterMove, valuesAfterPinch, type PictureValues } from "./pictureGestures";
 
 /** A finger that moved less than this (CSS pixels) tapped. */
 export const TAP_DISTANCE_IN_CSS_PIXELS = 8;
 /** What is moved this close to a guide (CSS pixels) lands on it. */
 const GUIDE_REACH_IN_CSS_PIXELS = 7;
+/** What is on a guide stays there until the fingers are this far from it (CSS pixels). */
+const GUIDE_HOLD_IN_CSS_PIXELS = 13;
 /** A size this close to 1 lands on it. */
 const OWN_SCALE_REACH = 0.03;
 
@@ -62,7 +65,7 @@ interface Holding {
   /** Where the first finger went down, in screen pixels, to tell a tap. */
   firstScreenPoint: Point;
   hasMoved: boolean;
-  /** The places it is on, which ticked already. */
+  /** The places it is on, which clicked already. */
   landedOn: Set<string>;
 }
 
@@ -78,7 +81,7 @@ export class PlaceGesture {
   /** Where the last gesture left the picture, until its edit is answered. */
   private left: { placed: Placed; picture: PlacedPicture } | null = null;
 
-  constructor(private readonly tick: () => void = hapticTick) {}
+  constructor(private readonly click: () => void = hapticLand) {}
 
   get isHeld(): boolean {
     return this.holding !== null;
@@ -130,8 +133,8 @@ export class PlaceGesture {
       hasMoved: false,
       landedOn: new Set(),
     };
-    // Already centred, upright or at its own size: no tick for staying there.
-    this.holding.landedOn = new Set(this.landed(this.holding, start.values, 0).names);
+    // Already centred, upright or at its own size: no click for staying there.
+    this.holding.landedOn = new Set(this.landed(this.holding, start.values, { x: 0, y: 0 }).names);
   }
 
   /** Another finger went down: the gesture goes on from where the picture is now. */
@@ -155,9 +158,9 @@ export class PlaceGesture {
     if (!followed) {
       return null;
     }
-    const landed = this.landed(holding, followed, GUIDE_REACH_IN_CSS_PIXELS / holding.start.screenScale);
+    const landed = this.landed(holding, followed, reachOf(holding));
     if (landed.names.some((name) => !holding.landedOn.has(name))) {
-      this.tick();
+      this.click();
     }
     holding.landedOn = new Set(landed.names);
     holding.values = landed.values;
@@ -247,11 +250,11 @@ export class PlaceGesture {
     return valuesAfterMove(base.values, { x: first.x - baseFirst.x, y: first.y - baseFirst.y }, width, height);
   }
 
-  /** `values` put on the places less than `reach` canvas pixels away, and the names of those places. */
+  /** `values` put on the places less than `reach` canvas pixels away on each axis, and the names of those places. */
   private landed(
     holding: Holding,
     values: PictureValues,
-    reach: number,
+    reach: Point,
   ): { values: PictureValues; guides: AlignmentGuide[]; names: string[] } {
     const { picture, canvas } = holding.start;
     const isResizing = holding.byHandle || holding.fingers.size > 1;
@@ -284,6 +287,13 @@ export class PlaceGesture {
   private matrixFor(holding: Holding, values: PictureValues): AffineMatrix {
     return matrixAfterChange(holding.start.picture.matrix, holding.centre, holding.start.values, values);
   }
+}
+
+/** How far, in canvas pixels, a guide takes the picture on each axis: further where it is on one already. */
+function reachOf({ landedOn, start }: Holding): Point {
+  const isOn = (direction: AlignmentGuide["direction"]) => [...landedOn].some((name) => name.startsWith(direction));
+  const reach = (isHeld: boolean) => (isHeld ? GUIDE_HOLD_IN_CSS_PIXELS : GUIDE_REACH_IN_CSS_PIXELS) / start.screenScale;
+  return { x: reach(isOn("upright")), y: reach(isOn("level")) };
 }
 
 function middleOf(first: Point, second: Point): Point {
