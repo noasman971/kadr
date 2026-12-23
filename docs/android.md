@@ -450,7 +450,8 @@ delete, change the words, duplicate, and a handle that turns and resizes it arou
 its middle with one finger. What moves lands on the middle of the picture, on its
 edges, or in line with the middle and the edges of the other titles and clips shown
 at that moment, when it comes less than 7 CSS pixels from them: a yellow line shows
-it and the phone ticks (`gestures/alignmentGuides.ts`). Its edges count only while
+it and the phone clicks (`gestures/alignmentGuides.ts`); it then stays there until the
+finger is 13 CSS pixels away (decision 0148). Its edges count only while
 it is upright, or a quarter turn, and one finger moves it. It also lands on quarter
 turns (within 5°) and, when resized, on its own size (within 3 %). A tap selects
 what is under it, the top one first; on the selected title it opens its words, and
@@ -483,13 +484,25 @@ transitions' and the text's sheets start at 46 % and grow, when their top is pul
 to what their tab shows, always leaving a preview of 160 CSS pixels. Sheets that have
 nothing to show on the preview (the export's…) darken it instead, up to 80 %.
 
-**Vibrations and the back button** (decision 0147): `MainActivity.kt` gives the page
-the system's own touch effects (`HapticFeedback.kt`, `window.KadrHaptics`), so no
-permission is needed and a phone set to give no touch feedback stays still. A light
-tick goes with a guide, a cut the playhead passes while a finger slides the
-timeline, a keyframe tapped, a new place while a clip is reordered and a slider that
-passes its steps or the value changing nothing; a firmer one with the long press that
-lifts a clip. The phone's **back button** asks the page first (`window.kadrGoBack`,
+**Edges that hold on the timeline** (decision 0148, `gestures/edgeMagnet.ts`): the edge
+of a clip, a title, a subtitle or a sound that a finger moves lands on the edges of the
+clips of every lane, on the start of the timeline, on the playhead and on the beats,
+when it comes less than 9 CSS pixels from them. It is then exactly on that moment, even
+between two frames: a title that lands on the end of the video ends with it. A yellow
+line crosses the lanes, the phone clicks, and the edge stays until the finger is 16 CSS
+pixels away. A title or a sound moved whole lands by its start or by its end. On the
+main track, a clip's end does not land on the clips after it, which move with it, and
+its start lands on the playhead only.
+
+**Vibrations and the back button** (decisions 0147 and 0148): `MainActivity.kt` gives
+the page the phone's vibrator (`HapticFeedback.kt`, `window.KadrHaptics`), with
+Android's predefined clicks marked as touch feedback: a phone set to give none stays
+still. The `VIBRATE` permission is granted without asking. A light click goes with a cut
+the playhead passes while a finger slides the timeline, a keyframe tapped, a new place
+while a clip is reordered and a slider that passes its steps or the value changing
+nothing; a firm one with a guide, an edge that lands and the long press that lifts a
+clip. `adb shell dumpsys vibrator_manager` lists the vibrations played last (and those
+of the phone's other apps: never copy it anywhere). The phone's **back button** asks the page first (`window.kadrGoBack`,
 `state/backSteps.ts`): it closes the open sheet or panel, leaves the full screen, then
 lets the selection go, closes the project, and only then leaves the app.
 
