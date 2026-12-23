@@ -136,7 +136,7 @@ vi.mock("../api/editorBackend", () => backend);
 // The preview's frames never come, unless a test about them says otherwise.
 const preview = vi.hoisted(() => ({
   fetchTimedPreviewFrame: vi.fn<
-    (timeTicks: number, maxWidth: number, maxHeight: number, trial: EditRequest | null) => Promise<ArrayBuffer>
+    (timeTicks: number, maxWidth: number, maxHeight: number, trial: EditRequest | null, isQuick?: boolean) => Promise<ArrayBuffer>
   >(() => new Promise(() => undefined)),
 }));
 vi.mock("../api/mobileBackend", () => preview);
@@ -337,6 +337,35 @@ describe("the preview's frame", () => {
     session.previewArea = area(400, 500);
     await vi.waitFor(() => expect(session.hasFrame).toBe(true));
     expect(askedFrames()).toEqual([[0, 800, 1000]]);
+  });
+
+  it("comes from a little before first, after a long jump in videos not prepared yet", async () => {
+    const session = new EditorSession();
+    session.previewArea = area(400, 500);
+    await session.openProject("Interview.kadr");
+    await vi.waitFor(() => expect(session.hasFrame).toBe(true));
+    const asked = () => preview.fetchTimedPreviewFrame.mock.calls.map(([ticks, , , , isQuick]) => [ticks, isQuick]);
+    const settled = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+    preview.fetchTimedPreviewFrame.mockClear();
+    session.seek(2 * ONE_SECOND);
+    await settled();
+    expect(asked()).toEqual([[2 * ONE_SECOND, false]]);
+
+    session.preparedVideos.current = { videoCount: 1, preparedCount: 0, fraction: 0.5, isPreviewSlower: false };
+    preview.fetchTimedPreviewFrame.mockClear();
+    session.seek(0);
+    await settled();
+    expect(asked()).toEqual([
+      [0, true],
+      [0, false],
+    ]);
+
+    // Close to the last one, the exact frame is asked for alone.
+    preview.fetchTimedPreviewFrame.mockClear();
+    session.seek(ONE_SECOND / 2);
+    await settled();
+    expect(asked()).toEqual([[ONE_SECOND / 2, false]]);
   });
 
   it("is asked again when a sheet that shrank the preview closes", async () => {

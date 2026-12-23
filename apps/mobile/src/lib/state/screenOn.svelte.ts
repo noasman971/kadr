@@ -24,7 +24,7 @@ export type EditorActivity = Pick<EditorSession, "isPlaying" | "loading"> & {
   transcription: Pick<EditorSession["transcription"], "phase">;
   blur: { state: Pick<EditorSession["blur"]["state"], "phase"> };
   picture: Pick<EditorSession["picture"], "steadying">;
-  preparedVideos: Pick<EditorSession["preparedVideos"], "current">;
+  preparedVideos: Pick<EditorSession["preparedVideos"], "percent">;
   settings: {
     loudness: Pick<EditorSession["settings"]["loudness"], "phase">;
     analyses: {
@@ -47,7 +47,7 @@ export function needsScreenOn(editor: EditorActivity, trial: TrialActivity): boo
     editor.transcription.phase === "running" ||
     editor.blur.state.phase === "tracking" ||
     editor.picture.steadying !== null ||
-    editor.preparedVideos.current !== null ||
+    editor.preparedVideos.percent !== null ||
     editor.settings.loudness.phase === "measuring" ||
     editor.settings.analyses.silences.phase === "searching" ||
     editor.settings.analyses.beats.phase === "detecting" ||

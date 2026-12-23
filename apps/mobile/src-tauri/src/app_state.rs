@@ -272,7 +272,7 @@ mod tests {
     /// Waits for the preview's frame at `time`: its error code when it has none.
     fn frame_at(app: &MobileState, time: Timestamp) -> Result<(), ErrorCode> {
         app.engine
-            .render_frame(time, SIZE, None, RequestArrival::now())
+            .render_frame(time, SIZE, None, false, RequestArrival::now())
             .recv()
             .unwrap()
             .map(|_| ())

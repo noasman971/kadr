@@ -100,6 +100,8 @@ enum EngineRequest {
         maximum_size: PictureSize,
         /// An edit under a finger, not made yet: the frame shows it as made.
         trial: Option<Box<EditRequest>>,
+        /// A picture from a little before will do, if it is quicker.
+        is_quick: bool,
         arrival: RequestArrival,
         reply: Sender<CommandResult<Vec<u8>>>,
     },
@@ -177,12 +179,14 @@ impl PreviewEngine {
     /// Asks for the frame at `timeline_time`, fitting `maximum_size`, received
     /// at `arrival`; the encoded answer ([`crate::timed_frame`]) arrives on the
     /// returned channel. With a `trial`, the frame is as this edit would make
-    /// it; the project does not change.
+    /// it; the project does not change. When `is_quick`, a video without a proxy may
+    /// show a picture from a little before.
     pub fn render_frame(
         &self,
         timeline_time: Timestamp,
         maximum_size: PictureSize,
         trial: Option<Box<EditRequest>>,
+        is_quick: bool,
         arrival: RequestArrival,
     ) -> Receiver<CommandResult<Vec<u8>>> {
         self.preview_use.note_frame();
@@ -191,6 +195,7 @@ impl PreviewEngine {
             timeline_time,
             maximum_size,
             trial,
+            is_quick,
             arrival,
             reply,
         };
@@ -283,6 +288,7 @@ fn run_preview_thread(
                 timeline_time,
                 maximum_size,
                 trial,
+                is_quick,
                 arrival,
                 reply,
             } => {
@@ -292,7 +298,8 @@ fn run_preview_thread(
                         preview_use.note_video_shown(file_path);
                     }
                 }
-                let frame = preview.render(timeline_time, maximum_size, trial.as_deref(), arrival);
+                let trial = trial.as_deref();
+                let frame = preview.render(timeline_time, maximum_size, trial, is_quick, arrival);
                 // A frame from a large original takes a while: the preview is
                 // in use until it is made.
                 preview_use.note_frame();
@@ -364,6 +371,7 @@ impl PreviewThread {
         timeline_time: Timestamp,
         maximum_size: PictureSize,
         trial: Option<&EditRequest>,
+        is_quick: bool,
         arrival: RequestArrival,
     ) -> CommandResult<Vec<u8>> {
         let started = Instant::now();
@@ -376,10 +384,13 @@ impl PreviewThread {
         // A refused trial shows the project as it is.
         let tried = trial.and_then(|request| project_after(project, request));
         let shown = tried.as_ref().unwrap_or(project);
-        let picture = self
-            .renderer
-            .render_frame(shown, self.backend.as_ref(), timeline_time, maximum_size)
-            .map_err(|error| CommandError::new(ErrorCode::PreviewFailed, error))?;
+        let (renderer, backend) = (&mut self.renderer, self.backend.as_ref());
+        let picture = if is_quick {
+            renderer.render_quick_frame(shown, backend, timeline_time, maximum_size)
+        } else {
+            renderer.render_frame(shown, backend, timeline_time, maximum_size)
+        }
+        .map_err(|error| CommandError::new(ErrorCode::PreviewFailed, error))?;
         let times = EngineFrameTimes {
             received_at: arrival.wall_clock,
             waiting: started.saturating_duration_since(arrival.instant),

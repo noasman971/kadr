@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 use kadr_core::media_asset::PictureSize;
 use kadr_core::time::Timestamp;
 use kadr_engine::create_platform_media_backend;
+use kadr_engine::proxies::ProxyFormat;
 use kadr_media::{VideoFrameSource, VideoProxySettings};
 
 /// The longer side of a phone's proxies and of its preview.
@@ -78,7 +79,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             width_in_pixels: even(size.width_in_pixels),
             height_in_pixels: even(size.height_in_pixels),
         },
-        frames_per_keyframe: std::env::var("PX_KEYFRAMES").map_or(Ok(1), |text| text.parse())?,
+        frames_per_keyframe: ProxyFormat::for_this_platform().frames_per_keyframe,
     };
     let (making, mut count) = (Instant::now(), 0_u32);
     backend.make_video_proxy(&settings, &mut |_| {

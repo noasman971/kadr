@@ -28,13 +28,14 @@ use super::codec_support::{
     KEY_AAC_PROFILE, KEY_BIT_RATE, KEY_CHANNEL_COUNT, KEY_COLOR_FORMAT, KEY_COLOR_RANGE,
     KEY_COLOR_STANDARD, KEY_COLOR_TRANSFER, KEY_FRAME_RATE, KEY_HEIGHT, KEY_KEYFRAME_INTERVAL,
     KEY_MAXIMUM_INPUT_SIZE, KEY_MIME, KEY_SAMPLE_RATE, KEY_WIDTH, StallWatch, codec_failure,
-    codec_memory, encoder_picture_layout_of, next_output,
+    codec_memory, encoder_picture_layout_of, input_color_format_for, next_output,
 };
 use super::color_tags::{COLOR_RANGE_LIMITED, COLOR_STANDARD_BT709, COLOR_TRANSFER_SDR_VIDEO};
 use super::media_time::{frame_start_in_microseconds, sample_start_in_microseconds};
 use super::muxer::Mp4Muxer;
 use super::pcm::encode_signed_16_bit;
-use super::picture_layout::{COLOR_FORMAT_YUV420_FLEXIBLE, PictureBufferLayout};
+use super::picture_layout::PictureBufferLayout;
+use super::system_messages::receive_system_messages;
 use crate::audio_buffer::{AudioBuffer, STEREO_CHANNEL_COUNT, sample_index_at};
 use crate::backend::{
     ExportSink, ExportSinkSettings, SoundExportSink, SoundExportSinkSettings,
@@ -827,13 +828,18 @@ fn start_video_encoder(
     candidate: Option<&str>,
     settings: &ExportSinkSettings,
 ) -> Result<(MediaCodec, PictureBufferLayout), String> {
+    receive_system_messages();
     let encoder = match candidate {
         Some(name) => MediaCodec::from_codec_name(name),
         None => MediaCodec::from_encoder_type(video_mime_type(settings.video_codec)),
     }
     .ok_or("not on this device")?;
     encoder
-        .configure(&video_format(settings), None, MediaCodecDirection::Encoder)
+        .configure(
+            &video_format(settings, input_color_format_for(&encoder)),
+            None,
+            MediaCodecDirection::Encoder,
+        )
         .map_err(|error| codec_failure("setting up", error))?;
     encoder
         .start()
@@ -845,8 +851,9 @@ fn start_video_encoder(
 }
 
 /// The video encoder settings: the codec, and the bit rate of the quality
-/// asked for (the same as with FFmpeg, decision record 0100).
-fn video_format(settings: &ExportSinkSettings) -> MediaFormat {
+/// asked for (the same as with FFmpeg, decision record 0100). Pictures are given in
+/// `input_color_format`.
+fn video_format(settings: &ExportSinkSettings, input_color_format: i32) -> MediaFormat {
     let frames_per_second = settings.frame_rate.as_frames_per_second();
     let bit_rate = settings.video_quality.video_bits_per_second(
         settings.video_codec,
@@ -858,7 +865,7 @@ fn video_format(settings: &ExportSinkSettings) -> MediaFormat {
     format.set_str(KEY_MIME, video_mime_type(settings.video_codec));
     format.set_i32(KEY_WIDTH, settings.width_in_pixels as i32);
     format.set_i32(KEY_HEIGHT, settings.height_in_pixels as i32);
-    format.set_i32(KEY_COLOR_FORMAT, COLOR_FORMAT_YUV420_FLEXIBLE);
+    format.set_i32(KEY_COLOR_FORMAT, input_color_format);
     format.set_i32(KEY_BIT_RATE, i32::try_from(bit_rate).unwrap_or(i32::MAX));
     format.set_f32(KEY_FRAME_RATE, frames_per_second as f32);
     format.set_i32(KEY_KEYFRAME_INTERVAL, SECONDS_BETWEEN_KEYFRAMES);
@@ -886,6 +893,7 @@ fn open_audio_encoder(audio_sample_rate_in_hertz: u32) -> Result<MediaCodec, Str
     format.set_i32(KEY_AAC_PROFILE, AAC_LOW_COMPLEXITY_PROFILE);
     format.set_i32(KEY_BIT_RATE, AUDIO_BIT_RATE);
     format.set_i32(KEY_MAXIMUM_INPUT_SIZE, AUDIO_MAXIMUM_INPUT_SIZE);
+    receive_system_messages();
     // Android's own encoder first, whose delay is known. A phone without it uses
     // its usual one, whose delay may differ.
     let encoder = KNOWN_DELAY_AAC_ENCODERS

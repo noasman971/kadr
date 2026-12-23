@@ -23,7 +23,7 @@ import {
 } from "$desktop/api/types";
 import { DETECTED_LANGUAGE, timelineHasSound } from "$desktop/subtitles/transcription";
 import type { FrameRenderer } from "$desktop/preview/yuvFrameRenderer";
-import { frameIndexAt, snapToFrame, ticksOfFrame } from "$desktop/time/ticks";
+import { TICKS_PER_SECOND, frameIndexAt, snapToFrame, ticksOfFrame } from "$desktop/time/ticks";
 
 import * as backend from "../api/editorBackend";
 import type {
@@ -152,6 +152,11 @@ interface Load {
 }
 
 /** What the pickers answer when no file was chosen, or none had to be. */
+/**
+ * How far the playhead moves at once, in ticks, for a picture from a little before to do
+ * for a moment: a phone's videos have a whole picture every second.
+ */
+const DISTANCE_FOR_A_QUICK_PICTURE = TICKS_PER_SECOND;
 const NOTHING_PICKED: PickedFiles = { names: [], failedCount: 0, noSpaceCount: 0 };
 
 /** The cue whose words the sheet edits, and the opening it belongs to. */
@@ -1677,7 +1682,7 @@ export class EditorSession {
     this.isShowingFrame = true;
     try {
       while (this.wantedTicks !== null) {
-        const wanted = this.wantedTicks;
+        const wanted: number = this.wantedTicks;
         this.wantedTicks = null;
         if (!this.view) {
           continue;
@@ -1688,10 +1693,11 @@ export class EditorSession {
           continue;
         }
         const size = this.frameSize();
+        const isQuick = this.isFarFromLastFrame(wanted);
         this.lastAskedFrame = { ticks: wanted, size };
         try {
           const tried = shownTrialOf(this.trial ? [...this.sentTrials, this.trial] : this.sentTrials);
-          const buffer = await fetchTimedPreviewFrame(wanted, size.width, size.height, tried);
+          const buffer = await fetchTimedPreviewFrame(wanted, size.width, size.height, tried, isQuick);
           if (this.isPlaying || !this.view) {
             continue;
           }
@@ -1701,6 +1707,10 @@ export class EditorSession {
             this.failure = null;
           }
           this.frameFailure = null;
+          if (isQuick) {
+            // The exact frame follows, unless the finger is elsewhere already.
+            this.wantedTicks ??= wanted;
+          }
         } catch (error) {
           this.frameFailure = describeEditorFailure(error);
           this.failure = this.frameFailure;
@@ -1709,6 +1719,19 @@ export class EditorSession {
     } finally {
       this.isShowingFrame = false;
     }
+  }
+
+  /**
+   * Whether the frame at `ticks` is a jump away in videos not prepared yet, where a
+   * picture from a little before comes two or three times sooner than the exact one.
+   */
+  private isFarFromLastFrame(ticks: number): boolean {
+    const last = this.lastAskedFrame;
+    return (
+      this.preparedVideos.current !== null &&
+      last !== null &&
+      Math.abs(ticks - last.ticks) >= DISTANCE_FOR_A_QUICK_PICTURE
+    );
   }
 
   /** The playhead moved to frame `frameIndex` (the timeline's step buttons). */

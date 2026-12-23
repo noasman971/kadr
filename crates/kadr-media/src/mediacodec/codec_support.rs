@@ -22,10 +22,12 @@ use super::codec_waiting::{StartFailure, start_with_retries};
 use super::color_tags::ColorEntries;
 use super::extractor::MediaExtractor;
 use super::picture_layout::{
-    CropRectangle, PictureBufferLayout, PictureFormatEntries, PictureLayoutError,
+    COLOR_FORMAT_YUV420_FLEXIBLE, COLOR_FORMAT_YUV420_SEMI_PLANAR, CropRectangle,
+    PictureBufferLayout, PictureFormatEntries, PictureLayoutError,
 };
 use super::reading_report::DescribedOutput;
 use super::software_decoding::{DecoderChoice, software_decoder_names};
+use super::system_messages::receive_system_messages;
 
 /// Format entry: the codec type, for example `video/avc`.
 pub(crate) const KEY_MIME: &str = "mime";
@@ -134,6 +136,7 @@ pub(crate) fn start_decoder_once(
     let mime_type = mime_type_of(track_format).ok_or_else(|| {
         StartFailure::NoSuchCodec("the track does not say which codec it uses".to_string())
     })?;
+    receive_system_messages();
     let decoder = match choice {
         DecoderChoice::Phone => MediaCodec::from_decoder_type(&mime_type),
         DecoderChoice::Software => software_decoder_names(&mime_type)
@@ -178,6 +181,22 @@ pub(crate) fn described_output_of(format: &MediaFormat) -> DescribedOutput {
         byte_buffer_color_format: format.i32(KEY_BYTE_BUFFER_COLOR_FORMAT),
         has_image_data: format.buffer(KEY_IMAGE_DATA).is_some(),
         colors: color_entries_of(format),
+    }
+}
+
+/// The colour format to ask `encoder` to take pictures in.
+///
+/// "Any layout" (flexible) lets the phone's own encoder say which it prefers. Android's
+/// must be told: on a phone of Android 17 it answered with one layout (planar) and read
+/// another (semi-planar), and the colours it wrote were scrambled.
+pub(crate) fn input_color_format_for(encoder: &MediaCodec) -> i32 {
+    let is_androids_own = encoder
+        .name()
+        .is_ok_and(|name| name.starts_with("c2.android.") || name.starts_with("OMX.google."));
+    if is_androids_own {
+        COLOR_FORMAT_YUV420_SEMI_PLANAR
+    } else {
+        COLOR_FORMAT_YUV420_FLEXIBLE
     }
 }
 

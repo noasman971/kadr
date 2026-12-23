@@ -1400,12 +1400,16 @@ mod tests {
         sink.finish().unwrap();
     }
 
-    /// The largest and the average difference between two planes.
-    fn differences(first: &[u8], second: &[u8]) -> (u8, f64) {
+    /// The largest difference between two planes, where it is, and the average one.
+    fn differences(first: &[u8], second: &[u8]) -> (u8, usize, f64) {
         assert_eq!(first.len(), second.len());
         let differences = first.iter().zip(second).map(|(a, b)| a.abs_diff(*b));
         let sum: f64 = differences.clone().map(f64::from).sum();
-        (differences.max().unwrap_or(0), sum / first.len() as f64)
+        let (place, largest) = differences
+            .enumerate()
+            .max_by_key(|(_, difference)| *difference)
+            .unwrap_or_default();
+        (largest, place, sum / first.len() as f64)
     }
 
     /// Everything the two ways of reading give, in the order of the file.
@@ -1453,10 +1457,10 @@ mod tests {
                 ("U", gpu_picture.u_plane(), memory_picture.u_plane()),
                 ("V", gpu_picture.v_plane(), memory_picture.v_plane()),
             ] {
-                let (largest, average) = differences(gpu_plane, memory_plane);
+                let (largest, place, average) = differences(gpu_plane, memory_plane);
                 assert!(
                     largest <= 3 && average < 0.8,
-                    "{name}: up to {largest} apart, {average:.2} on average"
+                    "{name}: up to {largest} apart (sample {place}), {average:.2} on average"
                 );
             }
         }

@@ -104,8 +104,8 @@ mod android_backend {
     use kadr_core::time::Timestamp;
 
     use super::{
-        audio_segment, export_capabilities, mp4_sink, probe, reading_report, still_image,
-        system_messages, video_proxy, video_source,
+        audio_segment, export_capabilities, gpu_reading, mp4_sink, probe, reading_report,
+        still_image, video_proxy, video_source,
     };
     use crate::audio_buffer::AudioBuffer;
     use crate::backend::{
@@ -128,10 +128,8 @@ mod android_backend {
     }
 
     impl MediaCodecBackend {
-        /// The backend. Android loads its codecs on demand; the program only has to
-        /// receive their answers (`system_messages`).
+        /// The backend. Nothing to initialise: Android loads its codecs on demand.
         pub fn new() -> Self {
-            system_messages::receive_system_messages();
             Self::default()
         }
     }
@@ -190,6 +188,11 @@ mod android_backend {
             Ok(Box::new(
                 video_source::MediaCodecVideoFrameSource::open_proxy(file_path)?,
             ))
+        }
+
+        fn preview_waits_for_proxies(&self) -> bool {
+            // Known once a large video was opened. Until then, nothing is said.
+            gpu_reading::known_failure().is_some()
         }
 
         fn decode_audio_segment(

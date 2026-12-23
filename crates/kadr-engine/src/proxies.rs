@@ -12,7 +12,7 @@
 //!   source frame kept at its time.
 //! - On a phone every video gets one (each jump through the system's decoder
 //!   starts at the keyframe before, too slow for scrubbing), fitting inside
-//!   1280 × 720, every frame a keyframe.
+//!   1280 × 720, a keyframe every 8 frames.
 //! - [`ProxyCache`] is the folder of proxies, outside every project. A proxy's
 //!   name comes from its source's full path, length and modification time, and a
 //!   small description next to it is checked before use: a changed or moved
@@ -127,14 +127,16 @@ impl ProxyFormat {
     };
 
     /// A phone's proxies (decision record 0046): every video, fitting inside
-    /// 1280 × 720 (sharp enough for a phone's preview area, and quick to decode),
-    /// every frame a keyframe, so that a jump decodes the frame asked for alone.
+    /// 1280 × 720 (sharp enough for a phone's preview area, and quick to decode), a
+    /// keyframe every 8 frames: a jump takes 15 ms on a phone, and the pictures have
+    /// no visible blocks, as they had with the same bits and nothing but keyframes
+    /// (decision record 0074).
     pub const PHONE: Self = Self {
         largest_size: PictureSize {
             width_in_pixels: 1280,
             height_in_pixels: 720,
         },
-        frames_per_keyframe: 1,
+        frames_per_keyframe: 8,
         rule: ProxyRule::EveryVideo,
     };
 

@@ -206,6 +206,13 @@ pub trait MediaBackend: Send + Sync {
         })
     }
 
+    /// Whether the preview is noticeably slower until a large video has its proxy: an
+    /// interface then says that proxies are being made. A phone whose GPU reads the
+    /// videos shows them smoothly at once (decision record 0074).
+    fn preview_waits_for_proxies(&self) -> bool {
+        true
+    }
+
     /// Gives `write_line` one line of text per video opened from now on, for the
     /// app's log: what the file and the decoder announce (codec, depth, colours),
     /// how its pictures are read, and why not when they cannot be. No line names a
@@ -331,8 +338,8 @@ pub trait VideoFrameSource {
     fn frame_at(&mut self, source_time: Timestamp) -> Result<Arc<VideoFrame>, MediaError>;
 
     /// A picture shown a little before `source_time` at most, whichever is the
-    /// quickest to give: for a thumbnail, where a fraction of a second does not
-    /// show. A phone gives the keyframe before that time, decoding one picture
+    /// quickest to give: for a thumbnail or under a finger that slides fast, where a
+    /// fraction of a second does not show. A phone gives the keyframe before that time, decoding one picture
     /// instead of up to a second of them; other sources give
     /// [`frame_at`](Self::frame_at)'s.
     ///

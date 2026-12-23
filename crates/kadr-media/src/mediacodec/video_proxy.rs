@@ -5,16 +5,16 @@
 //!   (`video_source`), each picture upright and at its own time. Another thread
 //!   encodes them, so that a picture is encoded while the next ones are decoded and
 //!   shrunk (decision record 0073).
-//! - Pictures are shrunk with Kadr's box filter
+//! - The GPU shrinks a large video's pictures and converts their colours where it can
+//!   (`gpu_reading`, decision record 0074). Elsewhere they are shrunk with Kadr's box filter
 //!   ([`crate::picture_shrinking`]): Android has no picture scaler such as
 //!   FFmpeg's swscale. They keep their colour space, which the proxy is tagged
 //!   with; HDR ones are shrunk first, then converted to SDR, so their proxy is an
 //!   ordinary BT.709 video (decision record 0072).
 //! - The phone's H.264 encoder writes them (the hardware one first, then
 //!   Android's own), Baseline profile when the encoder takes it (no B-frames, no
-//!   CABAC), with a keyframe at least every `frames_per_keyframe` frames: a
-//!   phone's proxies have one on every frame, so that a jump decodes the frame
-//!   asked for alone. Android's MP4 writer stores them, with no sound.
+//!   CABAC), with a keyframe at least every `frames_per_keyframe` frames, which is the
+//!   most a jump decodes. Android's MP4 writer stores them, with no sound.
 //! - Every source frame keeps its time, read exactly as `video_source` reads it
 //!   (from the first frame, negative times counting as zero, the last of
 //!   several frames at the same time winning), so asking either file for the
@@ -37,7 +37,8 @@ use super::codec_support::{
     BUFFER_FLAG_CODEC_CONFIG, BUFFER_FLAG_END_OF_STREAM, CODEC_POLL_TIMEOUT, CodecOutput,
     KEY_BIT_RATE, KEY_COLOR_FORMAT, KEY_COLOR_RANGE, KEY_COLOR_STANDARD, KEY_COLOR_TRANSFER,
     KEY_FRAME_RATE, KEY_HEIGHT, KEY_KEYFRAME_INTERVAL, KEY_MIME, KEY_PROFILE, KEY_WIDTH,
-    StallWatch, codec_failure, codec_memory, encoder_picture_layout_of, next_output,
+    StallWatch, codec_failure, codec_memory, encoder_picture_layout_of, input_color_format_for,
+    next_output,
 };
 use super::color_tags::{
     COLOR_RANGE_FULL, COLOR_RANGE_LIMITED, COLOR_STANDARD_BT601_NTSC, COLOR_STANDARD_BT709,
@@ -46,8 +47,9 @@ use super::color_tags::{
 use super::media_time::timestamp_from_microseconds;
 use super::mp4_sink::{software_video_encoders, unsigned_time, wait_for_input_buffer};
 use super::muxer::Mp4Muxer;
-use super::picture_layout::{COLOR_FORMAT_YUV420_FLEXIBLE, PictureBufferLayout};
+use super::picture_layout::PictureBufferLayout;
 use super::probe;
+use super::system_messages::receive_system_messages;
 use super::video_source::{FrameInOrder, MediaCodecVideoFrameSource};
 use crate::backend::{VideoProxyOutcome, VideoProxySettings};
 use crate::error::MediaError;
@@ -59,13 +61,10 @@ const H264_MIME_TYPE: &str = "video/avc";
 /// `MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline`: no B-frames, no CABAC,
 /// the cheapest H.264 to decode.
 const AVC_BASELINE_PROFILE: i32 = 1;
-/// Bits per pixel and frame when every frame is a keyframe: about what x264
-/// gives a detailed picture at its usual quality (decision record 0055 measured
-/// 25 Mbit/s for 1080p at 30 fps).
-const BITS_PER_PIXEL_EVERY_FRAME_A_KEYFRAME: f64 = 0.3;
-/// Bits per pixel and frame when keyframes are further apart: the frames
-/// between them cost much less.
-const BITS_PER_PIXEL_WITH_PREDICTED_FRAMES: f64 = 0.15;
+/// Bits per pixel and frame. With a keyframe every 8 frames, a detailed 4K video keeps
+/// its fine print in its proxy; with a keyframe on every frame, the same bits leave
+/// visible blocks (decision record 0074).
+const BITS_PER_PIXEL: f64 = 0.3;
 /// Frame rate assumed when a file gives none.
 const ASSUMED_FRAMES_PER_SECOND: f64 = 30.0;
 /// How many pictures may wait for the encoder: enough to keep it busy while a
@@ -206,24 +205,20 @@ struct ProxyEncoding {
 }
 
 impl ProxyEncoding {
-    /// The encoder's format, with the Baseline profile when `with_profile`.
-    fn format(&self, with_profile: bool) -> MediaFormat {
+    /// The encoder's format, with the Baseline profile when `with_profile`. Pictures
+    /// are given in `input_color_format`.
+    fn format(&self, with_profile: bool, input_color_format: i32) -> MediaFormat {
         let (width, height) = (
             self.picture_size.width_in_pixels,
             self.picture_size.height_in_pixels,
         );
-        let bits_per_pixel = if self.frames_per_keyframe == 1 {
-            BITS_PER_PIXEL_EVERY_FRAME_A_KEYFRAME
-        } else {
-            BITS_PER_PIXEL_WITH_PREDICTED_FRAMES
-        };
         let bit_rate =
-            f64::from(width) * f64::from(height) * self.frames_per_second * bits_per_pixel;
+            f64::from(width) * f64::from(height) * self.frames_per_second * BITS_PER_PIXEL;
         let mut format = MediaFormat::new();
         format.set_str(KEY_MIME, H264_MIME_TYPE);
         format.set_i32(KEY_WIDTH, i32::try_from(width).unwrap_or(i32::MAX));
         format.set_i32(KEY_HEIGHT, i32::try_from(height).unwrap_or(i32::MAX));
-        format.set_i32(KEY_COLOR_FORMAT, COLOR_FORMAT_YUV420_FLEXIBLE);
+        format.set_i32(KEY_COLOR_FORMAT, input_color_format);
         format.set_i32(KEY_BIT_RATE, bit_rate.min(f64::from(i32::MAX)) as i32);
         format.set_f32(KEY_FRAME_RATE, self.frames_per_second as f32);
         if self.frames_per_keyframe == 1 {
@@ -457,6 +452,7 @@ fn start_proxy_encoder(
     encoding: &ProxyEncoding,
     with_profile: bool,
 ) -> Result<(MediaCodec, PictureBufferLayout), String> {
+    receive_system_messages();
     let encoder = match candidate {
         Some(name) => MediaCodec::from_codec_name(name),
         None => MediaCodec::from_encoder_type(H264_MIME_TYPE),
@@ -464,7 +460,7 @@ fn start_proxy_encoder(
     .ok_or("not on this device")?;
     encoder
         .configure(
-            &encoding.format(with_profile),
+            &encoding.format(with_profile, input_color_format_for(&encoder)),
             None,
             MediaCodecDirection::Encoder,
         )
