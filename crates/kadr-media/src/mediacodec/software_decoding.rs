@@ -38,14 +38,26 @@ pub(crate) fn software_decoder_names(mime_type: &str) -> &'static [&'static str]
     }
 }
 
-/// Videos alike enough for a phone's decoder to fail on all of them: a codec type,
-/// a profile and a stored size.
+/// Videos alike enough for a phone's decoder to read or to fail on all of them: a
+/// codec type, a profile and a stored size.
 type FailedVideos = BTreeSet<(VideoKind, (u32, u32))>;
 
 /// The videos the phone's decoder failed on, and Android's read, since Kadr
 /// started: the preview, the thumbnails, the proxy maker and the export each open
 /// a file again, and would each wait for the same failure.
 static VIDEOS_READ_IN_SOFTWARE: Mutex<FailedVideos> = Mutex::new(BTreeSet::new());
+
+/// The videos the phone's decoder has given a picture of since Kadr started: it can
+/// read them, so a later failure only means that it was busy.
+static VIDEOS_THE_PHONE_READS: Mutex<FailedVideos> = Mutex::new(BTreeSet::new());
+
+/// Remembers, until Kadr closes, that the phone's decoder reads such a video.
+pub(crate) fn remember_the_phone_reads(kind: &VideoKind, stored_size: (u32, u32)) {
+    VIDEOS_THE_PHONE_READS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert((kind.clone(), stored_size));
+}
 
 /// The decoder to start with for a video.
 pub(crate) fn first_decoder_choice(kind: &VideoKind, stored_size: (u32, u32)) -> DecoderChoice {
@@ -61,8 +73,16 @@ pub(crate) fn first_decoder_choice(kind: &VideoKind, stored_size: (u32, u32)) ->
 }
 
 /// Remembers, until Kadr closes, that the phone's decoder gives no picture of such
-/// a video when Android's does.
+/// a video when Android's does. Not when it has read one before: it was only busy
+/// this time, and Android's decoder is far too slow for 4K to be kept for that.
 pub(crate) fn remember_software_is_needed(kind: &VideoKind, stored_size: (u32, u32)) {
+    let the_phone_reads_them = VIDEOS_THE_PHONE_READS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .contains(&(kind.clone(), stored_size));
+    if the_phone_reads_them {
+        return;
+    }
     VIDEOS_READ_IN_SOFTWARE
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -84,6 +104,22 @@ mod tests {
             assert!(!software_decoder_names(mime_type).is_empty(), "{mime_type}");
         }
         assert!(software_decoder_names("video/dolby-vision").is_empty());
+    }
+
+    #[test]
+    fn a_phone_that_was_only_busy_is_asked_again() {
+        let kind = VideoKind {
+            mime_type: "video/busy-phone-test".to_string(),
+            profile: Some(2),
+        };
+        remember_the_phone_reads(&kind, (3840, 2160));
+        for (size, choice) in [
+            ((3840, 2160), DecoderChoice::Phone),
+            ((7680, 4320), DecoderChoice::Software),
+        ] {
+            remember_software_is_needed(&kind, size);
+            assert_eq!(first_decoder_choice(&kind, size), choice);
+        }
     }
 
     #[test]

@@ -94,6 +94,18 @@ pub(crate) struct SourceColors {
     pub transfer: TransferCurve,
 }
 
+impl SourceColors {
+    /// Those of an ordinary high-definition video, which needs no conversion: for
+    /// reading its samples as those of a picture to convert are.
+    #[cfg(all(feature = "mediacodec", target_os = "android"))]
+    pub(crate) const ORDINARY: Self = Self {
+        matrix: SourceMatrix::Bt709,
+        range: YuvRange::Limited,
+        primaries: SourcePrimaries::Bt709,
+        transfer: TransferCurve::Sdr,
+    };
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

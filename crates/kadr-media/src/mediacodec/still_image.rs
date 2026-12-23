@@ -15,6 +15,7 @@ use kadr_core::time::Timestamp;
 
 use crate::backend::{ChromaSubsampling, VideoFrameSource, VideoStreamDetails};
 use crate::error::MediaError;
+use crate::picture_shrinking::{PlaneSamples, shrink_plane, size_with_longer_side};
 use crate::video_frame::VideoFrame;
 
 /// Picture formats the Android backend reads.
@@ -119,6 +120,52 @@ impl StillPictureSource {
             .map_err(|error| picture_failure(file_path, "decoding the picture", error))?;
         Ok(Self {
             picture: Arc::new(VideoFrame::Rgba(picture.to_rgba8())),
+        })
+    }
+
+    /// Like [`Self::open`], the picture shrunk so that its longer side has
+    /// `sufficient_longer_side` pixels if it has more. A picture that may be
+    /// transparent keeps its size: averaging would mix in the colours hidden under
+    /// its transparent parts.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the file cannot be decoded.
+    pub(crate) fn open_reduced(
+        file_path: &Path,
+        sufficient_longer_side: u32,
+    ) -> Result<Self, MediaError> {
+        let picture = open_reader(file_path)?
+            .decode()
+            .map_err(|error| picture_failure(file_path, "decoding the picture", error))?;
+        let own_size = PictureSize {
+            width_in_pixels: picture.width(),
+            height_in_pixels: picture.height(),
+        };
+        let reduced_size = (!picture.color().has_alpha())
+            .then(|| size_with_longer_side(own_size, sufficient_longer_side))
+            .flatten();
+        let mut rgba = picture.to_rgba8();
+        if let Some(PictureSize {
+            width_in_pixels: width,
+            height_in_pixels: height,
+        }) = reduced_size
+        {
+            let shrunk = shrink_plane(
+                &PlaneSamples {
+                    samples: rgba.as_raw().as_slice(),
+                    width: own_size.width_in_pixels,
+                    height: own_size.height_in_pixels,
+                    channel_count: 4,
+                },
+                width,
+                height,
+            );
+            // Always as many samples as the size asks for.
+            rgba = image::RgbaImage::from_raw(width, height, shrunk).unwrap_or(rgba);
+        }
+        Ok(Self {
+            picture: Arc::new(VideoFrame::Rgba(rgba)),
         })
     }
 }

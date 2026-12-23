@@ -28,7 +28,7 @@ use super::codec_support::{
     KEY_AAC_PROFILE, KEY_BIT_RATE, KEY_CHANNEL_COUNT, KEY_COLOR_FORMAT, KEY_COLOR_RANGE,
     KEY_COLOR_STANDARD, KEY_COLOR_TRANSFER, KEY_FRAME_RATE, KEY_HEIGHT, KEY_KEYFRAME_INTERVAL,
     KEY_MAXIMUM_INPUT_SIZE, KEY_MIME, KEY_SAMPLE_RATE, KEY_WIDTH, StallWatch, codec_failure,
-    encoder_picture_layout_of, next_output,
+    codec_memory, encoder_picture_layout_of, next_output,
 };
 use super::color_tags::{COLOR_RANGE_LIMITED, COLOR_STANDARD_BT709, COLOR_TRANSFER_SDR_VIDEO};
 use super::media_time::{frame_start_in_microseconds, sample_start_in_microseconds};
@@ -372,7 +372,7 @@ impl SoundInput {
         let mut input = wait_for_input_buffer(audio_encoder, || {
             output.drain_both(video_encoder, audio_encoder, CODEC_POLL_TIMEOUT)
         })?;
-        let slots = input.buffer_mut();
+        let slots = codec_memory(|| input.buffer_mut())?;
         if bytes.len() > slots.len() {
             return Err(format!(
                 "the AAC encoder's input buffer holds {} bytes, {} are needed",
@@ -512,7 +512,11 @@ impl ExportSink for MediaCodecExportSink {
         .map_err(|reason| encoding_failure(&self.output_path, reason))?;
         let size = self
             .video_layout
-            .write_picture(&picture, input.buffer_mut())
+            .write_picture(
+                &picture,
+                codec_memory(|| input.buffer_mut())
+                    .map_err(|reason| encoding_failure(&self.output_path, reason))?,
+            )
             .map_err(|error| encoding_failure(&self.output_path, error.to_string()))?;
         video_encoder
             .queue_input_buffer(input, 0, size, unsigned_time(presentation_time), 0)
@@ -692,8 +696,7 @@ fn drain_encoder(
         if !is_set_up_data && information.size() > 0 {
             let offset = usize::try_from(information.offset()).unwrap_or(0);
             let size = usize::try_from(information.size()).unwrap_or(0);
-            let data = buffer
-                .buffer()
+            let data = codec_memory(|| buffer.buffer())?
                 .get(offset..offset + size)
                 .unwrap_or_default();
             if let Some(presentation_time) =

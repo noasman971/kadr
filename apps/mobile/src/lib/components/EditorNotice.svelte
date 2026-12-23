@@ -60,6 +60,12 @@
     animation: rise var(--duration-normal) var(--easing-standard);
   }
 
+  /* A file's name may be one long word. */
+  .notice span {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
   .closable {
     display: flex;
     align-items: center;

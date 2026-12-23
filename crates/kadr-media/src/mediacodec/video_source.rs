@@ -33,6 +33,7 @@
 //! moves the extractor, or starts the decoder again if samples were handed to
 //! it (decision record 0042, "Lessons").
 
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -45,8 +46,9 @@ use ndk::media::media_format::MediaFormat;
 
 use super::codec_support::{
     BUFFER_FLAG_END_OF_STREAM, CODEC_POLL_TIMEOUT, CodecOutput, FeedOutcome, KEY_COLOR_FORMAT,
-    KEY_PROFILE, StallWatch, color_entries_of, crop_of, described_output_of, feed_decoder,
-    mime_type_of, next_output, picture_layout_of, start_decoder_once,
+    KEY_FRAME_RATE, KEY_PROFILE, StallWatch, codec_memory, color_entries_of, crop_of,
+    described_output_of, feed_decoder, mime_type_of, next_output, picture_layout_of,
+    start_decoder_once,
 };
 use super::codec_waiting::StartFailure;
 use super::color_tags::{ColorEntries, PictureColors, picture_colors_for};
@@ -60,10 +62,11 @@ use super::picture_layout::{
     COLOR_FORMAT_YUV_P010, COLOR_FORMAT_YUV420_FLEXIBLE, CropRectangle, PictureBufferLayout,
 };
 use super::probe::{TrackKind, find_track, picture_orientation_of, read_stored_picture_size};
-use super::reading_report::{ReadingReport, reason_without_path, send};
+use super::reading_report::{ReadingReport, reason_without_path, send, send_line};
 use super::rotation::orientation_for_described_size;
 use super::software_decoding::{
-    DecoderChoice, first_decoder_choice, remember_software_is_needed, software_decoder_names,
+    DecoderChoice, first_decoder_choice, remember_software_is_needed, remember_the_phone_reads,
+    software_decoder_names,
 };
 use super::stream_details::{TEN_BITS, profile_bit_depth};
 use super::ten_bit_decoding::{
@@ -71,9 +74,9 @@ use super::ten_bit_decoding::{
     remember_ten_bit_failure, remember_ten_bits_work, start_with_depth,
 };
 use crate::backend::VideoFrameSource;
-use crate::dynamic_range::{SampleStorage, SdrConverter, StoredPicture};
+use crate::dynamic_range::{SampleStorage, SdrConverter, SourceColors, StoredPicture};
 use crate::error::MediaError;
-use crate::picture_shrinking::shrink_yuv_picture_to;
+use crate::picture_shrinking::{shrink_yuv_picture_to, size_with_longer_side};
 use crate::picture_turning::turned_upright;
 use crate::video_frame::{VideoFrame, YuvColorSpace, YuvPicture};
 
@@ -90,14 +93,47 @@ struct DecodedPictureFormat {
     colors: PictureColors,
 }
 
-/// A decoded frame, copied out of the decoder's buffer.
+/// The samples given to a decoder in one go, ahead of the pictures it has given:
+/// it then works on several at once, which 4K at 60 frames per second needs. More
+/// are only given one at a time, while it is waited for: the pictures after a
+/// jump's would be decoded for nothing.
+const MOST_SAMPLES_GIVEN_AHEAD: usize = 8;
+
+/// How many frames before the one wanted a jump starts keeping pictures: which one
+/// is on screen is only known once the next one came.
+const FRAMES_KEPT_BEFORE_A_TARGET: f64 = 2.5;
+/// The same for a file that does not say its frame rate.
+const KEPT_BEFORE_A_TARGET_BY_DEFAULT_IN_MICROSECONDS: i64 = 120_000;
+/// The least and the most it may be, whatever the file says.
+const KEPT_BEFORE_A_TARGET_IN_MICROSECONDS: RangeInclusive<i64> = 20_000..=200_000;
+
+/// The waits before a decoder that failed in the middle of a video is replaced.
+/// The phone may have had too many videos open: some close within a moment.
+const WAITS_BEFORE_DECODING_AGAIN: [Duration; 3] = [
+    Duration::from_millis(50),
+    Duration::from_millis(200),
+    Duration::from_millis(500),
+];
+
+/// A decoded frame.
 struct DecodedFrame {
     source_time: Timestamp,
     /// The same time as the file stores it, from the first frame.
     time_in_microseconds: i64,
-    raw_bytes: Vec<u8>,
-    format: DecodedPictureFormat,
-    converted_picture: Option<Arc<VideoFrame>>,
+    picture: DecodedPicture,
+}
+
+/// What was kept of a decoded picture.
+enum DecodedPicture {
+    /// Nothing: it was only decoded on the way to a later one.
+    PassedOver,
+    /// The decoder's bytes, copied, to convert if the picture is asked for.
+    AsDecoded {
+        raw_bytes: Vec<u8>,
+        format: DecodedPictureFormat,
+    },
+    /// The picture as it is given.
+    Converted(Arc<VideoFrame>),
 }
 
 /// A frame given by [`MediaCodecVideoFrameSource::next_frame_in_order`].
@@ -114,6 +150,16 @@ pub(crate) struct MediaCodecVideoFrameSource {
     extractor: MediaExtractor,
     /// The video track the extractor reads.
     track_index: usize,
+    /// The upright size pictures are given at, when it is not their own. They are
+    /// then read once, where the decoder left them, instead of being copied whole.
+    reduced_size: Option<PictureSize>,
+    /// How long before a jump's target frames start being kept, in microseconds.
+    kept_before_a_target_in_microseconds: i64,
+    /// Frames before this time (from the first frame, in microseconds) are only
+    /// decoded on the way to a later one: their pictures are not kept.
+    passes_over_before: i64,
+    /// Samples given to the decoder whose pictures have not come yet.
+    samples_ahead: usize,
     /// The decoder; `None` when it was closed to start another, which failed.
     decoder: Option<MediaCodec>,
     /// Whose decoder it is.
@@ -176,7 +222,40 @@ impl MediaCodecVideoFrameSource {
         file_path: &Path,
         described_size: Option<PictureSize>,
     ) -> Result<Self, MediaError> {
-        Self::open_with(file_path, described_size, MAXIMUM_FORWARD_DECODING_DISTANCE)
+        Self::open_with(
+            file_path,
+            described_size,
+            |_| None,
+            MAXIMUM_FORWARD_DECODING_DISTANCE,
+        )
+    }
+
+    /// Like [`Self::open`], for pictures given at `reduced_size` (upright).
+    pub(crate) fn open_reduced(
+        file_path: &Path,
+        reduced_size: PictureSize,
+    ) -> Result<Self, MediaError> {
+        Self::open_with(
+            file_path,
+            None,
+            |_| Some(reduced_size),
+            MAXIMUM_FORWARD_DECODING_DISTANCE,
+        )
+    }
+
+    /// Like [`Self::open`], for pictures whose longer side needs no more than
+    /// `sufficient_longer_side` pixels.
+    pub(crate) fn open_for_preview(
+        file_path: &Path,
+        described_size: Option<PictureSize>,
+        sufficient_longer_side: u32,
+    ) -> Result<Self, MediaError> {
+        Self::open_with(
+            file_path,
+            described_size,
+            |upright_size| size_with_longer_side(upright_size, sufficient_longer_side),
+            MAXIMUM_FORWARD_DECODING_DISTANCE,
+        )
     }
 
     /// Opens a proxy made by `video_proxy`, every frame of which is a keyframe:
@@ -185,6 +264,7 @@ impl MediaCodecVideoFrameSource {
         Self::open_with(
             file_path,
             None,
+            |_| None,
             MAXIMUM_FORWARD_DECODING_DISTANCE_IN_PROXIES,
         )
     }
@@ -192,6 +272,7 @@ impl MediaCodecVideoFrameSource {
     fn open_with(
         file_path: &Path,
         described_size: Option<PictureSize>,
+        reduced_size_of: impl FnOnce(PictureSize) -> Option<PictureSize>,
         maximum_forward_decoding_distance: TimeSpan,
     ) -> Result<Self, MediaError> {
         let mut extractor = MediaExtractor::open(file_path)?;
@@ -233,6 +314,12 @@ impl MediaCodecVideoFrameSource {
             file_path: file_path.to_path_buf(),
             extractor,
             track_index,
+            reduced_size: reduced_size_of(orientation.turned_size(stored_size)),
+            kept_before_a_target_in_microseconds: kept_before_a_target_in_microseconds(
+                track_format.i32(KEY_FRAME_RATE),
+            ),
+            passes_over_before: i64::MIN,
+            samples_ahead: 0,
             decoder: None,
             decoder_choice,
             phone_decoder_failure: None,
@@ -300,9 +387,59 @@ impl MediaCodecVideoFrameSource {
             .into_iter()
             .flatten()
         {
-            self.spare_bytes = frame.raw_bytes;
+            self.reuse_bytes_of(frame);
         }
         Ok(())
+    }
+
+    /// Keeps the byte buffer of a frame no longer needed for the next one.
+    fn reuse_bytes_of(&mut self, frame: DecodedFrame) {
+        if let DecodedPicture::AsDecoded { raw_bytes, .. } = frame.picture {
+            self.spare_bytes = raw_bytes;
+        }
+    }
+
+    /// Closes a decoder that failed, and forgets the frames it gave: the next
+    /// jump starts another.
+    fn close_failed_decoder(&mut self) {
+        self.decoder = None;
+        self.picture_format = None;
+        self.has_given_output = false;
+        self.has_been_fed = false;
+        self.current_frame = None;
+        self.upcoming_frame = None;
+    }
+
+    /// After `failure` in the middle of the video, closes the decoder and waits a
+    /// moment, unless it already failed too many times (`waits` is then over) or
+    /// never gave a picture: returns whether decoding is worth trying again.
+    fn waits_to_decode_again(
+        &mut self,
+        failure: &MediaError,
+        waits: &mut dyn Iterator<Item = Duration>,
+    ) -> bool {
+        self.close_failed_decoder();
+        if !self.has_given_picture {
+            return false;
+        }
+        let wait = waits.next();
+        send_line(&format!(
+            "the {} decoder of a {} video failed after giving pictures ({}): {}",
+            match self.decoder_choice {
+                DecoderChoice::Phone => "phone's",
+                DecoderChoice::Software => "software",
+            },
+            self.video_kind.mime_type,
+            reason_without_path(failure),
+            match wait {
+                Some(wait) => format!("trying again in {} ms", wait.as_millis()),
+                None => "given up".to_string(),
+            }
+        ));
+        if let Some(wait) = wait {
+            std::thread::sleep(wait);
+        }
+        wait.is_some()
     }
 
     /// Empties the decoder of the samples handed to it, before a jump. Before its
@@ -318,6 +455,7 @@ impl MediaCodecVideoFrameSource {
             Some(_) | None => self.start_decoder_again(self.requested_depth)?,
         }
         self.has_been_fed = false;
+        self.samples_ahead = 0;
         Ok(())
     }
 
@@ -328,6 +466,7 @@ impl MediaCodecVideoFrameSource {
         self.picture_format = None;
         self.has_given_output = false;
         self.has_been_fed = false;
+        self.samples_ahead = 0;
         self.has_stalled = false;
         let mut track_format = self
             .extractor
@@ -367,8 +506,29 @@ impl MediaCodecVideoFrameSource {
         Ok(())
     }
 
-    /// Decodes forward until `current_frame` is the frame on screen at `source_time`.
+    /// Decodes forward until `current_frame` is the frame on screen at
+    /// `source_time`, keeping no picture of those well before it.
     fn decode_forward_to(&mut self, source_time: Timestamp) -> Result<(), MediaError> {
+        self.passes_over_before =
+            microseconds_from_timestamp(source_time) - self.kept_before_a_target_in_microseconds;
+        self.decode_until_on_screen(source_time)?;
+        let passed_over = self
+            .current_frame
+            .as_ref()
+            .filter(|frame| matches!(frame.picture, DecodedPicture::PassedOver))
+            .map(|frame| (frame.source_time, frame.time_in_microseconds));
+        if let Some((frame_time, time_in_microseconds)) = passed_over {
+            // A frame that stays much longer than the others (a screen recording,
+            // a camera that hesitated): decoded once more, now that it is known.
+            self.passes_over_before = time_in_microseconds;
+            self.jump_to_keyframe_before(frame_time)?;
+            self.decode_until_on_screen(source_time)?;
+        }
+        Ok(())
+    }
+
+    /// Decodes forward until `current_frame` is the frame on screen at `source_time`.
+    fn decode_until_on_screen(&mut self, source_time: Timestamp) -> Result<(), MediaError> {
         loop {
             if let Some(upcoming_frame) = self.upcoming_frame.take() {
                 let is_after_target =
@@ -378,7 +538,7 @@ impl MediaCodecVideoFrameSource {
                     return Ok(());
                 }
                 if let Some(replaced_frame) = self.current_frame.replace(upcoming_frame) {
-                    self.spare_bytes = replaced_frame.raw_bytes;
+                    self.reuse_bytes_of(replaced_frame);
                 }
             }
             match self.decode_next_frame()? {
@@ -401,6 +561,8 @@ impl MediaCodecVideoFrameSource {
             // Android may have taken it back for another video, and says so at once:
             // the depth is not to blame. One that only gave nothing is not asked
             // again, which would double the wait.
+            self.decoder = None;
+            std::thread::sleep(WAITS_BEFORE_DECODING_AGAIN[1]);
             decoded_frame = self
                 .decode_again_with(RequestedDepth::TenBits)
                 .and_then(|()| self.decode_next_frame_as_requested());
@@ -438,6 +600,15 @@ impl MediaCodecVideoFrameSource {
         }
         if matches!(decoded_frame, Ok(Some(_))) && !self.has_given_picture {
             self.has_given_picture = true;
+            if self.decoder_choice == DecoderChoice::Phone {
+                remember_the_phone_reads(
+                    &self.video_kind,
+                    (
+                        self.stored_size.width_in_pixels,
+                        self.stored_size.height_in_pixels,
+                    ),
+                );
+            }
             match (self.requested_depth, &self.ten_bit_failure) {
                 (RequestedDepth::TenBits, _) => {
                     remember_ten_bits_work(self.decoder_choice, &self.video_kind);
@@ -515,20 +686,24 @@ impl MediaCodecVideoFrameSource {
             StallWatch::new()
         };
         while !self.output_ended {
-            if !self.input_ended {
+            while !self.input_ended {
                 let decoder = running_decoder(&self.decoder, &self.file_path)?;
                 match feed_decoder(decoder, &mut self.extractor)
                     .map_err(|reason| decoding_failure(&self.file_path, reason))?
                 {
                     FeedOutcome::SampleGiven => {
                         self.has_been_fed = true;
+                        self.samples_ahead += 1;
                         stall_watch.record_progress();
+                        if self.samples_ahead >= MOST_SAMPLES_GIVEN_AHEAD {
+                            break;
+                        }
                     }
                     FeedOutcome::EndOfStreamGiven => {
                         self.has_been_fed = true;
                         self.input_ended = true;
                     }
-                    FeedOutcome::DecoderBusy => {}
+                    FeedOutcome::DecoderBusy => break,
                 }
             }
             if let Some(frame) = self.take_decoder_output()? {
@@ -567,32 +742,49 @@ impl MediaCodecVideoFrameSource {
                 None => self.read_picture_format(decoder)?,
             };
             self.picture_format = Some(format);
-            let offset = usize::try_from(information.offset()).unwrap_or(0);
-            let size = usize::try_from(information.size()).unwrap_or(0);
-            let mut raw_bytes = std::mem::take(&mut self.spare_bytes);
-            raw_bytes.clear();
-            raw_bytes.extend_from_slice(
-                buffer
-                    .buffer()
-                    .get(offset..offset + size)
-                    .unwrap_or_default(),
-            );
-            if self.is_waiting_for_first_ten_bit_picture() {
-                // A layout that does not fit the picture is found out now, while
-                // 8 bits can still be asked for.
-                format
-                    .layout
-                    .visible_windows(&raw_bytes, format.crop)
-                    .map_err(|error| decoding_failure(&self.file_path, error.to_string()))?;
-            }
+            self.samples_ahead = self.samples_ahead.saturating_sub(1);
             let time_in_microseconds =
                 information.presentation_time_us() - self.stream_start_in_microseconds;
+            // The first picture is always looked at: a layout that does not fit it is
+            // found out now, while another decoder can still be asked.
+            let is_kept =
+                time_in_microseconds >= self.passes_over_before || !self.has_given_picture;
+            let picture = if is_kept {
+                let offset = usize::try_from(information.offset()).unwrap_or(0);
+                let size = usize::try_from(information.size()).unwrap_or(0);
+                let decoded_bytes = codec_memory(|| buffer.buffer())
+                    .map_err(|reason| decoding_failure(&self.file_path, reason))?
+                    .get(offset..offset + size)
+                    .unwrap_or_default();
+                format
+                    .layout
+                    .visible_windows(decoded_bytes, format.crop)
+                    .map_err(|error| decoding_failure(&self.file_path, error.to_string()))?;
+                match self.reduced_size {
+                    Some(reduced_size) => {
+                        DecodedPicture::Converted(Arc::new(VideoFrame::Yuv420(reduced_picture(
+                            decoded_bytes,
+                            format,
+                            self.orientation,
+                            reduced_size,
+                            &mut self.sdr_converter,
+                            &self.file_path,
+                        )?)))
+                    }
+                    None => {
+                        let mut raw_bytes = std::mem::take(&mut self.spare_bytes);
+                        raw_bytes.clear();
+                        raw_bytes.extend_from_slice(decoded_bytes);
+                        DecodedPicture::AsDecoded { raw_bytes, format }
+                    }
+                }
+            } else {
+                DecodedPicture::PassedOver
+            };
             Some(DecodedFrame {
                 source_time: timestamp_from_microseconds(time_in_microseconds),
                 time_in_microseconds,
-                raw_bytes,
-                format,
-                converted_picture: None,
+                picture,
             })
         } else {
             None
@@ -644,64 +836,165 @@ impl MediaCodecVideoFrameSource {
                 format!("reading the frame at {source_time}: the file has no frame there"),
             )
         })?;
-        if let Some(converted_picture) = &current_frame.converted_picture {
-            return Ok(Arc::clone(converted_picture));
+        let converted_picture = match &current_frame.picture {
+            DecodedPicture::Converted(picture) => return Ok(Arc::clone(picture)),
+            DecodedPicture::AsDecoded { raw_bytes, format } => Arc::new(converted(
+                raw_bytes,
+                *format,
+                self.orientation,
+                &mut self.sdr_converter,
+                &file_path,
+            )?),
+            // `decode_forward_to` never leaves one as the current frame.
+            DecodedPicture::PassedOver => {
+                return Err(decoding_failure(&file_path, "the frame was not kept"));
+            }
+        };
+        let converted_frame = DecodedPicture::Converted(Arc::clone(&converted_picture));
+        let as_decoded = std::mem::replace(&mut current_frame.picture, converted_frame);
+        if let DecodedPicture::AsDecoded { raw_bytes, .. } = as_decoded {
+            self.spare_bytes = raw_bytes;
         }
-        let converted_picture = Arc::new(converted(
-            current_frame,
-            self.orientation,
-            &mut self.sdr_converter,
-            &file_path,
-        )?);
-        current_frame.converted_picture = Some(Arc::clone(&converted_picture));
         Ok(converted_picture)
     }
 
-    /// The next frame in presentation order, converted, upright and shrunk to
-    /// `size`, with its time; `None` after the last one. For reading a whole file
-    /// once, in order (making a proxy): a source read so is never asked for frames
-    /// by time.
-    pub(crate) fn next_frame_in_order(
+    /// The next frame in presentation order after the one given last, upright, at
+    /// the source's reduced size, with its time; `None` after the last one. For
+    /// reading a whole file once, in order (making a proxy): a source read so is
+    /// opened with [`Self::open_reduced`], and never asked for frames by time. Two
+    /// frames may have the same time: the second takes the place of the first, which
+    /// is also given again when its decoder had to be replaced.
+    pub(crate) fn next_frame_in_order(&mut self) -> Result<Option<FrameInOrder>, MediaError> {
+        let mut waits = WAITS_BEFORE_DECODING_AGAIN.into_iter();
+        loop {
+            let frame = match self.decode_next_frame() {
+                Ok(frame) => frame,
+                Err(error) => {
+                    if !self.waits_to_decode_again(&error, &mut waits) {
+                        return Err(error);
+                    }
+                    // Goes on from the frame given last, whose time is known. If no
+                    // decoder starts, the next turn finds none, and waits again.
+                    let _ = self.jump_to_keyframe_before(timestamp_from_microseconds(
+                        self.passes_over_before.max(0),
+                    ));
+                    continue;
+                }
+            };
+            let Some(DecodedFrame {
+                time_in_microseconds,
+                picture,
+                ..
+            }) = frame
+            else {
+                return Ok(None);
+            };
+            match picture {
+                DecodedPicture::Converted(picture)
+                    if time_in_microseconds >= self.passes_over_before =>
+                {
+                    // Not the time after it: of several frames at the same time, the
+                    // last is the one shown.
+                    self.passes_over_before = time_in_microseconds;
+                    let VideoFrame::Yuv420(picture) = Arc::unwrap_or_clone(picture) else {
+                        return Err(decoding_failure(&self.file_path, "the picture is not YUV"));
+                    };
+                    return Ok(Some(FrameInOrder {
+                        time_in_microseconds,
+                        picture,
+                    }));
+                }
+                // Given before the decoder was replaced.
+                DecodedPicture::Converted(_) | DecodedPicture::PassedOver => {}
+                DecodedPicture::AsDecoded { .. } => {
+                    return Err(decoding_failure(
+                        &self.file_path,
+                        "the file was not opened to be read in order",
+                    ));
+                }
+            }
+        }
+    }
+
+    /// The frame on screen at `source_time`, decoded with the decoder as it is.
+    fn frame_decoded_at(&mut self, source_time: Timestamp) -> Result<Arc<VideoFrame>, MediaError> {
+        if !self.current_frame_covers(source_time) {
+            let current_start = self.current_frame.as_ref().map(|frame| frame.source_time);
+            if self.decoder.is_none()
+                || needs_jump_to_keyframe(
+                    current_start,
+                    source_time,
+                    self.maximum_forward_decoding_distance,
+                )
+            {
+                self.jump_to_keyframe_before(source_time)?;
+            }
+            self.decode_forward_to(source_time)?;
+        }
+        self.current_frame_converted(source_time)
+    }
+
+    /// The keyframe at or before `source_time`, or the frame on screen then if it is
+    /// the current one.
+    fn keyframe_decoded_near(
         &mut self,
-        size: PictureSize,
-    ) -> Result<Option<FrameInOrder>, MediaError> {
-        let Some(frame) = self.decode_next_frame()? else {
-            return Ok(None);
-        };
-        let picture = converted_and_shrunk(
-            &frame,
-            self.orientation,
-            size,
-            &mut self.sdr_converter,
-            &self.file_path,
-        )?;
-        let time_in_microseconds = frame.time_in_microseconds;
-        self.spare_bytes = frame.raw_bytes;
-        Ok(Some(FrameInOrder {
-            time_in_microseconds,
-            picture,
-        }))
+        source_time: Timestamp,
+    ) -> Result<Arc<VideoFrame>, MediaError> {
+        if !self.current_frame_covers(source_time) {
+            self.jump_to_keyframe_before(source_time)?;
+            self.passes_over_before = i64::MIN;
+            self.current_frame = self.decode_next_frame()?;
+        }
+        self.current_frame_converted(source_time)
+    }
+
+    /// Reads a frame with `read`, again with a new decoder when the one that gave
+    /// pictures so far fails.
+    fn frame_read_by(
+        &mut self,
+        read: impl Fn(&mut Self) -> Result<Arc<VideoFrame>, MediaError>,
+    ) -> Result<Arc<VideoFrame>, MediaError> {
+        let mut waits = WAITS_BEFORE_DECODING_AGAIN.into_iter();
+        loop {
+            match read(self) {
+                Err(error) if self.waits_to_decode_again(&error, &mut waits) => {}
+                read_frame => return read_frame,
+            }
+        }
     }
 }
 
-impl DecodedFrame {
-    /// The picture to convert to SDR, read where the decoder's bytes were copied;
-    /// `None` for an ordinary one.
-    fn picture_to_convert(
-        &self,
-        file_path: &Path,
-    ) -> Result<Option<StoredPicture<'_>>, MediaError> {
-        self.format
-            .colors
-            .to_convert
-            .map(|colors| {
-                self.format
-                    .layout
-                    .picture_to_convert(&self.raw_bytes, self.format.crop, colors)
-                    .map_err(|error| decoding_failure(file_path, error.to_string()))
-            })
-            .transpose()
-    }
+/// How long before a jump's target frames start being kept, for a file that
+/// announces `frames_per_second`.
+fn kept_before_a_target_in_microseconds(frames_per_second: Option<i32>) -> i64 {
+    let (least, most) = (
+        *KEPT_BEFORE_A_TARGET_IN_MICROSECONDS.start(),
+        *KEPT_BEFORE_A_TARGET_IN_MICROSECONDS.end(),
+    );
+    frames_per_second
+        .filter(|rate| *rate > 0)
+        .map_or(KEPT_BEFORE_A_TARGET_BY_DEFAULT_IN_MICROSECONDS, |rate| {
+            (FRAMES_KEPT_BEFORE_A_TARGET * 1e6 / f64::from(rate)) as i64
+        })
+        .clamp(least, most)
+}
+
+/// The picture in `decoded_bytes` to convert to SDR; `None` for an ordinary one.
+fn picture_to_convert<'bytes>(
+    decoded_bytes: &'bytes [u8],
+    format: DecodedPictureFormat,
+    file_path: &Path,
+) -> Result<Option<StoredPicture<'bytes>>, MediaError> {
+    format
+        .colors
+        .to_convert
+        .map(|colors| {
+            format
+                .layout
+                .picture_to_convert(decoded_bytes, format.crop, colors)
+                .map_err(|error| decoding_failure(file_path, error.to_string()))
+        })
+        .transpose()
 }
 
 /// `picture` in SDR.
@@ -718,48 +1011,62 @@ fn converted_to_sdr(
 /// The picture of a decoded frame, read from the decoder's layout, in SDR and
 /// turned upright.
 fn converted(
-    frame: &DecodedFrame,
+    decoded_bytes: &[u8],
+    format: DecodedPictureFormat,
     orientation: PictureOrientation,
     sdr_converter: &mut SdrConverter,
     file_path: &Path,
 ) -> Result<VideoFrame, MediaError> {
-    let picture = match frame.picture_to_convert(file_path)? {
+    let picture = match picture_to_convert(decoded_bytes, format, file_path)? {
         Some(picture) => converted_to_sdr(&picture, sdr_converter, file_path)?,
-        None => frame
-            .format
+        None => format
             .layout
-            .read_picture(
-                &frame.raw_bytes,
-                frame.format.crop,
-                frame.format.colors.color_space,
-            )
+            .read_picture(decoded_bytes, format.crop, format.colors.color_space)
             .map_err(|error| decoding_failure(file_path, error.to_string()))?,
     };
     Ok(turned_upright(VideoFrame::Yuv420(picture), orientation))
 }
 
-/// Like [`converted`], shrunk to `size`. A picture to convert to SDR is shrunk
-/// first: there is then much less to convert.
-fn converted_and_shrunk(
-    frame: &DecodedFrame,
+/// Like [`converted`], shrunk to `size` as it is read: a picture to convert to
+/// SDR has then much less to convert.
+fn reduced_picture(
+    decoded_bytes: &[u8],
+    format: DecodedPictureFormat,
     orientation: PictureOrientation,
     size: PictureSize,
     sdr_converter: &mut SdrConverter,
     file_path: &Path,
 ) -> Result<YuvPicture, MediaError> {
-    let picture = match frame.picture_to_convert(file_path)? {
-        Some(picture) => {
-            let stored_size = orientation.turned_size(size);
-            let shrunk = picture.shrunk_to(
-                stored_size.width_in_pixels as usize,
-                stored_size.height_in_pixels as usize,
-            );
-            let converted = converted_to_sdr(&shrunk.as_stored(), sdr_converter, file_path)?;
-            turned_upright(VideoFrame::Yuv420(converted), orientation)
-        }
-        None => converted(frame, orientation, sdr_converter, file_path)?,
+    let stored_size = orientation.turned_size(size);
+    let (width, height) = (stored_size.width_in_pixels, stored_size.height_in_pixels);
+    let shrunk = |colors| {
+        format
+            .layout
+            .picture_to_convert(decoded_bytes, format.crop, colors)
+            .map(|picture| picture.shrunk_to(width as usize, height as usize))
+            .map_err(|error| decoding_failure(file_path, error.to_string()))
     };
-    Ok(shrunk_picture(picture, size))
+    let picture = match format.colors.to_convert {
+        Some(colors) => converted_to_sdr(&shrunk(colors)?.as_stored(), sdr_converter, file_path)?,
+        None => {
+            // Only the samples are read: the colours stay what they are.
+            let [y_plane, u_plane, v_plane] =
+                shrunk(SourceColors::ORDINARY)?.into_eight_bit_planes();
+            YuvPicture::from_planes(
+                width,
+                height,
+                y_plane,
+                u_plane,
+                v_plane,
+                format.colors.color_space,
+            )
+            .map_err(|error| decoding_failure(file_path, error.to_string()))?
+        }
+    };
+    Ok(shrunk_picture(
+        turned_upright(VideoFrame::Yuv420(picture), orientation),
+        size,
+    ))
 }
 
 /// `frame` as YUV 4:2:0 at `size`. Android's decoders only give YUV; a picture
@@ -778,26 +1085,11 @@ fn shrunk_picture(frame: VideoFrame, size: PictureSize) -> YuvPicture {
 
 impl VideoFrameSource for MediaCodecVideoFrameSource {
     fn frame_at(&mut self, source_time: Timestamp) -> Result<Arc<VideoFrame>, MediaError> {
-        if !self.current_frame_covers(source_time) {
-            let current_start = self.current_frame.as_ref().map(|frame| frame.source_time);
-            if needs_jump_to_keyframe(
-                current_start,
-                source_time,
-                self.maximum_forward_decoding_distance,
-            ) {
-                self.jump_to_keyframe_before(source_time)?;
-            }
-            self.decode_forward_to(source_time)?;
-        }
-        self.current_frame_converted(source_time)
+        self.frame_read_by(|source| source.frame_decoded_at(source_time))
     }
 
     fn quick_frame_near(&mut self, source_time: Timestamp) -> Result<Arc<VideoFrame>, MediaError> {
-        if !self.current_frame_covers(source_time) {
-            self.jump_to_keyframe_before(source_time)?;
-            self.current_frame = self.decode_next_frame()?;
-        }
-        self.current_frame_converted(source_time)
+        self.frame_read_by(|source| source.keyframe_decoded_near(source_time))
     }
 }
 

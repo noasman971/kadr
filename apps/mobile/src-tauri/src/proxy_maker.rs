@@ -46,9 +46,18 @@ use crate::report_log::log_text;
 /// than the time between two frames of a finger sliding the timeline.
 const PREVIEW_IN_USE_FOR: Duration = Duration::from_millis(400);
 /// How long the proxy being made waits after each of its frames while the
-/// preview is in use. It goes on, slowly: someone who scrubs without a pause
-/// still gets the proxies that make scrubbing quick.
-const WAIT_PER_FRAME_WHILE_PREVIEW_IN_USE: Duration = Duration::from_millis(60);
+/// preview is in use: a third of a second for each second of a 30 fps video. The
+/// proxies are what makes the preview quick, so it must not be long: with 60 ms, a
+/// project of 15 000 frames waited fifteen minutes for its own (decision record
+/// 0073).
+const WAIT_PER_FRAME_WHILE_PREVIEW_IN_USE: Duration = Duration::from_millis(10);
+
+/// The waits before a proxy that could not be made is tried again: the phone may
+/// have had too many videos open, or have taken a decoder back for another app.
+const WAITS_BEFORE_ANOTHER_TRY: [Duration; 2] =
+    [Duration::from_millis(500), Duration::from_secs(3)];
+/// How often a wait looks whether the proxy is still wanted.
+const LONGEST_WAIT_BETWEEN_LOOKS: Duration = Duration::from_millis(100);
 
 /// The threads that work on the pictures of the proxy being made, the proxy
 /// thread included: more where the processor has many cores.
@@ -106,6 +115,19 @@ pub enum ProxyStatus {
         /// Why.
         message: String,
     },
+}
+
+/// How far the proxies of the open project are: until they are all made, the
+/// preview is slower.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VideoPreparation {
+    /// How many videos the project uses.
+    pub video_count: usize,
+    /// How many of them need nothing more.
+    pub prepared_count: usize,
+    /// How much of all of them is done (0 to 1).
+    pub fraction: f64,
 }
 
 /// When the preview was last asked for a frame: the proxies give way to it.
@@ -233,6 +255,42 @@ impl SharedProxies {
     /// Whether the proxy being made should stop.
     fn should_stop_making(&self) -> bool {
         self.is_closing.load(Ordering::Relaxed) || self.queue().should_stop_making()
+    }
+
+    /// Waits for `duration`, unless the proxy being made should stop: returns
+    /// whether it is still wanted.
+    fn is_still_wanted_after(&self, duration: Duration) -> bool {
+        let started = Instant::now();
+        loop {
+            if self.should_stop_making() {
+                return false;
+            }
+            let left = duration.saturating_sub(started.elapsed());
+            if left.is_zero() {
+                return true;
+            }
+            thread::sleep(left.min(LONGEST_WAIT_BETWEEN_LOOKS));
+        }
+    }
+
+    /// How far the proxies of the open project's videos are.
+    fn preparation(&self) -> VideoPreparation {
+        let statuses = self.statuses();
+        let done = |status: &ProxyStatus| match status {
+            ProxyStatus::Making { fraction } => *fraction,
+            // One that cannot be made is not waited for.
+            ProxyStatus::Ready { .. } | ProxyStatus::NotNeeded | ProxyStatus::Failed { .. } => 1.0,
+        };
+        let is_done = |status: &&ProxyStatus| !matches!(status, ProxyStatus::Making { .. });
+        VideoPreparation {
+            video_count: statuses.len(),
+            prepared_count: statuses.values().filter(is_done).count(),
+            fraction: if statuses.is_empty() {
+                1.0
+            } else {
+                statuses.values().map(done).sum::<f64>() / statuses.len() as f64
+            },
+        }
     }
 
     /// Waits for the next video whose proxy is wanted; `None` when the app closes.
@@ -394,6 +452,11 @@ impl ProxyMaker {
     /// opened last).
     pub fn status_of(&self, file_path: &Path) -> Option<ProxyStatus> {
         self.shared.statuses().get(file_path).cloned()
+    }
+
+    /// How far the proxies of the open project's videos are.
+    pub fn preparation(&self) -> VideoPreparation {
+        self.shared.preparation()
     }
 
     /// Turns the preview's use of proxies on or off; they stay listed.
@@ -584,21 +647,35 @@ fn proxy_status_after_making(
         return Some(ProxyStatus::Failed { message });
     }
     let started = Instant::now();
-    let outcome = cache.make_proxy(backend, &description, |progress| {
-        if shared.should_stop_making() {
-            return ControlFlow::Break(());
+    let mut waits = WAITS_BEFORE_ANOTHER_TRY.into_iter();
+    let outcome = loop {
+        let outcome = cache.make_proxy(backend, &description, |progress| {
+            if shared.should_stop_making() {
+                return ControlFlow::Break(());
+            }
+            if shared.preview_activity.is_in_use() {
+                thread::sleep(WAIT_PER_FRAME_WHILE_PREVIEW_IN_USE);
+            }
+            shared.set_status(
+                file_path,
+                ProxyStatus::Making {
+                    fraction: progress.fraction(),
+                },
+            );
+            ControlFlow::Continue(())
+        });
+        let (Err(error), Some(wait)) = (&outcome, waits.next()) else {
+            break outcome;
+        };
+        log_text(&format!(
+            "the proxy of {} failed, trying again in {} ms: {error}",
+            file_path.display(),
+            wait.as_millis()
+        ));
+        if !shared.is_still_wanted_after(wait) {
+            return None;
         }
-        if shared.preview_activity.is_in_use() {
-            thread::sleep(WAIT_PER_FRAME_WHILE_PREVIEW_IN_USE);
-        }
-        shared.set_status(
-            file_path,
-            ProxyStatus::Making {
-                fraction: progress.fraction(),
-            },
-        );
-        ControlFlow::Continue(())
-    });
+    };
     match outcome {
         Ok(ProxyMakingOutcome::Ready(proxy)) => {
             log_text(&format!(

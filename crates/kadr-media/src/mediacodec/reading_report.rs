@@ -167,8 +167,14 @@ pub(crate) fn send_reports_to(write_line: fn(&str)) {
 
 /// Sends `report` to the app's log, if it asked for the reports.
 pub(crate) fn send(report: &ReadingReport) {
+    send_line(&report.to_string());
+}
+
+/// Sends a line about the videos read to the app's log, if it asked for the
+/// reports. It never names a file.
+pub(crate) fn send_line(line: &str) {
     if let Some(write_line) = REPORT_LISTENER.get() {
-        write_line(&report.to_string());
+        write_line(line);
     }
 }
 

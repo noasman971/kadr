@@ -306,6 +306,15 @@ adb -s emulator-5560 shell "cd /data/local/tmp && chmod +x preview_frame_times &
 `--size` is the preview's size in device pixels (the trial's preview area on a
 1080 × 2400 screen); the proxy is made in a temporary folder and deleted at the end.
 
+**Before a video has its proxy** (decision record
+[0073](decisions/0073-a-phone-reads-large-videos-small.md)), the preview reads the
+original at the proxy's size, and thumbnails at 960 pixels: `video_source.rs` averages the
+rows straight from the decoder's memory. Proxies are encoded on a thread of their own
+(`kadr-proxy-write`), and one that fails is tried twice more. The preview closes its files
+after five seconds without a frame asked for, the thumbnails after one: a phone has few
+decoders. When one is lost in the middle of a video, `adb logcat -s Kadr` says so ("failed
+after giving pictures", with the reason and the wait before the next try).
+
 ## Colours, and the log line of each video
 
 Videos filmed in HDR (HLG or PQ, BT.2020 colours, 10 bits) become ordinary BT.709 ones as
@@ -1247,8 +1256,8 @@ What the script does, to do it by hand:
    `~/.android/debug.keystore`, password `android`, created with `keytool` if
    missing). Fine for a trial APK, never for a published one, which needs its own
    key, kept out of the repository.
-3. `adb install -r` it (the script uninstalls first, **projects included**, if an APK
-   signed with another key is installed), start it once (`am start -n org.kadr.mobile/.MainActivity`), and
+3. `adb install -r` it (the script stops if a Kadr signed with another key is
+   installed: removing it would erase its projects), start it once (`am start -n org.kadr.mobile/.MainActivity`), and
    `adb push` videos into its folder,
    **`/sdcard/Android/data/org.kadr.mobile/files/Movies`** (Tauri's `video_dir()`, the
    app's own external folder). `adb shell` can write and read there on every phone,

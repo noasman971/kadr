@@ -13,15 +13,17 @@
 //! The project shown is either a trial video opened as a one-clip project
 //! (the measurement screen) or the project being edited, which the editor
 //! sends again after every change ([`PreviewEngine::show_project`]). Its files
-//! close when another project is shown, and when an export needs their decoders
-//! ([`PreviewEngine::close_files`]).
+//! close when another project is shown, when an export needs their decoders
+//! ([`PreviewEngine::close_files`]), and after a few seconds without a frame asked
+//! for: the app may be in the background, where Android soon stops it with its
+//! decoders open, and a phone has few (decision record 0073).
 //!
 //! The renderer reads a video's proxy instead of the video once
 //! [`crate::proxy_maker`] lists it, from the next frame on.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -46,6 +48,10 @@ const STILL_PICTURE_DURATION: TimeSpan = TimeSpan::from_whole_seconds(3);
 /// How long [`PreviewEngine::close_files`] waits for the thread, which may be
 /// busy with the frames asked before.
 const LONGEST_WAIT_FOR_CLOSED_FILES: Duration = Duration::from_secs(5);
+/// How long the preview keeps its files open once no frame is asked for: longer
+/// than a pause between two gestures, shorter than Android leaves an app running in
+/// the background.
+const FILES_STAY_OPEN_FOR: Duration = Duration::from_secs(5);
 /// The media backend this build reads videos with.
 const MEDIA_BACKEND_NAME: &str = if cfg!(target_os = "android") {
     "MediaCodec"
@@ -245,7 +251,22 @@ fn run_preview_thread(
         renderer,
         project: None,
     };
-    while let Ok(request) = requests.recv() {
+    let mut may_hold_files = false;
+    loop {
+        let request = if may_hold_files {
+            requests.recv_timeout(FILES_STAY_OPEN_FOR)
+        } else {
+            requests.recv().map_err(RecvTimeoutError::from)
+        };
+        let request = match request {
+            Ok(request) => request,
+            Err(RecvTimeoutError::Timeout) => {
+                preview.renderer.close_open_files();
+                may_hold_files = false;
+                continue;
+            }
+            Err(RecvTimeoutError::Disconnected) => return,
+        };
         match request {
             EngineRequest::Open { file_path, reply } => {
                 let _ = reply.send(preview.open(&file_path));
@@ -265,6 +286,7 @@ fn run_preview_thread(
                 arrival,
                 reply,
             } => {
+                may_hold_files = true;
                 if let Some(project) = &preview.project {
                     for file_path in videos_shown_at(project, timeline_time) {
                         preview_use.note_video_shown(file_path);

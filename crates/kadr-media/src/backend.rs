@@ -61,6 +61,26 @@ pub trait MediaBackend: Send + Sync {
         self.open_video_source(file_path)
     }
 
+    /// Like [`Self::open_video_source_as_described`], for a preview or a thumbnail:
+    /// the pictures may be given smaller, their proportions kept, as long as their
+    /// longer side has at least `sufficient_longer_side` pixels (or all of its own).
+    /// The backend chooses: ask each picture its size. A phone then never copies or
+    /// converts whole 4K pictures to show them small (decision record 0073). By
+    /// default, they are given at their own size.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the file cannot be opened or has no pictures.
+    fn open_video_source_for_preview(
+        &self,
+        file_path: &Path,
+        described_size: Option<PictureSize>,
+        sufficient_longer_side: u32,
+    ) -> Result<Box<dyn VideoFrameSource>, MediaError> {
+        let _ = sufficient_longer_side;
+        self.open_video_source_as_described(file_path, described_size)
+    }
+
     /// Opens the pictures of a proxy made by [`Self::make_video_proxy`], decoding
     /// so that each jump answers quickly (the preview jumps a lot while
     /// scrubbing). By default, the same as [`Self::open_video_source`].

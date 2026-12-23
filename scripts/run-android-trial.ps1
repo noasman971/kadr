@@ -433,9 +433,9 @@ function Install-Apk([string] $adb, [string] $apk) {
     $ErrorActionPreference = 'Continue'
     $output = & $adb install -r $apk 2>&1 | Out-String
     if ($output -match 'INSTALL_FAILED_UPDATE_INCOMPATIBLE|signatures do not match') {
-        Write-Warning 'An app signed with another key is installed: uninstalling it first (its trial folder goes with it).'
-        Invoke-Adb $adb @('uninstall', $packageName) | Out-Null
-        $output = & $adb install $apk 2>&1 | Out-String
+        # Never uninstalled here: Android erases an app's projects with it.
+        throw ("A Kadr signed with another key is on this device, and Android only updates an app with the same key. " +
+            "Sign the APK with that key. On an emulator, or once its projects no longer matter, remove it by hand: adb uninstall $packageName")
     }
     # A line that says only `Success` (not, say, Gradle's BUILD SUCCESSFUL).
     if ($output -notmatch '(?m)^Success\s*$') { throw "Installing the APK failed: $output" }

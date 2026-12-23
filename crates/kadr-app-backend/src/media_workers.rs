@@ -39,8 +39,9 @@ use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 use kadr_core::media_asset::PictureSize;
 use kadr_core::project::Project;
@@ -149,7 +150,7 @@ enum WorkerRequest<Job> {
 
 /// How long [`PreviewWorker::close_files`] and [`ThumbnailWorker::close_files`]
 /// wait for the thread, which may be busy with a picture.
-const CLOSE_FILES_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+const CLOSE_FILES_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// A picture thread and where its requests go.
 struct WorkerThread<Job> {
@@ -564,24 +565,42 @@ impl ThumbnailLine {
     }
 }
 
+/// How long the thumbnail thread keeps its files open once it has nothing to do:
+/// always on a computer, a moment on a phone, which has few video decoders for the
+/// preview, the proxies and the other apps (decision record 0073).
+const THUMBNAIL_FILES_STAY_OPEN_FOR: Option<Duration> = if cfg!(target_os = "android") {
+    Some(Duration::from_secs(1))
+} else {
+    None
+};
+
 /// What the thumbnail thread does next.
 enum ThumbnailWork {
     /// Makes a thumbnail.
     Make(ThumbnailJob),
+    /// Closes every open file: nothing was asked for a while.
+    Rest,
     /// Closes every open file, then answers.
     CloseFiles(Sender<()>),
 }
 
 /// The next thing to do on the thumbnail thread, waiting for one when there is
 /// nothing: closing the files as soon as it is asked, otherwise the next
-/// thumbnail of the line. `None` once nobody can ask any more.
+/// thumbnail of the line, or a rest after `longest_wait` without any. `None` once
+/// nobody can ask any more.
 fn next_thumbnail_work(
     jobs: &Receiver<WorkerRequest<ThumbnailJob>>,
     line: &mut ThumbnailLine,
+    longest_wait: Option<Duration>,
 ) -> Option<ThumbnailWork> {
     loop {
         let request = if line.is_empty() {
-            jobs.recv().ok()?
+            match longest_wait.map(|longest_wait| jobs.recv_timeout(longest_wait)) {
+                None => jobs.recv().ok()?,
+                Some(Ok(request)) => request,
+                Some(Err(RecvTimeoutError::Timeout)) => return Some(ThumbnailWork::Rest),
+                Some(Err(RecvTimeoutError::Disconnected)) => return None,
+            }
         } else {
             match jobs.try_recv() {
                 Ok(request) => request,
@@ -606,9 +625,18 @@ fn run_thumbnail_thread(
 ) {
     let mut thumbnail_maker = ThumbnailMaker::new();
     thumbnail_maker.use_proxies(proxies);
-    while let Some(work) = next_thumbnail_work(jobs, &mut line) {
+    loop {
+        let longest_wait =
+            THUMBNAIL_FILES_STAY_OPEN_FOR.filter(|_| thumbnail_maker.has_open_files());
+        let Some(work) = next_thumbnail_work(jobs, &mut line, longest_wait) else {
+            return;
+        };
         let job = match work {
             ThumbnailWork::Make(job) => job,
+            ThumbnailWork::Rest => {
+                thumbnail_maker.close_open_files();
+                continue;
+            }
             ThumbnailWork::CloseFiles(answer) => {
                 thumbnail_maker.close_open_files();
                 let _ = answer.send(());
@@ -630,7 +658,6 @@ fn run_thumbnail_thread(
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::AtomicBool;
-    use std::time::Duration;
 
     use kadr_core::project::ProjectSettings;
     use rayon::iter::{IntoParallelIterator, ParallelIterator};
@@ -743,7 +770,7 @@ mod tests {
         jobs: &Receiver<WorkerRequest<ThumbnailJob>>,
         line: &mut ThumbnailLine,
     ) -> Option<u64> {
-        match next_thumbnail_work(jobs, line) {
+        match next_thumbnail_work(jobs, line, None) {
             Some(ThumbnailWork::Make(job)) => {
                 Some(job.source_time.ticks() / Timestamp::from_whole_seconds(1).ticks())
             }
@@ -768,14 +795,33 @@ mod tests {
             .send(WorkerRequest::CloseFiles(mpsc::channel().0))
             .unwrap();
         assert!(matches!(
-            next_thumbnail_work(&jobs, &mut line),
+            next_thumbnail_work(&jobs, &mut line, None),
             Some(ThumbnailWork::CloseFiles(_))
         ));
         for expected in [4, 2, 1] {
             assert_eq!(second_made_next(&jobs, &mut line), Some(expected));
         }
         drop(sender);
-        assert!(next_thumbnail_work(&jobs, &mut line).is_none());
+        assert!(next_thumbnail_work(&jobs, &mut line, None).is_none());
+    }
+
+    #[test]
+    fn the_thumbnail_thread_rests_once_nothing_is_asked_for_a_while() {
+        let (sender, jobs) = mpsc::channel();
+        let mut line = ThumbnailLine::default();
+        let moment = Some(Duration::from_millis(1));
+        assert!(matches!(
+            next_thumbnail_work(&jobs, &mut line, moment),
+            Some(ThumbnailWork::Rest)
+        ));
+        let (job, _) = thumbnail_job(ThumbnailUse::Timeline, 7);
+        sender.send(WorkerRequest::Picture(job)).unwrap();
+        assert!(matches!(
+            next_thumbnail_work(&jobs, &mut line, moment),
+            Some(ThumbnailWork::Make(_))
+        ));
+        drop(sender);
+        assert!(next_thumbnail_work(&jobs, &mut line, moment).is_none());
     }
 
     #[test]

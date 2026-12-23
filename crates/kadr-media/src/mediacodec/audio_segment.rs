@@ -44,8 +44,8 @@ use ndk::media::media_format::MediaFormat;
 
 use super::codec_support::{
     BUFFER_FLAG_END_OF_STREAM, CODEC_POLL_TIMEOUT, CodecOutput, FeedOutcome, KEY_CHANNEL_COUNT,
-    KEY_ENCODER_DELAY, KEY_PCM_ENCODING, KEY_SAMPLE_RATE, MP3_MIME_TYPE, StallWatch, feed_decoder,
-    mime_type_of, next_output, start_decoder,
+    KEY_ENCODER_DELAY, KEY_PCM_ENCODING, KEY_SAMPLE_RATE, MP3_MIME_TYPE, StallWatch, codec_memory,
+    feed_decoder, mime_type_of, next_output, start_decoder,
 };
 use super::extractor::MediaExtractor;
 use super::media_time::{
@@ -327,8 +327,8 @@ impl SoundDecoder<'_> {
                 self.pcm_format = Some(pcm_format);
                 let offset = usize::try_from(information.offset()).unwrap_or(0);
                 let size = usize::try_from(information.size()).unwrap_or(0);
-                let pcm_bytes = buffer
-                    .buffer()
+                let pcm_bytes = codec_memory(|| buffer.buffer())
+                    .map_err(|reason| decoding_failure(self.file_path, reason))?
                     .get(offset..offset + size)
                     .unwrap_or_default();
                 Some((

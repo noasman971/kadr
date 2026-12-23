@@ -13,7 +13,7 @@ use tauri::ipc::Response;
 use crate::app_state::MobileState;
 use crate::command_error::{CommandError, CommandResult};
 use crate::preview_engine::OpenedVideo;
-use crate::proxy_maker::ProxyStatus;
+use crate::proxy_maker::{ProxyStatus, VideoPreparation};
 use crate::report_log::{log_measurement_failure, log_measurement_summary};
 use crate::timed_frame::RequestArrival;
 use crate::trial_folder::TrialFolderListing;
@@ -51,6 +51,13 @@ pub async fn proxy_status(
 ) -> CommandResult<Option<ProxyStatus>> {
     let file_path = state.trial.video_path(&name)?;
     Ok(state.proxies.status_of(&file_path))
+}
+
+/// How far the proxies of the open project's videos are: the editor says so until
+/// they are all made.
+#[tauri::command]
+pub async fn video_preparation(state: State<'_, MobileState>) -> CommandResult<VideoPreparation> {
+    Ok(state.proxies.preparation())
 }
 
 /// Turns the preview's use of proxies on or off (to compare); they are still

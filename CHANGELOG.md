@@ -8,6 +8,24 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
 
 ## [Unreleased]
 
+### Fixed (large videos on a phone)
+
+- Videos in 4K, HDR or at 60 frames per second no longer have each picture copied whole
+  to be shown small: the preview and the thumbnails read them at the size they need, and
+  a jump no longer reads every picture on its way (decision record 0073).
+- A decoder that Android takes back in the middle of a video is replaced, instead of
+  ending playback with an error. Kadr also keeps fewer videos open, and closes them when
+  it is left.
+- The small copies that make the preview quick are made faster, and one that fails is
+  tried again.
+- A frame that cannot be shown during playback no longer covers the preview with a raw
+  message in English.
+
+### Added (large videos on a phone)
+
+- The mobile editor says how far its videos are prepared ("Preparing 42%"), and keeps
+  the screen on until they are.
+
 ### Added (the phone's export panel)
 
 - The mobile editor's export sheet has four tabs (*Video*, *GIF*, *Sound only*,

@@ -31,7 +31,12 @@ use crate::proxies::ReadyProxies;
 /// A timeline rarely shows more than a handful of different files at a time;
 /// each open decoder holds a few frames of memory. A phone has a limited number
 /// of hardware decoders, which the preview needs first.
-const MAXIMUM_OPEN_THUMBNAIL_SOURCES: usize = if cfg!(target_os = "android") { 2 } else { 6 };
+const MAXIMUM_OPEN_THUMBNAIL_SOURCES: usize = if cfg!(target_os = "android") { 1 } else { 6 };
+
+/// How many pixels are enough for the longer side of the pictures thumbnails are
+/// made from: more than the largest thumbnail has (640), and a whole fraction of
+/// the usual videos' sides, which shrink the quickest.
+const SUFFICIENT_LONGER_SIDE_FOR_THUMBNAILS: u32 = 960;
 
 /// Makes thumbnails of video and image files, keeping recent decoders open.
 ///
@@ -117,6 +122,11 @@ impl ThumbnailMaker {
         read_once().or_else(|_| read_once())
     }
 
+    /// Whether a file is open.
+    pub fn has_open_files(&self) -> bool {
+        !self.open_sources.is_empty()
+    }
+
     /// Closes every open decoder, so their files can be deleted (proxies).
     pub fn close_open_files(&mut self) {
         self.open_sources.clear();
@@ -146,7 +156,11 @@ impl ThumbnailMaker {
             ),
             None => (
                 file_path.to_path_buf(),
-                backend.open_video_source(file_path)?,
+                backend.open_video_source_for_preview(
+                    file_path,
+                    None,
+                    SUFFICIENT_LONGER_SIDE_FOR_THUMBNAILS,
+                )?,
             ),
         };
         self.open_sources.push(entry);

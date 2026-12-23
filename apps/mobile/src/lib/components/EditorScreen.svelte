@@ -139,6 +139,14 @@
     }
     return onceRead(() => (editorSession.notice = null), document);
   });
+
+  const preparedVideos = editorSession.preparedVideos;
+  // Asked again after an edit: it may have added a video.
+  $effect(() => {
+    if (view?.revision !== undefined) {
+      return preparedVideos.follow();
+    }
+  });
 </script>
 
 <main
@@ -153,6 +161,17 @@
       <button class="icon-button" type="button" aria-label={translate("editor.back")} onclick={() => editorSession.closeProject()}>
         <Icon name="close" size={24} />
       </button>
+      {#if !loadingLabel && preparedVideos.current && preparedVideos.percent !== null}
+        <span
+          class="preparation"
+          title={translate("editor.preparingVideos", {
+            prepared: preparedVideos.current.preparedCount,
+            total: preparedVideos.current.videoCount,
+          })}
+        >
+          {translate("editor.preparation", { percent: preparedVideos.percent })}
+        </span>
+      {/if}
       <button class="size" type="button" aria-label={translate("editor.exportSettings")} disabled={isEmpty} onclick={() => editorSession.chooseExport()}>
         <span>{editorSession.exportChoices.sizeName}<Icon name="chevronDown" size={16} /></span>
       </button>
@@ -355,6 +374,16 @@
     border: none;
     background: none;
     font-size: 14px;
+  }
+
+  .preparation {
+    min-width: 0;
+    overflow: hidden;
+    color: var(--color-text-muted);
+    font-size: var(--font-size-label);
+    font-variant-numeric: tabular-nums;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .size {

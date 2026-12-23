@@ -49,6 +49,30 @@ pub struct PlaneSamples<'plane, Sample = u8> {
     pub channel_count: usize,
 }
 
+/// The size with the proportions of `own_size` whose longer side has
+/// `longer_side` pixels, with even sides (colours are stored for blocks of
+/// 2 × 2 pixels); `None` when `own_size` is no larger.
+#[cfg(any(all(feature = "mediacodec", target_os = "android"), test))]
+pub(crate) fn size_with_longer_side(
+    own_size: PictureSize,
+    longer_side: u32,
+) -> Option<PictureSize> {
+    let own_longer_side = own_size.width_in_pixels.max(own_size.height_in_pixels);
+    if own_longer_side <= longer_side || longer_side == 0 {
+        return None;
+    }
+    let reduced = |side: u32| {
+        let exact = u64::from(side) * u64::from(longer_side) / u64::from(own_longer_side);
+        // Never larger than `side`, a `u32`.
+        let whole = u32::try_from(exact).unwrap_or(u32::MAX);
+        (whole - whole % 2).max(2)
+    };
+    Some(PictureSize {
+        width_in_pixels: reduced(own_size.width_in_pixels),
+        height_in_pixels: reduced(own_size.height_in_pixels),
+    })
+}
+
 /// For each output position, the range of source positions it covers.
 ///
 /// Output position `index` covers `[index × source / target, (index + 1) × source / target)`,
@@ -72,34 +96,77 @@ pub fn shrink_plane<Sample: PlaneSample>(
     target_width: u32,
     target_height: u32,
 ) -> Vec<Sample> {
-    let channel_count = source.channel_count;
-    let source_row_length = source.width as usize * channel_count;
+    let source_row_length = source.width as usize * source.channel_count;
+    shrink_rows(
+        (source.width, source.height),
+        (target_width, target_height),
+        source.channel_count,
+        || (),
+        |(), row, add_samples| {
+            let row_start = row * source_row_length;
+            add_samples(&source.samples[row_start..row_start + source_row_length]);
+        },
+    )
+}
+
+/// Like [`shrink_plane`] for a plane of one channel whose rows are not numbers
+/// side by side: `read_row` writes the samples of the row it is given, as many as
+/// the plane is wide. Each row is read once, just before it is averaged, so the
+/// whole plane is never copied.
+#[cfg(any(all(feature = "mediacodec", target_os = "android"), test))]
+pub(crate) fn shrink_plane_read_by_rows<Sample: PlaneSample>(
+    source_size: (u32, u32),
+    target_size: (u32, u32),
+    read_row: impl Fn(usize, &mut [Sample]) + Sync,
+) -> Vec<Sample> {
+    shrink_rows(
+        source_size,
+        target_size,
+        1,
+        || vec![Sample::default(); source_size.0 as usize],
+        |row_samples, row, add_samples| {
+            read_row(row, row_samples);
+            add_samples(row_samples);
+        },
+    )
+}
+
+/// The loops of [`shrink_plane`]: `visit_row` hands over the samples of a source
+/// row, with a workspace `new_workspace` makes for each target row.
+fn shrink_rows<Sample: PlaneSample, Workspace>(
+    (source_width, source_height): (u32, u32),
+    (target_width, target_height): (u32, u32),
+    channel_count: usize,
+    new_workspace: impl Fn() -> Workspace + Sync,
+    visit_row: impl Fn(&mut Workspace, usize, &mut dyn FnMut(&[Sample])) + Sync,
+) -> Vec<Sample> {
     let target_row_length = target_width as usize * channel_count;
     let mut target = vec![Sample::default(); target_row_length * target_height as usize];
-    if source.width == 0 || source.height == 0 || target_row_length == 0 {
+    if source_width == 0 || source_height == 0 || target_row_length == 0 {
         return target;
     }
-    let column_ranges = covered_source_ranges(source.width, target_width);
-    let row_ranges = covered_source_ranges(source.height, target_height);
+    let column_ranges = covered_source_ranges(source_width, target_width);
+    let row_ranges = covered_source_ranges(source_height, target_height);
+    let whole_ratio = (channel_count == 1 && source_width.is_multiple_of(target_width))
+        .then_some(source_width / target_width);
 
     target
         .par_chunks_exact_mut(target_row_length)
         .zip(row_ranges.par_iter())
         .for_each(|(target_row, &(first_row, end_row))| {
             let mut totals = vec![0_u32; target_row_length];
+            let mut workspace = new_workspace();
             for source_row in first_row..end_row {
-                let row_start = source_row * source_row_length;
-                let row_samples = &source.samples[row_start..row_start + source_row_length];
-                for (target_column, &(first_column, end_column)) in column_ranges.iter().enumerate()
-                {
-                    for source_column in first_column..end_column {
-                        for channel in 0..channel_count {
-                            let sample: u32 =
-                                row_samples[source_column * channel_count + channel].into();
-                            totals[target_column * channel_count + channel] += sample;
-                        }
-                    }
-                }
+                visit_row(
+                    &mut workspace,
+                    source_row,
+                    &mut |row_samples| match whole_ratio {
+                        Some(2) => add_row_by::<2, Sample>(&mut totals, row_samples),
+                        Some(3) => add_row_by::<3, Sample>(&mut totals, row_samples),
+                        Some(4) => add_row_by::<4, Sample>(&mut totals, row_samples),
+                        _ => add_row(&mut totals, row_samples, &column_ranges, channel_count),
+                    },
+                );
             }
             let row_count = (end_row - first_row) as u32;
             for (target_column, &(first_column, end_column)) in column_ranges.iter().enumerate() {
@@ -114,6 +181,35 @@ pub fn shrink_plane<Sample: PlaneSample>(
             }
         });
     target
+}
+
+/// Adds each group of `RATIO` samples of a row to its total: the usual ratios (a
+/// 4K picture is three times as wide as its proxy) in loops the compiler turns into
+/// vector instructions.
+fn add_row_by<const RATIO: usize, Sample: PlaneSample>(totals: &mut [u32], row_samples: &[Sample]) {
+    let (groups, _) = row_samples.as_chunks::<RATIO>();
+    for (total, group) in totals.iter_mut().zip(groups) {
+        for &sample in group {
+            *total += sample.into();
+        }
+    }
+}
+
+/// Adds the samples of a row to the totals of the columns that cover them.
+fn add_row<Sample: PlaneSample>(
+    totals: &mut [u32],
+    row_samples: &[Sample],
+    column_ranges: &[(usize, usize)],
+    channel_count: usize,
+) {
+    for (target_column, &(first_column, end_column)) in column_ranges.iter().enumerate() {
+        for source_column in first_column..end_column {
+            for channel in 0..channel_count {
+                let sample: u32 = row_samples[source_column * channel_count + channel].into();
+                totals[target_column * channel_count + channel] += sample;
+            }
+        }
+    }
 }
 
 /// `picture` at exactly `size` (see [`shrink_plane`]), in the same colour
@@ -215,6 +311,86 @@ mod tests {
         assert_eq!(shrunk.u_plane().len(), 640 * 360);
         assert!(shrunk.u_plane().iter().all(|&value| value == 90));
         assert!(shrunk.v_plane().iter().all(|&value| value == 200));
+    }
+
+    /// A plane whose neighbouring samples differ by uneven steps, up to
+    /// `largest`.
+    fn uneven_samples(width: u32, height: u32, largest: u32) -> Vec<u16> {
+        (0..width * height)
+            .map(|index| ((index * 7919 + index / width * 31) % (largest + 1)) as u16)
+            .collect()
+    }
+
+    /// The plane averaged pixel by pixel, straight from the definition.
+    fn averaged_pixel_by_pixel(
+        samples: &[u16],
+        (width, height): (u32, u32),
+        (target_width, target_height): (u32, u32),
+    ) -> Vec<u16> {
+        let columns = covered_source_ranges(width, target_width);
+        let rows = covered_source_ranges(height, target_height);
+        let mut target = Vec::new();
+        for &(first_row, end_row) in &rows {
+            for &(first_column, end_column) in &columns {
+                let covered: Vec<u32> = (first_row..end_row)
+                    .flat_map(|row| (first_column..end_column).map(move |column| (row, column)))
+                    .map(|(row, column)| samples[row * width as usize + column].into())
+                    .collect();
+                let count = covered.len() as u32;
+                target.push(((covered.iter().sum::<u32>() + count / 2) / count) as u16);
+            }
+        }
+        target
+    }
+
+    #[test]
+    fn every_ratio_gives_the_average_and_reading_by_rows_changes_nothing() {
+        let source_size = (48, 24);
+        let samples = uneven_samples(source_size.0, source_size.1, 1023);
+        // Twice, three and four times smaller, uneven ratios, the same size.
+        for target_size in [(24, 12), (16, 8), (12, 6), (31, 17), (7, 5), (48, 24)] {
+            let expected = averaged_pixel_by_pixel(&samples, source_size, target_size);
+            let from_a_plane = shrink_plane(
+                &PlaneSamples {
+                    samples: &samples,
+                    width: source_size.0,
+                    height: source_size.1,
+                    channel_count: 1,
+                },
+                target_size.0,
+                target_size.1,
+            );
+            assert_eq!(from_a_plane, expected, "{target_size:?}");
+            let row_length = source_size.0 as usize;
+            let from_rows = shrink_plane_read_by_rows(source_size, target_size, |row, read| {
+                read.copy_from_slice(&samples[row * row_length..(row + 1) * row_length]);
+            });
+            assert_eq!(from_rows, expected, "{target_size:?} read by rows");
+        }
+    }
+
+    #[test]
+    fn a_reduced_size_keeps_the_proportions_with_even_sides() {
+        assert_eq!(
+            size_with_longer_side(size(3840, 2160), 1280),
+            Some(size(1280, 720))
+        );
+        assert_eq!(
+            size_with_longer_side(size(2160, 3840), 1280),
+            Some(size(720, 1280))
+        );
+        // 2252 × 1280 / 4000 is 720.64.
+        assert_eq!(
+            size_with_longer_side(size(2252, 4000), 1280),
+            Some(size(720, 1280))
+        );
+        assert_eq!(
+            size_with_longer_side(size(4000, 1), 1280),
+            Some(size(1280, 2))
+        );
+        assert_eq!(size_with_longer_side(size(1280, 720), 1280), None);
+        assert_eq!(size_with_longer_side(size(640, 360), 1280), None);
+        assert_eq!(size_with_longer_side(size(640, 360), 0), None);
     }
 
     #[test]
