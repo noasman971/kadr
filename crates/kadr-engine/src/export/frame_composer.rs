@@ -982,7 +982,12 @@ pub(crate) fn hidden_regions_of(
 
 #[cfg(test)]
 mod tests {
-    use kadr_core::commands::{AddClip, AddTrack, CreatedObjectsExt, ImportMedia, TrackPosition};
+    use kadr_core::commands::{
+        AddClip, AddEffect, AddTrack, CreatedObjectsExt, ImportMedia, TrackPosition,
+    };
+    use kadr_core::effect::{
+        PixelRegion, RegionSample, RegionSampleOrigin, TrackedBlur, TrackingConfidence,
+    };
     use kadr_core::history::EditSession;
     use kadr_core::project::ProjectSettings;
 
@@ -1115,6 +1120,59 @@ mod tests {
             [&*proxy_path, &*proxy_path, &*video]
         );
         assert!(proxies.proxy_for(&video).is_none());
+    }
+
+    #[test]
+    fn quick_pictures_are_for_originals_whose_clip_needs_no_exact_one() {
+        let video = Path::new("video.mp4");
+        let project = project_showing(&[video]);
+        let backend = UnreliableVideos::default();
+        let mut composer = composer();
+        compose(&mut composer, &project, &backend, 0).unwrap();
+        assert_eq!(backend.quick_pictures_asked(), 0, "nobody asked for them");
+
+        composer.take_quick_pictures(true);
+        compose(&mut composer, &project, &backend, 100).unwrap();
+        assert_eq!(backend.quick_pictures_asked(), 1);
+
+        // A blur a moment away from its face would show it.
+        let (_, clip) = project.timeline().all_clips().next().unwrap();
+        let clip_id = clip.id;
+        let mut session = EditSession::new(project).unwrap();
+        session
+            .execute(AddEffect::new(
+                clip_id,
+                EffectKind::TrackedBlur(TrackedBlur {
+                    region_samples: vec![RegionSample {
+                        source_time: Timestamp::ZERO,
+                        region: PixelRegion {
+                            left_in_pixels: 2.0,
+                            top_in_pixels: 2.0,
+                            width_in_pixels: 6.0,
+                            height_in_pixels: 4.0,
+                        },
+                        confidence: TrackingConfidence::Confident,
+                        origin: RegionSampleOrigin::UserSelection,
+                    }],
+                    ..TrackedBlur::with_default_style()
+                }),
+            ))
+            .unwrap();
+        compose(&mut composer, session.project(), &backend, 200).unwrap();
+        assert_eq!(backend.quick_pictures_asked(), 1);
+    }
+
+    #[test]
+    fn a_proxy_always_gives_the_exact_picture() {
+        let folder = tempfile::tempdir().unwrap();
+        let (video, _, proxies) = video_with_proxy(folder.path());
+        let project = project_showing(&[&video]);
+        let backend = UnreliableVideos::default();
+        let mut composer = composer();
+        composer.use_proxies(proxies);
+        composer.take_quick_pictures(true);
+        compose(&mut composer, &project, &backend, 0).unwrap();
+        assert_eq!(backend.quick_pictures_asked(), 0);
     }
 
     #[test]

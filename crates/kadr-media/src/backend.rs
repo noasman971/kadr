@@ -339,9 +339,9 @@ pub trait VideoFrameSource {
 
     /// A picture shown a little before `source_time` at most, whichever is the
     /// quickest to give: for a thumbnail or under a finger that slides fast, where a
-    /// fraction of a second does not show. A phone gives the keyframe before that time, decoding one picture
-    /// instead of up to a second of them; other sources give
-    /// [`frame_at`](Self::frame_at)'s.
+    /// fraction of a second does not show. A phone gives the keyframe before that
+    /// time, decoding one picture instead of up to a second of them; other sources
+    /// give [`frame_at`](Self::frame_at)'s.
     ///
     /// # Errors
     ///
