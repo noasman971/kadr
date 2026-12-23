@@ -1,9 +1,9 @@
 //! The thread that makes the open project's proxies (decisions 0055, 0046 and
 //! 0146).
 //!
-//! On a phone, every opaque video gets a small proxy whose frames are all
-//! keyframes, so a jump decodes one frame instead of everything since the
-//! keyframe before it. The preview reads it through the shared
+//! On a phone, every opaque video gets a small proxy with a keyframe every few
+//! frames, so a jump decodes those instead of up to a second of the original
+//! (decision 0074). The preview reads it through the shared
 //! [`ReadyProxies`]; a measurement can turn proxies off to compare.
 //!
 //! The thread has a media backend of its own: making a proxy decodes the whole
