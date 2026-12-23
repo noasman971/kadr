@@ -1,7 +1,7 @@
 # Status, and how to resume
 
-Last updated: **2026-12-22**, on the desktop PC: the phone's editor is redesigned
-(9t, pull requests: PR_NUMBERS), checked on the API 36 emulator, and waits for the
+Last updated: **2026-12-23**, on the desktop PC: the phone's editor is redesigned
+(9t, pull requests: #78 to #81), checked on the API 36 emulator, and waits for the
 owner's phone. Before that: 2026-12-10, with phase 9c (the Tauri Android trial, #39)
 and the start of phase 8, part 2 (CapCut-level features); 2026-12-04, with the review
 fixes of phases 7 and 8 (#36).
@@ -39,7 +39,7 @@ at once (memory), each ending in its own pull request into `main`:
 | 9n, a clip's picture on the phone | Merged (#73, decision 0153): *Picture* sets a clip's colour (four sliders, the rest under *Advanced*), a `.cube` look from the phone's files, mirror, quarter turn and crop by dragging its edges on the preview, background, chroma key (with a colour tapped on the picture), blend mode and stabilisation (its job moved into `kadr-app-backend`); a selected clip is moved and pinched on the preview; a long press on a clip opens Duplicate, Freeze frame, Replace and Mirror |
 | 9r, keyframes and projects on the phone | Merged (#75, decision 0144): a diamond and two arrows beside the play button key the selection's picture or a sound's volume, *Curve* eases them, the touch timeline marks them; the home screen renames and deletes projects; Android 9 asks for the storage permission at the first export (compiled, not run: no Android 9 here); checked on the API 36 emulator with real touches (the exported picture within a pixel of the curve, the sound within 0.5 %) |
 | 9s, one dark look for the phone | Merged (#76, decision 0145), the owner's choice of 2026-12-21 ("dark, in the manner of CapCut"): neutral greys on every screen, white for what is chosen, the preview shrunk above an open sheet instead of hidden, a way back at the start of the tool row, switches, and each project's first picture on the home screen. No feature changes |
-| 9t, the phone's editor redesigned after the owner's trial of 2026-12-22 | pull requests: PR_NUMBERS. Several videos at once and a quick opening (decision 0146); HDR videos in their right colours, and Android's software decoder when the phone's gives no picture (0072); thirty-three transitions that never freeze a picture (0154, file format 14); 33 text templates, letter animations and loops, 33 more font families and one text sheet (0155, file format 15); a calmer editor and home screen, guides that tick, edits shown under the finger, waveforms, the back button (0147); an export panel with stepped sliders; then a second pass of fixes on all of it. Checked on the API 36 emulator with real touches (the list is in "Phase 9"). **Nothing of it has run on the owner's phone yet** |
+| 9t, the phone's editor redesigned after the owner's trial of 2026-12-22 | pull requests: #78 to #81. Several videos at once and a quick opening (decision 0146); HDR videos in their right colours, and Android's software decoder when the phone's gives no picture (0072); thirty-three transitions that never freeze a picture (0154, file format 14); 33 text templates, letter animations and loops, 33 more font families and one text sheet (0155, file format 15); a calmer editor and home screen, guides that tick, edits shown under the finger, waveforms, the back button (0147); an export panel with stepped sliders; then a second pass of fixes on all of it. Checked on the API 36 emulator with real touches (the list is in "Phase 9"). **Nothing of it has run on the owner's phone yet** |
 
 **Waiting for the owner:** the end test of phase 7 (then `v0.8.0`), the checks of
 8h and 8i before phase 8 is validated (then `v0.9.0`). The phone run of the Tauri
@@ -769,7 +769,7 @@ Rules for these sessions:
   in its own worktree, build folder and emulator; whoever merges second merges
   `main` and resolves the shared files (the tool row, the messages, the
   editor's state).
-- **9t, the phone's editor redesigned** (pull requests: PR_NUMBERS). The owner tried
+- **9t, the phone's editor redesigned** (pull requests: #78 to #81). The owner tried
   the first APK on their phone on 2026-12-22: one video at a time, a slow opening,
   colours that looked filtered, a look they found cheap, nothing to tell when a title is
   centred. The answer, all in docs/android.md, "Mobile editor":

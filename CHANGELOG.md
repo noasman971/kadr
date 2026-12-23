@@ -121,6 +121,9 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   is not kept.
 - Turning or folding the phone with the text sheet open no longer makes the page act as
   if the keyboard were up.
+- An HDR video opened while the phone is busy no longer makes the next ones lose their
+  10-bit colours until Kadr is closed, and a 4K 10-bit video without colour tags has the
+  same colours as on the computer.
 
 ### Fixed (the sound of trimmed clips on the computer)
 
@@ -128,6 +131,8 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   in the preview and in exports: by up to 22 ms in the AAC files measured at 44.1 and
   48 kHz, and 62 ms at 16 kHz, as in voice recordings. It now starts on the exact sample.
 - The first 7 to 56 ms of a trimmed MP3 were damaged. They are the file's own sound now.
+- A video whose sound stops for a while (a screen recording, a saved live stream) keeps
+  its sound in time: what is missing is silent, and what follows no longer comes early.
 
 ### Changed (playing long clips on the computer)
 

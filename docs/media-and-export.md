@@ -80,6 +80,8 @@ decoder → atrim (range) → asetpts (restart at 0) → atempo (speed, pitch ke
 Decoding starts 500 ms before the range (`DECODING_MARGIN_BEFORE_RANGE`), and `atrim`
 leaves that out: an AAC decoder gives nothing for the first frame after a jump and an
 MP3 decoder a damaged one, and `asetpts` would close the gap, bringing the sound early.
+A gap of more than 10 ms in the file's own sound gets silence for the same reason; less
+is left alone, because containers round their times and phones' clocks are irregular.
 
 Clip positions in samples are computed with the same rounding for every clip, so
 clips placed end to end leave no gap. Volumes (constant or keyframed) are applied

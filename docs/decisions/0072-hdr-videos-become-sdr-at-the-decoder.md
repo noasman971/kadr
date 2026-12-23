@@ -82,6 +82,12 @@ BT.709 with 8 bits. Questions to answer: where HDR becomes SDR, and how.
   another one started with 8 bits, converted the same way. Once those 8-bit pictures
   come, the failure is remembered until Kadr closes: the next videos of the same codec
   and profile are asked for 8 bits at once.
+  A decoder is asked twice for 10 bits first, since a phone busy for a moment refuses
+  too, and a failure is remembered for that decoder and that kind of video only, never
+  once it has given a 10-bit picture.
+- BT.2020 that only the decoder announces is doubted for videos of 8 or 10 bits at the
+  sizes where Android guesses it (a side of 3840 pixels or more). The cost: a real
+  BT.2020 SDR video of that size whose file does not say so is read as BT.709.
 - **When the phone's decoder gives no picture at all**, Android's own is tried
   (`software_decoding.rs`: `c2.android.hevc.decoder` and its like for H.264, VP9, VP8 and
   AV1; none for Dolby Vision). It runs on the processor, so it is slower and only the

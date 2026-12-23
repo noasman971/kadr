@@ -585,6 +585,12 @@ Details: [docs/architecture.md](docs/architecture.md).
   decoder gives nothing for the first frame and the MP3 one a damaged frame, and
   `asetpts=PTS-STARTPTS` closes the gap: the sound came up to a frame early (62 ms at
   16 kHz). `DECODING_MARGIN_BEFORE_RANGE` covers it, `sound_range_start.rs` checks it.
+  A gap in a file's own sound closed up the same way: `ffmpeg/audio_segment.rs` sends
+  silence through the filters in its place, over 10 ms only (never lower that limit
+  without the irregular-times test).
+- `TimelineSoundMixer`: a mix marks every kept sound it needs before making any
+  (`SoundParts::needed_between`), and whoever makes sounds ahead asks
+  `still_to_prepare` under the mixer's lock just before each one.
 - Tests comparing two readings of an AAC file use a tone without noise and a small
   tolerance (0.001): FFmpeg's encoder may keep only the level of a noisy band, and the
   decoder draws that noise anew after each jump.
