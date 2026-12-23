@@ -151,12 +151,13 @@ interface Load {
   copyingCount: number;
 }
 
-/** What the pickers answer when no file was chosen, or none had to be. */
 /**
  * How far the playhead moves at once, in ticks, for a picture from a little before to do
  * for a moment: a phone's videos have a whole picture every second.
  */
 const DISTANCE_FOR_A_QUICK_PICTURE = TICKS_PER_SECOND;
+
+/** What the pickers answer when no file was chosen, or none had to be. */
 const NOTHING_PICKED: PickedFiles = { names: [], failedCount: 0, noSpaceCount: 0 };
 
 /** The cue whose words the sheet edits, and the opening it belongs to. */
