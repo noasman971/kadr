@@ -1,0 +1,60 @@
+== 1080p ahead 2 | cold start 537 ms, activity 90 ms, PSS app 494 + renderer 71 MiB, APK 20683126, thermal 0->0, AP 35->33.9, SKIN 32.6->32.6
+   startup {'videosListedMilliseconds': 120, 'videoOpenedMilliseconds': 176, 'firstFrameReceivedMilliseconds': 368, 'firstFrameSincePageStartMilliseconds': 375}
+   [preview area 1080x1236] smooth=False all=False bytes p50 981748
+     play 30 fps on time 150/150 late 0 dropped 0 | int p50/p95/max 33.3/33.4/33.5 | engine p50/p95 7.38/10.73 | round trip p50 11.3 | req 1.11 ans 2.46 | up+draw p50/p95 4.3/5.1 | tauri p50/p95 8.09/9.62
+     scrub jumps 100 failed 0 | lat p50/p95 230.7/374.2 | engine p50/p95 214.03/361.68 | req 0.73 ans 2.71 | up+draw p50 7.7 | tauri p50/p95 11.49/14.62
+     playback/rames shown in their slot=1; playback/erval between frames (ms)=33.4; scrubbing/request to displayed (ms)=374.2 FAIL; playback/ p95 cost Tauri adds (ms)=9.62; scrubbing/ p95 cost Tauri adds (ms)=14.62 FAIL
+   [half the preview area 540x618] smooth=False all=False bytes p50 244648
+     play 30 fps on time 150/150 late 0 dropped 0 | int p50/p95/max 33.3/33.4/33.5 | engine p50/p95 12.17/16.87 | round trip p50 14.9 | req 1.39 ans 1.47 | up+draw p50/p95 3.7/4.1 | tauri p50/p95 6.68/7.84
+     scrub jumps 100 failed 0 | lat p50/p95 218.9/377.5 | engine p50/p95 200.77/363.85 | req 0.88 ans 1.68 | up+draw p50 8.2 | tauri p50/p95 10.7/13.81
+     playback/rames shown in their slot=1; playback/erval between frames (ms)=33.4; scrubbing/request to displayed (ms)=377.5 FAIL; playback/ p95 cost Tauri adds (ms)=7.84; scrubbing/ p95 cost Tauri adds (ms)=13.81 FAIL
+== vertical ahead 2 | cold start 706 ms, activity 134 ms, PSS app 480 + renderer 81 MiB, APK 20683126, thermal 0->0, AP 33.3->33.9, SKIN 32.7->32.8
+   startup {'videosListedMilliseconds': 149, 'videoOpenedMilliseconds': 215, 'firstFrameReceivedMilliseconds': 445, 'firstFrameSincePageStartMilliseconds': 455}
+   [preview area 1080x1236] smooth=False all=False bytes p50 1286704
+     play 30 fps on time 150/150 late 0 dropped 0 | int p50/p95/max 33.3/33.4/33.4 | engine p50/p95 13.11/19.37 | round trip p50 17.4 | req 0.79 ans 3.2 | up+draw p50/p95 4.3/5.6 | tauri p50/p95 8.64/10.25
+     scrub jumps 100 failed 0 | lat p50/p95 229.5/382 | engine p50/p95 213.85/366.19 | req 0.63 ans 3.22 | up+draw p50 7.6 | tauri p50/p95 11.61/14.62
+     playback/rames shown in their slot=1; playback/erval between frames (ms)=33.4; scrubbing/request to displayed (ms)=382 FAIL; playback/ p95 cost Tauri adds (ms)=10.25 FAIL; scrubbing/ p95 cost Tauri adds (ms)=14.62 FAIL
+   [half the preview area 540x618] smooth=False all=False bytes p50 320770
+     play 30 fps on time 150/150 late 0 dropped 0 | int p50/p95/max 33.3/33.4/33.4 | engine p50/p95 15.93/20.07 | round trip p50 19 | req 1.32 ans 1.65 | up+draw p50/p95 4.1/4.6 | tauri p50/p95 7.17/8.33
+     scrub jumps 100 failed 0 | lat p50/p95 224.7/390.1 | engine p50/p95 211.7/374.49 | req 0.68 ans 1.9 | up+draw p50 7.3 | tauri p50/p95 10.54/13.43
+     playback/rames shown in their slot=1; playback/erval between frames (ms)=33.4; scrubbing/request to displayed (ms)=390.1 FAIL; playback/ p95 cost Tauri adds (ms)=8.33; scrubbing/ p95 cost Tauri adds (ms)=13.43 FAIL
+== 1080p ahead 3 | cold start 381 ms, activity 81 ms, PSS app 493 + renderer 92 MiB, APK 20683126, thermal 0->0, AP 32.5->34.4, SKIN 32.1->32.9
+   startup {'videosListedMilliseconds': 63, 'videoOpenedMilliseconds': 119, 'firstFrameReceivedMilliseconds': 220, 'firstFrameSincePageStartMilliseconds': 226}
+   [preview area 1080x1236] smooth=False all=False bytes p50 981748
+     play 30 fps on time 150/150 late 0 dropped 0 | int p50/p95/max 33.3/33.4/33.4 | engine p50/p95 11.87/16.77 | round trip p50 16.4 | req 1.19 ans 3.14 | up+draw p50/p95 4.6/5.4 | tauri p50/p95 9.07/10.89
+     scrub jumps 100 failed 0 | lat p50/p95 209.5/372.7 | engine p50/p95 193.42/355.73 | req 0.7 ans 2.95 | up+draw p50 7.6 | tauri p50/p95 11.6/14.37
+     playback/rames shown in their slot=1; playback/erval between frames (ms)=33.4; scrubbing/request to displayed (ms)=372.7 FAIL; playback/ p95 cost Tauri adds (ms)=10.89 FAIL; scrubbing/ p95 cost Tauri adds (ms)=14.37 FAIL
+   [half the preview area 540x618] smooth=False all=False bytes p50 244648
+     play 30 fps on time 150/150 late 0 dropped 0 | int p50/p95/max 33.3/33.4/33.5 | engine p50/p95 11.63/16.7 | round trip p50 14.6 | req 1.29 ans 1.56 | up+draw p50/p95 3.7/4.2 | tauri p50/p95 6.63/8.04
+     scrub jumps 100 failed 0 | lat p50/p95 221.4/378.9 | engine p50/p95 205.71/360.84 | req 0.74 ans 1.86 | up+draw p50 8.2 | tauri p50/p95 10.97/13.17
+     playback/rames shown in their slot=1; playback/erval between frames (ms)=33.4; scrubbing/request to displayed (ms)=378.9 FAIL; playback/ p95 cost Tauri adds (ms)=8.04; scrubbing/ p95 cost Tauri adds (ms)=13.17 FAIL
+== vertical ahead 3 | cold start 403 ms, activity 110 ms, PSS app 499 + renderer 80 MiB, APK 20683126, thermal 0->0, AP 33.3->34.2, SKIN 32.6->32.9
+   startup {'videosListedMilliseconds': 58, 'videoOpenedMilliseconds': 107, 'firstFrameReceivedMilliseconds': 208, 'firstFrameSincePageStartMilliseconds': 213}
+   [preview area 1080x1236] smooth=False all=False bytes p50 1286704
+     play 30 fps on time 150/150 late 0 dropped 0 | int p50/p95/max 33.3/33.4/33.5 | engine p50/p95 10.66/17.81 | round trip p50 15.5 | req 1.17 ans 3.11 | up+draw p50/p95 5.4/6.4 | tauri p50/p95 9.88/11.34
+     scrub jumps 100 failed 0 | lat p50/p95 209.3/387.8 | engine p50/p95 191.37/371.4 | req 0.63 ans 3.25 | up+draw p50 7.8 | tauri p50/p95 12.4/15.31
+     playback/rames shown in their slot=1; playback/erval between frames (ms)=33.4; scrubbing/request to displayed (ms)=387.8 FAIL; playback/ p95 cost Tauri adds (ms)=11.34 FAIL; scrubbing/ p95 cost Tauri adds (ms)=15.31 FAIL
+   [half the preview area 540x618] smooth=False all=False bytes p50 320770
+     play 30 fps on time 150/150 late 0 dropped 0 | int p50/p95/max 33.3/33.4/33.5 | engine p50/p95 15.04/23.12 | round trip p50 18.3 | req 1.29 ans 1.61 | up+draw p50/p95 4.1/4.5 | tauri p50/p95 6.97/8.22
+     scrub jumps 100 failed 0 | lat p50/p95 221.7/386.3 | engine p50/p95 203.97/368.53 | req 0.68 ans 1.89 | up+draw p50 8.3 | tauri p50/p95 10.85/13.25
+     playback/rames shown in their slot=1; playback/erval between frames (ms)=33.4; scrubbing/request to displayed (ms)=386.3 FAIL; playback/ p95 cost Tauri adds (ms)=8.22; scrubbing/ p95 cost Tauri adds (ms)=13.25 FAIL
+== 1080p ahead 4 | cold start 378 ms, activity 103 ms, PSS app 497 + renderer 76 MiB, APK 20683126, thermal 0->0, AP 34.6->34.9, SKIN 33->33.3
+   startup {'videosListedMilliseconds': 58, 'videoOpenedMilliseconds': 107, 'firstFrameReceivedMilliseconds': 201, 'firstFrameSincePageStartMilliseconds': 206}
+   [preview area 1080x1236] smooth=False all=False bytes p50 981748
+     play 30 fps on time 150/150 late 0 dropped 0 | int p50/p95/max 33.3/33.4/33.5 | engine p50/p95 10.5/16.86 | round trip p50 15 | req 1.15 ans 2.8 | up+draw p50/p95 4.4/5.3 | tauri p50/p95 8.61/10.48
+     scrub jumps 100 failed 0 | lat p50/p95 222.7/370.2 | engine p50/p95 203.76/355.6 | req 0.71 ans 2.91 | up+draw p50 3.6 | tauri p50/p95 7.79/13.93
+     playback/rames shown in their slot=1; playback/erval between frames (ms)=33.4; scrubbing/request to displayed (ms)=370.2 FAIL; playback/ p95 cost Tauri adds (ms)=10.48 FAIL; scrubbing/ p95 cost Tauri adds (ms)=13.93 FAIL
+   [half the preview area 540x618] smooth=False all=False bytes p50 244648
+     play 30 fps on time 150/150 late 0 dropped 0 | int p50/p95/max 33.3/33.4/33.5 | engine p50/p95 10.79/14.09 | round trip p50 13.5 | req 0.88 ans 1.34 | up+draw p50/p95 3.3/3.8 | tauri p50/p95 5.65/7.03
+     scrub jumps 100 failed 0 | lat p50/p95 218.1/369.7 | engine p50/p95 204.49/354.89 | req 0.81 ans 1.82 | up+draw p50 3 | tauri p50/p95 5.93/12.46
+     playback/rames shown in their slot=1; playback/erval between frames (ms)=33.4; scrubbing/request to displayed (ms)=369.7 FAIL; playback/ p95 cost Tauri adds (ms)=7.03; scrubbing/ p95 cost Tauri adds (ms)=12.46 FAIL
+== vertical ahead 4 | cold start 454 ms, activity 85 ms, PSS app 484 + renderer 81 MiB, APK 20683126, thermal 0->0, AP 34.1->35.2, SKIN 33.1->33.5
+   startup {'videosListedMilliseconds': 85, 'videoOpenedMilliseconds': 141, 'firstFrameReceivedMilliseconds': 276, 'firstFrameSincePageStartMilliseconds': 286}
+   [preview area 1080x1236] smooth=False all=False bytes p50 1286704
+     play 30 fps on time 150/150 late 0 dropped 0 | int p50/p95/max 33.3/33.4/33.5 | engine p50/p95 12.99/18.08 | round trip p50 17.4 | req 0.78 ans 3.14 | up+draw p50/p95 4/5.3 | tauri p50/p95 8.14/15.8
+     scrub jumps 100 failed 0 | lat p50/p95 223.4/379.9 | engine p50/p95 203.26/358.9 | req 0.74 ans 3.25 | up+draw p50 7.7 | tauri p50/p95 12.05/14.42
+     playback/rames shown in their slot=1; playback/erval between frames (ms)=33.4; scrubbing/request to displayed (ms)=379.9 FAIL; playback/ p95 cost Tauri adds (ms)=15.8 FAIL; scrubbing/ p95 cost Tauri adds (ms)=14.42 FAIL
+   [half the preview area 540x618] smooth=False all=False bytes p50 320770
+     play 30 fps on time 150/150 late 0 dropped 0 | int p50/p95/max 33.3/33.4/33.5 | engine p50/p95 14.76/21.08 | round trip p50 18.3 | req 1.38 ans 1.55 | up+draw p50/p95 4.1/4.5 | tauri p50/p95 7.07/8.11
+     scrub jumps 100 failed 0 | lat p50/p95 220.1/376.3 | engine p50/p95 203.61/358.72 | req 0.76 ans 1.7 | up+draw p50 8.2 | tauri p50/p95 10.48/13.24
+     playback/rames shown in their slot=1; playback/erval between frames (ms)=33.4; scrubbing/request to displayed (ms)=376.3 FAIL; playback/ p95 cost Tauri adds (ms)=8.11; scrubbing/ p95 cost Tauri adds (ms)=13.24 FAIL
