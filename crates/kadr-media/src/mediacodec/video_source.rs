@@ -861,7 +861,9 @@ impl MediaCodecVideoFrameSource {
     /// The next frame in presentation order after the one given last, upright, at
     /// the source's reduced size, with its time; `None` after the last one. For
     /// reading a whole file once, in order (making a proxy): a source read so is
-    /// opened with [`Self::open_reduced`], and never asked for frames by time.
+    /// opened with [`Self::open_reduced`], and never asked for frames by time. Two
+    /// frames may have the same time: the second takes the place of the first, which
+    /// is also given again when its decoder had to be replaced.
     pub(crate) fn next_frame_in_order(&mut self) -> Result<Option<FrameInOrder>, MediaError> {
         let mut waits = WAITS_BEFORE_DECODING_AGAIN.into_iter();
         loop {
@@ -871,10 +873,11 @@ impl MediaCodecVideoFrameSource {
                     if !self.waits_to_decode_again(&error, &mut waits) {
                         return Err(error);
                     }
-                    // Goes on after the frame given last, whose time is known.
-                    self.jump_to_keyframe_before(timestamp_from_microseconds(
+                    // Goes on from the frame given last, whose time is known. If no
+                    // decoder starts, the next turn finds none, and waits again.
+                    let _ = self.jump_to_keyframe_before(timestamp_from_microseconds(
                         self.passes_over_before.max(0),
-                    ))?;
+                    ));
                     continue;
                 }
             };
@@ -890,7 +893,9 @@ impl MediaCodecVideoFrameSource {
                 DecodedPicture::Converted(picture)
                     if time_in_microseconds >= self.passes_over_before =>
                 {
-                    self.passes_over_before = time_in_microseconds + 1;
+                    // Not the time after it: of several frames at the same time, the
+                    // last is the one shown.
+                    self.passes_over_before = time_in_microseconds;
                     let VideoFrame::Yuv420(picture) = Arc::unwrap_or_clone(picture) else {
                         return Err(decoding_failure(&self.file_path, "the picture is not YUV"));
                     };

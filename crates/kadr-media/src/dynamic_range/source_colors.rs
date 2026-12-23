@@ -97,7 +97,7 @@ pub(crate) struct SourceColors {
 impl SourceColors {
     /// Those of an ordinary high-definition video, which needs no conversion: for
     /// reading its samples as those of a picture to convert are.
-    #[cfg(any(all(feature = "mediacodec", target_os = "android"), test))]
+    #[cfg(all(feature = "mediacodec", target_os = "android"))]
     pub(crate) const ORDINARY: Self = Self {
         matrix: SourceMatrix::Bt709,
         range: YuvRange::Limited,
