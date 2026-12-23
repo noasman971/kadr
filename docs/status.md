@@ -1,8 +1,9 @@
 # Status, and how to resume
 
-Last updated: **2026-12-23**, on the desktop PC: the phone's editor is redesigned
-(9t, pull requests: #78 to #81), checked on the API 36 emulator, and waits for the
-owner's phone. Before that: 2026-12-10, with phase 9c (the Tauri Android trial, #39)
+Last updated: **2026-12-23**, on the laptop: the owner tried the redesigned editor
+(9t, pull requests: #78 to #81) on their phone with 22 videos in 4K HDR, and found it
+very slow, with a decoder error. Decision 0073 is the answer, to try on the phone.
+Before that: 2026-12-10, with phase 9c (the Tauri Android trial, #39)
 and the start of phase 8, part 2 (CapCut-level features); 2026-12-04, with the review
 fixes of phases 7 and 8 (#36).
 
@@ -46,8 +47,8 @@ at once (memory), each ending in its own pull request into `main`:
 trial is done: the owner accepted decision 0044 on 2026-12-11 (see "Phase 9").
 Next, the trial with proxies (9e, merged) and the redesigned mobile editor (9t) on the
 owner's phone: `.\scripts\run-android-trial.ps1 -Serial <phone> -Abi arm64-v8a`. For
-the colours the owner found wrong, a two-second video straight from the phone's camera
-is needed: HDR is their likely cause, not a proven one (decision 0072).
+the colours the owner found wrong: their videos are HDR (HEVC with 10 bits, PQ), so
+decision 0072 applies to them; whether they now look right is the owner's to say.
 
 **The owner's decisions of 2026-12-10:**
 
@@ -805,9 +806,11 @@ Rules for these sessions:
     (`Movies/Kadr`);
   - an HLG chart in VP9 10-bit beside its SDR original (decision 0072 has the values).
 
-  **Left:** the owner's phone, where nothing of 9t has run: above all HEVC HDR videos,
-  which the emulator cannot read, and a two-second video straight from its camera, whose
-  log line (`adb logcat -s Kadr`) says whether HDR was the cause of the colours.
+  **On the owner's phone (2026-12-23):** 22 videos in 4K HDR at 60 frames per second
+  were very slow, and playback ended on a decoder error. Decision 0073: originals read
+  small for the preview, decoders few and replaced when lost, proxies made faster, and
+  how far they are shown in the editor. **Left:** measuring it on that phone
+  (`preview_frame_times`), and the owner's word on speed and colours.
 - The computer needs the Android SDK, an NDK (r30 on the laptop, 27.1 from Android
   Studio on the desktop PC), `cargo-ndk` and the `aarch64-linux-android` target,
   plus an emulator image for the device tests. docs/android.md, "Setting up the

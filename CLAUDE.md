@@ -959,6 +959,15 @@ Details: [docs/architecture.md](docs/architecture.md).
   `c2.android.hevc.decoder` both refuse. Test HDR there with VP9 profile 2, and HEVC
   on a phone, where `adb logcat -s Kadr` says how each video was read (docs/android.md,
   "Colours, and the log line of each video").
+- **A phone's preview reads originals small** (decision 0073):
+  `open_video_source_for_preview`, for the preview and thumbnails only, never the export
+  or an analysis. A picture shown may then be smaller than its media's description: ask
+  the picture its size. Take a codec buffer's memory through `codec_memory`: a codec
+  Android took back makes the `ndk` crate panic. A new user of videos on the phone closes
+  them when idle: three 4K decoders left open were enough to lose one.
+- **Ninja and CMake on the laptop** come from Visual Studio's build tools
+  (`…\2022\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake`, in `Ninja` and
+  `CMake\bin`), not from the Android SDK: put both on the `Path` for whisper.cpp.
 - **The phone's proxies are a queue** (decision 0146): another project calls
   `make_only_proxies_of`, files added to the open one `make_proxies_of_too`. Never
   stop the proxy being made for a newer video: of twenty, only the last was made.

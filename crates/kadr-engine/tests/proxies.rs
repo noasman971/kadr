@@ -381,13 +381,13 @@ struct ShrunkPictures {
 impl VideoFrameSource for ShrunkPictures {
     fn frame_at(&mut self, source_time: Timestamp) -> Result<Arc<VideoFrame>, MediaError> {
         let frame = self.source.frame_at(source_time)?;
-        let VideoFrame::Yuv(picture) = &*frame else {
+        let VideoFrame::Yuv420(picture) = &*frame else {
             panic!("the test's videos are in YUV");
         };
         let own_longer_side = picture.width().max(picture.height());
         let reduced = |side: u32| side * self.longer_side / own_longer_side;
         let small = size(reduced(picture.width()), reduced(picture.height()));
-        Ok(Arc::new(VideoFrame::Yuv(shrink_yuv_picture_to(
+        Ok(Arc::new(VideoFrame::Yuv420(shrink_yuv_picture_to(
             picture, small,
         ))))
     }
@@ -467,7 +467,7 @@ fn an_original_read_small_for_the_preview_shows_the_same_with_its_blurs_in_place
     for frame_index in [0, 5, 6, FRAME_COUNT - 1] {
         let shown = render(&mut preview, &plain, frame_index);
         assert_eq!(
-            read_frame_index_barcode(&VideoFrame::Yuv(shown)),
+            u64::from(read_frame_index_barcode(&VideoFrame::Yuv420(shown))),
             frame_index
         );
     }
