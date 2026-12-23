@@ -448,7 +448,7 @@ fn an_original_read_small_for_the_preview_shows_the_same_with_its_blurs_in_place
         backend: test_media_backend(),
         sufficient_longer_sides: Mutex::new(Vec::new()),
     };
-    let mut render = |renderer: &mut PreviewRenderer, project: &Project, frame_index: u64| {
+    let render = |renderer: &mut PreviewRenderer, project: &Project, frame_index: u64| {
         let time =
             FrameRate::FPS_30.timestamp_of_frame(frame_index) + TimeSpan::from_milliseconds(5);
         renderer
