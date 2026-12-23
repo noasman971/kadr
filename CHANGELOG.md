@@ -16,6 +16,12 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   title that lands on the end of the video ends exactly with it (decision record 0148).
 - What is placed on the preview is held on its guides in the same way.
 
+### Added (the phone's preview seen closer)
+
+- While a box to blur is placed, two fingers zoom into the preview, up to 8 times, and
+  move the picture, so that the box fits a small face. The button in the corner goes
+  closer on the box, then shows the whole picture again (decision record 0149).
+
 ### Fixed (vibrations that were not felt)
 
 - The phone's vibrations were too faint to be felt on some phones: Kadr now plays

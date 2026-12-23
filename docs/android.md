@@ -587,6 +587,13 @@ clip's bottom on the timeline, red where the face was lost), *Next moment to
 check*, *Correct here* (draw again there, then *Follow again* or *Only this
 frame*), the look, the strength, the shape and *Delete*.
 
+While the box is placed, **two fingers zoom into the preview** (decision 0149,
+`preview/previewZoom.ts`), up to 8 times, and move the picture; one finger still draws,
+moves and resizes the box, and moves the picture when it starts beside the box. The
+button in the corner of the preview goes closer on the box (2×, 4×), then shows the
+whole picture again. The web view enlarges the picture it has, and asks for one with up
+to twice as many pixels a side once the fingers are off. Nothing of the project changes.
+
 Checked on the API 36 emulator (2026-12-21) with real touch events through
 DevTools, on the first 8 seconds of the tracking benchmark
 (`scripts/generate-tracking-benchmark.ps1`: a 200 × 240 pattern moving over a

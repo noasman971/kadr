@@ -97,7 +97,7 @@ It is the source of truth for scope, phases and rules.
   catch-up (9j–9r, the owner's request of 2026-12-21) 0140–0159, the redesign of
   the phone's editor (9t) included: it took 0146, 0147, 0154 and 0155, and 0072 for
   the HDR colours. 0073 and 0074 are large videos on a phone. 0148 is the timeline's
-  magnet and the vibrations. Free in that block: 0149, 0156 to 0159.
+  magnet and the vibrations, 0149 the blur's zoom. Free in that block: 0156 to 0159.
 
 ## Commands
 

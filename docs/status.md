@@ -836,7 +836,8 @@ Rules for these sessions:
   instead of every frame, about 8 dB better at the same size. Measured on that phone with
   the `proxy_speed` example. The owner's word on it: "the APK works very well".
 - **9u, what the owner missed in that APK** (2026-12-24): vibrations that are felt, and
-  edges that hold on each other on the timeline (decision 0148).
+  edges that hold on each other on the timeline (decision 0148); the preview zoomed with
+  two fingers while a box to blur is placed (decision 0149).
 - The computer needs the Android SDK, an NDK (r30 on the laptop, 27.1 from Android
   Studio on the desktop PC), `cargo-ndk` and the `aarch64-linux-android` target,
   plus an emulator image for the device tests. docs/android.md, "Setting up the
