@@ -384,29 +384,68 @@ fn clips_heard_together_are_decoded_once_even_beyond_the_limit() {
     // The three tracks play the same file: one sound is enough.
     assert_eq!(backend.take_decoded_seconds().len(), 1);
 
-    let short_echo = project_playing(
-        &sound_description("a-minute.m4a".into(), 60),
-        Timestamp::ZERO,
-        Timestamp::from_whole_seconds(60),
-        2,
-    );
-    let mut session = EditSession::new(short_echo).unwrap();
-    let echoing_clip = session.project().timeline().clip_ids()[0];
-    session
-        .execute(SetSoundEffects::new(
-            echoing_clip,
-            vec![EffectKind::Echo(Echo::DEFAULT)],
-        ))
-        .unwrap();
-    heard_in_chunks(
+    // The echo needs the whole minute, the other clip a new part every ten
+    // seconds: whichever is mixed first, no part pushes the minute out.
+    for (echoing_track, first_decoded) in [(0, [(0, 60), (0, 10)]), (1, [(0, 10), (0, 60)])] {
+        let mut mixer = TimelineSoundMixer {
+            maximum_cached_samples_per_channel: Some(PROJECT_RATE),
+            ..TimelineSoundMixer::new()
+        };
+        let short_echo = project_playing(
+            &sound_description("a-minute.m4a".into(), 60),
+            Timestamp::ZERO,
+            Timestamp::from_whole_seconds(60),
+            2,
+        );
+        let mut session = EditSession::new(short_echo).unwrap();
+        let echoing_clip = session.project().timeline().clip_ids()[echoing_track];
+        session
+            .execute(SetSoundEffects::new(
+                echoing_clip,
+                vec![EffectKind::Echo(Echo::DEFAULT)],
+            ))
+            .unwrap();
+        heard_in_chunks(
+            &mut mixer,
+            session.project(),
+            &backend,
+            0..35 * PROJECT_RATE,
+            PROJECT_RATE,
+        );
+        let mut expected = first_decoded.to_vec();
+        expected.extend([(9, 20), (19, 30), (29, 40)]);
+        assert_eq!(
+            backend.take_decoded_seconds(),
+            expected,
+            "the echo on track {echoing_track}"
+        );
+    }
+}
+
+#[test]
+fn two_parts_still_meet_without_a_click_beyond_the_limit() {
+    // Each part comes at a level of its own: without the fade, a step of 0.25.
+    let backend = SyntheticSound::new(|request, _| request as f32 * 0.25);
+    let project = hour_long_project(1);
+    let mut mixer = TimelineSoundMixer {
+        maximum_cached_samples_per_channel: Some(PROJECT_RATE),
+        ..TimelineSoundMixer::new()
+    };
+    let heard = heard_in_chunks(
         &mut mixer,
-        session.project(),
+        &project,
         &backend,
-        0..8 * PROJECT_RATE,
+        9 * PROJECT_RATE..11 * PROJECT_RATE,
         PROJECT_RATE,
     );
-    // The echo needs the whole minute; the other clip its first part.
-    assert_eq!(backend.take_decoded_seconds(), [(0, 60), (0, 10)]);
+    assert_eq!(backend.take_decoded_seconds(), [(0, 10), (9, 20)]);
+    let largest_step = heard
+        .iter()
+        .step_by(2)
+        .zip(heard.iter().step_by(2).skip(1))
+        .map(|(sample, next)| (next - sample).abs())
+        .fold(0.0, f32::max);
+    assert!(largest_step < 0.001, "a step of {largest_step}");
 }
 
 #[test]

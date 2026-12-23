@@ -20,8 +20,9 @@
 //! processed again: trying settings does not decode the file again.
 //!
 //! What will be heard next can be made ahead, without holding the mixer
-//! meanwhile: ask [`TimelineSoundMixer::sounds_to_prepare`], make each
-//! ([`SoundToPrepare::make`]) and hand it back ([`TimelineSoundMixer::keep`]).
+//! meanwhile: ask [`TimelineSoundMixer::sounds_to_prepare`], make each still
+//! missing ([`TimelineSoundMixer::still_to_prepare`], [`SoundToPrepare::make`])
+//! and hand it back ([`TimelineSoundMixer::keep`]).
 
 use std::sync::Arc;
 
@@ -125,7 +126,7 @@ pub struct TimelineSoundMixer {
     maximum_cached_samples_per_channel: Option<usize>,
     /// How long the parts of a long clip are.
     part_length_in_seconds: u64,
-    /// Counts the ranges mixed: what the last one used is never forgotten for
+    /// Counts the ranges mixed: what the last one needs is never forgotten for
     /// lack of room, or clips heard together would push each other out and be
     /// decoded again for every range.
     request_count: u64,
@@ -176,18 +177,9 @@ impl TimelineSoundMixer {
             };
             let clip_first_sample = sample_index_at(clip.timeline_start, sample_rate);
             let first_sample_in_clip = sample.saturating_sub(clip_first_sample);
-            let parts = parts_of(recipe, self.part_length_in_seconds);
-            let heard_parts = parts.heard_between(first_sample_in_clip, usize::MAX);
-            for (index, part) in heard_parts.enumerate() {
-                // The part that ended just now still fades into the next one.
-                if index == 0
-                    && let Some(before) = parts.part_before(&part)
-                    && before.end_sample + before.overlap_in_samples > first_sample_in_clip
-                {
-                    still_heard.push(before.recipe);
-                }
-                still_heard.push(part.recipe);
-            }
+            let needed_parts = parts_of(recipe, self.part_length_in_seconds)
+                .needed_between(first_sample_in_clip, usize::MAX);
+            still_heard.extend(needed_parts.into_iter().map(|part| part.recipe));
         }
         self.clip_sounds
             .retain(|cached| still_heard.contains(&cached.recipe));
@@ -233,7 +225,19 @@ impl TimelineSoundMixer {
     ) -> Result<AudioBuffer, MediaError> {
         self.request_count += 1;
         let mut mix = AudioBuffer::silence(sample_rate, sample_count);
-        for heard in self.clips_heard(project, sample_rate, first_sample, sample_count) {
+        let clips_heard = self.clips_heard(project, sample_rate, first_sample, sample_count);
+        // Before anything is made: making a clip's sound must not push out the one
+        // of a clip mixed after it, which would be made again a moment later.
+        for heard in &clips_heard {
+            let end_sample = heard.first_sample_in_clip + heard.sample_count;
+            for part in heard
+                .parts
+                .needed_between(heard.first_sample_in_clip, end_sample)
+            {
+                self.mark_as_used(&part.recipe);
+            }
+        }
+        for heard in clips_heard {
             let samples = self.clip_samples(
                 backend,
                 &heard.parts,
@@ -273,6 +277,12 @@ impl TimelineSoundMixer {
             }
         }
         missing
+    }
+
+    /// `sound` if it is still to be made, or `None` once it is kept: a range mixed
+    /// since [`Self::sounds_to_prepare`] gave it may have needed it.
+    pub fn still_to_prepare(&self, sound: SoundToPrepare) -> Option<SoundToPrepare> {
+        self.sound_to_prepare(sound.recipe)
     }
 
     /// Keeps a sound made ahead, as if a range had just used it.
@@ -397,15 +407,21 @@ impl TimelineSoundMixer {
 
     /// The sound made by `recipe` if it is kept, marked most recently used.
     fn kept_sound(&mut self, recipe: &ClipSoundRecipe) -> Option<Arc<AudioBuffer>> {
+        self.mark_as_used(recipe)
+            .map(|cached| Arc::clone(&cached.sound))
+    }
+
+    /// Marks the sound made by `recipe`, if it is kept, as used by this request:
+    /// it is not forgotten before the next one.
+    fn mark_as_used(&mut self, recipe: &ClipSoundRecipe) -> Option<&CachedClipSound> {
         let position = self
             .clip_sounds
             .iter()
             .position(|cached| cached.recipe == *recipe)?;
         let mut cached = self.clip_sounds.remove(position);
         cached.last_used_by_request = self.request_count;
-        let sound = Arc::clone(&cached.sound);
         self.clip_sounds.push(cached);
-        Some(sound)
+        self.clip_sounds.last()
     }
 
     /// What making the sound of `recipe` takes, or `None` when it is kept.

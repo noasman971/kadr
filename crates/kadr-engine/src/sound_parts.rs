@@ -107,6 +107,20 @@ impl SoundParts {
         indices.map(|index| self.part(index))
     }
 
+    /// The parts [`Self::heard_between`] gives, after the one before them when it
+    /// still fades into the first: every part these samples are made of.
+    pub(crate) fn needed_between(&self, first_sample: usize, end_sample: usize) -> Vec<SoundPart> {
+        let mut needed: Vec<SoundPart> = self.heard_between(first_sample, end_sample).collect();
+        let fading = needed
+            .first()
+            .and_then(|first_part| self.part_before(first_part))
+            .filter(|before| before.end_sample + before.overlap_in_samples > first_sample);
+        if let Some(before) = fading {
+            needed.insert(0, before);
+        }
+        needed
+    }
+
     /// The part before `part`, if it does not start the clip.
     pub(crate) fn part_before(&self, part: &SoundPart) -> Option<SoundPart> {
         let length = self.part_length?;
@@ -250,6 +264,25 @@ mod tests {
         assert_eq!(heard(10 * RATE - 1, 10 * RATE + 1), [0, 10]);
         assert_eq!(heard(59 * RATE, 80 * RATE), [50]);
         assert!(heard(60 * RATE, 70 * RATE).is_empty());
+    }
+
+    #[test]
+    fn the_part_that_fades_into_the_first_one_heard_is_needed_too() {
+        let parts = parts_of(plain_recipe(60), 10);
+        let needed = |first: usize, end: usize| -> Vec<usize> {
+            parts
+                .needed_between(first, end)
+                .iter()
+                .map(|part| part.first_sample / RATE)
+                .collect()
+        };
+        let overlap = RATE / 100;
+        assert_eq!(needed(0, RATE), [0]);
+        assert_eq!(needed(10 * RATE, 11 * RATE), [0, 10]);
+        assert_eq!(needed(10 * RATE + overlap - 1, 11 * RATE), [0, 10]);
+        assert_eq!(needed(10 * RATE + overlap, 11 * RATE), [10]);
+        assert_eq!(needed(9 * RATE, 21 * RATE), [0, 10, 20]);
+        assert!(needed(60 * RATE, 61 * RATE).is_empty());
     }
 
     #[test]
