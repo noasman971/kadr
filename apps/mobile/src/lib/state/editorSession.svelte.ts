@@ -73,6 +73,7 @@ import {
 import { splitTitleRequestAt, titleOf, type TitleOnTrack } from "../editing/titleLanes";
 import { DEFAULT_FRAMES_AHEAD, measuredSizes, type PreviewArea } from "../measurement/measurementRun";
 import { playFrames, type PixelSize, type PlaybackRecord, type PlayerDependencies } from "../playback/framePlayer";
+import type { PreviewZoom } from "../preview/previewZoom";
 import { SoundPlayer, type SoundDependencies } from "../playback/soundPlayer";
 import { describeEditorFailure, translate, translateUndoLabel } from "../i18n/translate";
 import type { MobileMessageKey } from "../i18n/messages.en";
@@ -152,6 +153,12 @@ interface Load {
 }
 
 /**
+ * A zoomed preview's frames have at most this many times more pixels a side:
+ * beyond, each frame takes too long to come while the playhead moves.
+ */
+const LARGEST_ZOOM_DETAIL = 2;
+
+/**
  * How far the playhead moves at once, in ticks, for a picture from a little before to do
  * for a moment: a phone's videos have a whole picture every second.
  */
@@ -228,6 +235,10 @@ export class EditorSession {
   }
 
   private measuredPreviewArea = $state<PreviewArea>({ cssWidth: 0, cssHeight: 0, devicePixelRatio: 1 });
+  /** The part of the picture the preview shows closer (`null`: the whole picture). */
+  previewZoom = $state.raw<PreviewZoom | null>(null);
+  /** How many times more pixels a side the frames are asked with, for a zoomed preview. */
+  private zoomDetail = 1;
   exportState = $state<ExportState>({ phase: "idle" });
   transcription = $state<TranscriptionState>({ phase: "closed" });
   /** The model chosen in the subtitles sheet (`null`: the one the phone offers first). */
@@ -360,6 +371,18 @@ export class EditorSession {
   set previewArea(area: PreviewArea) {
     this.measuredPreviewArea = area;
     this.sharpenShownFrame();
+  }
+
+  /**
+   * Shows part of the picture closer (`null`: the whole of it). Once the fingers
+   * are off (`isSettled`), the frame is asked again with the detail this shows.
+   */
+  zoomPreview(zoom: PreviewZoom | null, isSettled: boolean): void {
+    this.previewZoom = zoom;
+    if (isSettled) {
+      this.zoomDetail = Math.min(zoom?.scale ?? 1, LARGEST_ZOOM_DETAIL);
+      this.sharpenShownFrame();
+    }
   }
 
   /** Asks the frame shown again when the preview area has room for a larger one. */
@@ -1630,9 +1653,10 @@ export class EditorSession {
     return splitRequestAt(view, this.playheadTicks);
   }
 
-  /** The size frames are asked at: the preview area in device pixels. */
-  private frameSize() {
-    return measuredSizes(this.previewArea).full;
+  /** The size frames are asked at: the preview area in device pixels, more when it is zoomed. */
+  private frameSize(): PixelSize {
+    const { width, height } = measuredSizes(this.previewArea).full;
+    return { width: Math.round(width * this.zoomDetail), height: Math.round(height * this.zoomDetail) };
   }
 
   private nextPaint(): Promise<number> {
