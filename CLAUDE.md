@@ -1107,6 +1107,11 @@ Details: [docs/architecture.md](docs/architecture.md).
 - Android's photo picker hides the chosen file's name (`OpenableColumns` gives
   its gallery number, `34.mp4`): `MediaPickerPlugin.kt` names such a copy like
   a camera video. Its Kotlin is compiled only by Gradle (the APK build).
+- A photo rewritten with `adb` (`screencap -p /sdcard/a.png`, `cat > …`) while
+  Android's photo picker is open reaches Kadr cut at its old length: "This picture
+  could not be shown", and an export that fails naming the file. The picker itself
+  serves it so: reading past the size it announces changes nothing. Give each test
+  picture its own name and index it before opening the picker.
 - **Mobile playback's sound** (decision 0049): the back end mixes it with the
   shared `kadr-app-backend::playback_sound` (the desktop's
   `TimelineSoundMixer`), and the frame player shows each frame when its sound
