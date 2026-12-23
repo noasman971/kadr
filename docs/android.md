@@ -1196,6 +1196,11 @@ on a phone:
 ./scripts/run-android-trial.ps1 -Abi arm64-v8a -BuildOnly             # only the APK, no device
 ```
 
+**On a phone that holds projects, do not let the script install.** When the phone's Kadr was
+signed on another computer, or this one has lost its debug key, the script uninstalls it, and
+the projects go with it. Use `-BuildOnly`, then `adb install -r`, which refuses another
+signature without erasing anything, then the script with `-SkipInstall`.
+
 Each video is measured with and without its proxy (`-Proxies Both`, the default;
 `Use` or `Off` for one of them; see "Proxies"), two frames asked ahead
 (`-FramesAhead`, what the app uses since decision 0044; `2,3,4` measures each depth,
@@ -1770,10 +1775,10 @@ brackets, and the engine's own time per jump (median):
   21 s for the 20 s video.
 
 To measure the phone with and without proxies, in one sitting (two frames ahead,
-the script's defaults):
+the script's defaults), once the APK is installed ("Building and running it"):
 
 ```powershell
-.\scripts\run-android-trial.ps1 -Serial <phone> -Abi arm64-v8a
+.\scripts\run-android-trial.ps1 -Serial <phone> -Abi arm64-v8a -SkipInstall
 ```
 
 ## Speech recognition
@@ -1880,7 +1885,7 @@ model offered first and the thread count.
   proxies and the trial uses them (decision 0046, "Proxies" above); on the emulator
   they cut scrubbing's p95 from 1.0 to 1.2 s to 0.11 to 0.23 s ("Proxies on the
   emulator" above). Measure the owner's phone with
-  `.\scripts\run-android-trial.ps1 -Serial <phone> -Abi arm64-v8a` (with and
+  `.\scripts\run-android-trial.ps1 -Serial <phone> -Abi arm64-v8a -SkipInstall` (with and
   without proxies, in one sitting). If jumps from a proxy still miss 150 ms there,
   try MediaCodec's low-latency decoding and dropping the frames asked for while the
   decoder works, measured the same way. On the CPU renderer, also watch playback
