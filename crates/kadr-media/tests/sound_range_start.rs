@@ -1,13 +1,15 @@
 //! A range of a file's sound starts on the sample asked, wherever it is in the
 //! file: it is the same range of the whole sound. A compressed sound cannot be
 //! decoded from any place at once, and what the decoder does not give after a
-//! jump must neither be missing nor make the range come early.
+//! jump must neither be missing nor make the range come early. Neither must sound
+//! the file itself does not have: silence stands for it.
 
 // Test helpers panic with the error on failure, which is how a test should fail.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::path::{Path, PathBuf};
 
+use ffmpeg_next as ffmpeg;
 use kadr_core::clip::PlaybackSpeed;
 use kadr_core::time::Timestamp;
 use kadr_media::{
@@ -130,6 +132,42 @@ fn read_sound(
         .to_vec()
 }
 
+/// Copies the compressed sound of `source`, an M4A file, into another one,
+/// `destination`. `new_time` gives the time of each packet, in samples, from its
+/// number and its time, or `None` to leave it out.
+fn copy_sound(
+    source: &Path,
+    destination: &Path,
+    sample_rate: u32,
+    new_time: impl Fn(usize, i64) -> Option<i64>,
+) {
+    ffmpeg::init().unwrap();
+    let mut input = ffmpeg::format::input(source).unwrap();
+    let sound = input.streams().best(ffmpeg::media::Type::Audio).unwrap();
+    let in_samples = ffmpeg::Rational(1, sample_rate as i32);
+    assert_eq!(sound.time_base(), in_samples);
+    let mut output = ffmpeg::format::output(destination).unwrap();
+    let mut output_stream = output
+        .add_stream(ffmpeg::encoder::find(ffmpeg::codec::Id::None))
+        .unwrap();
+    output_stream.set_parameters(sound.parameters());
+    output_stream.set_time_base(in_samples);
+    output.write_header().unwrap();
+    let output_time_base = output.stream(0).unwrap().time_base();
+    for (index, (_, mut packet)) in input.packets().enumerate() {
+        let Some(time) = new_time(index, packet.pts().unwrap()) else {
+            continue;
+        };
+        packet.set_pts(Some(time));
+        packet.set_dts(Some(time));
+        packet.rescale_ts(in_samples, output_time_base);
+        packet.set_position(-1);
+        packet.set_stream(0);
+        packet.write_interleaved(&mut output).unwrap();
+    }
+    output.write_trailer().unwrap();
+}
+
 /// The largest difference between the samples of two sounds.
 fn largest_difference(first: &[f32], second: &[f32]) -> f32 {
     first
@@ -198,6 +236,106 @@ fn a_range_of_an_aac_file_is_that_range_of_the_whole_sound() {
 #[test]
 fn a_range_of_an_mp3_file_is_that_range_of_the_whole_sound() {
     check_ranges_of(SoundFileFormat::Mp3);
+}
+
+#[test]
+fn what_follows_missing_sound_stays_in_its_place() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut problems = Vec::new();
+    for sample_rate in SAMPLE_RATES {
+        let complete_file = write_sound_file(
+            directory.path(),
+            SoundFileFormat::AacInM4a,
+            &rising_tone(sample_rate),
+        )
+        .unwrap();
+        let complete = read_whole_sound(&complete_file, sample_rate);
+        // From 2 to 3 s, rounded to whole frames, the file has no sound.
+        let file = directory
+            .path()
+            .join(format!("{sample_rate}-with-a-gap.m4a"));
+        let missing = i64::from(sample_rate) * 2..i64::from(sample_rate) * 3;
+        copy_sound(&complete_file, &file, sample_rate, |_, time| {
+            (!missing.contains(&time)).then_some(time)
+        });
+        let whole = read_whole_sound(&file, sample_rate);
+
+        let from = |milliseconds: u64| samples_in(milliseconds, sample_rate) * 2;
+        // The file's very end is left out: the tone stops short there.
+        let after_the_gap = from(3_200)..from(4_800);
+        assert_eq!(whole[..from(2_000)], complete[..from(2_000)]);
+        // An AAC frame lasts 64 ms at 16 kHz.
+        assert!(whole[from(2_070)..from(3_000)].iter().all(|s| *s == 0.0));
+        let difference = largest_difference(
+            &whole[after_the_gap.clone()],
+            &complete[after_the_gap.clone()],
+        );
+        if difference > LARGEST_DIFFERENCE {
+            problems.push(format!(
+                "at {sample_rate} Hz: {} samples early after the gap, {difference} apart",
+                samples_early(&whole[after_the_gap], &complete, from(3_200) / 2),
+            ));
+        }
+        // Before the gap, up to it, across each of its ends, within it, after it.
+        for start in [500, 1_000, 1_500, 2_020, 2_350, 2_900, 3_020, 3_400, 3_700] {
+            let range = read_range(&file, start, PlaybackSpeed::NORMAL, sample_rate);
+            let expected = &whole[from(start)..][..range.len()];
+            let difference = largest_difference(&range, expected);
+            if difference > LARGEST_DIFFERENCE {
+                problems.push(format!(
+                    "at {sample_rate} Hz, from {start} ms: {difference} apart from the whole"
+                ));
+            }
+        }
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+#[test]
+fn sound_with_slightly_irregular_times_gets_no_silence() {
+    let directory = tempfile::tempdir().unwrap();
+    for sample_rate in SAMPLE_RATES {
+        let exact_file = write_sound_file(
+            directory.path(),
+            SoundFileFormat::AacInM4a,
+            &rising_tone(sample_rate),
+        )
+        .unwrap();
+        let exact = read_whole_sound(&exact_file, sample_rate);
+        let samples_in_a_millisecond = f64::from(sample_rate) / 1_000.0;
+        // Up to 4 ms before or after its place, as a phone's clock may stamp it.
+        let irregular = |index: usize, time: i64| {
+            let shift = [0.0, 3.0, -2.0, 4.0, 1.0, -4.0, 2.0][index % 7];
+            time + (shift * samples_in_a_millisecond) as i64
+        };
+        // To the closest millisecond, as Matroska stores it.
+        let rounded = |_: usize, time: i64| {
+            let milliseconds = (time as f64 / samples_in_a_millisecond).round();
+            (milliseconds * samples_in_a_millisecond).round() as i64
+        };
+        let check = |name: &str, new_time: &dyn Fn(usize, i64) -> i64| {
+            let file = directory.path().join(format!("{sample_rate}-{name}.m4a"));
+            // The first packets hold what the encoder adds before the sound.
+            copy_sound(&exact_file, &file, sample_rate, |index, time| {
+                Some(if index < 7 {
+                    time
+                } else {
+                    new_time(index, time)
+                })
+            });
+            let sound = read_whole_sound(&file, sample_rate);
+            // But for the last frames, which their own times cut at the end.
+            let compared = samples_in(4_800, sample_rate) * 2;
+            let difference = largest_difference(&sound[..compared], &exact[..compared]);
+            assert!(
+                difference <= LARGEST_DIFFERENCE,
+                "{name} times at {sample_rate} Hz: {} samples late, {difference} apart",
+                samples_early(&exact, &sound, 0)
+            );
+        };
+        check("irregular", &irregular);
+        check("rounded", &rounded);
+    }
 }
 
 #[test]

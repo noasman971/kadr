@@ -37,6 +37,11 @@ const EXTENDED_PRIMARIES_AND_MATRICES: i32 = 7;
 const COLOR_STANDARD_VENDOR_START: i32 = 0x1_0000;
 /// How many primaries, and how many matrices, the vendor numbers count.
 const VENDOR_PRIMARIES_AND_MATRICES: i32 = 0x100;
+/// The least width, or height, of the pictures Android takes to be BT.2020 when
+/// nothing says their colours (AOSP, `setDefaultCodecColorAspectsIfNeeded`).
+const LEAST_SIDE_GUESSED_AS_BT2020: usize = 3_840;
+/// Their least area, for those less wide: a film's in 4K.
+const LEAST_AREA_GUESSED_AS_BT2020: usize = 3_840 * 1_634;
 /// `MediaFormat.COLOR_RANGE_FULL`.
 pub(crate) const COLOR_RANGE_FULL: i32 = 1;
 /// `MediaFormat.COLOR_RANGE_LIMITED`.
@@ -193,9 +198,11 @@ pub(crate) struct PictureColors {
 ///
 /// Two answers of a decoder are not taken as they come:
 ///
-/// - BT.2020 without an HDR curve, for an 8-bit video whose track does not say it:
-///   Android takes untagged 4K videos to be BT.2020, and converting an ordinary
-///   one would redden it. The standard then counts as not said;
+/// - BT.2020 without an HDR curve, for a video whose track does not say it: Android
+///   takes untagged 4K videos to be BT.2020, whatever their depth, and converting
+///   an ordinary one would redden it. The standard then counts as not said. A
+///   10-bit video too small for that guess is believed: the decoder read it in the
+///   video itself. One of 8 bits is not: it is hardly ever BT.2020;
 /// - another standard than the track's, with no curve: the decoder converted the
 ///   pictures, so the track's HDR curve is no longer theirs. The curve is SDR.
 pub(crate) fn picture_colors_for(
@@ -208,8 +215,9 @@ pub(crate) fn picture_colors_for(
         output.or(track).tags().transfer,
         Some(TransferCurve::Hlg | TransferCurve::Pq)
     );
+    let may_be_a_guess = !has_ten_bits || is_guessed_as_bt2020(width, height);
     let is_doubtful_bt2020 =
-        output.says_bt2020() && !has_hdr_curve && !has_ten_bits && !track.says_bt2020();
+        output.says_bt2020() && !has_hdr_curve && may_be_a_guess && !track.says_bt2020();
     let output = ColorEntries {
         standard: output.standard.filter(|_| !is_doubtful_bt2020),
         ..output
@@ -223,6 +231,14 @@ pub(crate) fn picture_colors_for(
         color_space: ordinary_color_space(tags, width, height),
         to_convert: tags.colors_to_convert(),
     }
+}
+
+/// Whether Android takes pictures of `width` × `height` to be BT.2020 when nothing
+/// says their colours.
+fn is_guessed_as_bt2020(width: usize, height: usize) -> bool {
+    width >= LEAST_SIDE_GUESSED_AS_BT2020
+        || height >= LEAST_SIDE_GUESSED_AS_BT2020
+        || width.saturating_mul(height) >= LEAST_AREA_GUESSED_AS_BT2020
 }
 
 /// Whether the decoder names an ordinary standard that is not the track's, and no
@@ -463,13 +479,46 @@ mod tests {
                     ordinary(YuvMatrix::Bt709, YuvRange::Limited)
                 );
             }
-            // The track says it too, or the pictures have 10 bits.
+            // The track says it too.
             assert!(colors_to_convert(bt2020, bt2020, false).is_some());
-            assert!(colors_to_convert(bt2020, silent, true).is_some());
         }
         // HDR curves are believed, whoever says them.
         let hlg = entries(COLOR_STANDARD_BT2020, 0, COLOR_TRANSFER_HLG);
         assert!(colors_to_convert(hlg, silent, false).is_some());
+    }
+
+    #[test]
+    fn a_ten_bit_video_is_bt2020_on_the_decoders_word_unless_android_guesses_it() {
+        let silent = ColorEntries::default();
+        let bt2020 = entries(
+            COLOR_STANDARD_BT2020,
+            COLOR_RANGE_LIMITED,
+            COLOR_TRANSFER_SDR_VIDEO,
+        );
+        // Guessed for any untagged video this large, lying or standing.
+        for size in [(3840, 2160), (2160, 3840), (3840, 1600), (3414, 1920)] {
+            assert_eq!(
+                picture_colors_for(bt2020, silent, true, size),
+                ordinary(YuvMatrix::Bt709, YuvRange::Limited),
+                "{size:?}"
+            );
+            let is_converted = |output, track| {
+                picture_colors_for(output, track, true, size)
+                    .to_convert
+                    .is_some()
+            };
+            assert!(is_converted(bt2020, bt2020), "the track says it, {size:?}");
+            let hlg = entries(COLOR_STANDARD_BT2020, 0, COLOR_TRANSFER_HLG);
+            assert!(is_converted(hlg, silent), "an HDR curve, {size:?}");
+        }
+        for size in [FULL_HD, (2560, 1440), (3200, 1800)] {
+            assert!(
+                picture_colors_for(bt2020, silent, true, size)
+                    .to_convert
+                    .is_some(),
+                "{size:?}"
+            );
+        }
     }
 
     #[test]

@@ -13,7 +13,7 @@ use std::sync::{Mutex, PoisonError};
 use super::ten_bit_decoding::VideoKind;
 
 /// Who gives a video's decoder.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum DecoderChoice {
     /// The one Android chooses for the codec: the phone's own, almost always.
     Phone,
