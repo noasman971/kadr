@@ -16,6 +16,8 @@
 //!
 //! `&trial=<hex>` asks for the frame as an edit would make it (decision record
 //! 0147): the bytes of the edit request's JSON, two hexadecimal digits each.
+//! `&quick=1` takes a picture from a little before where that is quicker (decision
+//! record 0074).
 
 use std::collections::HashMap;
 
@@ -41,6 +43,8 @@ struct FrameQuery {
     maximum_size: PictureSize,
     /// An edit under a finger, not made yet.
     trial: Option<Box<EditRequest>>,
+    /// Whether a picture from a little before will do, if it is quicker.
+    is_quick: bool,
 }
 
 /// Answers a request to the frame protocol, from another thread once the
@@ -63,9 +67,13 @@ pub fn answer_frame_request<R: Runtime>(
         responder.respond(failure_response(StatusCode::SERVICE_UNAVAILABLE, &error));
         return;
     };
-    let answer = state
-        .engine
-        .render_frame(query.time, query.maximum_size, query.trial, arrival);
+    let answer = state.engine.render_frame(
+        query.time,
+        query.maximum_size,
+        query.trial,
+        query.is_quick,
+        arrival,
+    );
     tauri::async_runtime::spawn(async move {
         let response = match wait_for(answer).await {
             Ok(bytes) => frame_response(bytes),
@@ -103,6 +111,7 @@ fn frame_query_of(query: &str) -> CommandResult<FrameQuery> {
             height_in_pixels: side("height")?,
         },
         trial: fields.get("trial").copied().map(trial_of).transpose()?,
+        is_quick: fields.get("quick") == Some(&"1"),
     })
 }
 
@@ -171,8 +180,11 @@ mod tests {
                     height_in_pixels: 3840,
                 },
                 trial: None,
+                is_quick: false,
             }
         );
+        let quick = frame_query_of("time=0&width=1&height=1&quick=1").unwrap();
+        assert!(quick.is_quick);
     }
 
     #[test]

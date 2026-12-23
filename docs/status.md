@@ -2,7 +2,8 @@
 
 Last updated: **2026-12-23**, on the laptop: the owner tried the redesigned editor
 (9t, pull requests: #78 to #81) on their phone with 22 videos in 4K HDR, and found it
-very slow, with a decoder error. Decision 0073 is the answer, to try on the phone.
+very slow, with a decoder error. Decision 0073 ended the error; decision 0074 (the GPU
+reads the videos, sharper proxies) answers the wait and the grain the owner saw next.
 Before that: 2026-12-10, with phase 9c (the Tauri Android trial, #39)
 and the start of phase 8, part 2 (CapCut-level features); 2026-12-04, with the review
 fixes of phases 7 and 8 (#36).
@@ -828,8 +829,13 @@ Rules for these sessions:
   **On the owner's phone (2026-12-23):** 22 videos in 4K HDR at 60 frames per second
   were very slow, and playback ended on a decoder error. Decision 0073: originals read
   small for the preview, decoders few and replaced when lost, proxies made faster, and
-  how far they are shown in the editor. **Left:** measuring it on that phone
-  (`preview_frame_times`), and the owner's word on speed and colours.
+  how far they are shown in the editor. The owner's word on it: smooth once every video
+  is prepared, but that takes far too long, and the preview has a kind of grain. Decision
+  0074: the phone's GPU reads the originals (110 pictures per second in 4K HDR instead of
+  37), so nothing waits for the proxies any more, and those keep a keyframe every 8 frames
+  instead of every frame, about 8 dB better at the same size. Measured on that phone with
+  the `proxy_speed` example. **Left:** the owner's word on speed, sharpness and colours in
+  the app.
 - The computer needs the Android SDK, an NDK (r30 on the laptop, 27.1 from Android
   Studio on the desktop PC), `cargo-ndk` and the `aarch64-linux-android` target,
   plus an emulator image for the device tests. docs/android.md, "Setting up the

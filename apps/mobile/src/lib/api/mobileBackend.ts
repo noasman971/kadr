@@ -74,13 +74,15 @@ export function proxyStatus(name: string): Promise<ProxyStatus | null> {
 
 /**
  * How far the small copies of the open project's videos are
- * (`src-tauri/src/proxy_maker.rs`): the preview is slower until they are made.
+ * (`src-tauri/src/proxy_maker.rs`).
  */
 export interface VideoPreparation {
   videoCount: number;
   preparedCount: number;
   /** How much of all of them is done, from 0 to 1. */
   fraction: number;
+  /** Whether the preview is slower until then: not where the phone's GPU reads the videos. */
+  isPreviewSlower: boolean;
 }
 
 export function videoPreparation(): Promise<VideoPreparation> {
@@ -115,17 +117,22 @@ const FRAME_PROTOCOL_SCHEME = "kadr-frame";
 
 /**
  * The same frame as {@link renderTimedPreviewFrame}, fetched from the frame
- * protocol; with a `trial`, as this edit would make it (nothing is changed).
+ * protocol; with a `trial`, as this edit would make it (nothing is changed). When
+ * `isQuick`, a video not prepared yet may show a picture from up to a second before.
  */
 export async function fetchTimedPreviewFrame(
   timeTicks: number,
   maxWidth: number,
   maxHeight: number,
   trial: EditRequest | null = null,
+  isQuick = false,
 ): Promise<ArrayBuffer> {
   const query = new URLSearchParams({ time: String(timeTicks), width: String(maxWidth), height: String(maxHeight) });
   if (trial) {
     query.set("trial", hexadecimalOf(JSON.stringify(trial)));
+  }
+  if (isQuick) {
+    query.set("quick", "1");
   }
   // Never from a cache: after an edit, the same time shows another picture.
   const response = await fetch(`${convertFileSrc("frame", FRAME_PROTOCOL_SCHEME)}?${query.toString()}`, {

@@ -89,6 +89,36 @@ impl PreviewRenderer {
         timeline_time: Timestamp,
         maximum_size: PictureSize,
     ) -> Result<YuvPicture, PreviewError> {
+        self.composer.take_quick_pictures(false);
+        self.render(project, backend, timeline_time, maximum_size)
+    }
+
+    /// The same as [`render_frame`](Self::render_frame) as quickly as possible: a video
+    /// without a proxy may show a picture from up to a second or so before (on a phone,
+    /// its keyframe). For a finger that slides fast over the timeline; the exact frame
+    /// is asked for when it slows down.
+    ///
+    /// # Errors
+    ///
+    /// See [`PreviewError`].
+    pub fn render_quick_frame(
+        &mut self,
+        project: &Project,
+        backend: &dyn MediaBackend,
+        timeline_time: Timestamp,
+        maximum_size: PictureSize,
+    ) -> Result<YuvPicture, PreviewError> {
+        self.composer.take_quick_pictures(true);
+        self.render(project, backend, timeline_time, maximum_size)
+    }
+
+    fn render(
+        &mut self,
+        project: &Project,
+        backend: &dyn MediaBackend,
+        timeline_time: Timestamp,
+        maximum_size: PictureSize,
+    ) -> Result<YuvPicture, PreviewError> {
         let drawn_size = composition_size_for(project.settings().canvas_size, maximum_size);
         let frame = self.composer.compose_frame_at_size::<PreviewError>(
             project,

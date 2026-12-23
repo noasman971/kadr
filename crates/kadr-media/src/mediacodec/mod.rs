@@ -69,11 +69,15 @@ mod export_capabilities;
 #[cfg(target_os = "android")]
 mod extractor;
 #[cfg(target_os = "android")]
+mod gpu_reading;
+#[cfg(target_os = "android")]
 mod mp4_sink;
 #[cfg(target_os = "android")]
 mod muxer;
 #[cfg(target_os = "android")]
 mod probe;
+#[cfg(target_os = "android")]
+mod system_messages;
 #[cfg(target_os = "android")]
 mod video_proxy;
 #[cfg(target_os = "android")]
@@ -100,8 +104,8 @@ mod android_backend {
     use kadr_core::time::Timestamp;
 
     use super::{
-        audio_segment, export_capabilities, mp4_sink, probe, reading_report, still_image,
-        video_proxy, video_source,
+        audio_segment, export_capabilities, gpu_reading, mp4_sink, probe, reading_report,
+        still_image, video_proxy, video_source,
     };
     use crate::audio_buffer::AudioBuffer;
     use crate::backend::{
@@ -184,6 +188,11 @@ mod android_backend {
             Ok(Box::new(
                 video_source::MediaCodecVideoFrameSource::open_proxy(file_path)?,
             ))
+        }
+
+        fn preview_waits_for_proxies(&self) -> bool {
+            // Known once a large video was opened. Until then, nothing is said.
+            gpu_reading::known_failure().is_some()
         }
 
         fn decode_audio_segment(

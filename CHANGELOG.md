@@ -8,6 +8,19 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
 
 ## [Unreleased]
 
+### Fixed (waiting and grain on a phone)
+
+- Large videos play and scrub at once on a phone, without waiting for their small copies:
+  the phone's GPU reads the decoder's pictures where they are, about three times faster
+  than before for 4K HDR at 60 frames per second (decision record 0074). *Preparing 42%*
+  now shows only on a phone whose GPU cannot do it.
+- The preview no longer has a kind of grain once a video is prepared: the small copies
+  keep a whole picture every 8 frames instead of every frame, and are much sharper at the
+  same size. Those made before are made again by themselves.
+- Sliding fast over the timeline shows a close picture first, then the exact one.
+- Colours are no longer scrambled in files written with Android 17's software video
+  encoder.
+
 ### Fixed (large videos on a phone)
 
 - Videos in 4K, HDR or at 60 frames per second no longer have each picture copied whole

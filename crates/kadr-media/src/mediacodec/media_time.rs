@@ -18,11 +18,11 @@ pub(crate) const FRAME_START_TOLERANCE: TimeSpan =
     TimeSpan::from_ticks((TICKS_PER_SECOND as u128).div_ceil(MICROSECONDS_PER_SECOND) as u64);
 
 /// Beyond this distance ahead, jumping to a keyframe is faster than decoding
-/// forward, in a video whose keyframes are a second or two apart.
-pub(crate) const MAXIMUM_FORWARD_DECODING_DISTANCE: TimeSpan = TimeSpan::from_milliseconds(2_000);
-/// The same in a proxy, where every frame is a keyframe (decision record 0046):
-/// a jump decodes the frame asked for alone, so only the next few frames are
-/// cheaper to reach by decoding forward than by emptying the decoder.
+/// forward, in a video whose keyframes are a second apart, as phones film them.
+pub(crate) const MAXIMUM_FORWARD_DECODING_DISTANCE: TimeSpan = TimeSpan::from_milliseconds(1_000);
+/// The same in a proxy, whose keyframes are a few frames apart (decision records 0046
+/// and 0074): only the next few frames are cheaper to reach by decoding forward than by
+/// emptying the decoder.
 pub(crate) const MAXIMUM_FORWARD_DECODING_DISTANCE_IN_PROXIES: TimeSpan =
     TimeSpan::from_milliseconds(100);
 
@@ -264,7 +264,8 @@ mod tests {
 
         assert!(needs_jump(current, Timestamp::from_whole_seconds(4)));
         assert!(needs_jump(current, Timestamp::from_whole_seconds(8)));
-        assert!(!needs_jump(current, Timestamp::from_milliseconds(6_500)));
+        assert!(needs_jump(current, Timestamp::from_milliseconds(6_500)));
+        assert!(!needs_jump(current, Timestamp::from_milliseconds(5_900)));
         assert!(!needs_jump(None, Timestamp::ZERO));
         assert!(needs_jump(None, Timestamp::from_whole_seconds(3)));
     }
@@ -283,7 +284,7 @@ mod tests {
         // The next frames at 30 fps are decoded forward, as in playback.
         assert!(!needs_jump(Timestamp::from_milliseconds(5_033)));
         assert!(!needs_jump(Timestamp::from_milliseconds(5_100)));
-        // Anything further is a jump: it decodes one frame.
+        // Anything further is a jump: it decodes a few frames at most.
         assert!(needs_jump(Timestamp::from_milliseconds(5_200)));
         assert!(needs_jump(Timestamp::from_milliseconds(6_500)));
         assert!(needs_jump(Timestamp::from_whole_seconds(4)));

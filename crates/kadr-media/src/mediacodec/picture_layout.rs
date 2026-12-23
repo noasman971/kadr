@@ -55,6 +55,9 @@ pub(crate) const COLOR_FORMAT_YUV420_FLEXIBLE: i32 = 0x7F42_0888;
 /// `COLOR_FormatYUVP010`: 10 bits per sample, U and V side by side (Android 13
 /// and later). This is what Kadr asks decoders for HDR videos.
 pub(crate) const COLOR_FORMAT_YUV_P010: i32 = 54;
+/// `COLOR_FormatSurface`: pictures shown on a window, never given in memory.
+#[cfg(target_os = "android")]
+pub(crate) const COLOR_FORMAT_SURFACE: i32 = 0x7F00_0789;
 
 /// Qualcomm "Venus" row alignment, in bytes.
 const QCOM_32M_ROW_ALIGNMENT: usize = 128;

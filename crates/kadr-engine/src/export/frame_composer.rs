@@ -107,6 +107,8 @@ struct SourceReading<'path> {
     sufficient_longer_side: Option<u32>,
     /// Set for a clip played backwards.
     backwards: Option<BackwardsReading>,
+    /// Whether the quickest picture near the moment will do.
+    is_quick: bool,
 }
 
 /// How to read a clip's file for a clip played backwards: in windows of
@@ -179,6 +181,9 @@ pub(crate) struct FrameComposer {
     color_tables: ColorTableLibrary,
     /// Proxies to read instead of their originals: the preview's only.
     proxies: Option<Arc<ReadyProxies>>,
+    /// Whether a video without a proxy may show a picture from a little before the
+    /// moment: the preview's only, under a finger that slides fast.
+    takes_quick_pictures: bool,
 }
 
 impl FrameComposer {
@@ -191,12 +196,20 @@ impl FrameComposer {
             subtitle_pictures: HashMap::new(),
             color_tables: ColorTableLibrary::default(),
             proxies: None,
+            takes_quick_pictures: false,
         }
     }
 
     /// Reads the proxies listed in `proxies` instead of their originals.
     pub(crate) fn use_proxies(&mut self, proxies: Arc<ReadyProxies>) {
         self.proxies = Some(proxies);
+    }
+
+    /// Lets a video without a proxy show the quickest picture near the moment asked for
+    /// ([`VideoFrameSource::quick_frame_near`]), or not. A clip with a tracked blur or
+    /// a stabilisation never does: both belong to the exact picture.
+    pub(crate) fn take_quick_pictures(&mut self, takes_quick_pictures: bool) {
+        self.takes_quick_pictures = takes_quick_pictures;
     }
 
     /// Closes every decoder (they reopen when needed), so their files can be
@@ -510,6 +523,7 @@ impl FrameComposer {
             &media_asset.description,
             source_time,
             backwards_reading,
+            self.takes_quick_pictures && !needs_exact_pictures(clip),
         )?;
         let shown_size = PictureSize {
             width_in_pixels: picture.width(),
@@ -547,7 +561,8 @@ impl FrameComposer {
     /// read, even opened again, is dropped from the list, and the original is read instead. A proxy
     /// is upright: it is not used for a project describing lying pictures, whose
     /// blurs and crops would not fit it (decision record 0070). A clip played
-    /// backwards reads either in windows (`backwards_reading`).
+    /// backwards reads either in windows (`backwards_reading`). With `is_quick`, the
+    /// file itself gives the quickest picture near the moment.
     fn picture_preferably_from_proxy(
         &mut self,
         backend: &dyn MediaBackend,
@@ -555,6 +570,7 @@ impl FrameComposer {
         description: &MediaAssetDescription,
         source_time: Timestamp,
         backwards_reading: Option<BackwardsReading>,
+        is_quick: bool,
     ) -> Result<Arc<VideoFrame>, MediaError> {
         let original_path = description.file_path.as_path();
         let proxy = self
@@ -577,6 +593,7 @@ impl FrameComposer {
                 is_proxy: true,
                 sufficient_longer_side: None,
                 backwards: proxy_reading,
+                is_quick: false,
             };
             if let Ok(picture) = self.picture_read(backend, clip_id, reading, source_time) {
                 return Ok(picture);
@@ -599,6 +616,7 @@ impl FrameComposer {
                 },
             ),
             backwards: backwards_reading,
+            is_quick,
         };
         self.picture_read(backend, clip_id, reading, source_time)
     }
@@ -617,7 +635,13 @@ impl FrameComposer {
         let mut read_once = || {
             let picture = self
                 .video_source_of(backend, clip_id, reading)
-                .and_then(|source| source.frame_at(source_time));
+                .and_then(|source| {
+                    if reading.is_quick {
+                        source.quick_frame_near(source_time)
+                    } else {
+                        source.frame_at(source_time)
+                    }
+                });
             if picture.is_err() {
                 self.open_sources.remove(&clip_id);
             }
@@ -641,6 +665,7 @@ impl FrameComposer {
             is_proxy,
             sufficient_longer_side,
             backwards,
+            is_quick: _,
         } = reading;
         let reads_backwards = backwards.is_some();
         let has_matching_source = self.open_sources.get(&clip_id).is_some_and(|open_source| {
@@ -910,6 +935,17 @@ fn covering_window_of(
     })
 }
 
+/// Whether what is drawn on the clip's picture belongs to one exact frame.
+fn needs_exact_pictures(clip: &Clip) -> bool {
+    clip.effects.iter().any(|effect| {
+        effect.is_enabled
+            && matches!(
+                effect.kind,
+                EffectKind::TrackedBlur(_) | EffectKind::Stabilization(_)
+            )
+    })
+}
+
 /// The areas the clip's enabled tracked blurs hide on the frame of its video
 /// (at `frame_rate`, when known) that shows `source_time`. Frames a blur never
 /// analysed get the wider margin of lost frames (`TrackedBlur::hidden_area_at`).
@@ -946,7 +982,12 @@ pub(crate) fn hidden_regions_of(
 
 #[cfg(test)]
 mod tests {
-    use kadr_core::commands::{AddClip, AddTrack, CreatedObjectsExt, ImportMedia, TrackPosition};
+    use kadr_core::commands::{
+        AddClip, AddEffect, AddTrack, CreatedObjectsExt, ImportMedia, TrackPosition,
+    };
+    use kadr_core::effect::{
+        PixelRegion, RegionSample, RegionSampleOrigin, TrackedBlur, TrackingConfidence,
+    };
     use kadr_core::history::EditSession;
     use kadr_core::project::ProjectSettings;
 
@@ -1079,6 +1120,59 @@ mod tests {
             [&*proxy_path, &*proxy_path, &*video]
         );
         assert!(proxies.proxy_for(&video).is_none());
+    }
+
+    #[test]
+    fn quick_pictures_are_for_originals_whose_clip_needs_no_exact_one() {
+        let video = Path::new("video.mp4");
+        let project = project_showing(&[video]);
+        let backend = UnreliableVideos::default();
+        let mut composer = composer();
+        compose(&mut composer, &project, &backend, 0).unwrap();
+        assert_eq!(backend.quick_pictures_asked(), 0, "nobody asked for them");
+
+        composer.take_quick_pictures(true);
+        compose(&mut composer, &project, &backend, 100).unwrap();
+        assert_eq!(backend.quick_pictures_asked(), 1);
+
+        // A blur a moment away from its face would show it.
+        let (_, clip) = project.timeline().all_clips().next().unwrap();
+        let clip_id = clip.id;
+        let mut session = EditSession::new(project).unwrap();
+        session
+            .execute(AddEffect::new(
+                clip_id,
+                EffectKind::TrackedBlur(TrackedBlur {
+                    region_samples: vec![RegionSample {
+                        source_time: Timestamp::ZERO,
+                        region: PixelRegion {
+                            left_in_pixels: 2.0,
+                            top_in_pixels: 2.0,
+                            width_in_pixels: 6.0,
+                            height_in_pixels: 4.0,
+                        },
+                        confidence: TrackingConfidence::Confident,
+                        origin: RegionSampleOrigin::UserSelection,
+                    }],
+                    ..TrackedBlur::with_default_style()
+                }),
+            ))
+            .unwrap();
+        compose(&mut composer, session.project(), &backend, 200).unwrap();
+        assert_eq!(backend.quick_pictures_asked(), 1);
+    }
+
+    #[test]
+    fn a_proxy_always_gives_the_exact_picture() {
+        let folder = tempfile::tempdir().unwrap();
+        let (video, _, proxies) = video_with_proxy(folder.path());
+        let project = project_showing(&[&video]);
+        let backend = UnreliableVideos::default();
+        let mut composer = composer();
+        composer.use_proxies(proxies);
+        composer.take_quick_pictures(true);
+        compose(&mut composer, &project, &backend, 0).unwrap();
+        assert_eq!(backend.quick_pictures_asked(), 0);
     }
 
     #[test]

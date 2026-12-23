@@ -15,16 +15,19 @@ use ndk::media::media_codec::{
     OutputBuffer,
 };
 use ndk::media::media_format::MediaFormat;
+use ndk::native_window::NativeWindow;
 
 pub(crate) use super::codec_waiting::{CODEC_POLL_TIMEOUT, StallWatch};
 use super::codec_waiting::{StartFailure, start_with_retries};
 use super::color_tags::ColorEntries;
 use super::extractor::MediaExtractor;
 use super::picture_layout::{
-    CropRectangle, PictureBufferLayout, PictureFormatEntries, PictureLayoutError,
+    COLOR_FORMAT_YUV420_FLEXIBLE, COLOR_FORMAT_YUV420_SEMI_PLANAR, CropRectangle,
+    PictureBufferLayout, PictureFormatEntries, PictureLayoutError,
 };
 use super::reading_report::DescribedOutput;
 use super::software_decoding::{DecoderChoice, software_decoder_names};
+use super::system_messages::receive_system_messages;
 
 /// Format entry: the codec type, for example `video/avc`.
 pub(crate) const KEY_MIME: &str = "mime";
@@ -113,13 +116,14 @@ pub(crate) fn mime_type_of(format: &mut MediaFormat) -> Option<String> {
 /// Fails when Android has no decoder for the track's codec, or it cannot start.
 pub(crate) fn start_decoder(track_format: &mut MediaFormat) -> Result<MediaCodec, String> {
     start_with_retries(
-        || start_decoder_once(track_format, DecoderChoice::Phone),
+        || start_decoder_once(track_format, DecoderChoice::Phone, None),
         std::thread::sleep,
     )
 }
 
 /// Creates, configures and starts a decoder for a track, or says why it did not. A
-/// decoder that refuses is closed before this returns.
+/// decoder that refuses is closed before this returns. With a `window`, the pictures
+/// are shown on it instead of being given in memory.
 ///
 /// # Errors
 ///
@@ -127,10 +131,12 @@ pub(crate) fn start_decoder(track_format: &mut MediaFormat) -> Result<MediaCodec
 pub(crate) fn start_decoder_once(
     track_format: &mut MediaFormat,
     choice: DecoderChoice,
+    window: Option<&NativeWindow>,
 ) -> Result<MediaCodec, StartFailure> {
     let mime_type = mime_type_of(track_format).ok_or_else(|| {
         StartFailure::NoSuchCodec("the track does not say which codec it uses".to_string())
     })?;
+    receive_system_messages();
     let decoder = match choice {
         DecoderChoice::Phone => MediaCodec::from_decoder_type(&mime_type),
         DecoderChoice::Software => software_decoder_names(&mime_type)
@@ -141,7 +147,7 @@ pub(crate) fn start_decoder_once(
         StartFailure::NoSuchCodec(format!("this phone has no decoder for {mime_type}"))
     })?;
     decoder
-        .configure(track_format, None, MediaCodecDirection::Decoder)
+        .configure(track_format, window, MediaCodecDirection::Decoder)
         .map_err(|error| StartFailure::Refused(codec_failure("setting up the decoder", error)))?;
     decoder
         .start()
@@ -178,6 +184,22 @@ pub(crate) fn described_output_of(format: &MediaFormat) -> DescribedOutput {
     }
 }
 
+/// The colour format to ask `encoder` to take pictures in.
+///
+/// "Any layout" (flexible) lets the phone's own encoder say which it prefers. Android's
+/// must be told: on a phone of Android 17 it answered with one layout (planar) and read
+/// another (semi-planar), and the colours it wrote were scrambled.
+pub(crate) fn input_color_format_for(encoder: &MediaCodec) -> i32 {
+    let is_androids_own = encoder
+        .name()
+        .is_ok_and(|name| name.starts_with("c2.android.") || name.starts_with("OMX.google."));
+    if is_androids_own {
+        COLOR_FORMAT_YUV420_SEMI_PLANAR
+    } else {
+        COLOR_FORMAT_YUV420_FLEXIBLE
+    }
+}
+
 /// The layout an encoder's format expects pictures in.
 ///
 /// # Errors
@@ -197,6 +219,23 @@ pub(crate) fn crop_of(format: &MediaFormat, layout: &PictureBufferLayout) -> Cro
             CropRectangle::from_inclusive_bounds(left, top, right, bottom)
         })
         .unwrap_or_else(|| CropRectangle::whole_picture(layout.coded_width, layout.coded_height))
+}
+
+/// The size of what is shown of a decoder's pictures, whatever their layout.
+pub(crate) fn shown_size_of(format: &MediaFormat) -> Option<(usize, usize)> {
+    let cropped = format
+        .rect(KEY_CROP)
+        .and_then(|(left, top, right, bottom)| {
+            CropRectangle::from_inclusive_bounds(left, top, right, bottom)
+        })
+        .map(|crop| (crop.width, crop.height));
+    let whole = || {
+        Some((
+            usize::try_from(format.i32(KEY_WIDTH)?).ok()?,
+            usize::try_from(format.i32(KEY_HEIGHT)?).ok()?,
+        ))
+    };
+    cropped.or_else(whole)
 }
 
 /// The colour entries of a track's or a decoder's format.

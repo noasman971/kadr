@@ -1,6 +1,8 @@
 # 0073. A phone reads large videos small, and few at once
 
-- Status: Accepted
+- Status: Accepted; since decision record
+  [0074](0074-a-phones-gpu-reads-large-videos.md), the GPU reads the pictures where it can,
+  and *Preparing 42%* shows only where it cannot
 - Date: 2026-12-23
 
 ## Context

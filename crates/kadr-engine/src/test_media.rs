@@ -59,6 +59,7 @@ struct DecoderCounts {
     times_taken_back: AtomicUsize,
     open: AtomicUsize,
     most_open: AtomicUsize,
+    quick_pictures: AtomicUsize,
 }
 
 impl UnreliableVideos {
@@ -85,6 +86,11 @@ impl UnreliableVideos {
     /// The most decoders open at once so far.
     pub(crate) fn most_decoders_open(&self) -> usize {
         self.decoders.most_open.load(Ordering::SeqCst)
+    }
+
+    /// How many pictures were asked to be quick rather than exact so far.
+    pub(crate) fn quick_pictures_asked(&self) -> usize {
+        self.decoders.quick_pictures.load(Ordering::SeqCst)
     }
 
     /// The description of a one-minute video of this backend.
@@ -125,6 +131,11 @@ impl VideoFrameSource for UnreliableDecoder {
             8,
             image::Rgba([200, 100, 50, 255]),
         ))))
+    }
+
+    fn quick_frame_near(&mut self, source_time: Timestamp) -> Result<Arc<VideoFrame>, MediaError> {
+        self.decoders.quick_pictures.fetch_add(1, Ordering::SeqCst);
+        self.frame_at(source_time)
     }
 }
 

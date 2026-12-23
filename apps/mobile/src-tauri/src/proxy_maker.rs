@@ -1,9 +1,9 @@
 //! The thread that makes the open project's proxies (decisions 0055, 0046 and
 //! 0146).
 //!
-//! On a phone, every opaque video gets a small proxy whose frames are all
-//! keyframes, so a jump decodes one frame instead of everything since the
-//! keyframe before it. The preview reads it through the shared
+//! On a phone, every opaque video gets a small proxy with a keyframe every few
+//! frames, so a jump decodes those instead of up to a second of the original
+//! (decision 0074). The preview reads it through the shared
 //! [`ReadyProxies`]; a measurement can turn proxies off to compare.
 //!
 //! The thread has a media backend of its own: making a proxy decodes the whole
@@ -77,8 +77,7 @@ const PROXY_FOLDER_LIMIT_IN_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 /// The storage a proxy always leaves free: the app still has projects to save
 /// and videos to export, and the phone slows down and warns below it.
 const FREE_SPACE_LEFT_IN_BYTES: u64 = 1024 * 1024 * 1024;
-/// About what the phone's encoder writes for a proxy, every frame a keyframe
-/// (`BITS_PER_PIXEL_EVERY_FRAME_A_KEYFRAME` in kadr-media).
+/// About what the phone's encoder writes for a proxy (`BITS_PER_PIXEL` in kadr-media).
 const PROXY_BITS_PER_PIXEL: f64 = 0.3;
 /// Frame rate assumed when a file gives none.
 const ASSUMED_FRAMES_PER_SECOND: f64 = 30.0;
@@ -117,8 +116,7 @@ pub enum ProxyStatus {
     },
 }
 
-/// How far the proxies of the open project are: until they are all made, the
-/// preview is slower.
+/// How far the proxies of the open project are.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VideoPreparation {
@@ -128,6 +126,9 @@ pub struct VideoPreparation {
     pub prepared_count: usize,
     /// How much of all of them is done (0 to 1).
     pub fraction: f64,
+    /// Whether the preview is slower until they are all made, which the editor then
+    /// says: not on a phone whose GPU reads the videos (decision record 0074).
+    pub is_preview_slower: bool,
 }
 
 /// When the preview was last asked for a frame: the proxies give way to it.
@@ -290,6 +291,8 @@ impl SharedProxies {
             } else {
                 statuses.values().map(done).sum::<f64>() / statuses.len() as f64
             },
+            is_preview_slower: create_platform_media_backend()
+                .map_or(true, |backend| backend.preview_waits_for_proxies()),
         }
     }
 

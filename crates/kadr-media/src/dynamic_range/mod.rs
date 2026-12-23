@@ -22,6 +22,8 @@ mod source_colors;
 mod stored_picture;
 mod transfer_curves;
 
+#[cfg(all(feature = "mediacodec", target_os = "android"))]
+pub(crate) use picture_conversion::ConversionNumbers;
 #[cfg(any(feature = "ffmpeg", all(feature = "mediacodec", target_os = "android")))]
 pub(crate) use picture_conversion::SdrConverter;
 pub(crate) use source_colors::{

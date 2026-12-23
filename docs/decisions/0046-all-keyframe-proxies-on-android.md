@@ -1,6 +1,8 @@
 # 0046. Proxies on Android: every opaque video, 1280 × 720, every frame a keyframe, made with MediaCodec
 
-- Status: Accepted
+- Status: Accepted; since decision record
+  [0074](0074-a-phones-gpu-reads-large-videos.md), a keyframe every 8 frames instead of
+  every frame, and the GPU shrinks the pictures where it can
 - Date: 2026-12-11
 
 ## Context

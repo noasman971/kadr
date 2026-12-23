@@ -250,21 +250,23 @@ them one or two seconds apart: a jump decodes everything from the keyframe befor
 the frame asked for, up to 60 frames. On the owner's phone a jump took 191 to 214 ms
 in the engine (median), 355 to 374 ms at p95, against the trial's 150 ms scrubbing
 limit. As on the computer (decision 0055), the preview reads a **proxy** instead:
-on a phone, a small video whose every frame is a keyframe
-([decision 0046](decisions/0046-all-keyframe-proxies-on-android.md)).
+on a phone, a small video with a keyframe every 8 frames
+([decision 0046](decisions/0046-all-keyframe-proxies-on-android.md), changed by
+[decision 0074](decisions/0074-a-phones-gpu-reads-large-videos.md)).
 
 - **Which videos, what format**: `ProxyFormat::PHONE` (`kadr_engine::proxies`),
   which `ProxyFormat::for_this_platform()` and `ProxyCache::new` pick on Android.
   Every opaque video gets a proxy (`ProxyRule::EveryVideo`, reason `SlowToJump`;
-  never one that may be transparent), at most 1280 × 720 either way round, every
-  frame a keyframe. Each proxy's description (`<key>.json`) records the format it
+  never one that may be transparent), at most 1280 × 720 either way round, a
+  keyframe every 8 frames. Each proxy's description (`<key>.json`) records the format it
   was made in, so a cache never uses a computer's proxy on a phone or the other way
   round.
 - **How it is made**: `MediaBackend::make_video_proxy` in the MediaCodec backend
   (`kadr-media/src/mediacodec/video_proxy.rs`). The original is decoded in order by
-  MediaCodec, each picture shrunk on the CPU by Kadr's box filter
+  MediaCodec, each picture shrunk by the GPU ("Reading with the GPU", below) or, where
+  it cannot, on the CPU by Kadr's box filter
   (`kadr_media::picture_shrinking`: Android has no swscale), encoded by the phone's
-  H.264 encoder (Baseline profile, `i-frame-interval` 0, about 8 Mbit/s at
+  H.264 encoder (Baseline profile, 0.3 bits per pixel, about 8 Mbit/s at
   720p30; Android's software encoders if it refuses) and written by Android's MP4
   writer, at the original's frame times and with its colour matrix and range. No
   sound. About 60 MB per minute.
@@ -314,6 +316,27 @@ rows straight from the decoder's memory. Proxies are encoded on a thread of thei
 after five seconds without a frame asked for, the thumbnails after one: a phone has few
 decoders. When one is lost in the middle of a video, `adb logcat -s Kadr` says so ("failed
 after giving pictures", with the reason and the wait before the next try).
+
+## Reading with the GPU
+
+Pictures asked smaller than the video (preview, thumbnails, proxies) never pass through
+the processor's memory at full size
+([decision 0074](decisions/0074-a-phones-gpu-reads-large-videos.md)): the decoder shows
+them to the GPU, which shrinks them, turns them upright and converts HDR to SDR
+(`kadr-media/src/mediacodec/gpu_reading/`). On the owner's phone, a 4K HDR video at 60
+frames per second is read at 106 to 130 frames per second this way, and at 37 without.
+
+- It needs `GL_EXT_YUV_target`. Without it, or after a failure, the processor reads the
+  pictures as before; the log line of the video says which one does.
+- **The emulator has no such extension**: check a change there on a real phone. The test
+  `the_gpu_gives_the_pictures_the_processor_does` compares both ways, and says so when it
+  is skipped.
+- `KADR_GPU_READING=off` turns it off, for a program started from `adb shell`.
+- The `proxy_speed` example of `kadr-engine` measures reading, jumps and proxies on a
+  phone, and writes a few of the pictures as PNG files.
+- While videos have no proxy, a jump of a second or more shows the keyframe before the
+  moment first, then the exact frame (`quick=1` in the frame protocol). The editor says
+  *Preparing 42%* only where the GPU cannot read the videos.
 
 ## Colours, and the log line of each video
 

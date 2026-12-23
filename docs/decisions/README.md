@@ -44,6 +44,8 @@ rewritten: if a decision changes, a new record supersedes the old one.
 | [0070](0070-pictures-are-upright-from-the-decoder-on.md) | Pictures are upright from the decoder on: a phone's rotation is applied by the media backend, old projects are corrected when opened | Accepted |
 | [0071](0071-the-app-proves-itself-to-kadr-mcp.md) | The app proves itself to `kadr-mcp` with a key only the user can read before any call goes to it | Accepted |
 | [0072](0072-hdr-videos-become-sdr-at-the-decoder.md) | HDR videos become SDR at the decoder: both media backends convert HLG, PQ and BT.2020 pictures to BT.709 with the same maths | Accepted |
+| [0073](0073-a-phone-reads-large-videos-small.md) | A phone reads large videos small, and few at once | Accepted |
+| [0074](0074-a-phones-gpu-reads-large-videos.md) | A phone's GPU reads large videos, and its proxies have a keyframe every 8 frames | Accepted |
 | [0080](0080-export-resolutions-keep-the-shape-to-the-pixel.md) | Export resolutions (480p to 4K) keep the project's shape to the pixel: even sides, and a size within one pixel of the shape counts as the same shape | Accepted |
 | [0085](0085-sound-fades-on-clip-edges.md) | Sound fades: two lengths stored on the clip, multiplying its volume | Accepted |
 | [0086](0086-loudness-normalisation.md) | Loudness: EBU R128 measured in Rust, normalising scales each clip's volume | Accepted |

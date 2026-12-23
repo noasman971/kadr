@@ -12,7 +12,7 @@
 //!   source frame kept at its time.
 //! - On a phone every video gets one (each jump through the system's decoder
 //!   starts at the keyframe before, too slow for scrubbing), fitting inside
-//!   1280 × 720, every frame a keyframe.
+//!   1280 × 720, a keyframe every 8 frames.
 //! - [`ProxyCache`] is the folder of proxies, outside every project. A proxy's
 //!   name comes from its source's full path, length and modification time, and a
 //!   small description next to it is checked before use: a changed or moved
@@ -127,14 +127,16 @@ impl ProxyFormat {
     };
 
     /// A phone's proxies (decision record 0046): every video, fitting inside
-    /// 1280 × 720 (sharp enough for a phone's preview area, and quick to decode),
-    /// every frame a keyframe, so that a jump decodes the frame asked for alone.
+    /// 1280 × 720 (sharp enough for a phone's preview area, and quick to decode), a
+    /// keyframe every 8 frames: a jump takes 15 ms on a phone, and the pictures have
+    /// no visible blocks, as they had with the same bits and nothing but keyframes
+    /// (decision record 0074).
     pub const PHONE: Self = Self {
         largest_size: PictureSize {
             width_in_pixels: 1280,
             height_in_pixels: 720,
         },
-        frames_per_keyframe: 1,
+        frames_per_keyframe: 8,
         rule: ProxyRule::EveryVideo,
     };
 
@@ -1343,7 +1345,7 @@ mod tests {
     }
 
     #[test]
-    fn a_phone_gives_every_opaque_video_a_small_all_keyframe_proxy() {
+    fn a_phone_gives_every_opaque_video_a_small_proxy_that_is_quick_to_jump_in() {
         let phone = ProxyFormat::PHONE;
         assert_eq!(
             phone.need_of(&video("h264", size(1920, 1080), 30)),
@@ -1362,7 +1364,13 @@ mod tests {
             ..video("h264", size(1920, 1080), 30)
         };
         assert_eq!(phone.need_of(&transparent), None);
-        assert_eq!(phone.frames_per_keyframe, 1);
+        assert_eq!(phone.frames_per_keyframe, 8);
+        // Proxies with nothing but keyframes, from before, are made again.
+        let all_keyframes = ProxyFormat {
+            frames_per_keyframe: 1,
+            ..phone
+        };
+        assert_ne!(all_keyframes.made_as(), phone.made_as());
         assert_eq!(phone.picture_size_for(size(1920, 1080)), size(1280, 720));
         assert_eq!(phone.picture_size_for(size(1080, 1920)), size(720, 1280));
         assert_eq!(phone.picture_size_for(size(3840, 2160)), size(1280, 720));
