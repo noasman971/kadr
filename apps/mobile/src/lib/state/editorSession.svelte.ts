@@ -11,6 +11,7 @@
 
 import {
   isCommandError,
+  type EditNotice,
   type EditRequest,
   type EditResponse,
   type ExportEvent,
@@ -33,6 +34,8 @@ import type {
   MobileExportChoices,
   MobileExportFormat,
   PickedFiles,
+  PickProgress,
+  ProjectStarted,
   ProjectSummary,
 } from "../api/editorBackend";
 import { fetchTimedPreviewFrame } from "../api/mobileBackend";
@@ -61,11 +64,11 @@ import { reorderRequestOf } from "../editing/mainTrackOrder";
 import {
   cueOf,
   cueTextRequestOf,
+  cueTimesAfterTrim,
   cueTimingRequestOf,
   removeCueRequestOf,
   splitCueRequestAt,
   type CueOnTrack,
-  type CueTimes,
 } from "../editing/subtitleLanes";
 import { splitTitleRequestAt, titleOf, type TitleOnTrack } from "../editing/titleLanes";
 import { DEFAULT_FRAMES_AHEAD, measuredSizes, type PreviewArea } from "../measurement/measurementRun";
@@ -76,6 +79,7 @@ import type { MobileMessageKey } from "../i18n/messages.en";
 import { BlurTool } from "./blurTool.svelte";
 import { ClipMenuTool } from "./clipMenuTool.svelte";
 import { ClipSettingsTool } from "./clipSettings.svelte";
+import { shownTrialOf } from "./editTrials";
 import { ExportChoicesTool } from "./exportChoices.svelte";
 import { FormatTool } from "./formatTool.svelte";
 import { KeyframeTool, movedOntoKeyframe } from "./keyframeTool.svelte";
@@ -96,8 +100,8 @@ export interface ExportedVideo {
  * Where the export stands. The user first chooses the video or its sound alone
  * (`choosing`). Once written, the file is moved into the gallery (`saving`,
  * decision record 0049); `gallery` says where it went, `null` when it stayed in
- * the app's folder (Android 9, the computer, or a failure, which
- * `galleryFailure` explains).
+ * the app's folder (Android 9, the computer, or a gallery that did not take it:
+ * `hasGalleryFailed`).
  */
 export type ExportState =
   | { phase: "idle" }
@@ -109,9 +113,9 @@ export type ExportState =
       format: MobileExportFormat;
       video: ExportedVideo;
       gallery: GalleryVideo | null;
-      galleryFailure: string | null;
+      hasGalleryFailed: boolean;
     }
-  | { phase: "failed"; details: string }
+  | { phase: "failed"; details: string; unreadableFileName?: string | null }
   | { phase: "cancelled" };
 
 /**
@@ -136,6 +140,19 @@ export interface Loading {
   total: number;
 }
 
+/**
+ * A project or files on their way into the editor, or a project of the home
+ * screen being changed. It is over once done, or once the user has left it:
+ * nothing it still brings is shown then.
+ */
+interface Load {
+  /** How many chosen files leaving now would lose: their copies are under way (0: none that is known). */
+  copyingCount: number;
+}
+
+/** What the pickers answer when no file was chosen, or none had to be. */
+const NOTHING_PICKED: PickedFiles = { names: [], failedCount: 0, noSpaceCount: 0 };
+
 /** The cue whose words the sheet edits, and the opening it belongs to. */
 export interface CueWordsEditing {
   clipId: number;
@@ -154,6 +171,8 @@ export class EditorSession {
   hasFrame = $state(false);
   /** The selected clip of the main track, or subtitle cue (`null`: none). */
   selectedClipId = $state<number | null>(null);
+  /** The clip a finger trims, moves or lifts on the timeline (`null`: none). */
+  heldClipId: number | null = null;
   /** The cue whose words the sheet edits (`null`: the sheet is closed). */
   cueWords = $state<CueWordsEditing | null>(null);
   /** A project is being created, opened or picked. */
@@ -169,6 +188,12 @@ export class EditorSession {
    */
   noticesShown = $state(0);
 
+  /**
+   * Whether the notice stays until the user closes it (`keepNotice`), or
+   * something else is said: the others fade by themselves.
+   */
+  isNoticeKept = $state(false);
+
   /** A short message after an undo or redo ("Undone: split a clip"). */
   get notice(): string | null {
     return this.#notice;
@@ -176,10 +201,25 @@ export class EditorSession {
 
   set notice(words: string | null) {
     this.#notice = words;
+    this.isNoticeKept = false;
     if (words !== null) {
       this.noticesShown += 1;
     }
   }
+
+  /**
+   * Says `words` until the user closes them: which of the files chosen are
+   * missing is said nowhere else, and the user may be in another app while
+   * they are copied. Again on the home screen when the project is being left.
+   */
+  private keepNotice(words: string): void {
+    this.notice = words;
+    this.isNoticeKept = true;
+    if (this.closing) {
+      this.closing.filesNotice = words;
+    }
+  }
+
   private measuredPreviewArea = $state<PreviewArea>({ cssWidth: 0, cssHeight: 0, devicePixelRatio: 1 });
   exportState = $state<ExportState>({ phase: "idle" });
   transcription = $state<TranscriptionState>({ phase: "closed" });
@@ -219,8 +259,26 @@ export class EditorSession {
   private renderer: FrameRenderer | null = null;
   private readonly sound = new SoundPlayer(this.soundDependencies());
   private lastChange: Promise<unknown> = Promise.resolve();
+  /** The last export's start: over once the back end has answered. */
+  private exportStart: Promise<void> = Promise.resolve();
+  /** What the user waits for now (`null`: nothing). */
+  private load: Load | null = null;
+  /** Whether what an earlier page was doing was asked for (`takeUpAgain`). */
+  private hasTakenUp = false;
+  /** The project being left, with what to say of its files on the home screen; `null` when none is. */
+  private closing: { filesNotice: string | null } | null = null;
   private isShowingFrame = false;
+  /** Why the last frame could not be shown: no longer said once another one is. */
+  private frameFailure: string | null = null;
   private wantedTicks: number | null = null;
+  /** The edit under a finger, or the words being typed: shown by the preview and not made yet (`tryOut`, `tryWords`). */
+  private trial: EditRequest | null = null;
+  private isTryingOut = false;
+  /**
+   * What was tried out and is being made, the first asked first: the project
+   * does not have these yet, and the preview keeps showing them (`shownTrialOf`).
+   */
+  private sentTrials: EditRequest[] = [];
   /** The moment and the size of the last frame asked or played. */
   private lastAskedFrame: { ticks: number; size: PixelSize } | null = null;
   /** Bumped on every play, pause and seek, so an old playback knows it must stop. */
@@ -321,6 +379,46 @@ export class EditorSession {
     } catch (error) {
       this.failure = describeEditorFailure(error);
     }
+    if (!this.hasTakenUp) {
+      this.hasTakenUp = true;
+      await this.takeUpAgain();
+    }
+  }
+
+  /**
+   * Shows again what an earlier page was doing, once, when this one starts:
+   * the project it was editing and its export. Says that files being chosen
+   * were lost, and that an export of an earlier run reached the gallery.
+   */
+  private async takeUpAgain(): Promise<void> {
+    const heardEvents: ExportEvent[] = [];
+    let hear = (event: ExportEvent): void => {
+      heardEvents.push(event);
+    };
+    try {
+      const start = await this.inOrder(() => backend.startPage((event) => hear(event)));
+      const isFree = !this.view && !this.load;
+      if (start.view && isFree) {
+        this.showProject(start.view);
+        const standing = start.export;
+        if (standing) {
+          this.exportState = { phase: "running", format: standing.format, fraction: 0, filePath: standing.filePath };
+          hear = (event) => this.followExport(event, standing.format);
+          const missedEvents = standing.lastEvent ? [standing.lastEvent, ...heardEvents] : heardEvents;
+          missedEvents.forEach(hear);
+        }
+      }
+      if (start.isPickLost && isFree) {
+        this.keepNotice(translate("home.pickLost"));
+      }
+      const savedCount = await backend.publishWaitingExports();
+      if (savedCount > 0 && !this.view && !this.load) {
+        const words = translate(savedCount === 1 ? "home.oneExportSaved" : "home.exportsSaved", { count: savedCount });
+        this.notice = this.notice ? `${this.notice} ${words}` : words;
+      }
+    } catch (error) {
+      this.failure = describeEditorFailure(error);
+    }
   }
 
   /**
@@ -329,43 +427,87 @@ export class EditorSession {
    * closes, and says how many files are copied.
    */
   async pickAndCreateProject(): Promise<boolean> {
-    return this.whileBusy(async () => {
-      const picked = await backend.pickSeveral((progress) => (this.loading = { what: "project", ...progress }));
+    return this.whileBusy(async (load) => {
+      const picked = await backend.pickSeveral((progress) => this.followCopies(load, "project", progress));
       if (picked.names.length === 0) {
         return false;
       }
-      await this.startProject(picked.names, picked.failedCount);
-      return true;
+      return this.bringProject(load, () => backend.createProject(picked.names), picked);
     });
   }
 
   /** Starts a project from a video of the app's media folder. */
   async createProject(mediaFileName: string): Promise<boolean> {
-    return this.whileBusy(async () => {
+    return this.whileBusy(async (load) => {
       this.loading = { what: "project", copied: 0, total: 0 };
-      await this.startProject([mediaFileName], 0);
-      return true;
+      return this.bringProject(load, () => backend.createProject([mediaFileName]));
     });
-  }
-
-  private async startProject(mediaFileNames: string[], failedCount: number): Promise<void> {
-    const started = await backend.createProject(mediaFileNames);
-    this.showProject(started.view);
-    this.tellFilesLeftOut(started.leftOut.length + failedCount);
   }
 
   async openProject(fileName: string): Promise<boolean> {
-    return this.whileBusy(async () => {
+    return this.whileBusy(async (load) => {
       this.loading = { what: "project", copied: 0, total: 0 };
-      this.showProject(await backend.openProject(fileName));
+      return this.bringProject(load, async () => ({ view: await backend.openProject(fileName), leftOut: [] }));
+    });
+  }
+
+  /**
+   * Shows the project the back end creates or opens with `bring`; answers
+   * whether it did. It takes its turn among the changes: the back end keeps the
+   * last project it was given, and closes whichever is open, so a project left
+   * while it was on its way must have come, and been closed by that leaving,
+   * before the next one is asked for.
+   */
+  private async bringProject(
+    load: Load,
+    bring: () => Promise<ProjectStarted>,
+    picked: PickedFiles = NOTHING_PICKED,
+  ): Promise<boolean> {
+    return this.inOrder(async () => {
+      if (this.load !== load) {
+        return false;
+      }
+      // The project is made from here on, even if the user leaves.
+      load.copyingCount = 0;
+      const { view, leftOut } = await bring();
+      if (this.load !== load) {
+        return false;
+      }
+      this.showProject(view);
+      this.tellFilesLeftOut(leftOut, picked);
       return true;
     });
   }
 
-  /** Says that some of the chosen files are missing from the timeline. */
-  private tellFilesLeftOut(count: number): void {
-    if (count > 0) {
-      this.notice = translate(count === 1 ? "editor.oneFileLeftOut" : "editor.filesLeftOut", { count });
+  /** Shows how far the copies of the files chosen for `load` are, while the user waits for them. */
+  private followCopies(load: Load, what: Loading["what"], progress: PickProgress): void {
+    if (this.load === load) {
+      load.copyingCount = progress.total;
+      this.loading = { what, ...progress };
+    }
+  }
+
+  /**
+   * Says that some of the chosen files are missing from the timeline: those
+   * `leftOut`, which could not be read, and those of `picked` that were not copied,
+   * for want of space or not.
+   */
+  private tellFilesLeftOut(leftOut: string[], picked: PickedFiles): void {
+    const { noSpaceCount } = picked;
+    const unreadableCount = leftOut.length + picked.failedCount - noSpaceCount;
+    const sentences: string[] = [];
+    if (unreadableCount > 0) {
+      sentences.push(
+        translate(unreadableCount === 1 ? "editor.oneFileLeftOut" : "editor.filesLeftOut", { count: unreadableCount }),
+      );
+    }
+    if (noSpaceCount > 0) {
+      sentences.push(
+        translate(noSpaceCount === 1 ? "editor.oneFileWithoutSpace" : "editor.filesWithoutSpace", { count: noSpaceCount }),
+      );
+    }
+    if (sentences.length > 0) {
+      this.keepNotice(sentences.join(" "));
     }
   }
 
@@ -379,10 +521,13 @@ export class EditorSession {
     return this.changeProjects(() => backend.deleteProject(fileName));
   }
 
-  /** Runs a change of the home screen's projects, then lists them again. */
+  /**
+   * Runs a change of the home screen's projects, once a project left while it
+   * was opening is closed (an open one is refused), then lists them again.
+   */
   private async changeProjects(change: () => Promise<unknown>): Promise<boolean> {
     const isDone = await this.whileBusy(async () => {
-      await change();
+      await this.inOrder(change);
       return true;
     });
     if (isDone) {
@@ -391,8 +536,22 @@ export class EditorSession {
     return isDone;
   }
 
-  /** Leaves the project (it is saved) for the home screen. */
+  /**
+   * Leaves the project (it is saved) for the home screen, or the one still on
+   * its way: the home screen is then back at once, and a project the back end
+   * was already making or opening is closed once it comes.
+   */
   async closeProject(): Promise<void> {
+    this.notice = null;
+    const lostFiles = this.leaveLoad();
+    // Tapped twice, the second tap says again what the first one said.
+    const closing = (this.closing ??= { filesNotice: null });
+    closing.filesNotice = lostFiles ?? closing.filesNotice;
+    if (closing.filesNotice !== null) {
+      this.keepNotice(closing.filesNotice);
+    }
+    // What was refused in the editor is over; what fails from now on is said at home.
+    this.failure = null;
     this.pause();
     // The back end stops its transcription, its blur analysis and its
     // loudness measure when the project closes.
@@ -401,19 +560,51 @@ export class EditorSession {
     this.settings.forget();
     this.subtitleTools.forget();
     this.keyframes.forget();
+    // Words still in the field belong to the project left.
+    void this.title.commitWords();
     this.title.forget();
     this.transition.forget();
     this.format.forget();
     this.picture.forget();
     this.clipMenu.forget();
     await this.inOrder(async () => {
-      await backend.closeProject();
-      this.view = null;
-      this.hasFrame = false;
-      this.selectedClipId = null;
-      this.cueWords = null;
+      try {
+        await backend.closeProject();
+      } finally {
+        this.closing = null;
+      }
+      if (this.view) {
+        this.view = null;
+        this.hasFrame = false;
+        this.selectedClipId = null;
+        this.cueWords = null;
+        // Said again on the home screen: only what is about files, not what the
+        // last change said (an undo).
+        this.notice = null;
+        if (closing.filesNotice !== null) {
+          this.keepNotice(closing.filesNotice);
+        }
+      }
     });
     await this.loadHome();
+  }
+
+  /**
+   * Stops waiting for what is on its way: the screen can be used again at once.
+   * The copies of the files chosen stop too, and those made are deleted, since
+   * nothing will use them: answers the words that say so, `null` when no file
+   * is lost.
+   */
+  private leaveLoad(): string | null {
+    const copyingCount = this.load?.copyingCount ?? 0;
+    // Also those a tool asked for (a video replacing a clip's). Copies that
+    // could not be stopped only take storage.
+    void backend.stopCopies().catch(() => undefined);
+    this.endLoad();
+    if (copyingCount === 0) {
+      return null;
+    }
+    return this.view ? filesNotAdded(copyingCount, this.view.name) : translate("home.projectNotCreated");
   }
 
   /** Moves the playhead and shows its frame; stops playback. */
@@ -459,15 +650,17 @@ export class EditorSession {
   /**
    * Plays from the playhead (from the start when it is at the end) with its
    * sound, which is the clock: each frame is shown when its sound is heard
-   * (decision 0049). Without a sound output it plays silently.
+   * (decision 0049). Without a sound output it plays silently. Plays up to
+   * `untilTicks`, the end by default; answers whether it got there.
    */
-  async play(): Promise<void> {
+  async play(untilTicks: number | null = null): Promise<boolean> {
     const view = this.view;
     if (!view || view.durationTicks <= 0) {
-      return;
+      return false;
     }
     const frameRate = frameRateOf(view);
-    const frameCount = frameIndexAt(Math.max(0, view.durationTicks - 1), frameRate) + 1;
+    const endTicks = Math.min(untilTicks ?? view.durationTicks, view.durationTicks);
+    const frameCount = frameIndexAt(Math.max(0, endTicks - 1), frameRate) + 1;
     let firstFrame = frameIndexAt(snapToFrame(this.playheadTicks, frameRate), frameRate);
     if (firstFrame >= frameCount - 1) {
       firstFrame = 0;
@@ -477,9 +670,9 @@ export class EditorSession {
     this.isPlaying = true;
     // Started in the tap's own task: the web view lets sound start only there.
     const startTicks = ticksOfFrame(firstFrame, frameRate);
-    const hasSound = await this.sound.start(startTicks, view.durationTicks, view.settings.audioSampleRate);
+    const hasSound = await this.sound.start(startTicks, endTicks, view.settings.audioSampleRate);
     if (generation !== this.playbackGeneration) {
-      return;
+      return false;
     }
     const size = this.frameSize();
     const record = await playFrames(
@@ -504,12 +697,28 @@ export class EditorSession {
     if (record.failures[0]) {
       this.failure = record.failures[0].message;
     }
-    if (generation === this.playbackGeneration) {
-      // The end: the last frame's sound has been heard, and the output can rest.
-      this.isPlaying = false;
-      this.sound.stop();
-      this.sharpenShownFrame();
+    if (generation !== this.playbackGeneration) {
+      return false;
     }
+    // The end: the last frame's sound has been heard, and the output can rest.
+    this.isPlaying = false;
+    this.sound.stop();
+    this.sharpenShownFrame();
+    return true;
+  }
+
+  /**
+   * Plays from `startTicks` to `endTicks` once (a transition just chosen);
+   * answers whether it got there: not when paused, or started again meanwhile.
+   */
+  async playStretch(startTicks: number, endTicks: number): Promise<boolean> {
+    const view = this.view;
+    if (!view) {
+      return false;
+    }
+    this.pause();
+    this.playheadTicks = Math.min(snapToFrame(Math.max(0, startTicks), frameRateOf(view)), lastFrameStartOf(view));
+    return this.play(endTicks);
   }
 
   /** Selects a clip of the main track, a subtitle cue, a sound or a title (`null`: none); a title comes onto the preview. */
@@ -554,24 +763,24 @@ export class EditorSession {
   /**
    * *Add* (phase 9k, decision records 0141 and 0146): videos and photos chosen
    * in the photo picker, inserted one after the other at the main track's cut
-   * nearest the playhead, the later clips moving on; their import and placement
-   * one undo step. A clip added alone is selected.
+   * nearest where the playhead was at the tap, the later clips moving on; their
+   * import and placement one undo step. A clip added alone is selected.
    */
   async addMedia(): Promise<void> {
     await this.addPickedFiles(
-      () => backend.pickSeveral((progress) => (this.loading = { what: "files", ...progress })),
-      (view) => insertionAt(view, this.playheadTicks),
+      (load) => backend.pickSeveral((progress) => this.followCopies(load, "files", progress)),
+      insertionAt,
     );
   }
 
-  /** *Music*: a sound chosen in the file picker, starting at the playhead on a sound lane. */
+  /** *Music*: a sound chosen in the file picker, starting where the playhead was at the tap, on a sound lane. */
   async addMusic(): Promise<void> {
     await this.addPickedFiles(
       async () => {
         const fileName = await backend.pickMedia("sound");
-        return { names: fileName === null ? [] : [fileName], failedCount: 0 };
+        return { ...NOTHING_PICKED, names: fileName === null ? [] : [fileName] };
       },
-      (view) => musicPlacementAt(view, this.playheadTicks),
+      musicPlacementAt,
     );
   }
 
@@ -591,31 +800,38 @@ export class EditorSession {
     }
   }
 
-  /** Moves the selected sound clip to start at `startTicks` on its lane. */
-  async moveSelectedAudioClip(startTicks: number): Promise<void> {
-    const selected = this.selectedAudioClip;
-    const request = selected ? audioMoveRequestOf(selected.clip, startTicks) : null;
-    if (request) {
-      await this.edit(request);
-    }
+  // What a finger does to a clip of the timeline names the clip it held, never
+  // the selection: files added meanwhile can have taken it.
+
+  /** Moves the sound clip `clipId` to start at `startTicks` on its lane. */
+  async moveAudioClip(clipId: number, startTicks: number): Promise<void> {
+    await this.editShown((view) => {
+      const found = audioClipOf(view, clipId);
+      return found && audioMoveRequestOf(found.clip, startTicks);
+    });
   }
 
-  /** Trims the selected sound clip's `edge` to `times`, nothing else moving. */
-  async trimSelectedAudioClip(edge: ClipEdge, times: ClipTimes): Promise<void> {
-    const selected = this.selectedAudioClip;
-    const request = selected ? audioTrimRequestOf(selected.clip, edge, times) : null;
-    if (request) {
-      await this.edit(request);
-    }
+  /** Trims the `edge` of the sound clip `clipId` to `times`, nothing else moving. */
+  async trimAudioClip(clipId: number, edge: ClipEdge, times: ClipTimes): Promise<void> {
+    await this.editShown((view) => {
+      const found = audioClipOf(view, clipId);
+      return found && audioTrimRequestOf(found.clip, edge, times);
+    });
   }
 
-  /** Gives the selected cue new times (a finger moved one of its edges). */
-  async retimeSelectedCue(times: CueTimes): Promise<void> {
-    const selected = this.selectedCue;
-    const request = selected ? cueTimingRequestOf(selected.cue, times) : null;
-    if (request) {
-      await this.edit(request);
-    }
+  /**
+   * Moves the `edge` of the cue `clipId` by `movedTicks`, from where the cue is
+   * by then: files added before it meanwhile move it with the main track.
+   */
+  async retimeCue(clipId: number, edge: ClipEdge, movedTicks: number): Promise<void> {
+    await this.editShown((view) => {
+      const found = cueOf(view, clipId);
+      if (!found) {
+        return null;
+      }
+      const { track, cue } = found;
+      return cueTimingRequestOf(cue, cueTimesAfterTrim(track, cue, edge, movedTicks, frameRateOf(view), view.durationTicks));
+    });
   }
 
   /** Opens the sheet that changes the selected cue's words. */
@@ -648,13 +864,18 @@ export class EditorSession {
     this.cueWords = null;
   }
 
-  /** Trims the selected clip's `edge` so it lasts `durationTicks`, the rest of the track following. */
-  async trimSelected(edge: ClipEdge, durationTicks: number): Promise<void> {
-    const clip = this.selectedClip;
-    const request = clip ? rippleTrimRequestOf(clip, edge, durationTicks) : null;
-    if (request) {
-      await this.edit(request);
-    }
+  /** Trims the `edge` of the main track's clip `clipId` so it lasts `durationTicks`, the rest of the track following. */
+  async trimClip(clipId: number, edge: ClipEdge, durationTicks: number): Promise<void> {
+    await this.editShown((view) => {
+      const track = mainTrackOf(view);
+      const clip = track && clipOf(track, clipId);
+      return clip && rippleTrimRequestOf(clip, edge, durationTicks);
+    });
+  }
+
+  /** `editInTurn` for the project shown now. */
+  private editShown(requestFor: (view: ProjectView) => EditRequest | null): Promise<number[]> {
+    return this.editInTurn(requestFor, this.view?.openingIdentity ?? null);
   }
 
   /**
@@ -663,23 +884,156 @@ export class EditorSession {
    * the playhead changes the keyframe under it, when there is one.
    */
   async edit(request: EditRequest, openingIdentity: number | null = this.view?.openingIdentity ?? null): Promise<number[]> {
+    if (this.isTryingOut) {
+      this.trial = movedOntoKeyframe(request, this.view);
+      return [];
+    }
+    const tried = this.sendTrial();
+    return this.inOrder(() => this.applyInTurn(request, openingIdentity, tried));
+  }
+
+  /**
+   * Sends the edit `requestFor` makes of the view once the edits asked before
+   * it are answered: a change counted from what a clip shows (a quarter turn, a
+   * mirror) then counts twice when tapped twice, however fast. Nothing is sent
+   * when `requestFor` answers `null`, or once the project of `openingIdentity`
+   * is no longer the one shown. Not for a change shown live (`tryOut`), which
+   * must be known at once.
+   */
+  async editInTurn(
+    requestFor: (view: ProjectView) => EditRequest | null | Promise<EditRequest | null>,
+    openingIdentity: number | null,
+  ): Promise<number[]> {
+    const tried = this.sendTrial();
+    return this.inOrder(async () => {
+      const view = this.view;
+      const request = view && view.openingIdentity === openingIdentity ? await requestFor(view) : null;
+      if (!request) {
+        this.takeBackTrial(tried);
+        return [];
+      }
+      return this.applyInTurn(request, openingIdentity, tried);
+    });
+  }
+
+  /**
+   * Has the back end make `request`, whose turn has come, and shows its view or
+   * why it was refused; `tried` is what the preview showed of it meanwhile.
+   */
+  private async applyInTurn(
+    request: EditRequest,
+    openingIdentity: number | null,
+    tried: EditRequest | null,
+  ): Promise<number[]> {
+    try {
+      const response = await backend.applyEdit(movedOntoKeyframe(request, this.view), openingIdentity);
+      this.forgetSentTrial(tried);
+      this.acceptView(response.view);
+      return response.outcome.createdClipIds;
+    } catch (error) {
+      this.failure = describeEditorFailure(error);
+      this.takeBackTrial(tried);
+      return [];
+    }
+  }
+
+  /** What is tried out now is what the edit being asked makes: answers it, no longer under a finger. */
+  private sendTrial(): EditRequest | null {
+    const tried = this.trial;
+    this.trial = null;
+    if (tried) {
+      this.sentTrials.push(tried);
+    }
+    return tried;
+  }
+
+  private forgetSentTrial(tried: EditRequest | null): void {
+    this.sentTrials = this.sentTrials.filter((sent) => sent !== tried);
+  }
+
+  /** The edit `tried` showed was not made: the preview goes back to the project. */
+  private takeBackTrial(tried: EditRequest | null): void {
+    if (tried) {
+      this.forgetSentTrial(tried);
+      this.showPlayheadFrame();
+    }
+  }
+
+  /**
+   * Sends one edit, after those asked before it, for the opening
+   * `openingIdentity`; answers what the back end notes about it, `null` when
+   * it was refused.
+   */
+  async editForNotices(request: EditRequest, openingIdentity: number | null): Promise<EditNotice[] | null> {
     return this.inOrder(async () => {
       try {
-        const response = await backend.applyEdit(movedOntoKeyframe(request, this.view), openingIdentity);
-        this.acceptView(response.view);
-        return response.outcome.createdClipIds;
+        const response = await backend.applyEdit(request, openingIdentity);
+        this.acceptChange(response.view);
+        return response.outcome.notices;
       } catch (error) {
         this.failure = describeEditorFailure(error);
-        return [];
+        return null;
       }
     });
   }
 
   /**
+   * Shows on the preview what `change` would do, without doing it: the edit it
+   * sends goes to the next frames asked instead of the project (decision record
+   * 0147). A slider or a finger on a title calls this as it moves, then makes
+   * the change once, when it lifts; `dropTrial` forgets it. Words still being
+   * typed are made first: tried out in their place, `change` would show the
+   * title with its old ones.
+   */
+  tryOut(change: () => unknown): void {
+    if (this.isPlaying) {
+      return;
+    }
+    void this.title.commitWords();
+    this.trial = null;
+    this.isTryingOut = true;
+    try {
+      // The tools send their edit before they first wait for anything.
+      change();
+    } finally {
+      this.isTryingOut = false;
+    }
+    void this.showFrame(this.playheadTicks);
+  }
+
+  /**
+   * Shows on the preview the title words `request` would give, as they are
+   * typed (`null`: those of the project): at once, even while other words are
+   * being made.
+   */
+  tryWords(request: EditRequest | null): void {
+    if (!this.isPlaying) {
+      this.trial = request;
+      this.sentTrials = [];
+      void this.showFrame(this.playheadTicks);
+    }
+  }
+
+  /** Shows the project as it is again, when an edit was being tried out, but for the words being typed. */
+  dropTrial(): void {
+    if (this.trial) {
+      this.trial = null;
+      this.title.showTypedWords();
+      this.showPlayheadFrame();
+    }
+  }
+
+  private showPlayheadFrame(): void {
+    if (!this.isPlaying) {
+      void this.showFrame(this.playheadTicks);
+    }
+  }
+
+  /**
    * Sends a change made by another command than `apply_edit` (a title's
-   * built-in look, a clip's colour look), after the edits asked before it;
-   * answers the clips it created. A change answering `null` changed nothing
-   * (a picker closed).
+   * saved look, a clip's other video), after the edits asked before it; answers
+   * the clips it created. The edits asked after it wait for it: a file is
+   * chosen and copied before, with `whilePicking`.
    */
   async sendChange(change: () => Promise<EditResponse | null>): Promise<number[]> {
     return this.inOrder(async () => {
@@ -688,7 +1042,7 @@ export class EditorSession {
         if (!response) {
           return [];
         }
-        this.acceptView(response.view);
+        this.acceptChange(response.view);
         return response.outcome.createdClipIds;
       } catch (error) {
         this.failure = describeEditorFailure(error);
@@ -697,9 +1051,11 @@ export class EditorSession {
     });
   }
 
-  /** Shows the view an analysis answered with (a blur followed), as an edit's. */
+  /** Shows the view an analysis answered with (a blur followed), as an edit's; never once its project was closed. */
   acceptAnalysisView(view: ProjectView): void {
-    this.acceptView(view);
+    if (this.view) {
+      this.acceptView(view);
+    }
   }
 
   async undo(): Promise<void> {
@@ -732,22 +1088,32 @@ export class EditorSession {
       return;
     }
     this.pause();
+    // From the tap on: the back end may take a second to answer (it tries the
+    // phone's encoders first), and a second tap must not start another export.
+    this.exportState = { phase: "running", format, fraction: 0, filePath: "" };
     const openingIdentity = this.view?.openingIdentity ?? null;
-    await this.inOrder(async () => {
+    this.exportStart = this.inOrder(async () => {
       try {
         const started = await backend.startExport(openingIdentity, format, choices, (event) =>
           this.followExport(event, format),
         );
-        // Progress may already have come; keep it.
-        const fraction = this.exportState.phase === "running" ? this.exportState.fraction : 0;
-        this.exportState = { phase: "running", format, fraction, filePath: started.filePath };
+        // A short export may have ended before this answer: its end stays.
+        if (this.exportState.phase === "running") {
+          this.exportState = { ...this.exportState, filePath: started.filePath };
+        }
       } catch (error) {
         this.exportState = { phase: "failed", details: describeEditorFailure(error) };
       }
     });
+    await this.exportStart;
   }
 
+  /** Stops the running export, or the one being started as soon as it runs. */
   async cancelExport(): Promise<void> {
+    await this.exportStart;
+    if (this.exportState.phase !== "running") {
+      return;
+    }
     try {
       await backend.cancelExport();
     } catch (error) {
@@ -759,6 +1125,8 @@ export class EditorSession {
   dismissExport(): void {
     if (this.exportState.phase !== "running" && this.exportState.phase !== "saving") {
       this.exportState = { phase: "idle" };
+      // Only a page that starts would show it again.
+      void backend.forgetExport().catch(() => undefined);
     }
   }
 
@@ -779,20 +1147,21 @@ export class EditorSession {
   }
 
   /**
-   * Moves the finished export into the gallery (decision record 0049); when
-   * that fails, it stays in the app's folder and the sheet says why.
+   * Moves the finished export into the gallery (decision record 0049). When
+   * that fails, it stays in the app's folder until Kadr starts again and tries
+   * again: the sheet says so. The back end logs why.
    */
   private async moveIntoGallery(video: ExportedVideo, format: MobileExportFormat): Promise<void> {
     let gallery: GalleryVideo | null = null;
-    let galleryFailure: string | null = null;
+    let hasGalleryFailed = false;
     try {
       gallery = await backend.publishExport(fileNameOf(video.filePath));
-    } catch (error) {
-      galleryFailure = describeEditorFailure(error);
+    } catch {
+      hasGalleryFailed = true;
     }
     // State objects are proxies: compare the export's path, not the object.
     if (this.exportState.phase === "saving" && this.exportState.video.filePath === video.filePath) {
-      this.exportState = { phase: "finished", format, video, gallery, galleryFailure };
+      this.exportState = { phase: "finished", format, video, gallery, hasGalleryFailed };
     }
   }
 
@@ -816,7 +1185,7 @@ export class EditorSession {
         break;
       }
       case "failed":
-        this.exportState = { phase: "failed", details: event.details };
+        this.exportState = { phase: "failed", details: event.details, unreadableFileName: event.unreadableFileName };
         break;
       case "cancelled":
         this.exportState = { phase: "cancelled" };
@@ -824,22 +1193,27 @@ export class EditorSession {
     }
   }
 
+  /**
+   * Undoes or redoes a step of the project shown now, once the changes asked
+   * before are answered: the step is the one there is then (a second quick tap
+   * undoes the one before), and nothing happens when there is none left.
+   */
   private async historyStep(
     step: (openingIdentity: number | null) => Promise<ProjectView>,
     done: "undone" | "redone",
   ): Promise<void> {
-    const view = this.view;
-    if (!view) {
-      return;
-    }
-    const label = done === "undone" ? view.undoLabel : view.redoLabel;
-    if (label === null) {
-      return;
-    }
-    const openingIdentity = view.openingIdentity;
+    const openingIdentity = this.view?.openingIdentity ?? null;
     await this.inOrder(async () => {
+      const view = this.view;
+      if (!view || view.openingIdentity !== openingIdentity) {
+        return;
+      }
+      const label = done === "undone" ? view.undoLabel : view.redoLabel;
+      if (label === null) {
+        return;
+      }
       try {
-        this.acceptView(await step(openingIdentity));
+        this.acceptChange(await step(openingIdentity));
         this.notice = translate(done === "undone" ? "editor.undone" : "editor.redone", { step: translateUndoLabel(label) });
       } catch (error) {
         this.failure = describeEditorFailure(error);
@@ -960,7 +1334,8 @@ export class EditorSession {
         if (number === this.transcriptionNumber) {
           this.transcription = { phase: "closed" };
         }
-        this.notice = translate("subtitles.added", { count: transcript.cues.length });
+        const count = transcript.cues.length;
+        this.notice = translate(count === 1 ? "subtitles.oneAdded" : "subtitles.added", { count });
       } catch (error) {
         if (number === this.transcriptionNumber) {
           this.transcription = {
@@ -999,14 +1374,22 @@ export class EditorSession {
     this.cueWords = null;
     this.playheadTicks = 0;
     this.hasFrame = false;
-    this.notice = null;
     this.failure = null;
+    this.trial = null;
+    this.sentTrials = [];
+    this.acceptView(view);
+  }
+
+  /** Shows the view the user's own change answered with: what was tried out before it is over. */
+  private acceptChange(view: ProjectView): void {
+    this.trial = null;
     this.acceptView(view);
   }
 
   /**
    * Shows a view from the back end, ignoring answers older than the current one
-   * and answers about another opening; the frame at the playhead is drawn again.
+   * and answers about another opening; the frame at the playhead is drawn again,
+   * with what is under a finger or being typed (an import can end meanwhile).
    */
   private acceptView(view: ProjectView): void {
     const shown = this.view;
@@ -1037,9 +1420,7 @@ export class EditorSession {
     this.exportChoices.viewChanged();
     this.picture.viewChanged();
     this.playheadTicks = Math.min(this.playheadTicks, lastFrameStartOf(view));
-    if (!this.isPlaying) {
-      void this.showFrame(this.playheadTicks);
-    }
+    this.showPlayheadFrame();
   }
 
   /**
@@ -1056,49 +1437,157 @@ export class EditorSession {
   /**
    * Lets the user choose files with `pick` and adds them where `placementIn`
    * says for the view at the moment they are sent (after the edits asked before
-   * them), to the opening the tool was used in; selects a clip added alone.
+   * them) and the playhead of the moment the tool was used (it can be moved
+   * during a long copy), to the opening the tool was used in. Files that come
+   * once that project was left are not added, and the user is told.
    */
   private async addPickedFiles(
-    pick: () => Promise<PickedFiles>,
-    placementIn: (view: ProjectView) => MediaPlacement,
+    pick: (load: Load) => Promise<PickedFiles>,
+    placementIn: (view: ProjectView, playheadTicks: number) => MediaPlacement,
   ): Promise<void> {
-    const openingIdentity = this.view?.openingIdentity ?? null;
-    if (openingIdentity === null) {
+    const project = this.view;
+    if (!project) {
       return;
     }
+    const askedTicks = this.playheadTicks;
     this.pause();
-    await this.whileBusy(async () => {
-      const picked = await pick();
+    await this.whileBusy(async (load) => {
+      const picked = await pick(load).catch((error: unknown): PickedFiles => {
+        if (this.load === load) {
+          throw error;
+        }
+        return { ...NOTHING_PICKED, failedCount: 1 };
+      });
+      const chosenCount = picked.names.length + picked.failedCount;
+      if (this.load !== load) {
+        // Leaving has already told it when the copies were known to be under way.
+        if (load.copyingCount === 0 && chosenCount > 0) {
+          this.keepNotice(filesNotAdded(chosenCount, project.name));
+        }
+        return false;
+      }
       if (picked.names.length === 0) {
         return false;
       }
-      const created = await this.inOrder(async () => {
-        const view = this.view;
-        if (!view || view.openingIdentity !== openingIdentity) {
-          return [];
-        }
-        const added = await backend.addMediaFiles(picked.names, placementIn(view), openingIdentity);
-        this.acceptView(added.view);
-        this.tellFilesLeftOut(added.leftOut.length + picked.failedCount);
-        return added.outcome.createdClipIds;
-      });
-      this.selectedClipId = created.length === 1 ? (created[0] ?? null) : created.length > 1 ? null : this.selectedClipId;
+      // Asked before any closing from here on: these files are not lost.
+      load.copyingCount = 0;
+      // The timeline can be shorter than it was at the tap.
+      const placementNow = (view: ProjectView) => placementIn(view, Math.min(askedTicks, lastFrameStartOf(view)));
+      await this.inOrder(() => this.placeFiles(picked, placementNow, project.openingIdentity));
       return true;
     });
   }
 
-  private async whileBusy(work: () => Promise<boolean>): Promise<boolean> {
-    this.isBusy = true;
-    this.failure = null;
+  /**
+   * Has the user choose a file with `pick` for a change of the open project (a
+   * clip's other video, a colour look, an `.srt` file) and waits for its copy,
+   * outside the changes' queue: the other edits go on meanwhile. Answers what
+   * `pick` did; `null` when the user closed the picker, and when the file could
+   * not be copied or the project was left meanwhile, which is said. One picker
+   * at a time: it does nothing while other files are on their way.
+   */
+  async whilePicking<Picked>(pick: () => Promise<Picked | null>): Promise<Picked | null> {
+    const project = this.view;
+    if (!project || this.isBusy) {
+      return null;
+    }
+    this.pause();
+    let chosen: Picked | null = null;
+    await this.whileBusy(async (load) => {
+      this.loading = { what: "files", copied: 0, total: 1 };
+      let picked: Picked | null;
+      try {
+        picked = await pick();
+      } catch (error) {
+        if (this.load === load) {
+          throw error;
+        }
+        // The copy was stopped, or failed: either way nobody waited for it.
+        this.keepNotice(filesNotAdded(1, project.name));
+        return false;
+      }
+      if (this.load !== load) {
+        if (picked !== null) {
+          this.keepNotice(filesNotAdded(1, project.name));
+        }
+        return false;
+      }
+      chosen = picked;
+      return true;
+    });
+    return chosen;
+  }
+
+  /**
+   * Adds copied files to the project of `openingIdentity`; selects a clip added
+   * alone, unless the user is working on the one selected.
+   */
+  private async placeFiles(
+    picked: PickedFiles,
+    placementIn: (view: ProjectView) => MediaPlacement,
+    openingIdentity: number,
+  ): Promise<void> {
+    const view = this.view;
+    if (!view) {
+      return;
+    }
     try {
-      return await work();
+      const added = await backend.addMediaFiles(picked.names, placementIn(view), openingIdentity);
+      this.acceptView(added.view);
+      this.tellFilesLeftOut(added.leftOut, picked);
+      const created = added.outcome.createdClipIds;
+      if (created.length > 0 && !this.isWorkingOnClip) {
+        this.selectedClipId = created.length === 1 ? (created[0] ?? null) : null;
+      }
     } catch (error) {
+      // Said even if the project is being left: these files are nowhere.
       this.failure = describeEditorFailure(error);
+    }
+  }
+
+  /** Whether a sheet or a panel is open on a clip, or a finger is changing one: the selection is not to be taken. */
+  private get isWorkingOnClip(): boolean {
+    return (
+      this.heldClipId !== null ||
+      this.trial !== null ||
+      this.title.isOpen ||
+      this.picture.isOpen ||
+      this.blur.state.phase !== "closed" ||
+      this.settings.sheet !== null ||
+      this.transition.target !== null ||
+      this.keyframes.curveSheet !== null ||
+      this.subtitleTools.styleTrackId !== null ||
+      this.clipMenu.isOpen ||
+      this.cueWords !== null
+    );
+  }
+
+  /** Runs `work`, which the user waits for until it ends or they leave: what fails after that is not shown. */
+  private async whileBusy(work: (load: Load) => Promise<boolean>): Promise<boolean> {
+    const load: Load = { copyingCount: 0 };
+    this.load = load;
+    this.isBusy = true;
+    this.loading = null;
+    this.failure = null;
+    this.notice = null;
+    try {
+      return await work(load);
+    } catch (error) {
+      if (this.load === load) {
+        this.failure = describeEditorFailure(error);
+      }
       return false;
     } finally {
-      this.isBusy = false;
-      this.loading = null;
+      if (this.load === load) {
+        this.endLoad();
+      }
     }
+  }
+
+  private endLoad(): void {
+    this.load = null;
+    this.isBusy = false;
+    this.loading = null;
   }
 
   /** What *Split* would send now: the selected cue's cut, or the main track's. */
@@ -1189,14 +1678,20 @@ export class EditorSession {
         const size = this.frameSize();
         this.lastAskedFrame = { ticks: wanted, size };
         try {
-          const buffer = await fetchTimedPreviewFrame(wanted, size.width, size.height);
+          const tried = shownTrialOf(this.trial ? [...this.sentTrials, this.trial] : this.sentTrials);
+          const buffer = await fetchTimedPreviewFrame(wanted, size.width, size.height, tried);
           if (this.isPlaying || !this.view) {
             continue;
           }
           this.renderer?.draw(decodeTimedPreviewFrame(buffer).frame);
           this.hasFrame = true;
+          if (this.failure === this.frameFailure) {
+            this.failure = null;
+          }
+          this.frameFailure = null;
         } catch (error) {
-          this.failure = describeEditorFailure(error);
+          this.frameFailure = describeEditorFailure(error);
+          this.failure = this.frameFailure;
         }
       }
     } finally {
@@ -1214,6 +1709,11 @@ export class EditorSession {
     const frameIndex = Math.max(0, frameIndexAt(this.playheadTicks, frameRate) + frames);
     this.seek(ticksOfFrame(frameIndex, frameRate));
   }
+}
+
+/** Says that `count` chosen files are not in the project `name`, left before they were ready. */
+function filesNotAdded(count: number, name: string): string {
+  return translate(count === 1 ? "home.oneFileNotAdded" : "home.filesNotAdded", { count, name });
 }
 
 /** The file name at the end of `path` (either separator). */

@@ -60,17 +60,6 @@ pub(crate) struct ColorTags {
 }
 
 impl ColorTags {
-    /// These entries, each missing one taken from `fallback`.
-    #[cfg(any(all(feature = "mediacodec", target_os = "android"), test))]
-    pub(crate) fn or(self, fallback: Self) -> Self {
-        Self {
-            matrix: self.matrix.or(fallback.matrix),
-            range: self.range.or(fallback.range),
-            primaries: self.primaries.or(fallback.primaries),
-            transfer: self.transfer.or(fallback.transfer),
-        }
-    }
-
     /// The colours to convert, or `None` for an ordinary picture, which is shown
     /// as it is: one with an SDR curve and without BT.2020 colours.
     ///
@@ -172,27 +161,6 @@ mod tests {
                 primaries: SourcePrimaries::Bt709,
                 transfer: TransferCurve::Hlg,
             })
-        );
-    }
-
-    #[test]
-    fn missing_entries_come_from_the_fallback_one_by_one() {
-        let output = ColorTags {
-            transfer: Some(TransferCurve::Sdr),
-            ..ColorTags::default()
-        };
-        let track = ColorTags {
-            transfer: Some(TransferCurve::Hlg),
-            primaries: Some(SourcePrimaries::Bt2020),
-            ..ColorTags::default()
-        };
-        assert_eq!(
-            output.or(track),
-            ColorTags {
-                transfer: Some(TransferCurve::Sdr),
-                primaries: Some(SourcePrimaries::Bt2020),
-                ..ColorTags::default()
-            }
         );
     }
 }

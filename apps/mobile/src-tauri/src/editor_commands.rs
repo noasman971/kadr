@@ -8,24 +8,26 @@
 //! view's thread never waits. Edits, undo and redo carry the `openingIdentity`
 //! of the view they were made on, and are refused on another opening.
 
-use std::path::PathBuf;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use kadr_app_backend::command_error::{CommandError, CommandResult, ErrorCode};
 use kadr_app_backend::editing::{
     EditRequest, EditResponse, MediaPlacement, apply_edit_request, import_and_place_media_files,
 };
 use kadr_app_backend::export_job::{ExportEvent, ExportStarted};
-use kadr_app_backend::media_workers::{LARGEST_THUMBNAIL_SIDE_IN_PIXELS, bounded_size};
+use kadr_app_backend::lock_shared;
+use kadr_app_backend::media_workers::{
+    LARGEST_THUMBNAIL_SIDE_IN_PIXELS, ThumbnailUse, bounded_size,
+};
 use kadr_app_backend::open_project::OpenProject;
 use kadr_app_backend::project_view::ProjectView;
 use kadr_core::ids::MediaAssetId;
 use kadr_core::media_asset::MediaKind;
-use kadr_core::project::Project;
 use kadr_core::time::Timestamp;
 use serde::Serialize;
 use tauri::ipc::{Channel, Response};
-use tauri::{AppHandle, Runtime, State};
+use tauri::{AppHandle, Manager, Runtime, State};
 
 use crate::app_folders::{MediaVideo, ProjectSummary};
 use crate::app_state::MobileState;
@@ -34,8 +36,11 @@ use crate::editor::{
     read_files,
 };
 use crate::export_choices::ExportChoices;
-use crate::gallery::{GalleryVideo, SharedVideo};
-use crate::media_picker::{PickProgress, PickedFiles};
+use crate::gallery::{GalleryVideo, PermissionQuestion, SharedVideo};
+use crate::media_picker::{PickProgress, PickedFiles, PickedKind};
+use crate::proxy_maker::ProxyPause;
+use crate::report_log::log_text;
+use crate::thumbnail_requests::ThumbnailAsked;
 
 /// What the front end needs to know about the app.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -120,15 +125,16 @@ pub struct ProjectStarted {
 /// Opens the picker for `kind` (a video or photo to add, or music) and copies
 /// the chosen file into the media folder (decision 0141), or an `.srt` file
 /// into the imports folder (decision 0143); answers the copy's file name,
-/// `None` when the user cancelled.
+/// `None` when the user cancelled. Refused with `superseded` when
+/// [`stop_copies`] gave the copy up: the page says that the file was not added.
 #[tauri::command]
 pub async fn pick_media<R: Runtime>(
     app: AppHandle<R>,
     state: State<'_, MobileState>,
-    kind: crate::media_picker::PickedKind,
+    kind: PickedKind,
 ) -> CommandResult<Option<String>> {
     let destination = match kind {
-        crate::media_picker::PickedKind::Subtitles => state.folders.imports_folder(),
+        PickedKind::Subtitles => state.folders.imports_folder(),
         _ => state.folders.media_folder(),
     };
     let picked =
@@ -137,6 +143,13 @@ pub async fn pick_media<R: Runtime>(
         path.file_name()
             .map(|name| name.to_string_lossy().into_owned())
     }))
+}
+
+/// Stops the copies of the files chosen, whose project the user left: nothing
+/// would use them, and they take storage and battery.
+#[tauri::command]
+pub async fn stop_copies<R: Runtime>(app: AppHandle<R>) -> CommandResult<()> {
+    run_blocking(move || crate::media_picker::stop_copies(&app)).await
 }
 
 /// Adds the media folder's files `file_names` (videos, photos, or a sound) to
@@ -172,12 +185,13 @@ pub async fn add_media_files(
         state
             .engine
             .show_project(Some(open_project.snapshot()), false);
+        // Now, while no other project can take this one's place.
+        state.proxies.make_proxies_of_too(&videos);
         Ok(EditResponse {
             view: open_project.view(),
             outcome,
         })
     })?;
-    state.proxies.make_proxies_of_too(&videos);
     Ok(MediaAdded { response, left_out })
 }
 
@@ -204,10 +218,9 @@ pub async fn create_project(
         create_project_from_files(read_files(backend.as_ref(), &file_paths)?, project_path)
     })
     .await?;
-    Ok(ProjectStarted {
-        view: show_project(&state, open_project),
-        left_out,
-    })
+    let view = open_project.view();
+    state.replace_project(Some(open_project));
+    Ok(ProjectStarted { view, left_out })
 }
 
 /// Opens the project file `file_name` of the projects' folder (replacing the
@@ -225,18 +238,17 @@ pub async fn open_project(
         })
     })
     .await?;
-    Ok(show_project(&state, open_project))
+    let view = open_project.view();
+    state.replace_project(Some(open_project));
+    Ok(view)
 }
 
 /// Closes the open project (it is already saved). A running export goes on;
-/// a transcription and the blur tool's analysis stop.
+/// its analyses stop, and its decoders and sounds are given back
+/// ([`MobileState::replace_project`]).
 #[tauri::command]
 pub async fn close_project(state: State<'_, MobileState>) -> CommandResult<()> {
-    state.editor.replace(None);
-    // After the replacement: an analysis starting in between would
-    // otherwise see the old opening and run on.
-    state.stop_analyses_of_project_left();
-    state.engine.show_project(None, true);
+    state.replace_project(None);
     Ok(())
 }
 
@@ -298,8 +310,15 @@ pub async fn redo(
 /// as an MP4, its sound alone as an MP3, a GIF or the picture at a moment
 /// (`format`, MP4 when not given), with the export sheet's `choices` (decision
 /// record 0152); `on_event` hears the progress, then the result.
+///
+/// A phone gives an app a few codecs at a time, and refuses the next one: what
+/// the export does not need is freed first
+/// ([`MobileState::make_room_for_an_export`]). Once written, the file goes into
+/// the gallery by itself, even if the page that asked for it is gone
+/// ([`publish_export`] answers the page where it went).
 #[tauri::command]
-pub async fn start_export(
+pub async fn start_export<R: Runtime>(
+    app: AppHandle<R>,
     state: State<'_, MobileState>,
     opening_identity: Option<u64>,
     format: Option<MobileExportFormat>,
@@ -315,37 +334,110 @@ pub async fn start_export(
     if let Some(choices) = &choices {
         choices.apply_to(&mut settings);
     }
-    let editor = Arc::clone(&state.editor);
-    let backend = Arc::clone(&state.backend);
     // The first export starts each encoder once to learn what the phone can
     // write (`MediaBackend::export_capabilities`): off the async threads.
     run_blocking(move || {
-        editor
-            .exports()
-            .start(&project, backend, &settings, move |event| {
+        let state = app.state::<MobileState>();
+        state
+            .export_follower
+            .follow(format, &settings.file_path, move |event| {
                 // The page may have reloaded meanwhile: nobody is listening then.
                 let _ = on_event.send(event);
-            })
+            })?;
+        state.gallery_moves.forget(&settings.file_path);
+        let proxies_pause = state.make_room_for_an_export(format);
+        let backend = Arc::clone(&state.backend);
+        let ending = ExportEnding {
+            app: app.clone(),
+            file_path: settings.file_path.clone(),
+            proxies_pause: Mutex::new(proxies_pause),
+        };
+        let started = state
+            .editor
+            .exports()
+            .start(&project, backend, &settings, move |event| {
+                ending.hear(&event);
+            });
+        if started.is_err() {
+            state.export_follower.forget_refused();
+        }
+        started
     })
     .await
 }
 
+/// What an export does besides telling the page how it goes.
+struct ExportEnding<R: Runtime> {
+    app: AppHandle<R>,
+    file_path: PathBuf,
+    /// The proxies wait until the export ends.
+    proxies_pause: Mutex<Option<ProxyPause>>,
+}
+
+impl<R: Runtime> ExportEnding<R> {
+    /// Passes `event` on to the page; at the end, lets the proxies go on and
+    /// moves the finished file into the gallery.
+    fn hear(&self, event: &ExportEvent) {
+        let state = self.app.state::<MobileState>();
+        if !matches!(event, ExportEvent::Progress { .. }) {
+            lock_shared(&self.proxies_pause).take();
+        }
+        state.export_follower.hear(event);
+        if matches!(event, ExportEvent::Finished { .. })
+            && let Err(error) = move_into_gallery(&self.app, &self.file_path)
+        {
+            // The page asks for the move too, and says why it fails.
+            log_text(&format!(
+                "the export is not in the gallery: {}",
+                error.details
+            ));
+        }
+    }
+}
+
+/// Moves the finished export `export_path` into the gallery, or answers where it
+/// went when it was moved already.
+fn move_into_gallery<R: Runtime>(
+    app: &AppHandle<R>,
+    export_path: &Path,
+) -> CommandResult<Option<GalleryVideo>> {
+    let state = app.state::<MobileState>();
+    state.gallery_moves.publish_once(export_path, |path| {
+        if !path.is_file() {
+            return Err(CommandError::new(
+                ErrorCode::ExportFailed,
+                format!("{} is not in the app's folder", path.display()),
+            )
+            .about_file(path));
+        }
+        crate::gallery::publish_video(app, path, PermissionQuestion::Asked)
+    })
+}
+
 /// `sample_count` samples per channel of the open project's mixed sound from
 /// sample `first_sample` (interleaved stereo `f32` at the project's sample
-/// rate): what playback plays, a second at a time (decision 0049).
+/// rate): what playback plays, a second at a time (decision 0049). What is
+/// heard next is made ready once this is answered, in a task of its own: the next
+/// request does not wait for it.
 #[tauri::command]
 pub async fn get_timeline_sound(
     state: State<'_, MobileState>,
     first_sample: u64,
     sample_count: u32,
 ) -> CommandResult<Response> {
-    let project = state
+    // Together: a project opened meanwhile has a sound of its own, which this one
+    // must not fill.
+    let (project, sound) = state
         .editor
-        .with_open_project(|open_project| Ok(open_project.snapshot()))?;
+        .with_open_project(|open_project| Ok((open_project.snapshot(), state.sound.current())))?;
     let backend = Arc::clone(&state.backend);
-    let sound = Arc::clone(&state.sound);
     let bytes = run_blocking(move || {
-        sound.mix_range(&project, backend.as_ref(), first_sample, sample_count)
+        let bytes = sound.mix_range(&project, backend.as_ref(), first_sample, sample_count)?;
+        // Not waited for.
+        drop(tauri::async_runtime::spawn_blocking(move || {
+            sound.prepare_after(&project, backend.as_ref(), first_sample, sample_count);
+        }));
+        Ok(bytes)
     })
     .await?;
     Ok(Response::new(bytes))
@@ -355,7 +447,8 @@ pub async fn get_timeline_sound(
 /// into its file, within `max_width × max_height`, for the touch timeline
 /// (decision 0049): its size, then RGBA rows. Refused when the project of
 /// `opening_identity` is no longer the open one, whose media numbers name
-/// other files.
+/// other files, and `superseded` when it is left, or many others are asked for,
+/// before its turn: the page asks for it again if it still shows it.
 #[tauri::command]
 pub async fn get_thumbnail(
     state: State<'_, MobileState>,
@@ -365,26 +458,50 @@ pub async fn get_thumbnail(
     max_width: u32,
     max_height: u32,
 ) -> CommandResult<Response> {
-    let file_path = state.editor.with_open_project(|open_project| {
+    let asked = state.editor.with_open_project(|open_project| {
         open_project.check_shown_opening(opening_identity)?;
-        media_file_path(open_project.project(), media_id)
+        // Asked at once, before the project can be left: leaving it drops the
+        // thumbnails asked until then.
+        Ok(ThumbnailAsked::of(
+            &state.thumbnails,
+            ThumbnailUse::Timeline,
+            media_file_path(open_project.project(), media_id)?,
+            Timestamp::from_ticks(source_time_ticks),
+            bounded_size(max_width, max_height, LARGEST_THUMBNAIL_SIDE_IN_PIXELS),
+        ))
     })?;
-    let answer = state.thumbnails.request_thumbnail(
-        file_path,
-        Timestamp::from_ticks(source_time_ticks),
-        bounded_size(max_width, max_height, LARGEST_THUMBNAIL_SIDE_IN_PIXELS),
-    );
-    let bytes = run_blocking(move || {
-        answer
-            .recv()
-            .map_err(|_| CommandError::internal("the thumbnail thread did not answer"))?
+    asked.bytes().await.map(Response::new)
+}
+
+/// The waveform of media `media_id`'s sound, drawn on the timeline's sound
+/// lanes (made once, then kept), in the project of `opening_identity` only:
+/// `superseded` when it is left before the waveform is made.
+#[tauri::command]
+pub async fn get_waveform(
+    state: State<'_, MobileState>,
+    opening_identity: Option<u64>,
+    media_id: MediaAssetId,
+) -> CommandResult<Response> {
+    let (description, ticket) = state.editor.with_open_project(|open_project| {
+        open_project.check_shown_opening(opening_identity)?;
+        open_project
+            .project()
+            .media_asset(media_id)
+            .map(|media_asset| (media_asset.description.clone(), state.waveforms.ticket()))
+            .ok_or_else(|| CommandError::internal(format!("media {media_id} does not exist")))
+    })?;
+    let waveforms = Arc::clone(&state.waveforms);
+    let backend = Arc::clone(&state.backend);
+    let encoded = run_blocking(move || {
+        waveforms.encoded_waveform_for(&ticket, backend.as_ref(), &description)
     })
     .await?;
-    Ok(Response::new(bytes))
+    Ok(Response::new(encoded.as_ref().clone()))
 }
 
 /// Moves the finished export `export_file_name` of the exports' folder into
-/// the phone's gallery (decision 0049) and answers where it went; `None` when
+/// the phone's gallery (decision 0049), unless the export did so when it ended,
+/// and answers where it went; `None` when
 /// it stays in the app's folder (Android 9, the computer).
 #[tauri::command]
 pub async fn publish_export<R: Runtime>(
@@ -392,8 +509,8 @@ pub async fn publish_export<R: Runtime>(
     state: State<'_, MobileState>,
     export_file_name: String,
 ) -> CommandResult<Option<GalleryVideo>> {
-    let export_path = state.folders.export_path(&export_file_name)?;
-    run_blocking(move || crate::gallery::publish_video(&app, &export_path)).await
+    let export_path = state.folders.export_path_named(&export_file_name)?;
+    run_blocking(move || move_into_gallery(&app, &export_path)).await
 }
 
 /// Opens the system's share sheet on an export: the gallery's video
@@ -419,46 +536,6 @@ pub async fn share_export<R: Runtime>(
 pub async fn cancel_export(state: State<'_, MobileState>) -> CommandResult<()> {
     state.editor.exports().cancel();
     Ok(())
-}
-
-/// Makes `open_project` the one edited, drawn by the preview, and its videos'
-/// proxies made; answers its view. The analyses of the project left stop.
-fn show_project(state: &MobileState, open_project: OpenProject) -> ProjectView {
-    let view = open_project.view();
-    state
-        .engine
-        .show_project(Some(open_project.snapshot()), true);
-    state
-        .proxies
-        .make_only_proxies_of(&videos_in_timeline_order(open_project.project()));
-    state.editor.replace(Some(open_project));
-    // After the replacement: an analysis starting in between would
-    // otherwise see the old opening and run on.
-    state.stop_analyses_of_project_left();
-    view
-}
-
-/// The files of the videos `project` uses, the ones shown first coming first:
-/// the order their proxies are made in.
-fn videos_in_timeline_order(project: &Project) -> Vec<PathBuf> {
-    let mut clips: Vec<_> = project
-        .timeline()
-        .all_clips()
-        .filter_map(|(_, clip)| Some((clip.timeline_start, clip.media_asset_id()?)))
-        .collect();
-    clips.sort_by_key(|(start, _)| *start);
-    let shown = clips
-        .into_iter()
-        .filter_map(|(_, media_id)| project.media_asset(media_id));
-    let mut videos: Vec<PathBuf> = Vec::new();
-    // Media no clip shows any more come last: an undo can bring them back.
-    for media_asset in shown.chain(project.media_assets()) {
-        let description = &media_asset.description;
-        if description.kind == MediaKind::Video && !videos.contains(&description.file_path) {
-            videos.push(description.file_path.clone());
-        }
-    }
-    videos
 }
 
 /// Runs `work` on a blocking task.

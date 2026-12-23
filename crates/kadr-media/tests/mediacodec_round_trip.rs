@@ -240,6 +240,41 @@ fn a_sound_range_is_decoded_at_its_exact_length_with_beeps_in_place() {
 }
 
 #[test]
+fn a_sound_handed_over_as_it_is_decoded_is_the_whole_one_in_short_pieces() {
+    let directory = tempfile::tempdir().unwrap();
+    let video_path =
+        write_barcode_video_with_sound_at(directory.path(), FrameRate::FPS_30, 4, 44_100);
+    let backend = MediaCodecBackend::new();
+    // A range inside the file, then one that ends a second after it (padded).
+    for (start_in_milliseconds, end_in_milliseconds, length) in
+        [(950, 3_050, 16_800), (0, 5_000, 40_000)]
+    {
+        let request = AudioSegmentRequest {
+            file_path: video_path.clone(),
+            source_start: Timestamp::from_milliseconds(start_in_milliseconds),
+            source_end: Timestamp::from_milliseconds(end_in_milliseconds),
+            speed: PlaybackSpeed::NORMAL,
+            output_sample_rate_in_hertz: 8_000,
+            output_samples_per_channel: length,
+        };
+        let mut samples = Vec::new();
+        let mut longest_piece = 0;
+        backend
+            .stream_audio_segment(&request, &mut |piece| {
+                samples.extend_from_slice(piece);
+                longest_piece = longest_piece.max(piece.len());
+            })
+            .unwrap();
+
+        let whole = backend.decode_audio_segment(&request).unwrap();
+        assert_eq!(whole.samples_per_channel(), length);
+        assert!(samples == whole.interleaved_samples());
+        // About a compressed frame, or a piece of silence: 0.5 s of stereo at most.
+        assert!(longest_piece <= 8_192, "{longest_piece}");
+    }
+}
+
+#[test]
 fn a_sound_range_keeps_its_start_when_the_encoder_delay_outlasts_the_margin() {
     // At 16 kHz, the AAC encoder's delay (2 048 samples) lasts 128 ms: longer
     // than the 100 ms decoded before every range, and a new decoder drops it

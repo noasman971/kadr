@@ -5,7 +5,7 @@
 
 import { Channel, invoke } from "@tauri-apps/api/core";
 
-import { decodeRgbaPicture, decodeSound } from "$desktop/api/binaryMessages";
+import { decodeRgbaPicture, decodeSound, decodeWaveform, type Waveform } from "$desktop/api/binaryMessages";
 import type {
   BlurShapeChoice,
   ClipOverlay,
@@ -50,6 +50,8 @@ export interface MobileExportChoices {
   frameRate?: FrameRateChoice;
   videoCodec?: ExportVideoCodec;
   quality?: ExportQuality;
+  /** The bit rate of the quality `custom`. */
+  customMegabitsPerSecond?: number;
   gifShorterSideInPixels?: number;
   gifFramesPerSecond?: number;
   gifRange?: { startTicks: number; endTicks: number };
@@ -90,6 +92,45 @@ export interface MediaVideo {
   sizeInBytes: number;
 }
 
+/** How the last export stands (`src-tauri/src/export_follow.rs`). */
+export interface ExportStanding {
+  format: MobileExportFormat;
+  filePath: string;
+  /** The last thing it said; `null` before its first progress. */
+  lastEvent: ExportEvent | null;
+}
+
+/** What an earlier page of the same run was doing (`src-tauri/src/page_commands.rs`). */
+export interface PageStart {
+  /** The project it was editing, still open in the back end. */
+  view: ProjectView | null;
+  /** Its export, under way or ended without a page to say so. */
+  export: ExportStanding | null;
+  /** Whether files were being chosen or copied: they were added nowhere. */
+  isPickLost: boolean;
+}
+
+/**
+ * Takes up what an earlier page was doing, since Android can make the page
+ * again, or end the app, at any moment; `onExportEvent` hears the rest of its
+ * export.
+ */
+export function startPage(onExportEvent: (event: ExportEvent) => void): Promise<PageStart> {
+  const channel = new Channel<ExportEvent>();
+  channel.onmessage = onExportEvent;
+  return invoke("start_page", { onExportEvent: channel });
+}
+
+/** Says that the end of the last export was shown: a page that starts will not show it again. */
+export function forgetExport(): Promise<void> {
+  return invoke("forget_export");
+}
+
+/** Moves into the gallery the exports the app was closed too soon to move; answers how many. */
+export function publishWaitingExports(): Promise<number> {
+  return invoke("publish_waiting_exports");
+}
+
 export function appFacts(): Promise<AppFacts> {
   return invoke("app_facts");
 }
@@ -113,6 +154,8 @@ export interface PickedFiles {
   names: string[];
   /** How many of the chosen files could not be copied. */
   failedCount: number;
+  /** How many of these found no space left on the phone. */
+  noSpaceCount: number;
 }
 
 /**
@@ -123,6 +166,14 @@ export function pickSeveral(onProgress: (progress: PickProgress) => void): Promi
   const channel = new Channel<PickProgress>();
   channel.onmessage = onProgress;
   return invoke("pick_several", { onProgress: channel });
+}
+
+/**
+ * Stops the copies of the files chosen, which the user no longer waits for;
+ * the pick under way fails with a `superseded` error.
+ */
+export function stopCopies(): Promise<void> {
+  return invoke("stop_copies");
 }
 
 /** What the picker offers: a video, a video or a photo, a sound, or an `.srt` file (decision record 0143). */
@@ -297,6 +348,11 @@ export async function getThumbnail(
   return createImageBitmap(new ImageData(picture.pixels, picture.width, picture.height));
 }
 
+/** The waveform of media `mediaId`'s sound, in the project of `openingIdentity` only; made once, then kept. */
+export async function getWaveform(openingIdentity: number | null, mediaId: number): Promise<Waveform> {
+  return decodeWaveform(await invoke<ArrayBuffer>("get_waveform", { openingIdentity, mediaId }));
+}
+
 /**
  * The picture the home screen shows for the project `fileName`, the start of
  * its first clip, at most `maxSide` pixels on its longer side.
@@ -442,14 +498,6 @@ export function getTitleOverlay(clipId: number, timeTicks: number): Promise<Titl
 }
 
 /**
- * Gives title `clipId` Kadr's built-in look `name` (`bold_outline`…), as one
- * undo step, in the project of `openingIdentity` only.
- */
-export function applyTitleStyle(clipId: number, name: string, openingIdentity: number | null): Promise<EditResponse> {
-  return invoke("apply_title_style", { clipId, name, openingIdentity });
-}
-
-/**
  * Measures the camera's motion through clip `clipId` in the background (phase
  * 9n): when it ends, the clip is steadied (or its stabilisation analysed
  * again) as one undo step; `onEvent` hears the progress and the end. Only in
@@ -471,15 +519,20 @@ export function cancelClipStabilization(): Promise<void> {
 }
 
 /**
- * Gives clip `clipId` the colour look of a `.cube` file: `fileName` of the
- * app's `Looks` folder, or (`null`) one chosen with the system's file picker;
- * `null` when the picker was closed.
+ * Opens the system's file picker and copies the chosen `.cube` file into the
+ * app's `Looks` folder: its name there, for `chooseClipLutFile`, or `null` when
+ * the picker was closed. Changes no project.
  */
+export function pickLookFile(): Promise<string | null> {
+  return invoke("pick_look_file");
+}
+
+/** Gives clip `clipId` the colour look of the file `fileName` of the app's `Looks` folder. */
 export function chooseClipLutFile(
   clipId: number,
-  fileName: string | null,
+  fileName: string,
   openingIdentity: number | null,
-): Promise<EditResponse | null> {
+): Promise<EditResponse> {
   return invoke("choose_clip_lut_file", { clipId, fileName, openingIdentity });
 }
 

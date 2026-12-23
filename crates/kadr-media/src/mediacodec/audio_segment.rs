@@ -10,7 +10,9 @@
 //! ```
 //!
 //! The margin gives the resampler and the time stretch real sound on both sides
-//! of the range, so its first and last milliseconds are not faded. A new
+//! of the range, so its first and last milliseconds are not faded. At normal
+//! speed, [`stream_audio_segment`] does the same steps on each decoded buffer as
+//! it comes, for sounds too long to be held whole. A new
 //! decoder drops the track's `encoder-delay` samples wherever it starts, so
 //! reading starts that much earlier again (`decoding_start_in_microseconds`).
 //!
@@ -25,9 +27,17 @@
 //! and every later buffer 40 ms ahead of its sound. What comes out always begins
 //! with the sound of the first frame given, at that frame's time: with the tag,
 //! the delays left out are exactly the samples that come before it.
+//!
+//! That needs the first frame's time, and after a jump Android's MP3 extractor
+//! gives the time it was asked for, not the one of the frame it landed on (a file's
+//! table of contents places it a fraction of a second away at worst). Kadr does
+//! not jump in an MP3: it passes over the compressed frames before the range,
+//! without decoding them ([`pass_mp3_frames_before`]). Every read is then timed
+//! by the same count, from the start of the file.
 
 use std::path::Path;
 
+use kadr_core::clip::PlaybackSpeed;
 use kadr_core::time::{TimeSpan, Timestamp};
 use ndk::media::media_codec::MediaCodec;
 use ndk::media::media_format::MediaFormat;
@@ -48,25 +58,57 @@ use crate::backend::AudioSegmentRequest;
 use crate::error::MediaError;
 use crate::sound_processing::resampling::StereoResampler;
 use crate::sound_processing::time_stretch::stretch_stereo;
+use crate::sound_streaming::{
+    ExactLengthOutput, SILENCE_PIECE_IN_FRAMES, SoundFitter, samples_before_range,
+};
 
 /// Sound decoded on each side of the requested range.
 const DECODING_MARGIN: TimeSpan = TimeSpan::from_milliseconds(100);
 /// A gap between two decoded buffers larger than this is filled with silence.
 const LARGEST_IGNORED_GAP_IN_MICROSECONDS: i64 = 1_000;
+/// The longest MP3 frame: 576 samples at 8 kHz, or 1 152 at 16 kHz.
+const LONGEST_MP3_FRAME_IN_MICROSECONDS: i64 = 72_000;
 
 /// Decodes the requested range of a file's sound.
 pub(crate) fn decode_audio_segment(
     request: &AudioSegmentRequest,
 ) -> Result<AudioBuffer, MediaError> {
-    validate_request(request)?;
-    let file_path = request.file_path.as_path();
-    let decode_from = request
-        .source_start
-        .checked_sub(DECODING_MARGIN)
-        .unwrap_or(Timestamp::ZERO);
-    let decode_until = request.source_end + DECODING_MARGIN;
-    let decoded = decode_source_range(file_path, decode_from, decode_until)?;
+    let decoded = decode_requested_range(request, &mut |_| {})?;
     Ok(fit_to_request(decoded, request))
+}
+
+/// Decodes the requested range of a file's sound and hands it to `on_samples`
+/// as the decoder gives it: about one compressed frame of sound at a time.
+///
+/// At another speed than normal, the whole range is decoded first: the time
+/// stretch searches it both ways.
+pub(crate) fn stream_audio_segment(
+    request: &AudioSegmentRequest,
+    on_samples: &mut dyn FnMut(&[f32]),
+) -> Result<(), MediaError> {
+    if request.speed != PlaybackSpeed::NORMAL {
+        on_samples(decode_audio_segment(request)?.interleaved_samples());
+        return Ok(());
+    }
+    let mut output = ExactLengthOutput::new(request.output_samples_per_channel, on_samples);
+    let mut fitter: Option<SoundFitter> = None;
+    decode_requested_range(request, &mut |sound| {
+        let fitter = fitter.get_or_insert_with(|| {
+            SoundFitter::start(
+                sound.lead_in_in_samples(request.source_start),
+                sound.sample_rate_in_hertz,
+                request.output_sample_rate_in_hertz,
+                &mut output,
+            )
+        });
+        fitter.push(&sound.interleaved_samples, &mut output);
+        sound.forget_samples();
+    })?;
+    if let Some(fitter) = fitter {
+        fitter.finish(&mut output);
+    }
+    output.finish();
+    Ok(())
 }
 
 fn validate_request(request: &AudioSegmentRequest) -> Result<(), MediaError> {
@@ -88,11 +130,37 @@ fn validate_request(request: &AudioSegmentRequest) -> Result<(), MediaError> {
 
 /// Decoded stereo sound and where it starts in the file.
 struct DecodedSound {
+    /// The samples decoded and not forgotten yet ([`Self::forget_samples`]).
     interleaved_samples: Vec<f32>,
+    /// Samples per channel forgotten, before `interleaved_samples`.
+    forgotten_frame_count: usize,
     sample_rate_in_hertz: u32,
     /// Source time of the first sample, in microseconds (may be before or after
     /// the decoded range's start: sound comes in whole compressed frames).
     first_sample_time_in_microseconds: i64,
+}
+
+impl DecodedSound {
+    /// Samples per channel decoded so far.
+    fn decoded_frame_count(&self) -> usize {
+        self.forgotten_frame_count + self.interleaved_samples.len() / STEREO_CHANNEL_COUNT
+    }
+
+    /// Lets go of the samples decoded so far, used already.
+    fn forget_samples(&mut self) {
+        self.forgotten_frame_count = self.decoded_frame_count();
+        self.interleaved_samples.clear();
+    }
+
+    /// Source samples per channel between the first decoded one and
+    /// `source_start`; negative when the sound starts after it.
+    fn lead_in_in_samples(&self, source_start: Timestamp) -> i64 {
+        samples_before_range(
+            source_start,
+            self.first_sample_time_in_microseconds,
+            self.sample_rate_in_hertz,
+        )
+    }
 }
 
 /// How the decoder delivers its sound.
@@ -103,7 +171,6 @@ struct PcmFormat {
     encoding: PcmEncoding,
 }
 
-/// The state of one decoding pass.
 /// Where the times of the decoded sound come from.
 #[derive(Debug, Clone, Copy)]
 enum SoundTiming {
@@ -115,6 +182,7 @@ enum SoundTiming {
     CountedFrom(i64),
 }
 
+/// The state of one decoding pass.
 struct SoundDecoder<'path> {
     file_path: &'path Path,
     extractor: MediaExtractor,
@@ -126,12 +194,30 @@ struct SoundDecoder<'path> {
     sound: DecodedSound,
 }
 
-/// Decodes the sound of `file_path` from `decode_from` to at least `decode_until`.
-fn decode_source_range(
+/// Decodes the sound of the requested range and the margin around it. After each
+/// piece, `on_decoded` may use what is decoded so far and forget it
+/// ([`DecodedSound::forget_samples`]).
+fn decode_requested_range(
+    request: &AudioSegmentRequest,
+    on_decoded: &mut dyn FnMut(&mut DecodedSound),
+) -> Result<DecodedSound, MediaError> {
+    validate_request(request)?;
+    let decode_from = request
+        .source_start
+        .checked_sub(DECODING_MARGIN)
+        .unwrap_or(Timestamp::ZERO);
+    let decode_until = request.source_end + DECODING_MARGIN;
+    let mut decoder = open_sound_decoder(&request.file_path, decode_from)?;
+    decoder.decode_until(microseconds_from_timestamp(decode_until), on_decoded)?;
+    Ok(decoder.sound)
+}
+
+/// Opens the sound of `file_path`, ready to be decoded from `decode_from` or a
+/// little before.
+fn open_sound_decoder(
     file_path: &Path,
     decode_from: Timestamp,
-    decode_until: Timestamp,
-) -> Result<DecodedSound, MediaError> {
+) -> Result<SoundDecoder<'_>, MediaError> {
     let mut extractor = MediaExtractor::open(file_path)?;
     let (track_index, mut track_format) =
         find_track(&extractor, TrackKind::Audio).ok_or_else(|| MediaError::NoAudioStream {
@@ -147,22 +233,21 @@ fn decode_source_range(
         non_negative_value_of(&track_format, KEY_ENCODER_DELAY),
         non_negative_value_of(&track_format, KEY_SAMPLE_RATE),
     );
-    if read_from > 0 {
+    let is_mp3 = mime_type_of(&mut track_format).as_deref() == Some(MP3_MIME_TYPE);
+    if is_mp3 {
+        pass_mp3_frames_before(&mut extractor, stream_start_in_microseconds + read_from);
+    } else if read_from > 0 {
         extractor
             .seek_to_keyframe_before(stream_start_in_microseconds + read_from)
             .map_err(|reason| decoding_failure(file_path, reason))?;
     }
     let timing = match extractor.sample_time_in_microseconds() {
-        Some(first_input_time)
-            if mime_type_of(&mut track_format).as_deref() == Some(MP3_MIME_TYPE) =>
-        {
-            SoundTiming::CountedFrom(first_input_time)
-        }
+        Some(first_input_time) if is_mp3 => SoundTiming::CountedFrom(first_input_time),
         _ => SoundTiming::FromTheDecoder,
     };
     let decoder =
         start_decoder(&mut track_format).map_err(|reason| decoding_failure(file_path, reason))?;
-    let mut sound_decoder = SoundDecoder {
+    Ok(SoundDecoder {
         file_path,
         extractor,
         decoder,
@@ -172,18 +257,37 @@ fn decode_source_range(
         input_ended: false,
         sound: DecodedSound {
             interleaved_samples: Vec::new(),
+            forgotten_frame_count: 0,
             sample_rate_in_hertz: 0,
             first_sample_time_in_microseconds: microseconds_from_timestamp(decode_from),
         },
-    };
-    sound_decoder.decode_until(microseconds_from_timestamp(decode_until))?;
-    Ok(sound_decoder.sound)
+    })
+}
+
+/// Moves `extractor`, at the start of an MP3 track, to the last frames before
+/// `time_in_microseconds`, reading each frame on the way but decoding none: the
+/// extractor's times are right only as long as it did not jump (see the module's
+/// documentation).
+fn pass_mp3_frames_before(extractor: &mut MediaExtractor, time_in_microseconds: i64) {
+    let last_start_wanted = time_in_microseconds - LONGEST_MP3_FRAME_IN_MICROSECONDS;
+    while extractor
+        .sample_time_in_microseconds()
+        .is_some_and(|frame_time| frame_time < last_start_wanted)
+    {
+        if !extractor.advance() {
+            return;
+        }
+    }
 }
 
 impl SoundDecoder<'_> {
     /// Feeds the decoder and collects its sound until `end_in_microseconds` (source
-    /// time) is passed or the file ends.
-    fn decode_until(&mut self, end_in_microseconds: i64) -> Result<(), MediaError> {
+    /// time) is passed or the file ends, telling `on_decoded` after each piece.
+    fn decode_until(
+        &mut self,
+        end_in_microseconds: i64,
+        on_decoded: &mut dyn FnMut(&mut DecodedSound),
+    ) -> Result<(), MediaError> {
         let mut stall_watch = StallWatch::new();
         let mut is_first_buffer = true;
         loop {
@@ -245,7 +349,7 @@ impl SoundDecoder<'_> {
                     self.sound.sample_rate_in_hertz = sample_rate_in_hertz;
                     is_first_buffer = false;
                 }
-                self.append_at(buffer_time, &stereo);
+                self.append_at(buffer_time, &stereo, on_decoded);
             }
             if is_end_of_stream || buffer_time > end_in_microseconds {
                 return Ok(());
@@ -261,10 +365,9 @@ impl SoundDecoder<'_> {
                 presentation_time_in_microseconds - self.stream_start_in_microseconds
             }
             SoundTiming::CountedFrom(first_input_time) => {
-                let decoded_frames = self.sound.interleaved_samples.len() / STEREO_CHANNEL_COUNT;
                 first_input_time - self.stream_start_in_microseconds
                     + sample_start_in_microseconds(
-                        decoded_frames as u64,
+                        self.sound.decoded_frame_count() as u64,
                         self.sound.sample_rate_in_hertz,
                     )
             }
@@ -272,21 +375,34 @@ impl SoundDecoder<'_> {
     }
 
     /// Adds decoded sound starting at `buffer_time`, filling any gap with silence.
-    fn append_at(&mut self, buffer_time_in_microseconds: i64, stereo: &[f32]) {
-        let sample_rate = self.sound.sample_rate_in_hertz;
-        let decoded_frames = self.sound.interleaved_samples.len() / STEREO_CHANNEL_COUNT;
-        let expected_time = self.sound.first_sample_time_in_microseconds
-            + sample_start_in_microseconds(decoded_frames as u64, sample_rate);
+    fn append_at(
+        &mut self,
+        buffer_time_in_microseconds: i64,
+        stereo: &[f32],
+        on_decoded: &mut dyn FnMut(&mut DecodedSound),
+    ) {
+        let sound = &mut self.sound;
+        let sample_rate = sound.sample_rate_in_hertz;
+        let expected_time = sound.first_sample_time_in_microseconds
+            + sample_start_in_microseconds(sound.decoded_frame_count() as u64, sample_rate);
         let gap_in_microseconds = buffer_time_in_microseconds - expected_time;
         if gap_in_microseconds > LARGEST_IGNORED_GAP_IN_MICROSECONDS {
-            let missing_frames =
-                (gap_in_microseconds as u128 * u128::from(sample_rate) / 1_000_000) as usize;
-            self.sound.interleaved_samples.resize(
-                (decoded_frames + missing_frames) * STEREO_CHANNEL_COUNT,
-                0.0,
-            );
+            // The closest whole number of samples: the times are rounded down to
+            // the microsecond, and a sample too few would move all that follows.
+            let mut missing_frames = (gap_in_microseconds as u128 * u128::from(sample_rate)
+                + 500_000)
+                .div_euclid(1_000_000) as usize;
+            while missing_frames > 0 {
+                let silent_frames = missing_frames.min(SILENCE_PIECE_IN_FRAMES);
+                let length_with_silence =
+                    sound.interleaved_samples.len() + silent_frames * STEREO_CHANNEL_COUNT;
+                sound.interleaved_samples.resize(length_with_silence, 0.0);
+                on_decoded(sound);
+                missing_frames -= silent_frames;
+            }
         }
-        self.sound.interleaved_samples.extend_from_slice(stereo);
+        sound.interleaved_samples.extend_from_slice(stereo);
+        on_decoded(sound);
     }
 
     /// Reads the decoder's current sample rate, channel count and sample encoding.
@@ -330,9 +446,7 @@ fn fit_to_request(decoded: DecodedSound, request: &AudioSegmentRequest) -> Audio
     let speed = request.speed.as_multiplier();
     // Samples between the start of the decoded sound and the start of the range;
     // negative when the sound starts after the range does.
-    let lead_in_microseconds = microseconds_from_timestamp(request.source_start)
-        - decoded.first_sample_time_in_microseconds;
-    let lead_in_source_samples = lead_in_microseconds * i64::from(source_rate) / 1_000_000;
+    let lead_in_source_samples = decoded.lead_in_in_samples(request.source_start);
     let mut samples = decoded.interleaved_samples;
     if lead_in_source_samples < 0 {
         let silence_frames = lead_in_source_samples.unsigned_abs() as usize;
@@ -341,19 +455,15 @@ fn fit_to_request(decoded: DecodedSound, request: &AudioSegmentRequest) -> Audio
             std::iter::repeat_n(0.0, silence_frames * STEREO_CHANNEL_COUNT),
         );
     }
-    let lead_in_source_samples = lead_in_source_samples.max(0) as f64;
-
     let stretched = stretch_stereo(&samples, source_rate, speed);
-    let resampled = StereoResampler::new(source_rate, output_rate).resample(&stretched);
-    let lead_in_output_samples = (lead_in_source_samples / speed * f64::from(output_rate)
-        / f64::from(source_rate))
-    .round() as usize;
-
-    let start = (lead_in_output_samples * STEREO_CHANNEL_COUNT).min(resampled.len());
-    let end =
-        (start + request.output_samples_per_channel * STEREO_CHANNEL_COUNT).min(resampled.len());
-    let mut result =
-        AudioBuffer::from_interleaved_stereo(output_rate, resampled[start..end].to_vec());
+    drop(samples);
+    // The range starts on this sample of the stretched sound (exactly, at
+    // normal speed).
+    let lead_in_stretched_samples = (lead_in_source_samples.max(0) as f64 / speed).round() as u64;
+    let resampled = StereoResampler::new(source_rate, output_rate)
+        .starting_at(lead_in_stretched_samples)
+        .resample(&stretched);
+    let mut result = AudioBuffer::from_interleaved_stereo(output_rate, resampled);
     result.resize(request.output_samples_per_channel);
     result
 }

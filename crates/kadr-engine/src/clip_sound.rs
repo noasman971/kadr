@@ -19,9 +19,10 @@
 //! 3. The clip's enabled sound effects apply, in their fixed order
 //!    ([`SoundEffectChain`], decision record 0110).
 //!
-//! Effects need the sound before them (an echo repeats what came earlier), so a
-//! clip's sound is always made whole, from its start. A clip played backwards
-//! without sound has none.
+//! Effects need the sound before them (an echo repeats what came earlier), so
+//! such a clip's sound is always made whole, from its start; one played as it is
+//! decoded is made in parts for playback (`sound_parts.rs`). A clip played
+//! backwards without sound has none.
 
 use kadr_core::clip::{Clip, ClipContent, MediaSegment, PlaybackSpeed};
 use kadr_core::project::Project;
@@ -70,6 +71,13 @@ impl ClipSoundRecipe {
     /// Whether the decoded sound is changed afterwards (retimed or given effects).
     pub(crate) fn processes_the_decoded_sound(&self) -> bool {
         self.retiming.is_some() || !self.effects.is_empty()
+    }
+
+    /// Whether any part of the sound needs what comes before it: its effects do,
+    /// and so does a speed change, which searches the sound for where to cut.
+    /// Any other sound can be decoded from anywhere (`sound_parts.rs`).
+    pub(crate) fn needs_the_whole_sound(&self) -> bool {
+        self.processes_the_decoded_sound() || self.decoding.speed != PlaybackSpeed::NORMAL
     }
 
     /// Decodes the clip's sound and processes it.

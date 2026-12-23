@@ -5,6 +5,13 @@
 //! time, the video under the playhead first, and none is forgotten. The video
 //! being made is only stopped when the project that needs it is left: stopping
 //! it for a more urgent one would throw away what is already done.
+//!
+//! While an export needs the phone's codecs, the queue is paused: the proxy being
+//! made stops, which frees its decoder and its encoder, and is made again first
+//! once the export ends.
+//!
+//! The queue also remembers every video of the open project, its proxy made or
+//! not: trimming the proxies' folder leaves theirs.
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -18,16 +25,17 @@ pub struct ProxyQueue {
     making: Option<PathBuf>,
     /// Whether the proxy being made is no longer wanted.
     is_making_unwanted: bool,
+    /// Every video of the open project, its turn passed or not.
+    project_videos: Vec<PathBuf>,
+    /// How many times the queue is paused and not resumed yet.
+    pause_count: u32,
 }
 
 impl ProxyQueue {
     /// Wants the proxies of `file_paths`, in that order, and no other: another
-    /// project is open. Answers the videos that were waiting or being made and
-    /// are not wanted any more.
-    pub fn replace(&mut self, file_paths: &[PathBuf]) -> Vec<PathBuf> {
-        let mut left: Vec<PathBuf> = self.waiting.drain(..).collect();
-        left.extend(self.making.clone());
-        left.retain(|file_path| !file_paths.contains(file_path));
+    /// project is open.
+    pub fn replace(&mut self, file_paths: &[PathBuf]) {
+        self.waiting.clear();
         // Once stopped, it stays so: the thread may have given it up already.
         // Wanted again, it waits for another turn.
         let was_unwanted = self.is_making_unwanted;
@@ -35,8 +43,8 @@ impl ProxyQueue {
             .making
             .as_ref()
             .is_some_and(|making| was_unwanted || !file_paths.contains(making));
+        self.project_videos.clear();
         self.add(file_paths);
-        left
     }
 
     /// Wants the proxies of `file_paths` too, after the ones already waiting.
@@ -47,7 +55,20 @@ impl ProxyQueue {
             if !is_being_made && !self.waiting.contains(file_path) {
                 self.waiting.push_back(file_path.clone());
             }
+            if !self.project_videos.contains(file_path) {
+                self.project_videos.push(file_path.clone());
+            }
         }
+    }
+
+    /// Every video of the open project, its proxy made, waiting or refused.
+    pub fn project_videos(&self) -> &[PathBuf] {
+        &self.project_videos
+    }
+
+    /// Whether the open project uses the video `file_path`.
+    pub fn is_of_the_project(&self, file_path: &Path) -> bool {
+        self.project_videos.iter().any(|video| video == file_path)
     }
 
     /// Makes the proxy of `file_path` the next one, if it is waiting: the
@@ -61,8 +82,36 @@ impl ProxyQueue {
         }
     }
 
-    /// Takes the next video, whose proxy is being made from now on.
+    /// Makes no proxy until [`Self::resume`]; the one being made stops and goes
+    /// back to the head of the line.
+    pub fn pause(&mut self) {
+        self.pause_count += 1;
+        if let Some(making) = self.making.clone()
+            && !self.is_making_unwanted
+        {
+            self.is_making_unwanted = true;
+            if !self.waiting.contains(&making) {
+                self.waiting.push_front(making);
+            }
+        }
+    }
+
+    /// Ends one [`Self::pause`]; proxies are made again once none is left.
+    pub fn resume(&mut self) {
+        self.pause_count = self.pause_count.saturating_sub(1);
+    }
+
+    /// Whether a proxy is being made, or still stopping.
+    pub fn is_making(&self) -> bool {
+        self.making.is_some()
+    }
+
+    /// Takes the next video, whose proxy is being made from now on; none while
+    /// the queue is paused.
     pub fn start_next(&mut self) -> Option<PathBuf> {
+        if self.pause_count > 0 {
+            return None;
+        }
         self.is_making_unwanted = false;
         self.making = self.waiting.pop_front();
         self.making.clone()
@@ -105,7 +154,7 @@ mod tests {
     #[test]
     fn every_video_of_a_project_gets_its_turn_in_order() {
         let mut queue = ProxyQueue::default();
-        assert!(queue.replace(&paths(&["a", "b", "c", "b"])).is_empty());
+        queue.replace(&paths(&["a", "b", "c", "b"]));
         assert_eq!(all_in_order(&mut queue), paths(&["a", "b", "c"]));
     }
 
@@ -137,7 +186,7 @@ mod tests {
         queue.replace(&paths(&["a", "b", "c"]));
         queue.start_next();
         // The next project shows "b" only: "a" stops, "c" is forgotten.
-        assert_eq!(queue.replace(&paths(&["b"])), paths(&["c", "a"]));
+        queue.replace(&paths(&["b"]));
         assert!(queue.should_stop_making());
         queue.finish();
         assert!(!queue.should_stop_making());
@@ -145,14 +194,60 @@ mod tests {
     }
 
     #[test]
+    fn the_open_project_s_videos_are_remembered_once_their_turn_is_passed() {
+        let mut queue = ProxyQueue::default();
+        queue.replace(&paths(&["a", "b"]));
+        queue.start_next();
+        queue.finish();
+        queue.add(&paths(&["c", "a"]));
+        assert_eq!(queue.project_videos(), paths(&["a", "b", "c"]));
+        queue.replace(&paths(&["b", "d"]));
+        assert_eq!(queue.project_videos(), paths(&["b", "d"]));
+        assert!(queue.is_of_the_project(Path::new("d")));
+        assert!(!queue.is_of_the_project(Path::new("a")));
+    }
+
+    #[test]
     fn a_video_both_projects_show_goes_on() {
         let mut queue = ProxyQueue::default();
         queue.replace(&paths(&["a", "b"]));
         queue.start_next();
-        assert_eq!(queue.replace(&paths(&["c", "a"])), paths(&["b"]));
+        queue.replace(&paths(&["c", "a"]));
         assert!(!queue.should_stop_making());
         queue.finish();
         assert_eq!(all_in_order(&mut queue), paths(&["c"]));
+    }
+
+    #[test]
+    fn a_pause_stops_the_proxy_being_made_which_comes_first_afterwards() {
+        let mut queue = ProxyQueue::default();
+        queue.replace(&paths(&["a", "b"]));
+        queue.start_next();
+        queue.pause();
+        queue.pause();
+        assert!(queue.should_stop_making());
+        assert!(queue.is_making());
+        queue.finish();
+        assert!(!queue.is_making());
+        assert_eq!(queue.start_next(), None);
+        // Another project opens meanwhile: its videos wait too.
+        queue.add(&paths(&["c"]));
+        queue.resume();
+        assert_eq!(queue.start_next(), None);
+        queue.resume();
+        assert_eq!(all_in_order(&mut queue), paths(&["a", "b", "c"]));
+    }
+
+    #[test]
+    fn a_proxy_stopping_for_a_project_left_does_not_come_back_with_a_pause() {
+        let mut queue = ProxyQueue::default();
+        queue.replace(&paths(&["a"]));
+        queue.start_next();
+        queue.replace(&paths(&["b"]));
+        queue.pause();
+        queue.finish();
+        queue.resume();
+        assert_eq!(all_in_order(&mut queue), paths(&["b"]));
     }
 
     #[test]

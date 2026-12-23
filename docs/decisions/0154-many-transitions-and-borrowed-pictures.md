@@ -125,6 +125,10 @@ says so, as before.
 **File format 14** adds the thirty styles and `lent_to_transition`. Older files
 need no change; an older Kadr says that the file comes from a newer version.
 
+**The phone's sheet** shows the styles in six tabs, as tiles that move the cut's own two
+pictures. It starts at 46 % of the screen and grows to what its tab shows when pulled up,
+never leaving less than a 160-pixel preview (decision record 0145).
+
 ## Consequences
 
 - A new style is a line in the macro, a function in `combine.rs` and the same one

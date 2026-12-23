@@ -1,21 +1,37 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { MAXIMUM_CACHED_THUMBNAILS, ThumbnailCache, type ThumbnailRequest } from "./thumbnailCache";
+import {
+  FIRST_RETRY_MILLISECONDS,
+  LONGEST_RETRY_MILLISECONDS,
+  MAXIMUM_CACHED_THUMBNAILS,
+  ThumbnailCache,
+  retryDelayAfter,
+  type ThumbnailRequest,
+} from "./thumbnailCache";
 
 /** A back end whose answers the test gives by hand. */
 function fakeSource() {
-  const asked: Array<{ request: ThumbnailRequest; answer: (picture: string) => void; fail: () => void }> = [];
+  const asked: Array<{ request: ThumbnailRequest; answer: (picture: string) => void; fail: () => void; drop: () => void }> = [];
+  const forgotten: string[] = [];
   let arrivals = 0;
   const source = {
     fetchThumbnail: (request: ThumbnailRequest) =>
       new Promise<string>((resolve, reject) => {
-        asked.push({ request, answer: resolve, fail: () => reject(new Error("unreadable")) });
+        asked.push({
+          request,
+          answer: resolve,
+          fail: () => reject(new Error("unreadable")),
+          drop: () => reject({ code: "superseded", details: "many thumbnails were asked for after it" }),
+        });
       }),
     onArrived: () => {
       arrivals += 1;
     },
+    onForgotten: (picture: string) => {
+      forgotten.push(picture);
+    },
   };
-  return { source, asked, arrivals: () => arrivals };
+  return { source, asked, forgotten, arrivals: () => arrivals };
 }
 
 function request(sourceTimeTicks: number, filePath = "Media/VID_1.mp4", mediaId = 1): ThumbnailRequest {
@@ -26,6 +42,10 @@ function request(sourceTimeTicks: number, filePath = "Media/VID_1.mp4", mediaId 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 describe("the timeline's thumbnail cache", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it("asks once, answers nothing meanwhile, then the picture", async () => {
     const { source, asked, arrivals } = fakeSource();
     const cache = new ThumbnailCache(source);
@@ -49,15 +69,93 @@ describe("the timeline's thumbnail cache", () => {
     expect(asked).toHaveLength(4);
   });
 
-  it("does not ask again for a file that could not be read", async () => {
+  it("asks a thumbnail that failed again after a while, when it is still drawn", async () => {
+    vi.useFakeTimers();
     const { source, asked, arrivals } = fakeSource();
     const cache = new ThumbnailCache(source);
     cache.thumbnailFor(request(0));
     asked[0]?.fail();
-    await settle();
+    await vi.advanceTimersByTimeAsync(FIRST_RETRY_MILLISECONDS - 1);
     expect(cache.thumbnailFor(request(0))).toBeUndefined();
     expect(asked).toHaveLength(1);
     expect(arrivals()).toBe(0);
+
+    // Its moment has come: the timeline draws, and asks it.
+    await vi.advanceTimersByTimeAsync(1);
+    expect(arrivals()).toBe(1);
+    expect(asked).toHaveLength(1);
+    expect(cache.thumbnailFor(request(0))).toBeUndefined();
+    expect(asked).toHaveLength(2);
+
+    // It fails again: the next try waits twice as long, then gives the picture.
+    asked[1]?.fail();
+    await vi.advanceTimersByTimeAsync(2 * FIRST_RETRY_MILLISECONDS - 1);
+    expect(arrivals()).toBe(1);
+    await vi.advanceTimersByTimeAsync(1);
+    cache.thumbnailFor(request(0));
+    asked[2]?.answer("frame 0");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(cache.thumbnailFor(request(0))).toBe("frame 0");
+  });
+
+  it("asks a thumbnail the back end dropped again when it is next drawn, without waiting", async () => {
+    const { source, asked, arrivals } = fakeSource();
+    const cache = new ThumbnailCache(source);
+    cache.thumbnailFor(request(0));
+    cache.thumbnailFor(request(1));
+    asked[0]?.drop();
+    await settle();
+    // Out of sight, most often: nothing is drawn for it, and it takes no room.
+    expect(arrivals()).toBe(0);
+    expect(cache.size).toBe(1);
+    expect(cache.thumbnailFor(request(0))).toBeUndefined();
+    expect(asked).toHaveLength(3);
+    asked[2]?.answer("frame 0");
+    await settle();
+    expect(cache.thumbnailFor(request(0))).toBe("frame 0");
+  });
+
+  it("waits longer after each failure, up to a minute", () => {
+    expect([1, 2, 3].map(retryDelayAfter)).toEqual([2_000, 4_000, 8_000]);
+    expect(retryDelayAfter(30)).toBe(LONGEST_RETRY_MILLISECONDS);
+  });
+
+  it("asks nothing again once cleared", async () => {
+    vi.useFakeTimers();
+    const { source, asked, arrivals } = fakeSource();
+    const cache = new ThumbnailCache(source);
+    cache.thumbnailFor(request(0));
+    asked[0]?.fail();
+    await vi.advanceTimersByTimeAsync(0);
+    cache.clear();
+    await vi.advanceTimersByTimeAsync(LONGEST_RETRY_MILLISECONDS);
+    expect(arrivals()).toBe(0);
+    expect(cache.size).toBe(0);
+  });
+
+  it("hands back every picture it gives up, once: cleared, too old, or come too late", async () => {
+    const { source, asked, forgotten } = fakeSource();
+    const cache = new ThumbnailCache(source);
+    cache.thumbnailFor(request(0));
+    cache.thumbnailFor(request(1));
+    asked[0]?.answer("frame 0");
+    await settle();
+    cache.clear();
+    expect(forgotten).toEqual(["frame 0"]);
+    asked[1]?.answer("frame 1");
+    await settle();
+    expect(forgotten).toEqual(["frame 0", "frame 1"]);
+
+    cache.thumbnailFor(request(0));
+    asked[2]?.answer("new frame 0");
+    await settle();
+    for (let index = 1; index <= MAXIMUM_CACHED_THUMBNAILS; index += 1) {
+      cache.thumbnailFor(request(index));
+      asked[index + 2]?.answer(`new frame ${index}`);
+    }
+    await settle();
+    expect(forgotten).toEqual(["frame 0", "frame 1", "new frame 0"]);
+    expect(cache.thumbnailFor(request(1))).toBe("new frame 1");
   });
 
   it("drops the answers asked for before a clear, which another project's numbers would mislabel", async () => {

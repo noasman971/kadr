@@ -12,6 +12,7 @@
   import BottomSheet from "./BottomSheet.svelte";
   import { translate } from "../i18n/translate";
   import { editorSession } from "../state/editorSession.svelte";
+  import { followKeyboard, keyboardSpace } from "../state/keyboardSpace.svelte";
 
   /** The words when the sheet opened: the sheet keeps them even if the session's state changes while it closes. */
   const wordsAtOpening = untrack(() => editorSession.cueWords?.text ?? "");
@@ -21,7 +22,9 @@
   const canSave = $derived(draft.trim() !== "" && draft !== wordsAtOpening);
 
   onMount(() => {
+    const stopFollowing = followKeyboard();
     field?.focus();
+    return stopFollowing;
   });
 
   function save(): void {
@@ -29,7 +32,7 @@
   }
 </script>
 
-<BottomSheet title={translate("cue.title")} onClose={() => editorSession.closeCueWords()}>
+<BottomSheet title={translate("cue.title")} onClose={() => editorSession.closeCueWords()} keyboard={keyboardSpace}>
   <div class="cue">
     <label class="field">
       <span>{translate("cue.words")}</span>

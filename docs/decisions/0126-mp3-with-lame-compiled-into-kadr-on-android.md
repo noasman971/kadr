@@ -90,9 +90,12 @@ exactly (4.000 s, beeps on the whole seconds):
   first frame given to the decoder, at that frame's time. MP3 sound is therefore
   timed by counting samples from that frame (`audio_segment.rs`); a read from the
   start of a file is exact.
-- **Left: reading from the middle.** After a jump, Android's MP3 extractor reports
-  the time it was asked for, not the time of the frame it landed on (the Xing
-  table of contents and the search for the next frame header place it
-  approximately): on a 4-second file, a read from 0.95 s came 26 ms early. Exact
-  jumps need Kadr's own index of the file's frames (their headers give their
-  lengths), feeding the decoder itself; see docs/android.md, "What is left".
+- **Reading from the middle** (2026-12-22). After a jump, Android's MP3 extractor
+  reports the time it was asked for, not the time of the frame it landed on (the Xing
+  table of contents and the search for the next frame header place it approximately):
+  on a 4-second file, a read from 0.95 s came 26 ms early. Kadr no longer jumps in an
+  MP3: it passes over the compressed frames before the range, without decoding them
+  (`pass_mp3_frames_before`), then counts samples as it does from the start. Every read
+  is timed by the same count. An index of the file's frames, kept by Kadr, would save
+  passing over them; it is only worth it if a read near the end of a long file proves
+  slow on a phone, which has not been measured.

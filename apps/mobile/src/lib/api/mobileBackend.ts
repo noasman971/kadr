@@ -3,6 +3,7 @@
 
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 
+import type { EditRequest } from "$desktop/api/types";
 import type { FrameRate } from "$desktop/time/ticks";
 
 /** A video of the trial folder. */
@@ -97,9 +98,20 @@ export const DEFAULT_FRAME_TRANSPORT: FrameTransport = "protocol";
 /** The URI scheme the back end serves frames from. */
 const FRAME_PROTOCOL_SCHEME = "kadr-frame";
 
-/** The same frame as {@link renderTimedPreviewFrame}, fetched from the frame protocol. */
-export async function fetchTimedPreviewFrame(timeTicks: number, maxWidth: number, maxHeight: number): Promise<ArrayBuffer> {
+/**
+ * The same frame as {@link renderTimedPreviewFrame}, fetched from the frame
+ * protocol; with a `trial`, as this edit would make it (nothing is changed).
+ */
+export async function fetchTimedPreviewFrame(
+  timeTicks: number,
+  maxWidth: number,
+  maxHeight: number,
+  trial: EditRequest | null = null,
+): Promise<ArrayBuffer> {
   const query = new URLSearchParams({ time: String(timeTicks), width: String(maxWidth), height: String(maxHeight) });
+  if (trial) {
+    query.set("trial", hexadecimalOf(JSON.stringify(trial)));
+  }
   // Never from a cache: after an edit, the same time shows another picture.
   const response = await fetch(`${convertFileSrc("frame", FRAME_PROTOCOL_SCHEME)}?${query.toString()}`, {
     cache: "no-store",
@@ -109,6 +121,11 @@ export async function fetchTimedPreviewFrame(timeTicks: number, maxWidth: number
     throw failure;
   }
   return response.arrayBuffer();
+}
+
+/** `text`'s UTF-8 bytes as hexadecimal digits: nothing an address has to escape. */
+export function hexadecimalOf(text: string): string {
+  return Array.from(new TextEncoder().encode(text), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
 /** The frame at `timeTicks` through `transport`. */

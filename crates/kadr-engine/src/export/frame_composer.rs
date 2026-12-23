@@ -6,7 +6,10 @@
 //!
 //! Each clip gets its own video source, opened when the clip first appears and
 //! closed once it is over, so two clips of the same file never fight over one
-//! decoder position. A clip played backwards reads its file in windows of frames
+//! decoder position. The sources of clips no longer shown close before those of
+//! new ones open: a phone has few decoders. A source that fails is closed and
+//! opened again once before the frame is given up: Android takes the decoders of
+//! an app left in the background, and what it took never works again. A clip played backwards reads its file in windows of frames
 //! decoded forwards and kept (`reversed_frames.rs`, decision record 0116); a
 //! speed curve only changes which source moments are asked for. Text clips are
 //! rasterised once and kept while their words, style and revealed part stay the
@@ -87,6 +90,18 @@ struct OpenVideoSource {
     /// played backwards (decision record 0116).
     reads_backwards: bool,
     source: Box<dyn VideoFrameSource>,
+}
+
+/// Which file a clip's pictures are read from, and how.
+#[derive(Clone, Copy)]
+struct SourceReading<'path> {
+    file_path: &'path Path,
+    /// The size the project describes the file's pictures with.
+    described_size: Option<PictureSize>,
+    /// Opened for quick jumps.
+    is_proxy: bool,
+    /// Set for a clip played backwards.
+    backwards: Option<BackwardsReading>,
 }
 
 /// How to read a clip's file for a clip played backwards: in windows of
@@ -226,28 +241,41 @@ impl FrameComposer {
         let settings = project.settings();
         let mut prepared_layers: Vec<PreparedLayer> = Vec::new();
         let mut transitions: Vec<LayerTransition> = Vec::new();
-        let mut clips_shown = HashSet::new();
-        let visible_tracks = project
+        let visible_tracks: Vec<_> = project
             .timeline()
             .tracks()
             .iter()
-            .filter(|track| track.kind != TrackKind::Audio && !track.is_hidden);
-        for track in visible_tracks {
-            if track.kind == TrackKind::Subtitle {
+            .filter(|track| track.kind != TrackKind::Audio && !track.is_hidden)
+            .map(|track| {
+                let picture = (track.kind != TrackKind::Subtitle)
+                    .then(|| plan_track_picture(track, timeline_time, settings.canvas_size));
+                (track, picture)
+            })
+            .collect();
+        // A clip that is not in the picture (over, transitions included, or
+        // deleted) frees its decoder before another one is opened.
+        let clips_shown: HashSet<ClipId> = visible_tracks
+            .iter()
+            .filter_map(|(_, picture)| picture.as_ref())
+            .flat_map(|picture| &picture.layers)
+            .map(|layer| layer.clip.id)
+            .collect();
+        self.open_sources
+            .retain(|clip_id, _| clips_shown.contains(clip_id));
+        for (track, track_picture) in visible_tracks {
+            let Some(track_picture) = track_picture else {
                 if let Some(layer) =
                     self.subtitle_layer_of(track, timeline_time, settings.canvas_size)
                 {
                     prepared_layers.push(layer);
                 }
                 continue;
-            }
-            let track_picture = plan_track_picture(track, timeline_time, settings.canvas_size);
+            };
             let first_layer = prepared_layers.len();
             // Where the layers of the clip that arrives start.
             let mut first_arriving_layer = first_layer;
             for (index, planned_layer) in track_picture.layers.into_iter().enumerate() {
                 let clip = planned_layer.clip;
-                clips_shown.insert(clip.id);
                 let picture = self.source_picture_of(
                     project,
                     backend,
@@ -293,10 +321,6 @@ impl FrameComposer {
                 )
             }));
         }
-        // A clip that is not in the picture (over, transitions included, or
-        // deleted) frees its decoder.
-        self.open_sources
-            .retain(|clip_id, _| clips_shown.contains(clip_id));
         let subtitle_track_count = project.timeline().subtitle_tracks().count();
         if self.subtitle_pictures.len() > subtitle_track_count {
             self.forget_subtitle_pictures_not_shown(project, timeline_time);
@@ -511,7 +535,7 @@ impl FrameComposer {
 
     /// The picture of the described file at `source_time`, read from its proxy when
     /// one is listed (and `true`), or from the file itself. A proxy that cannot
-    /// be read is dropped from the list, and the original is read instead. A proxy
+    /// be read, even opened again, is dropped from the list, and the original is read instead. A proxy
     /// is upright: it is not used for a project describing lying pictures, whose
     /// blurs and crops would not fit it (decision record 0070). A clip played
     /// backwards reads either in windows (`backwards_reading`).
@@ -538,53 +562,68 @@ impl FrameComposer {
                 picture_size: Some(proxy.picture_size),
                 ..reading
             });
-            let from_proxy = self
-                .video_source_of(
-                    backend,
-                    clip_id,
-                    &proxy.proxy_path,
-                    None,
-                    true,
-                    proxy_reading,
-                )
-                .and_then(|source| source.frame_at(source_time));
-            match from_proxy {
-                Ok(picture) => return Ok((picture, true)),
-                Err(_) => {
-                    if let Some(proxies) = &self.proxies {
-                        proxies.remove(original_path);
-                    }
-                    self.open_sources.remove(&clip_id);
-                }
+            let reading = SourceReading {
+                file_path: &proxy.proxy_path,
+                described_size: None,
+                is_proxy: true,
+                backwards: proxy_reading,
+            };
+            if let Ok(picture) = self.picture_read(backend, clip_id, reading, source_time) {
+                return Ok((picture, true));
+            }
+            if let Some(proxies) = &self.proxies {
+                proxies.remove(original_path);
             }
         }
-        let picture = self
-            .video_source_of(
-                backend,
-                clip_id,
-                original_path,
-                description.picture_size,
-                false,
-                backwards_reading,
-            )?
-            .frame_at(source_time)?;
+        let reading = SourceReading {
+            file_path: original_path,
+            described_size: description.picture_size,
+            is_proxy: false,
+            backwards: backwards_reading,
+        };
+        let picture = self.picture_read(backend, clip_id, reading, source_time)?;
         Ok((picture, false))
     }
 
+    /// The picture at `source_time` of the file `reading` names. When that fails,
+    /// the clip's decoder is closed and a new one tried once: a decoder that
+    /// failed may never work again (see the module's documentation). One that
+    /// fails twice is not kept either.
+    fn picture_read(
+        &mut self,
+        backend: &dyn MediaBackend,
+        clip_id: ClipId,
+        reading: SourceReading<'_>,
+        source_time: Timestamp,
+    ) -> Result<Arc<VideoFrame>, MediaError> {
+        let mut read_once = || {
+            let picture = self
+                .video_source_of(backend, clip_id, reading)
+                .and_then(|source| source.frame_at(source_time));
+            if picture.is_err() {
+                self.open_sources.remove(&clip_id);
+            }
+            picture
+        };
+        read_once().or_else(|_| read_once())
+    }
+
     /// The decoder of `clip_id`, opened (or opened again) if it does not read
-    /// `file_path` as the project describes it; a proxy (`is_proxy`) is opened for
-    /// quick jumps. For a clip played backwards (`backwards_reading`), it reads
-    /// windows of frames forwards and keeps them (`reversed_frames.rs`).
+    /// the file as `reading` says. For a clip played backwards, it reads windows
+    /// of frames forwards and keeps them (`reversed_frames.rs`).
     fn video_source_of(
         &mut self,
         backend: &dyn MediaBackend,
         clip_id: ClipId,
-        file_path: &Path,
-        described_size: Option<PictureSize>,
-        is_proxy: bool,
-        backwards_reading: Option<BackwardsReading>,
+        reading: SourceReading<'_>,
     ) -> Result<&mut Box<dyn VideoFrameSource>, MediaError> {
-        let reads_backwards = backwards_reading.is_some();
+        let SourceReading {
+            file_path,
+            described_size,
+            is_proxy,
+            backwards,
+        } = reading;
+        let reads_backwards = backwards.is_some();
         let has_matching_source = self.open_sources.get(&clip_id).is_some_and(|open_source| {
             open_source.file_path == file_path
                 && open_source.described_size == described_size
@@ -605,7 +644,7 @@ impl FrameComposer {
                     file_path: file_path.to_path_buf(),
                     described_size,
                     reads_backwards,
-                    source: match backwards_reading {
+                    source: match backwards {
                         Some(reading) => Box::new(ReversedFrameSource::new(
                             source,
                             reading.frame_rate,
@@ -878,4 +917,159 @@ pub(crate) fn hidden_regions_of(
             | EffectKind::PitchShift(_) => None,
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use kadr_core::commands::{AddClip, AddTrack, CreatedObjectsExt, ImportMedia, TrackPosition};
+    use kadr_core::history::EditSession;
+    use kadr_core::project::ProjectSettings;
+
+    use super::*;
+    use crate::export::ExportError;
+    use crate::proxies::{ReadyProxy, SourceFingerprint};
+    use crate::test_media::UnreliableVideos;
+    use kadr_render::{RendererPreference, create_renderer};
+
+    /// The files played end to end, a second each.
+    fn project_showing(files: &[&Path]) -> Project {
+        let mut session =
+            EditSession::new(Project::new(ProjectSettings::landscape_1080p())).unwrap();
+        let track_id = session
+            .execute(AddTrack::new(TrackKind::Video, TrackPosition::Top))
+            .unwrap()
+            .first_track_id()
+            .unwrap();
+        for (second, file) in (0..).zip(files) {
+            let media_id = session
+                .execute(ImportMedia::new(UnreliableVideos::description_of(file)))
+                .unwrap()
+                .first_media_asset_id()
+                .unwrap();
+            session
+                .execute(AddClip::media(
+                    track_id,
+                    media_id,
+                    Timestamp::ZERO,
+                    Timestamp::from_whole_seconds(1),
+                    Timestamp::from_whole_seconds(second),
+                ))
+                .unwrap();
+        }
+        session.into_project()
+    }
+
+    fn composer() -> FrameComposer {
+        FrameComposer::new(create_renderer(RendererPreference::CpuOnly).unwrap())
+    }
+
+    /// Composes the frame `milliseconds` into the timeline.
+    fn compose(
+        composer: &mut FrameComposer,
+        project: &Project,
+        backend: &UnreliableVideos,
+        milliseconds: u64,
+    ) -> Result<VideoFrame, ExportError> {
+        let time = Timestamp::ZERO + TimeSpan::from_milliseconds(milliseconds);
+        let small = PictureSize {
+            width_in_pixels: 32,
+            height_in_pixels: 18,
+        };
+        composer.compose_frame_at_size(project, backend, time, small)
+    }
+
+    #[test]
+    fn a_decoder_that_stopped_working_is_replaced() {
+        let video = Path::new("video.mp4");
+        let project = project_showing(&[video]);
+        let backend = UnreliableVideos::default();
+        let mut composer = composer();
+        compose(&mut composer, &project, &backend, 0).unwrap();
+        compose(&mut composer, &project, &backend, 100).unwrap();
+        assert_eq!(backend.files_opened(), [video]);
+
+        backend.take_decoders_back();
+        compose(&mut composer, &project, &backend, 200).unwrap();
+        compose(&mut composer, &project, &backend, 300).unwrap();
+        assert_eq!(backend.files_opened(), [video]);
+        assert_eq!(backend.most_decoders_open(), 1, "the dead one closed first");
+    }
+
+    #[test]
+    fn a_video_that_cannot_be_read_fails_after_a_second_try_and_keeps_no_decoder() {
+        let video = Path::new("broken.mp4");
+        let project = project_showing(&[video]);
+        let backend = UnreliableVideos::with_unreadable(video);
+        let mut composer = composer();
+        assert!(compose(&mut composer, &project, &backend, 0).is_err());
+        assert_eq!(backend.files_opened(), [video, video]);
+        assert!(composer.open_sources.is_empty());
+    }
+
+    /// A video that exists on disk (a proxy is checked against it) and the
+    /// list holding its proxy.
+    fn video_with_proxy(folder: &Path) -> (PathBuf, PathBuf, Arc<ReadyProxies>) {
+        let video = folder.join("video.mp4");
+        std::fs::write(&video, b"pictures").unwrap();
+        let proxy_path = folder.join("proxy.mp4");
+        let proxies = Arc::new(ReadyProxies::new());
+        proxies.add(ReadyProxy {
+            source_path: video.clone(),
+            source_fingerprint: SourceFingerprint::of(&video).unwrap(),
+            proxy_path: proxy_path.clone(),
+            picture_size: PictureSize {
+                width_in_pixels: 16,
+                height_in_pixels: 8,
+            },
+        });
+        (video, proxy_path, proxies)
+    }
+
+    #[test]
+    fn a_proxy_whose_decoder_stopped_working_is_still_the_one_read() {
+        let folder = tempfile::tempdir().unwrap();
+        let (video, proxy_path, proxies) = video_with_proxy(folder.path());
+        let project = project_showing(&[&video]);
+        let backend = UnreliableVideos::default();
+        let mut composer = composer();
+        composer.use_proxies(Arc::clone(&proxies));
+        compose(&mut composer, &project, &backend, 0).unwrap();
+        backend.take_decoders_back();
+        compose(&mut composer, &project, &backend, 100).unwrap();
+        assert_eq!(backend.files_opened(), [&*proxy_path, &*proxy_path]);
+        assert!(proxies.proxy_for(&video).is_some());
+    }
+
+    #[test]
+    fn a_proxy_that_cannot_be_read_is_dropped_for_the_original() {
+        let folder = tempfile::tempdir().unwrap();
+        let (video, proxy_path, proxies) = video_with_proxy(folder.path());
+        let project = project_showing(&[&video]);
+        let backend = UnreliableVideos::with_unreadable(&proxy_path);
+        let mut composer = composer();
+        composer.use_proxies(Arc::clone(&proxies));
+        compose(&mut composer, &project, &backend, 0).unwrap();
+        assert_eq!(
+            backend.files_opened(),
+            [&*proxy_path, &*proxy_path, &*video]
+        );
+        assert!(proxies.proxy_for(&video).is_none());
+    }
+
+    #[test]
+    fn a_clip_that_is_over_frees_its_decoder_before_the_next_one_opens() {
+        let files = [Path::new("a.mp4"), Path::new("b.mp4"), Path::new("c.mp4")];
+        let project = project_showing(&files);
+        let backend = UnreliableVideos::default();
+        let mut composer = composer();
+        for milliseconds in [500, 1_500, 2_500] {
+            compose(&mut composer, &project, &backend, milliseconds).unwrap();
+        }
+        assert_eq!(backend.files_opened(), files);
+        assert_eq!(backend.most_decoders_open(), 1);
+
+        // Past the end, nothing is shown and nothing stays open.
+        compose(&mut composer, &project, &backend, 5_000).unwrap();
+        assert!(composer.open_sources.is_empty());
+    }
 }

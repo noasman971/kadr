@@ -1,7 +1,7 @@
 <!--
-  A project's cover on the home screen (decision record 0145): the start of its
-  first clip, filling a square tile, or an icon until it comes and when there is
-  none (an empty project, a video no longer there).
+  A project's cover on the home screen (decision records 0145 and 0147): the
+  start of its first clip, filling the tile it is put in, or an icon until it
+  comes and when there is none (an empty project, a video no longer there).
 -->
 <script lang="ts">
   import { onDestroy, untrack } from "svelte";
@@ -14,9 +14,6 @@
   }
 
   let { project }: Props = $props();
-
-  /** The tile's side in CSS pixels; the picture is asked larger, to fill it. */
-  const SIDE = 56;
 
   let canvas: HTMLCanvasElement | undefined = $state();
   let hasPicture = $state(false);
@@ -37,16 +34,22 @@
 
   async function show(fileName: string, isStillWanted: () => boolean): Promise<void> {
     try {
-      const side = Math.round(SIDE * window.devicePixelRatio);
-      const picture = await getProjectCover(fileName, side * 2);
-      const context = canvas?.getContext("2d");
-      if (canvas && context && isStillWanted()) {
-        canvas.width = side;
-        canvas.height = side;
-        const scale = Math.max(side / picture.width, side / picture.height);
-        const width = picture.width * scale;
-        const height = picture.height * scale;
-        context.drawImage(picture, (side - width) / 2, (side - height) / 2, width, height);
+      const box = canvas?.getBoundingClientRect();
+      if (!canvas || !box) {
+        return;
+      }
+      const width = Math.round(box.width * window.devicePixelRatio);
+      const height = Math.round(box.height * window.devicePixelRatio);
+      // Asked larger than the tile, whose shape is not the picture's.
+      const picture = await getProjectCover(fileName, Math.round(Math.max(width, height) * 1.4));
+      const context = canvas.getContext("2d");
+      if (context && isStillWanted()) {
+        canvas.width = width;
+        canvas.height = height;
+        const scale = Math.max(width / picture.width, height / picture.height);
+        const drawnWidth = picture.width * scale;
+        const drawnHeight = picture.height * scale;
+        context.drawImage(picture, (width - drawnWidth) / 2, (height - drawnHeight) / 2, drawnWidth, drawnHeight);
         hasPicture = true;
       }
       picture.close();
@@ -56,32 +59,34 @@
   }
 </script>
 
-<span class="cover" style:--side={`${SIDE}px`}>
+<span class="cover">
   {#if !hasPicture}
-    <Icon name="film" size={22} />
+    <Icon name="film" size={26} />
   {/if}
-  <canvas bind:this={canvas} class:hidden={!hasPicture} aria-hidden="true"></canvas>
+  <canvas bind:this={canvas} class:shown={hasPicture} aria-hidden="true"></canvas>
 </span>
 
 <style>
   .cover {
-    grid-row: 1 / span 2;
+    position: relative;
     display: grid;
     place-items: center;
-    width: var(--side);
-    height: var(--side);
-    border-radius: var(--control-radius);
+    width: 100%;
+    height: 100%;
     background: var(--color-bg-raised);
     color: var(--color-text-muted);
-    overflow: hidden;
   }
 
   canvas {
+    position: absolute;
+    inset: 0;
     width: 100%;
     height: 100%;
+    opacity: 0;
+    transition: opacity var(--duration-normal) var(--easing-standard);
   }
 
-  canvas.hidden {
-    display: none;
+  canvas.shown {
+    opacity: 1;
   }
 </style>

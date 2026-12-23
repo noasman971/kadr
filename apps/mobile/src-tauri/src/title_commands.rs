@@ -1,16 +1,11 @@
-//! The title tool's commands (phase 9l, decision record 0150): where a title's
-//! box is on the preview, so a finger moves or pinches it, and Kadr's built-in
-//! looks. Adding a title and changing its words, colour, size, place and
-//! animations are ordinary edits (`apply_edit`).
-//!
-//! The phone offers the built-in looks only: looks saved on a computer live in
-//! that computer's settings (decision record 0091), not in projects.
+//! Where a title's box is on the preview, so that a finger moves or pinches it
+//! (phase 9l, decision record 0150). Adding a title and changing its words,
+//! place and animations are ordinary edits (`apply_edit`); what its sheet
+//! offers is in [`crate::text_commands`].
 
-use kadr_app_backend::command_error::{CommandError, CommandResult, ErrorCode};
-use kadr_app_backend::editing::{EditResponse, apply_title_style_preset};
+use kadr_app_backend::command_error::{CommandError, CommandResult};
 use kadr_app_backend::title_overlay::{TitleOverlay, title_overlay_at};
 use kadr_core::ids::ClipId;
-use kadr_core::text_style::built_in_preset_named;
 use kadr_core::time::Timestamp;
 use tauri::State;
 
@@ -33,33 +28,4 @@ pub async fn get_title_overlay(
     })
     .await
     .map_err(CommandError::internal)?
-}
-
-/// Gives title `clip_id` the built-in look `name` (keeping its words, size and
-/// alignment), as one undo step, in the project of `opening_identity` only.
-#[tauri::command]
-pub async fn apply_title_style(
-    state: State<'_, MobileState>,
-    clip_id: ClipId,
-    name: String,
-    opening_identity: Option<u64>,
-) -> CommandResult<EditResponse> {
-    let preset = built_in_preset_named(&name).ok_or_else(|| {
-        CommandError::new(
-            ErrorCode::TitleStyleNotFound,
-            format!("Kadr has no built-in look named \"{}\"", name.trim()),
-        )
-    })?;
-    state.editor.with_open_project(|open_project| {
-        open_project.check_shown_opening(opening_identity)?;
-        let outcome =
-            open_project.edit(|session, _| apply_title_style_preset(session, clip_id, &preset))?;
-        state
-            .engine
-            .show_project(Some(open_project.snapshot()), false);
-        Ok(EditResponse {
-            view: open_project.view(),
-            outcome,
-        })
-    })
 }

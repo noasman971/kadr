@@ -77,7 +77,10 @@ Kadr put it. The saved looks of decision 0091 also keep animations, as optional
 fields of the same file.
 
 **One list for every interface** (`kadr-app-backend`'s `text_library.rs`): ids,
-which the front ends translate, and tiles drawn by the export's own code.
+which the front ends translate, and tiles drawn by the export's own code. The phone
+shows them in one text sheet, which starts at 46 % of the screen and grows to what its
+tab shows when pulled up, never leaving less than a 160-pixel preview (decision record
+0145): a title is chosen while it is looked at.
 
 ## Consequences
 
@@ -100,4 +103,4 @@ which the front ends translate, and tiles drawn by the export's own code.
 - A title on a font of the computer still depends on that computer; the font
   lists put Kadr's own first for that reason.
 - Projects saved with loops or the new styles need this version of Kadr: format
-  14 makes an older one say so.
+  15 makes an older one say so.

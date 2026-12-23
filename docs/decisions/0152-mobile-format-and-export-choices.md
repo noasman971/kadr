@@ -64,6 +64,9 @@ are shared as pictures.
 
 ## Consequences
 
+- Since 2026-12-22 (the redesign, decision 0147) the sheet is a panel with a tab for
+  each thing to export and sliders with named steps. The bit rate, 5 to 100 Mbit/s or
+  the recommended one, took the place of the three qualities.
 - No bit rate typed by hand, no draft quality, no software-only encoding and
   no size of another shape on the phone: the computer keeps them.
 - The sound alone is MP3 only on the phone (M4A and WAV stay on the

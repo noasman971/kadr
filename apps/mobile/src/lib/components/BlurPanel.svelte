@@ -8,10 +8,15 @@
 <script lang="ts">
   import type { BlurShapeChoice } from "$desktop/api/types";
 
+  import { onMount } from "svelte";
+
   import { translate } from "../i18n/translate";
+  import { addBackStep } from "../state/backSteps";
   import { editorSession } from "../state/editorSession.svelte";
 
   const tool = editorSession.blur;
+
+  onMount(() => addBackStep(() => (tool.state.phase === "tracking" ? void tool.stop() : tool.cancelDrawing())));
 
   const SHAPES: Array<{ value: BlurShapeChoice; label: "blur.shape.ellipse" | "blur.shape.rectangle" }> = [
     { value: "ellipse", label: "blur.shape.ellipse" },
@@ -93,9 +98,9 @@
     display: flex;
     flex-direction: column;
     gap: 8px;
-    padding: 8px 16px calc(8px + var(--safe-bottom));
+    padding: 14px 16px calc(12px + var(--safe-bottom));
     background: var(--color-bg-raised);
-    border-top: 1px solid var(--color-border);
+    border-radius: var(--sheet-radius) var(--sheet-radius) 0 0;
   }
 
   .hint,
@@ -120,12 +125,11 @@
 
   .choices {
     display: flex;
-    gap: 6px;
-    justify-content: center;
+    gap: 8px;
   }
 
   .choices button {
-    min-width: 96px;
+    flex: 1 1 0;
     min-height: var(--touch-target-small);
     border: none;
     border-radius: var(--control-radius);
@@ -143,13 +147,13 @@
   .buttons {
     display: flex;
     gap: 8px;
-    justify-content: flex-end;
   }
 
   .secondary,
   .primary {
+    flex: 1 1 0;
     min-height: var(--touch-target);
-    padding: 0 18px;
+    padding: 0 12px;
     border-radius: var(--control-radius);
     font: inherit;
     font-weight: var(--font-weight-semibold);

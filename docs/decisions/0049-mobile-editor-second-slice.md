@@ -127,10 +127,11 @@ Questions:
   their old names.
 - Sound costs the web view about 384 KB per second of playback (stereo 32-bit
   float at 48 kHz), fetched once a second, two seconds ahead.
-- **To watch on a phone:** the first play of a clip decodes its whole sound
-  (`TimelineSoundMixer` makes a clip's sound whole the first time it is heard),
-  and the mixer keeps up to ten minutes of sound (about 230 MB): fine for phone
-  clips of seconds to minutes, to measure with long videos on a mid-range phone.
+- **To watch on a phone:** the first play of a clip decoded its whole sound. Since
+  phase 9t, `TimelineSoundMixer` decodes a clip played at normal speed without sound
+  effects in parts of ten seconds, prepares the next one ahead, and keeps three
+  minutes of sound on a phone (ten on the computer). To measure with long videos on
+  a mid-range phone.
 - Exports appear in the phone's gallery (Photos, the photo picker) under
   `Movies/Kadr` and are deleted from the app's folder once there; deleting them
   from the gallery deletes them. Uninstalling Kadr keeps them.

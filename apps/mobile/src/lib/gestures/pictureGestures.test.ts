@@ -11,6 +11,7 @@ import {
   pictureCentre,
   pictureValuesAt,
   snappedRotation,
+  valuesAfterKey,
   valuesAfterMove,
   valuesAfterPinch,
   type PictureValues,
@@ -86,6 +87,25 @@ describe("two fingers", () => {
     const fingers: [{ x: number; y: number }, { x: number; y: number }] = [{ x: 0, y: 0 }, { x: -100, y: 17.632698 }];
     const crossed: [{ x: number; y: number }, { x: number; y: number }] = [{ x: 0, y: 0 }, { x: -100, y: -17.632698 }];
     expect(valuesAfterPinch(AT_REST, fingers, crossed, true).rotation).toBeCloseTo(20, 3);
+  });
+});
+
+describe("an arrow key", () => {
+  it("turns right and left, close to upright too", () => {
+    expect(valuesAfterKey(AT_REST, "ArrowRight")).toEqual({ ...AT_REST, rotation: 5 });
+    expect(valuesAfterKey(AT_REST, "ArrowLeft")).toEqual({ ...AT_REST, rotation: -5 });
+  });
+
+  it("resizes up and down, within bounds", () => {
+    const larger = valuesAfterKey(AT_REST, "ArrowUp");
+    expect(larger?.scale).toBeCloseTo(1.05, 6);
+    expect(larger && valuesAfterKey(larger, "ArrowDown")?.scale).toBeCloseTo(1, 6);
+    const largest = { ...AT_REST, scale: LARGEST_PINCHED_SCALE };
+    expect(valuesAfterKey(largest, "ArrowUp")).toEqual(largest);
+  });
+
+  it("is the only key that changes anything", () => {
+    expect(valuesAfterKey(AT_REST, "Enter")).toBeNull();
   });
 });
 

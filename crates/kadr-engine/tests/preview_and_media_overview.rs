@@ -6,6 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
+use kadr_core::clip::PlaybackSpeed;
 use kadr_core::commands::MoveClip;
 use kadr_core::history::EditSession;
 use kadr_core::media_asset::PictureSize;
@@ -15,10 +16,11 @@ use kadr_engine::RendererPreference;
 use kadr_engine::media_overview::{ThumbnailMaker, compute_waveform_peaks};
 use kadr_engine::preview::PreviewRenderer;
 use kadr_engine::quick_assembly::assemble_project_from_files;
+use kadr_media::audio_buffer::sample_index_at;
 use kadr_media::test_patterns::{
     BeepPattern, TestVideoDescription, read_frame_index_barcode, write_test_video,
 };
-use kadr_media::{MediaBackend, VideoFrame};
+use kadr_media::{AudioSegmentRequest, MediaBackend, VideoFrame};
 
 mod support;
 use support::{TestMediaBackend, test_media_backend};
@@ -184,6 +186,67 @@ fn waveform_peaks_follow_the_beeps() {
         assert!((110..=145).contains(&loud(second, 10)), "{waveform:?}");
         assert!(loud(second, 50) < 10, "{waveform:?}");
     }
+}
+
+#[test]
+fn a_waveform_made_as_the_sound_comes_is_the_one_of_the_whole_sound() {
+    // 7.345 s of 44.1 kHz sound: no multiple of a compressed frame, of a peak's
+    // 80 samples, nor of the rates' ratio (441 for 80).
+    let directory = tempfile::tempdir().unwrap();
+    let backend = test_media_backend();
+    let video = directory.path().join("music.mp4");
+    let duration = TimeSpan::from_milliseconds(7_345);
+    write_test_video(
+        &backend,
+        &TestVideoDescription {
+            output_path: video.clone(),
+            width_in_pixels: WIDTH,
+            height_in_pixels: HEIGHT,
+            frame_rate: FrameRate::FPS_30,
+            duration,
+            audio_sample_rate_in_hertz: 44_100,
+            sound: BeepPattern::every_second(
+                440.0,
+                0.8,
+                duration,
+                TimeSpan::from_milliseconds(333),
+            ),
+        },
+    )
+    .unwrap();
+    let description = backend.probe(&video).unwrap();
+    let file_end = Timestamp::ZERO + description.duration.unwrap();
+
+    let whole = backend
+        .decode_audio_segment(&AudioSegmentRequest {
+            file_path: video,
+            source_start: Timestamp::ZERO,
+            source_end: file_end,
+            speed: PlaybackSpeed::NORMAL,
+            output_sample_rate_in_hertz: 8_000,
+            output_samples_per_channel: sample_index_at(file_end, 8_000),
+        })
+        .unwrap();
+    let waveform = compute_waveform_peaks(&backend, &description, 100).unwrap();
+
+    let sample_count = whole.samples_per_channel();
+    let peak_count = waveform.peaks.len();
+    let expected: Vec<u8> = (0..peak_count)
+        .map(|peak| {
+            let first = peak * sample_count / peak_count;
+            let end = (peak + 1) * sample_count / peak_count;
+            let loudest = whole
+                .interleaved_range(first, end - first)
+                .iter()
+                .fold(0.0_f32, |loudest, sample| loudest.max(sample.abs()));
+            (loudest.clamp(0.0, 1.0) * 255.0).round() as u8
+        })
+        .collect();
+    assert!(
+        (734..=740).contains(&peak_count) && expected.iter().any(|peak| *peak > 150),
+        "{expected:?}"
+    );
+    assert_eq!(waveform.peaks, expected);
 }
 
 #[test]

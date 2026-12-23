@@ -1,78 +1,53 @@
 <!--
-  The export sheet's choices (phase 9p, decision record 0152): the video, its
-  sound alone, a GIF or the picture at the playhead; a video's resolution
-  (480p to 4K in the project's shape), frame rate, quality and compression
-  (HEVC only when the phone has an encoder for it); a GIF's size and frames
-  per second; a picture's file. *Export* starts it; the back end refuses at
-  once what the phone cannot write.
+  The export's choices (decision records 0147 and 0152): what is written as
+  tabs, then a slider with named steps for each thing a video has (its
+  resolution, its frames per second, its bit rate), the size to expect, and
+  the button, always in sight.
 -->
 <script lang="ts">
-  import type { ExportSize, FrameRateChoice } from "$desktop/api/types";
+  import type { FrameRateChoice } from "$desktop/api/types";
   import { GIF_FRAME_RATES, GIF_SHORTER_SIDES } from "$desktop/export/exportSizes";
 
   import ChoiceChips from "./ChoiceChips.svelte";
-  import Icon from "./Icon.svelte";
-  import {
-    EXPORT_FRAME_RATES,
-    MOBILE_EXPORT_QUALITIES,
-    type ExportKind,
-    type MobileExportQuality,
-    type PictureFormat,
-  } from "../editing/exportChoices";
-  import type { MobileMessageKey } from "../i18n/messages.en";
-  import { translate } from "../i18n/translate";
+  import StepSlider from "./StepSlider.svelte";
+  import { bitRateStepsAround, resolutionNameOf, type ExportKind, type PictureFormat } from "../editing/exportChoices";
+  import { formatNumber, translate } from "../i18n/translate";
   import { editorSession } from "../state/editorSession.svelte";
 
   const tool = editorSession.exportChoices;
+
+  /** A quantity to give an idea: one decimal below ten, none above. */
+  const roughly = (value: number) => formatNumber(value, value < 10 ? 1 : 0);
+
   const choices = $derived(tool.choices);
-  const view = $derived(editorSession.view);
 
-  const KINDS: Array<{ kind: ExportKind; icon: "film" | "music" | "play" | "image"; name: MobileMessageKey; hint: MobileMessageKey }> = [
-    { kind: "video", icon: "film", name: "export.video", hint: "export.videoHint" },
-    { kind: "sound", icon: "music", name: "export.sound", hint: "export.soundHint" },
-    { kind: "gif", icon: "play", name: "export.gif", hint: "export.gifHint" },
-    { kind: "picture", icon: "image", name: "export.picture", hint: "export.pictureHint" },
-  ];
-
-  /** "480p" to "4K", by the shorter side, as phones name them. */
-  const RESOLUTION_NAMES: Record<string, string> = {
-    resolution480p: "480p",
-    resolution720p: "720p",
-    resolution1080p: "1080p",
-    resolution1440p: "2K",
-    resolution2160p: "4K",
-  };
-
-  const sizeOptions = $derived(
-    tool.sizes.map((choice) => ({
-      value: choice.size,
-      label: choice.size === "project" ? translate("export.sizeOfProject") : (RESOLUTION_NAMES[choice.size] ?? choice.size),
-    })),
-  );
-  const chosenPicture = $derived(tool.sizes.find((choice) => choice.size === choices.size)?.picture ?? null);
-
-  const projectFrameRate = $derived(
-    view ? Math.round((view.settings.frameRateNumerator / view.settings.frameRateDenominator) * 1000) / 1000 : 0,
-  );
-  const PROJECT_FRAME_RATE = "project";
-  const frameRateOptions = $derived([
-    { value: PROJECT_FRAME_RATE, label: translate("export.frameRateOfProject", { value: projectFrameRate }) },
-    ...EXPORT_FRAME_RATES.map((rate) => ({ value: rate, label: rate })),
+  const kinds = $derived<Array<{ value: ExportKind; label: string }>>([
+    { value: "video", label: translate("export.video") },
+    { value: "gif", label: translate("export.gif") },
+    ...(editorSession.hasSound ? [{ value: "sound" as const, label: translate("export.sound") }] : []),
+    { value: "picture", label: translate("export.picture") },
   ]);
 
-  const qualityOptions = MOBILE_EXPORT_QUALITIES.map((quality) => ({
-    value: quality,
-    label: translate(`export.quality.${quality}` as MobileMessageKey),
-  }));
+  const sizeSteps = $derived(tool.sizeSteps.map(({ size, picture }) => ({ value: size, name: resolutionNameOf(picture) })));
+  const chosenPicture = $derived(tool.sizes.find((choice) => choice.size === choices.size)?.picture ?? null);
+  const frameRateSteps = $derived(
+    tool.frameRateSteps.map(({ choice, framesPerSecond }) => ({
+      value: choice,
+      name: formatNumber(framesPerSecond, 2),
+    })),
+  );
+  const bitRateSteps = $derived(
+    bitRateStepsAround(tool.recommendedMegabits).map((rate) => ({
+      value: rate,
+      name: rate === null ? translate("export.quality.recommended") : String(rate),
+    })),
+  );
+  const megabits = $derived(choices.megabitsPerSecond ?? tool.recommendedMegabits);
+
   const codecOptions = [
     { value: "h264" as const, label: translate("export.codec.h264") },
     { value: "hevc" as const, label: translate("export.codec.hevc") },
   ];
-  const gifSizeOptions = GIF_SHORTER_SIDES.map((side) => ({
-    value: String(side),
-    label: translate("export.gifSide", { side }),
-  }));
-  const gifRateOptions = GIF_FRAME_RATES.map((rate) => ({ value: String(rate), label: String(rate) }));
   const pictureOptions = [
     { value: "jpeg" as const, label: translate("export.picture.jpeg") },
     { value: "png" as const, label: translate("export.picture.png") },
@@ -83,181 +58,108 @@
 </script>
 
 <div class="choices">
-  <div class="kinds" role="radiogroup" aria-label={translate("export.what")}>
-    {#each KINDS as entry (entry.kind)}
-      <button
-        type="button"
-        role="radio"
-        class="kind"
-        class:chosen={choices.kind === entry.kind}
-        aria-checked={choices.kind === entry.kind}
-        disabled={entry.kind === "sound" && !editorSession.hasSound}
-        onclick={() => tool.choose({ kind: entry.kind })}
-      >
-        <Icon name={entry.icon} size={22} />
-        <span class="kind-name">{translate(entry.name)}</span>
-      </button>
-    {/each}
-  </div>
-  <p class="hint">{translate(KINDS.find((entry) => entry.kind === choices.kind)?.hint ?? "export.videoHint")}</p>
+  <ChoiceChips label={translate("export.what")} options={kinds} chosen={choices.kind} onChoose={(kind) => tool.choose({ kind })} asTabs />
 
   {#if choices.kind === "video" || choices.kind === "picture"}
-    <div class="setting">
-      <span class="label">{translate("export.resolution")}</span>
-      <ChoiceChips
-        label={translate("export.resolution")}
-        options={sizeOptions}
-        chosen={choices.size}
-        onChoose={(size: ExportSize) => tool.choose({ size })}
-        wraps
-      />
-      {#if chosenPicture}
-        <span class="hint">{translate("export.pictureSize", { width: chosenPicture.width, height: chosenPicture.height })}</span>
-      {/if}
-    </div>
+    <StepSlider
+      label={translate("export.resolution")}
+      hint={chosenPicture ? translate("export.pictureSize", { width: chosenPicture.width, height: chosenPicture.height }) : undefined}
+      steps={sizeSteps}
+      chosen={choices.size}
+      onChoose={(size) => tool.choose({ size })}
+    />
   {/if}
 
   {#if choices.kind === "video"}
-    <div class="setting">
-      <span class="label">{translate("export.frameRate")}</span>
-      <ChoiceChips
-        label={translate("export.frameRate")}
-        options={frameRateOptions}
-        chosen={choices.frameRate ?? PROJECT_FRAME_RATE}
-        onChoose={(rate) => tool.choose({ frameRate: rate === PROJECT_FRAME_RATE ? null : (rate as FrameRateChoice) })}
-        wraps
-      />
-    </div>
-    <div class="setting">
-      <span class="label">{translate("export.quality")}</span>
-      <ChoiceChips
-        label={translate("export.quality")}
-        options={qualityOptions}
-        chosen={choices.quality}
-        onChoose={(quality: MobileExportQuality) => tool.choose({ quality })}
-      />
-    </div>
+    <StepSlider
+      label={translate("export.frameRate")}
+      hint={choices.frameRate === null ? translate("export.sameAsProject") : undefined}
+      steps={frameRateSteps}
+      chosen={choices.frameRate}
+      onChoose={(frameRate: FrameRateChoice | null) => tool.choose({ frameRate })}
+    />
+    <StepSlider
+      label={translate("export.bitRate")}
+      hint={translate("export.megabits", { megabits: roughly(megabits) })}
+      steps={bitRateSteps}
+      chosen={choices.megabitsPerSecond}
+      onChoose={(megabitsPerSecond) => tool.choose({ megabitsPerSecond })}
+    />
     {#if tool.offersHevc}
-      <div class="setting">
-        <span class="label">{translate("export.codec")}</span>
-        <ChoiceChips
-          label={translate("export.codec")}
-          options={codecOptions}
-          chosen={choices.codec}
-          onChoose={(codec) => tool.choose({ codec })}
-        />
-      </div>
+      <ChoiceChips label={translate("export.codec")} options={codecOptions} chosen={choices.codec} onChoose={(codec) => tool.choose({ codec })} />
     {/if}
   {:else if choices.kind === "gif"}
-    <div class="setting">
-      <span class="label">{translate("export.gifSize")}</span>
-      <ChoiceChips
-        label={translate("export.gifSize")}
-        options={gifSizeOptions}
-        chosen={String(choices.gifShorterSide)}
-        onChoose={(side) => tool.choose({ gifShorterSide: Number(side) })}
-      />
-    </div>
-    <div class="setting">
-      <span class="label">{translate("export.gifFramesPerSecond")}</span>
-      <ChoiceChips
-        label={translate("export.gifFramesPerSecond")}
-        options={gifRateOptions}
-        chosen={String(choices.gifFramesPerSecond)}
-        onChoose={(rate) => tool.choose({ gifFramesPerSecond: Number(rate) })}
-      />
-    </div>
-    {#if tool.gifIsShortened}
-      <p class="hint">{translate("export.gifShortened")}</p>
-    {/if}
-  {:else if choices.kind === "picture"}
-    <div class="setting">
-      <span class="label">{translate("export.pictureFormat")}</span>
-      <ChoiceChips
-        label={translate("export.pictureFormat")}
-        options={pictureOptions}
-        chosen={choices.pictureFormat}
-        onChoose={(pictureFormat: PictureFormat) => tool.choose({ pictureFormat })}
-      />
-    </div>
+    <StepSlider
+      label={translate("export.gifSize")}
+      steps={GIF_SHORTER_SIDES.map((side) => ({ value: side as number, name: `${side}p` }))}
+      chosen={choices.gifShorterSide}
+      onChoose={(gifShorterSide) => tool.choose({ gifShorterSide })}
+    />
+    <StepSlider
+      label={translate("export.gifFramesPerSecond")}
+      steps={GIF_FRAME_RATES.map((rate) => ({ value: rate as number, name: String(rate) }))}
+      chosen={choices.gifFramesPerSecond}
+      onChoose={(gifFramesPerSecond) => tool.choose({ gifFramesPerSecond })}
+    />
+    <p class="hint">{translate(tool.gifIsShortened ? "export.gifShortened" : "export.gifHint")}</p>
+  {:else if choices.kind === "sound"}
+    <p class="hint">{translate("export.soundHint")}</p>
+  {:else}
+    <ChoiceChips
+      label={translate("export.pictureFormat")}
+      options={pictureOptions}
+      chosen={choices.pictureFormat}
+      onChoose={(pictureFormat: PictureFormat) => tool.choose({ pictureFormat })}
+    />
+    <p class="hint">{translate("export.pictureHint")}</p>
   {/if}
 
-  {#if megabytes !== null}
-    <p class="hint">{translate("export.estimate", { megabytes: megabytes.toFixed(1) })}</p>
-  {/if}
-  <button type="button" class="primary" disabled={!canExport} onclick={() => void tool.start()}>
-    {translate("export.start")}
-  </button>
+  <div class="end">
+    <span class="estimate">{megabytes === null ? "" : translate("export.estimate", { megabytes: roughly(megabytes) })}</span>
+    <button type="button" class="primary" disabled={!canExport} onclick={() => void tool.start()}>
+      {translate("export.start")}
+    </button>
+  </div>
 </div>
 
 <style>
   .choices {
     display: flex;
     flex-direction: column;
-    gap: 14px;
-  }
-
-  .kinds {
-    display: grid;
-    grid-template-columns: repeat(4, 1fr);
-    gap: 6px;
-  }
-
-  .kind {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: 4px;
-    min-height: 64px;
-    border: none;
-    border-radius: var(--control-radius);
-    background: var(--color-bg-active);
-    color: var(--color-text);
-    font: inherit;
-  }
-
-  .kind.chosen {
-    background: var(--color-chosen);
-    color: var(--color-on-chosen);
-    font-weight: var(--font-weight-semibold);
-  }
-
-  .kind:disabled {
-    opacity: 0.35;
-  }
-
-  .kind-name {
-    font-size: var(--font-size-label);
-  }
-
-  .setting {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-  }
-
-  .label {
-    font-size: var(--font-size-label);
-    color: var(--color-text-secondary);
+    gap: 18px;
   }
 
   .hint {
     margin: 0;
+    color: var(--color-text-secondary);
     font-size: var(--font-size-label);
+  }
+
+  .end {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    padding-top: 4px;
+  }
+
+  .estimate {
     color: var(--color-text-secondary);
   }
 
   .primary {
+    min-width: 148px;
     min-height: var(--touch-target);
+    padding: 0 24px;
     border: none;
-    border-radius: var(--control-radius);
+    border-radius: var(--radius-full);
     background: var(--color-accent);
     color: var(--color-on-accent);
-    font-weight: 600;
+    font: inherit;
+    font-weight: var(--font-weight-semibold);
   }
 
   .primary:disabled {
-    opacity: 0.35;
+    opacity: 0.4;
   }
 </style>

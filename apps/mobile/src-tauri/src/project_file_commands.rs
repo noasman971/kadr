@@ -10,7 +10,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use kadr_app_backend::command_error::{CommandError, CommandResult, ErrorCode};
-use kadr_app_backend::media_workers::{LARGEST_THUMBNAIL_SIDE_IN_PIXELS, bounded_size};
+use kadr_app_backend::media_workers::{
+    LARGEST_THUMBNAIL_SIDE_IN_PIXELS, ThumbnailUse, bounded_size,
+};
 use kadr_core::project::Project;
 use kadr_core::time::Timestamp;
 use kadr_core::timeline::TrackKind;
@@ -21,6 +23,7 @@ use tauri::ipc::Response;
 use crate::app_state::MobileState;
 use crate::editor::Editor;
 use crate::editor_commands::run_blocking;
+use crate::thumbnail_requests::ThumbnailAsked;
 
 /// Renames the project file `file_name` of the projects' folder to
 /// `new_name` and answers its new file name.
@@ -65,7 +68,9 @@ pub async fn delete_project(state: State<'_, MobileState>, file_name: String) ->
 
 /// The picture the home screen shows for the project file `file_name`: the
 /// start of its first clip, within `max_width` × `max_height` pixels, as
-/// `get_thumbnail` answers it. The project is only read, never opened.
+/// `get_thumbnail` answers it. The project is only read, never opened. The home
+/// screen asks for every cover at once, the ones in sight first: they are made
+/// in that order, whichever project is read first.
 ///
 /// # Errors
 ///
@@ -78,6 +83,7 @@ pub async fn get_project_cover(
     max_width: u32,
     max_height: u32,
 ) -> CommandResult<Response> {
+    let turn = state.thumbnails.take_cover_turn();
     let project_path = state.folders.project_path(&file_name)?;
     let (media_path, source_time) = run_blocking(move || {
         let project = load_project_file(&project_path).map_err(|error| {
@@ -91,18 +97,14 @@ pub async fn get_project_cover(
         })
     })
     .await?;
-    let answer = state.thumbnails.request_thumbnail(
+    let asked = ThumbnailAsked::of(
+        &state.thumbnails,
+        ThumbnailUse::Cover(turn),
         media_path,
         source_time,
         bounded_size(max_width, max_height, LARGEST_THUMBNAIL_SIDE_IN_PIXELS),
     );
-    let bytes = run_blocking(move || {
-        answer
-            .recv()
-            .map_err(|_| CommandError::internal("the thumbnail thread did not answer"))?
-    })
-    .await?;
-    Ok(Response::new(bytes))
+    asked.bytes().await.map(Response::new)
 }
 
 /// The file, and the moment of it, that `project` shows first: its earliest

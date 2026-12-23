@@ -19,3 +19,9 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
+
+# What the page calls by name on the objects it is given (HapticFeedback.kt, PhoneScreen.kt,
+# ScreenEdges.kt).
+-keepclassmembers class org.kadr.mobile.** {
+  @android.webkit.JavascriptInterface <methods>;
+}

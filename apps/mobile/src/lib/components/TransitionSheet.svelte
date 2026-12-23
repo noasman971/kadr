@@ -1,225 +1,462 @@
 <!--
-  One cut's transition, or a clip's start or end (phase 9o, decision record
-  0151): which edge (at a cut, the cut's own transition: the entry of the
-  clip after it), the kind (none, fade, slide, zoom), its direction and
-  duration, *Apply to every cut* and *Remove*. Each change is one undo step,
-  sent for the clip and the project the sheet was opened on
-  (`transitionTool.svelte.ts`); the duration is sent when the finger leaves
-  the slider, and the preview shows the transition halfway through.
+  One cut's transition, or a clip's start or end (decision records 0151 and
+  0154): a tab for each family of styles, a grid of tiles moving the cut's own
+  two pictures, *None* first, then the duration and the way of the chosen one
+  under it. A tap applies a style and plays it on the preview; each change is
+  one undo step, sent for the clip and the project the sheet was opened on
+  (`transitionTool.svelte.ts`). The duration stops at the last picture the
+  clips have.
 -->
 <script lang="ts">
+  import { onDestroy, tick, untrack } from "svelte";
+
   import type { ClipEdgeName, TransitionDirection, TransitionKind } from "$desktop/api/types";
   import type { MessageKey } from "$desktop/i18n/messages.en";
-  import { TICKS_PER_SECOND } from "$desktop/time/ticks";
-  import { TRANSITION_KINDS, directionsFor, neighbourAtEdge } from "$desktop/transitions/transitions";
+  import {
+    TRANSITION_CATEGORIES,
+    categoryOf,
+    directionsFor,
+    type TransitionCategory,
+  } from "$desktop/transitions/transitions";
 
   import BottomSheet from "./BottomSheet.svelte";
   import ChoiceChips from "./ChoiceChips.svelte";
   import Icon from "./Icon.svelte";
+  import Slider from "./Slider.svelte";
+  import TileGrid from "./TileGrid.svelte";
+  import TransitionTile from "./TransitionTile.svelte";
+  import { getThumbnail } from "../api/editorBackend";
+  import { ThumbnailCache } from "../editing/thumbnailCache";
+  import { nearestStepTo, secondsShown } from "../editing/transitionDurations";
   import { translate, translateDesktopText } from "../i18n/translate";
   import { editorSession } from "../state/editorSession.svelte";
-  import { LONGEST_TRANSITION_SECONDS, SHORTEST_TRANSITION_SECONDS } from "../state/transitionTool.svelte";
+  import { framesAtEdge, type FrameOfFile } from "../transitions/cutFrames";
+  import { TileClock } from "../transitions/tileClock";
+  import { tileNameOf } from "../transitions/tileNames";
+  import {
+    NO_PICTURE,
+    WAITING_ARRIVING,
+    WAITING_LEAVING,
+    plainTilePicture,
+    tilePictureOf,
+  } from "../transitions/tilePictures";
+  import type { TilePair, TilePicture, TileStyle } from "../transitions/transitionDrawing";
 
   const tool = editorSession.transition;
-  const clip = $derived(tool.clip);
   const transition = $derived(tool.transition);
   const edge = $derived(tool.target?.edge ?? "end");
 
-  const EDGE_OPTIONS: Array<{ value: ClipEdgeName; label: string }> = [
-    { value: "start", label: translateDesktopText("transitions.start") },
-    { value: "end", label: translateDesktopText("transitions.end") },
-  ];
-  const KIND_OPTIONS: Array<{ value: TransitionKind | "none"; label: string }> = [
-    { value: "none", label: translateDesktopText("transitions.kind.none") },
-    ...TRANSITION_KINDS.map((kind) => ({ value: kind, label: translateDesktopText(`transitions.kind.${kind}`) })),
-  ];
+  // ----- The grid -----
 
-  const directionOptions = $derived(
-    transition
-      ? directionsFor(transition.kind).map((direction) => ({
-          value: direction,
-          label: translateDesktopText(`transitions.direction.${direction}` as MessageKey),
-        }))
-      : [],
-  );
+  const COLUMNS = 4;
+  /** A little wider than high: two rows show above the duration at the sheet's first height. */
+  const TILE_PROPORTION = 1.15;
+  /** The tiles' share of the sheet: its sides and the gaps between columns. */
+  const TILE_MARGINS = 2 * 20 + 3 * 8;
+  /** The pixels of a tile's side: sharp enough at two for each CSS pixel. */
+  const side = Math.round(((window.innerWidth - TILE_MARGINS) / COLUMNS) * Math.min(window.devicePixelRatio, 2));
 
-  /** What the edge is: a cut from or to another clip, or the clip appearing over (or disappearing into) what is below. */
-  const edgeHint = $derived.by(() => {
-    const view = editorSession.view;
-    if (!view || !clip) {
-      return "";
-    }
-    const neighbour = neighbourAtEdge(view, clip, edge);
-    if (neighbour) {
-      return translateDesktopText(edge === "start" ? "transitions.cutFrom" : "transitions.cutTo", { name: `“${neighbour.name}”` });
-    }
-    return translateDesktopText(edge === "start" ? "transitions.fromBelow" : "transitions.toBelow");
+  type Tile = { id: TransitionKind | "none"; name: string };
+
+  const NONE: Tile = { id: "none", name: translateDesktopText("transitions.kind.none") };
+  const CATEGORIES = TRANSITION_CATEGORIES.map(({ category }) => ({
+    value: category,
+    label: translateDesktopText(`transitions.category.${category}` as MessageKey),
+  }));
+
+  let category = $state<TransitionCategory>(untrack(() => categoryOf(tool.transition?.kind ?? "fade")));
+  const tiles = $derived<Tile[]>([
+    NONE,
+    ...(TRANSITION_CATEGORIES.find((listed) => listed.category === category)?.kinds ?? []).map((kind) => ({
+      id: kind,
+      name: tileNameOf(kind),
+    })),
+  ]);
+
+  /** A tile moves the way its transition goes: the chosen one's own, the usual one for the others. */
+  function styleOf(kind: TransitionKind): TileStyle {
+    const usual = directionsFor(kind)[0] ?? null;
+    return { kind, direction: transition?.kind === kind ? (transition.direction ?? usual) : usual };
+  }
+
+  let grid = $state<HTMLElement | null>(null);
+  let tabs = $state<HTMLElement | null>(null);
+
+  /** The chosen tile and tab come into sight when the sheet opens or its edge changes; another tab starts at its top. */
+  $effect(() => {
+    void category;
+    void tick().then(() => {
+      const scroller = grid?.parentElement;
+      // Among the tiles: the settings under them have a chosen direction.
+      const chosen = grid?.querySelector<HTMLElement>(".grid [aria-checked=true]");
+      if (scroller) {
+        scroller.scrollTop = 0;
+      }
+      chosen?.scrollIntoView({ block: "center" });
+      tabs?.querySelector("[aria-checked=true]")?.scrollIntoView({ block: "nearest", inline: "center" });
+    });
   });
 
-  const heldFrameTicks = $derived(tool.clipWithEntry?.transitions.heldFrameTicks ?? 0);
+  function chooseEdge(value: ClipEdgeName): void {
+    tool.chooseEdge(value);
+    category = categoryOf(tool.transition?.kind ?? "fade");
+  }
 
-  /** The duration shown while a finger moves the slider, before it is sent. */
-  let movingSeconds = $state<number | null>(null);
-  const secondsShown = $derived(movingSeconds ?? (transition ? transition.durationTicks / TICKS_PER_SECOND : 0));
+  // ----- The pictures of the cut -----
 
-  function formatSeconds(seconds: number): string {
+  const clock = new TileClock();
+  const isStill = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const waiting: TilePair = {
+    leaving: plainTilePicture(WAITING_LEAVING, side),
+    arriving: plainTilePicture(WAITING_ARRIVING, side),
+  };
+  const nothing = plainTilePicture(NO_PICTURE, side);
+
+  const openingIdentity = editorSession.view?.openingIdentity ?? null;
+  /** Counts the pictures arrived: reading it shows them. */
+  let arrivals = $state(0);
+  const pictures = new ThumbnailCache<TilePicture>({
+    fetchThumbnail: async (wanted) => {
+      const picture = await getThumbnail(
+        openingIdentity,
+        wanted.mediaId,
+        wanted.sourceTimeTicks,
+        wanted.maxWidth,
+        wanted.maxHeight,
+      );
+      try {
+        return tilePictureOf(picture, side);
+      } finally {
+        picture.close();
+      }
+    },
+    onArrived: () => (arrivals += 1),
+  });
+  onDestroy(() => pictures.clear());
+
+  /** The last pair shown: it stays while a picture of the cut just changed is made. */
+  let lastPair = waiting;
+
+  const pair = $derived.by<TilePair>(() => {
+    void arrivals;
+    const { view } = editorSession;
+    const clip = tool.clip;
+    if (!view || !clip) {
+      return lastPair;
+    }
+    const frames = framesAtEdge(view, clip, edge);
+    lastPair = {
+      leaving: pictureOf(frames.leaving) ?? lastPair.leaving,
+      arriving: pictureOf(frames.arriving) ?? lastPair.arriving,
+    };
+    return lastPair;
+  });
+
+  /** The picture of `frame`, a plain dark one where the edge has none; `undefined` while it is made. */
+  function pictureOf(frame: FrameOfFile | null): TilePicture | undefined {
+    if (!frame) {
+      return nothing;
+    }
+    const longestSide = Math.ceil(side * frame.proportion);
+    return pictures.thumbnailFor({ ...frame, maxWidth: longestSide, maxHeight: longestSide });
+  }
+
+  // ----- The duration and the way -----
+
+  const steps = $derived(tool.durationSteps);
+  const currentStep = $derived(transition ? nearestStepTo(steps, transition.durationTicks) : 0);
+  const directions = $derived(transition ? directionsFor(transition.kind) : []);
+
+  function durationWords(step: number): string {
+    // The transition's own duration may be between two steps, or longer than the last one.
+    const ticks = step === currentStep && transition ? transition.durationTicks : (steps[step] ?? 0);
     return translate("transition.seconds", {
-      seconds: seconds.toLocaleString(undefined, { minimumFractionDigits: 1, maximumFractionDigits: 2 }),
+      seconds: secondsShown(ticks).toLocaleString(undefined, { minimumFractionDigits: 1, maximumFractionDigits: 2 }),
     });
   }
 
-  function commitDuration(seconds: number): void {
-    movingSeconds = null;
-    void tool.setDuration(seconds);
-  }
+  /** How far each way's arrow is turned from one pointing right. */
+  const ARROW_TURNS: Record<TransitionDirection, number> = {
+    right: 0,
+    down: 90,
+    left: 180,
+    up: 270,
+    in: 0,
+    out: 0,
+    horizontal: 0,
+    vertical: 90,
+  };
 </script>
 
-<BottomSheet title={translate("transition.title")} onClose={() => tool.close()}>
-  {#if clip}
-    <div class="transition">
-      <div class="setting">
-        <ChoiceChips
-          label={translate("transition.edge")}
-          options={EDGE_OPTIONS}
-          chosen={edge}
-          onChoose={(value) => tool.chooseEdge(value)}
-        />
-        <p class="hint">{edgeHint}</p>
-      </div>
+{#snippet arrow(direction: TransitionDirection)}
+  <svg
+    width="20"
+    height="20"
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    stroke-width="2"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+    aria-hidden="true"
+    style:transform={`rotate(${ARROW_TURNS[direction]}deg)`}
+  >
+    {#if direction === "in"}
+      <path d="M14 10l6-6M15 4h5v5M10 14l-6 6M4 15v5h5" />
+    {:else if direction === "out"}
+      <path d="M20 4l-6 6M14 5v5h5M4 20l6-6M5 14h5v5" />
+    {:else if direction === "horizontal" || direction === "vertical"}
+      <path d="M4 12h16M8 8l-4 4 4 4M16 8l4 4-4 4" />
+    {:else}
+      <path d="M5 12h14M13 6l6 6-6 6" />
+    {/if}
+  </svg>
+{/snippet}
 
-      <div class="setting">
-        <span class="label">{translateDesktopText("transitions.kind")}</span>
-        <ChoiceChips
-          label={translateDesktopText("transitions.kind")}
-          options={KIND_OPTIONS}
-          chosen={transition?.kind ?? "none"}
-          onChoose={(kind) => void tool.chooseKind(kind)}
-        />
-      </div>
-
-      {#if transition && directionOptions.length > 0}
-        <div class="setting">
-          <span class="label">{translateDesktopText("transitions.direction")}</span>
-          <ChoiceChips
-            label={translateDesktopText("transitions.direction")}
-            options={directionOptions}
-            chosen={transition.direction ?? directionOptions[0]?.value ?? null}
-            onChoose={(direction: TransitionDirection) => void tool.setDirection(direction)}
-            wraps
-          />
+<BottomSheet title={translate("transition.title")} onClose={() => tool.close()} grows>
+  {#snippet heading()}
+    <div class="heading">
+      {#if tool.offersEdges}
+        <div class="edges" role="radiogroup" aria-label={translate("transition.edge")}>
+          {#each ["start", "end"] as const as value (value)}
+            <button type="button" role="radio" aria-checked={edge === value} onclick={() => chooseEdge(value)}>
+              {translateDesktopText(`transitions.${value}`)}
+            </button>
+          {/each}
         </div>
+      {:else}
+        <h2>{translate("transition.title")}</h2>
       {/if}
-
-      {#if transition}
-        <label class="setting">
-          <span class="label">
-            {translateDesktopText("transitions.duration")}
-            <span class="value">{formatSeconds(secondsShown)}</span>
-          </span>
-          <input
-            type="range"
-            min={SHORTEST_TRANSITION_SECONDS}
-            max={Math.max(LONGEST_TRANSITION_SECONDS, secondsShown)}
-            step="0.1"
-            value={secondsShown}
-            oninput={(event) => (movingSeconds = Number(event.currentTarget.value))}
-            onchange={(event) => commitDuration(Number(event.currentTarget.value))}
-          />
-        </label>
-        {#if heldFrameTicks > 0}
-          <p class="hint held">
-            <Icon name="alert" size={16} />
-            {translateDesktopText("transitions.heldFrame", {
-              seconds: (heldFrameTicks / TICKS_PER_SECOND).toLocaleString(undefined, { maximumFractionDigits: 2 }),
-            })}
-          </p>
-        {/if}
-
-        <div class="actions">
-          <button class="secondary" type="button" onclick={() => void tool.applyToEveryCut()}>
-            <Icon name="copy" size={18} />
-            {translate("transition.everyCut")}
-          </button>
-          <button class="delete" type="button" onclick={() => void tool.chooseKind("none")}>
-            <Icon name="trash" size={18} />
-            {translate("transition.remove")}
-          </button>
-        </div>
+      {#if tool.canApplyToEveryCut}
+        <button class="everywhere" type="button" onclick={() => void tool.applyToEveryCut()}>
+          {translate("transition.everyCut")}
+        </button>
       {/if}
-      <p class="hint">{translateDesktopText("transitions.hint")}</p>
     </div>
-  {/if}
+  {/snippet}
+
+  {#snippet pinned()}
+    <div class="tabs" bind:this={tabs}>
+      <ChoiceChips
+        label={translate("transition.title")}
+        options={CATEGORIES}
+        chosen={category}
+        onChoose={(value) => (category = value)}
+        asTabs
+      />
+    </div>
+  {/snippet}
+
+  <div class="styles" class:none-fits={steps.length === 0} bind:this={grid}>
+    <TileGrid
+      label={translateDesktopText("transitions.kind")}
+      items={tiles}
+      chosen={transition?.kind ?? "none"}
+      onChoose={(item) => void tool.chooseKind(item.id)}
+      columns={COLUMNS}
+      aspectRatio={TILE_PROPORTION}
+    >
+      {#snippet tile(item)}
+        {#if item.id === "none"}
+          <svg class="none" width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
+            <circle cx="12" cy="12" r="9" />
+            <path d="M5.7 5.7l12.6 12.6" />
+          </svg>
+        {:else}
+          <TransitionTile style={styleOf(item.id)} {pair} {side} {clock} {isStill} />
+        {/if}
+      {/snippet}
+    </TileGrid>
+
+    {#if steps.length === 0}
+      <p class="settings no-room">
+        <Icon name="info" size={16} />
+        {translate("transition.noRoom")}
+      </p>
+    {:else if transition}
+      <div class="settings">
+        <div class="duration">
+          <Slider
+            label={translateDesktopText("transitions.duration")}
+            value={currentStep}
+            minimum={0}
+            maximum={steps.length - 1}
+            step={1}
+            format={durationWords}
+            disabled={steps.length === 1}
+            onCommit={(step) => void tool.setDuration(steps[step] ?? 0)}
+          />
+        </div>
+        {#if directions.length > 0}
+          <div class="directions" role="radiogroup" aria-label={translateDesktopText("transitions.direction")}>
+            {#each directions as direction (direction)}
+              <button
+                type="button"
+                role="radio"
+                aria-checked={direction === (transition.direction ?? directions[0])}
+                aria-label={translateDesktopText(`transitions.direction.${direction}` as MessageKey)}
+                onclick={() => void tool.setDirection(direction)}
+              >
+                {@render arrow(direction)}
+              </button>
+            {/each}
+          </div>
+        {/if}
+      </div>
+    {/if}
+  </div>
 </BottomSheet>
 
 <style>
-  .transition {
+  .heading {
+    flex: 1;
     display: flex;
-    flex-direction: column;
-    gap: 14px;
+    align-items: center;
+    justify-content: space-between;
+    min-width: 0;
   }
 
-  .setting {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-  }
-
-  .label {
-    font-size: var(--font-size-label);
-    color: var(--color-text-secondary);
-  }
-
-  .value {
-    color: var(--color-text);
-    font-variant-numeric: tabular-nums;
-  }
-
-  .hint {
+  h2 {
     margin: 0;
-    color: var(--color-text-secondary);
-    font-size: var(--font-size-label);
-  }
-
-  .held {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    color: var(--color-warning);
-  }
-
-  input[type="range"] {
-    width: 100%;
-    min-height: var(--touch-target-small);
-  }
-
-  .actions {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px;
-  }
-
-  .secondary,
-  .delete {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 6px;
-    min-height: var(--touch-target-small);
-    padding: 0 16px;
-    border-radius: var(--control-radius);
-    font: inherit;
+    font-size: var(--font-size-body);
     font-weight: var(--font-weight-semibold);
   }
 
-  .secondary {
+  .edges {
+    display: flex;
+    gap: 16px;
+  }
+
+  .edges button,
+  .everywhere {
+    min-height: var(--touch-target-small);
+    padding: 0;
     border: none;
-    background: var(--color-bg-active);
+    background: none;
+    font: inherit;
+  }
+
+  .edges button {
+    color: var(--color-text-muted);
+    font-weight: var(--font-weight-semibold);
+  }
+
+  .edges button[aria-checked="true"] {
     color: var(--color-text);
   }
 
-  .delete {
+  .everywhere {
+    overflow: hidden;
+    padding: 0 10px;
+    color: var(--color-text-secondary);
+    font-size: var(--font-size-label);
+    font-weight: var(--font-weight-medium);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .everywhere:active {
+    color: var(--color-text);
+  }
+
+  .tabs {
+    padding: 0 12px;
+    border-bottom: 1px solid var(--color-border);
+  }
+
+  /* The six families side by side; they scroll where the words are longer. */
+  .tabs :global(button) {
+    flex: 1 0 auto;
+    padding: 0 7px;
+  }
+
+  @media (max-width: 385px) {
+    .tabs {
+      padding: 0 8px;
+    }
+
+    .tabs :global(button) {
+      padding: 0 4px;
+    }
+  }
+
+  /* Over the content's own margins, so that the settings stay against the sheet's bottom. */
+  .styles {
+    display: flex;
+    flex-direction: column;
+    /* What fades out above the settings is not the last names. */
+    gap: 8px;
+    box-sizing: border-box;
+    min-height: calc(100% + 20px);
+    margin: 0 -20px -20px;
+    padding: 8px 20px 0;
+  }
+
+  /* None can be chosen: the sentence under them says why. */
+  .none-fits :global(canvas) {
+    opacity: 0.35;
+  }
+
+  .none {
+    color: var(--color-text-secondary);
+  }
+
+  .settings {
+    position: sticky;
+    bottom: -20px;
+    display: flex;
+    align-items: flex-end;
+    gap: 16px;
+    margin: auto -20px 0;
+    padding: 8px 20px 6px;
+    background: var(--color-bg-raised);
+  }
+
+  /* What scrolls fades out before it goes under them. */
+  .settings::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 100%;
+    height: 8px;
+    background: linear-gradient(to top, var(--color-bg-raised), transparent);
+    pointer-events: none;
+  }
+
+  .no-room {
+    align-items: center;
+    gap: 8px;
+    padding-bottom: 16px;
+    color: var(--color-text-secondary);
+    font-size: var(--font-size-label);
+  }
+
+  .duration {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .directions {
+    display: flex;
+    border-radius: var(--control-radius);
+    background: var(--color-bg-active);
+  }
+
+  .directions button {
+    display: grid;
+    place-items: center;
+    width: var(--touch-target-small);
+    height: var(--touch-target-small);
+    padding: 0;
     border: none;
-    background: transparent;
-    color: var(--color-danger);
+    border-radius: var(--control-radius);
+    background: none;
+    color: var(--color-text-secondary);
+  }
+
+  .directions button[aria-checked="true"] {
+    background: var(--color-chosen);
+    color: var(--color-on-chosen);
   }
 </style>

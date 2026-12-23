@@ -23,6 +23,8 @@ pub enum ErrorCode {
     ProjectChanged,
     /// A media file is not a video, picture or sound Kadr can read.
     MediaUnreadable,
+    /// A chosen file could not be copied: there is no space left for it.
+    StorageFull,
     /// A colour LUT file cannot be read, or is not a `.cube` table Kadr reads.
     LutUnreadable,
     /// A subtitle file cannot be read, or is not an `.srt` file Kadr reads.

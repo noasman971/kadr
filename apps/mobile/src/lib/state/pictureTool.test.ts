@@ -9,7 +9,8 @@ import { TICKS_PER_SECOND } from "$desktop/time/ticks";
 
 const backend = vi.hoisted(() => ({
   getClipOverlay: vi.fn<(clipId: number, timeTicks: number) => Promise<ClipOverlay | null>>(),
-  chooseClipLutFile: vi.fn<(clipId: number, fileName: string | null, openingIdentity: number | null) => Promise<EditResponse | null>>(),
+  pickLookFile: vi.fn<() => Promise<string | null>>(),
+  chooseClipLutFile: vi.fn<(clipId: number, fileName: string, openingIdentity: number | null) => Promise<EditResponse>>(),
   pickClipColor: vi.fn<(clipId: number, timeTicks: number, sourceX: number, sourceY: number) => Promise<string>>(),
   startClipStabilization:
     vi.fn<(clipId: number, openingIdentity: number | null, onEvent: (event: StabilizationEvent) => void) => Promise<void>>(),
@@ -22,6 +23,8 @@ const { PictureTool, quarterTurnFrom } = await import("./pictureTool.svelte");
 const { translate } = await import("../i18n/translate");
 
 const SECOND = TICKS_PER_SECOND;
+/** A second clip of the main track. */
+const OTHER_CLIP = 3;
 const constant = (value: number) => ({ value, keyframes: [] });
 
 function videoClip(changes: Partial<ClipView> = {}): ClipView {
@@ -56,7 +59,7 @@ function projectView(openingIdentity = 7, clip: ClipView = videoClip()): Project
     revision: 1,
     settings: { canvasWidth: 1080, canvasHeight: 1920, frameRateNumerator: 30, frameRateDenominator: 1 },
     durationTicks: 5 * SECOND,
-    tracks: [{ id: 1, kind: "video", clips: [clip] }],
+    tracks: [{ id: 1, kind: "video", clips: [clip, videoClip({ id: OTHER_CLIP, startTicks: 5 * SECOND })] }],
   } as unknown as ProjectView;
 }
 
@@ -70,9 +73,19 @@ function standInEditor() {
     sent: [] as Array<{ request: EditRequest; openingIdentity: number | null }>,
     accepted: [] as ProjectView[],
     pause() {},
+    seek(ticks: number) {
+      editor.playheadTicks = ticks;
+    },
     async edit(request: EditRequest, openingIdentity: number | null) {
       editor.sent.push({ request, openingIdentity });
       return [];
+    },
+    async editInTurn(requestFor: (view: ProjectView) => EditRequest | null, openingIdentity: number | null) {
+      const request = editor.view && requestFor(editor.view);
+      return request ? editor.edit(request, openingIdentity) : [];
+    },
+    whilePicking<Picked>(pick: () => Promise<Picked | null>) {
+      return pick();
     },
     async sendChange(change: () => Promise<EditResponse | null>) {
       const response = await change();
@@ -136,6 +149,18 @@ describe("the picture sheet", () => {
     expect(tool.phase).toBe("closed");
   });
 
+  it("brings the playhead onto its clip, so that the preview shows what changes", () => {
+    const editor = standInEditor();
+    editor.view = projectView(7, videoClip({ startTicks: 2 * SECOND }));
+    const tool = new PictureTool(editor);
+    tool.open();
+    expect(editor.playheadTicks).toBe(2 * SECOND);
+    tool.close();
+    editor.playheadTicks = 3 * SECOND;
+    tool.open();
+    expect(editor.playheadTicks).toBe(3 * SECOND);
+  });
+
   it("closes, sending nothing more, once another project is shown", async () => {
     const editor = standInEditor();
     const tool = new PictureTool(editor);
@@ -179,14 +204,16 @@ describe("a colour look", () => {
     const editor = standInEditor();
     const tool = new PictureTool(editor);
     tool.open("look");
-    backend.chooseClipLutFile.mockResolvedValueOnce(null);
+    backend.pickLookFile.mockResolvedValueOnce(null);
     await tool.chooseLook();
+    expect(backend.chooseClipLutFile).not.toHaveBeenCalled();
     expect(editor.notice).toBeNull();
 
+    backend.pickLookFile.mockResolvedValueOnce("Warm.cube");
     const withLook = projectView(7, videoClip({ colorLut: { fileName: "Warm.cube" } as ClipView["colorLut"] }));
     backend.chooseClipLutFile.mockResolvedValueOnce({ view: withLook, outcome: { createdClipIds: [], notices: [] } });
     await tool.chooseLook();
-    expect(backend.chooseClipLutFile).toHaveBeenLastCalledWith(2, null, 7);
+    expect(backend.chooseClipLutFile).toHaveBeenLastCalledWith(2, "Warm.cube", 7);
     expect(editor.view).toBe(withLook);
     expect(editor.notice).toBe(translate("picture.lookAdded"));
   });
@@ -204,6 +231,38 @@ describe("the chroma key's eyedropper", () => {
     expect(backend.pickClipColor).toHaveBeenCalledWith(2, SECOND, 100, 200);
     expect(tool.phase).toBe("sheet");
     expect(editor.sent.map((sent) => sent.request)).toEqual([{ type: "setClipChromaKey", clipId: 2, changes: { keyColor: "#00B140" } }]);
+  });
+
+  it("drops a colour, or its failure, that comes once the tool is on another clip or project", async () => {
+    const editor = standInEditor();
+    const tool = new PictureTool(editor);
+    const pickedWhile = async (answer: Promise<string>, leave: () => void) => {
+      tool.open("key");
+      tool.startPickingKeyColor();
+      backend.pickClipColor.mockReturnValueOnce(answer);
+      const picking = tool.pickKeyColorAt(100, 200);
+      leave();
+      await picking;
+    };
+    const openOnAnotherClip = () => {
+      tool.close();
+      editor.selectedClipId = OTHER_CLIP;
+      tool.open("key");
+      expect(tool.clipId).toBe(OTHER_CLIP);
+    };
+    await pickedWhile(Promise.resolve("#00B140"), openOnAnotherClip);
+    editor.selectedClipId = 2;
+    await pickedWhile(Promise.reject(new Error("no such clip")), openOnAnotherClip);
+    editor.selectedClipId = 2;
+    await pickedWhile(Promise.resolve("#00B140"), () => {
+      // The same clip number, in the project opened meanwhile.
+      tool.forget();
+      editor.view = editor.view && { ...editor.view, openingIdentity: editor.view.openingIdentity + 1 };
+      tool.open("key");
+      expect(tool.clipId).toBe(2);
+    });
+    expect(editor.sent).toEqual([]);
+    expect(editor.failure).toBeNull();
   });
 });
 

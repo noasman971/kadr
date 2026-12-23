@@ -12,7 +12,9 @@
 //!
 //! The project shown is either a trial video opened as a one-clip project
 //! (the measurement screen) or the project being edited, which the editor
-//! sends again after every change ([`PreviewEngine::show_project`]).
+//! sends again after every change ([`PreviewEngine::show_project`]). Its files
+//! close when another project is shown, and when an export needs their decoders
+//! ([`PreviewEngine::close_files`]).
 //!
 //! The renderer reads a video's proxy instead of the video once
 //! [`crate::proxy_maker`] lists it, from the next frame on.
@@ -21,8 +23,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
+use kadr_app_backend::editing::EditRequest;
+use kadr_app_backend::trial_edit::project_after;
 use kadr_core::media_asset::{MediaKind, PictureSize};
 use kadr_core::project::{Project, ProjectSettings};
 use kadr_core::time::{FrameRate, TimeSpan, Timestamp};
@@ -39,6 +43,9 @@ use crate::timed_frame::{EngineFrameTimes, RequestArrival, encode_timed_preview_
 
 /// How long a still picture lasts if one is opened (only videos are listed).
 const STILL_PICTURE_DURATION: TimeSpan = TimeSpan::from_whole_seconds(3);
+/// How long [`PreviewEngine::close_files`] waits for the thread, which may be
+/// busy with the frames asked before.
+const LONGEST_WAIT_FOR_CLOSED_FILES: Duration = Duration::from_secs(5);
 /// The media backend this build reads videos with.
 const MEDIA_BACKEND_NAME: &str = if cfg!(target_os = "android") {
     "MediaCodec"
@@ -79,10 +86,14 @@ enum EngineRequest {
         project: Option<Arc<Project>>,
         is_another_opening: bool,
     },
+    /// Close every open file, then answer; the next frame opens them again.
+    CloseFiles(Sender<()>),
     /// Make the open project's frame at a time.
     Render {
         timeline_time: Timestamp,
         maximum_size: PictureSize,
+        /// An edit under a finger, not made yet: the frame shows it as made.
+        trial: Option<Box<EditRequest>>,
         arrival: RequestArrival,
         reply: Sender<CommandResult<Vec<u8>>>,
     },
@@ -96,18 +107,25 @@ pub struct PreviewEngine {
 }
 
 impl PreviewEngine {
-    /// Starts the preview thread, which reads the videos' proxies listed in
-    /// `proxies` instead of the videos, and tells `preview_use` what it shows.
+    /// Starts the preview thread, which draws with the GPU or the CPU as
+    /// `renderer` says, reads the videos' proxies listed in `proxies` instead of
+    /// the videos, and tells `preview_use` what it shows.
     ///
     /// # Errors
     ///
     /// When the system cannot start a thread.
-    pub fn start(proxies: Arc<ReadyProxies>, preview_use: PreviewUse) -> std::io::Result<Self> {
+    pub fn start(
+        renderer: RendererPreference,
+        proxies: Arc<ReadyProxies>,
+        preview_use: PreviewUse,
+    ) -> std::io::Result<Self> {
         let (requests, received_requests) = mpsc::channel();
         let thread_use = preview_use.clone();
         thread::Builder::new()
             .name("kadr-preview".to_string())
-            .spawn(move || run_preview_thread(&received_requests, proxies, &thread_use))?;
+            .spawn(move || {
+                run_preview_thread(&received_requests, renderer, proxies, &thread_use);
+            })?;
         Ok(Self {
             requests,
             preview_use,
@@ -136,13 +154,29 @@ impl PreviewEngine {
         });
     }
 
+    /// Closes the files the preview holds open, whose decoders an export needs,
+    /// and waits for it a moment; the next frame opens them again. Call it from a
+    /// blocking task.
+    pub fn close_files(&self) {
+        let (answer, answered) = mpsc::channel();
+        if self
+            .requests
+            .send(EngineRequest::CloseFiles(answer))
+            .is_ok()
+        {
+            let _ = answered.recv_timeout(LONGEST_WAIT_FOR_CLOSED_FILES);
+        }
+    }
+
     /// Asks for the frame at `timeline_time`, fitting `maximum_size`, received
     /// at `arrival`; the encoded answer ([`crate::timed_frame`]) arrives on the
-    /// returned channel.
+    /// returned channel. With a `trial`, the frame is as this edit would make
+    /// it; the project does not change.
     pub fn render_frame(
         &self,
         timeline_time: Timestamp,
         maximum_size: PictureSize,
+        trial: Option<Box<EditRequest>>,
         arrival: RequestArrival,
     ) -> Receiver<CommandResult<Vec<u8>>> {
         self.preview_use.note_frame();
@@ -150,6 +184,7 @@ impl PreviewEngine {
         let request = EngineRequest::Render {
             timeline_time,
             maximum_size,
+            trial,
             arrival,
             reply,
         };
@@ -175,6 +210,7 @@ struct PreviewThread {
 
 fn run_preview_thread(
     requests: &Receiver<EngineRequest>,
+    renderer: RendererPreference,
     proxies: Arc<ReadyProxies>,
     preview_use: &PreviewUse,
 ) {
@@ -187,7 +223,7 @@ fn run_preview_thread(
         }
     };
     // `GpuIfAvailable` falls back to the CPU instead of failing.
-    let mut renderer = match PreviewRenderer::new(RendererPreference::GpuIfAvailable) {
+    let mut renderer = match PreviewRenderer::new(renderer) {
         Ok(renderer) => renderer,
         Err(error) => {
             answer_every_request_with(
@@ -218,9 +254,14 @@ fn run_preview_thread(
                 project,
                 is_another_opening,
             } => preview.show(project, is_another_opening),
+            EngineRequest::CloseFiles(answer) => {
+                preview.renderer.close_open_files();
+                let _ = answer.send(());
+            }
             EngineRequest::Render {
                 timeline_time,
                 maximum_size,
+                trial,
                 arrival,
                 reply,
             } => {
@@ -229,7 +270,7 @@ fn run_preview_thread(
                         preview_use.note_video_shown(file_path);
                     }
                 }
-                let frame = preview.render(timeline_time, maximum_size, arrival);
+                let frame = preview.render(timeline_time, maximum_size, trial.as_deref(), arrival);
                 // A frame from a large original takes a while: the preview is
                 // in use until it is made.
                 preview_use.note_frame();
@@ -300,6 +341,7 @@ impl PreviewThread {
         &mut self,
         timeline_time: Timestamp,
         maximum_size: PictureSize,
+        trial: Option<&EditRequest>,
         arrival: RequestArrival,
     ) -> CommandResult<Vec<u8>> {
         let started = Instant::now();
@@ -309,9 +351,12 @@ impl PreviewThread {
                 "open a video before asking for frames",
             )
         })?;
+        // A refused trial shows the project as it is.
+        let tried = trial.and_then(|request| project_after(project, request));
+        let shown = tried.as_ref().unwrap_or(project);
         let picture = self
             .renderer
-            .render_frame(project, self.backend.as_ref(), timeline_time, maximum_size)
+            .render_frame(shown, self.backend.as_ref(), timeline_time, maximum_size)
             .map_err(|error| CommandError::new(ErrorCode::PreviewFailed, error))?;
         let times = EngineFrameTimes {
             received_at: arrival.wall_clock,
@@ -341,6 +386,9 @@ fn answer_every_request_with(requests: &Receiver<EngineRequest>, error: &Command
             }
             EngineRequest::Render { reply, .. } => {
                 let _ = reply.send(Err(error.clone()));
+            }
+            EngineRequest::CloseFiles(answer) => {
+                let _ = answer.send(());
             }
             EngineRequest::Show { .. } => {}
         }

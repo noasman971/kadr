@@ -41,7 +41,7 @@ pub mod speech_jobs;
 pub use kadr_app_backend::{
     beat_jobs, binary_messages, blur_overlay, blur_results, command_error, editing, export_job,
     loudness_jobs, media_workers, open_project, playback_sound, project_view, silence_search,
-    sound_view, stabilization_job, stabilization_results, text_library, tracking_job,
+    sound_view, stabilization_job, stabilization_results, text_library, tracking_job, waveforms,
 };
 
 use tauri::{Emitter, Manager};

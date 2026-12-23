@@ -1156,6 +1156,7 @@ export const frenchMessages: Messages = {
   "error.projectChanged": "Un autre projet a été ouvert avant que cette modification lui parvienne : rien n'a été modifié.",
   "error.undoStepNotLast": "Une autre modification a été faite après celle-ci : rien n'a été annulé. Ctrl+Z annule les modifications une à une.",
   "error.mediaUnreadable": "{name} n'est pas une vidéo, une image ni un son que Kadr sait lire.",
+  "error.storageFull": "Il n'y a plus assez de place pour copier ce que vous avez choisi. Libérez de l'espace, puis réessayez.",
   "error.lutUnreadable": "{name} n'est pas une LUT de couleur que Kadr sait lire. Choisissez un fichier .cube exporté par un logiciel d'étalonnage (DaVinci Resolve, Premiere…).",
   "error.subtitlesUnreadable": "{name} ne peut pas être lu comme des sous-titres. Choisissez un fichier .srt ; les détails indiquent la ligne à corriger.",
   "error.subtitlesNotSaved": "{name} n'a pas pu être écrit. Vérifiez que le dossier est accessible en écriture.",

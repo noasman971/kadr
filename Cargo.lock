@@ -2817,6 +2817,7 @@ dependencies = [
  "kadr-core",
  "kadr-engine",
  "kadr-media",
+ "rayon",
  "serde",
  "serde_json",
  "tauri",

@@ -68,14 +68,14 @@ describe("export choices", () => {
   });
 
   it("asks for the chosen video, and H.264 when HEVC is not written", () => {
-    const choices = { ...DEFAULT_EXPORT_SHEET_CHOICES, size: "resolution720p" as const, codec: "hevc" as const, quality: "higher" as const };
+    const choices = { ...DEFAULT_EXPORT_SHEET_CHOICES, size: "resolution720p" as const, codec: "hevc" as const, megabitsPerSecond: 20 };
     expect(exportRequestOf(choices, projectView(), 0, WITH_HEVC)).toEqual({
       format: "mp4",
-      choices: { size: "resolution720p", quality: "higher", videoCodec: "hevc" },
+      choices: { size: "resolution720p", quality: "custom", customMegabitsPerSecond: 20, videoCodec: "hevc" },
     });
     expect(exportRequestOf({ ...choices, frameRate: "60" }, projectView(), 0, WITHOUT_HEVC)).toEqual({
       format: "mp4",
-      choices: { size: "resolution720p", quality: "higher", videoCodec: "h264", frameRate: "60" },
+      choices: { size: "resolution720p", quality: "custom", customMegabitsPerSecond: 20, videoCodec: "h264", frameRate: "60" },
     });
   });
 

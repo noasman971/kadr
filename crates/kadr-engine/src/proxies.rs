@@ -30,8 +30,8 @@ use std::fs;
 use std::io;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use kadr_core::effect::{BlurStyle, PixelRegion};
@@ -290,8 +290,14 @@ impl SourceFingerprint {
     /// The name of the proxy in the cache: a hash of the fingerprint and of the
     /// proxy format version, as 16 hexadecimal digits.
     fn cache_key(&self) -> String {
+        self.cache_key_in_version(PROXY_FORMAT_VERSION)
+    }
+
+    /// The name the proxy had in version `format_version`: names have been made
+    /// the same way in every version.
+    fn cache_key_in_version(&self, format_version: u32) -> String {
         let mut hash = FnvHash::new();
-        hash.write(&PROXY_FORMAT_VERSION.to_le_bytes());
+        hash.write(&format_version.to_le_bytes());
         hash.write(self.canonical_path.to_string_lossy().as_bytes());
         hash.write(&[0]);
         hash.write(&self.length_in_bytes.to_le_bytes());
@@ -438,10 +444,15 @@ pub enum ProxyMakingOutcome {
 
 /// The folder of proxies: `<key>.mp4`, and `<key>.json` describing its source
 /// and the format it was made in.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// Proxies of an older format version are never found again, the version being
+/// part of their name: the cache deletes them when it is first used.
+#[derive(Debug, Clone)]
 pub struct ProxyCache {
     folder: PathBuf,
     format: ProxyFormat,
+    /// Shared by this cache's copies.
+    has_looked_for_older_versions: Arc<AtomicBool>,
 }
 
 /// File name endings in the cache.
@@ -458,7 +469,11 @@ impl ProxyCache {
 
     /// The cache in `folder`, making and using proxies in `format` only.
     pub fn with_format(folder: PathBuf, format: ProxyFormat) -> Self {
-        Self { folder, format }
+        Self {
+            folder,
+            format,
+            has_looked_for_older_versions: Arc::default(),
+        }
     }
 
     /// Where the proxies are.
@@ -482,6 +497,7 @@ impl ProxyCache {
     /// The proxy of `source_path` as the file is now, if the cache has one.
     /// Finding it marks it as used (the cache trims the least recently used).
     pub fn ready_proxy_of(&self, source_path: &Path) -> Option<ReadyProxy> {
+        self.remove_older_versions_once();
         let fingerprint = SourceFingerprint::of(source_path).ok()?;
         let key = fingerprint.cache_key();
         let proxy_path = self.proxy_path_for(&key);
@@ -521,6 +537,7 @@ impl ProxyCache {
         source: &MediaAssetDescription,
         mut on_progress: impl FnMut(ProxyProgress) -> ControlFlow<()>,
     ) -> Result<ProxyMakingOutcome, ProxyError> {
+        self.remove_older_versions_once();
         let source_path = source.file_path.as_path();
         if !source.has_picture() || source.kind != MediaKind::Video {
             return Err(MediaError::NoVideoStream {
@@ -648,21 +665,62 @@ impl ProxyCache {
     /// Deletes the least recently used proxies (except `kept_proxies`) until
     /// the cache takes at most `largest_size_in_bytes`. Returns the space freed.
     pub fn trim_to_size(&self, largest_size_in_bytes: u64, kept_proxies: &HashSet<PathBuf>) -> u64 {
-        let mut entries = self.entries();
-        let mut size: u64 = entries.iter().map(|entry| entry.length_in_bytes).sum();
-        entries.sort_by_key(|entry| entry.last_used);
-        let mut removed = Vec::new();
-        for entry in entries {
-            if size <= largest_size_in_bytes {
-                break;
-            }
-            if kept_proxies.contains(&entry.proxy_path) {
-                continue;
-            }
-            size = size.saturating_sub(entry.length_in_bytes);
-            removed.push(entry);
+        let excess = self.size_in_bytes().saturating_sub(largest_size_in_bytes);
+        self.remove_entries(
+            self.oldest_entries_taking(excess, kept_proxies),
+            kept_proxies,
+        )
+    }
+
+    /// Deletes the least recently used proxies (except `kept_proxies`) until
+    /// `needed_bytes` are freed; none when all of them together take less, since
+    /// losing them would be for nothing. Returns the space freed.
+    pub fn free_space(&self, needed_bytes: u64, kept_proxies: &HashSet<PathBuf>) -> u64 {
+        let entries = self.oldest_entries_taking(needed_bytes, kept_proxies);
+        let found: u64 = entries.iter().map(|entry| entry.length_in_bytes).sum();
+        if found < needed_bytes {
+            return 0;
         }
-        self.remove_entries(removed, kept_proxies)
+        self.remove_entries(entries, kept_proxies)
+    }
+
+    /// The least recently used entries (except `kept_proxies`) that take
+    /// `size_in_bytes` together, or all of them when they take less.
+    fn oldest_entries_taking(
+        &self,
+        size_in_bytes: u64,
+        kept_proxies: &HashSet<PathBuf>,
+    ) -> Vec<CacheEntry> {
+        let mut entries = self.entries();
+        entries.retain(|entry| !kept_proxies.contains(&entry.proxy_path));
+        entries.sort_by_key(|entry| entry.last_used);
+        let mut found = 0;
+        let count = entries
+            .iter()
+            .take_while(|entry| {
+                let is_needed = found < size_in_bytes;
+                found += entry.length_in_bytes;
+                is_needed
+            })
+            .count();
+        entries.truncate(count);
+        entries
+    }
+
+    /// Deletes the proxies of older format versions, the first time it is called.
+    fn remove_older_versions_once(&self) {
+        if self
+            .has_looked_for_older_versions
+            .swap(true, Ordering::Relaxed)
+        {
+            return;
+        }
+        let of_older_versions = self
+            .entries()
+            .into_iter()
+            .filter(CacheEntry::is_a_proxy_of_an_older_version)
+            .collect();
+        self.remove_entries(of_older_versions, &HashSet::new());
     }
 
     fn remove_entries(&self, entries: Vec<CacheEntry>, kept_proxies: &HashSet<PathBuf>) -> u64 {
@@ -736,6 +794,26 @@ struct CacheEntry {
     description_path: Option<PathBuf>,
     length_in_bytes: u64,
     last_used: SystemTime,
+}
+
+impl CacheEntry {
+    /// Whether Kadr made this file, in an older version of the format: its
+    /// description says so, and its name is the one that version gave it. Any
+    /// other file stays, and so do the proxies of a newer Kadr.
+    fn is_a_proxy_of_an_older_version(&self) -> bool {
+        let Some(description) = self
+            .description_path
+            .as_deref()
+            .and_then(|path| fs::read(path).ok())
+            .and_then(|text| serde_json::from_slice::<ProxyDescription>(&text).ok())
+        else {
+            return false;
+        };
+        let version = description.format_version;
+        let name = self.proxy_path.file_stem().and_then(|stem| stem.to_str());
+        version < PROXY_FORMAT_VERSION
+            && name == Some(description.source.cache_key_in_version(version).as_str())
+    }
 }
 
 /// Writes a proxy's description atomically (a temporary file, then a rename).
@@ -823,6 +901,13 @@ impl ReadyProxies {
     /// Stops using every proxy.
     pub fn clear(&self) {
         self.lock().clear();
+    }
+
+    /// Stops using the proxies of every other source than `source_paths`: the
+    /// ones of a project that was left.
+    pub fn keep_only(&self, source_paths: &[PathBuf]) {
+        self.lock()
+            .retain(|source_path, _| source_paths.contains(source_path));
     }
 
     /// Turns the use of proxies on or off (they stay listed).
@@ -1139,6 +1224,57 @@ mod tests {
     }
 
     #[test]
+    fn proxies_of_older_versions_go_when_the_cache_is_first_used_and_nothing_else_does() {
+        let folder = tempfile::tempdir().unwrap();
+        let cache = ProxyCache::new(folder.path().join("proxies"));
+        fs::create_dir_all(cache.folder()).unwrap();
+        let put_proxy = |source_name: &str, format_version: u32, named_as_version: u32| {
+            let source = folder.path().join(source_name);
+            fs::write(&source, source_name).unwrap();
+            let fingerprint = SourceFingerprint::of(&source).unwrap();
+            let key = fingerprint.cache_key_in_version(named_as_version);
+            let paths = [cache.proxy_path_for(&key), cache.description_path_for(&key)];
+            fs::write(&paths[0], b"proxy").unwrap();
+            let description = ProxyDescription {
+                format_version,
+                source: fingerprint,
+                width_in_pixels: 1280,
+                height_in_pixels: 720,
+                made_as: cache.format().made_as(),
+            };
+            write_description(&paths[1], &description).unwrap();
+            paths
+        };
+        let version = PROXY_FORMAT_VERSION;
+        let older = put_proxy("older.mp4", version - 1, version - 1);
+        let much_older = put_proxy("much_older.mp4", 1, 1);
+        let current = put_proxy("current.mp4", version, version);
+        let newer = put_proxy("newer.mp4", version + 1, version + 1);
+        // Not under the name Kadr would have given it.
+        let renamed = put_proxy("renamed.mp4", version - 1, version + 7);
+        let holiday = cache.folder().join("holiday.mp4");
+        fs::write(&holiday, b"a video someone put here").unwrap();
+
+        let ready = cache.ready_proxy_of(&folder.path().join("current.mp4"));
+
+        assert_eq!(ready.unwrap().proxy_path, current[0]);
+        for path in older.iter().chain(&much_older) {
+            assert!(!path.exists(), "{} is still there", path.display());
+        }
+        for path in current.iter().chain(&newer).chain(&renamed) {
+            assert!(path.exists(), "{} is gone", path.display());
+        }
+        assert!(holiday.exists());
+
+        // Once: a copy of the cache does not look again.
+        let late = put_proxy("late.mp4", version - 1, version - 1);
+        cache
+            .clone()
+            .ready_proxy_of(&folder.path().join("late.mp4"));
+        assert!(late[0].exists());
+    }
+
+    #[test]
     fn a_proxy_whose_description_does_not_match_is_not_used() {
         let folder = tempfile::tempdir().unwrap();
         let source = folder.path().join("video.mp4");
@@ -1241,10 +1377,10 @@ mod tests {
         assert_eq!(computer.frames_per_keyframe, PROXY_FRAMES_PER_KEYFRAME);
     }
 
-    #[test]
-    fn trimming_removes_the_least_recently_used_proxies_first() {
-        let folder = tempfile::tempdir().unwrap();
-        let cache = ProxyCache::new(folder.path().to_path_buf());
+    /// A cache in `folder` holding the proxies "old", "middle" and "new", of 102
+    /// bytes each, last used in that order.
+    fn cache_of_three_proxies(folder: &Path) -> ProxyCache {
+        let cache = ProxyCache::new(folder.to_path_buf());
         let now = SystemTime::now();
         for (index, key) in ["old", "middle", "new"].into_iter().enumerate() {
             fs::write(cache.proxy_path_for(key), vec![0; 100]).unwrap();
@@ -1257,6 +1393,28 @@ mod tests {
             file.set_modified(now - Duration::from_secs(1_000 - 100 * index as u64))
                 .unwrap();
         }
+        cache
+    }
+
+    #[test]
+    fn freeing_space_deletes_no_more_than_needed_and_nothing_when_it_is_not_enough() {
+        let folder = tempfile::tempdir().unwrap();
+        let cache = cache_of_three_proxies(folder.path());
+        let kept = HashSet::from([cache.proxy_path_for("old")]);
+        // "old" is kept: the two others take 204 bytes.
+        assert_eq!(cache.free_space(205, &kept), 0);
+        assert_eq!(cache.size_in_bytes(), 306);
+        assert_eq!(cache.free_space(0, &kept), 0);
+        assert_eq!(cache.free_space(100, &kept), 102);
+        assert!(cache.proxy_path_for("old").exists());
+        assert!(!cache.proxy_path_for("middle").exists());
+        assert!(cache.proxy_path_for("new").exists());
+    }
+
+    #[test]
+    fn trimming_removes_the_least_recently_used_proxies_first() {
+        let folder = tempfile::tempdir().unwrap();
+        let cache = cache_of_three_proxies(folder.path());
         let kept = HashSet::from([cache.proxy_path_for("old")]);
         let freed = cache.trim_to_size(150, &kept);
         assert_eq!(freed, 102 * 2);
@@ -1285,6 +1443,13 @@ mod tests {
         proxies.set_enabled(false);
         assert_eq!(proxies.proxy_for(&source), None);
         proxies.set_enabled(true);
+
+        // Another project is open, which shows the same video, then one that does not.
+        proxies.keep_only(&[PathBuf::from("other.mp4"), source.clone()]);
+        assert_eq!(proxies.listed_proxy_of(&source), Some(proxy.clone()));
+        proxies.keep_only(&[PathBuf::from("other.mp4")]);
+        assert_eq!(proxies.listed_proxy_of(&source), None);
+        proxies.add(proxy);
 
         fs::write(&source, b"other pictures").unwrap();
         // Pretend the last check was long ago.

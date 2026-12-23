@@ -79,6 +79,7 @@ pub mod region_tracking;
 mod reversed_frames;
 pub mod silence_analysis;
 pub mod silence_removal;
+mod sound_parts;
 pub mod stabilization;
 pub mod still_frames;
 pub mod subtitle_files;

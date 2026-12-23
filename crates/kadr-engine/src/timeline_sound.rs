@@ -7,26 +7,49 @@
 //! same volumes and sound fades), and keeps the sound of recent clips so
 //! playing again does not decode again.
 //!
-//! Each clip's sound is made whole the first time it is heard: decoding a range
-//! in the middle of a clip would restart the time-stretching filter at every chunk
-//! and could click at the joins, and an echo or a reverb needs what came before.
-//! When only a clip's effects change, its decoded sound is kept and processed
-//! again: trying settings does not decode the file again.
+//! A long clip played as it is decoded is decoded in parts of a few seconds,
+//! around what is asked: Play starts at once and the memory used does not grow
+//! with the clip. The parts are cut so that they give the same samples as the
+//! whole (`sound_parts.rs`), which every backend allows by placing any range
+//! exactly.
+//!
+//! Any other clip's sound is made whole the first time it is heard: decoding a
+//! range in the middle of it would restart the time-stretching filter at every
+//! chunk and could click at the joins, and an echo or a reverb needs what came
+//! before. When only a clip's effects change, its decoded sound is kept and
+//! processed again: trying settings does not decode the file again.
+//!
+//! What will be heard next can be made ahead, without holding the mixer
+//! meanwhile: ask [`TimelineSoundMixer::sounds_to_prepare`], make each still
+//! missing ([`TimelineSoundMixer::still_to_prepare`], [`SoundToPrepare::make`])
+//! and hand it back ([`TimelineSoundMixer::keep`]).
 
 use std::sync::Arc;
 
+use kadr_core::clip::Clip;
 use kadr_core::project::Project;
-use kadr_media::audio_buffer::sample_index_at;
+use kadr_core::timeline::Track;
+use kadr_media::audio_buffer::{STEREO_CHANNEL_COUNT, sample_index_at};
 use kadr_media::{AudioBuffer, MediaBackend, MediaError};
 
 use crate::clip_sound::{ClipSoundRecipe, clip_sound_recipe};
 use crate::export::audio_mixer::clip_gain;
+use crate::sound_parts::{SoundPart, SoundParts, parts_of};
 
-/// Samples per channel of decoded sound a mixer keeps: ten minutes at 48 kHz,
-/// about 230 MB. Enough for every clip of a typical short edit.
-const MAXIMUM_CACHED_SAMPLES_PER_CHANNEL: usize = 48_000 * 60 * 10;
+/// Minutes of decoded sound a mixer keeps: 230 MB on the computer, enough for
+/// every clip of a typical short edit; 70 MB on a phone.
+const MINUTES_KEPT: usize = if cfg!(target_os = "android") { 3 } else { 10 };
+/// Samples per channel of decoded sound a mixer keeps, at 48 kHz.
+const MAXIMUM_CACHED_SAMPLES_PER_CHANNEL: usize = 48_000 * 60 * MINUTES_KEPT;
 
-/// The sound of one clip, and the recipe that made it.
+/// The length of a long clip's parts for playback: short enough to be decoded
+/// before the user notices, long enough to open the file rarely.
+const PLAYBACK_PART_IN_SECONDS: u64 = 10;
+/// The same for a caller that reads the timeline from start to end: nobody
+/// waits for the first part, and opening the file costs more in a long one.
+const START_TO_END_PART_IN_SECONDS: u64 = 60;
+
+/// The sound of one clip or of a part of it, and the recipe that made it.
 struct CachedClipSound {
     recipe: ClipSoundRecipe,
     /// The sound as decoded, before any processing (the same as `sound` when
@@ -34,6 +57,8 @@ struct CachedClipSound {
     decoded: Arc<AudioBuffer>,
     /// The clip's sound.
     sound: Arc<AudioBuffer>,
+    /// The mixer's request that used it last.
+    last_used_by_request: u64,
 }
 
 impl CachedClipSound {
@@ -47,12 +72,64 @@ impl CachedClipSound {
     }
 }
 
+/// A sound of the timeline to make before it is asked for
+/// ([`TimelineSoundMixer::sounds_to_prepare`]).
+#[derive(Debug, Clone)]
+pub struct SoundToPrepare {
+    recipe: ClipSoundRecipe,
+    /// The decoded sound, when the mixer already keeps it for other effects.
+    decoded: Option<Arc<AudioBuffer>>,
+}
+
+/// A sound made ahead, for [`TimelineSoundMixer::keep`].
+pub struct PreparedSound {
+    recipe: ClipSoundRecipe,
+    decoded: Arc<AudioBuffer>,
+    sound: Arc<AudioBuffer>,
+}
+
+impl SoundToPrepare {
+    /// Whether both make the same sound.
+    pub fn is_same_sound_as(&self, other: &Self) -> bool {
+        self.recipe == other.recipe
+    }
+
+    /// Decodes the sound and processes it. Takes as long as the clip needs: no
+    /// mixer is held meanwhile.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the sound cannot be decoded.
+    pub fn make(self, backend: &dyn MediaBackend) -> Result<PreparedSound, MediaError> {
+        let decoded = match self.decoded {
+            Some(decoded) => decoded,
+            None => Arc::new(backend.decode_audio_segment(&self.recipe.decoding)?),
+        };
+        let sound = if self.recipe.processes_the_decoded_sound() {
+            Arc::new(self.recipe.process(AudioBuffer::clone(&decoded)))
+        } else {
+            Arc::clone(&decoded)
+        };
+        Ok(PreparedSound {
+            recipe: self.recipe,
+            decoded,
+            sound,
+        })
+    }
+}
+
 /// Mixes ranges of a project's sound, keeping recently decoded clips.
 pub struct TimelineSoundMixer {
     /// Most recently used last.
     clip_sounds: Vec<CachedClipSound>,
     /// The most samples per channel kept, or `None` for no limit.
     maximum_cached_samples_per_channel: Option<usize>,
+    /// How long the parts of a long clip are.
+    part_length_in_seconds: u64,
+    /// Counts the ranges mixed: what the last one needs is never forgotten for
+    /// lack of room, or clips heard together would push each other out and be
+    /// decoded again for every range.
+    request_count: u64,
 }
 
 impl Default for TimelineSoundMixer {
@@ -60,51 +137,57 @@ impl Default for TimelineSoundMixer {
         Self {
             clip_sounds: Vec::new(),
             maximum_cached_samples_per_channel: Some(MAXIMUM_CACHED_SAMPLES_PER_CHANNEL),
+            part_length_in_seconds: PLAYBACK_PART_IN_SECONDS,
+            request_count: 0,
         }
     }
 }
 
 impl TimelineSoundMixer {
-    /// A mixer with nothing decoded yet, keeping about ten minutes of sound.
+    /// A mixer with nothing decoded yet, keeping about ten minutes of sound
+    /// (three on a phone), and always what the last range needed.
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// A mixer that keeps every clip it decodes until
+    /// A mixer that keeps every sound it decodes until
     /// [`Self::forget_sounds_ending_before`] lets it go, for a caller that mixes
-    /// a range once from start to end (speech recognition). With a size limit,
-    /// long clips heard together push each other out and are decoded again for
-    /// every range.
+    /// a range once from start to end (speech recognition).
     pub fn without_cache_limit() -> Self {
         Self {
-            clip_sounds: Vec::new(),
             maximum_cached_samples_per_channel: None,
+            part_length_in_seconds: START_TO_END_PART_IN_SECONDS,
+            ..Self::default()
         }
     }
 
-    /// Forgets the decoded sound of every clip of `project` that ends at or
-    /// before `sample` (at `sample_rate`, from the start of the timeline): a
-    /// caller moving forward will not hear them again.
+    /// Forgets the decoded sound of `project` that is only heard before `sample`
+    /// (at `sample_rate`, from the start of the timeline): a caller moving
+    /// forward will not hear it again.
     pub fn forget_sounds_ending_before(
         &mut self,
         project: &Project,
         sample_rate: u32,
         sample: usize,
     ) {
-        let still_heard: Vec<ClipSoundRecipe> = project
-            .timeline()
-            .tracks()
-            .iter()
-            .flat_map(|track| track.clips())
-            .filter_map(|clip| {
-                let recipe = clip_sound_recipe(project, clip, sample_rate)?;
-                let clip_end_sample = sample_index_at(clip.timeline_start, sample_rate)
-                    + recipe.samples_per_channel();
-                (clip_end_sample > sample).then_some(recipe)
-            })
-            .collect();
+        let mut still_heard: Vec<ClipSoundRecipe> = Vec::new();
+        for clip in project.timeline().tracks().iter().flat_map(Track::clips) {
+            let Some(recipe) = clip_sound_recipe(project, clip, sample_rate) else {
+                continue;
+            };
+            let clip_first_sample = sample_index_at(clip.timeline_start, sample_rate);
+            let first_sample_in_clip = sample.saturating_sub(clip_first_sample);
+            let needed_parts = parts_of(recipe, self.part_length_in_seconds)
+                .needed_between(first_sample_in_clip, usize::MAX);
+            still_heard.extend(needed_parts.into_iter().map(|part| part.recipe));
+        }
         self.clip_sounds
             .retain(|cached| still_heard.contains(&cached.recipe));
+    }
+
+    /// Forgets every decoded sound: the project is left.
+    pub fn forget_every_sound(&mut self) {
+        self.clip_sounds.clear();
     }
 
     /// The sound of `project`'s timeline from sample `first_sample` (at the
@@ -140,42 +223,163 @@ impl TimelineSoundMixer {
         first_sample: usize,
         sample_count: usize,
     ) -> Result<AudioBuffer, MediaError> {
+        self.request_count += 1;
         let mut mix = AudioBuffer::silence(sample_rate, sample_count);
-        let end_sample = first_sample + sample_count;
-        let audible_tracks = project
-            .timeline()
-            .tracks()
-            .iter()
-            .filter(|track| !track.is_muted);
-        for track in audible_tracks {
-            for clip in track.clips() {
-                let Some(recipe) = clip_sound_recipe(project, clip, sample_rate) else {
-                    continue;
-                };
-                let clip_first_sample = sample_index_at(clip.timeline_start, sample_rate);
-                let clip_end_sample = clip_first_sample + recipe.samples_per_channel();
-                if clip_end_sample <= first_sample || clip_first_sample >= end_sample {
-                    continue;
-                }
-                let clip_sound = self.clip_sound(backend, recipe)?;
-                let first_sample_in_clip = first_sample.saturating_sub(clip_first_sample);
-                let first_sample_in_mix = clip_first_sample.saturating_sub(first_sample);
-                let mixed_sample_count =
-                    (clip_end_sample.min(end_sample)) - (clip_first_sample.max(first_sample));
-                let part = AudioBuffer::from_interleaved_stereo(
-                    sample_rate,
-                    clip_sound
-                        .interleaved_range(first_sample_in_clip, mixed_sample_count)
-                        .to_vec(),
-                );
-                let gain = clip_gain(clip, sample_rate);
-                mix.mix_in(&part, first_sample_in_mix, |sample_index| {
-                    gain(first_sample_in_clip + sample_index)
-                });
+        let clips_heard = self.clips_heard(project, sample_rate, first_sample, sample_count);
+        // Before anything is made: making a clip's sound must not push out the one
+        // of a clip mixed after it, which would be made again a moment later.
+        for heard in &clips_heard {
+            let end_sample = heard.first_sample_in_clip + heard.sample_count;
+            for part in heard
+                .parts
+                .needed_between(heard.first_sample_in_clip, end_sample)
+            {
+                self.mark_as_used(&part.recipe);
             }
+        }
+        for heard in clips_heard {
+            let samples = self.clip_samples(
+                backend,
+                &heard.parts,
+                heard.first_sample_in_clip,
+                heard.sample_count,
+            )?;
+            let part = AudioBuffer::from_interleaved_stereo(sample_rate, samples);
+            let gain = clip_gain(heard.clip, sample_rate);
+            mix.mix_in(&part, heard.first_sample_in_mix, |sample_index| {
+                gain(heard.first_sample_in_clip + sample_index)
+            });
         }
         mix.clamp_to_full_scale();
         Ok(mix)
+    }
+
+    /// The sounds [`Self::mix_range`] would have to make for this range, those
+    /// kept already left out: making them ahead, on another thread, lets the
+    /// range be mixed at once.
+    pub fn sounds_to_prepare(
+        &self,
+        project: &Project,
+        first_sample: usize,
+        sample_count: usize,
+    ) -> Vec<SoundToPrepare> {
+        let sample_rate = project.settings().audio_sample_rate_in_hertz;
+        let mut missing: Vec<SoundToPrepare> = Vec::new();
+        for heard in self.clips_heard(project, sample_rate, first_sample, sample_count) {
+            let end_sample = heard.first_sample_in_clip + heard.sample_count;
+            for part in heard
+                .parts
+                .heard_between(heard.first_sample_in_clip, end_sample)
+            {
+                if !missing.iter().any(|sound| sound.recipe == part.recipe) {
+                    missing.extend(self.sound_to_prepare(part.recipe));
+                }
+            }
+        }
+        missing
+    }
+
+    /// `sound` if it is still to be made, or `None` once it is kept: a range mixed
+    /// since [`Self::sounds_to_prepare`] gave it may have needed it.
+    pub fn still_to_prepare(&self, sound: SoundToPrepare) -> Option<SoundToPrepare> {
+        self.sound_to_prepare(sound.recipe)
+    }
+
+    /// Keeps a sound made ahead, as if a range had just used it.
+    pub fn keep(&mut self, prepared: PreparedSound) {
+        let PreparedSound {
+            recipe,
+            decoded,
+            sound,
+        } = prepared;
+        // It takes the place of the same sound, and of the same decoded one with
+        // the effects the clip had before (unless another clip plays it).
+        let request_count = self.request_count;
+        self.clip_sounds.retain(|cached| {
+            cached.recipe != recipe
+                && (cached.recipe.decoding != recipe.decoding
+                    || cached.last_used_by_request == request_count)
+        });
+        self.clip_sounds.push(CachedClipSound {
+            recipe,
+            decoded,
+            sound,
+            last_used_by_request: self.request_count,
+        });
+        self.forget_oldest_sounds_beyond_the_limit();
+    }
+
+    /// The clips of `project` heard in `sample_count` samples from
+    /// `first_sample`, and where.
+    fn clips_heard<'project>(
+        &self,
+        project: &'project Project,
+        sample_rate: u32,
+        first_sample: usize,
+        sample_count: usize,
+    ) -> Vec<HeardClip<'project>> {
+        let end_sample = first_sample + sample_count;
+        let audible_clips = project
+            .timeline()
+            .tracks()
+            .iter()
+            .filter(|track| !track.is_muted)
+            .flat_map(Track::clips);
+        audible_clips
+            .filter_map(|clip| {
+                let recipe = clip_sound_recipe(project, clip, sample_rate)?;
+                let clip_first_sample = sample_index_at(clip.timeline_start, sample_rate);
+                let clip_end_sample = clip_first_sample + recipe.samples_per_channel();
+                if clip_end_sample <= first_sample || clip_first_sample >= end_sample {
+                    return None;
+                }
+                Some(HeardClip {
+                    clip,
+                    parts: parts_of(recipe, self.part_length_in_seconds),
+                    first_sample_in_clip: first_sample.saturating_sub(clip_first_sample),
+                    first_sample_in_mix: clip_first_sample.saturating_sub(first_sample),
+                    sample_count: clip_end_sample.min(end_sample)
+                        - clip_first_sample.max(first_sample),
+                })
+            })
+            .collect()
+    }
+
+    /// `sample_count` interleaved stereo samples of a clip's sound from its
+    /// sample `first_sample`, before its volume.
+    fn clip_samples(
+        &mut self,
+        backend: &dyn MediaBackend,
+        parts: &SoundParts,
+        first_sample: usize,
+        sample_count: usize,
+    ) -> Result<Vec<f32>, MediaError> {
+        let end_sample = first_sample + sample_count;
+        let mut samples = Vec::with_capacity(sample_count * STEREO_CHANNEL_COUNT);
+        for part in parts.heard_between(first_sample, end_sample) {
+            let sound = self.clip_sound(backend, &part.recipe)?;
+            let from = first_sample.max(part.first_sample);
+            let until = end_sample.min(part.end_sample);
+            let start_in_samples = samples.len();
+            samples.extend_from_slice(
+                sound.interleaved_range(
+                    part.samples_before + from - part.first_sample,
+                    until - from,
+                ),
+            );
+            if let Some(before) = parts.part_before(&part)
+                && from < before.end_sample + before.overlap_in_samples
+                && let Some(sound_before) = self.kept_sound(&before.recipe)
+            {
+                fade_from_part_before(
+                    &before,
+                    &sound_before,
+                    from,
+                    &mut samples[start_in_samples..],
+                );
+            }
+        }
+        Ok(samples)
     }
 
     /// The sound made by `recipe`, made now if it is not kept already. When a
@@ -184,42 +388,61 @@ impl TimelineSoundMixer {
     fn clip_sound(
         &mut self,
         backend: &dyn MediaBackend,
-        recipe: ClipSoundRecipe,
+        recipe: &ClipSoundRecipe,
     ) -> Result<Arc<AudioBuffer>, MediaError> {
-        if let Some(position) = self
-            .clip_sounds
-            .iter()
-            .position(|cached| cached.recipe == recipe)
-        {
-            let cached = self.clip_sounds.remove(position);
-            let sound = Arc::clone(&cached.sound);
-            self.clip_sounds.push(cached);
+        if let Some(sound) = self.kept_sound(recipe) {
             return Ok(sound);
         }
-        let same_decoding = self
-            .clip_sounds
-            .iter()
-            .position(|cached| cached.recipe.decoding == recipe.decoding);
-        let decoded = match same_decoding {
-            Some(position) => self.clip_sounds.remove(position).decoded,
-            None => Arc::new(backend.decode_audio_segment(&recipe.decoding)?),
-        };
-        let sound = if recipe.processes_the_decoded_sound() {
-            Arc::new(recipe.process(AudioBuffer::clone(&decoded)))
-        } else {
-            Arc::clone(&decoded)
-        };
-        self.clip_sounds.push(CachedClipSound {
-            recipe,
-            decoded,
-            sound: Arc::clone(&sound),
-        });
-        self.forget_oldest_sounds_beyond_the_limit();
+        let prepared = self
+            .sound_to_prepare(recipe.clone())
+            .unwrap_or_else(|| SoundToPrepare {
+                recipe: recipe.clone(),
+                decoded: None,
+            })
+            .make(backend)?;
+        let sound = Arc::clone(&prepared.sound);
+        self.keep(prepared);
         Ok(sound)
     }
 
+    /// The sound made by `recipe` if it is kept, marked most recently used.
+    fn kept_sound(&mut self, recipe: &ClipSoundRecipe) -> Option<Arc<AudioBuffer>> {
+        self.mark_as_used(recipe)
+            .map(|cached| Arc::clone(&cached.sound))
+    }
+
+    /// Marks the sound made by `recipe`, if it is kept, as used by this request:
+    /// it is not forgotten before the next one.
+    fn mark_as_used(&mut self, recipe: &ClipSoundRecipe) -> Option<&CachedClipSound> {
+        let position = self
+            .clip_sounds
+            .iter()
+            .position(|cached| cached.recipe == *recipe)?;
+        let mut cached = self.clip_sounds.remove(position);
+        cached.last_used_by_request = self.request_count;
+        self.clip_sounds.push(cached);
+        self.clip_sounds.last()
+    }
+
+    /// What making the sound of `recipe` takes, or `None` when it is kept.
+    fn sound_to_prepare(&self, recipe: ClipSoundRecipe) -> Option<SoundToPrepare> {
+        if self
+            .clip_sounds
+            .iter()
+            .any(|cached| cached.recipe == recipe)
+        {
+            return None;
+        }
+        let decoded = self
+            .clip_sounds
+            .iter()
+            .find(|cached| cached.recipe.decoding == recipe.decoding)
+            .map(|cached| Arc::clone(&cached.decoded));
+        Some(SoundToPrepare { recipe, decoded })
+    }
+
     /// Drops the least recently used sounds until the cache fits its limit
-    /// (the sound just decoded is always kept).
+    /// (those of the last range mixed are always kept).
     fn forget_oldest_sounds_beyond_the_limit(&mut self) {
         let Some(maximum_sample_count) = self.maximum_cached_samples_per_channel else {
             return;
@@ -229,12 +452,55 @@ impl TimelineSoundMixer {
             .iter()
             .map(CachedClipSound::kept_samples_per_channel)
             .sum();
-        while cached_sample_count > maximum_sample_count && self.clip_sounds.len() > 1 {
-            let forgotten = self.clip_sounds.remove(0);
-            cached_sample_count -= forgotten.kept_samples_per_channel();
+        while cached_sample_count > maximum_sample_count
+            && let Some(oldest) = self.clip_sounds.first()
+            && oldest.last_used_by_request != self.request_count
+        {
+            cached_sample_count -= oldest.kept_samples_per_channel();
+            self.clip_sounds.remove(0);
         }
     }
 }
+
+/// A clip heard in a range being mixed.
+struct HeardClip<'project> {
+    clip: &'project Clip,
+    parts: SoundParts,
+    /// The clip's first sample heard.
+    first_sample_in_clip: usize,
+    /// Where it goes in the range.
+    first_sample_in_mix: usize,
+    sample_count: usize,
+}
+
+/// Fades from the end of the part `before` into `samples`, which start at the
+/// clip's sample `first_sample`: over the overlap of the two parts, the sound
+/// goes evenly from one to the other. Where they are equal, as they are when the
+/// decoder gives the same samples wherever it starts, nothing changes.
+fn fade_from_part_before(
+    before: &SoundPart,
+    sound_before: &AudioBuffer,
+    first_sample: usize,
+    samples: &mut [f32],
+) {
+    let overlap_end = before.end_sample + before.overlap_in_samples;
+    let ending = sound_before.interleaved_range(
+        before.samples_before + first_sample - before.first_sample,
+        overlap_end - first_sample,
+    );
+    let first_step = first_sample - before.end_sample;
+    let (samples, _) = samples.as_chunks_mut::<STEREO_CHANNEL_COUNT>();
+    let (ending, _) = ending.as_chunks::<STEREO_CHANNEL_COUNT>();
+    for (index, (sample_pair, ending_pair)) in samples.iter_mut().zip(ending).enumerate() {
+        let share = (first_step + index + 1) as f32 / (before.overlap_in_samples + 1) as f32;
+        for (sample, ending_sample) in sample_pair.iter_mut().zip(ending_pair) {
+            *sample = ending_sample + (*sample - ending_sample) * share;
+        }
+    }
+}
+
+#[cfg(test)]
+mod long_clip_tests;
 
 #[cfg(test)]
 mod tests {

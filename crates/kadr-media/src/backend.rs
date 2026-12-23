@@ -83,6 +83,27 @@ pub trait MediaBackend: Send + Sync {
         request: &AudioSegmentRequest,
     ) -> Result<AudioBuffer, MediaError>;
 
+    /// Reads the sound [`Self::decode_audio_segment`] gives, from its start to
+    /// its end, and hands it over as it is decoded: for what looks at a whole
+    /// file, whose sound held at once could fill a phone's memory. `on_samples`
+    /// receives the interleaved stereo samples in order, a few thousand at a
+    /// time, `request.output_samples_per_channel` pairs in all.
+    ///
+    /// By default, the whole segment at once.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the file cannot be opened or has no sound; part of the sound
+    /// may have been handed over already.
+    fn stream_audio_segment(
+        &self,
+        request: &AudioSegmentRequest,
+        on_samples: &mut dyn FnMut(&[f32]),
+    ) -> Result<(), MediaError> {
+        on_samples(self.decode_audio_segment(request)?.interleaved_samples());
+        Ok(())
+    }
+
     /// Creates an output file to write the rendered video and sound into.
     ///
     /// # Errors
@@ -163,6 +184,18 @@ pub trait MediaBackend: Send + Sync {
                 settings.source_path.display()
             ),
         })
+    }
+
+    /// Gives `write_line` one line of text per video opened from now on, for the
+    /// app's log: what the file and the decoder announce (codec, depth, colours),
+    /// how its pictures are read, and why not when they cannot be. No line names a
+    /// file. It covers the whole program, whichever backend opens the video; only
+    /// the first call counts.
+    ///
+    /// Only the Android backend has such reports: phones' decoders differ, and what
+    /// they announce is seen nowhere else. By default, nothing is ever written.
+    fn report_opened_videos_to(&self, write_line: fn(&str)) {
+        let _ = write_line;
     }
 }
 

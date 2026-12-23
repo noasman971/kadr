@@ -24,6 +24,9 @@ export const LARGEST_PINCHED_SCALE = 10;
 const NO_CHANGE = 1e-3;
 /** A turn this close to upright (or a quarter turn) lands on it: fingers that pinch also turn a little. */
 export const ROTATION_SNAP_IN_DEGREES = 5;
+/** What one press of an arrow key turns and resizes by. */
+const KEY_TURN_IN_DEGREES = 5;
+const KEY_SCALE_FACTOR = 1.05;
 
 /** `clip`'s values at timeline moment `timelineTicks` (animated values where they are then). */
 export function pictureValuesAt(clip: ClipView, timelineTicks: number): PictureValues {
@@ -69,6 +72,26 @@ export function valuesAfterPinch(
     ? snappedRotation(start.rotation + angleBetween(angleInDegrees(startFingers), angleInDegrees(fingers)))
     : start.rotation;
   return { ...start, scale, rotation };
+}
+
+/** The values after an arrow key: up and down resize, right and left turn; `null` for any other key. */
+export function valuesAfterKey(start: PictureValues, key: string): PictureValues | null {
+  const resizedBy = (factor: number): PictureValues => ({
+    ...start,
+    scale: clamp(start.scale * factor, SMALLEST_PINCHED_SCALE, LARGEST_PINCHED_SCALE),
+  });
+  switch (key) {
+    case "ArrowUp":
+      return resizedBy(KEY_SCALE_FACTOR);
+    case "ArrowDown":
+      return resizedBy(1 / KEY_SCALE_FACTOR);
+    case "ArrowRight":
+      return { ...start, rotation: start.rotation + KEY_TURN_IN_DEGREES };
+    case "ArrowLeft":
+      return { ...start, rotation: start.rotation - KEY_TURN_IN_DEGREES };
+    default:
+      return null;
+  }
 }
 
 /** `degrees`, put on the nearest quarter turn when within `ROTATION_SNAP_IN_DEGREES` of it. */

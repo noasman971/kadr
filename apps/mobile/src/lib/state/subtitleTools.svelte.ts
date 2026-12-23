@@ -19,7 +19,7 @@ import type {
 } from "$desktop/api/types";
 
 import * as backend from "../api/editorBackend";
-import { cueOf } from "../editing/subtitleLanes";
+import { cueAt, cueOf, subtitleTracksOf } from "../editing/subtitleLanes";
 import { translate, translateDesktopText } from "../i18n/translate";
 
 /** Font sizes the style sheet's slider reaches, as fractions of the canvas height. */
@@ -36,6 +36,8 @@ export interface SubtitleToolsHost {
   edit(request: EditRequest, openingIdentity: number | null): Promise<number[]>;
   /** Sends a change made by another command than `apply_edit`, in order. */
   sendChange(change: () => Promise<EditResponse>): Promise<number[]>;
+  /** Has the user choose a file, and says why when it could not be copied; `null` when none came. */
+  whilePicking<Picked>(pick: () => Promise<Picked | null>): Promise<Picked | null>;
   /** Closes the subtitles sheet (the automatic subtitles' choice). */
   closeSubtitles(): void;
   /** Opens the sheet that changes the selected cue's words. */
@@ -84,13 +86,25 @@ export class SubtitleTools {
     return view.tracks.find((track) => track.id === this.styleTrackId && track.subtitleStyle !== null) ?? null;
   }
 
-  /** Adds a cue at the playhead, selects it and opens its words (one undo step). */
+  /**
+   * Adds a cue at the playhead, selects it and opens its words (one undo step).
+   * Where the track that would take it shows a cue already, opens that one's.
+   */
   async addHere(): Promise<void> {
     const view = this.host.view;
     if (!view) {
       return;
     }
     const opening = view.openingIdentity;
+    // The back end adds to the top subtitle track, the first one of the view.
+    const topTrack = subtitleTracksOf(view)[0];
+    const cueThere = topTrack ? cueAt(topTrack, this.host.playheadTicks) : null;
+    if (cueThere) {
+      this.host.closeSubtitles();
+      this.host.select(cueThere.id);
+      this.host.openCueWords();
+      return;
+    }
     const created = await this.host.edit(
       {
         type: "addSubtitleCue",
@@ -111,12 +125,12 @@ export class SubtitleTools {
   /**
    * Lets the user choose an `.srt` file, then adds its cues on a new subtitle
    * track (one undo step) and selects the first one. Nothing happens when the
-   * user closes the picker.
+   * user closes the picker; a file that cannot be copied is said.
    */
   async importFile(): Promise<void> {
     const opening = this.host.view?.openingIdentity ?? null;
-    const fileName = await backend.pickMedia("subtitles");
-    if (fileName === null || this.host.view?.openingIdentity !== opening) {
+    const fileName = await this.host.whilePicking(() => backend.pickMedia("subtitles"));
+    if (fileName === null) {
       return;
     }
     const created = await this.host.sendChange(() => backend.importSubtitleFile(fileName, opening));

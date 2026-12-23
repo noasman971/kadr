@@ -59,7 +59,10 @@ BT.2020**, and nothing else in Kadr knows HDR exists.
 - **FFmpeg**: `yuv420p10le` pictures are read from their 16-bit planes, other layouts
   go through swscale to `yuv420p10le` first.
 - **MediaCodec**: the decoder is asked for 10 bits (P010), and for 8 when it refuses;
-  the colours are those its output format announces, or else the track's.
+  the colours are those its output format announces, or else the track's. A video the
+  phone's decoder gives no picture of is read with Android's software decoder. The phone's
+  log has a line for each video opened ([android.md](android.md), "Colours, and the log
+  line of each video").
 - **Proxies** are shrunk with their 10 bits, then converted: they are ordinary
   BT.709 videos.
 - Nothing special is done for still pictures (HDR photos).
@@ -73,6 +76,12 @@ For each clip with sound, the engine asks for its source range at its speed and 
 decoder → atrim (range) → asetpts (restart at 0) → atempo (speed, pitch kept)
         → aresample (project rate) → aformat (float, stereo) → padded / cut to length
 ```
+
+Decoding starts 500 ms before the range (`DECODING_MARGIN_BEFORE_RANGE`), and `atrim`
+leaves that out: an AAC decoder gives nothing for the first frame after a jump and an
+MP3 decoder a damaged one, and `asetpts` would close the gap, bringing the sound early.
+A gap of more than 10 ms in the file's own sound gets silence for the same reason; less
+is left alone, because containers round their times and phones' clocks are irregular.
 
 Clip positions in samples are computed with the same rounding for every clip, so
 clips placed end to end leave no gap. Volumes (constant or keyframed) are applied
@@ -246,7 +255,7 @@ export never reads it.
     `video_source.rs` reads them, so `frame_at(t)` shows the same frame in both files,
     variable frame rates included;
   - tagged with the colour matrix and range the source is read in (an untagged
-    picture under 720 lines would otherwise be read as BT.601);
+    picture smaller than HD would otherwise be read as BT.601);
   - RGB sources (screen recordings, PNG or QuickTime Animation videos), which are
     read as RGBA with no matrix, are shrunk as RGBA and converted to BT.709 by
     `YuvPicture::from_rgba`, the export's own conversion, then tagged BT.709:

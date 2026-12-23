@@ -10,6 +10,7 @@
   import type { SpeedPreset } from "$desktop/api/types";
 
   import BottomSheet from "./BottomSheet.svelte";
+  import Slider from "./Slider.svelte";
   import {
     SPEED_CHOICES,
     SPEED_PRESETS,
@@ -36,21 +37,14 @@
   const clip = $derived(tool.clip);
   const view = $derived(editorSession.view);
   const followsCurve = $derived(clip?.speedCurve != null);
-  /** The slider's position while a finger moves it, before it is sent. */
+  /** The slider's position while a finger moves it, for the speed shown above. */
   let movingPosition = $state<number | null>(null);
 
-  const sliderPosition = $derived(
-    movingPosition ?? (clip && !followsCurve ? sliderPositionOfSpeed(clip.speed) : sliderPositionOfSpeed(1)),
-  );
+  const sliderPosition = $derived(sliderPositionOfSpeed(clip && !followsCurve ? clip.speed : 1));
   const speedShown = $derived(movingPosition === null ? (clip?.speed ?? 1) : speedAtSliderPosition(movingPosition));
 
   function speedText(speed: number): string {
     return translate("speed.value", { value: formatNumber(speed, 2) });
-  }
-
-  function commitSlider(position: number): void {
-    movingPosition = null;
-    void tool.setSpeed(speedAtSliderPosition(position));
   }
 </script>
 
@@ -78,15 +72,16 @@
             </button>
           {/each}
         </div>
-        <input
-          type="range"
-          aria-label={translate("speed.other")}
-          min="0"
-          max={SLIDER_STEPS}
-          step="1"
+        <Slider
+          label={translate("speed.other")}
           value={Math.round(sliderPosition * SLIDER_STEPS)}
-          oninput={(event) => (movingPosition = Number(event.currentTarget.value) / SLIDER_STEPS)}
-          onchange={(event) => commitSlider(Number(event.currentTarget.value) / SLIDER_STEPS)}
+          minimum={0}
+          maximum={SLIDER_STEPS}
+          step={1}
+          isBare
+          format={(steps) => speedText(speedAtSliderPosition(steps / SLIDER_STEPS))}
+          onMove={(steps) => (movingPosition = steps === null ? null : steps / SLIDER_STEPS)}
+          onCommit={(steps) => void tool.setSpeed(speedAtSliderPosition(steps / SLIDER_STEPS))}
         />
         <span class="hint">
           {view && isOnMainTrack(view, clip) ? translate("speed.laterClipsFollow") : translate("speed.laterSoundsStay")}
@@ -158,11 +153,6 @@
   .hint {
     font-size: var(--font-size-label);
     color: var(--color-text-secondary);
-  }
-
-  input[type="range"] {
-    width: 100%;
-    min-height: var(--touch-target-small);
   }
 
   .choices {

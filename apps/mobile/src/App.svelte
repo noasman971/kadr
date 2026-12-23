@@ -11,6 +11,7 @@
   import MeasureScreen from "./lib/components/MeasureScreen.svelte";
   import { describeFailure, takeMeasurementRequest } from "./lib/api/mobileBackend";
   import { parseMeasurementRequest } from "./lib/measurement/measurementRun";
+  import { listenToTheBackButton } from "./lib/state/backSteps";
   import { editorSession } from "./lib/state/editorSession.svelte";
   import { session } from "./lib/state/trialSession.svelte";
 
@@ -51,6 +52,7 @@
       /** The editor, for scripts (the emulator's checks in docs/android.md). */
       kadrEditor: editorSession,
     });
+    listenToTheBackButton();
     void start();
   });
 

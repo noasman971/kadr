@@ -4,7 +4,7 @@
   project back. The videos it uses and its exports stay.
 -->
 <script lang="ts">
-  import { untrack } from "svelte";
+  import { onMount, untrack } from "svelte";
 
   import BottomSheet from "./BottomSheet.svelte";
   import Icon from "./Icon.svelte";
@@ -12,6 +12,7 @@
   import { LONGEST_PROJECT_NAME, isProjectName } from "../editing/projectNames";
   import { translate } from "../i18n/translate";
   import { editorSession } from "../state/editorSession.svelte";
+  import { followKeyboard, keyboardSpace } from "../state/keyboardSpace.svelte";
 
   interface Props {
     project: ProjectSummary;
@@ -24,6 +25,8 @@
   const opened = untrack(() => project);
   let name = $state(opened.name);
   let isConfirming = $state(false);
+
+  onMount(followKeyboard);
 
   const hasRefusedLetters = $derived(name.trim() !== "" && !isProjectName(name));
   const canRename = $derived(isProjectName(name) && name.trim() !== opened.name && !editorSession.isBusy);
@@ -41,7 +44,7 @@
   }
 </script>
 
-<BottomSheet dims title={opened.name} {onClose}>
+<BottomSheet dims title={opened.name} {onClose} keyboard={keyboardSpace}>
   <div class="project-sheet">
     {#if editorSession.failure}
       <p class="failure" role="alert">{editorSession.failure}</p>

@@ -24,8 +24,9 @@
 //!   record 0143);
 //! - [`loudness_commands`]: the Sound sheet's *Even out the loudness*
 //!   (decision record 0142);
-//! - [`title_commands`]: the title tool's box on the preview and Kadr's
-//!   built-in looks (decision record 0150);
+//! - [`title_commands`]: the title tool's box on the preview (decision record
+//!   0150), and [`text_commands`]: what the text sheet offers, its moving
+//!   pictures and the looks saved on the phone (decision record 0155);
 //! - [`export_choices`]: the export sheet's resolution, frame rate, quality
 //!   and codec, GIFs and still pictures (decision record 0152);
 //! - [`picture_commands`]: the picture tool's stabilisation and colour looks
@@ -36,7 +37,13 @@
 //! - [`media_picker`]: videos from the phone's photo picker (decision 0048);
 //! - [`gallery`]: exports moved into the phone's gallery and shared (decision
 //!   0049);
-//! - [`app_state`]: what the commands share;
+//! - [`export_follow`] and [`page_commands`]: exports that reach the gallery
+//!   even when Android makes the page again or closes the app, and what a page
+//!   that starts takes up again;
+//! - [`app_state`]: what the commands share, and what leaving a project or
+//!   starting an export frees;
+//! - [`thumbnail_requests`]: the timeline's thumbnails and the covers, waited for
+//!   without holding a thread each;
 //! - [`trial_folder`]: the videos the trial can open, the measurement a script
 //!   asks for, the reports;
 //! - [`preview_engine`]: the thread owning the media backend and the preview
@@ -60,10 +67,12 @@ pub mod commands;
 pub mod editor;
 pub mod editor_commands;
 pub mod export_choices;
+pub mod export_follow;
 pub mod frame_protocol;
 pub mod gallery;
 pub mod loudness_commands;
 pub mod media_picker;
+pub mod page_commands;
 pub mod picture_commands;
 pub mod preview_engine;
 pub mod project_file_commands;
@@ -73,6 +82,8 @@ pub mod report_log;
 pub mod sound_tool_commands;
 pub mod speech_commands;
 pub mod subtitle_file_commands;
+pub mod text_commands;
+pub mod thumbnail_requests;
 pub mod timed_frame;
 pub mod title_commands;
 pub mod trial_folder;
@@ -80,22 +91,11 @@ pub mod trial_folder;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use kadr_app_backend::beat_jobs::BeatAnalyses;
-use kadr_app_backend::loudness_jobs::LoudnessMeasures;
-use kadr_app_backend::media_workers::ThumbnailWorker;
-use kadr_app_backend::playback_sound::PlaybackSound;
-use kadr_app_backend::silence_search::SilenceSearches;
-use kadr_app_backend::speech_jobs::Transcriptions;
-use kadr_app_backend::stabilization_job::StabilizationJobs;
-use kadr_app_backend::tracking_job::TrackingJobs;
-use kadr_engine::{MediaBackend, create_platform_media_backend};
+use kadr_engine::{MediaBackend, RendererPreference, create_platform_media_backend};
 use tauri::{App, Manager};
 
 use crate::app_folders::AppFolders;
 use crate::app_state::MobileState;
-use crate::editor::Editor;
-use crate::preview_engine::PreviewEngine;
-use crate::proxy_maker::ProxyMaker;
 use crate::trial_folder::TrialFolder;
 
 /// Names another app folder on the computer (not used on Android).
@@ -120,25 +120,26 @@ fn start() -> Result<(), tauri::Error> {
         .plugin(gallery::plugin())
         .setup(|app| {
             let folders = AppFolders::create(app_folder_root(app)?)?;
+            // Before any command can copy or export: they need the state below.
+            let freed_bytes = folders.delete_unfinished_files();
+            if freed_bytes > 0 {
+                report_log::log_text(&format!(
+                    "deleted {freed_bytes} bytes of unfinished copies and exports"
+                ));
+            }
             let trial = TrialFolder::create(trial_folder_root(app)?)?;
-            let proxies = ProxyMaker::start(folders.proxies_folder())?;
             let backend: Arc<dyn MediaBackend> = Arc::from(create_platform_media_backend()?);
-            app.manage(MobileState {
-                engine: PreviewEngine::start(proxies.ready_proxies(), proxies.preview_use())?,
-                thumbnails: ThumbnailWorker::start(Arc::clone(&backend), proxies.ready_proxies())?,
+            // One line in the log per opened video: how its colours are read.
+            // Before the proxy maker starts, which opens videos too.
+            backend.report_opened_videos_to(report_log::log_text);
+            let storage_app = app.handle().clone();
+            app.manage(MobileState::start(
                 folders,
                 trial,
-                proxies,
                 backend,
-                editor: Arc::new(Editor::default()),
-                sound: Arc::new(PlaybackSound::new()),
-                transcriptions: Transcriptions::default(),
-                tracking: TrackingJobs::default(),
-                stabilization: StabilizationJobs::default(),
-                loudness_measures: LoudnessMeasures::default(),
-                silence_searches: SilenceSearches::default(),
-                beat_analyses: BeatAnalyses::default(),
-            });
+                RendererPreference::GpuIfAvailable,
+                move |folder| media_picker::free_space_in(&storage_app, folder),
+            )?);
             Ok(())
         })
         .register_asynchronous_uri_scheme_protocol(
@@ -146,13 +147,18 @@ fn start() -> Result<(), tauri::Error> {
             frame_protocol::answer_frame_request,
         )
         .invoke_handler(tauri::generate_handler![
+            page_commands::start_page,
+            page_commands::forget_export,
+            page_commands::publish_waiting_exports,
             editor_commands::app_facts,
             editor_commands::list_projects,
             editor_commands::list_media_videos,
             editor_commands::pick_several,
             editor_commands::pick_media,
+            editor_commands::stop_copies,
             editor_commands::add_media_files,
             editor_commands::get_thumbnail,
+            editor_commands::get_waveform,
             editor_commands::publish_export,
             editor_commands::share_export,
             editor_commands::create_project,
@@ -174,6 +180,7 @@ fn start() -> Result<(), tauri::Error> {
             picture_commands::start_clip_stabilization,
             picture_commands::cancel_clip_stabilization,
             picture_commands::choose_clip_lut_file,
+            picture_commands::pick_look_file,
             picture_commands::replace_clip_video,
             picture_commands::pick_clip_color,
             loudness_commands::normalize_clip_loudness,
@@ -188,7 +195,11 @@ fn start() -> Result<(), tauri::Error> {
             project_file_commands::get_project_cover,
             title_commands::get_title_overlay,
             export_choices::get_export_formats,
-            title_commands::apply_title_style,
+            text_commands::get_text_library,
+            text_commands::get_text_tiles,
+            text_commands::apply_title_style,
+            text_commands::save_title_style,
+            text_commands::delete_title_style,
             commands::list_trial_videos,
             commands::open_trial_video,
             commands::render_timed_preview_frame,

@@ -626,9 +626,9 @@ fn a_new_colour_lut_on_the_next_frame_replaces_the_previous_one() {
 fn checkerboard_video_picture(width: u32, height: u32) -> VideoFrame {
     let image = RgbaImage::from_fn(width, height, |x, y| {
         if (x / 20 + y / 20) % 2 == 0 {
-            Rgba([230, 210, 180, 255])
+            Rgba([226, 212, 194, 255])
         } else {
-            Rgba([40, 55, 85, 255])
+            Rgba([44, 55, 72, 255])
         }
     });
     VideoFrame::Yuv420(YuvPicture::from_rgba(&image, YuvColorSpace::BT709_LIMITED))

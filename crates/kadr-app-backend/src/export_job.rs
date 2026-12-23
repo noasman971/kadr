@@ -30,7 +30,7 @@ use kadr_engine::{
     StillPictureRequest, VideoCodec, VideoEncoderPreference, VideoQuality, check_file_export,
     export_file, gif_picture_size,
 };
-use kadr_media::MediaBackend;
+use kadr_media::{MediaBackend, MediaError};
 use serde::{Deserialize, Serialize};
 
 use crate::command_error::{CommandError, CommandResult, ErrorCode};
@@ -300,6 +300,9 @@ pub enum ExportEvent {
     Failed {
         /// The engine's explanation, in English.
         details: String,
+        /// The name of the project's file that could not be read, when that is
+        /// why: the user can replace or remove its clips.
+        unreadable_file_name: Option<String>,
     },
     /// The user cancelled it.
     Cancelled,
@@ -597,8 +600,24 @@ fn run_export(
         Err(ExportError::Cancelled) => ExportEvent::Cancelled,
         Err(error) => ExportEvent::Failed {
             details: error.to_string(),
+            unreadable_file_name: unreadable_file_name_of(&error),
         },
     }
+}
+
+/// The name of the media file `error` says could not be read, if it does.
+fn unreadable_file_name_of(error: &ExportError) -> Option<String> {
+    let ExportError::Media(
+        MediaError::CannotOpenFile { file_path, .. }
+        | MediaError::NoUsableStream { file_path }
+        | MediaError::NoVideoStream { file_path }
+        | MediaError::NoAudioStream { file_path }
+        | MediaError::DecodingFailed { file_path, .. },
+    ) = error
+    else {
+        return None;
+    };
+    Some(file_path.file_name()?.to_string_lossy().into_owned())
 }
 
 #[cfg(test)]
@@ -606,6 +625,25 @@ mod tests {
     use super::*;
     use kadr_core::project::ProjectSettings;
     use kadr_core::time::FrameRate;
+
+    #[test]
+    fn a_failure_names_the_file_that_could_not_be_read() {
+        let unreadable = ExportError::Media(MediaError::DecodingFailed {
+            file_path: PathBuf::from("Media").join("Beach.mp4"),
+            reason: "waiting for the decoder".to_string(),
+        });
+        assert_eq!(
+            unreadable_file_name_of(&unreadable).as_deref(),
+            Some("Beach.mp4")
+        );
+        // The export's own file is not the user's to replace.
+        let not_written = ExportError::Media(MediaError::EncodingFailed {
+            file_path: PathBuf::from("export.mp4"),
+            reason: "no space left".to_string(),
+        });
+        assert_eq!(unreadable_file_name_of(&not_written), None);
+        assert_eq!(unreadable_file_name_of(&ExportError::EmptyTimeline), None);
+    }
 
     fn video_settings(size: ExportSize, frame_rate: Option<FrameRateChoice>) -> ExportSettings {
         ExportSettings {

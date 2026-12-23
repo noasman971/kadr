@@ -34,7 +34,7 @@ Every YUV ↔ RGB conversion goes through `kadr_media::YuvColorSpace`:
 
 | | Values |
 |---|---|
-| Matrix | BT.601 (standard definition, JPEG) or BT.709 (HD). Unknown: BT.709 from 720 lines up, BT.601 below, like video players |
+| Matrix | BT.601 (standard definition, JPEG) or BT.709 (HD). Unknown: BT.709 from 1280 pixels wide or 720 lines up, BT.601 below, like Android and video players |
 | Range | Limited (Y 16–235, the norm for video) or full (0–255). Unknown: limited, except the old `yuvj` formats |
 
 The coefficients are computed once from the matrix weights (Kr, Kb) and the range, and

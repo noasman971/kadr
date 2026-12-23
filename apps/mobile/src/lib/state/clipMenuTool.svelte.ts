@@ -19,15 +19,20 @@ export interface ClipMenuHost {
   pause(): void;
   select(clipId: number | null): void;
   edit(request: EditRequest, openingIdentity: number | null): Promise<number[]>;
+  /** Sends the edit made of the view as the edits asked before it left it. */
+  editInTurn(requestFor: (view: ProjectView) => EditRequest | null, openingIdentity: number | null): Promise<number[]>;
   sendChange(change: () => Promise<EditResponse | null>): Promise<number[]>;
+  /** Has the user choose a file, the other edits going on meanwhile; `null` when none came. */
+  whilePicking<Picked>(pick: () => Promise<Picked | null>): Promise<Picked | null>;
 }
 
 /** What a replaced video lost, as a sentence; `null` when it lost nothing. */
 export function replacementNoticeOf(notices: EditNotice[]): string | null {
   for (const notice of notices) {
     if (notice.type === "mediaReplaced") {
-      if (notice.removedEffectCount > 0) {
-        return translate("clipMenu.replacedEffectsRemoved", { count: notice.removedEffectCount });
+      const count = notice.removedEffectCount;
+      if (count > 0) {
+        return translate(count === 1 ? "clipMenu.replacedOneEffectRemoved" : "clipMenu.replacedEffectsRemoved", { count });
       }
       if (notice.wasShortened) {
         return translate("clipMenu.replacedShorter");
@@ -115,13 +120,18 @@ export class ClipMenuTool {
   async mirror(): Promise<void> {
     const clip = this.takeClip();
     if (clip && showsPicture(clip)) {
-      await this.host.edit(mirrorRequestOf(clip), this.openingIdentity);
+      await this.host.editInTurn((view) => {
+        const mirrored = clipOfView(view, clip.id);
+        return mirrored ? mirrorRequestOf(mirrored) : null;
+      }, this.openingIdentity);
     }
   }
 
   /**
    * Another video from the phone in the clip's place: `mediaFileName` of
-   * the media folder, or one chosen with the photo picker.
+   * the media folder, or one chosen with the photo picker. A long video takes
+   * a while to copy: the other edits go on meanwhile, and only the replacement
+   * takes its turn (refused when the clip is gone by then).
    */
   async replace(mediaFileName: string | null = null): Promise<void> {
     const clip = this.takeClip();
@@ -129,9 +139,13 @@ export class ClipMenuTool {
       return;
     }
     const openingIdentity = this.openingIdentity;
+    const videoName = mediaFileName ?? (await this.host.whilePicking(() => backend.pickMedia("video")));
+    if (videoName === null) {
+      return;
+    }
     let notices: EditNotice[] = [];
     await this.host.sendChange(async () => {
-      const response = await backend.replaceClipVideo(clip.id, mediaFileName, openingIdentity);
+      const response = await backend.replaceClipVideo(clip.id, videoName, openingIdentity);
       notices = response?.outcome.notices ?? [];
       return response;
     });

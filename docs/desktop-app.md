@@ -226,9 +226,10 @@ Web Audio is the clock. Pressing play:
 3. at every screen refresh, computes the playhead from the audio clock, and fetches
    the next second whenever less than two are scheduled ahead.
 
-A chunk that arrives late starts part-way through so it stays in sync. Each clip's
-sound is decoded once, whole, and kept (up to about ten minutes of sound), so
-playing again starts at once. J and L play at 2× and 4× when pressed again (the
+A chunk that arrives late starts part-way through so it stays in sync. A clip
+played at normal speed without sound effects is decoded in parts of ten seconds,
+around what is asked; any other clip's sound is decoded once, whole. Both are kept
+(up to about ten minutes of sound), so playing again starts at once. J and L play at 2× and 4× when pressed again (the
 sound is sped up with its pitch); backwards play has no sound and uses
 `performance.now()` as its clock. Any edit restarts playback from the playhead with
 the new sound.

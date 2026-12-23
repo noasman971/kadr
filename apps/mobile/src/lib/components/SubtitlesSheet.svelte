@@ -54,15 +54,6 @@
 <BottomSheet title={translate("subtitles.title")} onClose={() => editorSession.closeSubtitles()}>
   <div class="body">
     {#if state.phase === "choosing"}
-      <div class="by-hand">
-        <button type="button" class="secondary" onclick={() => void editorSession.subtitleTools.addHere()}>
-          {translate("subtitles.addHere")}
-        </button>
-        <button type="button" class="secondary" onclick={() => void editorSession.subtitleTools.importFile()}>
-          {translate("subtitles.importFile")}
-        </button>
-      </div>
-      <h3 class="heading">{translate("subtitles.automatic")}</h3>
       <p class="detail">{translate("subtitles.intro")}</p>
       {#if !editorSession.hasSound}
         <p role="alert">{translate("subtitles.noSound")}</p>
@@ -120,6 +111,21 @@
           </button>
         {/if}
       {/if}
+
+      <h3 class="heading">{translate("subtitles.byHand")}</h3>
+      <div class="by-hand">
+        <button type="button" class="secondary" onclick={() => void editorSession.subtitleTools.addHere()}>
+          {translate("subtitles.addHere")}
+        </button>
+        <button
+          type="button"
+          class="secondary"
+          disabled={editorSession.isBusy}
+          onclick={() => void editorSession.subtitleTools.importFile()}
+        >
+          {translate("subtitles.importFile")}
+        </button>
+      </div>
     {:else if state.phase === "running"}
       <p role="status">{translate(STAGE_MESSAGES[state.stage], { percent: percentOf(state.fraction) })}</p>
       {#if state.stage === "loadingModel"}
@@ -159,15 +165,19 @@
 
   .by-hand {
     display: flex;
-    flex-direction: column;
     gap: 8px;
-    padding-bottom: 12px;
-    border-bottom: 1px solid var(--color-border, var(--color-bg-active));
+  }
+
+  .by-hand button {
+    flex: 1 1 0;
+    padding: 6px 8px;
   }
 
   .heading {
-    margin: 0;
-    font-size: var(--font-size-body);
+    margin: 8px 0 0;
+    font-size: var(--font-size-label);
+    font-weight: var(--font-weight-regular);
+    color: var(--color-text-secondary);
   }
 
   .detail {
@@ -182,12 +192,14 @@
 
   .field {
     display: flex;
-    flex-direction: column;
-    gap: 4px;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
   }
 
   select {
-    min-height: var(--touch-target);
+    min-width: 0;
+    min-height: var(--touch-target-small);
     padding: 0 12px;
     border: none;
     border-radius: var(--control-radius);

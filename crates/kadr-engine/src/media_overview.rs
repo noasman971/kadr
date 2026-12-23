@@ -3,11 +3,15 @@
 //! - [`ThumbnailMaker`] gives the picture of a video or image file at any time,
 //!   shrunk to a thumbnail. It keeps a few decoders open, so a filmstrip (many
 //!   thumbnails of the same file, in time order) does not reopen the file each time.
+//!   A decoder that fails is closed and opened again once: a phone takes back the
+//!   decoders of an app left in the background, and they never work again.
 //!   Given [`ReadyProxies`], it reads heavy videos from their proxies, which give
 //!   the same pictures, smaller and quicker (decision record 0055).
 //! - [`compute_waveform_peaks`] decodes a file's sound once, at a low sample rate,
 //!   and keeps the loudest value of each short slice: enough to draw a waveform at
-//!   any zoom, for a few kilobytes per minute.
+//!   any zoom, for a few kilobytes per minute. The sound is looked at as it is
+//!   decoded and never held whole: an hour of it would fill a phone's memory.
+//!   [`compute_waveform_peaks_while`] gives up a long one nobody waits for.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -16,8 +20,8 @@ use image::RgbaImage;
 use kadr_core::clip::PlaybackSpeed;
 use kadr_core::media_asset::{MediaAssetDescription, PictureSize};
 use kadr_core::time::{TimeSpan, Timestamp};
-use kadr_media::audio_buffer::{sample_index_at, span_of_sample_count};
-use kadr_media::{AudioSegmentRequest, MediaBackend, MediaError, VideoFrameSource};
+use kadr_media::audio_buffer::{STEREO_CHANNEL_COUNT, sample_index_at, span_of_sample_count};
+use kadr_media::{AudioSegmentRequest, MediaBackend, MediaError, VideoFrame, VideoFrameSource};
 
 use crate::picture_scaling::shrink_frame_to_rgba;
 use crate::proxies::ReadyProxies;
@@ -72,9 +76,7 @@ impl ThumbnailMaker {
             .as_ref()
             .and_then(|proxies| proxies.proxy_for(file_path));
         if let Some(proxy) = proxy {
-            let from_proxy = self
-                .source_for(backend, &proxy.proxy_path, true)
-                .and_then(|source| source.frame_at(source_time));
+            let from_proxy = self.frame_read(backend, &proxy.proxy_path, true, source_time);
             if let Ok(frame) = from_proxy {
                 return Ok(shrink_frame_to_rgba(&frame, maximum_size));
             }
@@ -83,9 +85,36 @@ impl ThumbnailMaker {
                 proxies.remove(file_path);
             }
         }
-        let source = self.source_for(backend, file_path, false)?;
-        let frame = source.quick_frame_near(source_time)?;
+        let frame = self.frame_read(backend, file_path, false, source_time)?;
         Ok(shrink_frame_to_rgba(&frame, maximum_size))
+    }
+
+    /// The picture of a proxy at `source_time`, or a quick one of an original.
+    /// When that fails, the decoder is closed and a new one tried once.
+    fn frame_read(
+        &mut self,
+        backend: &dyn MediaBackend,
+        file_path: &Path,
+        is_proxy: bool,
+        source_time: Timestamp,
+    ) -> Result<Arc<VideoFrame>, MediaError> {
+        let mut read_once = || {
+            let frame = self
+                .source_for(backend, file_path, is_proxy)
+                .and_then(|source| {
+                    if is_proxy {
+                        source.frame_at(source_time)
+                    } else {
+                        source.quick_frame_near(source_time)
+                    }
+                });
+            if frame.is_err() {
+                self.open_sources
+                    .retain(|(open_path, _)| open_path != file_path);
+            }
+            frame
+        };
+        read_once().or_else(|_| read_once())
     }
 
     /// Closes every open decoder, so their files can be deleted (proxies).
@@ -105,6 +134,10 @@ impl ThumbnailMaker {
             .open_sources
             .iter()
             .position(|(open_path, _)| open_path == file_path);
+        // Room is made before another decoder is opened: a phone has few.
+        if position.is_none() && self.open_sources.len() >= MAXIMUM_OPEN_THUMBNAIL_SOURCES {
+            self.open_sources.remove(0);
+        }
         let entry = match position {
             Some(position) => self.open_sources.remove(position),
             None if is_proxy => (
@@ -116,9 +149,6 @@ impl ThumbnailMaker {
                 backend.open_video_source(file_path)?,
             ),
         };
-        if self.open_sources.len() >= MAXIMUM_OPEN_THUMBNAIL_SOURCES {
-            self.open_sources.remove(0);
-        }
         self.open_sources.push(entry);
         let (_, source) =
             self.open_sources
@@ -133,6 +163,11 @@ impl ThumbnailMaker {
 /// The sample rate sound is decoded at for waveforms: plenty to find peaks
 /// 100 times per second, and six times less work than 48 kHz.
 const WAVEFORM_ANALYSIS_SAMPLE_RATE_IN_HERTZ: u32 = 8_000;
+/// A long sound is read this much at a time: reading cannot stop in the middle
+/// of a range. Whole seconds, so each range starts on a sample. Shorter ranges
+/// would cost more: a phone passes over the frames of an MP3 from its start to
+/// find where a range begins.
+const WAVEFORM_PIECE_IN_SECONDS: u64 = 600;
 
 /// The loudness outline of a file's sound.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -155,32 +190,108 @@ pub fn compute_waveform_peaks(
     description: &MediaAssetDescription,
     peaks_per_second: u32,
 ) -> Result<WaveformPeaks, MediaError> {
-    let peaks_per_second = peaks_per_second.clamp(1, 1_000);
-    let duration = match description.duration {
-        Some(duration) if description.has_audio() && !duration.is_zero() => duration,
-        _ => {
-            return Err(MediaError::NoAudioStream {
-                file_path: description.file_path.clone(),
-            });
+    let mut reading = WaveformReading::start(description, peaks_per_second)?;
+    while reading.has_more() {
+        reading.read_next_piece(backend)?;
+    }
+    Ok(reading.finish())
+}
+
+/// The waveform [`compute_waveform_peaks`] gives, unless `is_wanted` answers
+/// `false` before one of its ranges of ten minutes is read: `None` then.
+///
+/// # Errors
+///
+/// Fails when the file has no sound or cannot be decoded.
+pub fn compute_waveform_peaks_while(
+    backend: &dyn MediaBackend,
+    description: &MediaAssetDescription,
+    peaks_per_second: u32,
+    is_wanted: impl Fn() -> bool,
+) -> Result<Option<WaveformPeaks>, MediaError> {
+    let mut reading = WaveformReading::start(description, peaks_per_second)?;
+    while reading.has_more() {
+        if !is_wanted() {
+            return Ok(None);
         }
-    };
-    let file_end = Timestamp::ZERO + duration;
-    let sound = backend.decode_audio_segment(&AudioSegmentRequest {
-        file_path: description.file_path.clone(),
-        source_start: Timestamp::ZERO,
-        source_end: file_end,
-        speed: PlaybackSpeed::NORMAL,
-        output_sample_rate_in_hertz: WAVEFORM_ANALYSIS_SAMPLE_RATE_IN_HERTZ,
-        output_samples_per_channel: sample_index_at(
+        reading.read_next_piece(backend)?;
+    }
+    Ok(Some(reading.finish()))
+}
+
+/// A file's sound, read a range at a time into its waveform.
+struct WaveformReading<'file> {
+    file_path: &'file Path,
+    file_end: Timestamp,
+    /// Where the next range starts.
+    next_start: Timestamp,
+    peaks_per_second: u32,
+    collector: PeakCollector,
+}
+
+impl<'file> WaveformReading<'file> {
+    fn start(
+        description: &'file MediaAssetDescription,
+        peaks_per_second: u32,
+    ) -> Result<Self, MediaError> {
+        let peaks_per_second = peaks_per_second.clamp(1, 1_000);
+        let duration = match description.duration {
+            Some(duration) if description.has_audio() && !duration.is_zero() => duration,
+            _ => {
+                return Err(MediaError::NoAudioStream {
+                    file_path: description.file_path.clone(),
+                });
+            }
+        };
+        let file_end = Timestamp::ZERO + duration;
+        Ok(Self {
+            file_path: &description.file_path,
             file_end,
-            WAVEFORM_ANALYSIS_SAMPLE_RATE_IN_HERTZ,
-        ),
-    })?;
-    let peak_count = peak_count_for(duration, peaks_per_second);
-    Ok(WaveformPeaks {
-        peaks_per_second,
-        peaks: loudest_values_per_slice(sound.interleaved_samples(), peak_count),
-    })
+            next_start: Timestamp::ZERO,
+            peaks_per_second,
+            collector: PeakCollector::new(
+                sample_index_at(file_end, WAVEFORM_ANALYSIS_SAMPLE_RATE_IN_HERTZ),
+                peak_count_for(duration, peaks_per_second),
+            ),
+        })
+    }
+
+    fn has_more(&self) -> bool {
+        self.next_start < self.file_end
+    }
+
+    /// Reads the next range: the rest of the sound when little more is left.
+    fn read_next_piece(&mut self, backend: &dyn MediaBackend) -> Result<(), MediaError> {
+        let start = self.next_start;
+        let piece = TimeSpan::from_whole_seconds(WAVEFORM_PIECE_IN_SECONDS);
+        let half_a_piece = TimeSpan::from_whole_seconds(WAVEFORM_PIECE_IN_SECONDS / 2);
+        let end = if start + piece + half_a_piece < self.file_end {
+            start + piece
+        } else {
+            self.file_end
+        };
+        let sample_at = |time| sample_index_at(time, WAVEFORM_ANALYSIS_SAMPLE_RATE_IN_HERTZ);
+        backend.stream_audio_segment(
+            &AudioSegmentRequest {
+                file_path: self.file_path.to_path_buf(),
+                source_start: start,
+                source_end: end,
+                speed: PlaybackSpeed::NORMAL,
+                output_sample_rate_in_hertz: WAVEFORM_ANALYSIS_SAMPLE_RATE_IN_HERTZ,
+                output_samples_per_channel: sample_at(end) - sample_at(start),
+            },
+            &mut |samples| self.collector.read(samples),
+        )?;
+        self.next_start = end;
+        Ok(())
+    }
+
+    fn finish(self) -> WaveformPeaks {
+        WaveformPeaks {
+            peaks_per_second: self.peaks_per_second,
+            peaks: self.collector.finish(),
+        }
+    }
 }
 
 /// Number of peaks covering `duration` (a partial last slice counts).
@@ -194,31 +305,298 @@ fn peak_count_for(duration: TimeSpan, peaks_per_second: u32) -> usize {
     }
 }
 
-/// Splits interleaved stereo samples into `slice_count` equal slices and keeps the
-/// loudest absolute value of each, as 0–255.
-fn loudest_values_per_slice(interleaved_samples: &[f32], slice_count: usize) -> Vec<u8> {
-    let frame_count = interleaved_samples.len() / 2;
-    (0..slice_count)
-        .map(|slice| {
-            let first_frame = slice * frame_count / slice_count.max(1);
-            let end_frame = ((slice + 1) * frame_count / slice_count.max(1)).min(frame_count);
-            let loudest = interleaved_samples[first_frame * 2..end_frame * 2]
+/// Splits a sound that comes piece by piece into equal slices and keeps the
+/// loudest absolute value of each, as 0–255. The slices are counted from the
+/// start of the whole sound, wherever the pieces are cut.
+struct PeakCollector {
+    /// Samples per channel of the whole sound.
+    frame_count: u64,
+    /// Slices of the whole sound.
+    slice_count: usize,
+    /// The slices passed.
+    peaks: Vec<u8>,
+    /// Samples per channel read so far.
+    read_frame_count: u64,
+    /// The loudest value read of the slice that is not passed yet.
+    loudest: f32,
+}
+
+impl PeakCollector {
+    fn new(frame_count: usize, slice_count: usize) -> Self {
+        Self {
+            frame_count: frame_count as u64,
+            slice_count,
+            peaks: Vec::with_capacity(slice_count),
+            read_frame_count: 0,
+            loudest: 0.0,
+        }
+    }
+
+    /// Reads the next interleaved stereo samples.
+    fn read(&mut self, interleaved_samples: &[f32]) {
+        let mut rest = interleaved_samples;
+        while self.peaks.len() < self.slice_count {
+            let frames_left_in_slice = self.end_of_current_slice() - self.read_frame_count;
+            let read_frames = frames_left_in_slice.min((rest.len() / STEREO_CHANNEL_COUNT) as u64);
+            let (in_slice, after) = rest.split_at(read_frames as usize * STEREO_CHANNEL_COUNT);
+            self.loudest = in_slice
                 .iter()
-                .fold(0.0_f32, |loudest, sample| loudest.max(sample.abs()));
-            (loudest.clamp(0.0, 1.0) * 255.0).round() as u8
-        })
-        .collect()
+                .fold(self.loudest, |loudest, sample| loudest.max(sample.abs()));
+            self.read_frame_count += read_frames;
+            if read_frames < frames_left_in_slice {
+                return;
+            }
+            self.pass_slice();
+            rest = after;
+        }
+    }
+
+    /// Where the slice being read ends, in samples per channel.
+    fn end_of_current_slice(&self) -> u64 {
+        let slices_passed_then = self.peaks.len() as u64 + 1;
+        slices_passed_then * self.frame_count / self.slice_count as u64
+    }
+
+    fn pass_slice(&mut self) {
+        self.peaks
+            .push((self.loudest.clamp(0.0, 1.0) * 255.0).round() as u8);
+        self.loudest = 0.0;
+    }
+
+    /// The peak of every slice: silent ones where the sound ended early.
+    fn finish(mut self) -> Vec<u8> {
+        while self.peaks.len() < self.slice_count {
+            self.pass_slice();
+        }
+        self.peaks
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_media::UnreliableVideos;
+
+    fn thumbnail_of(
+        maker: &mut ThumbnailMaker,
+        backend: &UnreliableVideos,
+        file_name: &str,
+    ) -> Result<RgbaImage, MediaError> {
+        let size = PictureSize {
+            width_in_pixels: 8,
+            height_in_pixels: 8,
+        };
+        maker.thumbnail_at(backend, Path::new(file_name), Timestamp::ZERO, size)
+    }
+
+    #[test]
+    fn a_thumbnail_decoder_that_stopped_working_is_replaced() {
+        let backend = UnreliableVideos::default();
+        let mut maker = ThumbnailMaker::new();
+        thumbnail_of(&mut maker, &backend, "video.mp4").unwrap();
+        backend.take_decoders_back();
+        thumbnail_of(&mut maker, &backend, "video.mp4").unwrap();
+        thumbnail_of(&mut maker, &backend, "video.mp4").unwrap();
+        assert_eq!(backend.files_opened().len(), 2);
+        assert_eq!(backend.most_decoders_open(), 1);
+    }
+
+    #[test]
+    fn a_video_with_no_readable_picture_keeps_no_thumbnail_decoder() {
+        let backend = UnreliableVideos::with_unreadable(Path::new("broken.mp4"));
+        let mut maker = ThumbnailMaker::new();
+        assert!(thumbnail_of(&mut maker, &backend, "broken.mp4").is_err());
+        assert_eq!(backend.files_opened().len(), 2);
+        assert!(maker.open_sources.is_empty());
+    }
+
+    #[test]
+    fn thumbnails_never_hold_more_decoders_than_allowed() {
+        let backend = UnreliableVideos::default();
+        let mut maker = ThumbnailMaker::new();
+        for index in 0..=MAXIMUM_OPEN_THUMBNAIL_SOURCES {
+            thumbnail_of(&mut maker, &backend, &format!("{index}.mp4")).unwrap();
+        }
+        assert_eq!(backend.most_decoders_open(), MAXIMUM_OPEN_THUMBNAIL_SOURCES);
+    }
+
+    /// The peaks of `samples`, whose sound comes `piece_length` samples per
+    /// channel at a time.
+    fn peaks_in_pieces(samples: &[f32], slice_count: usize, piece_length: usize) -> Vec<u8> {
+        let mut collector = PeakCollector::new(samples.len() / 2, slice_count);
+        for piece in samples.chunks(piece_length * 2) {
+            collector.read(piece);
+        }
+        collector.finish()
+    }
+
+    /// The loudest value of each slice, from the whole sound at once.
+    fn peaks_of_the_whole(samples: &[f32], slice_count: usize) -> Vec<u8> {
+        let frame_count = samples.len() / 2;
+        (0..slice_count)
+            .map(|slice| {
+                let first_frame = slice * frame_count / slice_count;
+                let end_frame = (slice + 1) * frame_count / slice_count;
+                let loudest = samples[first_frame * 2..end_frame * 2]
+                    .iter()
+                    .fold(0.0_f32, |loudest, sample| loudest.max(sample.abs()));
+                (loudest.clamp(0.0, 1.0) * 255.0).round() as u8
+            })
+            .collect()
+    }
 
     #[test]
     fn peaks_keep_the_loudest_value_of_each_slice() {
         // Four stereo frames, two slices.
         let samples = [0.1, -0.2, 0.05, 0.0, -1.0, 0.5, 0.25, 0.25];
-        assert_eq!(loudest_values_per_slice(&samples, 2), vec![51, 255]);
+        assert_eq!(peaks_in_pieces(&samples, 2, 4), vec![51, 255]);
+    }
+
+    #[test]
+    fn the_peaks_do_not_depend_on_where_the_pieces_are_cut() {
+        // 2.005 s at 8 kHz in 201 slices of 79.8 samples: no slice, no piece
+        // and not the whole sound are multiples of one another.
+        let samples: Vec<f32> = (0..16_040 * 2)
+            .map(|index| (index * index % 7_919) as f32 / 7_919.0 - 0.5)
+            .collect();
+        let whole = peaks_of_the_whole(&samples, 201);
+        for piece_length in [1, 79, 80, 170, 4_096, 16_039, 20_000] {
+            assert_eq!(
+                peaks_in_pieces(&samples, 201, piece_length),
+                whole,
+                "pieces of {piece_length}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_click_of_an_hour_is_one_peak_in_its_place() {
+        // 1 h 0 min 1.005 s at 800 samples per second, a click at each second.
+        let frame_count = 3_601 * 800 + 4;
+        let slice_count = 360_101;
+        let mut collector = PeakCollector::new(frame_count, slice_count);
+        let mut next_frame = 0;
+        while next_frame < frame_count {
+            let end_frame = (next_frame + 1_021).min(frame_count);
+            let piece: Vec<f32> = (next_frame..end_frame)
+                .flat_map(|frame| [if frame % 800 == 0 { 1.0 } else { 0.0 }, 0.0])
+                .collect();
+            collector.read(&piece);
+            next_frame = end_frame;
+        }
+        let peaks = collector.finish();
+        assert_eq!(peaks.len(), slice_count);
+        let clicks: Vec<usize> = (0..slice_count).filter(|slice| peaks[*slice] > 0).collect();
+        assert_eq!(clicks.len(), 3_602);
+        for (second, slice) in clicks.into_iter().enumerate() {
+            assert!(slice.abs_diff(second * 100) <= 1, "{second} s: {slice}");
+        }
+    }
+
+    /// A sound heard in each second whose number is even, whose ranges are
+    /// noted.
+    #[derive(Default)]
+    struct EverySecondSecond {
+        ranges: std::sync::Mutex<Vec<(f64, f64)>>,
+    }
+
+    impl MediaBackend for EverySecondSecond {
+        fn probe(&self, _: &Path) -> Result<MediaAssetDescription, MediaError> {
+            unreachable!("the sound is described by hand")
+        }
+
+        fn open_video_source(&self, _: &Path) -> Result<Box<dyn VideoFrameSource>, MediaError> {
+            unreachable!("sound only")
+        }
+
+        fn decode_audio_segment(
+            &self,
+            request: &AudioSegmentRequest,
+        ) -> Result<kadr_media::AudioBuffer, MediaError> {
+            let rate = request.output_sample_rate_in_hertz;
+            self.ranges.lock().unwrap().push((
+                request.source_start.as_seconds(),
+                request.source_end.as_seconds(),
+            ));
+            let first_sample = sample_index_at(request.source_start, rate);
+            let samples = (0..request.output_samples_per_channel)
+                .flat_map(|index| {
+                    let second = (first_sample + index) / rate as usize;
+                    [if second.is_multiple_of(2) { 1.0 } else { 0.0 }; 2]
+                })
+                .collect();
+            Ok(kadr_media::AudioBuffer::from_interleaved_stereo(
+                rate, samples,
+            ))
+        }
+
+        fn create_export_sink(
+            &self,
+            _: &kadr_media::ExportSinkSettings,
+        ) -> Result<Box<dyn kadr_media::ExportSink>, MediaError> {
+            unreachable!("nothing is exported")
+        }
+    }
+
+    fn sound_lasting(duration: TimeSpan) -> MediaAssetDescription {
+        MediaAssetDescription {
+            kind: kadr_core::media_asset::MediaKind::Audio,
+            duration: Some(duration),
+            picture_size: None,
+            frame_rate: None,
+            audio_format: Some(kadr_core::media_asset::AudioFormat {
+                sample_rate_in_hertz: 48_000,
+                channel_count: 2,
+            }),
+            ..UnreliableVideos::description_of(Path::new("long.m4a"))
+        }
+    }
+
+    #[test]
+    fn a_long_sound_is_read_a_range_at_a_time_and_its_peaks_keep_their_places() {
+        let backend = EverySecondSecond::default();
+        let sound = sound_lasting(TimeSpan::from_milliseconds(1_801_005));
+        let waveform = compute_waveform_peaks(&backend, &sound, 10).unwrap();
+        // The rest goes with the last range, rather than making a short one.
+        assert_eq!(
+            *backend.ranges.lock().unwrap(),
+            [(0.0, 600.0), (600.0, 1_200.0), (1_200.0, 1_801.005)]
+        );
+        assert_eq!(waveform.peaks.len(), 18_011);
+        // The slices of a sound that is not a whole number of them are a hair
+        // shorter: the ones at a second's edges hear both sides.
+        for (index, peak) in waveform.peaks.iter().enumerate() {
+            let place_in_second = index % 10;
+            if (1..9).contains(&place_in_second) {
+                let expected = if index / 10 % 2 == 0 { 255 } else { 0 };
+                assert_eq!(*peak, expected, "peak {index}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_waveform_of_a_long_sound_nobody_waits_for_is_given_up() {
+        let backend = EverySecondSecond::default();
+        let sound = sound_lasting(TimeSpan::from_whole_seconds(3_600));
+        let range_count = || backend.ranges.lock().unwrap().len();
+        let waveform =
+            compute_waveform_peaks_while(&backend, &sound, 10, || range_count() < 2).unwrap();
+        assert_eq!(waveform, None);
+        assert_eq!(range_count(), 2);
+
+        let short = sound_lasting(TimeSpan::from_whole_seconds(20));
+        let whole = compute_waveform_peaks_while(&backend, &short, 10, || true).unwrap();
+        assert_eq!(
+            whole.as_ref(),
+            compute_waveform_peaks(&backend, &short, 10).ok().as_ref()
+        );
+    }
+
+    #[test]
+    fn a_sound_that_ends_early_is_silent_to_its_end() {
+        let mut collector = PeakCollector::new(10, 5);
+        collector.read(&[1.0; 6]);
+        assert_eq!(collector.finish(), vec![255, 255, 0, 0, 0]);
     }
 
     #[test]
@@ -230,6 +608,6 @@ mod tests {
 
     #[test]
     fn silence_gives_flat_peaks() {
-        assert_eq!(loudest_values_per_slice(&[0.0; 20], 5), vec![0; 5]);
+        assert_eq!(peaks_in_pieces(&[0.0; 20], 5, 3), vec![0; 5]);
     }
 }

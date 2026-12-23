@@ -1,12 +1,9 @@
 <!--
-  The selected clip's picture over the preview (phase 9n, decision record
-  0153), laid over the picture with the canvas's size as its `viewBox`, like
-  the title's box. With no sheet open, one finger moves the picture and two
-  pinch it larger or smaller and turn it; the change is sent when the fingers
-  lift, as one undo step (a keyframe at the playhead when the clip is
-  animated). While the picture tool crops, a handle in the middle of each
-  edge crops that side; while it picks the chroma key's colour, a tap reads
-  the clip's own colour there.
+  The clip's picture over the preview while the picture tool works on it (phase
+  9n, decision record 0153), with the canvas's size as its `viewBox`: while it
+  crops, a handle in the middle of each edge crops that side; while it picks
+  the chroma key's colour, a tap reads the clip's own colour there. Moving and
+  turning a clip is `PlaceOverlay`'s.
 -->
 <script lang="ts">
   import { untrack } from "svelte";
@@ -16,16 +13,8 @@
 
   import { cropAfterEdgeDrag, type CropEdge } from "../editing/pictureSettings";
   import { swallowClickAfterLift } from "../gestures/ghostClick";
-  import {
-    isOnPicture,
-    matrixAfterChange,
-    pictureCentre,
-    pictureValuesAt,
-    valuesAfterMove,
-    valuesAfterPinch,
-    type PictureValues,
-  } from "../gestures/pictureGestures";
   import { translate, translateDesktopText } from "../i18n/translate";
+  import { placedClip } from "../state/canvasElements";
   import { editorSession } from "../state/editorSession.svelte";
 
   /** A finger that moved less than this (CSS pixels) tapped. */
@@ -38,27 +27,17 @@
 
   const tool = editorSession.picture;
   const settings = $derived(editorSession.view?.settings ?? null);
-  /** What a finger does here: move and pinch, crop, pick the key colour, or nothing. */
-  const mode = $derived.by<"place" | "crop" | "pick" | null>(() => {
+  /** What a finger does here: crop, pick the key colour, or nothing. */
+  const mode = $derived.by<"crop" | "pick" | null>(() => {
     if (editorSession.isPlaying) {
       return null;
     }
     if (tool.phase === "cropping") {
       return "crop";
     }
-    if (tool.phase === "pickingKey") {
-      return "pick";
-    }
-    const nothingElseOpen =
-      tool.phase === "closed" &&
-      editorSession.blur.state.phase === "closed" &&
-      editorSession.title.sheet === "closed" &&
-      editorSession.transition.target === null &&
-      !editorSession.clipMenu.isOpen &&
-      !editorSession.format.isOpen;
-    return nothingElseOpen && tool.selectedPictureClip ? "place" : null;
+    return tool.phase === "pickingKey" ? "pick" : null;
   });
-  const clip = $derived(mode === "place" ? tool.selectedPictureClip : mode ? tool.clip : null);
+  const clip = $derived(mode ? tool.clip : null);
 
   let surface: SVGSVGElement | undefined = $state();
   /** Screen pixels per canvas pixel. */
@@ -83,40 +62,8 @@
 
   const overlay = $derived(tool.overlay && clip && tool.overlay.clipId === clip.id ? tool.overlay : null);
 
-  /** The visible part of the source, drawn from its corner: what the fingers hold. */
-  interface VisiblePicture {
-    matrix: AffineMatrix;
-    width: number;
-    height: number;
-  }
-
-  function visiblePictureOf(clipOverlay: ClipOverlay): VisiblePicture {
-    const [left, top, right, bottom] = clipOverlay.visibleSource;
-    const [a, b, c, d, e, f] = clipOverlay.sourceToCanvas;
-    return {
-      matrix: [a, b, c, d, a * left + c * top + e, b * left + d * top + f],
-      width: Math.max(right - left, 1),
-      height: Math.max(bottom - top, 1),
-    };
-  }
-
-  /** The fingers on the picture and what they started from. */
-  interface PlaceGesture {
-    kind: "place";
-    clipId: number;
-    atStart: PictureValues;
-    matrixAtStart: AffineMatrix;
-    centre: Point;
-    fingers: Map<number, Point>;
-    base: { values: PictureValues; points: Point[] };
-    values: PictureValues;
-    firstScreenPoint: Point;
-    moved: boolean;
-  }
-
   /** A finger holding a crop handle. */
   interface CropGesture {
-    kind: "crop";
     pointerId: number;
     edge: CropEdge;
     cropAtStart: CropView;
@@ -126,12 +73,10 @@
     crop: CropView;
   }
 
-  let gesture: PlaceGesture | CropGesture | null = null;
-  /** The box drawn while fingers move, and after they lift until the edit's answer. */
-  let draggedMatrix = $state<AffineMatrix | null>(null);
+  let gesture: CropGesture | null = null;
   /** The crop shown while a handle moves. */
   let draggedCrop = $state<CropView | null>(null);
-  /** A finger down beside the picture, or anywhere while picking: a tap there. */
+  /** A finger down while picking: a tap there. */
   let tapStart: { pointerId: number; point: Point } | null = null;
 
   /** The outline's corners, in canvas pixels. */
@@ -152,14 +97,13 @@
         { x: left, y: bottom },
       ].map((corner) => applyMatrix(overlay.sourceToCanvas, corner));
     }
-    const visible = visiblePictureOf(overlay);
-    const matrix = draggedMatrix ?? visible.matrix;
+    const visible = placedClip(overlay);
     return [
       { x: 0, y: 0 },
       { x: visible.width, y: 0 },
       { x: visible.width, y: visible.height },
       { x: 0, y: visible.height },
-    ].map((corner) => applyMatrix(matrix, corner));
+    ].map((corner) => applyMatrix(visible.matrix, corner));
   });
   const outline = $derived(corners ? corners.map((corner) => `${corner.x},${corner.y}`).join(" ") : null);
   /** The middle of each edge of the outline: left, top, right, bottom. */
@@ -207,37 +151,9 @@
       tapStart = { pointerId: event.pointerId, point: { x: event.clientX, y: event.clientY } };
       return;
     }
-    if (!overlay || !clip) {
-      return;
-    }
-    if (mode === "crop") {
+    if (overlay) {
       startCrop(event.pointerId, point, overlay);
-      return;
     }
-    if (gesture?.kind === "place") {
-      gesture.fingers.set(event.pointerId, point);
-      rebase(gesture);
-      return;
-    }
-    const visible = visiblePictureOf(overlay);
-    const reach = HANDLE_RADIUS_IN_CSS_PIXELS / screenScale / (Math.hypot(visible.matrix[0], visible.matrix[1]) || 1);
-    if (!isOnPicture(visible.matrix, visible.width, visible.height, point, reach)) {
-      tapStart = { pointerId: event.pointerId, point: { x: event.clientX, y: event.clientY } };
-      return;
-    }
-    const atStart = pictureValuesAt(clip, editorSession.playheadTicks);
-    gesture = {
-      kind: "place",
-      clipId: clip.id,
-      atStart,
-      matrixAtStart: visible.matrix,
-      centre: pictureCentre(visible.matrix, visible.width, visible.height),
-      fingers: new Map([[event.pointerId, point]]),
-      base: { values: atStart, points: [point] },
-      values: atStart,
-      firstScreenPoint: { x: event.clientX, y: event.clientY },
-      moved: false,
-    };
   }
 
   function startCrop(pointerId: number, point: Point, clipOverlay: ClipOverlay): void {
@@ -250,7 +166,6 @@
       return;
     }
     gesture = {
-      kind: "crop",
       pointerId,
       edge: nearest.handle.edge,
       cropAtStart: { ...clip.crop },
@@ -261,54 +176,17 @@
     draggedCrop = { ...clip.crop };
   }
 
-  /** Another finger came or went: the gesture goes on from where the picture is now. */
-  function rebase(current: PlaceGesture): void {
-    current.base = { values: current.values, points: [...current.fingers.values()].slice(0, 2) };
-  }
-
   function fingerMove(event: PointerEvent): void {
     const point = canvasPointOf(event);
-    if (!gesture || !point || !settings) {
+    if (!gesture || !point || !overlay || event.pointerId !== gesture.pointerId) {
       return;
     }
-    if (gesture.kind === "crop") {
-      if (event.pointerId === gesture.pointerId && overlay) {
-        const source = applyMatrix(gesture.canvasToSource, point);
-        const movedX = (source.x - gesture.sourceAtStart.x) / overlay.sourceWidth;
-        const movedY = (source.y - gesture.sourceAtStart.y) / overlay.sourceHeight;
-        const moved = { left: movedX, right: -movedX, top: movedY, bottom: -movedY }[gesture.edge];
-        gesture.crop = cropAfterEdgeDrag(gesture.cropAtStart, gesture.edge, moved);
-        draggedCrop = gesture.crop;
-      }
-      return;
-    }
-    if (!gesture.fingers.has(event.pointerId)) {
-      return;
-    }
-    gesture.fingers.set(event.pointerId, point);
-    const travelled = Math.hypot(event.clientX - gesture.firstScreenPoint.x, event.clientY - gesture.firstScreenPoint.y);
-    gesture.moved = gesture.moved || travelled >= TAP_DISTANCE_IN_CSS_PIXELS || gesture.fingers.size > 1;
-    if (!gesture.moved) {
-      return;
-    }
-    const [first, second] = [...gesture.fingers.values()];
-    const base = gesture.base;
-    const [baseFirst, baseSecond] = base.points;
-    if (!first || !baseFirst) {
-      return;
-    }
-    let values: PictureValues;
-    if (second && baseSecond) {
-      const pinched = valuesAfterPinch(base.values, [baseFirst, baseSecond], [first, second], true);
-      const now = middle(first, second);
-      const before = middle(baseFirst, baseSecond);
-      values = valuesAfterMove(pinched, { x: now.x - before.x, y: now.y - before.y }, settings.canvasWidth, settings.canvasHeight);
-    } else {
-      const moved = { x: first.x - baseFirst.x, y: first.y - baseFirst.y };
-      values = valuesAfterMove(base.values, moved, settings.canvasWidth, settings.canvasHeight);
-    }
-    gesture.values = values;
-    draggedMatrix = matrixAfterChange(gesture.matrixAtStart, gesture.centre, gesture.atStart, values);
+    const source = applyMatrix(gesture.canvasToSource, point);
+    const movedX = (source.x - gesture.sourceAtStart.x) / overlay.sourceWidth;
+    const movedY = (source.y - gesture.sourceAtStart.y) / overlay.sourceHeight;
+    const moved = { left: movedX, right: -movedX, top: movedY, bottom: -movedY }[gesture.edge];
+    gesture.crop = cropAfterEdgeDrag(gesture.cropAtStart, gesture.edge, moved);
+    draggedCrop = gesture.crop;
   }
 
   async function fingerUp(event: PointerEvent): Promise<void> {
@@ -320,47 +198,18 @@
       }
       return;
     }
-    if (!gesture) {
-      return;
-    }
-    if (gesture.kind === "crop") {
-      if (event.pointerId === gesture.pointerId) {
-        const finished = gesture;
-        gesture = null;
-        await tool.crop(finished.cropAtStart, finished.crop);
-        if (gesture === null) {
-          draggedCrop = null;
-        }
+    if (gesture?.pointerId === event.pointerId) {
+      const finished = gesture;
+      gesture = null;
+      await tool.crop(finished.cropAtStart, finished.crop);
+      if (gesture === null) {
+        draggedCrop = null;
       }
-      return;
-    }
-    if (!gesture.fingers.has(event.pointerId)) {
-      return;
-    }
-    gesture.fingers.delete(event.pointerId);
-    if (gesture.fingers.size > 0) {
-      rebase(gesture);
-      return;
-    }
-    const finished = gesture;
-    gesture = null;
-    if (!finished.moved) {
-      draggedMatrix = null;
-      return;
-    }
-    await tool.place(finished.clipId, finished.atStart, finished.values);
-    await tool.refreshOverlay();
-    if (gesture === null) {
-      draggedMatrix = null;
     }
   }
 
-  /** A tap: picks the key colour while picking; beside the picture, lets the clip go. */
+  /** A tap picks the key colour. */
   function tapped(event: PointerEvent): void {
-    if (mode !== "pick") {
-      editorSession.select(null);
-      return;
-    }
     const point = canvasPointOf(event);
     if (!overlay) {
       editorSession.failure = translateDesktopText("chromaKey.playheadOutside");
@@ -385,17 +234,10 @@
     if (tapStart?.pointerId === event.pointerId) {
       tapStart = null;
     }
-    if (gesture?.kind === "crop" && gesture.pointerId === event.pointerId) {
+    if (gesture?.pointerId === event.pointerId) {
       gesture = null;
       draggedCrop = null;
-    } else if (gesture?.kind === "place" && gesture.fingers.has(event.pointerId)) {
-      gesture = null;
-      draggedMatrix = null;
     }
-  }
-
-  function middle(first: Point, second: Point): Point {
-    return { x: (first.x + second.x) / 2, y: (first.y + second.y) / 2 };
   }
 </script>
 
@@ -413,7 +255,7 @@
     onpointercancel={fingerCancelled}
   >
     {#if outline && mode !== "pick"}
-      <polygon class="box" class:cropping={mode === "crop"} points={outline} vector-effect="non-scaling-stroke" />
+      <polygon class="box" points={outline} vector-effect="non-scaling-stroke" />
     {/if}
     {#each handles as handle (handle.edge)}
       <circle
@@ -434,7 +276,7 @@
     inset: 0;
     width: 100%;
     height: 100%;
-    /* Fingers move, pinch and crop the picture: no scroll, no zoom. */
+    /* Fingers crop the picture or point at a colour: no scroll, no zoom. */
     touch-action: none;
   }
 
@@ -446,17 +288,12 @@
     fill: none;
     stroke: var(--color-over-video);
     stroke-width: 2;
-    stroke-dasharray: 8 5;
     filter: drop-shadow(0 0 1px var(--color-over-video-shadow));
-  }
-
-  .box.cropping {
-    stroke-dasharray: none;
   }
 
   .handle {
     fill: var(--color-over-video);
-    stroke: var(--color-accent);
+    stroke: var(--color-over-video-shadow);
     stroke-width: 2;
   }
 </style>
