@@ -16,14 +16,15 @@ use kadr_core::color::Color;
 use kadr_core::compositing::{BackgroundFill, BlendMode};
 use kadr_core::effect::{ChromaKey, ColorAdjustment, Sharpen, Vignette};
 use kadr_core::media_asset::PictureSize;
-use kadr_core::text_animation::TextAnimationStyle;
+use kadr_core::text_animation::{TextAnimationMoment, TextAnimationStyle};
 use kadr_core::transition::{EdgePhase, SlideDirection, TransitionStyle, ZoomDirection};
 use kadr_media::{VideoFrame, YuvColorSpace, YuvMatrix, YuvPicture, YuvRange};
 use kadr_render::{
-    BackgroundFillPicture, CanvasDescription, ColorLookupTable, CoveringWindow, CpuRenderer,
-    FrameRenderer, GpuRenderer, LayerColorLut, LayerMotion, LayerPlacement, LayerSizing,
-    LookupTableShape, PictureEffects, PictureFlip, SourceCorrection, TextRasterizer,
-    TransitionRole, VisualLayer, background_fill_layer, text_animation_frame, transition_motion,
+    BackgroundFillPicture, CanvasDescription, ColorLookupTable, CombinedMoment, CoveringWindow,
+    CpuRenderer, FrameRenderer, GpuRenderer, LayerColorLut, LayerMotion, LayerPlacement,
+    LayerSizing, LayerTransition, LookupTableShape, PictureEffects, PictureFlip, SourceCorrection,
+    TextRasterizer, TransitionRole, VisualLayer, background_fill_layer, text_animation_frame,
+    transition_motion,
 };
 
 /// Makes the tests of this file render one at a time: the calling test waits for
@@ -151,8 +152,24 @@ fn assert_renderers_agree(
     canvas: &CanvasDescription,
     layers: &[VisualLayer<'_>],
 ) {
-    let cpu_frame = CpuRenderer.render_frame(canvas, layers).unwrap();
-    let gpu_frame = gpu_renderer.render_frame(canvas, layers).unwrap();
+    assert_renderers_agree_on_transitions(gpu_renderer, scene_name, canvas, layers, &[]);
+}
+
+/// [`assert_renderers_agree`], some of the layers being combined by
+/// `transitions`.
+fn assert_renderers_agree_on_transitions(
+    gpu_renderer: &mut GpuRenderer,
+    scene_name: &str,
+    canvas: &CanvasDescription,
+    layers: &[VisualLayer<'_>],
+    transitions: &[LayerTransition],
+) {
+    let cpu_frame = CpuRenderer
+        .render_frame_with_transitions(canvas, layers, transitions)
+        .unwrap();
+    let gpu_frame = gpu_renderer
+        .render_frame_with_transitions(canvas, layers, transitions)
+        .unwrap();
     let (VideoFrame::Yuv420(cpu_picture), VideoFrame::Yuv420(gpu_picture)) =
         (&cpu_frame, &gpu_frame)
     else {
@@ -691,6 +708,121 @@ fn transitions_between_two_videos_match() {
     }
 }
 
+/// Every style that combines the two pictures: at seven moments in its default
+/// direction, at two in the others, which only turn it.
+#[test]
+fn every_combining_transition_matches() {
+    let Some(mut gpu_renderer) = gpu_renderer() else {
+        return;
+    };
+    let scene_canvas = canvas(320, 180);
+    let outgoing = gradient_video_picture(320, 180, YuvColorSpace::BT709_LIMITED);
+    let incoming = checkerboard_video_picture(320, 180);
+    let mut compared_count = 0;
+    for style in TransitionStyle::all() {
+        let is_default = TransitionStyle::with_direction(style.kind(), None) == Some(style);
+        let moments: &[f32] = if is_default {
+            &[0.0, 0.13, 0.31, 0.5, 0.68, 0.87, 1.0]
+        } else {
+            &[0.37, 0.71]
+        };
+        for &progress in moments {
+            let Some(moment) = CombinedMoment::new(style, progress) else {
+                continue;
+            };
+            compared_count += 1;
+            let layers =
+                transition_layers(&outgoing, &incoming, style, progress, scene_canvas.size);
+            assert_renderers_agree_on_transitions(
+                &mut gpu_renderer,
+                &format!("{style:?} at {progress}"),
+                &scene_canvas,
+                &layers,
+                &[LayerTransition {
+                    leaving_layers: 0..1,
+                    arriving_layers: 1..2,
+                    moment,
+                    blend_mode: BlendMode::Normal,
+                }],
+            );
+        }
+    }
+    assert!(compared_count >= 30 * 7);
+}
+
+/// Transitions among other layers: over a video, with a semi-transparent
+/// turned picture on one side and nothing, or two layers, on the other, in a
+/// blend mode, on a tall canvas.
+#[test]
+fn transitions_among_other_layers_match() {
+    let Some(mut gpu_renderer) = gpu_renderer() else {
+        return;
+    };
+    let scene_canvas = canvas(180, 320);
+    let below = gradient_video_picture(180, 320, YuvColorSpace::BT709_LIMITED);
+    let incoming = checkerboard_video_picture(256, 144);
+    let logo = transparent_logo(120);
+    let turned = LayerPlacement {
+        rotation_in_degrees: 20.0,
+        opacity: 0.8,
+        ..LayerPlacement::FITTED
+    };
+    let layers = [
+        plain_layer(&below, LayerPlacement::FITTED),
+        plain_layer(&logo, turned),
+        plain_layer(&incoming, LayerPlacement::FITTED),
+        plain_layer(&logo, LayerPlacement::FITTED),
+        plain_layer(&logo, turned),
+    ];
+    let styles = [
+        TransitionStyle::DipToBlack,
+        TransitionStyle::WhipPan {
+            direction: SlideDirection::Down,
+        },
+        TransitionStyle::Cover {
+            direction: SlideDirection::Right,
+        },
+        TransitionStyle::Shrink,
+        TransitionStyle::Glitch,
+        TransitionStyle::BlurDissolve,
+    ];
+    for style in styles {
+        for blend_mode in [BlendMode::Normal, BlendMode::Screen, BlendMode::Multiply] {
+            for (leaving_layers, arriving_layers) in [(1..2, 2..4), (1..1, 1..3), (2..4, 4..4)] {
+                assert_renderers_agree_on_transitions(
+                    &mut gpu_renderer,
+                    &format!("{style:?}, {blend_mode:?}, {leaving_layers:?}, {arriving_layers:?}"),
+                    &scene_canvas,
+                    &layers,
+                    &[LayerTransition {
+                        leaving_layers,
+                        arriving_layers,
+                        moment: CombinedMoment::new(style, 0.4).unwrap(),
+                        blend_mode,
+                    }],
+                );
+            }
+        }
+    }
+    // Two transitions in one frame do not share what they draw.
+    let transition = |first_layer: usize, style, blend_mode| LayerTransition {
+        leaving_layers: first_layer..first_layer + 1,
+        arriving_layers: first_layer + 1..first_layer + 2,
+        moment: CombinedMoment::new(style, 0.5).unwrap(),
+        blend_mode,
+    };
+    assert_renderers_agree_on_transitions(
+        &mut gpu_renderer,
+        "two transitions",
+        &scene_canvas,
+        &layers,
+        &[
+            transition(0, TransitionStyle::CircleOpen, BlendMode::Normal),
+            transition(2, TransitionStyle::BlurDissolve, BlendMode::Overlay),
+        ],
+    );
+}
+
 /// A title with every effect, partly transparent, scaled and turned: the
 /// picture is made on the CPU, and both renderers place it the same way.
 #[test]
@@ -768,13 +900,12 @@ fn an_animated_text_matches() {
     };
     let mut rasterizer = TextRasterizer::new();
     let mut layers_at = |animation, progress| {
-        let (motion, reveal) = text_animation_frame(
-            animation,
-            EdgePhase::Entering { progress },
-            style.font_size_in_pixels,
-        );
-        let text_picture =
-            VideoFrame::Rgba(rasterizer.rasterize_revealed("Hello Kadr", &style, reveal));
+        let moment = TextAnimationMoment::Edge {
+            style: animation,
+            phase: EdgePhase::Entering { progress },
+        };
+        let (motion, pose) = text_animation_frame(moment, style.font_size_in_pixels);
+        let text_picture = VideoFrame::Rgba(rasterizer.rasterize_posed("Hello Kadr", &style, pose));
         let placement = LayerPlacement {
             sizing: LayerSizing::NativePixels,
             ..LayerPlacement::FITTED
@@ -785,6 +916,8 @@ fn an_animated_text_matches() {
     for (scene_name, animation, progress) in [
         ("typed-on text", TextAnimationStyle::TypeOn, 0.55),
         ("popping text", TextAnimationStyle::Pop, 0.7),
+        ("spinning text", TextAnimationStyle::SpinIn, 0.4),
+        ("rising letters", TextAnimationStyle::RiseByLetter, 0.5),
         (
             "sliding text",
             TextAnimationStyle::Slide {

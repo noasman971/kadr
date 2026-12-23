@@ -23,6 +23,7 @@
   import Button from "../../ui/Button.svelte";
   import Icon from "../../ui/Icon.svelte";
   import NumberField from "../../ui/NumberField.svelte";
+  import FontSelect from "./FontSelect.svelte";
   import { pickedColorChange, subtitleFileNameFor, type SubtitleColorPart } from "../../subtitles/subtitleSettings";
 
   interface Props {
@@ -40,7 +41,6 @@
   // another clip, before a request is sent (see ClipInspector).
   const openingIdentity = untrack(() => editor.view?.openingIdentity ?? null);
 
-  const FONT_FAMILIES = ["Inter", "Arial", "Verdana", "Segoe UI", "Georgia", "Impact", "Courier New"];
   const BACKDROPS: Array<{ value: SubtitleBackdrop; label: MessageKey }> = [
     { value: "outline", label: "subtitles.backdrop.outline" },
     { value: "box", label: "subtitles.backdrop.box" },
@@ -229,11 +229,7 @@
     <p class="hint">{t("subtitles.styleHint")}</p>
     <label class="row">
       <span>{t("inspector.font")}</span>
-      <select value={style.fontFamily} onchange={(event) => setStyle({ fontFamily: event.currentTarget.value })}>
-        {#each FONT_FAMILIES.includes(style.fontFamily) ? FONT_FAMILIES : [style.fontFamily, ...FONT_FAMILIES] as family (family)}
-          <option value={family}>{family}</option>
-        {/each}
-      </select>
+      <FontSelect value={style.fontFamily} onChoose={(fontFamily) => setStyle({ fontFamily })} />
     </label>
     <NumberField label={t("inspector.fontSize")} unit="px" min={4} max={1000} value={style.fontSize} onCommit={(fontSize) => setStyle({ fontSize })} />
     <label class="row">
@@ -371,13 +367,6 @@
   }
   .row > span:first-child {
     color: var(--color-text-secondary);
-  }
-  select {
-    height: 28px;
-    border: 1px solid var(--color-border-strong);
-    border-radius: var(--radius-md);
-    background: var(--color-bg-inset);
-    padding: 0 6px;
   }
   input[type="color"] {
     width: 100%;

@@ -1,23 +1,35 @@
 <!--
-  How a title appears and disappears (docs/ux.md, "Add a title"): an entry and
-  an exit, each a kind (fade, slide, pop, type on, word by word), a direction for
-  slides and a duration. The exit plays its kind's entry backwards. Changes name
-  only what changes (`state/textAnimationEdits.ts`), one undo step each.
+  How a title moves (docs/ux.md, "Add a title"): an entry and an exit, each a
+  kind (of the whole title, its lines, its words or its letters), a direction for
+  slides and a duration, and in between a loop with its speed. The exit plays its
+  kind's entry backwards. Changes name only what changes
+  (`state/textAnimationEdits.ts`), one undo step each.
 -->
 <script lang="ts">
   import { untrack } from "svelte";
 
-  import type { ClipEdgeName, ClipView, TextAnimationKind, TextAnimationView, TextSlideDirection } from "../../api/types";
+  import type {
+    ClipEdgeName,
+    ClipView,
+    TextAnimationKind,
+    TextAnimationView,
+    TextLoopKind,
+    TextSlideDirection,
+  } from "../../api/types";
   import { t } from "../../i18n/i18n.svelte";
   import type { MessageKey } from "../../i18n/messages.en";
   import { editor } from "../../state/editor.svelte";
   import {
-    TEXT_ANIMATION_KINDS,
+    LONGEST_LOOP_SECONDS,
+    SHORTEST_LOOP_SECONDS,
+    TEXT_ANIMATION_GROUPS,
+    TEXT_LOOP_KINDS,
     TEXT_SLIDE_DIRECTIONS,
     TextAnimationEdits,
     animationsAreShortened,
   } from "../../state/textAnimationEdits";
   import { TICKS_PER_SECOND } from "../../time/ticks";
+  import { animationLabel, loopLabel } from "../../titles/textLibrary";
   import Icon from "../../ui/Icon.svelte";
   import IconButton from "../../ui/IconButton.svelte";
   import NumberField from "../../ui/NumberField.svelte";
@@ -41,13 +53,6 @@
   const SHORTEST_SECONDS = 0.04;
   const LONGEST_SECONDS = 60;
 
-  const KIND_LABELS: Record<TextAnimationKind, MessageKey> = {
-    fade: "textAnimation.kind.fade",
-    slide: "textAnimation.kind.slide",
-    pop: "textAnimation.kind.pop",
-    typeOn: "textAnimation.kind.typeOn",
-    wordByWord: "textAnimation.kind.wordByWord",
-  };
   const DIRECTION_LABELS: Record<TextSlideDirection, MessageKey> = {
     up: "transitions.direction.up",
     down: "transitions.direction.down",
@@ -59,6 +64,8 @@
     const animations = clip.textAnimations;
     return animations ? (edge === "start" ? animations.entry : animations.exit) : null;
   }
+
+  const loop = $derived(clip.textAnimations?.loop ?? null);
 
   function chooseKind(edge: ClipEdgeName, choice: string): void {
     void edits.chooseKind(edge, choice as TextAnimationKind | "none");
@@ -83,8 +90,12 @@
         <span>{t("textAnimation.kind")}</span>
         <select value={animation?.kind ?? "none"} onchange={(event) => chooseKind(edge, event.currentTarget.value)}>
           <option value="none">{t("textAnimation.kind.none")}</option>
-          {#each TEXT_ANIMATION_KINDS as kind (kind)}
-            <option value={kind}>{t(KIND_LABELS[kind])}</option>
+          {#each TEXT_ANIMATION_GROUPS as group (group.label)}
+            <optgroup label={t(group.label)}>
+              {#each group.kinds as kind (kind)}
+                <option value={kind}>{t(animationLabel(kind))}</option>
+              {/each}
+            </optgroup>
           {/each}
         </select>
       </label>
@@ -118,6 +129,38 @@
   {#if animationsAreShortened(clip)}
     <p class="hint shortened"><Icon name="info" size={12} />{t("textAnimation.shortened")}</p>
   {/if}
+  <div class="edge" data-edge="loop">
+    <div class="edge-head">
+      <span class="edge-name">{t("textLoop.title")}</span>
+      <span class="edge-hint">{t("textLoop.hint")}</span>
+      {#if loop}
+        <IconButton size="small" label={t("textLoop.remove")} onclick={() => void edits.chooseLoopKind("none")}>
+          <Icon name="trash" size={14} />
+        </IconButton>
+      {/if}
+    </div>
+    <label class="row">
+      <span>{t("textAnimation.kind")}</span>
+      <select value={loop?.kind ?? "none"} onchange={(event) => void edits.chooseLoopKind(event.currentTarget.value as TextLoopKind | "none")}>
+        <option value="none">{t("textAnimation.kind.none")}</option>
+        {#each TEXT_LOOP_KINDS as kind (kind)}
+          <option value={kind}>{t(loopLabel(kind))}</option>
+        {/each}
+      </select>
+    </label>
+    {#if loop}
+      <NumberField
+        label={t("textLoop.period")}
+        unit="s"
+        step={0.1}
+        decimals={2}
+        min={SHORTEST_LOOP_SECONDS}
+        max={LONGEST_LOOP_SECONDS}
+        value={loop.periodTicks / TICKS_PER_SECOND}
+        onCommit={(seconds) => void edits.setLoopPeriod(seconds)}
+      />
+    {/if}
+  </div>
 </section>
 
 <style>

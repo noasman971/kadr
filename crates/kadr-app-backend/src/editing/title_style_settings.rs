@@ -16,6 +16,7 @@ use kadr_core::text_style::{
     BackgroundChanges, EffectChange, GlowChanges, LetterCase, OutlineChanges, ShadowChanges,
     TextBackground, TextGlow, TextOutline, TextShadow, TitleStylePreset,
 };
+use kadr_engine::text_templates::set_text_animations;
 use serde::{Deserialize, Serialize};
 
 use super::EditOutcome;
@@ -275,7 +276,7 @@ impl From<TextBackground> for BackgroundView {
 }
 
 /// Gives a title the look of `preset` (keeping its words, size and
-/// alignment), as one undo step.
+/// alignment), and its animations when the preset has any, as one undo step.
 ///
 /// # Errors
 ///
@@ -290,6 +291,9 @@ pub fn apply_title_style_preset(
         let style = preset.applied_to(&current.style);
         let words = current.text.clone();
         transaction.execute(SetClipText::new(clip_id, words).with_style(style))?;
+        if let Some(animations) = &preset.animations {
+            set_text_animations(transaction, clip_id, animations)?;
+        }
         Ok(EditOutcome::default())
     })
 }

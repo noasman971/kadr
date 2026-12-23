@@ -80,7 +80,8 @@ A `Clip` has:
 | `transform` | Position (from the canvas centre), scale (1 = fits the canvas), rotation, crop, and since format 9 `is_flipped_horizontally` and `is_flipped_vertically` (mirroring the cropped picture around its centre, before scale and rotation; crop and blur regions stay in the source's pixels, decision record 0098) |
 | `effects` | Picture effects, applied in a fixed order, and sound effects (see [Effects](#effects)) |
 | `beat_markers` | The beats found in the clip's sound, or none: the part of the file analysed, the tempo in beats per minute (the file's; none without a steady tempo) and each beat's **source time** and strength (0 to 1). In source time, they follow moves, trims, splits, speed changes, speed curves and playing backwards; `Clip::beats_on_timeline` places them, in timeline order. Replacing the clip's media drops them; a freeze frame has none (decision 0112) |
-| `entry_transition`, `exit_transition` | How a video or image enters and leaves the picture (fade, slide, zoom) |
+| `entry_transition`, `exit_transition` | How a video or image enters and leaves the picture: a style (33 kinds, some with a direction, `transition_style.rs`) and a duration |
+| `lent_to_transition` | How much earlier the clip ends to lend its last pictures to the transition at the cut after it (zero for most; left out of the file then, decision 0154). Set with `SetLentPictures`; only the phone's edits lend. Making the end longer uses it up, a split keeps it on the last part |
 | `blend_mode` | How its picture combines with what is below: `normal` (default), `multiply`, `screen`, `overlay`, `add`, `darken`, `lighten`, `soft_light`, `difference` (format 10, decision record 0105). Videos, images and texts |
 | `background_fill` | `None`, or what fills the canvas around a video or image that does not cover it: `{"type": "blurred_copy", "blur_strength": 0–1}` or `{"type": "color", "color": …}` (format 10, decision record 0106) |
 
@@ -96,9 +97,9 @@ a style (each field optional, each effect removed or changed); the app and Claud
 tools both read their requests into it. Named looks (`TitleStylePreset`, decision
 record 0091) are copied into a title, never referenced.
 
-A text's content also holds its `entry_animation` and `exit_animation` (fade, slide,
-pop, type-on, word by word). Both are explained in
-[transitions-and-text-animations.md](transitions-and-text-animations.md).
+A text's content also holds its `entry_animation`, its `exit_animation` (28 styles) and
+since format 15 its `loop_animation` (12 styles, each with a `period`). They are explained
+in [transitions-and-text-animations.md](transitions-and-text-animations.md).
 
 The duration of a media clip is computed, not stored: source range ÷ speed. Speeds are
 exact fractions too (1.5× is stored as 3/2). A freeze frame's duration is stored, like
@@ -231,7 +232,7 @@ a small struct implementing `EditCommand`:
 | Subtitles | `AddSubtitleCues`, `SetSubtitleStyle`, `SetSubtitleCueText`, `SetSubtitleCueTiming`, `MergeSubtitleCues`, `RemoveTimeFromSubtitleTracks` (cues follow the timeline; `SplitClip` shares a cue's words) |
 | Keyframes | `SetKeyframe` (add, or replace the one at that moment), `MoveKeyframe` (keeps its value and curve; may pass others, never lands on one), `RemoveKeyframe` (`.keeping_the_value_when_last()` keeps the last keyframe's value instead of the value from before the animation) |
 | Effects | `AddEffect`, `RemoveEffect`, `ReplaceEffect`, `SetEffectEnabled` |
-| Transitions | `SetClipTransition`, `SetTextAnimation` |
+| Transitions | `SetClipTransition`, `SetTransitionsAtCuts`, `RemoveTransitions`, `SetLentPictures`, `SetTextAnimation` |
 | Sound | `SetSoundFades`, `ExtractClipSound` (the video's sound on an audio track, the video silenced), `ScaleClipVolume` (multiplies the volume curve, keeping its shape: loudness normalisation) |
 
 ### The edit session
@@ -300,7 +301,7 @@ A `.kadr` file is indented JSON:
 
 ```json
 {
-  "format_version": 10,
+  "format_version": 14,
   "project": {
     "settings": { "canvas_size": { "width_in_pixels": 1080, "height_in_pixels": 1920 }, … },
     "media_assets": [ … ],
@@ -333,10 +334,12 @@ is kept as a snapshot test in
   | 11 | `direction` and `speed_ramp` on every media clip (phase 8q, decision records 0115 and 0116). Older clips play forwards, without a speed curve |
   | 12 | Sound effects (`equalizer`, `echo`, `reverb`, `pitch_shift` effects), `keeps_pitch` on media segments (true: older clips keep their pitch) and `beat_markers` on every clip (none) (phase 8p) |
   | 13 | `hand_placed_boxes` and `off_stretches` in tracked blurs, left out when empty (nothing to rewrite) (decision 0130) |
+  | 14 | Thirty more transition styles, and `lent_to_transition` on clips, left out when zero. Nothing to convert (decision 0154) |
+  | 15 | `loop_animation` on every text (none) and the new text animation styles (decision 0155) |
 
-  The snapshots of versions 1 to 12 are kept as
+  The snapshots of versions 1 to 14 are kept as
   `crates/kadr-core/tests/fixtures/vertical_interview_format_1.kadr` to
-  `…_format_12.kadr`; tests check they still open as the same project.
+  `…_format_14.kadr`; tests check they still open as the same project.
 - `kadr_core::srt` reads and writes `.srt` subtitle files (text to cues and back);
   reading them from disk is `kadr_engine::subtitle_files`.
 - A file from a **newer** Kadr is refused with a message asking to update, rather than

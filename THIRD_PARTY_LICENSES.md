@@ -112,9 +112,48 @@ FFmpeg is linked dynamically: users can replace the libraries with their own bui
 
 ## Fonts
 
+Every font below is part of Kadr: its unmodified files are in
+`crates/kadr-render/assets/fonts/`, and its full licence, which travels with it, in
+`crates/kadr-render/assets/fonts/licences/`. All but Inter come from
+[google/fonts](https://github.com/google/fonts). A family is added with one line in
+`crates/kadr-render/src/font_library.rs`, its files, its licence and a row here.
+
 | Font | Role | License |
 |---|---|---|
-| Inter 4.1 (`InterVariable.ttf`), by The Inter Project Authors | Default text font, bundled in `crates/kadr-render/assets/fonts/` | SIL Open Font License 1.1 (full text next to the font, `Inter-LICENSE.txt`) |
+| Inter 4.1 (`InterVariable.ttf`), by The Inter Project Authors | Default text font | SIL Open Font License 1.1 (`Inter-OFL.txt`) |
+| Anton. Copyright 2020 The Anton Project Authors (<https://github.com/googlefonts/AntonFont.git>) | Font for titles and subtitles | SIL Open Font License 1.1 (`Anton-OFL.txt`) |
+| Bebas Neue. Copyright © 2010 by Dharma Type | Font for titles and subtitles | SIL Open Font License 1.1 (`BebasNeue-OFL.txt`) |
+| Archivo Black. Copyright 2017 The Archivo Black Project Authors (<https://github.com/Omnibus-Type/ArchivoBlack>) | Font for titles and subtitles | SIL Open Font License 1.1 (`ArchivoBlack-OFL.txt`) |
+| Oswald. Copyright 2016 The Oswald Project Authors (<https://github.com/googlefonts/OswaldFont>) | Font for titles and subtitles | SIL Open Font License 1.1 (`Oswald-OFL.txt`) |
+| League Spartan. Copyright 2020 The League Spartan Project Authors (<https://github.com/theleagueof/league-spartan>) | Font for titles and subtitles | SIL Open Font License 1.1 (`LeagueSpartan-OFL.txt`) |
+| Poppins. Copyright 2020 The Poppins Project Authors (<https://github.com/itfoundry/Poppins>) | Font for titles and subtitles | SIL Open Font License 1.1 (`Poppins-OFL.txt`) |
+| Lilita One. Copyright (c) 2011 Juan Montoreano | Font for titles and subtitles | SIL Open Font License 1.1 (`LilitaOne-OFL.txt`) |
+| Titan One. Copyright (c) 2011, Rodrigo Fuenzalida | Font for titles and subtitles | SIL Open Font License 1.1 (`TitanOne-OFL.txt`) |
+| Bowlby One. Copyright (c) 2011 by vernon adams | Font for titles and subtitles | SIL Open Font License 1.1 (`BowlbyOne-OFL.txt`) |
+| Alfa Slab One. Copyright 2016 The Alfa Slab One Project Authors, with Reserved Font Name "Alfa Slab" | Font for titles and subtitles | SIL Open Font License 1.1 (`AlfaSlabOne-OFL.txt`) |
+| Abril Fatface. Copyright (c) 2011, TypeTogether (www.type-together.com) | Font for titles and subtitles | SIL Open Font License 1.1 (`AbrilFatface-OFL.txt`) |
+| DM Serif Display. Copyright 2014-2018 Adobe (<http://www.adobe.com/>), with Reserved Font Name 'Source'. Copyright 2019 Google LLC | Font for titles and subtitles | SIL Open Font License 1.1 (`DMSerifDisplay-OFL.txt`) |
+| Playfair Display. Copyright 2017 The Playfair Display Project Authors (<https://github.com/clauseggers/Playfair-Display>), with Reserved Font Name "Playfair Display" | Font for titles and subtitles | SIL Open Font License 1.1 (`PlayfairDisplay-OFL.txt`) |
+| Prata. Copyright 2011 The Prata Project Authors (<https://github.com/cyrealtype/Prata>) | Font for titles and subtitles | SIL Open Font License 1.1 (`Prata-OFL.txt`) |
+| Libre Caslon Text. Copyright 2018 The Libre Caslon Text Project Authors (<https://github.com/thundernixon/Libre-Caslon>) | Font for titles and subtitles | SIL Open Font License 1.1 (`LibreCaslonText-OFL.txt`) |
+| Cinzel. Copyright 2020 The Cinzel Project Authors (<https://github.com/NDISCOVER/Cinzel>) | Font for titles and subtitles | SIL Open Font License 1.1 (`Cinzel-OFL.txt`) |
+| Great Vibes. Copyright 2015 The Great Vibes Pro Project Authors (<https://github.com/googlefonts/great-vibes>) | Font for titles and subtitles | SIL Open Font License 1.1 (`GreatVibes-OFL.txt`) |
+| Pinyon Script. Copyright 2024 The Pinyon Project Authors (<https://github.com/SorkinType/Pinyon>) | Font for titles and subtitles | SIL Open Font License 1.1 (`PinyonScript-OFL.txt`) |
+| Dancing Script. Copyright 2016 The Dancing Script Project Authors (<https://github.com/googlefonts/DancingScript>), with Reserved Font Name 'Dancing Script' | Font for titles and subtitles | SIL Open Font License 1.1 (`DancingScript-OFL.txt`) |
+| Caveat. Copyright 2014 The Caveat Project Authors (<https://github.com/googlefonts/caveat>) | Font for titles and subtitles | SIL Open Font License 1.1 (`Caveat-OFL.txt`) |
+| Amatic SC. Copyright 2015 The Amatic SC Project Authors (<https://github.com/googlefonts/AmaticSC>) | Font for titles and subtitles | SIL Open Font License 1.1 (`AmaticSC-OFL.txt`) |
+| Permanent Marker. Copyright (c) 2010 by Font Diner, Inc | Font for titles and subtitles | Apache License 2.0 (`PermanentMarker-Apache-2.0.txt`) |
+| Pacifico. Copyright 2018 The Pacifico Project Authors (<https://github.com/googlefonts/Pacifico>) | Font for titles and subtitles | SIL Open Font License 1.1 (`Pacifico-OFL.txt`) |
+| Lobster. Copyright 2010 The Lobster Project Authors (<https://github.com/impallari/The-Lobster-Font>), with Reserved Font Name "Lobster" | Font for titles and subtitles | SIL Open Font License 1.1 (`Lobster-OFL.txt`) |
+| Bangers. Copyright 2010 The Bangers Project Authors (<https://github.com/googlefonts/bangers>) | Font for titles and subtitles | SIL Open Font License 1.1 (`Bangers-OFL.txt`) |
+| Shrikhand. Copyright (c) 2015 Jonny Pinhorn | Font for titles and subtitles | SIL Open Font License 1.1 (`Shrikhand-OFL.txt`) |
+| Righteous. Copyright (c) 2011 by Brian J. Bonislawsky DBA Astigmatic (AOETI) | Font for titles and subtitles | SIL Open Font License 1.1 (`Righteous-OFL.txt`) |
+| Monoton. Copyright (c) 2011 by vernon adams | Font for titles and subtitles | SIL Open Font License 1.1 (`Monoton-OFL.txt`) |
+| Courier Prime. Copyright 2015 The Courier Prime Project Authors (<https://github.com/quoteunquoteapps/CourierPrime>) | Font for titles and subtitles | SIL Open Font License 1.1 (`CourierPrime-OFL.txt`) |
+| Special Elite. Copyright (c) 2010 by Brian J. Bonislawsky DBA Astigmatic (AOETI) | Font for titles and subtitles | Apache License 2.0 (`SpecialElite-Apache-2.0.txt`) |
+| VT323. Copyright 2011, The VT323 Project Authors | Font for titles and subtitles | SIL Open Font License 1.1 (`VT323-OFL.txt`) |
+| Rubik Mono One. Copyright 2015 The Rubik Project Authors | Font for titles and subtitles | SIL Open Font License 1.1 (`RubikMonoOne-OFL.txt`) |
+| Orbitron. Copyright 2018 The Orbitron Project Authors (<https://github.com/theleagueof/orbitron>), with Reserved Font Name: "Orbitron" | Font for titles and subtitles | SIL Open Font License 1.1 (`Orbitron-OFL.txt`) |
 
 ## Models and data files
 

@@ -9,8 +9,8 @@
 //! - [`clip_geometry`]: where a clip's source picture is on the canvas, for
 //!   interfaces drawing on top of the preview;
 //! - [`export_presets`]: the export sizes, and a project scaled to another size;
-//! - [`fonts`]: whether a font is installed, and whether its bold and italic
-//!   are its own faces or made by Kadr;
+//! - [`fonts`]: the fonts Kadr brings with it and the installed ones, and
+//!   whether a font's bold and italic are its own faces or made by Kadr;
 //! - [`quick_assembly`]: build a simple project from a list of files;
 //! - [`platform_media`]: the media backend this build was made with (FFmpeg on
 //!   desktop, MediaCodec on Android);
@@ -35,6 +35,8 @@
 //!   that brings it to a target;
 //! - [`subtitle_files`]: `.srt` files read into a subtitle track, and subtitle
 //!   tracks written back;
+//! - [`text_templates`]: ready-made titles that already move, and
+//!   [`text_tiles`], their moving pictures for the lists of an interface;
 //! - [`title_style_presets`]: the built-in title looks and those the user
 //!   saved, kept in the app's settings;
 //! - `automatic_subtitles` (feature `speech`, on by default): subtitles made
@@ -82,6 +84,8 @@ pub mod still_frames;
 pub mod subtitle_files;
 #[cfg(test)]
 mod test_media;
+pub mod text_templates;
+pub mod text_tiles;
 pub mod timeline_sound;
 pub mod title_style_presets;
 

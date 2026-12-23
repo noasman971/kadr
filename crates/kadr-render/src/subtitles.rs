@@ -29,10 +29,7 @@ use kadr_core::media_asset::PictureSize;
 use kadr_core::subtitle::{SubtitleBackdrop, SubtitlePlacement, SubtitleStyle, parse_cue_markup};
 
 use crate::layers::{LayerPlacement, LayerSizing, PictureFlip, SourceCorrection};
-use crate::text::{
-    LINE_HEIGHT_RATIO, MARGIN_RATIO, TextRasterizer, blend_glyph_pixel, font_file_family_for,
-    measure,
-};
+use crate::text::{LINE_HEIGHT_RATIO, MARGIN_RATIO, TextRasterizer, blend_glyph_pixel, measure};
 use crate::text_effects::{
     CoveragePlane, blurred, draw_picture_over, glow_coverage, outline_coverage, paint_over,
 };
@@ -72,20 +69,31 @@ impl TextRasterizer {
         let maximum_width = style
             .maximum_line_width_in_pixels(canvas_size.width_in_pixels)
             .max(font_size);
-        let mut buffer = Buffer::new(
-            &mut self.font_system,
-            Metrics::new(font_size, font_size * LINE_HEIGHT_RATIO),
-        );
-        buffer.set_wrap(Wrap::WordOrGlyph);
-        let text_color = text_color_of(style.text_color);
+        let fonts = self.fonts.font_set_for(cue_text, &style.font_family);
         let base_weight = if style.is_bold {
             Weight::BOLD
         } else {
             Weight::NORMAL
         };
+        let strong_weight = if style.is_bold {
+            Weight::BLACK
+        } else {
+            Weight::BOLD
+        };
+        // Weights the family has, close to those (see `ChosenFace`).
+        let base_face = fonts.face_of_weight(&style.font_family, base_weight, style.is_italic);
+        let strong_weight = fonts
+            .face_of_weight(&style.font_family, strong_weight, style.is_italic)
+            .weight;
+        let mut buffer = Buffer::new(
+            &mut fonts.font_system,
+            Metrics::new(font_size, font_size * LINE_HEIGHT_RATIO),
+        );
+        buffer.set_wrap(Wrap::WordOrGlyph);
+        let text_color = text_color_of(style.text_color);
         let mut base_attributes = Attrs::new()
-            .family(Family::Name(font_file_family_for(&style.font_family)))
-            .weight(base_weight)
+            .family(Family::Name(&base_face.family))
+            .weight(base_face.weight)
             .color(text_color);
         if style.is_italic {
             base_attributes = base_attributes.style(Style::Italic);
@@ -115,11 +123,7 @@ impl TextRasterizer {
                     attributes = attributes.style(Style::Italic);
                 }
                 if run.is_bold {
-                    attributes = attributes.weight(if style.is_bold {
-                        Weight::BLACK
-                    } else {
-                        Weight::BOLD
-                    });
+                    attributes = attributes.weight(strong_weight);
                 }
                 (run.text.as_str(), attributes)
             })
@@ -136,10 +140,10 @@ impl TextRasterizer {
             Shaping::Advanced,
             Some(Align::Center),
         );
-        buffer.shape_until_scroll(&mut self.font_system, false);
+        buffer.shape_until_scroll(&mut fonts.font_system, false);
         let (widest_line, _) = measure(&buffer);
         buffer.set_size(Some(widest_line.ceil() + 1.0), None);
-        buffer.shape_until_scroll(&mut self.font_system, false);
+        buffer.shape_until_scroll(&mut fonts.font_system, false);
         let (layout_width, layout_height) = measure(&buffer);
 
         let padding =
@@ -171,12 +175,12 @@ impl TextRasterizer {
                 let physical_glyph = glyph.physical((0.0, run.line_y), 1.0);
                 let glyph_color = glyph.color_opt.unwrap_or(text_color);
                 let (glyph_x, glyph_y) = (physical_glyph.x + offset, physical_glyph.y + offset);
-                self.draw_glyph(physical_glyph.cache_key, glyph_color, 1.0, |x, y, drawn| {
+                fonts.draw_glyph(physical_glyph.cache_key, glyph_color, |x, y, drawn| {
                     blend_glyph_pixel(&mut letters, glyph_x + x, glyph_y + y, drawn);
                 });
                 if let Some(shape) = &mut shape {
                     let opaque = TextColor::rgba(255, 255, 255, 255);
-                    self.draw_glyph(physical_glyph.cache_key, opaque, 1.0, |x, y, drawn| {
+                    fonts.draw_glyph(physical_glyph.cache_key, opaque, |x, y, drawn| {
                         shape.add_at(glyph_x + x, glyph_y + y, f32::from(drawn.a()) / 255.0);
                     });
                 }

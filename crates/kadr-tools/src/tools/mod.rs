@@ -20,6 +20,7 @@ mod sound_tools;
 pub(crate) mod speech_tools;
 pub(crate) mod stabilization_tools;
 mod subtitle_tools;
+mod text_animation_parameters;
 mod text_style_parameters;
 mod text_style_tools;
 mod timeline_tools;

@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::clip::{TextAlignment, TextStyle};
 use crate::color::Color;
+use crate::text_animation::TextAnimationSet;
 
 /// How the letters' case is shown. Display only: the words stay as typed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
@@ -507,6 +508,128 @@ impl TextStyleChanges {
     }
 }
 
+// ----- Writing a look in one go -----
+
+impl TextStyle {
+    /// A plain look: `family` in `color`, letters `font_size_in_pixels` tall.
+    ///
+    /// ```
+    /// use kadr_core::clip::TextStyle;
+    /// use kadr_core::color::Color;
+    ///
+    /// let poster = TextStyle::written_in("Anton", Color::WHITE, 100.0)
+    ///     .in_uppercase()
+    ///     .with_outline(Color::BLACK, 6.0);
+    /// assert_eq!(poster.outline.unwrap().width_in_pixels, 6.0);
+    /// ```
+    pub fn written_in(family: &str, color: Color, font_size_in_pixels: f32) -> Self {
+        Self {
+            font_family: family.to_string(),
+            font_size_in_pixels,
+            color,
+            ..Self::default()
+        }
+    }
+
+    /// In bold.
+    #[must_use]
+    pub fn in_bold(self) -> Self {
+        Self {
+            is_bold: true,
+            ..self
+        }
+    }
+
+    /// In italics.
+    #[must_use]
+    pub fn in_italics(self) -> Self {
+        Self {
+            is_italic: true,
+            ..self
+        }
+    }
+
+    /// In capitals.
+    #[must_use]
+    pub fn in_uppercase(self) -> Self {
+        Self {
+            letter_case: LetterCase::Uppercase,
+            ..self
+        }
+    }
+
+    /// With space between the letters (negative: closer together).
+    #[must_use]
+    pub fn with_letter_spacing(self, letter_spacing_in_pixels: f32) -> Self {
+        Self {
+            letter_spacing_in_pixels,
+            ..self
+        }
+    }
+
+    /// With a line around every letter.
+    #[must_use]
+    pub fn with_outline(self, color: Color, width_in_pixels: f32) -> Self {
+        Self {
+            outline: Some(TextOutline {
+                color,
+                width_in_pixels,
+            }),
+            ..self
+        }
+    }
+
+    /// With a shadow, sharp without softness.
+    #[must_use]
+    pub fn with_shadow(
+        self,
+        color: Color,
+        (offset_x_in_pixels, offset_y_in_pixels): (f32, f32),
+        softness_in_pixels: f32,
+    ) -> Self {
+        Self {
+            shadow: Some(TextShadow {
+                color,
+                offset_x_in_pixels,
+                offset_y_in_pixels,
+                softness_in_pixels,
+            }),
+            ..self
+        }
+    }
+
+    /// With light around the letters.
+    #[must_use]
+    pub fn with_glow(self, color: Color, radius_in_pixels: f32, strength: f32) -> Self {
+        Self {
+            glow: Some(TextGlow {
+                color,
+                radius_in_pixels,
+                strength,
+            }),
+            ..self
+        }
+    }
+
+    /// With a box behind the whole text.
+    #[must_use]
+    pub fn with_background(
+        self,
+        color: Color,
+        padding_in_pixels: f32,
+        corner_radius_in_pixels: f32,
+    ) -> Self {
+        Self {
+            background: Some(TextBackground {
+                color,
+                padding_in_pixels,
+                corner_radius_in_pixels,
+            }),
+            ..self
+        }
+    }
+}
+
 // ----- Presets -----
 
 /// A named title look, built into Kadr or saved by the user (decision record
@@ -519,10 +642,12 @@ pub struct TitleStylePreset {
     /// The look, at the font size it was saved with (its lengths are scaled
     /// from that size when it is applied).
     pub style: TextStyle,
+    /// How the title moves, when the preset says so: its three animations then
+    /// replace the title's. Without it the title keeps its own (the built-in
+    /// presets, and those saved before decision record 0155).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub animations: Option<TextAnimationSet>,
 }
-
-/// The font size the built-in presets are written for.
-const BUILT_IN_PRESET_FONT_SIZE_IN_PIXELS: f32 = 100.0;
 
 /// The longest name a saved preset may have, in characters.
 pub const MAXIMUM_PRESET_NAME_LENGTH: usize = 60;
@@ -577,122 +702,7 @@ pub fn built_in_preset_named(name: &str) -> Option<TitleStylePreset> {
         .find(|preset| preset.name.eq_ignore_ascii_case(name.trim()))
 }
 
-/// The presets Kadr ships, in the order they are offered. They use the
-/// bundled Inter font, so they look the same on every computer.
-pub fn built_in_title_style_presets() -> Vec<TitleStylePreset> {
-    let base = TextStyle {
-        font_size_in_pixels: BUILT_IN_PRESET_FONT_SIZE_IN_PIXELS,
-        ..TextStyle::default()
-    };
-    let preset = |name: &str, style: TextStyle| TitleStylePreset {
-        name: name.to_string(),
-        style,
-    };
-    let ink = Color::from_rgb(17, 17, 17);
-    vec![
-        preset(
-            "soft_shadow",
-            TextStyle {
-                shadow: Some(TextShadow {
-                    color: Color {
-                        alpha: 140,
-                        ..Color::BLACK
-                    },
-                    offset_x_in_pixels: 0.0,
-                    offset_y_in_pixels: 4.0,
-                    softness_in_pixels: 12.0,
-                }),
-                ..base.clone()
-            },
-        ),
-        preset(
-            "bold_outline",
-            TextStyle {
-                is_bold: true,
-                outline: Some(TextOutline {
-                    color: Color::BLACK,
-                    width_in_pixels: 7.0,
-                }),
-                ..base.clone()
-            },
-        ),
-        preset(
-            "caption_box",
-            TextStyle {
-                background: Some(TextBackground {
-                    color: Color {
-                        alpha: 179,
-                        ..Color::BLACK
-                    },
-                    padding_in_pixels: 22.0,
-                    corner_radius_in_pixels: 14.0,
-                }),
-                ..base.clone()
-            },
-        ),
-        preset(
-            "highlight",
-            TextStyle {
-                is_bold: true,
-                color: ink,
-                background: Some(TextBackground {
-                    color: Color::from_rgb(255, 212, 0),
-                    padding_in_pixels: 16.0,
-                    corner_radius_in_pixels: 10.0,
-                }),
-                ..base.clone()
-            },
-        ),
-        preset(
-            "neon",
-            TextStyle {
-                is_bold: true,
-                color: Color::from_rgb(242, 254, 255),
-                glow: Some(TextGlow {
-                    color: Color::from_rgb(0, 217, 255),
-                    radius_in_pixels: 28.0,
-                    strength: 0.85,
-                }),
-                ..base.clone()
-            },
-        ),
-        preset(
-            "cinematic",
-            TextStyle {
-                letter_case: LetterCase::Uppercase,
-                letter_spacing_in_pixels: 24.0,
-                shadow: Some(TextShadow {
-                    color: Color {
-                        alpha: 153,
-                        ..Color::BLACK
-                    },
-                    offset_x_in_pixels: 0.0,
-                    offset_y_in_pixels: 2.0,
-                    softness_in_pixels: 14.0,
-                }),
-                ..base.clone()
-            },
-        ),
-        preset(
-            "pop",
-            TextStyle {
-                is_bold: true,
-                color: Color::from_rgb(255, 225, 77),
-                outline: Some(TextOutline {
-                    color: Color::from_rgb(26, 26, 26),
-                    width_in_pixels: 5.0,
-                }),
-                shadow: Some(TextShadow {
-                    color: Color::from_rgb(26, 26, 26),
-                    offset_x_in_pixels: 7.0,
-                    offset_y_in_pixels: 7.0,
-                    softness_in_pixels: 0.0,
-                }),
-                ..base
-            },
-        ),
-    ]
-}
+pub use crate::built_in_title_styles::built_in_title_style_presets;
 
 #[cfg(test)]
 mod tests {
@@ -801,7 +811,7 @@ mod tests {
     #[test]
     fn built_in_names_are_unique_and_reserved() {
         let presets = built_in_title_style_presets();
-        assert!(presets.len() >= 5);
+        assert!(presets.len() >= 20);
         for (index, preset) in presets.iter().enumerate() {
             assert!(preset.is_built_in());
             assert!(

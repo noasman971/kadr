@@ -515,6 +515,20 @@ Details: [docs/architecture.md](docs/architecture.md).
   resolve an edge with `cuts::edge_holding_transition` and change many cuts with
   `SetTransitionsAtCuts` / `RemoveTransitions` (one undo step), never a loop of
   `SetClipTransition` or an exit set at a cut.
+- **Transition styles** (decision 0154): fade, slide and zoom move layers; the
+  thirty others combine two whole pictures in `combine`, written twice
+  (`kadr-render/src/transition_combining/combine.rs`, the reference, and
+  `gpu/transitions.wgsl`): change both together. A side with no picture
+  (nothing before the cut) still covers what is under it: laying it over the other
+  side by its own alpha showed the arriving clip whole from the first frame of a
+  reveal. A new style also goes in `transitions.ts` (both apps' list, compared by a
+  test of `kadr-app-backend`), in the English and French messages and in
+  `add_transition`'s description. Look at `transition_gallery -- sheet` after a
+  change.
+- A transition of the phone may have **borrowed** pictures: the clip before the cut
+  ends earlier by `Clip::lent_to_transition`. On the phone's main track, set and
+  remove transitions with `editing/cut_transitions.rs` (`setTransitionAtCut`…),
+  which gives them back, never with `setEdgeTransition`, which moves nothing.
 - File format changes: bump `CURRENT_FORMAT_VERSION`, add a `Migration`, keep the
   previous snapshot as a fixture in `crates/kadr-core/tests/fixtures/` (format 1:
   `vertical_interview_format_1.kadr`) with a test that it still opens. A new enum
@@ -934,6 +948,17 @@ Details: [docs/architecture.md](docs/architecture.md).
 - `cosmic-text`'s `with_pixels` gives mask glyphs the colour **without its alpha**:
   a 50 % white title was drawn opaque. Draw glyphs through
   `TextRasterizer::draw_glyph`, which applies it.
+- `cosmic-text` asked for a **weight a family lacks** (Anton in bold, Poppins in
+  regular) silently draws another family. `TextRasterizer` first picks a weight the
+  family has (`font_library.rs`, `ChosenFace`): never pass a style's weight straight to
+  `Attrs`. Bundled families are drawn from Kadr's files only; adding one is described
+  in `crates/kadr-render/README.md`.
+- **Title animations** (decision record 0155): a style is a variant and its id in
+  `kadr-core`'s `text_animation.rs` (`ALL`), its motion in `kadr-render`'s
+  `text_motion.rs`, a choice in `kadr-app-backend`'s `editing/text_animations.rs` and
+  its words in both languages. What moves the whole picture is a `LayerMotion`, never a
+  pose: a pose draws the letters again on every frame. After a change, look at the
+  sheets of `kadr-engine`'s example `text_contact_sheets`.
 - `cosmic-text`'s letter spacing is also added after each line's last letter: the
   measured width and the underline leave it out, or alignment shifts.
 - Saved title looks (decision 0091) live in `title-style-presets.json` in the app's
