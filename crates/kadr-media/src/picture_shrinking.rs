@@ -52,7 +52,7 @@ pub struct PlaneSamples<'plane, Sample = u8> {
 /// The size with the proportions of `own_size` whose longer side has
 /// `longer_side` pixels, with even sides (colours are stored for blocks of
 /// 2 × 2 pixels); `None` when `own_size` is no larger.
-#[cfg(any(feature = "mediacodec", test))]
+#[cfg(any(all(feature = "mediacodec", target_os = "android"), test))]
 pub(crate) fn size_with_longer_side(
     own_size: PictureSize,
     longer_side: u32,

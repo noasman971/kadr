@@ -259,7 +259,6 @@ impl ShrunkPicture {
 
     /// The samples of the Y, U and V planes in 8 bits, those of 10 rounded, for a
     /// picture that is SDR already.
-    #[cfg(any(feature = "mediacodec", test))]
     pub(crate) fn into_eight_bit_planes(self) -> [Vec<u8>; 3] {
         let dropped_bits = self.bit_depth.saturating_sub(u8::BITS);
         let rounding = (1_u16 << dropped_bits) >> 1;
