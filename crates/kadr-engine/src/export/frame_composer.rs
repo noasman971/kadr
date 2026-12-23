@@ -76,7 +76,7 @@ use super::clip_layers::{
     PlannedClipLayer, PlannedCombination, clip_under_playhead, plan_track_picture,
 };
 use crate::color_grading::{ColorTableError, ColorTableLibrary, applied_color_lut_of};
-use crate::proxies::{ReadyProxies, hidden_region_for_picture_size};
+use crate::proxies::{ProxyFormat, ReadyProxies, hidden_region_for_picture_size};
 use crate::reversed_frames::ReversedFrameSource;
 use crate::stabilization::{applied_stabilization_of, stabilization_correction_at};
 
@@ -86,6 +86,8 @@ struct OpenVideoSource {
     file_path: PathBuf,
     /// Checked on reuse too: it says whether the pictures come lying (decision record 0070).
     described_size: Option<PictureSize>,
+    /// Checked on reuse too: how small the pictures may be.
+    sufficient_longer_side: Option<u32>,
     /// Checked on reuse too: whether frames are read in windows for a clip
     /// played backwards (decision record 0116).
     reads_backwards: bool,
@@ -100,6 +102,9 @@ struct SourceReading<'path> {
     described_size: Option<PictureSize>,
     /// Opened for quick jumps.
     is_proxy: bool,
+    /// How many pixels are enough for the pictures' longer side: `None` for all of
+    /// them.
+    sufficient_longer_side: Option<u32>,
     /// Set for a clip played backwards.
     backwards: Option<BackwardsReading>,
 }
@@ -499,7 +504,7 @@ impl FrameComposer {
                 file_duration: media_asset.description.duration,
                 picture_size: media_asset.description.picture_size,
             });
-        let (picture, is_from_proxy) = self.picture_preferably_from_proxy(
+        let picture = self.picture_preferably_from_proxy(
             backend,
             clip.id,
             &media_asset.description,
@@ -522,7 +527,10 @@ impl FrameComposer {
                 source_correction,
             }));
         }
-        if is_from_proxy && let Some(original_size) = media_asset.description.picture_size {
+        // The preview's pictures may be smaller: proxies, or originals read small.
+        if self.proxies.is_some()
+            && let Some(original_size) = media_asset.description.picture_size
+        {
             for region in &mut hidden_regions {
                 *region = hidden_region_for_picture_size(region, original_size, shown_size);
             }
@@ -534,8 +542,9 @@ impl FrameComposer {
     }
 
     /// The picture of the described file at `source_time`, read from its proxy when
-    /// one is listed (and `true`), or from the file itself. A proxy that cannot
-    /// be read, even opened again, is dropped from the list, and the original is read instead. A proxy
+    /// one is listed, or from the file itself: for the preview, no larger than its
+    /// proxy would be, if the backend gives smaller pictures. A proxy that cannot be
+    /// read, even opened again, is dropped from the list, and the original is read instead. A proxy
     /// is upright: it is not used for a project describing lying pictures, whose
     /// blurs and crops would not fit it (decision record 0070). A clip played
     /// backwards reads either in windows (`backwards_reading`).
@@ -546,7 +555,7 @@ impl FrameComposer {
         description: &MediaAssetDescription,
         source_time: Timestamp,
         backwards_reading: Option<BackwardsReading>,
-    ) -> Result<(Arc<VideoFrame>, bool), MediaError> {
+    ) -> Result<Arc<VideoFrame>, MediaError> {
         let original_path = description.file_path.as_path();
         let proxy = self
             .proxies
@@ -566,10 +575,11 @@ impl FrameComposer {
                 file_path: &proxy.proxy_path,
                 described_size: None,
                 is_proxy: true,
+                sufficient_longer_side: None,
                 backwards: proxy_reading,
             };
             if let Ok(picture) = self.picture_read(backend, clip_id, reading, source_time) {
-                return Ok((picture, true));
+                return Ok(picture);
             }
             if let Some(proxies) = &self.proxies {
                 proxies.remove(original_path);
@@ -579,10 +589,18 @@ impl FrameComposer {
             file_path: original_path,
             described_size: description.picture_size,
             is_proxy: false,
+            sufficient_longer_side: self.proxies.as_ref().and(description.picture_size).map(
+                |original_size| {
+                    let PictureSize {
+                        width_in_pixels,
+                        height_in_pixels,
+                    } = ProxyFormat::for_this_platform().picture_size_for(original_size);
+                    width_in_pixels.max(height_in_pixels)
+                },
+            ),
             backwards: backwards_reading,
         };
-        let picture = self.picture_read(backend, clip_id, reading, source_time)?;
-        Ok((picture, false))
+        self.picture_read(backend, clip_id, reading, source_time)
     }
 
     /// The picture at `source_time` of the file `reading` names. When that fails,
@@ -621,12 +639,14 @@ impl FrameComposer {
             file_path,
             described_size,
             is_proxy,
+            sufficient_longer_side,
             backwards,
         } = reading;
         let reads_backwards = backwards.is_some();
         let has_matching_source = self.open_sources.get(&clip_id).is_some_and(|open_source| {
             open_source.file_path == file_path
                 && open_source.described_size == described_size
+                && open_source.sufficient_longer_side == sufficient_longer_side
                 && open_source.reads_backwards == reads_backwards
         });
         if !has_matching_source {
@@ -635,14 +655,19 @@ impl FrameComposer {
         let open_source = match self.open_sources.entry(clip_id) {
             std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::hash_map::Entry::Vacant(entry) => {
-                let source = if is_proxy {
-                    backend.open_video_proxy(file_path)?
-                } else {
-                    backend.open_video_source_as_described(file_path, described_size)?
+                let source = match sufficient_longer_side {
+                    _ if is_proxy => backend.open_video_proxy(file_path)?,
+                    Some(longer_side) => backend.open_video_source_for_preview(
+                        file_path,
+                        described_size,
+                        longer_side,
+                    )?,
+                    None => backend.open_video_source_as_described(file_path, described_size)?,
                 };
                 entry.insert(OpenVideoSource {
                     file_path: file_path.to_path_buf(),
                     described_size,
+                    sufficient_longer_side,
                     reads_backwards,
                     source: match backwards {
                         Some(reading) => Box::new(ReversedFrameSource::new(

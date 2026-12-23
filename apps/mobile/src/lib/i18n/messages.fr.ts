@@ -144,6 +144,8 @@ export const mobileFrenchMessages: MobileMessages = {
   "editor.filesWithoutSpace": "{count} fichiers ne sont pas dans le projet : il n'y a plus assez de place sur votre téléphone. Libérez de l'espace, puis ajoutez-les de nouveau.",
   "editor.loadingFiles": "Import {copied} / {total}",
   "editor.loadingProject": "Ouverture…",
+  "editor.preparation": "Préparation {percent} %",
+  "editor.preparingVideos": "Vidéos préparées pour un aperçu fluide : {prepared} sur {total}",
   "editor.music": "Musique",
   "editor.muteAll": "Couper tout le son",
   "editor.soundOn": "Remettre le son",

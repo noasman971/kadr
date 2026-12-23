@@ -78,6 +78,7 @@ import { describeEditorFailure, translate, translateUndoLabel } from "../i18n/tr
 import type { MobileMessageKey } from "../i18n/messages.en";
 import { BlurTool } from "./blurTool.svelte";
 import { ClipMenuTool } from "./clipMenuTool.svelte";
+import { PreparedVideos } from "./videoPreparation.svelte";
 import { ClipSettingsTool } from "./clipSettings.svelte";
 import { shownTrialOf } from "./editTrials";
 import { ExportChoicesTool } from "./exportChoices.svelte";
@@ -255,6 +256,8 @@ export class EditorSession {
   readonly picture: PictureTool = new PictureTool(this);
   /** The menu a long press on a clip opens (decision record 0153). */
   readonly clipMenu: ClipMenuTool = new ClipMenuTool(this);
+  /** How far the project's videos are prepared for a quick preview. */
+  readonly preparedVideos = new PreparedVideos();
 
   private renderer: FrameRenderer | null = null;
   private readonly sound = new SoundPlayer(this.soundDependencies());
@@ -694,16 +697,24 @@ export class EditorSession {
       this.playerDependencies(),
     );
     this.lastPlayback = { record, hadSound: hasSound };
-    if (record.failures[0]) {
-      this.failure = record.failures[0].message;
-    }
+    // A frame missing among others is not worth a word: the next one replaced
+    // it. One missing at the end is asked again, still: that says what failed.
+    const missedFrame = frameMissedAtTheEnd(record);
     if (generation !== this.playbackGeneration) {
+      if (missedFrame !== null && !this.isPlaying) {
+        void this.showFrame(this.playheadTicks);
+      }
       return false;
     }
     // The end: the last frame's sound has been heard, and the output can rest.
     this.isPlaying = false;
     this.sound.stop();
-    this.sharpenShownFrame();
+    if (missedFrame === null) {
+      this.sharpenShownFrame();
+    } else {
+      this.playheadTicks = ticksOfFrame(missedFrame, frameRate);
+      void this.showFrame(this.playheadTicks);
+    }
     return true;
   }
 
@@ -1369,6 +1380,7 @@ export class EditorSession {
     this.format.forget();
     this.picture.forget();
     this.clipMenu.forget();
+    this.preparedVideos.forget();
     this.view = null;
     this.selectedClipId = null;
     this.cueWords = null;
@@ -1709,6 +1721,13 @@ export class EditorSession {
     const frameIndex = Math.max(0, frameIndexAt(this.playheadTicks, frameRate) + frames);
     this.seek(ticksOfFrame(frameIndex, frameRate));
   }
+}
+
+/** The last frame of a playback when it failed, so the picture shown is an older one; `null` when it did not. */
+function frameMissedAtTheEnd(record: PlaybackRecord): number | null {
+  const lastFailed = record.failures.at(-1)?.frameIndex ?? null;
+  const lastShown = record.shown.at(-1)?.frameIndex ?? -1;
+  return lastFailed !== null && lastFailed > lastShown ? lastFailed : null;
 }
 
 /** Says that `count` chosen files are not in the project `name`, left before they were ready. */

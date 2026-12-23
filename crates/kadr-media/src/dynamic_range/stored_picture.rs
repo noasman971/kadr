@@ -7,7 +7,7 @@
 
 use super::source_colors::SourceColors;
 #[cfg(any(all(feature = "mediacodec", target_os = "android"), test))]
-use crate::picture_shrinking::{PlaneSamples, shrink_plane};
+use crate::picture_shrinking::shrink_plane_read_by_rows;
 
 /// How one sample is stored.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,11 +87,7 @@ impl PlaneSource<'_> {
             } => {
                 let bytes = &bytes[row * row_step + first_column * pixel_step..];
                 match storage {
-                    SampleStorage::EightBits => {
-                        for (sample, stored) in samples.iter_mut().zip(bytes.chunks(pixel_step)) {
-                            *sample = u16::from(stored[0]);
-                        }
-                    }
+                    SampleStorage::EightBits => read_bytes(bytes, pixel_step, samples),
                     #[cfg(any(feature = "ffmpeg", test))]
                     SampleStorage::TenBitsLow => {
                         read_little_endian_samples::<0>(bytes, pixel_step, samples);
@@ -111,6 +107,33 @@ impl PlaneSource<'_> {
             } => {
                 let start = row * width + first_column;
                 samples.copy_from_slice(&packed[start..start + samples.len()]);
+            }
+        }
+    }
+}
+
+/// Reads samples of one byte, `pixel_step` bytes apart.
+fn read_bytes(bytes: &[u8], pixel_step: usize, samples: &mut [u16]) {
+    match pixel_step {
+        // The two common cases, without a length to check for each sample.
+        1 => {
+            for (sample, &stored) in samples.iter_mut().zip(bytes) {
+                *sample = u16::from(stored);
+            }
+        }
+        2 => {
+            let (pairs, last) = bytes.as_chunks::<2>();
+            let firsts = pairs
+                .iter()
+                .map(|pair| pair[0])
+                .chain(last.first().copied());
+            for (sample, stored) in samples.iter_mut().zip(firsts) {
+                *sample = u16::from(stored);
+            }
+        }
+        _ => {
+            for (sample, stored) in samples.iter_mut().zip(bytes.chunks(pixel_step)) {
+                *sample = u16::from(stored[0]);
             }
         }
     }
@@ -136,7 +159,19 @@ fn read_little_endian_samples<const UNUSED_LOW_BITS: u32>(
         }
         return;
     }
-    for (sample, stored) in samples.iter_mut().zip(bytes.chunks(pixel_step)) {
+    // U and V side by side (P010): whole pairs at once, then the last sample, whose
+    // pair may end with the buffer.
+    const BYTES_PER_PAIR: usize = 2 * BYTES_PER_SAMPLE;
+    let mut first_left = 0;
+    if pixel_step == BYTES_PER_PAIR {
+        let (pairs, _) = bytes.as_chunks::<BYTES_PER_PAIR>();
+        for (sample, pair) in samples.iter_mut().zip(pairs) {
+            *sample = u16::from_le_bytes([pair[0], pair[1]]) >> UNUSED_LOW_BITS;
+        }
+        first_left = pairs.len().min(samples.len());
+    }
+    let left = bytes.chunks(pixel_step).skip(first_left);
+    for (sample, stored) in samples[first_left..].iter_mut().zip(left) {
         *sample = u16::from_le_bytes([stored[0], stored[1]]) >> UNUSED_LOW_BITS;
     }
 }
@@ -169,10 +204,10 @@ pub(crate) struct ShrunkPicture {
 #[cfg(any(all(feature = "mediacodec", target_os = "android"), test))]
 impl StoredPicture<'_> {
     /// The picture at `width` × `height`, each value the average of the ones it
-    /// covers (see [`shrink_plane`]), at its full bit depth.
+    /// covers (see `shrink_plane`), at its full bit depth. Its samples are read
+    /// where the decoder left them, row by row: a 4K picture of 10 bits takes
+    /// 25 MB, too much to copy for each frame of a phone's video.
     pub(crate) fn shrunk_to(&self, width: usize, height: usize) -> ShrunkPicture {
-        use rayon::prelude::*;
-
         let plane_sizes = |width: usize, height: usize| {
             let chroma = (width.div_ceil(2), height.div_ceil(2));
             [(width, height), chroma, chroma]
@@ -182,22 +217,10 @@ impl StoredPicture<'_> {
         let planes = std::array::from_fn(|index| {
             let (stored_width, stored_height) = stored_sizes[index];
             let (shrunk_width, shrunk_height) = shrunk_sizes[index];
-            let mut samples = vec![0_u16; stored_width * stored_height];
-            samples
-                .par_chunks_exact_mut(stored_width.max(1))
-                .enumerate()
-                .for_each(|(row, row_samples)| {
-                    self.planes[index].read_samples(row, 0, row_samples);
-                });
-            shrink_plane(
-                &PlaneSamples {
-                    samples: samples.as_slice(),
-                    width: stored_width as u32,
-                    height: stored_height as u32,
-                    channel_count: 1,
-                },
-                shrunk_width as u32,
-                shrunk_height as u32,
+            shrink_plane_read_by_rows(
+                (stored_width as u32, stored_height as u32),
+                (shrunk_width as u32, shrunk_height as u32),
+                |row, row_samples: &mut [u16]| self.planes[index].read_samples(row, 0, row_samples),
             )
         });
         ShrunkPicture {
@@ -232,6 +255,20 @@ impl ShrunkPicture {
     #[cfg(all(test, feature = "mediacodec"))]
     pub(crate) fn into_planes(self) -> [Vec<u16>; 3] {
         self.planes
+    }
+
+    /// The samples of the Y, U and V planes in 8 bits, those of 10 rounded, for a
+    /// picture that is SDR already.
+    #[cfg(any(feature = "mediacodec", test))]
+    pub(crate) fn into_eight_bit_planes(self) -> [Vec<u8>; 3] {
+        let dropped_bits = self.bit_depth.saturating_sub(u8::BITS);
+        let rounding = (1_u16 << dropped_bits) >> 1;
+        self.planes.map(|plane| {
+            plane
+                .into_iter()
+                .map(|sample| ((sample + rounding) >> dropped_bits).min(u16::from(u8::MAX)) as u8)
+                .collect()
+        })
     }
 }
 
@@ -293,6 +330,64 @@ mod tests {
             storage: SampleStorage::TenBitsHigh,
         };
         assert_eq!(read(v_plane, 0, 0, 2), [600, 601]);
+    }
+
+    #[test]
+    fn samples_are_read_the_same_whatever_the_count_and_the_step() {
+        // Long enough for the loops made for whole rows, and their leftovers.
+        let numbers: Vec<u16> = (0..64).map(|index| index * 16 % 1024).collect();
+        let high_bits = little_endian(&numbers.iter().map(|n| n << 6).collect::<Vec<_>>());
+        let bytes: Vec<u8> = (0..64).collect();
+        for pixel_step in [1, 2, 3] {
+            for count in [1, 7, 8, 15, 16, 20] {
+                let ten_bits = PlaneSource::Buffer {
+                    bytes: &high_bits,
+                    row_step: high_bits.len(),
+                    pixel_step: 2 * pixel_step,
+                    storage: SampleStorage::TenBitsHigh,
+                };
+                let expected: Vec<u16> = (0..count)
+                    .map(|column| numbers[(column + 1) * pixel_step])
+                    .collect();
+                assert_eq!(
+                    read(ten_bits, 0, 1, count),
+                    expected,
+                    "10 bits, {pixel_step}"
+                );
+
+                let eight_bits = PlaneSource::Buffer {
+                    bytes: &bytes,
+                    row_step: bytes.len(),
+                    pixel_step,
+                    storage: SampleStorage::EightBits,
+                };
+                let expected: Vec<u16> = (0..count)
+                    .map(|column| ((column + 1) * pixel_step) as u16)
+                    .collect();
+                assert_eq!(
+                    read(eight_bits, 0, 1, count),
+                    expected,
+                    "8 bits, {pixel_step}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_shrunk_picture_comes_in_eight_bits_rounded() {
+        let shrunk = |bit_depth, samples: [u16; 4]| ShrunkPicture {
+            width: 2,
+            height: 2,
+            planes: [samples.to_vec(), vec![samples[0]], vec![samples[3]]],
+            bit_depth,
+            colors: COLORS,
+        };
+        // 10 bits to 8: 64 is 16, 66 is 16.5, and 1023 must not pass 255.
+        let [y, u, v] = shrunk(10, [64, 66, 940, 1023]).into_eight_bit_planes();
+        assert_eq!(y, [16, 17, 235, 255]);
+        assert_eq!((u, v), (vec![16], vec![255]));
+        let [y, _, _] = shrunk(8, [0, 16, 235, 255]).into_eight_bit_planes();
+        assert_eq!(y, [0, 16, 235, 255]);
     }
 
     #[test]

@@ -72,6 +72,21 @@ export function proxyStatus(name: string): Promise<ProxyStatus | null> {
   return invoke("proxy_status", { name });
 }
 
+/**
+ * How far the small copies of the open project's videos are
+ * (`src-tauri/src/proxy_maker.rs`): the preview is slower until they are made.
+ */
+export interface VideoPreparation {
+  videoCount: number;
+  preparedCount: number;
+  /** How much of all of them is done, from 0 to 1. */
+  fraction: number;
+}
+
+export function videoPreparation(): Promise<VideoPreparation> {
+  return invoke("video_preparation");
+}
+
 /** Turns the preview's use of proxies on or off; they are still made. */
 export function setProxiesEnabled(enabled: boolean): Promise<void> {
   return invoke("set_proxies_enabled", { enabled });

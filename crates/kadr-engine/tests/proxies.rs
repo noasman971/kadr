@@ -24,7 +24,7 @@ use kadr_core::effect::{
     TrackingConfidence,
 };
 use kadr_core::history::EditSession;
-use kadr_core::media_asset::PictureSize;
+use kadr_core::media_asset::{MediaAssetDescription, PictureSize};
 use kadr_core::project::{Project, ProjectSettings};
 use kadr_core::time::{FrameRate, TimeSpan, Timestamp};
 use kadr_core::timeline::TrackKind;
@@ -35,13 +35,17 @@ use kadr_engine::{
     export_project,
 };
 use kadr_engine::{VideoCodec, VideoQuality};
+use kadr_media::picture_shrinking::shrink_yuv_picture_to;
 use kadr_media::test_patterns::{
     BeepPattern, TestVideoDescription, read_frame_index_barcode, write_test_video,
 };
-use kadr_media::{MediaBackend, VideoFrame, YuvPicture};
+use kadr_media::{
+    AudioBuffer, AudioSegmentRequest, ExportSink, ExportSinkSettings, MediaBackend, MediaError,
+    VideoFrame, VideoFrameSource, YuvPicture,
+};
 
 mod support;
-use support::test_media_backend;
+use support::{TestMediaBackend, test_media_backend};
 
 const FRAME_COUNT: u64 = 24;
 
@@ -289,17 +293,10 @@ fn bright_area_of(picture: &YuvPicture) -> (u32, u32, u32, u32) {
     bounds
 }
 
-#[test]
-fn blurs_are_hidden_in_the_same_place_on_the_proxy() {
-    let folder = tempfile::tempdir().unwrap();
-    let original_size = video_larger_than_proxies();
-    let video = barcode_video(
-        &folder.path().join("barcode_large.mp4"),
-        original_size,
-        FRAME_COUNT,
-    );
-    // A white box in the original's pixels, on frame 0 (all its bars are black):
-    // from 40 % of the picture, a fifth of its width and height.
+/// A project showing `video`, whose pictures have `original_size`, with a white box
+/// in the original's pixels on frame 0 (all its bars are black): from 40 % of the
+/// picture, a fifth of its width and height.
+fn project_hiding_with_a_white_box(video: &Path, original_size: PictureSize) -> Project {
     let (width, height) = (
         original_size.width_in_pixels as f32,
         original_size.height_in_pixels as f32,
@@ -325,35 +322,161 @@ fn blurs_are_hidden_in_the_same_place_on_the_proxy() {
         hand_placed_boxes: Vec::new(),
         off_stretches: Vec::new(),
     });
-    let project = project_showing(&video, vec![white_box]);
+    project_showing(video, vec![white_box])
+}
+
+/// Checks that the white box of [`project_hiding_with_a_white_box`] is in its place
+/// on a 960 × 540 preview.
+fn assert_white_box_in_its_place(preview: &YuvPicture) {
+    let area = bright_area_of(preview);
+    let expected = (384, 216, 575, 323);
+    for (found, wanted) in [
+        (area.0, expected.0),
+        (area.1, expected.1),
+        (area.2, expected.2),
+        (area.3, expected.3),
+    ] {
+        assert!(found.abs_diff(wanted) <= 2, "{area:?}");
+    }
+}
+
+#[test]
+fn blurs_are_hidden_in_the_same_place_on_the_proxy() {
+    let folder = tempfile::tempdir().unwrap();
+    let original_size = video_larger_than_proxies();
+    let video = barcode_video(
+        &folder.path().join("barcode_large.mp4"),
+        original_size,
+        FRAME_COUNT,
+    );
+    let project = project_hiding_with_a_white_box(&video, original_size);
     let proxies = Arc::new(ReadyProxies::new());
     proxies.add(make_proxy(
         &ProxyCache::new(folder.path().join("proxies")),
         &video,
     ));
 
-    let from_proxy = bright_area_of(&preview_at(
+    assert_white_box_in_its_place(&preview_at(
         &mut preview_renderer(Some(&proxies)),
         &project,
         0,
     ));
-    let from_original = bright_area_of(&preview_at(&mut preview_renderer(None), &project, 0));
+    assert_white_box_in_its_place(&preview_at(&mut preview_renderer(None), &project, 0));
+}
 
-    // The box keeps its place on the 960 × 540 preview.
-    let expected = (384, 216, 575, 323);
-    for (found, wanted) in [from_proxy, from_original].into_iter().flat_map(|area| {
-        [
-            (area.0, expected.0),
-            (area.1, expected.1),
-            (area.2, expected.2),
-            (area.3, expected.3),
-        ]
-    }) {
-        assert!(
-            found.abs_diff(wanted) <= 2,
-            "{from_proxy:?} / {from_original:?}"
+/// The test's backend, giving a preview pictures no larger than it says is enough, as
+/// a phone does (decision record 0073).
+struct SmallPreviewPictures {
+    backend: TestMediaBackend,
+    /// The longer sides said to be enough, one for each file opened that way.
+    sufficient_longer_sides: Mutex<Vec<u32>>,
+}
+
+/// The pictures of a video, shrunk to a longer side.
+struct ShrunkPictures {
+    source: Box<dyn VideoFrameSource>,
+    longer_side: u32,
+}
+
+impl VideoFrameSource for ShrunkPictures {
+    fn frame_at(&mut self, source_time: Timestamp) -> Result<Arc<VideoFrame>, MediaError> {
+        let frame = self.source.frame_at(source_time)?;
+        let VideoFrame::Yuv(picture) = &*frame else {
+            panic!("the test's videos are in YUV");
+        };
+        let own_longer_side = picture.width().max(picture.height());
+        let reduced = |side: u32| side * self.longer_side / own_longer_side;
+        let small = size(reduced(picture.width()), reduced(picture.height()));
+        Ok(Arc::new(VideoFrame::Yuv(shrink_yuv_picture_to(
+            picture, small,
+        ))))
+    }
+}
+
+impl MediaBackend for SmallPreviewPictures {
+    fn probe(&self, file_path: &Path) -> Result<MediaAssetDescription, MediaError> {
+        self.backend.probe(file_path)
+    }
+
+    fn open_video_source(&self, file_path: &Path) -> Result<Box<dyn VideoFrameSource>, MediaError> {
+        self.backend.open_video_source(file_path)
+    }
+
+    fn open_video_source_for_preview(
+        &self,
+        file_path: &Path,
+        described_size: Option<PictureSize>,
+        sufficient_longer_side: u32,
+    ) -> Result<Box<dyn VideoFrameSource>, MediaError> {
+        self.sufficient_longer_sides
+            .lock()
+            .unwrap()
+            .push(sufficient_longer_side);
+        Ok(Box::new(ShrunkPictures {
+            source: self
+                .backend
+                .open_video_source_as_described(file_path, described_size)?,
+            longer_side: sufficient_longer_side,
+        }))
+    }
+
+    fn decode_audio_segment(
+        &self,
+        request: &AudioSegmentRequest,
+    ) -> Result<AudioBuffer, MediaError> {
+        self.backend.decode_audio_segment(request)
+    }
+
+    fn create_export_sink(
+        &self,
+        settings: &ExportSinkSettings,
+    ) -> Result<Box<dyn ExportSink>, MediaError> {
+        self.backend.create_export_sink(settings)
+    }
+}
+
+#[test]
+fn an_original_read_small_for_the_preview_shows_the_same_with_its_blurs_in_place() {
+    let folder = tempfile::tempdir().unwrap();
+    let original_size = video_larger_than_proxies();
+    let video = barcode_video(
+        &folder.path().join("barcode_large.mp4"),
+        original_size,
+        FRAME_COUNT,
+    );
+    let backend = SmallPreviewPictures {
+        backend: test_media_backend(),
+        sufficient_longer_sides: Mutex::new(Vec::new()),
+    };
+    let mut render = |renderer: &mut PreviewRenderer, project: &Project, frame_index: u64| {
+        let time =
+            FrameRate::FPS_30.timestamp_of_frame(frame_index) + TimeSpan::from_milliseconds(5);
+        renderer
+            .render_frame(project, &backend, time, PREVIEW_SIZE)
+            .unwrap()
+    };
+    let plain = project_showing(&video, Vec::new());
+    let hiding = project_hiding_with_a_white_box(&video, original_size);
+
+    // Without a list of proxies, as an export renders: whole pictures.
+    render(&mut preview_renderer(None), &plain, 0);
+    assert!(backend.sufficient_longer_sides.lock().unwrap().is_empty());
+
+    // No proxy is ready yet: the preview reads the original, small.
+    let mut preview = preview_renderer(Some(&Arc::new(ReadyProxies::new())));
+    for frame_index in [0, 5, 6, FRAME_COUNT - 1] {
+        let shown = render(&mut preview, &plain, frame_index);
+        assert_eq!(
+            read_frame_index_barcode(&VideoFrame::Yuv(shown)),
+            frame_index
         );
     }
+    let proxy_size = ProxyFormat::for_this_platform().picture_size_for(original_size);
+    assert_eq!(
+        *backend.sufficient_longer_sides.lock().unwrap(),
+        [proxy_size.width_in_pixels]
+    );
+    assert_white_box_in_its_place(&render(&mut preview, &hiding, 0));
 }
 
 #[test]

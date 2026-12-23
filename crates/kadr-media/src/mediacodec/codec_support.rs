@@ -208,6 +208,23 @@ pub(crate) fn color_entries_of(format: &MediaFormat) -> ColorEntries {
     }
 }
 
+/// The memory of a codec's buffer, as `buffer_memory` gives it.
+///
+/// Android may take a codec back for another app at any moment. It then answers with
+/// an error code where a buffer's number is expected, and the `ndk` crate, which
+/// takes it for a number, panics when the memory of that buffer is asked for: said
+/// here as the failure it is, so that the codec is replaced.
+///
+/// # Errors
+///
+/// Fails when the codec no longer has that buffer.
+pub(crate) fn codec_memory<Memory>(
+    buffer_memory: impl FnOnce() -> Memory,
+) -> Result<Memory, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(buffer_memory))
+        .map_err(|_| "the phone took the codec back".to_string())
+}
+
 /// What feeding a decoder did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FeedOutcome {
@@ -235,7 +252,7 @@ pub(crate) fn feed_decoder(
         DequeuedInputBufferResult::Buffer(input_buffer) => input_buffer,
         DequeuedInputBufferResult::TryAgainLater => return Ok(FeedOutcome::DecoderBusy),
     };
-    let sample = extractor.read_sample(input_buffer.buffer_mut())?;
+    let sample = extractor.read_sample(codec_memory(|| input_buffer.buffer_mut())?)?;
     match sample {
         Some(sample) => {
             // The NDK takes the time unsigned but MediaCodec keeps it signed: a

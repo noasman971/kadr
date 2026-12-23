@@ -2,7 +2,9 @@
 //! small, easy-to-decode copy of a video's pictures for the preview.
 //!
 //! - The source is decoded in order with the decoder the preview uses
-//!   (`video_source`), each picture upright and at its own time.
+//!   (`video_source`), each picture upright and at its own time. Another thread
+//!   encodes them, so that a picture is encoded while the next ones are decoded and
+//!   shrunk (decision record 0073).
 //! - Pictures are shrunk with Kadr's box filter
 //!   ([`crate::picture_shrinking`]): Android has no picture scaler such as
 //!   FFmpeg's swscale. They keep their colour space, which the proxy is tagged
@@ -22,6 +24,8 @@
 
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+use std::thread;
 use std::time::Duration;
 
 use kadr_core::media_asset::PictureSize;
@@ -33,7 +37,7 @@ use super::codec_support::{
     BUFFER_FLAG_CODEC_CONFIG, BUFFER_FLAG_END_OF_STREAM, CODEC_POLL_TIMEOUT, CodecOutput,
     KEY_BIT_RATE, KEY_COLOR_FORMAT, KEY_COLOR_RANGE, KEY_COLOR_STANDARD, KEY_COLOR_TRANSFER,
     KEY_FRAME_RATE, KEY_HEIGHT, KEY_KEYFRAME_INTERVAL, KEY_MIME, KEY_PROFILE, KEY_WIDTH,
-    StallWatch, codec_failure, encoder_picture_layout_of, next_output,
+    StallWatch, codec_failure, codec_memory, encoder_picture_layout_of, next_output,
 };
 use super::color_tags::{
     COLOR_RANGE_FULL, COLOR_RANGE_LIMITED, COLOR_STANDARD_BT601_NTSC, COLOR_STANDARD_BT709,
@@ -64,54 +68,117 @@ const BITS_PER_PIXEL_EVERY_FRAME_A_KEYFRAME: f64 = 0.3;
 const BITS_PER_PIXEL_WITH_PREDICTED_FRAMES: f64 = 0.15;
 /// Frame rate assumed when a file gives none.
 const ASSUMED_FRAMES_PER_SECOND: f64 = 30.0;
+/// How many pictures may wait for the encoder: enough to keep it busy while a
+/// larger frame is decoded, few enough for a phone's memory.
+const PICTURES_WAITING_FOR_THE_ENCODER: usize = 4;
 
 /// Writes the proxy `settings` describes.
+///
+/// The video is decoded and shrunk on the calling thread, whose rayon threads
+/// share the work, and encoded on another one.
 pub(crate) fn make_video_proxy(
     settings: &VideoProxySettings,
     on_progress: &mut dyn FnMut(kadr_core::time::Timestamp) -> ControlFlow<()>,
 ) -> Result<VideoProxyOutcome, MediaError> {
     settings.check()?;
     let frame_rate = probe::describe_video_stream(&settings.source_path)?.frame_rate;
-    let mut source = MediaCodecVideoFrameSource::open(&settings.source_path, None)?;
+    let mut source =
+        MediaCodecVideoFrameSource::open_reduced(&settings.source_path, settings.picture_size)?;
+    thread::scope(|scope| {
+        let (sender, work) = sync_channel(PICTURES_WAITING_FOR_THE_ENCODER);
+        let writing = thread::Builder::new()
+            .name("kadr-proxy-write".to_string())
+            .spawn_scoped(scope, move || write_proxy(settings, frame_rate, &work))
+            .map_err(|error| {
+                encoding_failure(
+                    &settings.output_path,
+                    format!("starting a thread to write the proxy: {error}"),
+                )
+            })?;
+        let read = send_pictures(&mut source, sender, on_progress);
+        let written = writing.join().unwrap_or_else(|_| {
+            Err(encoding_failure(
+                &settings.output_path,
+                "the thread writing the proxy stopped".to_string(),
+            ))
+        });
+        // A video that could not be read to its end leaves a proxy without one: the
+        // reason is the reader's.
+        read.and(written)
+    })
+}
+
+/// What the thread writing the proxy is given.
+enum ProxyWork {
+    /// The next picture of the video.
+    Picture(TimedPicture),
+    /// The video is finished. Without it, the proxy was cancelled or its video could
+    /// not be read to its end.
+    End,
+}
+
+/// Reads the pictures of the video in order and sends them to the thread writing the
+/// proxy, until the last one, or until `on_progress` says to stop.
+fn send_pictures(
+    source: &mut MediaCodecVideoFrameSource,
+    work: SyncSender<ProxyWork>,
+    on_progress: &mut dyn FnMut(kadr_core::time::Timestamp) -> ControlFlow<()>,
+) -> Result<(), MediaError> {
+    while let Some(FrameInOrder {
+        time_in_microseconds,
+        picture,
+    }) = source.next_frame_in_order()?
+    {
+        // `video_source` counts a time before the first frame as zero.
+        let time_in_microseconds = time_in_microseconds.max(0);
+        let is_taken = work.send(ProxyWork::Picture(TimedPicture {
+            time_in_microseconds,
+            picture,
+        }));
+        // Not taken: writing failed, and says why itself.
+        if is_taken.is_err()
+            || on_progress(timestamp_from_microseconds(time_in_microseconds)).is_break()
+        {
+            return Ok(());
+        }
+    }
+    // Not taken: as above.
+    let _ = work.send(ProxyWork::End);
+    Ok(())
+}
+
+/// Encodes the pictures of a video into its proxy as they come.
+fn write_proxy(
+    settings: &VideoProxySettings,
+    frame_rate: Option<FrameRate>,
+    work: &Receiver<ProxyWork>,
+) -> Result<VideoProxyOutcome, MediaError> {
     let mut writer: Option<ProxyWriter> = None;
     // Held back one frame: a later frame at the same time replaces it, as in
     // `video_source`, where the last frame starting at a time is shown.
     let mut held_frame: Option<TimedPicture> = None;
-    while let Some(FrameInOrder {
-        time_in_microseconds,
-        picture,
-    }) = source.next_frame_in_order(settings.picture_size)?
-    {
-        // `video_source` counts a time before the first frame as zero.
-        let time_in_microseconds = time_in_microseconds.max(0);
+    loop {
+        let mut frame = match work.recv() {
+            Ok(ProxyWork::Picture(frame)) => frame,
+            Ok(ProxyWork::End) => break,
+            Err(_) => return Ok(VideoProxyOutcome::Cancelled),
+        };
         let writer = match &mut writer {
             Some(writer) => writer,
             None => writer.insert(ProxyWriter::create(
                 settings,
                 frame_rate,
-                picture.color_space(),
+                frame.picture.color_space(),
             )?),
         };
-        held_frame = match held_frame.take() {
-            Some(previous) if time_in_microseconds > previous.time_in_microseconds => {
+        if let Some(previous) = held_frame.take() {
+            if frame.time_in_microseconds > previous.time_in_microseconds {
                 writer.encode(&previous)?;
-                Some(TimedPicture {
-                    time_in_microseconds,
-                    picture,
-                })
+            } else {
+                frame.time_in_microseconds = previous.time_in_microseconds;
             }
-            Some(previous) => Some(TimedPicture {
-                time_in_microseconds: previous.time_in_microseconds,
-                picture,
-            }),
-            None => Some(TimedPicture {
-                time_in_microseconds,
-                picture,
-            }),
-        };
-        if on_progress(timestamp_from_microseconds(time_in_microseconds)).is_break() {
-            return Ok(VideoProxyOutcome::Cancelled);
         }
+        held_frame = Some(frame);
     }
     let (Some(mut writer), Some(last_frame)) = (writer, held_frame) else {
         return Err(MediaError::DecodingFailed {
@@ -243,7 +310,11 @@ impl ProxyWriter {
         .map_err(|reason| encoding_failure(&self.output_path, reason))?;
         let size = self
             .layout
-            .write_picture(&frame.picture, input.buffer_mut())
+            .write_picture(
+                &frame.picture,
+                codec_memory(|| input.buffer_mut())
+                    .map_err(|reason| encoding_failure(&self.output_path, reason))?,
+            )
             .map_err(|error| encoding_failure(&self.output_path, error.to_string()))?;
         encoder
             .queue_input_buffer(input, 0, size, unsigned_time(frame.time_in_microseconds), 0)
@@ -329,8 +400,7 @@ fn drain_encoder(
                 .ok_or("the encoder gave a picture before describing its output")?;
             let offset = usize::try_from(information.offset()).unwrap_or(0);
             let size = usize::try_from(information.size()).unwrap_or(0);
-            let data = buffer
-                .buffer()
+            let data = codec_memory(|| buffer.buffer())?
                 .get(offset..offset + size)
                 .unwrap_or_default();
             output.muxer.write_sample(

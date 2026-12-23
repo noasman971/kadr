@@ -1,5 +1,5 @@
 // Keeps the phone's screen on while Kadr works without a touch: playing,
-// exporting, copying or opening files, analysing, measuring. A screen turning
+// exporting, copying, opening or preparing files, analysing, measuring. A screen turning
 // off would stop the page's animation frames, and what it waits for with them.
 // The rest of the time the phone turns its screen off as usual. Android's side
 // is `PhoneScreen.kt`; on a computer nothing happens.
@@ -24,6 +24,7 @@ export type EditorActivity = Pick<EditorSession, "isPlaying" | "loading"> & {
   transcription: Pick<EditorSession["transcription"], "phase">;
   blur: { state: Pick<EditorSession["blur"]["state"], "phase"> };
   picture: Pick<EditorSession["picture"], "steadying">;
+  preparedVideos: Pick<EditorSession["preparedVideos"], "current">;
   settings: {
     loudness: Pick<EditorSession["settings"]["loudness"], "phase">;
     analyses: {
@@ -46,6 +47,7 @@ export function needsScreenOn(editor: EditorActivity, trial: TrialActivity): boo
     editor.transcription.phase === "running" ||
     editor.blur.state.phase === "tracking" ||
     editor.picture.steadying !== null ||
+    editor.preparedVideos.current !== null ||
     editor.settings.loudness.phase === "measuring" ||
     editor.settings.analyses.silences.phase === "searching" ||
     editor.settings.analyses.beats.phase === "detecting" ||

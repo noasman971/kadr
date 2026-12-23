@@ -156,6 +156,27 @@ mod android_backend {
             )?))
         }
 
+        fn open_video_source_for_preview(
+            &self,
+            file_path: &Path,
+            described_size: Option<PictureSize>,
+            sufficient_longer_side: u32,
+        ) -> Result<Box<dyn VideoFrameSource>, MediaError> {
+            if still_image::picture_format_of(file_path).is_some() {
+                return Ok(Box::new(still_image::StillPictureSource::open_reduced(
+                    file_path,
+                    sufficient_longer_side,
+                )?));
+            }
+            Ok(Box::new(
+                video_source::MediaCodecVideoFrameSource::open_for_preview(
+                    file_path,
+                    described_size,
+                    sufficient_longer_side,
+                )?,
+            ))
+        }
+
         fn open_video_proxy(
             &self,
             file_path: &Path,

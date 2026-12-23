@@ -204,6 +204,7 @@ fn start() -> Result<(), tauri::Error> {
             commands::open_trial_video,
             commands::render_timed_preview_frame,
             commands::proxy_status,
+            commands::video_preparation,
             commands::set_proxies_enabled,
             commands::take_measurement_request,
             commands::save_measurement_report,

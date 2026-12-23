@@ -1194,6 +1194,43 @@ describe("playing a stretch", () => {
     expect(Math.max(...asked)).toBe(3 * SECOND - FRAME);
   });
 
+  it("says nothing of a frame that failed among others", async () => {
+    const session = await sessionWithAProject();
+    let isFirst = true;
+    preview.fetchTimedPreviewFrame.mockImplementation(async (ticks) => {
+      if (ticks > 2 * SECOND && isFirst) {
+        isFirst = false;
+        throw { code: "previewFailed", details: "could not decode /storage/emulated/0/a.mp4" };
+      }
+      return timedFrame();
+    });
+    const playing = session.playStretch(2 * SECOND, 3 * SECOND);
+    await vi.runAllTimersAsync();
+    expect(await playing).toBe(true);
+    expect(isFirst).toBe(false);
+    expect(session.failure).toBeNull();
+  });
+
+  it("says in plain words that the last frames could not be shown, until one is", async () => {
+    const session = await sessionWithAProject();
+    session.previewArea = { cssWidth: 400, cssHeight: 500, devicePixelRatio: 1 };
+    await vi.runAllTimersAsync();
+    preview.fetchTimedPreviewFrame.mockImplementation(async (ticks) => {
+      if (ticks > 2.5 * SECOND) {
+        throw { code: "previewFailed", details: "could not decode /storage/emulated/0/a.mp4" };
+      }
+      return timedFrame();
+    });
+    const playing = session.playStretch(2 * SECOND, 3 * SECOND);
+    await vi.runAllTimersAsync();
+    expect(await playing).toBe(true);
+    expect(session.failure).toBe(translateErrorCode("previewFailed"));
+
+    session.seek(2 * SECOND);
+    await vi.runAllTimersAsync();
+    expect(session.failure).toBeNull();
+  });
+
   it("answers that it did not get to its end when paused", async () => {
     const session = await sessionWithAProject();
     const playing = session.playStretch(2 * SECOND, 6 * SECOND);
