@@ -136,7 +136,7 @@ fn print_jumps(
     }
     for (name, durations) in [
         ("keyframe before", &mut quick),
-        ("then the frame", &mut exact),
+        ("exact frame, from there", &mut exact),
     ] {
         durations.sort();
         println!(

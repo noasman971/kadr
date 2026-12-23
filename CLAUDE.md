@@ -96,7 +96,7 @@ It is the source of truth for scope, phases and rules.
   requests of 2026-12-17 (blur by hand, blur speed) 0130–0139; the mobile
   catch-up (9j–9r, the owner's request of 2026-12-21) 0140–0159, the redesign of
   the phone's editor (9t) included: it took 0146, 0147, 0154 and 0155, and 0072 for
-  the HDR colours. Free in that block: 0148, 0149, 0156 to 0159.
+  the HDR colours. 0073 and 0074 are large videos on a phone. Free in that block: 0148, 0149, 0156 to 0159.
 
 ## Commands
 
@@ -612,7 +612,8 @@ Details: [docs/architecture.md](docs/architecture.md).
   with BT.601 whatever the tag says: RGB pictures go through
   `YuvPicture::from_rgba` (BT.709, as the export does).
 - **Each platform has its own proxy format** (decision 0046): a phone gives every
-  opaque video a 1280 × 720 proxy whose every frame is a keyframe, the computer
+  opaque video a 1280 × 720 proxy with a keyframe every 8 frames (every frame until
+  decision 0074: grain at the same size), the computer
   only heavy videos a 1080p one. Take the size, rule and keyframe spacing from
   `ProxyFormat::for_this_platform()` (`ProxyCache::new` does), never from
   `LARGEST_PROXY_SIZE` or `proxy_picture_size_for`, which are the computer's, or
@@ -965,6 +966,17 @@ Details: [docs/architecture.md](docs/architecture.md).
   the picture its size. Take a codec buffer's memory through `codec_memory`: a codec
   Android took back makes the `ndk` crate panic. A new user of videos on the phone closes
   them when idle: three 4K decoders left open were enough to lose one.
+- **A phone's GPU reads large videos** (decision 0074,
+  `kadr-media/src/mediacodec/gpu_reading/`) whenever pictures are asked smaller than the
+  video. The emulator's GPU cannot (no `GL_EXT_YUV_target`): it only tests the way back to
+  the processor, so check such a change on a real phone. `KADR_GPU_READING=off` compares
+  both ways. A shader's maths follow `dynamic_range`: change both together.
+- **A program started from `adb shell` has no binder threads**, and a recent phone's codecs
+  then never answer ("stopped responding"): whatever starts a codec calls
+  `receive_system_messages()` first.
+- **Android's own H.264 encoder lies about flexible YUV** on Android 17 (planar said,
+  semi-planar read): take an encoder's colour format from `input_color_format_for`. A test
+  video written by the software encoder with wrong colours looks like a decoder's bug.
 - **Ninja and CMake on the laptop** come from Visual Studio's build tools
   (`…\2022\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake`, in `Ninja` and
   `CMake\bin`), not from the Android SDK: put both on the `Path` for whisper.cpp.
