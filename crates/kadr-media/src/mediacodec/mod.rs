@@ -69,11 +69,15 @@ mod export_capabilities;
 #[cfg(target_os = "android")]
 mod extractor;
 #[cfg(target_os = "android")]
+mod gpu_reading;
+#[cfg(target_os = "android")]
 mod mp4_sink;
 #[cfg(target_os = "android")]
 mod muxer;
 #[cfg(target_os = "android")]
 mod probe;
+#[cfg(target_os = "android")]
+mod system_messages;
 #[cfg(target_os = "android")]
 mod video_proxy;
 #[cfg(target_os = "android")]
@@ -101,7 +105,7 @@ mod android_backend {
 
     use super::{
         audio_segment, export_capabilities, mp4_sink, probe, reading_report, still_image,
-        video_proxy, video_source,
+        system_messages, video_proxy, video_source,
     };
     use crate::audio_buffer::AudioBuffer;
     use crate::backend::{
@@ -124,8 +128,10 @@ mod android_backend {
     }
 
     impl MediaCodecBackend {
-        /// The backend. Nothing to initialise: Android loads its codecs on demand.
+        /// The backend. Android loads its codecs on demand; the program only has to
+        /// receive their answers (`system_messages`).
         pub fn new() -> Self {
+            system_messages::receive_system_messages();
             Self::default()
         }
     }

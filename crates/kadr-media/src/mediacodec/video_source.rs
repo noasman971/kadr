@@ -26,6 +26,11 @@
 //! announces, or else what the file does (`color_tags`). How each opened video is
 //! read is told to the app's log once (`reading_report`).
 //!
+//! Pictures given smaller than the video (a proxy's, the preview's) are left by the
+//! phone's decoder where the GPU reads them, when it can (`gpu_reading`, decision
+//! record 0074): nothing of the large picture is copied. A phone that cannot, or a
+//! decoder that fails that way, goes on as above.
+//!
 //! A decoder is never emptied (`flush`) before it has given its first output:
 //! Android's `MediaCodec` then forgets the set-up it was started with (H.264's
 //! SPS and PPS), and gives pictures in a layout it never describes. A jump
@@ -43,23 +48,26 @@ use kadr_core::picture_orientation::PictureOrientation;
 use kadr_core::time::{TimeSpan, Timestamp};
 use ndk::media::media_codec::MediaCodec;
 use ndk::media::media_format::MediaFormat;
+use ndk::native_window::NativeWindow;
 
 use super::codec_support::{
     BUFFER_FLAG_END_OF_STREAM, CODEC_POLL_TIMEOUT, CodecOutput, FeedOutcome, KEY_COLOR_FORMAT,
     KEY_FRAME_RATE, KEY_PROFILE, StallWatch, codec_memory, color_entries_of, crop_of,
-    described_output_of, feed_decoder, mime_type_of, next_output, picture_layout_of,
+    described_output_of, feed_decoder, mime_type_of, next_output, picture_layout_of, shown_size_of,
     start_decoder_once,
 };
 use super::codec_waiting::StartFailure;
 use super::color_tags::{ColorEntries, PictureColors, picture_colors_for};
 use super::extractor::MediaExtractor;
+use super::gpu_reading::{self, GpuPictureReader, WantedPicture};
 use super::media_time::{
     FRAME_START_TOLERANCE, MAXIMUM_FORWARD_DECODING_DISTANCE,
     MAXIMUM_FORWARD_DECODING_DISTANCE_IN_PROXIES, frame_is_on_screen_at,
     microseconds_from_timestamp, needs_jump_to_keyframe, timestamp_from_microseconds,
 };
 use super::picture_layout::{
-    COLOR_FORMAT_YUV_P010, COLOR_FORMAT_YUV420_FLEXIBLE, CropRectangle, PictureBufferLayout,
+    COLOR_FORMAT_SURFACE, COLOR_FORMAT_YUV_P010, COLOR_FORMAT_YUV420_FLEXIBLE, CropRectangle,
+    PictureBufferLayout,
 };
 use super::probe::{TrackKind, find_track, picture_orientation_of, read_stored_picture_size};
 use super::reading_report::{ReadingReport, reason_without_path, send, send_line};
@@ -79,6 +87,10 @@ use crate::error::MediaError;
 use crate::picture_shrinking::{shrink_yuv_picture_to, size_with_longer_side};
 use crate::picture_turning::turned_upright;
 use crate::video_frame::{VideoFrame, YuvColorSpace, YuvPicture};
+
+/// Whether a decoder may leave out pictures its window is too slow to take (Android
+/// 12 and later).
+const KEY_ALLOW_FRAME_DROP: &str = "allow-frame-drop";
 
 /// How long a decoder asked for 10 bits may give nothing before its first picture:
 /// shorter than for any other wait, since 8 bits can still be asked for.
@@ -162,6 +174,13 @@ pub(crate) struct MediaCodecVideoFrameSource {
     samples_ahead: usize,
     /// The decoder; `None` when it was closed to start another, which failed.
     decoder: Option<MediaCodec>,
+    /// The GPU, when it reads the decoder's pictures; closed after the decoder, which
+    /// shows them on its window.
+    gpu: Option<GpuPictureReader>,
+    /// What the pictures the GPU reads are, once the decoder said it.
+    gpu_picture: Option<WantedPicture>,
+    /// Why the GPU does not read the pictures, when it was asked to.
+    gpu_failure: Option<String>,
     /// Whose decoder it is.
     decoder_choice: DecoderChoice,
     /// Why the phone's decoder was given up for Android's, when it was here.
@@ -197,6 +216,9 @@ pub(crate) struct MediaCodecVideoFrameSource {
     has_been_fed: bool,
     /// Whether the decoder was given up for giving nothing for too long.
     has_stalled: bool,
+    /// Whether the last failure in the middle of the video came with the GPU reading
+    /// the pictures, none having come since.
+    has_failed_with_the_gpu: bool,
     /// Presentation time of the first frame, subtracted from every frame's time
     /// so that source time 0 is the first frame (like FFmpeg's stream start).
     stream_start_in_microseconds: i64,
@@ -310,17 +332,30 @@ impl MediaCodecVideoFrameSource {
         } else {
             needed_depth
         };
+        let reduced_size = reduced_size_of(orientation.turned_size(stored_size));
+        let is_read_by_the_gpu = reduced_size.is_some() && decoder_choice == DecoderChoice::Phone;
+        let (gpu, gpu_failure) = if is_read_by_the_gpu {
+            match open_gpu_reader(stored_size) {
+                Ok(gpu) => (Some(gpu), None),
+                Err(reason) => (None, Some(reason)),
+            }
+        } else {
+            (None, None)
+        };
         let mut source = Self {
             file_path: file_path.to_path_buf(),
             extractor,
             track_index,
-            reduced_size: reduced_size_of(orientation.turned_size(stored_size)),
+            reduced_size,
             kept_before_a_target_in_microseconds: kept_before_a_target_in_microseconds(
                 track_format.i32(KEY_FRAME_RATE),
             ),
             passes_over_before: i64::MIN,
             samples_ahead: 0,
             decoder: None,
+            gpu,
+            gpu_picture: None,
+            gpu_failure,
             decoder_choice,
             phone_decoder_failure: None,
             needed_depth,
@@ -337,6 +372,7 @@ impl MediaCodecVideoFrameSource {
             has_given_output: false,
             has_been_fed: false,
             has_stalled: false,
+            has_failed_with_the_gpu: false,
             stream_start_in_microseconds,
             orientation,
             maximum_forward_decoding_distance,
@@ -404,6 +440,7 @@ impl MediaCodecVideoFrameSource {
     fn close_failed_decoder(&mut self) {
         self.decoder = None;
         self.picture_format = None;
+        self.gpu_picture = None;
         self.has_given_output = false;
         self.has_been_fed = false;
         self.current_frame = None;
@@ -422,6 +459,11 @@ impl MediaCodecVideoFrameSource {
         if !self.has_given_picture {
             return false;
         }
+        if self.has_failed_with_the_gpu {
+            // Twice in a row: the pictures are copied from now on.
+            self.stop_reading_with_the_gpu(reason_without_path(failure));
+        }
+        self.has_failed_with_the_gpu = self.gpu.is_some();
         let wait = waits.next();
         send_line(&format!(
             "the {} decoder of a {} video failed after giving pictures ({}): {}",
@@ -464,6 +506,7 @@ impl MediaCodecVideoFrameSource {
     fn start_decoder_again(&mut self, wanted_depth: RequestedDepth) -> Result<(), MediaError> {
         self.decoder = None;
         self.picture_format = None;
+        self.gpu_picture = None;
         self.has_given_output = false;
         self.has_been_fed = false;
         self.samples_ahead = 0;
@@ -472,6 +515,16 @@ impl MediaCodecVideoFrameSource {
             .extractor
             .track_format(self.track_index)
             .ok_or_else(|| decoding_failure(&self.file_path, "reading the video track again"))?;
+        if let Some(gpu) = &self.gpu {
+            match start_decoder_showing_on(gpu.window(), &mut track_format) {
+                Ok(decoder) => {
+                    self.decoder = Some(decoder);
+                    self.requested_depth = wanted_depth;
+                    return Ok(());
+                }
+                Err(reason) => self.stop_reading_with_the_gpu(reason),
+            }
+        }
         let started = start_picture_decoder(&mut track_format, wanted_depth, self.decoder_choice)
             .map_err(|reason| decoding_failure(&self.file_path, reason))?;
         self.decoder = Some(started.decoder);
@@ -480,6 +533,19 @@ impl MediaCodecVideoFrameSource {
             self.ten_bit_failure = started.ten_bit_failure;
         }
         Ok(())
+    }
+
+    /// Leaves the GPU, which failed for `reason`: the next decoder gives its pictures
+    /// in memory.
+    fn stop_reading_with_the_gpu(&mut self, reason: String) {
+        if self.gpu.is_some() {
+            send_line(&format!("the GPU stops reading a video: {reason}"));
+            self.gpu_failure = Some(reason);
+        }
+        // The decoder first: it shows its pictures on the GPU's window.
+        self.decoder = None;
+        self.gpu = None;
+        self.gpu_picture = None;
     }
 
     /// Goes back to where decoding last started, with a decoder asked for 8 bits:
@@ -554,6 +620,19 @@ impl MediaCodecVideoFrameSource {
     /// all is replaced with Android's own.
     fn decode_next_frame(&mut self) -> Result<Option<DecodedFrame>, MediaError> {
         let mut decoded_frame = self.decode_next_frame_as_requested();
+        if self.gpu.is_some()
+            && !self.has_given_picture
+            && let Err(error) = &decoded_frame
+        {
+            let reason = reason_without_path(error);
+            self.stop_reading_with_the_gpu(reason);
+            decoded_frame = self
+                .decode_again_with(self.first_depth_asked)
+                .and_then(|()| self.decode_next_frame_as_requested());
+        }
+        if decoded_frame.is_ok() {
+            self.has_failed_with_the_gpu = false;
+        }
         if self.is_waiting_for_first_ten_bit_picture()
             && decoded_frame.is_err()
             && !self.has_stalled
@@ -610,6 +689,8 @@ impl MediaCodecVideoFrameSource {
                 );
             }
             match (self.requested_depth, &self.ten_bit_failure) {
+                // Says nothing of the pictures given in memory.
+                _ if self.gpu.is_some() => {}
                 (RequestedDepth::TenBits, _) => {
                     remember_ten_bits_work(self.decoder_choice, &self.video_kind);
                 }
@@ -670,7 +751,12 @@ impl MediaCodecVideoFrameSource {
                 .as_ref()
                 .filter(|_| self.has_given_output)
                 .map(|decoder| described_output_of(&decoder.output_format())),
-            picture_colors: self.picture_format.map(|format| format.colors),
+            is_read_by_the_gpu: self.gpu.is_some(),
+            gpu_failure: self.gpu_failure.clone(),
+            picture_colors: self
+                .picture_format
+                .map(|format| format.colors)
+                .or(self.gpu_picture.map(|picture| picture.colors)),
             failure: failure.map(reason_without_path),
         });
     }
@@ -727,7 +813,11 @@ impl MediaCodecVideoFrameSource {
             CodecOutput::Buffer(buffer) => buffer,
             CodecOutput::FormatChanged => {
                 self.has_given_output = true;
-                self.picture_format = Some(self.read_picture_format(decoder)?);
+                if self.gpu.is_some() {
+                    self.gpu_picture = self.read_gpu_picture(decoder);
+                } else {
+                    self.picture_format = Some(self.read_picture_format(decoder)?);
+                }
                 return Ok(None);
             }
             CodecOutput::NothingYet => return Ok(None),
@@ -737,11 +827,6 @@ impl MediaCodecVideoFrameSource {
         let is_end_of_stream = information.flags() & BUFFER_FLAG_END_OF_STREAM != 0;
         let has_picture = information.size() > 0;
         let decoded_frame = if has_picture {
-            let format = match self.picture_format {
-                Some(format) => format,
-                None => self.read_picture_format(decoder)?,
-            };
-            self.picture_format = Some(format);
             self.samples_ahead = self.samples_ahead.saturating_sub(1);
             let time_in_microseconds =
                 information.presentation_time_us() - self.stream_start_in_microseconds;
@@ -749,6 +834,45 @@ impl MediaCodecVideoFrameSource {
             // found out now, while another decoder can still be asked.
             let is_kept =
                 time_in_microseconds >= self.passes_over_before || !self.has_given_picture;
+            if let Some(gpu) = &mut self.gpu {
+                let wanted = match self.gpu_picture {
+                    Some(wanted) => Some(wanted),
+                    None => read_gpu_picture_of(
+                        decoder,
+                        &self.video_kind,
+                        self.track_colors,
+                        self.orientation,
+                        self.reduced_size,
+                    ),
+                };
+                self.gpu_picture = wanted;
+                let time_shown = information.presentation_time_us();
+                decoder
+                    .release_output_buffer(buffer, is_kept)
+                    .map_err(|error| {
+                        decoding_failure(&self.file_path, format!("showing a picture: {error}"))
+                    })?;
+                self.output_ended |= is_end_of_stream;
+                let picture = match wanted {
+                    Some(wanted) if is_kept => gpu
+                        .read_picture(time_shown, wanted)
+                        .map(|picture| {
+                            DecodedPicture::Converted(Arc::new(VideoFrame::Yuv420(picture)))
+                        })
+                        .map_err(|reason| decoding_failure(&self.file_path, reason))?,
+                    _ => DecodedPicture::PassedOver,
+                };
+                return Ok(Some(DecodedFrame {
+                    source_time: timestamp_from_microseconds(time_in_microseconds),
+                    time_in_microseconds,
+                    picture,
+                }));
+            }
+            let format = match self.picture_format {
+                Some(format) => format,
+                None => self.read_picture_format(decoder)?,
+            };
+            self.picture_format = Some(format);
             let picture = if is_kept {
                 let offset = usize::try_from(information.offset()).unwrap_or(0);
                 let size = usize::try_from(information.size()).unwrap_or(0);
@@ -822,6 +946,17 @@ impl MediaCodecVideoFrameSource {
                 (crop.width, crop.height),
             ),
         })
+    }
+
+    /// What the GPU is to make of the decoder's pictures, as it now describes them.
+    fn read_gpu_picture(&self, decoder: &MediaCodec) -> Option<WantedPicture> {
+        read_gpu_picture_of(
+            decoder,
+            &self.video_kind,
+            self.track_colors,
+            self.orientation,
+            self.reduced_size,
+        )
     }
 
     /// Converts the current frame (once) and returns it.
@@ -964,6 +1099,45 @@ impl MediaCodecVideoFrameSource {
     }
 }
 
+/// The GPU, ready to read pictures of `stored_size`; or why it is not, which is
+/// remembered: another video would not be read either.
+fn open_gpu_reader(stored_size: PictureSize) -> Result<GpuPictureReader, String> {
+    if let Some(reason) = gpu_reading::known_failure() {
+        return Err(reason);
+    }
+    GpuPictureReader::new(stored_size).inspect_err(|reason| gpu_reading::remember_failure(reason))
+}
+
+/// What the GPU is to make of the pictures `decoder` shows: `reduced_size`, turned by
+/// `orientation`, with the colours the decoder says, or else the track.
+fn read_gpu_picture_of(
+    decoder: &MediaCodec,
+    video_kind: &VideoKind,
+    track_colors: ColorEntries,
+    orientation: PictureOrientation,
+    reduced_size: Option<PictureSize>,
+) -> Option<WantedPicture> {
+    let output_format = decoder.output_format();
+    let shown_size = shown_size_of(&output_format)?;
+    let has_ten_bits =
+        profile_bit_depth(&video_kind.mime_type, video_kind.profile) == Some(TEN_BITS);
+    let mut colors = picture_colors_for(
+        color_entries_of(&output_format),
+        track_colors,
+        has_ten_bits,
+        shown_size,
+    );
+    if colors.to_convert.is_some() {
+        colors.color_space = YuvColorSpace::BT709_LIMITED;
+    }
+    Some(WantedPicture {
+        size: reduced_size?,
+        orientation,
+        colors,
+        bit_depth: if has_ten_bits { u32::from(TEN_BITS) } else { 8 },
+    })
+}
+
 /// How long before a jump's target frames start being kept, for a file that
 /// announces `frames_per_second`.
 fn kept_before_a_target_in_microseconds(frames_per_second: Option<i32>) -> i64 {
@@ -1103,6 +1277,21 @@ fn running_decoder<'source>(
         .ok_or_else(|| decoding_failure(file_path, "the decoder could not be started again"))
 }
 
+/// Creates and starts the phone's decoder for a video track, showing its pictures on
+/// `window`, all of them: Android may otherwise leave some out.
+fn start_decoder_showing_on(
+    window: &NativeWindow,
+    track_format: &mut MediaFormat,
+) -> Result<MediaCodec, String> {
+    track_format.set_i32(KEY_COLOR_FORMAT, COLOR_FORMAT_SURFACE);
+    track_format.set_i32(KEY_ALLOW_FRAME_DROP, 0);
+    start_decoder_once(track_format, DecoderChoice::Phone, Some(window)).map_err(|failure| {
+        match failure {
+            StartFailure::Refused(reason) | StartFailure::NoSuchCodec(reason) => reason,
+        }
+    })
+}
+
 /// Creates and starts a decoder for a video track, asked for pictures of
 /// `wanted_depth`, or of 8 bits when it keeps refusing 10.
 fn start_picture_decoder(
@@ -1132,7 +1321,7 @@ fn start_picture_decoder_once(
         RequestedDepth::EightBits => COLOR_FORMAT_YUV420_FLEXIBLE,
     };
     track_format.set_i32(KEY_COLOR_FORMAT, color_format);
-    start_decoder_once(track_format, choice)
+    start_decoder_once(track_format, choice, None)
 }
 
 /// Builds the "could not decode" error for a video.
@@ -1140,5 +1329,158 @@ fn decoding_failure(file_path: &Path, reason: impl Into<String>) -> MediaError {
     MediaError::DecodingFailed {
         file_path: file_path.to_path_buf(),
         reason: reason.into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use kadr_core::time::FrameRate;
+
+    use super::super::MediaCodecBackend;
+    use super::*;
+    use crate::audio_buffer::AudioBuffer;
+    use crate::backend::{EncodingSpeed, ExportSinkSettings, MediaBackend, VideoEncoderPreference};
+    use crate::export_formats::{VideoCodec, VideoQuality};
+
+    const SIZE: PictureSize = PictureSize {
+        width_in_pixels: 640,
+        height_in_pixels: 360,
+    };
+    const FRAME_COUNT: u32 = 12;
+    const SAMPLE_RATE: u32 = 48_000;
+
+    /// A picture whose light and colours change along both sides, and with its number.
+    fn colored_picture(frame_index: u32) -> VideoFrame {
+        let (width, height) = (SIZE.width_in_pixels, SIZE.height_in_pixels);
+        let plane = |width: u32, height: u32, value: &dyn Fn(f64, f64) -> f64| {
+            (0..height)
+                .flat_map(|row| (0..width).map(move |column| (column, row)))
+                .map(|(column, row)| {
+                    value(
+                        f64::from(column) / f64::from(width),
+                        f64::from(row) / f64::from(height),
+                    ) as u8
+                })
+                .collect::<Vec<u8>>()
+        };
+        let shift = f64::from(frame_index) * 4.0;
+        let picture = YuvPicture::from_planes(
+            width,
+            height,
+            plane(width, height, &|x, y| 40.0 + 120.0 * x + 20.0 * y + shift),
+            plane(width / 2, height / 2, &|x, _| 80.0 + 90.0 * x),
+            plane(width / 2, height / 2, &|_, y| 90.0 + 80.0 * y),
+            YuvColorSpace::BT709_LIMITED,
+        );
+        VideoFrame::Yuv420(picture.unwrap())
+    }
+
+    fn write_colored_video(path: &Path) {
+        let frame_rate = FrameRate::new(30, 1).unwrap();
+        let mut sink = MediaCodecBackend::new()
+            .create_export_sink(&ExportSinkSettings {
+                output_path: path.to_path_buf(),
+                width_in_pixels: SIZE.width_in_pixels,
+                height_in_pixels: SIZE.height_in_pixels,
+                frame_rate,
+                audio_sample_rate_in_hertz: SAMPLE_RATE,
+                video_codec: VideoCodec::H264,
+                video_quality: VideoQuality::Higher,
+                video_encoder_preference: VideoEncoderPreference::SoftwareOnly,
+                encoding_speed: EncodingSpeed::Fast,
+            })
+            .unwrap();
+        for frame_index in 0..FRAME_COUNT {
+            sink.write_video_frame(&colored_picture(frame_index))
+                .unwrap();
+        }
+        let samples = (SAMPLE_RATE * FRAME_COUNT / 30) as usize;
+        sink.write_audio(&AudioBuffer::silence(SAMPLE_RATE, samples))
+            .unwrap();
+        sink.finish().unwrap();
+    }
+
+    /// The largest and the average difference between two planes.
+    fn differences(first: &[u8], second: &[u8]) -> (u8, f64) {
+        assert_eq!(first.len(), second.len());
+        let differences = first.iter().zip(second).map(|(a, b)| a.abs_diff(*b));
+        let sum: f64 = differences.clone().map(f64::from).sum();
+        (differences.max().unwrap_or(0), sum / first.len() as f64)
+    }
+
+    /// Everything the two ways of reading give, in the order of the file.
+    fn read_in_order(source: &mut MediaCodecVideoFrameSource) -> Vec<FrameInOrder> {
+        std::iter::from_fn(|| source.next_frame_in_order().unwrap()).collect()
+    }
+
+    #[test]
+    fn the_gpu_gives_the_pictures_the_processor_does() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("colored.mp4");
+        write_colored_video(&path);
+        // Neither a whole number of the video's pixels, nor of four samples.
+        let reduced_size = PictureSize {
+            width_in_pixels: 250,
+            height_in_pixels: 142,
+        };
+        let mut by_the_gpu = MediaCodecVideoFrameSource::open_reduced(&path, reduced_size).unwrap();
+        if let Some(reason) = &by_the_gpu.gpu_failure {
+            eprintln!("skipped: {reason}");
+            return;
+        }
+        let mut in_memory = MediaCodecVideoFrameSource::open_reduced(&path, reduced_size).unwrap();
+        in_memory.stop_reading_with_the_gpu("compared with it".to_string());
+        in_memory
+            .decode_again_with(in_memory.first_depth_asked)
+            .unwrap();
+
+        let (gpu_frames, memory_frames) = (
+            read_in_order(&mut by_the_gpu),
+            read_in_order(&mut in_memory),
+        );
+        assert!(by_the_gpu.gpu.is_some(), "the GPU was left on the way");
+        assert_eq!(gpu_frames.len(), FRAME_COUNT as usize);
+        assert_eq!(memory_frames.len(), FRAME_COUNT as usize);
+        for (gpu_frame, memory_frame) in gpu_frames.iter().zip(&memory_frames) {
+            assert_eq!(
+                gpu_frame.time_in_microseconds,
+                memory_frame.time_in_microseconds
+            );
+            let (gpu_picture, memory_picture) = (&gpu_frame.picture, &memory_frame.picture);
+            assert_eq!(gpu_picture.color_space(), memory_picture.color_space());
+            for (name, gpu_plane, memory_plane) in [
+                ("Y", gpu_picture.y_plane(), memory_picture.y_plane()),
+                ("U", gpu_picture.u_plane(), memory_picture.u_plane()),
+                ("V", gpu_picture.v_plane(), memory_picture.v_plane()),
+            ] {
+                let (largest, average) = differences(gpu_plane, memory_plane);
+                assert!(
+                    largest <= 3 && average < 0.8,
+                    "{name}: up to {largest} apart, {average:.2} on average"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_jump_with_the_gpu_gives_the_frame_asked_for() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("colored.mp4");
+        write_colored_video(&path);
+        let mut source = MediaCodecVideoFrameSource::open_for_preview(&path, None, 320).unwrap();
+        for frame_index in [9_u32, 2, 7, 0, 11] {
+            let time = Timestamp::from_seconds((f64::from(frame_index) + 0.5) / 30.0).unwrap();
+            let frame = source.frame_at(time).unwrap();
+            let VideoFrame::Yuv420(picture) = frame.as_ref() else {
+                panic!("the picture is not YUV");
+            };
+            // The first sample says the frame's number, four codes apart.
+            let expected = 40 + frame_index * 4;
+            let first = u32::from(picture.y_plane()[0]);
+            assert!(
+                first.abs_diff(expected) <= 2,
+                "frame {frame_index}: {first} instead of {expected}"
+            );
+        }
     }
 }

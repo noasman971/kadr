@@ -55,6 +55,10 @@ pub(crate) struct ReadingReport {
     pub(crate) decoder_name: Option<String>,
     /// What the decoder said of its pictures, if it got that far.
     pub(crate) output: Option<DescribedOutput>,
+    /// Whether the GPU reads the pictures where the decoder leaves them.
+    pub(crate) is_read_by_the_gpu: bool,
+    /// Why it does not, when it was asked to.
+    pub(crate) gpu_failure: Option<String>,
     /// What Kadr takes the pictures' values for, if a picture came.
     pub(crate) picture_colors: Option<PictureColors>,
     /// Why no picture came, when none did.
@@ -94,6 +98,12 @@ impl fmt::Display for ReadingReport {
                 if output.has_image_data { "yes" } else { "no" },
                 DisplayedColors(output.colors),
             )?;
+        }
+        if self.is_read_by_the_gpu {
+            write!(formatter, "; read by the GPU")?;
+        }
+        if let Some(reason) = &self.gpu_failure {
+            write!(formatter, "; not read by the GPU: {reason}")?;
         }
         match self.picture_colors {
             Some(PictureColors {
@@ -212,6 +222,8 @@ mod tests {
             phone_decoder_failure: None,
             decoder_name: Some("c2.qti.hevc.decoder".to_string()),
             output: Some(output),
+            is_read_by_the_gpu: false,
+            gpu_failure: None,
             picture_colors: Some(picture_colors_for(
                 output.colors,
                 HLG_TRACK,
@@ -245,6 +257,8 @@ mod tests {
             ten_bit_failure: Some("starting the decoder: Unknown".to_string()),
             decoder_name: None,
             output: Some(DescribedOutput::default()),
+            is_read_by_the_gpu: false,
+            gpu_failure: None,
             picture_colors: Some(picture_colors_for(silent, silent, false, (640, 480))),
             ..hdr_report()
         };
@@ -258,6 +272,8 @@ mod tests {
         );
         let failed = ReadingReport {
             output: None,
+            is_read_by_the_gpu: false,
+            gpu_failure: None,
             picture_colors: None,
             failure: Some("the codec stopped responding".to_string()),
             ..hdr_report()

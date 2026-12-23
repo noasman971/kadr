@@ -116,6 +116,63 @@ enum LightKind {
     Ordinary,
 }
 
+/// The numbers of a conversion, for a shader that does the same (`gpu_reading`, on
+/// Android). Positions are entries of `light_table`, from 0 to its last one.
+#[cfg(all(feature = "mediacodec", target_os = "android"))]
+pub(crate) struct ConversionNumbers {
+    /// The light of each signal, from black to the brightest.
+    pub(crate) light_table: Vec<f32>,
+    /// The position of a Y sample: multiplied by the first, plus the second.
+    pub(crate) luma_to_position: [f32; 2],
+    /// The U and V samples of greys.
+    pub(crate) neutral_chroma: f32,
+    /// What U and V add to the positions of red, green and blue.
+    pub(crate) position_from_chroma: [[f32; 2]; 3],
+    /// The part of each colour in the luminance.
+    pub(crate) luminance_weights: [f32; 3],
+    /// The source's light to BT.709's, row by row.
+    pub(crate) to_bt709: [[f32; 3]; 3],
+    /// The kind of light of the source.
+    pub(crate) transfer: TransferCurve,
+    /// The brightest light of a scene on an HLG screen, and the exponent of its
+    /// luminance.
+    pub(crate) scene_to_screen: [f32; 2],
+    /// Where the tone mapping starts, and what the brightest light weighs in it.
+    pub(crate) tone_mapping: [f32; 2],
+    /// The part of red, green and blue in a BT.709 Y.
+    pub(crate) sdr_luma_weights: [f32; 3],
+    /// The exponent from light to an SDR signal.
+    pub(crate) sdr_exponent: f32,
+}
+
+#[cfg(all(feature = "mediacodec", target_os = "android"))]
+impl ConversionNumbers {
+    /// Those for pictures of `bit_depth` bits in `colors`.
+    pub(crate) fn new(colors: SourceColors, bit_depth: u32) -> Self {
+        let prepared = PreparedConversion::new(colors, bit_depth);
+        Self {
+            light_table: prepared.light_table.to_vec(),
+            luma_to_position: prepared.luma_to_position,
+            neutral_chroma: prepared.neutral_chroma,
+            position_from_chroma: [
+                [0.0, prepared.red_from_v],
+                [prepared.green_from_u, prepared.green_from_v],
+                [prepared.blue_from_u, 0.0],
+            ],
+            luminance_weights: prepared.luminance_weights,
+            to_bt709: prepared.to_bt709,
+            transfer: colors.transfer,
+            scene_to_screen: [HLG_PEAK as f32, HLG_LUMINANCE_EXPONENT as f32],
+            tone_mapping: [
+                TONE_MAPPING_KNEE as f32,
+                (1.0 / (TONE_MAPPING_RELATIVE_PEAK * TONE_MAPPING_RELATIVE_PEAK)) as f32,
+            ],
+            sdr_luma_weights: BT709_WEIGHTS,
+            sdr_exponent: (1.0 / SDR_GAMMA) as f32,
+        }
+    }
+}
+
 impl PreparedConversion {
     fn new(colors: SourceColors, bit_depth: u32) -> Self {
         let mut light_table = Box::new([0.0; LIGHT_TABLE_SIZE]);
