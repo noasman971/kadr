@@ -16,7 +16,7 @@
 //! an [`OpenProjectSound`], which gives each project its own.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, PoisonError, TryLockError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, TryLockError};
 
 use kadr_core::project::Project;
 use kadr_engine::timeline_sound::{SoundToPrepare, TimelineSoundMixer};
@@ -122,8 +122,8 @@ impl PlaybackSound {
     ) -> CommandResult<Vec<u8>> {
         let first_sample = usize::try_from(first_sample).map_err(CommandError::internal)?;
         let sample_count = sample_count.min(LONGEST_SOUND_REQUEST_IN_SAMPLES) as usize;
-        self.wait_for_sounds_being_made(project, first_sample, sample_count);
-        let sound = lock_shared(&self.mixer)
+        let sound = self
+            .mixer_once_nothing_needed_is_being_made(project, first_sample, sample_count)
             .mix_range(project, backend, first_sample, sample_count)
             .map_err(|error| CommandError::new(ErrorCode::PreviewFailed, error))?;
         Ok(encode_sound(&sound))
@@ -160,10 +160,18 @@ impl PlaybackSound {
             sample_rate * SECONDS_PREPARED_AHEAD,
         );
         for sound in sounds {
+            // Until the sound is said to be being made, the mixer is held: no
+            // request makes it too.
+            let mixer = lock_shared(&self.mixer);
             if self.is_left.load(Ordering::SeqCst) {
                 return;
             }
+            // A request answered meanwhile may have needed it, and made it.
+            let Some(sound) = mixer.still_to_prepare(sound) else {
+                continue;
+            };
             let _being_made = BeingMade::start(self, sound.clone());
+            drop(mixer);
             if let Ok(made) = sound.make(backend) {
                 lock_shared(&self.mixer).keep(made);
             }
@@ -175,25 +183,33 @@ impl PlaybackSound {
         lock_shared(&self.mixer).forget_every_sound();
     }
 
-    /// Waits while a sound the range needs is being made ahead: making it a
-    /// second time would take longer.
-    fn wait_for_sounds_being_made(
+    /// The mixer, once no sound the range needs is being made ahead: making it a
+    /// second time would take longer than waiting for it.
+    fn mixer_once_nothing_needed_is_being_made(
         &self,
         project: &Project,
         first_sample: usize,
         sample_count: usize,
-    ) {
-        let needed =
-            lock_shared(&self.mixer).sounds_to_prepare(project, first_sample, sample_count);
-        let is_needed = |made: &mut Option<SoundToPrepare>| {
-            made.as_ref()
-                .is_some_and(|made| needed.iter().any(|sound| sound.is_same_sound_as(made)))
-        };
-        drop(
-            self.one_was_made
-                .wait_while(lock_shared(&self.being_made), is_needed)
-                .unwrap_or_else(PoisonError::into_inner),
-        );
+    ) -> MutexGuard<'_, TimelineSoundMixer> {
+        loop {
+            let mixer = lock_shared(&self.mixer);
+            let needed = mixer.sounds_to_prepare(project, first_sample, sample_count);
+            let is_needed = |made: &mut Option<SoundToPrepare>| {
+                made.as_ref()
+                    .is_some_and(|made| needed.iter().any(|sound| sound.is_same_sound_as(made)))
+            };
+            let mut being_made = lock_shared(&self.being_made);
+            if !is_needed(&mut being_made) {
+                return mixer;
+            }
+            // The sound made is handed to the mixer: it must be free meanwhile.
+            drop(mixer);
+            drop(
+                self.one_was_made
+                    .wait_while(being_made, is_needed)
+                    .unwrap_or_else(PoisonError::into_inner),
+            );
+        }
     }
 }
 
@@ -288,14 +304,27 @@ mod tests {
 
     /// Two sounds of eight seconds, one after the other.
     fn two_sounds() -> Project {
+        project_playing(&[&[("first.m4a", 0), ("second.m4a", CLIP_SECONDS)]])
+    }
+
+    /// A project with an audio track for each of `tracks`, the lowest first,
+    /// playing eight seconds of each file from the second given.
+    fn project_playing(tracks: &[&[(&str, u64)]]) -> Project {
         let mut session =
             EditSession::new(Project::new(ProjectSettings::landscape_1080p())).unwrap();
+        for sounds in tracks {
+            add_track_playing(&mut session, sounds);
+        }
+        session.into_project()
+    }
+
+    fn add_track_playing(session: &mut EditSession, sounds: &[(&str, u64)]) {
         let track_id = session
             .execute(AddTrack::new(TrackKind::Audio, TrackPosition::Top))
             .unwrap()
             .first_track_id()
             .unwrap();
-        for (index, file) in ["first.m4a", "second.m4a"].into_iter().enumerate() {
+        for &(file, start_second) in sounds {
             let media_id = session
                 .execute(ImportMedia::new(MediaAssetDescription {
                     file_path: file.into(),
@@ -318,11 +347,10 @@ mod tests {
                     media_id,
                     Timestamp::ZERO,
                     Timestamp::from_whole_seconds(CLIP_SECONDS),
-                    Timestamp::from_whole_seconds(index as u64 * CLIP_SECONDS),
+                    Timestamp::from_whole_seconds(start_second),
                 ))
                 .unwrap();
         }
-        session.into_project()
     }
 
     fn sample_at(second: u32) -> u64 {
@@ -359,6 +387,32 @@ mod tests {
         sound.forget_every_sound();
         ask(1).unwrap();
         assert_eq!(backend.decoded.load(Ordering::SeqCst), 3);
+    }
+
+    #[test]
+    fn a_sound_a_request_needed_meanwhile_is_not_made_ahead_again() {
+        let (backend, started, end_second) = slow_second_file();
+        // The third sound starts before the second one, on a higher track: it is
+        // the last one made ahead, and the first one heard.
+        let project =
+            project_playing(&[&[("first.m4a", 0), ("second.m4a", 10)], &[("third.m4a", 8)]]);
+        let sound = PlaybackSound::new();
+        let ask = |second: u32| sound.mix_range(&project, &backend, sample_at(second), SECOND);
+        ask(5).unwrap();
+
+        thread::scope(|scope| {
+            scope.spawn(|| sound.prepare_after(&project, &backend, sample_at(5), SECOND));
+            started.recv_timeout(TIMEOUT).unwrap();
+            ask(8).unwrap();
+            assert_eq!(
+                backend.decoded.load(Ordering::SeqCst),
+                3,
+                "the request does not wait for the second sound, which it does not need"
+            );
+            end_second.send(true).unwrap();
+        });
+        ask(10).unwrap();
+        assert_eq!(backend.decoded.load(Ordering::SeqCst), 3, "each once");
     }
 
     #[test]
