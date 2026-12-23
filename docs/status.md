@@ -1,7 +1,7 @@
 # Status, and how to resume
 
 Last updated: **2026-12-23**, on the desktop PC: the phone's editor is redesigned
-(9t, pull requests: #78 to #81), checked on the API 36 emulator, and waits for the
+(9t, #78 to #81, all merged), checked on the API 36 emulator, and waits for the
 owner's phone. Before that: 2026-12-10, with phase 9c (the Tauri Android trial, #39)
 and the start of phase 8, part 2 (CapCut-level features); 2026-12-04, with the review
 fixes of phases 7 and 8 (#36).
@@ -10,7 +10,25 @@ This page says where every phase stands and how to pick the work up on another
 computer. Each open pull request starts with a **"Status for resuming"** section,
 which is more detailed and is the reference for its phase.
 
-## Work in progress on 2026-12-22 (read this first)
+## Resuming from 2026-12-23 (read this first)
+
+All the code is in `main`: no pull request with code is open and no work is half done.
+The next step is the owner's, on their phone: trying the APK of 2026-12-23. The branch
+`handoff/session-2026-12-23` (`handoff/README.md`) has the session's notes: how to
+install that APK from the laptop, what was and was not checked, what waits for the
+owner, and the scripts that drive the emulator. It is never merged.
+
+**Never uninstall Kadr from the owner's phone: its projects would be lost.** Each
+computer signs with its own debug key, and `scripts/run-android-trial.ps1` uninstalls the
+app when the signatures differ (it also makes a new key when the computer has none).
+Until the script refuses instead, on that phone it is only used with `-BuildOnly` or
+`-SkipInstall`, and the APK goes in with `adb install -r`, which refuses another
+signature without erasing anything. An APK built on another computer than the phone's is
+first signed again (`handoff/scripts/resign-apk.ps1` on that branch). The projects are
+copied to the computer before that: once the new Kadr has saved one (file format 15), the
+old one cannot open it.
+
+## Work in progress on 2026-12-22
 
 Phases 8a–8l, 8n and 9a–9d are merged, and so is `kadr-mcp` in the desktop installers
 (#40, phase 7's last piece). Work runs in parallel sessions, at most three building
@@ -39,13 +57,14 @@ at once (memory), each ending in its own pull request into `main`:
 | 9n, a clip's picture on the phone | Merged (#73, decision 0153): *Picture* sets a clip's colour (four sliders, the rest under *Advanced*), a `.cube` look from the phone's files, mirror, quarter turn and crop by dragging its edges on the preview, background, chroma key (with a colour tapped on the picture), blend mode and stabilisation (its job moved into `kadr-app-backend`); a selected clip is moved and pinched on the preview; a long press on a clip opens Duplicate, Freeze frame, Replace and Mirror |
 | 9r, keyframes and projects on the phone | Merged (#75, decision 0144): a diamond and two arrows beside the play button key the selection's picture or a sound's volume, *Curve* eases them, the touch timeline marks them; the home screen renames and deletes projects; Android 9 asks for the storage permission at the first export (compiled, not run: no Android 9 here); checked on the API 36 emulator with real touches (the exported picture within a pixel of the curve, the sound within 0.5 %) |
 | 9s, one dark look for the phone | Merged (#76, decision 0145), the owner's choice of 2026-12-21 ("dark, in the manner of CapCut"): neutral greys on every screen, white for what is chosen, the preview shrunk above an open sheet instead of hidden, a way back at the start of the tool row, switches, and each project's first picture on the home screen. No feature changes |
-| 9t, the phone's editor redesigned after the owner's trial of 2026-12-22 | pull requests: #78 to #81. Several videos at once and a quick opening (decision 0146); HDR videos in their right colours, and Android's software decoder when the phone's gives no picture (0072); thirty-three transitions that never freeze a picture (0154, file format 14); 33 text templates, letter animations and loops, 33 more font families and one text sheet (0155, file format 15); a calmer editor and home screen, guides that tick, edits shown under the finger, waveforms, the back button (0147); an export panel with stepped sliders; then a second pass of fixes on all of it. Checked on the API 36 emulator with real touches (the list is in "Phase 9"). **Nothing of it has run on the owner's phone yet** |
+| 9t, the phone's editor redesigned after the owner's trial of 2026-12-22 | Merged (#78 to #81). Several videos at once and a quick opening (decision 0146); HDR videos in their right colours, and Android's software decoder when the phone's gives no picture (0072); thirty-three transitions that never freeze a picture (0154, file format 14); 33 text templates, letter animations and loops, 33 more font families and one text sheet (0155, file format 15); a calmer editor and home screen, guides that tick, edits shown under the finger, waveforms, the back button (0147); an export panel with stepped sliders; then a second pass of fixes on all of it. Checked on the API 36 emulator with real touches (the list is in "Phase 9"). **Nothing of it has run on the owner's phone yet** |
 
 **Waiting for the owner:** the end test of phase 7 (then `v0.8.0`), the checks of
 8h and 8i before phase 8 is validated (then `v0.9.0`). The phone run of the Tauri
 trial is done: the owner accepted decision 0044 on 2026-12-11 (see "Phase 9").
 Next, the trial with proxies (9e, merged) and the redesigned mobile editor (9t) on the
-owner's phone: `.\scripts\run-android-trial.ps1 -Serial <phone> -Abi arm64-v8a`. For
+owner's phone, once the APK is installed by hand (the warning at the top says why):
+`.\scripts\run-android-trial.ps1 -Serial <phone> -Abi arm64-v8a -SkipInstall`. For
 the colours the owner found wrong, a two-second video straight from the phone's camera
 is needed: HDR is their likely cause, not a proven one (decision 0072).
 
@@ -151,9 +170,9 @@ folder is deleted as soon as its pull request is merged, without asking the owne
 | 4. Tracking and blur | Done, tagged `v0.5.0` | `main` (#7, #8) | — (owner's real-video test still to do) |
 | 5. MCP server | Done, tagged `v0.6.0` | `main` (#9) | — (owner's Claude Desktop test still to do) |
 | 6. Desktop app | Done, tagged `v0.7.0` | `main` (#6, #10, #14, #15, #16; fix #18 after the tag) | — (owner's edit-and-export test still to do) |
-| 7. Blur and Claude in the app | 7a–7e merged (#17, #19, #20, #21, #24), blur inspector fix merged (#25); review fixes of phases 7 and 8 in #36 | `main`, `fix/phase-7-8-review` (#36) | The owner's end test, once #36 is merged |
+| 7. Blur and Claude in the app | 7a–7e merged (#17, #19, #20, #21, #24), blur inspector fix merged (#25); review fixes of phases 7 and 8 in #36 | `main`, `fix/phase-7-8-review` (#36) | The owner's end test |
 | 8. Features | 8a–8i merged (#11, #23, #27, #30, #28, #31, #29, #34, #38); review fixes of phases 7 and 8 merged (#36). Part 2 (CapCut-level features, started 2026-12-10): 8j (title animations, project format, export sizes, `set_track`) merged (#43), 8k (sound basics) merged (#46), 8l (title styling) merged (#44), 8n (export formats) merged (#47), 8m (clip operations) merged (#49), 8o (picture) merged (#50), 8p (audio effects and rhythm) merged (#48), 8q (time) merged (#51): part 2 is all merged | `main`; one branch and pull request per part 2 sub-phase | Owner: check 8h and 8i. Part 2: see "Phase 8, part 2". The owner decides whether `v0.9.0` waits for part 2 |
-| 9. Android | **In progress again** (resumed by the owner on 2026-12-04). 9a (refreshed after the phase 8 merge: speech left out of Android, decision 0043) and 9b (passes its device tests on the API 36 emulator) merged (#12); 9c, the Tauri trial, measured on the emulator, then on the owner's phone: playback smooth at every depth, scrubbing too slow because of the engine's jumps; decision 0044 accepted on 2026-12-11, the interface stays in Tauri; 9d, the engine's tests (export, tracked blur, preview, rotation) pass on the API 36 emulator through MediaCodec (decision 0045); 9e, proxies made with MediaCodec (decision 0046), cut scrubbing's p95 on the emulator from 1.0–1.2 s to 0.11–0.23 s; 9f, the mobile editor's first slice (decision 0047): the shared editing layer, then open, cut and export by touch, checked on the emulator; 9h, speech recognition and MP3 on Android (decisions 0125 and 0126), the engine part (#59) and the mobile interface for them (#60, the subtitles sheet and the MP3 export) checked on the emulator and merged; 9i, subtitle cues on the mobile timeline, checked on the emulator, in its pull request (#61) | `main` ([#12](https://github.com/noasman971/kadr/pull/12), [#39](https://github.com/noasman971/kadr/pull/39), [#42](https://github.com/noasman971/kadr/pull/42), [#53](https://github.com/noasman971/kadr/pull/53), [#54](https://github.com/noasman971/kadr/pull/54)); the editor in its pull request | The trial with proxies and the mobile editor on the owner's phone, the editor's next slice, `scripts/run-android-tests.ps1 -Abi arm64-v8a` on the phone; 9b and 9d on Android 9 and 10 (docs/android.md, "What is left") |
+| 9. Android | **In progress again** (resumed by the owner on 2026-12-04). 9a (refreshed after the phase 8 merge: speech left out of Android, decision 0043) and 9b (passes its device tests on the API 36 emulator) merged (#12); 9c, the Tauri trial, measured on the emulator, then on the owner's phone: playback smooth at every depth, scrubbing too slow because of the engine's jumps; decision 0044 accepted on 2026-12-11, the interface stays in Tauri; 9d, the engine's tests (export, tracked blur, preview, rotation) pass on the API 36 emulator through MediaCodec (decision 0045); 9e, proxies made with MediaCodec (decision 0046), cut scrubbing's p95 on the emulator from 1.0–1.2 s to 0.11–0.23 s; 9f, the mobile editor's first slice (decision 0047): the shared editing layer, then open, cut and export by touch, checked on the emulator; 9h, speech recognition and MP3 on Android (decisions 0125 and 0126), the engine part (#59) and the mobile interface for them (#60, the subtitles sheet and the MP3 export) checked on the emulator and merged; 9g, sound, gallery and thumbnails, 9i, subtitle cues, 9j to 9s, the mobile catch-up and its dark look, and 9t, the redesign: all merged, checked on the emulator | `main` ([#12](https://github.com/noasman971/kadr/pull/12), [#39](https://github.com/noasman971/kadr/pull/39), [#42](https://github.com/noasman971/kadr/pull/42), [#53](https://github.com/noasman971/kadr/pull/53), [#54](https://github.com/noasman971/kadr/pull/54)); the later ones in the table above | The APK of 2026-12-23 on the owner's phone (see the top of this page), the trial with proxies there, `scripts/run-android-tests.ps1 -Abi arm64-v8a` on the phone; 9b and 9d on Android 9 and 10 (docs/android.md, "What is left") |
 | 10. iOS | Needs a Mac | — | — |
 
 Versions are tagged in phase order, each after the owner validates the phase:
@@ -674,7 +693,7 @@ Rules for these sessions:
   emulator too. Keeping decoders open (they already are) and showing the
   nearest keyframe first (every frame of a proxy is one) were not needed.
   **Left: the owner's phone**, with
-  `.\scripts\run-android-trial.ps1 -Serial <phone> -Abi arm64-v8a` (with and
+  `.\scripts\run-android-trial.ps1 -Serial <phone> -Abi arm64-v8a -SkipInstall` (with and
   without proxies in one sitting); if jumps from a proxy still miss 150 ms
   there, MediaCodec's low-latency decoding next (docs/android.md, "What is
   left").
@@ -769,7 +788,7 @@ Rules for these sessions:
   in its own worktree, build folder and emulator; whoever merges second merges
   `main` and resolves the shared files (the tool row, the messages, the
   editor's state).
-- **9t, the phone's editor redesigned** (pull requests: #78 to #81). The owner tried
+- **9t, the phone's editor redesigned** (merged, #78 to #81). The owner tried
   the first APK on their phone on 2026-12-22: one video at a time, a slow opening,
   colours that looked filtered, a look they found cheap, nothing to tell when a title is
   centred. The answer, all in docs/android.md, "Mobile editor":
@@ -815,5 +834,6 @@ Rules for these sessions:
 - **Resume with:** *"Resume phase 9 of Kadr: read CLAUDE.md, docs/status.md and
   docs/android.md, start from `main`, then continue with the next step: the
   redesigned mobile editor (9t) and the trial with proxies on the owner's phone
+  (never uninstalling the Kadr it has: see the top of docs/status.md)
   (decisions 0046, 0072 and 0147), the device tests on the owner's phone, then
   what is left (docs/android.md, "What is left")."*

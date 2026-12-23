@@ -986,6 +986,11 @@ Details: [docs/architecture.md](docs/architecture.md).
   -FramesAhead n -Runs 1`), each once `adb devices` lists the phone. The phone's
   name in Windows holds the owner's first name: never quote it in docs or pull
   requests.
+- **`run-android-trial.ps1` uninstalls Kadr when the phone's was signed with another
+  key**, and the projects go with it. Each computer makes its own
+  `~/.android/debug.keystore` (the script makes one when it is missing): on the owner's
+  phone, use the script only with `-BuildOnly` or `-SkipInstall`, and install with
+  `adb install -r`, which refuses another signature without erasing anything.
 - The trial app takes `measure-request.json` when it starts, and deletes it: stop
   the app before leaving one (`run-android-trial.ps1` does), or an app still
   starting takes it, gets stopped, and the script waits its whole timeout.
