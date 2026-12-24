@@ -2,8 +2,9 @@
 
 use std::path::{Path, PathBuf};
 
+use kadr_app_backend::project_writer::ProjectSaving;
 use kadr_core::project::ProjectSettings;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use tauri::State;
 
 use crate::app_state::AppState;
@@ -86,7 +87,7 @@ pub async fn get_project_view(state: State<'_, AppState>) -> CommandResult<Optio
     Ok(state.lock_open_project().as_ref().map(OpenProject::view))
 }
 
-/// Closes the open project (it is already saved), stopping its analyses.
+/// Closes the open project once it is saved, stopping its analyses.
 #[tauri::command]
 pub async fn close_project(state: State<'_, AppState>) -> CommandResult<()> {
     close_open_project(&state);
@@ -100,7 +101,8 @@ fn close_open_project(state: &AppState) {
     let closed = state.lock_open_project().take();
     state.stop_analyses_of_open_project();
     if let Some(mut closed) = closed {
-        closed.save();
+        // The views said so if it could not be; dropping it tries once more.
+        let _ = closed.save();
     }
 }
 
@@ -145,13 +147,56 @@ pub async fn save_project_as(
 #[tauri::command]
 pub async fn save_project(state: State<'_, AppState>) -> CommandResult<ProjectView> {
     state.with_open_project(|open_project| {
-        open_project.save();
-        match open_project.view().save_failure {
-            Some(reason) => Err(CommandError::new(ErrorCode::ProjectFileNotSaved, reason)
-                .about_file(open_project.file_path())),
-            None => Ok(open_project.view()),
-        }
+        open_project.save().map_err(|reason| {
+            CommandError::new(ErrorCode::ProjectFileNotSaved, reason)
+                .about_file(open_project.file_path())
+        })?;
+        Ok(open_project.view())
     })
+}
+
+/// How the saving of the changes made so far ended, once it has.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveOutcome {
+    /// The opening saved (`ProjectView::opening_identity`).
+    pub opening_identity: u64,
+    /// Why the project could not be saved, if it could not.
+    pub save_failure: Option<String>,
+}
+
+/// Waits until the changes made so far are saved, without holding the project:
+/// an edit is answered before its file is written (decision record 0076), and
+/// the window must not say *Saved* when it was not. `None` when no project is
+/// open.
+#[tauri::command]
+pub async fn wait_until_saved(state: State<'_, AppState>) -> CommandResult<Option<SaveOutcome>> {
+    let Some((opening_identity, saving)) = saving_of_open_project(&state) else {
+        return Ok(None);
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        Some(SaveOutcome {
+            opening_identity,
+            save_failure: saving.outcome(),
+        })
+    })
+    .await
+    .map_err(CommandError::internal)
+}
+
+/// The open project's opening and saving, with the project let go.
+fn saving_of_open_project(state: &AppState) -> Option<(u64, ProjectSaving)> {
+    let open_project = state.lock_open_project();
+    let open_project = open_project.as_ref()?;
+    Some((open_project.identity(), open_project.saving()))
+}
+
+/// Waits until the open project is on the disk, trying a failed save once more:
+/// for the app that is about to exit.
+pub fn finish_saving_open_project(state: &AppState) {
+    if let Some((_, saving)) = saving_of_open_project(state) {
+        let _ = saving.finish();
+    }
 }
 
 /// Makes `open_project` the current project and adds it to the recent list.
@@ -170,7 +215,8 @@ fn make_current(
     let view = open_project.view();
     // Replace, then stop (as `claude_link.rs` does): a start that takes the
     // project before it is replaced has its analysis stopped, and one that
-    // takes it after finds another opening and is refused.
+    // takes it after finds another opening and is refused. The project replaced
+    // is dropped here, which waits until its last change is saved.
     *state.lock_open_project() = Some(open_project);
     state.stop_analyses_of_open_project();
     state.notice_media_of_open_project();
@@ -210,6 +256,10 @@ fn sanitized_file_name(name: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use kadr_core::commands::{AddTrack, TrackPosition};
+    use kadr_core::timeline::TrackKind;
+    use kadr_engine::project_files::load_project_file;
+
     use super::*;
 
     #[test]
@@ -254,6 +304,55 @@ mod tests {
             changing.join().unwrap();
             ticket.is_still_wanted()
         })
+    }
+
+    /// Adds tracks to the open project of `state`, as edits do.
+    fn add_tracks(state: &AppState, count: usize) {
+        for _ in 0..count {
+            state
+                .with_open_project(|open_project| {
+                    open_project.edit(|session, _| {
+                        session.execute(AddTrack::new(TrackKind::Video, TrackPosition::Top))
+                    })
+                })
+                .unwrap();
+        }
+    }
+
+    fn tracks_saved_in(file_path: &Path) -> usize {
+        let project = load_project_file(file_path).unwrap();
+        project.timeline().tracks().len()
+    }
+
+    #[test]
+    fn closing_a_project_waits_until_its_last_change_is_saved() {
+        let folder = tempfile::tempdir().unwrap();
+        let state = app_state_with_a_project(folder.path());
+        add_tracks(&state, 12);
+        close_open_project(&state);
+        assert_eq!(tracks_saved_in(&folder.path().join("Interview.kadr")), 12);
+    }
+
+    #[test]
+    fn opening_another_project_waits_until_the_last_change_is_saved() {
+        let folder = tempfile::tempdir().unwrap();
+        let state = app_state_with_a_project(folder.path());
+        let trip = new_project(folder.path(), "Trip.kadr");
+        add_tracks(&state, 12);
+        make_current(&state, trip, None);
+        assert_eq!(tracks_saved_in(&folder.path().join("Interview.kadr")), 12);
+    }
+
+    #[test]
+    fn leaving_the_app_waits_until_the_last_change_is_saved() {
+        let folder = tempfile::tempdir().unwrap();
+        let state = app_state_with_a_project(folder.path());
+        add_tracks(&state, 12);
+        finish_saving_open_project(&state);
+        assert_eq!(tracks_saved_in(&folder.path().join("Interview.kadr")), 12);
+
+        close_open_project(&state);
+        finish_saving_open_project(&state);
     }
 
     #[test]

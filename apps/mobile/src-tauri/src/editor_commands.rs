@@ -243,7 +243,7 @@ pub async fn open_project(
     Ok(view)
 }
 
-/// Closes the open project (it is already saved). A running export goes on;
+/// Closes the open project once it is saved. A running export goes on;
 /// its analyses stop, and its decoders and sounds are given back
 /// ([`MobileState::replace_project`]).
 #[tauri::command]

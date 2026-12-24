@@ -92,7 +92,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use kadr_engine::{MediaBackend, RendererPreference, create_platform_media_backend};
-use tauri::{App, Manager};
+use tauri::{App, Manager, RunEvent};
 
 use crate::app_folders::AppFolders;
 use crate::app_state::MobileState;
@@ -210,7 +210,28 @@ fn start() -> Result<(), tauri::Error> {
             commands::save_measurement_report,
             commands::save_measurement_failure,
         ])
-        .run(tauri::generate_context!())
+        .build(tauri::generate_context!())?
+        .run(|app, event| {
+            if may_be_stopped_after(&event) {
+                app.state::<MobileState>().finish_saving_open_project();
+            }
+        });
+    Ok(())
+}
+
+/// Whether the system may end the app any time after `event`: the last changes
+/// must be on the disk by then (decision record 0076). A phone's app that goes
+/// to the background is often ended there without another word.
+fn may_be_stopped_after(event: &RunEvent) -> bool {
+    match event {
+        RunEvent::Exit => true,
+        #[cfg(mobile)]
+        RunEvent::WindowEvent {
+            event: tauri::WindowEvent::Suspended,
+            ..
+        } => true,
+        _ => false,
+    }
 }
 
 /// Where the app's folder is (see [`app_folders`]): the app's own folder on

@@ -34,6 +34,7 @@ import type {
   ProxyOverview,
   RecentProject,
   SavedTitleStyleResponse,
+  SaveOutcome,
   SilencePlan,
   SilenceSearchSettings,
   SpeechModelsView,
@@ -60,6 +61,11 @@ export const backend = {
   renameProject: (newName: string) => invoke<ProjectView>("rename_project", { newName }),
   saveProjectAs: (filePath: string) => invoke<ProjectView>("save_project_as", { filePath }),
   saveProject: () => invoke<ProjectView>("save_project"),
+  /**
+   * Waits until the changes made so far are saved, and answers how it ended: an
+   * edit is answered before its file is written (decision record 0076).
+   */
+  waitUntilSaved: () => invoke<SaveOutcome | null>("wait_until_saved"),
 
   /**
    * Changes the project of `openingIdentity` (the view's, when the gesture was

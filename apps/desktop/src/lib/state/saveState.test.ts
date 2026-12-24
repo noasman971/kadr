@@ -1,0 +1,84 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import type { ProjectView, SaveOutcome } from "../api/types";
+
+const backend = vi.hoisted(() => ({ waitUntilSaved: vi.fn<() => Promise<SaveOutcome | null>>() }));
+vi.mock("../api/backend", () => ({ backend }));
+
+const { editor } = await import("./editor.svelte");
+const { saveState } = await import("./saveState.svelte");
+
+function viewAt(revision: number, saveFailure: string | null = null, openingIdentity = 1): ProjectView {
+  return { openingIdentity, revision, saveFailure, settings: {}, durationTicks: 0, media: [], tracks: [] } as unknown as ProjectView;
+}
+
+/** Holds back the back end's answers, given one by one. */
+function heldAnswers(): Array<(outcome: SaveOutcome | null) => void> {
+  const answers: Array<(outcome: SaveOutcome | null) => void> = [];
+  backend.waitUntilSaved.mockImplementation(() => new Promise((resolve) => answers.push(resolve)));
+  return answers;
+}
+
+const settled = (): Promise<void> => new Promise((resolve) => setTimeout(resolve));
+
+describe("whether the project is saved", () => {
+  beforeEach(async () => {
+    backend.waitUntilSaved.mockReset().mockResolvedValue(null);
+    editor.showProject(viewAt(1));
+    await settled();
+  });
+
+  it("says a change was not saved without waiting for the next one", async () => {
+    const answers = heldAnswers();
+    editor.acceptView(viewAt(2));
+    expect(saveState.failure).toBeNull();
+    answers[0]!({ openingIdentity: 1, saveFailure: "the disk is full" });
+    await settled();
+    expect(saveState.failure).toBe("the disk is full");
+
+    // The next change is saved: the view still knew about the failure only.
+    editor.acceptView(viewAt(3, "the disk is full"));
+    answers[1]!({ openingIdentity: 1, saveFailure: null });
+    await settled();
+    expect(saveState.failure).toBeNull();
+  });
+
+  it("waits once for the changes made while it was waiting", async () => {
+    const answers = heldAnswers();
+    editor.acceptView(viewAt(2));
+    editor.acceptView(viewAt(3));
+    editor.acceptView(viewAt(4));
+    expect(answers).toHaveLength(1);
+    answers[0]!({ openingIdentity: 1, saveFailure: null });
+    await settled();
+    expect(answers).toHaveLength(2);
+    answers[1]!({ openingIdentity: 1, saveFailure: "gone" });
+    await settled();
+    expect(answers).toHaveLength(2);
+    expect(saveState.failure).toBe("gone");
+  });
+
+  it("leaves out the end of a save of the project left", async () => {
+    const answers = heldAnswers();
+    editor.acceptView(viewAt(2));
+    editor.showProject(viewAt(1, null, 2));
+    answers[0]!({ openingIdentity: 1, saveFailure: "the disk is full" });
+    await settled();
+    expect(saveState.failure).toBeNull();
+    answers[1]!({ openingIdentity: 2, saveFailure: null });
+    await settled();
+    expect(saveState.failure).toBeNull();
+  });
+
+  it("keeps what the view says when the back end does not answer", async () => {
+    backend.waitUntilSaved.mockRejectedValue(new Error("no answer"));
+    editor.acceptView(viewAt(2, "the disk is full"));
+    await settled();
+    expect(saveState.failure).toBe("the disk is full");
+    // And goes on following.
+    backend.waitUntilSaved.mockResolvedValue({ openingIdentity: 1, saveFailure: null });
+    editor.acceptView(viewAt(3, "the disk is full"));
+    await settled();
+    expect(saveState.failure).toBeNull();
+  });
+});

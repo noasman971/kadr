@@ -182,6 +182,7 @@ fn run_call(app: &AppHandle, request: LinkRequest) -> LinkResponse {
     state
         .claude
         .remember_project_of_call(slot.as_ref().map(ProjectSeenByClaude::of));
+    let saving = slot.as_ref().map(OpenProject::saving);
     drop(slot);
     if let (Some(change), Some(project_file)) = (change, &project_file) {
         if change.opened_project {
@@ -192,6 +193,12 @@ fn run_call(app: &AppHandle, request: LinkRequest) -> LinkResponse {
         let _ = app.emit(CLAUDE_CHANGED_EVENT, change);
         // Claude may have imported heavy videos, or opened another project.
         state.notice_media_of_open_project();
+        // Claude is answered once its change is in the file: it may read the
+        // file next, once Kadr is closed (`kadr-mcp` on its own). The window
+        // shows the change already, and nothing holds the project.
+        if let Some(saving) = saving {
+            let _ = saving.finish();
+        }
     }
     LinkResponse::from_tool_output(&with_notice(output, notice), project_file)
 }
@@ -295,7 +302,8 @@ impl ProjectHost for AppProjectHost<'_> {
         })
         .map_err(|error| ToolError::new(error.details))?;
         if let Some(previous) = self.slot.as_mut() {
-            previous.save();
+            // Its views said so if it could not be saved.
+            let _ = previous.save();
         }
         *self.slot = Some(opened);
         self.has_opened_a_project = true;

@@ -1,8 +1,14 @@
 //! The project open in the window: its edit history, its file, and automatic saving.
 //!
 //! Every change goes through [`OpenProject::edit`], which applies it as one undo
-//! step, bumps the revision, saves the file and refreshes the snapshot the preview
-//! threads read. Nothing else changes the project.
+//! step, bumps the revision, refreshes the snapshot the preview threads read and
+//! has the file written. Nothing else changes the project.
+//!
+//! The file is written just after the change, on a thread of its own
+//! ([`ProjectWriter`], decision record 0076). Saving, renaming, "save as" and
+//! dropping the project (closing it, or opening another) wait until the newest
+//! state is on the disk; so must whatever ends the program
+//! ([`OpenProject::saving`]).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -20,6 +26,7 @@ use kadr_tools::{CLAUDE_UNDO_LABEL_PREFIX, EditableProject, ToolError, ToolSteps
 use crate::command_error::{CommandError, CommandResult, ErrorCode};
 use crate::editing::ADD_FIRST_VIDEO_UNDO_LABEL;
 use crate::project_view::{ProjectView, ViewContext, build_project_view};
+use crate::project_writer::{ProjectSaving, ProjectWriter, finish_writing_file};
 
 /// Extension of Kadr project files.
 pub const PROJECT_FILE_EXTENSION: &str = "kadr";
@@ -33,11 +40,11 @@ pub struct OpenProject {
     /// Which opening this is, unchanged by renaming or "save as".
     identity: u64,
     file_path: PathBuf,
+    /// Writes the project to `file_path` after every change.
+    writer: ProjectWriter,
     revision: u64,
     /// The format follows the first video placed on the timeline ("Automatic").
     adopts_first_video_format: bool,
-    /// Why the last save failed, if it did.
-    save_failure: Option<String>,
     /// The current project, shared with the preview and sound threads.
     snapshot: Arc<Project>,
     /// The clips Claude's last change touched, for the front end to outline.
@@ -91,6 +98,8 @@ impl OpenProject {
 
     /// Opens the project saved in `file_path`. `describe_pictures` describes its
     /// media files, to correct a project saved before pictures were turned upright.
+    /// A file this program is still writing (the project open now, opened again)
+    /// is read once it is written.
     ///
     /// # Errors
     ///
@@ -99,6 +108,7 @@ impl OpenProject {
         file_path: PathBuf,
         describe_pictures: &PictureDescriber<'_>,
     ) -> CommandResult<Self> {
+        finish_writing_file(&file_path);
         let project = open_project_file(&file_path, describe_pictures).map_err(|error| {
             CommandError::new(ErrorCode::ProjectFileUnreadable, error).about_file(&file_path)
         })?;
@@ -117,10 +127,10 @@ impl OpenProject {
         Ok(Self {
             session,
             identity: LAST_OPENING_NUMBER.fetch_add(1, Ordering::Relaxed) + 1,
+            writer: ProjectWriter::new(file_path.clone()),
             file_path,
             revision: 1,
             adopts_first_video_format,
-            save_failure: None,
             snapshot,
             clips_changed_by_claude: Vec::new(),
         })
@@ -213,13 +223,14 @@ impl OpenProject {
 
     /// The view the front end draws.
     pub fn view(&self) -> ProjectView {
+        let save_failure = self.writer.saving().failure();
         build_project_view(
             self.session.project(),
             &ViewContext {
                 opening_identity: self.identity,
                 revision: self.revision,
                 file_path: &self.file_path,
-                save_failure: self.save_failure.as_deref(),
+                save_failure: save_failure.as_deref(),
                 adopts_first_video_format: self.adopts_first_video_format,
                 undo_label: self.session.next_undo_label(),
                 redo_label: self.session.next_redo_label(),
@@ -228,8 +239,8 @@ impl OpenProject {
     }
 
     /// Applies a change: `change` receives the session and the "Automatic format"
-    /// flag. On success the project is saved and the revision goes up; on failure
-    /// nothing changed.
+    /// flag. On success the revision goes up and the project starts being saved,
+    /// without waiting for the disk; on failure nothing changed.
     ///
     /// # Errors
     ///
@@ -301,34 +312,52 @@ impl OpenProject {
             )
             .about_file(&new_path));
         }
+        // The file that gets the new name holds the newest state, and nothing
+        // writes the old one again.
+        let _ = self.writer.saving().finish();
         fs::rename(&self.file_path, &new_path).map_err(|error| {
             CommandError::new(ErrorCode::ProjectFileNotSaved, error).about_file(&new_path)
         })?;
+        self.writer.follow_file(new_path.clone());
         self.file_path = new_path;
         self.revision += 1;
         Ok(())
     }
 
-    /// Saves the project to `new_path`, which becomes its file from now on.
+    /// Saves the project to `new_path`, which becomes its file from now on. The
+    /// file it leaves keeps the last state before that.
     ///
     /// # Errors
     ///
     /// When the file cannot be written.
     pub fn save_as(&mut self, new_path: PathBuf) -> CommandResult<()> {
+        // A file that cannot be written is often why another one is chosen.
+        let _ = self.writer.saving().finish();
         save_project_file(self.session.project(), &new_path).map_err(|error| {
             CommandError::new(ErrorCode::ProjectFileNotSaved, error).about_file(&new_path)
         })?;
+        self.writer.follow_file(new_path.clone());
+        self.writer.forget_failure();
         self.file_path = new_path;
-        self.save_failure = None;
         self.revision += 1;
         Ok(())
     }
 
-    /// Saves the project to its file now.
-    pub fn save(&mut self) {
-        self.save_failure = save_project_file(self.session.project(), &self.file_path)
-            .err()
-            .map(|error| error.to_string());
+    /// Writes the project to its file now, even if nothing changed since the
+    /// last time (the file may have been deleted), and waits until it is done.
+    ///
+    /// # Errors
+    ///
+    /// Why the file could not be written, which the next views say too.
+    pub fn save(&mut self) -> Result<(), String> {
+        self.writer.write_soon(self.snapshot());
+        self.writer.saving().outcome().map_or(Ok(()), Err)
+    }
+
+    /// The saving of the project, to wait for once the project is let go:
+    /// whoever waits while holding it holds back the user's next change.
+    pub fn saving(&self) -> ProjectSaving {
+        self.writer.saving().clone()
     }
 
     /// The clips Claude's last change added or changed (once: the list empties).
@@ -339,7 +368,7 @@ impl OpenProject {
     fn after_change(&mut self) {
         self.revision += 1;
         self.snapshot = Arc::new(self.session.project().clone());
-        self.save();
+        self.writer.write_soon(Arc::clone(&self.snapshot));
     }
 }
 
@@ -401,13 +430,8 @@ impl EditableProject for OpenProject {
     }
 
     fn save(&mut self) -> Result<(), ToolError> {
-        OpenProject::save(self);
-        match &self.save_failure {
-            Some(failure) => Err(ToolError::new(format!(
-                "the project could not be saved: {failure}"
-            ))),
-            None => Ok(()),
-        }
+        OpenProject::save(self)
+            .map_err(|failure| ToolError::new(format!("the project could not be saved: {failure}")))
     }
 
     fn save_as(&mut self, file_path: PathBuf) -> Result<(), ToolError> {
@@ -464,6 +488,7 @@ mod tests {
     use kadr_core::time::Timestamp;
     use kadr_core::time::{FrameRate, TimeSpan};
     use kadr_core::timeline::TrackKind;
+    use kadr_engine::project_files::load_project_file;
 
     #[test]
     fn every_change_is_saved_and_bumps_the_revision() {
@@ -486,6 +511,95 @@ mod tests {
         open_project.undo().unwrap();
         assert_eq!(open_project.revision(), 3);
         assert!(open_project.snapshot().timeline().tracks().is_empty());
+    }
+
+    /// A new project, `First.kadr` in `folder`.
+    fn first_project(folder: &Path) -> OpenProject {
+        let file_path = folder.join("First.kadr");
+        OpenProject::create(file_path, ProjectSettings::landscape_1080p(), false).unwrap()
+    }
+
+    fn add_track(open_project: &mut OpenProject) {
+        open_project
+            .edit(|session, _| session.execute(AddTrack::new(TrackKind::Video, TrackPosition::Top)))
+            .unwrap();
+    }
+
+    /// How many tracks the project file `file_name` of `folder` has.
+    fn tracks_saved_in(folder: &Path, file_name: &str) -> usize {
+        let project = load_project_file(&folder.join(file_name)).unwrap();
+        project.timeline().tracks().len()
+    }
+
+    #[test]
+    fn a_project_renamed_just_after_a_change_takes_it_along() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut open_project = first_project(folder.path());
+        for round in 0..10 {
+            add_track(&mut open_project);
+            open_project.rename(&format!("Name {round}")).unwrap();
+            let file_name = format!("Name {round}.kadr");
+            assert_eq!(tracks_saved_in(folder.path(), &file_name), round + 1);
+        }
+        add_track(&mut open_project);
+        drop(open_project);
+        assert_eq!(tracks_saved_in(folder.path(), "Name 9.kadr"), 11);
+        // No earlier name came back, nor any half-written file.
+        assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_project_saved_elsewhere_leaves_its_file_as_it_was_then() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut open_project = first_project(folder.path());
+        add_track(&mut open_project);
+        open_project
+            .save_as(folder.path().join("Copy.kadr"))
+            .unwrap();
+        assert_eq!(tracks_saved_in(folder.path(), "First.kadr"), 1);
+        assert_eq!(tracks_saved_in(folder.path(), "Copy.kadr"), 1);
+
+        add_track(&mut open_project);
+        drop(open_project);
+        assert_eq!(tracks_saved_in(folder.path(), "First.kadr"), 1);
+        assert_eq!(tracks_saved_in(folder.path(), "Copy.kadr"), 2);
+    }
+
+    #[test]
+    fn a_failed_save_is_told_and_the_next_change_saves_everything() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut open_project = first_project(folder.path());
+        // A folder where the temporary file goes: nothing can be written.
+        let obstacle = folder.path().join("First.kadr.saving");
+        fs::create_dir(&obstacle).unwrap();
+        add_track(&mut open_project);
+        let failure = open_project.saving().outcome();
+        assert!(failure.is_some());
+        assert_eq!(open_project.view().save_failure, failure);
+        assert_eq!(tracks_saved_in(folder.path(), "First.kadr"), 0);
+        assert_eq!(open_project.save(), Err(failure.unwrap()));
+
+        // "Save as" gets the work out of there.
+        open_project
+            .save_as(folder.path().join("Copy.kadr"))
+            .unwrap();
+        assert_eq!(open_project.view().save_failure, None);
+        assert_eq!(tracks_saved_in(folder.path(), "Copy.kadr"), 1);
+
+        fs::remove_dir(&obstacle).unwrap();
+        add_track(&mut open_project);
+        assert_eq!(open_project.saving().outcome(), None);
+        assert_eq!(open_project.view().save_failure, None);
+        assert_eq!(tracks_saved_in(folder.path(), "Copy.kadr"), 2);
+    }
+
+    #[test]
+    fn a_file_deleted_meanwhile_is_made_again_by_saving() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut open_project = first_project(folder.path());
+        fs::remove_file(folder.path().join("First.kadr")).unwrap();
+        open_project.save().unwrap();
+        assert_eq!(tracks_saved_in(folder.path(), "First.kadr"), 0);
     }
 
     #[test]

@@ -117,7 +117,8 @@ its `speech` feature the transcribed subtitles: only the desktop turns them on.
 
 | Module | Role |
 |---|---|
-| `open_project.rs` (shared) | The project being edited: `EditSession` (undo / redo), its `.kadr` file, the revision counter, the snapshot shared with the worker threads. **Every change goes through `OpenProject::edit`**, which saves the file afterwards |
+| `open_project.rs` (shared) | The project being edited: `EditSession` (undo / redo), its `.kadr` file, the revision counter, the snapshot shared with the worker threads. **Every change goes through `OpenProject::edit`**, which has the file saved afterwards |
+| `project_writer.rs` (shared) | The thread that saves the open project just after each change (decision record 0076, "Projects on disk" below) |
 | `editing.rs` (shared) | `EditRequest`: what the interface can ask, and the rules each request follows (for example *add at the end of the first track of the right kind*). One request is one undo step; undo labels are keys the front end translates |
 | `project_view.rs` (shared) | `ProjectView`: the description the front end draws, rebuilt after every change, with tracks in display order and computed clip lengths |
 | `media_workers.rs` | The preview and thumbnail threads, which own their decoders (FFmpeg's are not `Send`). The preview thread renders only the newest waiting request. Both read proxies when they are ready, and close their files on request. Dropping a worker ends its thread and waits for it; tests (`AppState::for_tests`) give the preview the CPU renderer, so they open no GPU |
@@ -262,8 +263,23 @@ waiting; a new start, speed, revision or size asks its frames afresh.
 
 - New projects go to `Documents/Kadr/<name>.kadr`; a taken name gets a number.
 - The project is saved after **every** change (atomic write: a temporary file, then a
-  rename). A failed save shows *Not saved* in the top bar with the reason; the next
-  change, or Ctrl+S, tries again.
+  rename), **just after the answer to it** (decision record 0076). `ProjectWriter`
+  (`project_writer.rs`) hands the newest project to a thread that starts at once; one
+  replaced before its turn is never written. A writer's lock is never held during the
+  write, nor is the open project.
+- Whoever leaves the project waits until its newest state is on the disk: dropping an
+  `OpenProject` does (closing it, opening another), and so do *Save*, a rename, "save
+  as", Claude's changes before Claude is answered, opening the same file again
+  (`finish_writing_file`), the app's exit (`RunEvent::Exit`) and, on Android, the app
+  going to the background (`WindowEvent::Suspended`). **A new way of leaving the project
+  or of reading its file must wait too**: `OpenProject::saving().finish()`, without
+  holding the project.
+- One project file is written at a time in the program, so two openings of one file
+  never write it together.
+- A failed save shows *Not saved* in the top bar with the reason. The view of a change
+  only knows about the saves before it: `state/saveState.svelte.ts` waits for the save
+  after each view (`wait_until_saved`) and says how it ended. The next change, Ctrl+S or
+  leaving the project tries again.
 - Renaming the project renames its file. The recent list follows renames.
 
 ## Editing on the timeline

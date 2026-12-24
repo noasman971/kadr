@@ -7,6 +7,7 @@
   import { t, undoStepDisplayName } from "../../i18n/i18n.svelte";
   import { editor } from "../../state/editor.svelte";
   import { exportJob } from "../../state/exportJob.svelte";
+  import { saveState } from "../../state/saveState.svelte";
   import Button from "../../ui/Button.svelte";
   import Icon from "../../ui/Icon.svelte";
   import IconButton from "../../ui/IconButton.svelte";
@@ -69,8 +70,8 @@
       onkeydown={handleNameKeydown}
       spellcheck="false"
     />
-    {#if view.saveFailure}
-      <span class="save-state failed" title={view.saveFailure}><Icon name="alert" size={14} />{t("topBar.notSaved")}</span>
+    {#if saveState.failure !== null}
+      <span class="save-state failed" title={saveState.failure}><Icon name="alert" size={14} />{t("topBar.notSaved")}</span>
     {:else}
       <span class="save-state" title={view.filePath}><Icon name="check" size={14} />{t("topBar.saved")}</span>
     {/if}

@@ -6,7 +6,8 @@
 //! and sound; the front end draws them and sends user gestures back as edit
 //! requests. See `docs/desktop-app.md` and decision record 0022.
 //!
-//! - [`open_project`]: the project being edited, saved after every change;
+//! - [`open_project`]: the project being edited, saved after every change, and
+//!   waited for before the app exits;
 //! - [`editing`]: the edit requests and the rules each one follows;
 //! - [`tracking_job`], [`blur_results`] and [`blur_overlay`]: following a box
 //!   drawn on the preview for a new or corrected blur, and what the preview
@@ -44,7 +45,7 @@ pub use kadr_app_backend::{
     sound_view, stabilization_job, stabilization_results, text_library, tracking_job, waveforms,
 };
 
-use tauri::{Emitter, Manager};
+use tauri::{Emitter, Manager, RunEvent};
 
 use crate::app_state::AppState;
 use crate::commands::{
@@ -60,7 +61,7 @@ const PROXIES_FOLDER_NAME: &str = "proxies";
 /// The event carrying a video's proxy state ([`proxy_jobs::ProxyStatus`]).
 const PROXY_CHANGED_EVENT: &str = "proxy-changed";
 
-/// Starts the app and returns when its window is closed.
+/// Starts the app, which ends the program when its window is closed.
 ///
 /// # Errors
 ///
@@ -103,6 +104,7 @@ pub fn run() -> Result<(), tauri::Error> {
             project_commands::rename_project,
             project_commands::save_project_as,
             project_commands::save_project,
+            project_commands::wait_until_saved,
             editing_commands::apply_edit,
             editing_commands::undo,
             editing_commands::redo,
@@ -154,5 +156,13 @@ pub fn run() -> Result<(), tauri::Error> {
             claude_commands::remove_claude_folder,
             claude_commands::connect_claude_desktop,
         ])
-        .run(tauri::generate_context!())
+        .build(tauri::generate_context!())?
+        .run(|app, event| {
+            // The last changes may still be on their way to the disk (decision
+            // record 0076). The window is already gone: nobody waits for it.
+            if matches!(event, RunEvent::Exit) {
+                project_commands::finish_saving_open_project(&app.state::<AppState>());
+            }
+        });
+    Ok(())
 }

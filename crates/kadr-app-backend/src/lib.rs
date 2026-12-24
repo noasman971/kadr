@@ -7,6 +7,8 @@
 //! once for both:
 //!
 //! - [`open_project`]: the project being edited, saved after every change;
+//! - [`project_writer`]: the thread that writes it to its file, just after each
+//!   change (decision record 0076);
 //! - [`editing`]: the edit requests and the rules each one follows, one undo
 //!   step per gesture;
 //! - [`project_view`]: the description of the project a front end draws (the
@@ -62,6 +64,7 @@ pub mod media_workers;
 pub mod open_project;
 pub mod playback_sound;
 pub mod project_view;
+pub mod project_writer;
 pub mod silence_search;
 pub mod sound_view;
 #[cfg(feature = "speech")]
