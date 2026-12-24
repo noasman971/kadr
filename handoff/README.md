@@ -4,6 +4,29 @@ This branch, `handoff/session-2026-12-23`, only carries notes and small tools. *
 Once the phone has the APK, delete it and the draft release `apk-2026-12-23`, with the owner's OK. Never
 publish that release: it would create a tag.
 
+## Where things stand on 2026-12-24 (read this first; the rest is from the 23rd)
+
+- **All the code is in `main`** (`8a3c30f`, #88), and no pull request is open. Since the 23rd: a phone's
+  preview reads originals small and its GPU reads large videos (decisions 0073 and 0074), clicks that are
+  felt and edges that hold on the timeline (0148, #86), the preview zoomed to place a blur (0149, #87),
+  and CI jobs started again when GitHub has no computer for them (#88, checked on GitHub).
+- **The owner accepted the redesigned editor on their phone** (the APK "v3"). The APK "v4" of the 24th
+  (#86 and #87) was sent to them as a file, and was only checked on the emulator. **Next step: hear how
+  the clicks feel.** If they are still too faint, the choice is in `HapticFeedback.kt`.
+- **The phone's Kadr carries the laptop's debug key**, which is not in this repository and never goes
+  there (it is public). An APK built on the desktop PC is refused by the phone until it is signed with
+  that key: sign it again on the laptop (`handoff/scripts/resign-apk.ps1`), or have the owner carry the
+  laptop's `debug.keystore` to the desktop PC themselves, kept beside that computer's own, not over it.
+- APKs reach the phone as files the owner opens there; there is no USB cable. `adb` works over Wi-Fi
+  only, with a port that changes each time.
+- `main`'s checks are all green, macOS included, at the second attempt: "Retry CI" (#88) started the
+  macOS job again by itself.
+- Still waiting for the owner: the end test of phase 7 (`v0.8.0`), the checks of 8h and 8i (`v0.9.0`),
+  and their OK before this branch and the draft release `apk-2026-12-23` are deleted.
+
+To resume on the desktop PC: `git switch main`, `git pull --ff-only`, `git fetch --prune`, then read
+`docs/status.md` and this page.
+
 ## In one minute
 
 - **All the code is in `main`.** The phone's redesigned editor (phase 9t) is merged: #78, #79, #80,
