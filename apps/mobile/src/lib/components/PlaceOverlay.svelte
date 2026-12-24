@@ -25,6 +25,7 @@
     pictureValuesAt,
     valuesAfterKey,
   } from "../gestures/pictureGestures";
+  import { cornerButtonPlaces, type BoxCorners, type CanvasOnScreen } from "../gestures/cornerButtons";
   import { PlaceGesture, TAP_DISTANCE_IN_CSS_PIXELS, type Placed, type PlaceStart } from "../gestures/placeGesture.svelte";
   import { translate } from "../i18n/translate";
   import { elementUnder, elementsShownAt, placedClip, placedTitle } from "../state/canvasElements";
@@ -33,10 +34,6 @@
 
   /** A finger this close to a title or a picture (CSS pixels) is on it: titles can be thin. */
   const REACH_IN_CSS_PIXELS = 16;
-  /** How far outside the box its corner buttons stand (CSS pixels). */
-  const BUTTON_DISTANCE_IN_CSS_PIXELS = 8;
-  /** Half a corner button: they stay whole inside the preview. */
-  const BUTTON_RADIUS_IN_CSS_PIXELS = 14;
 
   const settings = $derived(editorSession.view?.settings ?? null);
   const title = $derived(editorSession.title.selected?.title ?? null);
@@ -53,8 +50,8 @@
 
   const gesture = new PlaceGesture();
   let surface: SVGSVGElement | undefined = $state();
-  /** Where the canvas is inside the preview: CSS pixels per canvas pixel, and its corner. */
-  let screen = $state.raw({ scale: 1, left: 0, top: 0, width: 0, height: 0 });
+  /** Where the canvas is inside the preview. */
+  let screen = $state.raw<CanvasOnScreen>({ scale: 1, left: 0, top: 0, width: 0, height: 0 });
   /** A finger holds the handle that turns and resizes: it stays under it. */
   let isTurning = $state(false);
   /** A finger down beside the box: a tap there selects something else, or nothing. */
@@ -128,7 +125,7 @@
       { x: width, y: 0 },
       { x: width, y: height },
       { x: 0, y: height },
-    ].map((corner) => applyMatrix(matrix, corner)) as [Point, Point, Point, Point];
+    ].map((corner) => applyMatrix(matrix, corner)) as BoxCorners;
   });
   const outline = $derived(corners?.map((corner) => `${corner.x},${corner.y}`).join(" ") ?? null);
 
@@ -146,17 +143,7 @@
     if (!corners || !title) {
       return null;
     }
-    const middle = { x: (corners[0].x + corners[2].x) / 2, y: (corners[0].y + corners[2].y) / 2 };
-    const [deletes, changes, turns, duplicates] = corners.map((corner) => {
-      const length = Math.hypot(corner.x - middle.x, corner.y - middle.y) || 1;
-      const away = BUTTON_DISTANCE_IN_CSS_PIXELS / length;
-      const x = screen.left + corner.x * screen.scale + (corner.x - middle.x) * away;
-      const y = screen.top + corner.y * screen.scale + (corner.y - middle.y) * away;
-      return {
-        x: clamp(x, BUTTON_RADIUS_IN_CSS_PIXELS, screen.width - BUTTON_RADIUS_IN_CSS_PIXELS),
-        y: clamp(y, BUTTON_RADIUS_IN_CSS_PIXELS, screen.height - BUTTON_RADIUS_IN_CSS_PIXELS),
-      };
-    }) as [Point, Point, Point, Point];
+    const [deletes, changes, turns, duplicates] = cornerButtonPlaces(corners, screen);
     return { deletes, changes, turns, duplicates };
   });
 
@@ -339,10 +326,6 @@
         editorSession.select(created[0]);
       }
     }
-  }
-
-  function clamp(value: number, minimum: number, maximum: number): number {
-    return Math.min(Math.max(value, minimum), Math.max(minimum, maximum));
   }
 </script>
 

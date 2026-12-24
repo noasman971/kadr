@@ -22,6 +22,11 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   move the picture, so that the box fits a small face. The button in the corner goes
   closer on the box, then shows the whole picture again (decision record 0149).
 
+### Fixed (small titles on the phone's preview)
+
+- A finger on the middle of a small title moves it: the buttons at its corners covered
+  it, and the finger turned the title instead.
+
 ### Fixed (vibrations that were not felt)
 
 - The phone's vibrations were too faint to be felt on some phones: Kadr now plays
