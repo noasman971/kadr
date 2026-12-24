@@ -1153,7 +1153,8 @@ mod tests {
                         },
                         confidence: TrackingConfidence::Confident,
                         origin: RegionSampleOrigin::UserSelection,
-                    }],
+                    }]
+                    .into(),
                     ..TrackedBlur::with_default_style()
                 }),
             ))

@@ -260,7 +260,7 @@ impl ProjectMaker {
             })
             .collect();
         let mut blur = TrackedBlur::with_default_style();
-        blur.region_samples = region_samples;
+        blur.region_samples = region_samples.into();
         self.apply(AddEffect::new(clip_id, EffectKind::TrackedBlur(blur)));
     }
 

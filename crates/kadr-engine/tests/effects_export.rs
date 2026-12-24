@@ -224,7 +224,7 @@ fn moving_white_box() -> EffectKind {
         shape: BlurShape::Rectangle,
         margin_in_percent: 0.0,
         edge_softness_in_pixels: 0.0,
-        region_samples: vec![region_sample(0, 0.0), region_sample(2, 160.0)],
+        region_samples: vec![region_sample(0, 0.0), region_sample(2, 160.0)].into(),
         hand_placed_boxes: Vec::new(),
         off_stretches: Vec::new(),
     })
@@ -360,7 +360,7 @@ fn white_box_analysed_on_the_first_second() -> EffectKind {
         shape: BlurShape::Rectangle,
         margin_in_percent: 100.0,
         edge_softness_in_pixels: 0.0,
-        region_samples: vec![sample_at(0), sample_at(1)],
+        region_samples: vec![sample_at(0), sample_at(1)].into(),
         hand_placed_boxes: Vec::new(),
         off_stretches: Vec::new(),
     })

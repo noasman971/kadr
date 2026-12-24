@@ -3783,7 +3783,8 @@ mod tests {
                     RegionSampleOrigin::Tracker,
                 ),
                 sample(2, TrackingConfidence::Lost, RegionSampleOrigin::Tracker),
-            ],
+            ]
+            .into(),
             ..TrackedBlur::with_default_style()
         };
         session
