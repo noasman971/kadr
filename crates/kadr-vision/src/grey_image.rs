@@ -123,11 +123,8 @@ impl GreyImage {
     /// The value at any point, interpolated between the four nearest pixel
     /// centres. Points outside the image take the value of the nearest edge pixel.
     pub fn sample(&self, x: f32, y: f32) -> f32 {
-        let column = (x - 0.5).clamp(0.0, (self.width - 1) as f32);
-        let row = (y - 0.5).clamp(0.0, (self.height - 1) as f32);
-        let (left, top) = (column.floor(), row.floor());
-        let (weight_right, weight_bottom) = (column - left, row - top);
-        let (left, top) = (left as usize, top as usize);
+        let (left, weight_right) = pixel_before_and_weight_after(x, self.width);
+        let (top, weight_bottom) = pixel_before_and_weight_after(y, self.height);
         let right = (left + 1).min(self.width - 1);
         let bottom = (top + 1).min(self.height - 1);
         let top_mix =
@@ -135,6 +132,79 @@ impl GreyImage {
         let bottom_mix = self.value(left, bottom) * (1.0 - weight_right)
             + self.value(right, bottom) * weight_right;
         top_mix * (1.0 - weight_bottom) + bottom_mix * weight_bottom
+    }
+
+    /// Where `positions`, horizontal ones, fall between the columns of the image.
+    pub(crate) fn columns_at<const COUNT: usize>(
+        &self,
+        positions: [f32; COUNT],
+    ) -> AxisPositions<COUNT> {
+        AxisPositions::new(positions, self.width)
+    }
+
+    /// Where `positions`, vertical ones, fall between the rows of the image.
+    pub(crate) fn rows_at<const COUNT: usize>(
+        &self,
+        positions: [f32; COUNT],
+    ) -> AxisPositions<COUNT> {
+        AxisPositions::new(positions, self.height)
+    }
+
+    /// The values at every crossing of `rows` and `columns` (made for this image
+    /// by [`Self::rows_at`] and [`Self::columns_at`]), row after row. Each one is
+    /// exactly what [`Self::sample`] gives there, to the bit: the same
+    /// operations, whose shared parts (the weights of a column, the pixels of a
+    /// row mixed along it) are worked out once.
+    pub(crate) fn sample_grid<const COLUMNS: usize, const ROWS: usize>(
+        &self,
+        columns: &AxisPositions<COLUMNS>,
+        rows: &AxisPositions<ROWS>,
+    ) -> [[f32; COLUMNS]; ROWS] {
+        // The row under one line of points is usually the row above the next one.
+        let mut lower_row = rows.before[0];
+        let mut lower_mix = self.mixed_along_row(columns, lower_row);
+        std::array::from_fn(|index| {
+            let (top, bottom) = (rows.before[index], rows.after[index]);
+            let top_mix = if top == lower_row {
+                lower_mix
+            } else {
+                self.mixed_along_row(columns, top)
+            };
+            let bottom_mix = if bottom == top {
+                top_mix
+            } else {
+                self.mixed_along_row(columns, bottom)
+            };
+            (lower_row, lower_mix) = (bottom, bottom_mix);
+            let weight_bottom = rows.weights_after[index];
+            std::array::from_fn(|column| {
+                top_mix[column] * (1.0 - weight_bottom) + bottom_mix[column] * weight_bottom
+            })
+        })
+    }
+
+    /// The pixels of `row` mixed at each of `columns`, along the row only.
+    fn mixed_along_row<const COUNT: usize>(
+        &self,
+        columns: &AxisPositions<COUNT>,
+        row: usize,
+    ) -> [f32; COUNT] {
+        let pixels = &self.values[row * self.width..(row + 1) * self.width];
+        let weights = &columns.weights_after;
+        // Points a pixel apart, away from the edges: their pixels follow each
+        // other in memory, which the compiler reads and mixes several at a time.
+        if let Some(first) = columns.first_of_consecutive
+            && let Some(lefts) = pixels[first..].first_chunk::<COUNT>()
+            && let Some(rights) = pixels[first + 1..].first_chunk::<COUNT>()
+        {
+            return std::array::from_fn(|index| {
+                lefts[index] * (1.0 - weights[index]) + rights[index] * weights[index]
+            });
+        }
+        std::array::from_fn(|index| {
+            pixels[columns.before[index]] * (1.0 - weights[index])
+                + pixels[columns.after[index]] * weights[index]
+        })
     }
 
     /// The horizontal and vertical brightness slopes at a point, per pixel
@@ -191,6 +261,59 @@ impl GreyImage {
             width: half_width,
             height: half_height,
             values,
+        }
+    }
+}
+
+/// The last pixel whose centre is at or before `position` along a side of `side`
+/// pixels, and how much the pixel after it weighs in the value there. Positions
+/// before the first centre or after the last one are brought back to it.
+fn pixel_before_and_weight_after(position: f32, side: usize) -> (usize, f32) {
+    let from_first_centre = (position - 0.5).clamp(0.0, (side - 1) as f32);
+    // Never negative: dropping the decimals rounds down, without the function
+    // call `floor` needs on the oldest processors Kadr runs on. An image's side
+    // fits an `i32`, whose conversions are the ones processors do the fastest.
+    let pixel_before = from_first_centre as i32;
+    (
+        pixel_before as usize,
+        from_first_centre - pixel_before as f32,
+    )
+}
+
+/// Where `COUNT` positions along one side of an image fall between its pixels
+/// (see [`GreyImage::sample_grid`]).
+#[derive(Debug, Clone)]
+pub(crate) struct AxisPositions<const COUNT: usize> {
+    /// The pixel before each position.
+    before: [usize; COUNT],
+    /// The pixel after it (the same one at the image's last pixel).
+    after: [usize; COUNT],
+    /// How much the pixel after weighs in the value at the position.
+    weights_after: [f32; COUNT],
+    /// The first `before`, when each position's two pixels are one pixel further
+    /// than the previous position's, with no edge pixel repeated.
+    first_of_consecutive: Option<usize>,
+}
+
+impl<const COUNT: usize> AxisPositions<COUNT> {
+    /// Where `positions` fall along a side of `side` pixels.
+    fn new(positions: [f32; COUNT], side: usize) -> Self {
+        let pixels_and_weights =
+            positions.map(|position| pixel_before_and_weight_after(position, side));
+        let before = pixels_and_weights.map(|(pixel_before, _)| pixel_before);
+        let first = before[0];
+        // Rounding can skip a pixel between two positions one pixel apart: each
+        // one is checked.
+        let are_consecutive = first + COUNT < side
+            && before
+                .iter()
+                .enumerate()
+                .all(|(index, &pixel)| pixel == first + index);
+        Self {
+            before,
+            after: before.map(|pixel| (pixel + 1).min(side - 1)),
+            weights_after: pixels_and_weights.map(|(_, weight)| weight),
+            first_of_consecutive: are_consecutive.then_some(first),
         }
     }
 }
@@ -402,6 +525,64 @@ mod tests {
         assert_eq!(image.sample(0.75, 0.5), 25.0);
         assert_eq!(image.sample(-5.0, 3.0), 0.0);
         assert_eq!(image.gradient(1.0, 0.5).0, 50.0);
+    }
+
+    #[test]
+    fn a_grid_of_points_gives_the_same_values_as_each_point_alone() {
+        const COUNT: usize = 5;
+        // `sample` against its definition too: the pixel before a point is the
+        // largest whole number under it.
+        let defined_sample = |image: &GreyImage, x: f32, y: f32| {
+            let column = (x - 0.5).clamp(0.0, (image.width() - 1) as f32);
+            let row = (y - 0.5).clamp(0.0, (image.height() - 1) as f32);
+            let (weight_right, weight_bottom) = (column - column.floor(), row - row.floor());
+            let (left, top) = (column.floor() as usize, row.floor() as usize);
+            let right = (left + 1).min(image.width() - 1);
+            let bottom = (top + 1).min(image.height() - 1);
+            let mixed_along = |row: usize| {
+                image.value(left, row) * (1.0 - weight_right)
+                    + image.value(right, row) * weight_right
+            };
+            mixed_along(top) * (1.0 - weight_bottom) + mixed_along(bottom) * weight_bottom
+        };
+        for (width, height) in [(1, 1), (4, 3), (6, 7), (640, 40)] {
+            let image = GreyImage::from_fn(width, height, |column, row| {
+                ((column * 37 + row * 101) % 251) as f32 + 0.3
+            });
+            // Inside, across each edge, far outside, upwards and by other steps
+            // than a pixel, and just under whole numbers, where rounding makes
+            // neighbouring points skip a pixel.
+            for start in [
+                -9.0_f32,
+                -0.5,
+                0.5,
+                1.37,
+                2.999_999_8,
+                511.499_97,
+                634.7,
+                900.0,
+            ] {
+                for step in [1.0_f32, 0.6, 2.5, -1.0] {
+                    let positions = |start: f32| -> [f32; COUNT] {
+                        std::array::from_fn(|index| start + index as f32 * step)
+                    };
+                    let (xs, ys) = (positions(start), positions(start * 0.05 + 0.2));
+                    let grid = image.sample_grid(&image.columns_at(xs), &image.rows_at(ys));
+                    for (y, row) in ys.into_iter().zip(grid) {
+                        for (x, value) in xs.into_iter().zip(row) {
+                            let expected = defined_sample(&image, x, y).to_bits();
+                            assert_eq!(value.to_bits(), expected, "({x}, {y})");
+                            assert_eq!(image.sample(x, y).to_bits(), expected, "({x}, {y})");
+                        }
+                    }
+                }
+            }
+        }
+        // A position that is not a number stays one, without a panic.
+        let image = GreyImage::from_fn(6, 4, |_, _| 3.0);
+        assert!(image.sample(f32::NAN, 1.0).is_nan());
+        let nowhere = image.sample_grid(&image.columns_at([f32::NAN]), &image.rows_at([1.0]));
+        assert!(nowhere[0][0].is_nan());
     }
 
     #[test]
