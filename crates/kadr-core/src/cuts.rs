@@ -135,10 +135,21 @@ impl Cut {
     /// entry transition the clip after it has in `project` (zero when it has
     /// enough source past the cut, or no transition).
     pub fn held_frame_duration(&self, project: &Project) -> TimeSpan {
-        let Some(source_left) = self.source_left_after_cut else {
+        if self.source_left_after_cut.is_none() {
             return TimeSpan::ZERO;
-        };
-        let Ok((_, clip_after)) = project.require_clip(self.clip_after_id) else {
+        }
+        project
+            .timeline()
+            .find_clip(self.clip_after_id)
+            .map_or(TimeSpan::ZERO, |(_, clip_after)| {
+                self.held_frame_duration_under(clip_after)
+            })
+    }
+
+    /// [`Cut::held_frame_duration`] for whoever holds the clip after the cut
+    /// already: a view of the whole timeline looks for no clip.
+    pub fn held_frame_duration_under(&self, clip_after: &Clip) -> TimeSpan {
+        let Some(source_left) = self.source_left_after_cut else {
             return TimeSpan::ZERO;
         };
         let (entry_duration, _) = fitted_edge_durations(
@@ -217,9 +228,7 @@ pub fn edge_holding_transition(
         return Ok((clip_id, edge));
     }
     let clip_after_cut = track
-        .clips()
-        .iter()
-        .find(|other| other.timeline_start == clip.timeline_end() && other.id != clip_id)
+        .clip_touching_end_of(clip)
         .filter(|other| reason_clip_takes_no_transition(project, track, other).is_none());
     Ok(match clip_after_cut {
         Some(clip_after) => (clip_after.id, ClipEdge::Start),
@@ -241,7 +250,13 @@ pub(crate) fn video_tracks(project: &Project) -> impl Iterator<Item = &Track> {
 /// (texts, still images and freeze frames hold as they are, files of unknown
 /// length are trusted).
 pub fn source_left_after_end(project: &Project, clip: &Clip) -> Option<TimeSpan> {
-    let ClipContent::Media(segment) = &clip.content else {
+    source_left_after_content(project, &clip.content)
+}
+
+/// [`source_left_after_end`] for the content of a clip: what the clip would
+/// have left with that content.
+pub fn source_left_after_content(project: &Project, content: &ClipContent) -> Option<TimeSpan> {
+    let ClipContent::Media(segment) = content else {
         return None;
     };
     let description = &project.media_asset(segment.media_asset_id)?.description;

@@ -740,21 +740,30 @@ impl CutIndex {
         }
     }
 
-    fn transitions_of(&self, project: &Project, track: &Track, clip: &Clip) -> ClipTransitionsView {
+    /// The transitions of `clip`, on `track`; `previous_clip` is the one before
+    /// it there, touching it or not.
+    fn transitions_of(
+        &self,
+        project: &Project,
+        track: &Track,
+        previous_clip: Option<&Clip>,
+        clip: &Clip,
+        longest: LongestTransitions,
+    ) -> ClipTransitionsView {
         let cut_before = self.by_clip_after.get(&clip.id);
-        let lent_by_previous_clip = cut_before
-            .and_then(|cut| project.require_clip(cut.clip_before_id?).ok())
-            .map_or(0, |(_, previous_clip)| {
-                previous_clip.lent_to_transition.ticks()
-            });
-        let longest = LongestTransitions::of(project, track, clip);
+        let lent_by_previous_clip = previous_clip
+            .filter(|previous| {
+                cut_before.is_some_and(|cut| cut.clip_before_id == Some(previous.id))
+            })
+            .map_or(0, |previous| previous.lent_to_transition.ticks());
         ClipTransitionsView {
             can_have_transitions: reason_clip_takes_no_transition(project, track, clip).is_none(),
             entry: clip.entry_transition.map(TransitionView::of),
             exit: clip.exit_transition.map(TransitionView::of),
             previous_clip_id: cut_before.and_then(|cut| cut.clip_before_id),
             next_clip_id: self.next_clip_by_clip_before.get(&clip.id).copied(),
-            held_frame_ticks: cut_before.map_or(0, |cut| cut.held_frame_duration(project).ticks()),
+            held_frame_ticks: cut_before
+                .map_or(0, |cut| cut.held_frame_duration_under(clip).ticks()),
             handle_ticks: cut_before
                 .and_then(|cut| cut.source_left_after_cut)
                 .map(TimeSpan::ticks),
@@ -804,11 +813,7 @@ pub fn build_project_view(project: &Project, context: &ViewContext<'_>) -> Proje
         },
         adopts_first_video_format: context.adopts_first_video_format,
         duration_ticks: project.timeline().duration().ticks(),
-        media: project
-            .media_assets()
-            .iter()
-            .map(|media_asset| media_view_of(project, media_asset))
-            .collect(),
+        media: media_views_of(project),
         tracks: {
             let cut_index = CutIndex::of(project);
             let tracks_with_sound = project.track_ids_with_sound();
@@ -842,7 +847,25 @@ pub fn tracks_in_display_order(project: &Project) -> Vec<&Track> {
     video_tracks.chain(audio_tracks).collect()
 }
 
-fn media_view_of(project: &Project, media_asset: &MediaAsset) -> MediaView {
+/// Every media file, with how many clips use it, counted in one pass.
+fn media_views_of(project: &Project) -> Vec<MediaView> {
+    let mut use_counts: HashMap<MediaAssetId, usize> = HashMap::new();
+    for (_, clip) in project.timeline().all_clips() {
+        if let Some(media_asset_id) = clip.media_asset_id() {
+            *use_counts.entry(media_asset_id).or_default() += 1;
+        }
+    }
+    project
+        .media_assets()
+        .iter()
+        .map(|media_asset| {
+            let use_count = use_counts.get(&media_asset.id).copied().unwrap_or(0);
+            media_view_of(media_asset, use_count)
+        })
+        .collect()
+}
+
+fn media_view_of(media_asset: &MediaAsset, use_count: usize) -> MediaView {
     let description = &media_asset.description;
     MediaView {
         id: media_asset.id,
@@ -858,7 +881,7 @@ fn media_view_of(project: &Project, media_asset: &MediaAsset) -> MediaView {
         height: description.picture_size.map(|size| size.height_in_pixels),
         has_picture: description.has_picture(),
         has_sound: description.has_audio(),
-        use_count: project.clips_using_media_asset(media_asset.id).len(),
+        use_count,
         is_missing: !description.file_path.exists(),
     }
 }
@@ -881,12 +904,23 @@ fn track_view_of(
         has_sound: tracks_with_sound.contains(&track.id),
         is_hidden: track.is_hidden,
         subtitle_style: track.subtitle_style.as_ref().map(SubtitleStyleView::of),
-        clips: track
-            .clips()
-            .iter()
-            .map(|clip| clip_view_of(project, track, clip, cut_index))
-            .collect(),
+        clips: clip_views_of(project, track, cut_index),
     }
+}
+
+fn clip_views_of(project: &Project, track: &Track, cut_index: &CutIndex) -> Vec<ClipView> {
+    let mut previous_clip = None;
+    track
+        .clips()
+        .iter()
+        .zip(LongestTransitions::of_track(project, track))
+        .map(|(clip, longest)| {
+            let transitions =
+                cut_index.transitions_of(project, track, previous_clip, clip, longest);
+            previous_clip = Some(clip);
+            clip_view_of(project, track, clip, transitions)
+        })
+        .collect()
 }
 
 fn property_view_of(value: &AnimatedValue) -> PropertyView {
@@ -904,7 +938,12 @@ fn property_view_of(value: &AnimatedValue) -> PropertyView {
     }
 }
 
-fn clip_view_of(project: &Project, track: &Track, clip: &Clip, cut_index: &CutIndex) -> ClipView {
+fn clip_view_of(
+    project: &Project,
+    track: &Track,
+    clip: &Clip,
+    transitions: ClipTransitionsView,
+) -> ClipView {
     let cue_text = match &clip.content {
         ClipContent::Subtitle(cue) => Some(cue.text.clone()),
         ClipContent::Media(_) | ClipContent::FrozenFrame(_) | ClipContent::Text(_) => None,
@@ -1048,7 +1087,7 @@ fn clip_view_of(project: &Project, track: &Track, clip: &Clip, cut_index: &CutIn
         tracked_blurs: tracked_blurs_of(project, clip),
         stabilization: stabilization_of(project, clip),
         effect_count: clip.effects.len(),
-        transitions: cut_index.transitions_of(project, track, clip),
+        transitions,
         text_animations: match &clip.content {
             ClipContent::Text(text_content) => Some(TextAnimationsView::of(text_content)),
             ClipContent::Media(_) | ClipContent::FrozenFrame(_) | ClipContent::Subtitle(_) => None,

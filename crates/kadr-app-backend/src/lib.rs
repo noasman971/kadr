@@ -59,11 +59,15 @@ pub mod blur_results;
 pub mod command_error;
 pub mod editing;
 pub mod export_job;
+#[cfg(test)]
+mod generated_projects;
 pub mod loudness_jobs;
 pub mod media_workers;
 pub mod open_project;
 pub mod playback_sound;
 pub mod project_view;
+#[cfg(test)]
+mod project_view_reference;
 pub mod project_writer;
 pub mod silence_search;
 pub mod sound_view;
