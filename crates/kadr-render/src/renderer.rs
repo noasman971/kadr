@@ -105,18 +105,19 @@ pub(crate) fn pass_through_frame(
     let [layer] = layers else {
         return None;
     };
-    is_drawn_as_it_is(canvas, layers).then(|| layer.picture.clone())
+    is_drawn_as_it_is(canvas, layers).then(|| layer.picture.as_ref().clone())
 }
 
 /// Whether rendering `layers` on `canvas` draws nothing and hands over the one
 /// picture as it is (a single opaque video at the canvas size, in the output
-/// colour space, colours unchanged): the cheapest frame there is. The caller
-/// checks that no [`LayerTransition`] is on.
+/// colour space, colours unchanged): the cheapest frame there is, above all for
+/// a caller that then takes the layer's picture instead of asking a renderer for
+/// a copy. The caller checks that no [`LayerTransition`] is on.
 pub fn is_drawn_as_it_is(canvas: &CanvasDescription, layers: &[VisualLayer<'_>]) -> bool {
     let [layer] = layers else {
         return false;
     };
-    let VideoFrame::Yuv420(picture) = layer.picture else {
+    let VideoFrame::Yuv420(picture) = layer.picture.as_ref() else {
         return false;
     };
     if picture.color_space() != YuvColorSpace::BT709_LIMITED

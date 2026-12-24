@@ -8,7 +8,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::cell::RefCell;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use image::{Rgba, RgbaImage};
 use kadr_core::clip::{CropInsets, TextStyle};
@@ -74,7 +74,7 @@ fn canvas(width_in_pixels: u32, height_in_pixels: u32) -> CanvasDescription {
 }
 
 /// A video-like picture: smooth colour gradients plus a sharp white square.
-fn gradient_video_picture(width: u32, height: u32, color_space: YuvColorSpace) -> VideoFrame {
+fn gradient_video_picture(width: u32, height: u32, color_space: YuvColorSpace) -> Arc<VideoFrame> {
     let image = RgbaImage::from_fn(width, height, |x, y| {
         let inside_square =
             (width / 3..width / 2).contains(&x) && (height / 3..height / 2).contains(&y);
@@ -84,13 +84,16 @@ fn gradient_video_picture(width: u32, height: u32, color_space: YuvColorSpace) -
             Rgba([(x * 255 / width) as u8, (y * 255 / height) as u8, 128, 255])
         }
     });
-    VideoFrame::Yuv420(YuvPicture::from_rgba(&image, color_space))
+    Arc::new(VideoFrame::Yuv420(YuvPicture::from_rgba(
+        &image,
+        color_space,
+    )))
 }
 
 /// A semi-transparent logo-like picture: an orange disc on a transparent background.
-fn transparent_logo(size: u32) -> VideoFrame {
+fn transparent_logo(size: u32) -> Arc<VideoFrame> {
     let center = size as f32 / 2.0;
-    VideoFrame::Rgba(RgbaImage::from_fn(size, size, |x, y| {
+    Arc::new(VideoFrame::Rgba(RgbaImage::from_fn(size, size, |x, y| {
         let distance =
             ((x as f32 + 0.5 - center).powi(2) + (y as f32 + 0.5 - center).powi(2)).sqrt();
         if distance < center * 0.8 {
@@ -98,7 +101,7 @@ fn transparent_logo(size: u32) -> VideoFrame {
         } else {
             Rgba([0, 0, 0, 0])
         }
-    }))
+    })))
 }
 
 /// Differences between two YUV pictures, plane by plane.
@@ -499,10 +502,10 @@ fn colour_lut_layers_match() {
 }
 
 /// A small RGBA picture whose colours change smoothly in every direction.
-fn small_rgba_gradient() -> VideoFrame {
-    VideoFrame::Rgba(RgbaImage::from_fn(64, 32, |x, y| {
+fn small_rgba_gradient() -> Arc<VideoFrame> {
+    Arc::new(VideoFrame::Rgba(RgbaImage::from_fn(64, 32, |x, y| {
         Rgba([(x * 4) as u8, (y * 8) as u8, (255 - x * 4) as u8, 255])
-    }))
+    })))
 }
 
 /// A 3D LUT swapping red and blue: an axis mix-up would show at once.
@@ -613,6 +616,55 @@ fn a_new_colour_lut_on_the_next_frame_replaces_the_previous_one() {
     }
 }
 
+/// The GPU keeps a picture shown by several frames in a row: each frame must be
+/// the one of a renderer that has drawn nothing yet, to the byte.
+#[test]
+fn a_picture_kept_from_the_frame_before_changes_nothing() {
+    let Some(mut renderer) = gpu_renderer() else {
+        return;
+    };
+    let video = gradient_video_picture(160, 90, YuvColorSpace::BT709_LIMITED);
+    let next_video = checkerboard_video_picture(160, 90);
+    let logo = transparent_logo(60);
+    let canvas = canvas(320, 180);
+    let mut previous_frame = None;
+    let stacks: [&[&Arc<VideoFrame>]; 7] = [
+        &[&video, &logo],
+        &[&video, &logo],
+        &[&next_video, &logo],
+        &[&logo, &next_video],
+        &[&next_video],
+        &[],
+        &[&next_video, &logo],
+    ];
+    for (frame_index, pictures) in stacks.into_iter().enumerate() {
+        // The layers move while their pictures stay.
+        let placement = LayerPlacement {
+            offset_x_in_pixels: 12.5 * frame_index as f32,
+            ..LayerPlacement::FITTED
+        };
+        let layers: Vec<_> = pictures
+            .iter()
+            .map(|picture| VisualLayer {
+                picture,
+                placement,
+                color_adjustments: &[],
+                color_lut: None,
+                picture_effects: PictureEffects::NONE,
+                covered_by: None,
+            })
+            .collect();
+        let frame = renderer.render_frame(&canvas, &layers).unwrap();
+        let expected = GpuRenderer::new()
+            .unwrap()
+            .render_frame(&canvas, &layers)
+            .unwrap();
+        assert!(frame == expected, "frame {frame_index}");
+        assert!(previous_frame.as_ref() != Some(&frame));
+        previous_frame = Some(frame);
+    }
+}
+
 /// A second, different video picture: a checkerboard of a light warm colour and
 /// a dark cool one.
 ///
@@ -623,7 +675,7 @@ fn a_new_colour_lut_on_the_next_frame_replaces_the_previous_one() {
 /// half-size colour planes (see [`assert_gpu_matches_cpu`]) puts 13 % of the V
 /// values more than 10 apart, with the picture simply drawn scaled, no
 /// transition at all.
-fn checkerboard_video_picture(width: u32, height: u32) -> VideoFrame {
+fn checkerboard_video_picture(width: u32, height: u32) -> Arc<VideoFrame> {
     let image = RgbaImage::from_fn(width, height, |x, y| {
         if (x / 20 + y / 20) % 2 == 0 {
             Rgba([226, 212, 194, 255])
@@ -631,14 +683,17 @@ fn checkerboard_video_picture(width: u32, height: u32) -> VideoFrame {
             Rgba([44, 55, 72, 255])
         }
     });
-    VideoFrame::Yuv420(YuvPicture::from_rgba(&image, YuvColorSpace::BT709_LIMITED))
+    Arc::new(VideoFrame::Yuv420(YuvPicture::from_rgba(
+        &image,
+        YuvColorSpace::BT709_LIMITED,
+    )))
 }
 
 /// The two layers of a transition from `outgoing` to `incoming`, `progress` of
 /// the way through `incoming`'s entry.
 fn transition_layers<'picture>(
-    outgoing: &'picture VideoFrame,
-    incoming: &'picture VideoFrame,
+    outgoing: &'picture Arc<VideoFrame>,
+    incoming: &'picture Arc<VideoFrame>,
     style: TransitionStyle,
     progress: f32,
     canvas_size: PictureSize,
@@ -861,7 +916,9 @@ fn a_styled_title_matches() {
         }),
         ..TextStyle::default()
     };
-    let text_picture = VideoFrame::Rgba(TextRasterizer::new().rasterize("Hello Kadr", &style));
+    let text_picture = Arc::new(VideoFrame::Rgba(
+        TextRasterizer::new().rasterize("Hello Kadr", &style),
+    ));
     let layers = [
         VisualLayer {
             picture: &background,
@@ -905,7 +962,11 @@ fn an_animated_text_matches() {
             phase: EdgePhase::Entering { progress },
         };
         let (motion, pose) = text_animation_frame(moment, style.font_size_in_pixels);
-        let text_picture = VideoFrame::Rgba(rasterizer.rasterize_posed("Hello Kadr", &style, pose));
+        let text_picture = Arc::new(VideoFrame::Rgba(rasterizer.rasterize_posed(
+            "Hello Kadr",
+            &style,
+            pose,
+        )));
         let placement = LayerPlacement {
             sizing: LayerSizing::NativePixels,
             ..LayerPlacement::FITTED
@@ -1100,7 +1161,7 @@ fn subtitles_with_an_outline_or_a_box_match() {
             &style,
             canvas_size,
         );
-        let subtitle_picture = VideoFrame::Rgba(drawn.picture);
+        let subtitle_picture = Arc::new(VideoFrame::Rgba(drawn.picture));
         let layers = [
             VisualLayer {
                 picture: &background,
@@ -1127,7 +1188,7 @@ fn subtitles_with_an_outline_or_a_box_match() {
 
 /// A plain layer of `picture` at `placement`, with no colour change.
 fn plain_layer<'picture>(
-    picture: &'picture VideoFrame,
+    picture: &'picture Arc<VideoFrame>,
     placement: LayerPlacement,
 ) -> VisualLayer<'picture> {
     VisualLayer {
@@ -1192,7 +1253,7 @@ fn every_blend_mode_matches() {
 
 /// A green screen with a person-like subject: a soft-edged warm-grey disc
 /// whose brightness varies, so the edges are soft in colour.
-fn green_screen_picture(width: u32, height: u32) -> VideoFrame {
+fn green_screen_picture(width: u32, height: u32) -> Arc<VideoFrame> {
     let center_x = width as f32 * 0.5;
     let center_y = height as f32 * 0.55;
     let radius = height as f32 * 0.3;
@@ -1206,7 +1267,10 @@ fn green_screen_picture(width: u32, height: u32) -> VideoFrame {
             |channel: usize| (green[channel] * (1.0 - subject) + skin[channel] * subject) as u8;
         Rgba([mix(0), mix(1), mix(2), 255])
     });
-    VideoFrame::Yuv420(YuvPicture::from_rgba(&image, YuvColorSpace::BT709_LIMITED))
+    Arc::new(VideoFrame::Yuv420(YuvPicture::from_rgba(
+        &image,
+        YuvColorSpace::BT709_LIMITED,
+    )))
 }
 
 #[test]
@@ -1373,13 +1437,13 @@ fn fill_picture_and_placement(
     placement: &LayerPlacement,
     motion: LayerMotion,
     canvas: &CanvasDescription,
-) -> (Option<VideoFrame>, LayerPlacement) {
+) -> (Option<Arc<VideoFrame>>, LayerPlacement) {
     let layer = background_fill_layer(fill, picture, placement, motion, canvas.size).unwrap();
     let made = match layer.picture {
         BackgroundFillPicture::ClipPicture => None,
         BackgroundFillPicture::Made(made) => Some(made),
     };
-    (made, layer.placement)
+    (made.map(Arc::new), layer.placement)
 }
 
 #[test]

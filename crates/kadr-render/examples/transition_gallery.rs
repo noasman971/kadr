@@ -14,6 +14,7 @@
 // A tool for developers: it stops with the error on failure.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use std::sync::Arc;
 use std::time::Instant;
 
 use image::{Rgba, RgbaImage, imageops};
@@ -69,7 +70,7 @@ fn opaque(color: [f32; 3]) -> Rgba<u8> {
 }
 
 /// A sun setting behind three lines of hills.
-fn sunset(width: u32, height: u32) -> VideoFrame {
+fn sunset(width: u32, height: u32) -> Arc<VideoFrame> {
     let image = RgbaImage::from_fn(width, height, |column, row| {
         let x = column as f32 / height as f32;
         let y = row as f32 / height as f32;
@@ -87,11 +88,12 @@ fn sunset(width: u32, height: u32) -> VideoFrame {
         }
         opaque(color)
     });
-    VideoFrame::Yuv420(YuvPicture::from_rgba(&image, YuvColorSpace::BT709_LIMITED))
+    let picture = YuvPicture::from_rgba(&image, YuvColorSpace::BT709_LIMITED);
+    Arc::new(VideoFrame::Yuv420(picture))
 }
 
 /// Towers with lit windows under a clear blue sky.
-fn city(width: u32, height: u32) -> VideoFrame {
+fn city(width: u32, height: u32) -> Arc<VideoFrame> {
     let image = RgbaImage::from_fn(width, height, |column, row| {
         let x = column as f32 / height as f32;
         let y = row as f32 / height as f32;
@@ -115,7 +117,8 @@ fn city(width: u32, height: u32) -> VideoFrame {
         }
         opaque(color)
     });
-    VideoFrame::Yuv420(YuvPicture::from_rgba(&image, YuvColorSpace::BT709_LIMITED))
+    let picture = YuvPicture::from_rgba(&image, YuvColorSpace::BT709_LIMITED);
+    Arc::new(VideoFrame::Yuv420(picture))
 }
 
 /// `style` at `progress` between two pictures, as the engine hands it to the
@@ -123,7 +126,7 @@ fn city(width: u32, height: u32) -> VideoFrame {
 fn draw_moment(
     renderer: &mut dyn FrameRenderer,
     canvas: &CanvasDescription,
-    pictures: [&VideoFrame; 2],
+    pictures: [&Arc<VideoFrame>; 2],
     style: TransitionStyle,
     progress: f32,
 ) -> VideoFrame {
@@ -219,7 +222,7 @@ fn draw_sheet() -> RgbaImage {
 fn milliseconds_per_frame(
     renderer: &mut dyn FrameRenderer,
     canvas: &CanvasDescription,
-    pictures: [&VideoFrame; 2],
+    pictures: [&Arc<VideoFrame>; 2],
     style: TransitionStyle,
 ) -> f64 {
     // A first frame makes the programs and textures.

@@ -164,13 +164,13 @@ impl PreparedFrame {
     pub(crate) fn draw(
         &mut self,
         renderer: &mut dyn FrameRenderer,
-    ) -> Result<VideoFrame, RenderError> {
+    ) -> Result<Arc<VideoFrame>, RenderError> {
         self.hide_regions();
         let mut layers: Vec<VisualLayer<'_>> = self
             .layers
             .iter()
             .map(|layer| VisualLayer {
-                picture: layer.picture.as_ref(),
+                picture: &layer.picture,
                 placement: layer.placement,
                 color_adjustments: &layer.color_adjustments,
                 color_lut: layer.color_lut.as_ref().map(|(table, strength_fraction)| {
@@ -183,14 +183,14 @@ impl PreparedFrame {
                 covered_by: layer.covered_by,
             })
             .collect();
-        let is_drawn_whole = self.drawn_size == self.canvas.size
-            || (self.transitions.is_empty() && is_drawn_as_it_is(&self.canvas, &layers));
-        if is_drawn_whole {
-            return renderer.render_frame_with_transitions(
-                &self.canvas,
-                &layers,
-                &self.transitions,
-            );
+        if self.transitions.is_empty() && is_drawn_as_it_is(&self.canvas, &layers) {
+            // The decoded picture itself, not a copy of it.
+            return Ok(Arc::clone(layers[0].picture));
+        }
+        if self.drawn_size == self.canvas.size {
+            return renderer
+                .render_frame_with_transitions(&self.canvas, &layers, &self.transitions)
+                .map(Arc::new);
         }
         let canvas_scale = CanvasScale::between(self.canvas.size, self.drawn_size);
         for layer in &mut layers {
@@ -203,7 +203,9 @@ impl PreparedFrame {
             size: self.drawn_size,
             ..self.canvas
         };
-        renderer.render_frame_with_transitions(&drawn_canvas, &layers, &self.transitions)
+        renderer
+            .render_frame_with_transitions(&drawn_canvas, &layers, &self.transitions)
+            .map(Arc::new)
     }
 }
 
@@ -257,7 +259,7 @@ impl FrameComposer {
         project: &Project,
         backend: &dyn MediaBackend,
         timeline_time: Timestamp,
-    ) -> Result<VideoFrame, Error> {
+    ) -> Result<Arc<VideoFrame>, Error> {
         let canvas_size = project.settings().canvas_size;
         self.compose_frame_at_size(project, backend, timeline_time, canvas_size)
     }
@@ -270,7 +272,7 @@ impl FrameComposer {
         backend: &dyn MediaBackend,
         timeline_time: Timestamp,
         drawn_size: PictureSize,
-    ) -> Result<VideoFrame, Error> {
+    ) -> Result<Arc<VideoFrame>, Error> {
         let mut frame =
             self.preparer
                 .prepare_frame_at_size(project, backend, timeline_time, drawn_size)?;
@@ -977,6 +979,7 @@ mod tests {
     use kadr_core::project::ProjectSettings;
     use kadr_core::transition::{Transition, TransitionStyle};
     use kadr_media::test_patterns::{BeepPattern, TestVideoDescription, write_test_video};
+    use kadr_media::{YuvColorSpace, YuvPicture};
 
     use super::*;
     use crate::export::ExportError;
@@ -1031,7 +1034,7 @@ mod tests {
         project: &Project,
         backend: &UnreliableVideos,
         milliseconds: u64,
-    ) -> Result<VideoFrame, ExportError> {
+    ) -> Result<Arc<VideoFrame>, ExportError> {
         let time = Timestamp::ZERO + TimeSpan::from_milliseconds(milliseconds);
         let small = PictureSize {
             width_in_pixels: 32,
@@ -1156,6 +1159,49 @@ mod tests {
             .unwrap();
         compose(&mut composer, session.project(), &backend, 200).unwrap();
         assert_eq!(backend.quick_pictures_asked(), 1);
+    }
+
+    /// Copying it would take longer than everything else an export does for such
+    /// a frame.
+    #[test]
+    fn a_picture_that_needs_no_drawing_is_handed_over_and_not_copied() {
+        let size = PictureSize {
+            width_in_pixels: 16,
+            height_in_pixels: 8,
+        };
+        let grey = YuvPicture::from_planes(
+            16,
+            8,
+            vec![120; 16 * 8],
+            vec![128; 8 * 4],
+            vec![128; 8 * 4],
+            YuvColorSpace::BT709_LIMITED,
+        );
+        let picture = Arc::new(VideoFrame::Yuv420(grey.unwrap()));
+        let mut frame = PreparedFrame {
+            canvas: CanvasDescription {
+                size,
+                background: Color::BLACK,
+            },
+            drawn_size: size,
+            layers: vec![PreparedLayer {
+                picture: Arc::clone(&picture),
+                regions_to_hide: Vec::new(),
+                placement: LayerPlacement::FITTED,
+                color_adjustments: Vec::new(),
+                color_lut: None,
+                picture_effects: PictureEffects::NONE,
+                covered_by: None,
+            }],
+            transitions: Vec::new(),
+        };
+        let mut renderer = create_renderer(RendererPreference::CpuOnly).unwrap();
+        let drawn = frame.draw(renderer.as_mut()).unwrap();
+        assert!(Arc::ptr_eq(&drawn, &picture));
+
+        frame.layers[0].placement.opacity = 0.5;
+        let drawn = frame.draw(renderer.as_mut()).unwrap();
+        assert!(*drawn != *picture, "drawn on the black canvas");
     }
 
     /// The fill is made while the frame is prepared, the blur may come later: a
@@ -1453,11 +1499,11 @@ mod tests {
             let mut composer_kept = composer_with(limits);
             for frame in 0..starts.len() as u64 * 6 {
                 let time = FrameRate::FPS_30.timestamp_of_frame(frame);
-                let kept: VideoFrame = composer_kept
+                let kept = composer_kept
                     .compose_frame_at::<ExportError>(&project, &backend, time)
                     .unwrap();
                 // A composer of its own opens the file for this frame alone.
-                let opened_again: VideoFrame = composer()
+                let opened_again = composer()
                     .compose_frame_at::<ExportError>(&project, &backend, time)
                     .unwrap();
                 assert!(kept == opened_again, "frame {frame} with {limits:?}");

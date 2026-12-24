@@ -391,6 +391,8 @@ fn draw_one_to_one(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
     use crate::layers::{LayerPlacement, PictureFlip, SourceCorrection};
     use crate::picture_effects::PictureEffects;
@@ -408,26 +410,30 @@ mod tests {
         }
     }
 
-    fn solid(width: u32, height: u32, red: u8, green: u8, blue: u8) -> VideoFrame {
-        VideoFrame::Rgba(RgbaImage::from_pixel(
+    fn solid(width: u32, height: u32, red: u8, green: u8, blue: u8) -> Arc<VideoFrame> {
+        Arc::new(VideoFrame::Rgba(RgbaImage::from_pixel(
             width,
             height,
             Rgba([red, green, blue, 255]),
-        ))
+        )))
     }
 
     /// A picture whose left half is red and right half is blue.
-    fn red_left_blue_right(width: u32, height: u32) -> VideoFrame {
-        VideoFrame::Rgba(RgbaImage::from_fn(width, height, |x, _| {
-            if x < width / 2 {
-                Rgba([255, 0, 0, 255])
-            } else {
-                Rgba([0, 0, 255, 255])
-            }
-        }))
+    fn red_left_blue_right(width: u32, height: u32) -> Arc<VideoFrame> {
+        Arc::new(VideoFrame::Rgba(RgbaImage::from_fn(
+            width,
+            height,
+            |x, _| {
+                if x < width / 2 {
+                    Rgba([255, 0, 0, 255])
+                } else {
+                    Rgba([0, 0, 255, 255])
+                }
+            },
+        )))
     }
 
-    fn layer(picture: &VideoFrame, placement: LayerPlacement) -> VisualLayer<'_> {
+    fn layer(picture: &Arc<VideoFrame>, placement: LayerPlacement) -> VisualLayer<'_> {
         VisualLayer {
             picture,
             placement,
@@ -445,7 +451,7 @@ mod tests {
             &canvas(64, 32, Color::BLACK),
             &[layer(&picture, LayerPlacement::FITTED)],
         );
-        assert_eq!(VideoFrame::Rgba(result), picture);
+        assert_eq!(VideoFrame::Rgba(result), *picture);
     }
 
     #[test]
@@ -614,7 +620,7 @@ mod tests {
     }
 
     fn inverted<'layer>(
-        picture: &'layer VideoFrame,
+        picture: &'layer Arc<VideoFrame>,
         table: &'layer crate::color_lookup_table::ColorLookupTable,
     ) -> VisualLayer<'layer> {
         VisualLayer {
@@ -635,14 +641,14 @@ mod tests {
             composite_layers_to_rgba(&canvas(4, 2, Color::BLACK), &[inverted(&green, &table)]);
         assert_eq!(*result.get_pixel(1, 1), Rgba([245, 55, 225, 255]));
         // A BT.709 video of the canvas size, usually passed through untouched.
-        let video = VideoFrame::Yuv420(YuvPicture::from_rgba(
+        let video = Arc::new(VideoFrame::Yuv420(YuvPicture::from_rgba(
             &RgbaImage::from_pixel(16, 8, Rgba([10, 200, 30, 255])),
             YuvColorSpace::BT709_LIMITED,
-        ));
+        )));
         let rendered = CpuRenderer
             .render_frame(&canvas(16, 8, Color::BLACK), &[inverted(&video, &table)])
             .unwrap();
-        assert_ne!(rendered, video);
+        assert_ne!(rendered, *video);
         // At strength 0 the shortcut applies again.
         let untouched = VisualLayer {
             color_lut: Some(LayerColorLut {
@@ -654,7 +660,7 @@ mod tests {
         let rendered = CpuRenderer
             .render_frame(&canvas(16, 8, Color::BLACK), &[untouched])
             .unwrap();
-        assert_eq!(rendered, video);
+        assert_eq!(rendered, *video);
     }
 
     /// Fitted, with the source picture moved `shift_x_in_pixels` to the right
@@ -671,18 +677,18 @@ mod tests {
 
     #[test]
     fn a_stabilized_canvas_sized_video_is_not_passed_through() {
-        let VideoFrame::Rgba(halves) = red_left_blue_right(16, 8) else {
-            panic!("expected RGBA");
-        };
-        let video =
-            VideoFrame::Yuv420(YuvPicture::from_rgba(&halves, YuvColorSpace::BT709_LIMITED));
+        let halves = red_left_blue_right(16, 8);
+        let video = Arc::new(VideoFrame::Yuv420(YuvPicture::from_rgba(
+            &halves.to_rgba(),
+            YuvColorSpace::BT709_LIMITED,
+        )));
         let rendered = CpuRenderer
             .render_frame(
                 &canvas(16, 8, Color::BLACK),
                 &[layer(&video, shifted_right(2.0))],
             )
             .unwrap();
-        assert_ne!(rendered, video);
+        assert_ne!(rendered, *video);
         // Nor is a picture of the canvas size copied row by row: the boundary
         // moves 2 pixels to the right, and the left edge repeats its pixels.
         let picture = red_left_blue_right(20, 10);
@@ -722,14 +728,14 @@ mod tests {
             &RgbaImage::from_pixel(16, 8, Rgba([10, 200, 30, 255])),
             YuvColorSpace::BT709_LIMITED,
         );
-        let frame = VideoFrame::Yuv420(video_picture);
+        let frame = Arc::new(VideoFrame::Yuv420(video_picture));
         let rendered = CpuRenderer
             .render_frame(
                 &canvas(16, 8, Color::BLACK),
                 &[layer(&frame, LayerPlacement::FITTED)],
             )
             .unwrap();
-        assert_eq!(rendered, frame);
+        assert_eq!(rendered, *frame);
     }
 
     #[test]

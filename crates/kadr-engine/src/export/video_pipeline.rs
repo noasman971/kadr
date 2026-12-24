@@ -25,7 +25,7 @@
 //! unfinished file can then be deleted.
 
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, ScopedJoinHandle};
 
 use kadr_core::project::Project;
@@ -215,7 +215,7 @@ fn hide_regions_of_frames(frames_to_hide: &Mutex<Receiver<FrameToHide>>) {
 fn draw_frames(
     video: VideoToWrite<'_>,
     prepared_frames: Receiver<FrameToCome>,
-    drawn_frames: SyncSender<VideoFrame>,
+    drawn_frames: SyncSender<Arc<VideoFrame>>,
     frames_written: &Receiver<u64>,
     on_progress: &mut dyn FnMut(ExportProgress),
 ) -> ThreadOutcome<String> {
@@ -249,7 +249,7 @@ fn draw_frames(
 /// and finishes it. Gives the name of the encoder.
 fn encode_frames(
     video: VideoToWrite<'_>,
-    drawn_frames: &Receiver<VideoFrame>,
+    drawn_frames: &Receiver<Arc<VideoFrame>>,
     frames_written: &Sender<u64>,
 ) -> ThreadOutcome<String> {
     let VideoToWrite {
@@ -304,7 +304,6 @@ fn write_sound_until(
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};
-    use std::sync::Arc;
 
     use kadr_core::color::Color;
     use kadr_core::commands::{
@@ -592,7 +591,7 @@ mod tests {
                     FrameRate::FPS_30.timestamp_of_frame(frame_index),
                 )
                 .unwrap();
-            assert!(*picture == expected, "frame {frame_index}");
+            assert!(*picture == *expected, "frame {frame_index}");
             if (1..30).contains(&frame_index) {
                 assert!(*picture != pictures[frame_index as usize - 1]);
             }

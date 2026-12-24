@@ -449,6 +449,9 @@ impl GpuRenderer {
         self.output_targets_for(canvas_size);
 
         self.keep_only_color_luts_of(layers);
+        for unused_slot in self.layer_slots.iter_mut().skip(layers.len()) {
+            unused_slot.forget_picture();
+        }
         let steps = self.prepare_steps(canvas, layers, transitions);
         let targets = self
             .output_targets
@@ -462,6 +465,8 @@ impl GpuRenderer {
             read_output_planes(&self.gpu.device, submission, targets)?;
 
         if let Some(error) = pollster::block_on(error_scope.pop()) {
+            // Whatever failed may be the loading of a picture.
+            self.layer_slots.clear();
             return Err(RenderError::GpuFailure {
                 reason: error.to_string(),
             });
@@ -563,7 +568,7 @@ fn layer_uniforms(
             texture_y,
         ]);
     }
-    let yuv_to_rgb_rows = match picture {
+    let yuv_to_rgb_rows = match picture.as_ref() {
         VideoFrame::Yuv420(yuv_picture) => yuv_picture.color_space().yuv_to_rgb().rows,
         VideoFrame::Rgba(_) => [[0.0; 4]; 3],
     };
@@ -665,6 +670,9 @@ impl FrameRenderer for GpuRenderer {
                 // The device was lost, by this frame or by another renderer sharing it:
                 // drawn again on a new one.
                 if !self.gpu.is_lost() {
+                    // What failed may be the upload of a picture: the next
+                    // frame uploads its pictures again.
+                    self.layer_slots.clear();
                     return Err(error);
                 }
                 *self = Self::new()?;
@@ -760,9 +768,9 @@ mod tests {
     }
 
     fn picture_drawn_by(renderer: &mut GpuRenderer, brightness: u8) -> VideoFrame {
-        let picture = VideoFrame::Rgba(RgbaImage::from_fn(32, 32, |x, _| {
+        let picture = Arc::new(VideoFrame::Rgba(RgbaImage::from_fn(32, 32, |x, _| {
             Rgba([brightness, (x * 4) as u8, 90, 255])
-        }));
+        })));
         let canvas = CanvasDescription {
             size: PictureSize {
                 width_in_pixels: 64,

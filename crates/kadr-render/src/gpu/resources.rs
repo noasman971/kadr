@@ -4,6 +4,8 @@
 //! Textures are kept from one frame to the next and only re-created when a
 //! picture changes size or kind, so a steady export allocates nothing per frame.
 
+use std::sync::Arc;
+
 use kadr_media::{VideoFrame, YuvPicture};
 
 use super::pipelines::{CANVAS_FORMAT, OUTPUT_UNIFORM_SIZE_IN_BYTES, PLANE_FORMAT};
@@ -244,6 +246,9 @@ impl PictureTextures {
 pub(crate) struct LayerSlot {
     pub(crate) uniform_buffer: wgpu::Buffer,
     textures: Option<PictureTextures>,
+    /// The picture the textures hold. Kept, not only its address: a picture
+    /// freed and another one made in its place would look the same.
+    uploaded_picture: Option<Arc<VideoFrame>>,
 }
 
 impl LayerSlot {
@@ -256,6 +261,7 @@ impl LayerSlot {
                 mapped_at_creation: false,
             }),
             textures: None,
+            uploaded_picture: None,
         }
     }
 
@@ -264,13 +270,26 @@ impl LayerSlot {
         self.textures.as_ref()
     }
 
-    /// Uploads `picture`, re-creating the textures only if needed.
+    /// Frees the picture last uploaded, which is not drawn any more.
+    pub(crate) fn forget_picture(&mut self) {
+        self.uploaded_picture = None;
+    }
+
+    /// Uploads `picture`, re-creating the textures only if needed. A title or a
+    /// still picture is the same from one frame to the next: it is there already.
     pub(crate) fn upload_picture(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        picture: &VideoFrame,
+        picture: &Arc<VideoFrame>,
     ) {
+        if self
+            .uploaded_picture
+            .as_ref()
+            .is_some_and(|uploaded| Arc::ptr_eq(uploaded, picture))
+        {
+            return;
+        }
         let textures_still_fit = self
             .textures
             .as_ref()
@@ -281,6 +300,7 @@ impl LayerSlot {
         self.textures
             .get_or_insert_with(|| PictureTextures::for_picture(device, picture))
             .upload(queue, picture);
+        self.uploaded_picture = Some(Arc::clone(picture));
     }
 }
 
