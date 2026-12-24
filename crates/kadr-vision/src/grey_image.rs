@@ -161,6 +161,39 @@ impl GreyImage {
         top_mix * (1.0 - weight_bottom) + bottom_mix * weight_bottom
     }
 
+    /// The values at every crossing of the columns at `x_positions` and the rows
+    /// at `y_positions`, row after row: what [`Self::sample`] gives there, to the
+    /// bit. Each position is looked up once.
+    pub(crate) fn sample_crossings(
+        &self,
+        x_positions: impl Iterator<Item = f32>,
+        y_positions: impl ExactSizeIterator<Item = f32>,
+    ) -> Vec<f32> {
+        let columns: Vec<(usize, usize, f32)> = x_positions
+            .map(|x| {
+                let (left, weight_right) = pixel_before_and_weight_after(x, self.width);
+                (left, (left + 1).min(self.width - 1), weight_right)
+            })
+            .collect();
+        let mut values = Vec::with_capacity(columns.len() * y_positions.len());
+        for y in y_positions {
+            let (top, weight_bottom) = pixel_before_and_weight_after(y, self.height);
+            let (top_row, bottom_row) = (self.row(top), self.row((top + 1).min(self.height - 1)));
+            values.extend(columns.iter().map(|&(left, right, weight_right)| {
+                let top_mix = top_row[left] * (1.0 - weight_right) + top_row[right] * weight_right;
+                let bottom_mix =
+                    bottom_row[left] * (1.0 - weight_right) + bottom_row[right] * weight_right;
+                top_mix * (1.0 - weight_bottom) + bottom_mix * weight_bottom
+            }));
+        }
+        values
+    }
+
+    /// The pixels of one row.
+    fn row(&self, row: usize) -> &[f32] {
+        &self.values[row * self.width..(row + 1) * self.width]
+    }
+
     /// Where `positions`, horizontal ones, fall between the columns of the image.
     pub(crate) fn columns_at<const COUNT: usize>(
         &self,
@@ -216,7 +249,7 @@ impl GreyImage {
         columns: &AxisPositions<COUNT>,
         row: usize,
     ) -> [f32; COUNT] {
-        let pixels = &self.values[row * self.width..(row + 1) * self.width];
+        let pixels = self.row(row);
         let weights = &columns.weights_after;
         // Points a pixel apart, away from the edges: their pixels follow each
         // other in memory, which the compiler reads and mixes several at a time.

@@ -43,8 +43,8 @@ use kadr_core::time::{FrameRate, TimeSpan, Timestamp};
 use kadr_core::timeline::{Track, TrackKind};
 use kadr_media::{MediaBackend, MediaError};
 use kadr_vision::{
-    GreyImage, MINIMUM_REGION_SIDE_IN_PIXELS, Region, RegionTracker, TrackedRegion, TrackingError,
-    TrackingState, shrink_factor_for_tracking, smooth_track,
+    MINIMUM_REGION_SIDE_IN_PIXELS, Region, RegionTracker, TrackedRegion, TrackingError,
+    TrackingFrame, TrackingState, shrink_factor_for_tracking, smooth_track,
 };
 
 use crate::frame_reading::FrameReadingError;
@@ -913,13 +913,13 @@ pub fn track_region(
 /// Where both passes start: the selected frame and region.
 struct TrackingStart<'a> {
     request: &'a RegionTrackingRequest,
-    image: GreyImage,
+    frame: TrackingFrame,
     selection: Region,
 }
 
 impl TrackingStart<'_> {
     fn start_tracker(&self) -> Result<RegionTracker, RegionTrackingError> {
-        RegionTracker::start(self.image.clone(), self.selection)
+        RegionTracker::start_prepared(self.frame.clone(), self.selection)
             .map_err(|error| from_tracking_error(error, self.request))
     }
 }
