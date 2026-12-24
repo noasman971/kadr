@@ -18,6 +18,9 @@
 //! Decision record: `docs/decisions/0086-loudness-normalisation.md`.
 
 use std::f64::consts::PI;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver};
+use std::thread;
 
 use kadr_core::clip::{AnimatableProperty, Clip, ClipContent};
 use kadr_core::commands::{EditCommand, ScaleClipVolume};
@@ -51,6 +54,9 @@ const LOUDNESS_OFFSET_IN_DECIBELS: f64 = -0.691;
 const STEPS_PER_BLOCK: usize = 4;
 /// Clips are decoded this much at a time, so a long one never sits whole in memory.
 const DECODED_PIECE_LENGTH: TimeSpan = TimeSpan::from_whole_seconds(30);
+
+/// The most clips measured at once.
+const MOST_CLIPS_MEASURED_AT_ONCE: usize = if cfg!(target_os = "android") { 2 } else { 4 };
 
 /// One second-order filter section (transposed direct form II).
 #[derive(Debug, Clone, Copy)]
@@ -254,37 +260,101 @@ pub fn clips_with_sound(project: &Project) -> Vec<ClipId> {
     clips.into_iter().map(|clip| clip.id).collect()
 }
 
-/// Measures each of `clip_ids`. After each clip, `keep_going` receives the
-/// fraction measured (0 to 1) and returns `false` to stop.
+/// Measures each of `clip_ids`, several at once. After each clip, `keep_going`
+/// receives the fraction measured (0 to 1) and returns `false` to stop.
 ///
 /// # Errors
 ///
-/// When a clip does not exist or has no sound, its sound cannot be decoded,
-/// or the measure was stopped.
+/// When a clip does not exist or has no sound, its sound cannot be decoded
+/// (the first such clip of `clip_ids` is reported), or the measure was stopped.
 pub fn measure_clips_loudness(
     project: &Project,
     backend: &dyn MediaBackend,
     clip_ids: &[ClipId],
     mut keep_going: impl FnMut(f64) -> bool,
 ) -> Result<Vec<ClipLoudness>, LoudnessError> {
+    let mut clips = Vec::with_capacity(clip_ids.len());
     for &clip_id in clip_ids {
         let (_, clip) = project.require_clip(clip_id)?;
         if let Some(reason) = reason_clip_has_no_sound(project, clip) {
             return Err(EditError::ClipHasNoSound { clip_id, reason }.into());
         }
+        clips.push(clip);
     }
-    let mut measures = Vec::with_capacity(clip_ids.len());
-    for (index, &clip_id) in clip_ids.iter().enumerate() {
-        let (_, clip) = project.require_clip(clip_id)?;
-        measures.push(ClipLoudness {
-            clip_id,
-            integrated_loudness_in_lufs: measure_clip(project, backend, clip)?,
-        });
-        if !keep_going((index + 1) as f64 / clip_ids.len() as f64) {
+    let thread_count = thread::available_parallelism()
+        .map_or(1, usize::from)
+        .min(MOST_CLIPS_MEASURED_AT_ONCE)
+        .min(clips.len());
+    let next_clip = AtomicUsize::new(0);
+    thread::scope(|scope| {
+        let (sender, measures) = mpsc::channel();
+        for _ in 0..thread_count {
+            let sender = sender.clone();
+            let (clips, next_clip) = (&clips, &next_clip);
+            scope.spawn(move || {
+                loop {
+                    // Each thread takes the next clip, in order.
+                    let index = next_clip.fetch_add(1, Ordering::Relaxed);
+                    let Some(clip) = clips.get(index) else {
+                        return;
+                    };
+                    let measure = measure_clip(project, backend, clip);
+                    if sender.send((index, measure)).is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+        drop(sender);
+        let start_no_other_clip = || next_clip.store(clips.len(), Ordering::Relaxed);
+        collect_measures(&measures, clips.len(), &mut keep_going, start_no_other_clip)
+    })
+    .map(|measures| {
+        clip_ids
+            .iter()
+            .zip(measures)
+            .map(|(&clip_id, integrated_loudness_in_lufs)| ClipLoudness {
+                clip_id,
+                integrated_loudness_in_lufs,
+            })
+            .collect()
+    })
+}
+
+/// The measures of `clip_count` clips, in their order, received as they come
+/// with their number. Calls `start_no_other_clip` when one fails or the measure
+/// stops.
+fn collect_measures(
+    received: &Receiver<(usize, Result<Option<f64>, MediaError>)>,
+    clip_count: usize,
+    keep_going: &mut impl FnMut(f64) -> bool,
+    start_no_other_clip: impl Fn(),
+) -> Result<Vec<Option<f64>>, LoudnessError> {
+    let mut measures = vec![None; clip_count];
+    let mut first_failure: Option<(usize, MediaError)> = None;
+    for (done_count, (index, measure)) in received.iter().enumerate() {
+        match measure {
+            Ok(measure) => measures[index] = measure,
+            // The clips before this one were started: they may still fail, too.
+            Err(error) => {
+                start_no_other_clip();
+                if first_failure
+                    .as_ref()
+                    .is_none_or(|(failed, _)| index < *failed)
+                {
+                    first_failure = Some((index, error));
+                }
+            }
+        }
+        if first_failure.is_none() && !keep_going((done_count + 1) as f64 / clip_count as f64) {
+            start_no_other_clip();
             return Err(LoudnessError::Stopped);
         }
     }
-    Ok(measures)
+    match first_failure {
+        Some((_, error)) => Err(error.into()),
+        None => Ok(measures),
+    }
 }
 
 /// The integrated loudness of one clip as it sounds in the edit.
@@ -503,6 +573,69 @@ mod tests {
         let loudness = meter.integrated_loudness_in_lufs().unwrap();
         // Half the amplitude is 6 dB quieter.
         assert!((loudness - (-20.0 - 6.0206)).abs() < 0.1, "{loudness}");
+    }
+
+    #[test]
+    fn measures_received_out_of_order_are_put_back_in_order() {
+        let (sender, received) = mpsc::channel();
+        for index in [2, 0, 1] {
+            sender.send((index, Ok(Some(index as f64)))).unwrap();
+        }
+        drop(sender);
+        let mut fractions = Vec::new();
+        let measures = collect_measures(
+            &received,
+            3,
+            &mut |fraction| {
+                fractions.push(fraction);
+                true
+            },
+            || panic!("nothing failed"),
+        )
+        .unwrap();
+        assert_eq!(measures, [Some(0.0), Some(1.0), Some(2.0)]);
+        assert_eq!(fractions, [1.0 / 3.0, 2.0 / 3.0, 1.0]);
+    }
+
+    #[test]
+    fn the_first_clip_that_fails_is_reported_and_no_other_starts() {
+        let failure = |name: &str| {
+            Err(MediaError::NoAudioStream {
+                file_path: name.into(),
+            })
+        };
+        let (sender, received) = mpsc::channel();
+        sender.send((0, Ok(None))).unwrap();
+        sender.send((3, failure("later.wav"))).unwrap();
+        sender.send((1, failure("first.wav"))).unwrap();
+        sender.send((2, Ok(None))).unwrap();
+        drop(sender);
+        let stops = std::cell::Cell::new(0);
+        let mut calls = 0;
+        let error = collect_measures(
+            &received,
+            9,
+            &mut |_| {
+                calls += 1;
+                true
+            },
+            || stops.set(stops.get() + 1),
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("first.wav"), "{error}");
+        assert_eq!((calls, stops.get()), (1, 2));
+    }
+
+    #[test]
+    fn a_stopped_measure_waits_for_no_other_clip() {
+        let (sender, received) = mpsc::channel();
+        sender.send((0, Ok(None))).unwrap();
+        // `sender` stays: a thread that waited for it would never end.
+        let stops = std::cell::Cell::new(0);
+        let result = collect_measures(&received, 2, &mut |_| false, || stops.set(1));
+        assert!(matches!(result, Err(LoudnessError::Stopped)));
+        assert_eq!(stops.get(), 1);
+        drop(sender);
     }
 
     #[test]

@@ -1,15 +1,17 @@
-//! Writing a video's frames with three threads (decision record 0075).
+//! Writing a video with several threads (decision record 0075).
 //!
 //! ```text
 //! preparing thread          calling thread          encoding thread
 //! decode, blur, letters ──► draw each frame    ──►  compress, with the sound
-//!                           report the progress ◄── frames written
+//!                           report the progress ◄── frames written     ▲
+//!                                                   sound threads ─────┘
 //! ```
 //!
 //! Each step used to wait for the one before it: a frame took the sum of the
-//! three, it now takes the longest. The frames go from one thread to the next in
-//! order, and the encoder receives exactly the calls it received from one thread:
-//! the file is the same.
+//! three, it now takes the longest. The sound, which used to be mixed before the
+//! first frame, is mixed while they are written (`audio_mixer.rs`). The frames
+//! go from one thread to the next in order, and the encoder receives exactly the
+//! calls it received from one thread: the file is the same.
 //!
 //! The channels between them hold a few frames at most (a 4K frame takes
 //! 12 MB). When a thread fails, its ends of the channels close, which stops the
@@ -22,13 +24,12 @@ use std::thread::{self, ScopedJoinHandle};
 
 use kadr_core::project::Project;
 use kadr_media::audio_buffer::sample_index_at;
-use kadr_media::{AudioBuffer, ExportSinkSettings, MediaBackend, VideoFrame};
+use kadr_media::{ExportSink, ExportSinkSettings, MediaBackend, VideoFrame};
 use kadr_render::{FrameRenderer, RendererPreference, create_renderer};
 
+use super::audio_mixer::{TimelineSound, with_timeline_sound};
 use super::frame_composer::{FramePreparer, PreparedFrame};
-use super::{
-    ExportCancellation, ExportError, ExportProgress, describe_unrendered_parts, write_sound_range,
-};
+use super::{ExportCancellation, ExportError, ExportProgress, describe_unrendered_parts};
 
 /// How many prepared frames may wait to be drawn, and how many drawn ones to
 /// be compressed. More would not go faster: they only smooth out the frames
@@ -42,8 +43,6 @@ pub(super) struct VideoToWrite<'export> {
     pub(super) backend: &'export dyn MediaBackend,
     pub(super) sink_settings: &'export ExportSinkSettings,
     pub(super) renderer_preference: RendererPreference,
-    /// The timeline's mixed sound.
-    pub(super) sound: &'export AudioBuffer,
     pub(super) total_frame_count: u64,
     pub(super) cancellation: &'export ExportCancellation,
 }
@@ -183,43 +182,53 @@ fn encode_frames(
     drawn_frames: &Receiver<VideoFrame>,
     frames_written: &Sender<u64>,
 ) -> ThreadOutcome<String> {
-    let frame_rate = video.project.settings().frame_rate;
-    let sample_rate = video.sound.sample_rate_in_hertz();
-    let sample_count = video.sound.samples_per_channel();
-    let mut sink = video.backend.create_export_sink(video.sink_settings)?;
-    let encoder_name = sink.video_encoder_name().to_string();
-    let mut written_sample_count = 0;
-    for frame_index in 0..video.total_frame_count {
-        // Closed before the last frame: the other threads stopped.
-        let Ok(picture) = drawn_frames.recv() else {
-            return Ok(None);
-        };
-        if video.cancellation.is_cancelled() {
-            return Err(ExportError::Cancelled);
-        }
-        sink.write_video_frame(&picture)?;
+    let VideoToWrite {
+        project,
+        backend,
+        cancellation,
+        ..
+    } = video;
+    with_timeline_sound(project, backend, cancellation, |sound| {
+        let settings = project.settings();
+        let mut sink = backend.create_export_sink(video.sink_settings)?;
+        let encoder_name = sink.video_encoder_name().to_string();
+        for frame_index in 0..video.total_frame_count {
+            // Closed before the last frame: the other threads stopped.
+            let Ok(picture) = drawn_frames.recv() else {
+                return Ok(None);
+            };
+            if cancellation.is_cancelled() {
+                return Err(ExportError::Cancelled);
+            }
+            sink.write_video_frame(&picture)?;
 
-        // Keep sound and pictures advancing together in the file.
-        let next_frame_start = frame_rate.timestamp_of_frame(frame_index + 1);
-        let sound_end_sample = sample_index_at(next_frame_start, sample_rate).min(sample_count);
-        write_sound_range(
-            sink.as_mut(),
-            video.sound,
-            written_sample_count,
-            sound_end_sample,
-        )?;
-        written_sample_count = sound_end_sample.max(written_sample_count);
-        // Nobody listens any more once the drawing failed; that is fine.
-        let _ = frames_written.send(frame_index + 1);
+            // Keep sound and pictures advancing together in the file.
+            let next_frame_start = settings.frame_rate.timestamp_of_frame(frame_index + 1);
+            write_sound_until(
+                sink.as_mut(),
+                sound,
+                sample_index_at(next_frame_start, settings.audio_sample_rate_in_hertz),
+            )?;
+            // Nobody listens any more once the drawing failed; that is fine.
+            let _ = frames_written.send(frame_index + 1);
+        }
+        write_sound_until(sink.as_mut(), sound, usize::MAX)?;
+        sink.finish()?;
+        Ok(Some(encoder_name))
+    })
+}
+
+/// Writes the sound from where it was left to `end_sample`.
+fn write_sound_until(
+    sink: &mut dyn ExportSink,
+    sound: &mut TimelineSound<'_, '_>,
+    end_sample: usize,
+) -> Result<(), ExportError> {
+    let piece = sound.take_until(end_sample)?;
+    if piece.samples_per_channel() > 0 {
+        sink.write_audio(&piece)?;
     }
-    write_sound_range(
-        sink.as_mut(),
-        video.sound,
-        written_sample_count,
-        sample_count,
-    )?;
-    sink.finish()?;
-    Ok(Some(encoder_name))
+    Ok(())
 }
 
 #[cfg(test)]
@@ -234,7 +243,7 @@ mod tests {
     use kadr_core::time::Timestamp;
     use kadr_core::timeline::TrackKind;
     use kadr_media::{
-        AudioSegmentRequest, EncodingSpeed, ExportSink, MediaError, VideoCodec,
+        AudioBuffer, AudioSegmentRequest, EncodingSpeed, MediaError, VideoCodec,
         VideoEncoderPreference, VideoFrameSource, VideoQuality,
     };
 
@@ -396,7 +405,6 @@ mod tests {
     ) -> (Result<WrittenVideo, ExportError>, Vec<u64>) {
         let frame_rate = project.settings().frame_rate;
         let duration = project.timeline().duration();
-        let sample_count = sample_index_at(Timestamp::ZERO + duration, 48_000);
         let mut counts = Vec::new();
         let result = write_video(
             VideoToWrite {
@@ -414,7 +422,6 @@ mod tests {
                     encoding_speed: EncodingSpeed::Fast,
                 },
                 renderer_preference: RendererPreference::CpuOnly,
-                sound: &AudioBuffer::silence(48_000, sample_count),
                 total_frame_count: frame_rate.frame_count_covering(duration),
                 cancellation,
             },

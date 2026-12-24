@@ -38,7 +38,7 @@ use kadr_core::ids::EffectId;
 use kadr_core::project::Project;
 use kadr_core::time::TimeSpan;
 use kadr_media::{
-    EncodingSpeed, ExportSink, ExportSinkSettings, MediaBackend, MediaError, VideoCodec,
+    EncodingSpeed, ExportSinkSettings, MediaBackend, MediaError, VideoCodec,
     VideoEncoderPreference, VideoQuality,
 };
 use kadr_render::{
@@ -46,7 +46,6 @@ use kadr_render::{
     RendererPreference,
 };
 
-use audio_mixer::mix_timeline_sound;
 use video_pipeline::{VideoToWrite, write_video};
 
 use crate::clip_geometry::timeline_range_showing_source;
@@ -289,9 +288,10 @@ pub fn export_file(
 
 /// Renders `project` to an MP4 file.
 ///
-/// The frames are prepared, drawn and compressed by three threads at once
-/// (`video_pipeline.rs`). `on_progress` is called on this one, once for every
-/// frame written. `cancellation` is checked before every frame.
+/// The frames are prepared, drawn and compressed by three threads at once, while
+/// others mix the sound (`video_pipeline.rs`). `on_progress` is called on this
+/// one, once for every frame written. `cancellation` is checked before every
+/// frame.
 ///
 /// # Errors
 ///
@@ -384,8 +384,6 @@ fn write_export(
     let settings = project.settings();
     let duration = project.timeline().duration();
     let total_frame_count = settings.frame_rate.frame_count_covering(duration);
-
-    let timeline_sound = mix_timeline_sound(project, backend, cancellation)?;
     let sink_settings = ExportSinkSettings {
         output_path: temporary_path.to_path_buf(),
         width_in_pixels: settings.canvas_size.width_in_pixels,
@@ -403,7 +401,6 @@ fn write_export(
             backend,
             sink_settings: &sink_settings,
             renderer_preference: request.renderer_preference,
-            sound: &timeline_sound,
             total_frame_count,
             cancellation,
         },
@@ -507,23 +504,6 @@ fn frames_never_analysed_warning(
          blur holds its first or last box there whatever the face does; check those frames and \
          correct the blur there",
         clip.id
-    ))
-}
-
-/// Writes samples `first_sample..end_sample` of the mixed sound.
-pub(crate) fn write_sound_range(
-    sink: &mut dyn ExportSink,
-    timeline_sound: &kadr_media::AudioBuffer,
-    first_sample: usize,
-    end_sample: usize,
-) -> Result<(), MediaError> {
-    if end_sample <= first_sample {
-        return Ok(());
-    }
-    let samples = timeline_sound.interleaved_range(first_sample, end_sample - first_sample);
-    sink.write_audio(&kadr_media::AudioBuffer::from_interleaved_stereo(
-        timeline_sound.sample_rate_in_hertz(),
-        samples.to_vec(),
     ))
 }
 
