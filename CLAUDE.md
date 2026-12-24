@@ -54,8 +54,9 @@ It is the source of truth for scope, phases and rules.
   and projects. 9s gives it one dark look (decision 0145). **9t redesigns it after
   the owner's trial of 2026-12-22**: several videos at once (0146), a calmer editor
   with guides and live edits (0147), HDR videos in their right colours (0072), many
-  transitions (0154), rich text (0155), an export panel with stepped sliders; checked
-  on the emulator, the owner's phone is next.
+  transitions (0154), rich text (0155), an export panel with stepped sliders; accepted
+  on the owner's phone on 2026-12-23. 9u adds what they missed: clicks that are felt,
+  edges that hold on the timeline (0148), the preview zoomed to place a blur (0149).
   Phase 10 (iOS) needs a Mac.
 - **[docs/status.md](docs/status.md) says where each phase stands, how to resume on
   another computer, and the prompt to start each session with: read it first.**

@@ -51,3 +51,7 @@ two fingers did nothing.
 - Only the blur tool zooms. The crop, the colour picked for a chroma key and the
   placing of titles could use the same functions, but two fingers already mean
   something else there for the last one.
+- Checked on the API 36 emulator on 2026-12-24, with real touches: a face 70 pixels wide
+  in a 1080p video, zoomed 4.4 times with two fingers, takes a box within a pixel of where
+  the finger drew it; *Follow* from a zoomed picture shows the whole of it and blurs the
+  face on the whole clip.

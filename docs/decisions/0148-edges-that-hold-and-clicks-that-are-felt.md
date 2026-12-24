@@ -78,3 +78,6 @@ medium strength.
   (`EditorTimeline.svelte`), or it neither lands nor clicks.
 - Whether the clicks are felt can only be told on a phone. `adb shell dumpsys
   vibrator_manager` lists the vibrations played last, with the app that asked for them.
+- Checked on the API 36 emulator on 2026-12-24, with real touches: a title's end dragged
+  near the end of the video ends with it to the tick, with one `HEAVY_CLICK`, and stays
+  there 12 CSS pixels further; a clear pull lets it go; one undo step each time.
