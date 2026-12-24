@@ -79,6 +79,8 @@ use crate::stabilization::{applied_stabilization_of, stabilization_correction_at
 /// A layer ready to hand to the renderer, with what it owns.
 struct PreparedLayer {
     picture: Arc<VideoFrame>,
+    /// What is still to hide in the picture (see [`PreparedFrame::hide_regions`]).
+    regions_to_hide: Vec<HiddenRegion>,
     placement: LayerPlacement,
     color_adjustments: Vec<ColorAdjustment>,
     /// The table and its strength.
@@ -86,6 +88,13 @@ struct PreparedLayer {
     picture_effects: PictureEffects,
     /// Where the clip above hides this layer (a background fill under its clip).
     covered_by: Option<CoveringWindow>,
+}
+
+/// Replaces `picture` by one where `regions` are hidden, and empties them.
+fn hide_in_picture(picture: &mut Arc<VideoFrame>, regions: &mut Vec<HiddenRegion>) {
+    if !regions.is_empty() {
+        *picture = Arc::new(hide_regions(picture, &std::mem::take(regions)));
+    }
 }
 
 /// The transition of a track whose layers are those of `layers` from
@@ -122,8 +131,9 @@ fn transition_of_layers(
     }
 }
 
-/// Everything a frame shows, ready to be drawn: its pictures decoded, their
-/// regions hidden, its texts drawn. It can go to another thread, which draws it.
+/// Everything a frame shows, ready to be drawn: its pictures decoded, its texts
+/// drawn. It can go to another thread, which draws it, by way of a third one
+/// that hides the regions of its pictures.
 pub(crate) struct PreparedFrame {
     canvas: CanvasDescription,
     /// The size to draw, the canvas's or smaller.
@@ -133,8 +143,29 @@ pub(crate) struct PreparedFrame {
 }
 
 impl PreparedFrame {
+    /// Whether some regions of its pictures are still to hide.
+    pub(crate) fn has_regions_to_hide(&self) -> bool {
+        self.layers
+            .iter()
+            .any(|layer| !layer.regions_to_hide.is_empty())
+    }
+
+    /// Hides the regions of its pictures that are not hidden yet: the tracked
+    /// blurs, which take longer than all the rest. Nothing else depends on it, so
+    /// that an export does it for several frames at once. [`Self::draw`] does it
+    /// if nobody did: what must be hidden never shows.
+    pub(crate) fn hide_regions(&mut self) {
+        for layer in &mut self.layers {
+            hide_in_picture(&mut layer.picture, &mut layer.regions_to_hide);
+        }
+    }
+
     /// The finished picture, drawn by `renderer`.
-    pub(crate) fn draw(&self, renderer: &mut dyn FrameRenderer) -> Result<VideoFrame, RenderError> {
+    pub(crate) fn draw(
+        &mut self,
+        renderer: &mut dyn FrameRenderer,
+    ) -> Result<VideoFrame, RenderError> {
+        self.hide_regions();
         let mut layers: Vec<VisualLayer<'_>> = self
             .layers
             .iter()
@@ -240,7 +271,7 @@ impl FrameComposer {
         timeline_time: Timestamp,
         drawn_size: PictureSize,
     ) -> Result<VideoFrame, Error> {
-        let frame =
+        let mut frame =
             self.preparer
                 .prepare_frame_at_size(project, backend, timeline_time, drawn_size)?;
         Ok(frame.draw(self.renderer.as_mut())?)
@@ -356,12 +387,14 @@ impl FramePreparer {
                 if let Some(SourcePicture {
                     picture,
                     source_correction,
+                    regions_to_hide,
                 }) = picture
                 {
                     let mut placement = planned_layer.placement();
                     placement.source_correction = source_correction;
                     let clip_layer = PreparedLayer {
                         picture,
+                        regions_to_hide,
                         placement,
                         color_adjustments: enabled_color_adjustments(clip),
                         color_lut: self.color_lut_of(clip),
@@ -442,6 +475,7 @@ impl FramePreparer {
         };
         Some(PreparedLayer {
             picture,
+            regions_to_hide: Vec::new(),
             placement,
             color_adjustments: Vec::new(),
             color_lut: None,
@@ -554,12 +588,6 @@ impl FramePreparer {
         });
         let mut hidden_regions =
             hidden_regions_of(clip, media_asset.description.frame_rate, source_time);
-        if hidden_regions.is_empty() {
-            return Ok(Some(SourcePicture {
-                picture,
-                source_correction,
-            }));
-        }
         // The preview's pictures may be smaller: proxies, or originals read small.
         if self.proxies.is_some()
             && let Some(original_size) = media_asset.description.picture_size
@@ -568,10 +596,20 @@ impl FramePreparer {
                 *region = hidden_region_for_picture_size(region, original_size, shown_size);
             }
         }
-        Ok(Some(SourcePicture {
-            picture: Arc::new(hide_regions(&picture, &hidden_regions)),
+        let mut source_picture = SourcePicture {
+            picture,
             source_correction,
-        }))
+            regions_to_hide: hidden_regions,
+        };
+        // A background fill is made from the clip's picture, now: what the blur
+        // hides must not show in it.
+        if clip.background_fill.is_some() {
+            hide_in_picture(
+                &mut source_picture.picture,
+                &mut source_picture.regions_to_hide,
+            );
+        }
+        Ok(Some(source_picture))
     }
 
     /// The picture of the described file at `source_time`, read from its proxy when
@@ -678,6 +716,8 @@ impl FramePreparer {
 struct SourcePicture {
     picture: Arc<VideoFrame>,
     source_correction: SourceCorrection,
+    /// What the clip's tracked blurs hide, not hidden yet.
+    regions_to_hide: Vec<HiddenRegion>,
 }
 
 impl SourcePicture {
@@ -686,6 +726,7 @@ impl SourcePicture {
         Self {
             picture,
             source_correction: SourceCorrection::IDENTITY,
+            regions_to_hide: Vec::new(),
         }
     }
 }
@@ -837,6 +878,7 @@ fn background_fill_under(
     let is_graded_like_the_clip = matches!(fill, BackgroundFill::BlurredCopy { .. });
     Some(PreparedLayer {
         picture,
+        regions_to_hide: Vec::new(),
         placement: fill_layer.placement,
         color_adjustments: if is_graded_like_the_clip {
             clip_layer.color_adjustments.clone()
@@ -922,12 +964,14 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use kadr_core::clip::PlaybackDirection;
+    use kadr_core::color::Color;
     use kadr_core::commands::{
         AddClip, AddEffect, AddTrack, ClipEdge, CreatedObjectsExt, ImportMedia, RemoveClip,
-        SetClipDirection, SetClipTransition, TrackPosition,
+        SetClipBackgroundFill, SetClipDirection, SetClipTransition, TrackPosition,
     };
     use kadr_core::effect::{
-        PixelRegion, RegionSample, RegionSampleOrigin, TrackedBlur, TrackingConfidence,
+        BlurShape, BlurStyle, PixelRegion, RegionSample, RegionSampleOrigin, TrackedBlur,
+        TrackingConfidence,
     };
     use kadr_core::history::EditSession;
     use kadr_core::project::ProjectSettings;
@@ -1112,6 +1156,58 @@ mod tests {
             .unwrap();
         compose(&mut composer, session.project(), &backend, 200).unwrap();
         assert_eq!(backend.quick_pictures_asked(), 1);
+    }
+
+    /// The fill is made while the frame is prepared, the blur may come later: a
+    /// fill made from the face would show it around the hidden one.
+    #[test]
+    fn a_background_fill_never_shows_what_a_blur_hides() {
+        let project = project_showing(&[Path::new("video.mp4")]);
+        let clip_id = project.timeline().clip_ids()[0];
+        let mut session = EditSession::new(project).unwrap();
+        session
+            .execute(SetClipBackgroundFill::new(
+                clip_id,
+                Some(BackgroundFill::BlurredCopy { blur_strength: 0.5 }),
+            ))
+            .unwrap();
+        // Two bands, above and below a picture of 2:1.
+        let mut composer = composer();
+        let backend = UnreliableVideos::default();
+        let shown = compose(&mut composer, session.project(), &backend, 0).unwrap();
+        let is_black = |picture: &VideoFrame| {
+            let picture = picture.to_rgba();
+            picture.pixels().all(|pixel| pixel.0[..3] == [0, 0, 0])
+        };
+        assert!(!is_black(&shown));
+
+        // The whole picture hidden in black: nothing else is left anywhere.
+        session
+            .execute(AddEffect::new(
+                clip_id,
+                EffectKind::TrackedBlur(TrackedBlur {
+                    region_samples: vec![RegionSample {
+                        source_time: Timestamp::ZERO,
+                        region: PixelRegion {
+                            left_in_pixels: 0.0,
+                            top_in_pixels: 0.0,
+                            width_in_pixels: 16.0,
+                            height_in_pixels: 8.0,
+                        },
+                        confidence: TrackingConfidence::Confident,
+                        origin: RegionSampleOrigin::UserSelection,
+                    }],
+                    style: BlurStyle::SolidFill {
+                        color: Color::BLACK,
+                    },
+                    shape: BlurShape::Rectangle,
+                    edge_softness_in_pixels: 0.0,
+                    ..TrackedBlur::with_default_style()
+                }),
+            ))
+            .unwrap();
+        let hidden = compose(&mut composer, session.project(), &backend, 0).unwrap();
+        assert!(is_black(&hidden));
     }
 
     #[test]

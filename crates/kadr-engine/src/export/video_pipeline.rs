@@ -1,10 +1,10 @@
 //! Writing a video with several threads (decision record 0075).
 //!
 //! ```text
-//! preparing thread          calling thread          encoding thread
-//! decode, blur, letters ──► draw each frame    ──►  compress, with the sound
-//!                           report the progress ◄── frames written     ▲
-//!                                                   sound threads ─────┘
+//! preparing thread       calling thread          encoding thread
+//! decode, letters ─────► draw each frame    ──►  compress, with the sound
+//!    │              ▲    report the progress ◄── frames written     ▲
+//!    └► blur threads┘                            sound threads ─────┘
 //! ```
 //!
 //! Each step used to wait for the one before it: a frame took the sum of the
@@ -13,6 +13,11 @@
 //! go from one thread to the next in order, and the encoder receives exactly the
 //! calls it received from one thread: the file is the same.
 //!
+//! The regions of a frame that are blurred take longer than all the rest: the
+//! frames that have some go through a few more threads, each hiding those of one
+//! frame. They are still drawn in order: the drawing thread takes from the
+//! channel, in order, not the frames but where each one will come from.
+//!
 //! The channels between them hold a few frames at most (a 4K frame takes
 //! 12 MB). When a thread fails, its ends of the channels close, which stops the
 //! others at their next frame; every thread checks the cancellation before each
@@ -20,6 +25,7 @@
 //! unfinished file can then be deleted.
 
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
+use std::sync::{Mutex, PoisonError};
 use std::thread::{self, ScopedJoinHandle};
 
 use kadr_core::project::Project;
@@ -32,9 +38,10 @@ use super::frame_composer::{FramePreparer, PreparedFrame};
 use super::{ExportCancellation, ExportError, ExportProgress, describe_unrendered_parts};
 
 /// How many prepared frames may wait to be drawn, and how many drawn ones to
-/// be compressed. More would not go faster: they only smooth out the frames
-/// that take longer than the others (the first of a clip, a keyframe).
-const FRAMES_WAITING: usize = if cfg!(target_os = "android") { 2 } else { 3 };
+/// be compressed; as many have their regions hidden at once. More would not go
+/// faster: they only smooth out the frames that take longer than the others
+/// (the first of a clip, a keyframe).
+const FRAMES_WAITING: usize = if cfg!(target_os = "android") { 2 } else { 4 };
 
 /// What an export writes, and with what.
 #[derive(Clone, Copy)]
@@ -59,17 +66,57 @@ pub(super) struct WrittenVideo {
 /// if it stopped before because another thread did.
 type ThreadOutcome<Finished> = Result<Option<Finished>, ExportError>;
 
+/// Where a prepared frame will come from, once its regions are hidden.
+type FrameToCome = Receiver<PreparedFrame>;
+
+/// A frame with regions to hide, and where it is waited for.
+type FrameToHide = (PreparedFrame, SyncSender<PreparedFrame>);
+
+/// Where the preparing thread hands its frames over.
+struct PreparedFrames {
+    /// One for each frame, in the order they are drawn.
+    in_order: SyncSender<FrameToCome>,
+    /// Never holds more frames than `in_order` does.
+    to_hide: Sender<FrameToHide>,
+}
+
+impl PreparedFrames {
+    /// Hands the next frame over, by way of the threads that hide regions if it
+    /// has some. `false` if nobody draws the frames any more.
+    fn send(&self, frame: PreparedFrame) -> bool {
+        let (sender, frame_to_come) = mpsc::sync_channel(1);
+        if self.in_order.send(frame_to_come).is_err() {
+            return false;
+        }
+        if frame.has_regions_to_hide() {
+            self.to_hide.send((frame, sender)).is_ok()
+        } else {
+            sender.send(frame).is_ok()
+        }
+    }
+}
+
 /// Writes every frame of the timeline and its sound. `on_progress` is called
 /// on the calling thread, once for each frame written.
 pub(super) fn write_video(
     video: VideoToWrite<'_>,
     on_progress: &mut dyn FnMut(ExportProgress),
 ) -> Result<WrittenVideo, ExportError> {
+    let (to_hide, frames_to_hide) = mpsc::channel();
+    let frames_to_hide = Mutex::new(frames_to_hide);
+    let hiding_thread_count = thread::available_parallelism()
+        .map_or(1, usize::from)
+        .min(FRAMES_WAITING);
     thread::scope(|scope| {
-        let (prepared_sender, prepared_frames) = mpsc::sync_channel(FRAMES_WAITING);
+        let (in_order, prepared_frames) = mpsc::sync_channel(FRAMES_WAITING);
         let (drawn_sender, drawn_frames) = mpsc::sync_channel(FRAMES_WAITING);
         let (written_sender, frames_written) = mpsc::channel();
+        let prepared_sender = PreparedFrames { in_order, to_hide };
         let preparing = scope.spawn(move || prepare_frames(video, &prepared_sender));
+        for _ in 0..hiding_thread_count {
+            // They end with the preparing thread, which hands them their frames.
+            scope.spawn(|| hide_regions_of_frames(&frames_to_hide));
+        }
         let encoding = scope.spawn(move || encode_frames(video, &drawn_frames, &written_sender));
         // Takes the ends of the channels: once it returns, whatever the reason,
         // no thread waits for another.
@@ -124,7 +171,7 @@ fn finished_or_first_failure(
 /// the frames do not show.
 fn prepare_frames(
     video: VideoToWrite<'_>,
-    prepared_frames: &SyncSender<PreparedFrame>,
+    prepared_frames: &PreparedFrames,
 ) -> ThreadOutcome<Vec<String>> {
     let frame_rate = video.project.settings().frame_rate;
     let mut preparer = FramePreparer::new();
@@ -134,7 +181,7 @@ fn prepare_frames(
         }
         let frame_start = frame_rate.timestamp_of_frame(frame_index);
         let frame = preparer.prepare_frame_at(video.project, video.backend, frame_start)?;
-        if prepared_frames.send(frame).is_err() {
+        if !prepared_frames.send(frame) {
             return Ok(None);
         }
     }
@@ -144,11 +191,30 @@ fn prepare_frames(
     )))
 }
 
+/// Hides the regions of the frames that have some, one after the other, until
+/// no frame is left to prepare: the work of one of several threads.
+fn hide_regions_of_frames(frames_to_hide: &Mutex<Receiver<FrameToHide>>) {
+    loop {
+        // The lock goes back at once: the others wait for a frame, not for the
+        // regions of this one.
+        let next_frame = frames_to_hide
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .recv();
+        let Ok((mut frame, waited_for)) = next_frame else {
+            return;
+        };
+        frame.hide_regions();
+        // Nobody waits any more once the drawing failed; that is fine.
+        let _ = waited_for.send(frame);
+    }
+}
+
 /// Draws the prepared frames for the encoder and reports the ones written,
 /// until all of them are. Gives what drew them.
 fn draw_frames(
     video: VideoToWrite<'_>,
-    prepared_frames: Receiver<PreparedFrame>,
+    prepared_frames: Receiver<FrameToCome>,
     drawn_frames: SyncSender<VideoFrame>,
     frames_written: &Receiver<u64>,
     on_progress: &mut dyn FnMut(ExportProgress),
@@ -161,7 +227,11 @@ fn draw_frames(
         });
     };
     let mut drawn_frame_count = 0;
-    for frame in prepared_frames {
+    for frame_to_come in prepared_frames {
+        // Never comes if the thread hiding its regions panicked.
+        let Ok(mut frame) = frame_to_come.recv() else {
+            return Ok(None);
+        };
         let picture = frame.draw(renderer.as_mut())?;
         if drawn_frames.send(picture).is_err() {
             return Ok(None);
@@ -234,13 +304,20 @@ fn write_sound_until(
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};
-    use std::sync::{Arc, Mutex};
+    use std::sync::Arc;
 
-    use kadr_core::commands::{AddClip, AddTrack, CreatedObjectsExt, ImportMedia, TrackPosition};
+    use kadr_core::color::Color;
+    use kadr_core::commands::{
+        AddClip, AddEffect, AddTrack, CreatedObjectsExt, ImportMedia, TrackPosition,
+    };
+    use kadr_core::effect::{
+        BlurStyle, EffectKind, PixelRegion, RegionSample, RegionSampleOrigin, TrackedBlur,
+        TrackingConfidence,
+    };
     use kadr_core::history::EditSession;
     use kadr_core::media_asset::MediaAssetDescription;
     use kadr_core::project::ProjectSettings;
-    use kadr_core::time::Timestamp;
+    use kadr_core::time::{FrameRate, Timestamp};
     use kadr_core::timeline::TrackKind;
     use kadr_media::{
         AudioBuffer, AudioSegmentRequest, EncodingSpeed, MediaError, VideoCodec,
@@ -248,6 +325,7 @@ mod tests {
     };
 
     use super::*;
+    use crate::export::frame_composer::FrameComposer;
     use crate::test_media::UnreliableVideos;
 
     /// What the encoder was asked to do.
@@ -265,6 +343,8 @@ mod tests {
     struct NotedExport {
         videos: UnreliableVideos,
         calls: Arc<Mutex<Vec<SinkCall>>>,
+        /// The frames written, when the test looks at them.
+        pictures: Option<Arc<Mutex<Vec<VideoFrame>>>>,
         refuses_to_start: bool,
         /// How many frames are written before one fails.
         failing_frame: Option<usize>,
@@ -290,6 +370,7 @@ mod tests {
 
     struct NotingSink {
         calls: Arc<Mutex<Vec<SinkCall>>>,
+        pictures: Option<Arc<Mutex<Vec<VideoFrame>>>>,
         failing_frame: Option<usize>,
         written_frame_count: usize,
     }
@@ -305,11 +386,14 @@ mod tests {
             "notes"
         }
 
-        fn write_video_frame(&mut self, _: &VideoFrame) -> Result<(), MediaError> {
+        fn write_video_frame(&mut self, picture: &VideoFrame) -> Result<(), MediaError> {
             if self.failing_frame == Some(self.written_frame_count) {
                 return Err(encoding_failure("the disk is full"));
             }
             self.written_frame_count += 1;
+            if let Some(pictures) = &self.pictures {
+                pictures.lock().unwrap().push(picture.clone());
+            }
             self.note(SinkCall::Frame);
             Ok(())
         }
@@ -360,6 +444,7 @@ mod tests {
             }
             Ok(Box::new(NotingSink {
                 calls: Arc::clone(&self.calls),
+                pictures: self.pictures.clone(),
                 failing_frame: self.failing_frame,
                 written_frame_count: 0,
             }))
@@ -453,6 +538,65 @@ mod tests {
         let mut expected = [SinkCall::Frame, SinkCall::Sound(1_600)].repeat(30);
         expected.push(SinkCall::Finish);
         assert_eq!(backend.calls(), expected);
+    }
+
+    /// Blurs that take more or less long from one frame to the next, on a region
+    /// that moves: each frame is unlike the others.
+    #[test]
+    fn frames_with_regions_to_hide_keep_their_order() {
+        let mut session = EditSession::new(project_showing(&["a.mp4", "b.mp4"])).unwrap();
+        let first_clip_id = session.project().timeline().clip_ids()[0];
+        let region_samples = (0..30)
+            .map(|frame| RegionSample {
+                source_time: FrameRate::FPS_30.timestamp_of_frame(frame),
+                region: PixelRegion {
+                    left_in_pixels: 1.0 + (frame % 10) as f32,
+                    top_in_pixels: (frame / 10) as f32,
+                    width_in_pixels: 1.0 + (frame * 7 % 5) as f32,
+                    height_in_pixels: 1.0 + (frame * 5 % 4) as f32,
+                },
+                confidence: TrackingConfidence::Confident,
+                origin: RegionSampleOrigin::UserSelection,
+            })
+            .collect();
+        session
+            .execute(AddEffect::new(
+                first_clip_id,
+                EffectKind::TrackedBlur(TrackedBlur {
+                    region_samples,
+                    style: BlurStyle::SolidFill {
+                        color: Color::from_rgb(10, 200, 30),
+                    },
+                    ..TrackedBlur::with_default_style()
+                }),
+            ))
+            .unwrap();
+        let project = session.into_project();
+        let pictures = Arc::default();
+        let backend = NotedExport {
+            pictures: Some(Arc::clone(&pictures)),
+            ..NotedExport::default()
+        };
+        let (result, _) = write(&project, &backend, &ExportCancellation::new(), |_| {});
+        result.unwrap();
+
+        let mut composer =
+            FrameComposer::new(create_renderer(RendererPreference::CpuOnly).unwrap());
+        let pictures = pictures.lock().unwrap();
+        assert_eq!(pictures.len(), 60);
+        for (frame_index, picture) in (0..).zip(pictures.iter()) {
+            let expected = composer
+                .compose_frame_at::<ExportError>(
+                    &project,
+                    &backend.videos,
+                    FrameRate::FPS_30.timestamp_of_frame(frame_index),
+                )
+                .unwrap();
+            assert!(*picture == expected, "frame {frame_index}");
+            if (1..30).contains(&frame_index) {
+                assert!(*picture != pictures[frame_index as usize - 1]);
+            }
+        }
     }
 
     #[test]
