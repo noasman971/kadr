@@ -16,8 +16,8 @@
 /// Weights of the four pixels averaged along each side when halving an image.
 const HALVING_WEIGHTS: [f32; 4] = [1.0 / 8.0, 3.0 / 8.0, 3.0 / 8.0, 1.0 / 8.0];
 
-/// A grey-level image.
-#[derive(Debug, Clone, PartialEq)]
+/// A grey-level image. The default one has no pixel: it is there to be filled.
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct GreyImage {
     width: usize,
     height: usize,
@@ -47,20 +47,42 @@ impl GreyImage {
         luma: &[u8],
         shrink_factor: usize,
     ) -> Option<Self> {
+        let mut image = Self::default();
+        image
+            .refill_from_luma_shrunk(width, height, row_stride, luma, shrink_factor)
+            .then_some(image)
+    }
+
+    /// [`Self::from_luma_shrunk`] in the memory of this image, whatever it
+    /// showed: an analysis goes through thousands of images of the same size,
+    /// and memory just given back costs more to get again than to fill (the
+    /// system hands it out page by page).
+    ///
+    /// Returns `false`, leaving the image as it is, where `from_luma_shrunk`
+    /// returns `None`.
+    #[must_use]
+    pub fn refill_from_luma_shrunk(
+        &mut self,
+        width: usize,
+        height: usize,
+        row_stride: usize,
+        luma: &[u8],
+        shrink_factor: usize,
+    ) -> bool {
         if shrink_factor == 0
             || width < shrink_factor
             || height < shrink_factor
             || row_stride < width
         {
-            return None;
+            return false;
         }
         if luma.len() < row_stride * (height - 1) + width {
-            return None;
+            return false;
         }
         let (shrunk_width, shrunk_height) = (width / shrink_factor, height / shrink_factor);
         let used_width = shrunk_width * shrink_factor;
         let normalization = 1.0 / (shrink_factor * shrink_factor) as f32;
-        let mut values = Vec::with_capacity(shrunk_width * shrunk_height);
+        let values = self.cleared_for(shrunk_width, shrunk_height);
         // Whole rows are added first, then each block's columns: adding a row
         // to another vectorises, where adding a few pixels per block did not
         // (7 ms per 4K frame, a third of its decoding on a laptop). The sums,
@@ -80,11 +102,16 @@ impl GreyImage {
                     .map(|block| block.iter().sum::<u32>() as f32 * normalization),
             );
         }
-        Some(Self {
-            width: shrunk_width,
-            height: shrunk_height,
-            values,
-        })
+        true
+    }
+
+    /// Makes this an image of `width × height` pixels whose values are still to
+    /// be added, and returns them, empty, with room for every one.
+    fn cleared_for(&mut self, width: usize, height: usize) -> &mut Vec<f32> {
+        (self.width, self.height) = (width, height);
+        self.values.clear();
+        self.values.reserve_exact(width * height);
+        &mut self.values
     }
 
     /// Builds an image from a function giving the value of pixel `(column, row)`.
@@ -228,18 +255,26 @@ impl GreyImage {
     /// compiler vectorises. Each pixel is still the same four products added
     /// in the same order.
     pub fn half_size(&self) -> GreyImage {
+        let mut half = Self::default();
+        self.write_half_size(&mut half, &mut Vec::new());
+        half
+    }
+
+    /// Makes `half` this image at half size, in the memory it has.
+    /// `horizontally` holds the rows halved along their length, on the way.
+    fn write_half_size(&self, half: &mut GreyImage, horizontally: &mut Vec<f32>) {
         let (half_width, half_height) = ((self.width / 2).max(1), (self.height / 2).max(1));
         // Horizontal pass on every row, then vertical pass on the result.
-        let mut horizontally = Vec::with_capacity(half_width * self.height);
+        horizontally.clear();
+        horizontally.reserve_exact(half_width * self.height);
         for row in self.values.chunks_exact(self.width) {
-            push_halved_line(&mut horizontally, row, half_width);
+            push_halved_line(horizontally, row, half_width);
         }
         let line_at = |row: isize| {
             let row = row.clamp(0, self.height as isize - 1) as usize;
             &horizontally[row * half_width..(row + 1) * half_width]
         };
-        let [first_weight, second_weight, third_weight, fourth_weight] = HALVING_WEIGHTS;
-        let mut values = Vec::with_capacity(half_width * half_height);
+        let values = half.cleared_for(half_width, half_height);
         for half_row in 0..half_height {
             let top = 2 * half_row as isize;
             let lines = (
@@ -250,17 +285,9 @@ impl GreyImage {
             );
             values.extend(lines.0.iter().zip(lines.1).zip(lines.2).zip(lines.3).map(
                 |(((&above, &upper), &lower), &below)| {
-                    first_weight * above
-                        + second_weight * upper
-                        + third_weight * lower
-                        + fourth_weight * below
+                    weighted_for_halving([above, upper, lower, below])
                 },
             ));
-        }
-        GreyImage {
-            width: half_width,
-            height: half_height,
-            values,
         }
     }
 }
@@ -322,17 +349,10 @@ impl<const COUNT: usize> AxisPositions<COUNT> {
 /// (see [`GreyImage::half_size`]): pixels past either end of the row repeat
 /// its first or last one.
 fn push_halved_line(halved: &mut Vec<f32>, row: &[f32], half_width: usize) {
-    let [first_weight, second_weight, third_weight, fourth_weight] = HALVING_WEIGHTS;
-    let weighted = |pixels: [f32; 4]| {
-        first_weight * pixels[0]
-            + second_weight * pixels[1]
-            + third_weight * pixels[2]
-            + fourth_weight * pixels[3]
-    };
     let last_column = row.len() as isize - 1;
     let clamped_at = |column: usize| {
         let left = 2 * column as isize;
-        weighted(std::array::from_fn(|index| {
+        weighted_for_halving(std::array::from_fn(|index| {
             row[(left - 1 + index as isize).clamp(0, last_column) as usize]
         }))
     };
@@ -340,34 +360,95 @@ fn push_halved_line(halved: &mut Vec<f32>, row: &[f32], half_width: usize) {
     // inside the row from column 1 to `inside_end` (excluded).
     let inside_end = (row.len().saturating_sub(1) / 2).clamp(1, half_width);
     halved.push(clamped_at(0));
-    halved.extend(
-        row[1..]
-            .array_windows::<4>()
-            .step_by(2)
-            .take(inside_end - 1)
-            .map(|pixels| weighted(*pixels)),
-    );
-    halved.extend((inside_end..half_width).map(clamped_at));
+    let mut column = 1;
+    while column + PIXELS_HALVED_AT_ONCE <= inside_end
+        && let Some(pixels) = row[2 * column - 1..].first_chunk()
+    {
+        halved.extend(halved_group(pixels));
+        column += PIXELS_HALVED_AT_ONCE;
+    }
+    halved.extend((column..half_width).map(clamped_at));
+}
+
+/// Pixels [`push_halved_line`] makes at once: a fixed count, so that the
+/// compiler uses vector instructions.
+const PIXELS_HALVED_AT_ONCE: usize = 8;
+
+/// The [`PIXELS_HALVED_AT_ONCE`] pixels made from `pixels`, each from four of
+/// them, two further than the one before. Pixels of even and odd rank are set
+/// apart first: every product then takes neighbours from one of the two groups.
+fn halved_group(pixels: &[f32; 2 * PIXELS_HALVED_AT_ONCE + 2]) -> [f32; PIXELS_HALVED_AT_ONCE] {
+    let even: [f32; PIXELS_HALVED_AT_ONCE + 1] = std::array::from_fn(|index| pixels[2 * index]);
+    let odd: [f32; PIXELS_HALVED_AT_ONCE + 1] = std::array::from_fn(|index| pixels[2 * index + 1]);
+    std::array::from_fn(|index| {
+        weighted_for_halving([even[index], odd[index], even[index + 1], odd[index + 1]])
+    })
+}
+
+/// The weighted average of four pixels in a line, added in their order.
+fn weighted_for_halving(pixels: [f32; 4]) -> f32 {
+    let [first_weight, second_weight, third_weight, fourth_weight] = HALVING_WEIGHTS;
+    first_weight * pixels[0]
+        + second_weight * pixels[1]
+        + third_weight * pixels[2]
+        + fourth_weight * pixels[3]
 }
 
 /// An image at full, half, quarter… size.
 #[derive(Debug, Clone)]
 pub(crate) struct ImagePyramid {
+    /// The image, then its smaller sizes: never empty.
     levels: Vec<GreyImage>,
+    /// Working memory of the halving.
+    rows_halved_horizontally: Vec<f32>,
 }
 
 impl ImagePyramid {
     /// Halves the image until its shorter side would drop below `smallest_side`.
     pub(crate) fn new(image: GreyImage, smallest_side: usize) -> Self {
-        let mut levels = vec![image];
-        while let Some(last) = levels.last() {
+        let mut pyramid = Self {
+            levels: vec![image],
+            rows_halved_horizontally: Vec::new(),
+        };
+        pyramid.write_smaller_levels(smallest_side);
+        pyramid
+    }
+
+    /// Makes this the pyramid of another image, which `fill` writes over the
+    /// full-size one, in the memory it has.
+    ///
+    /// # Errors
+    ///
+    /// `fill`'s: the pyramid then shows nothing in particular, and can be filled
+    /// again.
+    pub(crate) fn refill<Error>(
+        &mut self,
+        smallest_side: usize,
+        fill: impl FnOnce(&mut GreyImage) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        fill(&mut self.levels[0])?;
+        self.write_smaller_levels(smallest_side);
+        Ok(())
+    }
+
+    /// Halves the full-size image until its shorter side would drop below
+    /// `smallest_side`, over the smaller levels there are.
+    fn write_smaller_levels(&mut self, smallest_side: usize) {
+        let mut level_count = 1;
+        loop {
+            let last = &self.levels[level_count - 1];
             if last.width().min(last.height()) / 2 < smallest_side {
                 break;
             }
-            let smaller = last.half_size();
-            levels.push(smaller);
+            if self.levels.len() == level_count {
+                self.levels.push(GreyImage::default());
+            }
+            let (larger, smaller) = self.levels.split_at_mut(level_count);
+            larger[level_count - 1]
+                .write_half_size(&mut smaller[0], &mut self.rows_halved_horizontally);
+            level_count += 1;
         }
-        Self { levels }
+        self.levels.truncate(level_count);
     }
 
     /// Number of levels (1 = only the full-size image).
@@ -506,7 +587,17 @@ mod tests {
                 },
             )
         };
-        for (width, height) in [(37, 22), (64, 36), (5, 5), (4, 3), (2, 2), (1, 1), (3, 7)] {
+        for (width, height) in [
+            (640, 9),
+            (51, 4),
+            (37, 22),
+            (64, 36),
+            (5, 5),
+            (4, 3),
+            (2, 2),
+            (1, 1),
+            (3, 7),
+        ] {
             let image = GreyImage::from_fn(width, height, |column, row| {
                 ((column * 37 + row * 101) % 251) as f32 + 0.25
             });
@@ -601,6 +692,47 @@ mod tests {
         assert_eq!(pyramid.level_for_step(1.5), 0);
         assert_eq!(pyramid.level_for_step(3.0), 1);
         assert_eq!(pyramid.level_for_step(100.0), 2);
+    }
+
+    #[test]
+    fn a_pyramid_filled_again_is_the_one_of_the_new_image() {
+        let image = |width: usize, height: usize, seed: usize| {
+            GreyImage::from_fn(width, height, |column, row| {
+                ((column * 37 + row * 101 + seed) % 251) as f32
+            })
+        };
+        let mut pyramid = ImagePyramid::new(image(160, 120, 1), 16);
+        // The same size, a larger one, a smaller one, and one too small to halve.
+        for (width, height) in [(160, 120), (320, 240), (90, 70), (20, 20)] {
+            let new_image = image(width, height, 7);
+            pyramid
+                .refill(16, |full_size| {
+                    *full_size = new_image.clone();
+                    Ok::<(), ()>(())
+                })
+                .unwrap();
+            let expected = ImagePyramid::new(new_image, 16);
+            assert_eq!(pyramid.levels, expected.levels, "{width} × {height}");
+        }
+        assert_eq!(pyramid.refill(16, |_| Err("unreadable")), Err("unreadable"));
+    }
+
+    #[test]
+    fn an_image_is_refilled_with_another_frame_or_left_alone() {
+        let luma: Vec<u8> = (0..96).map(|index| (index * 5 % 256) as u8).collect();
+        let mut image = GreyImage::from_luma(12, 8, 12, &luma).unwrap();
+        assert!(image.refill_from_luma_shrunk(10, 8, 12, &luma, 2));
+        assert_eq!(
+            Some(&image),
+            GreyImage::from_luma_shrunk(10, 8, 12, &luma, 2).as_ref()
+        );
+        let before = image.clone();
+        assert!(
+            !image.refill_from_luma_shrunk(12, 9, 12, &luma, 2),
+            "too short"
+        );
+        assert!(!image.refill_from_luma_shrunk(12, 8, 12, &luma, 0));
+        assert_eq!(image, before);
     }
 
     #[test]

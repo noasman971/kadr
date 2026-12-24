@@ -26,7 +26,8 @@ flowchart LR
    the motion from each frame to the next as a similarity (shift, roll, change of
    size about the picture's centre). The motions are composed into the camera's
    **path**: where the content of the first analysed frame is seen in each frame, in
-   the file's pixels.
+   the file's pixels. Decoding, preparing the frames and following their points
+   overlap on several threads ([Speed](#speed)).
 2. **Storage.** The path goes into the clip's `Stabilization` effect as it was
    measured, one `CameraPathSample` per analysed frame (rounded to 0.01 px, 0.001°
    and 1e-5 of size), with the smoothing and the enlargement
@@ -203,6 +204,41 @@ What the benchmark taught, in order:
   as large the wider wins.
 - The script's Gaussian high-pass counted the slow pan's curve as 0.42 px of shake;
   it fits a local quadratic now.
+
+## Speed
+
+Only the comparison of two frames needs the one before it. Since 2026-12-24
+(decision record 0079) the rest is done ahead, on other threads
+(`crates/kadr-engine/src/stabilization/frame_motions.rs`): one decodes the pictures,
+two make them ready (shrinking, histogram, smaller sizes, points worth following),
+each taking every other picture, and one follows a part of the points for the calling
+thread, which compares the frames in order. A processor that runs fewer than four
+threads at once gets one thread to prepare and none to follow. The points go back in
+their order into the fit and every sum keeps its own, so **the paths are the same to
+the bit** as those of the program that did everything in turn.
+
+Most of a frame's preparation was not arithmetic but memory: a new image of every
+size for each frame, which the system hands out page by page. The frames now go back
+to the threads that prepare them and are filled again
+(`CameraMotionEstimator::take_spent_frame`, `CameraMotionFrame::refill`).
+
+Measured on the owner's desktop PC (Intel i5-12400, 12 threads), release build, the
+old and the new program in turn, three rounds, while other sessions compiled (the
+times are high, only the ratios count):
+
+| Video | Before | After | Times faster (lowest to highest) |
+|---|---|---|---|
+| Benchmark of the blur, 60 s of 1080p at 0.8 Mbit/s | 33.0 s | 5.3 s | 6.7 (5.7 to 7.8) |
+| 60 s of 1080p at 20 Mbit/s | 42.6 s | 7.9 s | 5.6 (5.1 to 5.9) |
+| The benchmark above, 50 s of 1080p at 58 Mbit/s | 40.7 s | 13.8 s | 3.0 (2.4 to 3.4) |
+| 20 s of 4K H.264 at 60 Mbit/s | 20.0 s | 9.5 s | 2.1 (2.1 to 2.3) |
+| 20 s of 4K HEVC in 10 bits at 50 Mbit/s | 30.4 s | 18.1 s | 1.8 (1.4 to 1.9) |
+
+What is left is the decoding: FFmpeg alone took 9.0 s for the third video in the same
+sitting. An analysis now uses every core for a shorter time. While it ran, a preview
+frame took 47 ms in the middle on that busy computer, as much as during the blur's
+analysis before this work (51 ms), against 40 ms during the old stabilisation and
+35 ms with neither.
 
 ## Testing
 

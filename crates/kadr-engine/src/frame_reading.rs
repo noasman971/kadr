@@ -56,8 +56,8 @@ impl FrameReader {
     }
 
     /// Frame number `frame_index` of the file as decoded, to be shrunk with
-    /// [`shrunk_grey_image`] on another thread: on a 4K video, shrinking takes
-    /// a quarter as long as decoding.
+    /// [`shrink_brightness_into`] on another thread: on a 4K video, shrinking
+    /// takes a quarter as long as decoding.
     pub(crate) fn picture(&mut self, frame_index: u64) -> Result<Arc<VideoFrame>, MediaError> {
         self.source
             .frame_at(self.frame_rate.timestamp_of_frame(frame_index))
@@ -65,24 +65,35 @@ impl FrameReader {
 }
 
 /// The brightness of `picture`, shrunk by `shrink_factor` (see
-/// [`grey_image_of`]).
+/// [`shrink_brightness_into`]).
 pub(crate) fn shrunk_grey_image(
     picture: &VideoFrame,
     shrink_factor: usize,
 ) -> Result<GreyImage, FrameReadingError> {
-    grey_image_of(picture, shrink_factor).ok_or(FrameReadingError::SizeChanged)
+    let mut image = GreyImage::default();
+    shrink_brightness_into(&mut image, picture, shrink_factor)?;
+    Ok(image)
 }
 
-/// The brightness of `frame`, shrunk by `shrink_factor`. YUV frames give their Y
-/// plane as is; RGBA frames are converted with the BT.709 weights.
-pub(crate) fn grey_image_of(frame: &VideoFrame, shrink_factor: usize) -> Option<GreyImage> {
+/// Makes `image` the brightness of `frame`, shrunk by `shrink_factor`, in the
+/// memory it has. YUV frames give their Y plane as is; RGBA frames are converted
+/// with the BT.709 weights.
+///
+/// # Errors
+///
+/// [`FrameReadingError::SizeChanged`] when the picture is too small to be shrunk
+/// so much: the video's pictures were larger when it was chosen.
+pub(crate) fn shrink_brightness_into(
+    image: &mut GreyImage,
+    frame: &VideoFrame,
+    shrink_factor: usize,
+) -> Result<(), FrameReadingError> {
     let (width, height) = (frame.width() as usize, frame.height() as usize);
-    match frame {
-        VideoFrame::Yuv420(picture) => {
-            GreyImage::from_luma_shrunk(width, height, width, picture.y_plane(), shrink_factor)
-        }
-        VideoFrame::Rgba(image) => {
-            let luma: Vec<u8> = image
+    let luma_of_rgba: Vec<u8>;
+    let luma = match frame {
+        VideoFrame::Yuv420(picture) => picture.y_plane(),
+        VideoFrame::Rgba(picture) => {
+            luma_of_rgba = picture
                 .pixels()
                 .map(|pixel| {
                     let [red, green, blue, _] = pixel.0;
@@ -92,8 +103,13 @@ pub(crate) fn grey_image_of(frame: &VideoFrame, shrink_factor: usize) -> Option<
                     brightness.round().clamp(0.0, 255.0) as u8
                 })
                 .collect();
-            GreyImage::from_luma_shrunk(width, height, width, &luma, shrink_factor)
+            &luma_of_rgba
         }
+    };
+    if image.refill_from_luma_shrunk(width, height, width, luma, shrink_factor) {
+        Ok(())
+    } else {
+        Err(FrameReadingError::SizeChanged)
     }
 }
 
@@ -106,13 +122,18 @@ mod tests {
     #[test]
     fn rgba_and_yuv_frames_give_their_brightness() {
         let white = VideoFrame::Rgba(RgbaImage::from_pixel(8, 4, Rgba([255, 255, 255, 255])));
-        let grey = grey_image_of(&white, 2).unwrap();
+        let grey = shrunk_grey_image(&white, 2).unwrap();
         assert_eq!((grey.width(), grey.height()), (4, 2));
         assert_eq!(grey.value(1, 1), 255.0);
 
         let black = RgbaImage::from_pixel(8, 4, Rgba([0, 0, 0, 255]));
         let yuv = VideoFrame::Yuv420(YuvPicture::from_rgba(&black, YuvColorSpace::BT709_LIMITED));
         // Limited range: black is 16.
-        assert_eq!(grey_image_of(&yuv, 1).unwrap().value(3, 2), 16.0);
+        assert_eq!(shrunk_grey_image(&yuv, 1).unwrap().value(3, 2), 16.0);
+        // Too small to be shrunk so much.
+        assert!(matches!(
+            shrunk_grey_image(&yuv, 5),
+            Err(FrameReadingError::SizeChanged)
+        ));
     }
 }
