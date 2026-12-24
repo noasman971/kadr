@@ -22,6 +22,7 @@ pub(crate) mod audio_mixer;
 pub(crate) mod clip_layers;
 pub(crate) mod frame_composer;
 mod gif_palette;
+mod open_sources;
 mod sound_export;
 mod still_picture;
 
