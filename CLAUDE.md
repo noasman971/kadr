@@ -743,7 +743,7 @@ Details: [docs/architecture.md](docs/architecture.md).
   `tempdir()`.
 - **CI jobs cancelled after 15 minutes with no step run** mean that GitHub had no macOS
   computer free, not that the code is wrong. `retry-ci.yml` starts them again (up to five
-  attempts), unless another job really failed, a newer run exists or the pull request is
+  attempts), unless another job really failed, a newer commit exists or the pull request is
   closed; its log says which. It runs as it is on `main` with a token that may start
   runs: never check out a pull request's code there. To see what it would do:
   `GITHUB_REPOSITORY=noasman971/kadr bash scripts/retry-ci-without-runner.sh --dry-run <run id>`.
