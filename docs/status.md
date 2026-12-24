@@ -1,9 +1,10 @@
 # Status, and how to resume
 
-Last updated: **2026-12-23**, on the laptop: the owner tried the redesigned editor
-(9t, pull requests: #78 to #81) on their phone with 22 videos in 4K HDR, and found it
-very slow, with a decoder error. Decision 0073 ended the error; decision 0074 (the GPU
-reads the videos, sharper proxies) answers the wait and the grain the owner saw next.
+Last updated: **2026-12-24**, on the laptop: the owner accepted the redesigned editor on
+their phone ("the APK works very well"), once decisions 0073 and 0074 had ended the
+decoder error, the wait and the grain they saw with 22 videos in 4K HDR. What they still
+missed is phase 9u: clicks that are felt and edges that hold on the timeline (decision
+0148), and the preview zoomed to place a blur (decision 0149).
 Before that: 2026-12-10, with phase 9c (the Tauri Android trial, #39)
 and the start of phase 8, part 2 (CapCut-level features); 2026-12-04, with the review
 fixes of phases 7 and 8 (#36).
@@ -12,10 +13,12 @@ This page says where every phase stands and how to pick the work up on another
 computer. Each open pull request starts with a **"Status for resuming"** section,
 which is more detailed and is the reference for its phase.
 
-## Resuming from 2026-12-23 (read this first)
+## Resuming from 2026-12-24 (read this first)
 
-All the code is in `main`: no pull request with code is open and no work is half done.
-The next step is the owner's, on their phone: trying the APK of 2026-12-23. The branch
+Phase 9u's two pull requests (`feat/mobile-magnet-and-haptics`, then
+`feat/mobile-blur-zoom`) hold all the work that is not in `main`; once they are merged,
+none is left. The next step is the owner's, on their phone: trying the APK of 2026-12-24.
+The branch
 `handoff/session-2026-12-23` (`handoff/README.md`) has the session's notes: how to
 install that APK from the laptop, what was and was not checked, what waits for the
 owner, and the scripts that drive the emulator. It is never merged.
@@ -58,7 +61,8 @@ at once (memory), each ending in its own pull request into `main`:
 | 9n, a clip's picture on the phone | Merged (#73, decision 0153): *Picture* sets a clip's colour (four sliders, the rest under *Advanced*), a `.cube` look from the phone's files, mirror, quarter turn and crop by dragging its edges on the preview, background, chroma key (with a colour tapped on the picture), blend mode and stabilisation (its job moved into `kadr-app-backend`); a selected clip is moved and pinched on the preview; a long press on a clip opens Duplicate, Freeze frame, Replace and Mirror |
 | 9r, keyframes and projects on the phone | Merged (#75, decision 0144): a diamond and two arrows beside the play button key the selection's picture or a sound's volume, *Curve* eases them, the touch timeline marks them; the home screen renames and deletes projects; Android 9 asks for the storage permission at the first export (compiled, not run: no Android 9 here); checked on the API 36 emulator with real touches (the exported picture within a pixel of the curve, the sound within 0.5 %) |
 | 9s, one dark look for the phone | Merged (#76, decision 0145), the owner's choice of 2026-12-21 ("dark, in the manner of CapCut"): neutral greys on every screen, white for what is chosen, the preview shrunk above an open sheet instead of hidden, a way back at the start of the tool row, switches, and each project's first picture on the home screen. No feature changes |
-| 9t, the phone's editor redesigned after the owner's trial of 2026-12-22 | Merged (#78 to #81). Several videos at once and a quick opening (decision 0146); HDR videos in their right colours, and Android's software decoder when the phone's gives no picture (0072); thirty-three transitions that never freeze a picture (0154, file format 14); 33 text templates, letter animations and loops, 33 more font families and one text sheet (0155, file format 15); a calmer editor and home screen, guides that tick, edits shown under the finger, waveforms, the back button (0147); an export panel with stepped sliders; then a second pass of fixes on all of it. Checked on the API 36 emulator with real touches (the list is in "Phase 9"). **Nothing of it has run on the owner's phone yet** |
+| 9t, the phone's editor redesigned after the owner's trial of 2026-12-22 | Merged (#78 to #81). Several videos at once and a quick opening (decision 0146); HDR videos in their right colours, and Android's software decoder when the phone's gives no picture (0072); thirty-three transitions that never freeze a picture (0154, file format 14); 33 text templates, letter animations and loops, 33 more font families and one text sheet (0155, file format 15); a calmer editor and home screen, guides that tick, edits shown under the finger, waveforms, the back button (0147); an export panel with stepped sliders; then a second pass of fixes on all of it. Checked on the API 36 emulator with real touches (the list is in "Phase 9"). Accepted by the owner on their phone on 2026-12-23, after decisions 0073 and 0074 |
+| 9u, what the owner missed in it | Vibrations that are felt and edges that hold on each other on the timeline (decision 0148), the preview zoomed with two fingers while a box to blur is placed (decision 0149), a small title moved by its middle. Checked on the API 36 emulator with real touches; how the clicks feel is the owner's to say |
 
 **Waiting for the owner:** the end test of phase 7 (then `v0.8.0`), the checks of
 8h and 8i before phase 8 is validated (then `v0.9.0`). The phone run of the Tauri
@@ -834,8 +838,10 @@ Rules for these sessions:
   0074: the phone's GPU reads the originals (110 pictures per second in 4K HDR instead of
   37), so nothing waits for the proxies any more, and those keep a keyframe every 8 frames
   instead of every frame, about 8 dB better at the same size. Measured on that phone with
-  the `proxy_speed` example. **Left:** the owner's word on speed, sharpness and colours in
-  the app.
+  the `proxy_speed` example. The owner's word on it: "the APK works very well".
+- **9u, what the owner missed in that APK** (2026-12-24): vibrations that are felt, and
+  edges that hold on each other on the timeline (decision 0148); the preview zoomed with
+  two fingers while a box to blur is placed (decision 0149).
 - The computer needs the Android SDK, an NDK (r30 on the laptop, 27.1 from Android
   Studio on the desktop PC), `cargo-ndk` and the `aarch64-linux-android` target,
   plus an emulator image for the device tests. docs/android.md, "Setting up the

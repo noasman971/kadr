@@ -2,7 +2,8 @@
   The preview: frames drawn with WebGL from their YUV planes by the desktop's
   renderer, fitted inside the area. Reports the area's size, which frames are
   asked at (in device pixels), to its target: the editor or the measurement
-  session. What `children` draws lies over the picture (the blur tool's box).
+  session. What `children` draws lies over the picture (the blur tool's box);
+  `pictureTransform` shows part of the picture closer (`previewZoom.ts`).
 -->
 <script lang="ts">
   import { onDestroy, onMount, untrack, type Snippet } from "svelte";
@@ -17,11 +18,13 @@
     label: string;
     /** Shown while there is no frame. */
     placeholder: string;
+    /** A CSS transform of the picture alone, from the area's middle. */
+    pictureTransform?: string | null;
     /** Drawn over the picture, filling the area. */
     children?: Snippet;
   }
 
-  let { target, label, placeholder, children }: Props = $props();
+  let { target, label, placeholder, pictureTransform = null, children }: Props = $props();
 
   let area: HTMLElement | undefined = $state();
   let canvas: HTMLCanvasElement | undefined = $state();
@@ -58,7 +61,7 @@
 </script>
 
 <section class="preview" bind:this={area} aria-label={label}>
-  <canvas bind:this={canvas} class:hidden={!target.hasFrame} aria-label={label}></canvas>
+  <canvas bind:this={canvas} class:hidden={!target.hasFrame} style:transform={pictureTransform} aria-label={label}></canvas>
   {#if !target.hasFrame}
     <p class="placeholder">{placeholder}</p>
   {/if}

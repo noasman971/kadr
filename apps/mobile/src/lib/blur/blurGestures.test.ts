@@ -80,6 +80,10 @@ describe("a tap", () => {
     expect(boxAroundTap({ x: 10, y: 1075 }, overlay())).toEqual({ left: 0, top: 810, width: 270, height: 270 });
   });
 
+  it("gives a smaller square on a zoomed picture", () => {
+    expect(boxAroundTap({ x: 960, y: 540 }, overlay(), 2)).toEqual({ left: 892.5, top: 472.5, width: 135, height: 135 });
+  });
+
   it("is never smaller than the tracker needs", () => {
     const tiny = overlay({ visibleSource: [0, 0, 40, 40], minimumRegionSide: 16 });
     expect(boxAroundTap({ x: 20, y: 20 }, tiny).width).toBe(16);

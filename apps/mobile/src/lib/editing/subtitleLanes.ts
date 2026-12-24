@@ -127,6 +127,8 @@ export function laneUnderFinger(y: number, lanes: TimelineLanes): LaneUnderFinge
  * long, never over the cue before or after it on `track` (the engine refuses
  * overlapping cues), never before the timeline's start, and never past
  * `latestEndTicks` (the project's end, so a drag does not make it longer).
+ * `isExact` keeps the moment itself: another clip's edge, which may be between
+ * two frames.
  */
 export function cueTimesAfterTrim(
   track: TrackView,
@@ -135,21 +137,22 @@ export function cueTimesAfterTrim(
   movedTicks: number,
   frameRate: FrameRate,
   latestEndTicks: number,
+  isExact = false,
 ): CueTimes {
   const oneFrame = ticksPerFrame(frameRate);
   const startTicks = cue.startTicks;
   const endTicks = cue.startTicks + cue.durationTicks;
   // Transcribed cues rarely sit on frame starts: an edge barely moved stays put.
-  if (Math.abs(movedTicks) < oneFrame / 2) {
+  if (!isExact && Math.abs(movedTicks) < oneFrame / 2) {
     return { startTicks, endTicks };
   }
   const { previousEnd, nextStart } = neighboursOf(track, cue);
   if (edge === "start") {
-    const wanted = nearestFrameStart(startTicks + movedTicks, frameRate);
+    const wanted = isExact ? startTicks + movedTicks : nearestFrameStart(startTicks + movedTicks, frameRate);
     const latest = Math.max(previousEnd, endTicks - oneFrame);
     return { startTicks: Math.min(Math.max(wanted, previousEnd), latest), endTicks };
   }
-  const wanted = nearestFrameStart(endTicks + movedTicks, frameRate);
+  const wanted = isExact ? endTicks + movedTicks : nearestFrameStart(endTicks + movedTicks, frameRate);
   const latest = Math.min(nextStart ?? Number.POSITIVE_INFINITY, Math.max(latestEndTicks, endTicks));
   const earliest = Math.min(startTicks + oneFrame, latest);
   return { startTicks, endTicks: Math.max(Math.min(wanted, latest), earliest) };

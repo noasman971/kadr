@@ -21,7 +21,7 @@ class MainActivity : TauriActivity() {
   // directly too when the screen must stay on, and asks what the bars cover.
   override fun onWebViewCreate(webView: WebView) {
     super.onWebViewCreate(webView)
-    webView.addJavascriptInterface(HapticFeedback(webView), HapticFeedback.PAGE_NAME)
+    webView.addJavascriptInterface(HapticFeedback(this), HapticFeedback.PAGE_NAME)
     webView.addJavascriptInterface(PhoneScreen(this), PhoneScreen.PAGE_NAME)
     val edges = ScreenEdges(this, webView)
     webView.addJavascriptInterface(edges, ScreenEdges.PAGE_NAME)

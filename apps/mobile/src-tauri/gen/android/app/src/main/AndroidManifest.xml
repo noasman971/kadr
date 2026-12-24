@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- The short clicks under a finger (decision record 0148): Android asks the user nothing. -->
+    <uses-permission android:name="android.permission.VIBRATE" />
     <!-- Android 9 only: exports go into the gallery's folders (decision record 0144).
          Later versions need no permission for the app's own files. -->
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />

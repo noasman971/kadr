@@ -66,14 +66,14 @@ export function boundsOf(matrix: AffineMatrix, width: number, height: number): B
 
 /**
  * How the picture around `moving` lines up with the canvas and with
- * `neighbours`, for lines less than `reach` away: the closest one on each
- * axis wins, and every line it is then on gets its guide.
+ * `neighbours`, for lines less than `reach` away on each axis: the closest one
+ * on each axis wins, and every line it is then on gets its guide.
  */
 export function alignmentOf(
   moving: Bounds,
   canvas: { width: number; height: number },
   neighbours: Bounds[],
-  reach: number,
+  reach: Point,
   lines: MovedLines,
 ): Alignment {
   const x = alignedOnAxis(
@@ -82,7 +82,7 @@ export function alignmentOf(
     { start: 0, end: canvas.width },
     { start: 0, end: canvas.height },
     neighbours.map((box) => ({ along: { start: box.left, end: box.right }, across: { start: box.top, end: box.bottom } })),
-    reach,
+    reach.x,
     lines,
   );
   const y = alignedOnAxis(
@@ -91,7 +91,7 @@ export function alignmentOf(
     { start: 0, end: canvas.height },
     { start: 0, end: canvas.width },
     neighbours.map((box) => ({ along: { start: box.top, end: box.bottom }, across: { start: box.left, end: box.right } })),
-    reach,
+    reach.y,
     lines,
   );
   return {

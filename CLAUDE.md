@@ -54,8 +54,9 @@ It is the source of truth for scope, phases and rules.
   and projects. 9s gives it one dark look (decision 0145). **9t redesigns it after
   the owner's trial of 2026-12-22**: several videos at once (0146), a calmer editor
   with guides and live edits (0147), HDR videos in their right colours (0072), many
-  transitions (0154), rich text (0155), an export panel with stepped sliders; checked
-  on the emulator, the owner's phone is next.
+  transitions (0154), rich text (0155), an export panel with stepped sliders; accepted
+  on the owner's phone on 2026-12-23. 9u adds what they missed: clicks that are felt,
+  edges that hold on the timeline (0148), the preview zoomed to place a blur (0149).
   Phase 10 (iOS) needs a Mac.
 - **[docs/status.md](docs/status.md) says where each phase stands, how to resume on
   another computer, and the prompt to start each session with: read it first.**
@@ -96,7 +97,8 @@ It is the source of truth for scope, phases and rules.
   requests of 2026-12-17 (blur by hand, blur speed) 0130–0139; the mobile
   catch-up (9j–9r, the owner's request of 2026-12-21) 0140–0159, the redesign of
   the phone's editor (9t) included: it took 0146, 0147, 0154 and 0155, and 0072 for
-  the HDR colours. 0073 and 0074 are large videos on a phone. Free in that block: 0148, 0149, 0156 to 0159.
+  the HDR colours. 0073 and 0074 are large videos on a phone. 0148 is the timeline's
+  magnet and the vibrations, 0149 the blur's zoom. Free in that block: 0156 to 0159.
 
 ## Commands
 
@@ -921,6 +923,13 @@ Details: [docs/architecture.md](docs/architecture.md).
   code in the page through DevTools (Android's web view answers its own files before
   DevTools' `Fetch` sees them); its screen captures leave the canvases out, `adb shell
   screencap` does not.
+- **An edge a finger moves on the phone's timeline** goes through `pullEdges`
+  (`EditorTimeline.svelte`, decision 0148), which lands it exactly on a moment
+  (`isExact`: never rounded to a frame, a clip may end between two), or it neither holds
+  nor clicks.
+- **A view's lightest vibrations are not felt on some phones** (`performHapticFeedback`:
+  `SEGMENT_TICK` is played, too softly): `HapticFeedback.kt` plays the vibrator's
+  predefined clicks. `adb shell dumpsys vibrator_manager` says what was really played.
 - **Edits tried out under a finger** (decision 0147): `editorSession.tryOut` (and a
   `Slider` with `showsLive`) catches only an edit that reaches `editorSession.edit`
   before the tool's first `await`. One sent through `sendChange` or a command of its

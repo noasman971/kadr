@@ -30,7 +30,7 @@ export const CORNER_REACH_IN_CSS_PIXELS = 22;
  */
 const CORNER_REACH_SHARE_OF_BOX = 0.3;
 
-/** A tap's box takes this share of the visible picture's shorter side. */
+/** A tap's box takes this share of the shorter side of the picture shown. */
 const TAP_BOX_SHARE = 0.25;
 
 /** What a finger on the preview does, from where it went down. */
@@ -99,12 +99,13 @@ export function regionDuringGesture(gesture: BoxGesture, point: Point, overlay: 
 /**
  * The box a tap without a drag gives: a square a quarter of the visible
  * picture's shorter side (never smaller than the tracker needs), centred on
- * the tap and kept inside the picture.
+ * the tap and kept inside the picture. On a preview zoomed `zoomScale` times,
+ * it is as much smaller: a face looked at closely is a small one.
  */
-export function boxAroundTap(point: Point, overlay: ClipOverlay): SourceRegion {
+export function boxAroundTap(point: Point, overlay: ClipOverlay, zoomScale = 1): SourceRegion {
   const [left, top, right, bottom] = overlay.visibleSource;
   const side = Math.min(
-    Math.max(Math.min(right - left, bottom - top) * TAP_BOX_SHARE, overlay.minimumRegionSide),
+    Math.max(Math.min(right - left, bottom - top) * (TAP_BOX_SHARE / zoomScale), overlay.minimumRegionSide),
     right - left,
     bottom - top,
   );

@@ -4,7 +4,8 @@
   playhead, undo and redo; the touch timeline, whose plus adds videos and
   photos; and a row of tools within thumb reach at the bottom, which follows
   the selection (`ToolRow.svelte`). The blur tool's box is drawn on the
-  preview, and its panel takes the tools' place while it is open.
+  preview, and its panel takes the tools' place while it is open; two fingers
+  then zoom into the picture (decision record 0149).
 
   *Text* (decision records 0150 and 0155) opens the text sheet, which adds a
   title at the playhead; the selected title's box on the preview moves and
@@ -61,6 +62,7 @@
   import { clockOf } from "../editing/clock";
   import { frameRateOf } from "../editing/mainTrack";
   import { translate } from "../i18n/translate";
+  import { pictureTransform } from "../preview/previewZoom";
   import { addBackStep } from "../state/backSteps";
   import { editorSession } from "../state/editorSession.svelte";
   import { keyboardSpace } from "../state/keyboardSpace.svelte";
@@ -90,6 +92,18 @@
   /** What the diamond beside the play button keys: the picture of a clip or a title, a sound's volume. */
   const keyed = $derived(isOnAPanel ? null : editorSession.keyframes.selection);
   const isEmpty = $derived(!view || view.durationTicks === 0);
+  /** The picture, shown closer while a box to blur is placed. */
+  const zoomedPicture = $derived.by(() => {
+    const { cssWidth, cssHeight } = editorSession.previewArea;
+    const zoom = editorSession.previewZoom;
+    return view && zoom && cssWidth > 0
+      ? pictureTransform(
+          zoom,
+          { width: cssWidth, height: cssHeight },
+          { width: view.settings.canvasWidth, height: view.settings.canvasHeight },
+        )
+      : null;
+  });
   /** The preview takes the whole screen. */
   let isFullScreen = $state(false);
 
@@ -184,7 +198,12 @@
     {/if}
   {/if}
 
-  <PreviewSurface target={editorSession} label={translate("editor.preview")} placeholder={previewPlaceholder}>
+  <PreviewSurface
+    target={editorSession}
+    label={translate("editor.preview")}
+    placeholder={previewPlaceholder}
+    pictureTransform={zoomedPicture}
+  >
     {#if isFullScreen}
       <!-- The play button below does the same for a keyboard and a screen reader. -->
       <div class="whole-picture" role="presentation" onclick={() => editorSession.togglePlayback()}></div>

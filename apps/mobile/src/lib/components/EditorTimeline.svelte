@@ -11,6 +11,10 @@
   selects a cue, a second tap opens its words, and the selected cue's handles
   move its edges, between the cues around it, without moving anything else.
 
+  An edge a finger moves, on any lane, lands on the other clips' edges, on the
+  playhead and on the beats, and holds there: a yellow line crosses the lanes
+  and the phone clicks (decision record 0148, `edgeMagnet.ts`).
+
   Above them, each title track is a lane of titles (phase 9l, decision record
   0150): a tap selects a title, a second tap opens its words, its handles move
   its edges, and a finger on it moves it along its lane, between the clips
@@ -52,6 +56,7 @@
 
   import { getThumbnail, getWaveform } from "../api/editorBackend";
   import { swallowClickAfterLift } from "../gestures/ghostClick";
+  import { EdgeMagnet, type MovedEdges } from "../gestures/edgeMagnet";
   import { hapticGrab, hapticTick } from "../gestures/haptics";
   import { PICTURE_VALUES, SOUND_VALUES, keyframeOffsetsOfValues } from "../state/keyframeTool.svelte";
   import { cutUnderFinger, cutsOf, markedCutsOf, passesCut } from "../editing/cutMarks";
@@ -157,6 +162,9 @@
   let audioDrag = $state<{ clipId: number; times: ClipTimes } | null>(null);
   /** The main-track clip a long press lifted, the place it would take, and the finger (`null`: none). */
   let reorder = $state<{ clipId: number; place: number; fingerX: number; row: ReorderRow } | null>(null);
+  /** The moment an edge under the finger is held on, shown by a line (`null`: none). */
+  let landedAt = $state<number | null>(null);
+  let magnet = new EdgeMagnet();
   let longPressTimer: ReturnType<typeof setTimeout> | null = null;
   let resizeObserver: ResizeObserver | null = null;
 
@@ -192,6 +200,22 @@
   function startGesture(next: Gesture, heldClipId: number | null = null): void {
     gesture = next;
     editorSession.heldClipId = heldClipId;
+    magnet = new EdgeMagnet();
+    landedAt = null;
+  }
+
+  /** Where the edges `moved` go when the finger moved by `movedTicks`: on a moment close enough to hold them, if any. */
+  function pullEdges<T extends ClipTimes>(
+    moved: MovedEdges,
+    movedTicks: number,
+    timesAfter: (movedTicks: number, isExact: boolean) => T,
+  ): T {
+    if (!view) {
+      return timesAfter(movedTicks, false);
+    }
+    const times = magnet.pull(moved, { view, playheadTicks: editorSession.playheadTicks, pixelsPerSecond }, movedTicks, timesAfter);
+    landedAt = magnet.landedAt;
+    return times;
   }
 
   const view = $derived(editorSession.view);
@@ -264,6 +288,7 @@
       titleChanged: titleChange,
       audioDragged: audioDrag,
       reordered: reorder,
+      landed: landedAt,
     });
   });
 
@@ -311,6 +336,7 @@
     titleChanged: typeof titleChange;
     audioDragged: typeof audioDrag;
     reordered: typeof reorder;
+    landed: number | null;
   }
 
   function draw(
@@ -319,7 +345,7 @@
     width: number,
     height: number,
     selectedClipId: number | null,
-    { trimmed, cueTrimmed, titleChanged, audioDragged, reordered }: Changing,
+    { trimmed, cueTrimmed, titleChanged, audioDragged, reordered, landed }: Changing,
   ): void {
     const context = canvas?.getContext("2d");
     if (!canvas || !context || width === 0 || height === 0) {
@@ -420,6 +446,16 @@
     context.lineTo(where.centerX, height - 2);
     context.stroke();
     context.lineCap = "butt";
+
+    // Over the playhead: an edge may be held on it.
+    if (landed !== null) {
+      const x = xOf(landed, where);
+      context.strokeStyle = color("--color-guide");
+      context.beginPath();
+      context.moveTo(x, RULER_HEIGHT - 2);
+      context.lineTo(x, height - 2);
+      context.stroke();
+    }
   }
 
   /** The words on the lanes. */
@@ -1209,9 +1245,17 @@
       const track = mainTrackOf(view);
       // Where it is now: files added before it meanwhile moved it.
       const clip = (track && clipOf(track, gesture.clip.id)) ?? gesture.clip;
-      const moved = ticksOfMove(event.clientX - gesture.startX, pixelsPerSecond);
-      const durationTicks = durationAfterTrim(clip, gesture.edge, moved, frameRateOf(view));
-      trim = { clipId: clip.id, edge: gesture.edge, durationTicks };
+      const { edge } = gesture;
+      const frameRate = frameRateOf(view);
+      const endTicks = clip.startTicks + clip.durationTicks;
+      const times = pullEdges({ clip, edges: [edge] }, ticksOfMove(event.clientX - gesture.startX, pixelsPerSecond), (moved, isExact) => {
+        const lasting = durationAfterTrim(clip, edge, moved, frameRate, isExact);
+        return edge === "start"
+          ? { startTicks: endTicks - lasting, endTicks }
+          : { startTicks: clip.startTicks, endTicks: clip.startTicks + lasting };
+      });
+      const durationTicks = times.endTicks - times.startTicks;
+      trim = { clipId: clip.id, edge, durationTicks };
       showEdgeFrame(clip, gesture.edge, durationTicks);
     } else if (gesture.kind === "cueTrim") {
       // A finger that has not left the tap's reach may still be a tap (a second
@@ -1224,8 +1268,13 @@
       const found = cueOf(view, gesture.cue.id);
       if (found) {
         const { track, cue } = found;
-        const movedTicks = ticksOfMove(event.clientX - startX, pixelsPerSecond);
-        const times = cueTimesAfterTrim(track, cue, edge, movedTicks, frameRateOf(view), view.durationTicks);
+        const { durationTicks } = view;
+        const frameRate = frameRateOf(view);
+        const times = pullEdges({ clip: cue, edges: [edge] }, ticksOfMove(event.clientX - startX, pixelsPerSecond), (moved, isExact) =>
+          cueTimesAfterTrim(track, cue, edge, moved, frameRate, durationTicks, isExact),
+        );
+        const movedTicks =
+          edge === "start" ? times.startTicks - cue.startTicks : times.endTicks - (cue.startTicks + cue.durationTicks);
         cueTrim = { clipId: cue.id, movedTicks, times };
       }
     } else if (gesture.kind === "title") {
@@ -1235,12 +1284,15 @@
       gesture.isTapSoFar = false;
       const { title, track, edge, startX } = gesture;
       const moved = ticksOfMove(event.clientX - startX, pixelsPerSecond);
-      if (edge) {
-        titleChange = { clipId: title.id, times: titleTimesAfterTrim(track, title, edge, moved, frameRateOf(view)) };
-      } else {
-        const startTicks = titleStartAfterMove(track, title, moved, frameRateOf(view));
-        titleChange = { clipId: title.id, times: { startTicks, endTicks: startTicks + title.durationTicks } };
-      }
+      const frameRate = frameRateOf(view);
+      const times = pullEdges({ clip: title, edges: edge ? [edge] : ["start", "end"] }, moved, (movedTicks, isExact) => {
+        if (edge) {
+          return titleTimesAfterTrim(track, title, edge, movedTicks, frameRate, isExact);
+        }
+        const startTicks = titleStartAfterMove(track, title, movedTicks, frameRate, isExact);
+        return { startTicks, endTicks: startTicks + title.durationTicks };
+      });
+      titleChange = { clipId: title.id, times };
     } else if (gesture.kind === "reorder" && reorder) {
       if (gesture.isTapSoFar && isTap(gesture.startX, gesture.startY, event.clientX, event.clientY)) {
         return;
@@ -1261,15 +1313,24 @@
       const { clip, startX } = gesture;
       const track = audioTracks.find((candidate) => candidate.id === clip.trackId);
       if (track) {
-        const startTicks = audioStartAfterMove(track, clip, ticksOfMove(event.clientX - startX, pixelsPerSecond), frameRateOf(view));
-        audioDrag = { clipId: clip.id, times: { startTicks, endTicks: startTicks + clip.durationTicks } };
+        const frameRate = frameRateOf(view);
+        const moved = ticksOfMove(event.clientX - startX, pixelsPerSecond);
+        const times = pullEdges({ clip, edges: ["start", "end"] }, moved, (movedTicks, isExact) => {
+          const startTicks = audioStartAfterMove(track, clip, movedTicks, frameRate, isExact);
+          return { startTicks, endTicks: startTicks + clip.durationTicks };
+        });
+        audioDrag = { clipId: clip.id, times };
       }
     } else if (gesture.kind === "audioTrim") {
       const { clip, edge, startX } = gesture;
       const track = audioTracks.find((candidate) => candidate.id === clip.trackId);
       if (track) {
         const moved = ticksOfMove(event.clientX - startX, pixelsPerSecond);
-        audioDrag = { clipId: clip.id, times: audioTimesAfterTrim(track, clip, edge, moved, frameRateOf(view)) };
+        const frameRate = frameRateOf(view);
+        const times = pullEdges({ clip, edges: [edge] }, moved, (movedTicks, isExact) =>
+          audioTimesAfterTrim(track, clip, edge, movedTicks, frameRate, isExact),
+        );
+        audioDrag = { clipId: clip.id, times };
       }
     } else if (gesture.kind === "pinch") {
       const [first, second] = [...fingers.values()];

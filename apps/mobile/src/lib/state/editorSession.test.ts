@@ -387,6 +387,27 @@ describe("the preview's frame", () => {
     expect(askedFrames()[2]).toEqual([ONE_SECOND, 800, 1000]);
   });
 
+  it("has more detail once the fingers that zoomed into it are off", async () => {
+    const session = new EditorSession();
+    session.previewArea = area(400, 500);
+    await session.openProject("Interview.kadr");
+    await vi.waitFor(() => expect(askedFrames()).toHaveLength(1));
+
+    session.zoomPreview({ scale: 1.5, centre: { x: 540, y: 960 } }, false);
+    await Promise.resolve();
+    expect(askedFrames()).toHaveLength(1);
+
+    // Four times closer: twice the detail at most.
+    session.zoomPreview({ scale: 4, centre: { x: 540, y: 960 } }, true);
+    await vi.waitFor(() => expect(askedFrames()).toHaveLength(2));
+    expect(askedFrames()[1]).toEqual([0, 1600, 2000]);
+
+    session.zoomPreview(null, true);
+    session.seek(ONE_SECOND);
+    await vi.waitFor(() => expect(askedFrames()).toHaveLength(3));
+    expect(askedFrames()[2]).toEqual([ONE_SECOND, 800, 1000]);
+  });
+
   it("no longer says a frame failed once another one shows, and keeps other failures", async () => {
     const session = new EditorSession();
     session.previewArea = area(400, 500);

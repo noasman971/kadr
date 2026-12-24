@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { alignmentOf, boundsOf, guideNames, type Bounds } from "./alignmentGuides";
 
 const CANVAS = { width: 1000, height: 2000 };
-const REACH = 10;
+const REACH = { x: 10, y: 10 };
 
 /** A `width` × `height` rectangle around (`x`, `y`). */
 function around(x: number, y: number, width: number, height: number): Bounds {

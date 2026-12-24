@@ -1,6 +1,6 @@
 # 0147. A calmer mobile editor, guides that tick and edits shown under the finger
 
-- Status: Accepted
+- Status: Accepted; its vibrations are replaced by decision 0148
 - Date: 2026-12-22
 
 ## Context

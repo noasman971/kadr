@@ -50,6 +50,15 @@ describe("placing a picture with fingers", () => {
     expect(gesture.lift(1)).toMatchObject({ type: "placed", clipId: 7, after: { positionX: -40, positionY: -170 } });
   });
 
+  it("holds on the middle until the finger is clearly further, on that axis only", () => {
+    const { gesture } = begun();
+    moveTo(gesture, 1, 508, 830);
+    // 12 CSS pixels away: further than what takes it, not than what holds it.
+    expect(gesture.move(1, { x: 476, y: 846 }, { x: 238, y: 423 })?.after).toMatchObject({ positionX: 0, positionY: -154 });
+    expect(gesture.move(1, { x: 472, y: 846 }, { x: 236, y: 423 })?.after.positionX).toBe(-28);
+    expect(gesture.move(1, { x: 476, y: 846 }, { x: 238, y: 423 })?.after.positionX).toBe(-24);
+  });
+
   it("sends the exact middle", () => {
     const { gesture } = begun();
     moveTo(gesture, 1, 508, 830);
