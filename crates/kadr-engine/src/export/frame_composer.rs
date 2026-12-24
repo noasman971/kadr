@@ -49,7 +49,6 @@
 //! placement is the same. The export's composer has no proxies.
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
 use std::sync::Arc;
 
 use kadr_core::clip::{Clip, ClipContent, TextContent};
@@ -73,7 +72,7 @@ use super::clip_layers::{
     PlannedClipLayer, PlannedCombination, clip_under_playhead, plan_track_picture,
 };
 use super::open_sources::{BackwardsReading, IdleSourceLimits, OpenVideoSources, SourceReading};
-use crate::color_grading::{ColorTableError, ColorTableLibrary, applied_color_lut_of};
+use crate::color_grading::{ColorTableLibrary, applied_color_lut_of};
 use crate::proxies::{ProxyFormat, ReadyProxies, hidden_region_for_picture_size};
 use crate::stabilization::{applied_stabilization_of, stabilization_correction_at};
 
@@ -123,9 +122,63 @@ fn transition_of_layers(
     }
 }
 
-/// Renders timeline pictures, keeping decoders, text pictures and LUTs between frames.
-pub(crate) struct FrameComposer {
-    renderer: Box<dyn FrameRenderer>,
+/// Everything a frame shows, ready to be drawn: its pictures decoded, their
+/// regions hidden, its texts drawn. It can go to another thread, which draws it.
+pub(crate) struct PreparedFrame {
+    canvas: CanvasDescription,
+    /// The size to draw, the canvas's or smaller.
+    drawn_size: PictureSize,
+    layers: Vec<PreparedLayer>,
+    transitions: Vec<LayerTransition>,
+}
+
+impl PreparedFrame {
+    /// The finished picture, drawn by `renderer`.
+    pub(crate) fn draw(&self, renderer: &mut dyn FrameRenderer) -> Result<VideoFrame, RenderError> {
+        let mut layers: Vec<VisualLayer<'_>> = self
+            .layers
+            .iter()
+            .map(|layer| VisualLayer {
+                picture: layer.picture.as_ref(),
+                placement: layer.placement,
+                color_adjustments: &layer.color_adjustments,
+                color_lut: layer.color_lut.as_ref().map(|(table, strength_fraction)| {
+                    LayerColorLut {
+                        table: table.as_ref(),
+                        strength_fraction: *strength_fraction,
+                    }
+                }),
+                picture_effects: layer.picture_effects,
+                covered_by: layer.covered_by,
+            })
+            .collect();
+        let is_drawn_whole = self.drawn_size == self.canvas.size
+            || (self.transitions.is_empty() && is_drawn_as_it_is(&self.canvas, &layers));
+        if is_drawn_whole {
+            return renderer.render_frame_with_transitions(
+                &self.canvas,
+                &layers,
+                &self.transitions,
+            );
+        }
+        let canvas_scale = CanvasScale::between(self.canvas.size, self.drawn_size);
+        for layer in &mut layers {
+            layer.placement = canvas_scale.applied_to(layer.placement);
+            if let Some(window) = &mut layer.covered_by {
+                window.placement = canvas_scale.applied_to(window.placement);
+            }
+        }
+        let drawn_canvas = CanvasDescription {
+            size: self.drawn_size,
+            ..self.canvas
+        };
+        renderer.render_frame_with_transitions(&drawn_canvas, &layers, &self.transitions)
+    }
+}
+
+/// Prepares the frames of a timeline, keeping decoders, text pictures and LUTs
+/// between them.
+pub(crate) struct FramePreparer {
     open_sources: OpenVideoSources,
     /// Created on the first text clip: loading fonts takes a moment.
     text_rasterizer: Option<TextRasterizer>,
@@ -143,10 +196,60 @@ pub(crate) struct FrameComposer {
     takes_quick_pictures: bool,
 }
 
+/// Renders timeline pictures: prepares each frame, then draws it.
+pub(crate) struct FrameComposer {
+    preparer: FramePreparer,
+    renderer: Box<dyn FrameRenderer>,
+}
+
 impl FrameComposer {
     pub(crate) fn new(renderer: Box<dyn FrameRenderer>) -> Self {
         Self {
+            preparer: FramePreparer::new(),
             renderer,
+        }
+    }
+
+    /// What prepares the frames.
+    pub(crate) fn preparer(&mut self) -> &mut FramePreparer {
+        &mut self.preparer
+    }
+
+    /// What renders the frames, for reports.
+    pub(crate) fn renderer_description(&self) -> String {
+        self.renderer.description()
+    }
+
+    /// The finished picture of `project`'s timeline at `timeline_time`.
+    pub(crate) fn compose_frame_at<Error: From<MediaError> + From<RenderError>>(
+        &mut self,
+        project: &Project,
+        backend: &dyn MediaBackend,
+        timeline_time: Timestamp,
+    ) -> Result<VideoFrame, Error> {
+        let canvas_size = project.settings().canvas_size;
+        self.compose_frame_at_size(project, backend, timeline_time, canvas_size)
+    }
+
+    /// The finished picture of `project`'s timeline at `timeline_time`, drawn at
+    /// `drawn_size` (see [`FramePreparer::prepare_frame_at_size`]).
+    pub(crate) fn compose_frame_at_size<Error: From<MediaError> + From<RenderError>>(
+        &mut self,
+        project: &Project,
+        backend: &dyn MediaBackend,
+        timeline_time: Timestamp,
+        drawn_size: PictureSize,
+    ) -> Result<VideoFrame, Error> {
+        let frame =
+            self.preparer
+                .prepare_frame_at_size(project, backend, timeline_time, drawn_size)?;
+        Ok(frame.draw(self.renderer.as_mut())?)
+    }
+}
+
+impl FramePreparer {
+    pub(crate) fn new() -> Self {
+        Self {
             open_sources: OpenVideoSources::new(IdleSourceLimits::for_this_platform()),
             text_rasterizer: None,
             text_pictures: HashMap::new(),
@@ -175,44 +278,36 @@ impl FrameComposer {
         self.open_sources.close_all();
     }
 
-    /// The table of a LUT file, read if it was not yet or if it changed.
-    pub(crate) fn color_table_at(
-        &mut self,
-        file_path: &Path,
-    ) -> Result<Arc<ColorLookupTable>, ColorTableError> {
-        self.color_tables.table_at(file_path)
+    /// The LUT files read so far, for a report on the ones that cannot be.
+    pub(crate) fn color_tables(&mut self) -> &mut ColorTableLibrary {
+        &mut self.color_tables
     }
 
-    /// What renders the frames, for reports.
-    pub(crate) fn renderer_description(&self) -> String {
-        self.renderer.description()
-    }
-
-    /// The finished picture of `project`'s timeline at `timeline_time`.
-    pub(crate) fn compose_frame_at<Error: From<MediaError> + From<RenderError>>(
+    /// Prepares the picture of `project`'s timeline at `timeline_time`.
+    pub(crate) fn prepare_frame_at(
         &mut self,
         project: &Project,
         backend: &dyn MediaBackend,
         timeline_time: Timestamp,
-    ) -> Result<VideoFrame, Error> {
+    ) -> Result<PreparedFrame, MediaError> {
         let canvas_size = project.settings().canvas_size;
-        self.compose_frame_at_size(project, backend, timeline_time, canvas_size)
+        self.prepare_frame_at_size(project, backend, timeline_time, canvas_size)
     }
 
-    /// The picture of `project`'s timeline at `timeline_time`, composed on a
+    /// Prepares the picture of `project`'s timeline at `timeline_time`, drawn on a
     /// canvas of `drawn_size` (the canvas's shape, smaller: the preview's): what
     /// is measured in canvas pixels (positions, text sizes) is scaled to it,
     /// while videos fit it as they fit the canvas. At the canvas's own size, the
     /// export's picture exactly. A picture that would be handed over as it is at
     /// the canvas's size (a lone video, nothing to draw) is, whatever
     /// `drawn_size`: that is cheaper than drawing it smaller.
-    pub(crate) fn compose_frame_at_size<Error: From<MediaError> + From<RenderError>>(
+    pub(crate) fn prepare_frame_at_size(
         &mut self,
         project: &Project,
         backend: &dyn MediaBackend,
         timeline_time: Timestamp,
         drawn_size: PictureSize,
-    ) -> Result<VideoFrame, Error> {
+    ) -> Result<PreparedFrame, MediaError> {
         let settings = project.settings();
         let mut prepared_layers: Vec<PreparedLayer> = Vec::new();
         let mut transitions: Vec<LayerTransition> = Vec::new();
@@ -303,49 +398,15 @@ impl FrameComposer {
         }
         self.color_tables.forget_files_unused_by(project);
 
-        let full_canvas = CanvasDescription {
-            size: settings.canvas_size,
-            background: settings.background_color,
-        };
-        let mut layers: Vec<VisualLayer<'_>> = prepared_layers
-            .iter()
-            .map(|layer| VisualLayer {
-                picture: layer.picture.as_ref(),
-                placement: layer.placement,
-                color_adjustments: &layer.color_adjustments,
-                color_lut: layer.color_lut.as_ref().map(|(table, strength_fraction)| {
-                    LayerColorLut {
-                        table: table.as_ref(),
-                        strength_fraction: *strength_fraction,
-                    }
-                }),
-                picture_effects: layer.picture_effects,
-                covered_by: layer.covered_by,
-            })
-            .collect();
-        let is_drawn_whole = drawn_size == settings.canvas_size
-            || (transitions.is_empty() && is_drawn_as_it_is(&full_canvas, &layers));
-        if is_drawn_whole {
-            return Ok(self.renderer.render_frame_with_transitions(
-                &full_canvas,
-                &layers,
-                &transitions,
-            )?);
-        }
-        let canvas_scale = CanvasScale::between(settings.canvas_size, drawn_size);
-        for layer in &mut layers {
-            layer.placement = canvas_scale.applied_to(layer.placement);
-            if let Some(window) = &mut layer.covered_by {
-                window.placement = canvas_scale.applied_to(window.placement);
-            }
-        }
-        let drawn_canvas = CanvasDescription {
-            size: drawn_size,
-            ..full_canvas
-        };
-        Ok(self
-            .renderer
-            .render_frame_with_transitions(&drawn_canvas, &layers, &transitions)?)
+        Ok(PreparedFrame {
+            canvas: CanvasDescription {
+                size: settings.canvas_size,
+                background: settings.background_color,
+            },
+            drawn_size,
+            layers: prepared_layers,
+            transitions,
+        })
     }
 
     /// The layer of the cue `track` shows at `timeline_time`, if any, drawn
@@ -858,7 +919,7 @@ pub(crate) fn hidden_regions_of(
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     use kadr_core::clip::PlaybackDirection;
     use kadr_core::commands::{
@@ -960,7 +1021,7 @@ mod tests {
         let mut composer = composer();
         assert!(compose(&mut composer, &project, &backend, 0).is_err());
         assert_eq!(backend.files_opened(), [video, video]);
-        assert_eq!(composer.open_sources.count(), 0);
+        assert_eq!(composer.preparer.open_sources.count(), 0);
     }
 
     /// A video that exists on disk (a proxy is checked against it) and the
@@ -989,7 +1050,7 @@ mod tests {
         let project = project_showing(&[&video]);
         let backend = UnreliableVideos::default();
         let mut composer = composer();
-        composer.use_proxies(Arc::clone(&proxies));
+        composer.preparer().use_proxies(Arc::clone(&proxies));
         compose(&mut composer, &project, &backend, 0).unwrap();
         backend.take_decoders_back();
         compose(&mut composer, &project, &backend, 100).unwrap();
@@ -1004,7 +1065,7 @@ mod tests {
         let project = project_showing(&[&video]);
         let backend = UnreliableVideos::with_unreadable(&proxy_path);
         let mut composer = composer();
-        composer.use_proxies(Arc::clone(&proxies));
+        composer.preparer().use_proxies(Arc::clone(&proxies));
         compose(&mut composer, &project, &backend, 0).unwrap();
         assert_eq!(
             backend.files_opened(),
@@ -1022,7 +1083,7 @@ mod tests {
         compose(&mut composer, &project, &backend, 0).unwrap();
         assert_eq!(backend.quick_pictures_asked(), 0, "nobody asked for them");
 
-        composer.take_quick_pictures(true);
+        composer.preparer().take_quick_pictures(true);
         compose(&mut composer, &project, &backend, 100).unwrap();
         assert_eq!(backend.quick_pictures_asked(), 1);
 
@@ -1060,8 +1121,8 @@ mod tests {
         let project = project_showing(&[&video]);
         let backend = UnreliableVideos::default();
         let mut composer = composer();
-        composer.use_proxies(proxies);
-        composer.take_quick_pictures(true);
+        composer.preparer().use_proxies(proxies);
+        composer.preparer().take_quick_pictures(true);
         compose(&mut composer, &project, &backend, 0).unwrap();
         assert_eq!(backend.quick_pictures_asked(), 0);
     }
@@ -1069,10 +1130,9 @@ mod tests {
     /// A composer that keeps as many idle decoders as `limits` say, whatever the
     /// device the test runs on.
     fn composer_with(limits: IdleSourceLimits) -> FrameComposer {
-        FrameComposer {
-            open_sources: OpenVideoSources::new(limits),
-            ..composer()
-        }
+        let mut composer = composer();
+        composer.preparer.open_sources = OpenVideoSources::new(limits);
+        composer
     }
 
     /// Composes a frame in the middle of each of the first `clip_count` seconds.
@@ -1101,7 +1161,7 @@ mod tests {
 
         // Past the end, nothing is shown and nothing stays open.
         compose(&mut composer, &project, &backend, 5_000).unwrap();
-        assert_eq!(composer.open_sources.count(), 0);
+        assert_eq!(composer.preparer.open_sources.count(), 0);
     }
 
     #[test]
@@ -1134,8 +1194,8 @@ mod tests {
         let mut composer = composer_with(IdleSourceLimits::COMPUTER);
         compose_every_second(&mut composer, &project, &backend, 9);
         assert_eq!(backend.most_decoders_open(), 5, "four idle, one shown");
-        composer.close_open_sources();
-        assert_eq!(composer.open_sources.count(), 0);
+        composer.preparer().close_open_sources();
+        assert_eq!(composer.preparer.open_sources.count(), 0);
     }
 
     #[test]
@@ -1182,12 +1242,12 @@ mod tests {
         assert_eq!(backend.files_opened(), [&*video, other, &*video]);
 
         // The clip of the idle decoder of `other` is deleted.
-        assert_eq!(composer.open_sources.count(), 2);
+        assert_eq!(composer.preparer.open_sources.count(), 2);
         let clip_id = project.timeline().clip_ids()[1];
         let mut session = EditSession::new(project).unwrap();
         session.execute(RemoveClip::new(clip_id)).unwrap();
         compose(&mut composer, session.project(), &backend, 2_600).unwrap();
-        assert_eq!(composer.open_sources.count(), 1);
+        assert_eq!(composer.preparer.open_sources.count(), 1);
     }
 
     #[test]
@@ -1212,7 +1272,7 @@ mod tests {
             compose(&mut composer, session.project(), &backend, milliseconds).unwrap();
         }
         assert_eq!(backend.files_opened(), [video, video]);
-        assert_eq!(composer.open_sources.count(), 1);
+        assert_eq!(composer.preparer.open_sources.count(), 1);
     }
 
     /// A real three-second video whose frames show their number, cut into
