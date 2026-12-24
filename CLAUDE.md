@@ -741,6 +741,12 @@ Details: [docs/architecture.md](docs/architecture.md).
   which project sessions store in its long form. Tests that compare a path with
   the open project's take it from the session (`file_mode_project_file`), not from
   `tempdir()`.
+- **CI jobs cancelled after 15 minutes with no step run** mean that GitHub had no macOS
+  computer free, not that the code is wrong. `retry-ci.yml` starts them again (up to five
+  attempts), unless another job really failed, a newer commit exists or the pull request is
+  closed; its log says which. It runs as it is on `main` with a token that may start
+  runs: never check out a pull request's code there. To see what it would do:
+  `GITHUB_REPOSITORY=noasman971/kadr bash scripts/retry-ci-without-runner.sh --dry-run <run id>`.
 - CI checksums: Windows' Git Bash has `sha256sum` but no `shasum`, and macOS 26's
   BSD `sha256sum` refuses `--check`. `ci.yml` runs `sha256sum FILE` (or
   `shasum -a 256 FILE`) and compares the hash itself.
