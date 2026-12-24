@@ -19,13 +19,14 @@
   import { preferences } from "../../state/preferences.svelte";
   import {
     SNAP_DISTANCE_IN_PIXELS,
-    collectSnapPoints,
+    SnapPointsOfGesture,
     findOverlappingClip,
     snapEdges,
     trackAcceptsClip,
     trimLimits,
   } from "../../timeline/placement";
   import { findClip } from "../../timeline/clipIndex";
+  import { clipsToDraw, drawnRangeOf } from "../../timeline/drawnClips";
   import { replacementRefusal } from "../../timeline/replaceMedia";
   import {
     DEFAULT_PIXELS_PER_SECOND,
@@ -143,6 +144,7 @@
   }
 
   let gesture = $state<MoveGesture | TrimGesture | null>(null);
+  const snapPoints = new SnapPointsOfGesture();
   let mediaPreview = $state<DropPreview | null>(null);
   /** The clip whose media a library file dropped now would replace (Ctrl held). */
   let replaceTargetClipId = $state<number | null>(null);
@@ -188,7 +190,7 @@
     if (isSnappingActive(event)) {
       const snap = snapEdges(
         [startTicks, startTicks + durationTicks],
-        collectSnapPoints(view.tracks, editor.playheadTicks, ignored),
+        snapPoints.of(view.tracks, editor.playheadTicks, movingClipId),
         pixelsToTicks(SNAP_DISTANCE_IN_PIXELS, pixelsPerSecond),
       );
       startTicks = Math.max(0, startTicks + snap.shiftTicks);
@@ -305,7 +307,7 @@
     if (isSnappingActive(event)) {
       const snap = snapEdges(
         [edgeTicks],
-        collectSnapPoints(view.tracks, editor.playheadTicks, new Set([gesture.clip.id])),
+        snapPoints.of(view.tracks, editor.playheadTicks, gesture.clip.id),
         pixelsToTicks(SNAP_DISTANCE_IN_PIXELS, pixelsPerSecond),
       );
       edgeTicks += snap.shiftTicks;
@@ -320,6 +322,7 @@
 
   function handleGestureEnd(): void {
     window.removeEventListener("pointermove", handleGestureMove);
+    snapPoints.forget();
     const finished = gesture;
     gesture = null;
     if (!finished) {
@@ -354,6 +357,34 @@
     }
   }
 
+  // ---------- The clips drawn (decision record 0076) ----------
+
+  /** The clip pressed, until the pointer is released: some gestures hold its element. */
+  let pressedClipId = $state<number | null>(null);
+  /** The clip with the keyboard's focus, on itself or on one of its marks. */
+  let focusedClipId = $state<number | null>(null);
+
+  function clipIdOf(target: EventTarget | null): number | null {
+    const element = target instanceof Element ? target.closest<HTMLElement>("[data-clip-id]") : null;
+    return element ? Number(element.dataset.clipId) : null;
+  }
+
+  const drawnRange = $derived(drawnRangeOf(scrollLeft, viewportWidth, pixelsPerSecond));
+  // Numbers, which stay the same from one scroll event to the next: the clips
+  // to draw are not looked for again then.
+  const drawnFromTicks = $derived(drawnRange.startTicks);
+  const drawnUntilTicks = $derived(drawnRange.endTicks);
+  /** Drawn wherever they are: a gesture, the focus or a menu may hold their element. */
+  const keptClipIds = $derived.by(() => {
+    const kept = new Set(editor.selectedClipIds);
+    for (const clipId of [gesture?.clip.id, pressedClipId, focusedClipId]) {
+      if (clipId != null) {
+        kept.add(clipId);
+      }
+    }
+    return kept;
+  });
+
   // ---------- The clip menu ----------
 
   function openClipMenu(event: MouseEvent, clip: ClipView): void {
@@ -385,6 +416,7 @@
   $effect(() => {
     const media = mediaDrag.media;
     if (!media) {
+      snapPoints.forget();
       mediaPreview = null;
       return;
     }
@@ -520,6 +552,11 @@
   }
 </script>
 
+<svelte:window
+  onpointerupcapture={() => (pressedClipId = null)}
+  onpointercancelcapture={() => (pressedClipId = null)}
+/>
+
 <section class="timeline" aria-label={t("timeline.title")}>
   <div class="toolbar">
     <IconButton label={t("timeline.split")} shortcut="S" disabled={view.durationTicks === 0} onclick={onSplit}>
@@ -583,6 +620,9 @@
     bind:clientWidth={viewportWidth}
     onscroll={() => (scrollLeft = scroller?.scrollLeft ?? 0)}
     onwheel={handleWheel}
+    onpointerdowncapture={(event) => (pressedClipId = clipIdOf(event.target))}
+    onfocusin={(event) => (focusedClipId = clipIdOf(event.target))}
+    onfocusout={() => (focusedClipId = null)}
   >
     <div
       class="grid"
@@ -639,7 +679,7 @@
           style:height="{TRACK_HEIGHTS_IN_PIXELS[track.kind]}px"
           onpointerdown={() => (editor.selectedClipIds = [])}
         >
-          {#each track.clips as clip (clip.id)}
+          {#each clipsToDraw(track.clips, drawnFromTicks, drawnUntilTicks, keptClipIds) as clip (clip.id)}
             <TimelineClip
               clip={clipDuringTrim(clip)}
               media={clip.mediaId === null ? undefined : mediaById.get(clip.mediaId)}
