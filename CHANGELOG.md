@@ -16,6 +16,11 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
   title that lands on the end of the video ends exactly with it (decision record 0148).
 - What is placed on the preview is held on its guides in the same way.
 
+### Fixed (small titles on the phone's preview)
+
+- A finger on the middle of a small title moves it: the buttons at its corners covered
+  it, and the finger turned the title instead.
+
 ### Fixed (vibrations that were not felt)
 
 - The phone's vibrations were too faint to be felt on some phones: Kadr now plays

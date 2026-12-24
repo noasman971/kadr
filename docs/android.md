@@ -447,7 +447,8 @@ title or clip has a box on the preview. **One finger moves it, two pinch and tur
 it**, and letting go sends the change as one undo step (`setClipValues`, a keyframe
 at the playhead for an animated value). A title's box has a button at each corner:
 delete, change the words, duplicate, and a handle that turns and resizes it around
-its middle with one finger. What moves lands on the middle of the picture, on its
+its middle with one finger. Around a small title they stand further apart
+(`gestures/cornerButtons.ts`), so that a finger on its middle still moves it. What moves lands on the middle of the picture, on its
 edges, or in line with the middle and the edges of the other titles and clips shown
 at that moment, when it comes less than 7 CSS pixels from them: a yellow line shows
 it and the phone clicks (`gestures/alignmentGuides.ts`); it then stays there until the
