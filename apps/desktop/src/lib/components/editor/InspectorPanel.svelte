@@ -6,6 +6,7 @@
   import type { ProjectView } from "../../api/types";
   import { t } from "../../i18n/i18n.svelte";
   import { editor } from "../../state/editor.svelte";
+  import { findClip } from "../../timeline/clipIndex";
   import ClipInspector from "./ClipInspector.svelte";
   import ProjectFormatInspector from "./ProjectFormatInspector.svelte";
   import ProjectSound from "./ProjectSound.svelte";
@@ -22,9 +23,7 @@
     view.tracks.some((track) => track.kind === "video" && track.clips.some((clip) => clip.transitions.canHaveTransitions)),
   );
   const selectedClip = $derived(
-    editor.selectedClipIds.length === 1
-      ? view.tracks.flatMap((track) => track.clips).find((clip) => clip.id === editor.selectedClipIds[0])
-      : undefined,
+    editor.selectedClipIds.length === 1 ? findClip(view, editor.selectedClipIds[0] ?? -1) : undefined,
   );
 </script>
 

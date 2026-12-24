@@ -25,6 +25,7 @@
     trackAcceptsClip,
     trimLimits,
   } from "../../timeline/placement";
+  import { findClip } from "../../timeline/clipIndex";
   import { replacementRefusal } from "../../timeline/replaceMedia";
   import {
     DEFAULT_PIXELS_PER_SECOND,
@@ -99,7 +100,10 @@
   );
   const playheadX = $derived(ticksToPixels(editor.playheadTicks, pixelsPerSecond));
   const selected = $derived(new Set(editor.selectedClipIds));
-  const mediaById = $derived(new Map(view.media.map((media) => [media.id, media])));
+  // On its own, so that an edit that leaves the media as they are does not have
+  // every clip look for its media again.
+  const media = $derived(view.media);
+  const mediaById = $derived(new Map(media.map((candidate) => [candidate.id, candidate])));
   const minimumClipTicks = $derived(ticksPerFrame(editor.frameRate));
 
   // ---------- Gestures ----------
@@ -367,7 +371,7 @@
   function clipUnder(clientX: number, clientY: number): ClipView | undefined {
     const element = document.elementFromPoint(clientX, clientY)?.closest<HTMLElement>("[data-clip-id]");
     const clipId = element ? Number(element.dataset.clipId) : null;
-    return clipId === null ? undefined : view.tracks.flatMap((track) => track.clips).find((clip) => clip.id === clipId);
+    return clipId === null ? undefined : findClip(view, clipId);
   }
 
   function mediaClipKind(media: MediaView): ClipKind {
