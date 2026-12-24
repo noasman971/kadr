@@ -19,7 +19,7 @@ your package manager.
 
 - **`main` always builds and passes its tests.** Do not work on it directly.
   GitHub enforces it (branch protection, for administrators too): every change goes
-  through a pull request, the five CI checks must pass, review conversations must be
+  through a pull request, the six required CI checks must pass, review conversations must be
   resolved, and `main` cannot be force-pushed or deleted.
 - **One branch per feature or fix**, created from an up-to-date `main`:
 
@@ -55,6 +55,9 @@ your package manager.
   Pull requests opened by the owner or by Claude working with the owner are merged
   as soon as CI is green; pull requests from other contributors are merged by the
   owner after review.
+- **A job GitHub had no computer for** (macOS, now and then: "not acquired by Runner")
+  is started again by itself, up to four times, by the "Retry CI" workflow. A job that
+  really failed never is: read its log.
 - Each validated phase gets a version tag (`v0.1.0`, `v0.2.0`…) and a
   [CHANGELOG.md](../CHANGELOG.md) entry.
 

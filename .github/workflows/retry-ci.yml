@@ -1,0 +1,35 @@
+# Starts the CI again when GitHub had no computer for one of its jobs (macOS, now and
+# then), which cancels the job and blocks the pull request although no test failed.
+# What is started again, and what never is: scripts/retry-ci-without-runner.sh.
+#
+# GitHub runs this file as it is on `main`, with a token that may start runs, also
+# after the CI of a pull request from a fork: never check out or run that pull
+# request's code here.
+name: Retry CI
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions:
+  actions: write # start the jobs again
+  checks: read # why a job was cancelled
+  contents: read # the script
+  pull-requests: read # whether the pull request is still open
+
+jobs:
+  retry:
+    name: Start jobs without a runner again
+    if: github.event.workflow_run.conclusion == 'failure'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # The default branch, never the pull request's.
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: bash scripts/retry-ci-without-runner.sh "$RUN_ID"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
