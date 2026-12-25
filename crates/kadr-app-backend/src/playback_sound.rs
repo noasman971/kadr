@@ -10,15 +10,17 @@
 //! A long clip is decoded in parts of a few seconds, around what is asked. Once
 //! a request is answered, [`PlaybackSound::prepare_after`] makes what will be
 //! heard next (the clip's next part, the next clip) without holding up the
-//! requests that come meanwhile.
+//! requests that come meanwhile. [`PlaybackSound::prepare_where_playhead_rests`]
+//! makes what Play would ask first in the same way, before Play is pressed.
 //!
 //! An app that opens one project after the other keeps its [`PlaybackSound`] in
 //! an [`OpenProjectSound`], which gives each project its own.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, TryLockError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use kadr_core::project::Project;
+use kadr_core::time::TimeSpan;
 use kadr_engine::timeline_sound::{SoundToPrepare, TimelineSoundMixer};
 use kadr_media::MediaBackend;
 
@@ -34,13 +36,21 @@ pub const LONGEST_SOUND_REQUEST_IN_SAMPLES: u32 = 48_000 * 30;
 /// for a phone to decode a clip's next part meanwhile.
 const SECONDS_PREPARED_AHEAD: usize = 5;
 
+/// How much of its file a sound made for a playhead at rest is made from at most. A
+/// longer one (a clip played faster, backwards or with effects is made whole) takes
+/// seconds and hundreds of megabytes, too much for a Play that may never come: it is
+/// made when it is played.
+const LONGEST_SOUND_READ_AT_REST: TimeSpan = TimeSpan::from_whole_seconds(60);
+
 /// Mixes ranges of the open project's sound, keeping decoded clips between
 /// requests. Shared by the requests of one app, which take turns.
 #[derive(Default)]
 pub struct PlaybackSound {
     mixer: Mutex<TimelineSoundMixer>,
-    /// Held while sounds are made ahead, one after the other.
-    preparing: Mutex<()>,
+    /// Whose turn it is to make sounds ahead, one after the other.
+    preparing: Mutex<PreparingTurns>,
+    /// Told when `preparing` changes.
+    preparing_changed: Condvar,
     /// The one being made: a request that needs it waits for it instead of
     /// making it too.
     being_made: Mutex<Option<SoundToPrepare>>,
@@ -48,6 +58,26 @@ pub struct PlaybackSound {
     one_was_made: Condvar,
     /// Whether nothing more is to be made ahead: another one took its place.
     is_left: AtomicBool,
+}
+
+/// Whose turn it is to make sounds ahead.
+#[derive(Default)]
+struct PreparingTurns {
+    is_taken: bool,
+    /// The number of the playhead's rest: it changes when the playhead rests
+    /// elsewhere, when a sound is asked for and when the project is left, and what
+    /// was being made for the rest before is not wanted any more.
+    rest: u64,
+}
+
+/// The turn to make sounds ahead, until dropped, even by a panic.
+struct PreparingTurn<'sound>(&'sound PlaybackSound);
+
+impl Drop for PreparingTurn<'_> {
+    fn drop(&mut self) {
+        lock_shared(&self.0.preparing).is_taken = false;
+        self.0.preparing_changed.notify_all();
+    }
 }
 
 /// The sound of the open project, in an app that opens one after the other.
@@ -73,6 +103,7 @@ impl OpenProjectSound {
     pub fn forget_every_sound(&self) {
         let left = std::mem::take(&mut *lock_shared(&self.current));
         left.is_left.store(true, Ordering::SeqCst);
+        left.end_last_rest();
     }
 }
 
@@ -120,6 +151,8 @@ impl PlaybackSound {
         first_sample: u64,
         sample_count: u32,
     ) -> CommandResult<Vec<u8>> {
+        // Nothing more is made for a playhead at rest: the edit plays.
+        self.end_last_rest();
         let first_sample = usize::try_from(first_sample).map_err(CommandError::internal)?;
         let sample_count = sample_count.min(LONGEST_SOUND_REQUEST_IN_SAMPLES) as usize;
         let sound = self
@@ -145,10 +178,8 @@ impl PlaybackSound {
         first_sample: u64,
         sample_count: u32,
     ) {
-        let _turn = match self.preparing.try_lock() {
-            Ok(turn) => turn,
-            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
-            Err(TryLockError::WouldBlock) => return,
+        let Some(_turn) = self.preparing_turn_if_free() else {
+            return;
         };
         let Ok(first_sample) = usize::try_from(first_sample) else {
             return;
@@ -159,11 +190,53 @@ impl PlaybackSound {
             first_sample.saturating_add(sample_count as usize),
             sample_rate * SECONDS_PREPARED_AHEAD,
         );
+        self.make_ahead(sounds, backend, || true);
+    }
+
+    /// Makes what a request for `sample_count` samples from `first_sample` would
+    /// need, unless it is kept already: the playhead rests there, and Play would ask
+    /// for them. Call it from a blocking task; no request waits for it, but one that
+    /// needs the very sound being made.
+    ///
+    /// Waits for its turn when sounds are being made ahead, and stops, once the one
+    /// being made is finished, when the playhead rests elsewhere, when a sound is
+    /// asked for ([`Self::mix_range`]) or when the project is left. A sound made from
+    /// more than a minute of its file is left for the request that needs it, and so is
+    /// one that cannot be decoded.
+    pub fn prepare_where_playhead_rests(
+        &self,
+        project: &Project,
+        backend: &dyn MediaBackend,
+        first_sample: u64,
+        sample_count: u32,
+    ) {
+        let rest = self.end_last_rest();
+        let Some(_turn) = self.preparing_turn_during(rest) else {
+            return;
+        };
+        let Ok(first_sample) = usize::try_from(first_sample) else {
+            return;
+        };
+        let sample_count = sample_count.min(LONGEST_SOUND_REQUEST_IN_SAMPLES) as usize;
+        let mut sounds =
+            lock_shared(&self.mixer).sounds_to_prepare(project, first_sample, sample_count);
+        sounds.retain(|sound| sound.length_read() <= LONGEST_SOUND_READ_AT_REST);
+        self.make_ahead(sounds, backend, || self.is_still_rest(rest));
+    }
+
+    /// Makes `sounds` one after the other, as long as `is_wanted` says so and the
+    /// project is not left. The turn to do so is taken.
+    fn make_ahead(
+        &self,
+        sounds: Vec<SoundToPrepare>,
+        backend: &dyn MediaBackend,
+        is_wanted: impl Fn() -> bool,
+    ) {
         for sound in sounds {
             // Until the sound is said to be being made, the mixer is held: no
             // request makes it too.
             let mixer = lock_shared(&self.mixer);
-            if self.is_left.load(Ordering::SeqCst) {
+            if self.is_left.load(Ordering::SeqCst) || !is_wanted() {
                 return;
             }
             // A request answered meanwhile may have needed it, and made it.
@@ -176,6 +249,47 @@ impl PlaybackSound {
                 lock_shared(&self.mixer).keep(made);
             }
         }
+    }
+
+    /// Ends the playhead's last rest, and gives the number of the next one.
+    fn end_last_rest(&self) -> u64 {
+        let rest = {
+            let mut turns = lock_shared(&self.preparing);
+            turns.rest += 1;
+            turns.rest
+        };
+        self.preparing_changed.notify_all();
+        rest
+    }
+
+    fn is_still_rest(&self, rest: u64) -> bool {
+        lock_shared(&self.preparing).rest == rest
+    }
+
+    /// The turn to make sounds ahead, unless someone has it.
+    fn preparing_turn_if_free(&self) -> Option<PreparingTurn<'_>> {
+        let mut turns = lock_shared(&self.preparing);
+        if turns.is_taken {
+            return None;
+        }
+        turns.is_taken = true;
+        Some(PreparingTurn(self))
+    }
+
+    /// The turn to make sounds ahead, waited for as long as the playhead's rest
+    /// `rest` lasts; `None` when it ends first. One rest at most waits.
+    fn preparing_turn_during(&self, rest: u64) -> Option<PreparingTurn<'_>> {
+        let mut turns = self
+            .preparing_changed
+            .wait_while(lock_shared(&self.preparing), |turns| {
+                turns.is_taken && turns.rest == rest
+            })
+            .unwrap_or_else(PoisonError::into_inner);
+        if turns.rest != rest {
+            return None;
+        }
+        turns.is_taken = true;
+        Some(PreparingTurn(self))
     }
 
     /// Forgets the sounds kept, tens of megabytes: the project is left.
@@ -221,7 +335,10 @@ mod tests {
     use std::thread;
     use std::time::Duration;
 
-    use kadr_core::commands::{AddClip, AddTrack, CreatedObjectsExt, ImportMedia, TrackPosition};
+    use kadr_core::clip::PlaybackSpeed;
+    use kadr_core::commands::{
+        AddClip, AddTrack, CreatedObjectsExt, ImportMedia, SetClipSpeed, TrackPosition,
+    };
     use kadr_core::history::EditSession;
     use kadr_core::media_asset::{AudioFormat, MediaAssetDescription, MediaKind};
     use kadr_core::project::ProjectSettings;
@@ -319,6 +436,10 @@ mod tests {
     }
 
     fn add_track_playing(session: &mut EditSession, sounds: &[(&str, u64)]) {
+        add_track_playing_for(session, sounds, CLIP_SECONDS);
+    }
+
+    fn add_track_playing_for(session: &mut EditSession, sounds: &[(&str, u64)], seconds: u64) {
         let track_id = session
             .execute(AddTrack::new(TrackKind::Audio, TrackPosition::Top))
             .unwrap()
@@ -330,7 +451,7 @@ mod tests {
                     file_path: file.into(),
                     display_name: file.to_string(),
                     kind: MediaKind::Audio,
-                    duration: Some(TimeSpan::from_whole_seconds(CLIP_SECONDS)),
+                    duration: Some(TimeSpan::from_whole_seconds(seconds)),
                     picture_size: None,
                     frame_rate: None,
                     audio_format: Some(AudioFormat {
@@ -346,7 +467,7 @@ mod tests {
                     track_id,
                     media_id,
                     Timestamp::ZERO,
-                    Timestamp::from_whole_seconds(CLIP_SECONDS),
+                    Timestamp::from_whole_seconds(seconds),
                     Timestamp::from_whole_seconds(start_second),
                 ))
                 .unwrap();
@@ -439,6 +560,104 @@ mod tests {
         left.prepare_after(&project, &backend, sample_at(2), SECOND);
         assert_eq!(decoded_count(), 2, "nothing is made ahead for it");
         assert_eq!(Arc::strong_count(&left), 1, "nobody else keeps its sounds");
+    }
+
+    #[test]
+    fn playing_does_not_wait_for_the_sound_made_where_the_playhead_rested_before() {
+        let (backend, started, end_second) = slow_second_file();
+        let project = two_sounds();
+        let sound = PlaybackSound::new();
+        thread::scope(|scope| {
+            let resting = scope.spawn(|| {
+                sound.prepare_where_playhead_rests(&project, &backend, sample_at(8), SECOND);
+            });
+            started.recv_timeout(TIMEOUT).unwrap();
+            // The playhead goes elsewhere, and the edit plays there: at once.
+            sound
+                .mix_range(&project, &backend, sample_at(1), SECOND)
+                .unwrap();
+            assert!(!resting.is_finished());
+            end_second.send(true).unwrap();
+        });
+        let decoded_before = backend.decoded.load(Ordering::SeqCst);
+        sound
+            .mix_range(&project, &backend, sample_at(8), SECOND)
+            .unwrap();
+        assert_eq!(
+            backend.decoded.load(Ordering::SeqCst),
+            decoded_before,
+            "what was made at rest is kept"
+        );
+    }
+
+    #[test]
+    fn a_rest_that_ended_makes_nothing_more_and_only_the_last_one_waits_for_its_turn() {
+        let (backend, started, end_second) = slow_second_file();
+        // Three sounds at eight seconds, the slow one lowest: it is made first.
+        let project = project_playing(&[
+            &[("first.m4a", 0), ("second.m4a", 8)],
+            &[("third.m4a", 8)],
+            &[("fourth.m4a", 16)],
+        ]);
+        let sound = PlaybackSound::new();
+        let rest_at = |second: u32| {
+            sound.prepare_where_playhead_rests(&project, &backend, sample_at(second), SECOND);
+        };
+        thread::scope(|scope| {
+            scope.spawn(|| rest_at(8));
+            started.recv_timeout(TIMEOUT).unwrap();
+            let passed_by = scope.spawn(|| rest_at(1));
+            while lock_shared(&sound.preparing).rest < 2 {
+                thread::sleep(Duration::from_millis(1));
+            }
+            let last = scope.spawn(|| rest_at(16));
+            // It leaves its place to the last rest, without waiting for the sound.
+            passed_by.join().unwrap();
+            assert!(!last.is_finished(), "one sound is made ahead at a time");
+            end_second.send(true).unwrap();
+        });
+        let files_kept = |second: u32| {
+            lock_shared(&sound.mixer)
+                .sounds_to_prepare(&project, sample_at(second) as usize, SECOND as usize)
+                .is_empty()
+        };
+        assert!(files_kept(16), "made for the last rest");
+        assert!(!files_kept(1), "passed by before its turn");
+        assert!(!files_kept(8), "the third sound was not made");
+        assert_eq!(backend.decoded.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn a_long_clip_made_whole_is_not_made_for_a_playhead_at_rest() {
+        let (backend, _started, _end_second) = slow_second_file();
+        let faster = |seconds: u64| {
+            let mut session =
+                EditSession::new(Project::new(ProjectSettings::landscape_1080p())).unwrap();
+            add_track_playing_for(&mut session, &[("first.m4a", 0)], seconds);
+            let clip_id = {
+                let (_, clip) = session.project().timeline().all_clips().next().unwrap();
+                clip.id
+            };
+            session
+                .execute(SetClipSpeed::new(
+                    clip_id,
+                    PlaybackSpeed::from_fraction(3, 2).unwrap(),
+                ))
+                .unwrap();
+            session.into_project()
+        };
+        let sound = PlaybackSound::new();
+        sound.prepare_where_playhead_rests(&faster(61), &backend, sample_at(1), SECOND);
+        assert_eq!(backend.decoded.load(Ordering::SeqCst), 0);
+        sound.prepare_where_playhead_rests(&faster(60), &backend, sample_at(1), SECOND);
+        assert_eq!(backend.decoded.load(Ordering::SeqCst), 1);
+        // An hour played as it is: only the part heard is made.
+        let mut session =
+            EditSession::new(Project::new(ProjectSettings::landscape_1080p())).unwrap();
+        add_track_playing_for(&mut session, &[("first.m4a", 0)], 3_600);
+        let an_hour = session.into_project();
+        sound.prepare_where_playhead_rests(&an_hour, &backend, sample_at(1_800), SECOND);
+        assert_eq!(backend.decoded.load(Ordering::SeqCst), 2);
     }
 
     #[test]

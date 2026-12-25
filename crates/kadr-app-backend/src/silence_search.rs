@@ -5,6 +5,10 @@
 //! setting) or stopping (the dialog closed) makes the running one stop after
 //! its current 30 s of sound. Nothing changes until the dialog sends the cuts
 //! back as an edit ([`crate::editing::EditRequest::RemoveSilences`]).
+//!
+//! The first search of a clip reads its sound; the next ones, whatever the
+//! settings, look at the levels it kept ([`SoundLevelCache`], decision record
+//! 0077), and answer at once.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -13,9 +17,9 @@ use kadr_core::clip::ClipContent;
 use kadr_core::ids::ClipId;
 use kadr_core::project::Project;
 use kadr_core::time::TimeSpan;
-use kadr_engine::silence_analysis::SilenceDetectionSettings;
+use kadr_engine::silence_analysis::{SilenceDetectionSettings, SoundLevelCache};
 use kadr_engine::silence_removal::{
-    SilenceRemovalError, SilenceRemovalSettings, plan_silence_removal_with_progress,
+    SilenceRemovalError, SilenceRemovalSettings, plan_silence_removal_keeping_levels,
 };
 use kadr_media::MediaBackend;
 use serde::{Deserialize, Serialize};
@@ -30,10 +34,12 @@ const MINIMUM_SILENCE_RANGE_IN_SECONDS: (f64, f64) = (0.05, 60.0);
 /// The shortest and longest pause kept, in seconds.
 const KEPT_PAUSE_RANGE_IN_SECONDS: (f64, f64) = (0.0, 2.0);
 
-/// The searches started, so that a newer one stops an older one.
+/// The searches started, so that a newer one stops an older one and uses what
+/// it measured.
 #[derive(Debug, Default)]
 pub struct SilenceSearches {
     latest_search_number: Arc<AtomicU64>,
+    levels: Arc<SoundLevelCache>,
 }
 
 impl SilenceSearches {
@@ -43,6 +49,7 @@ impl SilenceSearches {
         SearchTicket {
             number,
             latest_search_number: Arc::clone(&self.latest_search_number),
+            levels: Arc::clone(&self.levels),
         }
     }
 
@@ -57,6 +64,8 @@ impl SilenceSearches {
 pub struct SearchTicket {
     number: u64,
     latest_search_number: Arc<AtomicU64>,
+    /// How loud the clips searched lately are, shared by the searches.
+    levels: Arc<SoundLevelCache>,
 }
 
 impl SearchTicket {
@@ -146,11 +155,12 @@ pub fn search_silences(
     mut on_progress: impl FnMut(f64),
 ) -> CommandResult<SilencePlanView> {
     let engine_settings = settings.to_engine_settings()?;
-    let plan = plan_silence_removal_with_progress(
+    let plan = plan_silence_removal_keeping_levels(
         project,
         backend,
         clip_id,
         engine_settings,
+        &ticket.levels,
         |fraction| {
             on_progress(fraction);
             ticket.is_still_wanted()

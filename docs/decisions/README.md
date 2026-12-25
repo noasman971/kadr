@@ -47,6 +47,7 @@ rewritten: if a decision changes, a new record supersedes the old one.
 | [0073](0073-a-phone-reads-large-videos-small.md) | A phone reads large videos small, and few at once | Accepted |
 | [0074](0074-a-phones-gpu-reads-large-videos.md) | A phone's GPU reads large videos, and its proxies have a keyframe every 8 frames | Accepted |
 | [0076](0076-edits-answered-at-once.md) | Edits answered at once: the project saved just after the answer, its view built in one pass, unchanged clips kept, clips off the screen not drawn, missing files looked for in the background | Accepted |
+| [0077](0077-nothing-is-made-twice.md) | Nothing is made twice: sound levels kept for the silence searches, thumbnails and waveforms kept on disk, cached proxies used while another is made, the first sound ready before Play, a quick picture while the playhead is dragged | Accepted |
 | [0080](0080-export-resolutions-keep-the-shape-to-the-pixel.md) | Export resolutions (480p to 4K) keep the project's shape to the pixel: even sides, and a size within one pixel of the shape counts as the same shape | Accepted |
 | [0085](0085-sound-fades-on-clip-edges.md) | Sound fades: two lengths stored on the clip, multiplying its volume | Accepted |
 | [0086](0086-loudness-normalisation.md) | Loudness: EBU R128 measured in Rust, normalising scales each clip's volume | Accepted |

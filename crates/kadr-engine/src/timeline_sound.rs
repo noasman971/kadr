@@ -28,6 +28,7 @@ use std::sync::Arc;
 
 use kadr_core::clip::Clip;
 use kadr_core::project::Project;
+use kadr_core::time::TimeSpan;
 use kadr_core::timeline::Track;
 use kadr_media::audio_buffer::{STEREO_CHANNEL_COUNT, sample_index_at};
 use kadr_media::{AudioBuffer, MediaBackend, MediaError};
@@ -92,6 +93,17 @@ impl SoundToPrepare {
     /// Whether both make the same sound.
     pub fn is_same_sound_as(&self, other: &Self) -> bool {
         self.recipe == other.recipe
+    }
+
+    /// How much of its file the sound is made from: making it takes time and memory
+    /// in proportion. A few seconds for a part of a long clip, the clip's whole range
+    /// when it is made whole.
+    pub fn length_read(&self) -> TimeSpan {
+        let decoding = &self.recipe.decoding;
+        decoding
+            .source_end
+            .span_since(decoding.source_start)
+            .unwrap_or(TimeSpan::ZERO)
     }
 
     /// Decodes the sound and processes it. Takes as long as the clip needs: no

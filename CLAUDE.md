@@ -1266,3 +1266,22 @@ Details: [docs/architecture.md](docs/architecture.md).
   of a connection. Use a new port to test a slow download (answers are kept per address).
 - Driving the desktop app through DevTools: send `Emulation.setFocusEmulationEnabled`
   first when testing the keyboard, since the window may not have the focus.
+- **Never prepare sound ahead through `PlaybackSound::mix_range`** (decision 0077): it
+  holds the mixer while it decodes, and a clip played faster, backwards or with effects
+  is decoded whole (Play elsewhere waited 15 s for an hour of sound). Use
+  `prepare_where_playhead_rests` or `prepare_after`. The playback sound is an
+  `OpenProjectSound` in both apps: take it together with the project's snapshot
+  (`open_project_and_its_sound`).
+- Thumbnails and waveforms are kept on disk (`kadr-engine/src/overview_cache.rs`): bump
+  `OVERVIEW_VERSION` when they are made differently, and read a file for an overview
+  through `SourceFingerprint::reading_one_version`, or one replaced meanwhile keeps its
+  old picture under its new name. Tests use a temporary folder, never the user's.
+- `ProxyJobs` has two threads: ask `ProxyBoard::is_busy_with` before queueing, and change
+  the board and tell its states only through `ProxyShared::change_board`, or the page
+  hears them out of order and a stop is lost.
+- `render_preview_frame` takes a kind: `quickStill` is asked only by
+  `preview/stillFrames.ts`, and is always followed by the exact frame, even when it fails.
+- When a fix is taken out to see its test fail, put the old code back exactly: a similar
+  edit can let the test pass and prove nothing.
+- vitest on a busy computer: rerun with `--maxWorkers=2`. A Rust concurrency test that
+  fails only then may be a real race: run its program in a loop.

@@ -61,6 +61,7 @@ mod tests {
     use kadr_app_backend::command_error::ErrorCode;
     use kadr_app_backend::media_workers::bounded_size;
     use kadr_engine::create_platform_media_backend;
+    use kadr_engine::overview_cache::OverviewCache;
     use kadr_engine::proxies::ReadyProxies;
     use kadr_media::MediaBackend;
 
@@ -69,9 +70,15 @@ mod tests {
     #[test]
     fn many_thumbnails_are_waited_for_at_once_and_each_is_answered() {
         let backend: Arc<dyn MediaBackend> = Arc::from(create_platform_media_backend().unwrap());
-        let worker =
-            ThumbnailWorker::start_with_short_line(backend, Arc::new(ReadyProxies::new()), 4)
-                .unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let overviews = OverviewCache::start(folder.path().join("overviews"), 1_000_000).unwrap();
+        let worker = ThumbnailWorker::start_with_short_line(
+            backend,
+            Arc::new(ReadyProxies::new()),
+            Arc::new(overviews),
+            4,
+        )
+        .unwrap();
         // More than the threads the runtime has for blocking work (512).
         let asked: Vec<ThumbnailAsked> = (0..600)
             .map(|second| {

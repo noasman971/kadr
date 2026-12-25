@@ -14,10 +14,10 @@ use kadr_core::media_asset::PictureSize;
 use kadr_core::project::{Project, ProjectSettings};
 use kadr_core::time::{FrameRate, TimeSpan, Timestamp};
 use kadr_core::timeline::TrackKind;
-use kadr_engine::silence_analysis::{SilenceDetectionSettings, find_silent_parts};
+use kadr_engine::silence_analysis::{SilenceDetectionSettings, SoundLevelCache, find_silent_parts};
 use kadr_engine::silence_removal::{
     SilenceRemovalError, SilenceRemovalSettings, plan_silence_removal,
-    plan_silence_removal_with_progress,
+    plan_silence_removal_keeping_levels, plan_silence_removal_with_progress,
 };
 use kadr_engine::{ExportCancellation, ExportRequest, RendererPreference, export_project};
 use kadr_engine::{VideoCodec, VideoQuality};
@@ -228,4 +228,43 @@ fn a_search_for_silences_can_be_stopped_and_needs_sound() {
         on_a_title,
         Err(SilenceRemovalError::NoSound { .. })
     ));
+}
+
+#[test]
+fn levels_kept_give_the_cuts_of_a_new_search_for_every_setting() {
+    let directory = tempfile::tempdir().unwrap();
+    let video = video_with_three_silences(directory.path());
+    let (session, clip_id, _) = project_with_video_and_title(&video);
+    let backend = test_media_backend();
+    let levels = SoundLevelCache::default();
+    let mut different_plans = Vec::new();
+    for threshold_in_decibels in [-90.0, -60.0, -40.0, -12.0, -5.0] {
+        for minimum_silence_in_seconds in [0.05, 0.9, 1.5] {
+            for kept_pause_in_milliseconds in [0, 200, 1_900] {
+                let settings = SilenceRemovalSettings {
+                    detection: SilenceDetectionSettings {
+                        threshold_in_decibels,
+                        minimum_silence_in_seconds,
+                    },
+                    kept_pause: TimeSpan::from_milliseconds(kept_pause_in_milliseconds),
+                };
+                let new_search =
+                    plan_silence_removal(session.project(), &backend, clip_id, settings).unwrap();
+                let from_levels = plan_silence_removal_keeping_levels(
+                    session.project(),
+                    &backend,
+                    clip_id,
+                    settings,
+                    &levels,
+                    |_| true,
+                )
+                .unwrap();
+                assert_eq!(from_levels, new_search, "{settings:?}");
+                if !different_plans.contains(&new_search) {
+                    different_plans.push(new_search);
+                }
+            }
+        }
+    }
+    assert!(different_plans.len() >= 4, "the settings change nothing");
 }
