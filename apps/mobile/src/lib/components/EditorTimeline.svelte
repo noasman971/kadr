@@ -1555,8 +1555,8 @@
       return;
     }
     if (lane?.kind === "audio" && offersSound) {
-      if (ticks >= 0 && ticks < view.durationTicks && !editorSession.isBusy) {
-        void editorSession.addMusic();
+      if (ticks >= 0 && ticks < view.durationTicks) {
+        editorSession.soundFinder.open();
       } else {
         editorSession.select(null);
       }

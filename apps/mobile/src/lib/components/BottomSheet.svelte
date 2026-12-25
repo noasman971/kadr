@@ -8,7 +8,10 @@
   pulled up makes it tall: as tall as what it shows, and never over the smallest
   preview, whose notices stay in sight. Pulled down, it goes back, then closes.
   While the keyboard is up, one with a field (`keyboard`) stands above it; one
-  that grows keeps only its top, where its field is.
+  that grows keeps only its top, where its field is, unless what it shows
+  answers the words being typed (`answersTyping`, a search): its height then
+  does not follow its list, which comes and goes, and it makes itself tall
+  once there is one (`wantsRoom`).
 -->
 <script lang="ts">
   import { onDestroy, onMount, type Snippet } from "svelte";
@@ -34,6 +37,10 @@
     pinned?: Snippet;
     /** The keyboard's place, for a sheet with a field. */
     keyboard?: KeyboardSpace;
+    /** Shows what it holds above the keyboard too, for one that grows: the words typed change it. */
+    answersTyping?: boolean;
+    /** Becomes tall by itself, as when pulled up; pulled down, it stays so until this is said again. */
+    wantsRoom?: boolean;
     children: Snippet;
   }
 
@@ -46,6 +53,8 @@
     heading,
     pinned,
     keyboard,
+    answersTyping = false,
+    wantsRoom = false,
     children,
   }: Props = $props();
 
@@ -62,6 +71,11 @@
 
   let isTall = $state(false);
   const isAboveKeyboard = $derived(keyboard?.isUp ?? false);
+  $effect(() => {
+    if (wantsRoom) {
+      isTall = true;
+    }
+  });
 
   let sheet: HTMLElement | undefined = $state();
   let height = $state(0);
@@ -130,6 +144,7 @@
   class:tall={isTall}
   class:pulled={pull !== null}
   class:above-keyboard={isAboveKeyboard}
+  class:answers-typing={answersTyping}
   style:bottom={isAboveKeyboard ? `${keyboard?.covers ?? 0}px` : null}
   style:--covered={isAboveKeyboard ? `${keyboard?.covers ?? 0}px` : null}
   role="dialog"
@@ -222,6 +237,10 @@
     height: var(--tallest);
   }
 
+  .sheet.grows.answers-typing {
+    max-height: var(--tallest);
+  }
+
   .sheet.grows.pulled {
     transition: none;
   }
@@ -240,8 +259,14 @@
     min-height: 0;
   }
 
-  .grows.above-keyboard .content {
+  .grows.above-keyboard:not(.answers-typing) .content {
     display: none;
+  }
+
+  /* The editor's top bar stays in sight. */
+  .sheet.grows.above-keyboard.answers-typing {
+    --tallest: calc(100% - var(--safe-top) - var(--covered) - var(--touch-target));
+    height: var(--tallest);
   }
 
   .grip {

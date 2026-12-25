@@ -4,7 +4,8 @@
   and result, moved into the phone's gallery once written (decision record
   0049: the videos, the music for a sound, the pictures for a GIF or a
   picture; it stays in the app's exports' folder on Android 9 and on the
-  computer), with a button to share it. Cancelling stops the export; the
+  computer), with a button to share it, and the credits its sounds owe
+  (decision record 0156). Cancelling stops the export; the
   previous file, if any, is untouched.
 -->
 <script lang="ts">
@@ -13,10 +14,11 @@
   import ExportChoicesPanel from "./ExportChoicesPanel.svelte";
   import Icon from "./Icon.svelte";
   import type { MobileMessageKey } from "../i18n/messages.en";
-  import { formatNumber, translate } from "../i18n/translate";
+  import { formatNumber, translate, translateDesktopText } from "../i18n/translate";
   import { editorSession } from "../state/editorSession.svelte";
 
   const state = $derived(editorSession.exportState);
+  const credits = editorSession.exportCredits;
   const percent = $derived(state.phase === "running" ? Math.floor(state.fraction * 100) : 0);
 
   function savingMessageOf(format: MobileExportFormat): MobileMessageKey {
@@ -65,6 +67,17 @@
           seconds: formatNumber(state.video.elapsedSeconds, 0),
         })}
       </p>
+      {#if credits.text !== null}
+        <div class="credits">
+          <p>{translateDesktopText("sounds.creditNeeded")}</p>
+          <button type="button" class="secondary" onclick={() => void credits.copy()}>
+            <Icon name={credits.hasJustBeenCopied ? "check" : "copy"} size={18} />
+            <span aria-live="polite">
+              {translateDesktopText(credits.hasJustBeenCopied ? "sounds.creditsCopied" : "sounds.copyCredits")}
+            </span>
+          </button>
+        </div>
+      {/if}
       <div class="actions">
         <button type="button" class={editorSession.facts.canShare ? "secondary" : "primary"} onclick={() => editorSession.dismissExport()}>
           {translate("export.close")}
@@ -162,6 +175,23 @@
     to {
       background: var(--color-chosen);
     }
+  }
+
+  .credits {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    padding: 14px 16px;
+    border-radius: var(--control-radius);
+    background: var(--color-bg-inset);
+  }
+
+  .credits button {
+    display: flex;
+    align-items: center;
+    gap: 8px;
   }
 
   .actions {

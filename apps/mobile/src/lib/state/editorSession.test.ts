@@ -16,6 +16,7 @@ import type {
   ExportEvent,
   ExportFormats,
   ExportStarted,
+  ProjectSoundCredits,
   ProjectView,
   SilencePlan,
   SilenceSearchSettings,
@@ -130,6 +131,9 @@ const backend = vi.hoisted(() => ({
   listMediaVideos: vi.fn<() => Promise<MediaVideo[]>>(),
   renameProject: vi.fn<(fileName: string, newName: string) => Promise<string>>(),
   deleteProject: vi.fn<(fileName: string) => Promise<void>>(),
+  projectSoundCredits: vi.fn<(openingIdentity: number) => Promise<ProjectSoundCredits>>(() =>
+    Promise.resolve({ text: null, soundCount: 0 }),
+  ),
 }));
 
 vi.mock("../api/editorBackend", () => backend);
@@ -981,6 +985,32 @@ describe("the export", () => {
     await Promise.all([failing, second.cancelExport()]);
     expect(second.exportState.phase).toBe("failed");
     expect(backend.cancelExport).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("music and sounds", () => {
+  it("are asked what the exported file owes, with the edits before it and none after", async () => {
+    const session = await sessionWithAProject();
+    const answer = pendingAnswer<ProjectSoundCredits>();
+    backend.projectSoundCredits.mockReturnValueOnce(answer.promise);
+    backend.startExport.mockResolvedValue({ filePath: "Exports/Interview.mp4" } as ExportStarted);
+    const starting = session.startExport("mp4");
+    const editing = session.edit({ type: "setAllTracksMuted", isMuted: true });
+    await vi.waitFor(() => expect(backend.projectSoundCredits).toHaveBeenCalledWith(7));
+    expect(backend.applyEdit).not.toHaveBeenCalled();
+    answer.resolve({ text: "Epic Unease, Kevin MacLeod", soundCount: 1 });
+    await Promise.all([starting, editing]);
+    expect(session.exportCredits.text).toBe("Epic Unease, Kevin MacLeod");
+  });
+
+  it("are forgotten with the project", async () => {
+    const session = await sessionWithAProject();
+    session.soundFinder.open();
+    expect(session.soundFinder.isOpen).toBe(true);
+    await session.closeProject();
+    expect(session.soundFinder.isOpen).toBe(false);
+    session.soundFinder.open();
+    expect(session.soundFinder.isOpen).toBe(false);
   });
 });
 

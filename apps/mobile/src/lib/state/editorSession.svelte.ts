@@ -95,9 +95,11 @@ import { PreparedVideos } from "./videoPreparation.svelte";
 import { ClipSettingsTool } from "./clipSettings.svelte";
 import { shownTrialOf } from "./editTrials";
 import { ExportChoicesTool } from "./exportChoices.svelte";
+import { ExportCredits } from "./exportCredits.svelte";
 import { FormatTool } from "./formatTool.svelte";
 import { KeyframeTool, movedOntoKeyframe } from "./keyframeTool.svelte";
 import { PictureTool } from "./pictureTool.svelte";
+import { SoundFinder } from "./soundFinder.svelte";
 import { SubtitleTools } from "./subtitleTools.svelte";
 import { TitleTool } from "./titleTool.svelte";
 import { TransitionTool } from "./transitionTool.svelte";
@@ -281,6 +283,10 @@ export class EditorSession {
   readonly format: FormatTool = new FormatTool(this);
   /** The export sheet's choices (phase 9p): what is exported, at which resolution and quality. */
   readonly exportChoices: ExportChoicesTool = new ExportChoicesTool(this);
+  /** Whom the last export owes a credit for its sounds (decision record 0156). */
+  readonly exportCredits = new ExportCredits();
+  /** *Music and sounds*: found on the internet or on the phone, listened to, added (decision record 0156). */
+  readonly soundFinder: SoundFinder = new SoundFinder(this);
   /** A clip's picture: colour, look, frame, background, key, blend, stabilisation (decision record 0153). */
   readonly picture: PictureTool = new PictureTool(this);
   /** The menu a long press on a clip opens (decision record 0153). */
@@ -453,6 +459,7 @@ export class EditorSession {
         const standing = start.export;
         if (standing) {
           this.exportState = { phase: "running", format: standing.format, fraction: 0, filePath: standing.filePath };
+          void this.exportCredits.ask(start.view.openingIdentity, standing.format);
           hear = (event) => this.followExport(event, standing.format);
           const missedEvents = standing.lastEvent ? [standing.lastEvent, ...heardEvents] : heardEvents;
           missedEvents.forEach(hear);
@@ -615,6 +622,7 @@ export class EditorSession {
     this.title.forget();
     this.transition.forget();
     this.format.forget();
+    this.soundFinder.forget();
     this.picture.forget();
     this.clipMenu.forget();
     await this.inOrder(async () => {
@@ -843,7 +851,7 @@ export class EditorSession {
     );
   }
 
-  /** *Music*: a sound chosen in the file picker, starting where the playhead was at the tap, on a sound lane. */
+  /** *From my phone* in *Music and sounds*: a sound chosen in the file picker, starting where the playhead was at the tap, on a sound lane. */
   async addMusic(): Promise<void> {
     await this.addPickedFiles(
       async () => {
@@ -1213,6 +1221,8 @@ export class EditorSession {
     this.exportState = { phase: "running", format, fraction: 0, filePath: "" };
     const openingIdentity = this.view?.openingIdentity ?? null;
     this.exportStart = this.inOrder(async () => {
+      // Before the next edit: these are the credits of the file being written.
+      const creditsAsked = this.exportCredits.ask(openingIdentity, format);
       try {
         const started = await backend.startExport(openingIdentity, format, choices, (event) =>
           this.followExport(event, format),
@@ -1224,6 +1234,7 @@ export class EditorSession {
       } catch (error) {
         this.exportState = { phase: "failed", details: describeEditorFailure(error) };
       }
+      await creditsAsked;
     });
     await this.exportStart;
   }
@@ -1245,6 +1256,7 @@ export class EditorSession {
   dismissExport(): void {
     if (this.exportState.phase !== "running" && this.exportState.phase !== "saving") {
       this.exportState = { phase: "idle" };
+      this.exportCredits.forget();
       // Only a page that starts would show it again.
       void backend.forgetExport().catch(() => undefined);
     }
@@ -1487,6 +1499,7 @@ export class EditorSession {
     this.title.forget();
     this.transition.forget();
     this.format.forget();
+    this.soundFinder.forget();
     this.picture.forget();
     this.clipMenu.forget();
     this.preparedVideos.forget();
@@ -1674,7 +1687,7 @@ export class EditorSession {
   }
 
   /** Whether a sheet or a panel is open on a clip, or a finger is changing one: the selection is not to be taken. */
-  private get isWorkingOnClip(): boolean {
+  get isWorkingOnClip(): boolean {
     return (
       this.heldClipId !== null ||
       this.trial !== null ||
