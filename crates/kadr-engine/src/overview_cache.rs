@@ -4,27 +4,32 @@
 //! - Each one is a small file of the cache's folder, outside every project. It is
 //!   named after what it shows: the exact version of its media file
 //!   ([`SourceFingerprint`]: full path, length, modification time), then the moment
-//!   and size of a thumbnail, or the peaks per second of a waveform. A media file
-//!   changed, replaced or moved is another one: its old pictures are never found.
+//!   and size of a thumbnail, or the length read and the peaks per second of a
+//!   waveform. A media file changed, replaced or moved is another one: its old
+//!   pictures are never found.
 //! - Pictures are kept as PNG, exact to the last pixel.
 //! - Reading takes a few milliseconds at most, on the thread that asks. Writing is a
 //!   thread of its own: nobody waits for it, and when it cannot follow, an overview is
 //!   simply not kept.
+//! - The last ones made are in memory too: asked again a moment later, they are found
+//!   before they are written, and even where they cannot be (a full disk).
 //! - A file is written under another name, then renamed, and holds a checksum: one
 //!   that is damaged or half written is deleted and counts as missing.
 //! - The least recently used go first when the folder outgrows its limit.
 
+use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::io::{self, Cursor, Read};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, SyncSender};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime};
 
 use image::codecs::png::{CompressionType, FilterType, PngDecoder, PngEncoder};
 use image::{DynamicImage, ExtendedColorType, ImageEncoder, RgbaImage};
 use kadr_core::media_asset::PictureSize;
-use kadr_core::time::Timestamp;
+use kadr_core::time::{TimeSpan, Timestamp};
 
 use crate::media_overview::WaveformPeaks;
 use crate::proxies::{FnvHash, SourceFingerprint};
@@ -43,6 +48,8 @@ const FRACTION_LEFT_BY_TRIMMING: (u64, u64) = (9, 10);
 /// several strips, about 15 MB. A line of 32 lost some of a strip made quickly on a
 /// computer busy with other programs.
 const LONGEST_LINE_TO_WRITE: usize = 256;
+/// What the overviews in memory may take: more thumbnails than a timeline shows.
+const LARGEST_SIZE_IN_MEMORY_IN_BYTES: usize = 16_000_000;
 /// An overview used again is marked so at most this often: it costs a write.
 const TIME_BETWEEN_MARKS_OF_USE: Duration = Duration::from_secs(60 * 60);
 /// An unfinished file older than this belongs to no running Kadr.
@@ -60,6 +67,8 @@ const UNFINISHED_SUFFIX: &str = ".writing";
 #[derive(Debug)]
 pub struct OverviewCache {
     folder: PathBuf,
+    /// The last ones made.
+    in_memory: Mutex<OverviewsInMemory>,
     /// `None` once the writing thread is told to end.
     to_write: Option<SyncSender<OverviewToWrite>>,
     /// `None` once joined.
@@ -69,12 +78,49 @@ pub struct OverviewCache {
 /// An overview to write, encoded on the writing thread.
 struct OverviewToWrite {
     key: String,
-    overview: Overview,
+    overview: Arc<Overview>,
 }
 
+#[derive(Debug)]
 enum Overview {
     Thumbnail(RgbaImage),
     Waveform(WaveformPeaks),
+}
+
+impl Overview {
+    fn size_in_bytes(&self) -> usize {
+        match self {
+            Self::Thumbnail(picture) => picture.as_raw().len(),
+            Self::Waveform(waveform) => waveform.peaks.len(),
+        }
+    }
+}
+
+/// The last overviews made, the oldest forgotten first beyond
+/// [`LARGEST_SIZE_IN_MEMORY_IN_BYTES`].
+#[derive(Debug, Default)]
+struct OverviewsInMemory {
+    by_key: HashMap<String, Arc<Overview>>,
+    /// The keys, the oldest first.
+    keys: VecDeque<String>,
+    size_in_bytes: usize,
+}
+
+impl OverviewsInMemory {
+    fn add(&mut self, key: &str, overview: Arc<Overview>) {
+        self.size_in_bytes += overview.size_in_bytes();
+        match self.by_key.insert(key.to_string(), overview) {
+            Some(replaced) => self.size_in_bytes -= replaced.size_in_bytes(),
+            None => self.keys.push_back(key.to_string()),
+        }
+        while self.size_in_bytes > LARGEST_SIZE_IN_MEMORY_IN_BYTES
+            && let Some(oldest_key) = self.keys.pop_front()
+        {
+            if let Some(oldest) = self.by_key.remove(&oldest_key) {
+                self.size_in_bytes -= oldest.size_in_bytes();
+            }
+        }
+    }
 }
 
 impl OverviewCache {
@@ -95,6 +141,7 @@ impl OverviewCache {
             .spawn(move || writer.run(&received))?;
         Ok(Self {
             folder,
+            in_memory: Mutex::default(),
             to_write: Some(to_write),
             writer: Some(thread),
         })
@@ -107,7 +154,11 @@ impl OverviewCache {
         source_time: Timestamp,
         maximum_size: PictureSize,
     ) -> Option<RgbaImage> {
-        let contents = self.read(&thumbnail_key(version, source_time, maximum_size))?;
+        let key = thumbnail_key(version, source_time, maximum_size);
+        if let Some(Overview::Thumbnail(picture)) = self.in_memory(&key).as_deref() {
+            return Some(picture.clone());
+        }
+        let contents = self.read(&key)?;
         let picture = PngDecoder::new(Cursor::new(contents.as_slice()))
             .and_then(DynamicImage::from_decoder)
             .ok()?;
@@ -124,37 +175,59 @@ impl OverviewCache {
         thumbnail: &RgbaImage,
     ) {
         let key = thumbnail_key(version, source_time, maximum_size);
-        self.keep(key, || Overview::Thumbnail(thumbnail.clone()));
+        self.keep(key, Overview::Thumbnail(thumbnail.clone()));
     }
 
-    /// The waveform of a file kept with `peaks_per_second`.
+    /// The waveform kept of the first `length_read` of a file, with
+    /// `peaks_per_second`. A project may know its file by another length than the one
+    /// it has now, and reads that much of it: another project's waveform is not its
+    /// own.
     pub fn waveform_of(
         &self,
         version: &SourceFingerprint,
+        length_read: TimeSpan,
         peaks_per_second: u32,
     ) -> Option<WaveformPeaks> {
-        let contents = self.read(&waveform_key(version, peaks_per_second))?;
+        let key = waveform_key(version, length_read, peaks_per_second);
+        if let Some(Overview::Waveform(waveform)) = self.in_memory(&key).as_deref() {
+            return Some(waveform.clone());
+        }
+        let contents = self.read(&key)?;
         Some(WaveformPeaks {
             peaks_per_second,
             peaks: contents,
         })
     }
 
-    /// Keeps the waveform of a file for the next time, without waiting for it to
-    /// be written.
-    pub fn keep_waveform(&self, version: &SourceFingerprint, waveform: &WaveformPeaks) {
-        let key = waveform_key(version, waveform.peaks_per_second);
-        self.keep(key, || Overview::Waveform(waveform.clone()));
+    /// Keeps the waveform of the first `length_read` of a file for the next time,
+    /// without waiting for it to be written.
+    pub fn keep_waveform(
+        &self,
+        version: &SourceFingerprint,
+        length_read: TimeSpan,
+        waveform: &WaveformPeaks,
+    ) {
+        let key = waveform_key(version, length_read, waveform.peaks_per_second);
+        self.keep(key, Overview::Waveform(waveform.clone()));
     }
 
-    fn keep(&self, key: String, overview: impl FnOnce() -> Overview) {
+    fn keep(&self, key: String, overview: Overview) {
+        let overview = Arc::new(overview);
+        self.lock_memory().add(&key, Arc::clone(&overview));
         if let Some(to_write) = &self.to_write {
-            // Not kept when too many wait already: it is only made again.
-            let _ = to_write.try_send(OverviewToWrite {
-                key,
-                overview: overview(),
-            });
+            // Not written when too many wait already: it is only made again.
+            let _ = to_write.try_send(OverviewToWrite { key, overview });
         }
+    }
+
+    fn in_memory(&self, key: &str) -> Option<Arc<Overview>> {
+        self.lock_memory().by_key.get(key).map(Arc::clone)
+    }
+
+    fn lock_memory(&self) -> MutexGuard<'_, OverviewsInMemory> {
+        self.in_memory
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// What was kept under `key`, marked as used.
@@ -206,8 +279,18 @@ fn thumbnail_key(
     )
 }
 
-fn waveform_key(version: &SourceFingerprint, peaks_per_second: u32) -> String {
-    key_of(version, &format!("waveform with {peaks_per_second} peaks"))
+fn waveform_key(
+    version: &SourceFingerprint,
+    length_read: TimeSpan,
+    peaks_per_second: u32,
+) -> String {
+    key_of(
+        version,
+        &format!(
+            "waveform of {} with {peaks_per_second} peaks",
+            length_read.ticks()
+        ),
+    )
 }
 
 /// Says exactly what an overview shows. Written in its file too, and compared when
@@ -390,6 +473,8 @@ mod tests {
         width_in_pixels: 160,
         height_in_pixels: 90,
     };
+    /// The length of every sound here.
+    const LENGTH: TimeSpan = TimeSpan::from_whole_seconds(100);
 
     fn version(name: &str) -> SourceFingerprint {
         SourceFingerprint {
@@ -441,16 +526,20 @@ mod tests {
         let cache = after_keeping(folder.path(), OVERVIEW_CACHE_LIMIT_IN_BYTES, |cache| {
             cache.keep_thumbnail(&video, second, SIZE, &picture(1));
             cache.keep_thumbnail(&video, Timestamp::ZERO, SIZE, &picture(2));
-            cache.keep_waveform(&video, &waveform(12_345));
+            cache.keep_waveform(&video, LENGTH, &waveform(12_345));
         });
         assert_eq!(cache.thumbnail_of(&video, second, SIZE), Some(picture(1)));
         assert_eq!(
             cache.thumbnail_of(&video, Timestamp::ZERO, SIZE),
             Some(picture(2))
         );
-        assert_eq!(cache.waveform_of(&video, 100), Some(waveform(12_345)));
+        assert_eq!(
+            cache.waveform_of(&video, LENGTH, 100),
+            Some(waveform(12_345))
+        );
 
-        // Another moment, another size, another precision: not those.
+        // Another moment, another size, another length read, another precision: not
+        // those.
         let other_size = PictureSize {
             width_in_pixels: 161,
             ..SIZE
@@ -458,7 +547,52 @@ mod tests {
         assert_eq!(cache.thumbnail_of(&video, second, other_size), None);
         let other_time = Timestamp::from_ticks(second.ticks() + 1);
         assert_eq!(cache.thumbnail_of(&video, other_time, SIZE), None);
-        assert_eq!(cache.waveform_of(&video, 50), None);
+        assert_eq!(cache.waveform_of(&video, LENGTH, 50), None);
+        let other_length = TimeSpan::from_whole_seconds(101);
+        assert_eq!(cache.waveform_of(&video, other_length, 100), None);
+    }
+
+    #[test]
+    fn an_overview_is_found_as_soon_as_it_is_kept_even_where_nothing_can_be_written() {
+        let folder = tempfile::tempdir().unwrap();
+        let not_a_folder = folder.path().join("file");
+        fs::write(&not_a_folder, b"here first").unwrap();
+        for folder in [folder.path().join("overviews"), not_a_folder] {
+            let cache = OverviewCache::start(folder, OVERVIEW_CACHE_LIMIT_IN_BYTES).unwrap();
+            let video = version("video.mp4");
+            for seed in 0..20 {
+                let time = Timestamp::from_whole_seconds(u64::from(seed));
+                cache.keep_thumbnail(&video, time, SIZE, &picture(seed));
+                assert_eq!(cache.thumbnail_of(&video, time, SIZE), Some(picture(seed)));
+            }
+            cache.keep_waveform(&video, LENGTH, &waveform(10));
+            assert_eq!(cache.waveform_of(&video, LENGTH, 100), Some(waveform(10)));
+            // The file replaced meanwhile finds none of it.
+            let replaced = SourceFingerprint {
+                modified_nanoseconds: 6,
+                ..video
+            };
+            assert_eq!(cache.thumbnail_of(&replaced, Timestamp::ZERO, SIZE), None);
+        }
+    }
+
+    #[test]
+    fn the_memory_forgets_the_oldest_and_counts_one_kept_twice_once() {
+        let mut memory = OverviewsInMemory::default();
+        let quarter = LARGEST_SIZE_IN_MEMORY_IN_BYTES / 4;
+        let mut add = |key: &str| memory.add(key, Arc::new(Overview::Waveform(waveform(quarter))));
+        for key in ["a", "b", "a", "a", "c", "d"] {
+            add(key);
+        }
+        assert_eq!(memory.by_key.len(), 4);
+        assert_eq!(memory.size_in_bytes, 4 * quarter);
+        memory.add("e", Arc::new(Overview::Waveform(waveform(1))));
+        assert!(!memory.by_key.contains_key("a"));
+        assert_eq!(memory.size_in_bytes, 3 * quarter + 1);
+        assert_eq!(memory.keys, ["b", "c", "d", "e"]);
+        // One larger than the whole memory leaves nothing.
+        memory.add("f", Arc::new(Overview::Waveform(waveform(5 * quarter))));
+        assert!(memory.by_key.is_empty() && memory.size_in_bytes == 0);
     }
 
     #[test]
@@ -467,7 +601,7 @@ mod tests {
         let video = version("video.mp4");
         let cache = after_keeping(folder.path(), OVERVIEW_CACHE_LIMIT_IN_BYTES, |cache| {
             cache.keep_thumbnail(&video, Timestamp::ZERO, SIZE, &picture(1));
-            cache.keep_waveform(&video, &waveform(10));
+            cache.keep_waveform(&video, LENGTH, &waveform(10));
         });
         let longer = SourceFingerprint {
             length_in_bytes: 1_001,
@@ -479,7 +613,7 @@ mod tests {
         };
         for changed in [longer, newer, version("moved.mp4")] {
             assert_eq!(cache.thumbnail_of(&changed, Timestamp::ZERO, SIZE), None);
-            assert_eq!(cache.waveform_of(&changed, 100), None);
+            assert_eq!(cache.waveform_of(&changed, LENGTH, 100), None);
         }
     }
 
@@ -528,12 +662,12 @@ mod tests {
         let of_ten = 10 * 10_200;
         after_keeping(folder.path(), of_ten, |cache| {
             for name in &names {
-                cache.keep_waveform(&version(name), &waveform(10_000));
+                cache.keep_waveform(&version(name), LENGTH, &waveform(10_000));
             }
         });
         // Used a long time ago, the first one the longest; then "0.wav" again.
         for (index, name) in names.iter().enumerate() {
-            let key = waveform_key(&version(name), 100);
+            let key = waveform_key(&version(name), LENGTH, 100);
             let file = fs::File::options()
                 .write(true)
                 .open(folder.path().join(file_name_of(&key)))
@@ -542,10 +676,10 @@ mod tests {
             file.set_modified(SystemTime::now() - age).unwrap();
         }
         let cache = after_keeping(folder.path(), of_ten, |cache| {
-            assert!(cache.waveform_of(&version("0.wav"), 100).is_some());
-            cache.keep_waveform(&version("new.wav"), &waveform(10_000));
+            assert!(cache.waveform_of(&version("0.wav"), LENGTH, 100).is_some());
+            cache.keep_waveform(&version("new.wav"), LENGTH, &waveform(10_000));
         });
-        let is_kept = |name: &str| cache.waveform_of(&version(name), 100).is_some();
+        let is_kept = |name: &str| cache.waveform_of(&version(name), LENGTH, 100).is_some();
         assert!(is_kept("0.wav"), "used a moment ago");
         assert!(is_kept("new.wav"));
         assert!(!is_kept("1.wav") && !is_kept("2.wav"));
@@ -578,9 +712,9 @@ mod tests {
         let not_a_folder = folder.path().join("file");
         fs::write(&not_a_folder, b"here first").unwrap();
         let cache = after_keeping(&not_a_folder, OVERVIEW_CACHE_LIMIT_IN_BYTES, |cache| {
-            cache.keep_waveform(&version("a.wav"), &waveform(10));
+            cache.keep_waveform(&version("a.wav"), LENGTH, &waveform(10));
         });
-        assert_eq!(cache.waveform_of(&version("a.wav"), 100), None);
+        assert_eq!(cache.waveform_of(&version("a.wav"), LENGTH, 100), None);
         assert_eq!(fs::read(&not_a_folder).unwrap(), b"here first");
     }
 }

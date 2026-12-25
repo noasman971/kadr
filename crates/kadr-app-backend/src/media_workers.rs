@@ -28,7 +28,8 @@
 //!
 //! Given an [`OverviewCache`] ([`ThumbnailWorker::start_keeping_thumbnails`]), the
 //! thumbnail thread answers what it finds there as soon as it is asked, before
-//! making any other, and keeps there what it makes (decision record 0077).
+//! making any other, and keeps there what it makes (decision record 0077). It looks
+//! there again when a thumbnail's turn comes: one asked several times is made once.
 //!
 //! The preview thread runs its parallel loops (shrinking the picture, converting
 //! it, composing on the CPU) on itself alone, not on rayon's pool of one thread
@@ -701,8 +702,9 @@ fn next_thumbnail_work(
     }
 }
 
-/// Answers `job` when its thumbnail is kept on disk; gives it back otherwise.
-fn answer_from_disk(thumbnail_maker: &ThumbnailMaker, job: ThumbnailJob) -> Option<ThumbnailJob> {
+/// Answers `job` when its thumbnail is kept, on disk or in memory; gives it back
+/// otherwise.
+fn answer_from_cache(thumbnail_maker: &ThumbnailMaker, job: ThumbnailJob) -> Option<ThumbnailJob> {
     let kept = thumbnail_maker.kept_thumbnail(&job.file_path, job.source_time, job.maximum_size);
     let Some(thumbnail) = kept else {
         return Some(job);
@@ -722,7 +724,7 @@ fn run_thumbnail_thread(
         let longest_wait =
             THUMBNAIL_FILES_STAY_OPEN_FOR.filter(|_| thumbnail_maker.has_open_files());
         let work = next_thumbnail_work(jobs, &mut line, longest_wait, |job| {
-            answer_from_disk(thumbnail_maker, job)
+            answer_from_cache(thumbnail_maker, job)
         });
         let Some(work) = work else {
             return;
@@ -738,6 +740,10 @@ fn run_thumbnail_thread(
                 let _ = answer.send(());
                 continue;
             }
+        };
+        // The same one may have been made while it waited.
+        let Some(job) = answer_from_cache(thumbnail_maker, job) else {
+            continue;
         };
         let result = thumbnail_maker
             .thumbnail_at(backend, &job.file_path, job.source_time, job.maximum_size)
@@ -755,10 +761,173 @@ fn run_thumbnail_thread(
 mod tests {
     use std::sync::atomic::AtomicBool;
 
+    use std::path::Path;
+    use std::sync::Mutex;
+    use std::sync::atomic::AtomicUsize;
+
+    use kadr_core::media_asset::MediaAssetDescription;
     use kadr_core::project::ProjectSettings;
+    use kadr_media::{
+        AudioBuffer, AudioSegmentRequest, ExportSink, ExportSinkSettings, MediaError, VideoFrame,
+        VideoFrameSource, YuvColorSpace,
+    };
     use rayon::iter::{IntoParallelIterator, ParallelIterator};
 
     use super::*;
+
+    /// Far longer than any step of these tests takes.
+    const TIMEOUT: Duration = Duration::from_secs(30);
+
+    /// Videos of plain grey pictures, as bright as the first byte of their file when
+    /// it is opened. The first picture read waits for the test.
+    struct GreyVideos {
+        reading: Arc<PictureReading>,
+    }
+
+    struct PictureReading {
+        picture_count: AtomicUsize,
+        first_started: Sender<()>,
+        first_may_end: Mutex<Receiver<()>>,
+    }
+
+    /// The backend, what tells that its first picture is being read, and what ends it.
+    fn grey_videos() -> (Arc<GreyVideos>, Receiver<()>, Sender<()>) {
+        let (first_started, started) = mpsc::channel();
+        let (end_first, first_may_end) = mpsc::channel();
+        let reading = Arc::new(PictureReading {
+            picture_count: AtomicUsize::new(0),
+            first_started,
+            first_may_end: Mutex::new(first_may_end),
+        });
+        (Arc::new(GreyVideos { reading }), started, end_first)
+    }
+
+    impl GreyVideos {
+        fn pictures_read(&self) -> usize {
+            self.reading.picture_count.load(Ordering::SeqCst)
+        }
+    }
+
+    struct GreyVideo {
+        brightness: u8,
+        reading: Arc<PictureReading>,
+    }
+
+    impl VideoFrameSource for GreyVideo {
+        fn frame_at(&mut self, _: Timestamp) -> Result<Arc<VideoFrame>, MediaError> {
+            let reading = &self.reading;
+            if reading.picture_count.fetch_add(1, Ordering::SeqCst) == 0 {
+                reading.first_started.send(()).unwrap();
+                let first_may_end = reading.first_may_end.lock().unwrap();
+                first_may_end.recv_timeout(TIMEOUT).unwrap();
+            }
+            let picture = YuvPicture::from_planes(
+                32,
+                18,
+                vec![self.brightness; 32 * 18],
+                vec![128; 16 * 9],
+                vec![128; 16 * 9],
+                YuvColorSpace::BT709_LIMITED,
+            );
+            Ok(Arc::new(VideoFrame::Yuv420(picture.unwrap())))
+        }
+    }
+
+    impl MediaBackend for GreyVideos {
+        fn probe(&self, _: &Path) -> Result<MediaAssetDescription, MediaError> {
+            unreachable!("a thumbnail needs no description")
+        }
+
+        fn open_video_source(
+            &self,
+            file_path: &Path,
+        ) -> Result<Box<dyn VideoFrameSource>, MediaError> {
+            Ok(Box::new(GreyVideo {
+                brightness: std::fs::read(file_path).unwrap()[0],
+                reading: Arc::clone(&self.reading),
+            }))
+        }
+
+        fn decode_audio_segment(&self, _: &AudioSegmentRequest) -> Result<AudioBuffer, MediaError> {
+            unreachable!("pictures only")
+        }
+
+        fn create_export_sink(
+            &self,
+            _: &ExportSinkSettings,
+        ) -> Result<Box<dyn ExportSink>, MediaError> {
+            unreachable!("nothing is exported")
+        }
+    }
+
+    /// A thumbnail thread keeping its pictures in `cache_folder`.
+    fn worker_keeping_in(cache_folder: PathBuf, backend: Arc<GreyVideos>) -> ThumbnailWorker {
+        let cache = OverviewCache::start(cache_folder, 10_000_000).unwrap();
+        ThumbnailWorker::start_keeping_thumbnails(
+            backend,
+            Arc::new(ReadyProxies::new()),
+            Arc::new(cache),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_strip_asked_again_and_again_while_it_waits_is_made_once() {
+        const STRIP_LENGTH: usize = 20;
+        let folder = tempfile::tempdir().unwrap();
+        let video = folder.path().join("video.mp4");
+        std::fs::write(&video, [60]).unwrap();
+        // Then with a cache that cannot write anything: a file is where its folder
+        // would be.
+        for cache_folder in [folder.path().join("overviews"), video.clone()] {
+            let (backend, started, end_first) = grey_videos();
+            let worker = worker_keeping_in(cache_folder, Arc::clone(&backend));
+            let ask_for_the_strip = || -> Vec<Receiver<PictureReply>> {
+                (0..STRIP_LENGTH as u64)
+                    .map(|second| {
+                        worker.request_thumbnail(
+                            video.clone(),
+                            Timestamp::from_whole_seconds(second),
+                            bounded_size(32, 18, LARGEST_THUMBNAIL_SIDE_IN_PIXELS),
+                        )
+                    })
+                    .collect()
+            };
+            let mut answers = ask_for_the_strip();
+            started.recv_timeout(TIMEOUT).unwrap();
+            for _ in 0..3 {
+                answers.extend(ask_for_the_strip());
+            }
+            end_first.send(()).unwrap();
+            for answer in answers {
+                assert!(answer.recv_timeout(TIMEOUT).unwrap().is_ok());
+            }
+            assert_eq!(backend.pictures_read(), STRIP_LENGTH);
+        }
+    }
+
+    #[test]
+    fn a_file_replaced_while_its_thumbnail_is_made_is_shown_as_it_is_now() {
+        let folder = tempfile::tempdir().unwrap();
+        let video = folder.path().join("video.mp4");
+        std::fs::write(&video, [60]).unwrap();
+        let (backend, started, end_first) = grey_videos();
+        let worker = worker_keeping_in(folder.path().join("overviews"), Arc::clone(&backend));
+        let ask = || {
+            let size = bounded_size(32, 18, LARGEST_THUMBNAIL_SIDE_IN_PIXELS);
+            worker.request_thumbnail(video.clone(), Timestamp::ZERO, size)
+        };
+        let first = ask();
+        started.recv_timeout(TIMEOUT).unwrap();
+        std::fs::write(&video, [200, 0]).unwrap();
+        end_first.send(()).unwrap();
+        let shown = first.recv_timeout(TIMEOUT).unwrap().unwrap();
+        // After the width and the height, the first pixel's red.
+        assert!(shown[8] > 180, "the old picture: {}", shown[8]);
+        assert_eq!(backend.pictures_read(), 2);
+        assert_eq!(ask().recv_timeout(TIMEOUT).unwrap().unwrap(), shown);
+        assert_eq!(backend.pictures_read(), 2, "kept as the new version's");
+    }
 
     /// A job for frame `frame_index` (at one tick per frame) and where its answer comes.
     fn preview_job(

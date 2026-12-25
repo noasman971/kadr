@@ -111,7 +111,7 @@ impl ThumbnailMaker {
     /// shrunk to fit inside `maximum_size`. Still images ignore the time. Read
     /// from an original on a phone, it may be the keyframe a moment earlier
     /// (decision record 0146): the exact one would decode up to a second of
-    /// pictures for each thumbnail.
+    /// pictures for each thumbnail. Read again when the file changes meanwhile.
     ///
     /// # Errors
     ///
@@ -123,15 +123,13 @@ impl ThumbnailMaker {
         source_time: Timestamp,
         maximum_size: PictureSize,
     ) -> Result<RgbaImage, MediaError> {
-        let version = SourceFingerprint::of(file_path).ok();
-        let (frame, is_exact) = self.frame_of(backend, file_path, version.as_ref(), source_time)?;
-        let thumbnail = shrink_frame_to_rgba(&frame, maximum_size);
+        let (made, version) = SourceFingerprint::reading_one_version(file_path, |version| {
+            let (frame, is_exact) = self.frame_of(backend, file_path, version, source_time)?;
+            Ok::<_, MediaError>((shrink_frame_to_rgba(&frame, maximum_size), is_exact))
+        });
+        let (thumbnail, is_exact) = made?;
         if let (Some(overviews), Some(version), true) = (&self.overviews, &version, is_exact) {
-            // Not under this version's name if the file changed while it was read.
-            let is_unchanged = SourceFingerprint::of(file_path).is_ok_and(|now| now == *version);
-            if is_unchanged {
-                overviews.keep_thumbnail(version, source_time, maximum_size, &thumbnail);
-            }
+            overviews.keep_thumbnail(version, source_time, maximum_size, &thumbnail);
         }
         Ok(thumbnail)
     }

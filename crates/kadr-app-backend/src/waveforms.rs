@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use kadr_core::media_asset::MediaAssetDescription;
+use kadr_core::time::TimeSpan;
 use kadr_engine::MediaBackend;
 use kadr_engine::media_overview::{WaveformPeaks, compute_waveform_peaks_while};
 use kadr_engine::overview_cache::OverviewCache;
@@ -35,12 +36,21 @@ pub struct Waveforms {
     overviews: Option<Arc<OverviewCache>>,
 }
 
-/// An encoded waveform, and the version of the file it was made from (`None` when
-/// it could not be told).
+/// An encoded waveform, and what it was made from.
 #[derive(Debug)]
 struct KeptWaveform {
+    /// The version of the file; `None` when it could not be told.
     version: Option<SourceFingerprint>,
+    /// How much of the file was read: a file replaced by a longer one is still read as
+    /// far as each project's description says, and two may say different lengths.
+    length_read: TimeSpan,
     encoded: Arc<Vec<u8>>,
+}
+
+/// How much of the file `description` describes its waveform shows; `None` without
+/// sound.
+fn length_read_of(description: &MediaAssetDescription) -> Option<TimeSpan> {
+    description.duration.filter(|_| description.has_audio())
 }
 
 /// The waveforms asked for one project.
@@ -121,11 +131,17 @@ impl Waveforms {
         if let Some(encoded) = self.kept(description) {
             return Ok(encoded);
         }
-        let version = SourceFingerprint::of(&description.file_path).ok();
-        let waveform =
-            compute_waveform_peaks_while(backend, description, WAVEFORM_PEAKS_PER_SECOND, || {
-                ticket.is_still_wanted()
-            })
+        let (waveform, version) =
+            SourceFingerprint::reading_one_version(&description.file_path, |_| {
+                let is_wanted = || ticket.is_still_wanted();
+                compute_waveform_peaks_while(
+                    backend,
+                    description,
+                    WAVEFORM_PEAKS_PER_SECOND,
+                    is_wanted,
+                )
+            });
+        let waveform = waveform
             .map_err(|error| {
                 CommandError::new(ErrorCode::PreviewFailed, error)
                     .about_file(&description.file_path)
@@ -136,30 +152,28 @@ impl Waveforms {
                     "the project this waveform was for is left",
                 )
             })?;
+        let length_read = length_read_of(description).unwrap_or(TimeSpan::ZERO);
         if let (Some(overviews), Some(version)) = (&self.overviews, &version) {
-            // Not under this version's name if the file changed while it was read.
-            let is_unchanged =
-                SourceFingerprint::of(&description.file_path).is_ok_and(|now| now == *version);
-            if is_unchanged {
-                overviews.keep_waveform(version, &waveform);
-            }
+            overviews.keep_waveform(version, length_read, &waveform);
         }
-        Ok(self.keep(description, version, &waveform))
+        Ok(self.keep(description, version, length_read, &waveform))
     }
 
     /// The waveform kept of a file, as long as the file is the one it was made from
-    /// (or cannot be looked at any more).
+    /// (or cannot be looked at any more), read as far as `description` says.
     fn kept(&self, description: &MediaAssetDescription) -> Option<Arc<Vec<u8>>> {
+        let length_read = length_read_of(description)?;
         let version = SourceFingerprint::of(&description.file_path).ok();
         if let Some(kept) = lock_shared(&self.encoded_by_file).get(&description.file_path)
+            && kept.length_read == length_read
             && (version.is_none() || kept.version == version)
         {
             return Some(Arc::clone(&kept.encoded));
         }
         let version = version?;
         let overviews = self.overviews.as_ref()?;
-        let waveform = overviews.waveform_of(&version, WAVEFORM_PEAKS_PER_SECOND)?;
-        Some(self.keep(description, Some(version), &waveform))
+        let waveform = overviews.waveform_of(&version, length_read, WAVEFORM_PEAKS_PER_SECOND)?;
+        Some(self.keep(description, Some(version), length_read, &waveform))
     }
 
     /// Keeps the waveform of a file in memory, and gives it encoded.
@@ -167,11 +181,13 @@ impl Waveforms {
         &self,
         description: &MediaAssetDescription,
         version: Option<SourceFingerprint>,
+        length_read: TimeSpan,
         waveform: &WaveformPeaks,
     ) -> Arc<Vec<u8>> {
         let encoded = Arc::new(encode_waveform(waveform));
         let kept = KeptWaveform {
             version,
+            length_read,
             encoded: Arc::clone(&encoded),
         };
         lock_shared(&self.encoded_by_file).insert(description.file_path.clone(), kept);
@@ -294,6 +310,8 @@ mod tests {
     #[derive(Default)]
     struct LoudnessInTheFile {
         readings: Mutex<usize>,
+        /// Written in the file while it is read the next time.
+        replacement: Mutex<Option<Vec<u8>>>,
     }
 
     impl MediaBackend for LoudnessInTheFile {
@@ -316,6 +334,9 @@ mod tests {
         ) -> Result<(), MediaError> {
             *self.readings.lock().unwrap() += 1;
             let loudness = std::fs::read(&request.file_path).unwrap()[0];
+            if let Some(replacement) = self.replacement.lock().unwrap().take() {
+                std::fs::write(&request.file_path, replacement).unwrap();
+            }
             on_samples(&[f32::from(loudness) / 255.0; 2_000]);
             Ok(())
         }
@@ -366,5 +387,50 @@ mod tests {
         drop(waveforms);
         std::fs::write(&file_path, [50, 0, 0]).unwrap();
         assert_eq!(first_peak(&new_session()), 50);
+    }
+
+    #[test]
+    fn two_projects_that_know_a_file_by_other_lengths_each_get_its_whole_waveform() {
+        let folder = tempfile::tempdir().unwrap();
+        let file_path = folder.path().join("music.wav");
+        std::fs::write(&file_path, [100]).unwrap();
+        let new_session = || {
+            let cache = OverviewCache::start(folder.path().join("overviews"), 1_000_000);
+            Waveforms::keeping_in(Arc::new(cache.unwrap()))
+        };
+        let backend = LoudnessInTheFile::default();
+        let peak_count = |waveforms: &Waveforms, seconds| {
+            let described = sound(&file_path.to_string_lossy(), seconds);
+            let encoded = waveforms.encoded_waveform_of(&backend, &described);
+            encoded.unwrap().len() - 4
+        };
+        // One project imported the file when it lasted a second, the other one after
+        // it was replaced by a longer version: in one session, then in another.
+        let waveforms = new_session();
+        assert_eq!(peak_count(&waveforms, 1), 100);
+        assert_eq!(peak_count(&waveforms, 3), 300);
+        assert_eq!(peak_count(&waveforms, 1), 100);
+        assert_eq!(backend.readings(), 2);
+        drop(waveforms);
+        let waveforms = new_session();
+        assert_eq!(peak_count(&waveforms, 3), 300);
+        assert_eq!(peak_count(&waveforms, 1), 100);
+        assert_eq!(backend.readings(), 0, "both found on disk");
+    }
+
+    #[test]
+    fn a_file_replaced_while_its_waveform_is_made_is_read_again() {
+        let folder = tempfile::tempdir().unwrap();
+        let file_path = folder.path().join("sound.wav");
+        std::fs::write(&file_path, [100]).unwrap();
+        let backend = LoudnessInTheFile::default();
+        *backend.replacement.lock().unwrap() = Some(vec![200, 0]);
+        let waveforms = Waveforms::default();
+        let sound = sound(&file_path.to_string_lossy(), 1);
+        let encoded = waveforms.encoded_waveform_of(&backend, &sound).unwrap();
+        assert_eq!(encoded[4], 200);
+        assert_eq!(backend.readings(), 2);
+        waveforms.encoded_waveform_of(&backend, &sound).unwrap();
+        assert_eq!(backend.readings(), 0, "kept as the new version's");
     }
 }

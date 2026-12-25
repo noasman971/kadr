@@ -289,6 +289,26 @@ impl SourceFingerprint {
         })
     }
 
+    /// What `read` makes of the file at `file_path`, given the file's version, and the
+    /// version all of it was read from. When the file changes meanwhile, it is read
+    /// once more: a front end that asked before the change is not shown the old one.
+    /// The version is `None` when it cannot be told, or the file changed again.
+    pub fn reading_one_version<Made>(
+        file_path: &Path,
+        mut read: impl FnMut(Option<&Self>) -> Made,
+    ) -> (Made, Option<Self>) {
+        let mut version = Self::of(file_path).ok();
+        let mut made = read(version.as_ref());
+        let mut version_after = Self::of(file_path).ok();
+        if version_after != version {
+            version = version_after;
+            made = read(version.as_ref());
+            version_after = Self::of(file_path).ok();
+        }
+        let is_one_version = version_after == version;
+        (made, version.filter(|_| is_one_version))
+    }
+
     /// The name of the proxy in the cache: a hash of the fingerprint and of the
     /// proxy format version, as 16 hexadecimal digits.
     fn cache_key(&self) -> String {
