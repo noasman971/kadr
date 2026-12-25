@@ -14,7 +14,7 @@ for all of this, whatever the edit:
 - each value of the view compared and followed by the front end, clip by clip, and every
   clip of the timeline kept in the page, seen or not.
 
-With 500 clips, that was 80 to 120 ms between a key press and its result; with the 2,000
+With 500 clips, that was 160 to 210 ms between a key press and its result; with the 2,000
 cues of a long video's subtitles, 240 to 310 ms.
 
 ## Decision
@@ -63,24 +63,24 @@ The back end, from the edit asked to its answer written (`examples/edit_speed.rs
 Most of what is left with 5,000 clips is the view's text (6.5 MB of JSON, 16 ms), which the
 view still sends whole.
 
-The front end, from the answer received to the page ready to be drawn (Edge, the real page
-with a stand-in for the back end):
+The front end, from the answer received: the work it makes, and the page drawn (Edge, the
+real page with a stand-in for the back end):
 
-| Project | Before | After |
-|---|---|---|
-| 30 clips | 6.2 to 6.4 | 1.7 to 1.8 |
-| 500 clips | 58 to 67 | 4.3 to 5.5 |
-| 5,000 clips | 525 to 735 | 30 to 33 |
-| 2,000 subtitle cues | 199 to 217 | 8 to 19 |
+| Project | Work, before | Work, after | Drawn, before | Drawn, after |
+|---|---|---|---|---|
+| 30 clips | 14 to 15 | 2.3 to 2.7 | 24 | 23 to 24 |
+| 500 clips | 77 to 90 | 5.1 to 5.3 | 144 to 152 | 30 |
+| 5,000 clips | 593 to 708 | 30 to 36 | 593 to 713 | 30 to 37 |
+| 2,000 subtitle cues | 197 to 218 | 13 to 19 | 198 to 219 | 18 to 20 |
 
 One step of a scroll through the timeline, drawn:
 
 | Project | Before | After | Clips in the page |
 |---|---|---|---|
-| 30 clips | 3.4 to 3.6 | 1.2 to 3.4 | |
-| 500 clips | 15.1 to 15.9 | 10.4 to 10.9 | 502, then 61 |
-| 5,000 clips | 67 to 72 | 10.8 to 11.5 | 5,002, then 69 |
-| 2,000 subtitle cues | 20.5 to 22.7 | 2.9 to 4.1 | 2,032, then 53 |
+| 30 clips | 3.5 to 3.8 | 1.2 to 2.3 | 32 |
+| 500 clips | 16.5 to 17.8 | 9.9 to 10.6 | 502, now 61 |
+| 5,000 clips | 61 to 78 | 10.7 to 13.8 | 5,002, now 69 |
+| 2,000 subtitle cues | 17.7 to 19.0 | 2.4 to 3.5 | 2,032, now 53 |
 
 Fifty 1080p videos (`examples/open_speed.rs`; their files were already in the system's
 memory, a disk read for the first time is slower):
@@ -88,11 +88,13 @@ memory, a disk read for the first time is slower):
 | | Before | After |
 |---|---|---|
 | Opening the project | 1,780 to 2,600 | 320 to 460 |
-| A view, the disk asked for each file | 13 to 20 | 0.2 |
-| A view after a pause of two seconds | 14 to 31 | 0.3 to 0.45 |
+| The same, the computer busier | 4,400 to 8,600 | 550 to 840 |
+| A view, the disk asked for each file | 7.7 to 20 | 0.2 |
+| A view after a pause of two seconds | 14 to 31 | 0.2 to 0.45 |
 
-Views and project files are the same bytes as those of the program before, on the five
-generated projects, after each of 21 edits.
+On the five generated projects, the views before and after 21 edits are the same bytes as
+those of the program before, and every file caught on the disk between two edits is one that
+program wrote.
 
 ## Consequences
 
