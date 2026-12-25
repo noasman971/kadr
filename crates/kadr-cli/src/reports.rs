@@ -287,6 +287,7 @@ mod tests {
     }
     use kadr_core::media_asset::{AudioFormat, PictureSize};
     use kadr_core::time::{FrameRate, TimeSpan};
+    use kadr_engine::VideoCodec;
     use std::path::PathBuf;
 
     #[test]
