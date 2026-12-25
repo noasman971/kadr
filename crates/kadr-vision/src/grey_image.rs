@@ -69,39 +69,25 @@ impl GreyImage {
         luma: &[u8],
         shrink_factor: usize,
     ) -> bool {
-        if shrink_factor == 0
-            || width < shrink_factor
-            || height < shrink_factor
-            || row_stride < width
-        {
+        let blocks = PixelBlocks {
+            width,
+            height,
+            row_stride,
+            luma,
+            side: shrink_factor,
+        };
+        let Some((shrunk_width, shrunk_height)) = blocks.count_along_sides() else {
             return false;
-        }
-        if luma.len() < row_stride * (height - 1) + width {
-            return false;
-        }
-        let (shrunk_width, shrunk_height) = (width / shrink_factor, height / shrink_factor);
-        let used_width = shrunk_width * shrink_factor;
-        let normalization = 1.0 / (shrink_factor * shrink_factor) as f32;
+        };
+        let normalization = averaging_factor(shrink_factor);
         let values = self.cleared_for(shrunk_width, shrunk_height);
-        // Whole rows are added first, then each block's columns: adding a row
-        // to another vectorises, where adding a few pixels per block did not
-        // (7 ms per 4K frame, a third of its decoding on a laptop). The sums,
-        // and so the values, are the same.
-        let mut column_sums = vec![0_u32; used_width];
-        for shrunk_row in 0..shrunk_height {
-            column_sums.fill(0);
-            for row in shrunk_row * shrink_factor..(shrunk_row + 1) * shrink_factor {
-                add_line(
-                    &mut column_sums,
-                    &luma[row * row_stride..row * row_stride + used_width],
-                );
-            }
+        blocks.for_each_row(|column_sums| {
             values.extend(
                 column_sums
                     .chunks_exact(shrink_factor)
                     .map(|block| block.iter().sum::<u32>() as f32 * normalization),
             );
-        }
+        });
         true
     }
 
@@ -322,6 +308,173 @@ impl GreyImage {
                 },
             ));
         }
+    }
+}
+
+/// What the sum of a block of `side × side` pixels is multiplied by to give their
+/// average.
+fn averaging_factor(side: usize) -> f32 {
+    1.0 / (side * side) as f32
+}
+
+/// A plane of 8-bit brightness values, seen as blocks of `side × side` pixels.
+/// Those left over at the right and bottom edges are in no block.
+struct PixelBlocks<'a> {
+    width: usize,
+    height: usize,
+    row_stride: usize,
+    luma: &'a [u8],
+    side: usize,
+}
+
+impl PixelBlocks<'_> {
+    /// How many blocks there are along the width and the height; `None` when there
+    /// is no whole block, or when the plane is shorter than it should be.
+    fn count_along_sides(&self) -> Option<(usize, usize)> {
+        let has_a_block = self.side > 0 && self.width >= self.side && self.height >= self.side;
+        let is_whole = self.row_stride >= self.width
+            && self.luma.len() >= self.row_stride * self.height.saturating_sub(1) + self.width;
+        (has_a_block && is_whole).then(|| (self.width / self.side, self.height / self.side))
+    }
+
+    /// Gives `on_row` the sums of the columns of each row of blocks, in order: the
+    /// sum of a block is that of its `side` columns.
+    ///
+    /// Whole rows of pixels are added first, then each block's columns: adding a
+    /// row to another vectorises, where adding a few pixels per block did not (7 ms
+    /// per 4K frame, a third of its decoding on a laptop).
+    fn for_each_row(&self, mut on_row: impl FnMut(&[u32])) {
+        let Some((blocks_across, blocks_down)) = self.count_along_sides() else {
+            return;
+        };
+        let used_width = blocks_across * self.side;
+        let mut column_sums = vec![0_u32; used_width];
+        for block_row in 0..blocks_down {
+            column_sums.fill(0);
+            for row in block_row * self.side..(block_row + 1) * self.side {
+                let start = row * self.row_stride;
+                add_line(&mut column_sums, &self.luma[start..start + used_width]);
+            }
+            on_row(&column_sums);
+        }
+    }
+}
+
+/// A shrunk image in half the memory of a [`GreyImage`], for keeping many of them:
+/// it holds the sum of each block of pixels, which fits 16 bits, instead of its
+/// average. [`Self::write_into`] gives the same image back, to the bit.
+///
+/// The default one has no pixel: it is there to be filled.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CompactGreyImage(CompactPixels);
+
+#[derive(Debug, Clone, PartialEq)]
+enum CompactPixels {
+    /// The sums of blocks of `side × side` pixels, row after row.
+    BlockSums {
+        width: usize,
+        height: usize,
+        side: usize,
+        sums: Vec<u16>,
+    },
+    /// The image itself, when the blocks are too large for their sums to fit.
+    Averages(GreyImage),
+}
+
+impl Default for CompactPixels {
+    fn default() -> Self {
+        Self::BlockSums {
+            width: 0,
+            height: 0,
+            side: 1,
+            sums: Vec::new(),
+        }
+    }
+}
+
+/// The sum of 16 × 16 pixels at their brightest (255) still fits 16 bits. Larger
+/// blocks are for videos over 10,000 pixels wide.
+const LARGEST_BLOCK_SIDE_WITH_COMPACT_SUMS: usize = 16;
+
+impl CompactGreyImage {
+    /// Makes this the image [`GreyImage::from_luma_shrunk`] would make, in the
+    /// memory it has. Returns `false`, leaving it as it is, where that function
+    /// returns `None`.
+    #[must_use]
+    pub fn refill_from_luma_shrunk(
+        &mut self,
+        width: usize,
+        height: usize,
+        row_stride: usize,
+        luma: &[u8],
+        shrink_factor: usize,
+    ) -> bool {
+        let blocks = PixelBlocks {
+            width,
+            height,
+            row_stride,
+            luma,
+            side: shrink_factor,
+        };
+        let Some((shrunk_width, shrunk_height)) = blocks.count_along_sides() else {
+            return false;
+        };
+        if shrink_factor > LARGEST_BLOCK_SIDE_WITH_COMPACT_SUMS {
+            let mut image = GreyImage::default();
+            let is_filled =
+                image.refill_from_luma_shrunk(width, height, row_stride, luma, shrink_factor);
+            self.0 = CompactPixels::Averages(image);
+            return is_filled;
+        }
+        let mut sums = match std::mem::take(&mut self.0) {
+            CompactPixels::BlockSums { sums, .. } => sums,
+            CompactPixels::Averages(_) => Vec::new(),
+        };
+        sums.clear();
+        sums.reserve_exact(shrunk_width * shrunk_height);
+        blocks.for_each_row(|column_sums| {
+            sums.extend(
+                column_sums
+                    .chunks_exact(shrink_factor)
+                    .map(|block| block.iter().sum::<u32>() as u16),
+            );
+        });
+        self.0 = CompactPixels::BlockSums {
+            width: shrunk_width,
+            height: shrunk_height,
+            side: shrink_factor,
+            sums,
+        };
+        true
+    }
+
+    /// Makes `image` this one, in the memory it has.
+    pub fn write_into(&self, image: &mut GreyImage) {
+        match &self.0 {
+            CompactPixels::BlockSums {
+                width,
+                height,
+                side,
+                sums,
+            } => {
+                let normalization = averaging_factor(*side);
+                image
+                    .cleared_for(*width, *height)
+                    .extend(sums.iter().map(|&sum| f32::from(sum) * normalization));
+            }
+            CompactPixels::Averages(averages) => image.clone_from(averages),
+        }
+    }
+
+    /// The memory an image of `width × height` pixels takes when it was shrunk by
+    /// `shrink_factor`, in bytes.
+    pub fn size_in_bytes(width: usize, height: usize, shrink_factor: usize) -> usize {
+        let bytes_per_pixel = if shrink_factor > LARGEST_BLOCK_SIDE_WITH_COMPACT_SUMS {
+            size_of::<f32>()
+        } else {
+            size_of::<u16>()
+        };
+        width * height * bytes_per_pixel
     }
 }
 
@@ -766,6 +919,41 @@ mod tests {
         );
         assert!(!image.refill_from_luma_shrunk(12, 8, 12, &luma, 0));
         assert_eq!(image, before);
+    }
+
+    #[test]
+    fn a_compact_image_gives_the_same_image_back_to_the_bit() {
+        let mut compact = CompactGreyImage::default();
+        let mut image = GreyImage::default();
+        compact.write_into(&mut image);
+        assert_eq!((image.width(), image.height()), (0, 0));
+        // The brightest pixels fill the 16 bits at the largest side they are used
+        // for; a larger side keeps the averages. The memory goes from one to the
+        // other.
+        for shrink_factor in [1, 3, 16, 17, 2] {
+            for darkest in [0, 255] {
+                let (width, height, row_stride) = (53, 40, 60);
+                let luma: Vec<u8> = (0..row_stride * height)
+                    .map(|index| (index * 7919 % 256) as u8 | darkest)
+                    .collect();
+                assert!(compact.refill_from_luma_shrunk(
+                    width,
+                    height,
+                    row_stride,
+                    &luma,
+                    shrink_factor
+                ));
+                compact.write_into(&mut image);
+                let expected =
+                    GreyImage::from_luma_shrunk(width, height, row_stride, &luma, shrink_factor);
+                assert_eq!(Some(&image), expected.as_ref(), "{shrink_factor}");
+            }
+        }
+        let before = compact.clone();
+        assert!(!compact.refill_from_luma_shrunk(53, 40, 53, &[0; 100], 2));
+        assert_eq!(compact, before);
+        assert_eq!(CompactGreyImage::size_in_bytes(640, 360, 6), 460_800);
+        assert_eq!(CompactGreyImage::size_in_bytes(640, 360, 17), 921_600);
     }
 
     #[test]

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use kadr_core::media_asset::PictureSize;
 use kadr_core::time::FrameRate;
 use kadr_media::{MediaBackend, MediaError, VideoFrame, VideoFrameSource};
-use kadr_vision::GreyImage;
+use kadr_vision::{CompactGreyImage, GreyImage};
 
 /// Why a frame could not be read as a grey image.
 #[derive(Debug, thiserror::Error)]
@@ -23,11 +23,11 @@ pub(crate) enum FrameReadingError {
 /// BT.709 weights of red, green and blue in brightness, for RGBA frames.
 const LUMA_WEIGHTS: [f32; 3] = [0.2126, 0.7152, 0.0722];
 
-/// Decodes frames by index and shrinks their brightness for an analysis.
+/// Decodes frames by index for an analysis, which shrinks their brightness with
+/// [`shrink_brightness_into`], or [`shrink_brightness_compactly`] to keep many.
 pub(crate) struct FrameReader {
     source: Box<dyn VideoFrameSource>,
     frame_rate: FrameRate,
-    shrink_factor: usize,
 }
 
 impl FrameReader {
@@ -40,44 +40,23 @@ impl FrameReader {
         video_path: &Path,
         frame_rate: FrameRate,
         picture_size: PictureSize,
-        shrink_factor: usize,
     ) -> Result<Self, MediaError> {
         Ok(Self {
             source: backend.open_video_source_as_described(video_path, Some(picture_size))?,
             frame_rate,
-            shrink_factor,
         })
     }
 
-    /// Frame number `frame_index` of the file, as a shrunk grey image.
-    pub(crate) fn grey_frame(&mut self, frame_index: u64) -> Result<GreyImage, FrameReadingError> {
-        let picture = self.picture(frame_index)?;
-        shrunk_grey_image(&picture, self.shrink_factor)
-    }
-
-    /// Frame number `frame_index` of the file as decoded, to be shrunk with
-    /// [`shrink_brightness_into`] on another thread: on a 4K video, shrinking
-    /// takes a quarter as long as decoding.
+    /// Frame number `frame_index` of the file as decoded. On a 4K video, shrinking
+    /// it takes a quarter as long as decoding: another thread is worth it.
     pub(crate) fn picture(&mut self, frame_index: u64) -> Result<Arc<VideoFrame>, MediaError> {
         self.source
             .frame_at(self.frame_rate.timestamp_of_frame(frame_index))
     }
 }
 
-/// The brightness of `picture`, shrunk by `shrink_factor` (see
-/// [`shrink_brightness_into`]).
-pub(crate) fn shrunk_grey_image(
-    picture: &VideoFrame,
-    shrink_factor: usize,
-) -> Result<GreyImage, FrameReadingError> {
-    let mut image = GreyImage::default();
-    shrink_brightness_into(&mut image, picture, shrink_factor)?;
-    Ok(image)
-}
-
 /// Makes `image` the brightness of `frame`, shrunk by `shrink_factor`, in the
-/// memory it has. YUV frames give their Y plane as is; RGBA frames are converted
-/// with the BT.709 weights.
+/// memory it has.
 ///
 /// # Errors
 ///
@@ -87,6 +66,33 @@ pub(crate) fn shrink_brightness_into(
     image: &mut GreyImage,
     frame: &VideoFrame,
     shrink_factor: usize,
+) -> Result<(), FrameReadingError> {
+    shrink_with(frame, |width, height, luma| {
+        image.refill_from_luma_shrunk(width, height, width, luma, shrink_factor)
+    })
+}
+
+/// [`shrink_brightness_into`] for an image kept in half the memory.
+///
+/// # Errors
+///
+/// Those of [`shrink_brightness_into`].
+pub(crate) fn shrink_brightness_compactly(
+    image: &mut CompactGreyImage,
+    frame: &VideoFrame,
+    shrink_factor: usize,
+) -> Result<(), FrameReadingError> {
+    shrink_with(frame, |width, height, luma| {
+        image.refill_from_luma_shrunk(width, height, width, luma, shrink_factor)
+    })
+}
+
+/// Has `shrink` read the width, height and brightness plane of `frame`; `false`
+/// means that the picture is too small. YUV frames give their Y plane as is; RGBA
+/// frames are converted with the BT.709 weights.
+fn shrink_with(
+    frame: &VideoFrame,
+    shrink: impl FnOnce(usize, usize, &[u8]) -> bool,
 ) -> Result<(), FrameReadingError> {
     let (width, height) = (frame.width() as usize, frame.height() as usize);
     let luma_of_rgba: Vec<u8>;
@@ -106,11 +112,23 @@ pub(crate) fn shrink_brightness_into(
             &luma_of_rgba
         }
     };
-    if image.refill_from_luma_shrunk(width, height, width, luma, shrink_factor) {
+    if shrink(width, height, luma) {
         Ok(())
     } else {
         Err(FrameReadingError::SizeChanged)
     }
+}
+
+/// The brightness of `frame` as an image of its own, for tests (see
+/// [`shrink_brightness_into`]).
+#[cfg(test)]
+pub(crate) fn shrunk_grey_image(
+    frame: &VideoFrame,
+    shrink_factor: usize,
+) -> Result<GreyImage, FrameReadingError> {
+    let mut image = GreyImage::default();
+    shrink_brightness_into(&mut image, frame, shrink_factor)?;
+    Ok(image)
 }
 
 #[cfg(test)]

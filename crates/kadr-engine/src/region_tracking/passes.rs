@@ -11,6 +11,11 @@
 //! that prepares them fills it again: the frames in flight are the only ones
 //! there are.
 //!
+//! A decoder is fast forwards and slow backwards: the backward pass reads long
+//! chunks of frames forwards, each while the one after it in the video is
+//! tracked in reverse. Two chunks at most are in memory, their length bounded by
+//! the memory they take ([`backward_chunk_length`]).
+//!
 //! The calling thread only reports the progress, so `on_progress` needs not
 //! be `Send`. A video source is not `Send` either: each decoding thread opens
 //! its own.
@@ -21,14 +26,15 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::thread::{self, Scope, ScopedJoinHandle};
 use std::time::Duration;
 
+use kadr_core::media_asset::PictureSize;
 use kadr_media::{MediaBackend, VideoFrame};
-use kadr_vision::{GreyImage, Region, TrackedRegion, TrackingFrame};
+use kadr_vision::{CompactGreyImage, GreyImage, Region, TrackedRegion, TrackingFrame};
 
 use super::{
-    BACKWARD_CHUNK_IN_FRAMES, FrameRange, ProgressCounter, RegionTrackingError,
-    RegionTrackingRequest, TrackingCancellation, TrackingStart, from_tracking_error,
+    FrameRange, ProgressCounter, RegionTrackingError, RegionTrackingRequest, TrackingCancellation,
+    TrackingStart, from_tracking_error,
 };
-use crate::frame_reading::{FrameReader, shrink_brightness_into};
+use crate::frame_reading::{FrameReader, shrink_brightness_compactly, shrink_brightness_into};
 
 /// How many frames a pass may have ready ahead of its tracker: enough to absorb
 /// uneven decoding times (a jump, a large frame), few enough to keep the memory
@@ -40,9 +46,19 @@ const FRAMES_READY_AHEAD: usize = 8;
 /// 12 MB.
 const PICTURES_DECODED_AHEAD: usize = 2;
 
-/// How many shrunk images the backward pass's decoding thread may have handed
-/// over ahead of the one that makes them ready.
-const IMAGES_DECODED_AHEAD: usize = 1;
+/// The memory a chunk of the backward pass may take. Before each chunk, the
+/// decoder jumps to the keyframe before it and decodes again what lies between:
+/// long chunks jump less often. 64 MiB are 145 frames of a 16:9 video, about 5
+/// seconds; a phone has less memory to spare.
+const BACKWARD_CHUNK_IN_BYTES: usize = if cfg!(target_os = "android") {
+    32 << 20
+} else {
+    64 << 20
+};
+
+/// The most frames in a chunk, however small they are: nothing is tracked before
+/// a chunk is whole, and encoders rarely put more frames between two keyframes.
+const LONGEST_BACKWARD_CHUNK_IN_FRAMES: usize = 300;
 
 /// How often the calling thread reports the progress while the passes run.
 const PROGRESS_REPORT_INTERVAL: Duration = Duration::from_millis(50);
@@ -54,8 +70,39 @@ type PreparedFrame = Result<TrackingFrame, RegionTrackingError>;
 /// What the forward pass's decoding thread hands over, in order.
 type DecodedPicture = Result<Arc<VideoFrame>, RegionTrackingError>;
 
-/// What the backward pass's decoding thread hands over, nearest frame first.
-type DecodedImage = Result<GreyImage, RegionTrackingError>;
+/// What the backward pass's decoding thread hands over, the chunk nearest to the
+/// selected frame first: shrunk images, each chunk's in the video's order.
+type DecodedChunk = Result<Vec<CompactGreyImage>, RegionTrackingError>;
+
+/// Where the backward pass's decoding thread puts its chunks, and takes back the
+/// memory of those that were tracked.
+struct ChunkSender {
+    chunks: SyncSender<DecodedChunk>,
+    spent_chunks: Receiver<Vec<CompactGreyImage>>,
+}
+
+/// The other side of [`ChunkSender`].
+struct DecodedChunks {
+    chunks: Receiver<DecodedChunk>,
+    spent_chunks: Sender<Vec<CompactGreyImage>>,
+}
+
+/// Both sides of the backward pass's chunks. A chunk is handed over when the one
+/// before it is spent, never ahead: two at most are in memory.
+fn chunks_decoded_ahead() -> (ChunkSender, DecodedChunks) {
+    let (chunk_sender, chunks) = mpsc::sync_channel(0);
+    let (spent_sender, spent_chunks) = mpsc::channel();
+    (
+        ChunkSender {
+            chunks: chunk_sender,
+            spent_chunks,
+        },
+        DecodedChunks {
+            chunks,
+            spent_chunks: spent_sender,
+        },
+    )
+}
 
 /// Where a tracker takes its frames, and gives back those it no longer needs.
 struct PreparedFrames {
@@ -110,7 +157,10 @@ pub(super) struct PassAnswers {
 
 /// What every thread of an analysis shares.
 struct SharedProgress<'a> {
-    /// Frames analysed so far, the selected one included.
+    /// Frames analysed so far, the selected one included. A frame counts once it
+    /// is decoded, which is what takes time: a long chunk of the backward pass is
+    /// decoded whole before its first frame is tracked, and the progress would
+    /// stand still for seconds on a 4K video, then jump.
     analysed_frame_count: AtomicU64,
     /// Set when a pass fails, so the other threads stop early.
     has_stopped: AtomicBool,
@@ -139,20 +189,35 @@ impl SharedProgress<'_> {
 
 /// Where the passes read their frames.
 #[derive(Clone, Copy)]
-struct FrameSource<'a> {
+pub(super) struct FrameSource<'a> {
     backend: &'a dyn MediaBackend,
     request: &'a RegionTrackingRequest,
     shrink_factor: usize,
+    /// How many frames the backward pass reads at once.
+    backward_chunk_in_frames: usize,
 }
 
-impl FrameSource<'_> {
+impl<'a> FrameSource<'a> {
+    /// The frames of `request`'s video, shrunk by `shrink_factor`.
+    pub(super) fn new(
+        backend: &'a dyn MediaBackend,
+        request: &'a RegionTrackingRequest,
+        shrink_factor: usize,
+    ) -> Self {
+        Self {
+            backend,
+            request,
+            shrink_factor,
+            backward_chunk_in_frames: backward_chunk_length(request.picture_size, shrink_factor),
+        }
+    }
+
     fn open_reader(&self) -> Result<FrameReader, RegionTrackingError> {
         Ok(FrameReader::open(
             self.backend,
             &self.request.video_path,
             self.request.frame_rate,
             self.request.picture_size,
-            self.shrink_factor,
         )?)
     }
 }
@@ -161,19 +226,12 @@ impl FrameSource<'_> {
 /// the selected frame at once, and counts every frame in `counter`, the
 /// selected one first.
 pub(super) fn track_both_ways(
-    backend: &dyn MediaBackend,
-    request: &RegionTrackingRequest,
+    source: FrameSource<'_>,
     frames: FrameRange,
     selection: Region,
-    shrink_factor: usize,
     counter: &mut ProgressCounter<'_>,
 ) -> Result<PassAnswers, RegionTrackingError> {
     counter.check_cancellation()?;
-    let source = FrameSource {
-        backend,
-        request,
-        shrink_factor,
-    };
     let shared = SharedProgress {
         analysed_frame_count: AtomicU64::new(counter.progress.analysed_frame_count),
         has_stopped: AtomicBool::new(false),
@@ -201,7 +259,7 @@ fn run_passes<'scope>(
     counter: &mut ProgressCounter<'_>,
 ) -> Result<PassAnswers, RegionTrackingError> {
     let (picture_sender, pictures) = mpsc::sync_channel(PICTURES_DECODED_AHEAD);
-    let (image_sender, images) = mpsc::sync_channel(IMAGES_DECODED_AHEAD);
+    let (chunk_sender, chunks) = chunks_decoded_ahead();
     let (forward_preparer, forward_frames) = frames_made_ready_ahead();
     let (backward_preparer, backward_frames) = frames_made_ready_ahead();
     // The forward pass reads the selected frame first: both trackers start
@@ -210,15 +268,15 @@ fn run_passes<'scope>(
     scope.spawn(move || {
         prepare_pictures(&pictures, source.shrink_factor, &forward_preparer, shared);
     });
-    scope.spawn(move || decode_backwards(source, frames, &image_sender, shared));
-    scope.spawn(move || prepare_images(&images, &backward_preparer, shared));
+    scope.spawn(move || decode_backwards(source, frames, &chunk_sender, shared));
+    scope.spawn(move || prepare_chunks(&chunks, &backward_preparer, shared));
     let selected_frame = match forward_frames.frames.recv() {
         Ok(frame) => frame?,
         // The decoding thread stopped before it: the analysis was cancelled.
         Err(_) => return Err(RegionTrackingError::Cancelled),
     };
-    shared.count_one_frame();
-    counter.report_analysed_frame_count(shared.analysed_frame_count());
+    // The selected frame alone: both passes may have decoded others by now.
+    counter.report_analysed_frame_count(counter.progress.analysed_frame_count + 1);
     let start = TrackingStart {
         request: source.request,
         frame: selected_frame,
@@ -317,7 +375,6 @@ fn track_frames(
         answers.push(answer);
         // Nobody takes it once the last frame is ready; that is fine.
         let _ = frames_to_track.spent_frames.send(spent_frame);
-        shared.count_one_frame();
     }
     Ok(answers)
 }
@@ -343,6 +400,7 @@ fn decode_forwards(
         }
         let picture = reader.picture(frame_index).map_err(Into::into);
         let could_be_read = picture.is_ok();
+        shared.count_one_frame();
         // The next thread is gone (a pass failed, or the analysis stopped).
         if sender.send(picture).is_err() || !could_be_read {
             return;
@@ -369,32 +427,50 @@ fn prepare_pictures(
     }
 }
 
-/// [`prepare_pictures`] for the images of the backward pass, shrunk already.
-fn prepare_images(
-    images: &Receiver<DecodedImage>,
-    preparer: &FramePreparer,
-    shared: &SharedProgress<'_>,
-) {
-    for decoded_image in images {
-        let goes_on = !shared.should_stop()
-            && preparer.hand_over(|image| {
-                *image = decoded_image?;
-                Ok(())
-            });
-        if !goes_on {
-            return;
+/// Makes the images of each chunk ready for the tracker, the last one first,
+/// until the last chunk, an error (handed on too), a stop, or the tracker gone.
+fn prepare_chunks(decoded: &DecodedChunks, preparer: &FramePreparer, shared: &SharedProgress<'_>) {
+    for chunk in &decoded.chunks {
+        let chunk = match chunk {
+            Ok(chunk) => chunk,
+            Err(error) => {
+                preparer.hand_over(|_| Err(error));
+                return;
+            }
+        };
+        for compact_image in chunk.iter().rev() {
+            let goes_on = !shared.should_stop()
+                && preparer.hand_over(|image| {
+                    compact_image.write_into(image);
+                    Ok(())
+                });
+            if !goes_on {
+                return;
+            }
         }
+        // Nobody takes it once the last chunk is decoded; that is fine.
+        let _ = decoded.spent_chunks.send(chunk);
     }
 }
 
-/// Reads the frames before the selected one and hands them over nearest
-/// first, through `sender`. A decoder is fast forwards and slow backwards:
-/// frames are read in chunks of [`BACKWARD_CHUNK_IN_FRAMES`], each read
-/// forwards and handed over in reverse.
+/// How many frames the backward pass reads at once, for a video of `picture_size`
+/// shrunk by `shrink_factor` (see [`BACKWARD_CHUNK_IN_BYTES`]).
+fn backward_chunk_length(picture_size: PictureSize, shrink_factor: usize) -> usize {
+    let side = |side_in_pixels: u32| side_in_pixels as usize / shrink_factor.max(1);
+    let image_in_bytes = CompactGreyImage::size_in_bytes(
+        side(picture_size.width_in_pixels),
+        side(picture_size.height_in_pixels),
+        shrink_factor,
+    );
+    (BACKWARD_CHUNK_IN_BYTES / image_in_bytes.max(1)).clamp(1, LONGEST_BACKWARD_CHUNK_IN_FRAMES)
+}
+
+/// Reads the frames before the selected one, in chunks each read forwards, the
+/// nearest chunk first, and hands them over through `sender`.
 fn decode_backwards(
     source: FrameSource<'_>,
     frames: FrameRange,
-    sender: &SyncSender<DecodedImage>,
+    sender: &ChunkSender,
     shared: &SharedProgress<'_>,
 ) {
     if frames.selected == frames.first {
@@ -403,42 +479,51 @@ fn decode_backwards(
     let mut reader = match source.open_reader() {
         Ok(reader) => reader,
         Err(error) => {
-            let _ = sender.send(Err(error));
+            let _ = sender.chunks.send(Err(error));
             return;
         }
     };
     let mut chunk_end = frames.selected;
     while chunk_end > frames.first {
         let chunk_start = chunk_end
-            .saturating_sub(BACKWARD_CHUNK_IN_FRAMES)
+            .saturating_sub(source.backward_chunk_in_frames as u64)
             .max(frames.first);
-        let mut chunk = Vec::new();
-        for frame_index in chunk_start..chunk_end {
-            if shared.should_stop() {
-                return;
-            }
-            match reader.grey_frame(frame_index) {
-                Ok(image) => chunk.push(image),
-                Err(error) => {
-                    let _ = sender.send(Err(error.into()));
-                    return;
-                }
-            }
-        }
-        for image in chunk.into_iter().rev() {
-            if sender.send(Ok(image)).is_err() {
-                return;
-            }
+        let mut chunk = sender.spent_chunks.try_recv().unwrap_or_default();
+        chunk.resize_with((chunk_end - chunk_start) as usize, Default::default);
+        let read = read_chunk(&mut reader, &mut chunk, chunk_start, source, shared);
+        let could_be_read = read.is_ok();
+        // The next thread is gone (a pass failed, or the analysis stopped).
+        if sender.chunks.send(read.map(|()| chunk)).is_err() || !could_be_read {
+            return;
         }
         chunk_end = chunk_start;
     }
+}
+
+/// Reads the frames from `first_frame` on into the images of `chunk`, or stops
+/// with [`RegionTrackingError::Cancelled`] when the analysis does.
+fn read_chunk(
+    reader: &mut FrameReader,
+    chunk: &mut [CompactGreyImage],
+    first_frame: u64,
+    source: FrameSource<'_>,
+    shared: &SharedProgress<'_>,
+) -> Result<(), RegionTrackingError> {
+    for (frame_index, image) in (first_frame..).zip(chunk) {
+        if shared.should_stop() {
+            return Err(RegionTrackingError::Cancelled);
+        }
+        let picture = reader.picture(frame_index)?;
+        shrink_brightness_compactly(image, &picture, source.shrink_factor)?;
+        shared.count_one_frame();
+    }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use image::{Rgba, RgbaImage};
     use kadr_core::effect::{PixelRegion, RegionSampleOrigin};
-    use kadr_core::media_asset::PictureSize;
     use kadr_core::time::{FrameRate, Timestamp};
     use kadr_media::MediaError;
     use kadr_vision::synthetic_scenes::{SceneFrame, SceneObject};
@@ -452,7 +537,10 @@ mod tests {
     const WIDTH: usize = 240;
     const HEIGHT: usize = 160;
 
-    /// More frames before the selected one than the backward pass reads at once.
+    /// Fewer frames than the backward pass goes through: it reads several chunks,
+    /// the last one shorter.
+    const BACKWARD_CHUNK_IN_FRAMES: usize = 30;
+
     const FRAMES: FrameRange = FrameRange {
         first: 3,
         selected: 75,
@@ -537,14 +625,12 @@ mod tests {
             on_progress: &mut on_progress,
             cancellation: &cancellation,
         };
-        let answers = track_both_ways(
-            video,
-            &request(),
-            frames,
-            object_region(frames.selected),
-            1,
-            &mut counter,
-        );
+        let request = request();
+        let source = FrameSource {
+            backward_chunk_in_frames: BACKWARD_CHUNK_IN_FRAMES,
+            ..FrameSource::new(video, &request, 1)
+        };
+        let answers = track_both_ways(source, frames, object_region(frames.selected), &mut counter);
         assert!(!video.is_open(), "every thread has ended");
         if answers.is_ok() {
             assert_eq!(last_count, frames.count());
@@ -580,6 +666,36 @@ mod tests {
         };
         assert!(was_lost(&backward) && was_lost(&forward));
         assert_eq!(video.frames_read(), 94, "each frame is read once");
+    }
+
+    #[test]
+    fn backward_chunks_are_bounded_by_their_memory_and_their_length() {
+        let size = |width_in_pixels, height_in_pixels| PictureSize {
+            width_in_pixels,
+            height_in_pixels,
+        };
+        for (picture_size, shrink_factor) in [
+            (size(1920, 1080), 3),
+            (size(3840, 2160), 6),
+            (size(1080, 1920), 2),
+            (size(12_000, 9_000), 19),
+            (size(320, 240), 1),
+        ] {
+            let length = backward_chunk_length(picture_size, shrink_factor);
+            let (width, height) = (
+                picture_size.width_in_pixels as usize / shrink_factor,
+                picture_size.height_in_pixels as usize / shrink_factor,
+            );
+            let image_in_bytes = CompactGreyImage::size_in_bytes(width, height, shrink_factor);
+            assert!((25..=LONGEST_BACKWARD_CHUNK_IN_FRAMES).contains(&length));
+            assert!(length * image_in_bytes <= BACKWARD_CHUNK_IN_BYTES);
+        }
+        // Never none, whatever the sizes say.
+        assert_eq!(backward_chunk_length(size(100_000, 100_000), 1), 1);
+        assert_eq!(
+            backward_chunk_length(size(0, 0), 0),
+            LONGEST_BACKWARD_CHUNK_IN_FRAMES
+        );
     }
 
     #[test]

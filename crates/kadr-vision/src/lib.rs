@@ -58,7 +58,7 @@ mod template_matching;
 mod tracker;
 
 pub use geometry::{Point, Region, SimilarityTransform};
-pub use grey_image::GreyImage;
+pub use grey_image::{CompactGreyImage, GreyImage};
 pub use smoothing::smooth_track;
 pub use tracker::{
     CONFIDENT_PEAK_TO_SIDELOBE_RATIO, LOST_PEAK_TO_SIDELOBE_RATIO,

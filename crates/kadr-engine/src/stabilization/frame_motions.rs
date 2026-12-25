@@ -207,7 +207,6 @@ fn decode_pictures(
         &request.video_path,
         request.frame_rate,
         request.picture_size,
-        source.shrink_factor,
     );
     let mut reader = match opened {
         Ok(reader) => reader,
