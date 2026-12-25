@@ -743,7 +743,7 @@ screen, so the title can still be moved on the preview, and pulling its top make
 taller ("Sheets and the preview" above). Typing and the *Style* sliders are shown as
 trials (`tryWords`, `tryOut`); the words are one undo step once typed. The tiles'
 pictures come from `get_text_tiles` (`text_commands.rs`); one player asks for them
-(`titles/tilePlayer.ts`): only tiles on screen, at most 12 pictures a second, one
+(the desktop's `titles/tilePlayer.ts`): only tiles on screen, at most 12 pictures a second, one
 request at a time, each cycle kept in bounded memory, nothing while the preview plays.
 
 Checked on the API 36 emulator (2026-12-21, before the text sheet replaced the
@@ -770,7 +770,7 @@ selected (the cut after it, or its start for the last clip, with *Start* and
 *End* to switch), opens a sheet for one edge. Since decision
 [0154](decisions/0154-many-transitions-and-borrowed-pictures.md), it shows
 every style in six tabs, as tiles moving the cut's own two pictures
-(`lib/transitions/`: the drawings by style, one shared clock), then the
+(the desktop's `lib/transitions/`: the drawings by style, one shared clock), then the
 duration and the direction, and *Apply to every cut*. The duration goes from
 0.1 s to the longest one with real pictures, 1.5 s at most
 (`editing/transitionDurations.ts`). A cut's transition is the entry of the

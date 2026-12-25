@@ -8,6 +8,16 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
 
 ## [Unreleased]
 
+### Added (transitions and texts as moving tiles, on the computer)
+
+- The library has a *Transitions* tab. Every transition plays on the two pictures of your
+  cut; a click sets it and shows it on the preview, and *At every cut* gives it to the
+  whole track.
+- The *Text* tab shows every text template and effect as a moving tile. A click adds a
+  text in that look, or changes the selected title and keeps its words.
+- The library's tabs have their icon above their name, and the subtitles' three buttons
+  stand in one row, so that everything fits in a narrow window.
+
 ### Added (music and sounds on the phone)
 
 - On the phone, *Music* and the empty sound lane open *Music and sounds*: a sound of the

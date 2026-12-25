@@ -1,9 +1,10 @@
 // Which moments of a title show what was just chosen for it (decision record
-// 0155): the text sheet plays them once on the preview, then stands where all
-// the words show. Pure functions of the title.
+// 0155): the phone's text sheet plays them once on the preview, then stands
+// where all the words show, as the computer's Text tab does. Pure functions of
+// the title.
 
-import type { ClipView } from "$desktop/api/types";
-import { snapToFrame, ticksPerFrame, TICKS_PER_SECOND, type FrameRate } from "$desktop/time/ticks";
+import type { ClipView } from "../api/types";
+import { snapToFrame, ticksPerFrame, TICKS_PER_SECOND, type FrameRate } from "../time/ticks";
 
 /** What was chosen: how the title appears, disappears, moves meanwhile, or everything (a template). */
 export type MotionPart = "start" | "end" | "loop" | "whole";

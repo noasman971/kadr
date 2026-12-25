@@ -37,6 +37,14 @@ export function previewGainOf(volume: number, isMuted: boolean): number {
   return Number.isFinite(volume) ? Math.min(1, Math.max(0, volume)) : 1;
 }
 
+/** A stretch of the timeline played once, in ticks. */
+export interface PlayedStretch {
+  startTicks: number;
+  endTicks: number;
+  /** Where the playhead stands afterwards. */
+  restTicks: number;
+}
+
 /** The sample of the timeline's sound that plays at `ticks`. */
 function sampleAt(ticks: number, sampleRate: number): number {
   return Math.floor((ticks * sampleRate) / TICKS_PER_SECOND);
@@ -65,14 +73,23 @@ class Playback {
   private nextSoundSample = 0;
   private isFetchingSound = false;
   private scheduledSources = new Set<AudioBufferSourceNode>();
+  /** What is played once, instead of the whole edit (`playStretch`). */
+  private stretch: PlayedStretch | null = $state.raw(null);
+  /** Where the last stretch left the playhead: at its end, or where it was stopped. */
+  private stretchLeftAtTicks: number | null = $state(null);
   private animationFrameId = 0;
   /** Bumped on every start and stop: answers for an older run are dropped. */
   private run = 0;
 
+  /** Whether the playhead is where the last stretch put it: nobody has moved it since. */
+  get isShowingStretch(): boolean {
+    return this.stretch !== null || editor.playheadTicks === this.stretchLeftAtTicks;
+  }
+
   constructor() {
     editor.onViewChanged(() => {
       if (this.isPlaying) {
-        void this.play(this.speed);
+        void this.start(this.speed);
       }
     });
   }
@@ -111,6 +128,24 @@ class Playback {
   }
 
   async play(speed: number): Promise<void> {
+    this.stretch = null;
+    this.stretchLeftAtTicks = null;
+    await this.start(speed);
+  }
+
+  /**
+   * Plays `stretch` once (a transition just chosen), then stands at its
+   * `restTicks`. A pause, a seek or another start of playback ends it.
+   */
+  async playStretch(stretch: PlayedStretch): Promise<void> {
+    this.pause();
+    editor.seek(stretch.startTicks);
+    this.stretch = stretch;
+    await this.start(1);
+  }
+
+  /** Plays on from the playhead at `speed`: again after an edit, with what was playing. */
+  private async start(speed: number): Promise<void> {
     const view = editor.view;
     if (!view || view.durationTicks === 0) {
       return;
@@ -147,6 +182,10 @@ class Playback {
     this.isStarting = false;
     this.speed = 1;
     editor.seek(editor.playheadTicks);
+    if (this.stretch) {
+      this.stretchLeftAtTicks = editor.playheadTicks;
+      this.stretch = null;
+    }
   }
 
   /** Moves the playhead by whole frames (stops playback). */
@@ -162,9 +201,10 @@ class Playback {
     editor.seek(editor.playheadTicks + seconds * TICKS_PER_SECOND);
   }
 
-  /** Jumps to `ticks`; playback continues from there if it was playing. */
+  /** Jumps to `ticks`; playback continues from there if the edit was playing. */
   seek(ticks: number): void {
-    const wasPlaying = this.isPlaying;
+    // Nobody pressed Play for a stretch: it ends there.
+    const wasPlaying = this.isPlaying && !this.stretch;
     const speed = this.speed;
     this.pause();
     editor.seek(ticks);
@@ -239,9 +279,14 @@ class Playback {
     const durationTicks = editor.view?.durationTicks ?? 0;
     const elapsedInSeconds = Math.max(0, this.currentClockInSeconds() - this.clockStartInSeconds);
     const position = this.startTicks + elapsedInSeconds * this.speed * TICKS_PER_SECOND;
-    if (this.speed > 0 && position >= durationTicks) {
+    const endTicks = Math.min(this.stretch?.endTicks ?? durationTicks, durationTicks);
+    if (this.speed > 0 && position >= endTicks) {
+      const stretch = this.stretch;
       this.pause();
-      editor.seek(durationTicks);
+      editor.seek(stretch?.restTicks ?? durationTicks);
+      if (stretch) {
+        this.stretchLeftAtTicks = editor.playheadTicks;
+      }
       return;
     }
     if (this.speed < 0 && position <= 0) {

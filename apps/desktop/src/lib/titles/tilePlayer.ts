@@ -1,6 +1,7 @@
-// Plays the text sheet's tiles: a few words in each template, lettering or
-// animation, moving on canvases (decision record 0155). The back end draws the
-// pictures; a phone's battery and its preview must not pay for them, so:
+// Plays the tiles of the phone's text sheet and of the computer's Text tab: a
+// few words in each template, lettering or animation, moving on canvases
+// (decision record 0155). The back end draws the pictures; a phone's battery and
+// both apps' previews must not pay for them, so:
 //
 // - only the tiles on the screen are asked for, all in one message, and never
 //   before the last answer came;
@@ -8,12 +9,12 @@
 //   bounded: the tiles scrolled away longest give theirs back;
 // - the picture where all of a tile's words show is kept, so that scrolling
 //   back shows it at once;
-// - nothing runs while the player is paused (the sheet closed, the preview
+// - nothing runs while the player is paused (the list closed, the preview
 //   playing), nor once nothing on the screen moves.
 
-import type { RgbaPicture } from "$desktop/api/binaryMessages";
-import type { TextTileRequest, TextTileSubject, TileCycleView } from "$desktop/api/types";
-import { TICKS_PER_SECOND } from "$desktop/time/ticks";
+import type { RgbaPicture } from "../api/binaryMessages";
+import type { TextTileRequest, TextTileSubject, TileCycleView } from "../api/types";
+import { TICKS_PER_SECOND } from "../time/ticks";
 
 /** How many pictures of a moving tile are shown in a second, at most. */
 export const PICTURES_PER_SECOND = 12;
@@ -29,8 +30,10 @@ export interface Tile {
   /** Its size, in real pixels. */
   width: number;
   height: number;
-  /** How it plays; `null` for a still one. */
+  /** How it plays; `null` for one that never moves. */
   cycle: TileCycleView | null;
+  /** Shows only the picture with all its words, whatever its cycle. */
+  isStill?: boolean;
   draw(picture: RgbaPicture): void;
 }
 
@@ -46,6 +49,8 @@ export interface TilePlayerDependencies {
 
 /** What is kept of a tile. */
 interface Film {
+  /** The words it says. */
+  text: string;
   /** The picture with all the words. */
   still: RgbaPicture | null;
   /** The pictures of its cycle drawn so far, by their place in it. */
@@ -65,6 +70,8 @@ interface Film {
 export class TilePlayer {
   private readonly shown = new Map<string, Tile>();
   private readonly films = new Map<string, Film>();
+  /** The words of a title the tiles say; empty when each says its own name. */
+  private words = "";
   private isPlaying = false;
   private isRunning = false;
   /** How many pictures were shown since the player was made. */
@@ -78,7 +85,7 @@ export class TilePlayer {
   /** A tile came on the screen: its kept picture is drawn at once. Answers how to take it away. */
   show(tile: Tile): () => void {
     const key = keyOf(tile);
-    const film = this.filmOf(key);
+    const film = this.filmOf(tile);
     film.startStep = this.step;
     film.drawn = null;
     this.shown.set(key, tile);
@@ -119,6 +126,24 @@ export class TilePlayer {
     }
   }
 
+  /**
+   * The words of a title that every tile says from now on; empty when each says
+   * its own name. Those that said the words before are forgotten: they are
+   * nobody's any more, while the names come back.
+   */
+  sayWords(words: string): void {
+    const older = this.words;
+    this.words = words;
+    if (older === "" || older === words) {
+      return;
+    }
+    for (const [key, film] of [...this.films]) {
+      if (film.text === older) {
+        this.films.delete(key);
+      }
+    }
+  }
+
   /** How much memory the moving pictures take. */
   get memoryInBytes(): number {
     return [...this.films.values()].reduce((bytes, film) => bytes + film.bytes, 0);
@@ -152,19 +177,19 @@ export class TilePlayer {
    * whether that is what it did.
    */
   private async showNextPictures(): Promise<boolean> {
-    const tiles = [...this.shown.values()].filter((tile) => !this.filmOf(keyOf(tile)).hasFailed);
-    const withoutStill = tiles.filter((tile) => !this.filmOf(keyOf(tile)).still);
+    const tiles = [...this.shown.values()].filter((tile) => !this.filmOf(tile).hasFailed);
+    const withoutStill = tiles.filter((tile) => !this.filmOf(tile).still);
     if (withoutStill.length > 0) {
       await this.film(withoutStill, (tile) => wholePlaceOf(tile));
       return true;
     }
-    const missing = tiles.filter((tile) => !this.filmOf(keyOf(tile)).pictures.has(this.placeNow(tile)) && this.isMoving(tile));
+    const missing = tiles.filter((tile) => !this.filmOf(tile).pictures.has(this.placeNow(tile)) && this.isMoving(tile));
     const fresh = await this.film(missing, (tile) => this.placeNow(tile));
     if (!this.isPlaying) {
       return false;
     }
     for (const tile of tiles) {
-      const film = this.filmOf(keyOf(tile));
+      const film = this.filmOf(tile);
       const picture = fresh.get(tile) ?? film.pictures.get(this.placeNow(tile)) ?? film.still;
       film.lastStep = this.step;
       // It may have been scrolled away while the pictures were drawn.
@@ -180,7 +205,7 @@ export class TilePlayer {
     // Each film is taken now: one forgotten meanwhile is not filled again.
     const asked = tiles
       .slice(0, MOST_TILES_ASKED)
-      .map((tile) => ({ tile, place: placeOf(tile), film: this.filmOf(keyOf(tile)) }));
+      .map((tile) => ({ tile, place: placeOf(tile), film: this.filmOf(tile) }));
     const fresh = new Map<Tile, RgbaPicture>();
     if (asked.length === 0) {
       return fresh;
@@ -253,28 +278,29 @@ export class TilePlayer {
     }
   }
 
-  private filmOf(key: string): Film {
+  private filmOf(tile: Tile): Film {
+    const key = keyOf(tile);
     let film = this.films.get(key);
     if (!film) {
-      film = { still: null, pictures: new Map(), bytes: 0, startStep: this.step, lastStep: this.step, drawn: null, hasFailed: false };
+      film = { text: tile.text, still: null, pictures: new Map(), bytes: 0, startStep: this.step, lastStep: this.step, drawn: null, hasFailed: false };
       this.films.set(key, film);
     }
     return film;
   }
 
   private isMoving(tile: Tile): boolean {
-    return tile.cycle !== null && this.dependencies.moves();
+    return tile.cycle !== null && !tile.isStill && this.dependencies.moves();
   }
 
   private isStillToPlay(tile: Tile): boolean {
-    const film = this.filmOf(keyOf(tile));
+    const film = this.filmOf(tile);
     return !film.hasFailed && (this.isMoving(tile) || !film.still);
   }
 
   /** The place in its cycle a tile shows now: it starts from the picture with all the words. */
   private placeNow(tile: Tile): number {
     return this.isMoving(tile)
-      ? (wholePlaceOf(tile) + this.step - this.filmOf(keyOf(tile)).startStep) % pictureCountOf(tile)
+      ? (wholePlaceOf(tile) + this.step - this.filmOf(tile).startStep) % pictureCountOf(tile)
       : wholePlaceOf(tile);
   }
 }

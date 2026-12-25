@@ -56,13 +56,14 @@
   import { rangeOnClipBox, unsureRangesOfClip } from "$desktop/blur/unsureMoments";
   import { beatMarksOf } from "$desktop/sound/beatMarks";
   import { TICKS_PER_SECOND, ticksPerFrame } from "$desktop/time/ticks";
+  import { cutsOf } from "$desktop/transitions/cuts";
 
   import { getThumbnail, getWaveform } from "../api/editorBackend";
   import { swallowClickAfterLift } from "../gestures/ghostClick";
   import { EdgeMagnet, type MovedEdges } from "../gestures/edgeMagnet";
   import { hapticGrab, hapticTick } from "../gestures/haptics";
   import { PICTURE_VALUES, SOUND_VALUES, keyframeOffsetsOfValues } from "../state/keyframeTool.svelte";
-  import { cutUnderFinger, cutsOf, markedCutsOf, passesCut } from "../editing/cutMarks";
+  import { cutUnderFinger, markedCutsOf, passesCut } from "../editing/cutMarks";
   import {
     AUDIO_LANE_STEP,
     audioStartAfterMove,

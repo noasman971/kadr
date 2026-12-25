@@ -28,6 +28,7 @@ import type {
 } from "$desktop/api/types";
 import { findClip } from "$desktop/blur/blurTarget";
 import { TextAnimationEdits, type ClipEditor } from "$desktop/state/textAnimationEdits";
+import { motionOf, wholeWordsMoment, type MotionPart } from "$desktop/titles/titleMotion";
 import { savedStyleNamed } from "$desktop/titles/titleStyleSettings";
 
 import * as backend from "../api/editorBackend";
@@ -42,7 +43,6 @@ import {
 } from "../editing/titleLanes";
 import { changedValues, type PictureValues } from "../gestures/pictureGestures";
 import { describeEditorFailure, translate } from "../i18n/translate";
-import { motionOf, wholeWordsMoment, type MotionPart } from "../titles/titleMotion";
 import { changesOfLook, hasAlready, READY_LOOKS, type ReadyLook } from "../titles/titleStyle";
 
 /** What the tool needs of the editor. */

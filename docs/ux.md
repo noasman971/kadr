@@ -65,7 +65,7 @@ Shown when the app starts, and when the user clicks the Kadr logo in the editor.
 | Area | Content |
 |---|---|
 | **Top bar** | Logo (back to Home), project name (rename in place), save state, undo and redo (tooltip names the step: "Undo: split clip"), project format chip (opens the project in the inspector), shortcuts `?`, settings, **Export** |
-| **Library** (left) | *Media* tab: imported files as thumbnails with kind icon, length, a check when used in the timeline, and a **+** to add at the end. *Text* tab: title styles to add. *Sounds* tab: music and sound effects found on the internet |
+| **Library** (left) | *Media* tab: imported files as thumbnails with kind icon, length, a check when used in the timeline, and a **+** to add at the end. *Sounds* tab: music and sound effects found on the internet. *Text* tab: title styles, subtitles, and every text template and effect as a moving tile. *Transitions* tab: every transition as a moving tile |
 | **Preview** (centre) | The project frame at the playhead, letterboxed to the project format. Transport: timecode, go to start, previous frame, play/pause, next frame, go to end, preview quality |
 | **Inspector** (right) | The selected clip's settings, in folding sections; the project's settings when nothing is selected |
 | **Timeline** (bottom) | Toolbar (split, delete, add a title, snapping, zoom, fit), ruler, track headers, tracks, playhead |
@@ -213,6 +213,34 @@ speed (*1.5×*, or *0.3–2.5×* for a speed curve), a clip played backwards (a 
 icon) and a changed volume (*60 %*) as badges; sound fades as ramps over the
 waveform (the shaded part is the fade).
 
+### Transitions as moving tiles
+
+What the person wants: to see what a transition does before choosing it, on their own
+pictures, without learning the names of thirty-three styles.
+
+The library's *Transitions* tab shows each style as a tile that plays between the two
+pictures of one cut, there and back (decision record 0154). The line on top says which
+cut: *"Cut at 00:06:00"*. It is the cut at the start of the selected clip, else the one
+at its end; without a selection, the cut nearest to the playhead, while the project
+plays too. A click moves the playhead a little, maybe nearer to another track's cut: the
+tab stays at the same cut until the person moves the playhead, so that styles can be
+tried one after the other. Chips keep one category.
+
+- **A click** puts the transition at that cut, plays it once on the preview from a
+  little before to a little after, and rests in its middle. One undo step. The length
+  the cut's transition had stays; a new one lasts half a second. A click on the style
+  already there, which is outlined, only plays it again.
+- **Under the tiles**: the *Duration*, *None*, and *At every cut*, which gives every cut
+  of that track the same transition, in one undo step too.
+- **Without two clips side by side**, the tiles show two plain landscapes and cannot be
+  clicked; the line says *"Put two clips side by side to add a transition."*
+- The tiles stop while the project plays, so that the preview keeps the computer to
+  itself, and when the window is hidden. With the system's *reduce motion*, each
+  stands partway through its transition and moves only under the pointer.
+
+The inspector's *Transitions* section stays, for a clip's other edges, the direction and
+the edges without a cut.
+
 ### 6. Adjust a clip (inspector)
 
 Changes show in the preview immediately; each finished gesture (a slider released, a
@@ -342,7 +370,7 @@ phase 8i) show and change the same way.
 *Add a title* (toolbar), the *Text* tab or **T** adds a title at the playhead, on a
 *Titles* track above the videos (created if needed), 3 seconds long, selected, with
 the inspector's text field focused. The *Text* tab offers a few ready-made styles
-(title, subtitle at the bottom, big centred word).
+(title, subtitle at the bottom, big centred word), then the templates and effects below.
 
 The inspector's **Animation** section (phase 8j) sets how the title appears and
 disappears: choosing a kind starts a 0.8-second animation (a slide goes up), whose
@@ -355,6 +383,29 @@ never transitions (decision 0050).
 The *Font* list (titles and subtitles) starts with the fonts that are part of Kadr, by
 kind (*Bold*, *Elegant*, *Handwritten*, *Retro & fun*, *Tech*): they look the same on
 every computer and phone. The computer's own follow.
+
+### Texts as moving tiles
+
+Under its three plain titles and the subtitles, the *Text* tab shows the *Templates* and
+the *Effects* (decision record 0155) as tiles, each drawn with its font, its colours and
+its animation. Templates have categories.
+
+- **With no title selected**, a tile writes its own name, and a click adds a text in that
+  look at the playhead, selected, with the caret in its words.
+- **With one title selected**, the tiles write its first words, and a click gives it the
+  look: its words and its place in time stay. Looks can be tried one after the other,
+  each one undo step. A line over the tiles says which of the two a click does.
+- The playhead goes to a moment when all the words show: many templates start empty.
+- A double click counts as one, and leaves the caret in the new text's words.
+- The tiles stop as the transitions' do ("Transitions as moving tiles" above).
+- What stands above them is short, so that the first tiles show without scrolling: the
+  subtitles are three small buttons in one row (*Import*, *Add*, *Automatic*), whose
+  tooltips say the rest.
+
+In both tabs, Tab reaches one tile, the arrows go to the others and Enter chooses. After
+a click with the mouse the arrows still step through the frames, as everywhere else.
+
+The inspector's *Template* and *Look* lists stay, with the looks saved by the person.
 
 ### Style a title (phase 8l)
 
@@ -614,7 +665,7 @@ correction: both parts of a split stay steadied the same way.
 
 The model and the drawing are in [subtitles.md](subtitles.md).
 
-1. **Import.** *Import subtitles (.srt)…* in the *Text* tab, or drop an `.srt` file
+1. **Import.** *Import* under *Subtitles* in the *Text* tab, or drop an `.srt` file
    on the window (the import dialog takes them too). A new subtitle track appears on
    top, named after the file; the first cue is selected, and the notice says how many
    cues came in, with what was fixed to read the file in its details, and offers Undo.
@@ -626,7 +677,8 @@ The model and the drawing are in [subtitles.md](subtitles.md).
 3. **Fix a cue** (inspector, *Subtitle*): the words (`<i>` and `<b>` work; Ctrl+Enter
    validates, Esc cancels), *Start* and *End* to the millisecond, *Split at the
    playhead*, *Merge with the next*, *Delete*. *Add a subtitle at the playhead* (the
-   *Text* tab and the timeline's toolbar) adds a two-second cue and focuses its words.
+   timeline's toolbar; *Add* under *Subtitles* in the *Text* tab) adds a two-second cue
+   and focuses its words.
 4. **Style** (inspector, *Style of the track*, shared by every cue of the track):
    font, size, bold, colour, outline / box / nothing and its colour, outline width,
    bottom or top, margin, widest line. Claude can also set italic, case, letter

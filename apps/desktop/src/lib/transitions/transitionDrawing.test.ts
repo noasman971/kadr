@@ -4,8 +4,8 @@
 
 import { describe, expect, it } from "vitest";
 
-import type { TransitionDirection, TransitionKind } from "$desktop/api/types";
-import { TRANSITION_KINDS, directionsFor } from "$desktop/transitions/transitions";
+import type { TransitionDirection, TransitionKind } from "../api/types";
+import { TRANSITION_KINDS, directionsFor } from "./transitions";
 
 import { PointContext, namedPicture, type Shown } from "./pointContext";
 import { drawTransition, type TileStyle } from "./transitionDrawing";

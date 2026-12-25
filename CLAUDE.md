@@ -1300,3 +1300,20 @@ Details: [docs/architecture.md](docs/architecture.md).
   close within half a second of the tap that asked.
 - **What lands late carries a moment that may be gone**: a sound asked for at a time cut
   out meanwhile lengthens the video with black (`start_still_in_video`).
+- **The moving tiles are shared** (decisions 0154 and 0155): `apps/desktop/src/lib/transitions/`
+  (`transitionDrawing.ts`, `tileClock.ts`, `cutFrames.ts`, `cuts.ts`) and `titles/`
+  (`tilePlayer.ts`, `tileWords.ts`, `titleMotion.ts`) are imported by the phone. Keep them
+  free of packages and `.svelte` imports, and run both front ends' tests after a change.
+- A Svelte `$effect` that calls a function returning early follows only what was read
+  before the return: read what it must follow in the effect itself (`void wantedFrame`).
+- `playback.playStretch` plays a part of the edit once and rests where it is told; a
+  pause, a seek or Play ends it. A new way of starting playback goes through `play`. A
+  tool that acts at the playhead asks `playback.isShowingStretch`: the stretch moved it,
+  not the person.
+- The desktop library's header has no room to spare at 248 px (windows up to 1360 px
+  wide): measure `scrollWidth` against `clientWidth` with the Media tab open, in French
+  and in English. A scrolling grid of tiles has `scrollbar-gutter: stable`.
+- Driving the app from a script after edits: once Vite has reloaded the page, the modules
+  have `?t=` addresses. Import the address found in
+  `performance.getEntriesByType("resource")`, or the script gets a second copy of the
+  editor's state.
