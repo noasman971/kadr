@@ -68,6 +68,10 @@ required-features = ["ffmpeg"]
 name = "sound_range_start"
 required-features = ["ffmpeg"]
 
+[[test]]
+name = "reading_paths"
+required-features = ["ffmpeg"]
+
 [[example]]
 name = "write_test_video"
 required-features = ["ffmpeg"]

@@ -11,10 +11,12 @@ use std::path::{Path, PathBuf};
 
 use ffmpeg_next as ffmpeg;
 use kadr_core::clip::PlaybackSpeed;
-use kadr_core::time::Timestamp;
+use kadr_core::time::{FrameRate, Timestamp};
+use kadr_media::test_patterns::frame_index_barcode_yuv;
 use kadr_media::{
-    AudioBuffer, AudioSegmentRequest, FfmpegBackend, MediaBackend, SoundExportSinkSettings,
-    SoundFileFormat,
+    AudioBuffer, AudioSegmentRequest, EncodingSpeed, ExportSinkSettings, FfmpegBackend,
+    MediaBackend, SoundExportSinkSettings, SoundFileFormat, VideoCodec, VideoEncoderPreference,
+    VideoQuality,
 };
 
 const FILE_LENGTH_IN_MILLISECONDS: u64 = 5_000;
@@ -236,6 +238,65 @@ fn a_range_of_an_aac_file_is_that_range_of_the_whole_sound() {
 #[test]
 fn a_range_of_an_mp3_file_is_that_range_of_the_whole_sound() {
     check_ranges_of(SoundFileFormat::Mp3);
+}
+
+/// Writes `sound` beside pictures, which a file stores among it, and returns the video.
+fn write_video_with(directory: &Path, sound: &AudioBuffer) -> PathBuf {
+    let sample_rate = sound.sample_rate_in_hertz();
+    let output_path = directory.join(format!("{sample_rate}.mp4"));
+    let mut sink = backend()
+        .create_export_sink(&ExportSinkSettings {
+            output_path: output_path.clone(),
+            width_in_pixels: 320,
+            height_in_pixels: 240,
+            frame_rate: FrameRate::FPS_30,
+            audio_sample_rate_in_hertz: sample_rate,
+            video_codec: VideoCodec::H264,
+            video_quality: VideoQuality::Recommended,
+            video_encoder_preference: VideoEncoderPreference::SoftwareOnly,
+            encoding_speed: EncodingSpeed::Fast,
+        })
+        .unwrap();
+    for frame_number in 0..FILE_LENGTH_IN_MILLISECONDS * 30 / 1_000 {
+        let picture = frame_index_barcode_yuv(320, 240, frame_number as u32);
+        sink.write_video_frame(&picture).unwrap();
+    }
+    sink.write_audio(sound).unwrap();
+    sink.finish().unwrap();
+    output_path
+}
+
+#[test]
+fn a_range_of_a_video_s_sound_is_that_range_of_the_whole_sound() {
+    let directory = tempfile::tempdir().unwrap();
+    for sample_rate in [48_000, 16_000] {
+        let video = write_video_with(directory.path(), &rising_tone(sample_rate));
+        let whole = read_whole_sound(&video, sample_rate);
+        // The sound alone, with no picture on the way.
+        let sound_alone = write_sound_file(
+            directory.path(),
+            SoundFileFormat::AacInM4a,
+            &rising_tone(sample_rate),
+        )
+        .unwrap();
+        let heard = samples_in(4_800, sample_rate) * 2;
+        assert_eq!(
+            whole[..heard],
+            read_whole_sound(&sound_alone, sample_rate)[..heard],
+            "at {sample_rate} Hz: the pictures change nothing to the sound"
+        );
+        // Asked twice, in another order: what was read before changes nothing.
+        let starts = RANGE_STARTS_IN_MILLISECONDS;
+        for start in starts.into_iter().chain(starts.into_iter().rev()) {
+            let range = read_range(&video, start, PlaybackSpeed::NORMAL, sample_rate);
+            let expected = &whole[samples_in(start, sample_rate) * 2..][..range.len()];
+            let difference = largest_difference(&range, expected);
+            assert!(
+                difference <= LARGEST_DIFFERENCE,
+                "at {sample_rate} Hz, from {start} ms: {difference} apart"
+            );
+        }
+    }
 }
 
 #[test]

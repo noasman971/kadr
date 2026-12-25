@@ -39,6 +39,10 @@ use crate::video_frame::VideoFrame;
 /// Beyond this distance ahead, jumping to a keyframe is faster than decoding forward.
 const MAXIMUM_FORWARD_DECODING_DISTANCE: TimeSpan = TimeSpan::from_milliseconds(2_000);
 
+/// How much earlier a jump that landed after the time asked for is made again: more than
+/// a file's frames are out of order, 16 of them at most.
+const SECOND_JUMP_DISTANCE: TimeSpan = TimeSpan::from_milliseconds(600);
+
 /// A frame decoded from the file, converted to an upright [`VideoFrame`] only
 /// when it is shown.
 struct DecodedFrame {
@@ -162,6 +166,28 @@ impl FfmpegVideoFrameSource {
         Ok(())
     }
 
+    /// Jumps, then decodes forward to the frame on screen at `source_time`.
+    ///
+    /// FFmpeg rounds the time of a jump to the stream's unit: asked for a moment just
+    /// before a keyframe, it lands on that keyframe, after the frame asked for. The jump
+    /// is then made again, a little earlier.
+    fn jump_to(&mut self, source_time: Timestamp) -> Result<(), MediaError> {
+        self.seek_to_keyframe_before(source_time)?;
+        self.decode_forward_to(source_time)?;
+        let landed_too_late = self
+            .current_frame
+            .as_ref()
+            .is_some_and(|frame| frame.source_time > source_time);
+        if landed_too_late {
+            let earlier_time = source_time
+                .checked_sub(SECOND_JUMP_DISTANCE)
+                .unwrap_or(Timestamp::ZERO);
+            self.seek_to_keyframe_before(earlier_time)?;
+            self.decode_forward_to(source_time)?;
+        }
+        Ok(())
+    }
+
     /// Decodes the next frame of the file, or returns `None` at the end.
     fn decode_next_frame(&mut self) -> Result<Option<DecodedFrame>, MediaError> {
         loop {
@@ -254,9 +280,10 @@ impl VideoFrameSource for FfmpegVideoFrameSource {
     fn frame_at(&mut self, source_time: Timestamp) -> Result<Arc<VideoFrame>, MediaError> {
         if !self.current_frame_covers(source_time) {
             if self.needs_seek_to(source_time) {
-                self.seek_to_keyframe_before(source_time)?;
+                self.jump_to(source_time)?;
+            } else {
+                self.decode_forward_to(source_time)?;
             }
-            self.decode_forward_to(source_time)?;
         }
         self.current_frame_converted(source_time)
     }
