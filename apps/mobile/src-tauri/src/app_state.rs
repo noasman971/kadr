@@ -1,7 +1,7 @@
 //! What the app's commands share: its folders, the preview, thumbnail and
 //! proxy threads, the media backend, the project being edited, its sound, its
-//! transcriptions, the blur tool's analysis, the stabilisation's and the Sound
-//! sheet's.
+//! transcriptions, the blur tool's analysis, the stabilisation's, the Sound
+//! sheet's, and the sounds found on the internet.
 //!
 //! A phone gives an app a few decoders at a time, and little memory: what a
 //! project no longer needs is given back when it is left
@@ -17,6 +17,7 @@ use kadr_app_backend::media_workers::ThumbnailWorker;
 use kadr_app_backend::open_project::OpenProject;
 use kadr_app_backend::playback_sound::OpenProjectSound;
 use kadr_app_backend::silence_search::SilenceSearches;
+use kadr_app_backend::sound_search::{SoundSearch, SoundWork};
 use kadr_app_backend::speech_jobs::Transcriptions;
 use kadr_app_backend::stabilization_job::StabilizationJobs;
 use kadr_app_backend::tracking_job::TrackingJobs;
@@ -83,11 +84,16 @@ pub struct MobileState {
     pub silence_searches: SilenceSearches,
     /// The Sound sheet's search for a clip's beats (decision 0143).
     pub beat_analyses: BeatAnalyses,
+    /// Music and sounds looked for on the internet, and those on their way into
+    /// the project (decision 0156): opening, creating or closing a project stops
+    /// them.
+    pub sound_search: Arc<SoundSearch>,
 }
 
 impl MobileState {
     /// Starts the app's threads, no project open. The preview draws with the GPU
-    /// or the CPU as `renderer` says; `free_space_in` reads the free space, in
+    /// or the CPU as `renderer` says; `sound_search` asks the sound sites (or, in
+    /// a test, a server of this computer); `free_space_in` reads the free space, in
     /// bytes, of the storage a folder is on, `None` when it cannot be known.
     ///
     /// # Errors
@@ -98,6 +104,7 @@ impl MobileState {
         trial: TrialFolder,
         backend: Arc<dyn MediaBackend>,
         renderer: RendererPreference,
+        sound_search: SoundSearch,
         free_space_in: impl Fn(&Path) -> Option<u64> + Send + 'static,
     ) -> std::io::Result<Self> {
         let proxies = ProxyMaker::start(folders.proxies_folder(), free_space_in)?;
@@ -124,6 +131,7 @@ impl MobileState {
             loudness_measures: LoudnessMeasures::default(),
             silence_searches: SilenceSearches::default(),
             beat_analyses: BeatAnalyses::default(),
+            sound_search: Arc::new(sound_search),
         })
     }
 
@@ -167,7 +175,8 @@ impl MobileState {
 
     /// Stops the analyses of the project left, or of a page that is gone (a
     /// transcription, the blur tool's tracking, a stabilisation, the Sound
-    /// sheet's). Never call it with the project locked: an analysis that lands
+    /// sheet's), and the search for sounds with those being added. Never call it
+    /// with the project locked: an analysis that lands
     /// locks it. For a project left, call it **after** the replacement: an
     /// analysis starting in between would otherwise see the old opening and run on.
     pub fn stop_analyses(&self) {
@@ -177,6 +186,7 @@ impl MobileState {
         self.loudness_measures.stop_all();
         self.silence_searches.stop_all();
         self.beat_analyses.stop_all();
+        self.sound_search.stop(&SoundWork::Everything);
     }
 
     /// Drops the timeline's thumbnails still waiting, and the waveforms being
@@ -254,6 +264,7 @@ mod tests {
             TrialFolder::create(folder.join("trial")).unwrap(),
             Arc::from(create_platform_media_backend().unwrap()),
             RendererPreference::CpuOnly,
+            SoundSearch::on_local_server(&folder.join("sounds"), 0),
             |_| None,
         )
         .unwrap()
