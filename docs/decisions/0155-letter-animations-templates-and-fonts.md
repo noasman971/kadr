@@ -104,3 +104,19 @@ tab shows when pulled up, never leaving less than a 160-pixel preview (decision 
   lists put Kadr's own first for that reason.
 - Projects saved with loops or the new styles need this version of Kadr: format
   15 makes an older one say so.
+
+## Addition of 2026-12-25: the same tiles on the computer
+
+The computer offered the templates and effects as names in the inspector's lists, once
+a title was selected. The library's *Text* tab now shows them as the phone does
+([ux.md](../ux.md), "Texts as moving tiles").
+
+- **The back end already drew these tiles** for both apps (`get_text_tiles`), with the
+  export's own code. The computer only lacked the grid: no new drawing, no new edit.
+- **One tile player for both apps**, `apps/desktop/src/lib/titles/tilePlayer.ts`, with
+  the phone's limits: only the tiles on the screen, twelve pictures a second, one request
+  at a time, a bounded memory, nothing while the project plays.
+- **A click adds, or changes the selected title.** One tab does both, as the phone's
+  sheet does, rather than a second place for each.
+- **The looks saved by the person stay in the inspector**, where they are saved, renamed
+  and deleted.

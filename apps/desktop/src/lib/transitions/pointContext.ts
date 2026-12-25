@@ -27,7 +27,7 @@ export function namedPicture(name: "leaving" | "arriving", side: number): TilePi
   return { sharp: image, wide: image, side, blurred: copies, pixelated: [...copies, image, image], red: image, cyan: image };
 }
 
-/** How opaque a gradient is at a point: its colours are written `rgba(…, alpha)`. */
+/** How opaque a gradient is at a point: its colours are written `rgba(â€¦, alpha)`. */
 class PointGradient implements CanvasGradient {
   private readonly stops: Array<{ place: number; alpha: number }> = [];
 

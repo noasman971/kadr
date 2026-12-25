@@ -61,7 +61,7 @@ pub use compositing::{
     BackgroundFillChanges, BackgroundFillKindChoice, BlendModeChoice, ChromaKeyChanges,
 };
 pub(crate) use cut_transitions::LongestTransitions;
-pub use found_sounds::{FoundSoundLength, add_found_sound};
+pub use found_sounds::{FoundSoundLength, add_found_sound, start_still_in_video};
 pub use keyframes::KeyframeCurve;
 pub use project_settings::{FrameRateChoice, ProjectSettingsChanges};
 pub use silences::TickRange;

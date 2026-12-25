@@ -437,7 +437,7 @@ The **editor** shows, from top to bottom:
 | Nothing | *Split* at the playhead, *Music*, *Overlay*, *Text*, *Subtitles*; *Blur*, *Colour* and *Look* for the main track's clip under the playhead, which they select; *Format* |
 | A clip of the main track | *Split*, *Speed*, *Sound*, *Delete* (the gap closes: `removeClips` with `closeGaps`), *Blur*, *Colour*, *Look*, *Frame*, *Background*, *Transition*, *Duplicate*, *Replace*, *Freeze frame*, *Mirror*, *Key*, *Blend*, *Steady*, without those the clip cannot take, and *Move on top* when it is not alone on the track |
 | An overlay | *Split*, *Sound*, *Speed*, *Colour*, *Look*, *Frame*, *Key*, *Blend*, *More* (the clip's menu), *Move to the video*, *Delete*, without those it cannot take |
-| A sound | *Split*, *Sound*, *Speed*, *Delete* |
+| A sound | *Split*, *Sound*, *Speed*, *End with the video* (off when it does not go on after the last picture), *Delete* |
 | A title | *Words*, *Style* and *Animation*, which open the one text sheet on its words, its *Style* tab or its *Animations* tab; *Split*, *Delete* |
 | A subtitle cue | *Change the words*, *Style*, *Split*, *Delete* |
 
@@ -628,9 +628,10 @@ under the finger (a box drawn 260 px high came out 224 px).
 timeline's right end (*Add* in the checks below) opens the photo picker for videos
 and photos, several at once, and inserts them one after the other at the main track's cut
 nearest the playhead (`InsertTimeInTrack`, then the clips, one undo step); a clip
-added alone is selected. *Music* opens the system's file picker for a sound and
-starts it at the playhead on a sound lane under the main track; so does a tap on
-*Add a sound*, the empty lane shown while the project has none. Each sound shows its
+added alone is selected. *Music* opens the *Music and sounds* sheet (below); so does a
+tap on *Add a sound*, the empty lane shown while the project has none. Its first line,
+*From my phone*, opens the system's file picker for a sound and starts it at the
+playhead on a sound lane under the main track. Each sound shows its
 **waveform** (decision 0147): `get_waveform`, the computer's (`waveforms.rs`, moved
 into `kadr-app-backend`), made once per file and kept while the app runs, drawn as
 thin bars that follow the clip's speed and direction (`editing/waveformBars.ts`).
@@ -644,8 +645,27 @@ sound follows a finger along its lane, its handles trim it, and *Split* and
 *Delete* leave the rest of its lane in place. A long press (450 ms) on a
 main-track clip turns the track into a row of blocks, one per clip; the clip
 goes where the finger lets it go (`MoveClipInTrackOrder`, its cues with it). The
-speaker just before the first clip, which slides away with it, mutes every track
-that plays sound.
+speaker just before the first clip, which slides away with it, silences the videos
+of the main track and leaves the music playing (`setTrackMuted`); in a project where
+another track is silenced, as it did to all of them before 2026-12-25, a tap turns every
+sound back on (`setAllTracksMuted`), which nothing else on the phone does. Otherwise,
+without a sound in the main track's videos there is no speaker.
+
+**Music and sounds** ([decision
+0156](decisions/0156-music-and-sound-search.md), "On the phone"): `FindSoundSheet.svelte`
+looks for music and sound effects on the internet by a genre, a mood or a noise.
+A tap on a row plays it, one at a time (`$desktop/sounds/soundListener.ts`, a `blob:`
+address, hence `media-src` in the page's security policy); the plus adds it where the
+playhead was at the tap, music ending with the video. The state is
+`state/soundFinder.svelte.ts`, the commands `sound_search_commands.rs`, and the
+search itself the crate `kadr-sounds`, the desktop's. The sentences are the
+desktop's messages (`translateDesktopText`): a word changed there changes here. Once
+an export is finished, its sheet offers the credits its sounds owe
+(`state/exportCredits.svelte.ts`).
+
+A debug build asks a server of the computer instead of the sites when
+`KADR_SOUND_SITES_PORT` names its port. The tests (`tests/found_sounds.rs`) give the
+port to `SoundSearch::on_local_server`: they never reach the internet.
 
 Checked on the API 36 emulator (2026-12-21) with real touch events through
 DevTools and taps in the system's pickers (`adb shell input tap`), on a project
@@ -724,7 +744,7 @@ screen, so the title can still be moved on the preview, and pulling its top make
 taller ("Sheets and the preview" above). Typing and the *Style* sliders are shown as
 trials (`tryWords`, `tryOut`); the words are one undo step once typed. The tiles'
 pictures come from `get_text_tiles` (`text_commands.rs`); one player asks for them
-(`titles/tilePlayer.ts`): only tiles on screen, at most 12 pictures a second, one
+(the desktop's `titles/tilePlayer.ts`): only tiles on screen, at most 12 pictures a second, one
 request at a time, each cycle kept in bounded memory, nothing while the preview plays.
 
 Checked on the API 36 emulator (2026-12-21, before the text sheet replaced the
@@ -751,7 +771,7 @@ selected (the cut after it, or its start for the last clip, with *Start* and
 *End* to switch), opens a sheet for one edge. Since decision
 [0154](decisions/0154-many-transitions-and-borrowed-pictures.md), it shows
 every style in six tabs, as tiles moving the cut's own two pictures
-(`lib/transitions/`: the drawings by style, one shared clock), then the
+(the desktop's `lib/transitions/`: the drawings by style, one shared clock), then the
 duration and the direction, and *Apply to every cut*. The duration goes from
 0.1 s to the longest one with real pictures, 1.5 s at most
 (`editing/transitionDurations.ts`). A cut's transition is the entry of the
@@ -1067,6 +1087,7 @@ the app's local data folder on a computer (or `KADR_MOBILE_APP_FOLDER`):
 | `Media/` | The videos they show: copies of the videos picked on the phone, or videos put there by hand (`adb push`) |
 | `Exports/<name>.mp4`, `<name>.mp3` | The exports (`<name> (2).mp4` when the name is taken), until they are moved into the gallery (Android 10 and later) |
 | `Proxies/` | The videos' proxies (decision 0046), at most 2 GB, the open project's aside |
+| `Overviews/` | The timeline's thumbnails and waveforms, made once (decision 0077), at most 100 MB |
 | `SpeechModels/` | The automatic subtitles' models, downloaded only once the user agreed (60 to 574 MB each) |
 | `Movies/` | The trial's videos, measurement requests and reports ("Tauri app (trial)" below) |
 

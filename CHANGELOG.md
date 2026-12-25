@@ -8,6 +8,67 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
 
 ## [Unreleased]
 
+### Added (placing with the mouse on the computer's preview)
+
+- On the computer, titles, overlays and videos are placed with the mouse on the preview:
+  click to choose, drag to move, a corner to resize, a round handle to turn, with guides,
+  arrow keys, and one undo step per gesture. The picture follows the mouse (decision
+  record 0159).
+- A double-click on a title in the preview opens its words.
+
+### Fixed (the computer's preview and long dialogs)
+
+- The preview could stop following the playhead or an edit when a change came while a
+  picture was still being drawn.
+- At a large interface size, long dialogs went past the window and hid their title and
+  close button.
+
+### Added (transitions and texts as moving tiles, on the computer)
+
+- The library has a *Transitions* tab. Every transition plays on the two pictures of your
+  cut; a click sets it and shows it on the preview, and *At every cut* gives it to the
+  whole track.
+- The *Text* tab shows every text template and effect as a moving tile. A click adds a
+  text in that look, or changes the selected title and keeps its words.
+- The library's tabs have their icon above their name, and the subtitles' three buttons
+  stand in one row, so that everything fits in a narrow window.
+
+### Added (music and sounds on the phone)
+
+- On the phone, *Music* and the empty sound lane open *Music and sounds*: a sound of the
+  phone as before, or music and sound effects found on the internet by a genre, a mood or
+  a noise. A tap on a line plays it, the plus adds it at the playhead, and music ends with
+  the video.
+- A sound downloads while editing goes on: its ring stops it, and a download that was cut
+  can be continued. The export's sheet says when a sound on its way will be left out.
+- *End with the video*, among a selected sound's tools on the phone, cuts it where the
+  video ends.
+- Once an export is finished on the phone, its sheet gives the credits its sounds owe,
+  ready to copy.
+
+### Changed (the speaker of the phone's timeline)
+
+- The speaker on the phone's timeline silences the videos and leaves the music playing;
+  it used to mute every sound. In a project where another sound was muted that way, the
+  first tap turns every sound back on.
+- A found sound whose moment was cut out of the video while it was downloading starts
+  with the video, on the computer and on the phone.
+
+### Changed (nothing is made twice)
+
+- Changing a setting in *Remove silences* now shows the new cuts at once: the clip's
+  sound is read once, not at every change (decision record 0077).
+- A project opened again shows its thumbnails and waveforms without reading its files
+  again, on the computer and on the phone. They are kept in the app's cache folder (500
+  MB at most, 100 MB on a phone), and made again when a file changes.
+- Zoomed in on the timeline, a clip's thumbnails come several times sooner the first
+  time.
+- Proxies made in an earlier session are used at once, even while another one is being
+  made, and the videos under the playhead get theirs first.
+- Play starts sooner: the sound under the playhead is made ready while it rests.
+- Dragging the playhead over a large video without a proxy shows a picture a little
+  before first, then the exact one.
+
 ### Added (music and sounds found on the internet)
 
 - The library has a *Sounds* tab: type a genre, a mood or a noise, in French or in

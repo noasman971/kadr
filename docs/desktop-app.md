@@ -125,7 +125,7 @@ search for sounds.
 | `editing.rs` (shared) | `EditRequest`: what the interface can ask, and the rules each request follows (for example *add at the end of the first track of the right kind*). One request is one undo step; undo labels are keys the front end translates |
 | `project_view.rs` (shared) | `ProjectView`: the description the front end draws, rebuilt after every change, with tracks in display order and computed clip lengths |
 | `media_workers.rs` | The preview and thumbnail threads, which own their decoders (FFmpeg's are not `Send`). The preview thread renders only the newest waiting request. Both read proxies when they are ready, and close their files on request. Dropping a worker ends its thread and waits for it; tests (`AppState::for_tests`) give the preview the CPU renderer, so they open no GPU |
-| `proxy_jobs.rs` | Proxies of heavy videos: the worker thread that checks each new video, makes proxies one at a time, and sends their states (decision record 0055) |
+| `proxy_jobs.rs` | Proxies of heavy videos: a thread that checks each new video, another that makes proxies one at a time, and their states sent to the front end (decision records 0055 and 0077) |
 | `sound_search.rs`, `sound_files.rs` (shared, feature `sound-search`) | Music and sound effects looked for on the internet with `kadr-sounds`, added to the project and credited (decision record 0156) |
 | `binary_messages.rs` | The byte layouts of frames, thumbnails, waveforms and sound |
 | `commands/` | The Tauri commands, thin calls into the above and `kadr-engine` |
@@ -164,7 +164,7 @@ clip up in an index made once per view.
 2. `render_preview_frame` takes a snapshot of the project and queues a job on the
    preview thread. A still frame (the playhead stands or is moved by hand) answers
    every job still waiting *superseded*: scrubbing never builds a backlog. Playback
-   frames (`for_playback`) wait in the order asked (next section).
+   frames wait in the order asked (next section). Its `kind` says which.
 3. The thread renders with `kadr_engine::preview::PreviewRenderer`, which uses the
    **same frame composition as the export** (decoders, renderer, effects), then
    shrinks the frame with a box filter. Its parallel loops (shrinking, converting,
@@ -176,7 +176,13 @@ clip up in an index made once per view.
 
 When the playhead stands or is moved by hand, the panel asks for one frame at a time
 and always for the newest position, so a slow frame makes the preview skip, never
-lag. While the edit plays, it asks frames ahead instead (see "Playback").
+lag (`preview/stillFrames.ts`, tested). A second or more away from the last frame, in
+a video without a ready proxy, it first asks for a **quick** frame: the keyframe a
+little before, which needs no decoding in between; the exact frame follows as soon as
+it is drawn, unless the playhead has moved on. Clips with a tracked blur or a
+stabilisation always give their exact picture (decision records 0074 and 0077), and
+playback, exports and Claude's pictures never ask for a quick one. While the edit
+plays, the panel asks frames ahead instead (see "Playback").
 
 A canvas much larger than the panel is composed at a half (or a quarter…) of its size,
 the smallest still covering the panel (`kadr_engine::preview::composition_size_for`):
@@ -222,6 +228,22 @@ sequenceDiagram
   (`preview/alignmentGuides.ts`, `pictureGestures.ts`, `canvasElements.ts`): plain
   TypeScript, without packages nor the desktop's state.
 
+## Thumbnails and waveforms
+
+Each thumbnail and waveform is made once, then kept in `overviews`, beside the
+proxies in the app's cache folder (`kadr_engine::overview_cache`, decision record
+0077), limited to 500 MB, the least recently used deleted first. A file's name there
+holds the media file's path, length and modification time: a media file that changes
+gets new ones, and one that changes while it is read is read again. The thumbnail
+thread looks there as soon as it is asked, before making any other, and again when a
+thumbnail's turn comes, so one asked several times is made once. It makes the
+thumbnails of one file asked together in the order of their times. The last ones made
+are in memory too, so that they are not made again where nothing can be written.
+
+The page keeps what it drew in memory (`media/mediaCaches.svelte.ts`) and forgets it
+when the window gets the focus back: a file can only have changed while the user was
+in another program. What it still waits for is not asked again.
+
 ## Proxies
 
 Decision record [0055](decisions/0055-automatic-proxies-for-heavy-videos.md); what
@@ -230,9 +252,10 @@ the user sees is in [ux.md](ux.md#2-import-media).
 ```mermaid
 flowchart LR
     open[Project opened, media imported, Claude's call] --> notice[AppState::notice_media_of_open_project]
-    notice --> worker[Proxy thread]
-    worker -->|cache has it| ready[ReadyProxies]
-    worker -->|heavy video| make[ProxyCache::make_proxy]
+    notice --> checks[Checking thread]
+    checks -->|cache has it| ready[ReadyProxies]
+    checks -->|heavy video| line[Line of proxies to make]
+    line --> make[Making thread: ProxyCache::make_proxy]
     make -->|proxy-changed events| front[Front end: proxies.svelte.ts, MediaTile]
     make --> ready
     ready --> preview[Preview thread]
@@ -241,15 +264,24 @@ flowchart LR
 
 - **When.** `notice_media_of_open_project` runs after a project is opened or
   created, after an import, and after each of Claude's calls that changed the
-  project. New videos (by path, once a session) go to the proxy thread
+  project. New videos (by path, once a session) go to the checking thread
   (`proxy_jobs.rs`), which:
-  1. lists the cache's proxy if the file as it is now has one;
-  2. otherwise reads the stream's description and applies the rule
+  1. lists the cache's proxy if the file as it is now has one, for every video first;
+  2. then reads the other streams' descriptions and applies the rule
      (`kadr_engine::proxies::proxy_need_of`), and queues a proxy when the video is
-     heavy;
-  3. makes queued proxies one at a time, sending `proxy-changed` events (a video's
-     state, at most four times a second), then lists the proxy in `ReadyProxies` and
-     trims the cache to 10 GB (least recently used first, never the session's).
+     heavy.
+
+  The making thread makes queued proxies one at a time, sending `proxy-changed`
+  events (a video's state, at most four times a second), then lists the proxy in
+  `ReadyProxies` and trims the cache to 10 GB (least recently used first, never the
+  session's). A proxy made in an earlier session is thus used at once, even while
+  another one takes minutes to make. A state is recorded with the change that causes
+  it, and told in that order (`ProxyShared::change_board`): a proxy stopped just as it
+  is queued is never made.
+- **In which order.** Both threads take the videos under the playhead first
+  (`ProxyJobs::prefer_videos_shown_at`, called with every preview frame), then the
+  open project's in the order of its timeline, then the others. The proxy being made
+  is never stopped for another one.
 - **Stopping and again.** `stop_proxy` sets the stop flag the progress callback
   reads (the unfinished file is deleted) or takes it out of the queue;
   `make_proxy_again` queues it, whatever the rule says.
@@ -271,10 +303,20 @@ flowchart LR
 Web Audio is the clock. Pressing play:
 
 1. fetches the first second of mixed sound (`get_timeline_sound`, mixed by
-   `kadr_engine::timeline_sound::TimelineSoundMixer` exactly like the export);
+   `kadr_engine::timeline_sound::TimelineSoundMixer` exactly like the export) while
+   the audio output starts;
 2. starts the clock 60 ms later and schedules that second at an exact time;
 3. at every screen refresh, computes the playhead from the audio clock, and fetches
    the next second whenever less than two are scheduled ahead.
+
+Two things make the first sound ready before it is asked (decision record 0077).
+Once the playhead has rested 200 ms, the back end makes the second Play would ask
+first (`playback.prepareSoundAtPlayhead`, `prepare_timeline_sound`) and keeps it. Only
+a request for the very sound being made waits for it. After that sound, it stops if
+the playhead rests elsewhere or the edit plays. A clip made whole from more than a minute of its file (played faster, backwards
+or with effects) is left for Play. And after each answer, the back end decodes the five
+seconds that follow (`PlaybackSound::prepare_after`, as on the phone). Each project has
+its own sound (`OpenProjectSound`): nothing more is decoded for one that is left.
 
 A chunk that arrives late starts part-way through so it stays in sync. A clip
 played at normal speed without sound effects is decoded in parts of ten seconds,
@@ -485,6 +527,15 @@ for each opening) changes the format:
 
 ![The inspector of a video clip](screenshots/desktop-inspector.jpg)
 
+**The library's Text tab** (`TextTab.svelte`, decision record 0155, "Addition of
+2026-12-25") shows the templates and the built-in looks in a `TileGrid` of `TextTile`s.
+`libraryTiles.chooseText` sends `addTextTemplate` or `addTextEffect` without a selected
+title, `applyTextTemplate` or `applyTextEffect` with one. `titles/textTiles.ts` holds the
+tab's one `TilePlayer`, which the phone uses too: it asks `get_text_tiles` for the tiles
+on the screen and keeps their cycles, from one opening of the tab to the next, within its
+memory (64 MB at most). The tiles that said a title's words are forgotten once they say
+others (`sayWords`); those that say their own names stay.
+
 ![Titles from the Text tab](screenshots/desktop-titles.jpg)
 
 ## Transitions
@@ -547,12 +598,31 @@ Phase 8i, decision records 0050, 0058 and 0154; the model is in
   `fittedEdgeTicks`). At a cut without a transition, the clip after it shows a
   **+** while the pointer is over it or it is selected: a click selects the clip
   and adds a 0.5 s fade at that cut (`setEdgeTransition` with empty `changes`).
+- **The library's Transitions tab** (`TransitionsTab.svelte`, decision record 0154,
+  "Addition of 2026-12-25"): a `TileGrid` of `TransitionTile`s and, under it,
+  `CutTransitionSettings`, made anew for each cut like the inspector's sections.
+  - `state/libraryTiles.svelte.ts` holds what a click does: the cut it goes to
+    (`cutToChange` in `transitions/cuts.ts`), the edit (`ClipTransitionEdits`, start of
+    the clip after the cut), then `playback.playStretch`, which plays a stretch once and
+    rests where it is told. Only the last of several quick clicks is played.
+    `playback.isShowingStretch` says that nobody has moved the playhead since: the next
+    click then goes to the same cut, even with another track's nearer to the playhead.
+  - The two pictures come from `CutPictures` (`transitions/cutPictures.svelte.ts`), as
+    thumbnails; one that comes for a cut left meanwhile is dropped. While the project
+    plays, the line follows the nearest cut, and its pictures are asked at the stop.
+  - `scrollbar-gutter: stable` keeps the tiles' size when a category is too short to
+    scroll: pictures are made for a size.
+  - Every tile moves on one `TileClock` (24 pictures a second), only while it is on the
+    screen (`IntersectionObserver`). `libraryTiles.areAtRest` stops them all while the
+    project plays or the window is hidden.
+  - The drawings (`transitionDrawing.ts`, `pointContext.ts`, `tilePictures.ts`) are
+    shared: the phone's transition sheet imports the same files.
 
 ## Subtitles
 
 Decision record 0056; the model and the drawing are in [subtitles.md](subtitles.md).
 
-- **Import**: *Import subtitles (.srt)…* in the library's Text tab, an `.srt` file
+- **Import**: *Import* under *Subtitles* in the library's Text tab, an `.srt` file
   dropped on the window or picked in the import dialog. `import_subtitle_file` reads
   and parses it in `spawn_blocking`, then adds a subtitle track on top named after the
   file, as the undo step `importSubtitles`. A broken file is answered with the error
@@ -574,7 +644,7 @@ Decision record 0056; the model and the drawing are in [subtitles.md](subtitles.
   `endTicks`; undo label `editSubtitle`, or `moveSubtitle` for times only) and
   `setSubtitleStyle` (`editing/subtitles.rs`). Colour inputs have no opacity: a new
   colour keeps the current one's (`withHexAlpha`), so a half-transparent box stays so.
-- **Adding**: *Add a subtitle at the playhead* (the Text tab and the timeline's
+- **Adding**: *Add* under *Subtitles* (the Text tab) or *Add a subtitle at the playhead* (the timeline's
   toolbar) sends `addSubtitleCue`: on the top subtitle track (a new *Subtitles* track
   if there is none), two seconds, less if the next cue starts sooner; refused when
   less than 0.2 s is free. The inspector then focuses its words.
@@ -587,7 +657,7 @@ Decision record 0056; the model and the drawing are in [subtitles.md](subtitles.
 
 ### Automatic subtitles
 
-Decision record 0057. *Automatic subtitles…* in the Text tab opens
+Decision record 0057. *Automatic* under *Subtitles* in the Text tab opens
 `AutomaticSubtitlesDialog.svelte`:
 
 - **Settings:** the language spoken (detected, or one of the usual ones), the
@@ -640,12 +710,15 @@ Decision record 0057. *Automatic subtitles…* in the Text tab opens
 `SilenceRemovalDialog.svelte` (decision record 0051):
 
 - **Three settings**: the threshold (dB), the shortest silence and the pause kept.
-  Each change starts a new search after a quarter of a second.
+  Each change starts a new search at once.
 - **The search** runs in the back end (`find_clip_silences`, `kadr-app-backend`'s
   `silence_search.rs`, shared with the phone) on a snapshot of the project, off
-  the interface's thread, with its progress through a Tauri channel. A newer
-  search, or closing the dialog (`stop_silence_search`), stops the running one
-  after its current 30 s of sound;
+  the interface's thread, with its progress through a Tauri channel. The first
+  search of a clip reads its whole sound and keeps its levels, one per 10 ms
+  (`kadr_engine::silence_analysis::SoundLevelCache`, decision record 0077): the next
+  ones, whatever their settings, only look at those. A newer search, or closing the
+  dialog (`stop_silence_search`), stops the running one after its current 30 s of
+  sound, and the next one reads only what is left;
   its result then comes back as `superseded` and is ignored. The dialog searches
   again if the clip changes meanwhile (an undo, or Claude).
 - **The strip** shows the clip with what would go hatched, and a summary: how many

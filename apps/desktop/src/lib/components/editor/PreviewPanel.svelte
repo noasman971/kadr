@@ -3,11 +3,11 @@
   rendered by the engine at the size the panel shows, and the transport bar. In
   full screen it covers the window, which covers the screen.
 
-  When the playhead stands or is moved by hand, one frame is asked for at a time.
-  While it is being made, newer playhead positions replace each other, and the
-  newest is asked for next: the preview never falls behind, it skips frames
-  instead. While the edit plays, the next frames are asked ahead and each is drawn
-  when the playhead reaches it (`PlaybackFrames`, decision record 0131).
+  When the playhead stands or is moved by hand, one frame is asked for at a time,
+  the newest wanted (`StillFrames`). While the edit plays, the next frames are asked
+  ahead and each is drawn when the playhead reaches it (`PlaybackFrames`, decision
+  record 0131). Once the playhead has rested a moment, the sound there is prepared,
+  so that playing starts at once (decision record 0077).
 -->
 <script lang="ts">
   import { onDestroy, onMount, untrack } from "svelte";
@@ -17,6 +17,7 @@
   import type { ProjectView } from "../../api/types";
   import { t } from "../../i18n/i18n.svelte";
   import { PlaybackFrames } from "../../preview/playbackFrames";
+  import { StillFrames } from "../../preview/stillFrames";
   import { createFrameRenderer, type FrameRenderer } from "../../preview/yuvFrameRenderer";
   import { editor } from "../../state/editor.svelte";
   import { blurTool } from "../../state/blurTool.svelte";
@@ -25,6 +26,8 @@
   import { placeTool } from "../../state/placeTool.svelte";
   import { playback } from "../../state/playback.svelte";
   import { preferences, type PreviewQuality } from "../../state/preferences.svelte";
+  import { proxies } from "../../state/proxies.svelte";
+  import { showsVideoWithoutProxy } from "../../timeline/shownVideos";
   import { formatTimecode } from "../../time/ticks";
   import Icon from "../../ui/Icon.svelte";
   import IconButton from "../../ui/IconButton.svelte";
@@ -78,9 +81,6 @@
     trial: placeTool.trial,
   });
 
-  let isRendering = false;
-  let isNewerFrameWanted = false;
-
   // The size alone, not `wantedFrame`: the playback frames must not start again at
   // every move of the playhead.
   const frameWidth = $derived(Math.round(requestedSize.width));
@@ -91,10 +91,51 @@
 
   $effect(() => {
     if (canShowFrames && !isPlaybackRunning) {
-      // The wanted frame is what this effect follows, even when one is on its way.
+      // The wanted frame is what this effect follows.
       void wantedFrame;
-      void renderWantedFrame();
+      void untrack(() => stillFrames.showWantedFrame());
     }
+  });
+
+  const stillFrames = new StillFrames<typeof wantedFrame, YuvFrame>({
+    wantedFrame: () => wantedFrame,
+    isSlowToReach: (timeTicks) => showsVideoWithoutProxy(view, timeTicks, (filePath) => proxies.stateOf(filePath)?.state === "ready"),
+    isPlaybackRunning: () => isPlaybackRunning,
+    requestFrame: (wanted, isQuick) =>
+      backend.renderPreviewFrame(
+        wanted.timeTicks,
+        wanted.width,
+        wanted.height,
+        isQuick ? "quickStill" : "still",
+        wanted.trial,
+      ),
+    draw: showFrame,
+    onFailure: showFailure,
+    isSuperseded: isSupersededError,
+  });
+
+  function showFrame(frame: YuvFrame): void {
+    renderer?.draw(frame);
+    hasFrame = true;
+    failure = null;
+  }
+
+  function showFailure(error: unknown): void {
+    failure = describeError(error).details;
+  }
+
+  /** How long the playhead rests before the sound under it is prepared. */
+  const REST_BEFORE_PREPARING_SOUND_IN_MILLISECONDS = 200;
+
+  $effect(() => {
+    if (!hasContent || isPlaybackRunning) {
+      return;
+    }
+    void editor.playheadTicks;
+    void view.revision;
+    void view.filePath;
+    const timer = setTimeout(() => void playback.prepareSoundAtPlayhead(), REST_BEFORE_PREPARING_SOUND_IN_MILLISECONDS);
+    return () => clearTimeout(timer);
   });
 
   /** The frames of the playback running now, if any. */
@@ -110,18 +151,13 @@
     void view.revision;
     void view.filePath;
     void playback.startCount;
+    stillFrames.leaveToPlayback();
     const frames = new PlaybackFrames<YuvFrame>(
       { frameRate: editor.frameRate, speed: playback.speed, durationTicks: view.durationTicks },
       {
-        requestFrame: (timeTicks) => backend.renderPreviewFrame(timeTicks, width, height, true),
-        draw: (frame) => {
-          renderer?.draw(frame);
-          hasFrame = true;
-          failure = null;
-        },
-        onFailure: (error) => {
-          failure = describeError(error).details;
-        },
+        requestFrame: (timeTicks) => backend.renderPreviewFrame(timeTicks, width, height, "playback"),
+        draw: showFrame,
+        onFailure: showFailure,
         isSuperseded: isSupersededError,
         now: () => performance.now(),
       },
@@ -141,29 +177,6 @@
     const isPlayheadMoving = playback.isPlaying;
     untrack(() => playbackFrames?.showAt(playheadTicks, isPlayheadMoving));
   });
-
-  async function renderWantedFrame(): Promise<void> {
-    if (isRendering) {
-      isNewerFrameWanted = true;
-      return;
-    }
-    isRendering = true;
-    do {
-      isNewerFrameWanted = false;
-      const wanted = wantedFrame;
-      try {
-        const frame = await backend.renderPreviewFrame(wanted.timeTicks, wanted.width, wanted.height, false, wanted.trial);
-        renderer?.draw(frame);
-        hasFrame = true;
-        failure = null;
-      } catch (error) {
-        if (!isSupersededError(error)) {
-          failure = describeError(error).details;
-        }
-      }
-    } while (isNewerFrameWanted);
-    isRendering = false;
-  }
 
   onMount(() => {
     if (canvas) {

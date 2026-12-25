@@ -262,7 +262,7 @@ The app also stops its transcription when the project is closed or replaced.
 
 ### Where to use it
 
-- **The app:** *Automatic subtitles…* in the Text tab. Choose the language, the
+- **The app:** *Automatic* under *Subtitles* in the Text tab. Choose the language, the
   accuracy and where the cues go. A missing model is named with its size and source
   on the start button (*Download (190 MB) and start*): nothing is downloaded before
   that click.

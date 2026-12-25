@@ -5,13 +5,13 @@
 <script lang="ts">
   import type { TextLibraryView } from "$desktop/api/types";
   import { templateCategoryLabel, templateLabel } from "$desktop/titles/textLibrary";
+  import { tileWords } from "$desktop/titles/tileWords";
 
   import CategoryChips from "./CategoryChips.svelte";
   import TextTile from "./TextTile.svelte";
   import TileGrid from "./TileGrid.svelte";
   import { translate, translateDesktopText } from "../i18n/translate";
   import { editorSession } from "../state/editorSession.svelte";
-  import { tileWords } from "../titles/tileWords";
 
   let { library }: { library: TextLibraryView } = $props();
 

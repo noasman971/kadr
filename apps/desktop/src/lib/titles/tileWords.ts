@@ -1,8 +1,8 @@
-// What the text sheet's tiles say, and how the ones the back end gives no cycle
+// What both apps' text tiles say, and how the ones the back end gives no cycle
 // for play (decision record 0155).
 
-import type { TileCycleView } from "$desktop/api/types";
-import { TICKS_PER_SECOND } from "$desktop/time/ticks";
+import type { TileCycleView } from "../api/types";
+import { TICKS_PER_SECOND } from "../time/ticks";
 
 /** The most letters a line of a tile holds before the words go on several lines. */
 const LONGEST_LINE = 9;
@@ -22,6 +22,18 @@ export function tileWords(name: string): string {
     }
   }
   return lines.join("\n");
+}
+
+/** The most lines a tile writes of a title's own words. */
+const MOST_LINES = 3;
+
+/**
+ * A title's own words, as its tiles write them: the first ones only when they
+ * are many, or their letters would be too small to say how a template looks.
+ */
+export function firstTileWords(text: string): string {
+  const lines = tileWords(text.trim()).split("\n");
+  return lines.length <= MOST_LINES ? lines.join("\n") : `${lines.slice(0, MOST_LINES).join("\n")}\u2026`;
 }
 
 const seconds = (count: number): number => Math.round(count * TICKS_PER_SECOND);

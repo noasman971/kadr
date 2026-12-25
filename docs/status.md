@@ -347,7 +347,7 @@ in `v0.7.0`), quick inspector changes undoing each other (#18, after it).
   - `kadr-cli import-subtitles` / `export-subtitles`.
 
   Owner's check:
-  1. In the app, Text tab → *Import subtitles (.srt)…* on a video's `.srt`.
+  1. In the app, Text tab, *Subtitles* → *Import* on a video's `.srt`.
   2. Fix a few cues in the inspector.
   3. Export the video, and *Export as .srt…*.
 - **Review fixes** (#36, with phase 7's): besides proxies, `.srt` files whose words
@@ -503,7 +503,7 @@ in `v0.7.0`), quick inspector changes undoing each other (#18, after it).
     (`ReplaceSubtitleCues`), as one undo step;
   - Claude's `transcribe_speech`, `get_transcription_status`,
     `cancel_transcription`;
-  - the app's *Automatic subtitles…*;
+  - the app's *Automatic* button, under *Subtitles*;
   - `kadr-cli transcribe`.
 
   Building needs CMake: on the owner's computers, the user variable `CMAKE` names
@@ -511,7 +511,7 @@ in `v0.7.0`), quick inspector changes undoing each other (#18, after it).
   the tiny model (31 MB) through `KADR_SPEECH_TEST_MODEL`, or from the model folder.
 
   Owner's check:
-  1. In the app, Text tab → *Automatic subtitles…* on a video where someone speaks
+  1. In the app, Text tab, *Subtitles* → *Automatic* on a video where someone speaks
      French.
   2. Accept the download of the *Balanced* model (190 MB, once).
   3. Read the cues, fix a few, export.
