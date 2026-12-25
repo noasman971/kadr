@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import type { ClipView, ProjectView } from "$desktop/api/types";
-import { TICKS_PER_SECOND } from "$desktop/time/ticks";
+import type { ClipView, ProjectView } from "../api/types";
+import { TICKS_PER_SECOND } from "../time/ticks";
 
 import { framesAtEdge } from "./cutFrames";
 

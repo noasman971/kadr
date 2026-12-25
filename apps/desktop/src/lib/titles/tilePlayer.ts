@@ -1,6 +1,7 @@
-// Plays the text sheet's tiles: a few words in each template, lettering or
-// animation, moving on canvases (decision record 0155). The back end draws the
-// pictures; a phone's battery and its preview must not pay for them, so:
+// Plays the tiles of the phone's text sheet and of the computer's Text tab: a
+// few words in each template, lettering or animation, moving on canvases
+// (decision record 0155). The back end draws the pictures; a phone's battery and
+// both apps' previews must not pay for them, so:
 //
 // - only the tiles on the screen are asked for, all in one message, and never
 //   before the last answer came;
@@ -8,12 +9,12 @@
 //   bounded: the tiles scrolled away longest give theirs back;
 // - the picture where all of a tile's words show is kept, so that scrolling
 //   back shows it at once;
-// - nothing runs while the player is paused (the sheet closed, the preview
+// - nothing runs while the player is paused (the list closed, the preview
 //   playing), nor once nothing on the screen moves.
 
-import type { RgbaPicture } from "$desktop/api/binaryMessages";
-import type { TextTileRequest, TextTileSubject, TileCycleView } from "$desktop/api/types";
-import { TICKS_PER_SECOND } from "$desktop/time/ticks";
+import type { RgbaPicture } from "../api/binaryMessages";
+import type { TextTileRequest, TextTileSubject, TileCycleView } from "../api/types";
+import { TICKS_PER_SECOND } from "../time/ticks";
 
 /** How many pictures of a moving tile are shown in a second, at most. */
 export const PICTURES_PER_SECOND = 12;
@@ -29,8 +30,10 @@ export interface Tile {
   /** Its size, in real pixels. */
   width: number;
   height: number;
-  /** How it plays; `null` for a still one. */
+  /** How it plays; `null` for one that never moves. */
   cycle: TileCycleView | null;
+  /** Shows only the picture with all its words, whatever its cycle. */
+  isStill?: boolean;
   draw(picture: RgbaPicture): void;
 }
 
@@ -114,6 +117,15 @@ export class TilePlayer {
   forget(subject: TextTileSubject): void {
     for (const key of [...this.films.keys()]) {
       if (key.startsWith(JSON.stringify(subject))) {
+        this.films.delete(key);
+      }
+    }
+  }
+
+  /** Forgets the tiles that are not on the screen: their words are nobody's any more. */
+  forgetHidden(): void {
+    for (const key of [...this.films.keys()]) {
+      if (!this.shown.has(key)) {
         this.films.delete(key);
       }
     }
@@ -263,7 +275,7 @@ export class TilePlayer {
   }
 
   private isMoving(tile: Tile): boolean {
-    return tile.cycle !== null && this.dependencies.moves();
+    return tile.cycle !== null && !tile.isStill && this.dependencies.moves();
   }
 
   private isStillToPlay(tile: Tile): boolean {

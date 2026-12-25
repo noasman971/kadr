@@ -1,4 +1,4 @@
-// The one clock every moving tile of a sheet follows: a single
+// The one clock every moving tile of a list follows: a single
 // `requestAnimationFrame` loop that runs only while a tile is on the screen,
 // and draws at most 24 times a second. All tiles show the same moment.
 
