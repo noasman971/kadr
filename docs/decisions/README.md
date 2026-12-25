@@ -46,6 +46,7 @@ rewritten: if a decision changes, a new record supersedes the old one.
 | [0072](0072-hdr-videos-become-sdr-at-the-decoder.md) | HDR videos become SDR at the decoder: both media backends convert HLG, PQ and BT.2020 pictures to BT.709 with the same maths | Accepted |
 | [0073](0073-a-phone-reads-large-videos-small.md) | A phone reads large videos small, and few at once | Accepted |
 | [0074](0074-a-phones-gpu-reads-large-videos.md) | A phone's GPU reads large videos, and its proxies have a keyframe every 8 frames | Accepted |
+| [0075](0075-exports-on-several-threads.md) | Exports on several threads: frames prepared, drawn and compressed at the same time, a decoder handed over from clip to clip, sounds made ahead, one GPU device shared | Accepted |
 | [0076](0076-edits-answered-at-once.md) | Edits answered at once: the project saved just after the answer, its view built in one pass, unchanged clips kept, clips off the screen not drawn, missing files looked for in the background | Accepted |
 | [0077](0077-nothing-is-made-twice.md) | Nothing is made twice: sound levels kept for the silence searches, thumbnails and waveforms kept on disk, cached proxies used while another is made, the first sound ready before Play, a quick picture while the playhead is dragged | Accepted |
 | [0079](0079-analyses-made-ready-ahead-on-other-threads.md) | The analyses prepare their frames ahead on a few threads of their own, read backwards in long chunks, and leave the preview its share of the processor | Accepted |
