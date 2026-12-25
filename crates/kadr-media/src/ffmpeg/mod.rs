@@ -17,6 +17,8 @@ mod joined_sink;
 mod joined_stream;
 mod known_files;
 mod mp4_sink;
+#[cfg(test)]
+mod mp4_writer_tests;
 mod passed_frames;
 mod picture_conversion;
 mod probe;
