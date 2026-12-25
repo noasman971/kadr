@@ -1,6 +1,7 @@
 // The mobile picture tool (phase 9n, decision record 0153): *Picture*, with a
 // clip selected, opens a sheet on its colour (four sliders first, the rest
-// under *Advanced*), a colour look from a `.cube` file, its frame (mirror, a
+// under *Advanced*), a colour look (one of Kadr's own, decision record 0158, or a
+// `.cube` file), its frame (mirror, a
 // quarter turn, crop by dragging the picture's edges on the preview), the
 // background behind it, a chroma key, its blend mode and its stabilisation.
 // With the sheet closed, a selected clip is moved with one finger on the
@@ -18,12 +19,17 @@ import type {
   ClipOverlay,
   ClipView,
   ColorSettings,
+  CopiedSetting,
   CropView,
+  EditNotice,
   EditRequest,
   EditResponse,
   ProjectView,
   StabilizationEvent,
 } from "$desktop/api/types";
+import { LookTileLoader, clipPictureKey } from "$desktop/color/lookTiles";
+import { NO_LOOK, chosenTileOf, copiedMessageKey, hasOtherClipsToChange, type LookTileId } from "$desktop/color/readyLooks";
+import type { RgbaPicture } from "$desktop/api/binaryMessages";
 
 import * as backend from "../api/editorBackend";
 import { momentComingOnto } from "../editing/clipMoments";
@@ -32,7 +38,7 @@ import { frameRateOf } from "../editing/mainTrack";
 import { overlayOf } from "../editing/overlayLanes";
 import { cropChanges } from "../editing/pictureSettings";
 import { changedValues, pictureValuesAt } from "../gestures/pictureGestures";
-import { describeEditorFailure, translate } from "../i18n/translate";
+import { describeEditorFailure, translate, translateDesktopText } from "../i18n/translate";
 
 /** What the tool needs of the editor. */
 export interface PictureToolHost {
@@ -44,6 +50,8 @@ export interface PictureToolHost {
   pause(): void;
   seek(ticks: number): void;
   edit(request: EditRequest, openingIdentity: number | null): Promise<number[]>;
+  /** The same; answers what the back end notes about it, `null` when it was refused. */
+  editForNotices(request: EditRequest, openingIdentity: number | null): Promise<EditNotice[] | null>;
   /** Sends the edit made of the view as the edits asked before it left it. */
   editInTurn(requestFor: (view: ProjectView) => EditRequest | null, openingIdentity: number | null): Promise<number[]>;
   sendChange(change: () => Promise<EditResponse | null>): Promise<number[]>;
@@ -56,6 +64,9 @@ export interface PictureToolHost {
 /** The sheet's parts, in the order its chips show them. */
 export const PICTURE_TABS = ["color", "look", "frame", "background", "key", "blend", "steady"] as const;
 export type PictureTab = (typeof PICTURE_TABS)[number];
+
+/** The parts whose settings can go to the other clips. */
+const COPIED_TABS: Partial<Record<PictureTab, CopiedSetting>> = { color: "color", look: "look", background: "background" };
 
 /**
  * closed: no sheet; sheet: the sheet is open; cropping: the sheet made way
@@ -93,7 +104,13 @@ export class PictureTool {
   overlay = $state<ClipOverlay | null>(null);
   /** The running stabilisation; `null` when none runs. */
   steadying = $state<SteadyingProgress | null>(null);
+  /** The clip's frame without a look, then with each of Kadr's; `null` until they are there. */
+  lookPictures = $state.raw<RgbaPicture[] | null>(null);
 
+  private readonly lookTiles = new LookTileLoader(
+    (wanted) => backend.getLookTiles(wanted.clipId, wanted.timeTicks, wanted.openingIdentity),
+    (pictures) => (this.lookPictures = pictures),
+  );
   private openingIdentity: number | null = null;
   /** Bumped by every overlay asked: older answers are dropped. */
   private overlayNumber = 0;
@@ -187,7 +204,65 @@ export class PictureTool {
     await this.change((clipId) => ({ type: "resetClipColor", clipId }));
   }
 
+  /**
+   * What the shown part can give the other clips of the video; `null` when it has
+   * nothing to give, there is no other clip, or the clip is laid over the video:
+   * the button says *the video*, and those over it keep their own looks.
+   */
+  get copiedSetting(): CopiedSetting | null {
+    const clip = this.clip;
+    if (!clip || this.isOnOverlay || !hasOtherClipsToChange(this.host.view, clip.id)) {
+      return null;
+    }
+    return COPIED_TABS[this.tab] ?? null;
+  }
+
+  /** The other clips of the video become like this one for the shown part's settings (one undo step). */
+  async copyToOtherClips(): Promise<void> {
+    const { clipId, copiedSetting: setting } = this;
+    if (clipId === null || !setting) {
+      return;
+    }
+    const notices = await this.host.editForNotices({ type: "copySettingsToClips", clipId, setting }, this.openingIdentity);
+    for (const notice of notices ?? []) {
+      if (notice.type === "settingsCopied") {
+        this.host.notice = translateDesktopText(copiedMessageKey(setting, notice.clipCount), { count: notice.clipCount });
+      }
+    }
+  }
+
   // Look.
+
+  /** The look part is shown: its tiles follow the clip and the playhead, once it rests. */
+  followLookTiles(): void {
+    const clip = this.clip;
+    if (clip) {
+      this.lookTiles.want({
+        clipId: clip.id,
+        openingIdentity: this.openingIdentity,
+        timeTicks: this.host.playheadTicks,
+        pictureKey: clipPictureKey(clip),
+      });
+    }
+  }
+
+  /** The look part is no longer shown. */
+  leaveLookTiles(): void {
+    this.lookTiles.stop();
+  }
+
+  /** Gives the clip the look of a tile, or none. */
+  async chooseLookTile(tile: LookTileId): Promise<void> {
+    const { clip, clipId, openingIdentity } = this;
+    if (clipId === null || !clip || chosenTileOf(clip.colorLut) === tile) {
+      return;
+    }
+    if (tile === NO_LOOK) {
+      await this.removeLook();
+      return;
+    }
+    await this.host.sendChange(() => backend.chooseReadyLook(clipId, tile, openingIdentity));
+  }
 
   /**
    * Gives the clip a `.cube` look: `fileName` of the app's looks, or one chosen
@@ -414,6 +489,7 @@ export class PictureTool {
     this.openingIdentity = null;
     this.overlay = null;
     this.steadying = null;
+    this.lookTiles.forget();
   }
 
   /** A new view: the sheet closes when its clip is gone (deleted, or another opening shown). */

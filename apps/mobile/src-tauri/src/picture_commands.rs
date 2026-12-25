@@ -1,7 +1,7 @@
 //! The picture tool's commands (phase 9n, decision record 0153): steadying a
-//! clip in the background, giving it a colour look from a `.cube` file chosen
-//! with the system's file picker, and replacing its video with one from the
-//! photo picker. Everything else the tool changes (colour, crop, position,
+//! clip in the background, giving it a colour look (one of Kadr's own, decision
+//! record 0158, or a `.cube` file chosen with the system's file picker), and
+//! replacing its video with one from the photo picker. Everything else the tool changes (colour, crop, position,
 //! mirror, background, chroma key, blend mode) is an edit request.
 //!
 //! The stabilisation is the desktop's work (`kadr_app_backend::stabilization_job`
@@ -16,6 +16,9 @@ use std::sync::Arc;
 use kadr_app_backend::command_error::{CommandError, CommandResult, ErrorCode};
 use kadr_app_backend::editing::{EditOutcome, EditRequest, EditResponse, LutChanges};
 use kadr_app_backend::open_project::OpenProject;
+use kadr_app_backend::ready_looks::{
+    draw_look_tiles, give_ready_look, keep_look_file, ready_look_named,
+};
 use kadr_app_backend::stabilization_job::StabilizationEvent;
 use kadr_app_backend::stabilization_results::{add_stabilization_result, prepare_stabilization};
 use kadr_core::commands::{CreatedObjectsExt, ImportMedia, MediaReplacement, ReplaceClipMedia};
@@ -26,7 +29,7 @@ use kadr_core::media_asset::{MediaAssetDescription, MediaKind};
 use kadr_core::time::Timestamp;
 use kadr_engine::color_grading::load_color_lookup_table;
 use kadr_engine::still_frames::clip_color_around;
-use tauri::ipc::Channel;
+use tauri::ipc::{Channel, Response};
 use tauri::{AppHandle, Manager, Runtime, State};
 
 use crate::app_state::MobileState;
@@ -168,6 +171,48 @@ pub async fn choose_clip_lut_file(
     };
     edit_and_show(&state, opening_identity, |session, adopts_format| {
         kadr_app_backend::editing::apply_edit_request(session, adopts_format, &request)
+    })
+}
+
+/// The clip's own frame at `time_ticks`, plain and with each of Kadr's looks, to
+/// choose from: one binary message (`kadr_app_backend::ready_looks`). Refused when
+/// another project was opened since the view the page shows.
+#[tauri::command]
+pub async fn get_look_tiles(
+    state: State<'_, MobileState>,
+    clip_id: ClipId,
+    time_ticks: u64,
+    opening_identity: Option<u64>,
+) -> CommandResult<Response> {
+    let (project, _) = state.editor.with_open_project(|open_project| {
+        open_project.snapshot_of_shown_opening(opening_identity)
+    })?;
+    let backend = Arc::clone(&state.backend);
+    run_blocking(move || draw_look_tiles(&project, backend.as_ref(), clip_id, time_ticks))
+        .await
+        .map(Response::new)
+}
+
+/// Gives the clip one of Kadr's own looks as one undo step, writing its file beside
+/// the looks the user chose the first time. Only in the project of
+/// `opening_identity`.
+#[tauri::command]
+pub async fn choose_ready_look(
+    state: State<'_, MobileState>,
+    clip_id: ClipId,
+    look_id: String,
+    opening_identity: Option<u64>,
+) -> CommandResult<EditResponse> {
+    let look = ready_look_named(&look_id)?;
+    let looks_folder = state.folders.root().join(LOOKS_FOLDER_NAME);
+    let folder = looks_folder.clone();
+    run_blocking(move || {
+        keep_look_file(look, &folder);
+        Ok(())
+    })
+    .await?;
+    edit_and_show(&state, opening_identity, |session, _| {
+        give_ready_look(session, clip_id, look, &looks_folder)
     })
 }
 
