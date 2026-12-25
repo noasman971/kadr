@@ -34,6 +34,7 @@ mod compositing;
 mod cut_transitions;
 mod keyframes;
 mod later_clips;
+mod overlays;
 mod project_settings;
 mod silences;
 mod sound;
@@ -103,6 +104,8 @@ pub const ADD_FIRST_VIDEO_UNDO_LABEL: &str = "addFirstVideo";
 const ADD_CLIP_UNDO_LABEL: &str = "addClip";
 /// The undo label of adding several files at once.
 const ADD_CLIPS_UNDO_LABEL: &str = "addClips";
+/// The undo label of laying files over the main video.
+const ADD_OVERLAY_UNDO_LABEL: &str = "addOverlay";
 
 /// The smallest and largest canvas sides the engine accepts (see `kadr_core::validation`).
 const MINIMUM_CANVAS_SIDE_IN_PIXELS: u32 = 16;
@@ -835,6 +838,24 @@ pub enum EditRequest {
         /// The clip.
         clip_id: ClipId,
     },
+    /// Moves a clip of the main track over the others, half as big, and closes
+    /// up the main track (decision record 0157).
+    MoveClipToOverlay {
+        /// The clip.
+        clip_id: ClipId,
+    },
+    /// Puts an overlay into the main track, filling the picture again.
+    MoveOverlayToMain {
+        /// The overlay.
+        clip_id: ClipId,
+        /// The clip of the main track it goes before, or none for after the last.
+        before_clip_id: Option<ClipId>,
+    },
+    /// Deletes an overlay, and its track when it leaves it empty.
+    RemoveOverlay {
+        /// The overlay.
+        clip_id: ClipId,
+    },
 }
 
 /// Where a media file goes on the timeline.
@@ -861,6 +882,12 @@ pub enum MediaPlacement {
     InsertedBefore {
         /// The clip it goes before, or `None` for after the last one.
         clip_id: Option<ClipId>,
+    },
+    /// Over the main video from `start_ticks`, at half its size, on a track under
+    /// the titles: an overlay of the phone (decision record 0157).
+    Overlay {
+        /// Where the clip starts on the timeline.
+        start_ticks: u64,
     },
 }
 
@@ -1400,6 +1427,14 @@ pub fn apply_edit_request(
             keeps_pitch,
         } => sound_effects::set_speed_keeps_pitch(session, *clip_id, *keeps_pitch),
         EditRequest::RemoveBeats { clip_id } => beats::remove_beats(session, *clip_id),
+        EditRequest::MoveClipToOverlay { clip_id } => {
+            overlays::move_clip_to_overlay(session, *clip_id)
+        }
+        EditRequest::MoveOverlayToMain {
+            clip_id,
+            before_clip_id,
+        } => overlays::move_overlay_to_main(session, *clip_id, *before_clip_id),
+        EditRequest::RemoveOverlay { clip_id } => overlays::remove_overlay(session, *clip_id),
     }
 }
 
@@ -1488,7 +1523,8 @@ pub fn import_and_place_media(
 /// the order given, as **one** undo step: the phone's pickers let several files
 /// be chosen at once (decision record 0146). The first goes where `placement`
 /// says, each next one right after the one before it. The first video among
-/// them sets the format of a project that waits for one.
+/// them sets the format of a project that waits for one, unless it goes over the
+/// main video.
 ///
 /// # Errors
 ///
@@ -1499,11 +1535,13 @@ pub fn import_and_place_media_files(
     descriptions: Vec<MediaAssetDescription>,
     placement: MediaPlacement,
 ) -> Result<EditOutcome, EditError> {
+    let is_overlay = matches!(placement, MediaPlacement::Overlay { .. });
     let first_video = descriptions
         .iter()
         .position(|description| description.kind == MediaKind::Video)
-        .filter(|_| *adopts_first_video_format);
+        .filter(|_| *adopts_first_video_format && !is_overlay);
     let undo_label = match (first_video, descriptions.len()) {
+        _ if is_overlay => ADD_OVERLAY_UNDO_LABEL,
         (Some(_), _) => ADD_FIRST_VIDEO_UNDO_LABEL,
         (None, 0 | 1) => ADD_CLIP_UNDO_LABEL,
         (None, _) => ADD_CLIPS_UNDO_LABEL,
@@ -1555,8 +1593,8 @@ fn imported_media_id(
 }
 
 /// Where the file after the one just placed as `clip_id` goes: right after it
-/// on its track for a moment of the timeline; the other placements already say
-/// so (the end of the track, or before the same clip).
+/// for a moment of the timeline (on its track) or over the main video; the other
+/// placements already say so (the end of the track, or before the same clip).
 fn placement_after(
     project: &Project,
     placement: MediaPlacement,
@@ -1567,6 +1605,12 @@ fn placement_after(
             let (track, clip) = project.require_clip(clip_id)?;
             Ok(MediaPlacement::At {
                 track_id: Some(track.id),
+                start_ticks: clip.timeline_end().ticks(),
+            })
+        }
+        MediaPlacement::Overlay { .. } => {
+            let (_, clip) = project.require_clip(clip_id)?;
+            Ok(MediaPlacement::Overlay {
                 start_ticks: clip.timeline_end().ticks(),
             })
         }
@@ -1638,6 +1682,14 @@ fn place_media(
             };
             transaction.execute(InsertTimeInTrack::new(track_id, at, length))?;
             (track_id, at)
+        }
+        MediaPlacement::Overlay { start_ticks } => {
+            let start = Timestamp::from_ticks(start_ticks);
+            let clip_id = overlays::place_overlay(transaction, media_id, start, length)?;
+            return Ok(EditOutcome {
+                created_clip_ids: vec![clip_id],
+                notices,
+            });
         }
     };
     let clip_id = transaction
@@ -4560,6 +4612,16 @@ mod tests {
     }
 
     #[test]
+    fn an_overlay_s_placement_reads_from_the_front_end_json() {
+        let json = r#"{ "kind": "overlay", "startTicks": 10 }"#;
+        let placement: MediaPlacement = serde_json::from_str(json).expect("it reads");
+        assert!(matches!(
+            placement,
+            MediaPlacement::Overlay { start_ticks: 10 }
+        ));
+    }
+
+    #[test]
     fn every_request_reads_from_the_front_end_json() {
         let requests = [
             r#"{ "type": "addMediaAt", "mediaId": 1, "trackId": null, "startTicks": 0 }"#,
@@ -4567,6 +4629,10 @@ mod tests {
             r#"{ "type": "trimClip", "clipId": 2, "edge": "start", "timeTicks": 10 }"#,
             r#"{ "type": "splitClips", "clipIds": [], "timeTicks": 10 }"#,
             r#"{ "type": "removeClips", "clipIds": [2, 4] }"#,
+            r#"{ "type": "moveClipToOverlay", "clipId": 2 }"#,
+            r#"{ "type": "moveOverlayToMain", "clipId": 2, "beforeClipId": 4 }"#,
+            r#"{ "type": "moveOverlayToMain", "clipId": 2, "beforeClipId": null }"#,
+            r#"{ "type": "removeOverlay", "clipId": 2 }"#,
             r#"{ "type": "setTrackMuted", "trackId": 3, "isMuted": true }"#,
             r#"{ "type": "setTrackHidden", "trackId": 3, "isHidden": false }"#,
             r#"{ "type": "removeTrack", "trackId": 3 }"#,

@@ -400,6 +400,15 @@ pub enum EditError {
         reason: String,
     },
 
+    /// The clip cannot go from the main video track over it, or the other way.
+    #[error("clip {clip_id} stays on its track: {reason}")]
+    ClipStaysOnItsTrack {
+        /// The clip.
+        clip_id: ClipId,
+        /// Why, for example that it is alone on the main video track.
+        reason: String,
+    },
+
     /// A list of sound effects named an effect that changes the picture.
     #[error("a {effect_name} is not a sound effect: add it with its own command")]
     NotASoundEffect {

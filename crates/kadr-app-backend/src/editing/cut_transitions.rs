@@ -60,7 +60,7 @@ fn what_is_left(first: TimeSpan, second: TimeSpan) -> TimeSpan {
 }
 
 /// Whether `track` is the phone's main track: the bottom video track.
-fn is_main_track(project: &Project, track: &Track) -> bool {
+pub(super) fn is_main_track(project: &Project, track: &Track) -> bool {
     project
         .timeline()
         .tracks()
@@ -78,7 +78,7 @@ fn clip_touching_start<'track>(track: &'track Track, clip: &Clip) -> Option<&'tr
 }
 
 /// The clip of `track` starting exactly where `clip` ends.
-fn clip_touching_end<'track>(track: &'track Track, clip: &Clip) -> Option<&'track Clip> {
+pub(super) fn clip_touching_end<'track>(track: &'track Track, clip: &Clip) -> Option<&'track Clip> {
     track
         .clips()
         .iter()
@@ -479,6 +479,20 @@ fn remove_entry(transaction: &mut Transaction<'_>, clip_id: ClipId) -> Result<()
     }
     if let Some(lender_id) = lender_id {
         take_back_lent_pictures(transaction, lender_id)?;
+    }
+    Ok(())
+}
+
+/// The same where there may be no transition: nothing changes then.
+pub(super) fn remove_entry_if_any(
+    transaction: &mut Transaction<'_>,
+    clip_id: ClipId,
+) -> Result<(), EditError> {
+    let (track, clip) = transaction.project().require_clip(clip_id)?;
+    let was_lent_pictures =
+        clip_touching_start(track, clip).is_some_and(|before| !before.lent_to_transition.is_zero());
+    if clip.entry_transition.is_some() || was_lent_pictures {
+        remove_entry(transaction, clip_id)?;
     }
     Ok(())
 }
