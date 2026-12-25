@@ -8,6 +8,27 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
 
 ## [Unreleased]
 
+### Added (music and sounds on the phone)
+
+- On the phone, *Music* and the empty sound lane open *Music and sounds*: a sound of the
+  phone as before, or music and sound effects found on the internet by a genre, a mood or
+  a noise. A tap on a line plays it, the plus adds it at the playhead, and music ends with
+  the video.
+- A sound downloads while editing goes on: its ring stops it, and a download that was cut
+  can be continued. The export's sheet says when a sound on its way will be left out.
+- *End with the video*, among a selected sound's tools on the phone, cuts it where the
+  video ends.
+- Once an export is finished on the phone, its sheet gives the credits its sounds owe,
+  ready to copy.
+
+### Changed (the speaker of the phone's timeline)
+
+- The speaker on the phone's timeline silences the videos and leaves the music playing;
+  it used to mute every sound. In a project where another sound was muted that way, the
+  first tap turns every sound back on.
+- A found sound whose moment was cut out of the video while it was downloading starts
+  with the video, on the computer and on the phone.
+
 ### Changed (nothing is made twice)
 
 - Changing a setting in *Remove silences* now shows the new cuts at once: the clip's

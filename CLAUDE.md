@@ -1285,3 +1285,18 @@ Details: [docs/architecture.md](docs/architecture.md).
   edit can let the test pass and prove nothing.
 - vitest on a busy computer: rerun with `--maxWorkers=2`. A Rust concurrency test that
   fails only then may be a real race: run its program in a loop.
+- **A page that plays a sound from memory** (a `blob:` address) needs `media-src 'self'
+  blob:` in its `tauri.conf.json` security policy. `vite dev` applies no policy, so the
+  fault shows only in the built app: check with the built page served under the policy.
+- **File names on Android are limited to 255 bytes, not characters**: a name built from a
+  title found on the internet is cut by bytes (`LONGEST_FILE_STEM_IN_BYTES`).
+- `setAllTracksMuted` is no longer the phone's speaker: it silences the main track
+  (`editorSession.toggleVideosSound`). A new way of muting a track there must change
+  `isAnotherSoundMuted` too.
+- A `BottomSheet` whose heading is a field must stay pullable by it: a finger is left to
+  the field only while it is focused, and the field and tabs need `touch-action`.
+- **A sheet that closes by itself on the phone** closes under a finger: count every
+  `pointerdown` on it as something else being done (`SoundFinder.noteTouch`), and never
+  close within half a second of the tap that asked.
+- **What lands late carries a moment that may be gone**: a sound asked for at a time cut
+  out meanwhile lengthens the video with black (`start_still_in_video`).
