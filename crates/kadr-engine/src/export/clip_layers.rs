@@ -40,7 +40,13 @@ impl PlannedClipLayer<'_> {
     /// `time_in_clip`, moved by `motion`. The renderer draws it there, and
     /// interfaces drawing on top of the clip (a blur's box) use the same.
     pub(crate) fn placement(&self) -> LayerPlacement {
-        LayerPlacement::of_clip_at(self.clip, self.time_in_clip).moved_by(self.motion)
+        self.resting_placement().moved_by(self.motion)
+    }
+
+    /// The layer's own place: the clip's keyframes at `time_in_clip`, without the
+    /// motion of a transition or of a text animation.
+    pub(crate) fn resting_placement(&self) -> LayerPlacement {
+        LayerPlacement::of_clip_at(self.clip, self.time_in_clip)
     }
 }
 

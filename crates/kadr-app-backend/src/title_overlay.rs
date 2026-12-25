@@ -25,6 +25,10 @@ pub struct TitleOverlay {
     /// Picture pixels to canvas pixels, in SVG's `matrix(a, b, c, d, e, f)`
     /// order: its position, scale, rotation and animation at that moment.
     pub picture_to_canvas: [f32; 6],
+    /// The rectangle around its own place on the canvas (left, top, right and
+    /// bottom edges, in canvas pixels), without its animation: what lines up with
+    /// the canvas and the other clips.
+    pub resting_bounds: [f32; 4],
 }
 
 /// The box of title `clip_id` at `timeline_time`, or `None` when the clip is
@@ -44,6 +48,7 @@ pub fn title_overlay_at(
             picture_width: placement.picture_size.width_in_pixels,
             picture_height: placement.picture_size.height_in_pixels,
             picture_to_canvas: placement.mapping.matrix,
+            resting_bounds: placement.resting_bounds,
         }),
     )
 }
@@ -86,5 +91,70 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    /// The middle of the picture drawn at `overlay`'s moment.
+    fn drawn_centre(overlay: &TitleOverlay) -> (f32, f32) {
+        let [a, b, c, d, e, f] = overlay.picture_to_canvas;
+        let (x, y) = (
+            overlay.picture_width as f32 / 2.0,
+            overlay.picture_height as f32 / 2.0,
+        );
+        (a * x + c * y + e, b * x + d * y + f)
+    }
+
+    #[test]
+    fn an_animated_title_rests_at_its_own_place_wherever_it_is_drawn() {
+        let animations = [
+            serde_json::json!({ "type": "setTextLoop", "changes": { "kind": "float" } }),
+            serde_json::json!({ "type": "setTextLoop", "changes": { "kind": "swing" } }),
+            serde_json::json!({
+                "type": "setTextAnimation", "edge": "start", "changes": { "kind": "slide" },
+            }),
+        ];
+        for animation in animations {
+            let mut session =
+                EditSession::new(Project::new(ProjectSettings::landscape_1080p())).unwrap();
+            let add_title = EditRequest::AddTitle {
+                start_ticks: 0,
+                text: "Hello".to_string(),
+                style: TitleStyle::Title,
+            };
+            let clip_id = apply_edit_request(&mut session, &mut false, &add_title)
+                .unwrap()
+                .created_clip_ids[0];
+            let mut request = animation.clone();
+            request["clipId"] = serde_json::json!(clip_id);
+            let request: EditRequest = serde_json::from_value(request).unwrap();
+            apply_edit_request(&mut session, &mut false, &request).unwrap();
+
+            let overlays: Vec<TitleOverlay> = [50, 700, 1_300, 1_900]
+                .into_iter()
+                .map(|milliseconds| {
+                    let time = Timestamp::from_milliseconds(milliseconds);
+                    title_overlay_at(session.project(), clip_id, time)
+                        .unwrap()
+                        .unwrap()
+                })
+                .collect();
+            let farthest = overlays
+                .iter()
+                .map(|overlay| {
+                    let (x, y) = drawn_centre(overlay);
+                    (x - 960.0).hypot(y - 540.0)
+                })
+                .fold(0.0, f32::max);
+            assert!(farthest > 5.0, "{animation} does not move the title");
+
+            for overlay in &overlays {
+                // A new title is in the middle of the canvas, upright, at its own size.
+                let [left, top, right, bottom] = overlay.resting_bounds;
+                assert_eq!(((left + right) / 2.0, (top + bottom) / 2.0), (960.0, 540.0));
+                assert_eq!(
+                    (right - left, bottom - top),
+                    (overlay.picture_width as f32, overlay.picture_height as f32)
+                );
+            }
+        }
     }
 }

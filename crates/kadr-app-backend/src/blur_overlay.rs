@@ -115,6 +115,10 @@ pub struct ClipOverlay {
     pub source_to_canvas: [f32; 6],
     /// The visible part of the source: left, top, right, bottom.
     pub visible_source: [f32; 4],
+    /// The rectangle around the clip's own place on the canvas (left, top, right
+    /// and bottom edges, in canvas pixels), without the motion of a transition nor
+    /// a stabilisation's: what lines up with the canvas and the other clips.
+    pub resting_bounds: [f32; 4],
     /// The shortest side a box may have to be followed, in source pixels.
     pub minimum_region_side: f32,
     /// The clip's tracked blurs at that moment.
@@ -171,6 +175,7 @@ pub fn clip_overlay_at(
         source_time_ticks: placement.source_time.ticks(),
         source_to_canvas: placement.mapping.matrix,
         visible_source: placement.mapping.visible_source,
+        resting_bounds: placement.resting_bounds,
         minimum_region_side: minimum_selection_side_in_pixels(
             placement.picture_size.width_in_pixels,
         ),
