@@ -152,6 +152,11 @@ enum WorkerRequest<Job> {
 /// wait for the thread, which may be busy with a picture.
 const CLOSE_FILES_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// How long the preview keeps open the files of clips that are not shown, once no
+/// frame is asked any more. Longer than any pause of playback or of a hand that
+/// moves the playhead.
+const IDLE_FILES_STAY_OPEN_FOR: Duration = Duration::from_secs(2);
+
 /// A picture thread and where its requests go.
 struct WorkerThread<Job> {
     jobs: Sender<WorkerRequest<Job>>,
@@ -424,7 +429,8 @@ fn run_preview_thread(
     let mut waiting_jobs = VecDeque::new();
     loop {
         if waiting_jobs.is_empty() {
-            let Ok(request) = jobs.recv() else {
+            let request = wait_for_preview_request(jobs, &mut renderer, IDLE_FILES_STAY_OPEN_FOR);
+            let Some(request) = request else {
                 return;
             };
             take_preview_request(request, &mut waiting_jobs, &mut renderer);
@@ -474,6 +480,25 @@ fn take_preview_request(
             let _ = answer.send(());
         }
     }
+}
+
+/// The next request, waited for; `None` once none can come. When none comes for
+/// `idle_files_stay_open_for`, the files kept open for the clips shown next are
+/// closed: the project may have been closed, and the user wants to move or delete
+/// its files.
+fn wait_for_preview_request(
+    jobs: &Receiver<WorkerRequest<PreviewJob>>,
+    renderer: &mut PreviewRenderer,
+    idle_files_stay_open_for: Duration,
+) -> Option<WorkerRequest<PreviewJob>> {
+    if renderer.has_idle_files() {
+        match jobs.recv_timeout(idle_files_stay_open_for) {
+            Ok(request) => return Some(request),
+            Err(RecvTimeoutError::Timeout) => renderer.close_idle_files(),
+            Err(RecvTimeoutError::Disconnected) => return None,
+        }
+    }
+    jobs.recv().ok()
 }
 
 /// Puts `job` at the end of the line; a still frame first answers every frame
@@ -935,5 +960,150 @@ mod tests {
             has_ended.load(Ordering::SeqCst),
             "the thread outlived its worker"
         );
+    }
+}
+
+/// What the preview does with the files of clips it does not show.
+#[cfg(test)]
+mod idle_files_tests {
+    use std::path::Path;
+
+    use kadr_core::commands::{AddClip, AddTrack, CreatedObjectsExt, ImportMedia, TrackPosition};
+    use kadr_core::history::EditSession;
+    use kadr_core::media_asset::{MediaAssetDescription, MediaKind};
+    use kadr_core::project::ProjectSettings;
+    use kadr_core::time::{FrameRate, TimeSpan};
+    use kadr_core::timeline::TrackKind;
+    use kadr_media::{
+        AudioBuffer, AudioSegmentRequest, ExportSink, ExportSinkSettings, MediaError, VideoFrame,
+        VideoFrameSource, YuvColorSpace, YuvPicture,
+    };
+
+    use super::*;
+
+    /// Videos of black pictures.
+    struct BlackVideos;
+
+    struct BlackVideo;
+
+    impl VideoFrameSource for BlackVideo {
+        fn frame_at(&mut self, _: Timestamp) -> Result<Arc<VideoFrame>, MediaError> {
+            let black = YuvPicture::from_planes(
+                16,
+                8,
+                vec![16; 16 * 8],
+                vec![128; 8 * 4],
+                vec![128; 8 * 4],
+                YuvColorSpace::BT709_LIMITED,
+            );
+            Ok(Arc::new(VideoFrame::Yuv420(black.unwrap())))
+        }
+    }
+
+    impl MediaBackend for BlackVideos {
+        fn probe(&self, file_path: &Path) -> Result<MediaAssetDescription, MediaError> {
+            Ok(MediaAssetDescription {
+                file_path: file_path.to_path_buf(),
+                display_name: "a video".to_string(),
+                kind: MediaKind::Video,
+                duration: Some(TimeSpan::from_whole_seconds(60)),
+                picture_size: Some(PictureSize {
+                    width_in_pixels: 16,
+                    height_in_pixels: 8,
+                }),
+                frame_rate: Some(FrameRate::FPS_30),
+                audio_format: None,
+            })
+        }
+
+        fn open_video_source(&self, _: &Path) -> Result<Box<dyn VideoFrameSource>, MediaError> {
+            Ok(Box::new(BlackVideo))
+        }
+
+        fn decode_audio_segment(&self, _: &AudioSegmentRequest) -> Result<AudioBuffer, MediaError> {
+            unreachable!("pictures only")
+        }
+
+        fn create_export_sink(
+            &self,
+            _: &ExportSinkSettings,
+        ) -> Result<Box<dyn ExportSink>, MediaError> {
+            unreachable!("nothing is exported")
+        }
+    }
+
+    /// `files` played end to end, a second each.
+    fn project_playing(files: &[&str]) -> Project {
+        let mut session =
+            EditSession::new(Project::new(ProjectSettings::landscape_1080p())).unwrap();
+        let track_id = session
+            .execute(AddTrack::new(TrackKind::Video, TrackPosition::Top))
+            .unwrap()
+            .first_track_id()
+            .unwrap();
+        for (second, file) in (0..).zip(files) {
+            let media_id = session
+                .execute(ImportMedia::new(
+                    BlackVideos.probe(Path::new(file)).unwrap(),
+                ))
+                .unwrap()
+                .first_media_asset_id()
+                .unwrap();
+            session
+                .execute(AddClip::media(
+                    track_id,
+                    media_id,
+                    Timestamp::ZERO,
+                    Timestamp::from_whole_seconds(1),
+                    Timestamp::from_whole_seconds(second),
+                ))
+                .unwrap();
+        }
+        session.into_project()
+    }
+
+    #[test]
+    fn files_waiting_for_a_later_clip_are_closed_once_no_frame_is_asked_for_a_while() {
+        let project = Arc::new(project_playing(&["a.mp4", "b.mp4", "a.mp4"]));
+        let mut renderer = PreviewRenderer::new(RendererPreference::CpuOnly).unwrap();
+        let small = bounded_size(64, 36, 64);
+        for second in [0, 1] {
+            let time = Timestamp::from_whole_seconds(second);
+            renderer
+                .render_frame(&project, &BlackVideos, time, small)
+                .unwrap();
+        }
+        assert!(renderer.has_idle_files(), "a.mp4 is shown again later");
+
+        // Asked in time, a frame finds them open.
+        let (sender, jobs) = mpsc::channel();
+        let ask = |sender: &Sender<_>| {
+            sender
+                .send(WorkerRequest::Picture(PreviewJob {
+                    project: Arc::clone(&project),
+                    timeline_time: Timestamp::ZERO,
+                    maximum_size: small,
+                    kind: PreviewFrameKind::Playback,
+                    reply: mpsc::channel().0,
+                }))
+                .unwrap();
+        };
+        ask(&sender);
+        let long = Duration::from_secs(60);
+        assert!(wait_for_preview_request(&jobs, &mut renderer, long).is_some());
+        assert!(renderer.has_idle_files());
+
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                thread::sleep(Duration::from_millis(200));
+                ask(&sender);
+            });
+            let moment = Duration::from_millis(10);
+            assert!(wait_for_preview_request(&jobs, &mut renderer, moment).is_some());
+        });
+        assert!(!renderer.has_idle_files());
+
+        drop(sender);
+        assert!(wait_for_preview_request(&jobs, &mut renderer, long).is_none());
     }
 }
