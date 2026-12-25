@@ -83,7 +83,9 @@ finished, for the sounds that file holds.
 longest track: three minutes of music under twenty seconds of pictures would export
 three minutes. Music added therefore ends with the last picture, with a one-second
 fade, when at least one second of picture follows the playhead. *End with the video*
-does the same for any sound.
+does the same for any sound. The video may also be cut while a sound is on its way: one
+asked for at a moment that is gone starts with the video, instead of going on alone
+over black (`start_still_in_video`).
 
 ### On the phone
 
