@@ -275,6 +275,44 @@ fn a_sound_handed_over_as_it_is_decoded_is_the_whole_one_in_short_pieces() {
 }
 
 #[test]
+fn a_sound_nobody_wants_any_more_is_not_decoded_to_its_end() {
+    use std::ops::ControlFlow;
+
+    let directory = tempfile::tempdir().unwrap();
+    let video_path = write_barcode_video(directory.path(), FrameRate::FPS_30, 4);
+    let backend = MediaCodecBackend::new();
+    for speed in [
+        PlaybackSpeed::NORMAL,
+        PlaybackSpeed::from_fraction(2, 1).unwrap(),
+    ] {
+        // The end is padded with silence, which nobody wants either.
+        let request = AudioSegmentRequest {
+            file_path: video_path.clone(),
+            source_start: Timestamp::ZERO,
+            source_end: Timestamp::from_whole_seconds(4),
+            speed,
+            output_sample_rate_in_hertz: SAMPLE_RATE,
+            output_samples_per_channel: 240_000,
+        };
+        let mut call_count = 0;
+        let mut sample_count = 0;
+        backend
+            .stream_audio_segment_while(&request, &mut |piece| {
+                call_count += 1;
+                sample_count += piece.len() / 2;
+                if call_count == 3 {
+                    ControlFlow::Break(())
+                } else {
+                    ControlFlow::Continue(())
+                }
+            })
+            .unwrap();
+        assert_eq!(call_count, 3);
+        assert!(sample_count < SAMPLE_RATE as usize, "{sample_count}");
+    }
+}
+
+#[test]
 fn a_sound_range_keeps_its_start_when_the_encoder_delay_outlasts_the_margin() {
     // At 16 kHz, the AAC encoder's delay (2 048 samples) lasts 128 ms: longer
     // than the 100 ms decoded before every range, and a new decoder drops it

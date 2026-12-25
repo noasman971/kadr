@@ -202,12 +202,12 @@ mod android_backend {
             audio_segment::decode_audio_segment(request)
         }
 
-        fn stream_audio_segment(
+        fn stream_audio_segment_while(
             &self,
             request: &AudioSegmentRequest,
-            on_samples: &mut dyn FnMut(&[f32]),
+            on_samples: &mut dyn FnMut(&[f32]) -> ControlFlow<()>,
         ) -> Result<(), MediaError> {
-            audio_segment::stream_audio_segment(request, on_samples)
+            audio_segment::stream_audio_segment_while(request, on_samples)
         }
 
         fn create_export_sink(
