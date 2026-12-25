@@ -15,7 +15,9 @@ const picture = (): RgbaPicture => ({ width: 1, height: 1, pixels: new Uint8Clam
 const waveform = (): Waveform => ({ peaksPerSecond: 100, peaks: new Uint8Array(1) });
 const request = { mediaId: 1, filePath: "video.mp4", sourceTimeTicks: 0, maxWidth: 160, maxHeight: 90 };
 
-beforeEach(() => {
+beforeEach(async () => {
+  // Every answer comes before the next test, which starts with nothing kept.
+  await new Promise((resolve) => setTimeout(resolve, 0));
   lookAtFilesAgain();
   vi.clearAllMocks();
   backend.getThumbnail.mockImplementation(() => Promise.resolve(picture()));
@@ -45,19 +47,44 @@ describe("thumbnails and waveforms kept by the page", () => {
     expect(backend.getWaveform).toHaveBeenCalledTimes(2);
   });
 
+  it("does not ask again for what is still being made, however many times the user comes back", async () => {
+    let answer: (picture: RgbaPicture) => void = () => undefined;
+    backend.getThumbnail.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+    const slow = thumbnailOf(request);
+    const shown = await thumbnailOf({ ...request, sourceTimeTicks: 1 });
+    for (let returns = 0; returns < 3; returns += 1) {
+      lookAtFilesAgain();
+      expect(thumbnailOf(request)).toBe(slow);
+    }
+    // The one that was there is asked again.
+    expect(await thumbnailOf({ ...request, sourceTimeTicks: 1 })).not.toBe(shown);
+    expect(backend.getThumbnail).toHaveBeenCalledTimes(3);
+
+    // Answered, it is asked again at the next return.
+    answer(picture());
+    await slow;
+    lookAtFilesAgain();
+    expect(thumbnailOf(request)).not.toBe(slow);
+    expect(backend.getThumbnail).toHaveBeenCalledTimes(4);
+  });
+
   it("forgets a request that failed, not the one that took its place", async () => {
     let failFirst: (reason: Error) => void = () => undefined;
-    backend.getWaveform.mockImplementationOnce(() => new Promise((_, reject) => (failFirst = reject)));
-    const failed = waveformOf(1, "video.mp4");
-    lookAtFilesAgain();
-    const second = waveformOf(1, "video.mp4");
+    backend.getThumbnail.mockImplementationOnce(() => new Promise((_, reject) => (failFirst = reject)));
+    const failed = thumbnailOf(request);
+    // Many others push it out, then it is asked again.
+    for (let sourceTimeTicks = 1; sourceTimeTicks <= 600; sourceTimeTicks += 1) {
+      void thumbnailOf({ ...request, sourceTimeTicks });
+    }
+    const second = thumbnailOf(request);
+    expect(second).not.toBe(failed);
     failFirst(new Error("the file was being replaced"));
     await expect(failed).rejects.toThrow();
-    expect(waveformOf(1, "video.mp4")).toBe(second);
+    expect(thumbnailOf(request)).toBe(second);
 
     backend.getWaveform.mockImplementationOnce(() => Promise.reject(new Error("no sound")));
     await expect(waveformOf(2, "other.mp4")).rejects.toThrow();
     await waveformOf(2, "other.mp4");
-    expect(backend.getWaveform).toHaveBeenCalledTimes(4);
+    expect(backend.getWaveform).toHaveBeenCalledTimes(2);
   });
 });
