@@ -269,6 +269,29 @@ uncertain, and none of those within a quarter of a region.
 
 ## Speed
 
+**Since 2026-12-25** (decision record 0079), another thread of each pass makes the
+frames ready for its tracker, the optical flow reads its windows as grids, a lost region
+is compared with its two known appearances in one pass over the area, and the backward
+pass reads chunks of about 5 seconds, each while the one before is tracked. **The tracks
+are the same to the bit.** Measured on the owner's desktop PC (Intel i5-12400, 12
+threads), release build, the program of before and this one in turn, four rounds, while
+other sessions compiled (the times are high, only the ratios count):
+
+| Video | Selected at | Before | After | Times faster (lowest to highest) |
+|---|---|---|---|---|
+| The benchmark, 60 s of 1080p at 0.8 Mbit/s | 2.5 s | 5.7 s | 3.8 s | 1.5 (1.1 to 1.6) |
+| The same | 55 s | 13.4 s | 6.3 s | 2.1 (2.1 to 2.3) |
+| The same, a region that gets lost | 30 s | 7.5 s | 3.8 s | 2.0 (1.7 to 2.0) |
+| 60 s of 1080p at 20 Mbit/s | 30 s | 8.1 s | 5.7 s | 1.4 (0.9 to 1.5) |
+| 20 s of 4K H.264 at 60 Mbit/s | 10 s | 15.0 s | 10.3 s | 1.5 (1.3 to 2.2) |
+| The same, a region that gets lost | 19 s | 26.2 s | 12.8 s | 2.1 (1.4 to 2.4) |
+| 20 s of 4K HEVC in 10 bits at 50 Mbit/s | 19 s | 29.3 s | 22.2 s | 1.4 (1.1 to 1.6) |
+
+With `cargo bench -p kadr-vision` in the same conditions (640 × 360 tracking images),
+following a visible region went from 2.6 to 1.4 ms per frame, 1.0 on the tracker's
+thread when another one makes the frame ready, and searching for a hidden one from 2.0
+to 1.4 ms. Decoding is now the slowest part of nearly every video.
+
 **Since 2026-12-17** (the owner found the analysis of a 74-second phone video
 very slow), the analysis runs its passes, their decoding and the shrinking at the
 same time, and the slowest steps were rewritten so that the compiler vectorises
@@ -289,8 +312,8 @@ next: compare only alternated runs):
 | 74 s of 1280 × 720 at 30 fps, the face lost half of the time | 32 to 41 s | 11 to 14 s |
 | 20 s of 3840 × 2160 at 60 fps (the owner's phone films so) | 45.5 s | 18.3 to 18.6 s |
 
-On the 720p video the tracker is now the slowest part (the optical flow first);
-in 4K, decoding and tracking take about as long as each other.
+On the 720p video the tracker was then the slowest part (the optical flow first);
+in 4K, decoding and tracking took about as long as each other.
 
 The numbers below are older: they show the steps before this work.
 
@@ -392,12 +415,15 @@ session.execute(AddEffect::new(clip_id, EffectKind::TrackedBlur(blur)))?;
   - a region with no detail of its own, such as a flat caption plate.
 - `track_region` decodes that part of the file and tracks **forwards** from the
   selected frame to the end and **backwards** to the start, both passes at the
-  same time (`region_tracking/passes.rs`). Each pass has a thread decoding its
-  frames ahead of its tracker (the forward pass shrinks them on a third thread),
-  each with its own decoder, since a video source is not `Send`. Decoders are fast
-  forwards and slow backwards, so the backward pass reads chunks of 30 frames
-  forwards and hands each chunk over in reverse. The calling thread reports the
-  progress every 50 ms (so `on_progress` needs not be `Send`);
+  same time (`region_tracking/passes.rs`). Each pass has three threads: one decodes
+  its frames, one makes them ready (shrunk, with their smaller sizes), one tracks.
+  Each pass has its own decoder, since a video source is not `Send`. Decoders are
+  fast forwards and slow backwards, so the backward pass reads long chunks forwards
+  and hands each chunk over in reverse, reading the next one meanwhile. A chunk is
+  bounded by the memory it takes (64 MiB, 32 on a phone, and 300 frames at most:
+  145 frames of a 16:9 video), and two at most are in memory. The calling thread
+  reports the progress every 50 ms, counting the frames decoded (so `on_progress`
+  needs not be `Send`);
   `TrackingCancellation` stops every thread from another one, and a pass that
   fails stops the other.
 - The track is smoothed, then turned into `RegionSample`s. A frame is dropped when the

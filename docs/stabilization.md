@@ -207,7 +207,7 @@ What the benchmark taught, in order:
 
 ## Speed
 
-Only the comparison of two frames needs the one before it. Since 2026-12-24
+Only the comparison of two frames needs the one before it. Since 2026-12-25
 (decision record 0079) the rest is done ahead, on other threads
 (`crates/kadr-engine/src/stabilization/frame_motions.rs`): one decodes the pictures,
 two make them ready (shrinking, histogram, smaller sizes, points worth following),
