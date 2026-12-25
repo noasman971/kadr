@@ -58,6 +58,11 @@ It is the source of truth for scope, phases and rules.
   on the owner's phone on 2026-12-23. 9u adds what they missed: clicks that are felt,
   edges that hold on the timeline (0148), the preview zoomed to place a blur (0149).
   Phase 10 (iOS) needs a Mac.
+- **Speed work and the night's features (the owner's requests of 2026-12-24 and 25)**:
+  exports, edits, reading, analyses and the phone made faster with the same results
+  (decisions 0075 to 0079 and 0127); sound search, overlays on the phone, moving tiles
+  and mouse placing on the computer, ready-made looks (0156 to 0159). The owner removes
+  what they do not like: docs/status.md, "Resuming from 2026-12-25", lists each one.
 - **[docs/status.md](docs/status.md) says where each phase stands, how to resume on
   another computer, and the prompt to start each session with: read it first.**
   Versions are tagged in phase order (`v0.8.0` = phase 7, `v0.9.0` = phase 8, …),
@@ -98,7 +103,9 @@ It is the source of truth for scope, phases and rules.
   catch-up (9j–9r, the owner's request of 2026-12-21) 0140–0159, the redesign of
   the phone's editor (9t) included: it took 0146, 0147, 0154 and 0155, and 0072 for
   the HDR colours. 0073 and 0074 are large videos on a phone. 0148 is the timeline's
-  magnet and the vibrations, 0149 the blur's zoom. Free in that block: 0156 to 0159.
+  magnet and the vibrations, 0149 the blur's zoom. The speed work of 2026-12-24 took
+  0075 to 0079 and 0127, the features of the night after 0156 to 0159: both blocks are
+  full, and the next record is 0160.
 
 ## Commands
 
