@@ -22,6 +22,9 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
 
 ### Fixed (old and unusual videos)
 
+- Exporting or playing a clip cut in an MPEG-PS video (`.mpg`, `.vob`) with sound failed
+  with "Invalid data found". A damaged piece of sound no longer stops an export either:
+  silence stands for it.
 - Jumping to the moment just before a keyframe showed the keyframe instead of the frame
   before it.
 - Jumps in MPEG-TS files could show a later frame.

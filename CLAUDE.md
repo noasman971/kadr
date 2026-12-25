@@ -1430,6 +1430,9 @@ Details: [docs/architecture.md](docs/architecture.md).
   `jump_to` tries again from earlier (`LATE_JUMP_MARGINS_IN_MICROSECONDS`). Check any
   change with `kadr-media/tests/reading_paths.rs`, which covers MP4, AVI, MPEG-TS and
   MPEG-PS.
+- After a jump, an MPEG-PS file goes on from the middle of a compressed sound frame, which
+  the decoder refuses: `SegmentDecoder::send_packet` passes over damaged packets, and only
+  a range damaged from end to end is an error.
 - AVI gives no time to show frames at: with B-frames its first frame starts after zero,
   and it refuses a jump before its first keyframe. The last frames of AVI and MPEG-PS
   files have no time at all: take frame times from `FrameTimes` (`time_conversion.rs`),

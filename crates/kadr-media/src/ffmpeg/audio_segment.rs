@@ -149,6 +149,8 @@ pub(crate) fn stream_audio_segment_while(
         output: ExactLengthOutput::new(request.output_samples_per_channel, on_samples),
         converted_samples: Vec::new(),
         filters_have_ended: false,
+        has_decoded_sound: false,
+        refused_packet_count: 0,
     };
 
     let mut reads_other_streams = true;
@@ -157,10 +159,7 @@ pub(crate) fn stream_audio_segment_while(
             read_only_stream(&mut input, stream_index);
             reads_other_streams = false;
         }
-        segment_decoder
-            .decoder
-            .send_packet(&packet)
-            .map_err(|error| decoding_failure(file_path, "decoding an audio packet", error))?;
+        segment_decoder.send_packet(&packet)?;
         if segment_decoder.move_decoded_frames_through(&mut filter_graph)? {
             break;
         }
@@ -169,6 +168,7 @@ pub(crate) fn stream_audio_segment_while(
         return Ok(());
     }
     segment_decoder.finish(&mut filter_graph)?;
+    segment_decoder.check_something_was_decoded()?;
     segment_decoder.output.finish();
     Ok(())
 }
@@ -261,9 +261,43 @@ struct SegmentDecoder<'segment> {
     /// Set once the trim filter has passed the end of the range: the filters
     /// then refuse any more sound, which is expected.
     filters_have_ended: bool,
+    has_decoded_sound: bool,
+    /// How many packets the decoder found damaged.
+    refused_packet_count: usize,
 }
 
 impl SegmentDecoder<'_> {
+    /// Gives a packet to the decoder. A damaged one is passed over, and silence stands
+    /// for its sound: after a jump, an MPEG-PS file (`.mpg`, `.vob`) goes on from the
+    /// middle of a compressed frame, whose end alone cannot be decoded.
+    fn send_packet(&mut self, packet: &ffmpeg::Packet) -> Result<(), MediaError> {
+        match self.decoder.send_packet(packet) {
+            Ok(()) => Ok(()),
+            Err(ffmpeg::Error::InvalidData) => {
+                self.refused_packet_count += 1;
+                Ok(())
+            }
+            Err(error) => Err(decoding_failure(
+                self.file_path,
+                "decoding an audio packet",
+                error,
+            )),
+        }
+    }
+
+    /// Fails when every packet of the range was damaged: that is a file which cannot be
+    /// read, not silence. A single one is the frame cut by a jump, past the last sound.
+    fn check_something_was_decoded(&self) -> Result<(), MediaError> {
+        if self.has_decoded_sound || self.refused_packet_count <= 1 {
+            return Ok(());
+        }
+        Err(decoding_failure(
+            self.file_path,
+            "decoding an audio packet",
+            ffmpeg::Error::InvalidData,
+        ))
+    }
+
     /// Sends every decoded frame through the filters. Returns `true` once the
     /// decoding has gone past the end of the range, the filters have ended or
     /// nobody wants more sound.
@@ -274,6 +308,7 @@ impl SegmentDecoder<'_> {
         let mut decoded_frame = ffmpeg::frame::Audio::empty();
         let mut is_past_the_range = false;
         while self.decoder.receive_frame(&mut decoded_frame).is_ok() {
+            self.has_decoded_sound = true;
             // Timestamps relative to the start of the stream, as the trim filter expects.
             let presentation_time = decoded_frame
                 .timestamp()
