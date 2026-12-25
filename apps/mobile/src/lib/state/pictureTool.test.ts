@@ -45,6 +45,7 @@ function videoClip(changes: Partial<ClipView> = {}): ClipView {
     rotation: constant(80),
     opacity: constant(1),
     crop: { left: 0, top: 0, right: 0, bottom: 0 },
+    trackedBlurs: [],
     isFlippedHorizontally: false,
     isFlippedVertically: true,
     colorAdjustment: null,
@@ -73,9 +74,16 @@ function standInEditor() {
     selectedClipId: 2 as number | null,
     notice: null as string | null,
     failure: null as string | null,
+    /** What was said with an Undo. */
+    saidWithUndo: [] as string[],
+    /** How many clips *On every clip* finds different. */
+    changedClipCount: 1,
     sent: [] as Array<{ request: EditRequest; openingIdentity: number | null }>,
     accepted: [] as ProjectView[],
     pause() {},
+    sayWithUndo(words: string) {
+      editor.saidWithUndo.push(words);
+    },
     seek(ticks: number) {
       editor.playheadTicks = ticks;
     },
@@ -85,7 +93,10 @@ function standInEditor() {
     },
     async editForNotices(request: EditRequest, openingIdentity: number | null): Promise<EditNotice[] | null> {
       editor.sent.push({ request, openingIdentity });
-      return request.type === "copySettingsToClips" ? [{ type: "settingsCopied", setting: request.setting, clipCount: 1 }] : [];
+      const { changedClipCount } = editor;
+      return request.type === "copySettingsToClips"
+        ? [{ type: "settingsCopied", setting: request.setting, clipCount: 1, changedClipCount }]
+        : [];
     },
     async editInTurn(requestFor: (view: ProjectView) => EditRequest | null, openingIdentity: number | null) {
       const request = editor.view && requestFor(editor.view);
@@ -218,13 +229,26 @@ describe("on every clip", () => {
       { request: { type: "copySettingsToClips", clipId: 2, setting: "look" }, openingIdentity: 7 },
       { request: { type: "copySettingsToClips", clipId: 2, setting: "background" }, openingIdentity: 7 },
     ]);
-    expect(editor.notice).toBe(translateDesktopText("looks.copied.background.one"));
+    expect(editor.saidWithUndo).toEqual([
+      translateDesktopText("looks.copied.look.one"),
+      translateDesktopText("looks.copied.background.one"),
+    ]);
 
     // Its frame is its own.
     tool.chooseTab("frame");
     expect(tool.copiedSetting).toBeNull();
     await tool.copyToOtherClips();
     expect(editor.sent).toHaveLength(2);
+  });
+
+  it("offers no Undo when the other clips were like this one already", async () => {
+    const editor = standInEditor();
+    editor.changedClipCount = 0;
+    const tool = new PictureTool(editor);
+    tool.open("look");
+    await tool.copyToOtherClips();
+    expect(editor.notice).toBe(translateDesktopText("looks.copied.look.already"));
+    expect(editor.saidWithUndo).toEqual([]);
   });
 
   it("is not offered for a lone clip, nor for one laid over the video", () => {
@@ -267,6 +291,29 @@ describe("a colour look", () => {
     expect(backend.chooseReadyLook).toHaveBeenCalledTimes(1);
 
     await tool.chooseLookTile("none");
+    expect(editor.sent.map((sent) => sent.request)).toEqual([{ type: "removeClipLut", clipId: 2 }]);
+  });
+
+  it("tapped just after another one is the look kept", async () => {
+    const editor = standInEditor();
+    // As the session does: one change at a time, in the order asked.
+    let last: Promise<unknown> = Promise.resolve();
+    const inOrder = <Result>(change: () => Promise<Result>) => {
+      const result = last.then(change);
+      last = result;
+      return result;
+    };
+    const { sendChange, editInTurn } = editor;
+    editor.sendChange = (change) => inOrder(() => sendChange(change));
+    editor.editInTurn = (requestFor, openingIdentity) => inOrder(() => editInTurn(requestFor, openingIdentity));
+    const colorLut = { filePath: "/data/Looks/kadr-look-night.cube", strength: 0.7 } as ClipView["colorLut"];
+    const view = projectView(7, videoClip({ colorLut }));
+    backend.chooseReadyLook.mockResolvedValueOnce({ view, outcome: { createdClipIds: [], notices: [] } });
+    const tool = new PictureTool(editor);
+    tool.open("look");
+    // The clip still shows no look when *None* is tapped.
+    await Promise.all([tool.chooseLookTile("night"), tool.chooseLookTile("none")]);
+    expect(backend.chooseReadyLook).toHaveBeenCalledWith(2, "night", 7);
     expect(editor.sent.map((sent) => sent.request)).toEqual([{ type: "removeClipLut", clipId: 2 }]);
   });
 

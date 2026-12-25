@@ -352,7 +352,7 @@ export const mobileFrenchMessages: MobileMessages = {
   "picture.lookChange": "Importer un autre fichier .cube",
   "picture.lookAdded": "Look ajouté",
   "picture.lookHint": "Un fichier .cube est un look fait avec un autre logiciel, ou vendu dans un pack. Il est copié dans Kadr.",
-  "picture.onEveryClip": "Sur tous les clips de la vidéo",
+  "picture.onEveryClip": "Appliquer à tous les clips de la vidéo",
   "picture.turn": "Tourner d'un quart",
   "picture.crop": "Recadrer sur l'image",
   "picture.cropHint": "Faites glisser une poignée d'un bord de l'image pour recadrer ce côté.",

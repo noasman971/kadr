@@ -1,8 +1,9 @@
 <!--
   What the editor has to say (decision record 0147), floating over the bottom
   of the preview so that nothing moves when it comes and goes: what is under
-  way, what was just undone, or what stays until it is closed, a failure or
-  files that are missing.
+  way, what was just undone, what was just done to many clips (with an Undo,
+  within reach over an open sheet), or what stays until it is closed, a failure
+  or files that are missing.
 -->
 <script lang="ts">
   import Icon from "./Icon.svelte";
@@ -16,9 +17,11 @@
     isNoticeKept: boolean;
     onDismiss: () => void;
     onDismissNotice: () => void;
+    /** Undoes what the notice tells of; `null` when there is nothing to undo. */
+    onUndo?: (() => void) | null;
   }
 
-  let { failure, notice, isNoticeKept, onDismiss, onDismissNotice }: Props = $props();
+  let { failure, notice, isNoticeKept, onDismiss, onDismissNotice, onUndo = null }: Props = $props();
 </script>
 
 {#snippet closeButton(onClose: () => void)}
@@ -36,6 +39,11 @@
   <div class="notice closable" role="status">
     <span>{notice}</span>
     {@render closeButton(onDismissNotice)}
+  </div>
+{:else if notice && onUndo}
+  <div class="notice closable over-sheets" role="status">
+    <span>{notice}</span>
+    <button class="undo" type="button" onclick={onUndo}>{translate("editor.undo")}</button>
   </div>
 {:else if notice}
   <div class="notice" role="status"><span>{notice}</span></div>
@@ -75,6 +83,11 @@
     pointer-events: auto;
   }
 
+  /* A sheet covers the screen to close on a touch beside it: this one is for the Undo. */
+  .over-sheets {
+    z-index: 12;
+  }
+
   .failure {
     background: #4a1518;
   }
@@ -88,6 +101,14 @@
     border: none;
     border-radius: 50%;
     background: none;
+  }
+
+  .undo {
+    width: auto;
+    padding: 0 12px;
+    color: var(--color-text);
+    font: inherit;
+    font-weight: var(--font-weight-semibold);
   }
 
   @keyframes rise {

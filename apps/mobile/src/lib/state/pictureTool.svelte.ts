@@ -27,7 +27,7 @@ import type {
   ProjectView,
   StabilizationEvent,
 } from "$desktop/api/types";
-import { LookTileLoader, clipPictureKey } from "$desktop/color/lookTiles";
+import { LookTileLoader, lookTilesWanted } from "$desktop/color/lookTiles";
 import { NO_LOOK, chosenTileOf, copiedMessageKey, hasOtherClipsToChange, type LookTileId } from "$desktop/color/readyLooks";
 import type { RgbaPicture } from "$desktop/api/binaryMessages";
 
@@ -47,6 +47,8 @@ export interface PictureToolHost {
   readonly selectedClipId: number | null;
   notice: string | null;
   failure: string | null;
+  /** Says `words` about the last step, with an Undo for that step only. */
+  sayWithUndo(words: string): void;
   pause(): void;
   seek(ticks: number): void;
   edit(request: EditRequest, openingIdentity: number | null): Promise<number[]>;
@@ -106,10 +108,13 @@ export class PictureTool {
   steadying = $state<SteadyingProgress | null>(null);
   /** The clip's frame without a look, then with each of Kadr's; `null` until they are there. */
   lookPictures = $state.raw<RgbaPicture[] | null>(null);
+  /** The first of them are on their way: a large video's frame takes a moment. */
+  areLookPicturesComing = $state(false);
 
   private readonly lookTiles = new LookTileLoader(
     (wanted) => backend.getLookTiles(wanted.clipId, wanted.timeTicks, wanted.openingIdentity),
     (pictures) => (this.lookPictures = pictures),
+    (areComing) => (this.areLookPicturesComing = areComing),
   );
   private openingIdentity: number | null = null;
   /** Bumped by every overlay asked: older answers are dropped. */
@@ -199,7 +204,7 @@ export class PictureTool {
     await this.change((clipId) => ({ type: "setClipColor", clipId, changes }));
   }
 
-  /** Removes the colour adjustment, the look, the sharpening and the vignette. */
+  /** Removes the colour adjustment, the sharpening and the vignette; the look stays. */
   async resetColor(): Promise<void> {
     await this.change((clipId) => ({ type: "resetClipColor", clipId }));
   }
@@ -225,8 +230,14 @@ export class PictureTool {
     }
     const notices = await this.host.editForNotices({ type: "copySettingsToClips", clipId, setting }, this.openingIdentity);
     for (const notice of notices ?? []) {
-      if (notice.type === "settingsCopied") {
-        this.host.notice = translateDesktopText(copiedMessageKey(setting, notice.clipCount), { count: notice.clipCount });
+      if (notice.type !== "settingsCopied") {
+        continue;
+      }
+      const words = translateDesktopText(copiedMessageKey(notice), { count: notice.clipCount });
+      if (notice.changedClipCount > 0) {
+        this.host.sayWithUndo(words);
+      } else {
+        this.host.notice = words;
       }
     }
   }
@@ -235,14 +246,10 @@ export class PictureTool {
 
   /** The look part is shown: its tiles follow the clip and the playhead, once it rests. */
   followLookTiles(): void {
-    const clip = this.clip;
-    if (clip) {
-      this.lookTiles.want({
-        clipId: clip.id,
-        openingIdentity: this.openingIdentity,
-        timeTicks: this.host.playheadTicks,
-        pictureKey: clipPictureKey(clip),
-      });
+    const { clip } = this;
+    const { view } = this.host;
+    if (view && clip) {
+      this.lookTiles.want(lookTilesWanted(view, clip, this.host.playheadTicks));
     }
   }
 
@@ -251,17 +258,24 @@ export class PictureTool {
     this.lookTiles.stop();
   }
 
-  /** Gives the clip the look of a tile, or none. */
+  /**
+   * Gives the clip the look of a tile, or none. The look it has is read once the
+   * changes asked before are answered: of two quick taps, the last one counts.
+   */
   async chooseLookTile(tile: LookTileId): Promise<void> {
-    const { clip, clipId, openingIdentity } = this;
-    if (clipId === null || !clip || chosenTileOf(clip.colorLut) === tile) {
+    const { clipId, openingIdentity } = this;
+    if (clipId === null || !this.clip) {
       return;
     }
     if (tile === NO_LOOK) {
-      await this.removeLook();
+      await this.changeInTurn((clip) => (clip.colorLut ? { type: "removeClipLut", clipId } : null));
       return;
     }
-    await this.host.sendChange(() => backend.chooseReadyLook(clipId, tile, openingIdentity));
+    await this.host.sendChange(async () => {
+      const { view } = this.host;
+      const clip = view?.openingIdentity === openingIdentity ? clipOfView(view, clipId) : undefined;
+      return clip && chosenTileOf(clip.colorLut) !== tile ? backend.chooseReadyLook(clipId, tile, openingIdentity) : null;
+    });
   }
 
   /**
@@ -292,10 +306,6 @@ export class PictureTool {
 
   async setLookStrength(strength: number): Promise<void> {
     await this.change((clipId) => ({ type: "setClipLut", clipId, changes: { strength } }));
-  }
-
-  async removeLook(): Promise<void> {
-    await this.change((clipId) => ({ type: "removeClipLut", clipId }));
   }
 
   // Frame.
@@ -507,9 +517,10 @@ export class PictureTool {
 
   /**
    * Sends a change counted from what the clip shows once the changes asked
-   * before it are made: two quick taps on *Turn* turn it twice.
+   * before it are made: two quick taps on *Turn* turn it twice. Nothing is sent
+   * when `requestFor` answers `null`.
    */
-  private async changeInTurn(requestFor: (clip: ClipView) => EditRequest): Promise<void> {
+  private async changeInTurn(requestFor: (clip: ClipView) => EditRequest | null): Promise<void> {
     const { clipId, openingIdentity } = this;
     if (clipId !== null && this.clip) {
       await this.host.editInTurn((view) => {

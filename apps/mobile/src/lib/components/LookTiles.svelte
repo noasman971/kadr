@@ -30,17 +30,19 @@
   $effect(() => () => tool.leaveLookTiles());
 </script>
 
-<div class="looks">
+<div class="looks" aria-busy={tool.areLookPicturesComing}>
   <TileGrid
     label={translate("picture.tab.look")}
     items={tiles}
     {chosen}
     onChoose={(item) => void tool.chooseLookTile(item.id)}
-    aspectRatio={lookTileProportion(pictures?.[0])}
+    aspectRatio={lookTileProportion(editorSession.view, clip)}
   >
     {#snippet tile(item)}
       {#if pictures}
         <LookPicture picture={pictures[LOOK_TILES.indexOf(item.id)] ?? null} />
+      {:else if tool.areLookPicturesComing}
+        <span class="awaited" aria-hidden="true"></span>
       {:else if item.id === NO_LOOK}
         <NoneMark />
       {/if}
@@ -88,6 +90,21 @@
     min-height: calc(100% + 20px);
     margin: 0 -20px -20px;
     padding: 4px 20px 20px;
+  }
+
+  /* The first pictures of a large video take a moment. */
+  .awaited {
+    width: 100%;
+    height: 100%;
+    background: currentColor;
+    opacity: 0.12;
+    animation: breathe 1.2s ease-in-out infinite alternate;
+  }
+
+  @keyframes breathe {
+    from {
+      opacity: 0;
+    }
   }
 
   .file {

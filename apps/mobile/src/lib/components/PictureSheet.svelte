@@ -6,7 +6,7 @@
   stabilisation. Each change is one undo step on the clip and the project the
   sheet was opened on (`pictureTool.svelte.ts`); a slider sends its value when
   the finger leaves it.
-  *On every clip*, beside the title, gives the other clips of the video what the
+  *Apply to every clip*, beside the title, gives the other clips of the video what the
   shown part sets.
 -->
 <script lang="ts">
@@ -136,7 +136,7 @@
             {@render colorSlider({ name: "vignetteSoftness", minimum: 0, maximum: 100, step: 1, shownPerUnit: 100 })}
           {/if}
         {/if}
-        {#if hasColorChanges(clip) || clip.colorLut}
+        {#if hasColorChanges(clip)}
           <button class="delete" type="button" onclick={() => void tool.resetColor()}>
             <Icon name="undo" size={18} />
             {translate("picture.resetColor")}

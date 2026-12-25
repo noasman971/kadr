@@ -353,7 +353,7 @@ export const mobileEnglishMessages = {
   "picture.lookChange": "Import another .cube file",
   "picture.lookAdded": "Look added",
   "picture.lookHint": "A .cube file is a look made with another program, or sold in a pack. It is copied into Kadr.",
-  "picture.onEveryClip": "On every clip of the video",
+  "picture.onEveryClip": "Apply to every clip of the video",
   "picture.turn": "Turn a quarter",
   "picture.crop": "Crop on the picture",
   "picture.cropHint": "Drag a handle on an edge of the picture to crop that side.",

@@ -2,7 +2,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { NOTICE_MILLISECONDS, onceRead } from "./noticeMoment";
+import { NOTICE_MILLISECONDS, NOTICE_WITH_UNDO_MILLISECONDS, onceRead } from "./noticeMoment";
 
 /** A page the test shows and hides. */
 class FakePage extends EventTarget {
@@ -29,6 +29,15 @@ describe("a notice", () => {
     page.show(false);
     page.show(true);
     vi.advanceTimersByTime(NOTICE_MILLISECONDS);
+    expect(fade).toHaveBeenCalledOnce();
+  });
+
+  it("that offers to undo leaves the time to reach it", () => {
+    const fade = vi.fn();
+    onceRead(fade, new FakePage(), NOTICE_WITH_UNDO_MILLISECONDS);
+    vi.advanceTimersByTime(NOTICE_WITH_UNDO_MILLISECONDS - 1);
+    expect(fade).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
     expect(fade).toHaveBeenCalledOnce();
   });
 
