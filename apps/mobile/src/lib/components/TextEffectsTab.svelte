@@ -1,6 +1,7 @@
 <!-- A title's lettering: Kadr's, each drawn on its own name; the first one takes it off. -->
 <script lang="ts">
   import type { TextLibraryView } from "$desktop/api/types";
+  import { tileWords } from "$desktop/titles/tileWords";
   import { builtInStyleLabel } from "$desktop/titles/titleStyleSettings";
 
   import NoneMark from "./NoneMark.svelte";
@@ -8,7 +9,6 @@
   import TileGrid from "./TileGrid.svelte";
   import { translate, translateDesktopText } from "../i18n/translate";
   import { editorSession } from "../state/editorSession.svelte";
-  import { tileWords } from "../titles/tileWords";
 
   let { library }: { library: TextLibraryView } = $props();
 

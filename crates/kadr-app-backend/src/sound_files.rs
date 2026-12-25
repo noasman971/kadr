@@ -17,6 +17,10 @@ const SOUND_EXTENSION: &str = "mp3";
 const CREDIT_SUFFIX: &str = ".credit.json";
 /// The longest name given to a file, its extension included.
 const LONGEST_FILE_NAME_IN_CHARACTERS: usize = 80;
+/// The longest title and author in a name, in bytes: Android counts a name in
+/// bytes, 255 of them, and a letter takes up to four. What is added after
+/// (` (1000).mp3.credit.json`) has room left.
+const LONGEST_FILE_STEM_IN_BYTES: usize = 224;
 /// A credit is a few hundred bytes: a larger file is not one.
 const LARGEST_CREDIT_IN_BYTES: u64 = 64 * 1024;
 /// How many files of the same name are tried ("Rain (2).mp3") before giving up.
@@ -126,7 +130,10 @@ fn file_stem_of(title: &str, author: &str) -> String {
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
-    let name: String = name.chars().take(longest).collect();
+    let mut name: String = name.chars().take(longest).collect();
+    while name.len() > LONGEST_FILE_STEM_IN_BYTES {
+        name.pop();
+    }
     // Windows drops the dots and spaces that end a name.
     let name = name.trim_matches(['.', ' ']);
     let first_part = name.split('.').next().unwrap_or_default().trim();
@@ -210,6 +217,9 @@ mod tests {
     fn a_name_is_never_too_long_nor_a_device_of_windows() {
         let long = file_stem_of(&"é".repeat(200), "x");
         assert_eq!(long.chars().count(), 76);
+        // Four bytes each: Android would refuse the credit's name.
+        let long = file_stem_of(&"\u{20000}".repeat(80), "x");
+        assert_eq!(long.len(), 224);
         assert_eq!(file_stem_of("CON.x", ""), "Sound CON.x -");
         assert_eq!(file_stem_of("com1.", ""), "Sound com1. -");
         assert_eq!(file_stem_of("???", ""), "-");

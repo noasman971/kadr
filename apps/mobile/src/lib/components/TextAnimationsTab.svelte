@@ -13,6 +13,7 @@
   } from "$desktop/state/textAnimationEdits";
   import { TICKS_PER_SECOND } from "$desktop/time/ticks";
   import { animationLabel, loopLabel } from "$desktop/titles/textLibrary";
+  import { ENTRY_TILE_CYCLE, EXIT_TILE_CYCLE, loopTileCycle } from "$desktop/titles/tileWords";
 
   import CategoryChips from "./CategoryChips.svelte";
   import NoneMark from "./NoneMark.svelte";
@@ -21,7 +22,6 @@
   import TileGrid from "./TileGrid.svelte";
   import { formatNumber, translate, translateDesktopText } from "../i18n/translate";
   import { editorSession } from "../state/editorSession.svelte";
-  import { ENTRY_TILE_CYCLE, EXIT_TILE_CYCLE, loopTileCycle } from "../titles/tileWords";
 
   let { library }: { library: TextLibraryView } = $props();
 

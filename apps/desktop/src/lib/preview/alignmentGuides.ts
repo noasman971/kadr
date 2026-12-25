@@ -1,10 +1,10 @@
-// The guides that tell when what a finger moves on the preview is well placed
-// (decision record 0147): in the middle of the picture, against one of its
+// The guides that tell when what a finger or the mouse moves on the preview is well
+// placed (decision records 0147 and 0159): in the middle of the picture, against one of its
 // edges, or in line with another title or clip shown at the same moment. Close
 // to such a place, what is moved lands on it exactly. Everything is in canvas
 // pixels, and pure, so it is tested without a screen.
 
-import { applyMatrix, type AffineMatrix, type Point } from "$desktop/blur/sourceMapping";
+import { applyMatrix, type AffineMatrix, type Point } from "../blur/sourceMapping";
 
 /** The upright rectangle around a picture on the canvas. */
 export interface Bounds {

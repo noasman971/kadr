@@ -23,6 +23,7 @@
   import { blurTool } from "../../state/blurTool.svelte";
   import { describeError, isSupersededError } from "../../state/errors";
   import { fullScreenPreview } from "../../state/fullScreenPreview.svelte";
+  import { placeTool } from "../../state/placeTool.svelte";
   import { playback } from "../../state/playback.svelte";
   import { preferences, type PreviewQuality } from "../../state/preferences.svelte";
   import { proxies } from "../../state/proxies.svelte";
@@ -33,6 +34,7 @@
   import ToastStack from "../../ui/ToastStack.svelte";
   import BlurOverlay from "./BlurOverlay.svelte";
   import KeyColorPickerOverlay from "./KeyColorPickerOverlay.svelte";
+  import PlaceOverlay from "./PlaceOverlay.svelte";
 
   interface Props {
     view: ProjectView;
@@ -76,6 +78,7 @@
     timeTicks: Math.min(editor.playheadTicks, Math.max(0, view.durationTicks - 1)),
     width: Math.round(requestedSize.width),
     height: Math.round(requestedSize.height),
+    trial: placeTool.trial,
   });
 
   // The size alone, not `wantedFrame`: the playback frames must not start again at
@@ -99,7 +102,13 @@
     isSlowToReach: (timeTicks) => showsVideoWithoutProxy(view, timeTicks, (filePath) => proxies.stateOf(filePath)?.state === "ready"),
     isPlaybackRunning: () => isPlaybackRunning,
     requestFrame: (wanted, isQuick) =>
-      backend.renderPreviewFrame(wanted.timeTicks, wanted.width, wanted.height, isQuick ? "quickStill" : "still"),
+      backend.renderPreviewFrame(
+        wanted.timeTicks,
+        wanted.width,
+        wanted.height,
+        isQuick ? "quickStill" : "still",
+        wanted.trial,
+      ),
     draw: showFrame,
     onFailure: showFailure,
     isSuperseded: isSupersededError,
@@ -185,6 +194,13 @@
     return blurTool.unavailableReason();
   });
 
+  /** The grey around the picture is beside everything it shows. */
+  function handleStagePress(event: PointerEvent): void {
+    if (event.button === 0 && event.target === event.currentTarget) {
+      placeTool.letGoOfChoice();
+    }
+  }
+
   function toggleBlurTool(): void {
     if (blurTool.isActive) {
       blurTool.cancel();
@@ -199,7 +215,13 @@
 </script>
 
 <section class="preview" class:full-screen={fullScreenPreview.isOn} aria-label={t("preview.quality")}>
-  <div class="stage" bind:clientWidth={stageWidth} bind:clientHeight={stageHeight}>
+  <div
+    class="stage"
+    role="presentation"
+    bind:clientWidth={stageWidth}
+    bind:clientHeight={stageHeight}
+    onpointerdown={handleStagePress}
+  >
     <div
       class="picture"
       class:hidden={!hasContent}
@@ -209,6 +231,7 @@
     >
       <canvas bind:this={canvas} class:visible={hasFrame}></canvas>
       {#if hasContent}
+        <PlaceOverlay {view} displayWidth={displaySize.width} displayHeight={displaySize.height} />
         <BlurOverlay {view} displayWidth={displaySize.width} displayHeight={displaySize.height} />
         <KeyColorPickerOverlay {view} displayWidth={displaySize.width} displayHeight={displaySize.height} />
       {/if}

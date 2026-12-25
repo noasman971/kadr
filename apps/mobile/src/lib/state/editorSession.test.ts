@@ -8,6 +8,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type {
+  AddFoundSoundRequest,
   NormalizeLoudnessResponse,
   BlurShapeChoice,
   ClipOverlay,
@@ -16,6 +17,8 @@ import type {
   ExportEvent,
   ExportFormats,
   ExportStarted,
+  FoundSound,
+  ProjectSoundCredits,
   ProjectView,
   SilencePlan,
   SilenceSearchSettings,
@@ -50,6 +53,7 @@ const backend = vi.hoisted(() => ({
   openProject: vi.fn<(fileName: string) => Promise<ProjectView>>(),
   closeProject: vi.fn<() => Promise<void>>(),
   applyEdit: vi.fn<(request: EditRequest, openingIdentity: number | null) => Promise<EditResponse>>(),
+  addFoundSound: vi.fn<(request: AddFoundSoundRequest) => Promise<EditResponse>>(),
   listSpeechModels: vi.fn<() => Promise<SpeechModelsView>>(),
   transcribeSpeech:
     vi.fn<
@@ -131,6 +135,9 @@ const backend = vi.hoisted(() => ({
   listMediaVideos: vi.fn<() => Promise<MediaVideo[]>>(),
   renameProject: vi.fn<(fileName: string, newName: string) => Promise<string>>(),
   deleteProject: vi.fn<(fileName: string) => Promise<void>>(),
+  projectSoundCredits: vi.fn<(openingIdentity: number) => Promise<ProjectSoundCredits>>(() =>
+    Promise.resolve({ text: null, soundCount: 0 }),
+  ),
 }));
 
 vi.mock("../api/editorBackend", () => backend);
@@ -985,6 +992,32 @@ describe("the export", () => {
   });
 });
 
+describe("music and sounds", () => {
+  it("are asked what the exported file owes, with the edits before it and none after", async () => {
+    const session = await sessionWithAProject();
+    const answer = pendingAnswer<ProjectSoundCredits>();
+    backend.projectSoundCredits.mockReturnValueOnce(answer.promise);
+    backend.startExport.mockResolvedValue({ filePath: "Exports/Interview.mp4" } as ExportStarted);
+    const starting = session.startExport("mp4");
+    const editing = session.edit({ type: "setAllTracksMuted", isMuted: true });
+    await vi.waitFor(() => expect(backend.projectSoundCredits).toHaveBeenCalledWith(7));
+    expect(backend.applyEdit).not.toHaveBeenCalled();
+    answer.resolve({ text: "Epic Unease, Kevin MacLeod", soundCount: 1 });
+    await Promise.all([starting, editing]);
+    expect(session.exportCredits.text).toBe("Epic Unease, Kevin MacLeod");
+  });
+
+  it("are forgotten with the project", async () => {
+    const session = await sessionWithAProject();
+    session.soundFinder.open();
+    expect(session.soundFinder.isOpen).toBe(true);
+    await session.closeProject();
+    expect(session.soundFinder.isOpen).toBe(false);
+    session.soundFinder.open();
+    expect(session.soundFinder.isOpen).toBe(false);
+  });
+});
+
 describe("changes counted from what a clip shows", () => {
   /** The project whose clip is turned by `rotation`, mirrored or not. */
   function viewWithPicture(revision: number, rotation: number, isFlippedHorizontally: boolean): ProjectView {
@@ -1403,6 +1436,7 @@ const OVERLAY: ClipOverlay = {
   sourceTimeTicks: 0,
   sourceToCanvas: [1, 0, 0, 1, 0, 0],
   visibleSource: [0, 0, 1920, 1080],
+  restingBounds: [0, 0, 1920, 1080],
   minimumRegionSide: 16,
   blurBoxes: [
     {
@@ -1744,7 +1778,7 @@ describe("adding media and music", () => {
     expect(backend.applyEdit).toHaveBeenLastCalledWith({ type: "removeClips", clipIds: [30], closeGaps: false }, 7);
   });
 
-  it("reorders the main track in one step, and mutes every sound at once", async () => {
+  it("reorders the main track in one step", async () => {
     const session = await sessionWithMusic();
     await session.reorderClip(4, 0);
     expect(backend.applyEdit).toHaveBeenLastCalledWith({ type: "moveClipInTrackOrder", clipId: 4, newPlace: 0 }, 7);
@@ -1752,10 +1786,57 @@ describe("adding media and music", () => {
     backend.applyEdit.mockClear();
     await session.reorderClip(3, 0);
     expect(backend.applyEdit).not.toHaveBeenCalled();
+  });
 
-    expect(session.isAllMuted).toBe(false);
-    await session.setAllMuted(true);
-    expect(backend.applyEdit).toHaveBeenLastCalledWith({ type: "setAllTracksMuted", isMuted: true }, 7);
+  /** Has the project say which of its two tracks with sound are muted, as the back end answers. */
+  function withMuted(view: ProjectView, main: boolean, music: boolean): ProjectView {
+    return { ...view, tracks: view.tracks.map((track) => ({ ...track, isMuted: track.kind === "audio" ? music : main })) };
+  }
+
+  it("silences the videos and leaves the music playing, then turns their sound back on", async () => {
+    const session = await sessionWithMusic();
+    expect(session.videosSound).toBe("playing");
+    backend.applyEdit.mockResolvedValue({
+      view: withMuted(projectWithMusic(2), true, false),
+      outcome: { createdClipIds: [], notices: [] },
+    } as unknown as EditResponse);
+    await session.toggleVideosSound();
+    expect(backend.applyEdit).toHaveBeenLastCalledWith({ type: "setTrackMuted", trackId: 1, isMuted: true }, 7);
+    expect(session.videosSound).toBe("silenced");
+    await session.toggleVideosSound();
+    expect(backend.applyEdit).toHaveBeenLastCalledWith({ type: "setTrackMuted", trackId: 1, isMuted: false }, 7);
+  });
+
+  it("brings every sound back in a project whose every sound was silenced", async () => {
+    const session = await sessionWithMusic();
+    backend.openProject.mockResolvedValue(withMuted(projectWithMusic(1, 8), true, true));
+    await session.openProject("Older.kadr");
+    expect(session.videosSound).toBe("silenced");
+    await session.toggleVideosSound();
+    expect(backend.applyEdit).toHaveBeenLastCalledWith({ type: "setAllTracksMuted", isMuted: false }, 8);
+  });
+
+  it("brings back a music silenced before, under photos or beside a sound added since", async () => {
+    const session = await sessionWithMusic();
+    const silenced = withMuted(projectWithMusic(1, 8), false, true);
+    const photos = silenced.tracks.map((track) => ({ ...track, hasSound: track.kind === "audio" }));
+    const addedSince = { ...projectWithMusic().tracks[1], id: 6, clips: [] } as unknown as ProjectView["tracks"][number];
+    for (const tracks of [photos, [...withMuted(silenced, true, true).tracks, addedSince]]) {
+      backend.openProject.mockResolvedValue({ ...silenced, tracks });
+      await session.openProject("Older.kadr");
+      expect(session.videosSound).toBe("silenced");
+      await session.toggleVideosSound();
+      expect(backend.applyEdit).toHaveBeenLastCalledWith({ type: "setAllTracksMuted", isMuted: false }, 8);
+    }
+  });
+
+  it("shows no speaker when the main track has no sound", async () => {
+    const session = await sessionWithMusic();
+    const view = projectWithMusic(1, 8);
+    const silentMain = view.tracks.map((track) => ({ ...track, hasSound: track.kind === "audio" }));
+    backend.openProject.mockResolvedValue({ ...view, tracks: silentMain });
+    await session.openProject("Photos.kadr");
+    expect(session.videosSound).toBeNull();
   });
 });
 
@@ -2062,6 +2143,21 @@ describe("a project left while something is on its way", () => {
     opened.resolve(projectView());
     expect(await renaming).toBe(true);
     expect(asked).toEqual(["close", "rename"]);
+  });
+
+  it("says that a sound still downloading was not added", async () => {
+    const session = await sessionWithMusic();
+    const download = pendingAnswer<EditResponse>();
+    backend.addFoundSound.mockReturnValueOnce(download.promise);
+    session.soundFinder.toggleAdding({ id: "music", title: "Epic Unease", kind: "music" } as FoundSound);
+    await settle();
+    await session.closeProject();
+    expect(session.view).toBeNull();
+    expect(session.notice).toBe(translate("home.oneFileNotAdded", { name: "Interview" }));
+    // What the back end answers, once it has stopped it.
+    download.reject({ code: "superseded", details: "", fileName: null });
+    await settle();
+    expect(session.failure).toBeNull();
   });
 
   it("says at once which added files are lost, and only once", async () => {

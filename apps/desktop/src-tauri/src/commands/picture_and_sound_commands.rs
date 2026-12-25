@@ -15,6 +15,8 @@ use tauri::ipc::Response;
 
 use crate::app_state::AppState;
 use crate::command_error::{CommandError, CommandResult, ErrorCode};
+use crate::commands::placing_commands::project_to_draw;
+use crate::editing::EditRequest;
 use crate::media_workers::{
     LARGEST_THUMBNAIL_SIDE_IN_PIXELS, PictureReply, PreviewFrameKind, bounded_size,
 };
@@ -27,16 +29,19 @@ const LARGEST_PREVIEW_SIDE_IN_PIXELS: u32 = 3840;
 /// `kind` says how it waits for its turn: one of the next frames of playback is
 /// rendered in the order asked, any other replaces every frame still waiting
 /// (decision record 0131), and a quick one may show a video without a proxy a
-/// little early (decision record 0077).
+/// little early (decision record 0077). With `trial`, the frame shows what that edit
+/// would make of the project, which it leaves as it is (decision record 0159).
 #[tauri::command]
 pub async fn render_preview_frame(
     state: State<'_, AppState>,
+    trial: Option<Box<EditRequest>>,
     time_ticks: u64,
     max_width: u32,
     max_height: u32,
     kind: PreviewFrameKind,
 ) -> CommandResult<Response> {
     let project = state.with_open_project(|open_project| Ok(open_project.snapshot()))?;
+    let project = project_to_draw(project, trial).await?;
     let timeline_time = Timestamp::from_ticks(time_ticks);
     state
         .proxies

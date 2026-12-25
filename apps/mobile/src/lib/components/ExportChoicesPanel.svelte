@@ -54,6 +54,10 @@
   ];
 
   const canExport = $derived(choices.kind !== "sound" || editorSession.hasSound);
+  /** A sound still downloading is not in the project yet; a GIF and a picture have no sound to miss. */
+  const willMissSound = $derived(
+    editorSession.soundFinder.isDownloading && (choices.kind === "video" || choices.kind === "sound"),
+  );
   const megabytes = $derived(tool.estimatedBytes === null ? null : Math.max(0.1, tool.estimatedBytes / 1_000_000));
 </script>
 
@@ -112,6 +116,11 @@
       onChoose={(pictureFormat: PictureFormat) => tool.choose({ pictureFormat })}
     />
     <p class="hint">{translate("export.pictureHint")}</p>
+  {/if}
+
+  <!-- Over the button, where it is read before it; the button stays in place once the sound is there. -->
+  {#if willMissSound}
+    <p class="hint" role="status">{translate("export.soundOnItsWay")}</p>
   {/if}
 
   <div class="end">

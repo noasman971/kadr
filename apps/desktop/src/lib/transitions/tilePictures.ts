@@ -1,7 +1,8 @@
-// The two pictures the tiles of the transition sheet move, with the blurred,
+// The two pictures the transition tiles of both apps move, with the blurred,
 // pixelated and mirrored copies their drawings read (`transitionDrawing.ts`):
 // made once for all the tiles, so that moving them costs only a few copies.
 
+import type { RgbaPicture } from "../api/binaryMessages";
 import { BLUR_RADII, PIXELATED_SIDES, type TilePicture } from "./transitionDrawing";
 
 /** What stands for a picture not made yet, or a side where there is none. */
@@ -27,7 +28,7 @@ function newCanvas(side: number): { canvas: PictureCanvas; context: CanvasRender
 }
 
 /** `picture` cropped around its middle into a square of `side` pixels, with its copies. */
-export function tilePictureOf(picture: ImageBitmap, side: number): TilePicture {
+export function tilePictureOf(picture: ImageBitmap | HTMLCanvasElement, side: number): TilePicture {
   const { canvas, context } = newCanvas(side);
   const cropped = Math.min(picture.width, picture.height);
   context.imageSmoothingQuality = "high";
@@ -43,6 +44,59 @@ export function plainTilePicture([top, bottom]: PlainPicture, side: number): Til
   gradient.addColorStop(1, bottom);
   context.fillStyle = gradient;
   context.fillRect(0, 0, side, side);
+  return withCopies(canvas, side);
+}
+
+/** A picture answered by the back end as a tile picture: its largest centred square. */
+export function tilePictureOfPixels(picture: RgbaPicture, side: number): TilePicture {
+  const canvas = document.createElement("canvas");
+  canvas.width = picture.width;
+  canvas.height = picture.height;
+  canvas.getContext("2d")?.putImageData(new ImageData(picture.pixels, picture.width, picture.height), 0, 0);
+  return tilePictureOf(canvas, side);
+}
+
+/** A plain landscape in four flat colours: what the computer's tiles move before there is a cut. */
+export interface ExampleScene {
+  sky: string;
+  sun: string;
+  far: string;
+  near: string;
+  /** Where the sun is, in tile sides. */
+  sunAt: readonly [x: number, y: number];
+}
+
+/** Two calm scenes, told apart at a glance: a cool one, then a warm one. */
+export const EXAMPLE_LEAVING: ExampleScene = {
+  sky: "#5d7390",
+  sun: "#cfd8e3",
+  far: "#41546d",
+  near: "#2f3e52",
+  sunAt: [0.3, 0.3],
+};
+export const EXAMPLE_ARRIVING: ExampleScene = {
+  sky: "#c79f7f",
+  sun: "#f3e2cc",
+  far: "#96705a",
+  near: "#6b4d40",
+  sunAt: [0.7, 0.36],
+};
+
+/** `scene` as a tile picture. */
+export function exampleTilePicture(scene: ExampleScene, side: number): TilePicture {
+  const { canvas, context } = newCanvas(side);
+  const disc = (color: string, x: number, y: number, radius: number): void => {
+    context.fillStyle = color;
+    context.beginPath();
+    context.arc(x * side, y * side, radius * side, 0, 2 * Math.PI);
+    context.fill();
+  };
+  context.fillStyle = scene.sky;
+  context.fillRect(0, 0, side, side);
+  disc(scene.sun, ...scene.sunAt, 0.11);
+  // Two hills: the tops of large circles.
+  disc(scene.far, 1 - scene.sunAt[0], 1.32, 0.72);
+  disc(scene.near, scene.sunAt[0], 1.55, 0.8);
   return withCopies(canvas, side);
 }
 

@@ -1,5 +1,5 @@
-// What each transition looks like, drawn small on a canvas for the tiles of the
-// transition sheet: one function by kind, from two pictures and how far the
+// What each transition looks like, drawn small on a canvas for the tiles of both
+// apps' lists: one function by kind, from two pictures and how far the
 // transition is. They follow the engine's own formulas (`kadr-render`,
 // `transitions.rs` and `transition_combining/combine.rs`) with what a 2D canvas
 // does fast: moved pictures, clipped shapes, a few copies laid over each other
@@ -7,7 +7,7 @@
 //
 // Lengths are fractions of the tile's side, x to the right and y downwards.
 
-import type { TransitionDirection, TransitionKind } from "$desktop/api/types";
+import type { TransitionDirection, TransitionKind } from "../api/types";
 
 /** What the drawings use of a canvas (tests give one that reads its points). */
 export type TileContext = Pick<

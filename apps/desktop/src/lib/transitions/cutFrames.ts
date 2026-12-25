@@ -1,11 +1,11 @@
-// Which moments of which files the tiles of the transition sheet show: the last
-// picture before the edge and the first one after it, as the timeline's
-// thumbnails (`thumbnailCache.ts`). Pure functions of the project view.
+// Which moments of which files both apps' transition tiles show: the last
+// picture before the edge and the first one after it, asked as the timeline's
+// thumbnails are. Pure functions of the project view.
 
-import type { ClipEdgeName, ClipView, ProjectView } from "$desktop/api/types";
-import { sourceTicksAt } from "$desktop/time/clipSourceTime";
-import { TICKS_PER_SECOND } from "$desktop/time/ticks";
-import { neighbourAtEdge } from "$desktop/transitions/transitions";
+import type { ClipEdgeName, ClipView, ProjectView } from "../api/types";
+import { sourceTicksAt } from "../time/clipSourceTime";
+import { TICKS_PER_SECOND } from "../time/ticks";
+import { neighbourAtEdge } from "./transitions";
 
 /** Moments are rounded to this, so that a small change of the cut asks for no new picture. */
 const TIME_STEP_TICKS = TICKS_PER_SECOND / 5;

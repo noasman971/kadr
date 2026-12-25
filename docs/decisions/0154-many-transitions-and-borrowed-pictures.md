@@ -146,3 +146,23 @@ never leaving less than a 160-pixel preview (decision record 0145).
   (undo does restore them), as after a trim.
 - The box of a tracked blur is drawn at the clip's resting place in the preview
   during a combined transition; the blur itself follows the picture.
+
+## Addition of 2026-12-25: the same tiles on the computer
+
+The computer listed the thirty-three styles by name only. Its library now has a
+*Transitions* tab with the phone's moving tiles ([ux.md](../ux.md), "Transitions as
+moving tiles").
+
+- **One drawing for both apps.** The tiles' drawings, clock, pictures and cuts live in
+  `apps/desktop/src/lib/transitions/`, which the phone imports; a new style is drawn
+  once. They stay approximations of `combine.rs`: the preview plays the real one.
+- **A tab, not a dialog.** The tiles stay open beside the preview, so that styles are
+  tried one after the other. Going to a cut is not asked: the tab names the one it would
+  change (`cutToChange`).
+- **The computer's rules stay.** A click sends the inspector's requests
+  (`setEdgeTransition`, `applyTransitionToCuts`), which never move a clip; borrowing
+  pictures remains the phone's.
+- **The cut's pictures are thumbnails**, asked as the timeline's are. The preview thread
+  is never asked for a tile, and no tile moves while the project plays.
+- **The inspector's lists stay**: they also set the direction, and the edges that touch no
+  other clip.

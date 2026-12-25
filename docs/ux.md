@@ -65,7 +65,7 @@ Shown when the app starts, and when the user clicks the Kadr logo in the editor.
 | Area | Content |
 |---|---|
 | **Top bar** | Logo (back to Home), project name (rename in place), save state, undo and redo (tooltip names the step: "Undo: split clip"), project format chip (opens the project in the inspector), shortcuts `?`, settings, **Export** |
-| **Library** (left) | *Media* tab: imported files as thumbnails with kind icon, length, a check when used in the timeline, and a **+** to add at the end. *Text* tab: title styles to add. *Sounds* tab: music and sound effects found on the internet |
+| **Library** (left) | *Media* tab: imported files as thumbnails with kind icon, length, a check when used in the timeline, and a **+** to add at the end. *Sounds* tab: music and sound effects found on the internet. *Text* tab: title styles, subtitles, and every text template and effect as a moving tile. *Transitions* tab: every transition as a moving tile |
 | **Preview** (centre) | The project frame at the playhead, letterboxed to the project format. Transport: timecode, go to start, previous frame, play/pause, next frame, go to end, preview quality |
 | **Inspector** (right) | The selected clip's settings, in folding sections; the project's settings when nothing is selected |
 | **Timeline** (bottom) | Toolbar (split, delete, add a title, snapping, zoom, fit), ruler, track headers, tracks, playhead |
@@ -213,6 +213,34 @@ speed (*1.5×*, or *0.3–2.5×* for a speed curve), a clip played backwards (a 
 icon) and a changed volume (*60 %*) as badges; sound fades as ramps over the
 waveform (the shaded part is the fade).
 
+### Transitions as moving tiles
+
+What the person wants: to see what a transition does before choosing it, on their own
+pictures, without learning the names of thirty-three styles.
+
+The library's *Transitions* tab shows each style as a tile that plays between the two
+pictures of one cut, there and back (decision record 0154). The line on top says which
+cut: *"Cut at 00:06:00"*. It is the cut at the start of the selected clip, else the one
+at its end; without a selection, the cut nearest to the playhead, while the project
+plays too. A click moves the playhead a little, maybe nearer to another track's cut: the
+tab stays at the same cut until the person moves the playhead, so that styles can be
+tried one after the other. Chips keep one category.
+
+- **A click** puts the transition at that cut, plays it once on the preview from a
+  little before to a little after, and rests in its middle. One undo step. The length
+  the cut's transition had stays; a new one lasts half a second. A click on the style
+  already there, which is outlined, only plays it again.
+- **Under the tiles**: the *Duration*, *None*, and *At every cut*, which gives every cut
+  of that track the same transition, in one undo step too.
+- **Without two clips side by side**, the tiles show two plain landscapes and cannot be
+  clicked; the line says *"Put two clips side by side to add a transition."*
+- The tiles stop while the project plays, so that the preview keeps the computer to
+  itself, and when the window is hidden. With the system's *reduce motion*, each
+  stands partway through its transition and moves only under the pointer.
+
+The inspector's *Transitions* section stays, for a clip's other edges, the direction and
+the edges without a cut.
+
 ### 6. Adjust a clip (inspector)
 
 Changes show in the preview immediately; each finished gesture (a slider released, a
@@ -247,6 +275,47 @@ sideways on the field. Each section has a *Reset*.
 
 Position, scale, rotation, opacity and volume can be **animated with keyframes**
 (phase 8e, see [Animate a clip](#animate-a-clip-keyframes-phase-8e)).
+
+### Place it on the picture (decision record 0159)
+
+A title, a video or a picture is also placed with the mouse, on the preview itself,
+while nothing plays:
+
+- **Click** on it to choose it: the one drawn on top at that point. A click beside
+  everything lets the choice go, and so does one on the grey around the picture. What
+  is chosen has a thin outline, a square at each corner and a round handle above it
+  (inside the picture when there is no room above, as for a video that fills it).
+- **Drag** it to move it. A title or an overlay need not be chosen first, even lying on
+  the chosen video. A video or a picture that goes from one side of the canvas to the
+  other does: the first press only chooses it, so that missing a title by a little never
+  moves the video behind.
+- **Drag a corner** to resize it around its middle, proportions kept. It holds at its
+  own size (100 %).
+- **Drag the round handle** to turn it. It holds on the quarter turns.
+- **Guides**: while it moves, a thin line shows when its middle or an edge lines up with
+  the canvas's, or with another title or clip shown then, and it holds there. What lines
+  up is its own place: a title that floats, or that slides in at that moment, is drawn a
+  little beside the guide, and is centred when it stands still.
+- **Ctrl** or **Alt** held lets everything pass freely. **Shift** keeps a move to one direction, and
+  turns by steps of 15°.
+- Beside the pointer: the position (pixels from the middle of the canvas, as in the
+  inspector), the size or the angle.
+- **Escape** during a drag puts it back.
+- **Double-click** on a title: its words are ready to be typed over, in the inspector.
+- **Arrow keys**, once the preview has been clicked: 1 pixel of the canvas, 10 with
+  Shift.
+
+The picture follows the mouse, drawn as the export would write it. Letting go is one
+undo step; so are arrow keys pressed less than half a second apart. A value that is
+animated gets a keyframe at the playhead. Something always stays in sight on the canvas,
+to be taken again.
+
+The outline is not there while the edit plays, in full screen, while the blur tool or the
+eyedropper is on, when several clips are selected, nor when the chosen clip does not show
+under the playhead. One that is out of the canvas has no outline either: the arrow keys
+and the inspector's numbers bring it back. The boxes of a clip's blurs stay above it (a press on one corrects
+the blur) and are not drawn while the clip moves, until its new place is known. Subtitles are placed by their track's
+style, not here.
 
 With nothing selected, the inspector shows the **project** (phase 8j):
 
@@ -342,7 +411,7 @@ phase 8i) show and change the same way.
 *Add a title* (toolbar), the *Text* tab or **T** adds a title at the playhead, on a
 *Titles* track above the videos (created if needed), 3 seconds long, selected, with
 the inspector's text field focused. The *Text* tab offers a few ready-made styles
-(title, subtitle at the bottom, big centred word).
+(title, subtitle at the bottom, big centred word), then the templates and effects below.
 
 The inspector's **Animation** section (phase 8j) sets how the title appears and
 disappears: choosing a kind starts a 0.8-second animation (a slide goes up), whose
@@ -355,6 +424,29 @@ never transitions (decision 0050).
 The *Font* list (titles and subtitles) starts with the fonts that are part of Kadr, by
 kind (*Bold*, *Elegant*, *Handwritten*, *Retro & fun*, *Tech*): they look the same on
 every computer and phone. The computer's own follow.
+
+### Texts as moving tiles
+
+Under its three plain titles and the subtitles, the *Text* tab shows the *Templates* and
+the *Effects* (decision record 0155) as tiles, each drawn with its font, its colours and
+its animation. Templates have categories.
+
+- **With no title selected**, a tile writes its own name, and a click adds a text in that
+  look at the playhead, selected, with the caret in its words.
+- **With one title selected**, the tiles write its first words, and a click gives it the
+  look: its words and its place in time stay. Looks can be tried one after the other,
+  each one undo step. A line over the tiles says which of the two a click does.
+- The playhead goes to a moment when all the words show: many templates start empty.
+- A double click counts as one, and leaves the caret in the new text's words.
+- The tiles stop as the transitions' do ("Transitions as moving tiles" above).
+- What stands above them is short, so that the first tiles show without scrolling: the
+  subtitles are three small buttons in one row (*Import*, *Add*, *Automatic*), whose
+  tooltips say the rest.
+
+In both tabs, Tab reaches one tile, the arrows go to the others and Enter chooses. After
+a click with the mouse the arrows still step through the frames, as everywhere else.
+
+The inspector's *Template* and *Look* lists stay, with the looks saved by the person.
 
 ### Style a title (phase 8l)
 
@@ -614,7 +706,7 @@ correction: both parts of a split stay steadied the same way.
 
 The model and the drawing are in [subtitles.md](subtitles.md).
 
-1. **Import.** *Import subtitles (.srt)…* in the *Text* tab, or drop an `.srt` file
+1. **Import.** *Import* under *Subtitles* in the *Text* tab, or drop an `.srt` file
    on the window (the import dialog takes them too). A new subtitle track appears on
    top, named after the file; the first cue is selected, and the notice says how many
    cues came in, with what was fixed to read the file in its details, and offers Undo.
@@ -626,7 +718,8 @@ The model and the drawing are in [subtitles.md](subtitles.md).
 3. **Fix a cue** (inspector, *Subtitle*): the words (`<i>` and `<b>` work; Ctrl+Enter
    validates, Esc cancels), *Start* and *End* to the millisecond, *Split at the
    playhead*, *Merge with the next*, *Delete*. *Add a subtitle at the playhead* (the
-   *Text* tab and the timeline's toolbar) adds a two-second cue and focuses its words.
+   timeline's toolbar; *Add* under *Subtitles* in the *Text* tab) adds a two-second cue
+   and focuses its words.
 4. **Style** (inspector, *Style of the track*, shared by every cue of the track):
    font, size, bold, colour, outline / box / nothing and its colour, outline width,
    bottom or top, margin, widest line. Claude can also set italic, case, letter
@@ -860,6 +953,8 @@ The full list is also in the app (`?`). Shortcuts do not fire while typing in a 
 | | Undo / redo | Ctrl+Z / Ctrl+Y, Ctrl+Shift+Z |
 | | Deselect | Esc |
 | | Add a title at the playhead | T |
+| | Move what is chosen on the preview, once the preview was clicked (Shift: 10 pixels) | ← ↑ ↓ → |
+| | Drag on the preview without guides / in one direction, or by steps of 15° | Alt or Ctrl / Shift (held) |
 | | Blur a region (draw a box on the preview); then Enter to follow it, Esc to leave, arrows to move the box | B |
 | | Next moment of a blur to check | Shift+B |
 | Timeline | Zoom in / out | + / − , Ctrl + wheel |
@@ -897,7 +992,6 @@ sizes and dates use the language's conventions (*17,6 Mo* / *17.6 MB*).
 | Later | Phase |
 |---|---|
 | *Connect to Claude* screen | 7 |
-| Moving and resizing clips directly in the preview, with guides | 7 |
 | Transitions, keyframe curves, silence removal, stabilisation, subtitles | 8 |
 | First-launch tour and sample project; customisable shortcuts; relinking moved files | after the MVP |
 

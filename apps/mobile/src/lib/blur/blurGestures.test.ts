@@ -20,6 +20,7 @@ function overlay(changes: Partial<ClipOverlay> = {}): ClipOverlay {
     sourceTimeTicks: 0,
     sourceToCanvas: [0.5, 0, 0, 0.5, 40, 0],
     visibleSource: [0, 0, 1920, 1080],
+    restingBounds: [40, 0, 1000, 540],
     minimumRegionSide: 16,
     blurBoxes: [],
     ...changes,

@@ -189,6 +189,45 @@ the smallest still covering the panel (`kadr_engine::preview::composition_size_f
 a 4K project in a 1280-pixel panel is composed at 1920 × 1080, then shrunk. Positions
 and text sizes are scaled; videos fit the smaller canvas by themselves.
 
+### Placing with the mouse
+
+Decision record [0159](decisions/0159-placing-in-the-preview.md), what the user sees in
+[ux.md](ux.md#place-it-on-the-picture-decision-record-0159). `PlaceOverlay.svelte` lies
+over the picture, under the blur boxes, and turns pointer positions into canvas pixels;
+`state/placeTool.svelte.ts` holds the gesture; `preview/mousePlacing.ts` and
+`preview/placeHandles.ts` are its rules, pure and tested.
+
+```mermaid
+sequenceDiagram
+    participant Overlay as PlaceOverlay
+    participant Tool as placeTool
+    participant Back as Back end
+    Overlay->>Tool: press(kind, point)
+    Tool->>Tool: wait for the edits asked before
+    Tool->>Back: get_title_overlay, get_clip_overlay (what shows at the playhead)
+    Overlay->>Tool: move(point), as often as the mouse moves
+    Tool-->>Back: render_preview_frame(trial), one at a time, the newest
+    Overlay->>Tool: release()
+    Tool->>Back: apply_edit(setClipValues), once
+```
+
+- `trial` is the edit letting go will send. `render_preview_frame` draws
+  `kadr_app_backend::trial_edit::project_with_trial`: a copy of the project after it,
+  the project itself when it is refused. No undo step, nothing saved.
+- `placeTool.box` is where the element is drawn now: under the mouse, then where it was
+  left until the project's own place is known, then the project's.
+- Two places come back for each element: `pictureToCanvas` / `sourceToCanvas`, where it
+  is drawn at that moment (what the mouse holds, the outline, the handles), and
+  `restingBounds`, its own place without the motion of an animation, a transition or a
+  stabilisation. Guides, neighbours and what stays in sight use the second: on the first,
+  a floating title dropped on the middle was saved up to 28 px beside it.
+- The arrow keys' step is dropped when the clip's own values change meanwhile (Claude's
+  edit), not when another clip's do (`dropOvertakenNudges`).
+- The blur boxes are fetched again when the trial ends, and drawn only then.
+- The guides, boxes and values are shared with the phone
+  (`preview/alignmentGuides.ts`, `pictureGestures.ts`, `canvasElements.ts`): plain
+  TypeScript, without packages nor the desktop's state.
+
 ## Thumbnails and waveforms
 
 Each thumbnail and waveform is made once, then kept in `overviews`, beside the
@@ -488,6 +527,15 @@ for each opening) changes the format:
 
 ![The inspector of a video clip](screenshots/desktop-inspector.jpg)
 
+**The library's Text tab** (`TextTab.svelte`, decision record 0155, "Addition of
+2026-12-25") shows the templates and the built-in looks in a `TileGrid` of `TextTile`s.
+`libraryTiles.chooseText` sends `addTextTemplate` or `addTextEffect` without a selected
+title, `applyTextTemplate` or `applyTextEffect` with one. `titles/textTiles.ts` holds the
+tab's one `TilePlayer`, which the phone uses too: it asks `get_text_tiles` for the tiles
+on the screen and keeps their cycles, from one opening of the tab to the next, within its
+memory (64 MB at most). The tiles that said a title's words are forgotten once they say
+others (`sayWords`); those that say their own names stay.
+
 ![Titles from the Text tab](screenshots/desktop-titles.jpg)
 
 ## Transitions
@@ -550,12 +598,31 @@ Phase 8i, decision records 0050, 0058 and 0154; the model is in
   `fittedEdgeTicks`). At a cut without a transition, the clip after it shows a
   **+** while the pointer is over it or it is selected: a click selects the clip
   and adds a 0.5 s fade at that cut (`setEdgeTransition` with empty `changes`).
+- **The library's Transitions tab** (`TransitionsTab.svelte`, decision record 0154,
+  "Addition of 2026-12-25"): a `TileGrid` of `TransitionTile`s and, under it,
+  `CutTransitionSettings`, made anew for each cut like the inspector's sections.
+  - `state/libraryTiles.svelte.ts` holds what a click does: the cut it goes to
+    (`cutToChange` in `transitions/cuts.ts`), the edit (`ClipTransitionEdits`, start of
+    the clip after the cut), then `playback.playStretch`, which plays a stretch once and
+    rests where it is told. Only the last of several quick clicks is played.
+    `playback.isShowingStretch` says that nobody has moved the playhead since: the next
+    click then goes to the same cut, even with another track's nearer to the playhead.
+  - The two pictures come from `CutPictures` (`transitions/cutPictures.svelte.ts`), as
+    thumbnails; one that comes for a cut left meanwhile is dropped. While the project
+    plays, the line follows the nearest cut, and its pictures are asked at the stop.
+  - `scrollbar-gutter: stable` keeps the tiles' size when a category is too short to
+    scroll: pictures are made for a size.
+  - Every tile moves on one `TileClock` (24 pictures a second), only while it is on the
+    screen (`IntersectionObserver`). `libraryTiles.areAtRest` stops them all while the
+    project plays or the window is hidden.
+  - The drawings (`transitionDrawing.ts`, `pointContext.ts`, `tilePictures.ts`) are
+    shared: the phone's transition sheet imports the same files.
 
 ## Subtitles
 
 Decision record 0056; the model and the drawing are in [subtitles.md](subtitles.md).
 
-- **Import**: *Import subtitles (.srt)…* in the library's Text tab, an `.srt` file
+- **Import**: *Import* under *Subtitles* in the library's Text tab, an `.srt` file
   dropped on the window or picked in the import dialog. `import_subtitle_file` reads
   and parses it in `spawn_blocking`, then adds a subtitle track on top named after the
   file, as the undo step `importSubtitles`. A broken file is answered with the error
@@ -577,7 +644,7 @@ Decision record 0056; the model and the drawing are in [subtitles.md](subtitles.
   `endTicks`; undo label `editSubtitle`, or `moveSubtitle` for times only) and
   `setSubtitleStyle` (`editing/subtitles.rs`). Colour inputs have no opacity: a new
   colour keeps the current one's (`withHexAlpha`), so a half-transparent box stays so.
-- **Adding**: *Add a subtitle at the playhead* (the Text tab and the timeline's
+- **Adding**: *Add* under *Subtitles* (the Text tab) or *Add a subtitle at the playhead* (the timeline's
   toolbar) sends `addSubtitleCue`: on the top subtitle track (a new *Subtitles* track
   if there is none), two seconds, less if the next cue starts sooner; refused when
   less than 0.2 s is free. The inspector then focuses its words.
@@ -590,7 +657,7 @@ Decision record 0056; the model and the drawing are in [subtitles.md](subtitles.
 
 ### Automatic subtitles
 
-Decision record 0057. *Automatic subtitles…* in the Text tab opens
+Decision record 0057. *Automatic* under *Subtitles* in the Text tab opens
 `AutomaticSubtitlesDialog.svelte`:
 
 - **Settings:** the language spoken (detected, or one of the usual ones), the

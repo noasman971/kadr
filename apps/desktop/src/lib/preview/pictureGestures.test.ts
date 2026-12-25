@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import type { ClipView } from "$desktop/api/types";
-import { applyMatrix, type AffineMatrix } from "$desktop/blur/sourceMapping";
+import type { ClipView } from "../api/types";
+import { applyMatrix, type AffineMatrix } from "../blur/sourceMapping";
 
 import {
   LARGEST_PINCHED_SCALE,

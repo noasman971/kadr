@@ -3,9 +3,9 @@
 
 import { describe, expect, it } from "vitest";
 
-import type { RgbaPicture } from "$desktop/api/binaryMessages";
-import type { TextTileRequest } from "$desktop/api/types";
-import { TICKS_PER_SECOND } from "$desktop/time/ticks";
+import type { RgbaPicture } from "../api/binaryMessages";
+import type { TextTileRequest } from "../api/types";
+import { TICKS_PER_SECOND } from "../time/ticks";
 
 import { PICTURES_PER_SECOND, TilePlayer, type Tile } from "./tilePlayer";
 
@@ -168,6 +168,63 @@ describe("the tile player", () => {
     player.show(tileOf("two", 1));
     await tick(12);
     expect(player.memoryInBytes).toBe(6 * PICTURE_BYTES);
+  });
+
+  it("shows only the whole words of a tile that holds still, and moves it once it may", async () => {
+    const { player, asked, isWaiting, tick } = standInPlayer();
+    const still = { ...tileOf("one", 1, 0.5), isStill: true };
+    const hide = player.show(still);
+    player.play();
+    await settled();
+    expect(still.drawn).toEqual([0.5]);
+    expect(isWaiting()).toBe(false);
+    // The pointer came on it: the tab shows it again, moving.
+    hide();
+    const moving = tileOf("one", 1, 0.5);
+    player.show(moving);
+    await settled();
+    await tick(2);
+    expect(asked.length).toBeGreaterThan(1);
+    expect(moving.drawn.length).toBeGreaterThan(1);
+    player.pause();
+  });
+
+  it("asks for nothing when the tab opens again, whatever title was selected meanwhile", async () => {
+    const { player, asked, tick } = standInPlayer();
+    const open = async (words: string): Promise<() => void> => {
+      player.sayWords(words);
+      const hide = player.show(tileOf(words || "own name", 0.5));
+      player.play();
+      await settled();
+      await tick(PICTURES_PER_SECOND);
+      return () => {
+        hide();
+        player.pause();
+      };
+    };
+    (await open(""))();
+    (await open("a title's words"))();
+    const count = asked.length;
+    (await open(""))();
+    expect(asked.length).toBe(count);
+  });
+
+  it("forgets the tiles that said a title's words once they say others", async () => {
+    const { player } = standInPlayer();
+    player.sayWords("older words");
+    player.show(tileOf("older words", null))();
+    player.show(tileOf("Neon", null));
+    const hide = player.show(tileOf("older words", null));
+    player.play();
+    await settled();
+    hide();
+    player.pause();
+    player.sayWords("newer words");
+    const [older, name] = [tileOf("older words", null), tileOf("Neon", null)];
+    player.show(older);
+    player.show(name);
+    expect(older.drawn).toEqual([]);
+    expect(name.drawn).toEqual([0]);
   });
 
   it("leaves out a tile that cannot be drawn, and still draws the others", async () => {

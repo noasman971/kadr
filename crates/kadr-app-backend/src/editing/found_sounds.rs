@@ -38,6 +38,25 @@ pub enum FoundSoundLength {
     Whole,
 }
 
+/// Where a sound asked for at `asked_start` starts, now that its file is there.
+///
+/// It comes seconds or minutes after the tap, and the video may have been cut
+/// meanwhile (`asked_in` is the project then, `project` the one now). A moment
+/// inside the video then, and past its last picture now, no longer exists: the
+/// sound starts with the video, rather than go on alone over black.
+pub fn start_still_in_video(
+    asked_in: &Project,
+    project: &Project,
+    asked_start: Timestamp,
+) -> Timestamp {
+    let was_in_video = asked_start < end_of_pictures(asked_in);
+    if was_in_video && asked_start >= end_of_pictures(project) {
+        Timestamp::ZERO
+    } else {
+        asked_start
+    }
+}
+
 /// Puts the sound `description` at `start`, on the first audio track free there
 /// (a new one when none is), as one undo step. A file already in the project
 /// is not imported twice. The new clip is the created clip.
@@ -267,6 +286,24 @@ mod tests {
             #[allow(clippy::cast_precision_loss)]
             let expected_end = (start + music_length) as f64;
             assert_eq!((end, fade), (expected_end, 0.0), "{pictures} s of pictures");
+        }
+    }
+
+    #[test]
+    fn a_sound_starts_with_the_video_only_when_its_moment_was_cut_out() {
+        let (long, short) = (session_with_pictures(20), session_with_pictures(5));
+        for (asked, expected) in [
+            (4, 4),   // Still there.
+            (5, 0),   // The first moment without a picture now.
+            (12, 0),  // Cut out.
+            (20, 20), // After the last picture already when it was asked for.
+        ] {
+            let start = start_still_in_video(
+                long.project(),
+                short.project(),
+                Timestamp::from_whole_seconds(asked),
+            );
+            assert_eq!(start, Timestamp::from_whole_seconds(expected), "{asked} s");
         }
     }
 

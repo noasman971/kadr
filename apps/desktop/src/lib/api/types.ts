@@ -333,6 +333,8 @@ export interface TitleOverlay {
   pictureHeight: number;
   /** Picture pixels to canvas pixels, in SVG's `matrix(a, b, c, d, e, f)` order. */
   pictureToCanvas: [number, number, number, number, number, number];
+  /** Left, top, right, bottom on the canvas of its own place, without its animation. */
+  restingBounds: [number, number, number, number];
 }
 
 /** What the preview draws on top of a clip at one moment (`blur_overlay.rs`). */
@@ -345,6 +347,8 @@ export interface ClipOverlay {
   sourceToCanvas: [number, number, number, number, number, number];
   /** Left, top, right, bottom of the visible part of the source. */
   visibleSource: [number, number, number, number];
+  /** Left, top, right, bottom on the canvas of its own place, without a transition's motion nor a stabilisation's. */
+  restingBounds: [number, number, number, number];
   /** The shortest side a box may have to be followed, in source pixels. */
   minimumRegionSide: number;
   blurBoxes: BlurBoxView[];
