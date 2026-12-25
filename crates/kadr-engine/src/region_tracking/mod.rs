@@ -565,7 +565,9 @@ pub fn minimum_selection_side_in_pixels(picture_width: u32) -> f32 {
 /// How far the analysis has gone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TrackingProgress {
-    /// Frames analysed so far.
+    /// Frames analysed so far: all of them only once nothing is left to do. While
+    /// a region is tracked, a frame decoded and not tracked yet counts for half:
+    /// frames are decoded well ahead of the tracker.
     pub analysed_frame_count: u64,
     /// Frames to analyse in all.
     pub total_frame_count: u64,

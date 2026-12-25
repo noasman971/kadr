@@ -65,6 +65,10 @@ const BACKWARD_CHUNK_IN_BYTES: usize = if cfg!(target_os = "android") {
 /// a chunk is whole, and encoders rarely put more frames between two keyframes.
 const LONGEST_BACKWARD_CHUNK_IN_FRAMES: usize = 300;
 
+/// What the progress counts for each frame: that it was decoded, and that it was
+/// tracked.
+const STEPS_PER_FRAME: u64 = 2;
+
 /// How often the calling thread reports the progress while the passes run.
 const PROGRESS_REPORT_INTERVAL: Duration = Duration::from_millis(50);
 
@@ -162,11 +166,13 @@ pub(super) struct PassAnswers {
 
 /// What every thread of an analysis shares.
 struct SharedProgress<'a> {
-    /// Frames analysed so far, the selected one included. A frame counts once it
-    /// is decoded, which is what takes time: a long chunk of the backward pass is
-    /// decoded whole before its first frame is tracked, and the progress would
-    /// stand still for seconds on a 4K video, then jump.
-    analysed_frame_count: AtomicU64,
+    /// The steps done so far, [`STEPS_PER_FRAME`] for each frame.
+    ///
+    /// Counting only frames tracked, the progress stood still for seconds on a 4K
+    /// video while the backward pass decoded a long chunk, then jumped. Counting
+    /// only frames decoded, it was complete for seconds while two chunks were still
+    /// to be tracked.
+    steps_done: AtomicU64,
     /// Set when a pass fails, so the other threads stop early.
     has_stopped: AtomicBool,
     cancellation: &'a TrackingCancellation,
@@ -183,12 +189,15 @@ impl SharedProgress<'_> {
         self.has_stopped.store(true, Ordering::Relaxed);
     }
 
-    fn count_one_frame(&self) {
-        self.analysed_frame_count.fetch_add(1, Ordering::Relaxed);
+    /// Counts one of the steps of a frame: decoded, or tracked.
+    fn count_one_step(&self) {
+        self.steps_done.fetch_add(1, Ordering::Relaxed);
     }
 
+    /// The steps done so far, as whole frames: all of them only once the last one
+    /// is tracked.
     fn analysed_frame_count(&self) -> u64 {
-        self.analysed_frame_count.load(Ordering::Relaxed)
+        self.steps_done.load(Ordering::Relaxed) / STEPS_PER_FRAME
     }
 }
 
@@ -272,7 +281,7 @@ pub(super) fn track_both_ways(
 ) -> Result<PassAnswers, RegionTrackingError> {
     counter.check_cancellation()?;
     let shared = SharedProgress {
-        analysed_frame_count: AtomicU64::new(counter.progress.analysed_frame_count),
+        steps_done: AtomicU64::new(counter.progress.analysed_frame_count * STEPS_PER_FRAME),
         has_stopped: AtomicBool::new(false),
         cancellation: counter.cancellation,
     };
@@ -319,7 +328,10 @@ fn run_passes<'scope>(
         // The decoding thread stopped before it: the analysis was cancelled.
         Err(_) => return Err(RegionTrackingError::Cancelled),
     };
-    // The selected frame alone: both passes may have decoded others by now.
+    // Nothing is left to do for the selected frame: it is where the tracking
+    // starts from.
+    shared.count_one_step();
+    // That frame alone: both passes may have decoded others by now.
     counter.report_analysed_frame_count(counter.progress.analysed_frame_count + 1);
     let start = TrackingStart {
         request: source.request,
@@ -417,6 +429,7 @@ fn track_frames(
             .track_prepared(frame)
             .map_err(|error| from_tracking_error(error, start.request))?;
         answers.push(answer);
+        shared.count_one_step();
         // Nobody takes it once the last frame is ready; that is fine.
         let _ = frames_to_track.spent_frames.send(spent_frame);
     }
@@ -446,7 +459,7 @@ fn decode_forwards(
         }
         let picture = reader.picture(frame_index).map_err(Into::into);
         let could_be_read = picture.is_ok();
-        shared.count_one_frame();
+        shared.count_one_step();
         // The next thread is gone (a pass failed, or the analysis stopped).
         if sender.send(picture).is_err() || !could_be_read {
             return;
@@ -563,7 +576,7 @@ fn read_chunk(
         }
         let picture = reader.picture(frame_index)?;
         shrink_brightness_compactly(image, &picture, source.shrink_factor)?;
-        shared.count_one_frame();
+        shared.count_one_step();
     }
     Ok(())
 }
@@ -807,6 +820,20 @@ mod tests {
             backward_chunk_length(size(0, 0), 0),
             LONGEST_BACKWARD_CHUNK_IN_FRAMES
         );
+    }
+
+    #[test]
+    fn the_progress_is_complete_only_once_every_frame_is_tracked() {
+        // One long chunk, decoded whole before its first frame is tracked. Stopping
+        // when the progress says that all is done stops nothing: all is done.
+        let frames = FrameRange {
+            first: 0,
+            selected: BACKWARD_CHUNK_IN_FRAMES as u64,
+            last: BACKWARD_CHUNK_IN_FRAMES as u64,
+        };
+        let video = DrawnVideo::new(|index| Ok(scene_picture(index)));
+        let answers = track(&video, frames, Some(frames.count())).unwrap();
+        assert_eq!(answers.backward.len(), BACKWARD_CHUNK_IN_FRAMES);
     }
 
     #[test]
