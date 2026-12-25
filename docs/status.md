@@ -82,7 +82,7 @@ changes are copied, the rest is encoded. Measures are in
 [media-and-export.md](media-and-export.md#copying-what-is-not-edited).
 
 **Not checked, for want of the devices:** the files in QuickTime and on an iPhone, and the
-copy on a real phone (it was tried on the emulator, before the last corrections).
+copy on a real phone (the media and engine tests of the copies pass on the emulator).
 
 **To resume:** the time left is mostly the sound's encoding, which waits for its turn in the
 thread that writes the pictures; give it a thread of its own (the ordinary export gains from
