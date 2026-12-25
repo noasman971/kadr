@@ -20,6 +20,9 @@
 //! would be two seconds early from there on. So silence is sent through them in
 //! the place of the missing sound ([`SoundPosition`]), as the Android backend does.
 //!
+//! In a video, the pictures are passed over without being read from the disk
+//! (`stream_choice`).
+//!
 //! The result is then padded or cut to the exact length requested, so a clip's
 //! sound always lasts exactly as long as the clip. It comes out as it is
 //! decoded ([`stream_audio_segment`]); [`decode_audio_segment`] gathers it.
@@ -34,6 +37,7 @@ use ffmpeg_next::{Rational, Rescale, Rounding};
 use kadr_core::clip::PlaybackSpeed;
 use kadr_core::time::{TimeSpan, Timestamp};
 
+use super::stream_choice::read_only_stream;
 use super::time_conversion::{
     microseconds_from_timestamp, seconds_for_filter_argument, timestamp_from_stream_units,
 };
@@ -144,9 +148,11 @@ pub(crate) fn stream_audio_segment(
         filters_have_ended: false,
     };
 
-    for (stream, packet) in input.packets() {
-        if stream.index() != stream_index {
-            continue;
+    let mut reads_other_streams = true;
+    while let Some(packet) = next_packet_of(&mut input, stream_index) {
+        if reads_other_streams {
+            read_only_stream(&mut input, stream_index);
+            reads_other_streams = false;
         }
         segment_decoder
             .decoder
@@ -159,6 +165,17 @@ pub(crate) fn stream_audio_segment(
     segment_decoder.finish(&mut filter_graph)?;
     segment_decoder.output.finish();
     Ok(())
+}
+
+/// The next packet of the stream `stream_index`, or `None` at the end of the file.
+fn next_packet_of(
+    input: &mut ffmpeg::format::context::Input,
+    stream_index: usize,
+) -> Option<ffmpeg::Packet> {
+    input
+        .packets()
+        .find(|(stream, _)| stream.index() == stream_index)
+        .map(|(_, packet)| packet)
 }
 
 fn validate_request(request: &AudioSegmentRequest) -> Result<(), MediaError> {
