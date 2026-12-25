@@ -1335,3 +1335,25 @@ Details: [docs/architecture.md](docs/architecture.md).
 - Driving the running desktop app on a loaded computer: a hidden window's page gets idle
   priority and may not run at all. Start it with `--disable-renderer-backgrounding
   --disable-backgrounding-occluded-windows` in `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`.
+- **Loops the compiler turns into vector instructions** (`kadr-vision`, decision 0079):
+  name each array of sums separately and fill them in one plain `for index in 0..COUNT`
+  over zipped slices. The same sums in an array of arrays, or in a function generic over
+  the number of templates, ran twice as slow. Time old and new code in one program
+  before keeping such a change.
+- **New images cost more than their arithmetic** on Windows: a 640 × 360 pyramid took
+  700 µs in new memory and 100 µs in memory already there. In an analysis, fill spent
+  frames again (`refill`, `take_spent_frame`).
+- **The analyses' threads** (`region_tracking/passes.rs`, `stabilization/frame_motions.rs`)
+  are scoped threads with bounded channels, never rayon's global pool. A new step looks
+  for a stop before each frame, hands an error on, and ends when the next thread is gone:
+  test it with `test_media::DrawnVideo`, whose `is_open()` tells whether a thread still
+  holds the video.
+- **An analysis opens its video with `open_video_source_for_analysis`** and a limit of
+  decoding threads, never with `open_video_source_as_described`: FFmpeg starts one per
+  hardware thread, and the preview's frames then took up to twice as long.
+- **Tracking images are bounded by their width only**: a portrait video's are 2.25 times
+  larger than a landscape one's. Give figures per frame (memory, chunk length) for both.
+- **Measuring the preview while something else runs**: set `RAYON_NUM_THREADS=1`, as the
+  app's preview thread does, and look at the 95 % figure as well as the median. A
+  processor affinity mask imitates a small processor for FFmpeg, not for Rust's
+  `available_parallelism` on Windows.
