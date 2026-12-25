@@ -18,6 +18,9 @@ use kadr_core::picture_orientation::PictureOrientation;
 use kadr_core::time::{FrameRate, Timestamp};
 
 use crate::audio_buffer::AudioBuffer;
+use crate::compressed_video::{
+    CompressedVideoSource, CopyObstacle, JoinedVideo, JoiningExportSink,
+};
 use crate::error::MediaError;
 use crate::export_formats::{ExportCapabilities, SoundFileFormat, VideoCodec, VideoQuality};
 use crate::video_frame::VideoFrame;
@@ -174,6 +177,41 @@ pub trait MediaBackend: Send + Sync {
         &self,
         settings: &ExportSinkSettings,
     ) -> Result<Box<dyn ExportSink>, MediaError>;
+
+    /// Opens the pictures of a video as they are compressed, to copy them into an export
+    /// without decoding them (decision record 0160). `described_size` is the size the
+    /// project gives them, as for [`Self::open_video_source_as_described`].
+    ///
+    /// # Errors
+    ///
+    /// Says why they cannot be copied. That is not a failure: they can still be decoded
+    /// and encoded, unless the file is unreadable, which opening it as usual explains.
+    fn open_compressed_video(
+        &self,
+        file_path: &Path,
+        described_size: Option<PictureSize>,
+    ) -> Result<Box<dyn CompressedVideoSource>, CopyObstacle> {
+        let _ = (file_path, described_size);
+        Err(CopyObstacle::NotSupportedHere)
+    }
+
+    /// Creates an output file where pictures copied from videos follow pictures that are
+    /// encoded. `settings` gives the size of the upright pictures, as ever.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the file cannot be created, when no encoder starts, or when the videos
+    /// cannot share a file.
+    fn create_joining_export_sink(
+        &self,
+        settings: &ExportSinkSettings,
+        video: &JoinedVideo,
+    ) -> Result<Box<dyn JoiningExportSink>, MediaError> {
+        let _ = (settings, video);
+        Err(MediaError::InvalidRequest {
+            reason: "this media backend cannot copy pictures".to_string(),
+        })
+    }
 
     /// Creates a file to write the rendered sound alone into (decision record
     /// 0102). By default, only WAV, which every backend writes the same way.

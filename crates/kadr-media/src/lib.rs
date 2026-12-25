@@ -47,6 +47,7 @@
 
 pub mod audio_buffer;
 pub mod backend;
+pub mod compressed_video;
 #[cfg(any(
     feature = "ffmpeg",
     all(feature = "mediacodec", target_os = "android"),
