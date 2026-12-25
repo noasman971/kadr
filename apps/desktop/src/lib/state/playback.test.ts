@@ -88,6 +88,20 @@ describe("a stretch played once", () => {
     expect(editor.playheadTicks).toBe(8 * SECOND);
   });
 
+  it("is what the playhead shows until somebody moves it", async () => {
+    await playback.playStretch(STRETCH);
+    expect(playback.isShowingStretch).toBe(true);
+    letPass(1);
+    playback.pause();
+    expect(playback.isShowingStretch).toBe(true);
+    await playback.playStretch(STRETCH);
+    letPass(2);
+    expect(playback.isPlaying).toBe(false);
+    expect(playback.isShowingStretch).toBe(true);
+    playback.seek(3.8 * SECOND);
+    expect(playback.isShowingStretch).toBe(false);
+  });
+
   it("leaves nothing behind: the edit then plays to its own end", async () => {
     await playback.playStretch(STRETCH);
     playback.pause();

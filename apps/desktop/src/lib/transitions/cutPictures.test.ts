@@ -43,11 +43,13 @@ describe("the pictures of the cut", () => {
     const pictures = new CutPictures(80);
     pictures.show(null);
     expect(pictures.pair).toEqual({ leaving: "example before", arriving: "example after" });
+    expect(pictures.hasShownACut).toBe(false);
 
     pictures.show({ leaving: frame("a.mp4"), arriving: frame("lost.mp4") });
     answers.get("lost.mp4")?.fail();
     await answered("a.mp4");
     expect(pictures.pair).toEqual({ leaving: "a.mp4", arriving: "example after" });
+    expect(pictures.hasShownACut).toBe(true);
   });
 
   it("are asked large enough for the tile's square, once for the same frames", () => {

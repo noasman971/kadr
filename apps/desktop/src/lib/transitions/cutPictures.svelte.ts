@@ -7,6 +7,9 @@ import type { FrameOfFile, FramesAtEdge } from "./cutFrames";
 import { EXAMPLE_ARRIVING, EXAMPLE_LEAVING, exampleTilePicture, tilePictureOfPixels } from "./tilePictures";
 import type { TilePair, TilePicture } from "./transitionDrawing";
 
+/** What `show` keeps for no cut. */
+const NO_CUT_KEY = JSON.stringify(null);
+
 export class CutPictures {
   /** What the tiles show now: the last pictures stay while those of another cut are made. */
   pair: TilePair;
@@ -24,6 +27,11 @@ export class CutPictures {
       arriving: exampleTilePicture(EXAMPLE_ARRIVING, side),
     };
     this.pair = $state.raw(this.example);
+  }
+
+  /** Whether the pictures of a cut were asked for: from then on the tiles show a cut's. */
+  get hasShownACut(): boolean {
+    return this.shownKey !== "" && this.shownKey !== NO_CUT_KEY;
   }
 
   /** Shows the two sides of a cut; `null` without a cut. The same frames again ask for nothing. */

@@ -60,14 +60,21 @@
 
   $effect(() => libraryTiles.followWindow());
 
+  // The project playing goes from cut to cut: the pictures of the one it stops at
+  // are asked then, and the preview keeps the computer to itself.
   $effect(() => {
-    pictures?.show(cut && editor.view ? framesAtEdge(editor.view, cut.after, "start") : null);
+    if (pictures && !(libraryTiles.areAtRest && pictures.hasShownACut)) {
+      pictures.show(cut && editor.view ? framesAtEdge(editor.view, cut.after, "start") : null);
+    }
   });
 
-  // The transition of the cut shown comes into sight, the first time and with each other cut.
+  // The transition of the cut shown comes into sight, the first time and with each
+  // other cut, never under a pointer on its way to a tile while the project plays.
   const cutClipId = $derived(cut?.after.id ?? null);
+  let clipIdBroughtIntoSight: number | null = null;
   $effect(() => {
-    if (cutClipId !== null) {
+    if (!libraryTiles.areAtRest && cutClipId !== clipIdBroughtIntoSight) {
+      clipIdBroughtIntoSight = cutClipId;
       grid?.querySelector("[aria-pressed=true]")?.scrollIntoView({ block: "nearest" });
     }
   });
@@ -157,10 +164,12 @@
     flex: 1;
     min-height: 0;
     overflow: auto;
+    /* A short category keeps the size of the tiles: other pictures are not made for it. */
+    scrollbar-gutter: stable;
     display: flex;
     flex-direction: column;
     gap: var(--space-3);
-    padding: var(--space-1) var(--space-3) var(--space-3);
+    padding: var(--space-1) 6px var(--space-3) var(--space-3);
   }
   .tiles > :global(*) {
     flex: none;

@@ -25,8 +25,10 @@ class LibraryTiles {
   private isWindowShown = $state(true);
   /** Counts the transitions chosen: only the last one is played. */
   private choicesMade = 0;
-  /** Where the playhead last stood still. */
-  private standingTicks = 0;
+  /** The place of the cut last given a transition here. */
+  private triedCutTicks = $state(0);
+  /** Whether a text was asked for, and its answer has not come yet. */
+  private isAddingText = false;
 
   /** Whether the tiles hold still: the processor is the preview's while the project plays. */
   readonly areAtRest = $derived(playback.isPlaying || playback.isStarting || !this.isWindowShown);
@@ -39,14 +41,14 @@ class LibraryTiles {
 
   private readonly cuts = $derived(editor.view ? cutsOfView(editor.view) : []);
 
-  /** The cut a transition goes to; `null` without two clips side by side. */
-  readonly cut: Cut | null = $derived.by(() => {
-    // While it plays, the playhead goes past other cuts: the tiles keep theirs.
-    if (!playback.isPlaying && !playback.isStarting) {
-      this.standingTicks = editor.playheadTicks;
-    }
-    return cutToChange(this.cuts, this.selectedClip, this.standingTicks);
-  });
+  /**
+   * The cut a transition goes to; `null` without two clips side by side. A
+   * transition just chosen moves the playhead, maybe nearer to another track's
+   * cut: until the person moves it, the next one tried goes to the same cut.
+   */
+  readonly cut: Cut | null = $derived(
+    cutToChange(this.cuts, this.selectedClip, playback.isShowingStretch ? this.triedCutTicks : editor.playheadTicks),
+  );
 
   /** Whether the cut's transition can go to other cuts of its track. */
   readonly canApplyToEveryCut = $derived.by(() => {
@@ -92,14 +94,19 @@ class LibraryTiles {
       return;
     }
     const { playFromTicks, playToTicks, middleTicks } = stretchOfTransition(view, clip, "start", editor.frameRate);
+    this.triedCutTicks = clip.startTicks;
     await playback.playStretch({ startTicks: playFromTicks, endTicks: playToTicks, restTicks: middleTicks });
   }
 
   /**
    * Gives the selected title the look of a tile, its words kept; without one,
-   * adds a text at the playhead, its field ready to type.
+   * adds a text at the playhead, its field ready to type. A click made before
+   * that text came adds no second one over it.
    */
   async chooseText(choice: TextChoice): Promise<void> {
+    if (this.isAddingText) {
+      return;
+    }
     const title = this.title;
     const openingIdentity = editor.shownOpeningIdentity();
     playback.pause();
@@ -109,7 +116,10 @@ class LibraryTiles {
       return;
     }
     const startTicks = snapToFrame(editor.playheadTicks, editor.frameRate);
-    const [clipId] = await editor.edit(requestAdding(startTicks, choice), openingIdentity);
+    this.isAddingText = true;
+    const [clipId] = await editor
+      .edit(requestAdding(startTicks, choice), openingIdentity)
+      .finally(() => (this.isAddingText = false));
     if (clipId !== undefined) {
       editor.selectedClipIds = [clipId];
       editor.clipToFocusForText = clipId;

@@ -11,6 +11,7 @@ const toasts = vi.hoisted(() => ({ show: vi.fn() }));
 const playback = vi.hoisted(() => ({
   isPlaying: false,
   isStarting: false,
+  isShowingStretch: false,
   pause: vi.fn(),
   playStretch: vi.fn<(stretch: PlayedStretch) => Promise<void>>(() => Promise.resolve()),
 }));
@@ -84,6 +85,7 @@ function answerWith(view: ProjectView, createdClipIds: number[] = []): void {
 beforeEach(() => {
   vi.clearAllMocks();
   playback.isPlaying = false;
+  playback.isShowingStretch = false;
   editor.showProject(project());
   editor.selectedClipIds = [];
   editor.clipToFocusForText = null;
@@ -158,6 +160,44 @@ describe("a transition tile", () => {
 });
 
 describe("the cut shown", () => {
+  /** The project with another track above: clips 11 and 12, whose cut is at 4.4 s. */
+  function projectWithTwoTracks(entries: Record<number, TransitionView> = {}, revision = 1): ProjectView {
+    const view = project(entries, OPENING, revision);
+    const above = [clip(11, 0.4, { next: 12 }), clip(12, 4.4, { previous: 11, entry: entries[12] })];
+    const track = { id: 3, kind: "video", isHidden: false, clips: above.map((shown) => ({ ...shown, trackId: 3 })) };
+    return { ...view, tracks: [track, ...view.tracks] } as unknown as ProjectView;
+  }
+
+  it("stays the same while styles are tried, even with another track's cut nearer to where the last one rests", async () => {
+    editor.showProject(projectWithTwoTracks());
+    editor.seek(4 * SECOND);
+    // As the real one does: the playhead rests in the middle of the transition.
+    playback.playStretch.mockImplementation((stretch) => {
+      playback.isShowingStretch = true;
+      editor.seek(stretch.restTicks);
+      return Promise.resolve();
+    });
+    answerWith(projectWithTwoTracks({ 2: transition("zoom") }, 2));
+    await libraryTiles.chooseTransition("zoom");
+    expect(editor.playheadTicks).toBeGreaterThan(4.2 * SECOND);
+    expect(libraryTiles.cut?.after.id).toBe(2);
+    await libraryTiles.chooseTransition("spin");
+    expect(requests()).toMatchObject([{ clipId: 2 }, { clipId: 2 }]);
+
+    // Moved by the person, the playhead says which cut again.
+    playback.isShowingStretch = false;
+    editor.seek(4.5 * SECOND);
+    expect(libraryTiles.cut?.after.id).toBe(12);
+  });
+
+  it("is the one nearest to the playhead while the project plays too", () => {
+    playback.isPlaying = true;
+    editor.playheadTicks = 7 * SECOND;
+    expect(libraryTiles.cut?.after.id).toBe(3);
+    editor.playheadTicks = 3 * SECOND;
+    expect(libraryTiles.cut?.after.id).toBe(2);
+  });
+
   it("goes to every cut only once it has a transition, and there is another cut", () => {
     expect(libraryTiles.canApplyToEveryCut).toBe(false);
     editor.showProject(project({ 2: transition("fade") }, OPENING, 2));
@@ -198,6 +238,20 @@ describe("a text tile", () => {
     editor.selectedClipIds = [9, 2];
     await libraryTiles.chooseText({ kind: "effect", id: "Neon" });
     expect(requests().map((request) => request.type)).toEqual(["addTextEffect", "addTextEffect"]);
+  });
+
+  it("adds one text for clicks made before it came, and can add another after", async () => {
+    answerWith(project({}, OPENING, 2), [9]);
+    const first = libraryTiles.chooseText({ kind: "template", id: "impact" });
+    await libraryTiles.chooseText({ kind: "template", id: "bold_caption" });
+    await first;
+    expect(requests()).toMatchObject([{ templateId: "impact" }]);
+
+    editor.selectedClipIds = [];
+    backend.applyEdit.mockRejectedValue({ code: "editRefused", details: "", fileName: null });
+    await libraryTiles.chooseText({ kind: "template", id: "impact" });
+    await libraryTiles.chooseText({ kind: "template", id: "impact" });
+    expect(requests()).toHaveLength(3);
   });
 
   it("selects nothing when the back end refuses", async () => {
