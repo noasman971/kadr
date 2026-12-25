@@ -85,6 +85,35 @@ three minutes. Music added therefore ends with the last picture, with a one-seco
 fade, when at least one second of picture follows the playhead. *End with the video*
 does the same for any sound.
 
+### On the phone
+
+The search, the files and the credits are the same crate and the same five commands
+(`apps/mobile/src-tauri/src/sound_search_commands.rs`). What is the phone's own:
+
+- **One way in.** *Music* and the empty sound lane, which opened the file picker, open
+  one sheet instead: *From my phone* is its first line, the search is under it. The
+  keyboard waits for a tap in the field, and the list stands on it while one types
+  (`BottomSheet`, `answersTyping`).
+- **The files** go to the app's media folder, as those of the photo picker do. The part
+  of a file being fetched is in the app's cache folder, which Android may empty.
+  Their names are limited in bytes too, as Android counts them.
+- **Opening, creating or closing a project** stops the downloads
+  (`MobileState::replace_project`), and so does a page that starts again: it has
+  forgotten what the last one asked for.
+- **A sound that lands** closes the sheet and is selected on its lane, with a light
+  vibration, when the user only waited for it. If anything else was done since the
+  tap, only a notice says that it is there. While a sound is downloaded, the screen
+  stays on, and a line under the top bar says how far it is, that sheet closed or not.
+- **Music asked for with the playhead on the last picture starts with the video.** The
+  playhead stays there once everything has played, and cannot go further: three
+  minutes of music would follow the last picture. An effect goes where it is asked.
+- **The credits** are offered in the export's sheet, for the sounds of that file.
+  They are copied with the page's old *copy* command, which needs no permission: the
+  clipboard's own interface may ask for one, and a web view has nobody to ask.
+- **HTTPS.** The certificates trusted are compiled into Kadr (`rustls` with
+  `webpki-roots`), so nothing of Android's own store is asked. The `INTERNET`
+  permission is in the main manifest: release builds have it too.
+
 ## Consequences
 
 - The search depends on sites Kadr does not control. Each source is one file behind one
