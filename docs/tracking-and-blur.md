@@ -272,20 +272,30 @@ uncertain, and none of those within a quarter of a region.
 **Since 2026-12-25** (decision record 0079), another thread of each pass makes the
 frames ready for its tracker, the optical flow reads its windows as grids, a lost region
 is compared with its two known appearances in one pass over the area, and the backward
-pass reads chunks of about 5 seconds, each while the one before is tracked. **The tracks
-are the same to the bit.** Measured on the owner's desktop PC (Intel i5-12400, 12
-threads), release build, the program of before and this one in turn, four rounds, while
-other sessions compiled (the times are high, only the ratios count):
+pass reads chunks of about 5 seconds (2 for a portrait video), each while the one before
+is tracked. **The tracks are the same to the bit**, except in videos with open groups of
+pictures: a jump may give the frame after the one asked for there, as it did before, but
+at other frames now (tracks up to 1.8 px apart on test videos; the decision record says
+why).
+
+The two decoders share the processor's threads, where each one used to start as many as
+the processor runs. The user goes on editing meanwhile, and a preview frame takes about
+as long as beside the analysis of before: 43 ms in the middle and 83 at 95 % beside a
+1080p tracking, against 47 and 86.
+
+Measured on the owner's desktop PC (Intel i5-12400, 12 threads), release build, the
+program of before and this one in turn, four rounds, while other sessions compiled and
+kept every core busy (the times are high, only the ratios count):
 
 | Video | Selected at | Before | After | Times faster (lowest to highest) |
 |---|---|---|---|---|
-| The benchmark, 60 s of 1080p at 0.8 Mbit/s | 2.5 s | 5.7 s | 3.8 s | 1.5 (1.1 to 1.6) |
-| The same | 55 s | 13.4 s | 6.3 s | 2.1 (2.1 to 2.3) |
-| The same, a region that gets lost | 30 s | 7.5 s | 3.8 s | 2.0 (1.7 to 2.0) |
-| 60 s of 1080p at 20 Mbit/s | 30 s | 8.1 s | 5.7 s | 1.4 (0.9 to 1.5) |
-| 20 s of 4K H.264 at 60 Mbit/s | 10 s | 15.0 s | 10.3 s | 1.5 (1.3 to 2.2) |
-| The same, a region that gets lost | 19 s | 26.2 s | 12.8 s | 2.1 (1.4 to 2.4) |
-| 20 s of 4K HEVC in 10 bits at 50 Mbit/s | 19 s | 29.3 s | 22.2 s | 1.4 (1.1 to 1.6) |
+| The benchmark, 60 s of 1080p at 0.8 Mbit/s | 2.5 s | 15.4 s | 10.6 s | 1.5 (1.2 to 1.8) |
+| The same | 55 s | 20.4 s | 11.8 s | 1.7 (1.6 to 2.0) |
+| The same, a region that gets lost | 30 s | 10.8 s | 6.7 s | 1.6 (1.5 to 1.8) |
+| 60 s of 1080p at 20 Mbit/s | 30 s | 14.1 s | 13.8 s | 1.0 (1.0 to 1.2) |
+| 20 s of 4K H.264 at 60 Mbit/s | 10 s | 26.7 s | 19.8 s | 1.4 (1.3 to 1.4) |
+| The same, a region that gets lost | 19 s | 57.3 s | 37.0 s | 1.8 (0.8 to 2.1) |
+| 20 s of 4K HEVC in 10 bits at 50 Mbit/s | 19 s | 58.6 s | 48.8 s | 1.1 (1.1 to 1.4) |
 
 With `cargo bench -p kadr-vision` in the same conditions (640 × 360 tracking images),
 following a visible region went from 2.6 to 1.4 ms per frame, 1.0 on the tracker's
@@ -421,9 +431,11 @@ session.execute(AddEffect::new(clip_id, EffectKind::TrackedBlur(blur)))?;
   fast forwards and slow backwards, so the backward pass reads long chunks forwards
   and hands each chunk over in reverse, reading the next one meanwhile. A chunk is
   bounded by the memory it takes (64 MiB, 32 on a phone, and 300 frames at most:
-  145 frames of a 16:9 video), and two at most are in memory. The calling thread
-  reports the progress every 50 ms, counting the frames decoded (so `on_progress`
-  needs not be `Send`);
+  145 frames of a 16:9 video, 64 of a portrait one, and half as many on a phone),
+  and two at most are in memory. The two decoders share the processor's threads, so
+  that the preview keeps its own share while the user goes on editing. The calling
+  thread reports the progress every 50 ms (so `on_progress` needs not be `Send`),
+  counting a frame for half once it is decoded and whole once it is tracked;
   `TrackingCancellation` stops every thread from another one, and a pass that
   fails stops the other.
 - The track is smoothed, then turned into `RegionSample`s. A frame is dropped when the

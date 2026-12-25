@@ -212,8 +212,10 @@ Only the comparison of two frames needs the one before it. Since 2026-12-25
 (`crates/kadr-engine/src/stabilization/frame_motions.rs`): one decodes the pictures,
 two make them ready (shrinking, histogram, smaller sizes, points worth following),
 each taking every other picture, and one follows a part of the points for the calling
-thread, which compares the frames in order. A processor that runs fewer than four
-threads at once gets one thread to prepare and none to follow. The points go back in
+thread, which compares the frames in order. A processor that runs fewer than twelve
+threads at once gets one thread to prepare and none to follow, and the video's decoder
+starts half as many threads as the processor runs: the user goes on editing meanwhile,
+and the preview needs the rest. The points go back in
 their order into the fit and every sum keeps its own, so **the paths are the same to
 the bit** as those of the program that did everything in turn.
 
@@ -223,22 +225,24 @@ to the threads that prepare them and are filled again
 (`CameraMotionEstimator::take_spent_frame`, `CameraMotionFrame::refill`).
 
 Measured on the owner's desktop PC (Intel i5-12400, 12 threads), release build, the
-old and the new program in turn, three rounds, while other sessions compiled (the
-times are high, only the ratios count):
+old and the new program in turn, three rounds, while other sessions compiled and kept
+every core busy (the times are high, only the ratios count, and a program that starts
+fewer threads gets a smaller share of such a processor):
 
 | Video | Before | After | Times faster (lowest to highest) |
 |---|---|---|---|
-| Benchmark of the blur, 60 s of 1080p at 0.8 Mbit/s | 33.0 s | 5.3 s | 6.7 (5.7 to 7.8) |
-| 60 s of 1080p at 20 Mbit/s | 42.6 s | 7.9 s | 5.6 (5.1 to 5.9) |
-| The benchmark above, 50 s of 1080p at 58 Mbit/s | 40.7 s | 13.8 s | 3.0 (2.4 to 3.4) |
-| 20 s of 4K H.264 at 60 Mbit/s | 20.0 s | 9.5 s | 2.1 (2.1 to 2.3) |
-| 20 s of 4K HEVC in 10 bits at 50 Mbit/s | 30.4 s | 18.1 s | 1.8 (1.4 to 1.9) |
+| Benchmark of the blur, 60 s of 1080p at 0.8 Mbit/s | 56.1 s | 8.9 s | 6.9 (5.1 to 7.2) |
+| 60 s of 1080p at 20 Mbit/s | 64.6 s | 22.8 s | 2.8 (2.5 to 2.9) |
+| The benchmark above, 50 s of 1080p at 58 Mbit/s | 52.5 s | 41.0 s | 1.3 (1.2 to 2.1) |
+| 20 s of 4K H.264 at 60 Mbit/s | 38.6 s | 30.3 s | 1.1 (1.1 to 1.3) |
+| 20 s of 4K HEVC in 10 bits at 50 Mbit/s | 35.1 s | 30.2 s | 1.2 (1.1 to 1.5) |
 
-What is left is the decoding: FFmpeg alone took 9.0 s for the third video in the same
-sitting. An analysis now uses every core for a shorter time. While it ran, a preview
-frame took 47 ms in the middle on that busy computer, as much as during the blur's
-analysis before this work (51 ms), against 40 ms during the old stabilisation and
-35 ms with neither.
+What is left is the decoding, which now has half of the processor: with every core for
+the decoder, the last three videos were stabilised 3.0, 2.1 and 1.8 times faster than
+before, but the preview's frames took half as long again on 12 threads and twice as long
+on 4. With half, a preview frame took 42 ms in the middle beside the stabilisation of the
+second video, against 44 beside the old program and 36 with neither; on 4 threads, 57 ms
+against 48 and 37.
 
 ## Testing
 
