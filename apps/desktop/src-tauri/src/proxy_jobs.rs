@@ -185,11 +185,53 @@ struct ProxyBoard {
     current: Option<(PathBuf, Arc<AtomicBool>)>,
     /// What the library shows, by video.
     states: HashMap<PathBuf, ProxyState>,
+    /// The states recorded and not told yet ([`ProxyShared::change_board`]).
+    to_tell: Vec<ProxyStatus>,
     /// Which of the videos waiting go first.
     preference: VideoPreference,
 }
 
 impl ProxyBoard {
+    /// Records `state` for `file_path`, to be told to the front end (`None`: it has
+    /// no proxy and gets none). Nobody listens once the app closes.
+    fn set_state(&mut self, file_path: &Path, state: Option<ProxyState>) {
+        if self.is_closing {
+            return;
+        }
+        match &state {
+            Some(state) => self.states.insert(file_path.to_path_buf(), state.clone()),
+            None => self.states.remove(file_path),
+        };
+        self.to_tell.push(ProxyStatus {
+            file_path: file_path.display().to_string(),
+            proxy: state,
+        });
+    }
+
+    /// Stops everything asked for: the videos are looked at again when next noticed.
+    fn forget_videos(&mut self) {
+        self.stop_current_proxy();
+        self.queue.clear();
+        self.to_find.clear();
+        self.to_judge.clear();
+        self.noticed.clear();
+    }
+
+    /// The library shows no proxy any more.
+    fn forget_states(&mut self) {
+        let shown: Vec<PathBuf> = self.states.keys().cloned().collect();
+        for file_path in shown {
+            self.set_state(&file_path, None);
+        }
+    }
+
+    /// Tells the proxy being made, if any, to stop.
+    fn stop_current_proxy(&self) {
+        if let Some((_, stop)) = &self.current {
+            stop.store(true, Ordering::Relaxed);
+        }
+    }
+
     fn has_video_waiting(&self) -> bool {
         !(self.to_find.is_empty() && self.to_judge.is_empty() && self.queue.is_empty())
     }
@@ -248,6 +290,9 @@ pub type ProxyStatusSender = Box<dyn Fn(ProxyStatus) + Send + Sync>;
 /// What the two threads and the commands share.
 struct ProxyShared {
     board: Mutex<ProxyBoard>,
+    /// Held from a change of the board until its states are told, so that the front
+    /// end hears them in the order they were recorded. Always locked before the board.
+    telling_states: Mutex<()>,
     /// Told when a video is to be checked or a proxy made, or the app closes.
     work_arrived: Condvar,
     cache: ProxyCache,
@@ -264,48 +309,45 @@ impl ProxyShared {
         self.board.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Records `state` for `file_path` and tells the front end.
-    fn set_state(&self, file_path: &Path, state: Option<ProxyState>) {
-        {
+    /// Changes the board with `change`, all at once, then tells the front end the
+    /// states it recorded ([`ProxyBoard::set_state`]). The board is free meanwhile:
+    /// another thread may already act on the change, but what it records is told after.
+    fn change_board<Answer>(&self, change: impl FnOnce(&mut ProxyBoard) -> Answer) -> Answer {
+        let _in_order = lock_shared(&self.telling_states);
+        let (answer, to_tell) = {
             let mut board = self.lock_board();
-            if board.is_closing {
-                return;
-            }
-            match &state {
-                Some(state) => board.states.insert(file_path.to_path_buf(), state.clone()),
-                None => board.states.remove(file_path),
-            };
+            let answer = change(&mut board);
+            (answer, std::mem::take(&mut board.to_tell))
+        };
+        for status in to_tell {
+            (self.send_status)(status);
         }
-        self.tell_state(file_path, state);
+        answer
     }
 
-    fn tell_state(&self, file_path: &Path, state: Option<ProxyState>) {
-        (self.send_status)(ProxyStatus {
-            file_path: file_path.display().to_string(),
-            proxy: state,
-        });
+    /// Records `state` for `file_path` and tells the front end.
+    fn set_state(&self, file_path: &Path, state: Option<ProxyState>) {
+        self.change_board(|board| board.set_state(file_path, state));
     }
 
     /// Lists `proxy` for the preview and says it is ready, unless its video was
     /// forgotten meanwhile (the cache is being cleared, or proxies were turned off):
     /// `false` then.
     fn use_proxy(&self, proxy: ReadyProxy) -> bool {
-        let file_path = proxy.source_path.clone();
-        let state = ready_state_of(&proxy);
-        {
-            let mut board = self.lock_board();
+        self.change_board(|board| {
+            let file_path = proxy.source_path.clone();
             if !board.noticed.contains(&file_path) {
                 return false;
             }
+            let state = ready_state_of(&proxy);
             self.ready.add(proxy);
             // Asked again while it was being stopped, too late to be.
             board
                 .queue
                 .retain(|(queued, _)| queued.file_path != file_path);
-            board.states.insert(file_path.clone(), state.clone());
-        }
-        self.tell_state(&file_path, Some(state));
-        true
+            board.set_state(&file_path, Some(state));
+            true
+        })
     }
 
     /// Puts a proxy in line, unless it is there already, being made, or not wanted
@@ -316,22 +358,14 @@ impl ProxyShared {
         reason: Option<ProxyReason>,
         is_wanted: impl Fn(&ProxyBoard) -> bool,
     ) {
-        if self.lock_board().is_busy_with(&description.file_path) {
-            return;
-        }
-        // Told before the making thread can take it, and tell that it makes it.
-        let file_path = description.file_path.clone();
-        self.set_state(&file_path, Some(ProxyState::Queued { reason }));
-        let mut board = self.lock_board();
-        if !is_wanted(&board) {
-            drop(board);
-            self.set_state(&file_path, None);
-            return;
-        }
-        if !board.is_busy_with(&file_path) {
+        // In line and said to be at once: a stop that comes next finds it there.
+        self.change_board(|board| {
+            if board.is_busy_with(&description.file_path) || !is_wanted(board) {
+                return;
+            }
+            board.set_state(&description.file_path, Some(ProxyState::Queued { reason }));
             board.queue.push_back((description, reason));
-        }
-        drop(board);
+        });
         self.work_arrived.notify_all();
     }
 
@@ -368,9 +402,7 @@ impl Drop for ProxyJobs {
         {
             let mut board = self.shared.lock_board();
             board.is_closing = true;
-            if let Some((_, stop)) = &board.current {
-                stop.store(true, Ordering::Relaxed);
-            }
+            board.stop_current_proxy();
         }
         self.shared.work_arrived.notify_all();
         for thread in self.threads.drain(..) {
@@ -401,6 +433,7 @@ impl ProxyJobs {
                 is_automatic: settings.is_automatic,
                 ..ProxyBoard::default()
             }),
+            telling_states: Mutex::new(()),
             work_arrived: Condvar::new(),
             cache: ProxyCache::new(cache_folder),
             cache_in_use: Mutex::new(()),
@@ -465,22 +498,19 @@ impl ProxyJobs {
 
     /// Stops the proxy of `file_path` (queued or being made).
     pub fn stop(&self, file_path: &Path) {
-        let was_queued = {
-            let mut board = self.shared.lock_board();
+        self.shared.change_board(|board| {
             if let Some((current_path, stop)) = &board.current
                 && current_path == file_path
             {
                 stop.store(true, Ordering::Relaxed);
             }
-            let queue_length = board.queue.len();
-            board
-                .queue
-                .retain(|(description, _)| description.file_path != file_path);
-            board.queue.len() != queue_length
-        };
-        if was_queued {
-            self.shared.set_state(file_path, Some(ProxyState::Stopped));
-        }
+            if board.is_queued(file_path) {
+                board
+                    .queue
+                    .retain(|(description, _)| description.file_path != file_path);
+                board.set_state(file_path, Some(ProxyState::Stopped));
+            }
+        });
     }
 
     /// Makes the proxy of the video `description` describes, even if it was
@@ -510,32 +540,19 @@ impl ProxyJobs {
     ) -> CommandResult<()> {
         save_settings(&self.settings_path, ProxySettings { is_automatic })?;
         self.shared.ready.set_enabled(is_automatic);
-        let paths_to_forget: Vec<PathBuf> = {
-            let mut board = self.shared.lock_board();
+        let has_changed = self.shared.change_board(|board| {
             if board.is_automatic == is_automatic {
-                return Ok(());
+                return false;
             }
             board.is_automatic = is_automatic;
-            board.noticed.clear();
-            board.to_find.clear();
-            board.to_judge.clear();
-            if let Some((_, stop)) = &board.current {
-                stop.store(true, Ordering::Relaxed);
+            board.forget_videos();
+            if !is_automatic {
+                board.forget_states();
             }
-            let mut paths: Vec<PathBuf> = board
-                .queue
-                .drain(..)
-                .map(|(queued, _)| queued.file_path)
-                .collect();
-            paths.extend(board.states.keys().cloned());
-            paths
-        };
-        if !is_automatic {
-            for file_path in paths_to_forget {
-                self.shared.set_state(&file_path, None);
-            }
-        }
+            true
+        });
         if let Some(project) = project
+            && has_changed
             && is_automatic
         {
             self.notice_media_of(project);
@@ -570,23 +587,13 @@ impl ProxyJobs {
     /// [`Self::delete_cache_files`] once the preview and thumbnail threads have
     /// closed them. Videos are looked at again when next noticed.
     pub fn forget_every_proxy(&self) {
-        let paths_shown: Vec<PathBuf> = {
-            let mut board = self.shared.lock_board();
-            if let Some((_, stop)) = &board.current {
-                stop.store(true, Ordering::Relaxed);
-            }
-            board.queue.clear();
-            board.to_find.clear();
-            board.to_judge.clear();
-            board.noticed.clear();
+        self.shared.change_board(|board| {
+            board.forget_videos();
+            board.forget_states();
             // With the board held: a proxy found meanwhile is listed before this, or
             // not at all (`ProxyShared::use_proxy`).
             self.shared.ready.clear();
-            board.states.keys().cloned().collect()
-        };
-        for file_path in paths_shown {
-            self.shared.set_state(&file_path, None);
-        }
+        });
     }
 
     /// Deletes every proxy file (those still open elsewhere stay). Returns the
@@ -748,7 +755,6 @@ fn make_proxy(
             }
             ControlFlow::Continue(())
         });
-    let is_automatic = shared.lock_board().is_automatic;
     match outcome {
         Ok(ProxyMakingOutcome::Ready(proxy)) => {
             if !shared.use_proxy(proxy) {
@@ -759,21 +765,15 @@ fn make_proxy(
                 .cache
                 .trim_to_size(PROXY_CACHE_LIMIT_IN_BYTES, &shared.ready.proxy_paths());
         }
-        // Stopped by turning proxies off or clearing the cache: nothing to show.
-        Ok(ProxyMakingOutcome::Cancelled) if !is_automatic => shared.set_state(file_path, None),
-        Ok(ProxyMakingOutcome::Cancelled) => {
-            let (was_forgotten, is_asked_again) = {
-                let board = shared.lock_board();
-                (
-                    !board.noticed.contains(file_path),
-                    board.is_queued(file_path),
-                )
-            };
-            if !is_asked_again {
-                let state = (!was_forgotten).then_some(ProxyState::Stopped);
-                shared.set_state(file_path, state);
+        Ok(ProxyMakingOutcome::Cancelled) => shared.change_board(|board| {
+            if board.is_queued(file_path) {
+                // Asked again meanwhile: it says so already.
+                return;
             }
-        }
+            // Stopped by turning proxies off or clearing the cache: nothing to show.
+            let was_forgotten = !board.is_automatic || !board.noticed.contains(file_path);
+            board.set_state(file_path, (!was_forgotten).then_some(ProxyState::Stopped));
+        }),
         Err(error) => shared.set_state(
             file_path,
             Some(ProxyState::Failed {
@@ -1127,14 +1127,6 @@ mod tests {
         test.wait_until("video", |state| {
             matches!(state, Some(ProxyState::Queued { .. }))
         });
-        while !test
-            .jobs
-            .shared
-            .lock_board()
-            .is_queued(&test.video("video"))
-        {
-            thread::sleep(Duration::from_millis(1));
-        }
         // Only now does the first one notice that it is stopped.
         test.go_on.send(true).unwrap();
         assert_eq!(test.next_started(), "video");
@@ -1142,6 +1134,71 @@ mod tests {
         let next_state = test.statuses.recv_timeout(TIMEOUT).unwrap().proxy;
         assert!(matches!(next_state, Some(ProxyState::Making { .. })));
         test.wait_until_ready("video");
+    }
+
+    #[test]
+    fn a_proxy_stopped_just_as_it_is_queued_is_not_made() {
+        let folder = tempfile::tempdir().unwrap();
+        let (started_sender, started) = mpsc::channel();
+        let (go_on, may_go_on) = mpsc::channel();
+        let backend = Arc::new(SlowProxies {
+            started: started_sender,
+            may_go_on: Mutex::new(may_go_on),
+        });
+        // The front end is slow to hear that "second" is queued.
+        let (queued_sender, queued) = mpsc::channel();
+        let (heard, may_hear) = mpsc::channel::<()>();
+        let may_hear = Mutex::new(may_hear);
+        let (status_sender, statuses) = mpsc::channel();
+        let jobs = ProxyJobs::start(
+            backend,
+            &folder.path().join("configuration"),
+            folder.path().join("proxies"),
+            Box::new(move |status| {
+                let is_second = name_of(Path::new(&status.file_path)) == "second";
+                if is_second && matches!(status.proxy, Some(ProxyState::Queued { .. })) {
+                    queued_sender.send(()).unwrap();
+                    lock_shared(&may_hear).recv_timeout(TIMEOUT).unwrap();
+                }
+                if is_second {
+                    let _ = status_sender.send(status.proxy);
+                }
+            }),
+        )
+        .unwrap();
+        let [first, second] = ["first", "second"].map(|name| {
+            let file_path = folder.path().join(format!("{name}.mp4"));
+            fs::write(&file_path, name).unwrap();
+            file_path
+        });
+        // While the first one is being made, the second one waits in line.
+        jobs.make_again(description_of(&first)).unwrap();
+        assert_eq!(started.recv_timeout(TIMEOUT).unwrap(), "first");
+
+        thread::scope(|scope| {
+            scope.spawn(|| jobs.make_again(description_of(&second)).unwrap());
+            queued.recv_timeout(TIMEOUT).unwrap();
+            let (begun_sender, begun) = mpsc::channel();
+            let (jobs, second) = (&jobs, &second);
+            let stopping = scope.spawn(move || {
+                begun_sender.send(()).unwrap();
+                jobs.stop(second);
+            });
+            begun.recv_timeout(TIMEOUT).unwrap();
+            // Long enough for a stop that waits for nothing to be over.
+            thread::sleep(Duration::from_millis(200));
+            heard.send(()).unwrap();
+            stopping.join().unwrap();
+        });
+        assert!(!jobs.shared.lock_board().is_queued(&second));
+        go_on.send(true).unwrap();
+        let states = [(); 2].map(|()| statuses.recv_timeout(TIMEOUT).unwrap());
+        assert!(matches!(
+            states,
+            [Some(ProxyState::Queued { .. }), Some(ProxyState::Stopped)]
+        ));
+        drop(jobs);
+        assert!(started.try_recv().is_err(), "it was made all the same");
     }
 
     #[test]
