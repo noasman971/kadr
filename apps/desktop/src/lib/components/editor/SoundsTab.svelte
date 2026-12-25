@@ -10,10 +10,13 @@
   import type { MessageKey } from "../../i18n/messages.en";
   import { t } from "../../i18n/i18n.svelte";
   import { SOUND_SUGGESTIONS, soundNoticesFor } from "../../sounds/soundSearch";
+  import { editor } from "../../state/editor.svelte";
   import { playback } from "../../state/playback.svelte";
+  import { soundCredits } from "../../state/soundCredits.svelte";
   import { soundSearch } from "../../state/soundSearch.svelte";
   import Button from "../../ui/Button.svelte";
   import Icon from "../../ui/Icon.svelte";
+  import CopyCreditsButton from "./CopyCreditsButton.svelte";
   import SoundRow from "./SoundRow.svelte";
 
   interface Props {
@@ -42,6 +45,13 @@
   $effect(() => {
     if (playback.isPlaying || playback.isStarting) {
       soundSearch.stopListening();
+    }
+  });
+
+  // A sound added, removed or cut changes what is owed.
+  $effect(() => {
+    if (editor.view) {
+      void soundCredits.refresh();
     }
   });
 
@@ -165,6 +175,7 @@
 
     <div class="actions">
       <Button onclick={onImport}><Icon name="filePlus" size={14} />{t("sounds.importFile")}</Button>
+      {#if soundCredits.text !== null}<CopyCreditsButton />{/if}
     </div>
   </div>
 </div>

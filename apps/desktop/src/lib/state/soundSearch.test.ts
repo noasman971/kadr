@@ -4,6 +4,7 @@ import type {
   AddFoundSoundRequest,
   EditResponse,
   FoundSound,
+  ProjectSoundCredits,
   ProjectView,
   SoundAdditionProgress,
 } from "../api/types";
@@ -15,6 +16,7 @@ const backend = vi.hoisted(() => ({
       (request: AddFoundSoundRequest, onProgress: (progress: SoundAdditionProgress) => void) => Promise<EditResponse>
     >(),
   stopSoundWork: vi.fn(() => Promise.resolve()),
+  projectSoundCredits: vi.fn<(openingIdentity: number) => Promise<ProjectSoundCredits>>(),
 }));
 const toasts = vi.hoisted(() => ({ show: vi.fn() }));
 
@@ -24,6 +26,7 @@ vi.mock("./playback.svelte", () => ({ playback: { pause: vi.fn() } }));
 
 const { editor } = await import("./editor.svelte");
 const { soundSearch } = await import("./soundSearch.svelte");
+const { soundCredits } = await import("./soundCredits.svelte");
 
 const OPENING = 4;
 
@@ -137,4 +140,17 @@ it("shows nothing of a sound asked for in a project left since", async () => {
   expect(editor.view?.openingIdentity).toBe(OPENING + 1);
   expect(editor.selectedClipIds).toEqual([]);
   expect(toasts.show).not.toHaveBeenCalled();
+});
+
+it("keeps the last answer about the credits, and none of a project left", async () => {
+  let answerFirst: (credits: ProjectSoundCredits) => void = () => undefined;
+  backend.projectSoundCredits.mockImplementationOnce(() => new Promise((resolve) => (answerFirst = resolve)));
+  backend.projectSoundCredits.mockResolvedValueOnce({ text: "by A", soundCount: 1 });
+  const first = soundCredits.refresh();
+  await soundCredits.refresh();
+  answerFirst({ text: null, soundCount: 0 });
+  await first;
+  expect(soundCredits.text).toBe("by A");
+  editor.showProject(viewAt(0, OPENING + 1));
+  expect(soundCredits.text).toBeNull();
 });

@@ -115,7 +115,7 @@ export const frenchMessages: Messages = {
   "sounds.addedWithCredit": "Ajouté. L'auteur est à créditer : le texte est prêt à l'export.",
   "sounds.copyCredits": "Copier les crédits",
   "sounds.creditsCopied": "Crédits copiés",
-  "sounds.creditNeeded": "Une musique de cette vidéo est à créditer.",
+  "sounds.creditNeeded": "Un son de cette vidéo est à créditer.",
 
   "preview.empty": "L'aperçu de votre vidéo s'affichera ici",
   "preview.failed": "Ce moment ne peut pas être affiché",
