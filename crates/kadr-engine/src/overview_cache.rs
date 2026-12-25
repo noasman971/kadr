@@ -39,8 +39,10 @@ pub const OVERVIEW_CACHE_LIMIT_IN_BYTES: u64 = 500_000_000;
 /// Once over its limit, the cache is trimmed to this fraction of it: listing the
 /// folder for each file written would cost more than writing it.
 const FRACTION_LEFT_BY_TRIMMING: (u64, u64) = (9, 10);
-/// How many overviews wait to be written at most; the next ones are not kept.
-const LONGEST_LINE_TO_WRITE: usize = 32;
+/// How many overviews wait to be written at most (the next ones are not kept):
+/// several strips, about 15 MB. A line of 32 lost some of a strip made quickly on a
+/// computer busy with other programs.
+const LONGEST_LINE_TO_WRITE: usize = 256;
 /// An overview used again is marked so at most this often: it costs a write.
 const TIME_BETWEEN_MARKS_OF_USE: Duration = Duration::from_secs(60 * 60);
 /// An unfinished file older than this belongs to no running Kadr.
