@@ -415,6 +415,7 @@ export const mobileEnglishMessages = {
   "overlay.addVideoFirst": "Add a video first: an overlay goes on top of it.",
   "overlay.moveOnTop": "Move on top",
   "overlay.moveToVideo": "Move to the video",
+  "overlay.subtitlesRemoved": "This clip's subtitles were removed.",
   "overlay.videoStays": "Its length changes with its speed; the main video stays as it is.",
 } as const;
 

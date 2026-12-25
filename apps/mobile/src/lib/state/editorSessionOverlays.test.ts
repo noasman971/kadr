@@ -158,6 +158,52 @@ describe("a selected overlay", () => {
     expect(session.playheadTicks).toBe(5 * SECOND);
   });
 
+  it("is copied, slowed and reset with requests of its own, a main clip as before", async () => {
+    const session = await sessionWith(projectWith(overlays()));
+    backend.applyEdit.mockImplementation(async () => answer(projectWith(overlays(), 2), []));
+    const asked = () => backend.applyEdit.mock.calls.map(([request]) => request);
+    const useEveryTool = async (clipId: number) => {
+      backend.applyEdit.mockClear();
+      session.select(clipId);
+      session.clipMenu.open(clipId);
+      await session.clipMenu.duplicate();
+      session.settings.open("speed", clipId);
+      await session.settings.setSpeed(0.5);
+      await session.settings.setSpeedCurve("hero");
+      session.settings.close();
+      session.picture.open("frame");
+      await session.picture.resetFrame();
+      session.picture.close();
+      return asked();
+    };
+    expect(await useEveryTool(20)).toEqual([
+      { type: "duplicateOverlay", clipId: 20 },
+      { type: "setOverlaySpeed", clipId: 20, speed: 0.5 },
+      { type: "setOverlaySpeedCurve", clipId: 20, preset: "hero" },
+      { type: "resetOverlayPicture", clipId: 20 },
+    ]);
+    expect(await useEveryTool(3)).toEqual([
+      { type: "duplicateClips", clipIds: [3] },
+      { type: "setClipSpeed", clipId: 3, speed: 0.5, movesLaterClips: true },
+      { type: "setClipSpeedCurve", clipId: 3, preset: "hero", movesLaterClips: true },
+      { type: "resetClipPicture", clipId: 3 },
+    ]);
+  });
+
+  it("is offered no background, which would hide the main video, unless it has one", async () => {
+    const withFill = { ...clip(21, 6, "image", 4, 9), backgroundFill: { kind: "blurredCopy" } } as unknown as ClipView;
+    const session = await sessionWith(projectWith([clip(20, 6, "video", 2, 4), withFill]));
+    session.select(20);
+    session.picture.open("background");
+    expect(session.picture.tabs).not.toContain("background");
+    expect(session.picture.tab).toBe("color");
+    for (const clipId of [21, 3]) {
+      session.select(clipId);
+      session.picture.open("background");
+      expect(session.picture.tab).toBe("background");
+    }
+  });
+
   it("is offered no freeze frame, which would move the main video's subtitles", async () => {
     const session = await sessionWith(projectWith(overlays()));
     const menu = new ClipMenuTool(session);
@@ -180,5 +226,16 @@ describe("a main clip moved on top", () => {
     expect(backend.applyEdit).toHaveBeenCalledWith({ type: "moveClipToOverlay", clipId: 4 }, 7);
     expect(session.selectedOverlay?.clip.id).toBe(4);
     expect(session.playheadTicks).toBe(0);
+    expect(session.notice).toBeNull();
+  });
+
+  it("says when its subtitles went, as it is still heard", async () => {
+    const session = await sessionWith(projectWith([]));
+    session.select(4);
+    const response = answer(projectWith([clip(4, 6, "video", 0, 5)], 2, [clip(3, 1, "video", 0, 5)]));
+    response.outcome.notices = [{ type: "subtitlesRemoved", cueCount: 2 }];
+    backend.applyEdit.mockResolvedValue(response);
+    await session.moveClipOnTop(4);
+    expect(session.notice).toBe(translate("overlay.subtitlesRemoved"));
   });
 });

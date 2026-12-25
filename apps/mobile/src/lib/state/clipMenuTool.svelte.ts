@@ -9,6 +9,7 @@ import * as backend from "../api/editorBackend";
 import { canFreeze, duplicateRequestOf, freezeFrameRequestAt, mirrorRequestOf, showsPicture } from "../editing/clipMenu";
 import { clipOfView } from "../editing/cutMarks";
 import { frameRateOf } from "../editing/mainTrack";
+import { duplicateOverlayRequestOf, overlayOf } from "../editing/overlayLanes";
 import { isOnMainTrack } from "../editing/soundAndSpeed";
 import { translate } from "../i18n/translate";
 
@@ -96,11 +97,13 @@ export class ClipMenuTool {
     this.clipId = null;
   }
 
-  /** One copy, just after the clip; the copy is selected. */
+  /** One copy, just after the clip (an overlay's stays over the main video); the copy is selected. */
   async duplicate(): Promise<void> {
     const clip = this.takeClip();
-    if (clip) {
-      const created = await this.host.edit(duplicateRequestOf(clip), this.openingIdentity);
+    const view = this.host.view;
+    if (clip && view) {
+      const request = overlayOf(view, clip.id) ? duplicateOverlayRequestOf(clip.id) : duplicateRequestOf(clip);
+      const created = await this.host.edit(request, this.openingIdentity);
       if (created[0] !== undefined) {
         this.host.select(created[0]);
       }

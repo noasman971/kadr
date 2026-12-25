@@ -414,5 +414,6 @@ export const mobileFrenchMessages: MobileMessages = {
   "overlay.addVideoFirst": "Ajoutez d'abord une vidéo : la superposition se pose par-dessus.",
   "overlay.moveOnTop": "Mettre par-dessus",
   "overlay.moveToVideo": "Mettre dans la vidéo",
+  "overlay.subtitlesRemoved": "Les sous-titres de ce clip ont été retirés.",
   "overlay.videoStays": "Sa durée change avec sa vitesse ; la vidéo principale ne bouge pas.",
 };

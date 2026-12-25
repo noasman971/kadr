@@ -1039,11 +1039,21 @@ export class EditorSession {
       const response = await backend.applyEdit(movedOntoKeyframe(request, this.view), openingIdentity);
       this.forgetSentTrial(tried);
       this.acceptView(response.view);
+      if (request.type === "moveClipToOverlay") {
+        this.tellSubtitlesRemoved(response.outcome.notices);
+      }
       return response.outcome.createdClipIds;
     } catch (error) {
       this.failure = describeEditorFailure(error);
       this.takeBackTrial(tried);
       return [];
+    }
+  }
+
+  /** Says that a clip moved on top lost its subtitles: it is still heard, and nothing else shows it. */
+  private tellSubtitlesRemoved(notices: EditNotice[]): void {
+    if (notices.some((notice) => notice.type === "subtitlesRemoved")) {
+      this.notice = translate("overlay.subtitlesRemoved");
     }
   }
 

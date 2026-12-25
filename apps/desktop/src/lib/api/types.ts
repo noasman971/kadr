@@ -990,6 +990,10 @@ export type EditRequest =
   | { type: "moveClipToOverlay"; clipId: number }
   | { type: "moveOverlayToMain"; clipId: number; beforeClipId: number | null }
   | { type: "removeOverlay"; clipId: number }
+  | { type: "duplicateOverlay"; clipId: number }
+  | { type: "resetOverlayPicture"; clipId: number }
+  | { type: "setOverlaySpeed"; clipId: number; speed: number }
+  | { type: "setOverlaySpeedCurve"; clipId: number; preset?: SpeedPreset }
   /** Cuts the parts the silence dialog found and closes the gaps on the clip's track (and the subtitle tracks). */
   | { type: "removeSilences"; clipId: number; cuts: TickRange[] }
   /** Subtitle cues and styles name only what changes, like titles. */
@@ -1309,6 +1313,11 @@ export type EditNotice =
       removedEffectCount: number;
       /** The new media ended sooner: the clip got shorter. */
       wasShortened: boolean;
+    }
+  | {
+      /** The phone moved a clip over the main video: its subtitles went, though it is still heard (`editing/overlays.rs`). */
+      type: "subtitlesRemoved";
+      cueCount: number;
     }
   | {
       type: "subtitlesTranscribed";

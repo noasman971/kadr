@@ -4,7 +4,8 @@
 // A clip on the main track keeps the track closed up when its speed changes
 // its length: its requests ask the later clips to follow its end
 // (`movesLaterClips`). A sound on a sound lane leaves its neighbours where
-// they are, as its moves do (`audioLanes.ts`).
+// they are, as its moves do (`audioLanes.ts`). An overlay has its own requests:
+// one that gets longer than the room on its lane goes to a lane above.
 
 import type {
   ClipDirection,
@@ -19,6 +20,7 @@ import { valueAt } from "$desktop/keyframes/keyframes";
 import { TICKS_PER_SECOND } from "$desktop/time/ticks";
 
 import { mainTrackOf } from "./mainTrack";
+import { overlayOf } from "./overlayLanes";
 
 /** The slowest and fastest speeds the engine plays (`PlaybackSpeed`). */
 export const SLOWEST_SPEED = 0.1;
@@ -123,15 +125,22 @@ export function extractSoundRequest(clip: ClipView): EditRequest {
 
 export function speedRequest(view: ProjectView, clip: ClipView, speed: number): EditRequest {
   const clamped = Math.min(FASTEST_SPEED, Math.max(SLOWEST_SPEED, speed));
+  if (overlayOf(view, clip.id)) {
+    return { type: "setOverlaySpeed", clipId: clip.id, speed: clamped };
+  }
   return { type: "setClipSpeed", clipId: clip.id, speed: clamped, movesLaterClips: isOnMainTrack(view, clip) };
 }
 
 /** A ready-made curve for the clip, or none (`null`: one speed again, normal). */
 export function speedCurveRequest(view: ProjectView, clip: ClipView, preset: SpeedPreset | null): EditRequest {
+  const curve = preset === null ? {} : { preset };
+  if (overlayOf(view, clip.id)) {
+    return { type: "setOverlaySpeedCurve", clipId: clip.id, ...curve };
+  }
   return {
     type: "setClipSpeedCurve",
     clipId: clip.id,
-    ...(preset === null ? {} : { preset }),
+    ...curve,
     movesLaterClips: isOnMainTrack(view, clip),
   };
 }

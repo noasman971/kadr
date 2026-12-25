@@ -79,8 +79,8 @@
     type ReorderRow,
   } from "../editing/mainTrackOrder";
   import {
-    OVERLAY_LANE_STEP,
     overlayLaneUnderFinger,
+    overlayLanesHeightOf,
     overlayLanesOf,
     overlayTimesAfterTrim,
     overlayTracksOf,
@@ -322,7 +322,7 @@
 
   /** What the subtitle lanes and the main track sit under: the ruler, the title lanes and the overlay lanes. */
   function heightAboveSubtitles(): number {
-    return RULER_HEIGHT + titleTracks.length * TITLE_LANE_STEP + overlayTracks.length * OVERLAY_LANE_STEP;
+    return RULER_HEIGHT + titleTracks.length * TITLE_LANE_STEP + overlayLanesHeightOf(overlayTracks.length);
   }
 
   /** The track of the title lane or the overlay lane at the height `y`; `null` when neither is there. */
@@ -1650,7 +1650,7 @@
     class="timeline"
     style:--subtitle-lanes-height={`${subtitleTracks.length * SUBTITLE_LANE_STEP}px`}
     style:--title-lanes-height={`${titleTracks.length * TITLE_LANE_STEP}px`}
-    style:--overlay-lanes-height={`${overlayTracks.length * OVERLAY_LANE_STEP}px`}
+    style:--overlay-lanes-height={`${overlayLanesHeightOf(overlayTracks.length)}px`}
     style:--audio-lanes-height={`${audioLaneCount * AUDIO_LANE_STEP}px`}
     bind:this={canvas}
     aria-label={translate("editor.timeline")}

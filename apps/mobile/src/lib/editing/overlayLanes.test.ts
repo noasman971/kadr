@@ -4,12 +4,13 @@ import type { ClipView, ProjectView, TrackView } from "$desktop/api/types";
 import { TICKS_PER_SECOND, ticksPerFrame } from "$desktop/time/ticks";
 
 import {
-  OVERLAY_LANE_HEIGHT,
-  OVERLAY_LANE_STEP,
+  TALLEST_LANE_STEP,
+  duplicateOverlayRequestOf,
   hasMainPicture,
   moveOnTopRequestOf,
   moveToVideoRequestOf,
   overlayLaneUnderFinger,
+  overlayLanesHeightOf,
   overlayLanesOf,
   overlayOf,
   overlayPlacementAt,
@@ -99,15 +100,31 @@ describe("the overlay lanes", () => {
   it("are laid out under what is above, and a finger finds them with half the gap around", () => {
     const lanes = overlayLanesOf(2, 60);
     expect(lanes).toEqual([
-      { top: 68, height: OVERLAY_LANE_HEIGHT },
-      { top: 68 + OVERLAY_LANE_STEP, height: OVERLAY_LANE_HEIGHT },
+      { top: 68, height: 36 },
+      { top: 68 + TALLEST_LANE_STEP, height: 36 },
     ]);
     expect(overlayLaneUnderFinger(67, lanes)).toBe(0);
-    expect(overlayLaneUnderFinger(68 + OVERLAY_LANE_HEIGHT + 1, lanes)).toBe(0);
-    expect(overlayLaneUnderFinger(68 + OVERLAY_LANE_STEP + 5, lanes)).toBe(1);
+    expect(overlayLaneUnderFinger(68 + 36 + 1, lanes)).toBe(0);
+    expect(overlayLaneUnderFinger(68 + TALLEST_LANE_STEP + 5, lanes)).toBe(1);
     expect(overlayLaneUnderFinger(40, lanes)).toBeNull();
     expect(overlayLaneUnderFinger(400, lanes)).toBeNull();
     expect(overlayLanesOf(0, 60)).toEqual([]);
+  });
+
+  it("share one height beyond the third, so that the preview keeps its own", () => {
+    expect([1, 2, 3].map(overlayLanesHeightOf)).toEqual([40, 80, 120]);
+    for (const count of [4, 5, 6, 7, 8, 9, 10]) {
+      expect(overlayLanesHeightOf(count)).toBeLessThanOrEqual(120);
+      const lanes = overlayLanesOf(count, 60);
+      expect(lanes[0]?.height).toBeGreaterThanOrEqual(10);
+      // Every one is found by its middle, and nothing between two lanes is lost.
+      lanes.forEach((lane, index) => expect(overlayLaneUnderFinger(lane.top + lane.height / 2, lanes)).toBe(index));
+      for (let y = 68; y < 68 + overlayLanesHeightOf(count) - 2; y += 1) {
+        expect(overlayLaneUnderFinger(y, lanes)).not.toBeNull();
+      }
+    }
+    // More of them stay wide enough for a finger, and take more room.
+    expect(overlayLanesOf(12, 60)[11]).toEqual({ top: 68 + 11 * 12, height: 10 });
   });
 });
 
@@ -183,6 +200,10 @@ describe("moving clips between the video and the lanes above it", () => {
     expect(moveOnTopRequestOf(view, 2)).toEqual({ type: "moveClipToOverlay", clipId: 2 });
     expect(moveOnTopRequestOf(view, 8)).toBeNull();
     expect(moveOnTopRequestOf(project([track(1, "video", [clip(2, "video", 0, 4)])]), 2)).toBeNull();
+  });
+
+  it("copies an overlay with a request of its own", () => {
+    expect(duplicateOverlayRequestOf(8)).toEqual({ type: "duplicateOverlay", clipId: 8 });
   });
 
   it("puts an overlay into the video at the cut nearest the playhead", () => {
