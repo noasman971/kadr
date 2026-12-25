@@ -61,7 +61,11 @@ pub struct PlaneSamples<'plane, Sample = u8> {
 /// The size with the proportions of `own_size` whose longer side has
 /// `longer_side` pixels, with even sides (colours are stored for blocks of
 /// 2 × 2 pixels); `None` when `own_size` is no larger.
-#[cfg(any(all(feature = "mediacodec", target_os = "android"), test))]
+#[cfg(any(
+    feature = "ffmpeg",
+    all(feature = "mediacodec", target_os = "android"),
+    test
+))]
 pub(crate) fn size_with_longer_side(
     own_size: PictureSize,
     longer_side: u32,
@@ -124,11 +128,37 @@ pub fn shrink_plane<Sample: PlaneSample>(
     )
 }
 
+/// Like [`shrink_plane`] for a plane of bytes, one channel, whose rows start
+/// `row_step` bytes apart: where a decoder left it.
+#[cfg(feature = "ffmpeg")]
+pub(crate) fn shrink_stored_plane(
+    bytes: &[u8],
+    row_step: usize,
+    source_size: (u32, u32),
+    target_size: (u32, u32),
+) -> Vec<u8> {
+    let row_length = source_size.0 as usize;
+    shrink_rows(
+        source_size,
+        target_size,
+        1,
+        || (),
+        |(), row, add_samples| {
+            let row_start = row * row_step;
+            add_samples(&bytes[row_start..row_start + row_length]);
+        },
+    )
+}
+
 /// Like [`shrink_plane`] for a plane of one channel whose rows are not numbers
 /// side by side: `read_row` writes the samples of the row it is given, as many as
 /// the plane is wide. Each row is read once, just before it is averaged, so the
 /// whole plane is never copied.
-#[cfg(any(all(feature = "mediacodec", target_os = "android"), test))]
+#[cfg(any(
+    feature = "ffmpeg",
+    all(feature = "mediacodec", target_os = "android"),
+    test
+))]
 pub(crate) fn shrink_plane_read_by_rows<Sample: PlaneSample>(
     source_size: (u32, u32),
     target_size: (u32, u32),

@@ -104,11 +104,13 @@ impl MediaBackend for FfmpegBackend {
         &self,
         file_path: &Path,
         described_size: Option<PictureSize>,
-        _sufficient_longer_side: u32,
+        sufficient_longer_side: u32,
     ) -> Result<Box<dyn VideoFrameSource>, MediaError> {
         Ok(Box::new(FfmpegVideoFrameSource::open(
             file_path,
-            ReadingPurpose::Preview,
+            ReadingPurpose::Preview {
+                sufficient_longer_side,
+            },
             described_size,
         )?))
     }

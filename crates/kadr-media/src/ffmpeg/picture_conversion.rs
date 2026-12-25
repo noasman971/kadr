@@ -8,12 +8,18 @@
 //!   from their 10 bits: `yuv420p10le`, what decoders give for phones' HDR
 //!   videos, is read as it is, other layouts go through swscale first.
 //! - RGB pictures and pictures with transparency (PNG, WebP…) become RGBA.
+//!
+//! For the preview, YUV pictures larger than Full HD are made smaller **before**
+//! anything else is done to them (decision record 0078): there is then a quarter of
+//! a 4K picture to copy, to convert and to draw. Their samples are averaged as a
+//! phone's are, those of 10 bits before they lose any.
 
 use std::path::Path;
 
 use ffmpeg_next as ffmpeg;
 use ffmpeg_next::format::Pixel;
 use image::RgbaImage;
+use kadr_core::media_asset::PictureSize;
 
 use super::decoding_failure;
 use crate::dynamic_range::{
@@ -21,6 +27,7 @@ use crate::dynamic_range::{
     SourcePrimaries, StoredPicture, TransferCurve,
 };
 use crate::error::MediaError;
+use crate::picture_shrinking::{shrink_stored_plane, size_with_longer_side};
 use crate::video_frame::{VideoFrame, YuvColorSpace, YuvMatrix, YuvPicture, YuvRange};
 
 /// What a decoded picture becomes.
@@ -176,51 +183,107 @@ pub(crate) fn converted_to_sdr(
     picture: &ffmpeg::frame::Video,
     colors: SourceColors,
 ) -> Result<YuvPicture, String> {
+    converter
+        .convert(&stored_picture_of(picture, colors)?)
+        .map_err(|error| error.to_string())
+}
+
+/// A planar YUV 4:2:0 picture of 8 or 10 bits where its decoder left it. Fails for any
+/// other layout.
+fn stored_picture_of(
+    picture: &ffmpeg::frame::Video,
+    colors: SourceColors,
+) -> Result<StoredPicture<'_>, String> {
     let storage = readable_sample_storage(picture.format()).ok_or_else(|| {
         format!(
             "its layout is {}, not 4:2:0 with 8 or 10 bits",
             pixel_format_name(picture.format())
         )
     })?;
-    converter
-        .convert(&StoredPicture {
-            width: picture.width() as usize,
-            height: picture.height() as usize,
-            planes: std::array::from_fn(|index| PlaneSource::Buffer {
-                bytes: picture.data(index),
-                row_step: picture.stride(index),
-                pixel_step: storage.bytes_per_sample(),
-                storage,
-            }),
-            bit_depth: storage.bit_depth(),
-            colors,
-        })
-        .map_err(|error| error.to_string())
+    Ok(StoredPicture {
+        width: picture.width() as usize,
+        height: picture.height() as usize,
+        planes: std::array::from_fn(|index| PlaneSource::Buffer {
+            bytes: picture.data(index),
+            row_step: picture.stride(index),
+            pixel_step: storage.bytes_per_sample(),
+            storage,
+        }),
+        bit_depth: storage.bit_depth(),
+        colors,
+    })
 }
+
+/// Pictures up to this size are never made smaller, whatever the preview needs: there
+/// is little to win, and they are shown exactly as the export reads them.
+const LARGEST_PICTURE_LEFT_WHOLE_IN_PIXELS: u64 = 1920 * 1080;
 
 /// Converts decoded pictures, reusing one swscale context while the pictures
 /// keep the same format and size.
 #[derive(Default)]
 pub(crate) struct PictureConverter {
+    /// The length the longer side of large pictures is reduced to; `None` to give every
+    /// picture at its own size.
+    sufficient_longer_side: Option<u32>,
     cached_scaler: Option<CachedScaler>,
     sdr_converter: SdrConverter,
 }
 
-struct CachedScaler {
+/// What a swscale context was made for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ScalerRequest {
     source_format: Pixel,
     target_format: Pixel,
-    width: u32,
-    height: u32,
+    source_size: PictureSize,
+    target_size: PictureSize,
+}
+
+struct CachedScaler {
+    request: ScalerRequest,
     scaler: ffmpeg::software::scaling::Context,
 }
 
+fn size_of(picture: &ffmpeg::frame::Video) -> PictureSize {
+    PictureSize {
+        width_in_pixels: picture.width(),
+        height_in_pixels: picture.height(),
+    }
+}
+
 impl PictureConverter {
+    /// A converter for the preview: the longer side of the pictures it gives has
+    /// `sufficient_longer_side` pixels or more, not always all of its own.
+    pub(crate) fn for_pictures_shown_at(sufficient_longer_side: u32) -> Self {
+        Self {
+            sufficient_longer_side: Some(sufficient_longer_side),
+            ..Self::default()
+        }
+    }
+
+    /// The size `picture` is made smaller to; `None` when it is given whole.
+    fn smaller_size_for(&self, picture: &ffmpeg::frame::Video) -> Option<PictureSize> {
+        let longer_side = self.sufficient_longer_side?;
+        let size = size_of(picture);
+        let pixel_count = u64::from(size.width_in_pixels) * u64::from(size.height_in_pixels);
+        // RGB pictures and transparent ones are images: read once, and kept.
+        if pixel_count <= LARGEST_PICTURE_LEFT_WHOLE_IN_PIXELS || is_read_as_rgba(picture.format())
+        {
+            return None;
+        }
+        size_with_longer_side(size, longer_side)
+    }
+
     /// Converts one decoded picture.
     pub(crate) fn convert(
         &mut self,
         picture: &ffmpeg::frame::Video,
         file_path: &Path,
     ) -> Result<VideoFrame, MediaError> {
+        if let Some(smaller_size) = self.smaller_size_for(picture) {
+            return self
+                .convert_smaller(picture, smaller_size, file_path)
+                .map(VideoFrame::Yuv420);
+        }
         if let Some(colors) = colors_to_convert_of(picture) {
             return self.convert_to_sdr(picture, colors, file_path);
         }
@@ -231,21 +294,15 @@ impl PictureConverter {
                 file_path,
             )?)),
             ConversionTarget::ScaleToYuv420 => {
-                let converted = self.scale(picture, Pixel::YUV420P, file_path)?;
-                // swscale turns the old full-range "yuvj" formats into limited range;
-                // otherwise it keeps the values as they are.
-                let mut color_space = color_space_of(picture);
-                if is_full_range_format(picture.format()) {
-                    color_space.range = YuvRange::Limited;
-                }
+                let converted = self.scale(picture, Pixel::YUV420P, size_of(picture), file_path)?;
                 Ok(VideoFrame::Yuv420(copy_yuv420_planes(
                     &converted,
-                    color_space,
+                    color_space_after_scaling(picture),
                     file_path,
                 )?))
             }
             ConversionTarget::ScaleToRgba => {
-                let converted = self.scale(picture, Pixel::RGBA, file_path)?;
+                let converted = self.scale(picture, Pixel::RGBA, size_of(picture), file_path)?;
                 Ok(VideoFrame::Rgba(copy_rgba_plane(&converted, file_path)?))
             }
         }
@@ -261,7 +318,12 @@ impl PictureConverter {
         let converted = if readable_sample_storage(picture.format()).is_some() {
             converted_to_sdr(&mut self.sdr_converter, picture, colors)
         } else {
-            let scaled = self.scale(picture, FORMAT_CONVERTED_TO_SDR, file_path)?;
+            let scaled = self.scale(
+                picture,
+                FORMAT_CONVERTED_TO_SDR,
+                size_of(picture),
+                file_path,
+            )?;
             let colors = colors_after_scaling(picture.format(), colors);
             converted_to_sdr(&mut self.sdr_converter, &scaled, colors)
         };
@@ -270,39 +332,102 @@ impl PictureConverter {
             .map_err(|error| decoding_failure(file_path, "converting an HDR picture", error))
     }
 
-    /// Converts `picture` to `target_format` at the same size.
+    /// Converts a YUV picture to `size`, smaller than its own: it is made smaller first,
+    /// so that the rest is done to few pixels.
+    fn convert_smaller(
+        &mut self,
+        picture: &ffmpeg::frame::Video,
+        size: PictureSize,
+        file_path: &Path,
+    ) -> Result<YuvPicture, MediaError> {
+        let colors = colors_to_convert_of(picture);
+        if readable_sample_storage(picture.format()).is_some() {
+            return self
+                .shrink_and_convert(picture, colors, size)
+                .map_err(|error| decoding_failure(file_path, "shrinking a picture", error));
+        }
+        match colors {
+            Some(colors) => {
+                let scaled = self.scale(picture, FORMAT_CONVERTED_TO_SDR, size, file_path)?;
+                let colors = colors_after_scaling(picture.format(), colors);
+                converted_to_sdr(&mut self.sdr_converter, &scaled, colors).map_err(|error| {
+                    decoding_failure(file_path, "converting an HDR picture", error)
+                })
+            }
+            None => {
+                let scaled = self.scale(picture, Pixel::YUV420P, size, file_path)?;
+                copy_yuv420_planes(&scaled, color_space_after_scaling(picture), file_path)
+            }
+        }
+    }
+
+    /// [`Self::convert_smaller`] for a planar 4:2:0 picture of 8 or 10 bits, read where
+    /// its decoder left it.
+    fn shrink_and_convert(
+        &mut self,
+        picture: &ffmpeg::frame::Video,
+        colors: Option<SourceColors>,
+        size: PictureSize,
+    ) -> Result<YuvPicture, String> {
+        let (width, height) = (size.width_in_pixels, size.height_in_pixels);
+        let is_eight_bits = conversion_target_for(picture.format()) == ConversionTarget::CopyYuv420;
+        let shrunk_to = |colors| {
+            stored_picture_of(picture, colors)
+                .map(|stored| stored.shrunk_to(width as usize, height as usize))
+        };
+        let [y, u, v] = match colors {
+            Some(colors) => {
+                return self
+                    .sdr_converter
+                    .convert(&shrunk_to(colors)?.as_stored())
+                    .map_err(|error| error.to_string());
+            }
+            None if is_eight_bits => shrunk_yuv420_planes(picture, size),
+            None => shrunk_to(SourceColors::ORDINARY)?.into_eight_bit_planes(),
+        };
+        YuvPicture::from_planes(width, height, y, u, v, color_space_of(picture))
+            .map_err(|error| error.to_string())
+    }
+
+    /// Converts `picture` to `target_format` and `target_size`.
     fn scale(
         &mut self,
         picture: &ffmpeg::frame::Video,
         target_format: Pixel,
+        target_size: PictureSize,
         file_path: &Path,
     ) -> Result<ffmpeg::frame::Video, MediaError> {
-        let matches_picture = self.cached_scaler.as_ref().is_some_and(|cached| {
-            cached.source_format == picture.format()
-                && cached.target_format == target_format
-                && cached.width == picture.width()
-                && cached.height == picture.height()
-        });
+        use ffmpeg::software::scaling::Flags;
+
+        let request = ScalerRequest {
+            source_format: picture.format(),
+            target_format,
+            source_size: size_of(picture),
+            target_size,
+        };
+        let matches_picture = self
+            .cached_scaler
+            .as_ref()
+            .is_some_and(|cached| cached.request == request);
         if !matches_picture {
             let scaler = ffmpeg::software::scaling::Context::get(
-                picture.format(),
-                picture.width(),
-                picture.height(),
+                request.source_format,
+                request.source_size.width_in_pixels,
+                request.source_size.height_in_pixels,
                 target_format,
-                picture.width(),
-                picture.height(),
-                ffmpeg::software::scaling::Flags::BILINEAR,
+                target_size.width_in_pixels,
+                target_size.height_in_pixels,
+                if request.source_size == target_size {
+                    Flags::BILINEAR
+                } else {
+                    // The average of the pixels each one covers.
+                    Flags::AREA
+                },
             )
             .map_err(|error| {
                 decoding_failure(file_path, "preparing the picture conversion", error)
             })?;
-            self.cached_scaler = Some(CachedScaler {
-                source_format: picture.format(),
-                target_format,
-                width: picture.width(),
-                height: picture.height(),
-                scaler,
-            });
+            self.cached_scaler = Some(CachedScaler { request, scaler });
         }
         let cached = self.cached_scaler.as_mut().ok_or_else(|| {
             decoding_failure(
@@ -318,6 +443,48 @@ impl PictureConverter {
             .map_err(|error| decoding_failure(file_path, "converting the picture", error))?;
         Ok(converted)
     }
+}
+
+/// The colour space of `picture` once swscale has converted it to 8-bit YUV 4:2:0: it
+/// turns the old full-range "yuvj" formats into limited range, and keeps the values of
+/// others as they are.
+fn color_space_after_scaling(picture: &ffmpeg::frame::Video) -> YuvColorSpace {
+    let color_space = color_space_of(picture);
+    if is_full_range_format(picture.format()) {
+        YuvColorSpace {
+            range: YuvRange::Limited,
+            ..color_space
+        }
+    } else {
+        color_space
+    }
+}
+
+/// The three planes of an 8-bit YUV 4:2:0 picture at `size`, smaller than its own.
+fn shrunk_yuv420_planes(picture: &ffmpeg::frame::Video, size: PictureSize) -> [Vec<u8>; 3] {
+    let chroma_size_of = |size: PictureSize| {
+        (
+            YuvPicture::chroma_width(size.width_in_pixels),
+            YuvPicture::chroma_height(size.height_in_pixels),
+        )
+    };
+    let own_size = size_of(picture);
+    std::array::from_fn(|plane| {
+        let (own_plane_size, plane_size) = if plane == 0 {
+            (
+                (own_size.width_in_pixels, own_size.height_in_pixels),
+                (size.width_in_pixels, size.height_in_pixels),
+            )
+        } else {
+            (chroma_size_of(own_size), chroma_size_of(size))
+        };
+        shrink_stored_plane(
+            picture.data(plane),
+            picture.stride(plane),
+            own_plane_size,
+            plane_size,
+        )
+    })
 }
 
 /// Copies `rows` rows of `row_length` bytes from a plane whose rows are
@@ -384,6 +551,7 @@ pub(crate) fn copy_rgba_plane(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::picture_shrinking::shrink_yuv_picture_to;
 
     #[test]
     fn formats_go_to_the_cheapest_target() {
@@ -545,7 +713,16 @@ mod tests {
 
     /// A flat 64 × 36 picture in the colours of a phone's HLG video, whose 10-bit
     /// samples are `sample`, stored in `format`.
-    fn flat_hlg_picture(format: Pixel, [y, u, v]: [u16; 3]) -> ffmpeg::frame::Video {
+    fn flat_hlg_picture(format: Pixel, sample: [u16; 3]) -> ffmpeg::frame::Video {
+        flat_hlg_picture_of(format, sample, (64, 36))
+    }
+
+    /// The same, of the given width and height.
+    fn flat_hlg_picture_of(
+        format: Pixel,
+        [y, u, v]: [u16; 3],
+        (width, height): (u32, u32),
+    ) -> ffmpeg::frame::Video {
         use ffmpeg::color::{Primaries, Range, Space, TransferCharacteristic};
 
         fn fill(picture: &mut ffmpeg::frame::Video, plane: usize, stored: &[u16]) {
@@ -558,7 +735,7 @@ mod tests {
             }
         }
 
-        let mut picture = ffmpeg::frame::Video::new(format, 64, 36);
+        let mut picture = ffmpeg::frame::Video::new(format, width, height);
         match format {
             Pixel::YUV420P => {
                 for (plane, value) in [y, u, v].into_iter().enumerate() {
@@ -615,6 +792,131 @@ mod tests {
                     assert!(
                         plane.iter().all(|value| value.abs_diff(expected) <= 1),
                         "{format:?} {sample:?}: {} instead of {expected}",
+                        plane[0]
+                    );
+                }
+            }
+        }
+    }
+
+    /// A picture of `width` × `height` in `format` whose samples all differ from their
+    /// neighbours, in the range of an ordinary video.
+    fn detailed_picture(format: Pixel, width: u32, height: u32) -> ffmpeg::frame::Video {
+        let mut picture = ffmpeg::frame::Video::new(format, width, height);
+        let is_ten_bits = format == Pixel::YUV420P10LE;
+        for plane in 0..picture.planes() {
+            let stride = picture.stride(plane);
+            for (index, bytes) in picture.data_mut(plane).chunks_exact_mut(2).enumerate() {
+                let (row, column) = (index * 2 / stride, index * 2 % stride);
+                let value = (row * 31 + column * 17 + plane * 5) % 800 + 80;
+                let stored = if is_ten_bits {
+                    (value as u16).to_le_bytes()
+                } else {
+                    [(value / 4) as u8, (value / 3 % 256) as u8]
+                };
+                bytes.copy_from_slice(&stored);
+            }
+        }
+        picture
+    }
+
+    fn converted(converter: &mut PictureConverter, picture: &ffmpeg::frame::Video) -> YuvPicture {
+        let VideoFrame::Yuv420(picture) = converter
+            .convert(picture, Path::new("video.mp4"))
+            .expect("the picture is converted")
+        else {
+            panic!("not YUV");
+        };
+        picture
+    }
+
+    #[test]
+    fn large_pictures_are_the_whole_ones_made_smaller_for_the_preview() {
+        let size = PictureSize {
+            width_in_pixels: 1920,
+            height_in_pixels: 1080,
+        };
+        for (format, tolerance) in [
+            (Pixel::YUV420P, 0),
+            (Pixel::YUVJ420P, 0),
+            // Averaged in 10 bits instead of rounded to 8 first.
+            (Pixel::YUV420P10LE, 1),
+        ] {
+            let picture = detailed_picture(format, 3840, 2160);
+            let whole = converted(&mut PictureConverter::default(), &picture);
+            let expected = shrink_yuv_picture_to(&whole, size);
+            let small = converted(&mut PictureConverter::for_pictures_shown_at(1920), &picture);
+            assert_eq!((small.width(), small.height()), (1920, 1080), "{format:?}");
+            assert_eq!(small.color_space(), whole.color_space(), "{format:?}");
+            for (plane, expected) in [
+                (small.y_plane(), expected.y_plane()),
+                (small.u_plane(), expected.u_plane()),
+                (small.v_plane(), expected.v_plane()),
+            ] {
+                let largest_difference = plane
+                    .iter()
+                    .zip(expected)
+                    .map(|(value, expected)| value.abs_diff(*expected))
+                    .max();
+                assert!(
+                    largest_difference <= Some(tolerance),
+                    "{format:?}: {largest_difference:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_preview_reads_pictures_up_to_full_hd_whole() {
+        // Standing up as well, and even when a thumbnail needs far less.
+        for (width, height) in [(1920, 1080), (1080, 1920), (640, 360)] {
+            for format in [Pixel::YUV420P, Pixel::YUV420P10LE] {
+                let picture = detailed_picture(format, width, height);
+                assert_eq!(
+                    converted(&mut PictureConverter::for_pictures_shown_at(160), &picture),
+                    converted(&mut PictureConverter::default(), &picture),
+                    "{format:?} at {width} × {height}"
+                );
+            }
+        }
+        // Large, but asked for whole.
+        let picture = detailed_picture(Pixel::YUV420P, 2560, 1440);
+        let shown = converted(&mut PictureConverter::for_pictures_shown_at(2560), &picture);
+        assert_eq!((shown.width(), shown.height()), (2560, 1440));
+        // Images keep their size, and their alpha.
+        let image = ffmpeg::frame::Video::new(Pixel::RGBA, 3840, 2160);
+        let frame = PictureConverter::for_pictures_shown_at(1920)
+            .convert(&image, Path::new("image.png"))
+            .unwrap();
+        assert!(matches!(frame, VideoFrame::Rgba(image) if image.width() == 3840));
+    }
+
+    #[test]
+    fn large_pictures_of_every_layout_are_made_smaller_with_their_colours() {
+        for format in [
+            Pixel::YUV420P,
+            Pixel::YUV420P10LE,
+            Pixel::P010LE,
+            Pixel::YUV422P10LE,
+            Pixel::YUV444P10LE,
+        ] {
+            // The white of a page and its colours, HDR then ordinary.
+            let hdr = flat_hlg_picture_of(format, [720, 512, 512], (2560, 1440));
+            let mut ordinary = flat_hlg_picture_of(format, [720, 460, 560], (2560, 1440));
+            ordinary.set_color_space(ffmpeg::color::Space::BT709);
+            ordinary.set_color_primaries(ffmpeg::color::Primaries::BT709);
+            ordinary
+                .set_color_transfer_characteristic(ffmpeg::color::TransferCharacteristic::BT709);
+            for (picture, expected) in [(hdr, [208_u8, 128, 128]), (ordinary, [180, 115, 140])] {
+                let mut converter = PictureConverter::for_pictures_shown_at(1280);
+                let small = converted(&mut converter, &picture);
+                assert_eq!((small.width(), small.height()), (1280, 720), "{format:?}");
+                assert_eq!(small.color_space(), YuvColorSpace::BT709_LIMITED);
+                let planes = [small.y_plane(), small.u_plane(), small.v_plane()];
+                for (plane, expected) in planes.into_iter().zip(expected) {
+                    assert!(
+                        plane.iter().all(|value| value.abs_diff(expected) <= 1),
+                        "{format:?}: {} instead of {expected}",
                         plane[0]
                     );
                 }

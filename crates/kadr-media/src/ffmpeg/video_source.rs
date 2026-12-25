@@ -59,13 +59,14 @@ const SHORTEST_JUMP_AHEAD_IN_AN_ORIGINAL: TimeSpan = TimeSpan::from_milliseconds
 const LONGEST_STEP_AHEAD: TimeSpan = TimeSpan::from_milliseconds(200);
 
 /// What a file's pictures are read for. The frame given for a time is the same for all
-/// three; how it is reached is not (decision record 0078).
+/// three; how it is reached, and its size, are not (decision record 0078).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ReadingPurpose {
     /// Exports, analyses and the pictures shown to Claude: mostly in order.
     WholePictures,
-    /// The preview and the thumbnails, from the original: many jumps.
-    Preview,
+    /// The preview and the thumbnails, from the original: many jumps, and pictures whose
+    /// longer side needs no more than `sufficient_longer_side` pixels.
+    Preview { sufficient_longer_side: u32 },
     /// The preview and the thumbnails, from a proxy.
     Proxy,
 }
@@ -73,8 +74,17 @@ pub(super) enum ReadingPurpose {
 impl ReadingPurpose {
     fn decoder_threading(self) -> DecoderThreading {
         match self {
-            Self::WholePictures | Self::Preview => DecoderThreading::Frames,
+            Self::WholePictures | Self::Preview { .. } => DecoderThreading::Frames,
             Self::Proxy => DecoderThreading::Slices,
+        }
+    }
+
+    fn picture_converter(self) -> PictureConverter {
+        match self {
+            Self::Preview {
+                sufficient_longer_side,
+            } => PictureConverter::for_pictures_shown_at(sufficient_longer_side),
+            Self::WholePictures | Self::Proxy => PictureConverter::default(),
         }
     }
 }
@@ -210,7 +220,7 @@ impl FfmpegVideoFrameSource {
             frame_time_rounding: frame_time_rounding(stream_time_base),
             orientation,
             decoder,
-            picture_converter: PictureConverter::default(),
+            picture_converter: purpose.picture_converter(),
             is_still_image,
             end_of_file_reached: false,
             current_frame: None,
@@ -243,7 +253,7 @@ impl FfmpegVideoFrameSource {
             ReadingPurpose::WholePictures => MAXIMUM_FORWARD_DECODING_DISTANCE,
             ReadingPurpose::Proxy => MAXIMUM_FORWARD_DECODING_DISTANCE_IN_A_PROXY,
             // Past the longest distance seen between keyframes, there is one on the way.
-            ReadingPurpose::Preview => self.keyframe_spacing.longest_seen.map_or(
+            ReadingPurpose::Preview { .. } => self.keyframe_spacing.longest_seen.map_or(
                 MAXIMUM_FORWARD_DECODING_DISTANCE,
                 |spacing| {
                     spacing.clamp(

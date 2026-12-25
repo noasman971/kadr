@@ -6,7 +6,11 @@
 //! rows of plain numbers from any of them, without a copy of the whole picture.
 
 use super::source_colors::SourceColors;
-#[cfg(any(all(feature = "mediacodec", target_os = "android"), test))]
+#[cfg(any(
+    feature = "ffmpeg",
+    all(feature = "mediacodec", target_os = "android"),
+    test
+))]
 use crate::picture_shrinking::shrink_plane_read_by_rows;
 
 /// How one sample is stored.
@@ -62,7 +66,11 @@ pub(crate) enum PlaneSource<'samples> {
         storage: SampleStorage,
     },
     /// Tightly packed numbers, `width` per row.
-    #[cfg(any(all(feature = "mediacodec", target_os = "android"), test))]
+    #[cfg(any(
+        feature = "ffmpeg",
+        all(feature = "mediacodec", target_os = "android"),
+        test
+    ))]
     Packed {
         /// The samples, row after row.
         samples: &'samples [u16],
@@ -100,7 +108,11 @@ impl PlaneSource<'_> {
                     }
                 }
             }
-            #[cfg(any(all(feature = "mediacodec", target_os = "android"), test))]
+            #[cfg(any(
+                feature = "ffmpeg",
+                all(feature = "mediacodec", target_os = "android"),
+                test
+            ))]
             PlaneSource::Packed {
                 samples: packed,
                 width,
@@ -192,7 +204,11 @@ pub(crate) struct StoredPicture<'samples> {
 }
 
 /// A [`StoredPicture`] made smaller, still to convert.
-#[cfg(any(all(feature = "mediacodec", target_os = "android"), test))]
+#[cfg(any(
+    feature = "ffmpeg",
+    all(feature = "mediacodec", target_os = "android"),
+    test
+))]
 pub(crate) struct ShrunkPicture {
     width: usize,
     height: usize,
@@ -201,7 +217,11 @@ pub(crate) struct ShrunkPicture {
     colors: SourceColors,
 }
 
-#[cfg(any(all(feature = "mediacodec", target_os = "android"), test))]
+#[cfg(any(
+    feature = "ffmpeg",
+    all(feature = "mediacodec", target_os = "android"),
+    test
+))]
 impl StoredPicture<'_> {
     /// The picture at `width` × `height`, each value the average of the ones it
     /// covers (see `shrink_plane`), at its full bit depth. Its samples are read
@@ -233,7 +253,11 @@ impl StoredPicture<'_> {
     }
 }
 
-#[cfg(any(all(feature = "mediacodec", target_os = "android"), test))]
+#[cfg(any(
+    feature = "ffmpeg",
+    all(feature = "mediacodec", target_os = "android"),
+    test
+))]
 impl ShrunkPicture {
     /// The picture, to convert it.
     pub(crate) fn as_stored(&self) -> StoredPicture<'_> {
