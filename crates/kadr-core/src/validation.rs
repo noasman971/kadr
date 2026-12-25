@@ -2230,7 +2230,7 @@ mod tests {
             confidence: TrackingConfidence::Confident,
             origin: RegionSampleOrigin::Tracker,
         };
-        unsorted_blur.region_samples = vec![sample_at(2), sample_at(1)];
+        unsorted_blur.region_samples = vec![sample_at(2), sample_at(1)].into();
         let error = refused_rule(fixture.session.execute(AddEffect::new(
             video_clip_id,
             EffectKind::TrackedBlur(unsorted_blur),

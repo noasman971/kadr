@@ -14,11 +14,12 @@ app.
 | `kadr-render` | Compositing the image of the timeline at a given time, on the GPU (`wgpu`) | 2 (CPU), 3 (GPU) |
 | `kadr-vision` | Classic computer vision, no AI: region tracking for face blur, optical flow, the camera's motion and its smoothing for stabilisation, silence and beat detection | 4, 8 |
 | `kadr-speech` | Speech recognition on the computer with whisper.cpp, for automatic subtitles; downloads and checks its model files ([decision 0057](decisions/0057-automatic-subtitles-with-local-whisper.md)) | 8 |
+| `kadr-sounds` | Music and sound effects looked for on public sites that need no account: the search, the licences, the credits, the download ([decision 0156](decisions/0156-music-and-sound-search.md)). Knows nothing of projects | 8 |
 | `kadr-engine` | The single API for interfaces: projects, commands, preview, background tasks with progress and cancellation | 2 → |
 | `kadr-tools` | Editing tools Claude can call: name, description, JSON schema, execution | 5 |
 | `kadr-mcp` | Local MCP server (stdio) exposing `kadr-tools` to Claude Desktop / Claude Code | 5, 7 |
 | `kadr-app-link` | The local pipe between `kadr-mcp` and the open desktop app: one tool call, one answer ([decision 0030](decisions/0030-claude-edits-the-open-app-through-a-local-pipe.md)), once the app has proved itself with a key only the user can read ([decision 0071](decisions/0071-the-app-proves-itself-to-kadr-mcp.md)) | 7 |
-| `kadr-app-backend` | What the desktop and mobile apps' back ends share: the open project with its history and autosave, the edit requests their front ends send, the project view they answer with, export jobs. Claude's link (`claude`) and automatic subtitles (`speech`) are features only the desktop turns on ([decision 0047](decisions/0047-mobile-editor-first-slice.md)) | 9 |
+| `kadr-app-backend` | What the desktop and mobile apps' back ends share: the open project with its history and autosave, the edit requests their front ends send, the project view they answer with, export jobs. Claude's link (`claude`, the desktop only), automatic subtitles (`speech`) and the search for sounds (`sound-search`) are features each app turns on ([decision 0047](decisions/0047-mobile-editor-first-slice.md)) | 9 |
 | `kadr-cli` | Command-line binary to test the engine without an interface | 0 → |
 | `apps/desktop` | Tauri 2 desktop app: Svelte front end, Rust back end (crate `kadr-desktop`) calling the engine. See [desktop-app.md](desktop-app.md) | 6 |
 | `apps/mobile` | Tauri 2 Android app: touch Svelte front end, Rust back end (crate `kadr-mobile`) calling the engine with MediaCodec. Today the phase 9 trial showing preview frames: see [android.md](android.md), "Tauri app (trial)" | 9 |
@@ -48,6 +49,7 @@ flowchart TD
     mobile --> engine
     backend --> engine
     backend -. claude feature .-> tools
+    backend -. sound-search feature .-> sounds[kadr-sounds]
     mcp[kadr-mcp] --> tools[kadr-tools]
     mcp --> link[kadr-app-link]
     desktop --> link
@@ -63,6 +65,11 @@ flowchart TD
     media --> core
     render --> core
 ```
+
+`kadr-sounds` depends on no other crate of Kadr's, and the engine does not know it: a
+sound found becomes an ordinary file, then an ordinary media. It and `kadr-speech`
+(which downloads its models) are the only crates that open a connection to the
+internet, each to its own short list of sites.
 
 `kadr-vision` deliberately depends on nothing: its algorithms work on plain image and
 audio buffers, so each one can be tested alone on synthetic data.

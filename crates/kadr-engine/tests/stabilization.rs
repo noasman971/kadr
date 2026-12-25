@@ -627,6 +627,10 @@ fn clip_source_placement_matches_the_rendered_picture() {
         .unwrap()
         .unwrap();
     let unsteadied_difference = mean_difference_through(&unsteadied.mapping, &source, &drawn);
+    // The correction moves the picture inside the clip's place, which stays.
+    let whole_canvas = [0.0, 0.0, WIDTH as f32, HEIGHT as f32];
+    assert_eq!(placement.resting_bounds, whole_canvas);
+    assert_eq!(unsteadied.resting_bounds, whole_canvas);
     assert!(
         steadied_difference < 3.0 && unsteadied_difference > 3.0 * steadied_difference,
         "the drawn picture differs by {steadied_difference} grey levels from the mapped one, \

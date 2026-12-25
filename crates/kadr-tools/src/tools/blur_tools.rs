@@ -311,7 +311,7 @@ fn style_from(
         margin_in_percent: parameters
             .margin_in_percent
             .unwrap_or(base.margin_in_percent),
-        region_samples: Vec::new(),
+        region_samples: Vec::new().into(),
         ..base.clone()
     })
 }

@@ -12,15 +12,24 @@
 //! The preview thread renders two kinds of frames (decision record 0131). A
 //! **still** frame (the playhead moved by hand, an edit, a pause) replaces every
 //! frame still waiting: while the user drags the playhead, older positions are
-//! answered "superseded" instead of piling up. **Playback** frames, asked a few
+//! answered "superseded" instead of piling up. A **quick** still frame, asked while
+//! the playhead is dragged, may show a video without a proxy a little early (decision
+//! record 0077); the exact one follows. **Playback** frames, asked a few
 //! frames ahead while the edit plays, are rendered in the order asked, so the
 //! next frames are ready before their time comes.
 //!
 //! The thumbnail thread makes two kinds of pictures too (`ThumbnailLine`): the
 //! timeline's, the last asked first, then the home screen's covers, the first
-//! asked first. The timeline's line can be kept short
+//! asked first. The thumbnails of one file asked together (a clip coming into
+//! sight) are made in the order of their times: read backwards, each one would
+//! decode again what the one before it did. The timeline's line can be kept short
 //! ([`ThumbnailWorker::start_with_short_line`]): on a timeline sliding fast, the
 //! first ones asked are out of sight long before their turn comes.
+//!
+//! Given an [`OverviewCache`] ([`ThumbnailWorker::start_keeping_thumbnails`]), the
+//! thumbnail thread answers what it finds there as soon as it is asked, before
+//! making any other, and keeps there what it makes (decision record 0077). It looks
+//! there again when a thumbnail's turn comes: one asked several times is made once.
 //!
 //! The preview thread runs its parallel loops (shrinking the picture, converting
 //! it, composing on the CPU) on itself alone, not on rayon's pool of one thread
@@ -41,16 +50,18 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use kadr_core::media_asset::PictureSize;
 use kadr_core::project::Project;
 use kadr_core::time::Timestamp;
 use kadr_engine::RendererPreference;
 use kadr_engine::media_overview::ThumbnailMaker;
-use kadr_engine::preview::PreviewRenderer;
+use kadr_engine::overview_cache::OverviewCache;
+use kadr_engine::preview::{PreviewError, PreviewRenderer};
 use kadr_engine::proxies::ReadyProxies;
-use kadr_media::MediaBackend;
+use kadr_media::{MediaBackend, YuvPicture};
+use serde::Deserialize;
 
 use crate::binary_messages::{encode_rgba_picture, encode_yuv_picture};
 use crate::command_error::{CommandError, CommandResult, ErrorCode};
@@ -76,11 +87,17 @@ pub fn bounded_size(width: u32, height: u32, largest_side: u32) -> PictureSize {
 }
 
 /// What a preview frame is for, which decides how it waits for its turn.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum PreviewFrameKind {
     /// The frame under the playhead, shown as soon as it comes: it replaces
     /// every frame still waiting, which is answered "superseded".
     Still,
+    /// The same for a moment, while the playhead is dragged: a video read from its
+    /// original may show the keyframe a little before, which comes much sooner
+    /// ([`PreviewRenderer::render_quick_frame`]). Whoever asks for it asks for the
+    /// exact frame next.
+    QuickStill,
     /// One of the next frames of playback, asked ahead of its time: rendered
     /// after the frames asked before it, never superseded by another one.
     Playback,
@@ -126,6 +143,8 @@ pub struct ThumbnailJob {
     pub source_time: Timestamp,
     /// The largest thumbnail size.
     pub maximum_size: PictureSize,
+    /// When it was asked for.
+    pub asked_at: Instant,
     /// Hears the encoded thumbnail.
     pub tell: TellPicture,
 }
@@ -288,11 +307,25 @@ impl ThumbnailWorker {
         backend: Arc<dyn MediaBackend>,
         proxies: Arc<ReadyProxies>,
     ) -> std::io::Result<Self> {
-        Self::start_with_line(backend, proxies, ThumbnailLine::default())
+        Self::start_with_line(backend, proxies, None, ThumbnailLine::default())
     }
 
-    /// Starts the thumbnail thread as [`Self::start`] does, with at most
-    /// `longest_timeline_line` of the timeline's thumbnails waiting: one more
+    /// Starts the thumbnail thread as [`Self::start`] does, which looks for each
+    /// thumbnail in `overviews` first, and keeps the ones it makes there.
+    ///
+    /// # Errors
+    ///
+    /// When the system cannot start a thread.
+    pub fn start_keeping_thumbnails(
+        backend: Arc<dyn MediaBackend>,
+        proxies: Arc<ReadyProxies>,
+        overviews: Arc<OverviewCache>,
+    ) -> std::io::Result<Self> {
+        Self::start_with_line(backend, proxies, Some(overviews), ThumbnailLine::default())
+    }
+
+    /// Starts the thumbnail thread as [`Self::start_keeping_thumbnails`] does, with
+    /// at most `longest_timeline_line` of the timeline's thumbnails waiting: one more
     /// takes the place of the first asked, answered [`ErrorCode::Superseded`]. A
     /// front end asks for it again if it is still in sight.
     ///
@@ -302,11 +335,13 @@ impl ThumbnailWorker {
     pub fn start_with_short_line(
         backend: Arc<dyn MediaBackend>,
         proxies: Arc<ReadyProxies>,
+        overviews: Arc<OverviewCache>,
         longest_timeline_line: usize,
     ) -> std::io::Result<Self> {
         Self::start_with_line(
             backend,
             proxies,
+            Some(overviews),
             ThumbnailLine::of_at_most(longest_timeline_line),
         )
     }
@@ -314,10 +349,16 @@ impl ThumbnailWorker {
     fn start_with_line(
         backend: Arc<dyn MediaBackend>,
         proxies: Arc<ReadyProxies>,
+        overviews: Option<Arc<OverviewCache>>,
         line: ThumbnailLine,
     ) -> std::io::Result<Self> {
         let worker = WorkerThread::start("kadr-thumbnails", move |jobs| {
-            run_thumbnail_thread(backend.as_ref(), proxies, jobs, line);
+            let mut thumbnail_maker = ThumbnailMaker::new();
+            thumbnail_maker.use_proxies(proxies);
+            if let Some(overviews) = overviews {
+                thumbnail_maker.keep_thumbnails_in(overviews);
+            }
+            run_thumbnail_thread(backend.as_ref(), &mut thumbnail_maker, jobs, line);
         })?;
         Ok(Self {
             worker,
@@ -390,6 +431,7 @@ impl ThumbnailWorker {
             file_path,
             source_time,
             maximum_size,
+            asked_at: Instant::now(),
             tell,
         };
         if let Err(mpsc::SendError(WorkerRequest::Picture(job))) =
@@ -435,11 +477,25 @@ fn run_preview_thread(
         let Some(job) = waiting_jobs.pop_front() else {
             continue;
         };
-        let result = renderer
-            .render_frame(&job.project, backend, job.timeline_time, job.maximum_size)
+        let result = rendered_for(&job, &mut renderer, backend)
             .map(|picture| encode_yuv_picture(&picture))
             .map_err(|error| CommandError::new(ErrorCode::PreviewFailed, error));
         let _ = job.reply.send(result);
+    }
+}
+
+/// The frame `job` asks for: the exact one, but for a quick still frame.
+fn rendered_for(
+    job: &PreviewJob,
+    renderer: &mut PreviewRenderer,
+    backend: &dyn MediaBackend,
+) -> Result<YuvPicture, PreviewError> {
+    let (project, time, size) = (&job.project, job.timeline_time, job.maximum_size);
+    match job.kind {
+        PreviewFrameKind::Still | PreviewFrameKind::Playback => {
+            renderer.render_frame(project, backend, time, size)
+        }
+        PreviewFrameKind::QuickStill => renderer.render_quick_frame(project, backend, time, size),
     }
 }
 
@@ -479,7 +535,7 @@ fn take_preview_request(
 /// Puts `job` at the end of the line; a still frame first answers every frame
 /// waiting before it "superseded".
 fn put_preview_job_in_line(job: PreviewJob, waiting_jobs: &mut VecDeque<PreviewJob>) {
-    if job.kind == PreviewFrameKind::Still {
+    if job.kind != PreviewFrameKind::Playback {
         supersede_waiting_frames(waiting_jobs);
     }
     waiting_jobs.push_back(job);
@@ -509,6 +565,11 @@ fn answer_every_job_with_error(jobs: &Receiver<WorkerRequest<PreviewJob>>, detai
         }
     }
 }
+
+/// The thumbnails of one file asked within this time of the last one are made
+/// together, in the order of their times: long enough for a front end to ask for a
+/// whole strip, too short for a timeline sliding fast to leave them behind.
+const ASKED_TOGETHER_WITHIN: Duration = Duration::from_millis(100);
 
 /// The thumbnails waiting for their turn (see [`ThumbnailUse`]).
 #[derive(Default)]
@@ -552,9 +613,26 @@ impl ThumbnailLine {
 
     /// Takes the next thumbnail to make out of the line.
     fn take_next(&mut self) -> Option<ThumbnailJob> {
-        self.for_the_timeline
-            .pop_back()
+        self.take_next_for_the_timeline()
             .or_else(|| self.covers.pop_first().map(|(_, job)| job))
+    }
+
+    /// Takes the last thumbnail asked for the timeline, or the one of the same file
+    /// asked with it that comes first in the file.
+    fn take_next_for_the_timeline(&mut self) -> Option<ThumbnailJob> {
+        let last_asked = self.for_the_timeline.back()?;
+        let is_asked_with_the_last = |job: &ThumbnailJob| {
+            job.file_path == last_asked.file_path
+                && last_asked.asked_at.saturating_duration_since(job.asked_at)
+                    <= ASKED_TOGETHER_WITHIN
+        };
+        let (index, _) = self
+            .for_the_timeline
+            .iter()
+            .enumerate()
+            .filter(|(_, job)| is_asked_with_the_last(job))
+            .min_by_key(|(_, job)| job.source_time)?;
+        self.for_the_timeline.remove(index)
     }
 
     /// Answers the timeline's thumbnails "superseded".
@@ -587,11 +665,14 @@ enum ThumbnailWork {
 /// The next thing to do on the thumbnail thread, waiting for one when there is
 /// nothing: closing the files as soon as it is asked, otherwise the next
 /// thumbnail of the line, or a rest after `longest_wait` without any. `None` once
-/// nobody can ask any more.
+/// nobody can ask any more. Each thumbnail asked for goes through
+/// `answer_if_kept` before it joins the line, which gives back the ones it could
+/// not answer.
 fn next_thumbnail_work(
     jobs: &Receiver<WorkerRequest<ThumbnailJob>>,
     line: &mut ThumbnailLine,
     longest_wait: Option<Duration>,
+    answer_if_kept: impl Fn(ThumbnailJob) -> Option<ThumbnailJob>,
 ) -> Option<ThumbnailWork> {
     loop {
         let request = if line.is_empty() {
@@ -610,25 +691,42 @@ fn next_thumbnail_work(
             }
         };
         match request {
-            WorkerRequest::Picture(job) => line.add(job),
+            WorkerRequest::Picture(job) => {
+                if let Some(job) = answer_if_kept(job) {
+                    line.add(job);
+                }
+            }
             WorkerRequest::ProjectLeft => line.forget_the_timeline(),
             WorkerRequest::CloseFiles(answer) => return Some(ThumbnailWork::CloseFiles(answer)),
         }
     }
 }
 
+/// Answers `job` when its thumbnail is kept, on disk or in memory; gives it back
+/// otherwise.
+fn answer_from_cache(thumbnail_maker: &ThumbnailMaker, job: ThumbnailJob) -> Option<ThumbnailJob> {
+    let kept = thumbnail_maker.kept_thumbnail(&job.file_path, job.source_time, job.maximum_size);
+    let Some(thumbnail) = kept else {
+        return Some(job);
+    };
+    let picture = encode_rgba_picture(thumbnail.width(), thumbnail.height(), thumbnail.as_raw());
+    (job.tell)(Ok(picture));
+    None
+}
+
 fn run_thumbnail_thread(
     backend: &dyn MediaBackend,
-    proxies: Arc<ReadyProxies>,
+    thumbnail_maker: &mut ThumbnailMaker,
     jobs: &Receiver<WorkerRequest<ThumbnailJob>>,
     mut line: ThumbnailLine,
 ) {
-    let mut thumbnail_maker = ThumbnailMaker::new();
-    thumbnail_maker.use_proxies(proxies);
     loop {
         let longest_wait =
             THUMBNAIL_FILES_STAY_OPEN_FOR.filter(|_| thumbnail_maker.has_open_files());
-        let Some(work) = next_thumbnail_work(jobs, &mut line, longest_wait) else {
+        let work = next_thumbnail_work(jobs, &mut line, longest_wait, |job| {
+            answer_from_cache(thumbnail_maker, job)
+        });
+        let Some(work) = work else {
             return;
         };
         let job = match work {
@@ -642,6 +740,10 @@ fn run_thumbnail_thread(
                 let _ = answer.send(());
                 continue;
             }
+        };
+        // The same one may have been made while it waited.
+        let Some(job) = answer_from_cache(thumbnail_maker, job) else {
+            continue;
         };
         let result = thumbnail_maker
             .thumbnail_at(backend, &job.file_path, job.source_time, job.maximum_size)
@@ -659,10 +761,173 @@ fn run_thumbnail_thread(
 mod tests {
     use std::sync::atomic::AtomicBool;
 
+    use std::path::Path;
+    use std::sync::Mutex;
+    use std::sync::atomic::AtomicUsize;
+
+    use kadr_core::media_asset::MediaAssetDescription;
     use kadr_core::project::ProjectSettings;
+    use kadr_media::{
+        AudioBuffer, AudioSegmentRequest, ExportSink, ExportSinkSettings, MediaError, VideoFrame,
+        VideoFrameSource, YuvColorSpace,
+    };
     use rayon::iter::{IntoParallelIterator, ParallelIterator};
 
     use super::*;
+
+    /// Far longer than any step of these tests takes.
+    const TIMEOUT: Duration = Duration::from_secs(30);
+
+    /// Videos of plain grey pictures, as bright as the first byte of their file when
+    /// it is opened. The first picture read waits for the test.
+    struct GreyVideos {
+        reading: Arc<PictureReading>,
+    }
+
+    struct PictureReading {
+        picture_count: AtomicUsize,
+        first_started: Sender<()>,
+        first_may_end: Mutex<Receiver<()>>,
+    }
+
+    /// The backend, what tells that its first picture is being read, and what ends it.
+    fn grey_videos() -> (Arc<GreyVideos>, Receiver<()>, Sender<()>) {
+        let (first_started, started) = mpsc::channel();
+        let (end_first, first_may_end) = mpsc::channel();
+        let reading = Arc::new(PictureReading {
+            picture_count: AtomicUsize::new(0),
+            first_started,
+            first_may_end: Mutex::new(first_may_end),
+        });
+        (Arc::new(GreyVideos { reading }), started, end_first)
+    }
+
+    impl GreyVideos {
+        fn pictures_read(&self) -> usize {
+            self.reading.picture_count.load(Ordering::SeqCst)
+        }
+    }
+
+    struct GreyVideo {
+        brightness: u8,
+        reading: Arc<PictureReading>,
+    }
+
+    impl VideoFrameSource for GreyVideo {
+        fn frame_at(&mut self, _: Timestamp) -> Result<Arc<VideoFrame>, MediaError> {
+            let reading = &self.reading;
+            if reading.picture_count.fetch_add(1, Ordering::SeqCst) == 0 {
+                reading.first_started.send(()).unwrap();
+                let first_may_end = reading.first_may_end.lock().unwrap();
+                first_may_end.recv_timeout(TIMEOUT).unwrap();
+            }
+            let picture = YuvPicture::from_planes(
+                32,
+                18,
+                vec![self.brightness; 32 * 18],
+                vec![128; 16 * 9],
+                vec![128; 16 * 9],
+                YuvColorSpace::BT709_LIMITED,
+            );
+            Ok(Arc::new(VideoFrame::Yuv420(picture.unwrap())))
+        }
+    }
+
+    impl MediaBackend for GreyVideos {
+        fn probe(&self, _: &Path) -> Result<MediaAssetDescription, MediaError> {
+            unreachable!("a thumbnail needs no description")
+        }
+
+        fn open_video_source(
+            &self,
+            file_path: &Path,
+        ) -> Result<Box<dyn VideoFrameSource>, MediaError> {
+            Ok(Box::new(GreyVideo {
+                brightness: std::fs::read(file_path).unwrap()[0],
+                reading: Arc::clone(&self.reading),
+            }))
+        }
+
+        fn decode_audio_segment(&self, _: &AudioSegmentRequest) -> Result<AudioBuffer, MediaError> {
+            unreachable!("pictures only")
+        }
+
+        fn create_export_sink(
+            &self,
+            _: &ExportSinkSettings,
+        ) -> Result<Box<dyn ExportSink>, MediaError> {
+            unreachable!("nothing is exported")
+        }
+    }
+
+    /// A thumbnail thread keeping its pictures in `cache_folder`.
+    fn worker_keeping_in(cache_folder: PathBuf, backend: Arc<GreyVideos>) -> ThumbnailWorker {
+        let cache = OverviewCache::start(cache_folder, 10_000_000).unwrap();
+        ThumbnailWorker::start_keeping_thumbnails(
+            backend,
+            Arc::new(ReadyProxies::new()),
+            Arc::new(cache),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_strip_asked_again_and_again_while_it_waits_is_made_once() {
+        const STRIP_LENGTH: usize = 20;
+        let folder = tempfile::tempdir().unwrap();
+        let video = folder.path().join("video.mp4");
+        std::fs::write(&video, [60]).unwrap();
+        // Then with a cache that cannot write anything: a file is where its folder
+        // would be.
+        for cache_folder in [folder.path().join("overviews"), video.clone()] {
+            let (backend, started, end_first) = grey_videos();
+            let worker = worker_keeping_in(cache_folder, Arc::clone(&backend));
+            let ask_for_the_strip = || -> Vec<Receiver<PictureReply>> {
+                (0..STRIP_LENGTH as u64)
+                    .map(|second| {
+                        worker.request_thumbnail(
+                            video.clone(),
+                            Timestamp::from_whole_seconds(second),
+                            bounded_size(32, 18, LARGEST_THUMBNAIL_SIDE_IN_PIXELS),
+                        )
+                    })
+                    .collect()
+            };
+            let mut answers = ask_for_the_strip();
+            started.recv_timeout(TIMEOUT).unwrap();
+            for _ in 0..3 {
+                answers.extend(ask_for_the_strip());
+            }
+            end_first.send(()).unwrap();
+            for answer in answers {
+                assert!(answer.recv_timeout(TIMEOUT).unwrap().is_ok());
+            }
+            assert_eq!(backend.pictures_read(), STRIP_LENGTH);
+        }
+    }
+
+    #[test]
+    fn a_file_replaced_while_its_thumbnail_is_made_is_shown_as_it_is_now() {
+        let folder = tempfile::tempdir().unwrap();
+        let video = folder.path().join("video.mp4");
+        std::fs::write(&video, [60]).unwrap();
+        let (backend, started, end_first) = grey_videos();
+        let worker = worker_keeping_in(folder.path().join("overviews"), Arc::clone(&backend));
+        let ask = || {
+            let size = bounded_size(32, 18, LARGEST_THUMBNAIL_SIDE_IN_PIXELS);
+            worker.request_thumbnail(video.clone(), Timestamp::ZERO, size)
+        };
+        let first = ask();
+        started.recv_timeout(TIMEOUT).unwrap();
+        std::fs::write(&video, [200, 0]).unwrap();
+        end_first.send(()).unwrap();
+        let shown = first.recv_timeout(TIMEOUT).unwrap().unwrap();
+        // After the width and the height, the first pixel's red.
+        assert!(shown[8] > 180, "the old picture: {}", shown[8]);
+        assert_eq!(backend.pictures_read(), 2);
+        assert_eq!(ask().recv_timeout(TIMEOUT).unwrap().unwrap(), shown);
+        assert_eq!(backend.pictures_read(), 2, "kept as the new version's");
+    }
 
     /// A job for frame `frame_index` (at one tick per frame) and where its answer comes.
     fn preview_job(
@@ -722,9 +987,15 @@ mod tests {
         assert!(still_answer.try_recv().is_err());
 
         // Playback frames asked after it wait behind it.
-        let (next, _next_answer) = preview_job(10, PreviewFrameKind::Playback);
+        let (next, next_answer) = preview_job(10, PreviewFrameKind::Playback);
         put_preview_job_in_line(next, &mut waiting_jobs);
         assert_eq!(frames_in_line(&waiting_jobs), [9, 10]);
+
+        // So does a quick one.
+        let (quick, _quick_answer) = preview_job(20, PreviewFrameKind::QuickStill);
+        put_preview_job_in_line(quick, &mut waiting_jobs);
+        assert_eq!(frames_in_line(&waiting_jobs), [20]);
+        assert!(was_superseded(&still_answer) && was_superseded(&next_answer));
     }
 
     #[test]
@@ -747,7 +1018,16 @@ mod tests {
         assert_eq!(threads_seen, (1, 1, true));
     }
 
+    /// A job for the picture at `second` of its file, asked now.
     fn thumbnail_job(
+        shown_in: ThumbnailUse,
+        second: u64,
+    ) -> (ThumbnailJob, Receiver<PictureReply>) {
+        thumbnail_job_asked_at(Instant::now(), shown_in, second)
+    }
+
+    fn thumbnail_job_asked_at(
+        asked_at: Instant,
         shown_in: ThumbnailUse,
         second: u64,
     ) -> (ThumbnailJob, Receiver<PictureReply>) {
@@ -757,6 +1037,7 @@ mod tests {
             file_path: PathBuf::from("a.mp4"),
             source_time: Timestamp::from_whole_seconds(second),
             maximum_size: bounded_size(64, 64, LARGEST_THUMBNAIL_SIDE_IN_PIXELS),
+            asked_at,
             tell: Box::new(move |picture| {
                 let _ = reply.send(picture);
             }),
@@ -770,7 +1051,7 @@ mod tests {
         jobs: &Receiver<WorkerRequest<ThumbnailJob>>,
         line: &mut ThumbnailLine,
     ) -> Option<u64> {
-        match next_thumbnail_work(jobs, line, None) {
+        match next_thumbnail_work(jobs, line, None, Some) {
             Some(ThumbnailWork::Make(job)) => {
                 Some(job.source_time.ticks() / Timestamp::from_whole_seconds(1).ticks())
             }
@@ -782,8 +1063,11 @@ mod tests {
     fn the_timeline_s_thumbnail_asked_last_is_made_first_and_closing_files_does_not_wait() {
         let (sender, jobs) = mpsc::channel();
         let mut line = ThumbnailLine::default();
+        let start = Instant::now();
+        // One second between two asks.
         let ask = |second| {
-            let (job, _) = thumbnail_job(ThumbnailUse::Timeline, second);
+            let asked_at = start + Duration::from_secs(second);
+            let (job, _) = thumbnail_job_asked_at(asked_at, ThumbnailUse::Timeline, second);
             sender.send(WorkerRequest::Picture(job)).unwrap();
         };
         for second in [1, 2, 3] {
@@ -795,14 +1079,81 @@ mod tests {
             .send(WorkerRequest::CloseFiles(mpsc::channel().0))
             .unwrap();
         assert!(matches!(
-            next_thumbnail_work(&jobs, &mut line, None),
+            next_thumbnail_work(&jobs, &mut line, None, Some),
             Some(ThumbnailWork::CloseFiles(_))
         ));
         for expected in [4, 2, 1] {
             assert_eq!(second_made_next(&jobs, &mut line), Some(expected));
         }
         drop(sender);
-        assert!(next_thumbnail_work(&jobs, &mut line, None).is_none());
+        assert!(next_thumbnail_work(&jobs, &mut line, None, Some).is_none());
+    }
+
+    #[test]
+    fn the_thumbnails_of_a_file_asked_together_are_made_in_the_order_of_their_times() {
+        let mut line = ThumbnailLine::default();
+        let start = Instant::now();
+        let mut ask = |file: &str, second, milliseconds| {
+            let asked_at = start + Duration::from_millis(milliseconds);
+            let (mut job, _) = thumbnail_job_asked_at(asked_at, ThumbnailUse::Timeline, second);
+            job.file_path = PathBuf::from(file);
+            line.add(job);
+        };
+        // A strip scrolled past, then two clips coming into sight together, their
+        // thumbnails asked in any order.
+        for (second, milliseconds) in [(1, 0), (2, 1)] {
+            ask("a.mp4", second, milliseconds);
+        }
+        for (file, second) in [
+            ("b.mp4", 21),
+            ("a.mp4", 12),
+            ("a.mp4", 10),
+            ("b.mp4", 20),
+            ("a.mp4", 13),
+            ("a.mp4", 11),
+        ] {
+            ask(file, second, 500);
+        }
+        let mut made = Vec::new();
+        while let Some(job) = line.take_next() {
+            let second = job.source_time.ticks() / Timestamp::from_whole_seconds(1).ticks();
+            made.push((job.file_path.to_string_lossy().into_owned(), second));
+        }
+        let of = |file: &str, seconds: &[u64]| -> Vec<(String, u64)> {
+            seconds
+                .iter()
+                .map(|second| (file.to_string(), *second))
+                .collect()
+        };
+        let expected = [
+            of("a.mp4", &[10, 11, 12, 13]),
+            of("b.mp4", &[20, 21]),
+            of("a.mp4", &[1, 2]),
+        ];
+        assert_eq!(made, expected.concat());
+    }
+
+    #[test]
+    fn a_thumbnail_kept_on_disk_does_not_wait_behind_the_ones_to_make() {
+        let (sender, jobs) = mpsc::channel();
+        let mut line = ThumbnailLine::default();
+        for second in [1, 2, 3] {
+            let (job, _) = thumbnail_job(ThumbnailUse::Timeline, second);
+            sender.send(WorkerRequest::Picture(job)).unwrap();
+        }
+        let kept = Timestamp::from_whole_seconds(3);
+        let answered = std::cell::Cell::new(0);
+        let work = next_thumbnail_work(&jobs, &mut line, None, |job| {
+            if job.source_time == kept {
+                answered.set(answered.get() + 1);
+                return None;
+            }
+            Some(job)
+        });
+        assert!(matches!(work, Some(ThumbnailWork::Make(_))));
+        assert_eq!(answered.get(), 1, "answered before the first one is made");
+        assert_eq!(second_made_next(&jobs, &mut line), Some(2));
+        assert!(line.is_empty());
     }
 
     #[test]
@@ -811,17 +1162,17 @@ mod tests {
         let mut line = ThumbnailLine::default();
         let moment = Some(Duration::from_millis(1));
         assert!(matches!(
-            next_thumbnail_work(&jobs, &mut line, moment),
+            next_thumbnail_work(&jobs, &mut line, moment, Some),
             Some(ThumbnailWork::Rest)
         ));
         let (job, _) = thumbnail_job(ThumbnailUse::Timeline, 7);
         sender.send(WorkerRequest::Picture(job)).unwrap();
         assert!(matches!(
-            next_thumbnail_work(&jobs, &mut line, moment),
+            next_thumbnail_work(&jobs, &mut line, moment, Some),
             Some(ThumbnailWork::Make(_))
         ));
         drop(sender);
-        assert!(next_thumbnail_work(&jobs, &mut line, moment).is_none());
+        assert!(next_thumbnail_work(&jobs, &mut line, moment, Some).is_none());
     }
 
     #[test]
@@ -840,7 +1191,7 @@ mod tests {
         assert_eq!(second_made_next(&jobs, &mut line), Some(1));
         ask(ThumbnailUse::Timeline, 10);
         ask(ThumbnailUse::Timeline, 11);
-        for expected in [11, 10, 2, 3, 4] {
+        for expected in [10, 11, 2, 3, 4] {
             assert_eq!(second_made_next(&jobs, &mut line), Some(expected));
         }
     }
@@ -884,7 +1235,7 @@ mod tests {
         assert_eq!(line.covers.len(), 3);
         assert_eq!(
             line.take_next().map(|job| job.source_time),
-            Some(Timestamp::from_whole_seconds(13))
+            Some(Timestamp::from_whole_seconds(12))
         );
         assert_eq!(line.for_the_timeline.len(), 1);
     }

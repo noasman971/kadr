@@ -1,0 +1,51 @@
+{
+ "files": [
+  {
+   "name": "01-2037688-Moonwalk-Laid Back _Lofi Trip-hop_.mp3",
+   "source": "original",
+   "format": "VBR MP3",
+   "title": "Laid Back (Lofi Trip-hop)",
+   "creator": "Moonwalk",
+   "artist": "Moonwalk",
+   "genre": "lofi, triphop",
+   "track": "1",
+   "length": "43.52",
+   "size": "1047744"
+  },
+  {
+   "name": "01-2037688-Moonwalk-Laid Back _Lofi Trip-hop_.afpk",
+   "source": "derivative",
+   "original": "01-2037688-Moonwalk-Laid Back _Lofi Trip-hop_.mp3",
+   "format": "Columbia Peaks",
+   "size": "6424"
+  },
+  {
+   "name": "01-2037688-Moonwalk-Laid Back _Lofi Trip-hop_.png",
+   "source": "derivative",
+   "original": "01-2037688-Moonwalk-Laid Back _Lofi Trip-hop_.mp3",
+   "format": "PNG",
+   "size": "30746"
+  },
+  {
+   "name": "01-2037688-Moonwalk-Laid Back _Lofi Trip-hop__spectrogram.png",
+   "source": "derivative",
+   "original": "01-2037688-Moonwalk-Laid Back _Lofi Trip-hop_.mp3",
+   "format": "Spectrogram",
+   "size": "293811"
+  }
+ ],
+ "metadata": {
+  "identifier": "jamendo-525343",
+  "collection": "jamendo-albums",
+  "creator": "Moonwalk",
+  "licenseurl": "http://creativecommons.org/licenses/by/3.0/",
+  "source": "https://www.jamendo.com/album/525343",
+  "subject": [
+   "lofi",
+   "sad",
+   "triphop",
+   "Single"
+  ],
+  "title": "Moonwalk - Laid Back (Lofi Trip-hop)"
+ }
+}

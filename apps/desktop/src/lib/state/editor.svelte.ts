@@ -23,8 +23,10 @@ import type {
 import { namesOfBlurs } from "../blur/unsureMoments";
 import { quoted, t, translations, undoStepDisplayName } from "../i18n/i18n.svelte";
 import { snapToFrame, ticksToSeconds, type FrameRate } from "../time/ticks";
+import { clipsById, findClip } from "../timeline/clipIndex";
 import { describeError } from "./errors";
 import { type ToastAction, toasts } from "./toasts.svelte";
+import { reusingUnchangedParts } from "./viewReuse";
 
 /** A file shown as "Reading…" in the library while it is probed. */
 export interface PendingImport {
@@ -51,7 +53,12 @@ function fileNameOf(filePath: string): string {
 }
 
 class EditorState {
-  view = $state<ProjectView | null>(null);
+  /**
+   * The project shown. Raw: a view is replaced, never changed in place, and
+   * following each value of thousands of clips one by one made every edit slow
+   * (decision record 0076). A test that needs other clips shows another view.
+   */
+  view = $state.raw<ProjectView | null>(null);
   playheadTicks = $state(0);
   selectedClipIds = $state<number[]>([]);
   pendingImports = $state<PendingImport[]>([]);
@@ -97,13 +104,30 @@ class EditorState {
     if (this.view && (view.openingIdentity !== this.view.openingIdentity || view.revision < this.view.revision)) {
       return;
     }
-    this.view = view;
-    const existingClipIds = new Set(view.tracks.flatMap((track) => track.clips.map((clip) => clip.id)));
-    this.selectedClipIds = this.selectedClipIds.filter((clipId) => existingClipIds.has(clipId));
+    this.view = reusingUnchangedParts(this.view, view);
+    const existingClips = clipsById(this.view);
+    // A new list would have every clip look again whether it is selected.
+    if (!this.selectedClipIds.every((clipId) => existingClips.has(clipId))) {
+      this.selectedClipIds = this.selectedClipIds.filter((clipId) => existingClips.has(clipId));
+    }
     this.playheadTicks = Math.min(this.playheadTicks, view.durationTicks);
     for (const listener of this.viewListeners) {
       listener(view);
     }
+  }
+
+  /**
+   * Asks for the project's view again, after the changes asked before it: the
+   * disk said something else of its files since (`saveState.svelte.ts`).
+   */
+  async refreshView(): Promise<void> {
+    await this.inOrder(async () => {
+      // Not answered: the view of the next change says the same.
+      const view = await backend.getProjectView().catch(() => null);
+      if (view) {
+        this.acceptView(view);
+      }
+    });
   }
 
   /** Opens a project view (after creating or opening a project). */
@@ -125,9 +149,19 @@ class EditorState {
     return this.runAndShowProject(() => backend.openProject(filePath));
   }
 
-  async closeProject(): Promise<void> {
+  /**
+   * Closes the project once the changes asked so far are saved. Throws when they
+   * cannot be: the project stays open, as it was, unless `leavesUnsaved`
+   * (`leaving.svelte.ts` asks the user).
+   */
+  async closeProject(leavesUnsaved: boolean): Promise<void> {
+    await this.changesAskedSoFar();
+    if (!leavesUnsaved) {
+      // Before telling anyone that the project is left: it may not be.
+      await backend.finishSaving();
+    }
     this.leaveProject();
-    await backend.closeProject().catch(() => undefined);
+    await backend.closeProject(leavesUnsaved);
     this.view = null;
   }
 
@@ -164,8 +198,7 @@ class EditorState {
     if (!response) {
       return;
     }
-    const remainingClipIds = new Set(response.view.tracks.flatMap((track) => track.clips.map((clip) => clip.id)));
-    if (clipIds.every((clipId) => !remainingClipIds.has(clipId))) {
+    if (clipIds.every((clipId) => !findClip(response.view, clipId))) {
       toasts.show({
         tone: "info",
         message: t(closeGaps ? "toast.clipsDeletedAndGapsClosed" : "toast.clipsDeleted", { count: clipIds.length }),
@@ -263,7 +296,7 @@ class EditorState {
     if (!view || view.openingIdentity !== openingIdentity) {
       return undefined;
     }
-    return view.tracks.flatMap((track) => track.clips).find((clip) => clip.id === clipId);
+    return findClip(view, clipId);
   }
 
   /**

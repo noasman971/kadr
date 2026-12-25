@@ -318,7 +318,8 @@ fn project_hiding_with_a_white_box(video: &Path, original_size: PictureSize) -> 
             },
             confidence: TrackingConfidence::Confident,
             origin: RegionSampleOrigin::Tracker,
-        }],
+        }]
+        .into(),
         hand_placed_boxes: Vec::new(),
         off_stretches: Vec::new(),
     });

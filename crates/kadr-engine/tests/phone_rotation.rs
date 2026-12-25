@@ -155,7 +155,8 @@ fn old_project(description: MediaAssetDescription) -> (Project, ClipId) {
                     region: FACE,
                     confidence: TrackingConfidence::Confident,
                     origin: RegionSampleOrigin::UserSelection,
-                }],
+                }]
+                .into(),
                 ..TrackedBlur::with_default_style()
             }),
         ))

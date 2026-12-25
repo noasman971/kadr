@@ -161,8 +161,8 @@ for it, and reading removes it.
 
 Decision record 0057. The speech of the timeline is recognised **on the computer**
 by [whisper.cpp](https://github.com/ggml-org/whisper.cpp) (through the `whisper-rs`
-binding) and becomes cues. Nothing is sent anywhere; the only network access is
-downloading a model once, after the user agreed.
+binding) and becomes cues. Nothing is sent anywhere; the only network access of
+this feature is downloading a model once, after the user agreed.
 
 ### Models
 
@@ -262,7 +262,7 @@ The app also stops its transcription when the project is closed or replaced.
 
 ### Where to use it
 
-- **The app:** *Automatic subtitles…* in the Text tab. Choose the language, the
+- **The app:** *Automatic* under *Subtitles* in the Text tab. Choose the language, the
   accuracy and where the cues go. A missing model is named with its size and source
   on the start button (*Download (190 MB) and start*): nothing is downloaded before
   that click.

@@ -2,6 +2,8 @@
 //! 0147): the preview shows it while a finger moves a slider or a title, and
 //! the edit is sent once, when the finger lifts.
 
+use std::sync::Arc;
+
 use kadr_core::history::EditSession;
 use kadr_core::project::Project;
 
@@ -14,6 +16,15 @@ pub fn project_after(project: &Project, request: &EditRequest) -> Option<Project
     let mut session = EditSession::new(project.clone()).ok()?;
     apply_edit_request(&mut session, &mut false, request).ok()?;
     Some(session.into_project())
+}
+
+/// What a preview draws while `trial` is tried out: `project` after it, or `project`
+/// itself without a trial, and when the trial is refused.
+pub fn project_with_trial(project: Arc<Project>, trial: Option<&EditRequest>) -> Arc<Project> {
+    match trial.and_then(|request| project_after(&project, request)) {
+        Some(tried) => Arc::new(tried),
+        None => project,
+    }
 }
 
 #[cfg(test)]
@@ -71,5 +82,19 @@ mod tests {
     fn answers_nothing_for_a_refused_edit() {
         let (project, _) = project_with_a_title();
         assert!(project_after(&project, &moved_to_120(ClipId::from_raw(999))).is_none());
+    }
+
+    #[test]
+    fn a_refused_trial_or_none_leaves_the_very_same_project_to_draw() {
+        let (project, title) = project_with_a_title();
+        let project = Arc::new(project);
+        let refused = moved_to_120(ClipId::from_raw(999));
+        for trial in [None, Some(&refused)] {
+            let shown = project_with_trial(Arc::clone(&project), trial);
+            assert!(Arc::ptr_eq(&shown, &project));
+        }
+        let shown = project_with_trial(Arc::clone(&project), Some(&moved_to_120(title)));
+        assert_eq!(position_x_of(&shown, title), 120.0);
+        assert_eq!(position_x_of(&project, title), 0.0);
     }
 }

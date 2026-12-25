@@ -24,13 +24,14 @@ import type {
   ProjectView,
   StabilizationEvent,
 } from "$desktop/api/types";
+import { changedValues, pictureValuesAt } from "$desktop/preview/pictureGestures";
 
 import * as backend from "../api/editorBackend";
 import { momentComingOnto } from "../editing/clipMoments";
 import { clipOfView } from "../editing/cutMarks";
 import { frameRateOf } from "../editing/mainTrack";
+import { overlayOf } from "../editing/overlayLanes";
 import { cropChanges } from "../editing/pictureSettings";
-import { changedValues, pictureValuesAt } from "../gestures/pictureGestures";
 import { describeEditorFailure, translate } from "../i18n/translate";
 
 /** What the tool needs of the editor. */
@@ -123,6 +124,21 @@ export class PictureTool {
   }
 
   /**
+   * The parts shown for the clip: an overlay gets no background, which would
+   * hide the main video, unless the computer gave it one (to take it away).
+   */
+  get tabs(): readonly PictureTab[] {
+    const isWithoutBackground = this.isOnOverlay && !this.clip?.backgroundFill;
+    return isWithoutBackground ? PICTURE_TABS.filter((tab) => tab !== "background") : PICTURE_TABS;
+  }
+
+  /** Whether the sheet's clip is laid over the main video (decision record 0157). */
+  private get isOnOverlay(): boolean {
+    const view = this.host.view;
+    return view !== null && this.clip !== null && overlayOf(view, this.clip.id) !== null;
+  }
+
+  /**
    * Opens the sheet on the selected clip, on `tab`: by default where it was
    * left for that clip, and on the colour for another one. The playhead comes
    * onto the clip, so that the preview shows what the sheet changes.
@@ -138,7 +154,9 @@ export class PictureTool {
     this.host.pause();
     this.clipId = clip.id;
     this.openingIdentity = openingIdentity;
-    this.tab = tab ?? (sameClip ? this.tab : "color");
+    const wanted = tab ?? (sameClip ? this.tab : "color");
+    // The clip may have gone over the main video since.
+    this.tab = this.tabs.includes(wanted) ? wanted : "color";
     this.phase = "sheet";
     const moment = momentComingOnto(clip, this.host.playheadTicks, frameRateOf(view));
     if (moment !== null) {
@@ -225,9 +243,10 @@ export class PictureTool {
     });
   }
 
-  /** Puts the position, size, turn, crop and mirroring back. */
+  /** Puts the position, size (half of it for an overlay), turn, crop and mirroring back. */
   async resetFrame(): Promise<void> {
-    await this.change((clipId) => ({ type: "resetClipPicture", clipId }));
+    const type = this.isOnOverlay ? "resetOverlayPicture" : "resetClipPicture";
+    await this.change((clipId) => ({ type, clipId }));
     void this.refreshOverlay();
   }
 

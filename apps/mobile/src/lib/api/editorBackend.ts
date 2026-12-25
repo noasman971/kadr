@@ -7,6 +7,7 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 
 import { decodeRgbaPicture, decodeSound, decodeWaveform, type Waveform } from "$desktop/api/binaryMessages";
 import type {
+  AddFoundSoundRequest,
   BlurShapeChoice,
   ClipOverlay,
   EditRequest,
@@ -19,9 +20,14 @@ import type {
   ExportVideoCodec,
   FrameRateChoice,
   NormalizeLoudnessResponse,
+  ProjectSoundCredits,
   ProjectView,
   SilencePlan,
   SilenceSearchSettings,
+  SoundAdditionProgress,
+  SoundSearchEvent,
+  SoundSearchRequest,
+  SoundWork,
   SourceRegion,
   SpeechModelsView,
   StabilizationEvent,
@@ -183,7 +189,8 @@ export type PickedKind = "video" | "visual" | "sound" | "subtitles";
 export type MediaPlacement =
   | { kind: "atEndOfFirstTrack" }
   | { kind: "at"; trackId: number | null; startTicks: number }
-  | { kind: "insertedBefore"; clipId: number | null };
+  | { kind: "insertedBefore"; clipId: number | null }
+  | { kind: "overlay"; startTicks: number };
 
 /** Opens the picker for `kind` and copies the chosen file into the media folder; its name, `null` when cancelled. */
 export function pickMedia(kind: PickedKind): Promise<string | null> {
@@ -552,4 +559,50 @@ export function replaceClipVideo(
 /** The colour of clip `clipId`'s own picture around a point of its source, `#RRGGBB`. */
 export function pickClipColor(clipId: number, timeTicks: number, sourceX: number, sourceY: number): Promise<string> {
   return invoke("pick_clip_color", { clipId, timeTicks: Math.max(0, Math.round(timeTicks)), sourceX, sourceY });
+}
+
+/**
+ * Looks for music or sound effects on the internet (decision record 0156).
+ * Rows come through `onEvent` as the sites answer; a newer search, or
+ * `stopSoundWork`, ends this one. Resolves once nothing more can come.
+ */
+export function searchSounds(
+  request: SoundSearchRequest,
+  onEvent: (event: SoundSearchEvent) => void,
+): Promise<void> {
+  const channel = new Channel<SoundSearchEvent>();
+  channel.onmessage = onEvent;
+  return invoke("search_sounds", { request, onEvent: channel });
+}
+
+/**
+ * The MP3 bytes to listen to a sound: the start of a piece of music, or a
+ * whole effect. A newer listening ends this one with a `superseded` error.
+ */
+export function listenToSound(soundId: string): Promise<ArrayBuffer> {
+  return invoke("listen_to_sound", { soundId });
+}
+
+/**
+ * Fetches a sound into the app's media folder, then puts it on the timeline
+ * (one undo step). A download that stopped (`soundDownloadStopped`) goes on
+ * from there when asked again.
+ */
+export function addFoundSound(
+  request: AddFoundSoundRequest,
+  onProgress: (progress: SoundAdditionProgress) => void,
+): Promise<EditResponse> {
+  const channel = new Channel<SoundAdditionProgress>();
+  channel.onmessage = onProgress;
+  return invoke("add_found_sound", { request, onProgress: channel });
+}
+
+/** Stops a search, a listening, a sound being added, or all of them. */
+export function stopSoundWork(work: SoundWork): Promise<void> {
+  return invoke("stop_sound_work", { work });
+}
+
+/** The credits owed for the sounds the project of `openingIdentity` plays. */
+export function projectSoundCredits(openingIdentity: number): Promise<ProjectSoundCredits> {
+  return invoke("project_sound_credits", { openingIdentity });
 }

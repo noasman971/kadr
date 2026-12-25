@@ -15,6 +15,7 @@ import {
   type YuvFrame,
 } from "./binaryMessages";
 import type {
+  AddFoundSoundRequest,
   BlurShapeChoice,
   ClaudeSetupView,
   ClipOverlay,
@@ -28,19 +29,27 @@ import type {
   ImportResponse,
   LoudnessReport,
   NormalizeLoudnessResponse,
+  PreviewFrameKind,
   ProjectFormatChoice,
+  ProjectSoundCredits,
   ProjectView,
   ProxyCacheCleared,
   ProxyOverview,
   RecentProject,
   SavedTitleStyleResponse,
+  SaveOutcome,
   SilencePlan,
   SilenceSearchSettings,
+  SoundAdditionProgress,
+  SoundSearchEvent,
+  SoundSearchRequest,
+  SoundWork,
   SpeechModelsView,
   SourceRegion,
   StabilizationEvent,
   TextLibraryView,
   TextTileRequest,
+  TitleOverlay,
   TitleStylesView,
   TrackingEvent,
   TranscribedSubtitles,
@@ -56,10 +65,23 @@ export const backend = {
     invoke<ProjectView>("create_project", { name, format }),
   openProject: (filePath: string) => invoke<ProjectView>("open_project", { filePath }),
   getProjectView: () => invoke<ProjectView | null>("get_project_view"),
-  closeProject: () => invoke<void>("close_project"),
+  /** Refused (`projectFileNotSaved`) when the last changes cannot be saved, unless `leavesUnsaved`. */
+  closeProject: (leavesUnsaved: boolean) => invoke<void>("close_project", { leavesUnsaved }),
   renameProject: (newName: string) => invoke<ProjectView>("rename_project", { newName }),
   saveProjectAs: (filePath: string) => invoke<ProjectView>("save_project_as", { filePath }),
   saveProject: () => invoke<ProjectView>("save_project"),
+  /**
+   * Waits until the changes made so far are saved, and answers how it ended: an
+   * edit is answered before its file is written (decision record 0076).
+   */
+  waitUntilSaved: () => invoke<SaveOutcome | null>("wait_until_saved"),
+  /**
+   * Waits until the project is on the disk, trying a failed save once more.
+   * Throws `projectFileNotSaved` when it cannot be.
+   */
+  finishSaving: () => invoke<void>("finish_saving"),
+  /** Closes the window as its close button does; with `leavesUnsaved`, whatever could not be saved. */
+  closeWindow: (leavesUnsaved: boolean) => invoke<void>("close_window", { leavesUnsaved }),
 
   /**
    * Changes the project of `openingIdentity` (the view's, when the gesture was
@@ -104,21 +126,26 @@ export const backend = {
   fontFaces: (family: string) => invoke<FontFacesView>("font_faces", { family }),
 
   /**
-   * The preview frame at `timeTicks`. A playback frame (`forPlayback`) waits
-   * behind the frames asked before it; any other replaces every frame still
-   * waiting, which is answered "superseded" (decision record 0131).
+   * The preview frame at `timeTicks`. A playback frame waits behind the frames
+   * asked before it; any other replaces every frame still waiting, which is
+   * answered "superseded" (decision record 0131). A quick still frame may show a
+   * video without a proxy a little earlier than `timeTicks`, much sooner (decision
+   * record 0077). With `trial`, it shows what that edit would make of the project
+   * (decision record 0159).
    */
   async renderPreviewFrame(
     timeTicks: number,
     maxWidth: number,
     maxHeight: number,
-    forPlayback = false,
+    kind: PreviewFrameKind,
+    trial: EditRequest | null = null,
   ): Promise<YuvFrame> {
     const buffer = await invoke<ArrayBuffer>("render_preview_frame", {
       timeTicks: Math.max(0, Math.round(timeTicks)),
       maxWidth: Math.round(maxWidth),
       maxHeight: Math.round(maxHeight),
-      forPlayback,
+      kind,
+      trial,
     });
     return decodeYuvFrame(buffer);
   },
@@ -229,6 +256,39 @@ export const backend = {
   },
   stopBeatDetection: () => invoke<void>("stop_beat_detection"),
 
+  /**
+   * Looks for music or sound effects on the internet (decision record 0156).
+   * Rows come through `onEvent` as the sites answer; a newer search, or
+   * `stopSoundWork`, ends this one. Resolves once nothing more can come.
+   */
+  searchSounds(request: SoundSearchRequest, onEvent: (event: SoundSearchEvent) => void): Promise<void> {
+    const channel = new Channel<SoundSearchEvent>();
+    channel.onmessage = onEvent;
+    return invoke<void>("search_sounds", { request, onEvent: channel });
+  },
+  /**
+   * The MP3 bytes to listen to a sound: the start of a piece of music, or a
+   * whole effect. A newer listening ends this one with a `superseded` error.
+   */
+  listenToSound: (soundId: string) => invoke<ArrayBuffer>("listen_to_sound", { soundId }),
+  /**
+   * Fetches a sound into the folder beside the project's file, then puts it on
+   * the timeline (one undo step). A download that stopped
+   * (`soundDownloadStopped`) goes on from there when asked again.
+   */
+  addFoundSound(
+    request: AddFoundSoundRequest,
+    onProgress: (progress: SoundAdditionProgress) => void,
+  ): Promise<EditResponse> {
+    const channel = new Channel<SoundAdditionProgress>();
+    channel.onmessage = onProgress;
+    return invoke<EditResponse>("add_found_sound", { request, onProgress: channel });
+  },
+  stopSoundWork: (work: SoundWork) => invoke<void>("stop_sound_work", { work }),
+  /** The credits owed for the sounds the project of `openingIdentity` plays. */
+  projectSoundCredits: (openingIdentity: number) =>
+    invoke<ProjectSoundCredits>("project_sound_credits", { openingIdentity }),
+
   /** The speech models, their sizes and which ones are on this computer. */
   listSpeechModels: () => invoke<SpeechModelsView>("list_speech_models"),
   /**
@@ -273,6 +333,10 @@ export const backend = {
   /** Where a clip's picture is on the canvas at `timeTicks`, and its blurs' boxes; `null` without a picture then. */
   getClipOverlay: (clipId: number, timeTicks: number) =>
     invoke<ClipOverlay | null>("get_clip_overlay", { clipId, timeTicks: Math.max(0, Math.round(timeTicks)) }),
+
+  /** Where a title's box is on the canvas at `timeTicks`; `null` when it does not show then. */
+  getTitleOverlay: (clipId: number, timeTicks: number) =>
+    invoke<TitleOverlay | null>("get_title_overlay", { clipId, timeTicks: Math.max(0, Math.round(timeTicks)) }),
 
   /**
    * Follows `region` (source pixels) through the clip, for a new blur, or to correct
@@ -337,4 +401,13 @@ export const backend = {
     });
     return decodeSound(buffer);
   },
+  /**
+   * Has the back end make ready the sound `getTimelineSound` would give, without
+   * waiting for it. The next call to either stops it.
+   */
+  prepareTimelineSound: (firstSample: number, sampleCount: number) =>
+    invoke<void>("prepare_timeline_sound", {
+      firstSample: Math.max(0, Math.floor(firstSample)),
+      sampleCount: Math.max(0, Math.floor(sampleCount)),
+    }),
 };

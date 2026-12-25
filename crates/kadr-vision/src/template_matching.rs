@@ -501,7 +501,7 @@ impl AppearanceTemplate {
         let spread = (sum_of_squares - sum * sum / self.values.len() as f32)
             .max(0.0)
             .sqrt();
-        (spread >= MINIMUM_PATCH_SPREAD).then(|| dot_product / spread)
+        (spread >= MINIMUM_PATCH_SPREAD).then_some(dot_product / spread)
     }
 }
 

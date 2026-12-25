@@ -8,6 +8,7 @@ const backend = vi.hoisted(() => ({
       (clipId: number, openingIdentity: number | null, onEvent: (event: StabilizationEvent) => void) => Promise<void>
     >(),
   cancelClipStabilization: vi.fn<() => Promise<void>>(),
+  finishSaving: vi.fn(() => Promise.resolve()),
   closeProject: vi.fn(() => Promise.resolve()),
   applyEdit: vi.fn<(request: EditRequest, openingIdentity: number | null) => Promise<EditResponse>>(),
   undo: vi.fn<(openingIdentity: number | null, revision: number | null) => Promise<ProjectView>>(),
@@ -100,7 +101,7 @@ describe("leaving the project during a stabilisation analysis", () => {
 
   it("also forgets it when the project is closed", async () => {
     await stabilization.start(4);
-    await editor.closeProject();
+    await editor.closeProject(false);
     expect(stabilization.clipId).toBeNull();
     sendEvent({ type: "failed", code: "stabilizationProjectClosed", details: "the project was closed" });
     expect(toasts.show).not.toHaveBeenCalled();

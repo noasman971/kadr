@@ -14,6 +14,7 @@
   import { t } from "./lib/i18n/i18n.svelte";
   import { claudeActivity } from "./lib/state/claude.svelte";
   import { editor } from "./lib/state/editor.svelte";
+  import { leaving } from "./lib/state/leaving.svelte";
   import { proxies } from "./lib/state/proxies.svelte";
   import { isSubtitleFilePath } from "./lib/subtitles/subtitleSettings";
   import Icon from "./lib/ui/Icon.svelte";
@@ -53,6 +54,15 @@
       stopListeningToClaude = unlisten;
     });
     return () => stopListeningToClaude?.();
+  });
+
+  // The window stays open when the last changes cannot be saved (decision record 0076).
+  onMount(() => {
+    let stopListeningToClosing: (() => void) | undefined;
+    void leaving.listen().then((unlisten) => {
+      stopListeningToClosing = unlisten;
+    });
+    return () => stopListeningToClosing?.();
   });
 
   // Proxies of heavy videos are made in the background (decision record 0055).
