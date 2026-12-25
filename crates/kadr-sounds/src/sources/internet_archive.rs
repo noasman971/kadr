@@ -275,7 +275,9 @@ impl InternetArchive {
 
     /// Asks the tracks of `albums`, a few at a time, handing each album's over
     /// as soon as it is known. An album that fails is left out; when none could
-    /// be read, says why.
+    /// be read, says why. A search left for another one asks no other album:
+    /// each letter typed may leave one, and the site would soon ask Kadr to
+    /// stop.
     fn hand_over_tracks(
         &self,
         albums: Vec<FoundAlbum>,
@@ -284,10 +286,8 @@ impl InternetArchive {
     ) -> Result<(), SoundSourceError> {
         let waiting = Mutex::new(VecDeque::from(albums));
         let next = || {
-            waiting
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .pop_front()
+            let mut waiting = waiting.lock().unwrap_or_else(PoisonError::into_inner);
+            (search.wanted)().then(|| waiting.pop_front()).flatten()
         };
         let (sender, answers) = mpsc::channel();
         let mut first_error = None;

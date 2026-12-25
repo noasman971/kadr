@@ -230,12 +230,16 @@ impl WebClient {
 
     /// Asks `address` for the bytes of `range`, and returns once the answer
     /// starts. A site that has nothing at `range` answers from the first byte.
+    /// Nothing is asked when nobody wants the answer any more.
     pub(crate) fn ask(
         &self,
         address: &str,
         range: ByteRange,
         wanted: &dyn Fn() -> bool,
     ) -> Result<WebAnswer, WebError> {
+        if !wanted() {
+            return Err(WebError::Stopped);
+        }
         let (sender, messages) = mpsc::sync_channel(WAITING_PIECES);
         let request = Request {
             agent: self.agent.clone(),
