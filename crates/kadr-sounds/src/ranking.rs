@@ -72,9 +72,9 @@ pub(crate) fn title_says_all(title: &str, query: &SoundQuery) -> bool {
 /// Whether `words` hold `wanted` in one of its spellings, as whole words.
 fn says(words: &[String], wanted: &WantedWord) -> bool {
     wanted
-        .spellings
+        .compared_spellings
         .iter()
-        .any(|spelling| holds(words, &compared_words_of(spelling)))
+        .any(|spelling| holds(words, spelling))
 }
 
 /// Whether `part` is somewhere in `words`, in a row.

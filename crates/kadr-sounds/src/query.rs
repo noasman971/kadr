@@ -1,6 +1,6 @@
 //! What the user typed, made into words the sources can look for.
 
-use crate::text::{singular, words_of};
+use crate::text::{compared_words_of, singular, words_of};
 use crate::vocabulary::{LONGEST_ENTRY_IN_WORDS, is_filler, meaning_of};
 
 /// The longest text looked at: more is a paste, not a search.
@@ -13,17 +13,28 @@ pub(crate) struct WantedWord {
     /// The words, as they are written in a request: lower case, no accent, no
     /// punctuation, the one typed first.
     pub(crate) spellings: Vec<String>,
+    /// The spellings as [`crate::ranking`] compares them, made once: a search
+    /// compares them with thousands of titles.
+    pub(crate) compared_spellings: Vec<Vec<String>>,
     /// The one to use where only one can be asked: the best known in English.
     pub(crate) english: String,
 }
 
 impl WantedWord {
+    fn new(spellings: Vec<String>, english: String) -> Self {
+        Self {
+            compared_spellings: spellings
+                .iter()
+                .map(|spelling| compared_words_of(spelling))
+                .collect(),
+            spellings,
+            english,
+        }
+    }
+
     /// A word the vocabulary does not know, looked for as it is.
     fn typed(word: &str) -> Self {
-        Self {
-            spellings: vec![word.to_string()],
-            english: word.to_string(),
-        }
+        Self::new(vec![word.to_string()], word.to_string())
     }
 }
 
@@ -87,7 +98,7 @@ impl SoundQuery {
                     .english
                     .first()
                     .map_or(typed, |word| (*word).to_string());
-                self.wanted_words.push(WantedWord { spellings, english });
+                self.wanted_words.push(WantedWord::new(spellings, english));
                 self.names_a_style |= meaning.is_style;
                 return count;
             }
