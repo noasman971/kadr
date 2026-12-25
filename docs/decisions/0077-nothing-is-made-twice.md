@@ -132,12 +132,16 @@ every 2 s; "4K" is 21 s of H.264 at 60 Mbit/s.
 | What | Before | After | Times quicker (middle) |
 |---|---|---|---|
 | Each silence search after the first, 10 min of speech | 30 s | 0.7 ms | 43,000 (one run) |
-| The same, 60 s video and 4K | 1.7 to 5.2 s | 0.6 to 21 ms | 80 to 7,600 (2,000) |
+| The same, 60 s video and 4K | 1.7 to 5.2 s | 0.6 to 21 ms | 80 to 5,900 (2,000) |
 | Waveform at the second opening, 10 min of speech | 3.6 s | 1.1 ms | 3,400 (one run) |
 | The same, 60 s video and 4K | 1.2 to 11 s | 0.6 to 29 ms | 80 to 17,000 (1,800) |
-| Strip of 60 thumbnails at the second opening | 17 to 124 s | 47 to 650 ms | 26 to 1,200 (260) |
-| Play's first second of sound, once prepared | 0.7 to 4.7 s | 0.2 to 0.3 ms | 2,900 to 25,000 (7,000) |
+| Strip of 60 thumbnails at the second opening | 17 to 107 s | 47 to 650 ms | 26 to 1,200 (260) |
+| Play's first second of sound, once prepared | 0.8 to 1.9 s | 0.3 ms | 2,900 to 7,300 (5,400) |
 | A proxy in the cache, while the 4K video's is being made | 15 and 33 s | 2 and 33 ms | 1,000 and 7,000 |
+
+Play was measured once its sound was prepared as described above, in four runs on the last
+two videos. The same runs gave 2,200 to 7,600 for the silence searches, 850 to 2,800 for
+the waveforms and 74 to 1,100 for the strips opened again.
 
 What does **not** get a thousand times quicker:
 
