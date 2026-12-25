@@ -9,8 +9,8 @@
 //!
 //! The source always keeps one decoded frame ahead (`upcoming_frame`): that is how
 //! it knows the current frame is still the one on screen. In a preview that steps
-//! back, it also keeps the frames passed (`passed_frames.rs`): the next steps back need
-//! no jump.
+//! back, it also keeps the frames passed (`passed_frames.rs`), until the reading goes on
+//! past where it was: the next steps back need no jump.
 //!
 //! Under a finger or a mouse that slides fast, the exact frame does not show: a
 //! *quick picture* is the keyframe itself, one picture decoded instead of a whole
@@ -65,11 +65,17 @@ const LONGEST_STEP_AHEAD: TimeSpan = TimeSpan::from_milliseconds(200);
 /// too, and the frames passed are worth keeping.
 const LONGEST_STEP_BACK: TimeSpan = TimeSpan::from_milliseconds(2_000);
 
-/// Whether going from `previous_time` to `source_time` is stepping back.
-fn is_step_back(previous_time: Option<Timestamp>, source_time: Timestamp) -> bool {
-    previous_time
-        .and_then(|previous_time| previous_time.span_since(source_time))
-        .is_some_and(|distance| distance > TimeSpan::ZERO && distance <= LONGEST_STEP_BACK)
+/// The moment left by stepping back from `previous_time` to `source_time`; `None` when
+/// that is not stepping back.
+fn moment_stepped_back_from(
+    previous_time: Option<Timestamp>,
+    source_time: Timestamp,
+) -> Option<Timestamp> {
+    previous_time.filter(|previous_time| {
+        previous_time
+            .span_since(source_time)
+            .is_some_and(|distance| distance > TimeSpan::ZERO && distance <= LONGEST_STEP_BACK)
+    })
 }
 
 /// What a file's pictures are read for. The frame given for a time is the same for all
@@ -93,7 +99,8 @@ impl ReadingPurpose {
         }
     }
 
-    /// Whether someone may step back, frame by frame.
+    /// Whether someone may step back, frame by frame, unless
+    /// [`expect_no_step_back`](VideoFrameSource::expect_no_step_back) says otherwise.
     fn may_step_back(self) -> bool {
         match self {
             Self::WholePictures => false,
@@ -218,7 +225,10 @@ pub(crate) struct FfmpegVideoFrameSource {
     end_of_file_reached: bool,
     /// The frames before `current_frame`, kept only since a step back.
     passed_frames: PassedFrames,
-    keeps_passed_frames: bool,
+    may_step_back: bool,
+    /// Since a step back, the moment up to which the frames passed are kept: a little
+    /// after the frame it left. Going on further is playing, which needs none.
+    keeps_passed_frames_until: Option<Timestamp>,
     /// The moment of the last frame asked for, to tell a step back from a jump.
     last_asked_time: Option<Timestamp>,
     /// The frame the decoder has reached: the one on screen at the last requested time,
@@ -284,7 +294,8 @@ impl FfmpegVideoFrameSource {
             is_still_image,
             end_of_file_reached: false,
             passed_frames: PassedFrames::default(),
-            keeps_passed_frames: false,
+            may_step_back: purpose.may_step_back(),
+            keeps_passed_frames_until: None,
             last_asked_time: None,
             current_frame: None,
             upcoming_frame: None,
@@ -496,6 +507,20 @@ impl FfmpegVideoFrameSource {
         })
     }
 
+    /// Leaves `passed_frame` behind for `next_frame`: kept since a step back, as long as
+    /// the reading has not gone past where it was then.
+    fn pass(&mut self, passed_frame: DecodedFrame, next_frame: &DecodedFrame) {
+        let Some(until) = self.keeps_passed_frames_until else {
+            return;
+        };
+        if next_frame.source_time <= until {
+            self.passed_frames.keep(passed_frame, next_frame);
+        } else {
+            self.keeps_passed_frames_until = None;
+            self.passed_frames.clear();
+        }
+    }
+
     /// Decodes forward until `current_frame` is the frame on screen at `source_time`.
     fn decode_forward_to(&mut self, source_time: Timestamp) -> Result<(), MediaError> {
         loop {
@@ -504,10 +529,8 @@ impl FfmpegVideoFrameSource {
                     self.upcoming_frame = Some(upcoming_frame);
                     return Ok(());
                 }
-                if self.keeps_passed_frames
-                    && let Some(passed_frame) = self.current_frame.take()
-                {
-                    self.passed_frames.keep(passed_frame, &upcoming_frame);
+                if let Some(passed_frame) = self.current_frame.take() {
+                    self.pass(passed_frame, &upcoming_frame);
                 }
                 self.current_frame = Some(upcoming_frame);
             }
@@ -621,8 +644,10 @@ impl VideoFrameSource for FfmpegVideoFrameSource {
         }
         if !self.current_frame_covers(source_time) {
             if self.needs_seek_to(source_time) {
-                self.keeps_passed_frames =
-                    self.purpose.may_step_back() && is_step_back(previous_time, source_time);
+                self.keeps_passed_frames_until =
+                    moment_stepped_back_from(previous_time, source_time)
+                        .filter(|_| self.may_step_back)
+                        .map(|moment_left| moment_left + LONGEST_STEP_AHEAD);
                 self.jump_to(source_time)?;
             } else {
                 self.decode_forward_to(source_time)?;
@@ -644,6 +669,12 @@ impl VideoFrameSource for FfmpegVideoFrameSource {
             return Ok(keyframe);
         }
         self.frame_at(source_time)
+    }
+
+    fn expect_no_step_back(&mut self) {
+        self.may_step_back = false;
+        self.keeps_passed_frames_until = None;
+        self.passed_frames.clear();
     }
 }
 
@@ -675,14 +706,16 @@ mod tests {
             },
         )
         .unwrap();
-        let kept_after = |purpose: ReadingPurpose, frames: &[u64]| {
-            let mut source = FfmpegVideoFrameSource::open(&path, purpose, None).unwrap();
+        let open =
+            |purpose: ReadingPurpose| FfmpegVideoFrameSource::open(&path, purpose, None).unwrap();
+        let kept_by = |mut source: FfmpegVideoFrameSource, frames: &[u64]| {
             for &frame in frames {
                 let moment = FrameRate::FPS_30.timestamp_of_frame(frame);
                 source.frame_at(moment).unwrap();
             }
             source.passed_frames.len()
         };
+        let kept_after = |purpose: ReadingPurpose, frames: &[u64]| kept_by(open(purpose), frames);
         let preview = ReadingPurpose::Preview {
             sufficient_longer_side: 1920,
         };
@@ -696,6 +729,19 @@ mod tests {
         assert_eq!(kept_after(preview, &[170, 169, 20]), 0);
         // An export never keeps any.
         assert_eq!(kept_after(ReadingPurpose::WholePictures, &[40, 39, 38]), 0);
+
+        // Back and forth around the frame left, then playing on from there: nobody
+        // steps back any more.
+        assert!(kept_after(preview, &[40, 39, 40, 41]) > 0);
+        let playing_on: Vec<u64> = [40, 39].into_iter().chain(40..=60).collect();
+        assert_eq!(kept_after(preview, &playing_on), 0);
+
+        // Thumbnails made from right to left are no steps back.
+        for purpose in [preview, ReadingPurpose::Proxy] {
+            let mut source = open(purpose);
+            source.expect_no_step_back();
+            assert_eq!(kept_by(source, &[100, 70, 40, 39, 38, 37]), 0);
+        }
     }
 
     #[test]

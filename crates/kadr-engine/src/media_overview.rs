@@ -155,18 +155,21 @@ impl ThumbnailMaker {
         }
         let entry = match position {
             Some(position) => self.open_sources.remove(position),
-            None if is_proxy => (
-                file_path.to_path_buf(),
-                backend.open_video_proxy(file_path)?,
-            ),
-            None => (
-                file_path.to_path_buf(),
-                backend.open_video_source_for_preview(
-                    file_path,
-                    None,
-                    SUFFICIENT_LONGER_SIDE_FOR_THUMBNAILS,
-                )?,
-            ),
+            None => {
+                let mut source = if is_proxy {
+                    backend.open_video_proxy(file_path)?
+                } else {
+                    backend.open_video_source_for_preview(
+                        file_path,
+                        None,
+                        SUFFICIENT_LONGER_SIDE_FOR_THUMBNAILS,
+                    )?
+                };
+                // A timeline is filled from its last thumbnail to its first: frames kept
+                // for steps back would fill the memory, for each file, and serve none.
+                source.expect_no_step_back();
+                (file_path.to_path_buf(), source)
+            }
         };
         self.open_sources.push(entry);
         let (_, source) =
@@ -437,6 +440,21 @@ mod tests {
             thumbnail_of(&mut maker, &backend, &format!("{index}.mp4")).unwrap();
         }
         assert_eq!(backend.most_decoders_open(), MAXIMUM_OPEN_THUMBNAIL_SOURCES);
+    }
+
+    #[test]
+    fn no_decoder_keeps_frames_to_step_back_to_for_thumbnails() {
+        let backend = UnreliableVideos::default();
+        let mut maker = ThumbnailMaker::new();
+        for file in ["one.mp4", "two.mp4", "one.mp4"] {
+            thumbnail_of(&mut maker, &backend, file).unwrap();
+        }
+        // Told once for each decoder opened, a proxy's too.
+        assert_eq!(backend.decoders_without_steps_back(), 2);
+        maker
+            .source_for(&backend, Path::new("proxy.mp4"), true)
+            .unwrap();
+        assert_eq!(backend.decoders_without_steps_back(), 3);
     }
 
     /// The peaks of `samples`, whose sound comes `piece_length` samples per

@@ -339,9 +339,9 @@ pub trait VideoFrameSource {
 
     /// A picture shown a little before `source_time` at most, whichever is the
     /// quickest to give: for a thumbnail or under a finger that slides fast, where a
-    /// fraction of a second does not show. A phone gives the keyframe before that
-    /// time, decoding one picture instead of up to a second of them; other sources
-    /// give [`frame_at`](Self::frame_at)'s.
+    /// fraction of a second does not show. A phone, and FFmpeg for an original, give the
+    /// keyframe before that time, decoding one picture instead of up to a second of
+    /// them; other sources give [`frame_at`](Self::frame_at)'s.
     ///
     /// # Errors
     ///
@@ -349,6 +349,12 @@ pub trait VideoFrameSource {
     fn quick_frame_near(&mut self, source_time: Timestamp) -> Result<Arc<VideoFrame>, MediaError> {
         self.frame_at(source_time)
     }
+
+    /// Says that nobody steps back frame by frame in these pictures, even when the times
+    /// asked for go back: thumbnails, or a clip played backwards, whose frames are read
+    /// in windows. A source that keeps the frames it passes for the next steps back then
+    /// keeps none (decision record 0078). The frames given are the same.
+    fn expect_no_step_back(&mut self) {}
 }
 
 /// A request to decode part of a file's sound.

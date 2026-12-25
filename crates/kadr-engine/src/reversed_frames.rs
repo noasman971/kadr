@@ -84,12 +84,14 @@ impl ReversedFrameSource {
     /// Like [`Self::new`], keeping at most `budget_in_bytes` of frames, each
     /// expected to take `expected_frame_bytes`.
     fn with_budget(
-        inner: Box<dyn VideoFrameSource>,
+        mut inner: Box<dyn VideoFrameSource>,
         frame_rate: FrameRate,
         file_duration: Option<TimeSpan>,
         budget_in_bytes: usize,
         expected_frame_bytes: Option<usize>,
     ) -> Self {
+        // The frames are kept here: the decoder needs not keep them too.
+        inner.expect_no_step_back();
         let last_frame_index = file_duration
             .map(|duration| frame_rate.frame_count_covering(duration).saturating_sub(1));
         Self {
@@ -214,6 +216,7 @@ mod tests {
     use std::rc::Rc;
 
     use image::RgbaImage;
+    use kadr_media::MediaBackend;
 
     use super::*;
 
@@ -286,6 +289,15 @@ mod tests {
             assert_eq!(indices, (first..first + 10).collect::<Vec<_>>());
         }
         assert!(source.kept_bytes <= 20 * FRAME_BYTES);
+    }
+
+    #[test]
+    fn the_decoder_is_told_not_to_keep_frames_of_its_own() {
+        let backend = crate::test_media::UnreliableVideos::default();
+        let video = backend.open_video_source("video.mp4".as_ref()).unwrap();
+        assert_eq!(backend.decoders_without_steps_back(), 0);
+        let _reversed = ReversedFrameSource::new(video, FrameRate::FPS_30, None, None);
+        assert_eq!(backend.decoders_without_steps_back(), 1);
     }
 
     #[test]
