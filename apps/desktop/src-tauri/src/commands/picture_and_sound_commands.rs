@@ -34,6 +34,10 @@ pub async fn render_preview_frame(
     for_playback: bool,
 ) -> CommandResult<Response> {
     let project = state.with_open_project(|open_project| Ok(open_project.snapshot()))?;
+    let timeline_time = Timestamp::from_ticks(time_ticks);
+    state
+        .proxies
+        .prefer_videos_shown_at(&project, timeline_time);
     let kind = if for_playback {
         PreviewFrameKind::Playback
     } else {
@@ -41,7 +45,7 @@ pub async fn render_preview_frame(
     };
     let answer = state.preview.request_frame(
         project,
-        Timestamp::from_ticks(time_ticks),
+        timeline_time,
         bounded_size(max_width, max_height, LARGEST_PREVIEW_SIDE_IN_PIXELS),
         kind,
     );

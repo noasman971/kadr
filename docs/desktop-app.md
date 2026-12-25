@@ -121,7 +121,7 @@ its `speech` feature the transcribed subtitles: only the desktop turns them on.
 | `editing.rs` (shared) | `EditRequest`: what the interface can ask, and the rules each request follows (for example *add at the end of the first track of the right kind*). One request is one undo step; undo labels are keys the front end translates |
 | `project_view.rs` (shared) | `ProjectView`: the description the front end draws, rebuilt after every change, with tracks in display order and computed clip lengths |
 | `media_workers.rs` | The preview and thumbnail threads, which own their decoders (FFmpeg's are not `Send`). The preview thread renders only the newest waiting request. Both read proxies when they are ready, and close their files on request. Dropping a worker ends its thread and waits for it; tests (`AppState::for_tests`) give the preview the CPU renderer, so they open no GPU |
-| `proxy_jobs.rs` | Proxies of heavy videos: the worker thread that checks each new video, makes proxies one at a time, and sends their states (decision record 0055) |
+| `proxy_jobs.rs` | Proxies of heavy videos: a thread that checks each new video, another that makes proxies one at a time, and their states sent to the front end (decision records 0055 and 0077) |
 | `binary_messages.rs` | The byte layouts of frames, thumbnails, waveforms and sound |
 | `commands/` | The Tauri commands, thin calls into the above and `kadr-engine` |
 | `recent_projects.rs` | The home screen's list, in the app's configuration folder |
@@ -180,9 +180,10 @@ the user sees is in [ux.md](ux.md#2-import-media).
 ```mermaid
 flowchart LR
     open[Project opened, media imported, Claude's call] --> notice[AppState::notice_media_of_open_project]
-    notice --> worker[Proxy thread]
-    worker -->|cache has it| ready[ReadyProxies]
-    worker -->|heavy video| make[ProxyCache::make_proxy]
+    notice --> checks[Checking thread]
+    checks -->|cache has it| ready[ReadyProxies]
+    checks -->|heavy video| line[Line of proxies to make]
+    line --> make[Making thread: ProxyCache::make_proxy]
     make -->|proxy-changed events| front[Front end: proxies.svelte.ts, MediaTile]
     make --> ready
     ready --> preview[Preview thread]
@@ -191,15 +192,22 @@ flowchart LR
 
 - **When.** `notice_media_of_open_project` runs after a project is opened or
   created, after an import, and after each of Claude's calls that changed the
-  project. New videos (by path, once a session) go to the proxy thread
+  project. New videos (by path, once a session) go to the checking thread
   (`proxy_jobs.rs`), which:
-  1. lists the cache's proxy if the file as it is now has one;
-  2. otherwise reads the stream's description and applies the rule
+  1. lists the cache's proxy if the file as it is now has one, for every video first;
+  2. then reads the other streams' descriptions and applies the rule
      (`kadr_engine::proxies::proxy_need_of`), and queues a proxy when the video is
-     heavy;
-  3. makes queued proxies one at a time, sending `proxy-changed` events (a video's
-     state, at most four times a second), then lists the proxy in `ReadyProxies` and
-     trims the cache to 10 GB (least recently used first, never the session's).
+     heavy.
+
+  The making thread makes queued proxies one at a time, sending `proxy-changed`
+  events (a video's state, at most four times a second), then lists the proxy in
+  `ReadyProxies` and trims the cache to 10 GB (least recently used first, never the
+  session's). A proxy made in an earlier session is thus used at once, even while
+  another one takes minutes to make.
+- **In which order.** Both threads take the videos under the playhead first
+  (`ProxyJobs::prefer_videos_shown_at`, called with every preview frame), then the
+  open project's in the order of its timeline, then the others. The proxy being made
+  is never stopped for another one.
 - **Stopping and again.** `stop_proxy` sets the stop flag the progress callback
   reads (the unfinished file is deleted) or takes it out of the queue;
   `make_proxy_again` queues it, whatever the rule says.
