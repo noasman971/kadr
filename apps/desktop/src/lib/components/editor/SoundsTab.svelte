@@ -9,15 +9,17 @@
   import type { SoundKind } from "../../api/types";
   import type { MessageKey } from "../../i18n/messages.en";
   import { t } from "../../i18n/i18n.svelte";
-  import { SOUND_SUGGESTIONS, soundNoticesFor } from "../../sounds/soundSearch";
+  import { NOTHING_FOUND_MESSAGES, SOUND_SUGGESTIONS, soundNoticesFor } from "../../sounds/soundSearch";
   import { editor } from "../../state/editor.svelte";
   import { playback } from "../../state/playback.svelte";
+  import { preferences } from "../../state/preferences.svelte";
   import { soundCredits } from "../../state/soundCredits.svelte";
   import { soundSearch } from "../../state/soundSearch.svelte";
   import Button from "../../ui/Button.svelte";
   import Icon from "../../ui/Icon.svelte";
   import CopyCreditsButton from "./CopyCreditsButton.svelte";
   import SoundRow from "./SoundRow.svelte";
+  import SoundsBeingAdded from "./SoundsBeingAdded.svelte";
 
   interface Props {
     /** Opens the file chooser: a sound of one's own. */
@@ -40,6 +42,15 @@
   const tabStopId = $derived(
     results.sounds.some((sound) => sound.id === focusedSoundId) ? focusedSoundId : (results.sounds[0]?.id ?? null),
   );
+
+  const isPreviewMuted = $derived(preferences.isPreviewMuted || preferences.previewVolume === 0);
+  /** The sounds being added that no row shows any more. */
+  const additionsWithoutRow = $derived.by(() => {
+    const shown = new Set(results.sounds.map((sound) => sound.id));
+    return Object.values(soundSearch.additions).filter((addition) => !shown.has(addition.sound.id));
+  });
+
+  $effect(() => soundSearch.followPreviewVolume());
 
   // The project's sound and the one listened to are never heard together.
   $effect(() => {
@@ -81,7 +92,7 @@
   }
 </script>
 
-<div class="tab" role="tabpanel" aria-label={t("sounds.tab")}>
+<div class="tab" role="tabpanel" aria-label={t("sounds.tab")} data-sounds-tab>
   <div class="layout">
     <div class="asking">
       <label class="search">
@@ -121,7 +132,7 @@
         <p class="notice">{t("sounds.privacy")}</p>
       {/if}
       {#if notices.showsNothingFound}
-        <p class="notice">{t("sounds.nothingFound", { query: results.query })}</p>
+        <p class="notice">{t(NOTHING_FOUND_MESSAGES[results.kind], { query: results.query })}</p>
       {/if}
       {#if notices.knownSongs === "top"}
         <p class="notice">{t("sounds.knownSongs")}</p>
@@ -135,6 +146,7 @@
               {sound}
               listening={soundSearch.listening?.soundId === sound.id ? soundSearch.listening : null}
               addition={soundSearch.additions[sound.id] ?? null}
+              {isPreviewMuted}
               isTabStop={sound.id === tabStopId}
               onListen={() => soundSearch.toggleListening(sound)}
               onAdd={() => soundSearch.toggleAdding(sound)}
@@ -147,7 +159,7 @@
       <!-- Under the rows: said late, it must not push them under the pointer. -->
       {#if results.trouble}
         <p class="notice">
-          {t(results.trouble === "offline" ? "error.soundSearchOffline" : "sounds.sourceSilent")}
+          {t(results.trouble === "offline" ? "sounds.offline" : "sounds.sourceSilent")}
         </p>
       {/if}
       {#if results.isSearching}
@@ -173,6 +185,7 @@
       {/if}
     </div>
 
+    {#if additionsWithoutRow.length > 0}<SoundsBeingAdded additions={additionsWithoutRow} />{/if}
     <div class="actions">
       <Button onclick={onImport}><Icon name="filePlus" size={14} />{t("sounds.importFile")}</Button>
       {#if soundCredits.text !== null}<CopyCreditsButton text={soundCredits.text} />{/if}

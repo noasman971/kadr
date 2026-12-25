@@ -6,11 +6,12 @@
 <script lang="ts">
   import type { FoundSound } from "../../api/types";
   import { t } from "../../i18n/i18n.svelte";
-  import { SOUND_USE_LABELS, soundLengthText } from "../../sounds/soundSearch";
+  import { shortAuthorName, SOUND_USE_LABELS, soundLengthText } from "../../sounds/soundSearch";
   import type { SoundAddition } from "../../state/soundSearch.svelte";
   import type { Listening } from "../../sounds/soundListener";
   import Icon from "../../ui/Icon.svelte";
   import IconButton from "../../ui/IconButton.svelte";
+  import DownloadRing from "./DownloadRing.svelte";
 
   interface Props {
     sound: FoundSound;
@@ -18,6 +19,8 @@
     listening: Listening | null;
     /** Set while this sound is being added. */
     addition: SoundAddition | null;
+    /** Whether the preview is silent, and this listening with it. */
+    isPreviewMuted: boolean;
     /** Whether Tab reaches this row: one row of the list only. */
     isTabStop: boolean;
     onListen: () => void;
@@ -25,10 +28,16 @@
     onFocus: () => void;
   }
 
-  let { sound, listening, addition, isTabStop, onListen, onAdd, onFocus }: Props = $props();
+  let { sound, listening, addition, isPreviewMuted, isTabStop, onListen, onAdd, onFocus }: Props = $props();
 
   const length = $derived(soundLengthText(sound.durationSeconds));
   const isLimited = $derived(sound.use !== "free" && sound.use !== "credit");
+  /** What matters first: the author, often long, is the one cut. */
+  const details = $derived(
+    [length, isLimited ? "" : t(SOUND_USE_LABELS[sound.use]), shortAuthorName(sound.author)]
+      .filter((detail) => detail !== "")
+      .join(" · "),
+  );
   const isFetching = $derived(addition !== null && !addition.hasStopped);
   const tabIndex = $derived(isTabStop ? 0 : -1);
 
@@ -76,15 +85,13 @@
   <div class="words" title={`${sound.title} – ${sound.author} (${sound.licenceName})`}>
     <span class="title">{sound.title}</span>
     {#if addition?.hasStopped}
-      <span class="details stopped">{t("error.soundDownloadStopped")}</span>
+      <span class="details whole stopped">{t("error.soundDownloadStopped")}</span>
       <button type="button" class="continue" tabindex={tabIndex} onclick={onAdd}>{t("sounds.continue")}</button>
+    {:else if listening && isPreviewMuted}
+      <span class="details" role="status">{t("sounds.previewMuted")}</span>
     {:else}
-      <span class="details">
-        <span class="author">{sound.author}</span>
-        {#if length}<span class="tabular">· {length}</span>{/if}
-        {#if !isLimited}<span>· {t(SOUND_USE_LABELS[sound.use])}</span>{/if}
-      </span>
-      {#if isLimited}<span class="details">{t(SOUND_USE_LABELS[sound.use])}</span>{/if}
+      <span class="details tabular">{details}</span>
+      {#if isLimited}<span class="details whole">{t(SOUND_USE_LABELS[sound.use])}</span>{/if}
     {/if}
   </div>
 
@@ -95,11 +102,7 @@
     onclick={onAdd}
   >
     {#if isFetching}
-      <svg class="ring" class:turning={addition?.progress === null} viewBox="0 0 20 20" width="20" height="20" aria-hidden="true">
-        <circle class="ring-track" cx="10" cy="10" r="8" />
-        <circle class="ring-done" cx="10" cy="10" r="8" pathLength="100" stroke-dasharray="{(addition?.progress ?? 0.25) * 100} 100" />
-        <rect x="7.5" y="7.5" width="5" height="5" rx="1" />
-      </svg>
+      <DownloadRing progress={addition?.progress ?? null} />
     {:else}
       <Icon name="plus" size={16} />
     {/if}
@@ -160,20 +163,18 @@
     white-space: nowrap;
   }
   .details {
-    display: flex;
-    gap: 4px;
+    overflow: hidden;
     font-size: var(--font-size-xs);
     color: var(--color-text-muted);
+    text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .author {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
+  /* What a licence forbids is never cut. */
+  .whole {
+    white-space: normal;
   }
   .stopped {
     color: var(--color-text-secondary);
-    white-space: normal;
   }
   .continue {
     align-self: flex-start;
@@ -187,25 +188,6 @@
   }
   .continue:hover {
     text-decoration: underline;
-  }
-  .ring circle {
-    fill: none;
-    stroke-width: 2;
-  }
-  .ring rect {
-    fill: currentColor;
-  }
-  .ring-track {
-    stroke: var(--color-border-strong);
-  }
-  .ring-done {
-    stroke: var(--color-accent-text);
-    transform: rotate(-90deg);
-    transform-origin: center;
-    transition: stroke-dasharray var(--duration-normal) linear;
-  }
-  .ring.turning {
-    animation: spin 1s linear infinite;
   }
   .heard {
     position: absolute;

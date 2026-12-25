@@ -1,4 +1,4 @@
-import { beforeEach, expect, it, vi } from "vitest";
+import { afterAll, beforeEach, expect, it, vi } from "vitest";
 
 import type {
   AddFoundSoundRequest,
@@ -18,11 +18,19 @@ const backend = vi.hoisted(() => ({
   stopSoundWork: vi.fn(() => Promise.resolve()),
   projectSoundCredits: vi.fn<(openingIdentity: number) => Promise<ProjectSoundCredits>>(),
 }));
-const toasts = vi.hoisted(() => ({ show: vi.fn() }));
+const toasts = vi.hoisted(() => ({ show: vi.fn(), dismissGroup: vi.fn() }));
 
 vi.mock("../api/backend", () => ({ backend }));
 vi.mock("./toasts.svelte", () => ({ toasts }));
-vi.mock("./playback.svelte", () => ({ playback: { pause: vi.fn() } }));
+vi.mock("./playback.svelte", () => ({ playback: { pause: vi.fn() }, previewGainOf: () => 1 }));
+
+/** What has the focus: nothing, the Sounds tab, or something else of the page. */
+const page = { body: {}, activeElement: null as unknown };
+const inSoundsTab = { closest: () => ({}) };
+const inInspector = { closest: () => null };
+vi.stubGlobal("document", page);
+const clock = vi.spyOn(performance, "now");
+afterAll(() => vi.unstubAllGlobals());
 
 const { editor } = await import("./editor.svelte");
 const { soundSearch } = await import("./soundSearch.svelte");
@@ -58,7 +66,7 @@ function pendingAddition() {
     });
   });
   return {
-    add: () => resolve({ view: viewAt(1, OPENING, [7]), outcome: { createdClipIds: [7], notices: [] } }),
+    add: () => resolve({ view: viewAt(1, OPENING, [1, 2, 7]), outcome: { createdClipIds: [7], notices: [] } }),
     fail: (code: string) => reject({ code, details: "", fileName: null }),
     report: (receivedBytes: number, totalBytes: number | null) => report({ receivedBytes, totalBytes }),
   };
@@ -68,9 +76,17 @@ const settled = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 beforeEach(() => {
   vi.clearAllMocks();
-  editor.showProject(viewAt(0));
+  editor.showProject(viewAt(0, OPENING, [1, 2]));
   editor.playheadTicks = 500;
+  editor.selectedClipIds = [1];
+  page.activeElement = inSoundsTab;
+  clock.mockReturnValue(1_000);
 });
+
+/** A moment later: a click now is not the second of a double click. */
+function waitABit(): void {
+  clock.mockReturnValue(clock() + 1_000);
+}
 
 it("adds a sound at the playhead, selects it and speaks of the credit owed", async () => {
   const addition = pendingAddition();
@@ -82,7 +98,7 @@ it("adds a sound at the playhead, selects it and speaks of the credit owed", asy
     openingIdentity: OPENING,
   });
   addition.report(30, 120);
-  expect(soundSearch.additions["music"]).toEqual({ progress: 0.25, hasStopped: false });
+  expect(soundSearch.additions["music"]).toMatchObject({ sound: MUSIC, progress: 0.25, hasStopped: false });
   addition.report(30, null);
   expect(soundSearch.additions["music"]?.progress).toBeNull();
   addition.add();
@@ -90,6 +106,9 @@ it("adds a sound at the playhead, selects it and speaks of the credit owed", asy
   expect(soundSearch.additions).toEqual({});
   expect(editor.selectedClipIds).toEqual([7]);
   expect(toasts.show).toHaveBeenCalledOnce();
+  // An event may come after the answer.
+  addition.report(120, 120);
+  expect(soundSearch.additions).toEqual({});
 });
 
 it("says nothing more for a sound that asks for no credit", async () => {
@@ -101,17 +120,56 @@ it("says nothing more for a sound that asks for no credit", async () => {
   expect(toasts.show).not.toHaveBeenCalled();
 });
 
-it("offers to go on when the download stopped, and explains the other failures", async () => {
+it("leaves alone what the user does while the sound comes", async () => {
+  const busy: Array<[string, () => void, number[]]> = [
+    ["typing in the inspector", () => (page.activeElement = inInspector), [1]],
+    ["working on another clip", () => (editor.selectedClipIds = [2]), [2]],
+    ["nothing selected any more", () => (editor.selectedClipIds = []), []],
+  ];
+  for (const [what, doSomething, selected] of busy) {
+    editor.showProject(viewAt(0, OPENING, [1, 2]));
+    editor.selectedClipIds = [1];
+    page.activeElement = inSoundsTab;
+    toasts.show.mockClear();
+    const addition = pendingAddition();
+    soundSearch.toggleAdding(EFFECT);
+    doSomething();
+    addition.add();
+    await settled();
+    expect(editor.selectedClipIds, what).toEqual(selected);
+    // It is said to be there, with a way back.
+    expect(toasts.show, what).toHaveBeenCalledOnce();
+    expect(toasts.show.mock.calls[0]?.[0]).toMatchObject({ tone: "success", action: expect.anything() });
+  }
+});
+
+it("offers to go on when the download stopped, wherever the user is", async () => {
   let addition = pendingAddition();
   soundSearch.toggleAdding(MUSIC);
   addition.fail("soundDownloadStopped");
   await settled();
-  expect(soundSearch.additions["music"]).toEqual({ progress: null, hasStopped: true });
-  expect(toasts.show).not.toHaveBeenCalled();
+  expect(soundSearch.additions["music"]).toMatchObject({ progress: null, hasStopped: true });
+  const notice = toasts.show.mock.calls[0]?.[0];
+  expect(notice.message).toContain(MUSIC.title);
+  expect(notice.action.isAvailable()).toBe(true);
 
+  // It goes on to where it was asked for, not to where the playhead is now.
   addition = pendingAddition();
+  editor.playheadTicks = 900;
+  notice.action.run();
+  expect(toasts.dismissGroup).toHaveBeenLastCalledWith(notice.group);
+  expect(backend.addFoundSound.mock.calls[1]?.[0]).toMatchObject({ soundId: "music", startTicks: 500 });
+  expect(notice.action.isAvailable()).toBe(false);
+  addition.fail("soundDownloadStopped");
+  await settled();
+  soundSearch.giveUpAdding("music");
+  expect(soundSearch.additions).toEqual({});
+  expect(backend.stopSoundWork).not.toHaveBeenCalledWith({ type: "adding", soundId: "music" });
+});
+
+it("explains the other failures", async () => {
+  const addition = pendingAddition();
   soundSearch.toggleAdding(MUSIC);
-  expect(backend.addFoundSound).toHaveBeenCalledTimes(2);
   addition.fail("soundRefused");
   await settled();
   expect(soundSearch.additions).toEqual({});
@@ -121,6 +179,7 @@ it("offers to go on when the download stopped, and explains the other failures",
 it("stops a download, and forgets what it still sends", async () => {
   const addition = pendingAddition();
   soundSearch.toggleAdding(MUSIC);
+  waitABit();
   soundSearch.toggleAdding(MUSIC);
   expect(backend.stopSoundWork).toHaveBeenCalledWith({ type: "adding", soundId: "music" });
   addition.report(30, 120);
@@ -128,6 +187,37 @@ it("stops a download, and forgets what it still sends", async () => {
   await settled();
   expect(soundSearch.additions).toEqual({});
   expect(toasts.show).not.toHaveBeenCalled();
+});
+
+it("takes a double click for one click", async () => {
+  const addition = pendingAddition();
+  soundSearch.toggleAdding(EFFECT);
+  soundSearch.toggleAdding(EFFECT);
+  expect(backend.addFoundSound).toHaveBeenCalledOnce();
+  expect(backend.stopSoundWork).not.toHaveBeenCalledWith({ type: "adding", soundId: "effect" });
+  addition.add();
+  await settled();
+  expect(editor.selectedClipIds).toEqual([7]);
+});
+
+it("adds a sound again just after its download was stopped", async () => {
+  const stopped = pendingAddition();
+  soundSearch.toggleAdding(EFFECT);
+  waitABit();
+  soundSearch.toggleAdding(EFFECT);
+  const second = pendingAddition();
+  soundSearch.toggleAdding(EFFECT);
+  await settled();
+  // The back end still holds the first: it would refuse the second.
+  expect(backend.addFoundSound).toHaveBeenCalledOnce();
+  expect(soundSearch.additions["effect"]).toMatchObject({ progress: 0, hasStopped: false });
+  stopped.fail("superseded");
+  await settled();
+  expect(backend.addFoundSound).toHaveBeenCalledTimes(2);
+  second.add();
+  await settled();
+  expect(soundSearch.additions).toEqual({});
+  expect(editor.selectedClipIds).toEqual([7]);
 });
 
 it("shows nothing of a sound asked for in a project left since", async () => {
