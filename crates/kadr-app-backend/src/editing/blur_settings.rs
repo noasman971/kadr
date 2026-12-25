@@ -275,7 +275,7 @@ mod tests {
     #[test]
     fn settings_go_both_ways_and_keep_the_samples() {
         let mut blur = TrackedBlur::with_default_style();
-        blur.region_samples = Vec::new();
+        blur.region_samples = Vec::new().into();
         let settings = BlurSettings::of(&blur);
         assert_eq!(settings.style, BlurStyleChoice::Blur);
         assert_eq!(settings.strength, 30.0);

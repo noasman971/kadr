@@ -57,7 +57,7 @@
   }
 
   function currentCue(): ClipView | undefined {
-    return currentTrack()?.clips.find((candidate) => candidate.id === clipId);
+    return editor.clipOfOpening(openingIdentity, clipId);
   }
 
   const track = $derived(editor.view?.tracks.find((candidate) => candidate.id === clip.trackId));

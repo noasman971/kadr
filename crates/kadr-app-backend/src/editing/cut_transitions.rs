@@ -26,11 +26,11 @@
 //! ([`RippleTrimClip`]): the clips of the track and the subtitles move; titles
 //! and music on other tracks stay.
 
-use kadr_core::clip::Clip;
+use kadr_core::clip::{Clip, ClipContent};
 use kadr_core::commands::{
     ClipEdge, RemoveTransitions, RippleTrimClip, SetClipTransition, SetLentPictures,
 };
-use kadr_core::cuts::{TransitionSelection, source_left_after_end};
+use kadr_core::cuts::{TransitionSelection, source_left_after_content, source_left_after_end};
 use kadr_core::error::EditError;
 use kadr_core::history::{EditSession, Transaction};
 use kadr_core::ids::{ClipId, TrackId};
@@ -69,30 +69,24 @@ fn is_main_track(project: &Project, track: &Track) -> bool {
         .is_some_and(|main_track| main_track.id == track.id)
 }
 
-/// The clip of `track` ending exactly where `clip` starts.
-fn clip_touching_start<'track>(track: &'track Track, clip: &Clip) -> Option<&'track Clip> {
-    track
-        .clips()
-        .iter()
-        .find(|other| other.id != clip.id && other.timeline_end() == clip.timeline_start)
-}
-
-/// The clip of `track` starting exactly where `clip` ends.
-fn clip_touching_end<'track>(track: &'track Track, clip: &Clip) -> Option<&'track Clip> {
-    track
-        .clips()
-        .iter()
-        .find(|other| other.id != clip.id && other.timeline_start == clip.timeline_end())
+/// What `clip` would show if it had `content` and ended at `end`; `None` when
+/// it cannot end there ([`Clip::with_end_moved_to`]).
+fn content_ending_at(clip: &Clip, content: &ClipContent, end: Timestamp) -> Option<ClipContent> {
+    let duration = end
+        .span_since(clip.timeline_start)
+        .filter(|duration| !duration.is_zero())?;
+    content.with_timeline_duration(duration)
 }
 
 /// The clip before a cut, and the pictures it can show past it.
 struct ClipBeforeCut<'project> {
     project: &'project Project,
     clip: &'project Clip,
-    /// The clip once it has taken back what it lent.
-    whole_clip: Clip,
+    /// What the clip shows once it has taken back what it lent. Only that: a
+    /// whole clip can hold minutes of blur, and a view asks this of every clip.
+    whole_content: ClipContent,
     /// The earliest moment it can end at by lending pictures: the end of
-    /// `whole_clip` when it cannot lend any.
+    /// `whole_content` when it cannot lend any.
     earliest_end: Timestamp,
 }
 
@@ -113,10 +107,10 @@ impl<'project> ClipBeforeCut<'project> {
         } else {
             TimeSpan::ZERO
         };
-        let whole_clip = clip
-            .with_end_moved_to(clip.timeline_end() + taken_back)
-            .unwrap_or_else(|_| clip.clone());
-        let whole_end = whole_clip.timeline_end();
+        let whole_end = clip.timeline_end() + taken_back;
+        let whole_content = content_ending_at(clip, &clip.content, whole_end)
+            .unwrap_or_else(|| clip.content.clone());
+        let whole_end = clip.timeline_start + whole_content.timeline_duration();
         let earliest_end = if lends {
             let kept_until = clip.timeline_start + kept_at_start + PART_KEPT_BETWEEN_TRANSITIONS;
             let frame_rate = project.settings().frame_rate;
@@ -129,22 +123,21 @@ impl<'project> ClipBeforeCut<'project> {
         Self {
             project,
             clip,
-            whole_clip,
+            whole_content,
             earliest_end,
         }
     }
 
     fn whole_end(&self) -> Timestamp {
-        self.whole_clip.timeline_end()
+        self.clip.timeline_start + self.whole_content.timeline_duration()
     }
 
     /// How long it can go on past its cut if it ends at `end`; `None` without a
     /// limit (a photo, a freeze frame).
     fn pictures_after(&self, end: Timestamp) -> Option<TimeSpan> {
-        self.whole_clip
-            .with_end_moved_to(end)
-            .map_or(Some(TimeSpan::ZERO), |clip| {
-                source_left_after_end(self.project, &clip)
+        content_ending_at(self.clip, &self.whole_content, end)
+            .map_or(Some(TimeSpan::ZERO), |content| {
+                source_left_after_content(self.project, &content)
             })
     }
 
@@ -184,7 +177,7 @@ impl<'project> ClipBeforeCut<'project> {
 /// How long the entry of `clip` can last on its own side: its length, without
 /// its exit nor, when it lends pictures to the next clip, the part it keeps.
 fn room_for_entry(track: &Track, clip: &Clip) -> TimeSpan {
-    let own_exit = if clip_touching_end(track, clip).is_some() {
+    let own_exit = if track.clip_touching_end_of(clip).is_some() {
         TimeSpan::ZERO
     } else {
         clip.exit_transition
@@ -215,21 +208,35 @@ pub(crate) struct LongestTransitions {
 }
 
 impl LongestTransitions {
-    /// Those of `clip`, on `track`.
-    pub(crate) fn of(project: &Project, track: &Track, clip: &Clip) -> Self {
-        let at_end = match clip_touching_end(track, clip) {
-            Some(next_clip)
-                if reason_clip_takes_no_transition(project, track, next_clip).is_none() =>
-            {
-                longest_entry(project, track, next_clip)
-            }
-            _ if reason_clip_takes_no_transition(project, track, clip).is_some() => TimeSpan::ZERO,
-            _ => longest_exit(clip),
+    /// Those of every clip of `track`, in order. At a cut, the longest one is
+    /// the same seen from both clips: it is worked out once.
+    pub(crate) fn of_track(project: &Project, track: &Track) -> Vec<Self> {
+        let clips = track.clips();
+        let takes_transition: Vec<bool> = clips
+            .iter()
+            .map(|clip| reason_clip_takes_no_transition(project, track, clip).is_none())
+            .collect();
+        let longest_entries: Vec<TimeSpan> = clips
+            .iter()
+            .map(|clip| longest_entry(project, track, clip))
+            .collect();
+        let is_cut_after = |index: usize| {
+            clips
+                .get(index + 1)
+                .is_some_and(|next| next.timeline_start == clips[index].timeline_end())
         };
-        Self {
-            at_start: longest_entry(project, track, clip),
-            at_end,
-        }
+        (0..clips.len())
+            .map(|index| Self {
+                at_start: longest_entries[index],
+                at_end: if is_cut_after(index) && takes_transition[index + 1] {
+                    longest_entries[index + 1]
+                } else if takes_transition[index] {
+                    longest_exit(&clips[index])
+                } else {
+                    TimeSpan::ZERO
+                },
+            })
+            .collect()
     }
 }
 
@@ -240,7 +247,7 @@ fn longest_entry(project: &Project, track: &Track, clip: &Clip) -> TimeSpan {
         return TimeSpan::ZERO;
     }
     let room = room_for_entry(track, clip).min(LONGEST_TRANSITION);
-    let Some(clip_before) = clip_touching_start(track, clip) else {
+    let Some(clip_before) = track.clip_touching_start_of(clip) else {
         return room;
     };
     let before = ClipBeforeCut::of(project, track, clip_before, entry_duration_of(clip_before));
@@ -278,7 +285,7 @@ fn put_entry(
     let project = transaction.project();
     let (track, clip) = project.require_clip(clip_id)?;
     let longest = longest_entry(project, track, clip);
-    let clip_before = clip_touching_start(track, clip);
+    let clip_before = track.clip_touching_start_of(clip);
     // On a track that does not close up, a clip with nothing left holds its
     // last picture.
     let holds_picture =
@@ -468,7 +475,8 @@ pub fn remove_transition_at_cut(
 /// what the clip before it lent.
 fn remove_entry(transaction: &mut Transaction<'_>, clip_id: ClipId) -> Result<(), EditError> {
     let (track, clip) = transaction.project().require_clip(clip_id)?;
-    let lender_id = clip_touching_start(track, clip)
+    let lender_id = track
+        .clip_touching_start_of(clip)
         .filter(|before| !before.lent_to_transition.is_zero())
         .map(|before| before.id);
     // Without anything to give back, a missing transition is refused.
@@ -488,7 +496,7 @@ fn clips_after_cuts(track: &Track) -> Vec<ClipId> {
     track
         .clips()
         .iter()
-        .filter(|clip| clip_touching_start(track, clip).is_some())
+        .filter(|clip| track.clip_touching_start_of(clip).is_some())
         .map(|clip| clip.id)
         .collect()
 }
@@ -501,7 +509,8 @@ fn share_of_entry(
     wanted: TimeSpan,
 ) -> Result<TimeSpan, EditError> {
     let (track, clip) = project.require_clip(clip_id)?;
-    let next_takes_one = clip_touching_end(track, clip)
+    let next_takes_one = track
+        .clip_touching_end_of(clip)
         .is_some_and(|next| reason_clip_takes_no_transition(project, track, next).is_none());
     if !next_takes_one || !is_main_track(project, track) {
         return Ok(LONGEST_TRANSITION);
@@ -591,13 +600,14 @@ pub fn remove_transitions_at_every_cut(
         let track = transaction.project().require_track(track_id)?;
         let has_something_to_remove = |clip: &Clip| {
             clip.entry_transition.is_some()
-                || clip_touching_start(track, clip)
+                || track
+                    .clip_touching_start_of(clip)
                     .is_some_and(|before| !before.lent_to_transition.is_zero())
         };
         let clip_ids: Vec<ClipId> = track
             .clips()
             .iter()
-            .filter(|clip| clip_touching_start(track, clip).is_some())
+            .filter(|clip| track.clip_touching_start_of(clip).is_some())
             .filter(|clip| has_something_to_remove(clip))
             .map(|clip| clip.id)
             .collect();
@@ -737,7 +747,8 @@ mod tests {
         fn longest(&self, clip_id: ClipId) -> LongestTransitions {
             let project = self.session.project();
             let (track, clip) = project.require_clip(clip_id).unwrap();
-            LongestTransitions::of(project, track, clip)
+            let index = track.clips().iter().position(|other| other.id == clip.id);
+            LongestTransitions::of_track(project, track)[index.unwrap()]
         }
 
         fn set(&mut self, clip_id: ClipId, duration: TimeSpan) -> Result<EditOutcome, EditError> {

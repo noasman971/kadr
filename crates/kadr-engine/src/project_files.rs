@@ -14,6 +14,14 @@ use kadr_core::project::Project;
 use kadr_core::project_file::{ProjectFileError, load_project_from_json, save_project_to_json};
 use kadr_media::VideoStreamDetails;
 
+use crate::side_by_side::answers_side_by_side;
+
+/// How many media files are described at the same time when a project opens.
+/// Fifty videos took 1.8 to 2.6 s one after the other, 0.44 to 0.63 s four at
+/// once and 0.32 to 0.46 s eight at once (decision record 0076). A phone reads
+/// them through one system service, and has less memory to hold their headers.
+const FILES_DESCRIBED_AT_ONCE: usize = if cfg!(target_os = "android") { 4 } else { 8 };
+
 /// Why a project file could not be saved or opened.
 #[derive(Debug, thiserror::Error)]
 pub enum ProjectFileIoError {
@@ -73,8 +81,10 @@ pub fn save_project_file(project: &Project, file_path: &Path) -> Result<(), Proj
 
 /// Describes the pictures of a media file, or `None` when it cannot or may not be
 /// read. Opening a project must not read files its opener is not allowed to: the
-/// tools Claude calls only describe files inside the allowed folders.
-pub type PictureDescriber<'describer> = dyn Fn(&Path) -> Option<VideoStreamDetails> + 'describer;
+/// tools Claude calls only describe files inside the allowed folders. Several
+/// threads call it at once, each about another file.
+pub type PictureDescriber<'describer> =
+    dyn Fn(&Path) -> Option<VideoStreamDetails> + Sync + 'describer;
 
 /// Opens the project saved in `file_path` for an interface: reads it
 /// ([`load_project_file`]), then turns upright what an earlier version of Kadr
@@ -103,6 +113,9 @@ pub fn open_project_file(
 /// stabilisations together
 /// ([`MediaBackend::open_video_source_as_described`](kadr_media::MediaBackend::open_video_source_as_described)),
 /// until the project is opened when it can be.
+///
+/// The files are described several at once, then corrected one after the other in
+/// the project's order (decision record 0076).
 pub fn turn_sideways_media_upright(
     project: &mut Project,
     describe_pictures: &PictureDescriber<'_>,
@@ -119,9 +132,16 @@ pub fn turn_sideways_media_upright(
             ))
         })
         .collect();
+    let details_of_files = answers_side_by_side(
+        &described_pictures,
+        FILES_DESCRIBED_AT_ONCE,
+        |(_, _, file_path)| describe_pictures(file_path),
+    );
     let mut corrected_count = 0;
-    for (media_asset_id, described_size, file_path) in described_pictures {
-        let Some(details) = describe_pictures(&file_path) else {
+    for ((media_asset_id, described_size, _), details) in
+        described_pictures.into_iter().zip(details_of_files)
+    {
+        let Some(details) = details else {
             continue;
         };
         let is_sideways = details.orientation.is_transposed
@@ -166,7 +186,7 @@ mod tests {
         TrackedBlur, TrackingConfidence,
     };
     use kadr_core::history::EditSession;
-    use kadr_core::media_asset::{MediaAssetDescription, MediaKind, PictureSize};
+    use kadr_core::media_asset::{AudioFormat, MediaAssetDescription, MediaKind, PictureSize};
     use kadr_core::picture_orientation::PictureOrientation;
     use kadr_core::project::ProjectSettings;
     use kadr_core::time::{FrameRate, TimeSpan, Timestamp};
@@ -264,7 +284,8 @@ mod tests {
                         },
                         confidence: TrackingConfidence::Confident,
                         origin: RegionSampleOrigin::UserSelection,
-                    }],
+                    }]
+                    .into(),
                     ..TrackedBlur::with_default_style()
                 }),
             ))
@@ -412,6 +433,64 @@ mod tests {
         unchanged(UPRIGHT, &|_| {
             described(UPRIGHT, PictureOrientation::QUARTER_TURN_CLOCKWISE)
         });
+    }
+
+    /// Files described at the same time, the first ones last: each is corrected
+    /// with what was said of it, as when they were described one after the other.
+    #[test]
+    fn many_files_are_each_corrected_with_their_own_description() {
+        let mut session =
+            EditSession::new(Project::new(ProjectSettings::landscape_1080p())).unwrap();
+        for number in 0..20_u32 {
+            let size = if number % 4 == 1 { UPRIGHT } else { LYING };
+            let is_sound = number % 7 == 6;
+            session
+                .execute(ImportMedia::new(MediaAssetDescription {
+                    file_path: PathBuf::from(number.to_string()),
+                    display_name: number.to_string(),
+                    kind: if is_sound {
+                        MediaKind::Audio
+                    } else {
+                        MediaKind::Video
+                    },
+                    duration: Some(TimeSpan::from_whole_seconds(4)),
+                    picture_size: (!is_sound).then_some(size),
+                    frame_rate: (!is_sound).then_some(FrameRate::FPS_30),
+                    audio_format: is_sound.then_some(AudioFormat {
+                        sample_rate_in_hertz: 48_000,
+                        channel_count: 2,
+                    }),
+                }))
+                .unwrap();
+        }
+        let describe = |path: &Path| {
+            let number: u32 = path.to_str().unwrap().parse().unwrap();
+            std::thread::sleep(std::time::Duration::from_micros(u64::from(
+                400 - number * 20,
+            )));
+            match number % 4 {
+                0 => described(UPRIGHT, PictureOrientation::QUARTER_TURN_CLOCKWISE),
+                1 | 2 => described(LYING, PictureOrientation::UPRIGHT),
+                _ => None,
+            }
+        };
+        let original = session.project().clone();
+        let mut project = original.clone();
+
+        let corrected_count = turn_sideways_media_upright(&mut project, &describe);
+
+        let mut one_by_one = original.clone();
+        let mut expected_count = 0;
+        for (number, asset) in original.media_assets().iter().enumerate() {
+            if number % 4 == 0 && number % 7 != 6 {
+                one_by_one
+                    .turn_media_asset_upright(asset.id, PictureOrientation::QUARTER_TURN_CLOCKWISE)
+                    .unwrap();
+                expected_count += 1;
+            }
+        }
+        assert_eq!(corrected_count, expected_count);
+        assert_eq!(project, one_by_one);
     }
 
     #[test]

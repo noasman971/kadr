@@ -13,6 +13,9 @@ export interface SnapPoint {
   ticks: number;
 }
 
+/** Where `collectSnapPoints` puts the playhead. */
+const PLAYHEAD_POINT = 1;
+
 /**
  * Every clip edge and beat marker (except those of `ignoredClipIds`, whose
  * beats move with them), the playhead and the start.
@@ -34,6 +37,34 @@ export function collectSnapPoints(
     }
   }
   return points;
+}
+
+/**
+ * The snap points of a gesture, collected once and not at every move of the
+ * pointer: only the playhead moves during it (a trim shows the frame at the
+ * edge). They are collected again when the tracks change meanwhile.
+ */
+export class SnapPointsOfGesture {
+  private tracks: TrackView[] | null = null;
+  private ignoredClipId: number | null = null;
+  private points: SnapPoint[] = [];
+
+  /** The points `collectSnapPoints` gives for `tracks` without `ignoredClipId`, in the same order. */
+  of(tracks: TrackView[], playheadTicks: number, ignoredClipId: number | null): SnapPoint[] {
+    if (this.tracks !== tracks || this.ignoredClipId !== ignoredClipId) {
+      this.points = collectSnapPoints(tracks, playheadTicks, new Set(ignoredClipId === null ? [] : [ignoredClipId]));
+      this.tracks = tracks;
+      this.ignoredClipId = ignoredClipId;
+    }
+    this.points[PLAYHEAD_POINT] = { ticks: playheadTicks };
+    return this.points;
+  }
+
+  /** Lets the points go, at the end of the gesture. */
+  forget(): void {
+    this.tracks = null;
+    this.points = [];
+  }
 }
 
 export interface SnapResult {

@@ -353,7 +353,7 @@ fn blur_over_the_face() -> EffectKind {
         shape: BlurShape::Rectangle,
         margin_in_percent: 20.0,
         edge_softness_in_pixels: 0.0,
-        region_samples: vec![sample_at(0), sample_at(1)],
+        region_samples: vec![sample_at(0), sample_at(1)].into(),
         hand_placed_boxes: Vec::new(),
         off_stretches: Vec::new(),
     })

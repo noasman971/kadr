@@ -74,8 +74,9 @@
 
   const left = $derived(ticksToPixels(clip.startTicks, pixelsPerSecond));
   const width = $derived(Math.max(2, ticksToPixels(clip.durationTicks, pixelsPerSecond)));
-  // The part of the clip on screen, in pixels from its left edge.
-  const visibleStart = $derived(Math.max(0, visibleStartInPixels - left));
+  // The part of the clip on screen, in pixels from its left edge. Not past its
+  // right edge: scrolling on changes nothing more to a clip left behind.
+  const visibleStart = $derived(Math.min(width, Math.max(0, visibleStartInPixels - left)));
   const visibleEnd = $derived(Math.min(width, visibleStartInPixels + visibleWidthInPixels - left));
   const isOnScreen = $derived(visibleEnd > visibleStart);
   const innerHeight = $derived(heightInPixels - 6);
