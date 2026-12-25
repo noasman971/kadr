@@ -117,10 +117,7 @@ mod tests {
 
         // The edit once made shows the very picture that was tried out.
         apply_edit_request(&mut session, &mut false, &moved_by_300(title)).unwrap();
-        assert_eq!(
-            frame_of(&state, Arc::new(session.project().clone())),
-            tried
-        );
+        assert_eq!(frame_of(&state, Arc::new(session.project().clone())), tried);
 
         let unknown_clip = moved_by_300(ClipId::from_raw(999));
         assert_eq!(frame_with_trial(&state, &project, unknown_clip), as_it_is);
