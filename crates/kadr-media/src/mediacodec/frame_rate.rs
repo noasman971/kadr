@@ -80,7 +80,7 @@ fn measured_frames_per_second(sorted_starts: &[i64]) -> Option<f64> {
         .collect();
     let total_in_microseconds: i64 = one_frame_gaps.iter().sum();
     (total_in_microseconds > 0)
-        .then(|| one_frame_gaps.len() as f64 * 1_000_000.0 / total_in_microseconds as f64)
+        .then_some(one_frame_gaps.len() as f64 * 1_000_000.0 / total_in_microseconds as f64)
 }
 
 /// The standard rate within tolerance of `frames_per_second`, or that rate to the
