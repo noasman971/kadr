@@ -4,6 +4,7 @@ import type { ProjectView } from "../api/types";
 
 const backend = vi.hoisted(() => ({
   getTimelineSound: vi.fn<(firstSample: number, sampleCount: number) => Promise<Float32Array>>(),
+  prepareTimelineSound: vi.fn<(firstSample: number, sampleCount: number) => Promise<void>>(),
 }));
 
 vi.mock("../api/backend", () => ({ backend }));
@@ -50,6 +51,7 @@ function soundOnDemand(): { answer: () => Promise<void> } {
 beforeEach(() => {
   vi.clearAllMocks();
   backend.getTimelineSound.mockResolvedValue(new Float32Array(4));
+  backend.prepareTimelineSound.mockResolvedValue(undefined);
   editor.showProject(project());
 });
 
@@ -57,32 +59,19 @@ describe("the sound prepared while the playhead rests", () => {
   it("is the second that Play would ask first", async () => {
     editor.seek(2 * SECOND);
     await playback.prepareSoundAtPlayhead();
-    expect(backend.getTimelineSound.mock.calls).toEqual([[2 * RATE, RATE]]);
+    expect(backend.prepareTimelineSound.mock.calls).toEqual([[2 * RATE, RATE]]);
     // At the end, Play starts from the beginning.
     editor.seek(10 * SECOND);
     await playback.prepareSoundAtPlayhead();
-    expect(backend.getTimelineSound).toHaveBeenLastCalledWith(0, RATE);
+    expect(backend.prepareTimelineSound).toHaveBeenLastCalledWith(0, RATE);
+    // Made by the back end, never sent to the page, which would drop it.
+    expect(backend.getTimelineSound).not.toHaveBeenCalled();
   });
 
-  it("is asked once at a time, then again only where the playhead rests now", async () => {
-    const first = soundOnDemand();
-    editor.seek(1 * SECOND);
-    void playback.prepareSoundAtPlayhead();
-    for (const seconds of [2, 3, 4]) {
-      editor.seek(seconds * SECOND);
-      void playback.prepareSoundAtPlayhead();
-    }
-    expect(backend.getTimelineSound).toHaveBeenCalledTimes(1);
-    await first.answer();
-    expect(backend.getTimelineSound.mock.calls.map(([firstSample]) => firstSample)).toEqual([RATE, 4 * RATE]);
-  });
-
-  it("says nothing when it cannot be read: Play will", async () => {
-    backend.getTimelineSound.mockRejectedValueOnce(new Error("damaged file"));
+  it("says nothing when it cannot be prepared: Play will", async () => {
+    backend.prepareTimelineSound.mockRejectedValueOnce(new Error("no project"));
     await playback.prepareSoundAtPlayhead();
     expect(toasts.show).not.toHaveBeenCalled();
-    await playback.prepareSoundAtPlayhead();
-    expect(backend.getTimelineSound).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -127,8 +116,7 @@ describe("starting to play", () => {
     expect(playback.isPlaying).toBe(true);
 
     // Nothing is prepared at the playhead while the edit plays.
-    backend.getTimelineSound.mockClear();
     await playback.prepareSoundAtPlayhead();
-    expect(backend.getTimelineSound).not.toHaveBeenCalled();
+    expect(backend.prepareTimelineSound).not.toHaveBeenCalled();
   });
 });

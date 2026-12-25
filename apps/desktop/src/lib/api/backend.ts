@@ -340,4 +340,13 @@ export const backend = {
     });
     return decodeSound(buffer);
   },
+  /**
+   * Has the back end make ready the sound `getTimelineSound` would give, without
+   * waiting for it. The next call to either stops it.
+   */
+  prepareTimelineSound: (firstSample: number, sampleCount: number) =>
+    invoke<void>("prepare_timeline_sound", {
+      firstSample: Math.max(0, Math.floor(firstSample)),
+      sampleCount: Math.max(0, Math.floor(sampleCount)),
+    }),
 };

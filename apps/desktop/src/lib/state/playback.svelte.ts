@@ -64,9 +64,6 @@ class Playback {
   private isClockedBySound = false;
   private nextSoundSample = 0;
   private isFetchingSound = false;
-  /** Whether the back end is preparing the sound at the playhead, and must again. */
-  private isPreparingSound = false;
-  private mustPrepareSoundAgain = false;
   private scheduledSources = new Set<AudioBufferSourceNode>();
   private animationFrameId = 0;
   /** Bumped on every start and stop: answers for an older run are dropped. */
@@ -178,22 +175,11 @@ class Playback {
 
   /**
    * Has the back end decode the first sound Play would need, which it keeps: called
-   * when the playhead has rested a moment (decision record 0077).
+   * when the playhead has rested a moment (decision record 0077). Nothing waits for
+   * it: the back end drops what the playhead has left, and leaves out what is too
+   * long to make for a Play that may never come.
    */
   async prepareSoundAtPlayhead(): Promise<void> {
-    if (this.isPreparingSound) {
-      this.mustPrepareSoundAgain = true;
-      return;
-    }
-    this.isPreparingSound = true;
-    do {
-      this.mustPrepareSoundAgain = false;
-      await this.askForSoundAtPlayhead();
-    } while (this.mustPrepareSoundAgain);
-    this.isPreparingSound = false;
-  }
-
-  private async askForSoundAtPlayhead(): Promise<void> {
     const view = editor.view;
     if (!view || view.durationTicks === 0 || this.isPlaying || this.isStarting) {
       return;
@@ -203,7 +189,7 @@ class Playback {
     const sampleRate = view.settings.audioSampleRate;
     const sampleCount = Math.round(SOUND_CHUNK_IN_SECONDS * sampleRate);
     try {
-      await backend.getTimelineSound(sampleAt(fromTicks, sampleRate), sampleCount);
+      await backend.prepareTimelineSound(sampleAt(fromTicks, sampleRate), sampleCount);
     } catch {
       // Play asks again, and says what is wrong.
     }

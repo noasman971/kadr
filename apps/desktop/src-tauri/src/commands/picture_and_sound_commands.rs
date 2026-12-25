@@ -138,6 +138,24 @@ pub async fn get_timeline_sound(
     Ok(Response::new(bytes))
 }
 
+/// The playhead rests where Play would ask for `sample_count` samples from
+/// `first_sample`: their sound is made ready, and nobody waits for it (decision
+/// record 0077). It stops when another sound is asked for, prepared or played, and
+/// when the project is left.
+#[tauri::command]
+pub async fn prepare_timeline_sound(
+    state: State<'_, AppState>,
+    first_sample: u64,
+    sample_count: u32,
+) -> CommandResult<()> {
+    let (project, sound) = open_project_and_its_sound(&state)?;
+    let backend = Arc::clone(&state.backend);
+    drop(tauri::async_runtime::spawn_blocking(move || {
+        sound.prepare_where_playhead_rests(&project, backend.as_ref(), first_sample, sample_count);
+    }));
+    Ok(())
+}
+
 /// The open project as it is now, and its sound: taken together, or a project opened
 /// meanwhile would get the sounds of this one.
 fn open_project_and_its_sound(

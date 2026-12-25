@@ -13,7 +13,7 @@
 //!   disk.
 //! - **Waveform**: made, then read from the cache on disk by another session.
 //! - **Play**: the first second of sound in the middle of the file, decoded when it is
-//!   asked, then asked again.
+//!   asked, then prepared while the playhead rests there and asked afterwards.
 //!
 //! Each comparison is repeated (`--runs`, 3 by default), its two sides one after the
 //! other: other programs then slow both down. The cache is in a temporary folder.
@@ -206,11 +206,19 @@ impl<'backend> Measured<'backend> {
     }
 
     fn compare_starts_of_playback(&self) -> Outcome<()> {
-        let sound = PlaybackSound::new();
         let middle_in_seconds = self.duration.ticks() / TimeSpan::from_whole_seconds(1).ticks() / 2;
         let first_sample = middle_in_seconds * u64::from(SAMPLES_IN_A_SECOND);
         let mut starts = Vec::new();
-        for _ in 0..2 {
+        for is_prepared in [false, true] {
+            let sound = PlaybackSound::new();
+            if is_prepared {
+                sound.prepare_where_playhead_rests(
+                    &self.project,
+                    self.backend,
+                    first_sample,
+                    SAMPLES_IN_A_SECOND,
+                );
+            }
             let (bytes, time) = timed(|| {
                 sound.mix_range(
                     &self.project,
