@@ -11,32 +11,45 @@
 //!   lowest one: a title is read over what an overlay shows.
 //! - Every other video track above the main one can hold overlays.
 //!
+//! Nothing here puts an overlay past the end of the main video, which would then
+//! go on over black: it is cut there, or brought back to end with it. An edge
+//! pulled by hand and a slower speed still can go past it.
+//!
 //! A track made for an overlay goes away with its last clip, in the same undo
 //! step, or the phone's timeline would keep an empty lane.
 
+use kadr_core::animation::Keyframe;
 use kadr_core::clip::{AnimatableProperty, Clip, ClipContent};
 use kadr_core::commands::{
-    AddClip, AddTrack, ClipEdge, CreatedObjectsExt, InsertTimeInTrack, MoveClip, RemoveClip,
-    RemoveTimeFromTrack, RemoveTrack, SetClipBackgroundFill, SetClipPropertyValue,
-    SetClipTransition, TrackPosition,
+    AddClip, AddTrack, ClipEdge, CreatedObjectsExt, DuplicateClip, EditCommand, InsertTimeInTrack,
+    MoveClip, RemoveClip, RemoveTimeFromTrack, RemoveTrack, SetClipBackgroundFill,
+    SetClipBlendMode, SetClipPropertyValue, SetClipSpeed, SetClipSpeedRamp, SetClipTransition,
+    SetKeyframe, TrackPosition, TrimClip,
 };
+use kadr_core::compositing::BlendMode;
 use kadr_core::error::EditError;
 use kadr_core::history::{EditSession, Transaction};
 use kadr_core::ids::{ClipId, MediaAssetId, TrackId};
 use kadr_core::project::Project;
+use kadr_core::speed_ramp::SpeedRampPreset;
 use kadr_core::time::{TimeRange, TimeSpan, Timestamp};
 use kadr_core::timeline::{Track, TrackKind};
 use kadr_engine::FramesNeverAnalysedByBlur;
 
+use super::clip_settings::{reset_picture_to_size, speed_from_multiplier};
 use super::cut_transitions::{clip_touching_end, is_main_track, remove_entry_if_any};
+use super::time_settings::SpeedPresetChoice;
 use super::titles::TITLES_TRACK_NAME;
 use super::transitions::outcome_of_change;
-use super::{EditOutcome, missing_created_object, track_end};
+use super::{EditNotice, EditOutcome, missing_created_object, track_end};
 
 /// The size of a new overlay, 1 filling the picture as the main video does.
 const OVERLAY_SCALE: f32 = 0.5;
 /// What must stay of an overlay for it to be cut where the main video ends.
 const SHORTEST_OVERLAY_CUT_WITH_THE_VIDEO: TimeSpan = TimeSpan::from_whole_seconds(1);
+/// How far a copy shown with its original is moved, as a part of the canvas's
+/// width and height: both are then seen.
+const SHIFT_OF_A_COPY: f32 = 0.05;
 /// Turning a picture this much keeps it straight.
 const QUARTER_TURN_IN_DEGREES: f32 = 90.0;
 
@@ -122,14 +135,70 @@ fn overlay_track_for(
     }
 }
 
-/// How long an overlay from `start` lasts when its file lasts `length`: it stops
-/// with the main video, which would otherwise get longer by surprise, unless
-/// too little of it would stay.
-fn length_within_main_video(project: &Project, start: Timestamp, length: TimeSpan) -> TimeSpan {
-    let main_end = main_track_of(project).map_or(Timestamp::ZERO, |track| track.end());
+/// Where the main video ends; `None` when nothing is on its track.
+fn main_video_end(project: &Project) -> Option<Timestamp> {
+    main_track_of(project)
+        .map(Track::end)
+        .filter(|end| *end > Timestamp::ZERO)
+}
+
+/// Whether enough of the main video is left after `time` for an overlay to be
+/// cut where it ends.
+fn has_room_after(main_end: Timestamp, time: Timestamp) -> bool {
+    main_end
+        .span_since(time)
+        .is_some_and(|left| left >= SHORTEST_OVERLAY_CUT_WITH_THE_VIDEO)
+}
+
+/// Where a clip lasting `length` and wanted from `start` goes, and how long it
+/// lasts there, to end with the main video at the latest: it comes earlier
+/// rather than being cut, and one longer than the whole video lasts as long.
+fn brought_within(
+    main_end: Timestamp,
+    start: Timestamp,
+    length: TimeSpan,
+) -> (Timestamp, TimeSpan) {
+    let whole_video = main_end.span_since(Timestamp::ZERO).unwrap_or(length);
+    let length = length.min(whole_video);
+    let latest_start = main_end.checked_sub(length).unwrap_or(Timestamp::ZERO);
+    (start.min(latest_start), length)
+}
+
+/// Where a file lasting `length` goes over the main video when it is added at
+/// `start`, and how long it lasts there: cut where the main video ends, or
+/// brought back to end with it when too little of it would stay.
+fn place_of_new_overlay(
+    project: &Project,
+    start: Timestamp,
+    length: TimeSpan,
+) -> (Timestamp, TimeSpan) {
+    let Some(main_end) = main_video_end(project) else {
+        return (start, length);
+    };
     match main_end.span_since(start) {
-        Some(left) if left >= SHORTEST_OVERLAY_CUT_WITH_THE_VIDEO => length.min(left),
-        _ => length,
+        Some(left) if has_room_after(main_end, start) => (start, length.min(left)),
+        _ => brought_within(main_end, start, length),
+    }
+}
+
+/// Where the file after the overlay `previous_id` goes, `first_id` being the first
+/// of the files chosen together: right after it, or where the first one starts,
+/// so on a lane above, when the main video is about to end.
+///
+/// # Errors
+///
+/// When one of the clips does not exist.
+pub(super) fn start_after(
+    project: &Project,
+    first_id: ClipId,
+    previous_id: ClipId,
+) -> Result<Timestamp, EditError> {
+    let previous_end = project.require_clip(previous_id)?.1.timeline_end();
+    match main_video_end(project) {
+        Some(main_end) if !has_room_after(main_end, previous_end) => {
+            Ok(project.require_clip(first_id)?.1.timeline_start)
+        }
+        _ => Ok(previous_end),
     }
 }
 
@@ -142,8 +211,9 @@ fn main_track_of(project: &Project) -> Option<&Track> {
         .find(|track| is_main_track(project, track))
 }
 
-/// Lays the file `media_id`, lasting `length`, over the main video from `start`,
-/// centred at half its size, inside the transaction that imported it.
+/// Lays the file `media_id`, lasting `length`, over the main video from `start`
+/// ([`place_of_new_overlay`]), centred at half its size, inside the transaction
+/// that imported it.
 ///
 /// # Errors
 ///
@@ -154,7 +224,7 @@ pub(super) fn place_overlay(
     start: Timestamp,
     length: TimeSpan,
 ) -> Result<ClipId, EditError> {
-    let length = length_within_main_video(transaction.project(), start, length);
+    let (start, length) = place_of_new_overlay(transaction.project(), start, length);
     let track_id = overlay_track_for(transaction, start, length)?;
     let clip_id = transaction
         .execute(AddClip::media(
@@ -174,13 +244,32 @@ pub(super) fn place_overlay(
     Ok(clip_id)
 }
 
+/// Puts a clip on an overlay track from `start`, cutting its end when it lasts more
+/// than `length`.
+fn lay_over(
+    transaction: &mut Transaction<'_>,
+    clip_id: ClipId,
+    start: Timestamp,
+    length: TimeSpan,
+) -> Result<(), EditError> {
+    let (_, clip) = transaction.project().require_clip(clip_id)?;
+    if length < clip.timeline_duration() {
+        let new_end = clip.timeline_start + length;
+        transaction.execute(TrimClip::new(clip_id, ClipEdge::End, new_end))?;
+    }
+    let track_id = overlay_track_for(transaction, start, length)?;
+    transaction.execute(MoveClip::to_track(clip_id, track_id, start))?;
+    Ok(())
+}
+
 /// Moves a clip of the main track over the others, at the moment it is shown
 /// at and half as big, and closes up the main track.
 ///
 /// The main track closes as when the clip is deleted: the later clips come
-/// earlier, the subtitles lose the same moments, and the pictures borrowed by
-/// the transitions beside it are given back. A clip nothing of the main video
-/// would be left under (the last one) comes back to end with it.
+/// earlier, the subtitles lose the same moments (said in a notice, as the clip
+/// is still heard), and the pictures borrowed by the transitions beside it are
+/// given back. A clip that would go on after what is left of the main video comes
+/// back to end with it; one longer than that is cut there.
 ///
 /// # Errors
 ///
@@ -197,27 +286,36 @@ pub fn move_clip_to_overlay(
         let (track, clip) = transaction.project().require_clip(clip_id)?;
         let main_track_id = track.id;
         let (start, length) = (clip.timeline_start, clip.timeline_duration());
-        let end_without_it = main_track_end_without(track, clip);
-        let new_start = if end_without_it <= start {
-            end_without_it
-                .checked_sub(length)
-                .unwrap_or(Timestamp::ZERO)
-        } else {
-            start
-        };
-        let destination = overlay_track_for(transaction, new_start, length)?;
-        transaction.execute(MoveClip::to_track(clip_id, destination, new_start))?;
+        let (new_start, new_length) =
+            brought_within(main_track_end_without(track, clip), start, length);
+        lay_over(transaction, clip_id, new_start, new_length)?;
+        let cue_count_before = subtitle_cue_count(transaction.project());
         if let Some(left_empty) = TimeRange::new(start, start + length) {
             transaction.execute(RemoveTimeFromTrack::new(main_track_id, left_empty))?;
         }
         // What fills the canvas around a clip would hide the video under it.
         transaction.execute(SetClipBackgroundFill::new(clip_id, None))?;
-        scale_unless_animated(transaction, clip_id, |scale| scale * OVERLAY_SCALE)?;
-        Ok(outcome_of_change(
-            &never_analysed_before,
-            transaction.project(),
-        ))
+        multiply_size(transaction, clip_id, OVERLAY_SCALE)?;
+        let mut outcome = outcome_of_change(&never_analysed_before, transaction.project());
+        let cue_count = cue_count_before.saturating_sub(subtitle_cue_count(transaction.project()));
+        if cue_count > 0 {
+            outcome
+                .notices
+                .push(EditNotice::SubtitlesRemoved { cue_count });
+        }
+        Ok(outcome)
     })
+}
+
+/// How many subtitle cues the project has.
+fn subtitle_cue_count(project: &Project) -> usize {
+    project
+        .timeline()
+        .tracks()
+        .iter()
+        .filter(|track| track.kind == TrackKind::Subtitle)
+        .map(|track| track.clips().len())
+        .sum()
 }
 
 /// Where the main track would end once closed up without `clip`.
@@ -350,11 +448,24 @@ fn place_in_main_track(
 }
 
 /// Brings a clip placed by hand back to filling the picture: in the middle, at
-/// its full size, straight. Values that keyframes animate stay as they are.
+/// its full size, straight, and covering what is under it (nothing: blended with
+/// black, some modes give black). A size that keyframes animate gets back what
+/// going on top took from it; the other animated values stay as they are.
 fn fill_the_picture(transaction: &mut Transaction<'_>, clip_id: ClipId) -> Result<(), EditError> {
     let nearest_quarter_turn =
         |degrees: f32| (degrees / QUARTER_TURN_IN_DEGREES).round() * QUARTER_TURN_IN_DEGREES;
-    scale_unless_animated(transaction, clip_id, |_| 1.0)?;
+    let (_, clip) = transaction.project().require_clip(clip_id)?;
+    let has_animated_size = clip
+        .animated_property(AnimatableProperty::Scale)
+        .is_animated();
+    if clip.blend_mode != BlendMode::Normal {
+        transaction.execute(SetClipBlendMode::new(clip_id, BlendMode::Normal))?;
+    }
+    if has_animated_size {
+        multiply_size(transaction, clip_id, 1.0 / OVERLAY_SCALE)?;
+    } else {
+        change_unless_animated(transaction, clip_id, AnimatableProperty::Scale, |_| 1.0)?;
+    }
     change_unless_animated(transaction, clip_id, AnimatableProperty::PositionX, |_| 0.0)?;
     change_unless_animated(transaction, clip_id, AnimatableProperty::PositionY, |_| 0.0)?;
     change_unless_animated(
@@ -365,13 +476,24 @@ fn fill_the_picture(transaction: &mut Transaction<'_>, clip_id: ClipId) -> Resul
     )
 }
 
-/// Changes the size of a clip, unless keyframes animate it.
-fn scale_unless_animated(
+/// Makes a clip `factor` times as big, at each keyframe of its size when it has
+/// some: a zoom stays the same zoom.
+fn multiply_size(
     transaction: &mut Transaction<'_>,
     clip_id: ClipId,
-    new_scale: impl Fn(f32) -> f32,
+    factor: f32,
 ) -> Result<(), EditError> {
-    change_unless_animated(transaction, clip_id, AnimatableProperty::Scale, new_scale)
+    let property = AnimatableProperty::Scale;
+    let (smallest, largest) = property.allowed_range();
+    let multiplied = |scale: f32| (scale * factor).clamp(smallest, largest);
+    let (_, clip) = transaction.project().require_clip(clip_id)?;
+    let keyframes = clip.animated_property(property).keyframes().to_vec();
+    for keyframe in keyframes {
+        let value = multiplied(keyframe.value);
+        let keyframe = Keyframe { value, ..keyframe };
+        transaction.execute(SetKeyframe::new(clip_id, property, keyframe))?;
+    }
+    change_unless_animated(transaction, clip_id, property, multiplied)
 }
 
 /// Changes a value of a clip, unless keyframes animate it or it stays the same.
@@ -389,6 +511,151 @@ fn change_unless_animated(
     }
     transaction.execute(SetClipPropertyValue::new(clip_id, property, changed))?;
     Ok(())
+}
+
+/// Copies an overlay right after itself, or, where another overlay is in the way,
+/// on a lane above. A copy that would go on after the main video comes back to end
+/// with it: shown with the original then, it is moved a little so that both are
+/// seen.
+///
+/// # Errors
+///
+/// When the clip does not exist or is no overlay.
+pub fn duplicate_overlay(
+    session: &mut EditSession,
+    clip_id: ClipId,
+) -> Result<EditOutcome, EditError> {
+    session.transaction("duplicateClips", |transaction| {
+        check_is_overlay(transaction.project(), clip_id)?;
+        let (_, original) = transaction.project().require_clip(clip_id)?;
+        let original_end = original.timeline_end();
+        let whole_length = original.timeline_duration();
+        let (start, length) = match main_video_end(transaction.project()) {
+            Some(main_end) => brought_within(main_end, original_end, whole_length),
+            None => (original_end, whole_length),
+        };
+        let copy_id = transaction
+            .execute(DuplicateClip::new(clip_id))?
+            .first_clip_id()
+            .ok_or_else(missing_created_object)?;
+        let (_, copy) = transaction.project().require_clip(copy_id)?;
+        if (copy.timeline_start, whole_length) != (start, length) {
+            lay_over(transaction, copy_id, start, length)?;
+        }
+        if start < original_end {
+            shift_picture(transaction, copy_id)?;
+        }
+        Ok(EditOutcome {
+            created_clip_ids: vec![copy_id],
+            notices: Vec::new(),
+        })
+    })
+}
+
+/// Moves a clip a little to the right and down, unless keyframes animate its place.
+fn shift_picture(transaction: &mut Transaction<'_>, clip_id: ClipId) -> Result<(), EditError> {
+    let canvas = transaction.project().settings().canvas_size;
+    for (property, side) in [
+        (AnimatableProperty::PositionX, canvas.width_in_pixels),
+        (AnimatableProperty::PositionY, canvas.height_in_pixels),
+    ] {
+        let shift = side as f32 * SHIFT_OF_A_COPY;
+        change_unless_animated(transaction, clip_id, property, |position| position + shift)?;
+    }
+    Ok(())
+}
+
+/// Puts an overlay's picture settings back as they were when it was added: in the
+/// middle, at half its size, straight, opaque, uncropped and not mirrored. At the
+/// full size a main clip goes back to, it would hide the video.
+///
+/// # Errors
+///
+/// When the clip does not exist or is no overlay.
+pub fn reset_overlay_picture(
+    session: &mut EditSession,
+    clip_id: ClipId,
+) -> Result<EditOutcome, EditError> {
+    check_is_overlay(session.project(), clip_id)?;
+    reset_picture_to_size(session, clip_id, OVERLAY_SCALE)
+}
+
+/// Changes an overlay's speed; one that would then run into the next overlay of
+/// its lane goes to a lane above.
+///
+/// # Errors
+///
+/// When the clip does not exist, is no overlay, or is a freeze frame.
+pub fn set_overlay_speed(
+    session: &mut EditSession,
+    clip_id: ClipId,
+    multiplier: f64,
+) -> Result<EditOutcome, EditError> {
+    let speed = speed_from_multiplier(multiplier);
+    session.transaction("changeSpeed", |transaction| {
+        execute_finding_room(transaction, clip_id, || SetClipSpeed::new(clip_id, speed))
+    })
+}
+
+/// Makes an overlay's speed follow a ready-made curve, or none (`None`: normal
+/// speed again), finding room as [`set_overlay_speed`] does.
+///
+/// # Errors
+///
+/// As [`set_overlay_speed`].
+pub fn set_overlay_speed_curve(
+    session: &mut EditSession,
+    clip_id: ClipId,
+    preset: Option<SpeedPresetChoice>,
+) -> Result<EditOutcome, EditError> {
+    let shape = preset.map(|preset| SpeedRampPreset::from(preset).shape());
+    session.transaction("changeSpeedCurve", |transaction| {
+        execute_finding_room(transaction, clip_id, || {
+            SetClipSpeedRamp::new(clip_id, shape.clone())
+        })
+    })
+}
+
+/// Runs the command `make_command` makes, which changes how long an overlay lasts,
+/// its start staying. An overlay that would run into the next one of its lane
+/// goes to a free lane above first: the engine would refuse it where it is.
+fn execute_finding_room<Command>(
+    transaction: &mut Transaction<'_>,
+    clip_id: ClipId,
+    make_command: impl Fn() -> Command,
+) -> Result<EditOutcome, EditError>
+where
+    Command: EditCommand + 'static,
+{
+    let track_id = check_is_overlay(transaction.project(), clip_id)?;
+    let (_, clip) = transaction.project().require_clip(clip_id)?;
+    let (start, old_end) = (clip.timeline_start, clip.timeline_end());
+    let length = length_after(transaction.project(), clip_id, make_command())?;
+    let track = transaction.project().require_track(track_id)?;
+    if !is_free(track, old_end, start + length) {
+        let free_track_id = overlay_track_for(transaction, start, length)?;
+        transaction.execute(MoveClip::to_track(clip_id, free_track_id, start))?;
+    }
+    transaction.execute(make_command())?;
+    Ok(EditOutcome::default())
+}
+
+/// How long a clip would last after `command`, tried on a copy of the project
+/// where nothing is in its way.
+fn length_after(
+    project: &Project,
+    clip_id: ClipId,
+    mut command: impl EditCommand,
+) -> Result<TimeSpan, EditError> {
+    let start = project.require_clip(clip_id)?.1.timeline_start;
+    let mut trial = project.clone();
+    let empty_track_id = AddTrack::new(TrackKind::Video, TrackPosition::Top)
+        .apply(&mut trial)?
+        .first_track_id()
+        .ok_or_else(missing_created_object)?;
+    MoveClip::to_track(clip_id, empty_track_id, start).apply(&mut trial)?;
+    command.apply(&mut trial)?;
+    Ok(trial.require_clip(clip_id)?.1.timeline_duration())
 }
 
 /// Deletes an overlay, and its track with it when nothing else is there.
@@ -635,7 +902,7 @@ mod tests {
     }
 
     #[test]
-    fn an_overlay_stops_with_the_main_video_unless_too_little_would_stay() {
+    fn an_overlay_stops_with_the_main_video() {
         let mut phone = Phone::new(vec![video("main.mp4", 10)]);
         let cut = phone.lay_over(vec![video("a.mp4", 8)], 7)[0];
         assert_eq!(phone.range(cut), (7.0, 10.0));
@@ -651,8 +918,59 @@ mod tests {
 
         let exactly_one_second = phone.lay_over(vec![photo("b.jpg")], 9)[0];
         assert_eq!(phone.range(exactly_one_second), (9.0, 10.0));
-        let whole = phone.lay_over(vec![photo("c.jpg")], 10)[0];
-        assert_eq!(phone.range(whole), (10.0, 15.0));
+        // A shorter file still fits whole with less than a second left.
+        let start = Timestamp::from_milliseconds(9_500);
+        let half_a_second = TimeSpan::from_milliseconds(500);
+        let place = place_of_new_overlay(phone.project(), start, half_a_second);
+        assert_eq!(place, (start, half_a_second));
+    }
+
+    #[test]
+    fn an_overlay_added_at_the_end_comes_back_to_end_with_the_main_video() {
+        // The playhead stays on the last frame once the video was watched.
+        let mut phone = Phone::new(vec![video("main.mp4", 10)]);
+        let last_frame = Timestamp::from_milliseconds(9_960);
+        for start_ticks in [last_frame.ticks(), seconds(10).ticks(), seconds(60).ticks()] {
+            let photo = vec![photo("a.jpg")];
+            let photo = phone.place(photo, MediaPlacement::Overlay { start_ticks })[0];
+            assert_eq!(phone.range(photo), (5.0, 10.0));
+        }
+        // One longer than the whole video lasts as long as it.
+        let long = phone.lay_over(vec![video("b.mp4", 60)], 10)[0];
+        assert_eq!(phone.range(long), (0.0, 10.0));
+        assert_eq!(
+            phone.project().timeline().duration(),
+            TimeSpan::from_whole_seconds(10)
+        );
+    }
+
+    #[test]
+    fn files_the_main_video_has_no_room_for_start_again_on_a_lane_above() {
+        let mut phone = Phone::new(vec![video("main.mp4", 10)]);
+        let files = vec![
+            video("a.mp4", 30),
+            video("b.mp4", 30),
+            photo("c.jpg"),
+            photo("d.jpg"),
+        ];
+        let overlays = phone.lay_over(files, 1);
+        let places: Vec<_> = overlays
+            .iter()
+            .map(|id| (phone.range(*id), phone.level_of(*id)))
+            .collect();
+        assert_eq!(
+            places,
+            [
+                ((1.0, 10.0), 1),
+                ((1.0, 10.0), 2),
+                ((1.0, 6.0), 3),
+                ((6.0, 10.0), 3),
+            ]
+        );
+        assert_eq!(
+            phone.project().timeline().duration(),
+            TimeSpan::from_whole_seconds(10)
+        );
     }
 
     #[test]
@@ -746,13 +1064,51 @@ mod tests {
             .unwrap_err();
         assert!(matches!(refused, EditError::ClipStaysOnItsTrack { .. }));
 
-        // One longer than what is left starts with it.
+        // One longer than what is left is cut with it; its other pictures are
+        // still there.
         let mut phone = Phone::new(vec![video("a.mp4", 2), video("b.mp4", 9)]);
         let last = phone.main_clips()[1];
         phone
             .ask(&EditRequest::MoveClipToOverlay { clip_id: last })
             .unwrap();
+        assert_eq!(phone.range(last), (0.0, 2.0));
+        let pulled_out = EditRequest::TrimClip {
+            clip_id: last,
+            edge: crate::editing::TrimEdge::End,
+            time_ticks: seconds(9).ticks(),
+        };
+        phone.ask(&pulled_out).unwrap();
         assert_eq!(phone.range(last), (0.0, 9.0));
+    }
+
+    #[test]
+    fn a_long_clip_in_the_middle_never_goes_on_after_the_video_left_under_it() {
+        let mut phone = Phone::new(vec![
+            video("a.mp4", 4),
+            video("b.mp4", 20),
+            video("c.mp4", 2),
+        ]);
+        let before = phone.project().clone();
+        let middle = phone.main_clips()[1];
+        let move_on_top = |clip_id| EditRequest::MoveClipToOverlay { clip_id };
+        phone.ask(&move_on_top(middle)).unwrap();
+        assert_eq!(phone.range(middle), (0.0, 6.0));
+        assert_eq!(
+            phone.project().timeline().duration(),
+            TimeSpan::from_whole_seconds(6)
+        );
+        phone.undo();
+        assert_eq!(phone.project(), &before);
+
+        // One that fits comes back only as much as it must.
+        let mut phone = Phone::new(vec![
+            video("a.mp4", 4),
+            video("b.mp4", 4),
+            video("c.mp4", 2),
+        ]);
+        let middle = phone.main_clips()[1];
+        phone.ask(&move_on_top(middle)).unwrap();
+        assert_eq!(phone.range(middle), (2.0, 6.0));
     }
 
     #[test]
@@ -828,16 +1184,26 @@ mod tests {
             clips.map(|clip| clip.timeline_start.as_seconds()).collect()
         };
 
-        phone
+        let outcome = phone
             .ask(&EditRequest::MoveClipToOverlay { clip_id: moved })
             .unwrap();
         assert_eq!(cue_starts(&phone), [5.0], "as when the clip is deleted");
+        // The clip is still heard: the user is told that its words went.
+        let notices = serde_json::to_value(&outcome.notices).unwrap();
+        let told = serde_json::json!([{ "type": "subtitlesRemoved", "cueCount": 1 }]);
+        assert_eq!(notices, told);
         let into_the_video = EditRequest::MoveOverlayToMain {
             clip_id: moved,
             before_clip_id: Some(phone.main_clips()[1]),
         };
         phone.ask(&into_the_video).unwrap();
         assert_eq!(cue_starts(&phone), [9.0]);
+
+        // Nothing is said in it: nothing to tell.
+        let outcome = phone
+            .ask(&EditRequest::MoveClipToOverlay { clip_id: moved })
+            .unwrap();
+        assert_eq!(outcome.notices, []);
     }
 
     #[test]
@@ -854,6 +1220,10 @@ mod tests {
                 .execute(SetClipPropertyValue::new(overlay, property, value))
                 .unwrap();
         }
+        phone
+            .session
+            .execute(SetClipBlendMode::new(overlay, BlendMode::Multiply))
+            .unwrap();
         let before = phone.project().clone();
         let [first, second] = phone.main_clips()[..] else {
             panic!("two clips");
@@ -872,6 +1242,8 @@ mod tests {
         assert_eq!(phone.value(overlay, AnimatableProperty::PositionX), 0.0);
         assert_eq!(phone.value(overlay, AnimatableProperty::PositionY), 0.0);
         assert_eq!(phone.value(overlay, AnimatableProperty::Rotation), 90.0);
+        // Nothing is under it any more: multiplied by black, it would be black.
+        assert_eq!(phone.clip(overlay).blend_mode, BlendMode::Normal);
         assert_eq!(phone.project().timeline().tracks().len(), 1);
         phone.undo();
         assert_eq!(phone.project(), &before);
@@ -887,24 +1259,148 @@ mod tests {
     }
 
     #[test]
-    fn a_size_animated_with_keyframes_is_left_alone() {
+    fn a_zoom_made_with_keyframes_is_the_same_zoom_half_as_big() {
         let mut phone = Phone::new(vec![video("a.mp4", 4), video("b.mp4", 4)]);
-        let moved = phone.main_clips()[0];
-        let keyframe: EditRequest = serde_json::from_value(serde_json::json!({
-            "type": "addKeyframe",
-            "clipId": moved,
-            "value": "scale",
-            "timeTicks": 0,
-        }))
-        .unwrap();
-        phone.ask(&keyframe).unwrap();
+        let [moved, other] = phone.main_clips()[..] else {
+            panic!("two clips");
+        };
+        for (second, value) in [(0, 1.0), (3, 1.5)] {
+            let keyframe = Keyframe {
+                time_offset: TimeSpan::from_whole_seconds(second),
+                value,
+                interpolation_to_next: kadr_core::animation::Interpolation::EaseIn,
+            };
+            let property = AnimatableProperty::Scale;
+            phone
+                .session
+                .execute(SetKeyframe::new(moved, property, keyframe))
+                .unwrap();
+        }
         let size = phone.clip(moved).transform.scale_factor.clone();
-        assert!(size.is_animated());
+        let sizes = |phone: &Phone| -> Vec<f32> {
+            let keyframes = phone.clip(moved).transform.scale_factor.keyframes();
+            keyframes.iter().map(|keyframe| keyframe.value).collect()
+        };
 
         phone
             .ask(&EditRequest::MoveClipToOverlay { clip_id: moved })
             .unwrap();
+        assert_eq!(sizes(&phone), [0.5, 0.75]);
+        phone
+            .ask(&EditRequest::MoveOverlayToMain {
+                clip_id: moved,
+                before_clip_id: Some(other),
+            })
+            .unwrap();
         assert_eq!(phone.clip(moved).transform.scale_factor, size);
+    }
+
+    #[test]
+    fn a_slower_overlay_goes_above_the_next_one_it_would_run_into() {
+        let mut phone = Phone::new(vec![video("main.mp4", 60)]);
+        let overlays = phone.lay_over(vec![video("a.mp4", 4), video("b.mp4", 4)], 0);
+        let before = phone.project().clone();
+        let speed = |clip_id, speed| EditRequest::SetOverlaySpeed { clip_id, speed };
+
+        phone.ask(&speed(overlays[0], 0.5)).unwrap();
+        assert_eq!(phone.range(overlays[0]), (0.0, 8.0));
+        assert_eq!(phone.level_of(overlays[0]), 2);
+        assert_eq!(phone.range(overlays[1]), (4.0, 8.0));
+        assert_eq!(phone.level_of(overlays[1]), 1);
+        assert_eq!(phone.session.next_undo_label(), Some("changeSpeed"));
+        phone.undo();
+        assert_eq!(phone.project(), &before);
+
+        // With room, or shorter, it stays on its lane.
+        phone.ask(&speed(overlays[0], 2.0)).unwrap();
+        assert_eq!(
+            (phone.range(overlays[0]), phone.level_of(overlays[0])),
+            ((0.0, 2.0), 1)
+        );
+        phone.ask(&speed(overlays[1], 0.5)).unwrap();
+        assert_eq!(
+            (phone.range(overlays[1]), phone.level_of(overlays[1])),
+            ((4.0, 12.0), 1)
+        );
+    }
+
+    #[test]
+    fn a_ready_made_speed_curve_finds_room_too() {
+        let mut phone = Phone::new(vec![video("main.mp4", 60)]);
+        let overlays = phone.lay_over(vec![video("a.mp4", 4), video("b.mp4", 4)], 0);
+        let curve = |preset| EditRequest::SetOverlaySpeedCurve {
+            clip_id: overlays[0],
+            preset,
+        };
+        // Its slow part makes the clip longer.
+        phone.ask(&curve(Some(SpeedPresetChoice::Bullet))).unwrap();
+        assert!(
+            phone.range(overlays[0]).1 > 4.0,
+            "{:?}",
+            phone.range(overlays[0])
+        );
+        assert_eq!(phone.level_of(overlays[0]), 2);
+        phone.ask(&curve(None)).unwrap();
+        assert_eq!(phone.range(overlays[0]), (0.0, 4.0));
+
+        // A main clip has its own request, which moves the later ones.
+        let before = phone.project().clone();
+        let main_clip = EditRequest::SetOverlaySpeed {
+            clip_id: phone.main_clips()[0],
+            speed: 2.0,
+        };
+        assert!(phone.ask(&main_clip).is_err());
+        assert_eq!(phone.project(), &before);
+    }
+
+    #[test]
+    fn a_copy_of_an_overlay_stays_over_the_main_video() {
+        let mut phone = Phone::new(vec![video("main.mp4", 10)]);
+        let copy_of = |phone: &mut Phone, clip_id| {
+            let request = EditRequest::DuplicateOverlay { clip_id };
+            phone.ask(&request).unwrap().created_clip_ids[0]
+        };
+        // With room after it: right after it, on its lane.
+        let short = phone.lay_over(vec![video("a.mp4", 2)], 0)[0];
+        let after = copy_of(&mut phone, short);
+        assert_eq!((phone.range(after), phone.level_of(after)), ((2.0, 4.0), 1));
+        assert_eq!(phone.value(after, AnimatableProperty::PositionX), 0.0);
+        // Another overlay there: the same moment, on a lane above.
+        let above = copy_of(&mut phone, short);
+        assert_eq!((phone.range(above), phone.level_of(above)), ((2.0, 4.0), 2));
+
+        // Cut where the video ends: the copy ends there too, both being seen.
+        let last = phone.lay_over(vec![video("b.mp4", 20)], 6)[0];
+        let before = phone.project().clone();
+        let copy = copy_of(&mut phone, last);
+        assert_eq!((phone.range(copy), phone.level_of(copy)), ((6.0, 10.0), 2));
+        assert_eq!(phone.value(copy, AnimatableProperty::PositionX), 96.0);
+        assert_eq!(phone.value(copy, AnimatableProperty::PositionY), 54.0);
+        assert_eq!(phone.value(copy, AnimatableProperty::Scale), 0.5);
+        phone.undo();
+        assert_eq!(phone.project(), &before);
+    }
+
+    #[test]
+    fn a_reset_overlay_goes_back_to_half_its_size() {
+        let mut phone = Phone::new(vec![video("main.mp4", 10)]);
+        let overlay = phone.lay_over(vec![photo("a.jpg")], 0)[0];
+        for (property, value) in [
+            (AnimatableProperty::Scale, 0.8),
+            (AnimatableProperty::PositionX, 40.0),
+        ] {
+            phone
+                .session
+                .execute(SetClipPropertyValue::new(overlay, property, value))
+                .unwrap();
+        }
+        let reset = |clip_id| EditRequest::ResetOverlayPicture { clip_id };
+        phone.ask(&reset(overlay)).unwrap();
+        assert_eq!(phone.value(overlay, AnimatableProperty::Scale), 0.5);
+        assert_eq!(phone.value(overlay, AnimatableProperty::PositionX), 0.0);
+        assert_eq!(phone.session.next_undo_label(), Some("resetPicture"));
+        let main_clip = phone.main_clips()[0];
+        assert!(phone.ask(&reset(main_clip)).is_err());
     }
 
     #[test]

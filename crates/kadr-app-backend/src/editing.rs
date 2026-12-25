@@ -856,6 +856,33 @@ pub enum EditRequest {
         /// The overlay.
         clip_id: ClipId,
     },
+    /// Copies an overlay after itself, or with it where the main video ends.
+    DuplicateOverlay {
+        /// The overlay.
+        clip_id: ClipId,
+    },
+    /// [`EditRequest::ResetClipPicture`] for an overlay, which goes back to half
+    /// its size.
+    ResetOverlayPicture {
+        /// The overlay.
+        clip_id: ClipId,
+    },
+    /// [`EditRequest::SetClipSpeed`] for an overlay, which goes to a lane above
+    /// rather than run into the next one.
+    SetOverlaySpeed {
+        /// The overlay.
+        clip_id: ClipId,
+        /// Multiplier: 0.5 slower, 2 faster.
+        speed: f64,
+    },
+    /// A ready-made speed curve for an overlay, or none, finding room the same way.
+    SetOverlaySpeedCurve {
+        /// The overlay.
+        clip_id: ClipId,
+        /// The curve; none for normal speed again.
+        #[serde(default)]
+        preset: Option<SpeedPresetChoice>,
+    },
 }
 
 /// Where a media file goes on the timeline.
@@ -939,6 +966,12 @@ pub enum EditNotice {
         removed_effect_count: usize,
         /// The new media ended sooner: the clip got shorter.
         was_shortened: bool,
+    },
+    /// A clip moved over the main video took its subtitles away, though it is
+    /// still heard.
+    SubtitlesRemoved {
+        /// How many cues went.
+        cue_count: usize,
     },
     /// Subtitles were made from the speech.
     SubtitlesTranscribed {
@@ -1435,6 +1468,16 @@ pub fn apply_edit_request(
             before_clip_id,
         } => overlays::move_overlay_to_main(session, *clip_id, *before_clip_id),
         EditRequest::RemoveOverlay { clip_id } => overlays::remove_overlay(session, *clip_id),
+        EditRequest::DuplicateOverlay { clip_id } => overlays::duplicate_overlay(session, *clip_id),
+        EditRequest::ResetOverlayPicture { clip_id } => {
+            overlays::reset_overlay_picture(session, *clip_id)
+        }
+        EditRequest::SetOverlaySpeed { clip_id, speed } => {
+            overlays::set_overlay_speed(session, *clip_id, *speed)
+        }
+        EditRequest::SetOverlaySpeedCurve { clip_id, preset } => {
+            overlays::set_overlay_speed_curve(session, *clip_id, *preset)
+        }
     }
 }
 
@@ -1558,10 +1601,12 @@ pub fn import_and_place_media_files(
                 first_video == Some(index),
                 next_placement,
             )?;
-            if let Some(clip_id) = placed.created_clip_ids.first() {
-                next_placement = placement_after(transaction.project(), next_placement, *clip_id)?;
-            }
+            let last_clip_id = placed.created_clip_ids.first().copied();
             all.created_clip_ids.extend(placed.created_clip_ids);
+            if let (Some(first), Some(last)) = (all.created_clip_ids.first(), last_clip_id) {
+                next_placement =
+                    placement_after(transaction.project(), next_placement, *first, last)?;
+            }
             all.notices.extend(placed.notices);
         }
         Ok(all)
@@ -1592,12 +1637,15 @@ fn imported_media_id(
     }
 }
 
-/// Where the file after the one just placed as `clip_id` goes: right after it
-/// for a moment of the timeline (on its track) or over the main video; the other
-/// placements already say so (the end of the track, or before the same clip).
+/// Where the file after the one just placed as `clip_id` goes, `first_clip_id`
+/// being the first of the files placed together: right after it for a moment of
+/// the timeline (on its track) or over the main video (`overlays::start_after`);
+/// the other placements already say so (the end of the track, or before the same
+/// clip).
 fn placement_after(
     project: &Project,
     placement: MediaPlacement,
+    first_clip_id: ClipId,
     clip_id: ClipId,
 ) -> Result<MediaPlacement, EditError> {
     match placement {
@@ -1609,9 +1657,9 @@ fn placement_after(
             })
         }
         MediaPlacement::Overlay { .. } => {
-            let (_, clip) = project.require_clip(clip_id)?;
+            let start = overlays::start_after(project, first_clip_id, clip_id)?;
             Ok(MediaPlacement::Overlay {
-                start_ticks: clip.timeline_end().ticks(),
+                start_ticks: start.ticks(),
             })
         }
         MediaPlacement::AtEndOfFirstTrack | MediaPlacement::InsertedBefore { .. } => Ok(placement),
@@ -4633,6 +4681,11 @@ mod tests {
             r#"{ "type": "moveOverlayToMain", "clipId": 2, "beforeClipId": 4 }"#,
             r#"{ "type": "moveOverlayToMain", "clipId": 2, "beforeClipId": null }"#,
             r#"{ "type": "removeOverlay", "clipId": 2 }"#,
+            r#"{ "type": "duplicateOverlay", "clipId": 2 }"#,
+            r#"{ "type": "resetOverlayPicture", "clipId": 2 }"#,
+            r#"{ "type": "setOverlaySpeed", "clipId": 2, "speed": 0.5 }"#,
+            r#"{ "type": "setOverlaySpeedCurve", "clipId": 2, "preset": "hero" }"#,
+            r#"{ "type": "setOverlaySpeedCurve", "clipId": 2 }"#,
             r#"{ "type": "setTrackMuted", "trackId": 3, "isMuted": true }"#,
             r#"{ "type": "setTrackHidden", "trackId": 3, "isHidden": false }"#,
             r#"{ "type": "removeTrack", "trackId": 3 }"#,
