@@ -1,0 +1,222 @@
+{
+  "batchcomplete": true,
+  "query": {
+    "pages": [
+      {
+        "pageid": 2360338,
+        "ns": 6,
+        "title": "File:Ru-фотоаппарат.ogg",
+        "index": 2,
+        "videoinfo": [
+          {
+            "user": "Someone",
+            "duration": 1.593469387755102,
+            "descriptionurl": "https://commons.wikimedia.org/wiki/File:Ru-%D1%84%D0%BE%D1%82%D0%BE%D0%B0%D0%BF%D0%BF%D0%B0%D1%80%D0%B0%D1%82.ogg",
+            "extmetadata": {
+              "ObjectName": {
+                "value": "Ru-фотоаппарат"
+              },
+              "Categories": {
+                "value": "Russian pronunciation|Cameras"
+              },
+              "ImageDescription": {
+                "value": "Russian pronunciation."
+              },
+              "Artist": {
+                "value": "Someone"
+              },
+              "LicenseShortName": {
+                "value": "CC BY 2.0 fr"
+              },
+              "LicenseUrl": {
+                "value": "https://creativecommons.org/licenses/by/2.0/fr/deed.en"
+              },
+              "License": {
+                "value": "cc-by-2.0-fr"
+              }
+            },
+            "derivatives": [
+              {
+                "src": "https://upload.wikimedia.org/wikipedia/commons/transcoded/a/a4/Ru-%D1%84%D0%BE%D1%82%D0%BE%D0%B0%D0%BF%D0%BF%D0%B0%D1%80%D0%B0%D1%82.ogg/Ru-%D1%84%D0%BE%D1%82%D0%BE%D0%B0%D0%BF%D0%BF%D0%B0%D1%80%D0%B0%D1%82.ogg.mp3",
+                "type": "audio/mpeg",
+                "transcodekey": "mp3"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "pageid": 89205378,
+        "ns": 6,
+        "title": "File:Camera focus.oga",
+        "index": 6,
+        "videoinfo": [
+          {
+            "user": "Someone",
+            "duration": 0.3570068027210884,
+            "descriptionurl": "https://commons.wikimedia.org/wiki/File:Camera_focus.oga",
+            "extmetadata": {
+              "ObjectName": {
+                "value": "Camera focus"
+              },
+              "Categories": {
+                "value": "CC-Zero|Self-published work|Focus (optics)"
+              },
+              "ImageDescription": {
+                "value": "Camera focus sound effect"
+              },
+              "Artist": {
+                "value": "Someone"
+              },
+              "LicenseShortName": {
+                "value": "CC0"
+              },
+              "LicenseUrl": {
+                "value": "http://creativecommons.org/publicdomain/zero/1.0/deed.en"
+              },
+              "License": {
+                "value": "cc0"
+              }
+            },
+            "derivatives": [
+              {
+                "src": "https://upload.wikimedia.org/wikipedia/commons/transcoded/0/0c/Camera_focus.oga/Camera_focus.oga.mp3",
+                "type": "audio/mpeg",
+                "transcodekey": "mp3"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "pageid": 116752422,
+        "ns": 6,
+        "title": "File:261007 polecatz camera-canon-5d-iii.wav",
+        "index": 1,
+        "videoinfo": [
+          {
+            "user": "Someone",
+            "duration": 4.66375,
+            "descriptionurl": "https://commons.wikimedia.org/wiki/File:261007_polecatz_camera-canon-5d-iii.wav",
+            "extmetadata": {
+              "ObjectName": {
+                "value": "261007 polecatz camera-canon-5d-iii"
+              },
+              "Categories": {
+                "value": "CC-Zero|Canon cameras"
+              },
+              "ImageDescription": {
+                "value": "Canon 5D III taking pictures. Recorded on Røde NT2 with Zoom-H6 in Denmark, Copenhagen on the 11. january 2015."
+              },
+              "Artist": {
+                "value": "Someone"
+              },
+              "LicenseShortName": {
+                "value": "CC0"
+              },
+              "LicenseUrl": {
+                "value": "http://creativecommons.org/publicdomain/zero/1.0/deed.en"
+              },
+              "License": {
+                "value": "cc0"
+              }
+            },
+            "derivatives": [
+              {
+                "src": "https://upload.wikimedia.org/wikipedia/commons/transcoded/4/49/261007_polecatz_camera-canon-5d-iii.wav/261007_polecatz_camera-canon-5d-iii.wav.mp3",
+                "type": "audio/mpeg",
+                "transcodekey": "mp3"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "pageid": 159805439,
+        "ns": 6,
+        "title": "File:Nl-camera-apparatuur.ogg",
+        "index": 8,
+        "videoinfo": [
+          {
+            "user": "Someone",
+            "duration": 2.1,
+            "descriptionurl": "https://commons.wikimedia.org/wiki/File:Nl-camera-apparatuur.ogg",
+            "extmetadata": {
+              "ObjectName": {
+                "value": "Nl-camera-apparatuur"
+              },
+              "Categories": {
+                "value": "Dutch pronunciation|CC-Zero|Self-published work"
+              },
+              "ImageDescription": {
+                "value": "Wikiwoordenboek audio"
+              },
+              "Artist": {
+                "value": "Someone"
+              },
+              "LicenseShortName": {
+                "value": "CC0"
+              },
+              "LicenseUrl": {
+                "value": "http://creativecommons.org/publicdomain/zero/1.0/deed.en"
+              },
+              "License": {
+                "value": "cc0"
+              }
+            },
+            "derivatives": [
+              {
+                "src": "https://upload.wikimedia.org/wikipedia/commons/transcoded/3/3f/Nl-camera-apparatuur.ogg/Nl-camera-apparatuur.ogg.mp3",
+                "type": "audio/mpeg",
+                "transcodekey": "mp3"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "pageid": 159805444,
+        "ns": 6,
+        "title": "File:Nl-camera-auto.ogg",
+        "index": 14,
+        "videoinfo": [
+          {
+            "user": "Someone",
+            "duration": 1.9,
+            "descriptionurl": "https://commons.wikimedia.org/wiki/File:Nl-camera-auto.ogg",
+            "extmetadata": {
+              "ObjectName": {
+                "value": "Nl-camera-auto"
+              },
+              "Categories": {
+                "value": "Dutch pronunciation|CC-Zero|Self-published work"
+              },
+              "ImageDescription": {
+                "value": "Wikiwoordenboek audio"
+              },
+              "Artist": {
+                "value": "Someone"
+              },
+              "LicenseShortName": {
+                "value": "CC0"
+              },
+              "LicenseUrl": {
+                "value": "http://creativecommons.org/publicdomain/zero/1.0/deed.en"
+              },
+              "License": {
+                "value": "cc0"
+              }
+            },
+            "derivatives": [
+              {
+                "src": "https://upload.wikimedia.org/wikipedia/commons/transcoded/7/7b/Nl-camera-auto.ogg/Nl-camera-auto.ogg.mp3",
+                "type": "audio/mpeg",
+                "transcodekey": "mp3"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

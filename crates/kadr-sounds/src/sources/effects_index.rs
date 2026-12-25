@@ -11,6 +11,7 @@ use std::sync::OnceLock;
 use super::{SoundSource, SoundSourceError, SourceSearch, page_of};
 use crate::found_sound::{FoundSound, FoundSoundParts, SoundKind, SoundSite};
 use crate::licence::{SoundLicence, SoundUse};
+use crate::query::SoundQuery;
 use crate::ranking::ComparedText;
 use crate::text::percent_encoded_path;
 
@@ -105,6 +106,16 @@ fn read_index() -> Vec<Effect> {
     effects
 }
 
+/// The effects that say every word of `query`, best first.
+fn effects_for(query: &SoundQuery) -> Vec<&'static Effect> {
+    let mut found: Vec<(u32, &Effect)> = effects()
+        .iter()
+        .filter_map(|effect| Some((effect.text.score_for(query)?, effect)))
+        .collect();
+    found.sort_by_key(|(score, effect)| (std::cmp::Reverse(*score), effect.word_count));
+    found.into_iter().map(|(_, effect)| effect).collect()
+}
+
 impl SoundSource for EffectsIndex {
     fn site(&self) -> SoundSite {
         SoundSite::InternetArchive
@@ -115,15 +126,17 @@ impl SoundSource for EffectsIndex {
         search: &SourceSearch<'_>,
         on_found: &mut dyn FnMut(Vec<FoundSound>),
     ) -> Result<bool, SoundSourceError> {
-        let mut found: Vec<(u32, &Effect)> = effects()
-            .iter()
-            .filter_map(|effect| Some((effect.text.score_for(search.query)?, effect)))
-            .collect();
-        found.sort_by_key(|(score, effect)| (std::cmp::Reverse(*score), effect.word_count));
+        let mut found = effects_for(search.query);
+        // The other site takes seconds to say that it has nothing better.
+        if found.is_empty()
+            && let Some(simpler) = search.query.with_known_words_only()
+        {
+            found = effects_for(&simpler);
+        }
         let (page, has_more) = page_of(found, search.page, EFFECTS_PER_PAGE);
         on_found(
             page.into_iter()
-                .filter_map(|(_, effect)| self.sound(effect))
+                .filter_map(|effect| self.sound(effect))
                 .collect(),
         );
         Ok(has_more)
@@ -133,7 +146,6 @@ impl SoundSource for EffectsIndex {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::query::SoundQuery;
 
     fn titles(typed: &str, page: u32) -> (Vec<String>, bool) {
         let query = SoundQuery::read(typed).unwrap();
@@ -190,6 +202,42 @@ mod tests {
             let (titles, _) = titles(words, 1);
             assert!(titles.len() >= 8, "{words}: {titles:?}");
         }
+    }
+
+    #[test]
+    fn noises_described_in_french_are_found() {
+        for (words, expected) in [
+            ("notification", "Chime"),
+            ("transition", "Whoosh"),
+            ("riser", "rise"),
+            ("glitch", "Static"),
+            ("chien qui aboie", "Dogs Barking"),
+            ("chat qui miaule", "Cat Meows"),
+            ("porte qui claque", "Wooden Door Slam"),
+            ("porte qui grince", "Squeaky Door"),
+            ("porte qui s'ouvre", "Door Open"),
+            ("respiration", "Breathing"),
+            ("bisou", "Kisses"),
+            ("mouche", "Mosquito"),
+            ("mouton", "Sheep"),
+            ("bruit de ferme", "Barnyard"),
+        ] {
+            let (titles, _) = titles(words, 1);
+            assert!(
+                titles.iter().any(|title| title.contains(expected)),
+                "{words}: {titles:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_word_nobody_knows_does_not_hide_the_others() {
+        let (dogs, has_more) = titles("chien", 1);
+        assert_eq!(titles("chien qui grommelle", 1), (dogs, has_more));
+        assert_eq!(titles("chien qui grommelle", 2), titles("chien", 2));
+        assert!(titles("zorglub", 1).0.is_empty());
+        // Words Kadr knows are all asked for.
+        assert!(titles("chat klaxon", 1).0.is_empty());
     }
 
     #[test]

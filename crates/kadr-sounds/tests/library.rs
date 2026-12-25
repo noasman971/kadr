@@ -185,6 +185,42 @@ fn the_title_counts_more_than_the_mood() {
 }
 
 #[test]
+fn a_word_nobody_knows_does_not_hide_the_others() {
+    let sites = Sites::empty().with_incompetech();
+    let known = titles(&sites.search("epic", SoundKind::Music));
+    let events = sites.search("epic zorglub", SoundKind::Music);
+    assert_eq!(titles(&events), known);
+    // Said once, though the site was asked twice.
+    assert_eq!(troubles(&events).len(), 1);
+    let done = |event: &&SoundSearchEvent| matches!(event, SoundSearchEvent::Done { .. });
+    assert_eq!(events.iter().filter(done).count(), 1);
+    assert_eq!(
+        events.last(),
+        Some(&SoundSearchEvent::Done {
+            has_more: false,
+            may_be_known_song: false
+        })
+    );
+    // As long as something says every word, nothing else is shown.
+    assert_eq!(
+        titles(&sites.search("epic unease", SoundKind::Music)),
+        ["Epic Unease"]
+    );
+}
+
+#[test]
+fn music_without_words_is_found() {
+    let sites = Sites::empty().with_incompetech();
+    let all = titles(&sites.search("epic", SoundKind::Music));
+    let unsung = titles(&sites.search("epic sans paroles", SoundKind::Music));
+    assert!(
+        !unsung.is_empty() && unsung.len() < all.len(),
+        "{unsung:?} of {all:?}"
+    );
+    assert!(all.iter().all(|title| all.contains(title)));
+}
+
+#[test]
 fn an_unknown_song_says_so() {
     let sites = Sites::empty().with_incompetech();
     let last = |typed| sites.search(typed, SoundKind::Music).pop().unwrap();
@@ -365,6 +401,18 @@ fn commons_being_busy_is_not_the_users_concern() {
 }
 
 #[test]
+fn words_read_aloud_are_no_effects() {
+    let sites = Sites::empty();
+    let answer = include_str!("answers/commons-search-camera.json");
+    sites.server.at(COMMONS_SEARCH, Answer::json(answer));
+    let found = titles(&sites.search("appareil photo", SoundKind::Effects));
+    assert_eq!(
+        found,
+        ["261007 polecatz camera-canon-5d-iii", "Camera focus"]
+    );
+}
+
+#[test]
 fn a_site_asking_for_rest_is_left_alone() {
     let sites = Sites::empty().with_incompetech();
     let busy = Answer::status(429).header("Retry-After", "60");
@@ -466,6 +514,40 @@ fn a_search_nobody_wants_any_more_ends_at_once() {
         started.elapsed()
     );
     assert_eq!(events.len(), 1, "nothing is said after the search is over");
+}
+
+#[test]
+fn a_search_left_for_another_asks_no_other_album() {
+    const ALBUM_COUNT: usize = 12;
+    let sites = Sites::empty().with_incompetech();
+    let albums: Vec<_> = (0..ALBUM_COUNT)
+        .map(|number| {
+            serde_json::json!({
+                "identifier": format!("album-{number}"),
+                "title": "Epic",
+                "licenseurl": "https://creativecommons.org/licenses/by/3.0/",
+            })
+        })
+        .collect();
+    let search = serde_json::json!({ "response": { "numFound": ALBUM_COUNT, "docs": albums } });
+    sites
+        .server
+        .at(ARCHIVE_SEARCH, Answer::json(search.to_string()));
+    for number in 0..ALBUM_COUNT {
+        let path = format!("/archive.org/metadata/album-{number}");
+        let slow = Answer::json("{}").after(Duration::from_millis(400));
+        sites.server.at(&path, slow);
+    }
+    let asked = || sites.server.received_at("/archive.org/metadata/").len();
+    sites.library.search(
+        &SoundQuery::read("epic").unwrap(),
+        first_page(SoundKind::Music),
+        &|| asked() == 0,
+        &mut |_| {},
+    );
+    // Requests already on their way have time to arrive.
+    std::thread::sleep(Duration::from_millis(300));
+    assert!((1..=4).contains(&asked()), "{} albums asked", asked());
 }
 
 #[test]

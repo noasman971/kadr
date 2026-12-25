@@ -24,8 +24,11 @@ const SEARCH_AGE: Duration = Duration::from_secs(24 * 3600);
 /// Recordings outside these lengths are not effects.
 const SHORTEST_EFFECT_IN_SECONDS: f64 = 0.3;
 const LONGEST_EFFECT_IN_SECONDS: f64 = 5.0 * 60.0;
-/// Thousands of files with this start are single words read aloud.
+/// Thousands of files are single words read aloud, for dictionaries: a voice
+/// saying "camera" in Dutch is not the noise of a camera. Some have this start,
+/// all are in a category named after what they are ("Dutch pronunciation").
 const SPOKEN_WORD_TITLE_START: &str = "LL-Q";
+const SPOKEN_WORD_CATEGORY: &str = "pronunciation";
 /// How often a rest looks whether the search is still wanted.
 const STOP_CHECK_INTERVAL: Duration = Duration::from_millis(100);
 
@@ -94,6 +97,8 @@ struct FileDetails {
     object_name: Option<Detail>,
     artist: Option<Detail>,
     image_description: Option<Detail>,
+    /// Their names, `|` between them.
+    categories: Option<Detail>,
     license: Option<Detail>,
     license_url: Option<Detail>,
 }
@@ -216,7 +221,7 @@ impl SoundSource for WikimediaCommons {
 fn sound_of(file: &FilePage, search: &SourceSearch<'_>) -> Option<FoundSound> {
     let version = file.versions.first()?;
     let name = file.title.strip_prefix("File:").unwrap_or(&file.title);
-    if name.starts_with(SPOKEN_WORD_TITLE_START)
+    if is_spoken_word(name, &version.details)
         || !version.duration.is_some_and(|length| {
             (SHORTEST_EFFECT_IN_SECONDS..=LONGEST_EFFECT_IN_SECONDS).contains(&length)
         })
@@ -258,6 +263,14 @@ fn sound_of(file: &FilePage, search: &SourceSearch<'_>) -> Option<FoundSound> {
         audio_url,
     }
     .into_sound()
+}
+
+/// Whether the file is a word read aloud.
+fn is_spoken_word(name: &str, details: &FileDetails) -> bool {
+    name.starts_with(SPOKEN_WORD_TITLE_START)
+        || text_of(details.categories.as_ref())
+            .to_ascii_lowercase()
+            .contains(SPOKEN_WORD_CATEGORY)
 }
 
 /// The licence of a file: by its address, or the public domain, which often

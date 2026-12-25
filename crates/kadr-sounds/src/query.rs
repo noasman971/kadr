@@ -18,10 +18,12 @@ pub(crate) struct WantedWord {
     pub(crate) compared_spellings: Vec<Vec<String>>,
     /// The one to use where only one can be asked: the best known in English.
     pub(crate) english: String,
+    /// The vocabulary has it: some sound is likely to say it.
+    is_known: bool,
 }
 
 impl WantedWord {
-    fn new(spellings: Vec<String>, english: String) -> Self {
+    fn new(spellings: Vec<String>, english: String, is_known: bool) -> Self {
         Self {
             compared_spellings: spellings
                 .iter()
@@ -29,12 +31,13 @@ impl WantedWord {
                 .collect(),
             spellings,
             english,
+            is_known,
         }
     }
 
     /// A word the vocabulary does not know, looked for as it is.
     fn typed(word: &str) -> Self {
-        Self::new(vec![word.to_string()], word.to_string())
+        Self::new(vec![word.to_string()], word.to_string(), false)
     }
 }
 
@@ -68,6 +71,22 @@ impl SoundQuery {
         (!query.wanted_words.is_empty()).then_some(query)
     }
 
+    /// The same search with only the words of the vocabulary, for when nothing
+    /// says them all: "chien qui grogne" then finds dogs. `None` when that is no
+    /// other search, or none at all.
+    pub(crate) fn with_known_words_only(&self) -> Option<Self> {
+        let known: Vec<WantedWord> = self
+            .wanted_words
+            .iter()
+            .filter(|word| word.is_known)
+            .cloned()
+            .collect();
+        (!known.is_empty() && known.len() < self.wanted_words.len()).then_some(Self {
+            wanted_words: known,
+            names_a_style: self.names_a_style,
+        })
+    }
+
     /// Whether what was typed looks like the name of a song: two words or more,
     /// none of them a genre or a mood.
     pub(crate) fn may_name_a_song(&self) -> bool {
@@ -98,7 +117,8 @@ impl SoundQuery {
                     .english
                     .first()
                     .map_or(typed, |word| (*word).to_string());
-                self.wanted_words.push(WantedWord::new(spellings, english));
+                self.wanted_words
+                    .push(WantedWord::new(spellings, english, true));
                 self.names_a_style |= meaning.is_style;
                 return count;
             }
@@ -189,11 +209,52 @@ mod tests {
     }
 
     #[test]
+    fn what_people_type_about_a_noise_or_a_music_is_understood() {
+        assert_eq!(
+            spellings("musique calme sans paroles")[1],
+            ["sans paroles", "instrumental"]
+        );
+        assert_eq!(spellings("chien qui aboie").len(), 2);
+        assert_eq!(
+            spellings("chien qui aboie")[1],
+            ["aboie", "bark", "barking"]
+        );
+        assert_eq!(
+            spellings("porte qui s'ouvre"),
+            [
+                vec!["porte", "door"],
+                vec!["ouvre", "open", "opening", "unlocking"]
+            ]
+        );
+        assert_eq!(spellings("musique pour vidéo YouTube années 80").len(), 1);
+        assert_eq!(spellings("musique de jeu vidéo")[0][1], "video game");
+    }
+
+    #[test]
+    fn a_search_can_leave_out_the_words_it_does_not_know() {
+        let query = SoundQuery::read("chien qui grommelle").unwrap();
+        let simpler = query.with_known_words_only().unwrap();
+        assert_eq!(simpler.wanted_words.len(), 1);
+        assert_eq!(simpler.wanted_words[0].english, "dog");
+        for same_or_none in ["chien", "zorglub", "djadja nakamura"] {
+            let query = SoundQuery::read(same_or_none).unwrap();
+            assert_eq!(query.with_known_words_only(), None, "{same_or_none}");
+        }
+    }
+
+    #[test]
     fn a_songs_name_is_told_from_a_genre() {
         for song in ["djadja aya nakamura", "bad guy", "la vie en rose"] {
             assert!(SoundQuery::read(song).unwrap().may_name_a_song(), "{song}");
         }
-        for style in ["piano triste", "epic", "rock années 80", "djadja"] {
+        for style in [
+            "piano triste",
+            "epic",
+            "rock années 80",
+            "années 80",
+            "musique années 2000",
+            "djadja",
+        ] {
             assert!(
                 !SoundQuery::read(style).unwrap().may_name_a_song(),
                 "{style}"

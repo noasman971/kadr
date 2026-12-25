@@ -147,13 +147,41 @@ impl SoundLibrary {
         }
     }
 
-    /// Looks for a page of sounds, telling `on_event` as they come. Returns
-    /// when every site has answered or failed, or soon after `wanted` says no.
+    /// Looks for a page of sounds, telling `on_event` as they come. When none
+    /// says every word, looks for those that say the words Kadr knows. Returns
+    /// when every site has answered or failed, or soon after `wanted` says no:
+    /// without a last `Done` then.
     pub fn search(
         &self,
         query: &SoundQuery,
         page: SoundSearchPage,
         wanted: &(dyn Fn() -> bool + Sync),
+        on_event: &mut dyn FnMut(SoundSearchEvent),
+    ) {
+        let mut gathering = Gathering::new(query, page);
+        self.ask_sites(query, page, wanted, &mut gathering, on_event);
+        if gathering.row_count == 0
+            && page.page <= 1
+            && wanted()
+            && let Some(simpler) = query.with_known_words_only()
+        {
+            self.ask_sites(&simpler, page, wanted, &mut gathering, on_event);
+            // The next page would ask for every word again.
+            gathering.has_more = false;
+        }
+        if wanted() {
+            gathering.say_done(on_event);
+        }
+    }
+
+    /// Asks both sites of a kind of sound for `query`, and gives `gathering`
+    /// what they answer.
+    fn ask_sites(
+        &self,
+        query: &SoundQuery,
+        page: SoundSearchPage,
+        wanted: &(dyn Fn() -> bool + Sync),
+        gathering: &mut Gathering<'_>,
         on_event: &mut dyn FnMut(SoundSearchEvent),
     ) {
         let (fast, slow): (&dyn SoundSource, &dyn SoundSource) = match page.kind {
@@ -181,11 +209,13 @@ impl SoundLibrary {
                 });
             }
             drop(sender);
-            let mut gathering = Gathering::new(query, page);
             for (speed, news) in news {
                 if wanted() {
                     gathering.take(speed, news, [fast.site(), slow.site()], on_event);
                 }
+            }
+            if wanted() {
+                gathering.show_remaining(on_event);
             }
         });
     }
@@ -244,14 +274,15 @@ enum SourceNews {
 
 /// The answers of both sources, put together.
 struct Gathering<'a> {
+    /// What was typed.
     query: &'a SoundQuery,
     page: SoundSearchPage,
     rows: ResultRows,
     row_count: usize,
     has_more: bool,
     is_named_in_a_title: bool,
-    ended: Vec<SourceSpeed>,
-    has_said_done: bool,
+    /// The sites whose trouble was told: once each.
+    troubled: Vec<SoundSite>,
 }
 
 impl<'a> Gathering<'a> {
@@ -263,8 +294,7 @@ impl<'a> Gathering<'a> {
             row_count: 0,
             has_more: false,
             is_named_in_a_title: false,
-            ended: Vec::new(),
-            has_said_done: false,
+            troubled: Vec::new(),
         }
     }
 
@@ -285,7 +315,6 @@ impl<'a> Gathering<'a> {
                 self.show(rows, on_event);
             }
             SourceNews::Ended(end) => {
-                self.ended.push(speed);
                 let site = match speed {
                     SourceSpeed::Fast => fast,
                     SourceSpeed::Slow => slow,
@@ -294,7 +323,14 @@ impl<'a> Gathering<'a> {
                     Ok(has_more) => self.has_more |= has_more,
                     Err(error) => self.tell_trouble(site, &error, on_event),
                 }
-                self.finish(on_event);
+                // The effects Kadr holds are enough: the other site often takes
+                // its time to say nothing.
+                let is_enough = self.page.kind == SoundKind::Effects
+                    && speed == SourceSpeed::Fast
+                    && self.row_count > 0;
+                if is_enough {
+                    self.say_done(on_event);
+                }
             }
         }
     }
@@ -310,8 +346,14 @@ impl<'a> Gathering<'a> {
         on_event(SoundSearchEvent::Results { sounds: rows });
     }
 
+    /// The rows that waited to be mixed with others: nothing else is coming.
+    fn show_remaining(&mut self, on_event: &mut dyn FnMut(SoundSearchEvent)) {
+        let rows = self.rows.remaining();
+        self.show(rows, on_event);
+    }
+
     fn tell_trouble(
-        &self,
+        &mut self,
         source: SoundSite,
         error: &SoundSourceError,
         on_event: &mut dyn FnMut(SoundSearchEvent),
@@ -321,34 +363,26 @@ impl<'a> Gathering<'a> {
         match error.trouble() {
             None => {}
             Some(SourceTrouble::Busy) if is_expected => {}
-            Some(reason) => on_event(SoundSearchEvent::SourceFailed {
-                source,
-                reason,
-                details: error.to_string(),
-            }),
+            Some(_) if self.troubled.contains(&source) => {}
+            Some(reason) => {
+                self.troubled.push(source);
+                on_event(SoundSearchEvent::SourceFailed {
+                    source,
+                    reason,
+                    details: error.to_string(),
+                });
+            }
         }
     }
 
-    /// Says the search is done once both sources ended, or as soon as the
-    /// effects of the device are shown.
-    fn finish(&mut self, on_event: &mut dyn FnMut(SoundSearchEvent)) {
-        let all_ended = self.ended.len() == 2;
-        if all_ended {
-            let rows = self.rows.remaining();
-            self.show(rows, on_event);
-        }
-        let is_enough = self.page.kind == SoundKind::Effects
-            && self.ended.contains(&SourceSpeed::Fast)
-            && self.row_count > 0;
-        if all_ended || (is_enough && !self.has_said_done) {
-            self.has_said_done = true;
-            on_event(SoundSearchEvent::Done {
-                has_more: self.has_more,
-                may_be_known_song: self.page.kind == SoundKind::Music
-                    && self.page.page <= 1
-                    && self.query.may_name_a_song()
-                    && !self.is_named_in_a_title,
-            });
-        }
+    /// Says that nothing else is waited for.
+    fn say_done(&self, on_event: &mut dyn FnMut(SoundSearchEvent)) {
+        on_event(SoundSearchEvent::Done {
+            has_more: self.has_more,
+            may_be_known_song: self.page.kind == SoundKind::Music
+                && self.page.page <= 1
+                && self.query.may_name_a_song()
+                && !self.is_named_in_a_title,
+        });
     }
 }

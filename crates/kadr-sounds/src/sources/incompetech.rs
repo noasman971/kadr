@@ -19,6 +19,9 @@ use crate::ranking::ComparedText;
 use crate::text::{percent_encoded, seconds_of};
 use crate::web::{WebClient, WebError};
 
+/// Pieces naming none of these among their instruments have no words sung, which
+/// the catalogue does not write: "sans paroles" finds them.
+const SINGING: &[&str] = &["voice", "vocal", "choir", "singer"];
 /// The credit the author asks for.
 const AUTHOR: &str = "Kevin MacLeod (incompetech.com)";
 /// How long the catalogue is kept before it is asked again.
@@ -149,13 +152,20 @@ impl Incompetech {
             .filter(|tag| !tag.is_empty())
             .map(str::to_string)
             .collect();
+        let instruments = piece.instruments.as_deref().unwrap_or_default();
+        let sung = instruments.to_ascii_lowercase();
+        let instrumental = if SINGING.iter().any(|voice| sung.contains(voice)) {
+            ""
+        } else {
+            "instrumental"
+        };
         let text = ComparedText::new(
             &piece.title,
+            &format!("{genre}, {feel}, {instruments}"),
             &format!(
-                "{genre}, {feel}, {}",
-                piece.instruments.as_deref().unwrap_or_default()
+                "{} {instrumental}",
+                piece.description.as_deref().unwrap_or_default()
             ),
-            piece.description.as_deref().unwrap_or_default(),
         );
         let identity = piece
             .isrc
