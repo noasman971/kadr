@@ -564,12 +564,15 @@ Decision record 0057. *Automatic subtitles…* in the Text tab opens
 `SilenceRemovalDialog.svelte` (decision record 0051):
 
 - **Three settings**: the threshold (dB), the shortest silence and the pause kept.
-  Each change starts a new search after a quarter of a second.
+  Each change starts a new search at once.
 - **The search** runs in the back end (`find_clip_silences`, `kadr-app-backend`'s
   `silence_search.rs`, shared with the phone) on a snapshot of the project, off
-  the interface's thread, with its progress through a Tauri channel. A newer
-  search, or closing the dialog (`stop_silence_search`), stops the running one
-  after its current 30 s of sound;
+  the interface's thread, with its progress through a Tauri channel. The first
+  search of a clip reads its whole sound and keeps its levels, one per 10 ms
+  (`kadr_engine::silence_analysis::SoundLevelCache`, decision record 0077): the next
+  ones, whatever their settings, only look at those. A newer search, or closing the
+  dialog (`stop_silence_search`), stops the running one after its current 30 s of
+  sound, and the next one reads only what is left;
   its result then comes back as `superseded` and is ignored. The dialog searches
   again if the clip changes meanwhile (an undo, or Claude).
 - **The strip** shows the clip with what would go hatched, and a summary: how many

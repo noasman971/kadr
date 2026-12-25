@@ -19,6 +19,9 @@
 //! will go before anything changes. Why it works this way:
 //! `docs/decisions/0051-silence-removal.md`.
 
+use std::path::Path;
+use std::sync::Arc;
+
 use kadr_core::clip::{Clip, ClipContent, MediaSegment};
 use kadr_core::commands::RemoveClipParts;
 use kadr_core::error::EditError;
@@ -28,7 +31,7 @@ use kadr_core::time::{FrameRate, TimeRange, TimeSpan};
 use kadr_media::{MediaBackend, MediaError};
 
 use crate::silence_analysis::{
-    SilenceDetectionSettings, SilentPart, find_silent_parts_with_progress,
+    SilenceDetectionSettings, SilentPart, SoundLevelCache, SoundLevels, measure_sound_levels,
 };
 
 /// How much of each silence is kept by default: a fifth of a second, a short
@@ -127,6 +130,43 @@ pub fn plan_silence_removal_with_progress(
     settings: SilenceRemovalSettings,
     keep_going: impl FnMut(f64) -> bool,
 ) -> Result<SilenceRemovalPlan, SilenceRemovalError> {
+    plan_silence_removal_in_levels(project, clip_id, settings, |file_path, segment| {
+        let (start, end) = (segment.source_start, segment.source_end);
+        let levels = measure_sound_levels(backend, file_path, start, end, keep_going)?;
+        Ok(levels.map(Arc::new))
+    })
+}
+
+/// Like [`plan_silence_removal_with_progress`], for an interface where the
+/// settings are tried one after the other: the sound is only read when `levels`
+/// does not keep how loud it is, and the levels measured stay in it. The plan is
+/// the same (decision record 0077).
+///
+/// # Errors
+///
+/// As [`plan_silence_removal_with_progress`].
+pub fn plan_silence_removal_keeping_levels(
+    project: &Project,
+    backend: &dyn MediaBackend,
+    clip_id: ClipId,
+    settings: SilenceRemovalSettings,
+    levels: &SoundLevelCache,
+    keep_going: impl FnMut(f64) -> bool,
+) -> Result<SilenceRemovalPlan, SilenceRemovalError> {
+    plan_silence_removal_in_levels(project, clip_id, settings, |file_path, segment| {
+        let (start, end) = (segment.source_start, segment.source_end);
+        levels.levels_of(backend, file_path, start, end, keep_going)
+    })
+}
+
+/// The plan for `clip_id`, from the levels `levels_of` gives of the part of the
+/// file its segment plays (`None`: stopped).
+fn plan_silence_removal_in_levels(
+    project: &Project,
+    clip_id: ClipId,
+    settings: SilenceRemovalSettings,
+    levels_of: impl FnOnce(&Path, &MediaSegment) -> Result<Option<Arc<SoundLevels>>, MediaError>,
+) -> Result<SilenceRemovalPlan, SilenceRemovalError> {
     let (_, clip) = project.require_clip(clip_id)?;
     let ClipContent::Media(segment) = &clip.content else {
         return Err(SilenceRemovalError::NoSound { clip_id });
@@ -135,15 +175,9 @@ pub fn plan_silence_removal_with_progress(
     if !media_asset.description.has_audio() {
         return Err(SilenceRemovalError::NoSound { clip_id });
     }
-    let silent_parts = find_silent_parts_with_progress(
-        backend,
-        &media_asset.description.file_path,
-        segment.source_start,
-        segment.source_end,
-        settings.detection,
-        keep_going,
-    )?
-    .ok_or(SilenceRemovalError::Stopped)?;
+    let silent_parts = levels_of(&media_asset.description.file_path, segment)?
+        .ok_or(SilenceRemovalError::Stopped)?
+        .silent_parts(settings.detection);
     let whole_clip_is_silent = silent_parts
         .iter()
         .any(|part| part.start <= segment.source_start && part.end >= segment.source_end);
