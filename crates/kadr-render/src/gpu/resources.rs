@@ -9,6 +9,7 @@ use std::sync::Arc;
 use kadr_media::{VideoFrame, YuvPicture};
 
 use super::pipelines::{CANVAS_FORMAT, OUTPUT_UNIFORM_SIZE_IN_BYTES, PLANE_FORMAT};
+use super::read_back::FreeReadBacks;
 
 /// Converts floats to the bytes the GPU expects (native endianness).
 pub(crate) fn floats_as_bytes(values: &[f32]) -> Vec<u8> {
@@ -304,20 +305,14 @@ impl LayerSlot {
     }
 }
 
-/// One output plane: the texture rendered into, and the buffer it is copied to
-/// for reading on the CPU.
+/// One output plane, rendered into then copied to be read on the CPU.
 pub(crate) struct OutputPlane {
     pub(crate) target: TextureWithView,
     pub(crate) size: (u32, u32),
-    /// Row length in the readback buffer, padded to the GPU copy alignment (256 bytes).
-    padded_bytes_per_row: u32,
-    readback_buffer: wgpu::Buffer,
 }
 
 impl OutputPlane {
     fn new(device: &wgpu::Device, label: &str, size: (u32, u32)) -> Self {
-        let alignment = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
-        let padded_bytes_per_row = size.0.div_ceil(alignment) * alignment;
         Self {
             target: create_texture(
                 device,
@@ -327,68 +322,7 @@ impl OutputPlane {
                 wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             ),
             size,
-            padded_bytes_per_row,
-            readback_buffer: device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some(label),
-                size: u64::from(padded_bytes_per_row) * u64::from(size.1),
-                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-                mapped_at_creation: false,
-            }),
         }
-    }
-
-    /// Records the copy of the rendered plane into the readback buffer.
-    pub(crate) fn record_copy_to_readback(&self, encoder: &mut wgpu::CommandEncoder) {
-        encoder.copy_texture_to_buffer(
-            wgpu::TexelCopyTextureInfo {
-                texture: &self.target.texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            wgpu::TexelCopyBufferInfo {
-                buffer: &self.readback_buffer,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(self.padded_bytes_per_row),
-                    rows_per_image: Some(self.size.1),
-                },
-            },
-            wgpu::Extent3d {
-                width: self.size.0,
-                height: self.size.1,
-                depth_or_array_layers: 1,
-            },
-        );
-    }
-
-    /// Asks for the readback buffer to be mapped; `on_mapped` reports the result.
-    pub(crate) fn request_mapping(
-        &self,
-        on_mapped: std::sync::mpsc::Sender<Result<(), wgpu::BufferAsyncError>>,
-    ) {
-        self.readback_buffer
-            .map_async(wgpu::MapMode::Read, .., move |result| {
-                // The receiver only disappears if rendering was abandoned; nothing to report then.
-                let _ = on_mapped.send(result);
-            });
-    }
-
-    /// Copies the mapped plane out, without the row padding, then unmaps it.
-    pub(crate) fn take_mapped_rows(&self) -> Result<Vec<u8>, wgpu::MapRangeError> {
-        let (width, height) = (self.size.0 as usize, self.size.1 as usize);
-        let mut packed = Vec::with_capacity(width * height);
-        {
-            let mapped = self.readback_buffer.slice(..).get_mapped_range()?;
-            for row in mapped
-                .chunks(self.padded_bytes_per_row as usize)
-                .take(height)
-            {
-                packed.extend_from_slice(&row[..width]);
-            }
-        }
-        self.readback_buffer.unmap();
-        Ok(packed)
     }
 }
 
@@ -405,6 +339,8 @@ pub(crate) struct OutputTargets {
     pub(crate) chroma_u: OutputPlane,
     pub(crate) chroma_v: OutputPlane,
     pub(crate) output_bind_group: wgpu::BindGroup,
+    /// Where frames of this size are read back, when none is being read.
+    pub(crate) free_read_backs: FreeReadBacks,
 }
 
 impl OutputTargets {
@@ -468,6 +404,12 @@ impl OutputTargets {
             chroma_u: OutputPlane::new(device, "Kadr output U", chroma_size),
             chroma_v: OutputPlane::new(device, "Kadr output V", chroma_size),
             output_bind_group,
+            free_read_backs: FreeReadBacks::default(),
         }
+    }
+
+    /// The planes, in the order they are read back.
+    pub(crate) fn planes(&self) -> [&OutputPlane; 3] {
+        [&self.luma, &self.chroma_u, &self.chroma_v]
     }
 }

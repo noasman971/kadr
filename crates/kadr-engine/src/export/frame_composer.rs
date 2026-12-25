@@ -64,8 +64,8 @@ use kadr_media::{MediaBackend, MediaError, VideoFrame};
 use kadr_render::{
     BackgroundFillPicture, CanvasDescription, ColorLookupTable, CoveringWindow, FrameRenderer,
     HiddenRegion, LayerColorLut, LayerPlacement, LayerSizing, LayerTransition, PictureEffects,
-    RenderError, SourceCorrection, TextPose, TextRasterizer, VisualLayer, background_fill_layer,
-    hide_regions, is_drawn_as_it_is,
+    RenderError, SourceCorrection, StartedFrame, TextPose, TextRasterizer, VisualLayer,
+    background_fill_layer, hide_regions, is_drawn_as_it_is,
 };
 
 use super::clip_layers::{
@@ -165,6 +165,36 @@ impl PreparedFrame {
         &mut self,
         renderer: &mut dyn FrameRenderer,
     ) -> Result<Arc<VideoFrame>, RenderError> {
+        self.draw_layers(|canvas, layers, transitions| {
+            renderer
+                .render_frame_with_transitions(canvas, layers, transitions)
+                .map(Arc::new)
+        })
+    }
+
+    /// Starts drawing the picture with `renderer`: the next frame can be started
+    /// before this one is finished ([`FrameRenderer::start_frame`]).
+    pub(crate) fn start_drawing(
+        &mut self,
+        renderer: &mut dyn FrameRenderer,
+    ) -> Result<FrameBeingDrawn, RenderError> {
+        self.draw_layers(|canvas, layers, transitions| {
+            renderer
+                .start_frame(canvas, layers, transitions)
+                .map(FrameBeingDrawn::Started)
+        })
+    }
+
+    /// Hands to `draw` the canvas, the layers and the transitions of the picture,
+    /// unless a picture is shown as it is: nothing is drawn then, nor copied.
+    fn draw_layers<Drawn: From<Arc<VideoFrame>>>(
+        &mut self,
+        draw: impl FnOnce(
+            &CanvasDescription,
+            &[VisualLayer<'_>],
+            &[LayerTransition],
+        ) -> Result<Drawn, RenderError>,
+    ) -> Result<Drawn, RenderError> {
         self.hide_regions();
         let mut layers: Vec<VisualLayer<'_>> = self
             .layers
@@ -175,7 +205,7 @@ impl PreparedFrame {
                 color_adjustments: &layer.color_adjustments,
                 color_lut: layer.color_lut.as_ref().map(|(table, strength_fraction)| {
                     LayerColorLut {
-                        table: table.as_ref(),
+                        table,
                         strength_fraction: *strength_fraction,
                     }
                 }),
@@ -184,13 +214,10 @@ impl PreparedFrame {
             })
             .collect();
         if self.transitions.is_empty() && is_drawn_as_it_is(&self.canvas, &layers) {
-            // The decoded picture itself, not a copy of it.
-            return Ok(Arc::clone(layers[0].picture));
+            return Ok(Drawn::from(Arc::clone(layers[0].picture)));
         }
         if self.drawn_size == self.canvas.size {
-            return renderer
-                .render_frame_with_transitions(&self.canvas, &layers, &self.transitions)
-                .map(Arc::new);
+            return draw(&self.canvas, &layers, &self.transitions);
         }
         let canvas_scale = CanvasScale::between(self.canvas.size, self.drawn_size);
         for layer in &mut layers {
@@ -203,9 +230,30 @@ impl PreparedFrame {
             size: self.drawn_size,
             ..self.canvas
         };
-        renderer
-            .render_frame_with_transitions(&drawn_canvas, &layers, &self.transitions)
-            .map(Arc::new)
+        draw(&drawn_canvas, &layers, &self.transitions)
+    }
+}
+
+/// A picture [`PreparedFrame::start_drawing`] started.
+pub(crate) enum FrameBeingDrawn {
+    /// It is there already.
+    Finished(Arc<VideoFrame>),
+    Started(StartedFrame),
+}
+
+impl From<Arc<VideoFrame>> for FrameBeingDrawn {
+    fn from(picture: Arc<VideoFrame>) -> Self {
+        Self::Finished(picture)
+    }
+}
+
+impl FrameBeingDrawn {
+    /// The picture, once it is drawn.
+    pub(crate) fn finish(self) -> Result<Arc<VideoFrame>, RenderError> {
+        match self {
+            Self::Finished(picture) => Ok(picture),
+            Self::Started(frame) => frame.finish().map(Arc::new),
+        }
     }
 }
 

@@ -20,26 +20,28 @@
 
 mod device;
 mod pipelines;
+mod read_back;
 mod resources;
 mod transitions;
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, mpsc};
+use std::sync::Arc;
 
-use kadr_media::{VideoFrame, YuvColorSpace, YuvPicture};
+use kadr_media::{VideoFrame, YuvColorSpace};
 
 pub use device::ADAPTER_ENVIRONMENT_VARIABLE;
 use device::{SharedGpu, shared_gpu};
+use read_back::{FrameOnTheGpu, FrameReadBack};
 use resources::{
-    LayerSlot, OutputPlane, OutputTargets, PictureTextures, TextureWithView,
-    create_color_lut_texture, create_texture, floats_as_bytes,
+    LayerSlot, OutputTargets, PictureTextures, TextureWithView, create_color_lut_texture,
+    create_texture, floats_as_bytes,
 };
 
 use crate::blend_modes::shader_index;
 use crate::color_adjustment::{MAXIMUM_COLOR_ADJUSTMENTS_PER_LAYER, shader_values};
 use crate::color_lookup_table::{LayerColorLut, NO_LUT_SHADER_ROWS};
 use crate::layers::{COVERED_EDGE_MARGIN_IN_PIXELS, CanvasDescription, LayerGeometry, VisualLayer};
-use crate::renderer::{FrameRenderer, RenderError, pass_through_frame};
+use crate::renderer::{FrameRenderer, RenderError, StartedFrame, pass_through_frame};
 use crate::transition_combining::{DrawingStep, LayerTransition, drawing_steps};
 use kadr_core::compositing::BlendMode;
 use transitions::{PreparedTransition, TransitionDrawing};
@@ -342,6 +344,7 @@ impl GpuRenderer {
         canvas: &CanvasDescription,
         steps: &[PreparedStep],
         targets: &OutputTargets,
+        read_back: &FrameReadBack,
     ) -> wgpu::CommandBuffer {
         let mut encoder = self
             .gpu
@@ -428,19 +431,18 @@ impl GpuRenderer {
             chroma_pass.set_bind_group(0, &targets.output_bind_group, &[]);
             chroma_pass.draw(0..3, 0..1);
         }
-        for plane in [&targets.luma, &targets.chroma_u, &targets.chroma_v] {
-            plane.record_copy_to_readback(&mut encoder);
-        }
+        read_back.record_copies(targets, &mut encoder);
         encoder.finish()
     }
 
-    /// Draws a frame and reads it back.
-    fn draw_frame(
+    /// Loads what a frame shows and asks the GPU to draw it. The textures serve
+    /// the frame after it at once: the GPU does what it is asked in order.
+    fn send_frame(
         &mut self,
         canvas: &CanvasDescription,
         layers: &[VisualLayer<'_>],
         transitions: &[LayerTransition],
-    ) -> Result<VideoFrame, RenderError> {
+    ) -> Result<FrameOnTheGpu, RenderError> {
         let error_scope = self
             .gpu
             .device
@@ -459,30 +461,28 @@ impl GpuRenderer {
             .ok_or_else(|| RenderError::GpuFailure {
                 reason: "the output targets were not created".to_string(),
             })?;
-        let commands = self.record_frame(canvas, &steps, targets);
-        let submission = self.gpu.queue.submit([commands]);
-        let [y_plane, u_plane, v_plane] =
-            read_output_planes(&self.gpu.device, submission, targets)?;
+        let read_back = targets.free_read_backs.take(&self.gpu.device, targets);
+        let commands = self.record_frame(canvas, &steps, targets, &read_back);
+        let frame = FrameOnTheGpu::send(&self.gpu, commands, read_back, targets);
 
         if let Some(error) = pollster::block_on(error_scope.pop()) {
-            // Whatever failed may be the loading of a picture.
+            // What failed may be the upload of a picture: the next frame uploads
+            // its own again.
             self.layer_slots.clear();
             return Err(RenderError::GpuFailure {
                 reason: error.to_string(),
             });
         }
-        YuvPicture::from_planes(
-            canvas_size.0,
-            canvas_size.1,
-            y_plane,
-            u_plane,
-            v_plane,
-            YuvColorSpace::BT709_LIMITED,
-        )
-        .map(VideoFrame::Yuv420)
-        .map_err(|error| RenderError::GpuFailure {
-            reason: error.to_string(),
-        })
+        Ok(frame)
+    }
+
+    /// Opens a new device if this one was lost, by this renderer or by another
+    /// one sharing it.
+    fn replace_lost_device(&mut self) -> Result<(), RenderError> {
+        if self.gpu.is_lost() {
+            *self = Self::new()?;
+        }
+        Ok(())
     }
 
     /// The program drawing `prepared_layer`.
@@ -607,47 +607,6 @@ fn layer_uniforms(
     uniforms
 }
 
-/// Waits until the three output planes, drawn by the commands of `submission`,
-/// are readable and copies them out.
-fn read_output_planes(
-    device: &wgpu::Device,
-    submission: wgpu::SubmissionIndex,
-    targets: &OutputTargets,
-) -> Result<[Vec<u8>; 3], RenderError> {
-    let planes = [&targets.luma, &targets.chroma_u, &targets.chroma_v];
-    let (sender, receiver) = mpsc::channel();
-    for plane in planes {
-        plane.request_mapping(sender.clone());
-    }
-    device
-        .poll(wgpu::PollType::Wait {
-            submission_index: Some(submission),
-            timeout: None,
-        })
-        .map_err(|error| RenderError::GpuFailure {
-            reason: format!("waiting for the frame: {error}"),
-        })?;
-    for _ in planes {
-        receiver
-            .recv()
-            .map_err(|error| RenderError::GpuFailure {
-                reason: format!("reading the frame back: {error}"),
-            })?
-            .map_err(|error| RenderError::GpuFailure {
-                reason: format!("reading the frame back: {error}"),
-            })?;
-    }
-    let [luma, chroma_u, chroma_v] = planes.map(OutputPlane::take_mapped_rows);
-    let reading_failure = |error: wgpu::MapRangeError| RenderError::GpuFailure {
-        reason: format!("reading the frame back: {error}"),
-    };
-    Ok([
-        luma.map_err(reading_failure)?,
-        chroma_u.map_err(reading_failure)?,
-        chroma_v.map_err(reading_failure)?,
-    ])
-}
-
 impl FrameRenderer for GpuRenderer {
     fn description(&self) -> String {
         self.gpu.adapter_description.clone()
@@ -662,22 +621,30 @@ impl FrameRenderer for GpuRenderer {
         if let Some(frame) = pass_through_frame(canvas, layers, transitions) {
             return Ok(frame);
         }
-        if self.gpu.is_lost() {
-            *self = Self::new()?;
-        }
-        self.draw_frame(canvas, layers, transitions)
+        self.replace_lost_device()?;
+        self.send_frame(canvas, layers, transitions)
+            .and_then(FrameOnTheGpu::finish)
             .or_else(|error| {
-                // The device was lost, by this frame or by another renderer sharing it:
-                // drawn again on a new one.
                 if !self.gpu.is_lost() {
-                    // What failed may be the upload of a picture: the next
-                    // frame uploads its pictures again.
-                    self.layer_slots.clear();
                     return Err(error);
                 }
-                *self = Self::new()?;
-                self.draw_frame(canvas, layers, transitions)
+                self.replace_lost_device()?;
+                self.send_frame(canvas, layers, transitions)?.finish()
             })
+    }
+
+    fn start_frame(
+        &mut self,
+        canvas: &CanvasDescription,
+        layers: &[VisualLayer<'_>],
+        transitions: &[LayerTransition],
+    ) -> Result<StartedFrame, RenderError> {
+        if let Some(frame) = pass_through_frame(canvas, layers, transitions) {
+            return Ok(StartedFrame::finished_by(|| Ok(frame)));
+        }
+        self.replace_lost_device()?;
+        self.send_frame(canvas, layers, transitions)
+            .map(|frame| StartedFrame::finished_by(|| frame.finish()))
     }
 }
 
@@ -759,33 +726,48 @@ mod tests {
         pictures: &[VideoFrame; 2],
     ) {
         let lost = Arc::downgrade(&first.gpu);
+        let picture = picture_of(90);
+        let started = first.start_frame(&CANVAS, &[layer_showing(&picture)], &[]);
         first.gpu.device.destroy();
         let _ = first.gpu.device.poll(wgpu::PollType::Poll);
+        // Whether the frame on its way was drawn before or not, nothing waits
+        // for it for ever.
+        let _ = started.unwrap().finish();
         assert!(picture_drawn_by(first, 40) == pictures[0]);
         assert!(picture_drawn_by(second, 200) == pictures[1]);
         assert!(Arc::ptr_eq(&first.gpu, &second.gpu));
         assert!(lost.upgrade().is_none(), "the lost device is closed");
     }
 
-    fn picture_drawn_by(renderer: &mut GpuRenderer, brightness: u8) -> VideoFrame {
-        let picture = Arc::new(VideoFrame::Rgba(RgbaImage::from_fn(32, 32, |x, _| {
+    const CANVAS: CanvasDescription = CanvasDescription {
+        size: PictureSize {
+            width_in_pixels: 64,
+            height_in_pixels: 64,
+        },
+        background: Color::BLACK,
+    };
+
+    fn picture_of(brightness: u8) -> Arc<VideoFrame> {
+        Arc::new(VideoFrame::Rgba(RgbaImage::from_fn(32, 32, |x, _| {
             Rgba([brightness, (x * 4) as u8, 90, 255])
-        })));
-        let canvas = CanvasDescription {
-            size: PictureSize {
-                width_in_pixels: 64,
-                height_in_pixels: 64,
-            },
-            background: Color::BLACK,
-        };
-        let layer = VisualLayer {
-            picture: &picture,
+        })))
+    }
+
+    fn layer_showing(picture: &Arc<VideoFrame>) -> VisualLayer<'_> {
+        VisualLayer {
+            picture,
             placement: LayerPlacement::FITTED,
             color_adjustments: &[],
             color_lut: None,
             picture_effects: PictureEffects::NONE,
             covered_by: None,
-        };
-        renderer.render_frame(&canvas, &[layer]).unwrap()
+        }
+    }
+
+    fn picture_drawn_by(renderer: &mut GpuRenderer, brightness: u8) -> VideoFrame {
+        let picture = picture_of(brightness);
+        renderer
+            .render_frame(&CANVAS, &[layer_showing(&picture)])
+            .unwrap()
     }
 }

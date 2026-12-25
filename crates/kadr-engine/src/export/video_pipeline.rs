@@ -24,6 +24,7 @@
 //! frame. All of them have ended when [`write_video`] returns: the
 //! unfinished file can then be deleted.
 
+use std::collections::VecDeque;
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, ScopedJoinHandle};
@@ -31,10 +32,10 @@ use std::thread::{self, ScopedJoinHandle};
 use kadr_core::project::Project;
 use kadr_media::audio_buffer::sample_index_at;
 use kadr_media::{ExportSink, ExportSinkSettings, MediaBackend, VideoFrame};
-use kadr_render::{FrameRenderer, RendererPreference, create_renderer};
+use kadr_render::{FrameRenderer, RenderError, RendererPreference, create_renderer};
 
 use super::audio_mixer::{TimelineSound, with_timeline_sound};
-use super::frame_composer::{FramePreparer, PreparedFrame};
+use super::frame_composer::{FrameBeingDrawn, FramePreparer, PreparedFrame};
 use super::{ExportCancellation, ExportError, ExportProgress, describe_unrendered_parts};
 
 /// How many prepared frames may wait to be drawn, and how many drawn ones to
@@ -42,6 +43,10 @@ use super::{ExportCancellation, ExportError, ExportProgress, describe_unrendered
 /// faster: they only smooth out the frames that take longer than the others
 /// (the first of a clip, a keyframe).
 const FRAMES_WAITING: usize = if cfg!(target_os = "android") { 2 } else { 4 };
+
+/// How many frames the renderer has started and not finished: while the GPU draws
+/// one, the pictures of the next one are loaded.
+const FRAMES_DRAWN_AT_ONCE: usize = 2;
 
 /// What an export writes, and with what.
 #[derive(Clone, Copy)]
@@ -226,23 +231,52 @@ fn draw_frames(
             total_frame_count: video.total_frame_count,
         });
     };
-    let mut drawn_frame_count = 0;
-    for frame_to_come in prepared_frames {
-        // Never comes if the thread hiding its regions panicked.
-        let Ok(mut frame) = frame_to_come.recv() else {
-            return Ok(None);
-        };
-        let picture = frame.draw(renderer.as_mut())?;
-        if drawn_frames.send(picture).is_err() {
-            return Ok(None);
-        }
-        drawn_frame_count += 1;
+    let drawn_frame_count = draw_in_order(prepared_frames, renderer.as_mut(), |picture| {
+        let is_taken = drawn_frames.send(picture).is_ok();
         frames_written.try_iter().for_each(&mut report);
-    }
+        is_taken
+    })?;
     // The encoder knows that no frame is left; it gives this up when it is done.
     drop(drawn_frames);
     frames_written.iter().for_each(&mut report);
     Ok((drawn_frame_count == video.total_frame_count).then(|| renderer.description()))
+}
+
+/// Draws the prepared frames with `renderer`, a few at once, and hands them to
+/// `take` in their order, until it refuses one or a frame never comes. Gives how
+/// many were taken.
+fn draw_in_order(
+    prepared_frames: Receiver<FrameToCome>,
+    renderer: &mut dyn FrameRenderer,
+    mut take: impl FnMut(Arc<VideoFrame>) -> bool,
+) -> Result<u64, RenderError> {
+    let mut prepared_frames = prepared_frames.into_iter();
+    let mut being_drawn = VecDeque::new();
+    let mut taken_frame_count = 0;
+    loop {
+        while being_drawn.len() < FRAMES_DRAWN_AT_ONCE
+            && let Some(frame_to_come) = prepared_frames.next()
+        {
+            // Never comes if the thread hiding its regions panicked.
+            let Ok(mut frame) = frame_to_come.recv() else {
+                return Ok(taken_frame_count);
+            };
+            let drawing = frame.start_drawing(renderer);
+            being_drawn.push_back((frame, drawing));
+        }
+        let Some((mut frame, drawing)) = being_drawn.pop_front() else {
+            return Ok(taken_frame_count);
+        };
+        // Drawn again if that failed: the system may have taken the GPU away
+        // from this frame and the next one, and given it back.
+        let picture = drawing
+            .and_then(FrameBeingDrawn::finish)
+            .or_else(|_| frame.draw(renderer))?;
+        if !take(picture) {
+            return Ok(taken_frame_count);
+        }
+        taken_frame_count += 1;
+    }
 }
 
 /// Compresses the drawn frames into the file, the sound advancing with them,
@@ -322,6 +356,8 @@ mod tests {
         AudioBuffer, AudioSegmentRequest, EncodingSpeed, MediaError, VideoCodec,
         VideoEncoderPreference, VideoFrameSource, VideoQuality,
     };
+
+    use kadr_render::{CanvasDescription, LayerTransition, StartedFrame, VisualLayer};
 
     use super::*;
     use crate::export::frame_composer::FrameComposer;
@@ -596,6 +632,118 @@ mod tests {
                 assert!(*picture != pictures[frame_index as usize - 1]);
             }
         }
+    }
+
+    /// Draws on the CPU, except that one frame in three cannot be started and
+    /// another one cannot be finished, as when the system takes the GPU away.
+    struct UnreliableRenderer {
+        cpu: Box<dyn FrameRenderer>,
+        started_frame_count: usize,
+        always_fails: bool,
+    }
+
+    impl UnreliableRenderer {
+        fn new() -> Self {
+            Self {
+                cpu: create_renderer(RendererPreference::CpuOnly).unwrap(),
+                started_frame_count: 0,
+                always_fails: false,
+            }
+        }
+    }
+
+    fn gpu_taken_away() -> RenderError {
+        RenderError::GpuFailure {
+            reason: "taken away".to_string(),
+        }
+    }
+
+    impl FrameRenderer for UnreliableRenderer {
+        fn description(&self) -> String {
+            self.cpu.description()
+        }
+
+        fn render_frame_with_transitions(
+            &mut self,
+            canvas: &CanvasDescription,
+            layers: &[VisualLayer<'_>],
+            transitions: &[LayerTransition],
+        ) -> Result<VideoFrame, RenderError> {
+            if self.always_fails {
+                return Err(gpu_taken_away());
+            }
+            self.cpu
+                .render_frame_with_transitions(canvas, layers, transitions)
+        }
+
+        fn start_frame(
+            &mut self,
+            canvas: &CanvasDescription,
+            layers: &[VisualLayer<'_>],
+            transitions: &[LayerTransition],
+        ) -> Result<StartedFrame, RenderError> {
+            self.started_frame_count += 1;
+            match self.started_frame_count % 3 {
+                0 => Err(gpu_taken_away()),
+                1 => Ok(StartedFrame::finished_by(|| Err(gpu_taken_away()))),
+                _ => {
+                    let frame = self.render_frame_with_transitions(canvas, layers, transitions)?;
+                    Ok(StartedFrame::finished_by(|| Ok(frame)))
+                }
+            }
+        }
+    }
+
+    /// The first `frame_count` frames of `project`, ready to be drawn.
+    fn prepared_frames(
+        project: &Project,
+        backend: &UnreliableVideos,
+        frame_count: u64,
+    ) -> Receiver<FrameToCome> {
+        let (in_order, prepared_frames) = mpsc::sync_channel(frame_count as usize);
+        let (to_hide, _) = mpsc::channel();
+        let sender = PreparedFrames { in_order, to_hide };
+        let mut preparer = FramePreparer::new();
+        for frame_index in 0..frame_count {
+            let time = FrameRate::FPS_30.timestamp_of_frame(frame_index);
+            let frame = preparer.prepare_frame_at(project, backend, time).unwrap();
+            assert!(sender.send(frame));
+        }
+        prepared_frames
+    }
+
+    #[test]
+    fn a_frame_the_gpu_dropped_is_drawn_again_in_its_place() {
+        let project = project_showing(&["a.mp4", "b.mp4"]);
+        let backend = UnreliableVideos::default();
+        let mut pictures = Vec::new();
+        let mut renderer = UnreliableRenderer::new();
+        let taken = draw_in_order(
+            prepared_frames(&project, &backend, 12),
+            &mut renderer,
+            |picture| {
+                pictures.push(picture);
+                true
+            },
+        );
+        assert_eq!(taken.unwrap(), 12);
+        let mut composer = FrameComposer::new(renderer.cpu);
+        for (frame_index, picture) in (0..).zip(&pictures) {
+            let time = FrameRate::FPS_30.timestamp_of_frame(frame_index);
+            let expected = composer
+                .compose_frame_at::<ExportError>(&project, &backend, time)
+                .unwrap();
+            assert!(*picture == expected, "frame {frame_index}");
+        }
+
+        // A renderer that never works again is reported.
+        let mut renderer = UnreliableRenderer {
+            always_fails: true,
+            ..UnreliableRenderer::new()
+        };
+        let frames = prepared_frames(&project, &backend, 4);
+        let failure = draw_in_order(frames, &mut renderer, |_| panic!("nothing was drawn"));
+        assert!(matches!(failure, Err(RenderError::GpuFailure { .. })));
     }
 
     #[test]

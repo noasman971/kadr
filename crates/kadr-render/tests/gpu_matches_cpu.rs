@@ -665,6 +665,59 @@ fn a_picture_kept_from_the_frame_before_changes_nothing() {
     }
 }
 
+/// Frames started before the ones before them are finished, on canvases of
+/// several sizes, some of them never finished: each must be the one of a renderer
+/// that draws nothing else, to the byte.
+#[test]
+fn several_frames_on_their_way_do_not_mix() {
+    let Some(mut renderer) = gpu_renderer() else {
+        return;
+    };
+    let videos = [
+        gradient_video_picture(160, 90, YuvColorSpace::BT709_LIMITED),
+        checkerboard_video_picture(160, 90),
+        checkerboard_video_picture(320, 180),
+    ];
+    let logo = transparent_logo(60);
+    let mut on_their_way = Vec::new();
+    for frame_index in 0..18 {
+        let canvas = if frame_index % 7 < 5 {
+            canvas(320, 180)
+        } else {
+            canvas(180, 320)
+        };
+        let layer = |picture, offset_x_in_pixels| VisualLayer {
+            picture,
+            placement: LayerPlacement {
+                offset_x_in_pixels,
+                ..LayerPlacement::FITTED
+            },
+            color_adjustments: &[],
+            color_lut: None,
+            picture_effects: PictureEffects::NONE,
+            covered_by: None,
+        };
+        let layers = [
+            layer(&videos[frame_index % 3], 0.0),
+            layer(&logo, 5.0 * frame_index as f32),
+        ];
+        let expected = GpuRenderer::new()
+            .unwrap()
+            .render_frame(&canvas, &layers)
+            .unwrap();
+        let started = renderer.start_frame(&canvas, &layers, &[]).unwrap();
+        on_their_way.push((frame_index, started, expected));
+        if on_their_way.len() == 3 {
+            let (index, started, expected) = on_their_way.remove(0);
+            if index % 4 == 3 {
+                drop(started);
+            } else {
+                assert!(started.finish().unwrap() == expected, "frame {index}");
+            }
+        }
+    }
+}
+
 /// A second, different video picture: a checkerboard of a light warm colour and
 /// a dark cool one.
 ///
