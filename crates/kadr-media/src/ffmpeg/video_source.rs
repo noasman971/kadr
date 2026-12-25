@@ -10,6 +10,10 @@
 //! The source always keeps one decoded frame ahead (`upcoming_frame`): that is how
 //! it knows the current frame is still the one on screen.
 //!
+//! Under a finger or a mouse that slides fast, the exact frame does not show: a
+//! *quick picture* is the keyframe itself, one picture decoded instead of a whole
+//! group of them (`quick_frame_near`).
+//!
 //! Files store frame times rounded to their time unit: a decoded frame's time
 //! is put back on the nominal frame grid when it is that close to it
 //! (`frame_time_on_grid`), so that asking for a frame's exact time gives it.
@@ -49,6 +53,10 @@ const MAXIMUM_FORWARD_DECODING_DISTANCE_IN_A_PROXY: TimeSpan = TimeSpan::from_mi
 /// The same for an original shown by the preview, however close its keyframes are. After
 /// a jump, the decoder first reads a frame per thread, up to 16, before it gives any.
 const SHORTEST_JUMP_AHEAD_IN_AN_ORIGINAL: TimeSpan = TimeSpan::from_milliseconds(500);
+
+/// The longest move forward that counts as going on with the reading, frame after
+/// frame: a step of the fastest playback (133 ms) and a little more.
+const LONGEST_STEP_AHEAD: TimeSpan = TimeSpan::from_milliseconds(200);
 
 /// What a file's pictures are read for. The frame given for a time is the same for all
 /// three; how it is reached is not (decision record 0078).
@@ -128,6 +136,13 @@ struct DecodedFrame {
     converted_picture: Option<Arc<VideoFrame>>,
 }
 
+/// The keyframe given last by `quick_frame_near`.
+struct QuickPicture {
+    /// The presentation time of its packet: which keyframe it is.
+    packet_time: Option<i64>,
+    picture: Arc<VideoFrame>,
+}
+
 /// Reads the pictures of one file with FFmpeg.
 pub(crate) struct FfmpegVideoFrameSource {
     file_path: PathBuf,
@@ -151,6 +166,10 @@ pub(crate) struct FfmpegVideoFrameSource {
     current_frame: Option<DecodedFrame>,
     /// The frame after `current_frame`, already decoded.
     upcoming_frame: Option<DecodedFrame>,
+    quick_picture: Option<QuickPicture>,
+    /// The file was left just after the keyframe of a quick picture, with an empty
+    /// decoder: any frame needs a jump first.
+    must_jump: bool,
 }
 
 impl FfmpegVideoFrameSource {
@@ -196,6 +215,8 @@ impl FfmpegVideoFrameSource {
             end_of_file_reached: false,
             current_frame: None,
             upcoming_frame: None,
+            quick_picture: None,
+            must_jump: false,
         })
     }
 
@@ -240,7 +261,7 @@ impl FfmpegVideoFrameSource {
             return false;
         }
         let Some(current_frame) = &self.current_frame else {
-            return source_time > Timestamp::ZERO;
+            return self.must_jump || source_time > Timestamp::ZERO;
         };
         let is_backwards = source_time < current_frame.source_time;
         let is_far_ahead = source_time
@@ -269,6 +290,7 @@ impl FfmpegVideoFrameSource {
         self.end_of_file_reached = false;
         self.current_frame = None;
         self.upcoming_frame = None;
+        self.must_jump = false;
         self.keyframe_spacing.forget_last_keyframe();
         Ok(())
     }
@@ -300,25 +322,8 @@ impl FfmpegVideoFrameSource {
     /// Decodes the next frame of the file, or returns `None` at the end.
     fn decode_next_frame(&mut self) -> Result<Option<DecodedFrame>, MediaError> {
         loop {
-            let mut raw_picture = ffmpeg::frame::Video::empty();
-            if self.decoder.receive_frame(&mut raw_picture).is_ok() {
-                let presentation_time = raw_picture
-                    .timestamp()
-                    .unwrap_or(self.stream_start_in_stream_units);
-                let stored_time = timestamp_from_stream_units(
-                    presentation_time - self.stream_start_in_stream_units,
-                    self.stream_time_base,
-                );
-                let source_time = frame_time_on_grid(
-                    stored_time,
-                    self.nominal_frame_rate,
-                    self.frame_time_rounding,
-                );
-                return Ok(Some(DecodedFrame {
-                    source_time,
-                    raw_picture,
-                    converted_picture: None,
-                }));
+            if let Some(decoded_frame) = self.frame_ready() {
+                return Ok(Some(decoded_frame));
             }
             if self.end_of_file_reached {
                 return Ok(None);
@@ -327,12 +332,40 @@ impl FfmpegVideoFrameSource {
         }
     }
 
+    /// The frame the decoder has ready, if any.
+    fn frame_ready(&mut self) -> Option<DecodedFrame> {
+        let mut raw_picture = ffmpeg::frame::Video::empty();
+        self.decoder.receive_frame(&mut raw_picture).ok()?;
+        let presentation_time = raw_picture
+            .timestamp()
+            .unwrap_or(self.stream_start_in_stream_units);
+        let stored_time = timestamp_from_stream_units(
+            presentation_time - self.stream_start_in_stream_units,
+            self.stream_time_base,
+        );
+        let source_time = frame_time_on_grid(
+            stored_time,
+            self.nominal_frame_rate,
+            self.frame_time_rounding,
+        );
+        Some(DecodedFrame {
+            source_time,
+            raw_picture,
+            converted_picture: None,
+        })
+    }
+
+    /// The next packet of the picture stream, or `None` at the end of the file.
+    fn next_picture_packet(&mut self) -> Option<ffmpeg::Packet> {
+        self.input
+            .packets()
+            .find(|(stream, _)| stream.index() == self.stream_index)
+            .map(|(_, packet)| packet)
+    }
+
     /// Reads the next packet of the picture stream and gives it to the decoder.
     fn feed_decoder_with_next_packet(&mut self) -> Result<(), MediaError> {
-        for (stream, packet) in self.input.packets() {
-            if stream.index() != self.stream_index {
-                continue;
-            }
+        if let Some(packet) = self.next_picture_packet() {
             if packet.is_key()
                 && let Some(presentation_time) = packet.pts()
             {
@@ -367,6 +400,58 @@ impl FfmpegVideoFrameSource {
                 None => return Ok(()),
             }
         }
+    }
+
+    /// The keyframe at or before `source_time`, decoded alone. `None` when that takes
+    /// more than its own packet, or when the first one of the file comes later.
+    ///
+    /// The packet is followed at once by the end-of-file signal: the decoder then gives
+    /// its picture without waiting for the frames after it, as it does otherwise to
+    /// work on several at once and to put them in order.
+    fn keyframe_decoded_alone_near(
+        &mut self,
+        source_time: Timestamp,
+    ) -> Result<Option<Arc<VideoFrame>>, MediaError> {
+        self.seek_to_keyframe_before(source_time, TimeSpan::ZERO)?;
+        self.must_jump = true;
+        let Some(packet) = self.next_picture_packet().filter(ffmpeg::Packet::is_key) else {
+            return Ok(None);
+        };
+        let packet_time = packet.pts();
+        if let Some(quick_picture) = &self.quick_picture
+            && packet_time.is_some()
+            && quick_picture.packet_time == packet_time
+        {
+            return Ok(Some(Arc::clone(&quick_picture.picture)));
+        }
+        // A packet the decoder refuses is not an error here: the exact frame is read
+        // instead, and says what is wrong if it cannot be either.
+        let is_decoding =
+            self.decoder.send_packet(&packet).is_ok() && self.decoder.send_eof().is_ok();
+        let decoded_frame = is_decoding.then(|| self.frame_ready()).flatten();
+        self.decoder.flush();
+        let Some(decoded_frame) = decoded_frame.filter(|frame| frame.source_time <= source_time)
+        else {
+            return Ok(None);
+        };
+        self.current_frame = Some(decoded_frame);
+        let converted = self.current_frame_converted(source_time);
+        self.current_frame = None;
+        let picture = converted?;
+        self.quick_picture = Some(QuickPicture {
+            packet_time,
+            picture: Arc::clone(&picture),
+        });
+        Ok(Some(picture))
+    }
+
+    /// Whether the frame at `source_time` is only a few frames further than the current
+    /// one: decoding on is then as quick as a keyframe, and exact.
+    fn is_a_few_frames_ahead(&self, source_time: Timestamp) -> bool {
+        self.current_frame
+            .as_ref()
+            .and_then(|current_frame| source_time.span_since(current_frame.source_time))
+            .is_some_and(|distance| distance <= LONGEST_STEP_AHEAD)
     }
 
     /// Converts the current frame (once) and returns it.
@@ -404,6 +489,19 @@ impl VideoFrameSource for FfmpegVideoFrameSource {
             }
         }
         self.current_frame_converted(source_time)
+    }
+
+    fn quick_frame_near(&mut self, source_time: Timestamp) -> Result<Arc<VideoFrame>, MediaError> {
+        let is_exact_as_quick = self.is_still_image
+            || self.purpose == ReadingPurpose::Proxy
+            || self.current_frame_covers(source_time)
+            || self.is_a_few_frames_ahead(source_time);
+        if !is_exact_as_quick
+            && let Some(keyframe) = self.keyframe_decoded_alone_near(source_time)?
+        {
+            return Ok(keyframe);
+        }
+        self.frame_at(source_time)
     }
 }
 

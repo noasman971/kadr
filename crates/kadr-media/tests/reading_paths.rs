@@ -213,3 +213,23 @@ fn a_quick_picture_is_never_late_and_changes_nothing_to_the_next_ones() {
         }
     }
 }
+
+#[test]
+fn a_quick_picture_of_an_original_is_the_keyframe_before_whole() {
+    let video = TestVideo::at(FrameRate::FPS_30);
+    for (opening, mut source) in video.sources() {
+        if opening == "proxy" {
+            // Its keyframes are so close together that the exact frame is as quick.
+            continue;
+        }
+        let before = source.quick_frame_near(video.moment_in(110, 1)).unwrap();
+        let keyframe = number_of(&before);
+        assert!(keyframe < 110, "{opening}: decoded up to frame {keyframe}");
+        // Another moment of the same keyframe costs no decoding.
+        let again = source.quick_frame_near(video.moment_in(100, 0)).unwrap();
+        assert!(Arc::ptr_eq(&before, &again), "{opening}");
+        // Decoded alone, it has the same pixels as after the frames before it.
+        let exact = source.frame_at(video.moment_in(keyframe, 0)).unwrap();
+        assert!(before == exact, "{opening}: frame {keyframe}");
+    }
+}
