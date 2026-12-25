@@ -8,6 +8,22 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
 
 ## [Unreleased]
 
+### Changed (edits answered at once)
+
+- Edits are answered at once, whatever the project's length: the project is saved just
+  after the answer instead of before it, and its description is built in one pass
+  (decision record 0076). With 500 clips, the computer's part of an edit went from about
+  20 to 55 ms to under 3 ms; with 5,000 clips, from about half a second to 30 ms.
+- On the computer, only the clips an edit changed are drawn again, and only the clips on
+  screen are drawn.
+- Opening a project of many videos is several times quicker: its files are checked
+  several at a time.
+- A project whose files are on a sleeping or network disk no longer freezes at each
+  edit; a file that disappears may be marked missing a moment later than before.
+- On the computer, going home or closing the window waits for the last save. When the
+  project cannot be saved, Kadr asks what to do (save it elsewhere, keep editing, leave
+  without saving) instead of closing, and Claude cannot replace such a project.
+
 ### Added (edges that hold on the phone's timeline)
 
 - On the phone's timeline, the edge of a clip, a title, a subtitle or a sound lands on
