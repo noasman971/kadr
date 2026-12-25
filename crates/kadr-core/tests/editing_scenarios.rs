@@ -687,7 +687,8 @@ fn edit_a_vertical_interview_before_phase_8(session: &mut EditSession) {
                 RegionSampleOrigin::Tracker,
                 TrackingConfidence::Uncertain,
             ),
-        ],
+        ]
+        .into(),
         hand_placed_boxes: Vec::new(),
         off_stretches: Vec::new(),
     };

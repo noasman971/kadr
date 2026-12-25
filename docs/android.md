@@ -423,7 +423,8 @@ The **editor** shows, from top to bottom:
   (decision 0049: `get_thumbnail`, the desktop's thumbnail thread), read from the
   proxy once made and, before that, from the keyframe before each moment (decision
   0146). Above it, each **subtitle track** is a lane of cues, the top track first
-  (phase 9i, below), and above them each **title track** a lane of titles (phase 9l,
+  (phase 9i, below), above them each track of **overlays** a lane of small filmstrips
+  (decision 0157, below), and at the top each **title track** a lane of titles (phase 9l,
   below); under it, each **audio track** is a lane of sounds with their waveforms
   (phase 9k, below);
 - a row of **tools that follow the selection** ([decision
@@ -433,8 +434,9 @@ The **editor** shows, from top to bottom:
 
 | Selected | Tools |
 |---|---|
-| Nothing | *Split* at the playhead, *Music*, *Text*, *Subtitles*; *Blur*, *Colour* and *Look* for the main track's clip under the playhead, which they select; *Format* |
-| A clip of the main track | *Split*, *Speed*, *Sound*, *Delete* (the gap closes: `removeClips` with `closeGaps`), *Blur*, *Colour*, *Look*, *Frame*, *Background*, *Transition*, *Duplicate*, *Replace*, *Freeze frame*, *Mirror*, *Key*, *Blend*, *Steady*, without those the clip cannot take |
+| Nothing | *Split* at the playhead, *Music*, *Overlay*, *Text*, *Subtitles*; *Blur*, *Colour* and *Look* for the main track's clip under the playhead, which they select; *Format* |
+| A clip of the main track | *Split*, *Speed*, *Sound*, *Delete* (the gap closes: `removeClips` with `closeGaps`), *Blur*, *Colour*, *Look*, *Frame*, *Background*, *Transition*, *Duplicate*, *Replace*, *Freeze frame*, *Mirror*, *Key*, *Blend*, *Steady*, without those the clip cannot take, and *Move on top* when it is not alone on the track |
+| An overlay | *Split*, *Sound*, *Speed*, *Colour*, *Look*, *Frame*, *Key*, *Blend*, *More* (the clip's menu), *Move to the video*, *Delete*, without those it cannot take |
 | A sound | *Split*, *Sound*, *Speed*, *Delete* |
 | A title | *Words*, *Style* and *Animation*, which open the one text sheet on its words, its *Style* tab or its *Animations* tab; *Split*, *Delete* |
 | A subtitle cue | *Change the words*, *Style*, *Split*, *Delete* |
@@ -684,6 +686,32 @@ place empty.
 The lanes and requests are pure functions (`editing/titleLanes.ts`), the
 gestures' geometry too (`gestures/pictureGestures.ts`), and the tool's state
 (`state/titleTool.svelte.ts`) is tested with a stand-in editor.
+
+**Overlays** ([decision 0157](decisions/0157-overlays-on-the-phone.md)): *Overlay*
+opens the photo picker on videos and photos, and lays what is chosen over the main
+video from the playhead, at half its size and in the middle, one file after the other
+(`MediaPlacement::Overlay`); the first one is selected. With nothing on the main track
+yet, it says to add a video first. An overlay is an ordinary clip on a video track above
+the main one: any such track holding a video, a photo or a freeze frame is an
+**overlay lane**, under the title lanes and above the subtitles', the computer's
+included. Lanes are 36 pixels high up to three, then share the same 120 pixels, for the
+preview to keep its own.
+None of these tools puts an overlay past the end of the main video, which would go on
+over black: a file added is cut there, or comes back to end with it when less than a
+second would be left, the next ones starting again on a lane above.
+On its lane, an overlay is a small filmstrip. A tap selects it and brings the playhead
+onto it; its handles move its edges, never past the ends of its file at its speed; a
+finger on it moves it between its neighbours, with the edges that hold (decision 0148).
+On the preview, it has the box of "Placing on the preview" above. *Split* cuts it alone and
+*Delete* leaves the rest where it is, its lane going with it when it was alone there.
+Made slower, it goes to a lane above rather than run into the next one; its copy goes
+after it, or with it, moved a little, where the main video ends; *Reset* gives it back
+half its size, and the picture sheet has no *Background* for it.
+*Move on top*, on a clip of the main track, lays it over the others, which close up with
+the subtitles as when it is deleted, and says so when subtitles went; *Move to the
+video* puts an overlay back at the cut nearest the playhead, filling the picture. Each is
+one undo step (`kadr_app_backend::editing::overlays`). The lanes and the requests are
+pure functions (`editing/overlayLanes.ts`).
 
 **The text sheet** (`TextSheet.svelte`) holds everything about a title: its words in a
 field that stays on top, above the keyboard too, then six tabs. *Templates*, *Effects*

@@ -2682,9 +2682,11 @@ dependencies = [
 name = "kadr-app-backend"
 version = "0.1.0"
 dependencies = [
+ "image",
  "kadr-core",
  "kadr-engine",
  "kadr-media",
+ "kadr-sounds",
  "kadr-tools",
  "rayon",
  "serde",
@@ -2840,6 +2842,17 @@ dependencies = [
  "thiserror 2.0.21",
  "unicode-script",
  "wgpu",
+]
+
+[[package]]
+name = "kadr-sounds"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "ureq",
 ]
 
 [[package]]

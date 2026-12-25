@@ -409,4 +409,11 @@ export const mobileFrenchMessages: MobileMessages = {
   "project.deleteHint": "Il ne pourra pas être récupéré. Les vidéos qu'il utilise et vos exports restent sur le téléphone.",
   "project.keep": "Le garder",
   "project.deleteForGood": "Supprimer",
+  // Overlays (decision record 0157)
+  "overlay.add": "Superposer",
+  "overlay.addVideoFirst": "Ajoutez d'abord une vidéo : la superposition se pose par-dessus.",
+  "overlay.moveOnTop": "Mettre par-dessus",
+  "overlay.moveToVideo": "Mettre dans la vidéo",
+  "overlay.subtitlesRemoved": "Les sous-titres de ce clip ont été retirés.",
+  "overlay.videoStays": "Sa durée change avec sa vitesse ; la vidéo principale ne bouge pas.",
 };

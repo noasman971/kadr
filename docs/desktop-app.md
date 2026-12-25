@@ -113,15 +113,20 @@ crate `kadr-app-backend` (`crates/kadr-app-backend/src/`, decision record 0047),
 and `kadr-desktop` re-exports its modules under their old names
 (`kadr_desktop::editing`, `open_project`, …). Its `claude` feature brings
 Claude's side of the open project (`impl EditableProject for OpenProject`) and
-its `speech` feature the transcribed subtitles: only the desktop turns them on.
+its `speech` feature the transcribed subtitles, and its `sound-search` feature the
+search for sounds.
 
 | Module | Role |
 |---|---|
-| `open_project.rs` (shared) | The project being edited: `EditSession` (undo / redo), its `.kadr` file, the revision counter, the snapshot shared with the worker threads. **Every change goes through `OpenProject::edit`**, which saves the file afterwards |
+| `open_project.rs` (shared) | The project being edited: `EditSession` (undo / redo), its `.kadr` file, the revision counter, the snapshot shared with the worker threads. **Every change goes through `OpenProject::edit`**, which has the file saved afterwards |
+| `project_writer.rs` (shared) | The thread that saves the open project just after each change (decision record 0076, "Projects on disk" below) |
+| `window_closing.rs` | The window that closes once the project is saved, or stays open and has the user asked |
+| `known_files.rs` (shared) | Which media files and LUTs are on the disk, for `isMissing`: asked on a thread of its own, so no view waits for a disk that sleeps ("Projects on disk" below) |
 | `editing.rs` (shared) | `EditRequest`: what the interface can ask, and the rules each request follows (for example *add at the end of the first track of the right kind*). One request is one undo step; undo labels are keys the front end translates |
 | `project_view.rs` (shared) | `ProjectView`: the description the front end draws, rebuilt after every change, with tracks in display order and computed clip lengths |
 | `media_workers.rs` | The preview and thumbnail threads, which own their decoders (FFmpeg's are not `Send`). The preview thread renders only the newest waiting request. Both read proxies when they are ready, and close their files on request. Dropping a worker ends its thread and waits for it; tests (`AppState::for_tests`) give the preview the CPU renderer, so they open no GPU |
 | `proxy_jobs.rs` | Proxies of heavy videos: a thread that checks each new video, another that makes proxies one at a time, and their states sent to the front end (decision records 0055 and 0077) |
+| `sound_search.rs`, `sound_files.rs` (shared, feature `sound-search`) | Music and sound effects looked for on the internet with `kadr-sounds`, added to the project and credited (decision record 0156) |
 | `binary_messages.rs` | The byte layouts of frames, thumbnails, waveforms and sound |
 | `commands/` | The Tauri commands, thin calls into the above and `kadr-engine` |
 | `recent_projects.rs` | The home screen's list, in the app's configuration folder |
@@ -140,10 +145,16 @@ its `speech` feature the transcribed subtitles: only the desktop turns them on.
 | `lib/ui/` | Reusable components: buttons, icon buttons, dialog, key caps, notifications, icons |
 | `lib/i18n/` | French and English texts (`messages.en.ts` defines the keys, `messages.fr.ts` must translate all of them) |
 | `lib/styles/` | Design tokens (`tokens.css`) and base styles |
+| `lib/sounds/` | The search for sounds, the listening and the licences' words, without Svelte: the phone's app imports them |
 | `lib/time/`, `lib/timeline/` | Ticks, frames and timecodes; time ↔ pixels and ruler steps (unit-tested) |
 
 The front end holds **no project data of its own**: it draws the latest project view
 and sends requests. Selection, playhead and zoom are its only state.
+
+**A view is replaced, never changed in place** (`$state.raw`, decision record 0076). What
+an edit left alone keeps the same objects from one view to the next (`viewReuse.ts`), so
+only the clips it changed are drawn again; `findClip` (`timeline/clipIndex.ts`) looks a
+clip up in an index made once per view.
 
 ## Preview
 
@@ -304,8 +315,38 @@ waiting; a new start, speed, revision or size asks its frames afresh.
 
 - New projects go to `Documents/Kadr/<name>.kadr`; a taken name gets a number.
 - The project is saved after **every** change (atomic write: a temporary file, then a
-  rename). A failed save shows *Not saved* in the top bar with the reason; the next
-  change, or Ctrl+S, tries again.
+  rename), **just after the answer to it** (decision record 0076). `ProjectWriter`
+  (`project_writer.rs`) hands the newest project to a thread that starts at once; one
+  replaced before its turn is never written. A writer's lock is never held during the
+  write, nor is the open project.
+- Whoever leaves the project waits until its newest state is on the disk: closing it or
+  opening another (both hold the project until then, so that an exit meanwhile waits for
+  them), *Save*, a rename, "save as", Claude's changes before Claude is answered, opening
+  the same file again (`finish_writing_file`), the window closing (`window_closing.rs`)
+  and the app's exit (`RunEvent::Exit`). **Reading the file elsewhere must wait too**:
+  `OpenProject::saving().finish()`, without holding the project.
+- On Android, going to the background (`WindowEvent::Suspended`) tries a failed save
+  again, but does not hold the system back: `onPause` returns before the app hears of it.
+  What protects the last change is that its save started with it.
+- One project file is written at a time in the program, so two openings of one file
+  never write it together (`write_project_file` for a write of one's own).
+- A failed save shows *Not saved* in the top bar with the reason. The view of a change
+  only knows about the saves before it: `state/saveState.svelte.ts` waits for the save
+  after each view (`wait_until_saved`) and says how it ended, and *Saving…* when it lasts
+  more than a second. The next change, Ctrl+S or leaving the project tries again.
+- **A project whose last changes cannot be saved is never left without asking**
+  (`OpenProject::save_before_leaving`). `close_project` refuses and the project stays open;
+  a window asked to close stays open and the front end hears it (`window-close-refused`).
+  `state/leaving.svelte.ts` then asks the user: save elsewhere, leave without the last
+  changes (`leavesUnsaved`), or go on. Claude's `open_project` and `create_project` are
+  refused with the reason. A window with nothing left to write closes at once.
+- **Missing files:** a view says what the disk last said of the media files and LUTs.
+  The first view after two seconds has the disk asked again in the background. When a
+  file was lost or found since the view, the answer to `wait_until_saved` says so
+  (`missingFilesChanged`) and the front end asks for the view again. Opening a project
+  waits for the disk: its first view is right.
+- Opening a project describes its videos eight at a time, to turn upright those an old
+  Kadr saved lying (decision record 0070).
 - Renaming the project renames its file. The recent list follows renames.
 
 ## Editing on the timeline
@@ -321,6 +362,10 @@ request when it ends, so one gesture is one undo step:
   clip would land (red, with the reason, when it cannot), the yellow snapping guide,
   the length while trimming. Clips are dragged with pointer events, not HTML drag
   and drop (see the pitfalls in `CLAUDE.md`).
+- **Only the clips on screen are in the page** (`drawnClips.ts`, decision record 0076),
+  with a margin, and those a gesture or the keyboard still needs wherever they are:
+  dragged, trimmed, pressed, focused or selected. Code that looks for a clip's element
+  (`data-clip-id`) may find none.
 - **Media dragged from the library** cross two panels: `state/mediaDrag.svelte.ts`
   holds the gesture, the library starts it, the timeline previews and places the
   clip, and the editor screen draws the badge under the pointer.
@@ -670,6 +715,60 @@ Phase 8p (decision records 0110 to 0112, [ux.md](ux.md#sound-effects-and-beats-p
   timeline ticks and the tempo as played; `TimelineClip.svelte` draws them
   (`src/lib/sound/beatMarks.ts`, tested) and `collectSnapPoints` snaps to them.
   `removeBeats` forgets them.
+
+## Music and sounds found on the internet
+
+Decision record 0156, [ux.md](ux.md#music-and-sounds-found-on-the-internet). The library's
+*Sounds* tab is `SoundsTab.svelte`, `SoundRow.svelte` and `SoundsBeingAdded.svelte` (the
+downloads whose row is gone), its state
+`state/soundSearch.svelte.ts`, on top of two classes without Svelte that the phone uses
+too: `sounds/soundSearch.ts` (when a search starts, which answers count, which sentences
+show) and `sounds/soundListener.ts` (one sound at a time). The back end is
+`kadr-app-backend`'s `sound_search.rs` behind `commands/sound_search_commands.rs`.
+
+- **Searching:** `search_sounds` sends events through a `Channel`: `results` (rows to add
+  under those there), `sourceFailed` and `done`. A search starts 400 ms after the last
+  letter, or at once with Enter or a suggestion; a newer one stops the one before, and
+  `SoundSearcher` numbers them, so an older answer is never shown. A search stopped by
+  the back end never says `done`. For effects a first
+  `done` comes at once, from the names Kadr holds; Wikimedia's may follow with a second.
+- **Order of the calls:** Tauri runs commands on several threads, so two calls made one
+  after the other may arrive in the other order, and a stop would end what was asked
+  after it. `SoundListener` and `SoundSearcher` therefore wait for the answer of a stop
+  before asking anything, send none when a call replaces another (the back end does it),
+  and ask once more when the call before ended theirs. An addition waits for the end of
+  the last call for the same sound, which the back end refuses to add twice at once.
+- **Identifiers only:** the back end keeps the sounds it found (`SoundSearch`), and the
+  page names one by its `id`. An unknown id is `soundRefused`: the page can never
+  make the back end fetch an address.
+- **Listening:** `listen_to_sound` answers MP3 bytes, the first 1.5 MB of a piece of
+  music or a whole effect, played from a `blob:` address. The last eight are kept in
+  memory, and used again when the sound is added. The project's playback and a sound
+  listened to are never heard together.
+- **Adding:** `add_found_sound` takes its ticket with the project held, fetches the file
+  outside the edit queue (editing goes on), then checks that the same opening is still
+  open and adds the sound in one undo step (`addFoundSound`). `stop_sound_work`, or
+  closing the project (`AppState::stop_analyses_of_open_project`), stops it
+  (`superseded`, ignored), and no file is left. A download cut in the middle is
+  `soundDownloadStopped`: asking again goes on from there.
+- **Landing:** the new clip is selected only if the user did nothing else meanwhile
+  (`isStillFollowed` in `state/soundSearch.svelte.ts`: same selection, focus not
+  outside the tab, no blur or colour being picked). Anything that changes the selection
+  by itself needs the same care: it closes the inspector's fields, and the next letters
+  typed become shortcuts.
+- **Files:** `<project folder>/<project name> - Sounds/<title> - <author>.mp3`, with
+  `<file>.credit.json` beside it. A sound already there, or already in the project, is not
+  fetched again.
+- **Credits:** `project_sound_credits` reads the credit files of the sounds the clips
+  really play. `soundCredits` (front end) asks again after each change of the project while
+  the tab is open. `exportJob` asks for its own when an export starts, since the file is
+  made from the project as it is then (`creditsText`).
+- **End with the video** (`fitSoundToVideo`) is an ordinary edit, offered by the menu of a
+  sound that goes on after the last picture (`sounds/endWithVideo.ts`).
+- **Trying it without the sites** (debug builds only): with `KADR_SOUND_SITES_PORT` set to
+  the port of a server on `127.0.0.1`, each site is a folder of it
+  (`/archive.org/…`, `/incompetech.com/…`, `/commons.wikimedia.org/…`), as in the tests
+  (`crates/kadr-sounds/tests/support/`).
 
 ## Export
 

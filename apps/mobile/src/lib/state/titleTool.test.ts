@@ -134,7 +134,10 @@ function standInEditor() {
       }
       if ((request.type === "addTitle" || request.type === "addTextTemplate" || request.type === "addTextEffect") && editor.view) {
         const added = { ...titleClip(9), text: { ...titleClip(9).text, text: request.text } } as ClipView;
-        editor.view.tracks[0]?.clips.push(added);
+        // A new view, as the back end answers: one shown is never changed in place.
+        const [titles, ...others] = editor.view.tracks;
+        const tracks = titles ? [{ ...titles, clips: [...titles.clips, added] }, ...others] : [];
+        editor.view = { ...editor.view, tracks };
         return [9];
       }
       return [];

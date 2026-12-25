@@ -1,6 +1,6 @@
 //! Everything the app keeps while it runs, shared by the Tauri commands.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use kadr_engine::RendererPreference;
@@ -17,10 +17,12 @@ use crate::open_project::OpenProject;
 use crate::playback_sound::OpenProjectSound;
 use crate::proxy_jobs::{ProxyJobs, ProxyStatusSender};
 use crate::silence_search::SilenceSearches;
+use crate::sound_search::SoundSearch;
 use crate::speech_jobs::Transcriptions;
 use crate::stabilization_job::StabilizationJobs;
 use crate::tracking_job::TrackingJobs;
 use crate::waveforms::Waveforms;
+use crate::window_closing::WindowClosing;
 
 /// The folder of the thumbnails and waveforms kept between sessions, beside the
 /// proxies' (decision record 0077).
@@ -60,17 +62,23 @@ pub struct AppState {
     /// The Sound inspector's beat detections, so a newer one stops an older
     /// one.
     pub beat_analyses: BeatAnalyses,
+    /// Music and sound effects looked for on the internet, and those being
+    /// added to the open project (decision record 0156).
+    pub sound_search: Arc<SoundSearch>,
     /// Runs Claude's tool calls on the open project (decision record 0030).
     pub claude: ClaudeToolbox,
     /// Proxies of heavy videos, made in the background (decision record 0055).
     pub proxies: ProxyJobs,
+    /// Whether the window waits for a save to close (decision record 0076).
+    pub window_closing: WindowClosing,
 }
 
 impl AppState {
     /// Starts the media backend and the worker threads; the preview draws on
     /// the GPU when there is one. Proxies go in `proxy_cache_folder`, thumbnails and
     /// waveforms beside it; the proxies' states are sent through
-    /// `send_proxy_status`.
+    /// `send_proxy_status`. What the sound sites answer is kept in
+    /// `sound_search_cache_folder`.
     ///
     /// # Errors
     ///
@@ -79,12 +87,14 @@ impl AppState {
         configuration_folder: PathBuf,
         projects_folder: PathBuf,
         proxy_cache_folder: PathBuf,
+        sound_search_cache_folder: &Path,
         send_proxy_status: ProxyStatusSender,
     ) -> CommandResult<Self> {
         Self::with_preview_renderer(
             configuration_folder,
             projects_folder,
             proxy_cache_folder,
+            SoundSearch::new(sound_search_cache_folder),
             send_proxy_status,
             RendererPreference::GpuIfAvailable,
         )
@@ -94,11 +104,12 @@ impl AppState {
     /// on the CPU: tests draw no frame, and a GPU opened for nothing slowed
     /// them down and crashed their program on CI's Linux (CLAUDE.md, "Pitfalls").
     #[cfg(test)]
-    pub fn for_tests(folder: &std::path::Path) -> Self {
+    pub fn for_tests(folder: &Path) -> Self {
         let state = Self::with_preview_renderer(
             folder.join("configuration"),
             folder.join("projects"),
             folder.join("proxies"),
+            SoundSearch::on_local_server(&folder.join("sounds"), 0),
             Box::new(|_| {}),
             RendererPreference::CpuOnly,
         );
@@ -109,6 +120,7 @@ impl AppState {
         configuration_folder: PathBuf,
         projects_folder: PathBuf,
         proxy_cache_folder: PathBuf,
+        sound_search: SoundSearch,
         send_proxy_status: ProxyStatusSender,
         preview_renderer: RendererPreference,
     ) -> CommandResult<Self> {
@@ -154,17 +166,19 @@ impl AppState {
             transcriptions: Transcriptions::default(),
             loudness_measures: LoudnessMeasures::default(),
             beat_analyses: BeatAnalyses::default(),
+            sound_search: Arc::new(sound_search),
             proxies,
+            window_closing: WindowClosing::default(),
         })
     }
 
     /// Stops the background analyses of the open project (the blur's, the
     /// stabilisation's, the automatic subtitles' transcription, the
-    /// loudness measure and the beat detection), which is
-    /// being closed or replaced, by the user or by Claude: their results could
-    /// not be added to it any more, and the next project's clip or track of the
-    /// same id is another one. A new kind of analysis running on the open
-    /// project is stopped here too.
+    /// loudness measure, the beat detection and the sounds being added), which
+    /// is being closed or replaced, by the user or by Claude: their results
+    /// could not be added to it any more, and the next project's clip or track
+    /// of the same id is another one. A new kind of analysis running on the
+    /// open project is stopped here too.
     ///
     /// Its sound is forgotten too, and no more of it is decoded ahead: the next
     /// project has its own ([`OpenProjectSound`]).
@@ -175,6 +189,7 @@ impl AppState {
         self.transcriptions.stop_all();
         self.loudness_measures.stop_all();
         self.beat_analyses.stop_all();
+        self.sound_search.stop_all_additions();
     }
 
     /// Looks for videos of the open project that need a proxy (after opening a

@@ -118,6 +118,16 @@ pub enum ErrorCode {
     /// A clip was removed, or now plays another file, while its beats were
     /// being found: they were not kept, detect them again.
     BeatClipChanged,
+    /// The device has no connection: sounds cannot be looked for or fetched.
+    SoundSearchOffline,
+    /// A site of sounds is busy, or does not answer.
+    SoundSourceBusy,
+    /// A sound's download was cut in the middle: asking again goes on from
+    /// where it stopped.
+    SoundDownloadStopped,
+    /// A sound found cannot be used: its file is gone, is not a sound Kadr
+    /// reads, or is too large or too long.
+    SoundRefused,
     /// A folder chosen for Claude is not a folder.
     ClaudeFolderUnusable,
     /// The folders allowed to Claude could not be saved.

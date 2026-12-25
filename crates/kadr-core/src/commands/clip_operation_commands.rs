@@ -740,7 +740,7 @@ mod tests {
             origin: RegionSampleOrigin::Tracker,
         };
         TrackedBlur {
-            region_samples: vec![sample(2, 400.0), sample(4, 500.0), sample(6, 600.0)],
+            region_samples: vec![sample(2, 400.0), sample(4, 500.0), sample(6, 600.0)].into(),
             ..TrackedBlur::with_default_style()
         }
     }
@@ -1282,7 +1282,7 @@ mod tests {
                 EffectKind::TrackedBlur(blur) => Some(&blur.region_samples),
                 _ => None,
             })
-            .flatten()
+            .flat_map(|samples| samples.iter())
             .map(|sample| sample.source_time)
             .collect();
         assert_eq!(blur_samples, vec![seconds(4), seconds(6)]);

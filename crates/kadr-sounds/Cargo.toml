@@ -1,0 +1,23 @@
+[package]
+name = "kadr-sounds"
+description = "Kadr's search for music and sound effects that may be used freely: the sites asked, their licences, the credit owed to each author, and the download of a chosen sound."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+# kadr-sounds knows nothing of projects and reads no sound: it finds files and
+# fetches them. kadr-app-backend checks a file and puts it in the project.
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+ureq.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

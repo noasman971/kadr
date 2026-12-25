@@ -8,6 +8,66 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
 
 ## [Unreleased]
 
+### Changed (nothing is made twice)
+
+- Changing a setting in *Remove silences* now shows the new cuts at once: the clip's
+  sound is read once, not at every change (decision record 0077).
+- A project opened again shows its thumbnails and waveforms without reading its files
+  again, on the computer and on the phone. They are kept in the app's cache folder (500
+  MB at most, 100 MB on a phone), and made again when a file changes.
+- Zoomed in on the timeline, a clip's thumbnails come several times sooner the first
+  time.
+- Proxies made in an earlier session are used at once, even while another one is being
+  made, and the videos under the playhead get theirs first.
+- Play starts sooner: the sound under the playhead is made ready while it rests.
+- Dragging the playhead over a large video without a proxy shows a picture a little
+  before first, then the exact one.
+
+### Added (music and sounds found on the internet)
+
+- The library has a *Sounds* tab: type a genre, a mood or a noise, in French or in
+  English, listen, and add the sound at the playhead in one click. Music comes from
+  Incompetech and the Internet Archive, sound effects from the USC library and Wikimedia
+  Commons, without an account or a key (decision record 0156).
+- Each sound says what its licence asks. *Copy the credits*, in the tab and once an
+  export is finished, gives the text to paste under the video for the sounds it really
+  uses. Sounds of limited use stay hidden unless asked for.
+- Music longer than the video ends with its last picture, with a one-second fade. *End
+  with the video*, in a sound's menu, does the same for any sound.
+- Editing goes on while a sound downloads. A download that was cut says so wherever you
+  are, and goes on from where it stopped.
+- Sound effects are found without a connection: the names of 3,799 of them come with
+  Kadr. Only the words typed are sent, to those sites; nothing about the project or the
+  computer.
+
+### Added (videos and photos over the video, on the phone)
+
+- On the phone, *Overlay* lays videos and photos over the main video from the playhead,
+  at half its size. Fingers move, pinch and turn them on the preview; on the timeline
+  they have their own lanes, where they are moved and trimmed (decision record 0157).
+- *Move on top* takes a clip out of the main video and lays it over the others; *Move to
+  the video* puts an overlay back into it.
+- An overlay stops with the main video: added near its end, it comes back to end with it.
+  Made slower, it goes to a lane above when the next one is in the way.
+- Videos and photos that the computer placed above the main video can now be selected and
+  edited on the phone.
+
+### Changed (edits answered at once)
+
+- Edits are answered at once, whatever the project's length: the project is saved just
+  after the answer instead of before it, and its description is built in one pass
+  (decision record 0076). With 500 clips, the computer's part of an edit went from about
+  20 to 55 ms to under 3 ms; with 5,000 clips, from about half a second to 30 ms.
+- On the computer, only the clips an edit changed are drawn again, and only the clips on
+  screen are drawn.
+- Opening a project of many videos is several times quicker: its files are checked
+  several at a time.
+- A project whose files are on a sleeping or network disk no longer freezes at each
+  edit; a file that disappears may be marked missing a moment later than before.
+- On the computer, going home or closing the window waits for the last save. When the
+  project cannot be saved, Kadr asks what to do (save it elsewhere, keep editing, leave
+  without saving) instead of closing, and Claude cannot replace such a project.
+
 ### Added (edges that hold on the phone's timeline)
 
 - On the phone's timeline, the edge of a clip, a title, a subtitle or a sound lands on

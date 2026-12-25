@@ -1,0 +1,103 @@
+{
+ "files": [
+  {
+   "name": "01-1096558-Z Asmut-Z Asmut - Indian drone.mp3",
+   "source": "original",
+   "format": "VBR MP3",
+   "title": "Z Asmut - Indian drone",
+   "creator": "Z Asmut",
+   "artist": "Z Asmut",
+   "genre": "Ambient",
+   "track": "1",
+   "length": "64.55",
+   "size": "1687793"
+  },
+  {
+   "name": "02-1096560-Z Asmut-Z Asmut- Sad.mp3",
+   "source": "original",
+   "format": "VBR MP3",
+   "title": "Z Asmut- Sad",
+   "creator": "Z Asmut",
+   "artist": "Z Asmut",
+   "genre": "Ambient",
+   "track": "2",
+   "length": "155.66",
+   "size": "4020831"
+  },
+  {
+   "name": "03-1096559-Z Asmut-Z Asmut- Dirty.mp3",
+   "source": "original",
+   "format": "VBR MP3",
+   "title": "Z Asmut- Dirty",
+   "creator": "Z Asmut",
+   "artist": "Z Asmut",
+   "genre": "Ambient",
+   "track": "3",
+   "length": "258.98",
+   "size": "6314840"
+  },
+  {
+   "name": "04-1096561-Z Asmut-Z Asmut - abstract autumn.mp3",
+   "source": "original",
+   "format": "VBR MP3",
+   "title": "Z Asmut - abstract autumn",
+   "creator": "Z Asmut",
+   "artist": "Z Asmut",
+   "genre": "lofi, ambient",
+   "track": "4",
+   "length": "206.16",
+   "size": "4998159"
+  },
+  {
+   "name": "05-1096562-Z Asmut-Z Asmut- Sirius.mp3",
+   "source": "original",
+   "format": "VBR MP3",
+   "title": "Z Asmut- Sirius",
+   "creator": "Z Asmut",
+   "artist": "Z Asmut",
+   "genre": "ambient, lofi",
+   "track": "5",
+   "length": "125.47",
+   "size": "3059598"
+  },
+  {
+   "name": "01-1096558-Z Asmut-Z Asmut - Indian drone.afpk",
+   "source": "derivative",
+   "original": "01-1096558-Z Asmut-Z Asmut - Indian drone.mp3",
+   "format": "Columbia Peaks",
+   "size": "9120"
+  },
+  {
+   "name": "01-1096558-Z Asmut-Z Asmut - Indian drone.png",
+   "source": "derivative",
+   "original": "01-1096558-Z Asmut-Z Asmut - Indian drone.mp3",
+   "format": "PNG",
+   "size": "36382"
+  },
+  {
+   "name": "01-1096558-Z Asmut-Z Asmut - Indian drone_spectrogram.png",
+   "source": "derivative",
+   "original": "01-1096558-Z Asmut-Z Asmut - Indian drone.mp3",
+   "format": "Spectrogram",
+   "size": "317820"
+  }
+ ],
+ "metadata": {
+  "identifier": "jamendo-130763",
+  "collection": "jamendo-albums",
+  "creator": "Z Asmut",
+  "licenseurl": "http://creativecommons.org/licenses/by/3.0/",
+  "source": "https://www.jamendo.com/album/130763",
+  "subject": [
+   "abstract",
+   "ambient",
+   "hiphop",
+   "lofi",
+   "neutral",
+   "noiseambient",
+   "synthesizer",
+   "Album"
+  ],
+  "title": "Z Asmut - Sound images"
+ }
+}

@@ -1207,3 +1207,81 @@ Details: [docs/architecture.md](docs/architecture.md).
 - Emulators can vanish mid-session (both did on 2026-12-04, with nothing in
   Windows' logs): when adb says the device is not found, look for `qemu`
   processes, and restart only your own emulator on its own port.
+- **The project is written just after the answer to an edit** (decision 0076). Whoever
+  reads its file, tests included, first waits for `OpenProject::saving().finish()`,
+  without holding the project. The apps write project files with
+  `project_writer::write_project_file`, never `save_project_file` directly.
+- **Whoever closes or replaces the open project calls `OpenProject::save_before_leaving`
+  while holding its slot**, and refuses when it fails. Never `take()` it out first: an
+  app that exits meanwhile finds nothing to wait for, and the last edit is lost.
+- On Android, going to the background does not wait for the app: tao posts `onPause` to
+  another thread and returns. `WindowEvent::Suspended` can start work, never hold the
+  system back.
+- The desktop's view is replaced, never changed in place (`$state.raw`): a value changed
+  inside it draws nothing. Unchanged clips keep their objects from one view to the next
+  (`viewReuse.ts`), and only the clips on screen are in the page (`drawnClips.ts`): a
+  script looking for a clip's element scrolls to it first.
+- A view never asks the disk (`KnownFiles`), or a sleeping disk freezes every edit. Find
+  the clips touching another with `Track::clip_touching_start_of` / `clip_touching_end_of`,
+  never by a search per clip; `project_view_reference.rs` compares the view with the slow,
+  simple one.
+- The scratchpad is shared by every agent of a session: work in a folder of your own
+  there, and never clean it with a wildcard.
+- **Overlays on the phone** (decision 0157) are ordinary clips on a video track above the
+  main one. A track above it that holds a video, a photo or a freeze frame is an overlay
+  lane, any other a title lane (`isOverlayTrack`, `titleLanes.ts`). A tool that finds a
+  clip by lane asks `overlayOf` too, and `acceptView` must know it, or the selection is
+  lost at the next edit.
+- Put clips on overlay tracks with `editing/overlays.rs` only: it keeps them under the
+  titles, removes a track left empty, and never lets a tool put one past the end of the
+  main video (`brought_within`, `lay_over`), or the project goes on over black. An
+  overlay has its own requests for speed, speed curve, copy and reset
+  (`setOverlaySpeed`…): the main clips' ones are refused when the next overlay is in the
+  way, or bring it to full size, hiding the video. An edit that moves the subtitles is
+  not for an overlay.
+- The phone's page can be looked at without a phone: Vite with a script that answers
+  `window.__TAURI_INTERNALS__.invoke` and the `kadr-frame` address, in a headless Edge
+  driven through DevTools with touch events (360 px wide).
+- **Sounds found on the internet** (decision 0156): only `kadr-sounds/src/web.rs` opens a
+  connection, to a short list of hosts, following redirects by hand. A new source is one
+  file behind `SoundSource`, with a trimmed saved answer in `tests/answers/`; tests never
+  reach the sites. The page only names a sound by its id: never let a command take an
+  address. A French word that finds no sound goes in `kadr-sounds/src/vocabulary.rs`, in
+  the singular and without accents.
+- A found sound is an ordinary media with `<file>.credit.json` beside it, nothing in the
+  `.kadr` file: code that copies or moves a project's media must take that file too, or
+  the credits are no longer listed.
+- `SoundSearch::start_adding` is called with the project held (`with_open_project`), and
+  whatever replaces the project then calls `stop_all_additions`.
+- **Two Tauri commands sent one after the other may run in the other order**: a "stop"
+  followed at once by a new request can end the new one, which then answers `superseded`
+  in silence. Wait for the stop's answer before asking, and ask once more on `superseded`
+  (`SoundListener`, `SoundSearcher`). A channel's last events may also come after the
+  command's answer: forget the call's number when it ends.
+- A task that lands later (a download, an analysis) must not take the selection by
+  itself: the inspector closes the field being typed in and the next letters become
+  shortcuts (`s` cuts, `t` adds a title). Ask `isStillFollowed` or only show a notice.
+- Checking the Sounds tab without the sites (debug builds only): `KADR_SOUND_SITES_PORT`
+  names a server on 127.0.0.1 where each site is a folder; a closed port plays the lack
+  of a connection. Use a new port to test a slow download (answers are kept per address).
+- Driving the desktop app through DevTools: send `Emulation.setFocusEmulationEnabled`
+  first when testing the keyboard, since the window may not have the focus.
+- **Never prepare sound ahead through `PlaybackSound::mix_range`** (decision 0077): it
+  holds the mixer while it decodes, and a clip played faster, backwards or with effects
+  is decoded whole (Play elsewhere waited 15 s for an hour of sound). Use
+  `prepare_where_playhead_rests` or `prepare_after`. The playback sound is an
+  `OpenProjectSound` in both apps: take it together with the project's snapshot
+  (`open_project_and_its_sound`).
+- Thumbnails and waveforms are kept on disk (`kadr-engine/src/overview_cache.rs`): bump
+  `OVERVIEW_VERSION` when they are made differently, and read a file for an overview
+  through `SourceFingerprint::reading_one_version`, or one replaced meanwhile keeps its
+  old picture under its new name. Tests use a temporary folder, never the user's.
+- `ProxyJobs` has two threads: ask `ProxyBoard::is_busy_with` before queueing, and change
+  the board and tell its states only through `ProxyShared::change_board`, or the page
+  hears them out of order and a stop is lost.
+- `render_preview_frame` takes a kind: `quickStill` is asked only by
+  `preview/stillFrames.ts`, and is always followed by the exact frame, even when it fails.
+- When a fix is taken out to see its test fail, put the old code back exactly: a similar
+  edit can let the test pass and prove nothing.
+- vitest on a busy computer: rerun with `--maxWorkers=2`. A Rust concurrency test that
+  fails only then may be a real race: run its program in a loop.

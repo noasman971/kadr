@@ -78,6 +78,7 @@ pub mod proxies;
 pub mod quick_assembly;
 pub mod region_tracking;
 mod reversed_frames;
+pub mod side_by_side;
 pub mod silence_analysis;
 pub mod silence_removal;
 mod sound_parts;

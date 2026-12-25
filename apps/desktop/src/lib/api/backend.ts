@@ -15,6 +15,7 @@ import {
   type YuvFrame,
 } from "./binaryMessages";
 import type {
+  AddFoundSoundRequest,
   BlurShapeChoice,
   ClaudeSetupView,
   ClipOverlay,
@@ -30,13 +31,19 @@ import type {
   NormalizeLoudnessResponse,
   PreviewFrameKind,
   ProjectFormatChoice,
+  ProjectSoundCredits,
   ProjectView,
   ProxyCacheCleared,
   ProxyOverview,
   RecentProject,
   SavedTitleStyleResponse,
+  SaveOutcome,
   SilencePlan,
   SilenceSearchSettings,
+  SoundAdditionProgress,
+  SoundSearchEvent,
+  SoundSearchRequest,
+  SoundWork,
   SpeechModelsView,
   SourceRegion,
   StabilizationEvent,
@@ -57,10 +64,23 @@ export const backend = {
     invoke<ProjectView>("create_project", { name, format }),
   openProject: (filePath: string) => invoke<ProjectView>("open_project", { filePath }),
   getProjectView: () => invoke<ProjectView | null>("get_project_view"),
-  closeProject: () => invoke<void>("close_project"),
+  /** Refused (`projectFileNotSaved`) when the last changes cannot be saved, unless `leavesUnsaved`. */
+  closeProject: (leavesUnsaved: boolean) => invoke<void>("close_project", { leavesUnsaved }),
   renameProject: (newName: string) => invoke<ProjectView>("rename_project", { newName }),
   saveProjectAs: (filePath: string) => invoke<ProjectView>("save_project_as", { filePath }),
   saveProject: () => invoke<ProjectView>("save_project"),
+  /**
+   * Waits until the changes made so far are saved, and answers how it ended: an
+   * edit is answered before its file is written (decision record 0076).
+   */
+  waitUntilSaved: () => invoke<SaveOutcome | null>("wait_until_saved"),
+  /**
+   * Waits until the project is on the disk, trying a failed save once more.
+   * Throws `projectFileNotSaved` when it cannot be.
+   */
+  finishSaving: () => invoke<void>("finish_saving"),
+  /** Closes the window as its close button does; with `leavesUnsaved`, whatever could not be saved. */
+  closeWindow: (leavesUnsaved: boolean) => invoke<void>("close_window", { leavesUnsaved }),
 
   /**
    * Changes the project of `openingIdentity` (the view's, when the gesture was
@@ -231,6 +251,39 @@ export const backend = {
     return invoke<ProjectView>("detect_clip_beats", { clipId, openingIdentity, onProgress: channel });
   },
   stopBeatDetection: () => invoke<void>("stop_beat_detection"),
+
+  /**
+   * Looks for music or sound effects on the internet (decision record 0156).
+   * Rows come through `onEvent` as the sites answer; a newer search, or
+   * `stopSoundWork`, ends this one. Resolves once nothing more can come.
+   */
+  searchSounds(request: SoundSearchRequest, onEvent: (event: SoundSearchEvent) => void): Promise<void> {
+    const channel = new Channel<SoundSearchEvent>();
+    channel.onmessage = onEvent;
+    return invoke<void>("search_sounds", { request, onEvent: channel });
+  },
+  /**
+   * The MP3 bytes to listen to a sound: the start of a piece of music, or a
+   * whole effect. A newer listening ends this one with a `superseded` error.
+   */
+  listenToSound: (soundId: string) => invoke<ArrayBuffer>("listen_to_sound", { soundId }),
+  /**
+   * Fetches a sound into the folder beside the project's file, then puts it on
+   * the timeline (one undo step). A download that stopped
+   * (`soundDownloadStopped`) goes on from there when asked again.
+   */
+  addFoundSound(
+    request: AddFoundSoundRequest,
+    onProgress: (progress: SoundAdditionProgress) => void,
+  ): Promise<EditResponse> {
+    const channel = new Channel<SoundAdditionProgress>();
+    channel.onmessage = onProgress;
+    return invoke<EditResponse>("add_found_sound", { request, onProgress: channel });
+  },
+  stopSoundWork: (work: SoundWork) => invoke<void>("stop_sound_work", { work }),
+  /** The credits owed for the sounds the project of `openingIdentity` plays. */
+  projectSoundCredits: (openingIdentity: number) =>
+    invoke<ProjectSoundCredits>("project_sound_credits", { openingIdentity }),
 
   /** The speech models, their sizes and which ones are on this computer. */
   listSpeechModels: () => invoke<SpeechModelsView>("list_speech_models"),

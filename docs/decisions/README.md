@@ -46,6 +46,8 @@ rewritten: if a decision changes, a new record supersedes the old one.
 | [0072](0072-hdr-videos-become-sdr-at-the-decoder.md) | HDR videos become SDR at the decoder: both media backends convert HLG, PQ and BT.2020 pictures to BT.709 with the same maths | Accepted |
 | [0073](0073-a-phone-reads-large-videos-small.md) | A phone reads large videos small, and few at once | Accepted |
 | [0074](0074-a-phones-gpu-reads-large-videos.md) | A phone's GPU reads large videos, and its proxies have a keyframe every 8 frames | Accepted |
+| [0076](0076-edits-answered-at-once.md) | Edits answered at once: the project saved just after the answer, its view built in one pass, unchanged clips kept, clips off the screen not drawn, missing files looked for in the background | Accepted |
+| [0077](0077-nothing-is-made-twice.md) | Nothing is made twice: sound levels kept for the silence searches, thumbnails and waveforms kept on disk, cached proxies used while another is made, the first sound ready before Play, a quick picture while the playhead is dragged | Accepted |
 | [0080](0080-export-resolutions-keep-the-shape-to-the-pixel.md) | Export resolutions (480p to 4K) keep the project's shape to the pixel: even sides, and a size within one pixel of the shape counts as the same shape | Accepted |
 | [0085](0085-sound-fades-on-clip-edges.md) | Sound fades: two lengths stored on the clip, multiplying its volume | Accepted |
 | [0086](0086-loudness-normalisation.md) | Loudness: EBU R128 measured in Rust, normalising scales each clip's volume | Accepted |
@@ -79,6 +81,8 @@ rewritten: if a decision changes, a new record supersedes the old one.
 | [0149](0149-the-preview-seen-closer.md) | Two fingers zoom into the phone's preview while a box to blur is drawn, by enlarging the picture in the web view and asking a more detailed frame once they are off; the project does not change | Accepted |
 | [0154](0154-many-transitions-and-borrowed-pictures.md) | Thirty more transition styles, combining two whole pictures in one function written in WGSL and Rust; on the phone, a clip with no pictures left lends its last ones instead of holding a frame | Accepted |
 | [0155](0155-letter-animations-templates-and-fonts.md) | Titles animated letter by letter in a pose drawn into their picture, loops, text templates as plain data, and 34 bundled font families; format 15 | Accepted |
+| [0156](0156-music-and-sound-search.md) | Music and sound effects searched from the device on public sites that need no key or account, in a crate of its own; the effects' names ship with Kadr, and each sound keeps its credit in a file beside it, so the project format does not change | Accepted |
+| [0157](0157-overlays-on-the-phone.md) | Overlays on the phone: ordinary clips on tracks above the main one, with their own lanes | Accepted |
 
 ## Template
 

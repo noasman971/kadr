@@ -14,6 +14,7 @@
   import { exportJob } from "../../state/exportJob.svelte";
   import { fullScreenPreview } from "../../state/fullScreenPreview.svelte";
   import { inspectorTab } from "../../state/inspectorTab.svelte";
+  import { leaving } from "../../state/leaving.svelte";
   import ExportDialog from "../export/ExportDialog.svelte";
   import { mediaDrag } from "../../state/mediaDrag.svelte";
   import { playback } from "../../state/playback.svelte";
@@ -32,6 +33,7 @@
   import PreviewPanel from "./PreviewPanel.svelte";
   import TimelinePanel from "./TimelinePanel.svelte";
   import TopBar from "./TopBar.svelte";
+  import UnsavedProjectDialog from "./UnsavedProjectDialog.svelte";
 
   interface Props {
     view: ProjectView;
@@ -136,7 +138,7 @@
 
   async function goHome(): Promise<void> {
     playback.pause();
-    await editor.closeProject();
+    await leaving.goHome();
   }
 
   /** Whether a key press belongs to a text field or an open dialog rather than to the editor. */
@@ -277,6 +279,10 @@
 
 {#if exportJob.isDialogOpen}
   <ExportDialog {view} />
+{/if}
+
+{#if leaving.question}
+  <UnsavedProjectDialog question={leaving.question} />
 {/if}
 
 {#if mediaDrag.media}
