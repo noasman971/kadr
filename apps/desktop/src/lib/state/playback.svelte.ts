@@ -37,6 +37,11 @@ export function previewGainOf(volume: number, isMuted: boolean): number {
   return Number.isFinite(volume) ? Math.min(1, Math.max(0, volume)) : 1;
 }
 
+/** The sample of the timeline's sound that plays at `ticks`. */
+function sampleAt(ticks: number, sampleRate: number): number {
+  return Math.floor((ticks * sampleRate) / TICKS_PER_SECOND);
+}
+
 class Playback {
   isPlaying = $state(false);
   /** Positive forwards, negative backwards; 1 is normal speed. */
@@ -59,6 +64,9 @@ class Playback {
   private isClockedBySound = false;
   private nextSoundSample = 0;
   private isFetchingSound = false;
+  /** Whether the back end is preparing the sound at the playhead, and must again. */
+  private isPreparingSound = false;
+  private mustPrepareSoundAgain = false;
   private scheduledSources = new Set<AudioBufferSourceNode>();
   private animationFrameId = 0;
   /** Bumped on every start and stop: answers for an older run are dropped. */
@@ -168,12 +176,44 @@ class Playback {
     }
   }
 
-  /** Creates the audio output, fetches the first chunk and starts the clock. */
+  /**
+   * Has the back end decode the first sound Play would need, which it keeps: called
+   * when the playhead has rested a moment (decision record 0077).
+   */
+  async prepareSoundAtPlayhead(): Promise<void> {
+    if (this.isPreparingSound) {
+      this.mustPrepareSoundAgain = true;
+      return;
+    }
+    this.isPreparingSound = true;
+    do {
+      this.mustPrepareSoundAgain = false;
+      await this.askForSoundAtPlayhead();
+    } while (this.mustPrepareSoundAgain);
+    this.isPreparingSound = false;
+  }
+
+  private async askForSoundAtPlayhead(): Promise<void> {
+    const view = editor.view;
+    if (!view || view.durationTicks === 0 || this.isPlaying || this.isStarting) {
+      return;
+    }
+    // At the end, Play starts from the beginning.
+    const fromTicks = editor.playheadTicks >= view.durationTicks ? 0 : editor.playheadTicks;
+    const sampleRate = view.settings.audioSampleRate;
+    const sampleCount = Math.round(SOUND_CHUNK_IN_SECONDS * sampleRate);
+    try {
+      await backend.getTimelineSound(sampleAt(fromTicks, sampleRate), sampleCount);
+    } catch {
+      // Play asks again, and says what is wrong.
+    }
+  }
+
+  /** Creates the audio output while the first chunk is fetched, and starts the clock. */
   private async prepareSound(sampleRate: number, run: number): Promise<boolean> {
-    const context = await this.audioContextAt(sampleRate);
-    this.startSample = Math.floor((this.startTicks * sampleRate) / TICKS_PER_SECOND);
+    this.startSample = sampleAt(this.startTicks, sampleRate);
     this.nextSoundSample = this.startSample;
-    const firstChunk = await this.fetchNextChunk(run);
+    const [context, firstChunk] = await Promise.all([this.audioContextAt(sampleRate), this.fetchNextChunk(sampleRate, run)]);
     if (run !== this.run) {
       return false;
     }
@@ -242,14 +282,16 @@ class Playback {
     if (this.nextSoundSample >= endSample || scheduledUntil - context.currentTime > SOUND_LEAD_IN_SECONDS) {
       return;
     }
-    const chunk = await this.fetchNextChunk(run);
+    const chunk = await this.fetchNextChunk(sampleRate, run);
     if (chunk && run === this.run) {
       this.scheduleChunk(chunk.samples, chunk.firstSample);
     }
   }
 
-  private async fetchNextChunk(run: number): Promise<{ samples: Float32Array; firstSample: number } | null> {
-    const sampleRate = this.audioContext?.sampleRate ?? 48_000;
+  private async fetchNextChunk(
+    sampleRate: number,
+    run: number,
+  ): Promise<{ samples: Float32Array; firstSample: number } | null> {
     const firstSample = this.nextSoundSample;
     const sampleCount = Math.round(SOUND_CHUNK_IN_SECONDS * sampleRate);
     this.isFetchingSound = true;

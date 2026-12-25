@@ -243,10 +243,17 @@ flowchart LR
 Web Audio is the clock. Pressing play:
 
 1. fetches the first second of mixed sound (`get_timeline_sound`, mixed by
-   `kadr_engine::timeline_sound::TimelineSoundMixer` exactly like the export);
+   `kadr_engine::timeline_sound::TimelineSoundMixer` exactly like the export) while
+   the audio output starts;
 2. starts the clock 60 ms later and schedules that second at an exact time;
 3. at every screen refresh, computes the playhead from the audio clock, and fetches
    the next second whenever less than two are scheduled ahead.
+
+Two things make the first sound ready before it is asked (decision record 0077).
+Once the playhead has rested 200 ms, the preview panel asks for the second Play would
+ask first (`playback.prepareSoundAtPlayhead`), only for the back end to decode and
+keep it. And after each answer, the back end decodes the five seconds that follow
+(`PlaybackSound::prepare_after`, as on the phone).
 
 A chunk that arrives late starts part-way through so it stays in sync. A clip
 played at normal speed without sound effects is decoded in parts of ten seconds,

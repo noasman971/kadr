@@ -117,7 +117,8 @@ pub async fn get_waveform(
 }
 
 /// `sample_count` samples of the open project's mixed sound from `first_sample`
-/// (`kadr_app_backend::playback_sound`).
+/// (`kadr_app_backend::playback_sound`). What comes next is prepared once it is
+/// answered.
 #[tauri::command]
 pub async fn get_timeline_sound(
     state: State<'_, AppState>,
@@ -128,7 +129,12 @@ pub async fn get_timeline_sound(
     let backend = Arc::clone(&state.backend);
     let sound = Arc::clone(&state.timeline_sound);
     let bytes = tauri::async_runtime::spawn_blocking(move || {
-        sound.mix_range(&project, backend.as_ref(), first_sample, sample_count)
+        let bytes = sound.mix_range(&project, backend.as_ref(), first_sample, sample_count)?;
+        // Not waited for.
+        drop(tauri::async_runtime::spawn_blocking(move || {
+            sound.prepare_after(&project, backend.as_ref(), first_sample, sample_count);
+        }));
+        Ok::<_, CommandError>(bytes)
     })
     .await
     .map_err(CommandError::internal)??;

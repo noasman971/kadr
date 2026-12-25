@@ -7,7 +7,9 @@
   While it is being made, newer playhead positions replace each other, and the
   newest is asked for next: the preview never falls behind, it skips frames
   instead. While the edit plays, the next frames are asked ahead and each is drawn
-  when the playhead reaches it (`PlaybackFrames`, decision record 0131).
+  when the playhead reaches it (`PlaybackFrames`, decision record 0131). Once the
+  playhead has rested a moment, the sound there is prepared, so that playing starts
+  at once (decision record 0077).
 -->
 <script lang="ts">
   import { onDestroy, onMount, untrack } from "svelte";
@@ -90,6 +92,20 @@
     if (canShowFrames && !isPlaybackRunning) {
       void renderWantedFrame();
     }
+  });
+
+  /** How long the playhead rests before the sound under it is prepared. */
+  const REST_BEFORE_PREPARING_SOUND_IN_MILLISECONDS = 200;
+
+  $effect(() => {
+    if (!hasContent || isPlaybackRunning) {
+      return;
+    }
+    void editor.playheadTicks;
+    void view.revision;
+    void view.filePath;
+    const timer = setTimeout(() => void playback.prepareSoundAtPlayhead(), REST_BEFORE_PREPARING_SOUND_IN_MILLISECONDS);
+    return () => clearTimeout(timer);
   });
 
   /** The frames of the playback running now, if any. */
