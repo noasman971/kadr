@@ -92,7 +92,7 @@ programs are the same wherever the size of the pictures is.
 | Handing 1080p pictures to NVENC, 600 of them | 2.5 to 3.2 s | 2.1 to 2.5 s | 1 to 1.5 times |
 | Handing 4K pictures to NVENC, 200 of them | 3.9 to 4.0 s | 2.4 to 3.5 s | 1.1 to 1.7 times |
 | A 1080p video's proxy, 60 s | 33 to 60 s | 15 to 22 s | 1.5 to 4 times |
-| A 4K video's proxy, 20 s | 26 to 51 s | 22 to 51 s | 0.7 to 1.7 times: nothing shown |
+| A 4K video's proxy, 20 s | 18 to 51 s | 14 to 51 s | 0.7 to 1.7 times, 1.1 in the middle: little, on a busy computer |
 
 The proxies, and exports of three videos with libx264 and NVENC, are the same files to
 the byte as those of the old code. Seventy steps back in each video show the frames that
