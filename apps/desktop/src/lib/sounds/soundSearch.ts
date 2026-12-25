@@ -7,6 +7,8 @@ import type { MessageKey } from "../i18n/messages.en";
 
 /** How long after the last letter a search starts. */
 export const SEARCH_DELAY_IN_MILLISECONDS = 400;
+/** How long the last events of a search may come after its answer. */
+export const LAST_EVENTS_DELAY_IN_MILLISECONDS = 300;
 /** Shorter words find anything. */
 export const SHORTEST_QUERY_LENGTH = 2;
 
@@ -39,6 +41,17 @@ export const SOUND_USE_LABELS: Record<SoundUse, MessageKey> = {
   shareAlike: "sounds.use.shareAlike",
   nonCommercialShareAlike: "sounds.use.nonCommercialShareAlike",
 };
+
+/** What to say when nothing is found: other words to try. */
+export const NOTHING_FOUND_MESSAGES: Record<SoundKind, MessageKey> = {
+  music: "sounds.noMusicFound",
+  effects: "sounds.noEffectFound",
+};
+
+/** The author's name alone, for a short row: the credit says the rest. */
+export function shortAuthorName(author: string): string {
+  return author.replace(/\s*\([^)]*\)\s*$/, "") || author;
+}
 
 /** Whether using the sound asks to name its author. */
 export function needsCredit(sound: FoundSound): boolean {
@@ -118,14 +131,17 @@ export class SoundSearcher {
   /** Numbers the searches: only the last one's answers are shown. */
   private searchNumber = 0;
   private timer: ReturnType<typeof setTimeout> | null = null;
+  /** Settled once the back end has treated the last stop, if there was one. */
+  private stopping: Promise<void> | null = null;
 
   /**
-   * `ask` calls the back end; `stop` tells it that nobody waits any more;
-   * `show` receives the list each time it changes.
+   * `ask` calls the back end, and ends the search before it; `stop` tells it
+   * that nobody waits any more, and settles once that is done; `show` receives
+   * the list each time it changes.
    */
   constructor(
     private readonly ask: (request: SoundSearchRequest, onEvent: (event: SoundSearchEvent) => void) => Promise<void>,
-    private readonly stop: () => void,
+    private readonly stop: () => Promise<void>,
     private readonly show: (results: SoundResults) => void,
   ) {}
 
@@ -166,15 +182,22 @@ export class SoundSearcher {
     this.cancelTimer();
     this.searchNumber += 1;
     if (this.results.isSearching) {
-      this.stop();
+      this.stopping = this.stop().catch(() => undefined);
     }
     this.results = noSoundResults(kind);
     this.show(this.results);
   }
 
+  /**
+   * Calls made one after the other may reach the back end in another order
+   * (Tauri runs them on several threads): a search starts once the stop before
+   * it is done, and is asked again when the one it replaces ended it, which it
+   * shows by never saying that it is done.
+   */
   private async askForPage(): Promise<void> {
     this.searchNumber += 1;
     const searchNumber = this.searchNumber;
+    const isWaiting = () => searchNumber === this.searchNumber && this.results.isSearching;
     const take = (event: SoundSearchEvent) => {
       if (searchNumber === this.searchNumber) {
         this.results = resultsAfter(this.results, event);
@@ -184,14 +207,23 @@ export class SoundSearcher {
     this.results = { ...this.results, isSearching: true, hasMore: false, trouble: null };
     this.show(this.results);
     const { query, kind } = this.results;
-    try {
-      await this.ask({ query, kind, showsRestricted: this.showsRestricted, page: this.page }, take);
-    } catch {
-      take({ type: "sourceFailed", source: "internetArchive", reason: "busy", details: "" });
+    const request = { query, kind, showsRestricted: this.showsRestricted, page: this.page };
+    if (this.stopping) {
+      await this.stopping;
     }
-    // The answer of a Tauri command may come before its last events: only a
-    // search that failed ends here.
-    if (searchNumber === this.searchNumber && this.results.trouble !== null && this.results.isSearching) {
+    for (let tries = 0; tries < 2 && isWaiting(); tries += 1) {
+      try {
+        await this.ask(request, take);
+      } catch {
+        take({ type: "sourceFailed", source: "internetArchive", reason: "busy", details: "" });
+        break;
+      }
+      if (isWaiting()) {
+        // The answer of a Tauri command may come before its last events.
+        await new Promise((resolve) => setTimeout(resolve, LAST_EVENTS_DELAY_IN_MILLISECONDS));
+      }
+    }
+    if (isWaiting()) {
       take({ type: "done", hasMore: false, mayBeKnownSong: this.results.mayBeKnownSong });
     }
   }
@@ -209,7 +241,8 @@ export interface SoundNotices {
   /** Before any search: what is sent, and to whom. */
   showsPrivacy: boolean;
   showsNothingFound: boolean;
-  /** Where to say that known songs cannot be provided. */
+  /** Where to say that known songs cannot be provided: never above rows, which
+   * would move under the pointer when the search ends. */
   knownSongs: "top" | "bottom" | null;
 }
 
@@ -219,7 +252,7 @@ export function soundNoticesFor(results: SoundResults): SoundNotices {
   const isEmpty = results.sounds.length === 0;
   let knownSongs: SoundNotices["knownSongs"] = null;
   if (isDone && results.kind === "music" && results.trouble !== "offline") {
-    knownSongs = results.mayBeKnownSong ? "top" : "bottom";
+    knownSongs = results.mayBeKnownSong && isEmpty ? "top" : "bottom";
   }
   return {
     showsPrivacy: !hasSearched,

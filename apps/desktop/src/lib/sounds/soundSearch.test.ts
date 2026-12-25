@@ -4,10 +4,13 @@ import type { FoundSound, SoundSearchEvent, SoundSearchRequest } from "../api/ty
 import { englishMessages } from "../i18n/messages.en";
 import { frenchMessages } from "../i18n/messages.fr";
 import {
+  LAST_EVENTS_DELAY_IN_MILLISECONDS,
   noSoundResults,
+  NOTHING_FOUND_MESSAGES,
   resultsAfter,
   searchableWords,
   SEARCH_DELAY_IN_MILLISECONDS,
+  shortAuthorName,
   SOUND_SUGGESTIONS,
   soundLengthText,
   soundNoticesFor,
@@ -43,7 +46,8 @@ interface AskedSearch {
 
 function searcherOnBench() {
   const asked: AskedSearch[] = [];
-  const stop = vi.fn();
+  let hasStopped: () => void = () => undefined;
+  const stop = vi.fn(() => new Promise<void>((resolve) => (hasStopped = resolve)));
   let shown: SoundResults = noSoundResults("music");
   const searcher = new SoundSearcher(
     (request, onEvent) =>
@@ -53,7 +57,7 @@ function searcherOnBench() {
     stop,
     (results) => (shown = results),
   );
-  return { asked, stop, searcher, shown: () => shown, ids: () => shown.sounds.map((found) => found.id) };
+  return { asked, stop, hasStopped: () => hasStopped(), searcher, shown: () => shown, ids: () => shown.sounds.map((found) => found.id) };
 }
 
 beforeEach(() => vi.useFakeTimers());
@@ -91,6 +95,18 @@ describe("when a search starts", () => {
     expect(asked).toHaveLength(1);
     expect(shown()).toEqual(noSoundResults("music"));
     expect(stop).toHaveBeenCalledOnce();
+  });
+
+  it("waits until the back end has stopped the one before", async () => {
+    const { asked, hasStopped, searcher } = searcherOnBench();
+    searcher.searchNow("rain", "music", false);
+    searcher.searchNow("r", "music", false);
+    searcher.searchNow("piano", "music", false);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(asked).toHaveLength(1);
+    hasStopped();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(asked[1]?.request.query).toBe("piano");
   });
 
   it("reads the words without the spaces around", () => {
@@ -133,10 +149,25 @@ describe("what a search shows", () => {
     const { asked, searcher, ids, shown } = searcherOnBench();
     searcher.searchNow("lofi", "music", false);
     asked[0]?.end();
-    await vi.runAllTimersAsync();
+    await vi.advanceTimersByTimeAsync(LAST_EVENTS_DELAY_IN_MILLISECONDS - 1);
     asked[0]?.send({ type: "results", sounds: [sound("a")] });
     asked[0]?.send(DONE);
     expect(ids()).toEqual(["a"]);
+    expect(shown().isSearching).toBe(false);
+    await vi.runAllTimersAsync();
+    expect(asked).toHaveLength(1);
+  });
+
+  it("asks again for a search that the one before it ended, and never waits for ever", async () => {
+    const { asked, searcher, shown } = searcherOnBench();
+    searcher.searchNow("lofi", "music", false);
+    asked[0]?.end();
+    await vi.runAllTimersAsync();
+    expect(asked[1]?.request).toEqual(asked[0]?.request);
+    expect(shown().isSearching).toBe(true);
+    asked[1]?.end();
+    await vi.runAllTimersAsync();
+    expect(asked).toHaveLength(2);
     expect(shown().isSearching).toBe(false);
   });
 
@@ -161,9 +192,12 @@ describe("the sentences around the rows", () => {
     expect(soundNoticesFor(searched).showsPrivacy).toBe(false);
   });
 
-  it("speaks of known songs at the end, or first when the words look like one", () => {
+  it("speaks of known songs at the end, or first when nothing is found for the name of one", () => {
     expect(soundNoticesFor(searched).knownSongs).toBe("bottom");
-    expect(soundNoticesFor({ ...searched, mayBeKnownSong: true }).knownSongs).toBe("top");
+    const song = { ...searched, mayBeKnownSong: true };
+    expect(soundNoticesFor(song).knownSongs).toBe("top");
+    // Rows shown never move.
+    expect(soundNoticesFor({ ...song, sounds: [sound("a")] }).knownSongs).toBe("bottom");
     expect(soundNoticesFor({ ...searched, isSearching: true }).knownSongs).toBeNull();
     expect(soundNoticesFor({ ...searched, kind: "effects" }).knownSongs).toBeNull();
   });
@@ -185,8 +219,15 @@ it("writes lengths as people read them", () => {
   expect(soundLengthText(null)).toBe("");
 });
 
+it("names an author in few words", () => {
+  expect(shortAuthorName("Kevin MacLeod (incompetech.com)")).toBe("Kevin MacLeod");
+  expect(shortAuthorName("USC Sound Effects Library")).toBe("USC Sound Effects Library");
+  expect(shortAuthorName("(unknown)")).toBe("(unknown)");
+});
+
 it("has every suggestion in both languages", () => {
-  for (const key of [...SOUND_SUGGESTIONS.music, ...SOUND_SUGGESTIONS.effects]) {
+  const keys = [...SOUND_SUGGESTIONS.music, ...SOUND_SUGGESTIONS.effects, ...Object.values(NOTHING_FOUND_MESSAGES)];
+  for (const key of keys) {
     expect(englishMessages[key]).toBeTruthy();
     expect(frenchMessages[key]).toBeTruthy();
   }
