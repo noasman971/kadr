@@ -592,21 +592,50 @@ impl PictureBufferLayout {
         }
         let (chroma_width, chroma_height) = (width.div_ceil(2), height.div_ceil(2));
         scatter_plane(picture.y_plane(), self.planes[0], width, height, buffer);
-        scatter_plane(
-            picture.u_plane(),
-            self.planes[1],
-            chroma_width,
-            chroma_height,
-            buffer,
-        );
-        scatter_plane(
-            picture.v_plane(),
-            self.planes[2],
-            chroma_width,
-            chroma_height,
-            buffer,
-        );
+        let [_, u_layout, v_layout] = self.planes;
+        let (u_plane, v_plane) = (picture.u_plane(), picture.v_plane());
+        if let Some(pairs) = SideBySide::of(u_layout, v_layout) {
+            let (first, second) = if pairs.v_comes_first {
+                (v_plane, u_plane)
+            } else {
+                (u_plane, v_plane)
+            };
+            scatter_side_by_side([first, second], pairs.layout, chroma_width, buffer);
+        } else {
+            scatter_plane(u_plane, u_layout, chroma_width, chroma_height, buffer);
+            scatter_plane(v_plane, v_layout, chroma_width, chroma_height, buffer);
+        }
         Ok(needed)
+    }
+}
+
+/// U and V side by side, one after the other in pairs: NV12, or NV21 with V first.
+/// Most phones' codecs store colours so.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SideBySide {
+    /// The plane whose samples come first in each pair.
+    layout: PlaneLayout,
+    /// Whether that plane is V.
+    v_comes_first: bool,
+}
+
+impl SideBySide {
+    /// The pairs `u_layout` and `v_layout` make, if they make some.
+    fn of(u_layout: PlaneLayout, v_layout: PlaneLayout) -> Option<Self> {
+        let v_comes_first = v_layout.offset_in_bytes < u_layout.offset_in_bytes;
+        let (first, second) = if v_comes_first {
+            (v_layout, u_layout)
+        } else {
+            (u_layout, v_layout)
+        };
+        let expected_second = PlaneLayout {
+            offset_in_bytes: first.offset_in_bytes + 1,
+            ..first
+        };
+        (first.pixel_step_in_bytes == 2 && second == expected_second).then_some(Self {
+            layout: first,
+            v_comes_first,
+        })
     }
 }
 
@@ -651,17 +680,24 @@ impl PlaneLayout {
 /// that the window lies inside the buffer.
 fn gather_plane(buffer: &[u8], plane: PlaneLayout, window: PlaneWindow) -> Vec<u8> {
     let mut samples = Vec::with_capacity(window.columns * window.rows);
-    for row in window.first_row..window.first_row + window.rows {
-        let row_start = plane.offset_in_bytes
-            + row * plane.row_step_in_bytes
-            + window.first_column * plane.pixel_step_in_bytes;
-        if plane.pixel_step_in_bytes == 1 {
-            samples.extend_from_slice(&buffer[row_start..row_start + window.columns]);
-        } else {
-            samples.extend(
-                (0..window.columns)
-                    .map(|column| buffer[row_start + column * plane.pixel_step_in_bytes]),
-            );
+    if window.columns == 0 {
+        return samples;
+    }
+    let step = plane.pixel_step_in_bytes;
+    // Up to the last sample of the row: nothing may come after it in the buffer.
+    let bytes_per_row = (window.columns - 1) * step + 1;
+    let first_byte = plane.first_byte_of(window);
+    for row in 0..window.rows {
+        let row_bytes = &buffer[first_byte + row * plane.row_step_in_bytes..][..bytes_per_row];
+        match step {
+            1 => samples.extend_from_slice(row_bytes),
+            2 => {
+                // Pairs of a fixed length are read many at a time by the processor.
+                let (pairs, last) = row_bytes.as_chunks::<2>();
+                samples.extend(pairs.iter().map(|pair| pair[0]));
+                samples.extend_from_slice(last);
+            }
+            _ => samples.extend(row_bytes.iter().step_by(step)),
         }
     }
     samples
@@ -696,8 +732,45 @@ fn scatter_plane<Byte: WritableByte>(
 ) {
     for (row, row_samples) in samples.chunks_exact(columns.max(1)).take(rows).enumerate() {
         let row_start = plane.offset_in_bytes + row * plane.row_step_in_bytes;
-        for (column, sample) in row_samples.iter().enumerate() {
-            buffer[row_start + column * plane.pixel_step_in_bytes].store(*sample);
+        let row_bytes = &mut buffer[row_start..];
+        if plane.pixel_step_in_bytes == 1 {
+            // Two slices of one length: the row is copied whole.
+            store_all(&mut row_bytes[..columns], row_samples);
+        } else {
+            let slots = row_bytes.iter_mut().step_by(plane.pixel_step_in_bytes);
+            for (slot, sample) in slots.zip(row_samples) {
+                slot.store(*sample);
+            }
+        }
+    }
+}
+
+/// Stores each of `values` in its place in `slots`, which has as many.
+fn store_all<Byte: WritableByte>(slots: &mut [Byte], values: &[u8]) {
+    for (slot, value) in slots.iter_mut().zip(values) {
+        slot.store(*value);
+    }
+}
+
+/// Copies two tightly packed planes of `columns` samples a row into pairs side by
+/// side, whose first samples `layout` places. The caller checked that the buffer is
+/// large enough.
+fn scatter_side_by_side<Byte: WritableByte>(
+    [first, second]: [&[u8]; 2],
+    layout: PlaneLayout,
+    columns: usize,
+    buffer: &mut [Byte],
+) {
+    let rows = first
+        .chunks_exact(columns.max(1))
+        .zip(second.chunks_exact(columns.max(1)));
+    for (row, (first_samples, second_samples)) in rows.enumerate() {
+        let row_start = layout.offset_in_bytes + row * layout.row_step_in_bytes;
+        let (pairs, _) = buffer[row_start..][..2 * columns].as_chunks_mut::<2>();
+        // Both samples of a pair at once: the processor writes many pairs at a time.
+        for ((pair, first), second) in pairs.iter_mut().zip(first_samples).zip(second_samples) {
+            pair[0].store(*first);
+            pair[1].store(*second);
         }
     }
 }
@@ -1169,5 +1242,220 @@ mod tests {
     fn inclusive_bounds_that_make_no_sense_give_no_crop() {
         assert_eq!(CropRectangle::from_inclusive_bounds(5, 0, 4, 10), None);
         assert_eq!(CropRectangle::from_inclusive_bounds(-1, 0, 4, 10), None);
+    }
+
+    /// What [`PictureBufferLayout::write_picture`] did before it copied whole rows:
+    /// one sample at a time, each in its place.
+    fn write_one_sample_at_a_time(
+        layout: &PictureBufferLayout,
+        picture: &YuvPicture,
+        buffer: &mut [u8],
+    ) {
+        let (width, height) = (layout.coded_width, layout.coded_height);
+        let sizes = [
+            (width, height),
+            (width.div_ceil(2), height.div_ceil(2)),
+            (width.div_ceil(2), height.div_ceil(2)),
+        ];
+        let planes = [picture.y_plane(), picture.u_plane(), picture.v_plane()];
+        for ((samples, plane), (columns, rows)) in planes.into_iter().zip(layout.planes).zip(sizes)
+        {
+            for (row, row_samples) in samples.chunks_exact(columns).take(rows).enumerate() {
+                let row_start = plane.offset_in_bytes + row * plane.row_step_in_bytes;
+                for (column, sample) in row_samples.iter().enumerate() {
+                    buffer[row_start + column * plane.pixel_step_in_bytes].store(*sample);
+                }
+            }
+        }
+    }
+
+    /// What [`gather_plane`] did for samples more than a byte apart, before it read
+    /// them in pairs.
+    fn gather_one_sample_at_a_time(
+        buffer: &[u8],
+        plane: PlaneLayout,
+        window: PlaneWindow,
+    ) -> Vec<u8> {
+        let mut samples = Vec::with_capacity(window.columns * window.rows);
+        for row in 0..window.rows {
+            let row_start = plane.first_byte_of(window) + row * plane.row_step_in_bytes;
+            samples.extend(
+                (0..window.columns)
+                    .map(|column| buffer[row_start + column * plane.pixel_step_in_bytes]),
+            );
+        }
+        samples
+    }
+
+    /// Every kind of layout a codec has been seen to use, for `width × height`.
+    fn every_layout(width: usize, height: usize) -> Vec<(&'static str, PictureBufferLayout)> {
+        let (chroma_width, chroma_height) = (width.div_ceil(2), height.div_ceil(2));
+        let row_step = width + 5;
+        let plane = |offset_in_bytes, pixel_step_in_bytes, row_step_in_bytes| PlaneLayout {
+            offset_in_bytes,
+            pixel_step_in_bytes,
+            row_step_in_bytes,
+        };
+        let luma = plane(3, 1, row_step);
+        let colours = 3 + row_step * (height + 2);
+        let colour_row = 2 * chroma_width + 7;
+        let after_a_plane = colours + colour_row * (chroma_height + 1);
+        [
+            (
+                "planar",
+                [
+                    luma,
+                    plane(colours, 1, colour_row),
+                    plane(after_a_plane, 1, colour_row),
+                ],
+            ),
+            (
+                "U and V side by side",
+                [
+                    luma,
+                    plane(colours, 2, colour_row),
+                    plane(colours + 1, 2, colour_row),
+                ],
+            ),
+            (
+                "V and U side by side",
+                [
+                    luma,
+                    plane(colours + 1, 2, colour_row),
+                    plane(colours, 2, colour_row),
+                ],
+            ),
+            (
+                "every other byte, in planes of their own",
+                [
+                    luma,
+                    plane(colours, 2, colour_row),
+                    plane(after_a_plane, 2, colour_row),
+                ],
+            ),
+            (
+                "one byte in three",
+                [
+                    luma,
+                    plane(colours, 3, 2 * colour_row),
+                    plane(colours + 1, 3, 2 * colour_row),
+                ],
+            ),
+        ]
+        .map(|(name, planes)| {
+            let layout = PictureBufferLayout {
+                coded_width: width,
+                coded_height: height,
+                planes,
+                storage: SampleStorage::EightBits,
+            };
+            (name, layout)
+        })
+        .into()
+    }
+
+    #[test]
+    fn whole_rows_are_written_as_one_sample_at_a_time_was() {
+        for (width, height) in [(1, 1), (2, 2), (7, 5), (33, 4), (64, 36), (130, 9)] {
+            let picture = numbered_picture(width, height);
+            for (name, layout) in every_layout(width as usize, height as usize) {
+                // Exactly as long as the picture: a row must not reach past it.
+                let mut expected = vec![0xEE_u8; layout.picture_size_in_bytes()];
+                let mut written = expected.clone();
+                write_one_sample_at_a_time(&layout, &picture, &mut expected);
+
+                layout.write_picture(&picture, &mut written).unwrap();
+
+                // The padding is left as it is too.
+                assert_eq!(written, expected, "{name}, {width}×{height}");
+                assert_eq!(
+                    round_trip(&layout, &picture),
+                    picture,
+                    "{name}, {width}×{height}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_crop_is_read_from_every_layout() {
+        let picture = numbered_picture(34, 12);
+        let crop = CropRectangle {
+            left: 4,
+            top: 2,
+            width: 29,
+            height: 9,
+        };
+        for (name, layout) in every_layout(34, 12) {
+            let mut buffer = vec![0xEE_u8; layout.picture_size_in_bytes()];
+            layout.write_picture(&picture, &mut buffer).unwrap();
+
+            let cropped = layout.read_picture(&buffer, crop, COLOR_SPACE).unwrap();
+
+            for (row, samples) in cropped.y_plane().chunks_exact(crop.width).enumerate() {
+                let expected = &picture.y_plane()[(row + 2) * 34 + 4..][..29];
+                assert_eq!(samples, expected, "{name}, row {row}");
+            }
+            let colours = [
+                (cropped.u_plane(), picture.u_plane()),
+                (cropped.v_plane(), picture.v_plane()),
+            ];
+            for (cropped, whole) in colours {
+                for (row, samples) in cropped.chunks_exact(crop.width.div_ceil(2)).enumerate() {
+                    let expected = &whole[(row + 1) * 17 + 2..][..15];
+                    assert_eq!(samples, expected, "{name}, colour row {row}");
+                }
+            }
+        }
+    }
+
+    /// A measurement, not a check: how long a 1080p picture takes to be written into
+    /// an encoder's buffer and read from a decoder's.
+    #[test]
+    #[ignore = "a measurement: run it on request"]
+    fn copying_speed_at_1080p() {
+        const COPIES: usize = 200;
+        let (width, height) = (1920, 1080);
+        let picture = numbered_picture(width as u32, height as u32);
+        for (name, layout) in every_layout(width, height).into_iter().take(3) {
+            let mut buffer = vec![0_u8; layout.picture_size_in_bytes()];
+            let colours = PlaneWindow {
+                first_column: 0,
+                first_row: 0,
+                columns: width / 2,
+                rows: height / 2,
+            };
+            for _ in 0..3 {
+                let mut milliseconds_of = |work: &mut dyn FnMut(&mut [u8])| {
+                    let started = std::time::Instant::now();
+                    for _ in 0..COPIES {
+                        work(std::hint::black_box(&mut buffer));
+                    }
+                    started.elapsed().as_secs_f64() * 1_000.0 / COPIES as f64
+                };
+                let before = milliseconds_of(&mut |buffer| {
+                    write_one_sample_at_a_time(&layout, &picture, buffer);
+                });
+                let writing = milliseconds_of(&mut |buffer| {
+                    layout.write_picture(&picture, buffer).unwrap();
+                });
+                let gather_before = milliseconds_of(&mut |buffer| {
+                    for plane in &layout.planes[1..] {
+                        let read = gather_one_sample_at_a_time(buffer, *plane, colours);
+                        std::hint::black_box(read);
+                    }
+                });
+                let gathering = milliseconds_of(&mut |buffer| {
+                    for plane in &layout.planes[1..] {
+                        std::hint::black_box(gather_plane(buffer, *plane, colours));
+                    }
+                });
+                println!(
+                    "MEASURE {name}: written in {writing:.3} ms (one sample at a time \
+                     {before:.3} ms), colours read in {gathering:.3} ms (one sample at a time \
+                     {gather_before:.3} ms)"
+                );
+            }
+        }
     }
 }

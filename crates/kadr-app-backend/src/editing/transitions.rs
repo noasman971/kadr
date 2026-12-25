@@ -732,7 +732,7 @@ mod tests {
             origin: RegionSampleOrigin::Tracker,
         };
         let blur = TrackedBlur {
-            region_samples: vec![sample_at(0), sample_at(49)],
+            region_samples: vec![sample_at(0), sample_at(49)].into(),
             ..TrackedBlur::with_default_style()
         };
         session

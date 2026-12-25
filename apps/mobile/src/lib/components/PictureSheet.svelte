@@ -1,11 +1,13 @@
 <!--
   A clip's picture (phase 9n, decision record 0153): its colour (exposure,
-  contrast, saturation and temperature first, the rest under *Advanced*), a
-  look from a `.cube` file chosen in the phone's files, its frame (mirror, a
-  quarter turn, crop on the preview, reset), the background around it, a
-  chroma key, its blend mode and its stabilisation. Each change is one undo
-  step on the clip and the project the sheet was opened on
-  (`pictureTool.svelte.ts`); a slider sends its value when the finger leaves it.
+  contrast, saturation and temperature first, the rest under *Advanced*), a look
+  (`LookTiles.svelte`), its frame (mirror, a quarter turn, crop on the preview,
+  reset), the background around it, a chroma key, its blend mode and its
+  stabilisation. Each change is one undo step on the clip and the project the
+  sheet was opened on (`pictureTool.svelte.ts`); a slider sends its value when
+  the finger leaves it.
+  *Apply to every clip*, beside the title, gives the other clips of the video what the
+  shown part sets.
 -->
 <script lang="ts">
   import { STABILIZATION_SMOOTHING_RANGE, type BackgroundFillKind, type BlendModeName } from "$desktop/api/types";
@@ -14,6 +16,7 @@
   import BottomSheet from "./BottomSheet.svelte";
   import ChoiceChips from "./ChoiceChips.svelte";
   import Icon from "./Icon.svelte";
+  import LookTiles from "./LookTiles.svelte";
   import Slider from "./Slider.svelte";
   import {
     ADVANCED_COLOR_SLIDERS,
@@ -30,13 +33,13 @@
   import { translate, translateDesktopText } from "../i18n/translate";
   import { editorSession } from "../state/editorSession.svelte";
   import { BACKGROUND_COLORS } from "../state/formatTool.svelte";
-  import { PICTURE_TABS, type PictureTab } from "../state/pictureTool.svelte";
+  import type { PictureTab } from "../state/pictureTool.svelte";
 
   const tool = editorSession.picture;
   const clip = $derived(tool.clip);
   const color = $derived(clip ? colorSettingsOf(clip) : null);
 
-  const TAB_OPTIONS = PICTURE_TABS.map((tab) => ({ value: tab, label: translate(`picture.tab.${tab}` as MobileMessageKey) }));
+  const tabOptions = $derived(tool.tabs.map((tab) => ({ value: tab, label: translate(`picture.tab.${tab}` as MobileMessageKey) })));
   const UNITS: Partial<Record<ColorSlider["name"], string>> = { contrast: " %", saturation: " %", hue: "°", sharpen: " %", vignette: " %" };
   const SLIDER_LABELS: Record<ColorSlider["name"], MessageKey> = {
     exposure: "inspector.exposure",
@@ -66,6 +69,14 @@
     steadying && steadying.totalFrameCount > 0 ? Math.floor((100 * steadying.analysedFrameCount) / steadying.totalFrameCount) : 0,
   );
 
+  let tabs: HTMLElement | undefined = $state();
+
+  /** Another part starts at its top, wherever the one before was scrolled. */
+  function chooseTab(tab: PictureTab): void {
+    tool.chooseTab(tab);
+    tabs?.closest(".sheet")?.querySelector(".content")?.scrollTo(0, 0);
+  }
+
   function commitColor(slider: ColorSlider, shown: number): void {
     void tool.setColor({ [slider.name]: settingOfShown(slider, shown) });
   }
@@ -87,11 +98,28 @@
   {/if}
 {/snippet}
 
-<BottomSheet title={translate("picture.title")} onClose={() => tool.close()}>
-  {#if clip && color}
-    <div class="picture">
-      <ChoiceChips label={translate("picture.tabs")} options={TAB_OPTIONS} chosen={tool.tab} onChoose={(tab: PictureTab) => tool.chooseTab(tab)} asTabs />
+<BottomSheet title={translate("picture.title")} onClose={() => tool.close()} grows={tool.tab === "look"}>
+  {#snippet heading()}
+    <div class="heading">
+      <h2>{translate("picture.title")}</h2>
+      {#if tool.copiedSetting}
+        <button class="everywhere" type="button" onclick={() => void tool.copyToOtherClips()}>
+          {translate("picture.onEveryClip")}
+        </button>
+      {/if}
+    </div>
+  {/snippet}
 
+  {#snippet pinned()}
+    <div class="tabs" bind:this={tabs}>
+      <ChoiceChips label={translate("picture.tabs")} options={tabOptions} chosen={tool.tab} onChoose={chooseTab} asTabs />
+    </div>
+  {/snippet}
+
+  {#if clip && tool.tab === "look"}
+    <LookTiles {clip} />
+  {:else if clip && color}
+    <div class="picture">
       {#if tool.tab === "color"}
         {#each BASIC_COLOR_SLIDERS as slider (slider.name)}
           {@render colorSlider(slider)}
@@ -108,45 +136,12 @@
             {@render colorSlider({ name: "vignetteSoftness", minimum: 0, maximum: 100, step: 1, shownPerUnit: 100 })}
           {/if}
         {/if}
-        {#if hasColorChanges(clip) || clip.colorLut}
+        {#if hasColorChanges(clip)}
           <button class="delete" type="button" onclick={() => void tool.resetColor()}>
             <Icon name="undo" size={18} />
             {translate("picture.resetColor")}
           </button>
         {/if}
-      {:else if tool.tab === "look"}
-        {#if clip.colorLut}
-          <p class="file">
-            <Icon name="palette" size={18} />
-            {clip.colorLut.fileName}
-          </p>
-          {#if clip.colorLut.isMissing}
-            <p class="hint warning">{translateDesktopText("inspector.lutMissing", { name: `“${clip.colorLut.fileName}”` })}</p>
-          {/if}
-          <Slider
-            label={translateDesktopText("inspector.lutStrength")}
-            value={Math.round(clip.colorLut.strength * 100)}
-            minimum={0}
-            maximum={100}
-            step={1}
-            unit=" %"
-            showsLive
-            onCommit={(percent) => void tool.setLookStrength(percent / 100)}
-          />
-        {/if}
-        <div class="actions">
-          <button class="secondary" type="button" disabled={editorSession.isBusy} onclick={() => void tool.chooseLook()}>
-            <Icon name="palette" size={18} />
-            {translate(clip.colorLut ? "picture.lookChange" : "picture.lookChoose")}
-          </button>
-          {#if clip.colorLut}
-            <button class="delete" type="button" onclick={() => void tool.removeLook()}>
-              <Icon name="trash" size={18} />
-              {translate("picture.lookRemove")}
-            </button>
-          {/if}
-        </div>
-        <p class="hint">{translate("picture.lookHint")}</p>
       {:else if tool.tab === "frame"}
         <div class="actions">
           <button class="secondary" type="button" aria-pressed={clip.isFlippedHorizontally} onclick={() => void tool.mirror("horizontally")}>
@@ -336,6 +331,42 @@
 </BottomSheet>
 
 <style>
+  .heading {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    min-width: 0;
+  }
+
+  h2 {
+    margin: 0;
+    font-size: var(--font-size-body);
+    font-weight: var(--font-weight-semibold);
+  }
+
+  .everywhere {
+    min-height: var(--touch-target-small);
+    overflow: hidden;
+    padding: 0 10px;
+    border: none;
+    background: none;
+    color: var(--color-text-secondary);
+    font: inherit;
+    font-size: var(--font-size-label);
+    font-weight: var(--font-weight-medium);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .everywhere:active {
+    color: var(--color-text);
+  }
+
+  .tabs {
+    padding: 0 20px 4px;
+  }
+
   .picture {
     display: flex;
     flex-direction: column;

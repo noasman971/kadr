@@ -4,7 +4,13 @@ import { PlaceGesture, type Placed, type PlaceStart } from "./placeGesture.svelt
 
 /** A 200 × 100 title 100 pixels right of the middle of a 1000 × 2000 canvas, shown at half its size. */
 const START: PlaceStart = {
-  picture: { clipId: 7, matrix: [1, 0, 0, 1, 500, 750], width: 200, height: 100 },
+  picture: {
+    clipId: 7,
+    matrix: [1, 0, 0, 1, 500, 750],
+    width: 200,
+    height: 100,
+    resting: { left: 500, top: 750, right: 700, bottom: 850 },
+  },
   values: { positionX: 100, positionY: -200, scale: 1.5, rotation: 0 },
   canvas: { width: 1000, height: 2000 },
   screenScale: 0.5,

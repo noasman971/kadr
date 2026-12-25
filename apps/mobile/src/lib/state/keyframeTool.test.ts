@@ -103,6 +103,12 @@ describe("what the diamond keys", () => {
     expect(keyedSelectionOf(view, 12)).toBeNull();
     expect(keyedSelectionOf(view, null)).toBeNull();
   });
+
+  it("is the picture of a video or a photo over the main one too", () => {
+    const view = projectWith([clipWith(3, "video")], []);
+    view.tracks.unshift({ id: 9, kind: "video", clips: [clipWith(5, "image")] } as unknown as (typeof view.tracks)[number]);
+    expect(keyedSelectionOf(view, 5)).toMatchObject({ clip: { id: 5 }, values: PICTURE_VALUES });
+  });
 });
 
 describe("the keyframe tool", () => {

@@ -11,6 +11,7 @@
 //! | Preview frame | `u32` width, `u32` height, Y plane, U plane, V plane (4:2:0, BT.709 limited range) |
 //! | Thumbnail | `u32` width, `u32` height, RGBA pixels (straight alpha) |
 //! | Title tiles | One after another, each like a thumbnail (`text_library::draw_text_tiles`) |
+//! | Look tiles | The same, the clip's plain picture first (`ready_looks::draw_look_tiles`) |
 //! | Waveform | `u32` peaks per second, then one byte per peak (0 silence – 255 full scale) |
 //! | Sound | Interleaved stereo `f32` samples at the project's sample rate |
 

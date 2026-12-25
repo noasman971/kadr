@@ -11,6 +11,7 @@
 import { backend } from "../api/backend";
 import type { ProjectView } from "../api/types";
 import { t } from "../i18n/i18n.svelte";
+import { findClip } from "../timeline/clipIndex";
 import { editor } from "./editor.svelte";
 import { isSupersededError } from "./errors";
 import { toasts } from "./toasts.svelte";
@@ -80,7 +81,7 @@ class BeatDetections {
   }
 
   private announce(clipId: number, view: ProjectView): void {
-    const clip = view.tracks.flatMap((track) => track.clips).find((candidate) => candidate.id === clipId);
+    const clip = findClip(view, clipId);
     const beats = clip?.beats;
     if (!beats) {
       return;

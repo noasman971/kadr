@@ -20,6 +20,7 @@ const backend = vi.hoisted(() => ({
     >(),
   stopTranscription: vi.fn(() => Promise.resolve()),
   addTranscribedSubtitles: vi.fn<(subtitles: TranscribedSubtitles) => Promise<EditResponse>>(),
+  finishSaving: vi.fn(() => Promise.resolve()),
   closeProject: vi.fn(() => Promise.resolve()),
 }));
 const toasts = vi.hoisted(() => ({ show: vi.fn() }));
@@ -127,7 +128,7 @@ describe("the automatic-subtitles dialog's transcription", () => {
 
     // Once the dialog is gone, leaving a project concerns it no more.
     run.dispose();
-    await editor.closeProject();
+    await editor.closeProject(false);
     expect(onProjectLeft).toHaveBeenCalledTimes(1);
   });
 });

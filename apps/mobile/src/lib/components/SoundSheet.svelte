@@ -2,11 +2,11 @@
   A clip's sound (phase 9m, decision record 0142): its volume at the playhead
   and the volume's keyframes (phase 9r, decision record 0144),
   its fades, a voice preset, its effects (turned off or removed), *Even out the
-  loudness*, its silences cut out and its beats marked (phase 9q, decision
-  record 0143), and for a video on the main track *Extract the sound*. Every
-  change is one undo step, sent for the clip and the project the sheet was
-  opened on (`clipSettings.svelte.ts`). A slider's value is sent when the
-  finger lifts.
+  loudness*, its silences cut out (not an overlay's) and its beats marked (phase
+  9q, decision record 0143), and for a video on the main track *Extract the
+  sound*. Every change is one undo step, sent for the clip and the project the
+  sheet was opened on (`clipSettings.svelte.ts`). A slider's value is sent when
+  the finger lifts.
 -->
 <script lang="ts">
   import type { SoundEffectKind, VoicePresetChoice } from "$desktop/api/types";
@@ -23,6 +23,7 @@
     volumePercentAt,
     volumeSliderMaximum,
   } from "../editing/soundAndSpeed";
+  import { overlayOf } from "../editing/overlayLanes";
   import type { MobileMessageKey } from "../i18n/messages.en";
   import { formatNumber, translate, translateDesktopText } from "../i18n/translate";
   import { editorSession } from "../state/editorSession.svelte";
@@ -174,45 +175,48 @@
         {/if}
       </div>
 
-      <div class="setting">
-        <span class="label">{translate("sound.silences")}</span>
-        <div class="choices" role="radiogroup" aria-label={translate("sound.shortestSilence")}>
-          {#each SHORTEST_SILENCE_CHOICES as seconds (seconds)}
-            <button
-              type="button"
-              role="radio"
-              aria-checked={analyses.shortestSilenceSeconds === seconds}
-              class:chosen={analyses.shortestSilenceSeconds === seconds}
-              disabled={analyses.silences.phase === "searching"}
-              onclick={() => void analyses.setShortestSilence(seconds)}
-            >
-              {translate("sound.silenceLongerThan", { seconds: formatNumber(seconds, 1) })}
+      <!-- An overlay plays over the main video: cutting its silences would take the main video's subtitles with them. -->
+      {#if view && !overlayOf(view, clip.id)}
+        <div class="setting">
+          <span class="label">{translate("sound.silences")}</span>
+          <div class="choices" role="radiogroup" aria-label={translate("sound.shortestSilence")}>
+            {#each SHORTEST_SILENCE_CHOICES as seconds (seconds)}
+              <button
+                type="button"
+                role="radio"
+                aria-checked={analyses.shortestSilenceSeconds === seconds}
+                class:chosen={analyses.shortestSilenceSeconds === seconds}
+                disabled={analyses.silences.phase === "searching"}
+                onclick={() => void analyses.setShortestSilence(seconds)}
+              >
+                {translate("sound.silenceLongerThan", { seconds: formatNumber(seconds, 1) })}
+              </button>
+            {/each}
+          </div>
+          {#if analyses.silences.phase === "searching"}
+            <span class="label">
+              {translateDesktopText("silences.searching", { percent: percentOf(analyses.silences.fraction) })}
+            </span>
+            <progress max="1" value={analyses.silences.fraction}></progress>
+          {:else if analyses.silences.phase === "found" && analyses.silences.plan.wholeClipIsSilent}
+            <span class="hint" role="status">{translate("sound.wholeClipSilent")}</span>
+          {:else if analyses.silences.phase === "found" && silenceCuts === null}
+            <span class="hint" role="status">{translate("sound.noSilence")}</span>
+          {:else if analyses.silences.phase === "found" && silenceCuts !== null}
+            <button class="secondary" type="button" onclick={() => void analyses.cutSilences()}>
+              {translate(silenceCuts.length === 1 ? "sound.cutSilence" : "sound.cutSilences", {
+                count: silenceCuts.length,
+                seconds: formatNumber(analyses.silences.plan.removedTicks / TICKS_PER_SECOND, 1),
+              })}
             </button>
-          {/each}
+          {:else}
+            <button class="secondary" type="button" onclick={() => void analyses.findSilences()}>
+              {translate("sound.findSilences")}
+            </button>
+            <span class="hint">{translate("sound.silencesHint")}</span>
+          {/if}
         </div>
-        {#if analyses.silences.phase === "searching"}
-          <span class="label">
-            {translateDesktopText("silences.searching", { percent: percentOf(analyses.silences.fraction) })}
-          </span>
-          <progress max="1" value={analyses.silences.fraction}></progress>
-        {:else if analyses.silences.phase === "found" && analyses.silences.plan.wholeClipIsSilent}
-          <span class="hint" role="status">{translate("sound.wholeClipSilent")}</span>
-        {:else if analyses.silences.phase === "found" && silenceCuts === null}
-          <span class="hint" role="status">{translate("sound.noSilence")}</span>
-        {:else if analyses.silences.phase === "found" && silenceCuts !== null}
-          <button class="secondary" type="button" onclick={() => void analyses.cutSilences()}>
-            {translate(silenceCuts.length === 1 ? "sound.cutSilence" : "sound.cutSilences", {
-              count: silenceCuts.length,
-              seconds: formatNumber(analyses.silences.plan.removedTicks / TICKS_PER_SECOND, 1),
-            })}
-          </button>
-        {:else}
-          <button class="secondary" type="button" onclick={() => void analyses.findSilences()}>
-            {translate("sound.findSilences")}
-          </button>
-          <span class="hint">{translate("sound.silencesHint")}</span>
-        {/if}
-      </div>
+      {/if}
 
       <div class="setting">
         <span class="label">{translateDesktopText("beats.section")}</span>

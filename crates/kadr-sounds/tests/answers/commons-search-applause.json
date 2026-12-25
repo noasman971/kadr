@@ -1,0 +1,338 @@
+{
+ "batchcomplete": true,
+ "continue": {
+  "gsroffset": 20,
+  "continue": "gsroffset||"
+ },
+ "query": {
+  "pages": [
+   {
+    "pageid": 138636124,
+    "ns": 6,
+    "title": "File:Applause in a hall.ogg",
+    "index": 3,
+    "videoinfo": [
+     {
+      "user": "Someone",
+      "size": 1066712,
+      "duration": 40.78852607709751,
+      "url": "https://upload.wikimedia.org/wikipedia/commons/1/13/Booming_Thunder_2023-10-09_2-07-34_am.ogg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+      "descriptionurl": "https://commons.wikimedia.org/wiki/File:Applause_in_a_hall.ogg",
+      "mime": "application/ogg",
+      "extmetadata": {
+       "CommonsMetadataExtension": {
+        "value": 1.2,
+        "source": "extension",
+        "hidden": ""
+       },
+       "ObjectName": {
+        "value": "Applause in a hall",
+        "source": "mediawiki-metadata"
+       },
+       "ImageDescription": {
+        "value": "A <b>recording</b> of the public.",
+        "source": "commons-desc-page"
+       },
+       "Artist": {
+        "value": "<a href=\"//commons.wikimedia.org/wiki/User:Someone\">Someone &amp; Co</a>",
+        "source": "commons-desc-page"
+       },
+       "LicenseShortName": {
+        "value": "Public domain",
+        "source": "commons-desc-page",
+        "hidden": ""
+       },
+       "License": {
+        "value": "pd",
+        "source": "commons-templates",
+        "hidden": ""
+       }
+      },
+      "derivatives": [
+       {
+        "src": "https://upload.wikimedia.org/wikipedia/commons/transcoded/1/13/Booming_Thunder_2023-10-09_2-07-34_am.ogg/Booming_Thunder_2023-10-09_2-07-34_am.ogg.mp3",
+        "type": "audio/mpeg",
+        "transcodekey": "mp3"
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "pageid": 138636124,
+    "ns": 6,
+    "title": "File:Long applause.ogg",
+    "index": 2,
+    "videoinfo": [
+     {
+      "user": "Someone",
+      "size": 1066712,
+      "duration": 40.78852607709751,
+      "url": "https://upload.wikimedia.org/wikipedia/commons/1/13/Booming_Thunder_2023-10-09_2-07-34_am.ogg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+      "descriptionurl": "https://commons.wikimedia.org/wiki/File:Long_applause.ogg",
+      "mime": "application/ogg",
+      "extmetadata": {
+       "CommonsMetadataExtension": {
+        "value": 1.2,
+        "source": "extension",
+        "hidden": ""
+       },
+       "ObjectName": {
+        "value": "Long applause",
+        "source": "mediawiki-metadata"
+       },
+       "ImageDescription": {
+        "value": "A <b>recording</b> of the public.",
+        "source": "commons-desc-page"
+       },
+       "Artist": {
+        "value": "<bdi>Ann</bdi>",
+        "source": "commons-desc-page"
+       },
+       "LicenseShortName": {
+        "value": "CC BY 4.0",
+        "source": "commons-desc-page",
+        "hidden": ""
+       },
+       "LicenseUrl": {
+        "value": "https://creativecommons.org/licenses/by/4.0"
+       },
+       "License": {
+        "value": "cc-by-4.0",
+        "source": "commons-templates",
+        "hidden": ""
+       }
+      },
+      "derivatives": [
+       {
+        "src": "https://upload.wikimedia.org/wikipedia/commons/transcoded/1/13/Booming_Thunder_2023-10-09_2-07-34_am.ogg/Booming_Thunder_2023-10-09_2-07-34_am.ogg.mp3",
+        "type": "audio/mpeg",
+        "transcodekey": "mp3"
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "pageid": 138636124,
+    "ns": 6,
+    "title": "File:LL-Q1860 (eng)-Someone-applause.wav",
+    "index": 1,
+    "videoinfo": [
+     {
+      "user": "Someone",
+      "size": 1066712,
+      "duration": 40.78852607709751,
+      "url": "https://upload.wikimedia.org/wikipedia/commons/1/13/Booming_Thunder_2023-10-09_2-07-34_am.ogg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+      "descriptionurl": "https://commons.wikimedia.org/wiki/File:LL-Q1860_(eng)-Someone-applause.wav",
+      "mime": "application/ogg",
+      "extmetadata": {
+       "CommonsMetadataExtension": {
+        "value": 1.2,
+        "source": "extension",
+        "hidden": ""
+       },
+       "ObjectName": {
+        "value": "LL-Q1860 (eng)-Someone-applause",
+        "source": "mediawiki-metadata"
+       },
+       "ImageDescription": {
+        "value": "A <b>recording</b> of the public.",
+        "source": "commons-desc-page"
+       },
+       "Artist": {
+        "value": "Someone",
+        "source": "commons-desc-page"
+       },
+       "LicenseShortName": {
+        "value": "CC BY 4.0",
+        "source": "commons-desc-page",
+        "hidden": ""
+       },
+       "LicenseUrl": {
+        "value": "https://creativecommons.org/licenses/by/4.0"
+       },
+       "License": {
+        "value": "cc-by-4.0",
+        "source": "commons-templates",
+        "hidden": ""
+       }
+      },
+      "derivatives": [
+       {
+        "src": "https://upload.wikimedia.org/wikipedia/commons/transcoded/1/13/Booming_Thunder_2023-10-09_2-07-34_am.ogg/Booming_Thunder_2023-10-09_2-07-34_am.ogg.mp3",
+        "type": "audio/mpeg",
+        "transcodekey": "mp3"
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "pageid": 138636124,
+    "ns": 6,
+    "title": "File:Applause click.ogg",
+    "index": 4,
+    "videoinfo": [
+     {
+      "user": "Someone",
+      "size": 1066712,
+      "duration": 0.1,
+      "url": "https://upload.wikimedia.org/wikipedia/commons/1/13/Booming_Thunder_2023-10-09_2-07-34_am.ogg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+      "descriptionurl": "https://commons.wikimedia.org/wiki/File:Applause_click.ogg",
+      "mime": "application/ogg",
+      "extmetadata": {
+       "CommonsMetadataExtension": {
+        "value": 1.2,
+        "source": "extension",
+        "hidden": ""
+       },
+       "ObjectName": {
+        "value": "Applause click",
+        "source": "mediawiki-metadata"
+       },
+       "ImageDescription": {
+        "value": "A <b>recording</b> of the public.",
+        "source": "commons-desc-page"
+       },
+       "Artist": {
+        "value": "Someone",
+        "source": "commons-desc-page"
+       },
+       "LicenseShortName": {
+        "value": "CC BY 4.0",
+        "source": "commons-desc-page",
+        "hidden": ""
+       },
+       "LicenseUrl": {
+        "value": "https://creativecommons.org/licenses/by/4.0"
+       },
+       "License": {
+        "value": "cc-by-4.0",
+        "source": "commons-templates",
+        "hidden": ""
+       }
+      },
+      "derivatives": [
+       {
+        "src": "https://upload.wikimedia.org/wikipedia/commons/transcoded/1/13/Booming_Thunder_2023-10-09_2-07-34_am.ogg/Booming_Thunder_2023-10-09_2-07-34_am.ogg.mp3",
+        "type": "audio/mpeg",
+        "transcodekey": "mp3"
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "pageid": 138636124,
+    "ns": 6,
+    "title": "File:Applause shared alike.ogg",
+    "index": 5,
+    "videoinfo": [
+     {
+      "user": "Someone",
+      "size": 1066712,
+      "duration": 40.78852607709751,
+      "url": "https://upload.wikimedia.org/wikipedia/commons/1/13/Booming_Thunder_2023-10-09_2-07-34_am.ogg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+      "descriptionurl": "https://commons.wikimedia.org/wiki/File:Applause_shared_alike.ogg",
+      "mime": "application/ogg",
+      "extmetadata": {
+       "CommonsMetadataExtension": {
+        "value": 1.2,
+        "source": "extension",
+        "hidden": ""
+       },
+       "ObjectName": {
+        "value": "Applause shared alike",
+        "source": "mediawiki-metadata"
+       },
+       "ImageDescription": {
+        "value": "A <b>recording</b> of the public.",
+        "source": "commons-desc-page"
+       },
+       "Artist": {
+        "value": "Someone",
+        "source": "commons-desc-page"
+       },
+       "LicenseShortName": {
+        "value": "CC BY-SA 4.0",
+        "source": "commons-desc-page",
+        "hidden": ""
+       },
+       "LicenseUrl": {
+        "value": "https://creativecommons.org/licenses/by-sa/4.0"
+       },
+       "License": {
+        "value": "cc-by-sa-4.0",
+        "source": "commons-templates",
+        "hidden": ""
+       }
+      },
+      "derivatives": [
+       {
+        "src": "https://upload.wikimedia.org/wikipedia/commons/transcoded/1/13/Booming_Thunder_2023-10-09_2-07-34_am.ogg/Booming_Thunder_2023-10-09_2-07-34_am.ogg.mp3",
+        "type": "audio/mpeg",
+        "transcodekey": "mp3"
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "pageid": 138636124,
+    "ns": 6,
+    "title": "File:Radio programme.ogg",
+    "index": 6,
+    "videoinfo": [
+     {
+      "user": "Someone",
+      "size": 1066712,
+      "duration": 40.78852607709751,
+      "url": "https://upload.wikimedia.org/wikipedia/commons/1/13/Booming_Thunder_2023-10-09_2-07-34_am.ogg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+      "descriptionurl": "https://commons.wikimedia.org/wiki/File:Radio_programme.ogg",
+      "mime": "application/ogg",
+      "extmetadata": {
+       "CommonsMetadataExtension": {
+        "value": 1.2,
+        "source": "extension",
+        "hidden": ""
+       },
+       "ObjectName": {
+        "value": "Radio programme",
+        "source": "mediawiki-metadata"
+       },
+       "ImageDescription": {
+        "value": "A <b>recording</b> of the public.",
+        "source": "commons-desc-page"
+       },
+       "Artist": {
+        "value": "Someone",
+        "source": "commons-desc-page"
+       },
+       "LicenseShortName": {
+        "value": "CC BY 4.0",
+        "source": "commons-desc-page",
+        "hidden": ""
+       },
+       "LicenseUrl": {
+        "value": "https://creativecommons.org/licenses/by/4.0"
+       },
+       "License": {
+        "value": "cc-by-4.0",
+        "source": "commons-templates",
+        "hidden": ""
+       }
+      },
+      "derivatives": [
+       {
+        "src": "https://upload.wikimedia.org/wikipedia/commons/transcoded/1/13/Booming_Thunder_2023-10-09_2-07-34_am.ogg/Booming_Thunder_2023-10-09_2-07-34_am.ogg.mp3",
+        "type": "audio/mpeg",
+        "transcodekey": "mp3"
+       }
+      ]
+     }
+    ]
+   }
+  ]
+ }
+}

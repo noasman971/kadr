@@ -16,6 +16,7 @@ function editor(changes: Partial<EditorActivity> = {}): EditorActivity {
     blur: { state: { phase: "closed" } },
     picture: { steadying: null },
     preparedVideos: { percent: null },
+    soundFinder: { isDownloading: false },
     settings: { loudness: { phase: "idle" }, analyses: { silences: { phase: "idle" }, beats: { phase: "idle" } } },
     ...changes,
   };
@@ -37,7 +38,7 @@ describe("the phone's screen", () => {
     expect(needsScreenOn(analysing({ silences: { phase: "found" } }), IDLE_TRIAL)).toBe(false);
   });
 
-  it("stays on while something plays, is written, copied, analysed or measured", () => {
+  it("stays on while something plays, is written, copied, downloaded, analysed or measured", () => {
     const busyEditors = [
       editor({ isPlaying: true }),
       editor({ loading: { what: "project", copied: 1, total: 3 } }),
@@ -47,6 +48,7 @@ describe("the phone's screen", () => {
       editor({ blur: { state: { phase: "tracking" } } }),
       editor({ picture: { steadying: { clipId: 3, analysedFrameCount: 0, totalFrameCount: 0 } } }),
       editor({ preparedVideos: { percent: 60 } }),
+      editor({ soundFinder: { isDownloading: true } }),
       editor({ settings: { ...editor().settings, loudness: { phase: "measuring" } } }),
       analysing({ silences: { phase: "searching" } }),
       analysing({ beats: { phase: "detecting" } }),

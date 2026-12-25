@@ -58,11 +58,11 @@ mod template_matching;
 mod tracker;
 
 pub use geometry::{Point, Region, SimilarityTransform};
-pub use grey_image::GreyImage;
+pub use grey_image::{CompactGreyImage, GreyImage};
 pub use smoothing::smooth_track;
 pub use tracker::{
     CONFIDENT_PEAK_TO_SIDELOBE_RATIO, LOST_PEAK_TO_SIDELOBE_RATIO,
     MAXIMUM_UNCERTAIN_FRAMES_IN_A_ROW, MINIMUM_REGION_SIDE_IN_PIXELS, RegionTracker,
-    TRACKING_IMAGE_MAXIMUM_WIDTH_IN_PIXELS, TrackedRegion, TrackingError, TrackingState,
-    shrink_factor_for_tracking,
+    TRACKING_IMAGE_MAXIMUM_WIDTH_IN_PIXELS, TrackedRegion, TrackingError, TrackingFrame,
+    TrackingState, shrink_factor_for_tracking,
 };

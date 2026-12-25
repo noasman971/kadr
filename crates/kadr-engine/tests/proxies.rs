@@ -28,6 +28,7 @@ use kadr_core::media_asset::{MediaAssetDescription, PictureSize};
 use kadr_core::project::{Project, ProjectSettings};
 use kadr_core::time::{FrameRate, TimeSpan, Timestamp};
 use kadr_core::timeline::TrackKind;
+use kadr_engine::look_tiles::look_tiles_of_clip;
 use kadr_engine::preview::PreviewRenderer;
 use kadr_engine::proxies::{ProxyCache, ProxyFormat, ProxyMakingOutcome, ReadyProxies, ReadyProxy};
 use kadr_engine::{
@@ -318,7 +319,8 @@ fn project_hiding_with_a_white_box(video: &Path, original_size: PictureSize) -> 
             },
             confidence: TrackingConfidence::Confident,
             origin: RegionSampleOrigin::Tracker,
-        }],
+        }]
+        .into(),
         hand_placed_boxes: Vec::new(),
         off_stretches: Vec::new(),
     });
@@ -477,6 +479,58 @@ fn an_original_read_small_for_the_preview_shows_the_same_with_its_blurs_in_place
         [proxy_size.width_in_pixels]
     );
     assert_white_box_in_its_place(&render(&mut preview, &hiding, 0));
+}
+
+#[test]
+fn look_tiles_come_from_the_proxy_with_the_blur_in_its_place() {
+    let folder = tempfile::tempdir().unwrap();
+    let original_size = video_larger_than_proxies();
+    let video = barcode_video(
+        &folder.path().join("barcode_large.mp4"),
+        original_size,
+        FRAME_COUNT,
+    );
+    let backend = SmallPreviewPictures {
+        backend: test_media_backend(),
+        sufficient_longer_sides: Mutex::new(Vec::new()),
+    };
+    let project = project_hiding_with_a_white_box(&video, original_size);
+    let clip_id = project.timeline().clip_ids()[0];
+    let proxies = ReadyProxies::new();
+    let assert_box_on_every_tile = || {
+        let tiles =
+            look_tiles_of_clip(&project, &backend, &proxies, clip_id, Timestamp::ZERO).unwrap();
+        for (index, tile) in tiles.iter().enumerate() {
+            // The box goes from 40 to 60 % of the 240 × 135 tile, both ways. Shrunk
+            // twice, a tile may lose a line.
+            assert_eq!(tile.width(), 240);
+            assert!(tile.height().abs_diff(135) <= 1, "{}", tile.height());
+            let is_bright = |x, y| tile.get_pixel(x, y).0[1] > 128;
+            assert!(is_bright(99, 57) && is_bright(140, 78), "tile {index}");
+            let around = [(92, 67), (148, 67), (120, 50), (120, 85)];
+            assert!(
+                around.iter().all(|&(x, y)| !is_bright(x, y)),
+                "tile {index}"
+            );
+        }
+    };
+    let originals_opened = || backend.sufficient_longer_sides.lock().unwrap().len();
+
+    assert_box_on_every_tile();
+    assert_eq!(originals_opened(), 1);
+
+    let ready = make_proxy(&ProxyCache::new(folder.path().join("proxies")), &video);
+    proxies.add(ready.clone());
+    assert_box_on_every_tile();
+    assert_eq!(originals_opened(), 1, "the proxy, not the original");
+
+    // A proxy that cannot be read: the original again.
+    proxies.add(ReadyProxy {
+        proxy_path: folder.path().join("gone.mp4"),
+        ..ready
+    });
+    assert_box_on_every_tile();
+    assert_eq!(originals_opened(), 2);
 }
 
 #[test]

@@ -27,6 +27,7 @@ kadr-core = { path = "crates/kadr-core" }
 # FFmpeg is opt-in, so crates that only need the picture types stay portable.
 kadr-media = { path = "crates/kadr-media", default-features = false }
 kadr-render = { path = "crates/kadr-render" }
+kadr-sounds = { path = "crates/kadr-sounds" }
 kadr-speech = { path = "crates/kadr-speech" }
 # Its media backend and speech recognition are features (decisions 0040 and 0043):
 # each crate turns on what its platform needs.
@@ -87,7 +88,8 @@ sha2 = { version = "0.11.2", default-features = false }
 thiserror = "2.0.21"
 tokio = "1.54.1"
 tracing = "0.1.44"
-# Downloads a speech model on demand: the only network access in Kadr (decision record 0057).
+# The only network access in Kadr: a speech model, on demand (decision record 0057), and the
+# search for music and sound effects (0156).
 ureq = { version = "3.5.2", default-features = false, features = ["rustls"] }
 # whisper.cpp, for speech recognition on the computer (decision record 0057). Needs CMake.
 whisper-rs = "0.16.0"

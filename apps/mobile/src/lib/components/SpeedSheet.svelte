@@ -18,6 +18,7 @@
     sliderPositionOfSpeed,
     speedAtSliderPosition,
   } from "../editing/soundAndSpeed";
+  import { overlayOf } from "../editing/overlayLanes";
   import type { MobileMessageKey } from "../i18n/messages.en";
   import { formatNumber, translate } from "../i18n/translate";
   import { editorSession } from "../state/editorSession.svelte";
@@ -84,7 +85,13 @@
           onCommit={(steps) => void tool.setSpeed(speedAtSliderPosition(steps / SLIDER_STEPS))}
         />
         <span class="hint">
-          {view && isOnMainTrack(view, clip) ? translate("speed.laterClipsFollow") : translate("speed.laterSoundsStay")}
+          {#if view && isOnMainTrack(view, clip)}
+            {translate("speed.laterClipsFollow")}
+          {:else if view && overlayOf(view, clip.id)}
+            {translate("overlay.videoStays")}
+          {:else}
+            {translate("speed.laterSoundsStay")}
+          {/if}
         </span>
       </div>
 

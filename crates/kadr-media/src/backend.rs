@@ -7,6 +7,7 @@
 //! The backends' names are not links: each exists only with its feature, and
 //! `cargo doc` must pass with either.
 
+use std::num::NonZeroUsize;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -78,6 +79,25 @@ pub trait MediaBackend: Send + Sync {
         sufficient_longer_side: u32,
     ) -> Result<Box<dyn VideoFrameSource>, MediaError> {
         let _ = sufficient_longer_side;
+        self.open_video_source_as_described(file_path, described_size)
+    }
+
+    /// Like [`Self::open_video_source_as_described`], for an analysis that reads a
+    /// whole video while the user goes on editing: its pictures are the same, but
+    /// they are decoded on `most_threads` threads at most, so that the preview keeps
+    /// its share of the processor (decision record 0079). By default, they are
+    /// decoded as for anything else: a phone has a chip for that.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the file cannot be opened or has no pictures.
+    fn open_video_source_for_analysis(
+        &self,
+        file_path: &Path,
+        described_size: Option<PictureSize>,
+        most_threads: NonZeroUsize,
+    ) -> Result<Box<dyn VideoFrameSource>, MediaError> {
+        let _ = most_threads;
         self.open_video_source_as_described(file_path, described_size)
     }
 
@@ -236,9 +256,10 @@ pub trait MediaBackend: Send + Sync {
 
     /// Gives `write_line` one line of text per video opened from now on, for the
     /// app's log: what the file and the decoder announce (codec, depth, colours),
-    /// how its pictures are read, and why not when they cannot be. No line names a
-    /// file. It covers the whole program, whichever backend opens the video; only
-    /// the first call counts.
+    /// how its pictures are read, and why not when they cannot be. One line too per
+    /// video written, with the time each step took. No line names a file. It covers
+    /// the whole program, whichever backend opens the video; only the first call
+    /// counts.
     ///
     /// Only the Android backend has such reports: phones' decoders differ, and what
     /// they announce is seen nowhere else. By default, nothing is ever written.

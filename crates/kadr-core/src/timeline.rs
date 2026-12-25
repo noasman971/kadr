@@ -79,6 +79,33 @@ impl Track {
         self.clips.iter().find(|clip| clip.id == clip_id)
     }
 
+    /// The clip ending exactly where `clip`, on this track, starts.
+    ///
+    /// Clips never overlap: in the order of their starts, their ends go up too,
+    /// and both are found without looking at every clip.
+    pub fn clip_touching_start_of(&self, clip: &Clip) -> Option<&Clip> {
+        let time = clip.timeline_start;
+        let first = self
+            .clips
+            .partition_point(|other| other.timeline_end() < time);
+        self.clips[first..]
+            .iter()
+            .take_while(|other| other.timeline_end() == time)
+            .find(|other| other.id != clip.id)
+    }
+
+    /// The clip starting exactly where `clip`, on this track, ends.
+    pub fn clip_touching_end_of(&self, clip: &Clip) -> Option<&Clip> {
+        let time = clip.timeline_end();
+        let first = self
+            .clips
+            .partition_point(|other| other.timeline_start < time);
+        self.clips[first..]
+            .iter()
+            .take_while(|other| other.timeline_start == time)
+            .find(|other| other.id != clip.id)
+    }
+
     /// Where the last clip of the track ends (zero for an empty track).
     pub fn end(&self) -> Timestamp {
         self.clips
@@ -247,6 +274,30 @@ mod tests {
         assert_eq!(track.clips().last().unwrap().id, ClipId::from_raw(4));
         assert!(track.has_clips_sorted_by_start());
         assert_eq!(track.end(), Timestamp::from_whole_seconds(22));
+    }
+
+    #[test]
+    fn a_track_finds_the_clips_touching_another() {
+        let mut track = Track::new(TrackId::from_raw(1), TrackKind::Video, "Video 1".into());
+        // 0–2 s, 2–5 s, a gap, 6–7 s, 7–9 s.
+        for (id, length, start) in [(1, 2, 0), (2, 3, 2), (3, 1, 6), (4, 2, 7)] {
+            track.insert_clip(text_clip(id, length, start));
+        }
+        let touching: Vec<(Option<ClipId>, Option<ClipId>)> = track
+            .clips()
+            .iter()
+            .map(|clip| {
+                (
+                    track.clip_touching_start_of(clip).map(|other| other.id),
+                    track.clip_touching_end_of(clip).map(|other| other.id),
+                )
+            })
+            .collect();
+        let id = |raw: u64| Some(ClipId::from_raw(raw));
+        assert_eq!(
+            touching,
+            [(None, id(2)), (id(1), None), (None, id(4)), (id(3), None)]
+        );
     }
 
     #[test]

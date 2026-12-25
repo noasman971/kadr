@@ -72,6 +72,12 @@ export type ProxyState =
   | { state: "stopped" }
   | { state: "failed"; details: string };
 
+/**
+ * What a preview frame is for (`media_workers.rs`): the frame under the playhead, a
+ * quick picture near it while it is dragged, or one of playback's next frames.
+ */
+export type PreviewFrameKind = "still" | "quickStill" | "playback";
+
 /** The `proxy-changed` event: one video's proxy, `null` when it has none. */
 export interface ProxyStatus {
   /** The video, as `MediaView.filePath` names it. */
@@ -244,6 +250,9 @@ export interface ColorLutView {
   isMissing: boolean;
 }
 
+/** What *On every clip* gives the other clips: the colour settings, the look, or the background fill. */
+export type CopiedSetting = "color" | "look" | "background";
+
 export type BlurStyleChoice = "blur" | "pixels" | "mask";
 export type BlurShapeChoice = "ellipse" | "rectangle";
 export type Confidence = "confident" | "uncertain" | "lost";
@@ -327,6 +336,8 @@ export interface TitleOverlay {
   pictureHeight: number;
   /** Picture pixels to canvas pixels, in SVG's `matrix(a, b, c, d, e, f)` order. */
   pictureToCanvas: [number, number, number, number, number, number];
+  /** Left, top, right, bottom on the canvas of its own place, without its animation. */
+  restingBounds: [number, number, number, number];
 }
 
 /** What the preview draws on top of a clip at one moment (`blur_overlay.rs`). */
@@ -339,6 +350,8 @@ export interface ClipOverlay {
   sourceToCanvas: [number, number, number, number, number, number];
   /** Left, top, right, bottom of the visible part of the source. */
   visibleSource: [number, number, number, number];
+  /** Left, top, right, bottom on the canvas of its own place, without a transition's motion nor a stabilisation's. */
+  restingBounds: [number, number, number, number];
   /** The shortest side a box may have to be followed, in source pixels. */
   minimumRegionSide: number;
   blurBoxes: BlurBoxView[];
@@ -794,6 +807,7 @@ export interface ProjectView {
   revision: number;
   name: string;
   filePath: string;
+  /** Why the last save that ended failed; the change this view shows may still be on its way (`SaveOutcome`). */
   saveFailure: string | null;
   settings: SettingsView;
   adoptsFirstVideoFormat: boolean;
@@ -803,6 +817,15 @@ export interface ProjectView {
   tracks: TrackView[];
   undoLabel: string | null;
   redoLabel: string | null;
+}
+
+/** How the saving of the changes made so far ended (`project_commands.rs`). */
+export interface SaveOutcome {
+  openingIdentity: number;
+  /** Why the project could not be saved, or `null`. */
+  saveFailure: string | null;
+  /** A file the last view shows was lost or found since: it is out of date. */
+  missingFilesChanged: boolean;
 }
 
 /** What Claude did to the project, sent by the back end (`claude_link.rs`). */
@@ -949,6 +972,8 @@ export type EditRequest =
   /** Only the strength: a file is chosen with `backend.chooseClipLutFile`, which reads it first. */
   | { type: "setClipLut"; clipId: number; changes: { strength?: number } }
   | { type: "removeClipLut"; clipId: number }
+  /** The other clips of the clip's track become like it for `setting`, and for nothing else. */
+  | { type: "copySettingsToClips"; clipId: number; setting: CopiedSetting }
   | { type: "setClipText"; clipId: number; changes: TextChanges }
   | { type: "addTitle"; startTicks: number; text: string; style: TitleStyle }
   /** How a title appears (`start`) or disappears (`end`): only what changes; a new one starts as a 0.8 s fade. */
@@ -986,6 +1011,16 @@ export type EditRequest =
   | { type: "applyVoicePreset"; clipId: number; preset: VoicePresetChoice | null }
   | { type: "setSpeedKeepsPitch"; clipId: number; keepsPitch: boolean }
   | { type: "removeBeats"; clipId: number }
+  /** Ends a sound with the last picture, with a one-second fade; nothing when it ends before. */
+  | { type: "fitSoundToVideo"; clipId: number }
+  /** The phone's overlays (decision record 0157): a main-track clip over the others, back into them, or deleted with its lane. */
+  | { type: "moveClipToOverlay"; clipId: number }
+  | { type: "moveOverlayToMain"; clipId: number; beforeClipId: number | null }
+  | { type: "removeOverlay"; clipId: number }
+  | { type: "duplicateOverlay"; clipId: number }
+  | { type: "resetOverlayPicture"; clipId: number }
+  | { type: "setOverlaySpeed"; clipId: number; speed: number }
+  | { type: "setOverlaySpeedCurve"; clipId: number; preset?: SpeedPreset }
   /** Cuts the parts the silence dialog found and closes the gaps on the clip's track (and the subtitle tracks). */
   | { type: "removeSilences"; clipId: number; cuts: TickRange[] }
   /** Subtitle cues and styles name only what changes, like titles. */
@@ -1307,6 +1342,20 @@ export type EditNotice =
       wasShortened: boolean;
     }
   | {
+      /** The phone moved a clip over the main video: its subtitles went, though it is still heard (`editing/overlays.rs`). */
+      type: "subtitlesRemoved";
+      cueCount: number;
+    }
+  | {
+      /** The other clips of a track became like one of them (`editing/copied_settings.rs`). */
+      type: "settingsCopied";
+      setting: CopiedSetting;
+      /** How many other clips there are. */
+      clipCount: number;
+      /** How many of them were not like it already: with none, there is no step to undo. */
+      changedClipCount: number;
+    }
+  | {
       type: "subtitlesTranscribed";
       /** None when no speech was found. */
       cueCount: number;
@@ -1333,6 +1382,93 @@ export interface ImportResponse {
   view: ProjectView;
   mediaIds: number[];
   failures: ImportFailure[];
+}
+
+/** What a search for sounds looks for: pieces of music, or noises. */
+export type SoundKind = "music" | "effects";
+
+/** What a found sound's licence asks of the video it is used in. */
+export type SoundUse = "free" | "credit" | "nonCommercial" | "shareAlike" | "nonCommercialShareAlike";
+
+/** The site a found sound comes from. */
+export type SoundSource = "incompetech" | "internetArchive" | "wikimediaCommons";
+
+/** A sound found on the internet (`kadr-sounds`, decision record 0156). */
+export interface FoundSound {
+  /** Names the sound in the calls to the back end, which only knows those it gave. */
+  id: string;
+  title: string;
+  author: string;
+  /** None when the site does not say. */
+  durationSeconds: number | null;
+  sizeBytes: number | null;
+  kind: SoundKind;
+  /** Genres, moods or a category, in English, as the site writes them. */
+  tags: string[];
+  use: SoundUse;
+  /** For example "CC BY 4.0". */
+  licenceName: string;
+  licenceUrl: string;
+  /** The sound's own page, for the credit. */
+  pageUrl: string;
+  source: SoundSource;
+}
+
+/** A search for sounds (`sound_search.rs`). */
+export interface SoundSearchRequest {
+  /** The words, in French or in English. */
+  query: string;
+  kind: SoundKind;
+  /** Also gives the sounds of limited use (non-commercial, share alike). */
+  showsRestricted: boolean;
+  /** From 1; the next one after a `done` with `hasMore`. */
+  page: number;
+}
+
+/**
+ * What a search for sounds sends while it runs. `results` are new rows to add
+ * after those there: none is ever sent twice nor meant to be put before.
+ * `done` means that nothing is waited for any more. For effects, one comes after
+ * those the app holds; the extra ones of a site that is often busy may follow
+ * later, with a second `done`.
+ */
+export type SoundSearchEvent =
+  | { type: "results"; sounds: FoundSound[] }
+  /** `details` is for a log, not for people. */
+  | { type: "sourceFailed"; source: SoundSource; reason: "offline" | "busy"; details: string }
+  | {
+      type: "done";
+      hasMore: boolean;
+      /** The words look like the name of a known song, which Kadr cannot provide. */
+      mayBeKnownSong: boolean;
+    };
+
+/** A found sound to put on the timeline. */
+export interface AddFoundSoundRequest {
+  soundId: string;
+  startTicks: number;
+  /** The view's: another project opened meanwhile refuses with `projectChanged`. */
+  openingIdentity: number;
+}
+
+/** How much of a sound being added is there. */
+export interface SoundAdditionProgress {
+  receivedBytes: number;
+  totalBytes: number | null;
+}
+
+/** Work about sounds that can be stopped. */
+export type SoundWork =
+  | { type: "search" }
+  | { type: "listening" }
+  | { type: "adding"; soundId: string }
+  | { type: "everything" };
+
+/** The credits owed for the sounds a project plays. */
+export interface ProjectSoundCredits {
+  /** In English whatever the app's language, as the licences ask; `null` when nothing is owed. */
+  text: string | null;
+  soundCount: number;
 }
 
 export type ErrorCode =
@@ -1382,6 +1518,10 @@ export type ErrorCode =
   | "loudnessClipChanged"
   | "beatDetectionFailed"
   | "beatClipChanged"
+  | "soundSearchOffline"
+  | "soundSourceBusy"
+  | "soundDownloadStopped"
+  | "soundRefused"
   | "claudeFolderUnusable"
   | "claudeSettingsNotSaved"
   | "kadrMcpMissing"

@@ -10,6 +10,7 @@ use kadr_core::media_asset::{MediaAsset, MediaKind};
 use kadr_core::project::Project;
 use kadr_core::time::{TimeSpan, Timestamp};
 use kadr_engine::RendererPreference;
+use kadr_engine::built_in_looks::ReadyLook;
 use kadr_engine::still_frames::{
     ContactSheetCell, build_contact_sheet, clip_pictures_at, media_pictures_at,
     timeline_pictures_at,
@@ -272,10 +273,16 @@ pub(crate) fn enabled_color_luts(
 /// Refuses a colour LUT file a project names (it can name any path) when it is
 /// relative or outside the allowed folders. A missing file is accepted: the
 /// engine draws the clip without its look and the export report says so.
+/// So is one of Kadr's own looks, wherever its file is: the apps keep those in
+/// their own folder, which no user thinks of allowing, and their colours are no
+/// secret (decision record 0158).
 pub(crate) fn check_stored_color_lut_file(
     toolbox: &ToolCall<'_>,
     file_path: &Path,
 ) -> Result<(), ToolError> {
+    if ReadyLook::of_file(file_path).is_some() {
+        return Ok(());
+    }
     if file_path.is_absolute() && !file_path.exists() {
         return Ok(());
     }

@@ -1,7 +1,7 @@
 //! What the app's commands share: its folders, the preview, thumbnail and
 //! proxy threads, the media backend, the project being edited, its sound, its
-//! transcriptions, the blur tool's analysis, the stabilisation's and the Sound
-//! sheet's.
+//! transcriptions, the blur tool's analysis, the stabilisation's, the Sound
+//! sheet's, and the sounds found on the internet.
 //!
 //! A phone gives an app a few decoders at a time, and little memory: what a
 //! project no longer needs is given back when it is left
@@ -17,12 +17,14 @@ use kadr_app_backend::media_workers::ThumbnailWorker;
 use kadr_app_backend::open_project::OpenProject;
 use kadr_app_backend::playback_sound::OpenProjectSound;
 use kadr_app_backend::silence_search::SilenceSearches;
+use kadr_app_backend::sound_search::{SoundSearch, SoundWork};
 use kadr_app_backend::speech_jobs::Transcriptions;
 use kadr_app_backend::stabilization_job::StabilizationJobs;
 use kadr_app_backend::tracking_job::TrackingJobs;
 use kadr_app_backend::waveforms::Waveforms;
 use kadr_core::media_asset::MediaKind;
 use kadr_core::project::Project;
+use kadr_engine::overview_cache::OverviewCache;
 use kadr_engine::{MediaBackend, RendererPreference};
 
 use crate::app_folders::AppFolders;
@@ -36,6 +38,9 @@ use crate::trial_folder::TrialFolder;
 /// and far fewer than a finger sliding a long timeline goes past, which the phone
 /// would go on making once they are out of sight.
 const LONGEST_LINE_OF_THUMBNAILS: usize = 64;
+/// What the thumbnails and waveforms kept on the phone may take (decision record
+/// 0077): several thousand thumbnails, a fifth of the computer's.
+const OVERVIEW_CACHE_LIMIT_IN_BYTES: u64 = 100_000_000;
 
 /// The app's shared state, managed by Tauri.
 pub struct MobileState {
@@ -83,11 +88,16 @@ pub struct MobileState {
     pub silence_searches: SilenceSearches,
     /// The Sound sheet's search for a clip's beats (decision 0143).
     pub beat_analyses: BeatAnalyses,
+    /// Music and sounds looked for on the internet, and those on their way into
+    /// the project (decision 0156): opening, creating or closing a project stops
+    /// them.
+    pub sound_search: Arc<SoundSearch>,
 }
 
 impl MobileState {
     /// Starts the app's threads, no project open. The preview draws with the GPU
-    /// or the CPU as `renderer` says; `free_space_in` reads the free space, in
+    /// or the CPU as `renderer` says; `sound_search` asks the sound sites (or, in
+    /// a test, a server of this computer); `free_space_in` reads the free space, in
     /// bytes, of the storage a folder is on, `None` when it cannot be known.
     ///
     /// # Errors
@@ -98,14 +108,20 @@ impl MobileState {
         trial: TrialFolder,
         backend: Arc<dyn MediaBackend>,
         renderer: RendererPreference,
+        sound_search: SoundSearch,
         free_space_in: impl Fn(&Path) -> Option<u64> + Send + 'static,
     ) -> std::io::Result<Self> {
         let proxies = ProxyMaker::start(folders.proxies_folder(), free_space_in)?;
+        let overviews = Arc::new(OverviewCache::start(
+            folders.overviews_folder(),
+            OVERVIEW_CACHE_LIMIT_IN_BYTES,
+        )?);
         Ok(Self {
             engine: PreviewEngine::start(renderer, proxies.ready_proxies(), proxies.preview_use())?,
             thumbnails: ThumbnailWorker::start_with_short_line(
                 Arc::clone(&backend),
                 proxies.ready_proxies(),
+                Arc::clone(&overviews),
                 LONGEST_LINE_OF_THUMBNAILS,
             )?,
             waiting_exports: Mutex::new(folders.finished_exports()),
@@ -117,13 +133,14 @@ impl MobileState {
             export_follower: ExportFollower::default(),
             gallery_moves: GalleryMoves::default(),
             sound: OpenProjectSound::default(),
-            waveforms: Arc::default(),
+            waveforms: Arc::new(Waveforms::keeping_in(overviews)),
             transcriptions: Transcriptions::default(),
             tracking: TrackingJobs::default(),
             stabilization: StabilizationJobs::default(),
             loudness_measures: LoudnessMeasures::default(),
             silence_searches: SilenceSearches::default(),
             beat_analyses: BeatAnalyses::default(),
+            sound_search: Arc::new(sound_search),
         })
     }
 
@@ -131,7 +148,8 @@ impl MobileState {
     /// preview, its videos' proxies made. The project it replaces is left: its
     /// analyses, thumbnails and waveforms stop, its files close and its sounds are
     /// forgotten. The proxies of a project that is only closed are still made: it
-    /// is often opened again. Waits for none of the threads.
+    /// is often opened again. Waits for none of the threads, but for the last
+    /// change of the project left to be saved.
     pub fn replace_project(&self, open_project: Option<OpenProject>) {
         {
             // All under the project's lock, where every request for a project
@@ -139,6 +157,8 @@ impl MobileState {
             // refused, and never reaches the next one.
             let mut edited = self.editor.lock();
             let shown = open_project.as_ref().map(OpenProject::snapshot);
+            // Drops the project left, which waits until it is saved: the next one
+            // may be the same file.
             *edited = open_project;
             self.engine.show_project(shown.clone(), true);
             self.thumbnails.leave_project();
@@ -152,9 +172,20 @@ impl MobileState {
         self.stop_analyses();
     }
 
+    /// Waits until the open project is on the disk, trying a failed save once
+    /// more: for the app that is about to be stopped. The project is not held
+    /// meanwhile.
+    pub fn finish_saving_open_project(&self) {
+        let saving = self.editor.lock().as_ref().map(OpenProject::saving);
+        if let Some(saving) = saving {
+            let _ = saving.finish();
+        }
+    }
+
     /// Stops the analyses of the project left, or of a page that is gone (a
     /// transcription, the blur tool's tracking, a stabilisation, the Sound
-    /// sheet's). Never call it with the project locked: an analysis that lands
+    /// sheet's), and the search for sounds with those being added. Never call it
+    /// with the project locked: an analysis that lands
     /// locks it. For a project left, call it **after** the replacement: an
     /// analysis starting in between would otherwise see the old opening and run on.
     pub fn stop_analyses(&self) {
@@ -164,6 +195,7 @@ impl MobileState {
         self.loudness_measures.stop_all();
         self.silence_searches.stop_all();
         self.beat_analyses.stop_all();
+        self.sound_search.stop(&SoundWork::Everything);
     }
 
     /// Drops the timeline's thumbnails still waiting, and the waveforms being
@@ -215,9 +247,13 @@ fn videos_in_timeline_order(project: &Project) -> Vec<PathBuf> {
 #[cfg(test)]
 mod tests {
     use kadr_app_backend::media_workers::bounded_size;
+    use kadr_core::commands::{AddTrack, TrackPosition};
     use kadr_core::media_asset::PictureSize;
+    use kadr_core::project::ProjectSettings;
     use kadr_core::time::{FrameRate, TimeSpan, Timestamp};
+    use kadr_core::timeline::TrackKind;
     use kadr_engine::create_platform_media_backend;
+    use kadr_engine::project_files::load_project_file;
     use kadr_media::test_patterns::{BeepPattern, TestVideoDescription, write_test_video};
 
     use super::*;
@@ -237,6 +273,7 @@ mod tests {
             TrialFolder::create(folder.join("trial")).unwrap(),
             Arc::from(create_platform_media_backend().unwrap()),
             RendererPreference::CpuOnly,
+            SoundSearch::on_local_server(&folder.join("sounds"), 0),
             |_| None,
         )
         .unwrap()
@@ -321,6 +358,47 @@ mod tests {
         app.replace_project(None);
         assert_eq!(frame_at(&app, Timestamp::ZERO), Err(ErrorCode::NoVideoOpen));
         assert!(app.editor.lock().is_none());
+    }
+
+    /// A new empty project of `app`, open, with `count` tracks just added.
+    fn open_with_tracks_just_added(app: &MobileState, name: &str, count: usize) -> PathBuf {
+        let project_path = app.folders.new_project_path_for(Path::new(name));
+        let empty = Project::new(ProjectSettings::landscape_1080p());
+        let project = OpenProject::create_with_project(project_path.clone(), empty, false);
+        app.replace_project(Some(project.unwrap()));
+        for _ in 0..count {
+            app.editor
+                .with_open_project(|open_project| {
+                    open_project.edit(|session, _| {
+                        session.execute(AddTrack::new(TrackKind::Video, TrackPosition::Top))
+                    })
+                })
+                .unwrap();
+        }
+        project_path
+    }
+
+    fn tracks_saved_in(project_path: &Path) -> usize {
+        let project = load_project_file(project_path).unwrap();
+        project.timeline().tracks().len()
+    }
+
+    #[test]
+    fn leaving_a_project_or_the_app_waits_until_the_last_change_is_saved() {
+        let folder = tempfile::tempdir().unwrap();
+        let app = app_in(folder.path());
+        // Android stops the app in the background without another word.
+        let first = open_with_tracks_just_added(&app, "VID_1.mp4", 12);
+        app.finish_saving_open_project();
+        assert_eq!(tracks_saved_in(&first), 12);
+
+        // Another project opens, then none is.
+        let second = open_with_tracks_just_added(&app, "VID_2.mp4", 9);
+        let third = open_with_tracks_just_added(&app, "VID_3.mp4", 7);
+        assert_eq!(tracks_saved_in(&second), 9);
+        app.replace_project(None);
+        assert_eq!(tracks_saved_in(&third), 7);
+        app.finish_saving_open_project();
     }
 
     #[test]
