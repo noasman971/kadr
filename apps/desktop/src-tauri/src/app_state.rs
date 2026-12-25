@@ -14,7 +14,7 @@ use crate::export_job::ExportJobs;
 use crate::loudness_jobs::LoudnessMeasures;
 use crate::media_workers::{PreviewWorker, ThumbnailWorker};
 use crate::open_project::OpenProject;
-use crate::playback_sound::PlaybackSound;
+use crate::playback_sound::OpenProjectSound;
 use crate::proxy_jobs::{ProxyJobs, ProxyStatusSender};
 use crate::silence_search::SilenceSearches;
 use crate::speech_jobs::Transcriptions;
@@ -36,8 +36,8 @@ pub struct AppState {
     pub preview: PreviewWorker,
     /// Makes thumbnails on its own thread.
     pub thumbnails: ThumbnailWorker,
-    /// Mixes playback sound, keeping decoded clips.
-    pub timeline_sound: Arc<PlaybackSound>,
+    /// Mixes the open project's sound, keeping decoded clips.
+    pub timeline_sound: OpenProjectSound,
     /// Encoded waveforms, by file.
     pub waveforms: Arc<Waveforms>,
     /// Where the recent-projects list lives.
@@ -143,7 +143,7 @@ impl AppState {
             claude: ClaudeToolbox::new(Arc::clone(&backend)),
             backend,
             open_project: Mutex::new(None),
-            timeline_sound: Arc::new(PlaybackSound::new()),
+            timeline_sound: OpenProjectSound::default(),
             waveforms: Arc::new(Waveforms::keeping_in(overviews)),
             configuration_folder,
             projects_folder,
@@ -165,7 +165,11 @@ impl AppState {
     /// not be added to it any more, and the next project's clip or track of the
     /// same id is another one. A new kind of analysis running on the open
     /// project is stopped here too.
+    ///
+    /// Its sound is forgotten too, and no more of it is decoded ahead: the next
+    /// project has its own ([`OpenProjectSound`]).
     pub fn stop_analyses_of_open_project(&self) {
+        self.timeline_sound.forget_every_sound();
         self.tracking.cancel();
         self.stabilization.cancel();
         self.transcriptions.stop_all();
@@ -221,5 +225,16 @@ mod tests {
         let ticket = state.transcriptions.start_new();
         state.stop_analyses_of_open_project();
         assert!(!ticket.is_still_wanted(), "the transcription goes on");
+    }
+
+    #[test]
+    fn leaving_the_project_gives_the_next_one_a_sound_of_its_own() {
+        let folder = tempfile::tempdir().unwrap();
+        let state = AppState::for_tests(folder.path());
+        let left = state.timeline_sound.current();
+        assert!(Arc::ptr_eq(&left, &state.timeline_sound.current()));
+        state.stop_analyses_of_open_project();
+        assert!(!Arc::ptr_eq(&left, &state.timeline_sound.current()));
+        assert_eq!(Arc::strong_count(&left), 1, "nobody else keeps its sounds");
     }
 }

@@ -7,6 +7,7 @@ use std::sync::mpsc::Receiver;
 
 use kadr_core::ids::{ClipId, MediaAssetId};
 use kadr_core::media_asset::MediaAssetDescription;
+use kadr_core::project::Project;
 use kadr_core::time::Timestamp;
 use kadr_engine::still_frames::clip_color_around;
 use tauri::State;
@@ -17,6 +18,7 @@ use crate::command_error::{CommandError, CommandResult, ErrorCode};
 use crate::media_workers::{
     LARGEST_THUMBNAIL_SIDE_IN_PIXELS, PictureReply, PreviewFrameKind, bounded_size,
 };
+use crate::playback_sound::PlaybackSound;
 
 /// Preview frames are never larger than 4K, whatever the interface asks.
 const LARGEST_PREVIEW_SIDE_IN_PIXELS: u32 = 3840;
@@ -121,9 +123,8 @@ pub async fn get_timeline_sound(
     first_sample: u64,
     sample_count: u32,
 ) -> CommandResult<Response> {
-    let project = state.with_open_project(|open_project| Ok(open_project.snapshot()))?;
+    let (project, sound) = open_project_and_its_sound(&state)?;
     let backend = Arc::clone(&state.backend);
-    let sound = Arc::clone(&state.timeline_sound);
     let bytes = tauri::async_runtime::spawn_blocking(move || {
         let bytes = sound.mix_range(&project, backend.as_ref(), first_sample, sample_count)?;
         // Not waited for.
@@ -135,6 +136,16 @@ pub async fn get_timeline_sound(
     .await
     .map_err(CommandError::internal)??;
     Ok(Response::new(bytes))
+}
+
+/// The open project as it is now, and its sound: taken together, or a project opened
+/// meanwhile would get the sounds of this one.
+fn open_project_and_its_sound(
+    state: &AppState,
+) -> CommandResult<(Arc<Project>, Arc<PlaybackSound>)> {
+    state.with_open_project(|open_project| {
+        Ok((open_project.snapshot(), state.timeline_sound.current()))
+    })
 }
 
 /// The description of an imported file of the open project.
