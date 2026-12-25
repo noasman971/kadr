@@ -4,7 +4,7 @@
   shows a checkerboard behind it.
 -->
 <script lang="ts">
-  import { thumbnailOf } from "./mediaCaches";
+  import { filesLookedAt, thumbnailOf } from "./mediaCaches.svelte";
 
   interface Props {
     mediaId: number;
@@ -21,6 +21,7 @@
   let isLoaded = $state(false);
 
   $effect(() => {
+    filesLookedAt();
     const request = { mediaId, filePath, sourceTimeTicks, maxWidth, maxHeight };
     let isCurrent = true;
     thumbnailOf(request)

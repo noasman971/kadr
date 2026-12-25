@@ -172,6 +172,20 @@ the smallest still covering the panel (`kadr_engine::preview::composition_size_f
 a 4K project in a 1280-pixel panel is composed at 1920 × 1080, then shrunk. Positions
 and text sizes are scaled; videos fit the smaller canvas by themselves.
 
+## Thumbnails and waveforms
+
+Each thumbnail and waveform is made once, then kept in `overviews`, beside the
+proxies in the app's cache folder (`kadr_engine::overview_cache`, decision record
+0077), limited to 500 MB, the least recently used deleted first. A file's name there
+holds the media file's path, length and modification time: a media file that changes
+gets new ones. The thumbnail thread looks there as soon as it is asked, before making
+any other, and makes the thumbnails of one file asked together in the order of their
+times.
+
+The page keeps what it drew in memory (`media/mediaCaches.svelte.ts`) and forgets it
+when the window gets the focus back: a file can only have changed while the user was
+in another program.
+
 ## Proxies
 
 Decision record [0055](decisions/0055-automatic-proxies-for-heavy-videos.md); what

@@ -6,7 +6,9 @@
 //!   A decoder that fails is closed and opened again once: a phone takes back the
 //!   decoders of an app left in the background, and they never work again.
 //!   Given [`ReadyProxies`], it reads heavy videos from their proxies, which give
-//!   the same pictures, smaller and quicker (decision record 0055).
+//!   the same pictures, smaller and quicker (decision record 0055). Given an
+//!   [`OverviewCache`], it keeps the thumbnails it makes on disk, and finds them
+//!   again there, as long as their file does not change (decision record 0077).
 //! - [`compute_waveform_peaks`] decodes a file's sound once, at a low sample rate,
 //!   and keeps the loudest value of each short slice: enough to draw a waveform at
 //!   any zoom, for a few kilobytes per minute. The sound is looked at as it is
@@ -23,8 +25,9 @@ use kadr_core::time::{TimeSpan, Timestamp};
 use kadr_media::audio_buffer::{STEREO_CHANNEL_COUNT, sample_index_at, span_of_sample_count};
 use kadr_media::{AudioSegmentRequest, MediaBackend, MediaError, VideoFrame, VideoFrameSource};
 
+use crate::overview_cache::OverviewCache;
 use crate::picture_scaling::shrink_frame_to_rgba;
-use crate::proxies::ReadyProxies;
+use crate::proxies::{ReadyProxies, SourceFingerprint};
 
 /// Whether a thumbnail read from an original shows its exact moment. On a phone, where
 /// a jump in a large video is slow, it shows the keyframe before it (decision record
@@ -49,9 +52,28 @@ const SUFFICIENT_LONGER_SIDE_FOR_THUMBNAILS: u32 = 960;
 #[derive(Default)]
 pub struct ThumbnailMaker {
     /// Most recently used last.
-    open_sources: Vec<(PathBuf, Box<dyn VideoFrameSource>)>,
+    open_sources: Vec<OpenSource>,
     /// Proxies to read instead of their originals.
     proxies: Option<Arc<ReadyProxies>>,
+    /// Where thumbnails are kept between sessions.
+    overviews: Option<Arc<OverviewCache>>,
+}
+
+/// A decoder kept open.
+struct OpenSource {
+    file_path: PathBuf,
+    /// The file's version when it was opened, when it could be told: a file replaced
+    /// since is opened again. `None` for a proxy, whose name changes with its video.
+    version: Option<SourceFingerprint>,
+    source: Box<dyn VideoFrameSource>,
+}
+
+/// The file a thumbnail is read from.
+#[derive(Clone, Copy)]
+struct FileToRead<'file> {
+    file_path: &'file Path,
+    version: Option<&'file SourceFingerprint>,
+    is_proxy: bool,
 }
 
 impl ThumbnailMaker {
@@ -63,6 +85,26 @@ impl ThumbnailMaker {
     /// Reads the videos listed in `proxies` from their proxies from now on.
     pub fn use_proxies(&mut self, proxies: Arc<ReadyProxies>) {
         self.proxies = Some(proxies);
+    }
+
+    /// Keeps the thumbnails made from now on in `overviews`, for
+    /// [`Self::kept_thumbnail`].
+    pub fn keep_thumbnails_in(&mut self, overviews: Arc<OverviewCache>) {
+        self.overviews = Some(overviews);
+    }
+
+    /// The thumbnail [`Self::thumbnail_at`] gives, if it was kept on disk by this
+    /// session or an earlier one, and `file_path` has not changed since. Quick
+    /// whatever the video: none of it is read.
+    pub fn kept_thumbnail(
+        &self,
+        file_path: &Path,
+        source_time: Timestamp,
+        maximum_size: PictureSize,
+    ) -> Option<RgbaImage> {
+        let overviews = self.overviews.as_ref()?;
+        let version = SourceFingerprint::of(file_path).ok()?;
+        overviews.thumbnail_of(&version, source_time, maximum_size)
     }
 
     /// The picture of `file_path` at `source_time` (from the start of the file),
@@ -81,22 +123,55 @@ impl ThumbnailMaker {
         source_time: Timestamp,
         maximum_size: PictureSize,
     ) -> Result<RgbaImage, MediaError> {
+        let version = SourceFingerprint::of(file_path).ok();
+        let (frame, is_exact) = self.frame_of(backend, file_path, version.as_ref(), source_time)?;
+        let thumbnail = shrink_frame_to_rgba(&frame, maximum_size);
+        if let (Some(overviews), Some(version), true) = (&self.overviews, &version, is_exact) {
+            // Not under this version's name if the file changed while it was read.
+            let is_unchanged = SourceFingerprint::of(file_path).is_ok_and(|now| now == *version);
+            if is_unchanged {
+                overviews.keep_thumbnail(version, source_time, maximum_size, &thumbnail);
+            }
+        }
+        Ok(thumbnail)
+    }
+
+    /// The picture of `file_path`, whose version now is `version`, at `source_time`,
+    /// from its proxy when there is one, and whether it is the exact one.
+    fn frame_of(
+        &mut self,
+        backend: &dyn MediaBackend,
+        file_path: &Path,
+        version: Option<&SourceFingerprint>,
+        source_time: Timestamp,
+    ) -> Result<(Arc<VideoFrame>, bool), MediaError> {
         let proxy = self
             .proxies
             .as_ref()
-            .and_then(|proxies| proxies.proxy_for(file_path));
+            .and_then(|proxies| proxies.proxy_for(file_path))
+            // The proxies look at their videos every two seconds only.
+            .filter(|proxy| version.is_none_or(|version| *version == proxy.source_fingerprint));
         if let Some(proxy) = proxy {
-            let from_proxy = self.frame_read(backend, &proxy.proxy_path, true, source_time);
-            if let Ok(frame) = from_proxy {
-                return Ok(shrink_frame_to_rgba(&frame, maximum_size));
+            let proxy_file = FileToRead {
+                file_path: &proxy.proxy_path,
+                version: None,
+                is_proxy: true,
+            };
+            if let Ok(frame) = self.frame_read(backend, proxy_file, source_time) {
+                return Ok((frame, true));
             }
             // A proxy that cannot be read is dropped: the original is read instead.
             if let Some(proxies) = &self.proxies {
                 proxies.remove(file_path);
             }
         }
-        let frame = self.frame_read(backend, file_path, false, source_time)?;
-        Ok(shrink_frame_to_rgba(&frame, maximum_size))
+        let original = FileToRead {
+            file_path,
+            version,
+            is_proxy: false,
+        };
+        let frame = self.frame_read(backend, original, source_time)?;
+        Ok((frame, THUMBNAILS_OF_ORIGINALS_ARE_EXACT))
     }
 
     /// The picture of a proxy at `source_time`, or a quick one of an original.
@@ -104,23 +179,20 @@ impl ThumbnailMaker {
     fn frame_read(
         &mut self,
         backend: &dyn MediaBackend,
-        file_path: &Path,
-        is_proxy: bool,
+        file: FileToRead<'_>,
         source_time: Timestamp,
     ) -> Result<Arc<VideoFrame>, MediaError> {
         let mut read_once = || {
-            let frame = self
-                .source_for(backend, file_path, is_proxy)
-                .and_then(|source| {
-                    if is_proxy || THUMBNAILS_OF_ORIGINALS_ARE_EXACT {
-                        source.frame_at(source_time)
-                    } else {
-                        source.quick_frame_near(source_time)
-                    }
-                });
+            let frame = self.source_for(backend, file).and_then(|source| {
+                if file.is_proxy || THUMBNAILS_OF_ORIGINALS_ARE_EXACT {
+                    source.frame_at(source_time)
+                } else {
+                    source.quick_frame_near(source_time)
+                }
+            });
             if frame.is_err() {
                 self.open_sources
-                    .retain(|(open_path, _)| open_path != file_path);
+                    .retain(|open_source| open_source.file_path != file.file_path);
             }
             frame
         };
@@ -137,45 +209,49 @@ impl ThumbnailMaker {
         self.open_sources.clear();
     }
 
-    /// The open decoder of `file_path`, opened if needed (a proxy for quick
-    /// jumps), marked most recently used.
+    /// The open decoder of `file`, opened if needed (a proxy for quick jumps),
+    /// marked most recently used.
     fn source_for(
         &mut self,
         backend: &dyn MediaBackend,
-        file_path: &Path,
-        is_proxy: bool,
+        file: FileToRead<'_>,
     ) -> Result<&mut Box<dyn VideoFrameSource>, MediaError> {
+        // A decoder opened on the file's last version knows nothing of the new one.
+        self.open_sources.retain(|open_source| {
+            open_source.file_path != file.file_path || open_source.version.as_ref() == file.version
+        });
         let position = self
             .open_sources
             .iter()
-            .position(|(open_path, _)| open_path == file_path);
+            .position(|open_source| open_source.file_path == file.file_path);
         // Room is made before another decoder is opened: a phone has few.
         if position.is_none() && self.open_sources.len() >= MAXIMUM_OPEN_THUMBNAIL_SOURCES {
             self.open_sources.remove(0);
         }
-        let entry = match position {
+        let open_source = match position {
             Some(position) => self.open_sources.remove(position),
-            None if is_proxy => (
-                file_path.to_path_buf(),
-                backend.open_video_proxy(file_path)?,
-            ),
-            None => (
-                file_path.to_path_buf(),
-                backend.open_video_source_for_preview(
-                    file_path,
-                    None,
-                    SUFFICIENT_LONGER_SIDE_FOR_THUMBNAILS,
-                )?,
-            ),
+            None => OpenSource {
+                file_path: file.file_path.to_path_buf(),
+                version: file.version.cloned(),
+                source: if file.is_proxy {
+                    backend.open_video_proxy(file.file_path)?
+                } else {
+                    backend.open_video_source_for_preview(
+                        file.file_path,
+                        None,
+                        SUFFICIENT_LONGER_SIDE_FOR_THUMBNAILS,
+                    )?
+                },
+            },
         };
-        self.open_sources.push(entry);
-        let (_, source) =
+        self.open_sources.push(open_source);
+        let open_source =
             self.open_sources
                 .last_mut()
                 .ok_or_else(|| MediaError::InvalidRequest {
                     reason: "the thumbnail decoder could not be kept open".to_string(),
                 })?;
-        Ok(source)
+        Ok(&mut open_source.source)
     }
 }
 
@@ -437,6 +513,57 @@ mod tests {
             thumbnail_of(&mut maker, &backend, &format!("{index}.mp4")).unwrap();
         }
         assert_eq!(backend.most_decoders_open(), MAXIMUM_OPEN_THUMBNAIL_SOURCES);
+    }
+
+    /// A maker keeping its thumbnails in `folder`.
+    fn maker_keeping_in(folder: &Path) -> ThumbnailMaker {
+        let mut maker = ThumbnailMaker::new();
+        let cache = OverviewCache::start(folder.to_path_buf(), 1_000_000).unwrap();
+        maker.keep_thumbnails_in(Arc::new(cache));
+        maker
+    }
+
+    #[test]
+    fn a_thumbnail_kept_is_shown_again_without_opening_the_video_until_it_changes() {
+        let folder = tempfile::tempdir().unwrap();
+        let cache_folder = folder.path().join("overviews");
+        let video = folder.path().join("video.mp4");
+        std::fs::write(&video, b"first version").unwrap();
+        let backend = UnreliableVideos::default();
+        let size = PictureSize {
+            width_in_pixels: 8,
+            height_in_pixels: 8,
+        };
+        let kept = |maker: &ThumbnailMaker| maker.kept_thumbnail(&video, Timestamp::ZERO, size);
+
+        let mut maker = maker_keeping_in(&cache_folder);
+        assert!(kept(&maker).is_none());
+        let made = maker
+            .thumbnail_at(&backend, &video, Timestamp::ZERO, size)
+            .unwrap();
+        // Its cache ends with it, everything written.
+        drop(maker);
+        assert_eq!(backend.files_opened().len(), 1);
+
+        let mut maker = maker_keeping_in(&cache_folder);
+        if THUMBNAILS_OF_ORIGINALS_ARE_EXACT {
+            assert_eq!(kept(&maker), Some(made));
+        } else {
+            assert_eq!(kept(&maker), None, "a quick picture is not kept");
+        }
+        assert!(backend.files_opened().is_empty());
+
+        // Replaced while its decoder is open: opened again, and found under no name.
+        maker
+            .thumbnail_at(&backend, &video, Timestamp::ZERO, size)
+            .unwrap();
+        std::fs::write(&video, b"another video").unwrap();
+        assert!(kept(&maker).is_none());
+        maker
+            .thumbnail_at(&backend, &video, Timestamp::ZERO, size)
+            .unwrap();
+        assert_eq!(backend.files_opened().len(), 2);
+        assert_eq!(backend.most_decoders_open(), 1);
     }
 
     /// The peaks of `samples`, whose sound comes `piece_length` samples per

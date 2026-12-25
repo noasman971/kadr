@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use kadr_engine::RendererPreference;
+use kadr_engine::overview_cache::{OVERVIEW_CACHE_LIMIT_IN_BYTES, OverviewCache};
 use kadr_media::{FfmpegBackend, MediaBackend};
 
 use crate::beat_jobs::BeatAnalyses;
@@ -20,6 +21,10 @@ use crate::speech_jobs::Transcriptions;
 use crate::stabilization_job::StabilizationJobs;
 use crate::tracking_job::TrackingJobs;
 use crate::waveforms::Waveforms;
+
+/// The folder of the thumbnails and waveforms kept between sessions, beside the
+/// proxies' (decision record 0077).
+const OVERVIEW_CACHE_FOLDER_NAME: &str = "overviews";
 
 /// The app's state, managed by Tauri.
 pub struct AppState {
@@ -63,8 +68,9 @@ pub struct AppState {
 
 impl AppState {
     /// Starts the media backend and the worker threads; the preview draws on
-    /// the GPU when there is one. Proxies go in `proxy_cache_folder`; their
-    /// states are sent through `send_proxy_status`.
+    /// the GPU when there is one. Proxies go in `proxy_cache_folder`, thumbnails and
+    /// waveforms beside it; the proxies' states are sent through
+    /// `send_proxy_status`.
     ///
     /// # Errors
     ///
@@ -108,6 +114,12 @@ impl AppState {
     ) -> CommandResult<Self> {
         let backend: Arc<dyn MediaBackend> =
             Arc::new(FfmpegBackend::new().map_err(CommandError::internal)?);
+        let overviews = OverviewCache::start(
+            proxy_cache_folder.with_file_name(OVERVIEW_CACHE_FOLDER_NAME),
+            OVERVIEW_CACHE_LIMIT_IN_BYTES,
+        )
+        .map(Arc::new)
+        .map_err(CommandError::internal)?;
         let proxies = ProxyJobs::start(
             Arc::clone(&backend),
             &configuration_folder,
@@ -122,13 +134,17 @@ impl AppState {
                 preview_renderer,
             )
             .map_err(CommandError::internal)?,
-            thumbnails: ThumbnailWorker::start(Arc::clone(&backend), proxies.ready_proxies())
-                .map_err(CommandError::internal)?,
+            thumbnails: ThumbnailWorker::start_keeping_thumbnails(
+                Arc::clone(&backend),
+                proxies.ready_proxies(),
+                Arc::clone(&overviews),
+            )
+            .map_err(CommandError::internal)?,
             claude: ClaudeToolbox::new(Arc::clone(&backend)),
             backend,
             open_project: Mutex::new(None),
             timeline_sound: Arc::new(PlaybackSound::new()),
-            waveforms: Arc::default(),
+            waveforms: Arc::new(Waveforms::keeping_in(overviews)),
             configuration_folder,
             projects_folder,
             exports: ExportJobs::default(),

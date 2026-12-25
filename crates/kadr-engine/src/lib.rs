@@ -69,6 +69,7 @@ pub mod fonts;
 mod frame_reading;
 pub mod loudness;
 pub mod media_overview;
+pub mod overview_cache;
 pub mod picture_scaling;
 pub mod platform_media;
 pub mod preview;

@@ -20,6 +20,7 @@
   import { preferences } from "../../state/preferences.svelte";
   import { toasts } from "../../state/toasts.svelte";
   import { backend } from "../../api/backend";
+  import { lookAtFilesAgain } from "../../media/mediaCaches.svelte";
   import { nextUnsureMoment } from "../../blur/unsureMoments";
   import { isSubtitleFilePath } from "../../subtitles/subtitleSettings";
   import { cutTimes } from "../../timeline/placement";
@@ -264,7 +265,7 @@
   }
 </script>
 
-<svelte:window onkeydown={handleKeydown} />
+<svelte:window onkeydown={handleKeydown} onfocus={lookAtFilesAgain} />
 
 <div class="editor">
   <TopBar {view} onGoHome={goHome} {onOpenSettings} {onShowShortcuts} onExport={openExport} />

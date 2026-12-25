@@ -1,5 +1,7 @@
 //! The waveforms the timelines draw on sound clips: each file's is computed
-//! once, then kept while the app runs.
+//! once, then kept while the app runs, and on disk for the next time when the app
+//! gives an [`OverviewCache`] ([`Waveforms::keeping_in`], decision record 0077). A
+//! file that changes gets a new one.
 //!
 //! An app that opens one project after the other stops the ones still being made
 //! when it leaves a project ([`Waveforms::stop_all`]): an hour of sound takes a
@@ -12,7 +14,9 @@ use std::sync::{Arc, Mutex};
 
 use kadr_core::media_asset::MediaAssetDescription;
 use kadr_engine::MediaBackend;
-use kadr_engine::media_overview::compute_waveform_peaks_while;
+use kadr_engine::media_overview::{WaveformPeaks, compute_waveform_peaks_while};
+use kadr_engine::overview_cache::OverviewCache;
+use kadr_engine::proxies::SourceFingerprint;
 
 use crate::binary_messages::encode_waveform;
 use crate::command_error::{CommandError, CommandResult, ErrorCode};
@@ -24,9 +28,19 @@ const WAVEFORM_PEAKS_PER_SECOND: u32 = 100;
 /// The encoded waveforms made so far, by file.
 #[derive(Debug, Default)]
 pub struct Waveforms {
-    encoded_by_file: Mutex<HashMap<PathBuf, Arc<Vec<u8>>>>,
+    encoded_by_file: Mutex<HashMap<PathBuf, KeptWaveform>>,
     /// The ones asked since the last [`Self::stop_all`].
     current: Mutex<Arc<WaveformsAsked>>,
+    /// Where they are kept between sessions.
+    overviews: Option<Arc<OverviewCache>>,
+}
+
+/// An encoded waveform, and the version of the file it was made from (`None` when
+/// it could not be told).
+#[derive(Debug)]
+struct KeptWaveform {
+    version: Option<SourceFingerprint>,
+    encoded: Arc<Vec<u8>>,
 }
 
 /// The waveforms asked for one project.
@@ -50,6 +64,14 @@ impl WaveformTicket {
 }
 
 impl Waveforms {
+    /// Waveforms also kept in `overviews`, for the next session.
+    pub fn keeping_in(overviews: Arc<OverviewCache>) -> Self {
+        Self {
+            overviews: Some(overviews),
+            ..Self::default()
+        }
+    }
+
     /// A ticket for a waveform asked now.
     pub fn ticket(&self) -> WaveformTicket {
         WaveformTicket(Arc::clone(&lock_shared(&self.current)))
@@ -99,6 +121,7 @@ impl Waveforms {
         if let Some(encoded) = self.kept(description) {
             return Ok(encoded);
         }
+        let version = SourceFingerprint::of(&description.file_path).ok();
         let waveform =
             compute_waveform_peaks_while(backend, description, WAVEFORM_PEAKS_PER_SECOND, || {
                 ticket.is_still_wanted()
@@ -113,16 +136,46 @@ impl Waveforms {
                     "the project this waveform was for is left",
                 )
             })?;
-        let encoded = Arc::new(encode_waveform(&waveform));
-        lock_shared(&self.encoded_by_file)
-            .insert(description.file_path.clone(), Arc::clone(&encoded));
-        Ok(encoded)
+        if let (Some(overviews), Some(version)) = (&self.overviews, &version) {
+            // Not under this version's name if the file changed while it was read.
+            let is_unchanged =
+                SourceFingerprint::of(&description.file_path).is_ok_and(|now| now == *version);
+            if is_unchanged {
+                overviews.keep_waveform(version, &waveform);
+            }
+        }
+        Ok(self.keep(description, version, &waveform))
     }
 
+    /// The waveform kept of a file, as long as the file is the one it was made from
+    /// (or cannot be looked at any more).
     fn kept(&self, description: &MediaAssetDescription) -> Option<Arc<Vec<u8>>> {
-        lock_shared(&self.encoded_by_file)
-            .get(&description.file_path)
-            .cloned()
+        let version = SourceFingerprint::of(&description.file_path).ok();
+        if let Some(kept) = lock_shared(&self.encoded_by_file).get(&description.file_path)
+            && (version.is_none() || kept.version == version)
+        {
+            return Some(Arc::clone(&kept.encoded));
+        }
+        let version = version?;
+        let overviews = self.overviews.as_ref()?;
+        let waveform = overviews.waveform_of(&version, WAVEFORM_PEAKS_PER_SECOND)?;
+        Some(self.keep(description, Some(version), &waveform))
+    }
+
+    /// Keeps the waveform of a file in memory, and gives it encoded.
+    fn keep(
+        &self,
+        description: &MediaAssetDescription,
+        version: Option<SourceFingerprint>,
+        waveform: &WaveformPeaks,
+    ) -> Arc<Vec<u8>> {
+        let encoded = Arc::new(encode_waveform(waveform));
+        let kept = KeptWaveform {
+            version,
+            encoded: Arc::clone(&encoded),
+        };
+        lock_shared(&self.encoded_by_file).insert(description.file_path.clone(), kept);
+        encoded
     }
 }
 
@@ -235,5 +288,83 @@ mod tests {
         assert!(started.try_recv().is_err(), "no other range of it was read");
         assert!(waveforms.kept(&long).is_none());
         assert!(waveforms.kept(&sound("next.m4a", 10)).is_some());
+    }
+
+    /// Sounds as loud as the first byte of their file says; counts its readings.
+    #[derive(Default)]
+    struct LoudnessInTheFile {
+        readings: Mutex<usize>,
+    }
+
+    impl MediaBackend for LoudnessInTheFile {
+        fn probe(&self, _: &Path) -> Result<MediaAssetDescription, MediaError> {
+            unreachable!("the sounds are described by hand")
+        }
+
+        fn open_video_source(&self, _: &Path) -> Result<Box<dyn VideoFrameSource>, MediaError> {
+            unreachable!("sound only")
+        }
+
+        fn decode_audio_segment(&self, _: &AudioSegmentRequest) -> Result<AudioBuffer, MediaError> {
+            unreachable!("a waveform reads the sound as it is decoded")
+        }
+
+        fn stream_audio_segment(
+            &self,
+            request: &AudioSegmentRequest,
+            on_samples: &mut dyn FnMut(&[f32]),
+        ) -> Result<(), MediaError> {
+            *self.readings.lock().unwrap() += 1;
+            let loudness = std::fs::read(&request.file_path).unwrap()[0];
+            on_samples(&[f32::from(loudness) / 255.0; 2_000]);
+            Ok(())
+        }
+
+        fn create_export_sink(
+            &self,
+            _: &ExportSinkSettings,
+        ) -> Result<Box<dyn ExportSink>, MediaError> {
+            unreachable!("nothing is exported")
+        }
+    }
+
+    impl LoudnessInTheFile {
+        /// How many times a sound was read since the last call.
+        fn readings(&self) -> usize {
+            std::mem::take(&mut *self.readings.lock().unwrap())
+        }
+    }
+
+    #[test]
+    fn a_waveform_is_read_once_for_every_session_until_its_file_changes() {
+        let folder = tempfile::tempdir().unwrap();
+        let file_path = folder.path().join("sound.wav");
+        let sound = sound(&file_path.to_string_lossy(), 1);
+        let new_session = || {
+            let cache = OverviewCache::start(folder.path().join("overviews"), 1_000_000);
+            Waveforms::keeping_in(Arc::new(cache.unwrap()))
+        };
+        let backend = LoudnessInTheFile::default();
+        // The first peak, after the four bytes of the peaks per second.
+        let first_peak =
+            |waveforms: &Waveforms| waveforms.encoded_waveform_of(&backend, &sound).unwrap()[4];
+
+        std::fs::write(&file_path, [100]).unwrap();
+        let waveforms = new_session();
+        assert_eq!((first_peak(&waveforms), first_peak(&waveforms)), (100, 100));
+        assert_eq!(backend.readings(), 1);
+        drop(waveforms);
+
+        let waveforms = new_session();
+        assert_eq!(first_peak(&waveforms), 100);
+        assert_eq!(backend.readings(), 0, "found on disk");
+
+        // Another sound under the same name, the app open, then in a new session.
+        std::fs::write(&file_path, [200, 0]).unwrap();
+        assert_eq!(first_peak(&waveforms), 200);
+        assert_eq!(backend.readings(), 1);
+        drop(waveforms);
+        std::fs::write(&file_path, [50, 0, 0]).unwrap();
+        assert_eq!(first_peak(&new_session()), 50);
     }
 }
