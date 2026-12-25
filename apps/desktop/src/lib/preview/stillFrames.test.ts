@@ -132,6 +132,18 @@ describe("the preview while the playhead is moved by hand", () => {
     expect(preview.next()).toMatchObject({ seconds: 17, isQuick: false });
   });
 
+  it("asks for the exact frame when the near one cannot be made", async () => {
+    const preview = await previewAtTheStart();
+    preview.showAt(10);
+    await preview.next().fail("no keyframe there");
+    const exact = preview.next();
+    expect(exact).toMatchObject({ seconds: 10, isQuick: false });
+    expect(preview.failures).toEqual([]);
+    await exact.fail("damaged file");
+    expect(preview.failures).toEqual(["damaged file"]);
+    expect(preview.hasNoRequest()).toBe(true);
+  });
+
   it("goes on after a frame that failed or that a newer one replaced", async () => {
     const preview = await previewAtTheStart();
     preview.showAt(0.1);

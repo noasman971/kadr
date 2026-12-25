@@ -82,7 +82,13 @@ export class StillFrames<Wanted extends { timeTicks: number }, Frame> {
       }
       this.app.draw(frame);
     } catch (error) {
-      if (!this.app.isSuperseded(error)) {
+      if (this.app.isSuperseded(error)) {
+        return;
+      }
+      if (isQuick) {
+        // The exact frame may still come: it is the one that says what is wrong.
+        this.isNewerFrameWanted = true;
+      } else {
         this.app.onFailure(error);
       }
     }
