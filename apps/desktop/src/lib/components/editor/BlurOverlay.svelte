@@ -34,6 +34,7 @@
   import { backend } from "../../api/backend";
   import { blurTool } from "../../state/blurTool.svelte";
   import { editor } from "../../state/editor.svelte";
+  import { placeTool } from "../../state/placeTool.svelte";
   import { playback } from "../../state/playback.svelte";
   import Button from "../../ui/Button.svelte";
   import Icon from "../../ui/Icon.svelte";
@@ -250,7 +251,8 @@
   onpointerup={handlePointerUp}
   onpointercancel={handlePointerUp}
 >
-  {#if overlay && displayMatrix}
+  <!-- A clip the mouse moves leaves its boxes behind until it is let go (`placeTool`). -->
+  {#if overlay && displayMatrix && !placeTool.trial}
     {#each overlay.blurBoxes.filter((box) => box.effectId !== blurTool.correctedEffectId) as box (box.effectId)}
       {@const isSure = box.confidence === "confident"}
       <g

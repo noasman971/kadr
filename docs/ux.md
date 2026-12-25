@@ -280,8 +280,9 @@ to be taken again.
 
 The outline is not there while the edit plays, in full screen, while the blur tool or the
 eyedropper is on, when several clips are selected, nor when the chosen clip does not show
-under the playhead. The boxes of a clip's blurs stay above it: a press on one corrects the
-blur. Subtitles are placed by their track's style, not here.
+under the playhead. The boxes of a clip's blurs stay above it (a press on one corrects
+the blur) and are not drawn while the clip moves. Subtitles are placed by their track's
+style, not here.
 
 With nothing selected, the inspector shows the **project** (phase 8j):
 

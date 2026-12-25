@@ -78,5 +78,6 @@ Option 2, then 3, then 3.
 - Subtitles are not placed with the mouse: their place is their track's style.
 - **To remove it**: the `PlaceOverlay` line, its import and the two `placeTool` readings
   of `PreviewPanel.svelte`, `PlaceOverlay.svelte`, `placeTool.svelte.ts`,
-  `placeHandles.ts`, the `place.*` messages and the line of the shortcuts' list. The
+  `placeHandles.ts`, the `place.*` messages, the line of the shortcuts' list and
+  `!placeTool.trial` in `BlurOverlay.svelte`. The
   shared files stay, for the phone; `mousePlacing.ts` keeps the inspector's limits.
