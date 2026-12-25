@@ -194,17 +194,21 @@ impl ProxyBoard {
         !(self.to_find.is_empty() && self.to_judge.is_empty() && self.queue.is_empty())
     }
 
-    /// Whether the proxy of `file_path` is being made or waits to be.
+    /// Whether the proxy of `file_path` waits to be made.
+    fn is_queued(&self, file_path: &Path) -> bool {
+        self.queue
+            .iter()
+            .any(|(queued, _)| queued.file_path == file_path)
+    }
+
+    /// Whether the proxy of `file_path` is being made or waits to be. One told to
+    /// stop does not count, though it takes a moment to: asked again meanwhile, it
+    /// is made again.
     fn is_busy_with(&self, file_path: &Path) -> bool {
-        let is_current = self
-            .current
-            .as_ref()
-            .is_some_and(|(current_path, _)| current_path == file_path);
-        is_current
-            || self
-                .queue
-                .iter()
-                .any(|(queued, _)| queued.file_path == file_path)
+        let is_being_made = self.current.as_ref().is_some_and(|(current_path, stop)| {
+            current_path == file_path && !stop.load(Ordering::Relaxed)
+        });
+        is_being_made || self.is_queued(file_path)
     }
 
     /// The next thing the checking thread does.
@@ -294,6 +298,10 @@ impl ProxyShared {
                 return false;
             }
             self.ready.add(proxy);
+            // Asked again while it was being stopped, too late to be.
+            board
+                .queue
+                .retain(|(queued, _)| queued.file_path != file_path);
             board.states.insert(file_path.clone(), state.clone());
         }
         self.tell_state(&file_path, Some(state));
@@ -754,9 +762,17 @@ fn make_proxy(
         // Stopped by turning proxies off or clearing the cache: nothing to show.
         Ok(ProxyMakingOutcome::Cancelled) if !is_automatic => shared.set_state(file_path, None),
         Ok(ProxyMakingOutcome::Cancelled) => {
-            let was_forgotten = !shared.lock_board().noticed.contains(file_path);
-            let state = (!was_forgotten).then_some(ProxyState::Stopped);
-            shared.set_state(file_path, state);
+            let (was_forgotten, is_asked_again) = {
+                let board = shared.lock_board();
+                (
+                    !board.noticed.contains(file_path),
+                    board.is_queued(file_path),
+                )
+            };
+            if !is_asked_again {
+                let state = (!was_forgotten).then_some(ProxyState::Stopped);
+                shared.set_state(file_path, state);
+            }
         }
         Err(error) => shared.set_state(
             file_path,
@@ -1095,6 +1111,36 @@ mod tests {
         assert_eq!(test.next_started(), "video");
         assert!(test.jobs.ready_proxies().proxy_paths().is_empty());
         test.go_on.send(true).unwrap();
+        test.wait_until_ready("video");
+    }
+
+    #[test]
+    fn a_proxy_asked_again_while_it_is_being_stopped_is_made_again() {
+        let test = TestJobs::start();
+        let project = test.project_of(&["video"]);
+        test.jobs.notice_media_of(&project);
+        assert_eq!(test.next_started(), "video");
+        test.jobs.forget_every_proxy();
+        test.wait_until("video", Option::is_none);
+
+        test.jobs.notice_media_of(&project);
+        test.wait_until("video", |state| {
+            matches!(state, Some(ProxyState::Queued { .. }))
+        });
+        while !test
+            .jobs
+            .shared
+            .lock_board()
+            .is_queued(&test.video("video"))
+        {
+            thread::sleep(Duration::from_millis(1));
+        }
+        // Only now does the first one notice that it is stopped.
+        test.go_on.send(true).unwrap();
+        assert_eq!(test.next_started(), "video");
+        test.go_on.send(true).unwrap();
+        let next_state = test.statuses.recv_timeout(TIMEOUT).unwrap().proxy;
+        assert!(matches!(next_state, Some(ProxyState::Making { .. })));
         test.wait_until_ready("video");
     }
 
