@@ -9,6 +9,10 @@
 // the output's latency (a Bluetooth headset's included): the pictures wait for
 // the sound, never the other way round.
 //
+// A resting output takes a while to run again (0.06 to 0.24 s on the emulator):
+// it stays awake for a moment after a pause, and Play then only waits for the
+// sound itself (decision record 0127). It rests at once when the page is hidden.
+//
 // When the web view has no audio output, or its clock stops, playback goes on
 // without sound on the frame player's own clock.
 
@@ -30,6 +34,11 @@ export const CLOCK_START_POLL_MILLISECONDS = 20;
 export const FEED_INTERVAL_MILLISECONDS = 200;
 /** How long the output may take to start before playback goes on without sound. */
 export const OUTPUT_START_TIMEOUT_MILLISECONDS = 1_500;
+/**
+ * How long the output stays awake after a pause, playing nothing: long enough to
+ * look at a picture, change something and play again, short enough for the battery.
+ */
+export const OUTPUT_AWAKE_MILLISECONDS = 15_000;
 /** An output clock that has not moved for this long has stopped. */
 export const FROZEN_CLOCK_MILLISECONDS = 1_000;
 /**
@@ -125,6 +134,8 @@ export class SoundPlayer {
   private clockOffset: number | null = null;
   /** Bumped on every start and stop: answers for an older run are dropped. */
   private run = 0;
+  /** The output's time when the sound last stopped, while the output is kept awake (`null`: it rests). */
+  private awakeSince: number | null = null;
 
   constructor(private readonly dependencies: SoundDependencies) {}
 
@@ -143,7 +154,8 @@ export class SoundPlayer {
     if (!output) {
       return false;
     }
-    const timeAtResume = output.currentTime;
+    // An output kept awake has shown that its clock moves: nothing to wait for.
+    const timeAtResume = this.awakeSince ?? output.currentTime;
     const resumed = output.resume().then(
       () => true,
       () => false,
@@ -205,7 +217,10 @@ export class SoundPlayer {
     return contextTime * 1_000 + this.clockOffset;
   }
 
-  /** Stops the sound at once (pause, seek, another project). */
+  /**
+   * Stops the sound at once (pause, seek, another project). The output stays awake
+   * for a moment, in case Play comes next.
+   */
   stop(): void {
     this.run += 1;
     const playing = this.playing;
@@ -222,8 +237,24 @@ export class SoundPlayer {
       }
     }
     playing.sources.clear();
-    // A paused output keeps the phone's audio awake: let it rest.
+    this.awakeSince = this.output?.currentTime ?? null;
+    void this.restLater(this.run);
+  }
+
+  /** Stops the sound and lets the output rest now, whatever comes next (the page is hidden). */
+  rest(): void {
+    this.stop();
+    this.awakeSince = null;
+    // An output awake keeps the phone's audio awake.
     void this.output?.suspend().catch(() => undefined);
+  }
+
+  /** Lets the output rest after a moment, unless something played since the stop numbered `run`. */
+  private async restLater(run: number): Promise<void> {
+    await this.dependencies.wait(OUTPUT_AWAKE_MILLISECONDS);
+    if (run === this.run) {
+      this.rest();
+    }
   }
 
   /** The output at `sampleRate`, created at the first start; `null` when the web view has none. */
@@ -231,6 +262,7 @@ export class SoundPlayer {
     if (this.output && this.output.sampleRate !== sampleRate) {
       const old = this.output;
       this.output = null;
+      this.awakeSince = null;
       void (old as Partial<Pick<AudioContext, "close">>).close?.().catch(() => undefined);
     }
     if (!this.output) {
@@ -245,8 +277,9 @@ export class SoundPlayer {
 
   /**
    * Whether the output runs, waiting a moment for it to start. Its clock only
-   * moves once it renders, a while after it says it runs (half a second on
-   * the emulator): a piece scheduled before that would start late.
+   * moves past `timeAtResume` once it renders, a while after it says it runs
+   * (half a second on the emulator): a piece scheduled before that would start
+   * late.
    */
   private async whenRunning(output: SoundOutput, resumed: Promise<boolean>, timeAtResume: number): Promise<boolean> {
     const deadline = this.dependencies.now() + OUTPUT_START_TIMEOUT_MILLISECONDS;

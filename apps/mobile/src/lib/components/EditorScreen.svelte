@@ -137,7 +137,7 @@
   onMount(() => {
     const pauseWhenHidden = () => {
       if (document.hidden) {
-        editorSession.pause();
+        editorSession.pauseAndRest();
       }
     };
     document.addEventListener("visibilitychange", pauseWhenHidden);
