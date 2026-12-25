@@ -3,13 +3,14 @@
 //! Built on the `ffmpeg-next` crate, which links to the FFmpeg libraries
 //! (version 7 or newer). See README.md for how to install them.
 //!
-//! Only `stream_tag`, `stream_choice`, `sound_filters` and `known_files` contain `unsafe`
-//! code: a field that `ffmpeg-next` cannot set, or a call it does not offer (decision
-//! records 0100 and 0078).
+//! Only `stream_tag`, `stream_choice`, `sound_filters`, `known_files` and
+//! `encoder_picture` contain `unsafe` code: a field that `ffmpeg-next` cannot set, or a
+//! call it does not offer (decision records 0100 and 0078).
 
 mod audio_segment;
 mod audio_track;
 mod display_matrix;
+mod encoder_picture;
 mod export_capabilities;
 mod known_files;
 mod mp4_sink;
