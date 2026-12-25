@@ -16,7 +16,7 @@
 //!    is trimmed to [`PROXY_CACHE_LIMIT_IN_BYTES`].
 //!
 //! Both take the videos under the playhead first, then the open project's, then
-//! those of the projects left ([`VideoPreference`]). The proxy being made is never
+//! those of the projects left (`VideoPreference`). The proxy being made is never
 //! stopped for another one.
 //!
 //! The user can stop a proxy, make it again, turn automatic proxies off (then
