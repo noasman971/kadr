@@ -244,6 +244,9 @@ export interface ColorLutView {
   isMissing: boolean;
 }
 
+/** What *On every clip* gives the other clips: the colour settings, the look, or the background fill. */
+export type CopiedSetting = "color" | "look" | "background";
+
 export type BlurStyleChoice = "blur" | "pixels" | "mask";
 export type BlurShapeChoice = "ellipse" | "rectangle";
 export type Confidence = "confident" | "uncertain" | "lost";
@@ -959,6 +962,8 @@ export type EditRequest =
   /** Only the strength: a file is chosen with `backend.chooseClipLutFile`, which reads it first. */
   | { type: "setClipLut"; clipId: number; changes: { strength?: number } }
   | { type: "removeClipLut"; clipId: number }
+  /** The other clips of the clip's track become like it for `setting`, and for nothing else. */
+  | { type: "copySettingsToClips"; clipId: number; setting: CopiedSetting }
   | { type: "setClipText"; clipId: number; changes: TextChanges }
   | { type: "addTitle"; startTicks: number; text: string; style: TitleStyle }
   /** How a title appears (`start`) or disappears (`end`): only what changes; a new one starts as a 0.8 s fade. */
@@ -1330,6 +1335,12 @@ export type EditNotice =
       /** The phone moved a clip over the main video: its subtitles went, though it is still heard (`editing/overlays.rs`). */
       type: "subtitlesRemoved";
       cueCount: number;
+    }
+  | {
+      /** The other clips of a track became like one of them (`editing/copied_settings.rs`). */
+      type: "settingsCopied";
+      setting: CopiedSetting;
+      clipCount: number;
     }
   | {
       type: "subtitlesTranscribed";

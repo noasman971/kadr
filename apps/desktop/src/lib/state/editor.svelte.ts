@@ -21,6 +21,7 @@ import type {
   TranscribedSubtitles,
 } from "../api/types";
 import { namesOfBlurs } from "../blur/unsureMoments";
+import { copiedMessageKey, type ReadyLookId } from "../color/readyLooks";
 import { quoted, t, translations, undoStepDisplayName } from "../i18n/i18n.svelte";
 import { snapToFrame, ticksToSeconds, type FrameRate } from "../time/ticks";
 import { clipsById, findClip } from "../timeline/clipIndex";
@@ -248,6 +249,11 @@ class EditorState {
     openingIdentity: number | null = this.shownOpeningIdentity(),
   ): Promise<void> {
     await this.applyChange(() => backend.chooseClipLutFile(clipId, filePath, openingIdentity));
+  }
+
+  /** Gives a clip one of Kadr's own looks (one undo step), in the project of `openingIdentity` only. */
+  async chooseReadyLook(clipId: number, look: ReadyLookId, openingIdentity: number | null): Promise<void> {
+    await this.applyChange(() => backend.chooseReadyLook(clipId, look, openingIdentity));
   }
 
   /** Gives a title a named style's look (one undo step), in the project of `openingIdentity` only. */
@@ -585,6 +591,12 @@ class EditorState {
           tone: "info",
           message: t("toast.mediaReplaced"),
           details: changes.length > 0 ? changes.join("\n") : undefined,
+          action: this.undoActionFor(view),
+        });
+      } else if (notice.type === "settingsCopied") {
+        toasts.show({
+          tone: "success",
+          message: t(copiedMessageKey(notice.setting, notice.clipCount), { count: notice.clipCount }),
           action: this.undoActionFor(view),
         });
       } else if (notice.type === "subtitlesTranscribed") {

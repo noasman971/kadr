@@ -5,6 +5,7 @@
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 
+use kadr_app_backend::ready_looks::draw_look_tiles;
 use kadr_core::ids::{ClipId, MediaAssetId};
 use kadr_core::media_asset::MediaAssetDescription;
 use kadr_core::time::Timestamp;
@@ -64,6 +65,28 @@ pub async fn get_thumbnail(
         bounded_size(max_width, max_height, LARGEST_THUMBNAIL_SIDE_IN_PIXELS),
     );
     wait_for_picture(answer).await
+}
+
+/// The clip's own frame at `time_ticks`, plain and with each of Kadr's looks, to
+/// choose from: one binary message (`kadr_app_backend::ready_looks`). Refused when
+/// another project was opened since the view the page shows.
+#[tauri::command]
+pub async fn get_look_tiles(
+    state: State<'_, AppState>,
+    clip_id: ClipId,
+    time_ticks: u64,
+    opening_identity: Option<u64>,
+) -> CommandResult<Response> {
+    let (project, _) = state.with_open_project(|open_project| {
+        open_project.snapshot_of_shown_opening(opening_identity)
+    })?;
+    let backend = Arc::clone(&state.backend);
+    tauri::async_runtime::spawn_blocking(move || {
+        draw_look_tiles(&project, backend.as_ref(), clip_id, time_ticks)
+    })
+    .await
+    .map_err(CommandError::internal)?
+    .map(Response::new)
 }
 
 /// The colour clip `clip_id` shows at `time_ticks` around source point

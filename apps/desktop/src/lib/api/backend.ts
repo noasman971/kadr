@@ -14,6 +14,7 @@ import {
   type Waveform,
   type YuvFrame,
 } from "./binaryMessages";
+import { LOOK_TILES, type ReadyLookId } from "../color/readyLooks";
 import type {
   AddFoundSoundRequest,
   BlurShapeChoice,
@@ -98,6 +99,15 @@ export const backend = {
    */
   chooseClipLutFile: (clipId: number, filePath: string, openingIdentity: number | null) =>
     invoke<EditResponse>("choose_clip_lut_file", { clipId, filePath, openingIdentity }),
+  /** Gives the clip one of Kadr's own looks (one undo step), in the project of `openingIdentity` only. */
+  chooseReadyLook: (clipId: number, lookId: ReadyLookId, openingIdentity: number | null) =>
+    invoke<EditResponse>("choose_ready_look", { clipId, lookId, openingIdentity }),
+  /** The clip's own frame at `timeTicks`, in the order of `LOOK_TILES`. */
+  getLookTiles: async (clipId: number, timeTicks: number, openingIdentity: number | null) =>
+    decodeRgbaPictures(
+      await invoke<ArrayBuffer>("get_look_tiles", { clipId, timeTicks, openingIdentity }),
+      LOOK_TILES.length,
+    ),
   /** Reads an `.srt` file, then adds its cues on a new subtitle track (one undo step). */
   importSubtitleFile: (filePath: string) => invoke<EditResponse>("import_subtitle_file", { filePath }),
   /** Writes a subtitle track's cues to an `.srt` file; answers how many. */
