@@ -18,9 +18,10 @@
 //! Decision record: `docs/decisions/0086-loudness-normalisation.md`.
 
 use std::f64::consts::PI;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{self, Receiver};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
+use std::time::Duration;
 
 use kadr_core::clip::{AnimatableProperty, Clip, ClipContent};
 use kadr_core::commands::{EditCommand, ScaleClipVolume};
@@ -57,6 +58,9 @@ const DECODED_PIECE_LENGTH: TimeSpan = TimeSpan::from_whole_seconds(30);
 
 /// The most clips measured at once.
 const MOST_CLIPS_MEASURED_AT_ONCE: usize = if cfg!(target_os = "android") { 2 } else { 4 };
+
+/// How often a measure asks whether to go on while no clip ends.
+const STOP_CHECK_INTERVAL: Duration = Duration::from_millis(100);
 
 /// One second-order filter section (transposed direct form II).
 #[derive(Debug, Clone, Copy)]
@@ -260,8 +264,10 @@ pub fn clips_with_sound(project: &Project) -> Vec<ClipId> {
     clips.into_iter().map(|clip| clip.id).collect()
 }
 
-/// Measures each of `clip_ids`, several at once. After each clip, `keep_going`
-/// receives the fraction measured (0 to 1) and returns `false` to stop.
+/// Measures each of `clip_ids`, several at once. After each clip, and several
+/// times per second meanwhile, `keep_going` receives the fraction measured, from
+/// 0 to 1, and returns `false` to stop: the clips being measured are then left at
+/// the next piece of sound.
 ///
 /// # Errors
 ///
@@ -286,11 +292,12 @@ pub fn measure_clips_loudness(
         .min(MOST_CLIPS_MEASURED_AT_ONCE)
         .min(clips.len());
     let next_clip = AtomicUsize::new(0);
+    let is_stopped = AtomicBool::new(false);
     thread::scope(|scope| {
         let (sender, measures) = mpsc::channel();
         for _ in 0..thread_count {
             let sender = sender.clone();
-            let (clips, next_clip) = (&clips, &next_clip);
+            let (clips, next_clip, is_stopped) = (&clips, &next_clip, &is_stopped);
             scope.spawn(move || {
                 loop {
                     // Each thread takes the next clip, in order.
@@ -298,7 +305,9 @@ pub fn measure_clips_loudness(
                     let Some(clip) = clips.get(index) else {
                         return;
                     };
-                    let measure = measure_clip(project, backend, clip);
+                    let measure = measure_clip(project, backend, clip, &|| {
+                        !is_stopped.load(Ordering::Relaxed)
+                    });
                     if sender.send((index, measure)).is_err() {
                         return;
                     }
@@ -307,7 +316,14 @@ pub fn measure_clips_loudness(
         }
         drop(sender);
         let start_no_other_clip = || next_clip.store(clips.len(), Ordering::Relaxed);
-        collect_measures(&measures, clips.len(), &mut keep_going, start_no_other_clip)
+        let measures =
+            collect_measures(&measures, clips.len(), &mut keep_going, start_no_other_clip);
+        // Before the threads are waited for. After a failure, those clips are all
+        // measured already.
+        if matches!(measures, Err(LoudnessError::Stopped)) {
+            is_stopped.store(true, Ordering::Relaxed);
+        }
+        measures
     })
     .map(|measures| {
         clip_ids
@@ -332,11 +348,15 @@ fn collect_measures(
 ) -> Result<Vec<Option<f64>>, LoudnessError> {
     let mut measures = vec![None; clip_count];
     let mut first_failure: Option<(usize, MediaError)> = None;
-    for (done_count, (index, measure)) in received.iter().enumerate() {
-        match measure {
-            Ok(measure) => measures[index] = measure,
+    let mut done_count = 0;
+    loop {
+        match received.recv_timeout(STOP_CHECK_INTERVAL) {
+            Ok((index, Ok(measure))) => {
+                measures[index] = measure;
+                done_count += 1;
+            }
             // The clips before this one were started: they may still fail, too.
-            Err(error) => {
+            Ok((index, Err(error))) => {
                 start_no_other_clip();
                 if first_failure
                     .as_ref()
@@ -345,8 +365,11 @@ fn collect_measures(
                     first_failure = Some((index, error));
                 }
             }
+            Err(RecvTimeoutError::Timeout) => {}
+            // Every thread ended.
+            Err(RecvTimeoutError::Disconnected) => break,
         }
-        if first_failure.is_none() && !keep_going((done_count + 1) as f64 / clip_count as f64) {
+        if !keep_going(done_count as f64 / clip_count as f64) {
             start_no_other_clip();
             return Err(LoudnessError::Stopped);
         }
@@ -357,11 +380,13 @@ fn collect_measures(
     }
 }
 
-/// The integrated loudness of one clip as it sounds in the edit.
+/// The integrated loudness of one clip as it sounds in the edit. Whatever it
+/// gives once `keep_going` says no is not a measure.
 fn measure_clip(
     project: &Project,
     backend: &dyn MediaBackend,
     clip: &Clip,
+    keep_going: &dyn Fn() -> bool,
 ) -> Result<Option<f64>, MediaError> {
     let ClipContent::Media(segment) = &clip.content else {
         return Ok(None);
@@ -377,13 +402,14 @@ fn measure_clip(
     if let Some(recipe) = clip_sound_recipe(project, clip, sample_rate)
         .filter(|recipe| recipe.processes_the_decoded_sound())
     {
-        let sound = recipe.render(backend)?;
-        meter.push_interleaved_stereo(sound.interleaved_samples(), &gain);
+        if let Some(sound) = recipe.render_while(backend, keep_going)? {
+            meter.push_interleaved_stereo(sound.interleaved_samples(), &gain);
+        }
         return Ok(meter.integrated_loudness_in_lufs());
     }
     let clip_duration = clip.timeline_duration();
     let mut piece_start = TimeSpan::ZERO;
-    while piece_start < clip_duration {
+    while piece_start < clip_duration && keep_going() {
         let piece_end = (piece_start + DECODED_PIECE_LENGTH).min(clip_duration);
         let first_sample = sample_index_at(Timestamp::ZERO + piece_start, sample_rate);
         let end_sample = sample_index_at(Timestamp::ZERO + piece_end, sample_rate);
@@ -495,6 +521,20 @@ pub fn is_accepted_target(target_in_lufs: f64) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::ops::ControlFlow;
+    use std::path::Path;
+
+    use kadr_core::commands::{
+        AddClip, AddEffect, AddTrack, CreatedObjectsExt, ImportMedia, TrackPosition,
+    };
+    use kadr_core::effect::EffectKind;
+    use kadr_core::history::EditSession;
+    use kadr_core::media_asset::{AudioFormat, MediaAssetDescription, MediaKind};
+    use kadr_core::project::ProjectSettings;
+    use kadr_core::sound_effect::Echo;
+    use kadr_core::timeline::TrackKind;
+    use kadr_media::{ExportSink, ExportSinkSettings, VideoFrameSource};
+
     use super::*;
 
     /// A stereo sine of `amplitude` (peak, 1 = full scale) at `frequency`.
@@ -623,7 +663,8 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.to_string().contains("first.wav"), "{error}");
-        assert_eq!((calls, stops.get()), (1, 2));
+        // Asked at each clip all the same: the measure can still be stopped.
+        assert_eq!((calls, stops.get()), (4, 2));
     }
 
     #[test]
@@ -636,6 +677,124 @@ mod tests {
         assert!(matches!(result, Err(LoudnessError::Stopped)));
         assert_eq!(stops.get(), 1);
         drop(sender);
+    }
+
+    /// Silent files that take a while to decode, a second at a time.
+    #[derive(Default)]
+    struct SlowFiles {
+        seconds_decoded: AtomicUsize,
+    }
+
+    impl MediaBackend for SlowFiles {
+        fn probe(&self, _: &Path) -> Result<MediaAssetDescription, MediaError> {
+            unreachable!("the project is described by hand")
+        }
+
+        fn open_video_source(&self, _: &Path) -> Result<Box<dyn VideoFrameSource>, MediaError> {
+            unreachable!("sound only")
+        }
+
+        fn decode_audio_segment(
+            &self,
+            request: &AudioSegmentRequest,
+        ) -> Result<AudioBuffer, MediaError> {
+            let mut samples = Vec::new();
+            self.stream_audio_segment(request, &mut |second| samples.extend_from_slice(second))?;
+            Ok(AudioBuffer::from_interleaved_stereo(
+                request.output_sample_rate_in_hertz,
+                samples,
+            ))
+        }
+
+        fn stream_audio_segment_while(
+            &self,
+            request: &AudioSegmentRequest,
+            on_samples: &mut dyn FnMut(&[f32]) -> ControlFlow<()>,
+        ) -> Result<(), MediaError> {
+            let silence = vec![0.0; request.output_samples_per_channel * 2];
+            for second in silence.chunks(2 * request.output_sample_rate_in_hertz as usize) {
+                thread::sleep(Duration::from_millis(2));
+                self.seconds_decoded.fetch_add(1, Ordering::Relaxed);
+                if on_samples(second).is_break() {
+                    break;
+                }
+            }
+            Ok(())
+        }
+
+        fn create_export_sink(
+            &self,
+            _: &ExportSinkSettings,
+        ) -> Result<Box<dyn ExportSink>, MediaError> {
+            unreachable!("nothing is exported")
+        }
+    }
+
+    /// A clip of 900 seconds of sound, and its number.
+    fn session_with_a_long_sound() -> (EditSession, ClipId) {
+        let mut session =
+            EditSession::new(Project::new(ProjectSettings::landscape_1080p())).unwrap();
+        let track_id = session
+            .execute(AddTrack::new(TrackKind::Audio, TrackPosition::Top))
+            .unwrap()
+            .first_track_id()
+            .unwrap();
+        let media_id = session
+            .execute(ImportMedia::new(MediaAssetDescription {
+                file_path: "long.wav".into(),
+                display_name: "long.wav".to_string(),
+                kind: MediaKind::Audio,
+                duration: Some(TimeSpan::from_whole_seconds(900)),
+                picture_size: None,
+                frame_rate: None,
+                audio_format: Some(AudioFormat {
+                    sample_rate_in_hertz: MEASUREMENT_SAMPLE_RATE_IN_HERTZ,
+                    channel_count: 2,
+                }),
+            }))
+            .unwrap()
+            .first_media_asset_id()
+            .unwrap();
+        let clip_id = session
+            .execute(AddClip::media(
+                track_id,
+                media_id,
+                Timestamp::ZERO,
+                Timestamp::ZERO + TimeSpan::from_whole_seconds(900),
+                Timestamp::ZERO,
+            ))
+            .unwrap()
+            .first_clip_id()
+            .unwrap();
+        (session, clip_id)
+    }
+
+    #[test]
+    fn a_stopped_measure_leaves_a_long_clip_where_it_is() {
+        let (mut session, clip_id) = session_with_a_long_sound();
+        // First the clip as it is, read in pieces, then with an effect, read whole.
+        for has_an_effect in [false, true] {
+            if has_an_effect {
+                let echo = EffectKind::Echo(Echo {
+                    delay_in_seconds: 0.3,
+                    feedback_fraction: 0.3,
+                    volume_fraction: 0.5,
+                });
+                session.execute(AddEffect::new(clip_id, echo)).unwrap();
+            }
+            let backend = SlowFiles::default();
+            let mut fractions = Vec::new();
+            let result =
+                measure_clips_loudness(session.project(), &backend, &[clip_id], |fraction| {
+                    fractions.push(fraction);
+                    false
+                });
+            assert!(matches!(result, Err(LoudnessError::Stopped)));
+            // Asked while the clip was being read, which stopped there.
+            assert_eq!(fractions, [0.0]);
+            let seconds_decoded = backend.seconds_decoded.load(Ordering::Relaxed);
+            assert!(seconds_decoded < 900, "the whole clip was read");
+        }
     }
 
     #[test]
