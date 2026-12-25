@@ -140,9 +140,8 @@
   .header {
     display: flex;
     align-items: center;
-    gap: var(--space-2);
     height: var(--panel-header-height);
-    padding: 0 var(--space-2) 0 var(--space-3);
+    padding: 0 var(--space-2);
     border-bottom: 1px solid var(--color-border);
     flex: none;
     container-type: inline-size;
@@ -167,6 +166,12 @@
     font-weight: var(--font-weight-medium);
     line-height: 1.2;
     cursor: pointer;
+  }
+  /* A narrow library: the four names and the import button stand side by side. */
+  @container (max-width: 250px) {
+    .tabs button {
+      padding: 0 4px;
+    }
   }
   .tabs button:hover {
     color: var(--color-text);
