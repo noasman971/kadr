@@ -96,10 +96,7 @@ impl ExportTasks {
             )));
         }
         let state = Arc::new(Mutex::new(ExportTaskState::Running {
-            progress: ExportProgress {
-                encoded_frame_count: 0,
-                total_frame_count: export.total_step_count(&project),
-            },
+            progress: ExportProgress::new(0, export.total_step_count(&project)),
         }));
         let cancellation = ExportCancellation::new();
         let started_at = Instant::now();

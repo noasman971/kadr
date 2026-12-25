@@ -115,8 +115,10 @@ fn write_joined(
                     opened[source].as_mut(),
                     time_of(first),
                     time_of(end - 1),
+                    TimeSpan::from_whole_seconds(30),
                 )
                 .unwrap()
+                .found()
                 .unwrap();
                 // As much as can be copied between the two frames asked for.
                 let frame_at =

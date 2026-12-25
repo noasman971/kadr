@@ -1,6 +1,6 @@
 //! Choosing the pictures an export copies, and what it is left to encode.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::PathBuf;
 
@@ -9,13 +9,13 @@ use kadr_core::picture_orientation::PictureOrientation;
 use kadr_core::project::Project;
 use kadr_core::time::{FrameRate, TimeSpan, Timestamp};
 use kadr_media::compressed_video::{
-    CompressedVideoSource, CompressedVideoStream, CopyObstacle, CopyableStretch, JoinedStreams,
-    JoinedVideo, read_copyable_stretch,
+    CompressedVideoSource, CompressedVideoStream, CopyObstacle, CopyableSearch, CopyableStretch,
+    JoinedStreams, JoinedVideo, read_copyable_stretch,
 };
 use kadr_media::{MediaBackend, VideoCodec, VideoEncoderPreference};
 
 use super::super::{ExportCancellation, ExportError};
-use super::unchanged_frames::{UnchangedStretch, find_unchanged_frames};
+use super::unchanged_frames::{FrameAnchor, UnchangedStretch, find_unchanged_frames};
 
 /// A shorter copy is not worth it: the encoder has to start again after it, which takes as
 /// long as encoding a second of video.
@@ -33,6 +33,23 @@ const MOST_KINDS_OF_VIDEOS: usize = 12;
 /// a project whose frames do not last a whole number of ticks are rounded.
 const FRAME_START_TOLERANCE: TimeSpan = TimeSpan::from_ticks(706);
 
+/// How far after the start of a clip a place to start a copy is looked for: a video that
+/// has none for so long is not worth reading further.
+const LONGEST_SEARCH_FOR_A_START: TimeSpan = TimeSpan::from_milliseconds(30_000);
+
+/// The most frames that the last picture of the file may be shown for: a player may stop
+/// at its start, before the end of the sound.
+const MOST_FRAMES_OF_THE_LAST_PICTURE: u64 = 2;
+
+/// How a video is to be encoded where it is not copied.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WantedEncoding {
+    /// The compression format to use when that of the videos copied does not decide.
+    pub video_codec: VideoCodec,
+    /// Which encoders may be used.
+    pub encoder_preference: VideoEncoderPreference,
+}
+
 /// A video whose pictures are copied.
 #[derive(Debug, Clone, PartialEq)]
 pub(in super::super) struct CopiedVideo {
@@ -47,7 +64,9 @@ pub(in super::super) struct CopiedPiece {
     /// Its index among [`CopyPlan::videos`].
     pub(in super::super) video: usize,
     pub(in super::super) frames: Range<u64>,
-    pub(in super::super) stretch: CopyableStretch,
+    /// Tells when each picture is shown.
+    pub(super) anchor: FrameAnchor,
+    pub(super) stretch: CopyableStretch,
 }
 
 /// A part of the export.
@@ -135,6 +154,9 @@ pub enum NotCopiedReason {
     /// It is next to a cut, up to the first picture of the video that can be decoded
     /// alone, or it is too short.
     NearCut,
+    /// The video goes on for long without a picture that can be decoded alone, where a
+    /// copy could start.
+    NoPlaceToStart,
     /// The video is of another kind than those copied: only videos in one compression
     /// format, turned alike, can be copied into a file.
     OtherKind,
@@ -173,6 +195,7 @@ pub struct CopySurvey {
 struct FoundCopy {
     video: usize,
     frames: Range<u64>,
+    anchor: FrameAnchor,
     stretch: CopyableStretch,
 }
 
@@ -239,12 +262,12 @@ impl FoundCopies {
     }
 
     /// The compression format that lets the most be copied among those `backend` can
-    /// write, with the videos copied and how many frames they give; `preferred` when two
-    /// do as well. `None` when nothing can be copied.
+    /// write, with the videos copied and how many frames they give; the one `wanted` when
+    /// two do as well. `None` when nothing can be copied.
     fn best_copies(
         &self,
         backend: &dyn MediaBackend,
-        preferred: VideoCodec,
+        wanted: WantedEncoding,
     ) -> Option<(VideoCodec, Vec<usize>, u64)> {
         if self.copies.is_empty() {
             return None;
@@ -255,7 +278,7 @@ impl FoundCopies {
             .into_iter()
             .filter(|codec| {
                 capabilities
-                    .video_unavailability_reason(*codec, VideoEncoderPreference::HardwareFirst)
+                    .video_unavailability_reason(*codec, wanted.encoder_preference)
                     .is_none()
             })
             .map(|codec| {
@@ -264,13 +287,13 @@ impl FoundCopies {
                 (codec, videos, frame_count)
             })
             .filter(|(_, videos, _)| !videos.is_empty())
-            .max_by_key(|(codec, _, frame_count)| (*frame_count, *codec == preferred))
+            .max_by_key(|(codec, _, frame_count)| (*frame_count, *codec == wanted.video_codec))
     }
 }
 
 /// How the `frame_count` frames of `project` are written into one file: the longest copies
 /// possible, the rest encoded, in the compression format of the videos copied. `None` when
-/// nothing can be copied; `preferred_codec` is chosen when another format does as well.
+/// nothing can be copied; the format `wanted` is chosen when another does as well.
 ///
 /// # Errors
 ///
@@ -278,12 +301,12 @@ impl FoundCopies {
 pub(in super::super) fn plan_copies(
     project: &Project,
     backend: &dyn MediaBackend,
-    preferred_codec: VideoCodec,
+    wanted: WantedEncoding,
     frame_count: u64,
     cancellation: &ExportCancellation,
 ) -> Result<Option<CopyPlan>, ExportError> {
     let found = find_copies(project, backend, frame_count, cancellation)?;
-    let Some((codec, videos, _)) = found.best_copies(backend, preferred_codec) else {
+    let Some((codec, videos, _)) = found.best_copies(backend, wanted) else {
         return Ok(None);
     };
     let mut pieces = Vec::new();
@@ -299,6 +322,7 @@ pub(in super::super) fn plan_copies(
         pieces.push(ExportPiece::Copied(CopiedPiece {
             video,
             frames: copy.frames.clone(),
+            anchor: copy.anchor,
             stretch: copy.stretch,
         }));
     }
@@ -315,8 +339,8 @@ pub(in super::super) fn plan_copies(
     }))
 }
 
-/// What an export of `project` copying its unchanged parts would copy, for an interface to
-/// say before it is asked for. Reads a little of each video: not for the thread that draws
+/// What an export of `project` copying its unchanged parts would copy, the rest encoded as
+/// `wanted`, for an interface to say before it is asked for. Reads a little of each video: not for the thread that draws
 /// a window.
 ///
 /// # Errors
@@ -325,6 +349,7 @@ pub(in super::super) fn plan_copies(
 pub fn survey_copyable_parts(
     project: &Project,
     backend: &dyn MediaBackend,
+    wanted: WantedEncoding,
     cancellation: &ExportCancellation,
 ) -> Result<CopySurvey, ExportError> {
     let frame_rate = project.settings().frame_rate;
@@ -332,7 +357,7 @@ pub fn survey_copyable_parts(
     let found = find_copies(project, backend, frame_count, cancellation)?;
     let duration_of =
         |frame_count: u64| TimeSpan::from_ticks(frame_rate.timestamp_of_frame(frame_count).ticks());
-    let best = found.best_copies(backend, VideoCodec::default());
+    let best = found.best_copies(backend, wanted);
     let copied_frame_count = best.as_ref().map_or(0, |(_, _, frame_count)| *frame_count);
     let counts = found.frame_counts();
     let copied_size_in_bytes = best
@@ -375,41 +400,73 @@ struct CompressedVideos<'backend> {
     /// copied.
     known: HashMap<(PathBuf, PictureSize), Result<usize, NotCopiedReason>>,
     open: Option<(usize, Box<dyn CompressedVideoSource>)>,
+    /// The videos that went on for long without a place to start: they are not read again
+    /// for each of their clips.
+    without_places_to_start: HashSet<usize>,
 }
 
 impl CompressedVideos<'_> {
-    /// The video that `stretch` shows, open.
-    fn video_of(
+    /// The pictures that can be copied of `stretch`, and the video they come from.
+    fn copyable_part_of(
         &mut self,
         stretch: &UnchangedStretch,
         videos: &mut Vec<CopiedVideo>,
-    ) -> Result<(usize, &mut dyn CompressedVideoSource), NotCopiedReason> {
+    ) -> Result<(usize, CopyableStretch), NotCopiedReason> {
+        let (first_moment, last_moment) = (stretch.first_moment, stretch.last_moment);
+        let video = self.open_video_of(stretch, videos)?;
+        let Some((_, source)) = &mut self.open else {
+            return Err(NotCopiedReason::Video(CopyObstacle::Unreadable));
+        };
+        // Its beginning may still be copied: that takes no search.
+        let longest_search = if self.without_places_to_start.contains(&video) {
+            TimeSpan::ZERO
+        } else {
+            LONGEST_SEARCH_FOR_A_START
+        };
+        match read_copyable_stretch(source.as_mut(), first_moment, last_moment, longest_search) {
+            Ok(CopyableSearch::Found(copyable)) => Ok((video, copyable)),
+            Ok(CopyableSearch::NothingBetween) => Err(NotCopiedReason::NearCut),
+            Ok(CopyableSearch::NoPlaceToStart) => {
+                self.without_places_to_start.insert(video);
+                Err(NotCopiedReason::NoPlaceToStart)
+            }
+            Err(_) => Err(NotCopiedReason::Video(CopyObstacle::Unreadable)),
+        }
+    }
+
+    /// Opens the video that `stretch` shows, if it is not open already, and gives its index
+    /// among `videos`.
+    fn open_video_of(
+        &mut self,
+        stretch: &UnchangedStretch,
+        videos: &mut Vec<CopiedVideo>,
+    ) -> Result<usize, NotCopiedReason> {
         let key = (stretch.file_path.clone(), stretch.described_size);
         let known = self.known.get(&key).copied().transpose()?;
-        if known.is_none() || self.open.as_ref().map(|(index, _)| *index) != known {
-            self.open = None;
-            match self.opened(stretch) {
-                Ok(source) => {
-                    let index = known.unwrap_or(videos.len());
-                    if known.is_none() {
-                        videos.push(CopiedVideo {
-                            file_path: stretch.file_path.clone(),
-                            described_size: stretch.described_size,
-                            stream: source.stream().clone(),
-                        });
-                    }
-                    self.known.insert(key, Ok(index));
-                    self.open = Some((index, source));
-                }
-                Err(reason) => {
-                    self.known.insert(key, Err(reason));
-                    return Err(reason);
-                }
-            }
+        if let (Some(known), Some((open, _))) = (known, &self.open)
+            && known == *open
+        {
+            return Ok(known);
         }
-        match &mut self.open {
-            Some((index, source)) => Ok((*index, source.as_mut())),
-            None => Err(NotCopiedReason::Video(CopyObstacle::Unreadable)),
+        self.open = None;
+        match self.opened(stretch) {
+            Ok(source) => {
+                let index = known.unwrap_or(videos.len());
+                if known.is_none() {
+                    videos.push(CopiedVideo {
+                        file_path: stretch.file_path.clone(),
+                        described_size: stretch.described_size,
+                        stream: source.stream().clone(),
+                    });
+                }
+                self.known.insert(key, Ok(index));
+                self.open = Some((index, source));
+                Ok(index)
+            }
+            Err(reason) => {
+                self.known.insert(key, Err(reason));
+                Err(reason)
+            }
         }
     }
 
@@ -446,6 +503,7 @@ fn find_copies(
         backend,
         known: HashMap::new(),
         open: None,
+        without_places_to_start: HashSet::new(),
     };
     for stretch in &timeline.unchanged {
         if cancellation.is_cancelled() {
@@ -460,31 +518,32 @@ fn find_copies(
             found.leave(NotCopiedReason::FrameRate, stretch_frame_count);
             continue;
         }
-        let copyable = videos
-            .video_of(stretch, &mut found.videos)
-            .and_then(|(video, source)| {
-                read_copyable_stretch(source, stretch.first_moment, stretch.last_moment)
-                    .map(|copyable| copyable.map(|copyable| (video, copyable)))
-                    .map_err(|_| NotCopiedReason::Video(CopyObstacle::Unreadable))
-            });
-        let copy = match copyable {
-            Ok(copyable) => copyable.map(|(video, copyable)| FoundCopy {
-                video,
-                frames: frames_showing(stretch, &copyable, frame_rate),
-                stretch: copyable,
-            }),
+        let (video, copyable) = match videos.copyable_part_of(stretch, &mut found.videos) {
+            Ok(copyable) => copyable,
             Err(reason) => {
                 found.leave(reason, stretch_frame_count);
                 continue;
             }
         };
-        let copy = copy.filter(|copy| frame_count_of(&copy.frames) >= shortest);
-        let copied_frame_count = copy.as_ref().map_or(0, |copy| frame_count_of(&copy.frames));
+        let mut frames = frames_showing(stretch, &copyable, frame_rate);
+        if frames.end == frame_count {
+            frames.end = end_of_a_last_copy(&frames, stretch, &copyable, frame_rate);
+        }
+        let copied_frame_count = frame_count_of(&frames);
+        if copied_frame_count < shortest {
+            found.leave(NotCopiedReason::NearCut, stretch_frame_count);
+            continue;
+        }
         found.leave(
             NotCopiedReason::NearCut,
             stretch_frame_count - copied_frame_count,
         );
-        found.copies.extend(copy);
+        found.copies.push(FoundCopy {
+            video,
+            frames,
+            anchor: stretch.anchor(),
+            stretch: copyable,
+        });
     }
     Ok(found)
 }
@@ -503,18 +562,36 @@ fn frames_showing(
     copy: &CopyableStretch,
     frame_rate: FrameRate,
 ) -> Range<u64> {
-    let stretch_start = frame_rate.timestamp_of_frame(stretch.frames.start);
-    // The first frame that shows `moment` of the video, or what comes after it.
-    let first_frame_showing = |moment: Timestamp| {
-        let elapsed = moment
-            .span_since(stretch.first_moment)
-            .and_then(|elapsed| elapsed.checked_sub(FRAME_START_TOLERANCE));
-        elapsed.map_or(stretch.frames.start, |elapsed| {
-            let time = stretch_start + elapsed;
-            frame_rate
-                .frame_count_covering(TimeSpan::from_ticks(time.ticks()))
-                .clamp(stretch.frames.start, stretch.frames.end)
-        })
-    };
-    first_frame_showing(copy.start)..first_frame_showing(copy.end)
+    let first = first_frame_showing(copy.start, stretch, frame_rate);
+    first..first_frame_showing(copy.end, stretch, frame_rate)
+}
+
+/// The first frame of `stretch` that shows `moment` of its video, or what comes after it.
+fn first_frame_showing(
+    moment: Timestamp,
+    stretch: &UnchangedStretch,
+    frame_rate: FrameRate,
+) -> u64 {
+    let time = stretch.anchor().time_in_export(moment, frame_rate);
+    let ticks = time.ticks().saturating_sub(FRAME_START_TOLERANCE.ticks());
+    frame_rate
+        .frame_count_covering(TimeSpan::from_ticks(ticks))
+        .clamp(stretch.frames.start, stretch.frames.end)
+}
+
+/// Where a copy that ends the file, of `frames`, has to stop. The last picture of a video
+/// filmed on a screen may last for seconds: it is encoded again and again after its first
+/// frame, or the pictures of the file would end long before its sound.
+fn end_of_a_last_copy(
+    frames: &Range<u64>,
+    stretch: &UnchangedStretch,
+    copy: &CopyableStretch,
+    frame_rate: FrameRate,
+) -> u64 {
+    let last_picture = first_frame_showing(copy.last_shown, stretch, frame_rate);
+    if frames.end > last_picture + MOST_FRAMES_OF_THE_LAST_PICTURE {
+        last_picture + 1
+    } else {
+        frames.end
+    }
 }

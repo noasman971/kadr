@@ -6,14 +6,15 @@ use kadr_core::project::Project;
 use kadr_core::time::TimeSpan;
 use kadr_engine::export_presets::project_at_export_size;
 use kadr_engine::{
-    CopySurvey, ExportCancellation, NotCopiedReason, VideoCodec, survey_copyable_parts,
+    CopySurvey, ExportCancellation, NotCopiedReason, VideoCodec, VideoEncoderPreference,
+    WantedEncoding, survey_copyable_parts,
 };
 use kadr_media::MediaBackend;
 use serde::{Deserialize, Serialize};
 
 use crate::command_error::{CommandError, CommandResult, ErrorCode};
 use crate::editing::FrameRateChoice;
-use crate::export_job::{ExportSize, project_at_frame_rate};
+use crate::export_job::{ExportSize, ExportVideoCodec, project_at_frame_rate};
 
 /// The export's choices that decide what can be copied.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -24,6 +25,10 @@ pub struct CopyChoices {
     /// Its frames per second; `None` for the project's own.
     #[serde(default)]
     pub frame_rate: Option<FrameRateChoice>,
+    /// The compression format chosen, which decides between two that let as much be
+    /// copied.
+    #[serde(default)]
+    pub video_codec: ExportVideoCodec,
 }
 
 /// Why a part of the timeline is encoded again.
@@ -38,6 +43,8 @@ pub enum EncodedReason {
     FrameRate,
     /// It is next to a cut, or too short.
     NearCut,
+    /// The video goes on for long without a picture a copy can start with.
+    NoPlaceToStart,
     /// It comes from a video of another kind than those copied.
     OtherKind,
     /// Kadr cannot copy this kind of video.
@@ -51,6 +58,7 @@ impl From<NotCopiedReason> for EncodedReason {
             NotCopiedReason::PictureSize => Self::PictureSize,
             NotCopiedReason::FrameRate => Self::FrameRate,
             NotCopiedReason::NearCut => Self::NearCut,
+            NotCopiedReason::NoPlaceToStart => Self::NoPlaceToStart,
             NotCopiedReason::OtherKind => Self::OtherKind,
             NotCopiedReason::Video(_) => Self::Video,
         }
@@ -125,7 +133,11 @@ pub fn copy_estimate_of(
     if let Some(frame_rate) = choices.frame_rate {
         project = project_at_frame_rate(project, frame_rate)?;
     }
-    survey_copyable_parts(&project, backend, &ExportCancellation::new())
+    let wanted = WantedEncoding {
+        video_codec: choices.video_codec.engine_codec(),
+        encoder_preference: VideoEncoderPreference::HardwareFirst,
+    };
+    survey_copyable_parts(&project, backend, wanted, &ExportCancellation::new())
         .map(CopyEstimate::from)
         .map_err(|error| refused(error.to_string()))
 }

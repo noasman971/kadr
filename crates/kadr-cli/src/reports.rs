@@ -322,6 +322,7 @@ mod tests {
             renderer_description: "CPU".to_string(),
             warnings: vec!["text clip 4 was not drawn".to_string()],
             copied_frame_count: 90,
+            video_codec: Some(VideoCodec::H264),
         };
         let summary = describe_export(&report, Duration::from_secs(2));
         assert!(summary.starts_with(

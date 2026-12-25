@@ -107,6 +107,7 @@ pub fn export_still_picture(
             renderer_description: composer.renderer_description(),
             warnings: describe_unrendered_parts(project, composer.preparer().color_tables()),
             copied_frame_count: 0,
+            video_codec: None,
         })
     })
 }

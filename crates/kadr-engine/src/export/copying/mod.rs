@@ -21,4 +21,4 @@ mod unchanged_frames;
 
 pub(super) use copied_piece::PictureCopier;
 pub(super) use plan::{CopiedPiece, CopyPlan, ExportPiece, plan_copies};
-pub use plan::{CopySurvey, NotCopiedPart, NotCopiedReason, survey_copyable_parts};
+pub use plan::{CopySurvey, NotCopiedPart, NotCopiedReason, WantedEncoding, survey_copyable_parts};

@@ -14,12 +14,14 @@ use kadr_core::clip::Clip;
 use kadr_core::effect::EffectKind;
 use kadr_core::media_asset::{MediaAssetDescription, MediaKind, PictureSize};
 use kadr_core::project::Project;
-use kadr_core::time::{FrameRate, Timestamp};
+use kadr_core::time::{FrameRate, TimeSpan, Timestamp};
 use kadr_core::timeline::TrackKind;
 use kadr_media::{
     AudioBuffer, AudioSegmentRequest, ExportSink, ExportSinkSettings, MediaBackend, MediaError,
     VideoFrame, VideoFrameSource, YuvColorSpace, YuvPicture,
 };
+
+use kadr_render::LayerPlacement;
 
 use super::super::clip_layers::{clip_under_playhead, plan_track_picture};
 use super::super::frame_composer::FramePreparer;
@@ -37,6 +39,33 @@ pub(super) struct UnchangedStretch {
     /// The moments of the file its first and last frames show.
     pub(super) first_moment: Timestamp,
     pub(super) last_moment: Timestamp,
+}
+
+impl UnchangedStretch {
+    /// Its first frame, and what it shows.
+    pub(super) fn anchor(&self) -> FrameAnchor {
+        FrameAnchor {
+            frame: self.frames.start,
+            moment: self.first_moment,
+        }
+    }
+}
+
+/// A frame of the export and the moment of a video it shows, both going on at the same
+/// pace from there: what tells when a copied picture is shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in super::super) struct FrameAnchor {
+    pub(super) frame: u64,
+    pub(super) moment: Timestamp,
+}
+
+impl FrameAnchor {
+    /// When `moment` of the video is reached in the export: at the anchor for what comes
+    /// before.
+    pub(super) fn time_in_export(&self, moment: Timestamp, frame_rate: FrameRate) -> Timestamp {
+        let elapsed = moment.span_since(self.moment).unwrap_or(TimeSpan::ZERO);
+        frame_rate.timestamp_of_frame(self.frame) + elapsed
+    }
 }
 
 /// What the frames of a timeline are.
@@ -173,6 +202,11 @@ fn lone_video_at(
             return None;
         }
         for layer in &picture.layers {
+            // A clip moved, enlarged or turned is not worth preparing either: its
+            // background, for one, would be blurred for nothing.
+            if layer.resting_placement() != LayerPlacement::FITTED {
+                return None;
+            }
             if lone_clip.replace(layer.clip).is_some() {
                 return None;
             }
@@ -292,5 +326,90 @@ impl VideoFrameSource for StandInVideo {
     fn frame_at(&mut self, source_time: Timestamp) -> Result<Arc<VideoFrame>, MediaError> {
         *lock(&self.last_asked) = Some((self.file_path.clone(), source_time));
         Ok(Arc::clone(&self.picture))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use kadr_core::clip::AnimatableProperty;
+    use kadr_core::commands::{
+        AddClip, AddTrack, CreatedObjectsExt, ImportMedia, SetClipBackgroundFill,
+        SetClipPropertyValue, TrackPosition,
+    };
+    use kadr_core::compositing::BackgroundFill;
+    use kadr_core::history::EditSession;
+    use kadr_core::project::ProjectSettings;
+
+    use super::*;
+
+    /// A second of a video of the canvas's size, `scale` times larger, on a blurred copy of
+    /// itself.
+    fn project_showing_a_video(scale: f32) -> Project {
+        let settings = ProjectSettings::landscape_1080p();
+        let (canvas_size, frame_rate) = (settings.canvas_size, settings.frame_rate);
+        let mut session = EditSession::new(Project::new(settings)).unwrap();
+        let track = session
+            .execute(AddTrack::new(TrackKind::Video, TrackPosition::Top))
+            .unwrap()
+            .first_track_id()
+            .unwrap();
+        let description = MediaAssetDescription {
+            file_path: PathBuf::from("a.mp4"),
+            display_name: "a.mp4".to_string(),
+            kind: MediaKind::Video,
+            duration: Some(TimeSpan::from_whole_seconds(1)),
+            picture_size: Some(canvas_size),
+            frame_rate: Some(frame_rate),
+            audio_format: None,
+        };
+        let media = session
+            .execute(ImportMedia::new(description))
+            .unwrap()
+            .first_media_asset_id()
+            .unwrap();
+        let clip = session
+            .execute(AddClip::media(
+                track,
+                media,
+                Timestamp::ZERO,
+                Timestamp::from_whole_seconds(1),
+                Timestamp::ZERO,
+            ))
+            .unwrap()
+            .first_clip_id()
+            .unwrap();
+        let fill = BackgroundFill::BlurredCopy { blur_strength: 0.6 };
+        session
+            .execute(SetClipBackgroundFill::new(clip, Some(fill)))
+            .unwrap();
+        let property = AnimatableProperty::Scale;
+        session
+            .execute(SetClipPropertyValue::new(clip, property, scale))
+            .unwrap();
+        session.into_project()
+    }
+
+    #[test]
+    fn a_background_that_would_not_show_changes_nothing() {
+        let project = project_showing_a_video(1.0);
+        let frame_count = project.settings().frame_rate.as_frames_per_second() as u64;
+        let frames =
+            find_unchanged_frames(&project, frame_count, &ExportCancellation::new()).unwrap();
+        assert_eq!(frames.unchanged.len(), 1);
+        assert_eq!(frames.unchanged[0].frames, 0..frame_count);
+    }
+
+    #[test]
+    fn a_reduced_clip_is_known_to_be_edited_without_blurring_its_background() {
+        let project = project_showing_a_video(0.5);
+        let videos = StandInVideos::default();
+        let content = content_of_frame(
+            &project,
+            Timestamp::ZERO,
+            &mut FramePreparer::new(),
+            &videos,
+        );
+        assert!(matches!(content, FrameContent::Edited));
+        assert!(lock(&videos.pictures).is_empty(), "a picture was asked for");
     }
 }

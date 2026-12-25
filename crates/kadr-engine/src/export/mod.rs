@@ -24,6 +24,7 @@ mod copying;
 pub(crate) mod frame_composer;
 mod gif_palette;
 mod open_sources;
+mod progress;
 mod sound_export;
 mod still_picture;
 mod video_pipeline;
@@ -32,6 +33,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
 
 use kadr_core::clip::{Clip, ClipContent};
 use kadr_core::effect::{EffectKind, Stabilization, TrackedBlur};
@@ -61,7 +63,10 @@ pub use animated_gif::{
     MAXIMUM_GIF_FRAMES_PER_SECOND, MAXIMUM_GIF_SHORTER_SIDE_IN_PIXELS,
     MINIMUM_GIF_SHORTER_SIDE_IN_PIXELS, export_animated_gif, gif_picture_size,
 };
-pub use copying::{CopySurvey, NotCopiedPart, NotCopiedReason, survey_copyable_parts};
+pub use copying::{
+    CopySurvey, NotCopiedPart, NotCopiedReason, WantedEncoding, survey_copyable_parts,
+};
+pub use progress::ExportProgress;
 pub use sound_export::{SoundExportRequest, export_sound, timeline_has_sound};
 pub use still_picture::{PictureFileFormat, StillPictureRequest, export_still_picture};
 
@@ -86,25 +91,6 @@ pub struct ExportRequest {
     /// copied, and `video_codec` only when nothing is; [`survey_copyable_parts`] tells
     /// which.
     pub copies_unchanged_parts: bool,
-}
-
-/// How far the export has gone.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ExportProgress {
-    /// Frames written so far.
-    pub encoded_frame_count: u64,
-    /// Frames in the whole export.
-    pub total_frame_count: u64,
-}
-
-impl ExportProgress {
-    /// Progress from 0 to 1.
-    pub fn fraction(&self) -> f64 {
-        if self.total_frame_count == 0 {
-            return 1.0;
-        }
-        self.encoded_frame_count as f64 / self.total_frame_count as f64
-    }
 }
 
 /// Lets another thread (the interface) stop an export. Cheap to clone.
@@ -139,6 +125,9 @@ pub struct ExportReport {
     pub frame_count: u64,
     /// How many of them show a picture copied from a video, not encoded again.
     pub copied_frame_count: u64,
+    /// The compression format of a video: that of the videos copied when some were. `None`
+    /// for the other kinds of files.
+    pub video_codec: Option<VideoCodec>,
     /// Length of the video.
     pub duration: TimeSpan,
     /// The encoder used, for example `"h264_qsv"`, `"libx265"`, `"aac"`,
@@ -288,10 +277,7 @@ pub fn export_file(
         }
         FileExport::StillPicture(request) => {
             let report = export_still_picture(project, backend, request)?;
-            on_progress(ExportProgress {
-                encoded_frame_count: 1,
-                total_frame_count: 1,
-            });
+            on_progress(ExportProgress::new(1, 1));
             Ok(report)
         }
     }
@@ -392,6 +378,7 @@ fn write_export(
     on_progress: &mut dyn FnMut(ExportProgress),
     cancellation: &ExportCancellation,
 ) -> Result<ExportReport, ExportError> {
+    let started_at = Instant::now();
     let settings = project.settings();
     let duration = project.timeline().duration();
     let total_frame_count = settings.frame_rate.frame_count_covering(duration);
@@ -419,38 +406,39 @@ fn write_export(
                 renderer_preference: request.renderer_preference,
                 total_frame_count,
                 plan,
+                started_at,
                 cancellation,
             },
             on_progress,
         )
     };
     let copies = if request.copies_unchanged_parts {
-        let codec = request.video_codec;
-        plan_copies(project, backend, codec, total_frame_count, cancellation)?
+        let wanted = WantedEncoding {
+            video_codec: request.video_codec,
+            encoder_preference: request.video_encoder_preference,
+        };
+        plan_copies(project, backend, wanted, total_frame_count, cancellation)?
     } else {
         None
     };
-    let written_with_copies = copies.as_ref().map(&mut write_as_planned);
-    let (written_video, copied_frame_count) = match (written_with_copies, &copies) {
-        (Some(Ok(written_video)), Some(plan)) => (written_video, plan.copied_frame_count()),
-        (Some(Err(ExportError::Cancelled)), _) => return Err(ExportError::Cancelled),
-        (failure, _) => {
+    let without_copies = CopyPlan::encoding_everything(request.video_codec, total_frame_count);
+    let plan = copies.as_ref().unwrap_or(&without_copies);
+    let (written_video, plan) = match write_as_planned(plan) {
+        Ok(written_video) => (written_video, plan),
+        Err(failure) if plan.copies_pictures() && failure.may_come_from_copies => {
             // From the start again, without copies.
-            let mut written_video = write_as_planned(&CopyPlan::encoding_everything(
-                request.video_codec,
-                total_frame_count,
-            ))?;
-            if let Some(Err(error)) = failure {
-                warn_of_failed_copies(&mut written_video, &error);
-            }
-            (written_video, 0)
+            let mut written_video = write_as_planned(&without_copies)?;
+            warn_of_failed_copies(&mut written_video, &failure.error);
+            (written_video, &without_copies)
         }
+        Err(failure) => return Err(failure.error),
     };
 
     Ok(ExportReport {
         output_path: temporary_path.to_path_buf(),
         frame_count: total_frame_count,
-        copied_frame_count,
+        copied_frame_count: plan.copied_frame_count(),
+        video_codec: Some(plan.codec),
         duration,
         encoder_name: written_video.encoder_name,
         renderer_description: written_video.renderer_description,

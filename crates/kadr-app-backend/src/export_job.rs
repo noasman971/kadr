@@ -108,13 +108,23 @@ pub enum ExportFileFormat {
 }
 
 /// A video's compression format.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ExportVideoCodec {
     /// H.264, the default.
+    #[default]
     H264,
     /// HEVC (H.265).
     Hevc,
+}
+
+impl ExportVideoCodec {
+    pub(crate) fn engine_codec(self) -> VideoCodec {
+        match self {
+            Self::H264 => VideoCodec::H264,
+            Self::Hevc => VideoCodec::Hevc,
+        }
+    }
 }
 
 /// A video's quality, in the dialog's words.
@@ -281,6 +291,8 @@ pub enum ExportEvent {
         total_frame_count: u64,
         /// Seconds since the export started.
         elapsed_seconds: f64,
+        /// Seconds left, once there is a pace to go by.
+        seconds_left: Option<f64>,
     },
     /// The file is written.
     Finished {
@@ -511,10 +523,7 @@ fn file_export_of(settings: &ExportSettings) -> FileExport {
             };
             FileExport::Video(ExportRequest {
                 output_path,
-                video_codec: match settings.video_codec {
-                    ExportVideoCodec::H264 => VideoCodec::H264,
-                    ExportVideoCodec::Hevc => VideoCodec::Hevc,
-                },
+                video_codec: settings.video_codec.engine_codec(),
                 video_quality,
                 video_encoder_preference: if settings.uses_hardware_encoder {
                     VideoEncoderPreference::HardwareFirst
@@ -588,10 +597,12 @@ fn run_export(
         let is_due = last_report_at.is_none_or(|last| last.elapsed() >= PROGRESS_INTERVAL);
         if is_due {
             last_report_at = Some(Instant::now());
+            let elapsed = started_at.elapsed();
             report(ExportEvent::Progress {
                 encoded_frame_count: progress.encoded_frame_count,
                 total_frame_count: progress.total_frame_count,
-                elapsed_seconds: started_at.elapsed().as_secs_f64(),
+                elapsed_seconds: elapsed.as_secs_f64(),
+                seconds_left: progress.time_left(elapsed).map(|time| time.as_secs_f64()),
             });
         }
     };

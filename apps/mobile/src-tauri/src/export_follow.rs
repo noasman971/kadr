@@ -188,6 +188,7 @@ mod tests {
             encoded_frame_count,
             total_frame_count: 100,
             elapsed_seconds: 1.0,
+            seconds_left: None,
         }
     }
 

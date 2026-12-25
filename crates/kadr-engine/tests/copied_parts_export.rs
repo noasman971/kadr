@@ -7,6 +7,8 @@
 use std::fs;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use kadr_core::clip::PlaybackSpeed;
 use kadr_core::commands::{
@@ -23,8 +25,8 @@ use kadr_core::project::{Project, ProjectSettings};
 use kadr_core::time::{FrameRate, TimeSpan, Timestamp};
 use kadr_core::timeline::TrackKind;
 use kadr_engine::{
-    CopySurvey, ExportCancellation, ExportReport, ExportRequest, NotCopiedReason,
-    RendererPreference, export_project, survey_copyable_parts,
+    CopySurvey, ExportCancellation, ExportError, ExportReport, ExportRequest, NotCopiedReason,
+    RendererPreference, WantedEncoding, export_project, survey_copyable_parts,
 };
 use kadr_media::compressed_video::{
     CompressedPicture, CompressedVideoSource, CompressedVideoStream, CopyObstacle, JoinedVideo,
@@ -165,6 +167,18 @@ impl Editing {
     }
 }
 
+fn request(output_path: &Path, codec: VideoCodec, copies_unchanged_parts: bool) -> ExportRequest {
+    ExportRequest {
+        output_path: output_path.to_path_buf(),
+        video_codec: codec,
+        video_quality: VideoQuality::Recommended,
+        video_encoder_preference: VideoEncoderPreference::SoftwareOnly,
+        encoding_speed: EncodingSpeed::Fast,
+        renderer_preference: RendererPreference::CpuOnly,
+        copies_unchanged_parts,
+    }
+}
+
 fn export(
     project: &Project,
     backend: &dyn MediaBackend,
@@ -172,25 +186,29 @@ fn export(
     codec: VideoCodec,
     copies_unchanged_parts: bool,
 ) -> ExportReport {
-    let mut last_progress = 0;
+    let mut last_progress = None;
     let report = export_project(
         project,
         backend,
-        &ExportRequest {
-            output_path: output_path.to_path_buf(),
-            video_codec: codec,
-            video_quality: VideoQuality::Recommended,
-            video_encoder_preference: VideoEncoderPreference::SoftwareOnly,
-            encoding_speed: EncodingSpeed::Fast,
-            renderer_preference: RendererPreference::CpuOnly,
-            copies_unchanged_parts,
-        },
-        &mut |progress| last_progress = progress.encoded_frame_count,
+        &request(output_path, codec, copies_unchanged_parts),
+        &mut |progress| last_progress = Some(progress),
         &ExportCancellation::new(),
     )
     .unwrap();
-    assert_eq!(last_progress, report.frame_count);
+    let progress = last_progress.unwrap();
+    assert_eq!(progress.encoded_frame_count, report.frame_count);
+    assert_eq!(progress.copied_frame_count, report.copied_frame_count);
+    assert_eq!(progress.total_copied_frame_count, report.copied_frame_count);
     report
+}
+
+/// What copying the unchanged parts of `project` would copy, `codec` being asked for.
+fn survey(project: &Project, backend: &dyn MediaBackend, codec: VideoCodec) -> CopySurvey {
+    let wanted = WantedEncoding {
+        video_codec: codec,
+        encoder_preference: VideoEncoderPreference::SoftwareOnly,
+    };
+    survey_copyable_parts(project, backend, wanted, &ExportCancellation::new()).unwrap()
 }
 
 fn numbers_shown_by(path: &Path, frame_count: u64) -> Vec<u32> {
@@ -282,12 +300,7 @@ fn an_edited_timeline_is_copied_where_nothing_changes_it() {
     // the cuts.
     assert!((230..389).contains(&copied), "{copied}");
 
-    let survey = survey_copyable_parts(
-        editing.project(),
-        &test_media_backend(),
-        &ExportCancellation::new(),
-    )
-    .unwrap();
+    let survey = survey(editing.project(), &test_media_backend(), codec);
     assert_eq!(survey.codec, Some(codec));
     let duration_of = |frames| TimeSpan::from_ticks(frame_time(frames).ticks());
     assert_eq!(survey.copied, duration_of(copied));
@@ -338,11 +351,104 @@ fn the_file_takes_the_format_of_the_videos_copied() {
     let copied = copied_frames_of_the_same_export(&editing, folder.path(), asked, "hevc.mp4");
     assert!((120..=200).contains(&copied), "{copied}");
 
-    let survey = survey_copyable_parts(editing.project(), &backend, &ExportCancellation::new());
-    let survey = survey.unwrap();
+    let survey = survey(editing.project(), &backend, asked);
     assert_eq!(survey.codec, Some(codec));
     let other_kind = seconds_not_copied(&survey, NotCopiedReason::OtherKind);
     assert!(other_kind >= 1.0, "{survey:?}");
+}
+
+#[test]
+fn the_format_asked_for_decides_between_two_that_copy_as_much() {
+    let backend = test_media_backend();
+    let capabilities = backend.export_capabilities();
+    let is_unavailable = capabilities
+        .video_unavailability_reason(VideoCodec::Hevc, VideoEncoderPreference::SoftwareOnly)
+        .is_some();
+    if is_unavailable {
+        return;
+    }
+    let folder = tempfile::tempdir().unwrap();
+    let mut editing = Editing::on_canvas(SIZE);
+    for codec in VideoCodec::ALL {
+        let video = folder.path().join(format!("{codec:?}.mp4"));
+        write_video(&video, SIZE, codec, 0);
+        editing.add(&video, 0..240);
+    }
+    for codec in VideoCodec::ALL {
+        let survey = survey(editing.project(), &backend, codec);
+        assert_eq!(survey.codec, Some(codec));
+        let output = folder.path().join("out.mp4");
+        let report = export(editing.project(), &backend, &output, codec, true);
+        assert_eq!(report.video_codec, Some(codec));
+        assert_eq!(report.copied_frame_count, 240);
+    }
+}
+
+/// When picture `number` of [`write_irregular_video`] is shown, in frames: those of the
+/// numbers 63, 128 and 159 stay on screen for a second or more, as when a screen filmed
+/// does not change. The computer's encoder starts again every 32 pictures, where the
+/// number they show changes the most.
+fn irregular_frame_of(number: u64) -> u64 {
+    let later_from = |first: u64, frames: u64| if number >= first { frames } else { 0 };
+    number + later_from(64, 40) + later_from(129, 30) + later_from(160, 45)
+}
+
+/// The pictures of a video written by [`write_video`], shown at a pace of their own.
+fn write_irregular_video(path: &Path, regular: &Path) {
+    let backend = test_media_backend();
+    let mut source = backend.open_compressed_video(regular, None).unwrap();
+    let sink_settings = ExportSinkSettings {
+        output_path: path.to_path_buf(),
+        width_in_pixels: SIZE.width_in_pixels,
+        height_in_pixels: SIZE.height_in_pixels,
+        frame_rate: FRAME_RATE,
+        audio_sample_rate_in_hertz: SAMPLE_RATE,
+        video_codec: VideoCodec::H264,
+        video_quality: VideoQuality::Recommended,
+        video_encoder_preference: VideoEncoderPreference::SoftwareOnly,
+        encoding_speed: EncodingSpeed::Fast,
+    };
+    let video = JoinedVideo {
+        copied_streams: vec![source.stream().clone()],
+        encodes_pictures: false,
+    };
+    let mut sink = backend
+        .create_joining_export_sink(&sink_settings, &video)
+        .unwrap();
+    source.jump_to(Timestamp::ZERO).unwrap();
+    while let Some(picture) = source.next_picture().unwrap() {
+        let number = FRAME_RATE.frame_index_at(picture.start);
+        let start = frame_time(irregular_frame_of(number));
+        sink.write_copied_picture(0, &picture, start).unwrap();
+    }
+    let last_frame = irregular_frame_of(u64::from(VIDEO_FRAME_COUNT));
+    let duration = TimeSpan::from_ticks(frame_time(last_frame).ticks());
+    let beeps = BeepPattern::every_second(1_000.0, 0.5, duration, TimeSpan::from_milliseconds(100));
+    sink.write_audio(&beeps.render(SAMPLE_RATE, duration))
+        .unwrap();
+    sink.finish().unwrap();
+}
+
+/// The pictures of a filmed screen, or of a phone in the dark, do not follow each other at
+/// an even pace: each is shown when it would be without copies, and the last one stays
+/// until the end of the sound.
+#[test]
+fn an_irregular_video_is_copied_at_its_own_pace() {
+    let folder = tempfile::tempdir().unwrap();
+    let (regular, irregular) = (folder.path().join("a.mp4"), folder.path().join("b.mp4"));
+    write_video(&regular, SIZE, VideoCodec::H264, 0);
+    write_irregular_video(&irregular, &regular);
+    let mut editing = Editing::on_canvas(SIZE);
+    // From the middle of picture 63 on; then from the middle of picture 128, which stands
+    // alone, to the middle of picture 159.
+    editing.add(&irregular, 80..200);
+    editing.add(&irregular, 175..260);
+    let codec = VideoCodec::H264;
+    let name = "irregular.mp4";
+    let copied = copied_frames_of_the_same_export(&editing, folder.path(), codec, name);
+    // A phone's keyframes are elsewhere, and less is copied.
+    let least = if cfg!(target_os = "android") { 30 } else { 120 };
+    assert!((least..180).contains(&copied), "{copied}");
 }
 
 /// A blur hides a face: a clip that has one is encoded whole, even where the blur is not.
@@ -392,8 +498,7 @@ fn a_video_of_another_size_is_encoded() {
     });
     editing.add(&video, 0..240);
     let backend = test_media_backend();
-    let survey = survey_copyable_parts(editing.project(), &backend, &ExportCancellation::new());
-    let survey = survey.unwrap();
+    let survey = survey(editing.project(), &backend, VideoCodec::H264);
     assert_eq!(survey.codec, None);
     assert_eq!(survey.copied, TimeSpan::ZERO);
     let resized = seconds_not_copied(&survey, NotCopiedReason::PictureSize);
@@ -486,42 +591,93 @@ fn a_phone_video_is_copied_with_its_rotation() {
     }
 }
 
-/// The test's backend, whose videos break off while they are copied.
-struct CopiesThatFail {
-    videos: TestMediaBackend,
+/// What goes wrong with the videos of [`FaultyVideos`].
+#[derive(Clone, PartialEq)]
+enum Fault {
+    /// They break off while they are copied.
+    CopiesFail,
+    /// Their pictures cannot be decoded: only those of this file.
+    CannotBeDecoded(PathBuf),
+    /// Only their first picture stands alone, whatever the later keyframes say.
+    NoPlaceToStart,
 }
 
-struct SourceThatStops {
+/// The test's backend, with a fault.
+struct FaultyVideos {
+    videos: TestMediaBackend,
+    fault: Fault,
+    /// How many files were started where everything is encoded.
+    encoded_file_count: AtomicUsize,
+    /// How many compressed pictures were read.
+    read_picture_count: Arc<AtomicUsize>,
+}
+
+impl FaultyVideos {
+    fn new(fault: Fault) -> Self {
+        Self {
+            videos: test_media_backend(),
+            fault,
+            encoded_file_count: AtomicUsize::new(0),
+            read_picture_count: Arc::default(),
+        }
+    }
+}
+
+struct FaultySource {
     source: Box<dyn CompressedVideoSource>,
-    pictures_left: usize,
+    fault: Fault,
+    read_picture_count: Arc<AtomicUsize>,
+    pictures_since_jump: usize,
 }
 
 /// How many pictures are read before a copy fails: enough to choose what is copied.
 const PICTURES_BEFORE_FAILING: usize = 100;
 
-impl CompressedVideoSource for SourceThatStops {
+/// Makes a picture of H.264 that stands alone one that does not, for whoever looks at the
+/// kind of its slices.
+fn without_standing_alone(picture: &mut CompressedPicture) {
+    let mut position = 0;
+    while let Some(length) = picture.data.get(position..position + 4) {
+        let length = u32::from_be_bytes(length.try_into().unwrap()) as usize;
+        let header = &mut picture.data[position + 4];
+        if *header & 0x1f == 5 {
+            *header = (*header & 0xe0) | 1;
+        }
+        position += 4 + length;
+    }
+}
+
+impl CompressedVideoSource for FaultySource {
     fn stream(&self) -> &CompressedVideoStream {
         self.source.stream()
     }
 
     fn jump_to(&mut self, source_time: Timestamp) -> Result<(), MediaError> {
-        self.pictures_left = PICTURES_BEFORE_FAILING;
+        self.pictures_since_jump = 0;
         self.source.jump_to(source_time)
     }
 
     fn next_picture(&mut self) -> Result<Option<CompressedPicture>, MediaError> {
-        self.pictures_left = self.pictures_left.saturating_sub(1);
-        if self.pictures_left == 0 {
+        self.read_picture_count.fetch_add(1, Ordering::Relaxed);
+        self.pictures_since_jump += 1;
+        if self.fault == Fault::CopiesFail && self.pictures_since_jump == PICTURES_BEFORE_FAILING {
             return Err(MediaError::DecodingFailed {
                 file_path: PathBuf::from("a.mp4"),
                 reason: "the disk was pulled out".to_string(),
             });
         }
-        self.source.next_picture()
+        let mut picture = self.source.next_picture()?;
+        if self.fault == Fault::NoPlaceToStart
+            && let Some(picture) = &mut picture
+            && picture.start > Timestamp::ZERO
+        {
+            without_standing_alone(picture);
+        }
+        Ok(picture)
     }
 }
 
-impl MediaBackend for CopiesThatFail {
+impl MediaBackend for FaultyVideos {
     fn probe(
         &self,
         file_path: &Path,
@@ -530,6 +686,12 @@ impl MediaBackend for CopiesThatFail {
     }
 
     fn open_video_source(&self, file_path: &Path) -> Result<Box<dyn VideoFrameSource>, MediaError> {
+        if self.fault == Fault::CannotBeDecoded(file_path.to_path_buf()) {
+            return Err(MediaError::CannotOpenFile {
+                file_path: file_path.to_path_buf(),
+                reason: "it cannot be decoded".to_string(),
+            });
+        }
         self.videos.open_video_source(file_path)
     }
 
@@ -544,6 +706,7 @@ impl MediaBackend for CopiesThatFail {
         &self,
         settings: &ExportSinkSettings,
     ) -> Result<Box<dyn ExportSink>, MediaError> {
+        self.encoded_file_count.fetch_add(1, Ordering::Relaxed);
         self.videos.create_export_sink(settings)
     }
 
@@ -552,11 +715,13 @@ impl MediaBackend for CopiesThatFail {
         file_path: &Path,
         described_size: Option<PictureSize>,
     ) -> Result<Box<dyn CompressedVideoSource>, CopyObstacle> {
-        Ok(Box::new(SourceThatStops {
+        Ok(Box::new(FaultySource {
             source: self
                 .videos
                 .open_compressed_video(file_path, described_size)?,
-            pictures_left: PICTURES_BEFORE_FAILING,
+            fault: self.fault.clone(),
+            read_picture_count: Arc::clone(&self.read_picture_count),
+            pictures_since_jump: 0,
         }))
     }
 
@@ -580,9 +745,7 @@ fn an_export_whose_copies_fail_is_made_again_without_them() {
     write_video(&video, SIZE, VideoCodec::H264, 0);
     let mut editing = Editing::on_canvas(SIZE);
     editing.add(&video, 0..240);
-    let backend = CopiesThatFail {
-        videos: test_media_backend(),
-    };
+    let backend = FaultyVideos::new(Fault::CopiesFail);
     let output = folder.path().join("out.mp4");
     let report = export(editing.project(), &backend, &output, VideoCodec::H264, true);
     assert_eq!(report.copied_frame_count, 0);
@@ -590,4 +753,76 @@ fn an_export_whose_copies_fail_is_made_again_without_them() {
     assert!(report.warnings[0].contains("the disk was pulled out"));
     let expected: Vec<u32> = (0..VIDEO_FRAME_COUNT).collect();
     assert_eq!(numbers_shown_by(&output, 240), expected);
+}
+
+/// What stops the frames that are drawn would stop them again: the export says so at once,
+/// and does not encode everything to come to the same end.
+#[test]
+fn an_export_whose_drawing_fails_is_not_made_again() {
+    let folder = tempfile::tempdir().unwrap();
+    let (copied, edited) = (folder.path().join("a.mp4"), folder.path().join("b.mp4"));
+    write_video(&copied, SIZE, VideoCodec::H264, 0);
+    write_video(&edited, SIZE, VideoCodec::H264, 300);
+    let mut editing = Editing::on_canvas(SIZE);
+    editing.add(&copied, 0..240);
+    let colored = editing.add(&edited, 0..240);
+    editing.add_effect(
+        colored,
+        EffectKind::ColorAdjustment(ColorAdjustment {
+            contrast_multiplier: 1.3,
+            ..ColorAdjustment::NEUTRAL
+        }),
+    );
+    let backend = FaultyVideos::new(Fault::CannotBeDecoded(edited.clone()));
+    let output = folder.path().join("out.mp4");
+    let result = export_project(
+        editing.project(),
+        &backend,
+        &request(&output, VideoCodec::H264, true),
+        &mut |_| {},
+        &ExportCancellation::new(),
+    );
+    match result {
+        Err(ExportError::Media(MediaError::CannotOpenFile { file_path, .. })) => {
+            assert_eq!(file_path, edited);
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(backend.encoded_file_count.load(Ordering::Relaxed), 0);
+    assert!(!output.exists());
+}
+
+/// Only the beginning of such a video can be copied, and the person is told that the video
+/// is why. Its other clips do not make Kadr read it again and again.
+#[test]
+fn a_video_with_no_place_to_start_a_copy_is_said_to_have_none() {
+    let folder = tempfile::tempdir().unwrap();
+    let video = folder.path().join("a.mp4");
+    write_video(&video, SIZE, VideoCodec::H264, 0);
+    let backend = FaultyVideos::new(Fault::NoPlaceToStart);
+    let read_for = |clips: &[Range<u64>]| {
+        let mut editing = Editing::on_canvas(SIZE);
+        for frames in clips {
+            editing.add(&video, frames.clone());
+        }
+        backend.read_picture_count.store(0, Ordering::Relaxed);
+        let survey = survey(editing.project(), &backend, VideoCodec::H264);
+        (survey, backend.read_picture_count.load(Ordering::Relaxed))
+    };
+
+    let (one_clip, read_for_one) = read_for(&[30..240]);
+    assert_eq!(one_clip.copied, TimeSpan::ZERO);
+    let without_start = seconds_not_copied(&one_clip, NotCopiedReason::NoPlaceToStart);
+    assert!((without_start - 7.0).abs() < 1e-6, "{one_clip:?}");
+
+    let clips: Vec<Range<u64>> = (0..10).map(|clip| 30 + clip..240 - clip).collect();
+    let (_, read_for_ten) = read_for(&clips);
+    assert!(
+        read_for_ten < 3 * read_for_one,
+        "{read_for_ten} {read_for_one}"
+    );
+
+    let (from_the_beginning, _) = read_for(&[30..240, 0..240]);
+    let copied = from_the_beginning.copied.as_seconds();
+    assert!((copied - 8.0).abs() < 1e-6, "{from_the_beginning:?}");
 }

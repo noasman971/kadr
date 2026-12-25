@@ -107,26 +107,33 @@ impl CopiedPictures<'_> {
         }
     }
 
-    /// When the picture shown at `moment` in its video is shown in the export: the stretch
-    /// of the video covers its frames exactly, from the start of the first to the end of
-    /// the last. The pictures of a video as regular as the project's frames are all shown
-    /// at the start of one; those of a phone keep their own pace. `None` outside the
-    /// stretch.
+    /// When the picture shown at `moment` in its video is shown in the export: as long
+    /// after the start of the clip as in the video, whatever the pace of its pictures. Those
+    /// of a video as regular as the project's frames are all shown at the start of one.
+    /// `None` outside the stretch.
     fn start_in_export(&self, moment: Timestamp) -> Option<Timestamp> {
         let CopiedPiece {
-            frames, stretch, ..
+            frames,
+            anchor,
+            stretch,
+            ..
         } = self.piece;
-        let elapsed = u128::from(moment.span_since(stretch.start)?.ticks());
-        let length = u128::from(stretch.end.span_since(stretch.start)?.ticks());
-        let start = self.frame_rate.timestamp_of_frame(frames.start);
-        let end = self.frame_rate.timestamp_of_frame(frames.end);
-        let length_in_export = u128::from(end.span_since(start)?.ticks());
-        if elapsed >= length {
+        if !(stretch.start..stretch.end).contains(&moment) {
             return None;
         }
-        let elapsed_in_export = (elapsed * length_in_export + length / 2) / length;
-        let ticks = u128::from(start.ticks()) + elapsed_in_export;
-        u64::try_from(ticks).ok().map(Timestamp::from_ticks)
+        let start = anchor.time_in_export(moment, self.frame_rate);
+        Some(start.max(self.earliest_start(frames.start)))
+    }
+
+    /// The first picture may start between two frames: a little before the first one that
+    /// shows it, and after the encoded one that comes before, which must stay on screen.
+    fn earliest_start(&self, first_frame: u64) -> Timestamp {
+        let start_of = |frame| self.frame_rate.timestamp_of_frame(frame);
+        if first_frame == self.piece.anchor.frame {
+            return start_of(first_frame);
+        }
+        let (before, first) = (start_of(first_frame - 1), start_of(first_frame));
+        Timestamp::from_ticks(before.ticks() + (first.ticks() - before.ticks()) / 4)
     }
 }
 

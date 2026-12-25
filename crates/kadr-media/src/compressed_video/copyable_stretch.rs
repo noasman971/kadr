@@ -24,10 +24,6 @@ use crate::export_formats::VideoCodec;
 /// The most pictures that may be decoded before one shown ahead of them, in both codecs.
 const MOST_PICTURES_OUT_OF_ORDER: usize = 16;
 
-/// How far after the start of a clip a picture that stands alone is looked for: a video
-/// that has none for so long is not worth reading further.
-const LONGEST_SEARCH_FOR_A_START: TimeSpan = TimeSpan::from_milliseconds(30_000);
-
 /// How long the last picture of a file with a single one lasts.
 const DURATION_OF_A_LONE_PICTURE: TimeSpan = TimeSpan::from_milliseconds(33);
 
@@ -39,12 +35,36 @@ pub struct CopyableStretch {
     pub first_decoded: Timestamp,
     /// When its last picture in decoding order is shown.
     pub last_decoded: Timestamp,
+    /// When its last picture on screen is shown.
+    pub last_shown: Timestamp,
     /// When it starts being shown.
     pub start: Timestamp,
     /// When the picture that follows it starts, or when the file ends.
     pub end: Timestamp,
     /// How many pictures were decoded before one shown ahead of them, among those read.
     pub reorder_depth: usize,
+}
+
+/// What looking for a stretch found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CopyableSearch {
+    /// These pictures can be copied.
+    Found(CopyableStretch),
+    /// None between the two moments, which are too close to each other for this video.
+    NothingBetween,
+    /// The video goes on for long without a picture that stands alone, as those of some
+    /// encoders, which write one at the beginning and none after it.
+    NoPlaceToStart,
+}
+
+impl CopyableSearch {
+    /// The stretch, if one was found.
+    pub fn found(self) -> Option<CopyableStretch> {
+        match self {
+            Self::Found(stretch) => Some(stretch),
+            Self::NothingBetween | Self::NoPlaceToStart => None,
+        }
+    }
 }
 
 /// What finding a stretch needs to know of a picture.
@@ -73,7 +93,7 @@ impl PicturePlace {
 /// The longest stretch of `source`'s pictures that can be copied for a clip showing them
 /// from `first_moment` to `last_moment` (both are moments it shows): each of its pictures
 /// is on screen at one of them, or between them. Only the pictures around the two moments
-/// are read.
+/// are read: the first one is looked for up to `longest_search` after `first_moment`.
 ///
 /// # Errors
 ///
@@ -82,15 +102,26 @@ pub fn read_copyable_stretch(
     source: &mut dyn CompressedVideoSource,
     first_moment: Timestamp,
     last_moment: Timestamp,
-) -> Result<Option<CopyableStretch>, MediaError> {
+    longest_search: TimeSpan,
+) -> Result<CopyableSearch, MediaError> {
     let codec = source.stream().codec;
     source.jump_to(first_moment)?;
     let mut around_start = Vec::new();
-    let limit = last_moment.min(first_moment + LONGEST_SEARCH_FOR_A_START);
+    let farthest = first_moment + longest_search;
+    let limit = last_moment.min(farthest);
     let mut later_picture_count = 0;
+    let mut has_refused_keyframe = false;
     while let Some(picture) = source.next_picture()? {
         let place = PicturePlace::of(codec, &picture);
+        // The jump lands at a keyframe: this one is so far behind that there is too much
+        // to read before the clip.
+        if around_start.is_empty() && place.start + longest_search < first_moment {
+            return Ok(CopyableSearch::NoPlaceToStart);
+        }
         around_start.push(place);
+        has_refused_keyframe |= picture.is_keyframe
+            && !place.stands_alone
+            && (first_moment..=last_moment).contains(&place.start);
         if place.start > first_moment {
             later_picture_count += 1;
         }
@@ -103,7 +134,12 @@ pub fn read_copyable_stretch(
         }
     }
     let Some(first) = first_stand_alone(&around_start, first_moment) else {
-        return Ok(None);
+        let has_gone_on_for_long = last_moment > farthest;
+        return Ok(if has_refused_keyframe || has_gone_on_for_long {
+            CopyableSearch::NoPlaceToStart
+        } else {
+            CopyableSearch::NothingBetween
+        });
     };
     source.jump_to(last_moment)?;
     let mut around_end = Vec::new();
@@ -117,15 +153,19 @@ pub fn read_copyable_stretch(
         }
     }
     let first_decoded = around_start[first].start;
-    let Some((last_decoded, end)) = last_clean_cut(&around_end, first_decoded, last_moment) else {
-        return Ok(None);
+    let Some(cut) = last_clean_cut(&around_end, first_decoded, last_moment) else {
+        return Ok(CopyableSearch::NothingBetween);
     };
     let start = start_of_group(&around_start[first..]);
-    Ok((end > start).then_some(CopyableStretch {
+    if cut.end <= start {
+        return Ok(CopyableSearch::NothingBetween);
+    }
+    Ok(CopyableSearch::Found(CopyableStretch {
         first_decoded,
-        last_decoded,
+        last_decoded: cut.last_decoded,
+        last_shown: cut.last_shown,
         start,
-        end,
+        end: cut.end,
         reorder_depth: reorder_depth(&around_start).max(reorder_depth(&around_end)),
     }))
 }
@@ -160,14 +200,23 @@ fn start_of_group(pictures: &[PicturePlace]) -> Timestamp {
         .unwrap_or(first)
 }
 
-/// Among `pictures`, in decoding order, the last one after which a copy may stop, with
-/// none shown after `last_moment`: when it is shown, and when what follows is. None
-/// of those decoded before `first_decoded` counts.
+/// A place where a copy may stop.
+struct CleanCut {
+    /// When the picture decoded just before it is shown.
+    last_decoded: Timestamp,
+    /// When the last picture on screen before it is shown.
+    last_shown: Timestamp,
+    /// When what follows is shown.
+    end: Timestamp,
+}
+
+/// The last place where a copy of `pictures`, in decoding order, may stop, with none shown
+/// after `last_moment`. None of those decoded before `first_decoded` counts.
 fn last_clean_cut(
     pictures: &[PicturePlace],
     first_decoded: Timestamp,
     last_moment: Timestamp,
-) -> Option<(Timestamp, Timestamp)> {
+) -> Option<CleanCut> {
     let first = pictures
         .iter()
         .position(|picture| picture.start == first_decoded)
@@ -185,8 +234,11 @@ fn last_clean_cut(
             .map(|picture| picture.start)
             .min();
         if next.is_none_or(|next| next > latest_so_far) {
-            let end = next.unwrap_or_else(|| latest_so_far + duration_of_last(pictures));
-            last_cut = Some((picture.start, end));
+            last_cut = Some(CleanCut {
+                last_decoded: picture.start,
+                last_shown: latest_so_far,
+                end: next.unwrap_or_else(|| latest_so_far + duration_of_last(pictures)),
+            });
         }
     }
     last_cut
@@ -226,6 +278,8 @@ mod tests {
     use crate::compressed_video::CompressedVideoStream;
     use kadr_core::media_asset::PictureSize;
     use kadr_core::picture_orientation::PictureOrientation;
+
+    const LONGEST_SEARCH: TimeSpan = TimeSpan::from_milliseconds(30_000);
 
     /// Pictures of 100 ms: `I` stands alone, `K` is a keyframe that does not, `P` and `B`
     /// are neither; the number says when each is shown.
@@ -312,7 +366,9 @@ mod tests {
     /// last one decoded.
     fn copied(pictures: &str, first: Timestamp, last: Timestamp) -> Option<(u64, u64, u64)> {
         let mut stream = DrawnStream::new(pictures);
-        let stretch = read_copyable_stretch(&mut stream, first, last).unwrap()?;
+        let stretch = read_copyable_stretch(&mut stream, first, last, LONGEST_SEARCH)
+            .unwrap()
+            .found()?;
         let number = |time: Timestamp| time.ticks() / at(1).ticks();
         Some((
             number(stretch.start),
@@ -377,8 +433,9 @@ mod tests {
     #[test]
     fn only_the_pictures_around_the_two_moments_are_read() {
         let mut stream = DrawnStream::regular(100_000, 20);
-        let stretch = read_copyable_stretch(&mut stream, at(5), at(99_000))
+        let stretch = read_copyable_stretch(&mut stream, at(5), at(99_000), LONGEST_SEARCH)
             .unwrap()
+            .found()
             .unwrap();
         assert_eq!((stretch.start, stretch.end), (at(20), at(99_001)));
         assert!(stream.read_count < 100, "{}", stream.read_count);
@@ -387,17 +444,57 @@ mod tests {
     #[test]
     fn a_video_without_a_picture_that_stands_alone_is_not_read_whole() {
         let mut stream = DrawnStream::regular(100_000, 100_000);
-        let stretch = read_copyable_stretch(&mut stream, at(5), at(99_000)).unwrap();
-        assert_eq!(stretch, None);
-        assert!(stream.read_count < 400, "{}", stream.read_count);
+        for (first_moment, most_read) in [(at(5), 400), (at(50_000), 1)] {
+            stream.read_count = 0;
+            let found =
+                read_copyable_stretch(&mut stream, first_moment, at(99_000), LONGEST_SEARCH);
+            assert_eq!(found.unwrap(), CopyableSearch::NoPlaceToStart);
+            assert!(stream.read_count <= most_read, "{}", stream.read_count);
+        }
+        // It is copied from its beginning all the same, even looking no further.
+        let whole = read_copyable_stretch(&mut stream, at(0), at(99_999), TimeSpan::ZERO);
+        assert_eq!(whole.unwrap().found().unwrap().end, at(100_000));
+    }
+
+    #[test]
+    fn a_short_clip_is_told_from_a_video_with_no_place_to_start() {
+        let search = |pictures: &str, first, last| {
+            let mut stream = DrawnStream::new(pictures);
+            read_copyable_stretch(&mut stream, first, last, LONGEST_SEARCH).unwrap()
+        };
+        let regular = "I0 P1 P2 P3 P4 P5 I6 P7";
+        assert_eq!(
+            search(regular, at(1), at(4)),
+            CopyableSearch::NothingBetween
+        );
+        let open_groups = "I0 P1 P2 P3 K4 P5 P6 P7 K8 P9";
+        assert_eq!(
+            search(open_groups, at(1), at(3)),
+            CopyableSearch::NothingBetween
+        );
+        assert_eq!(
+            search(open_groups, at(1), at(9)),
+            CopyableSearch::NoPlaceToStart
+        );
+    }
+
+    #[test]
+    fn the_last_picture_on_screen_is_not_the_last_one_decoded() {
+        let mut stream = DrawnStream::new(OUT_OF_ORDER);
+        let stretch = read_copyable_stretch(&mut stream, at(0), at(8), LONGEST_SEARCH)
+            .unwrap()
+            .found()
+            .unwrap();
+        assert_eq!((stretch.last_decoded, stretch.last_shown), (at(7), at(8)));
     }
 
     #[test]
     fn the_order_of_the_pictures_is_measured() {
         let depth = |pictures: &str| {
             let mut stream = DrawnStream::new(pictures);
-            read_copyable_stretch(&mut stream, at(0), at(20))
+            read_copyable_stretch(&mut stream, at(0), at(20), LONGEST_SEARCH)
                 .unwrap()
+                .found()
                 .unwrap()
                 .reorder_depth
         };

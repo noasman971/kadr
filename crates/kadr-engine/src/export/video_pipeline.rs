@@ -30,10 +30,11 @@
 
 use std::collections::VecDeque;
 use std::ops::Range;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, ScopedJoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use kadr_core::project::Project;
 use kadr_core::time::Timestamp;
@@ -74,6 +75,8 @@ pub(super) struct VideoToWrite<'export> {
     pub(super) total_frame_count: u64,
     /// Which frames are encoded, and which ones copied.
     pub(super) plan: &'export CopyPlan,
+    /// When the export started, its planning and what failed before included.
+    pub(super) started_at: Instant,
     pub(super) cancellation: &'export ExportCancellation,
 }
 
@@ -83,6 +86,51 @@ pub(super) struct WrittenVideo {
     pub(super) renderer_description: String,
     /// See [`super::ExportReport::warnings`].
     pub(super) warnings: Vec<String>,
+}
+
+/// Why a video could not be written.
+#[derive(Debug)]
+pub(super) struct WritingFailure {
+    pub(super) error: ExportError,
+    /// Whether it might be written without copying anything: it was not cancelled, and
+    /// neither a frame nor the sound is what failed.
+    pub(super) may_come_from_copies: bool,
+}
+
+impl From<WritingFailure> for ExportError {
+    fn from(failure: WritingFailure) -> Self {
+        failure.error
+    }
+}
+
+/// What the threads of an export tell each other beside their channels.
+#[derive(Debug, Default)]
+struct WritingState {
+    /// The preparing or the drawing of the frames failed: nothing more is worth writing,
+    /// not even the copied pictures that wait for no frame.
+    has_drawing_failed: AtomicBool,
+    has_sound_failed: AtomicBool,
+}
+
+impl WritingState {
+    /// `outcome` of the preparing or of the drawing, noted if it failed.
+    fn noting_failure<Finished>(
+        &self,
+        outcome: ThreadOutcome<Finished>,
+    ) -> ThreadOutcome<Finished> {
+        if outcome.is_err() {
+            self.has_drawing_failed.store(true, Ordering::Relaxed);
+        }
+        outcome
+    }
+}
+
+/// What is in the file so far.
+#[derive(Debug, Clone, Copy, Default)]
+struct WrittenFrames {
+    frame_count: u64,
+    copied_frame_count: u64,
+    time_not_encoding: Duration,
 }
 
 /// What a thread did: its result once every frame has gone through it, `None`
@@ -124,8 +172,9 @@ impl PreparedFrames {
 pub(super) fn write_video(
     video: VideoToWrite<'_>,
     on_progress: &mut dyn FnMut(ExportProgress),
-) -> Result<WrittenVideo, ExportError> {
+) -> Result<WrittenVideo, WritingFailure> {
     let (to_hide, frames_to_hide) = mpsc::channel();
+    let state = WritingState::default();
     let frames_to_hide = Mutex::new(frames_to_hide);
     let hiding_thread_count = thread::available_parallelism()
         .map_or(1, usize::from)
@@ -135,12 +184,15 @@ pub(super) fn write_video(
         let (drawn_sender, drawn_frames) = mpsc::sync_channel(FRAMES_WAITING);
         let (written_sender, frames_written) = mpsc::channel();
         let prepared_sender = PreparedFrames { in_order, to_hide };
-        let preparing = scope.spawn(move || prepare_frames(video, &prepared_sender));
+        let state = &state;
+        let preparing =
+            scope.spawn(move || state.noting_failure(prepare_frames(video, &prepared_sender)));
         for _ in 0..hiding_thread_count {
             // They end with the preparing thread, which hands them their frames.
             scope.spawn(|| hide_regions_of_frames(&frames_to_hide));
         }
-        let encoding = scope.spawn(move || encode_frames(video, &drawn_frames, &written_sender));
+        let encoding =
+            scope.spawn(move || encode_frames(video, state, &drawn_frames, &written_sender));
         // Takes the ends of the channels: once it returns, whatever the reason,
         // no thread waits for another.
         let drawn = draw_frames(
@@ -150,8 +202,14 @@ pub(super) fn write_video(
             &frames_written,
             on_progress,
         );
+        let drawn = state.noting_failure(drawn);
         let (prepared, encoded) = (outcome_of(preparing), outcome_of(encoding));
-        finished_or_first_failure(prepared, drawn, encoded)
+        finished_or_first_failure(prepared, drawn, encoded).map_err(|error| WritingFailure {
+            may_come_from_copies: !matches!(error, ExportError::Cancelled)
+                && !state.has_drawing_failed.load(Ordering::Relaxed)
+                && !state.has_sound_failed.load(Ordering::Relaxed),
+            error,
+        })
     })
 }
 
@@ -239,17 +297,21 @@ fn draw_frames(
     video: VideoToWrite<'_>,
     prepared_frames: Receiver<FrameToCome>,
     drawn_frames: SyncSender<Arc<VideoFrame>>,
-    frames_written: &Receiver<u64>,
+    frames_written: &Receiver<WrittenFrames>,
     on_progress: &mut dyn FnMut(ExportProgress),
 ) -> ThreadOutcome<String> {
     // Opening the GPU cannot be interrupted, nor opening the encoder below.
     if video.cancellation.is_cancelled() {
         return Err(ExportError::Cancelled);
     }
-    let mut report = |encoded_frame_count| {
+    let total_copied_frame_count = video.plan.copied_frame_count();
+    let mut report = |written: WrittenFrames| {
         on_progress(ExportProgress {
-            encoded_frame_count,
+            encoded_frame_count: written.frame_count,
             total_frame_count: video.total_frame_count,
+            copied_frame_count: written.copied_frame_count,
+            total_copied_frame_count,
+            time_not_encoding: written.time_not_encoding,
         });
     };
     let frame_count = video.plan.encoded_frames().count() as u64;
@@ -275,8 +337,8 @@ fn draw_frames(
 fn hand_over(
     mut picture: Arc<VideoFrame>,
     drawn_frames: &SyncSender<Arc<VideoFrame>>,
-    frames_written: &Receiver<u64>,
-    report: &mut dyn FnMut(u64),
+    frames_written: &Receiver<WrittenFrames>,
+    report: &mut dyn FnMut(WrittenFrames),
 ) -> bool {
     loop {
         match drawn_frames.try_send(picture) {
@@ -284,8 +346,8 @@ fn hand_over(
             Err(TrySendError::Disconnected(_)) => return false,
             Err(TrySendError::Full(refused)) => picture = refused,
         }
-        if let Ok(frame_count) = frames_written.recv_timeout(WAIT_FOR_THE_ENCODER) {
-            report(frame_count);
+        if let Ok(written) = frames_written.recv_timeout(WAIT_FOR_THE_ENCODER) {
+            report(written);
         }
     }
 }
@@ -371,9 +433,11 @@ impl OutputFile {
 /// with them, and finishes it. Gives the name of the encoder.
 fn encode_frames(
     video: VideoToWrite<'_>,
+    state: &WritingState,
     drawn_frames: &Receiver<Arc<VideoFrame>>,
-    frames_written: &Sender<u64>,
+    frames_written: &Sender<WrittenFrames>,
 ) -> ThreadOutcome<String> {
+    let time_not_encoding = video.started_at.elapsed();
     let VideoToWrite {
         project,
         backend,
@@ -387,8 +451,13 @@ fn encode_frames(
         }
         let mut writing = FileWriting {
             video,
+            state,
             file: OutputFile::create(video)?,
             sound,
+            written: WrittenFrames {
+                time_not_encoding,
+                ..WrittenFrames::default()
+            },
             frames_written,
         };
         let encoder_name = writing.file.sink().video_encoder_name().to_string();
@@ -397,20 +466,14 @@ fn encode_frames(
         for piece in &plan.pieces {
             let is_written = match piece {
                 ExportPiece::Encoded(frames) => writing.encode(frames.clone(), drawn_frames)?,
-                ExportPiece::Copied(piece) => {
-                    writing.copy(piece, &mut copier)?;
-                    true
-                }
+                ExportPiece::Copied(piece) => writing.copy(piece, &mut copier)?,
             };
             if !is_written {
                 return Ok(None);
             }
         }
-        let FileWriting {
-            mut file, sound, ..
-        } = writing;
-        write_sound_until(file.sink(), sound, usize::MAX)?;
-        file.finish()?;
+        writing.write_sound_until(usize::MAX)?;
+        writing.file.finish()?;
         Ok(Some(encoder_name))
     })
 }
@@ -418,9 +481,11 @@ fn encode_frames(
 /// A file being written, its sound and its pictures advancing together.
 struct FileWriting<'writing, 'sound, 'mix> {
     video: VideoToWrite<'writing>,
+    state: &'writing WritingState,
     file: OutputFile,
     sound: &'writing mut TimelineSound<'sound, 'mix>,
-    frames_written: &'writing Sender<u64>,
+    written: WrittenFrames,
+    frames_written: &'writing Sender<WrittenFrames>,
 }
 
 impl FileWriting<'_, '_, '_> {
@@ -447,18 +512,30 @@ impl FileWriting<'_, '_, '_> {
         Ok(true)
     }
 
-    /// Copies the pictures of `piece`.
+    /// Copies the pictures of `piece`. `false` when that is no use any more: another thread
+    /// failed.
     fn copy(
         &mut self,
         piece: &CopiedPiece,
         copier: &mut PictureCopier<'_>,
-    ) -> Result<(), ExportError> {
+    ) -> Result<bool, ExportError> {
+        let started_at = Instant::now();
+        let before = self.written;
+        let go_on_to_frame = |writing: &mut Self, frame: u64| {
+            writing.written.copied_frame_count =
+                before.copied_frame_count + (frame - piece.frames.start);
+            writing.written.time_not_encoding = before.time_not_encoding + started_at.elapsed();
+            writing.go_on_to_frame(frame)
+        };
         let frame_rate = self.video.project.settings().frame_rate;
         let mut shown_until = Timestamp::ZERO;
         let mut frame_reached = piece.frames.start;
         for picture in copier.pictures_of(piece)? {
             if self.video.cancellation.is_cancelled() {
                 return Err(ExportError::Cancelled);
+            }
+            if self.state.has_drawing_failed.load(Ordering::Relaxed) {
+                return Ok(false);
             }
             let (picture, start) = picture?;
             if let OutputFile::Joined(sink) = &mut self.file {
@@ -468,10 +545,11 @@ impl FileWriting<'_, '_, '_> {
             let frame = frame_rate.frame_index_at(shown_until);
             if frame > frame_reached {
                 frame_reached = frame;
-                self.go_on_to_frame(frame)?;
+                go_on_to_frame(self, frame)?;
             }
         }
-        self.go_on_to_frame(piece.frames.end)
+        go_on_to_frame(self, piece.frames.end)?;
+        Ok(true)
     }
 
     /// Writes the sound up to the start of frame `frame_index`, for sound and pictures to
@@ -479,28 +557,26 @@ impl FileWriting<'_, '_, '_> {
     fn go_on_to_frame(&mut self, frame_index: u64) -> Result<(), ExportError> {
         let settings = self.video.project.settings();
         let frame_start = settings.frame_rate.timestamp_of_frame(frame_index);
-        write_sound_until(
-            self.file.sink(),
-            self.sound,
-            sample_index_at(frame_start, settings.audio_sample_rate_in_hertz),
-        )?;
+        self.write_sound_until(sample_index_at(
+            frame_start,
+            settings.audio_sample_rate_in_hertz,
+        ))?;
+        self.written.frame_count = frame_index;
         // Nobody listens any more once the drawing failed; that is fine.
-        let _ = self.frames_written.send(frame_index);
+        let _ = self.frames_written.send(self.written);
         Ok(())
     }
-}
 
-/// Writes the sound from where it was left to `end_sample`.
-fn write_sound_until(
-    sink: &mut dyn ExportSink,
-    sound: &mut TimelineSound<'_, '_>,
-    end_sample: usize,
-) -> Result<(), ExportError> {
-    let piece = sound.take_until(end_sample)?;
-    if piece.samples_per_channel() > 0 {
-        sink.write_audio(&piece)?;
+    /// Writes the sound from where it was left to `end_sample`.
+    fn write_sound_until(&mut self, end_sample: usize) -> Result<(), ExportError> {
+        let piece = self.sound.take_until(end_sample).inspect_err(|_| {
+            self.state.has_sound_failed.store(true, Ordering::Relaxed);
+        })?;
+        if piece.samples_per_channel() > 0 {
+            self.file.sink().write_audio(&piece)?;
+        }
+        Ok(())
     }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -713,6 +789,7 @@ mod tests {
                 renderer_preference: RendererPreference::CpuOnly,
                 total_frame_count,
                 plan: &CopyPlan::encoding_everything(VideoCodec::H264, total_frame_count),
+                started_at: Instant::now(),
                 cancellation,
             },
             &mut |progress| {
@@ -724,7 +801,7 @@ mod tests {
                 on_frame(progress.encoded_frame_count);
             },
         );
-        (result, counts)
+        (result.map_err(ExportError::from), counts)
     }
 
     #[test]

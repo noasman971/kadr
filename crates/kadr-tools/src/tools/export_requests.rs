@@ -400,10 +400,18 @@ fn plan_video(
     let exported_project = project_at_size(project, target_size)?;
     let (video_quality, encoding_speed) = video_quality_of(parameters)?;
     let video_codec = parameters.video_codec.unwrap_or_default().engine_codec();
+    let copies_unchanged_parts = parameters.copy_unchanged_parts.unwrap_or(false);
+    let format = if copies_unchanged_parts {
+        format!(
+            "video (in the codec of the videos copied; {} if nothing can be)",
+            video_codec.display_name()
+        )
+    } else {
+        format!("{} video", video_codec.display_name())
+    };
     let description = format!(
-        "{} s of {} video at {}×{} pixels",
+        "{} s of {format} at {}×{} pixels",
         seconds_in(exported_project.timeline().duration()),
-        video_codec.display_name(),
         target_size.width_in_pixels,
         target_size.height_in_pixels,
     );
@@ -416,7 +424,7 @@ fn plan_video(
             video_encoder_preference: VideoEncoderPreference::HardwareFirst,
             encoding_speed,
             renderer_preference: RendererPreference::GpuIfAvailable,
-            copies_unchanged_parts: parameters.copy_unchanged_parts.unwrap_or(false),
+            copies_unchanged_parts,
         }),
         description,
     })

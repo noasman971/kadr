@@ -28,7 +28,7 @@ use kadr_core::media_asset::PictureSize;
 use kadr_core::picture_orientation::PictureOrientation;
 use kadr_core::time::Timestamp;
 
-pub use copyable_stretch::{CopyableStretch, PicturePlace, read_copyable_stretch};
+pub use copyable_stretch::{CopyableSearch, CopyableStretch, PicturePlace, read_copyable_stretch};
 pub use joined_streams::JoinedStreams;
 pub use nal_units::{
     length_prefixed_from_start_codes, nal_units, start_codes_from_length_prefixed,
