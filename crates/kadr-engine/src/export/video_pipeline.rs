@@ -224,6 +224,10 @@ fn draw_frames(
     frames_written: &Receiver<u64>,
     on_progress: &mut dyn FnMut(ExportProgress),
 ) -> ThreadOutcome<String> {
+    // Opening the GPU cannot be interrupted, nor opening the encoder below.
+    if video.cancellation.is_cancelled() {
+        return Err(ExportError::Cancelled);
+    }
     let mut renderer: Box<dyn FrameRenderer> = create_renderer(video.renderer_preference)?;
     let mut report = |encoded_frame_count| {
         on_progress(ExportProgress {
@@ -294,6 +298,9 @@ fn encode_frames(
     } = video;
     with_timeline_sound(project, backend, cancellation, |sound| {
         let settings = project.settings();
+        if cancellation.is_cancelled() {
+            return Err(ExportError::Cancelled);
+        }
         let mut sink = backend.create_export_sink(video.sink_settings)?;
         let encoder_name = sink.video_encoder_name().to_string();
         for frame_index in 0..video.total_frame_count {
@@ -792,8 +799,12 @@ mod tests {
     }
 
     #[test]
-    fn an_export_cancelled_before_it_starts_writes_nothing() {
-        let backend = NotedExport::default();
+    fn an_export_cancelled_before_it_starts_opens_no_encoder() {
+        let backend = NotedExport {
+            // Would be what the export fails with, had it asked for an encoder.
+            refuses_to_start: true,
+            ..NotedExport::default()
+        };
         let cancellation = ExportCancellation::new();
         cancellation.cancel();
         let project = project_showing(&["a.mp4"]);
