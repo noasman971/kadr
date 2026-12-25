@@ -221,8 +221,10 @@ pictures, without learning the names of thirty-three styles.
 The library's *Transitions* tab shows each style as a tile that plays between the two
 pictures of one cut, there and back (decision record 0154). The line on top says which
 cut: *"Cut at 00:06:00"*. It is the cut at the start of the selected clip, else the one
-at its end; without a selection, the cut nearest to the playhead. Chips keep one
-category.
+at its end; without a selection, the cut nearest to the playhead, while the project
+plays too. A click moves the playhead a little, maybe nearer to another track's cut: the
+tab stays at the same cut until the person moves the playhead, so that styles can be
+tried one after the other. Chips keep one category.
 
 - **A click** puts the transition at that cut, plays it once on the preview from a
   little before to a little after, and rests in its middle. One undo step. The length
@@ -394,7 +396,14 @@ its animation. Templates have categories.
   look: its words and its place in time stay. Looks can be tried one after the other,
   each one undo step. A line over the tiles says which of the two a click does.
 - The playhead goes to a moment when all the words show: many templates start empty.
+- A double click counts as one, and leaves the caret in the new text's words.
 - The tiles stop as the transitions' do ("Transitions as moving tiles" above).
+- What stands above them is short, so that the first tiles show without scrolling: the
+  subtitles are three small buttons in one row (*Import*, *Add*, *Automatic*), whose
+  tooltips say the rest.
+
+In both tabs, Tab reaches one tile, the arrows go to the others and Enter chooses. After
+a click with the mouse the arrows still step through the frames, as everywhere else.
 
 The inspector's *Template* and *Look* lists stay, with the looks saved by the person.
 
@@ -656,7 +665,7 @@ correction: both parts of a split stay steadied the same way.
 
 The model and the drawing are in [subtitles.md](subtitles.md).
 
-1. **Import.** *Import subtitles (.srt)…* in the *Text* tab, or drop an `.srt` file
+1. **Import.** *Import* under *Subtitles* in the *Text* tab, or drop an `.srt` file
    on the window (the import dialog takes them too). A new subtitle track appears on
    top, named after the file; the first cue is selected, and the notice says how many
    cues came in, with what was fixed to read the file in its details, and offers Undo.
@@ -668,7 +677,8 @@ The model and the drawing are in [subtitles.md](subtitles.md).
 3. **Fix a cue** (inspector, *Subtitle*): the words (`<i>` and `<b>` work; Ctrl+Enter
    validates, Esc cancels), *Start* and *End* to the millisecond, *Split at the
    playhead*, *Merge with the next*, *Delete*. *Add a subtitle at the playhead* (the
-   *Text* tab's *Add a subtitle* and the timeline's toolbar) adds a two-second cue and focuses its words.
+   timeline's toolbar; *Add* under *Subtitles* in the *Text* tab) adds a two-second cue
+   and focuses its words.
 4. **Style** (inspector, *Style of the track*, shared by every cue of the track):
    font, size, bold, colour, outline / box / nothing and its colour, outline width,
    bottom or top, margin, widest line. Claude can also set italic, case, letter

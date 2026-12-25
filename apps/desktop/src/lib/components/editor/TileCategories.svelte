@@ -23,11 +23,11 @@
   .chips {
     display: flex;
     flex-wrap: wrap;
-    gap: 6px;
+    gap: 5px;
   }
   button {
     height: 24px;
-    padding: 0 10px;
+    padding: 0 7px;
     border: 1px solid var(--color-border);
     border-radius: var(--radius-full);
     background: transparent;

@@ -2,7 +2,8 @@
   A grid of moving tiles in the library: the transitions, the text templates and
   effects. Each tile is a button that draws itself (`tile`), with its name under
   it, or in its tooltip alone when the tile already says it (`hidesNames`). Tab
-  reaches one tile, the arrows go from tile to tile, Enter chooses.
+  reaches one tile, the arrows then go from tile to tile, Enter chooses. After a
+  click, the arrows stay the editor's: they step through the frames.
 -->
 <script lang="ts" generics="Item extends { id: string; name: string; fullName?: string }">
   import type { Snippet } from "svelte";
@@ -40,6 +41,8 @@
   /** The tile Tab reaches: the last one that had the focus. */
   let focusedId = $state<string | null>(null);
   let pointedId = $state<string | null>(null);
+  /** Whether the last tile used was clicked, not reached with the keyboard. */
+  let isFocusedByPointer = false;
 
   const tabStopId = $derived(
     [focusedId, chosen].find((id) => id !== null && items.some((item) => item.id === id)) ?? items[0]?.id,
@@ -48,7 +51,7 @@
   function handleKeydown(event: KeyboardEvent): void {
     const steps: Record<string, number> = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -columns, ArrowDown: columns };
     const step = steps[event.key];
-    if (step === undefined || event.ctrlKey || event.metaKey || event.altKey) {
+    if (step === undefined || isFocusedByPointer || event.ctrlKey || event.metaKey || event.altKey) {
       return;
     }
     // The arrows are not the editor's here (they move the playhead).
@@ -57,6 +60,25 @@
     const tiles = grid ? [...grid.querySelectorAll<HTMLElement>("button")] : [];
     const current = tiles.findIndex((candidate) => candidate === document.activeElement);
     tiles[current + step]?.focus();
+  }
+
+  function handleFocus(event: FocusEvent & { currentTarget: HTMLElement }, item: Item): void {
+    focusedId = item.id;
+    isFocusedByPointer = !event.currentTarget.matches(":focus-visible");
+  }
+
+  /** The second press of a double click leaves the focus where it is: the first may have opened a field. */
+  function handleMousedown(event: MouseEvent): void {
+    if (event.detail > 1) {
+      event.preventDefault();
+    }
+  }
+
+  /** One choice for a double click (the keyboard's clicks count zero). */
+  function handleClick(event: MouseEvent, item: Item): void {
+    if (event.detail <= 1) {
+      onChoose(item);
+    }
   }
 </script>
 
@@ -76,9 +98,11 @@
       aria-pressed={chosen === item.id}
       tabindex={item.id === tabStopId ? 0 : -1}
       {disabled}
-      onclick={() => onChoose(item)}
+      onclick={(event) => handleClick(event, item)}
+      onmousedown={handleMousedown}
+      onpointerdown={() => (isFocusedByPointer = true)}
       onkeydown={handleKeydown}
-      onfocus={() => (focusedId = item.id)}
+      onfocus={(event) => handleFocus(event, item)}
       onpointerenter={() => (pointedId = item.id)}
       onpointerleave={() => (pointedId = null)}
     >

@@ -19,8 +19,8 @@
   import { textTiles } from "../../titles/textTiles";
   import { firstTileWords, tileWords } from "../../titles/tileWords";
   import { builtInStyleLabel } from "../../titles/titleStyleSettings";
-  import Button from "../../ui/Button.svelte";
   import Icon from "../../ui/Icon.svelte";
+  import type { IconName } from "../../ui/icons";
   import AutomaticSubtitlesDialog from "./AutomaticSubtitlesDialog.svelte";
   import TextTile from "./TextTile.svelte";
   import TileCategories from "./TileCategories.svelte";
@@ -34,6 +34,27 @@
   const KINDS: Array<{ kind: TextChoice["kind"]; label: MessageKey }> = [
     { kind: "template", label: "tiles.templates" },
     { kind: "effect", label: "tiles.effects" },
+  ];
+  /** Short words, so that the three stand in one row: the tooltips say the rest. */
+  const SUBTITLE_ACTIONS: Array<{ label: MessageKey; explanation: MessageKey; icon: IconName; run: () => void }> = [
+    {
+      label: "tiles.importSubtitles",
+      explanation: "subtitles.import",
+      icon: "filePlus",
+      run: () => void importSubtitles(),
+    },
+    {
+      label: "tiles.addSubtitle",
+      explanation: "subtitles.addCue",
+      icon: "plus",
+      run: () => void editor.addSubtitleCue(null),
+    },
+    {
+      label: "tiles.automaticSubtitles",
+      explanation: "subtitles.transcribe",
+      icon: "captions",
+      run: () => (isTranscriptionDialogOpen = true),
+    },
   ];
   const COLUMNS = 2;
   const TILE_PROPORTION = 1.6;
@@ -88,13 +109,14 @@
     }
   });
 
-  // Other words, or another project's: the tiles that said the ones before are not kept.
+  // Once the tiles that said the title's older words left the screen, they are not kept.
   $effect(() => {
-    void ownWords;
-    void tick().then(() => textTiles.forgetHidden());
+    const words = ownWords;
+    void tick().then(() => textTiles.sayWords(words));
   });
 
-  onDestroy(() => textTiles.close());
+  // What was drawn is kept for the next time, within the player's memory.
+  onDestroy(() => textTiles.pause());
 
   /** Asks for `.srt` files; each becomes a subtitle track. */
   async function importSubtitles(): Promise<void> {
@@ -128,13 +150,11 @@
 
   <h3><Icon name="captions" size={14} />{t("subtitles.title")}</h3>
   <div class="subtitle-actions">
-    <Button title={t("subtitles.libraryHint")} onclick={() => void importSubtitles()}>
-      <Icon name="filePlus" />{t("subtitles.import")}
-    </Button>
-    <Button title={t("subtitles.addCue")} onclick={() => void editor.addSubtitleCue(null)}>
-      <Icon name="plus" />{t("tiles.addCue")}
-    </Button>
-    <Button onclick={() => (isTranscriptionDialogOpen = true)}><Icon name="captions" />{t("subtitles.transcribe")}</Button>
+    {#each SUBTITLE_ACTIONS as action (action.label)}
+      <button type="button" title={t(action.explanation)} onclick={action.run}>
+        <Icon name={action.icon} size={14} />{t(action.label)}
+      </button>
+    {/each}
   </div>
 
   <div class="kinds" role="group" aria-label={t("tiles.kinds")}>
@@ -181,10 +201,12 @@
     flex: 1;
     min-height: 0;
     overflow: auto;
+    /* A short list keeps the size of the tiles: the longer one's are not drawn anew. */
+    scrollbar-gutter: stable;
     display: flex;
     flex-direction: column;
-    gap: var(--space-3);
-    padding: var(--space-3);
+    gap: var(--space-2);
+    padding: var(--space-3) 6px var(--space-3) var(--space-3);
   }
   /* The tab scrolls: nothing in it is squeezed to fit. */
   .tab > :global(*) {
@@ -211,7 +233,7 @@
     color: var(--color-text);
   }
   .title-sample {
-    height: 48px;
+    height: 38px;
     display: grid;
     place-items: center;
     overflow: hidden;
@@ -244,24 +266,39 @@
     display: flex;
     align-items: center;
     gap: var(--space-2);
-    margin: var(--space-1) 0 0;
+    margin: 0;
     font-size: var(--font-size-md);
     font-weight: var(--font-weight-semibold);
   }
   .subtitle-actions {
     display: flex;
-    flex-direction: column;
     gap: var(--space-2);
   }
-  /* The longest French one fits in the narrowest panel. */
-  .subtitle-actions :global(.button) {
-    padding-inline: var(--space-2);
+  /* As wide as their words ask: the longest French one fits in the narrowest panel. */
+  .subtitle-actions button {
+    flex: 1 1 auto;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    height: 42px;
+    padding: 0 var(--space-1);
+    border: 1px solid var(--color-border-strong);
+    border-radius: var(--radius-md);
+    background: var(--color-bg-raised);
+    color: var(--color-text);
+    font-size: var(--font-size-xs);
+    line-height: 1.2;
+    cursor: pointer;
+  }
+  .subtitle-actions button:hover {
+    background: var(--color-bg-hover);
   }
   .kinds {
     display: grid;
     grid-template-columns: 1fr 1fr;
     gap: 2px;
-    margin-top: var(--space-1);
     padding: 2px;
     border-radius: var(--radius-md);
     background: var(--color-bg-inset);
