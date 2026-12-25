@@ -149,9 +149,19 @@ class EditorState {
     return this.runAndShowProject(() => backend.openProject(filePath));
   }
 
-  async closeProject(): Promise<void> {
+  /**
+   * Closes the project once the changes asked so far are saved. Throws when they
+   * cannot be: the project stays open, as it was, unless `leavesUnsaved`
+   * (`leaving.svelte.ts` asks the user).
+   */
+  async closeProject(leavesUnsaved: boolean): Promise<void> {
+    await this.changesAskedSoFar();
+    if (!leavesUnsaved) {
+      // Before telling anyone that the project is left: it may not be.
+      await backend.finishSaving();
+    }
     this.leaveProject();
-    await backend.closeProject().catch(() => undefined);
+    await backend.closeProject(leavesUnsaved);
     this.view = null;
   }
 

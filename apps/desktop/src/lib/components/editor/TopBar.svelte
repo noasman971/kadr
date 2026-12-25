@@ -72,6 +72,8 @@
     />
     {#if saveState.failure !== null}
       <span class="save-state failed" title={saveState.failure}><Icon name="alert" size={14} />{t("topBar.notSaved")}</span>
+    {:else if saveState.isSlow}
+      <span class="save-state" title={view.filePath}>{t("topBar.saving")}</span>
     {:else}
       <span class="save-state" title={view.filePath}><Icon name="check" size={14} />{t("topBar.saved")}</span>
     {/if}

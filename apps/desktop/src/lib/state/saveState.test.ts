@@ -9,7 +9,7 @@ const backend = vi.hoisted(() => ({
 vi.mock("../api/backend", () => ({ backend }));
 
 const { editor } = await import("./editor.svelte");
-const { saveState } = await import("./saveState.svelte");
+const { saveState, SLOW_SAVE_IN_MILLISECONDS } = await import("./saveState.svelte");
 
 function viewAt(revision: number, saveFailure: string | null = null, openingIdentity = 1): ProjectView {
   return { openingIdentity, revision, saveFailure, settings: {}, durationTicks: 0, media: [], tracks: [] } as unknown as ProjectView;
@@ -44,6 +44,29 @@ describe("whether the project is saved", () => {
     answers[1]!({ openingIdentity: 1, saveFailure: null, missingFilesChanged: false });
     await settled();
     expect(saveState.failure).toBeNull();
+  });
+
+  it("says that a slow save is still going on, and only then", async () => {
+    vi.useFakeTimers();
+    try {
+      const answers = heldAnswers();
+      editor.acceptView(viewAt(2));
+      await vi.advanceTimersByTimeAsync(SLOW_SAVE_IN_MILLISECONDS - 1);
+      expect(saveState.isSlow).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(saveState.isSlow).toBe(true);
+      answers[0]!({ openingIdentity: 1, saveFailure: null, missingFilesChanged: false });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(saveState.isSlow).toBe(false);
+
+      // An ordinary save says nothing, even long after.
+      editor.acceptView(viewAt(3));
+      answers[1]!({ openingIdentity: 1, saveFailure: null, missingFilesChanged: false });
+      await vi.advanceTimersByTimeAsync(2 * SLOW_SAVE_IN_MILLISECONDS);
+      expect(saveState.isSlow).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("waits once for the changes made while it was waiting", async () => {

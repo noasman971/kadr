@@ -24,6 +24,7 @@
 //!   pipe and run on the open project, live (decision record 0030);
 //! - [`claude_setup`]: the *Connect to Claude* screen: Claude Desktop's
 //!   configuration and the folders Claude may use (decision record 0031);
+//! - [`window_closing`]: the window that closes once the project is saved;
 //! - [`commands`]: the Tauri commands themselves.
 //!
 //! The engine crates never depend on this one: everything reusable (preview
@@ -36,6 +37,7 @@ pub mod commands;
 pub mod proxy_jobs;
 pub mod recent_projects;
 pub mod speech_jobs;
+pub mod window_closing;
 
 // The editing layer both apps share (decision record 0047), under the names
 // the desktop always gave it.
@@ -94,6 +96,7 @@ pub fn run() -> Result<(), tauri::Error> {
             claude_link::start(app.handle().clone());
             Ok(())
         })
+        .on_window_event(window_closing::handle_window_event)
         .invoke_handler(tauri::generate_handler![
             project_commands::list_recent_projects,
             project_commands::forget_recent,
@@ -105,6 +108,8 @@ pub fn run() -> Result<(), tauri::Error> {
             project_commands::save_project_as,
             project_commands::save_project,
             project_commands::wait_until_saved,
+            project_commands::finish_saving,
+            window_closing::close_window,
             editing_commands::apply_edit,
             editing_commands::undo,
             editing_commands::redo,
@@ -159,9 +164,11 @@ pub fn run() -> Result<(), tauri::Error> {
         .build(tauri::generate_context!())?
         .run(|app, event| {
             // The last changes may still be on their way to the disk (decision
-            // record 0076). The window is already gone: nobody waits for it.
+            // record 0076): made while the window waited for the ones before
+            // them, or when something else than the window ends the app. The
+            // window is already gone: there is nobody left to tell.
             if matches!(event, RunEvent::Exit) {
-                project_commands::finish_saving_open_project(&app.state::<AppState>());
+                let _ = project_commands::finish_saving_open_project(&app.state::<AppState>());
             }
         });
     Ok(())

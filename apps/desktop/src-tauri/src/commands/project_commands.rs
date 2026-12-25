@@ -7,7 +7,7 @@ use kadr_app_backend::known_files::MissingFileMarks;
 use kadr_app_backend::project_writer::ProjectSaving;
 use kadr_core::project::ProjectSettings;
 use serde::{Deserialize, Serialize};
-use tauri::State;
+use tauri::{AppHandle, Manager, State};
 
 use crate::app_state::AppState;
 use crate::command_error::{CommandError, CommandResult, ErrorCode};
@@ -68,7 +68,7 @@ pub async fn create_project(
         format.settings(),
         format == ProjectFormatChoice::Automatic,
     )?;
-    Ok(make_current(&state, open_project, None))
+    make_current(&state, open_project, None)
 }
 
 /// Opens the project saved in `file_path`.
@@ -80,7 +80,7 @@ pub async fn open_project(
     let open_project = OpenProject::open(PathBuf::from(file_path), &|media_path| {
         state.backend.describe_video_stream(media_path).ok()
     })?;
-    Ok(make_current(&state, open_project, None))
+    make_current(&state, open_project, None)
 }
 
 /// The open project's view, or `None` when no project is open.
@@ -89,23 +89,46 @@ pub async fn get_project_view(state: State<'_, AppState>) -> CommandResult<Optio
     Ok(state.lock_open_project().as_ref().map(OpenProject::view))
 }
 
-/// Closes the open project once it is saved, stopping its analyses.
+/// Closes the open project once it is saved, stopping its analyses. A project
+/// whose last changes cannot be saved is refused and stays open, unless the user
+/// chose to lose them (`leaves_unsaved`).
 #[tauri::command]
-pub async fn close_project(state: State<'_, AppState>) -> CommandResult<()> {
-    close_open_project(&state);
-    Ok(())
+pub async fn close_project(state: State<'_, AppState>, leaves_unsaved: bool) -> CommandResult<()> {
+    close_open_project(&state, leaves_unsaved)
 }
 
 /// Closes the open project, then stops its analyses, in that order (as
 /// `claude_link.rs` does): a start that takes the project before it is closed
 /// has its analysis stopped, one that takes it after finds no project.
-fn close_open_project(state: &AppState) {
-    let closed = state.lock_open_project().take();
-    state.stop_analyses_of_open_project();
-    if let Some(mut closed) = closed {
-        // The views said so if it could not be; dropping it tries once more.
-        let _ = closed.save();
+fn close_open_project(state: &AppState, leaves_unsaved: bool) -> CommandResult<()> {
+    {
+        // Held until the project is on the disk: an app that exits meanwhile
+        // waits here for it (`finish_saving_open_project`).
+        let mut slot = state.lock_open_project();
+        if let Some(open_project) = slot.as_mut() {
+            if leaves_unsaved {
+                open_project.give_up_saving();
+            } else {
+                save_before_leaving(open_project)?;
+            }
+        }
+        *slot = None;
     }
+    state.stop_analyses_of_open_project();
+    Ok(())
+}
+
+/// Saves a project about to be closed or replaced
+/// ([`OpenProject::save_before_leaving`]).
+fn save_before_leaving(open_project: &mut OpenProject) -> CommandResult<()> {
+    open_project
+        .save_before_leaving()
+        .map_err(|reason| not_saved(reason, open_project.file_path()))
+}
+
+/// The error telling that the project of `file_path` could not be saved.
+fn not_saved(reason: String, file_path: &Path) -> CommandError {
+    CommandError::new(ErrorCode::ProjectFileNotSaved, reason).about_file(file_path)
 }
 
 /// Renames the open project (and its file).
@@ -149,12 +172,23 @@ pub async fn save_project_as(
 #[tauri::command]
 pub async fn save_project(state: State<'_, AppState>) -> CommandResult<ProjectView> {
     state.with_open_project(|open_project| {
-        open_project.save().map_err(|reason| {
-            CommandError::new(ErrorCode::ProjectFileNotSaved, reason)
-                .about_file(open_project.file_path())
-        })?;
+        open_project
+            .save()
+            .map_err(|reason| not_saved(reason, open_project.file_path()))?;
         Ok(open_project.view())
     })
+}
+
+/// Waits until the open project is on the disk, trying a failed save once more,
+/// before the front end leaves the project: it says so, and stays, when the last
+/// changes cannot be saved. Does not hold the project meanwhile.
+#[tauri::command]
+pub async fn finish_saving(app: AppHandle) -> CommandResult<()> {
+    tauri::async_runtime::spawn_blocking(move || {
+        finish_saving_open_project(&app.state::<AppState>())
+    })
+    .await
+    .map_err(CommandError::internal)?
 }
 
 /// The longest the front end waits to know whether its view is right about the
@@ -218,35 +252,52 @@ fn to_wait_for_in_open_project(state: &AppState) -> Option<(u64, ProjectSaving, 
 }
 
 /// Waits until the open project is on the disk, trying a failed save once more:
-/// for the app that is about to exit.
-pub fn finish_saving_open_project(state: &AppState) {
-    if let Some((_, saving, _)) = to_wait_for_in_open_project(state) {
-        let _ = saving.finish();
+/// for the window or the app about to close. A project being closed or replaced
+/// is waited for too: it is held until it is saved.
+///
+/// # Errors
+///
+/// When the last changes cannot be saved.
+pub fn finish_saving_open_project(state: &AppState) -> CommandResult<()> {
+    let open = state.lock_open_project().as_ref().map(|open_project| {
+        (
+            open_project.saving(),
+            open_project.file_path().to_path_buf(),
+        )
+    });
+    match open {
+        Some((saving, file_path)) => saving
+            .finish()
+            .map_err(|reason| not_saved(reason, &file_path)),
+        None => Ok(()),
     }
 }
 
 /// Makes `open_project` the current project and adds it to the recent list.
 /// The previous project's analyses stop: their results could not be added to
-/// it any more.
+/// it any more. A previous project whose last changes cannot be saved stays the
+/// current one, and `open_project` is refused.
 fn make_current(
     state: &AppState,
     open_project: OpenProject,
     previous_path: Option<&Path>,
-) -> ProjectView {
-    let _ = remember_recent_project(
-        &state.configuration_folder,
-        open_project.file_path(),
-        previous_path,
-    );
+) -> CommandResult<ProjectView> {
+    let file_path = open_project.file_path().to_path_buf();
     let view = open_project.view();
+    {
+        let mut slot = state.lock_open_project();
+        if let Some(previous) = slot.as_mut() {
+            save_before_leaving(previous)?;
+        }
+        *slot = Some(open_project);
+    }
     // Replace, then stop (as `claude_link.rs` does): a start that takes the
     // project before it is replaced has its analysis stopped, and one that
-    // takes it after finds another opening and is refused. The project replaced
-    // is dropped here, which waits until its last change is saved.
-    *state.lock_open_project() = Some(open_project);
+    // takes it after finds another opening and is refused.
     state.stop_analyses_of_open_project();
     state.notice_media_of_open_project();
-    view
+    let _ = remember_recent_project(&state.configuration_folder, &file_path, previous_path);
+    Ok(view)
 }
 
 /// `folder/name.kadr`, or `folder/name 2.kadr`… for the first name not taken.
@@ -397,8 +448,88 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let state = app_state_with_a_project(folder.path());
         add_tracks(&state, 12);
-        close_open_project(&state);
+        close_open_project(&state, false).unwrap();
         assert_eq!(tracks_saved_in(&folder.path().join("Interview.kadr")), 12);
+    }
+
+    #[test]
+    fn an_app_that_exits_while_its_project_closes_waits_until_it_is_saved() {
+        // The user goes home, then closes the window at once: ten times, for the
+        // exit to come at any moment of the closing.
+        for _ in 0..10 {
+            let folder = tempfile::tempdir().unwrap();
+            let state = app_state_with_a_project(folder.path());
+            add_tracks(&state, 40);
+            std::thread::scope(|scope| {
+                let closing = scope.spawn(|| close_open_project(&state, false));
+                while state.lock_open_project().is_some() {
+                    std::thread::yield_now();
+                }
+                finish_saving_open_project(&state).unwrap();
+                // The program ends here: what is not written now never is.
+                assert_eq!(tracks_saved_in(&folder.path().join("Interview.kadr")), 40);
+                closing.join().unwrap().unwrap();
+            });
+        }
+    }
+
+    /// Makes `Interview.kadr` impossible to write until the folder answered is
+    /// removed: it stands where the temporary file goes.
+    fn keep_from_saving(folder: &Path) -> PathBuf {
+        let obstacle = folder.join("Interview.kadr.saving");
+        std::fs::create_dir(&obstacle).unwrap();
+        obstacle
+    }
+
+    fn is_open(state: &AppState, file_name: &str) -> bool {
+        let slot = state.lock_open_project();
+        slot.as_ref()
+            .is_some_and(|open_project| open_project.file_path().ends_with(file_name))
+    }
+
+    #[test]
+    fn a_project_that_cannot_be_saved_stays_open_unless_the_user_gives_it_up() {
+        let folder = tempfile::tempdir().unwrap();
+        let state = app_state_with_a_project(folder.path());
+        let obstacle = keep_from_saving(folder.path());
+        add_tracks(&state, 1);
+
+        for refused in [
+            finish_saving_open_project(&state),
+            close_open_project(&state, false),
+            make_current(&state, new_project(folder.path(), "Trip.kadr"), None).map(drop),
+        ] {
+            let error = refused.unwrap_err();
+            assert_eq!(error.code, ErrorCode::ProjectFileNotSaved);
+            assert_eq!(error.file_name.as_deref(), Some("Interview.kadr"));
+            assert!(is_open(&state, "Interview.kadr"));
+        }
+
+        close_open_project(&state, true).unwrap();
+        assert!(state.lock_open_project().is_none());
+        std::fs::remove_dir(&obstacle).unwrap();
+        assert_eq!(tracks_saved_in(&folder.path().join("Interview.kadr")), 0);
+    }
+
+    #[test]
+    fn a_project_that_can_be_saved_again_closes_with_its_changes() {
+        let folder = tempfile::tempdir().unwrap();
+        let state = app_state_with_a_project(folder.path());
+        let obstacle = keep_from_saving(folder.path());
+        add_tracks(&state, 2);
+        assert!(close_open_project(&state, false).is_err());
+        std::fs::remove_dir(&obstacle).unwrap();
+        close_open_project(&state, false).unwrap();
+        assert_eq!(tracks_saved_in(&folder.path().join("Interview.kadr")), 2);
+    }
+
+    #[test]
+    fn a_project_without_changes_closes_even_when_its_disk_is_gone() {
+        let folder = tempfile::tempdir().unwrap();
+        let state = app_state_with_a_project(folder.path());
+        keep_from_saving(folder.path());
+        close_open_project(&state, false).unwrap();
+        assert!(state.lock_open_project().is_none());
     }
 
     #[test]
@@ -407,7 +538,8 @@ mod tests {
         let state = app_state_with_a_project(folder.path());
         let trip = new_project(folder.path(), "Trip.kadr");
         add_tracks(&state, 12);
-        make_current(&state, trip, None);
+        make_current(&state, trip, None).unwrap();
+        assert!(is_open(&state, "Trip.kadr"));
         assert_eq!(tracks_saved_in(&folder.path().join("Interview.kadr")), 12);
     }
 
@@ -416,11 +548,11 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let state = app_state_with_a_project(folder.path());
         add_tracks(&state, 12);
-        finish_saving_open_project(&state);
+        finish_saving_open_project(&state).unwrap();
         assert_eq!(tracks_saved_in(&folder.path().join("Interview.kadr")), 12);
 
-        close_open_project(&state);
-        finish_saving_open_project(&state);
+        close_open_project(&state, false).unwrap();
+        finish_saving_open_project(&state).unwrap();
     }
 
     #[test]
@@ -429,7 +561,7 @@ mod tests {
         let state = app_state_with_a_project(folder.path());
         let trip = new_project(folder.path(), "Trip.kadr");
         let still_wanted = ticket_taken_during(&state, || {
-            make_current(&state, trip, None);
+            make_current(&state, trip, None).unwrap();
         });
         assert!(!still_wanted, "the interview's transcription goes on");
     }
@@ -438,7 +570,9 @@ mod tests {
     fn an_analysis_started_while_the_project_closes_is_stopped() {
         let folder = tempfile::tempdir().unwrap();
         let state = app_state_with_a_project(folder.path());
-        let still_wanted = ticket_taken_during(&state, || close_open_project(&state));
+        let still_wanted = ticket_taken_during(&state, || {
+            close_open_project(&state, false).unwrap();
+        });
         assert!(!still_wanted, "the closed project's transcription goes on");
         assert!(state.lock_open_project().is_none());
     }
