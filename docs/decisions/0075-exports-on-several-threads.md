@@ -54,11 +54,23 @@ blurs and the clips' sounds.
   hundreds of random pictures and regions against the old loop.
 - **The clips' sounds made ahead by up to four threads** (two on a phone), and added in
   the order of the tracks, second by second, as the encoder takes them
-  (`export/audio_mixer.rs`). The loudness measure takes several clips at once too.
+  (`export/audio_mixer.rs`). The loudness measure takes several clips at once too. Whoever
+  receives a sound can stop its decoding (`MediaBackend::stream_audio_segment_while`), so
+  a cancellation does not wait for a long clip.
+- **A clip longer than a minute is decoded on a thread of its own, a minute ahead of the
+  mix** (on a computer), and waits there. In one of the four threads, waiting for the mix
+  while the mix waits for another clip's sound would block the export for good. On a
+  phone it is decoded whole: a decoder left waiting there is taken for one that stopped
+  answering.
 - **Decoders handed over** (`export/open_sources.rs`). A clip that is over gives its
   decoder to the next clip of its file. A computer also keeps idle the last one of a
-  picture above 1080p and four smaller ones; a phone, short of decoders, keeps none. Two
-  clips shown together never share one. A file written again gets a new decoder.
+  picture above 1080p and four smaller ones, while a clip still to come shows their file;
+  a phone, short of decoders, keeps none. Two clips shown together never share one. A file
+  written again gets a new decoder, and so does a clip that starts at the beginning of its
+  file: a new decoder needs no jump there, and in some files (MPEG-TS, MPEG-PS) a jump
+  lands after the moment asked for. The preview closes its idle files two seconds after
+  the last frame asked, and at once when the project no longer shows them: the user may
+  want to move or delete them.
 - **Two frames on the GPU at once** (`FrameRenderer::start_frame`,
   `gpu/read_back.rs`). Each frame is read from buffers of its own, so the drawing thread
   sends the pictures of the next one while the GPU draws this one, instead of waiting for
@@ -98,31 +110,55 @@ blurs and the clips' sounds.
   | 100 cuts in one video, 20 s | 422 s | 12.8 s | 12.9 (12.3 to 32.9) |
 
   The last two ran while the computer was at its busiest, where many short steps suffer
-  most: on a calmer one the first change alone made the 100 cuts 1.8 times faster.
-- What each part brings, measured apart: decoders handed over, 1.8 on 100 cuts and 2.3 on
-  300; the three threads, 1.2 to 1.6; sounds made ahead, 2.5 on an edit of many sounds;
+  most. Measured again with the final program, the 100 cuts gave 5.4 (4.8 to 6.7) and the
+  many sounds 6.7 (4.8 to 11.4); on a calmer computer, the first change alone had made the
+  cuts 2.5 times faster, and the third the sounds 3.1 times.
+- What each part brings, measured apart (medians too): decoders handed over, 2.5 on 100
+  cuts and 2.0 on 300; the three threads alone, 1.2 on a lone video, on a 4K one and on
+  four videos, but 0.8 on transitions, where no gain could be shown; sounds made ahead,
+  3.1 on an edit of many sounds and nothing on a single long one;
   the blur of one picture, 23.2 to 6.4 ms at 1080p and 92 to 30 ms at 4K on one core
   (`cargo bench -p kadr-render --bench hide_regions`), 2.3 on whole exports; the shared
   device, 0.03 ms instead of a second or more for a renderer opened beside another, and
   0.2 to 0.4 s for the first one; nothing copied twice, 1.4 with titles; two frames on the
   GPU, 2.1 with four videos (1.6 to 2.2) and 1.25 for a 4K video, nothing with titles.
-- **The files are the same, byte for byte**: 18 edits (cuts, titles, blurs, transitions,
-  speeds, a reversed clip, 4K, sounds) exported by both programs with the software
-  encoder give the same pictures, the same samples and the same file. So do the preview's
-  pictures, on the GPU and on the CPU.
-- An export takes 3 to 12 % more memory: 1,375 MB at most instead of 1,275 for a 4K
-  canvas, 554 instead of 521 at 1080p.
+- **The files are the same, byte for byte, wherever a decoder jumps to the frame asked
+  for**: 18 edits (cuts, titles, blurs, transitions, speeds, a reversed clip, 4K, sounds)
+  exported by both programs with the software encoder give the same pictures, the same
+  samples and the same file. So do the preview's pictures, on the GPU and on the CPU, and
+  they are the same whether its files stay open or are opened anew for each picture.
+- **In files whose jumps land late** (MPEG-TS, MPEG-PS), a cut in the middle of the file
+  may show another picture than before, and a right one: the decoder handed over goes on
+  from the clip before, where the one opened again had jumped past the moment asked for.
+  In an edit of 15 pieces of a `.ts` file, 171 of the 294 pictures were wrong before, 87
+  are now, and none that was right has become wrong. What is shown there depends on the
+  clip before until jumps themselves are exact, which is the work of the package that
+  makes reading faster.
+- An export takes up to 7 % more memory, and less with long sounds (peak working set, one
+  run each):
+
+  | Edit | Before | After |
+  |---|---|---|
+  | 1080p video alone | 557 MB | 584 MB |
+  | 4K alone on a 4K canvas | 1,348 MB | 1,441 MB |
+  | Six 1080p files, one after the other | 539 MB | 569 MB |
+  | Three 4K files, one after the other | 920 MB | 965 MB |
+  | Four sounds of ten minutes together | 568 MB | 422 MB |
 - NVIDIA's drivers crashed the GPU tests of the desktop PC now and then when a renderer
   opened as another closed, before these changes too. Keeping the driver loaded ended it:
   26 runs in a row, and 40 short exports, end well.
-- A file that cannot be decoded is reported when the export reaches it, or a little
-  before, and not always before the first frame, as the sound's was. A file that is not
-  there is still reported at once.
-- A cancellation waits for the clips' sounds being made, at most four, and for the frame
-  each thread works on: as long as before once frames are being written (1.7 to 8.1 s
-  against 0.7 to 22.7 s, on a computer so busy that exporting half a second took 28 s). In
-  the first moments it also waits for the GPU and the encoder being opened, which cannot
-  be interrupted and used to come after the sound.
+- A sound file that cannot be decoded is reported as the export starts: the start of
+  every clip's sound is read by a thread that has nothing better to do. Damage further in
+  a file is reported once the clip's sound is made, where the whole sound used to be made
+  before the first frame. A file that is not there is reported at once, as before.
+- A cancellation waits for the frame each thread works on, and for the second of sound
+  each one decodes. One step of a clip's sound processing (a speed curve, an effect) goes
+  to its end, which only shows on a clip of many minutes. No time is given here: the
+  computer was so busy that both programs took from 1 to 50 s to end, most of it waiting
+  for the processor. Counted in processor time, ending an export with a 40-minute sound
+  took 1.1 s in the middle of six runs, against 2.9 s for the program of before. In the
+  first moments a cancellation also waits for the GPU and the encoder being opened, which
+  cannot be interrupted and used to come after the sound.
 - An export uses more of the computer while it lasts, and a few more frames of memory
   (12 MB for each 4K one).
 - The preview keeps its one thread (decision record 0131) and gains the faster blur.
