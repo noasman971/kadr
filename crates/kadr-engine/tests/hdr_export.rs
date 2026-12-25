@@ -119,6 +119,7 @@ fn an_hdr_clip_has_the_colours_of_an_ordinary_screen_in_the_preview_and_the_expo
                 video_encoder_preference: VideoEncoderPreference::SoftwareOnly,
                 encoding_speed: EncodingSpeed::Fast,
                 renderer_preference: RendererPreference::CpuOnly,
+                copies_unchanged_parts: false,
             },
             &mut |_| {},
             &ExportCancellation::new(),

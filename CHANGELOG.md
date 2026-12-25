@@ -8,6 +8,21 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
 
 ## [Unreleased]
 
+### Added (exports that copy what is not edited)
+
+- *Copy what is not edited*, in the export window on the computer and in the export panel
+  on the phone: the parts of the videos that nothing changes are copied into the file
+  instead of being encoded again. The export is quicker and those parts lose nothing,
+  but the file is as heavy as the videos. Before the export, a line says how much will be
+  copied, or why nothing can be. Off until it is turned on (decision record 0160).
+- The same for Claude (`copy_unchanged_parts` of the `export` tool) and on the command
+  line (`kadr-cli render --copy-unchanged`).
+
+### Changed (exports)
+
+- Each keyframe of an exported video now stands alone: players jump to it more surely, and
+  a later edit of the file can copy its parts.
+
 ### Changed (videos read faster)
 
 - The sound of a video is read many times faster, for playback and waveforms (decision

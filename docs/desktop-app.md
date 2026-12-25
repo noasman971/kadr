@@ -852,6 +852,13 @@ end:
   shape (`resolution480p` … `resolution2160p`, `ExportResolution` in the engine),
   then the fixed presets of another shape (`export/exportSizes.ts` mirrors the
   engine's sizes and its to-the-pixel shape rule, decision 0080).
+- **Copying what is not edited** (decision record
+  [0160](decisions/0160-copying-what-is-not-edited.md)). `get_copy_estimate` asks the
+  engine what an export at this size and frame rate would copy (`copy_estimate.rs`, in
+  `spawn_blocking`: it opens the videos). The dialog asks again when the project, the size
+  or the frame rate changes, and keeps the last question's answer only.
+  `export/copying.ts`, shared with the phone, turns it into a sentence and a file size.
+  `start_export` plans the copies anew: the estimate is only what the person is told.
 - **Running.** `start_export` takes a snapshot of the project, so editing during the
   export changes nothing in the file, and runs the engine's `export_project` on its
   own thread. Progress (a few times a second) and the result come back through a

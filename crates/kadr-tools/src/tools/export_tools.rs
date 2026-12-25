@@ -283,9 +283,9 @@ fn get_export_formats(
 
 const GET_EXPORT_STATUS_DESCRIPTION: &str = "\
 Tells how an export is going: running (with the percentage done and the estimated time left), \
-finished (with the file path, its duration, the encoder and any warning), failed (with the \
-reason) or \
-cancelled. Without task_id, lists every export started since Kadr started. \
+finished (with the file path, its duration, the video_codec, the encoder, the copied_percent \
+of frames copied without encoding them again, and any warning), failed (with the reason) or cancelled. \
+Without task_id, lists every export started since Kadr started. \
 Example: {\"task_id\": \"export-1\"}";
 
 /// Parameters of `get_export_status`.
@@ -309,6 +309,10 @@ struct ExportStatusView {
     #[serde(skip_serializing_if = "Option::is_none")]
     duration_in_seconds: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    copied_percent: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    video_codec: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     encoder: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     renderer: Option<String>,
@@ -329,6 +333,8 @@ impl ExportStatusView {
             percent_done: None,
             estimated_seconds_left: None,
             duration_in_seconds: None,
+            copied_percent: None,
+            video_codec: None,
             encoder: None,
             renderer: None,
             warnings: Vec::new(),
@@ -336,18 +342,21 @@ impl ExportStatusView {
         };
         match &status.state {
             ExportTaskState::Running { progress } => {
-                let fraction = progress.fraction();
-                view.percent_done = Some(round_to_tenths(fraction * 100.0));
-                if fraction > 0.0 {
-                    view.estimated_seconds_left = Some(round_to_tenths(
-                        elapsed_seconds * (1.0 - fraction) / fraction,
-                    ));
-                }
+                view.percent_done = Some(round_to_tenths(progress.fraction() * 100.0));
+                view.estimated_seconds_left = progress
+                    .time_left(status.elapsed)
+                    .map(|time| round_to_tenths(time.as_secs_f64()));
             }
             ExportTaskState::Finished { report, .. } => {
                 view.state = "finished";
                 view.percent_done = Some(100.0);
                 view.duration_in_seconds = Some(seconds_in(report.duration));
+                if report.copied_frame_count > 0 {
+                    let fraction = report.copied_frame_count as f64 / report.frame_count as f64;
+                    // 100 only when every frame was.
+                    view.copied_percent = Some((fraction * 1000.0).floor() / 10.0);
+                }
+                view.video_codec = report.video_codec.map(video_codec_name);
                 view.encoder = Some(report.encoder_name.clone());
                 if !report.renderer_description.is_empty() {
                     view.renderer = Some(report.renderer_description.clone());

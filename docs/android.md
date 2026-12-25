@@ -397,6 +397,43 @@ reading and drawing them, **until the sound came** the time spent mixing it, and
 export must work on. When the pictures are drawn on another thread than the one that
 writes, the first figure is only what that thread was waited for.
 
+## Export without re-encoding
+
+An export may copy the pictures of a video that nothing changes, as they are compressed in
+its file, and encode only the others (decision record 0160). The rules are those of
+`kadr_media::compressed_video`, shared with the computer; Android has its own reading and
+writing:
+
+- **Reading** (`mediacodec/compressed_source.rs`): `MediaExtractor` gives the pictures as
+  they are compressed. Only MP4 and MOV files whose header lists every picture and has a
+  single description of them are taken: Android does not say so, so Kadr looks at the
+  file's boxes itself (`mp4_boxes.rs`). The colours are judged from what the stream says,
+  then the track. A small video that says nothing (up to 720 pixels) is refused: its
+  decoder may take it to be BT.601.
+- **Picture times** are the first moment the decoded picture is shown at
+  (`first_moment_on_screen`): the frame's exact place at the video's rate when Android's
+  time, in whole microseconds, is within a microsecond of it.
+- **Writing** (`mediacodec/joined_sink.rs`): each stretch of encoded pictures gets a phone
+  encoder of its own, whose settings go beside those of the copied videos in the one video
+  track. No encoder is started when every picture is copied.
+- **The file** is written by Kadr's own MP4 writer, in Rust (`src/mp4_writer/`), and not by
+  `AMediaMuxer`, which refuses settings of several profiles in a track, takes no decoding
+  times, and aborts the app on a time before zero on Android 9 and 10. Its header
+  (`moov`) comes after the pictures and the sound: a program that receives the file little
+  by little cannot play it before the end, any other can. Samples go to the file every
+  half second; only their sizes and times stay in memory.
+
+The log line of such a file counts the pictures copied:
+
+```text
+export written: 1920x1080 by copy, 900 pictures in 1.10 s (818.2 a second); …;
+  900 pictures copied; finishing 0.05 s
+```
+
+(An example, not a measurement.) `tests/joined_export.rs` of `kadr-media` runs on the
+computer and on Android: copied and encoded pictures follow each other, each checked by the
+number it shows. The writer's own tests run on the computer, where FFmpeg reads its files.
+
 ## Mobile editor
 
 `apps/mobile` is the mobile editor. Its first slice
@@ -1011,6 +1048,11 @@ encoder; `kadr_engine::export_file` with MediaCodec). Sliders with named steps
 its frames per second, the project's or 24 to 60, and its bit rate, 5 to 100 Mbit/s or
 *Auto*, the recommended one, which stands at its rank; HEVC is offered when the phone has
 an encoder for it (`get_export_formats`, asked once when the sheet first opens). The
+switch *Copy what is not edited* ([decision
+0160](decisions/0160-copying-what-is-not-edited.md)), off at first and then remembered by
+the phone, says what this export would copy of the videos without encoding it again
+(`get_copy_estimate`), or why nothing; the compression is then that of the videos, and its
+choice is hidden. The
 sound is an MP3 (256 kbit/s, LAME compiled into Kadr, [decision
 0126](decisions/0126-mp3-with-lame-compiled-into-kadr-on-android.md)); a GIF
 240, 320 or 480 pixels on its shorter side at 10 to 25 frames per second, of
@@ -2003,6 +2045,15 @@ model offered first and the thread count.
   Android 9 and 10 themselves have not run it. Run the tests on an API 28 and an
   API 30 emulator or phone, and on a real phone (hardware codecs, vendor colour
   formats), the engine's included, with `-KeepExportsIn` to check the exports.
+- **Export without re-encoding on phones** (decision record 0160): copied and encoded
+  pictures in one file were checked on the API 36 emulator only, with Android's software
+  encoders (H.264 and HEVC) and a video made on the computer. On a phone, check a file
+  whose copied pictures come from its camera and whose others come from its hardware
+  encoder, in the gallery and in the apps videos are shared to: a player has to follow a
+  change of settings in the middle of the track. Android's own HEVC encoder makes only its
+  first picture stand alone (the later keyframes are "clean random access" ones, NAL type
+  21): if a phone's camera does the same, a clip cut after the start of such a video has
+  nothing to copy, and is encoded.
 - **Scrubbing on a phone with proxies**: the MediaCodec backend makes all-keyframe
   proxies and the trial uses them (decision 0046, "Proxies" above); on the emulator
   they cut scrubbing's p95 from 1.0 to 1.2 s to 0.11 to 0.23 s ("Proxies on the

@@ -105,7 +105,7 @@ It is the source of truth for scope, phases and rules.
   the HDR colours. 0073 and 0074 are large videos on a phone. 0148 is the timeline's
   magnet and the vibrations, 0149 the blur's zoom. The speed work of 2026-12-24 took
   0075 to 0079 and 0127, the features of the night after 0156 to 0159: both blocks are
-  full, and the next record is 0160.
+  full. 0160 is the export that copies what is not edited: the next record is 0161.
 
 ## Commands
 
@@ -1447,5 +1447,30 @@ Details: [docs/architecture.md](docs/architecture.md).
 - Making pictures smaller uses rayon: keep it on the reading thread, as the preview does,
   or it takes processors from the decoder. Measure averages as well as medians: a median
   hides the decoder's waits.
+- **Exports that copy what is not edited** (decision 0160, `export/copying/`): whether a
+  frame shows a video's picture as it is is asked of the frame composer itself
+  (`unchanged_frames.rs`). A new effect applied **after** it (by the renderer alone, by the
+  encoder) must be told there, or it is lost where a video is copied. A clip with a blur
+  that is on is never copied: keep it so. When a copy fails, the whole export is made again
+  without copies: look for its warning in the report before saying that copies work.
+- **Copied and encoded pictures share one description of the track**, whose settings are
+  renumbered (`kadr-media/src/compressed_video/`). Check a change there with several
+  decoders and with seeks (FFmpeg in software and with NVIDIA's decoder, a browser), against
+  the ordinary export, picture by picture: a wrong number shows as a frozen or grey
+  picture in one player only.
+- **An encoder's flags are set together**: Kadr's `set_flags(GLOBAL_HEADER)` had taken away
+  libx264's closed groups of pictures, and the keyframes of its exports were not real
+  starting points. Give `CLOSED_GOP | GLOBAL_HEADER`.
+- **Times of copied pictures on Android** come from `first_moment_on_screen`
+  (`mediacodec/media_time.rs`), never from the extractor's raw times. The extractor jumps to
+  the keyframe *decoded* before a time, which may be shown after it: `compressed_source.rs`
+  tries again from earlier. Android's own HEVC encoder makes only its first picture stand
+  alone, so what it wrote can be copied from its beginning only.
+- **Encoding the sound (AAC) is most of an export that copies everything** (1.2 s of 1.7 for
+  a minute): it runs in the encoding thread, after each stretch of pictures. A thread of its
+  own is the next thing to try before making the copies themselves quicker.
+- An effect that reads fields of an object replaced at every change (`tool.choices`) runs at
+  each change of any field: derive a text of what it depends on first
+  (`ExportChoicesPanel.svelte`, `copyQuestion`).
 - `TaskStop` on a Git Bash script can leave the script running on Windows: check with
   `Get-CimInstance Win32_Process` before starting one that writes the same files.

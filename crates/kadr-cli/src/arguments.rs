@@ -88,6 +88,11 @@ pub enum Command {
         /// Render on the CPU even if a GPU is available.
         #[arg(long)]
         cpu: bool,
+        /// Copy the parts of the videos that nothing changes, without encoding them
+        /// again: quicker, with files as heavy as the videos. The file is then
+        /// compressed as they are (H.264 or HEVC).
+        #[arg(long)]
+        copy_unchanged: bool,
     },
     /// Blur a region of a video through the whole video: the region selected at
     /// one moment is followed forwards and backwards by the tracker (no AI).
@@ -413,13 +418,14 @@ mod tests {
             software_encoder,
             fast,
             cpu,
+            copy_unchanged,
         } = parsed.command
         else {
             panic!("expected the render command");
         };
         assert_eq!(project, PathBuf::from("edit.kadr"));
         assert_eq!(output, PathBuf::from("out.mp4"));
-        assert!(fast && !software_encoder && !cpu);
+        assert!(fast && !software_encoder && !cpu && !copy_unchanged);
     }
 
     #[test]

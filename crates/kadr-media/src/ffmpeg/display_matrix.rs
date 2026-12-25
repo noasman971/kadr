@@ -54,7 +54,7 @@ pub(crate) fn asked_orientation_of(
 /// The orientation a display matrix asks for. `None` when it is not a whole
 /// number of quarter turns, with or without a mirror: such a picture is shown as
 /// it is stored.
-fn orientation_from_matrix_bytes(bytes: &[u8]) -> Option<PictureOrientation> {
+pub(super) fn orientation_from_matrix_bytes(bytes: &[u8]) -> Option<PictureOrientation> {
     if bytes.len() < MATRIX_LENGTH_IN_BYTES {
         return None;
     }

@@ -202,6 +202,7 @@ fn export_mono_sound(project: &Project, output_path: &Path) -> Vec<f32> {
             renderer_preference: RendererPreference::CpuOnly,
             video_codec: VideoCodec::H264,
             video_quality: VideoQuality::Recommended,
+            copies_unchanged_parts: false,
         },
         &mut |_| {},
         &ExportCancellation::new(),

@@ -20,6 +20,8 @@ import type {
   BlurShapeChoice,
   ClaudeSetupView,
   ClipOverlay,
+  CopyChoices,
+  CopyEstimate,
   EditRequest,
   EditResponse,
   ExportEvent,
@@ -185,6 +187,8 @@ export const backend = {
   /** Deletes every proxy; the preview reads the originals until they are made again. */
   clearProxyCache: () => invoke<ProxyCacheCleared>("clear_proxy_cache"),
 
+  /** What an export with `choices` would copy without encoding it again, or why nothing. */
+  getCopyEstimate: (choices: CopyChoices) => invoke<CopyEstimate>("get_copy_estimate", { choices }),
   /** The video codecs and sound formats this computer can export, and why not the others. */
   getExportFormats: () => invoke<ExportFormats>("get_export_formats"),
   /** Starts an export; `onEvent` receives its progress, then how it ended. */

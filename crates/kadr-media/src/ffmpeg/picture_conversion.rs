@@ -91,56 +91,96 @@ pub(crate) fn pixel_format_name(format: Pixel) -> &'static str {
         .map_or("", |descriptor| descriptor.name())
 }
 
+/// What a decoded picture, or the decoder of a stream, says of its colours.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct AnnouncedColors {
+    format: Pixel,
+    space: ffmpeg::color::Space,
+    range: ffmpeg::color::Range,
+    primaries: ffmpeg::color::Primaries,
+    transfer: ffmpeg::color::TransferCharacteristic,
+    width: u32,
+    height: u32,
+}
+
+impl From<&ffmpeg::frame::Video> for AnnouncedColors {
+    fn from(picture: &ffmpeg::frame::Video) -> Self {
+        Self {
+            format: picture.format(),
+            space: picture.color_space(),
+            range: picture.color_range(),
+            primaries: picture.color_primaries(),
+            transfer: picture.color_transfer_characteristic(),
+            width: picture.width(),
+            height: picture.height(),
+        }
+    }
+}
+
+impl From<&ffmpeg::decoder::Video> for AnnouncedColors {
+    fn from(decoder: &ffmpeg::decoder::Video) -> Self {
+        Self {
+            format: decoder.format(),
+            space: decoder.color_space(),
+            range: decoder.color_range(),
+            primaries: decoder.color_primaries(),
+            transfer: decoder.color_transfer_characteristic(),
+            width: decoder.width(),
+            height: decoder.height(),
+        }
+    }
+}
+
 /// The colour space of a decoded YUV picture, from its metadata, its format and,
 /// when the file says nothing, its size.
-pub(crate) fn color_space_of(picture: &ffmpeg::frame::Video) -> YuvColorSpace {
-    let matrix = match picture.color_space() {
+pub(crate) fn color_space_of(colors: impl Into<AnnouncedColors>) -> YuvColorSpace {
+    let colors = colors.into();
+    let matrix = match colors.space {
         ffmpeg::color::Space::BT709 => YuvMatrix::Bt709,
         ffmpeg::color::Space::BT470BG
         | ffmpeg::color::Space::SMPTE170M
         | ffmpeg::color::Space::FCC => YuvMatrix::Bt601,
-        _ => YuvMatrix::assumed_for_size(picture.width(), picture.height()),
+        _ => YuvMatrix::assumed_for_size(colors.width, colors.height),
     };
     YuvColorSpace {
         matrix,
-        range: range_of(picture),
+        range: range_of(colors),
     }
 }
 
 /// The range of a decoded YUV picture's values.
-fn range_of(picture: &ffmpeg::frame::Video) -> YuvRange {
-    match picture.color_range() {
+fn range_of(colors: AnnouncedColors) -> YuvRange {
+    match colors.range {
         ffmpeg::color::Range::JPEG => YuvRange::Full,
         ffmpeg::color::Range::MPEG => YuvRange::Limited,
-        ffmpeg::color::Range::Unspecified if is_full_range_format(picture.format()) => {
-            YuvRange::Full
-        }
+        ffmpeg::color::Range::Unspecified if is_full_range_format(colors.format) => YuvRange::Full,
         ffmpeg::color::Range::Unspecified => YuvRange::Limited,
     }
 }
 
 /// The colours of an HDR or BT.2020 picture, to convert to SDR; `None` for an
 /// ordinary one, and for RGB pictures, whose colours are shown as they are.
-pub(crate) fn colors_to_convert_of(picture: &ffmpeg::frame::Video) -> Option<SourceColors> {
+pub(crate) fn colors_to_convert_of(colors: impl Into<AnnouncedColors>) -> Option<SourceColors> {
     use ffmpeg::color::{Primaries, Space, TransferCharacteristic};
 
-    if is_read_as_rgba(picture.format()) {
+    let colors = colors.into();
+    if is_read_as_rgba(colors.format) {
         return None;
     }
     ColorTags {
-        matrix: match picture.color_space() {
+        matrix: match colors.space {
             Space::BT709 => Some(SourceMatrix::Bt709),
             Space::BT470BG | Space::SMPTE170M | Space::FCC => Some(SourceMatrix::Bt601),
             Space::BT2020NCL | Space::BT2020CL => Some(SourceMatrix::Bt2020),
             _ => None,
         },
-        range: Some(range_of(picture)),
-        primaries: match picture.color_primaries() {
+        range: Some(range_of(colors)),
+        primaries: match colors.primaries {
             Primaries::BT709 => Some(SourcePrimaries::Bt709),
             Primaries::BT2020 => Some(SourcePrimaries::Bt2020),
             _ => None,
         },
-        transfer: match picture.color_transfer_characteristic() {
+        transfer: match colors.transfer {
             TransferCharacteristic::ARIB_STD_B67 => Some(TransferCurve::Hlg),
             TransferCharacteristic::SMPTE2084 => Some(TransferCurve::Pq),
             TransferCharacteristic::Unspecified => None,
@@ -148,6 +188,14 @@ pub(crate) fn colors_to_convert_of(picture: &ffmpeg::frame::Video) -> Option<Sou
         },
     }
     .colors_to_convert()
+}
+
+/// Whether the pictures of a stream reach Kadr as an export writes them: 8-bit YUV 4:2:0,
+/// BT.709, limited range, and not HDR.
+pub(crate) fn has_export_colors(decoder: &ffmpeg::decoder::Video) -> bool {
+    decoder.format() == Pixel::YUV420P
+        && color_space_of(decoder) == YuvColorSpace::BT709_LIMITED
+        && colors_to_convert_of(decoder).is_none()
 }
 
 /// The layout swscale brings HDR and BT.2020 pictures to when [`converted_to_sdr`]

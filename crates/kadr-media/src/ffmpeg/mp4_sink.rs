@@ -14,7 +14,7 @@ use super::audio_track::{AudioTrackWriter, SoundEncoder, encoding_failure};
 use super::encoder_picture::EncoderPictures;
 use super::stream_tag::tag_hevc_stream_as_hvc1;
 use super::video_encoding::{
-    frame_duration_time_base, missing_encoder_hint, open_video_encoder, video_encoder_candidates,
+    StartedEncoder, frame_duration_time_base, start_first_working_encoder,
 };
 use crate::audio_buffer::AudioBuffer;
 use crate::backend::{ExportSink, ExportSinkSettings};
@@ -102,7 +102,7 @@ impl Mp4ExportSink {
     }
 }
 
-fn validate_settings(settings: &ExportSinkSettings) -> Result<(), MediaError> {
+pub(super) fn validate_settings(settings: &ExportSinkSettings) -> Result<(), MediaError> {
     let (width, height) = (settings.width_in_pixels, settings.height_in_pixels);
     if width == 0 || height == 0 || width % 2 != 0 || height % 2 != 0 {
         return Err(MediaError::InvalidRequest {
@@ -124,33 +124,13 @@ impl VideoTrackWriter {
         settings: &ExportSinkSettings,
         needs_global_header: bool,
     ) -> Result<Self, MediaError> {
-        let mut tried_encoder_names = Vec::new();
-        let mut working_encoder = None;
-        let codec_choice = settings.video_codec;
-        for encoder_name in
-            video_encoder_candidates(codec_choice, settings.video_encoder_preference)
-        {
-            let Some(codec) = ffmpeg::encoder::find_by_name(encoder_name) else {
-                continue;
-            };
-            tried_encoder_names.push(encoder_name.to_string());
-            if let Some(opened) =
-                open_video_encoder(codec, encoder_name, settings, needs_global_header)
-            {
-                working_encoder = Some((codec, encoder_name, opened));
-                break;
-            }
-        }
-        match working_encoder {
-            Some((codec, encoder_name, opened)) => {
-                Self::add_stream(output, settings, codec, encoder_name, opened)
-            }
-            None => Err(MediaError::NoUsableVideoEncoder {
-                codec_name: codec_choice.display_name().to_string(),
-                tried_encoder_names,
-                hint: missing_encoder_hint(codec_choice),
-            }),
-        }
+        let StartedEncoder {
+            codec,
+            name,
+            encoder,
+            pixel_format,
+        } = start_first_working_encoder(settings, needs_global_header)?;
+        Self::add_stream(output, settings, codec, name, (encoder, pixel_format))
     }
 
     fn add_stream(

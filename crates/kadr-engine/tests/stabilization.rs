@@ -741,6 +741,7 @@ fn exported_warnings(project: &Project) -> Vec<String> {
             video_encoder_preference: VideoEncoderPreference::SoftwareOnly,
             encoding_speed: EncodingSpeed::Fast,
             renderer_preference: RendererPreference::CpuOnly,
+            copies_unchanged_parts: false,
         },
         &mut |_| {},
         &ExportCancellation::new(),

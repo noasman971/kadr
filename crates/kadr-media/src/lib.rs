@@ -47,6 +47,7 @@
 
 pub mod audio_buffer;
 pub mod backend;
+pub mod compressed_video;
 #[cfg(any(
     feature = "ffmpeg",
     all(feature = "mediacodec", target_os = "android"),
@@ -61,6 +62,8 @@ mod ffmpeg;
 mod lame_mp3_sink;
 #[cfg(feature = "mediacodec")]
 mod mediacodec;
+#[cfg(any(all(feature = "mediacodec", target_os = "android"), test))]
+mod mp4_writer;
 pub mod picture_shrinking;
 #[cfg(any(feature = "ffmpeg", all(feature = "mediacodec", target_os = "android")))]
 mod picture_turning;

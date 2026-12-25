@@ -117,10 +117,8 @@ fn write_sound_file(
         format: request.format,
     };
     let mut report = |encoded_frame_count: u64| {
-        on_progress(ExportProgress {
-            encoded_frame_count: encoded_frame_count.min(total_frame_count),
-            total_frame_count,
-        });
+        let encoded_frame_count = encoded_frame_count.min(total_frame_count);
+        on_progress(ExportProgress::new(encoded_frame_count, total_frame_count));
     };
     let encoder_name = with_timeline_sound(project, backend, cancellation, |sound| {
         let mut end_sample = sample_rate as usize;
@@ -149,5 +147,7 @@ fn write_sound_file(
         encoder_name,
         renderer_description: String::new(),
         warnings: Vec::new(),
+        copied_frame_count: 0,
+        video_codec: None,
     })
 }

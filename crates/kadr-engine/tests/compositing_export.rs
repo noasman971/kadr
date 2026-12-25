@@ -195,6 +195,7 @@ fn export(project: &Project, directory: &Path, renderer_preference: RendererPref
             video_codec: VideoCodec::H264,
             video_quality: VideoQuality::Recommended,
             renderer_preference,
+            copies_unchanged_parts: false,
         },
         &mut |_| {},
         &ExportCancellation::new(),

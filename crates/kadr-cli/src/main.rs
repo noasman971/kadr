@@ -115,6 +115,7 @@ fn run(command: Command) -> Result<(), Box<dyn Error>> {
             software_encoder,
             fast,
             cpu,
+            copy_unchanged,
         } => render(
             &backend,
             &project,
@@ -123,6 +124,7 @@ fn run(command: Command) -> Result<(), Box<dyn Error>> {
                 software_encoder,
                 fast,
                 cpu,
+                copy_unchanged,
             },
         ),
         Command::Blur {
@@ -318,6 +320,7 @@ struct RenderOptions {
     software_encoder: bool,
     fast: bool,
     cpu: bool,
+    copy_unchanged: bool,
 }
 
 fn render(
@@ -353,6 +356,7 @@ fn render(
         } else {
             RendererPreference::GpuIfAvailable
         },
+        copies_unchanged_parts: options.copy_unchanged,
     };
     let started_at = Instant::now();
     let mut progress_line = reports::ProgressLine::default();

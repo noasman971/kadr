@@ -288,10 +288,7 @@ fn write_gif(
     let mut steps_done = 0;
     let mut report_step = |on_progress: &mut dyn FnMut(ExportProgress)| {
         steps_done += 1;
-        on_progress(ExportProgress {
-            encoded_frame_count: steps_done,
-            total_frame_count,
-        });
+        on_progress(ExportProgress::new(steps_done, total_frame_count));
     };
 
     // 1. The palette, from frames spread over the range.
@@ -354,6 +351,8 @@ fn write_gif(
         encoder_name: GIF_ENCODER_NAME.to_string(),
         renderer_description,
         warnings: describe_unrendered_parts(project, composer.preparer().color_tables()),
+        copied_frame_count: 0,
+        video_codec: None,
     })
 }
 

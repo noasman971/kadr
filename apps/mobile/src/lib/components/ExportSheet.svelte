@@ -9,6 +9,8 @@
   previous file, if any, is untouched.
 -->
 <script lang="ts">
+  import { copiedPercentOf } from "$desktop/export/copying";
+
   import type { MobileExportFormat } from "../api/editorBackend";
   import BottomSheet from "./BottomSheet.svelte";
   import ExportChoicesPanel from "./ExportChoicesPanel.svelte";
@@ -67,6 +69,9 @@
           seconds: formatNumber(state.video.elapsedSeconds, 0),
         })}
       </p>
+      {#if copiedPercentOf(state.video) > 0}
+        <p class="detail">{translateDesktopText("export.copy.done", { percent: copiedPercentOf(state.video) })}</p>
+      {/if}
       {#if credits.text !== null}
         <div class="credits">
           <p>{translateDesktopText("sounds.creditNeeded")}</p>

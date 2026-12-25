@@ -44,8 +44,9 @@ use super::color_tags::{
     COLOR_RANGE_FULL, COLOR_RANGE_LIMITED, COLOR_STANDARD_BT601_NTSC, COLOR_STANDARD_BT709,
     COLOR_TRANSFER_SDR_VIDEO,
 };
+use super::encoder_output::{unsigned_time, wait_for_input_buffer};
 use super::media_time::timestamp_from_microseconds;
-use super::mp4_sink::{software_video_encoders, unsigned_time, wait_for_input_buffer};
+use super::mp4_sink::software_video_encoders;
 use super::muxer::Mp4Muxer;
 use super::picture_layout::PictureBufferLayout;
 use super::probe;

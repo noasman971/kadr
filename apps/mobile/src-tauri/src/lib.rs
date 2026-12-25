@@ -212,6 +212,7 @@ fn start() -> Result<(), tauri::Error> {
             project_file_commands::get_project_cover,
             title_commands::get_title_overlay,
             export_choices::get_export_formats,
+            export_choices::get_copy_estimate,
             text_commands::get_text_library,
             text_commands::get_text_tiles,
             text_commands::apply_title_style,

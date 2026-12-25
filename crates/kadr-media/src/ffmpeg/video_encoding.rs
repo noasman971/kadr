@@ -20,6 +20,7 @@ use ffmpeg_next::Rational;
 use kadr_core::time::FrameRate;
 
 use crate::backend::{EncodingSpeed, ExportSinkSettings, VideoEncoderPreference};
+use crate::error::MediaError;
 use crate::export_formats::{VideoCodec, VideoQuality};
 
 /// Hardware H.264 encoders, tried in this order.
@@ -74,8 +75,47 @@ pub(super) fn video_encoder_candidates(
     }
 }
 
+/// A video encoder that works here.
+pub(super) struct StartedEncoder {
+    pub(super) codec: ffmpeg::Codec,
+    /// Its FFmpeg name.
+    pub(super) name: &'static str,
+    pub(super) encoder: ffmpeg::encoder::Video,
+    /// The layout of the pictures it takes.
+    pub(super) pixel_format: ffmpeg::format::Pixel,
+}
+
+/// Tries each candidate encoder of `settings` until one starts.
+pub(super) fn start_first_working_encoder(
+    settings: &ExportSinkSettings,
+    needs_global_header: bool,
+) -> Result<StartedEncoder, MediaError> {
+    let mut tried_encoder_names = Vec::new();
+    for name in video_encoder_candidates(settings.video_codec, settings.video_encoder_preference) {
+        let Some(codec) = ffmpeg::encoder::find_by_name(name) else {
+            continue;
+        };
+        tried_encoder_names.push(name.to_string());
+        if let Some((encoder, pixel_format)) =
+            open_video_encoder(codec, name, settings, needs_global_header)
+        {
+            return Ok(StartedEncoder {
+                codec,
+                name,
+                encoder,
+                pixel_format,
+            });
+        }
+    }
+    Err(MediaError::NoUsableVideoEncoder {
+        codec_name: settings.video_codec.display_name().to_string(),
+        tried_encoder_names,
+        hint: missing_encoder_hint(settings.video_codec),
+    })
+}
+
 /// What to check when no encoder of `codec` starts.
-pub(super) fn missing_encoder_hint(codec: VideoCodec) -> String {
+fn missing_encoder_hint(codec: VideoCodec) -> String {
     match codec {
         VideoCodec::H264 => "check that FFmpeg was built with libx264".to_string(),
         VideoCodec::Hevc => "HEVC needs a hardware encoder (NVIDIA, Intel, AMD, Apple) or an \
@@ -218,9 +258,13 @@ pub(super) fn open_video_encoder(
         let bits_per_second = usize::try_from(settings.video_bits_per_second()).ok()?;
         encoder.set_bit_rate(bits_per_second);
     }
+    // Each keyframe stands alone: no picture before it is needed by those after it, so
+    // that a later export can copy the video from there (decision record 0160).
+    let mut flags = ffmpeg::codec::Flags::CLOSED_GOP;
     if needs_global_header {
-        encoder.set_flags(ffmpeg::codec::Flags::GLOBAL_HEADER);
+        flags |= ffmpeg::codec::Flags::GLOBAL_HEADER;
     }
+    encoder.set_flags(flags);
     let opened_encoder = encoder
         .open_with(video_encoder_options(encoder_name, settings))
         .ok()?;

@@ -188,6 +188,7 @@ fn software_export_request(output_path: PathBuf) -> ExportRequest {
         video_encoder_preference: VideoEncoderPreference::SoftwareOnly,
         encoding_speed: EncodingSpeed::Fast,
         renderer_preference: RendererPreference::GpuIfAvailable,
+        copies_unchanged_parts: false,
     }
 }
 

@@ -200,9 +200,26 @@ impl MediaExtractor {
         }))
     }
 
-    /// Whether the current sample is a keyframe (a sync sample): the tests
-    /// check proxies with it.
-    #[cfg(test)]
+    /// Copies the whole current sample into memory of its own. `Ok(None)` at the end of
+    /// the file.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the file cannot be read there.
+    pub(crate) fn read_whole_sample(&mut self) -> Result<Option<Vec<u8>>, String> {
+        // SAFETY: the extractor is valid.
+        let sample_size = unsafe { ffi::AMediaExtractor_getSampleSize(self.extractor.as_ptr()) };
+        let mut data = Vec::with_capacity(usize::try_from(sample_size).unwrap_or(0));
+        let Some(information) = self.read_sample(data.spare_capacity_mut())? else {
+            return Ok(None);
+        };
+        // SAFETY: the extractor has written this many bytes at the start of the vector,
+        // never more than the capacity it was given.
+        unsafe { data.set_len(information.size_in_bytes.min(data.capacity())) };
+        Ok(Some(data))
+    }
+
+    /// Whether the current sample is a keyframe (a sync sample).
     pub(crate) fn sample_is_keyframe(&self) -> bool {
         // SAFETY: the extractor is valid.
         let flags = unsafe { ffi::AMediaExtractor_getSampleFlags(self.extractor.as_ptr()) };

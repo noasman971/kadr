@@ -143,6 +143,15 @@ fn remember(file: FileIdentity, kind: StreamKind, stream: ExaminedStream) {
     known_streams.push_back(KnownStream { file, kind, stream });
 }
 
+/// Whether `input` is an MP4 or MOV file whose header lists the pictures of its stream
+/// `stream_index`.
+pub(super) fn header_lists_pictures(input: &Input, stream_index: usize) -> bool {
+    input.format().name() == MP4_AND_MOV_FORMAT_NAME
+        && input
+            .stream(stream_index)
+            .is_some_and(|stream| stream.frames() > 0)
+}
+
 /// Opens `file_path` to read its pictures or its sound: the best stream of that kind.
 pub(super) fn open_stream(
     file_path: &Path,

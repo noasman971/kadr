@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use kadr_app_backend::copy_estimate::{CopyChoices, CopyEstimate, copy_estimate_of};
 use tauri::State;
 use tauri::ipc::Channel;
 use tauri_plugin_opener::OpenerExt;
@@ -39,6 +40,22 @@ pub async fn get_export_formats(state: State<'_, AppState>) -> CommandResult<Exp
     tauri::async_runtime::spawn_blocking(move || export_formats_of(backend.as_ref()))
         .await
         .map_err(CommandError::internal)
+}
+
+/// What an export with these `choices` would copy without encoding it again, for the
+/// dialog to say before it starts.
+#[tauri::command]
+pub async fn get_copy_estimate(
+    state: State<'_, AppState>,
+    choices: CopyChoices,
+) -> CommandResult<CopyEstimate> {
+    let project = state.with_open_project(|open_project| Ok(open_project.snapshot()))?;
+    let backend = Arc::clone(&state.backend);
+    tauri::async_runtime::spawn_blocking(move || {
+        copy_estimate_of(&project, backend.as_ref(), choices)
+    })
+    .await
+    .map_err(CommandError::internal)?
 }
 
 /// Stops the running export, if any.

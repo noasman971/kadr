@@ -108,13 +108,23 @@ pub enum ExportFileFormat {
 }
 
 /// A video's compression format.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ExportVideoCodec {
     /// H.264, the default.
+    #[default]
     H264,
     /// HEVC (H.265).
     Hevc,
+}
+
+impl ExportVideoCodec {
+    pub(crate) fn engine_codec(self) -> VideoCodec {
+        match self {
+            Self::H264 => VideoCodec::H264,
+            Self::Hevc => VideoCodec::Hevc,
+        }
+    }
 }
 
 /// A video's quality, in the dialog's words.
@@ -172,6 +182,11 @@ pub struct ExportSettings {
     pub picture_time_ticks: u64,
     /// `false` to use the software encoder even when a hardware one exists.
     pub uses_hardware_encoder: bool,
+    /// Copy the parts of the videos that nothing changes instead of encoding them again
+    /// (decision record 0160): quicker, and a heavier file, in the videos' own compression
+    /// format.
+    #[serde(default)]
+    pub copies_unchanged_parts: bool,
     /// Replace the file if it exists (the user confirmed).
     pub replaces_existing_file: bool,
 }
@@ -276,6 +291,8 @@ pub enum ExportEvent {
         total_frame_count: u64,
         /// Seconds since the export started.
         elapsed_seconds: f64,
+        /// Seconds left, once there is a pace to go by.
+        seconds_left: Option<f64>,
     },
     /// The file is written.
     Finished {
@@ -287,6 +304,8 @@ pub enum ExportEvent {
         duration_seconds: f64,
         /// Frames written; zero for the sound alone.
         frame_count: u64,
+        /// How many of them were copied, not encoded again.
+        copied_frame_count: u64,
         /// Seconds the export took.
         elapsed_seconds: f64,
         /// The encoder used (`h264_nvenc`, `libx265`, `gif`, `aac`, `png`…).
@@ -462,7 +481,10 @@ fn project_to_export(
 /// `project` at the frame rate `choice`: the export's own copy only, the open
 /// project keeps its rate. Times are exact, so cuts and keyframes stay where
 /// they are; each frame shows the moment it starts at, as at any rate.
-fn project_at_frame_rate(project: Project, choice: FrameRateChoice) -> CommandResult<Project> {
+pub(crate) fn project_at_frame_rate(
+    project: Project,
+    choice: FrameRateChoice,
+) -> CommandResult<Project> {
     let mut settings = *project.settings();
     settings.frame_rate = choice.frame_rate();
     if settings == *project.settings() {
@@ -501,10 +523,7 @@ fn file_export_of(settings: &ExportSettings) -> FileExport {
             };
             FileExport::Video(ExportRequest {
                 output_path,
-                video_codec: match settings.video_codec {
-                    ExportVideoCodec::H264 => VideoCodec::H264,
-                    ExportVideoCodec::Hevc => VideoCodec::Hevc,
-                },
+                video_codec: settings.video_codec.engine_codec(),
                 video_quality,
                 video_encoder_preference: if settings.uses_hardware_encoder {
                     VideoEncoderPreference::HardwareFirst
@@ -513,6 +532,7 @@ fn file_export_of(settings: &ExportSettings) -> FileExport {
                 },
                 encoding_speed,
                 renderer_preference,
+                copies_unchanged_parts: settings.copies_unchanged_parts,
             })
         }
         ExportFileFormat::Gif => FileExport::AnimatedGif(GifExportRequest {
@@ -577,10 +597,12 @@ fn run_export(
         let is_due = last_report_at.is_none_or(|last| last.elapsed() >= PROGRESS_INTERVAL);
         if is_due {
             last_report_at = Some(Instant::now());
+            let elapsed = started_at.elapsed();
             report(ExportEvent::Progress {
                 encoded_frame_count: progress.encoded_frame_count,
                 total_frame_count: progress.total_frame_count,
-                elapsed_seconds: started_at.elapsed().as_secs_f64(),
+                elapsed_seconds: elapsed.as_secs_f64(),
+                seconds_left: progress.time_left(elapsed).map(|time| time.as_secs_f64()),
             });
         }
     };
@@ -592,6 +614,7 @@ fn run_export(
                 .unwrap_or(0),
             duration_seconds: export_report.duration.as_seconds(),
             frame_count: export_report.frame_count,
+            copied_frame_count: export_report.copied_frame_count,
             elapsed_seconds: started_at.elapsed().as_secs_f64(),
             encoder_name: export_report.encoder_name,
             renderer_description: export_report.renderer_description,
@@ -659,6 +682,7 @@ mod tests {
             gif_range: None,
             picture_time_ticks: 0,
             uses_hardware_encoder: true,
+            copies_unchanged_parts: false,
             replaces_existing_file: false,
         }
     }

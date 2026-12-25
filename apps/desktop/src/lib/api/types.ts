@@ -1575,7 +1575,39 @@ export interface ExportSettings {
   /** The moment a picture shows: the playhead. */
   pictureTimeTicks: number;
   usesHardwareEncoder: boolean;
+  /** Copy the parts of the videos that nothing changes (decision record 0160). */
+  copiesUnchangedParts?: boolean;
   replacesExistingFile: boolean;
+}
+
+/** The export's choices that decide what can be copied (`copy_estimate.rs`). */
+export interface CopyChoices {
+  size: ExportSize;
+  frameRate: FrameRateChoice | null;
+  /** The format chosen, which decides between two that let as much be copied. */
+  videoCodec: ExportVideoCodec;
+}
+
+/** Why a part of the timeline is encoded again. */
+export type EncodedReason =
+  | "edited"
+  | "pictureSize"
+  | "frameRate"
+  | "nearCut"
+  | "noPlaceToStart"
+  | "otherKind"
+  | "video";
+
+/** What an export would copy without encoding it again (`get_copy_estimate`). */
+export interface CopyEstimate {
+  /** The file's compression format, that of the videos copied; `null` when nothing can be. */
+  videoCodec: ExportVideoCodec | null;
+  copiedSeconds: number;
+  /** About how many bytes that adds; `null` when the videos do not say. */
+  copiedSizeInBytes: number | null;
+  durationSeconds: number;
+  /** Why most of the rest is not copied; `null` when everything is. */
+  mainReason: EncodedReason | null;
 }
 
 /** What `start_export` answers at once. */
@@ -1594,13 +1626,22 @@ export interface ExportFormats {
 
 /** What a running export reports. */
 export type ExportEvent =
-  | { type: "progress"; encodedFrameCount: number; totalFrameCount: number; elapsedSeconds: number }
+  | {
+      type: "progress";
+      encodedFrameCount: number;
+      totalFrameCount: number;
+      elapsedSeconds: number;
+      /** From the pace of what is encoded; `null` until there is one to go by. */
+      secondsLeft: number | null;
+    }
   | {
       type: "finished";
       filePath: string;
       fileSizeInBytes: number;
       durationSeconds: number;
       frameCount: number;
+      /** How many of them were copied, not encoded again. */
+      copiedFrameCount: number;
       elapsedSeconds: number;
       /** `h264_nvenc`, `libx265`, `gif`, `aac`, `png`… */
       encoderName: string;

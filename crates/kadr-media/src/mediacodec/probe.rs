@@ -150,7 +150,7 @@ pub(crate) fn describe_video_stream(file_path: &Path) -> Result<VideoStreamDetai
 }
 
 /// The video track's bit rate, or the whole file's when the track does not say.
-fn read_bit_rate(file_path: &Path, format: &MediaFormat) -> Option<u64> {
+pub(crate) fn read_bit_rate(file_path: &Path, format: &MediaFormat) -> Option<u64> {
     let track_bit_rate = format
         .i32(KEY_BIT_RATE)
         .and_then(|bit_rate| u64::try_from(bit_rate).ok())
@@ -191,10 +191,26 @@ fn read_frame_rate(
     track_index: usize,
     format: &MediaFormat,
 ) -> Result<Option<FrameRate>, MediaError> {
+    let frame_starts = read_first_frame_starts(file_path, track_index)?;
+    Ok(frame_rate_of(&frame_starts, format))
+}
+
+/// The frame rate of a track whose first frames start at `frame_starts`, in
+/// microseconds.
+pub(crate) fn frame_rate_of(frame_starts: &[i64], format: &MediaFormat) -> Option<FrameRate> {
     let announced = format
         .i32(KEY_FRAME_RATE)
         .map(f64::from)
         .or_else(|| format.f32(KEY_FRAME_RATE).map(f64::from));
+    measure_frame_rate(frame_starts, announced)
+}
+
+/// The times of the first frames of a video track, in microseconds, in the order they are
+/// decoded in: enough of them to measure the frame rate.
+pub(crate) fn read_first_frame_starts(
+    file_path: &Path,
+    track_index: usize,
+) -> Result<Vec<i64>, MediaError> {
     let mut extractor = MediaExtractor::open(file_path)?;
     extractor
         .select_track(track_index)
@@ -212,7 +228,7 @@ fn read_frame_rate(
             break;
         }
     }
-    Ok(measure_frame_rate(&frame_starts, announced))
+    Ok(frame_starts)
 }
 
 /// When the sound ends, in microseconds.

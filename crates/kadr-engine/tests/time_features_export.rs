@@ -141,6 +141,7 @@ fn export(project: &Project, directory: &Path, file_name: &str) -> PathBuf {
             renderer_preference: RendererPreference::CpuOnly,
             video_codec: VideoCodec::H264,
             video_quality: VideoQuality::Recommended,
+            copies_unchanged_parts: false,
         },
         &mut |_| {},
         &ExportCancellation::new(),

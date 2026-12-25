@@ -70,9 +70,23 @@ measure it again on a quiet computer.
   the *+* button on a server of our own;
 - the looks were judged on landscapes and drawn faces, never on a video of a person.
 
-**The owner's choices still open:** copying unchanged parts of a video without encoding
-them again (20 to 50 times faster there, larger files), speech recognition on the graphics
-card, exports through the phone's GPU.
+**The owner's choices still open:** speech recognition on the graphics card, exports
+through the phone's GPU. Copying the unchanged parts of a video without encoding them again
+was asked for the same day: see below.
+
+### Exports that copy what is not edited (asked for on 2026-12-25)
+
+A choice in both apps' export panels, off at first ([decision
+0160](decisions/0160-copying-what-is-not-edited.md)): the parts of the videos nothing
+changes are copied, the rest is encoded. Measures are in
+[media-and-export.md](media-and-export.md#copying-what-is-not-edited).
+
+**Not checked, for want of the devices:** the files in QuickTime and on an iPhone, and the
+copy on a real phone (the media and engine tests of the copies pass on the emulator).
+
+**To resume:** the time left is mostly the sound's encoding, which waits for its turn in the
+thread that writes the pictures; give it a thread of its own (the ordinary export gains from
+it too), then open the GPU while the copies are planned.
 
 ## Resuming from 2026-12-24
 

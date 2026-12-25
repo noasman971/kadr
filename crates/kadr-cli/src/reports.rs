@@ -93,6 +93,12 @@ pub fn describe_export(report: &ExportReport, elapsed: Duration) -> String {
         elapsed.as_secs_f64(),
         speed_compared_to_real_time
     )];
+    if report.copied_frame_count > 0 {
+        lines.push(format!(
+            "  {} of the frames were copied without being encoded again",
+            report.copied_frame_count
+        ));
+    }
     lines.extend(
         report
             .warnings
@@ -281,6 +287,7 @@ mod tests {
     }
     use kadr_core::media_asset::{AudioFormat, PictureSize};
     use kadr_core::time::{FrameRate, TimeSpan};
+    use kadr_engine::VideoCodec;
     use std::path::PathBuf;
 
     #[test]
@@ -315,12 +322,17 @@ mod tests {
             encoder_name: "libx264".to_string(),
             renderer_description: "CPU".to_string(),
             warnings: vec!["text clip 4 was not drawn".to_string()],
+            copied_frame_count: 90,
+            video_codec: Some(VideoCodec::H264),
         };
         let summary = describe_export(&report, Duration::from_secs(2));
         assert!(summary.starts_with(
             "Exported out.mp4: 150 frames, 5.000 s, rendered by CPU, encoder libx264, in 2.0 s (2.5× real time)"
         ));
-        assert!(summary.ends_with("  note: text clip 4 was not drawn"));
+        assert!(summary.ends_with(
+            "\n  90 of the frames were copied without being encoded again\n  note: text clip 4 \
+             was not drawn"
+        ));
     }
 
     #[test]

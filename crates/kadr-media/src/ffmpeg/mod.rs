@@ -3,17 +3,22 @@
 //! Built on the `ffmpeg-next` crate, which links to the FFmpeg libraries
 //! (version 7 or newer). See README.md for how to install them.
 //!
-//! Only `stream_tag`, `stream_choice`, `sound_filters`, `known_files` and
+//! Only `stream_tag`, `stream_choice`, `sound_filters`, `known_files`, `joined_stream` and
 //! `encoder_picture` contain `unsafe` code: a field that `ffmpeg-next` cannot set, or a
 //! call it does not offer (decision records 0100 and 0078).
 
 mod audio_segment;
 mod audio_track;
+mod compressed_source;
 mod display_matrix;
 mod encoder_picture;
 mod export_capabilities;
+mod joined_sink;
+mod joined_stream;
 mod known_files;
 mod mp4_sink;
+#[cfg(test)]
+mod mp4_writer_tests;
 mod passed_frames;
 mod picture_conversion;
 mod probe;
@@ -43,6 +48,9 @@ use crate::backend::{
     AudioSegmentRequest, ExportSink, ExportSinkSettings, MediaBackend, SoundExportSink,
     SoundExportSinkSettings, VideoFrameSource, VideoProxyOutcome, VideoProxySettings,
     VideoStreamDetails,
+};
+use crate::compressed_video::{
+    CompressedVideoSource, CopyObstacle, JoinedVideo, JoiningExportSink,
 };
 use crate::error::MediaError;
 use crate::export_formats::{ExportCapabilities, SoundFileFormat};
@@ -159,6 +167,27 @@ impl MediaBackend for FfmpegBackend {
         settings: &ExportSinkSettings,
     ) -> Result<Box<dyn ExportSink>, MediaError> {
         Ok(Box::new(mp4_sink::Mp4ExportSink::create(settings)?))
+    }
+
+    fn open_compressed_video(
+        &self,
+        file_path: &Path,
+        described_size: Option<PictureSize>,
+    ) -> Result<Box<dyn CompressedVideoSource>, CopyObstacle> {
+        Ok(Box::new(compressed_source::FfmpegCompressedSource::open(
+            file_path,
+            described_size,
+        )?))
+    }
+
+    fn create_joining_export_sink(
+        &self,
+        settings: &ExportSinkSettings,
+        video: &JoinedVideo,
+    ) -> Result<Box<dyn JoiningExportSink>, MediaError> {
+        Ok(Box::new(joined_sink::JoinedMp4Sink::create(
+            settings, video,
+        )?))
     }
 
     fn create_sound_export_sink(

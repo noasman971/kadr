@@ -17,28 +17,26 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use kadr_core::time::FrameRate;
-use ndk::media::media_codec::{
-    DequeuedInputBufferResult, InputBuffer, MediaCodec, MediaCodecDirection,
-};
+use ndk::media::media_codec::{MediaCodec, MediaCodecDirection};
 use ndk::media::media_format::MediaFormat;
 
 use super::aac_timing::{AacPriming, final_samples_to_encode};
 use super::codec_support::{
-    BUFFER_FLAG_CODEC_CONFIG, BUFFER_FLAG_END_OF_STREAM, CODEC_POLL_TIMEOUT, CodecOutput,
-    KEY_AAC_PROFILE, KEY_BIT_RATE, KEY_CHANNEL_COUNT, KEY_COLOR_FORMAT, KEY_COLOR_RANGE,
+    BUFFER_FLAG_END_OF_STREAM, CODEC_POLL_TIMEOUT, KEY_BIT_RATE, KEY_COLOR_FORMAT, KEY_COLOR_RANGE,
     KEY_COLOR_STANDARD, KEY_COLOR_TRANSFER, KEY_FRAME_RATE, KEY_HEIGHT, KEY_KEYFRAME_INTERVAL,
-    KEY_MAXIMUM_INPUT_SIZE, KEY_MIME, KEY_SAMPLE_RATE, KEY_WIDTH, StallWatch, codec_failure,
-    codec_memory, encoder_picture_layout_of, input_color_format_for, next_output,
+    KEY_MIME, KEY_WIDTH, StallWatch, codec_failure, codec_memory, encoder_picture_layout_of,
+    input_color_format_for,
 };
 use super::color_tags::{COLOR_RANGE_LIMITED, COLOR_STANDARD_BT709, COLOR_TRANSFER_SDR_VIDEO};
-use super::media_time::{frame_start_in_microseconds, sample_start_in_microseconds};
+use super::encoder_output::{Encoded, drain_encoder, unsigned_time, wait_for_input_buffer};
+use super::media_time::frame_start_in_microseconds;
 use super::muxer::Mp4Muxer;
-use super::pcm::encode_signed_16_bit;
 use super::picture_layout::PictureBufferLayout;
 use super::reading_report::send_line;
+use super::sound_encoding::{AAC_MIME_TYPE, SoundInput};
 use super::system_messages::receive_system_messages;
 use super::writing_report::{Given, WritingClock};
-use crate::audio_buffer::{AudioBuffer, STEREO_CHANNEL_COUNT, sample_index_at};
+use crate::audio_buffer::{AudioBuffer, sample_index_at};
 use crate::backend::{
     ExportSink, ExportSinkSettings, SoundExportSink, SoundExportSinkSettings,
     VideoEncoderPreference,
@@ -49,8 +47,6 @@ use crate::export_formats::VideoCodec;
 use crate::export_formats::VideoQuality;
 use crate::video_frame::{VideoFrame, YuvColorSpace};
 
-/// The AAC codec type.
-const AAC_MIME_TYPE: &str = "audio/mp4a-latm";
 /// Android's own software H.264 encoders: Codec 2 (Android 10 and later), then
 /// OpenMAX (Android 9).
 const SOFTWARE_H264_ENCODERS: [&str; 2] = ["c2.android.avc.encoder", "OMX.google.h264.encoder"];
@@ -91,22 +87,8 @@ pub(super) fn is_android_software_codec(encoder_name: &str) -> bool {
         .any(|prefix| encoder_name.starts_with(prefix))
 }
 
-/// AAC bit rate for stereo.
-const AUDIO_BIT_RATE: i32 = 192_000;
-/// `MediaCodecInfo.CodecProfileLevel.AACObjectLC`: AAC Low Complexity.
-const AAC_LOW_COMPLEXITY_PROFILE: i32 = 2;
-/// Android's own AAC encoders (Codec 2 since Android 10, OpenMAX before): their
-/// delay is the one the sound frames are stamped with (`aac_timing`).
-const KNOWN_DELAY_AAC_ENCODERS: [&str; 2] = ["c2.android.aac.encoder", "OMX.google.aac.encoder"];
 /// One keyframe every this many seconds, so the file can be cut and seeked easily.
 const SECONDS_BETWEEN_KEYFRAMES: i32 = 2;
-/// Sound is given to the AAC encoder in pieces of this many samples per channel
-/// (one AAC frame).
-const AUDIO_SAMPLES_PER_INPUT: usize = 1_024;
-/// Bytes of 16-bit stereo for one input piece, plus room.
-const AUDIO_MAXIMUM_INPUT_SIZE: i32 =
-    (AUDIO_SAMPLES_PER_INPUT * STEREO_CHANNEL_COUNT * 2 * 2) as i32;
-
 /// Which half of the file a compressed sample belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TrackRole {
@@ -146,6 +128,30 @@ impl MuxerState {
             self.start_and_write_waiting_samples()?;
         }
         Ok(())
+    }
+
+    /// Takes what the encoder of `role` gave back: its description makes the track, its
+    /// samples are written at the time `presentation_time_of` gives for the encoder's own
+    /// (`None`: the sample is left out).
+    fn take(
+        &mut self,
+        role: TrackRole,
+        encoded: Encoded<'_>,
+        presentation_time_of: impl FnOnce(i64) -> Option<i64>,
+    ) -> Result<(), String> {
+        match encoded {
+            Encoded::Format(format) => self.add_track(role, format),
+            // Already in the description.
+            Encoded::SetUpData(_) => Ok(()),
+            Encoded::Sample {
+                data,
+                presentation_time_in_microseconds,
+                flags,
+            } => match presentation_time_of(presentation_time_in_microseconds) {
+                Some(presentation_time) => self.write(role, data, presentation_time, flags),
+                None => Ok(()),
+            },
+        }
     }
 
     /// Starts the MP4 writer with the tracks known so far and writes what waited.
@@ -238,32 +244,25 @@ impl EncodedOutput {
         audio_encoder: &MediaCodec,
         timeout: Duration,
     ) -> Result<(), String> {
+        let muxer_state = &mut self.muxer_state;
         if let Some(video_encoder) = video_encoder {
-            self.video_is_finished |= drain_encoder(
-                video_encoder,
-                TrackRole::Video,
-                &mut self.muxer_state,
-                timeout,
-                Some,
-            )?;
+            self.video_is_finished |= drain_encoder(video_encoder, timeout, |encoded| {
+                muxer_state.take(TrackRole::Video, encoded, Some)
+            })?;
         }
         let encoded_audio_frame_count = &mut self.encoded_audio_frame_count;
         let (audio_sample_rate_in_hertz, aac_priming) =
             (self.audio_sample_rate_in_hertz, self.aac_priming);
-        self.audio_is_finished |= drain_encoder(
-            audio_encoder,
-            TrackRole::Audio,
-            &mut self.muxer_state,
-            timeout,
-            |_| {
+        self.audio_is_finished |= drain_encoder(audio_encoder, timeout, |encoded| {
+            muxer_state.take(TrackRole::Audio, encoded, |_| {
                 let start = aac_priming.frame_start_in_microseconds(
                     *encoded_audio_frame_count,
                     audio_sample_rate_in_hertz,
                 );
                 *encoded_audio_frame_count += 1;
                 start
-            },
-        )?;
+            })
+        })?;
         Ok(())
     }
 
@@ -287,115 +286,6 @@ impl EncodedOutput {
             // An encoder never described its output (for example no sound at all).
             self.muxer_state.start_and_write_waiting_samples()?;
         }
-        Ok(())
-    }
-}
-
-/// The sound's half of a file: the AAC encoder, and the sound waiting to fill
-/// its next input piece.
-struct SoundInput {
-    audio_encoder: MediaCodec,
-    audio_sample_rate_in_hertz: u32,
-    pending_interleaved_samples: Vec<f32>,
-    written_sample_count: u64,
-}
-
-impl SoundInput {
-    /// Opens and starts the AAC encoder.
-    fn open(audio_sample_rate_in_hertz: u32) -> Result<Self, String> {
-        Ok(Self {
-            audio_encoder: open_audio_encoder(audio_sample_rate_in_hertz)?,
-            audio_sample_rate_in_hertz,
-            pending_interleaved_samples: Vec::new(),
-            written_sample_count: 0,
-        })
-    }
-
-    /// Checks that `audio` is at the file's sample rate.
-    fn check_sample_rate(&self, audio: &AudioBuffer) -> Result<(), MediaError> {
-        if audio.sample_rate_in_hertz() == self.audio_sample_rate_in_hertz {
-            return Ok(());
-        }
-        Err(MediaError::InvalidRequest {
-            reason: format!(
-                "the sound is at {} Hz but the file is at {} Hz",
-                audio.sample_rate_in_hertz(),
-                self.audio_sample_rate_in_hertz
-            ),
-        })
-    }
-
-    /// Samples per channel waiting for a whole input piece.
-    fn pending_samples_per_channel(&self) -> u64 {
-        (self.pending_interleaved_samples.len() / STEREO_CHANNEL_COUNT) as u64
-    }
-
-    /// Adds sound, and gives the encoder each whole piece of it, writing what
-    /// the encoders finish meanwhile into `output`.
-    fn add_samples(
-        &mut self,
-        interleaved_samples: &[f32],
-        video_encoder: Option<&MediaCodec>,
-        output: &mut EncodedOutput,
-    ) -> Result<(), String> {
-        self.pending_interleaved_samples
-            .extend_from_slice(interleaved_samples);
-        while self.pending_interleaved_samples.len()
-            >= AUDIO_SAMPLES_PER_INPUT * STEREO_CHANNEL_COUNT
-        {
-            self.encode_piece(AUDIO_SAMPLES_PER_INPUT, false, video_encoder, output)?;
-        }
-        Ok(())
-    }
-
-    /// Gives the next `samples_per_channel` samples of the pending sound to the
-    /// AAC encoder, marked as the end of the sound when `is_last`.
-    fn encode_piece(
-        &mut self,
-        samples_per_channel: usize,
-        is_last: bool,
-        video_encoder: Option<&MediaCodec>,
-        output: &mut EncodedOutput,
-    ) -> Result<(), String> {
-        let piece: Vec<f32> = self
-            .pending_interleaved_samples
-            .drain(..samples_per_channel * STEREO_CHANNEL_COUNT)
-            .collect();
-        let bytes = encode_signed_16_bit(&piece);
-        let presentation_time = sample_start_in_microseconds(
-            self.written_sample_count,
-            self.audio_sample_rate_in_hertz,
-        );
-        let flags = if is_last {
-            BUFFER_FLAG_END_OF_STREAM
-        } else {
-            0
-        };
-        let audio_encoder = &self.audio_encoder;
-        let mut input = wait_for_input_buffer(audio_encoder, || {
-            output.drain_both(video_encoder, audio_encoder, CODEC_POLL_TIMEOUT)
-        })?;
-        let slots = codec_memory(|| input.buffer_mut())?;
-        if bytes.len() > slots.len() {
-            return Err(format!(
-                "the AAC encoder's input buffer holds {} bytes, {} are needed",
-                slots.len(),
-                bytes.len()
-            ));
-        }
-        for (slot, byte) in slots.iter_mut().zip(&bytes) {
-            slot.write(*byte);
-        }
-        audio_encoder
-            .queue_input_buffer(
-                input,
-                0,
-                bytes.len(),
-                unsigned_time(presentation_time),
-                flags,
-            )
-            .map_err(|error| codec_failure("giving sound to the encoder", error))?;
-        self.written_sample_count += samples_per_channel as u64;
         Ok(())
     }
 }
@@ -450,11 +340,8 @@ impl MediaCodecExportSink {
     fn end_video_input(&mut self) -> Result<(), MediaError> {
         let presentation_time =
             frame_start_in_microseconds(self.written_frame_count, self.frame_rate);
-        let (video_encoder, audio_encoder, output) = (
-            &self.video_encoder,
-            &self.sound.audio_encoder,
-            &mut self.output,
-        );
+        let (video_encoder, audio_encoder, output) =
+            (&self.video_encoder, self.sound.encoder(), &mut self.output);
         let input = wait_for_input_buffer(video_encoder, || {
             output.drain_both(Some(video_encoder), audio_encoder, CODEC_POLL_TIMEOUT)
         })
@@ -475,11 +362,7 @@ impl MediaCodecExportSink {
     /// Writes what both encoders have finished, waiting up to `timeout` for each.
     fn drain_both_encoders(&mut self, timeout: Duration) -> Result<(), MediaError> {
         self.output
-            .drain_both(
-                Some(&self.video_encoder),
-                &self.sound.audio_encoder,
-                timeout,
-            )
+            .drain_both(Some(&self.video_encoder), self.sound.encoder(), timeout)
             .map_err(|reason| encoding_failure(&self.output_path, reason))
     }
 
@@ -501,11 +384,8 @@ impl MediaCodecExportSink {
         let picture = frame.to_yuv420(YuvColorSpace::BT709_LIMITED);
         let presentation_time =
             frame_start_in_microseconds(self.written_frame_count, self.frame_rate);
-        let (video_encoder, audio_encoder, output) = (
-            &self.video_encoder,
-            &self.sound.audio_encoder,
-            &mut self.output,
-        );
+        let (video_encoder, audio_encoder, output) =
+            (&self.video_encoder, self.sound.encoder(), &mut self.output);
         let mut input = wait_for_input_buffer(video_encoder, || {
             output.drain_both(Some(video_encoder), audio_encoder, CODEC_POLL_TIMEOUT)
         })
@@ -533,12 +413,11 @@ impl MediaCodecExportSink {
     /// Gives a piece of sound to the AAC encoder, and writes what both have finished.
     fn encode_sound(&mut self, audio: &AudioBuffer) -> Result<(), MediaError> {
         self.sound.check_sample_rate(audio)?;
+        let (video_encoder, output) = (&self.video_encoder, &mut self.output);
         self.sound
-            .add_samples(
-                audio.interleaved_samples(),
-                Some(&self.video_encoder),
-                &mut self.output,
-            )
+            .add_samples(audio.interleaved_samples(), |audio_encoder| {
+                output.drain_both(Some(video_encoder), audio_encoder, CODEC_POLL_TIMEOUT)
+            })
             .map_err(|reason| encoding_failure(&self.output_path, reason))?;
         self.drain_both_encoders(Duration::ZERO)
     }
@@ -568,25 +447,23 @@ impl ExportSink for MediaCodecExportSink {
         // (`aac_timing`).
         let pictures_end_in_samples = (self.written_frame_count > 0).then(|| {
             let pictures_end = self.frame_rate.timestamp_of_frame(self.written_frame_count);
-            sample_index_at(pictures_end, self.sound.audio_sample_rate_in_hertz) as u64
+            sample_index_at(pictures_end, self.sound.sample_rate_in_hertz()) as u64
         });
         let remaining_samples = final_samples_to_encode(
-            self.sound.written_sample_count,
+            self.sound.written_sample_count(),
             self.sound.pending_samples_per_channel(),
             pictures_end_in_samples,
         ) as usize;
         let sink = &mut *self;
+        let (video_encoder, output) = (&sink.video_encoder, &mut sink.output);
         sink.sound
-            .encode_piece(
-                remaining_samples,
-                true,
-                Some(&sink.video_encoder),
-                &mut sink.output,
-            )
+            .encode_piece(remaining_samples, true, |audio_encoder| {
+                output.drain_both(Some(video_encoder), audio_encoder, CODEC_POLL_TIMEOUT)
+            })
             .map_err(|reason| encoding_failure(&sink.output_path, reason))?;
         sink.end_video_input()?;
         sink.output
-            .drain_to_the_end(Some(&sink.video_encoder), &sink.sound.audio_encoder)
+            .drain_to_the_end(Some(&sink.video_encoder), sink.sound.encoder())
             .map_err(|reason| encoding_failure(&sink.output_path, reason))?;
         let Self {
             output_path,
@@ -649,7 +526,7 @@ impl MediaCodecSoundSink {
         let sound = SoundInput::open(settings.audio_sample_rate_in_hertz)
             .map_err(|reason| encoding_failure(&output_path, reason))?;
         let encoder_name = sound
-            .audio_encoder
+            .encoder()
             .name()
             .unwrap_or_else(|_| AAC_MIME_TYPE.to_string());
         Ok(Self {
@@ -668,11 +545,14 @@ impl SoundExportSink for MediaCodecSoundSink {
 
     fn write_audio(&mut self, audio: &AudioBuffer) -> Result<(), MediaError> {
         self.sound.check_sample_rate(audio)?;
+        let output = &mut self.output;
         self.sound
-            .add_samples(audio.interleaved_samples(), None, &mut self.output)
+            .add_samples(audio.interleaved_samples(), |audio_encoder| {
+                output.drain_both(None, audio_encoder, CODEC_POLL_TIMEOUT)
+            })
             .and_then(|()| {
                 self.output
-                    .drain_both(None, &self.sound.audio_encoder, Duration::ZERO)
+                    .drain_both(None, self.sound.encoder(), Duration::ZERO)
             })
             .map_err(|reason| encoding_failure(&self.output_path, reason))
     }
@@ -680,12 +560,12 @@ impl SoundExportSink for MediaCodecSoundSink {
     fn finish(mut self: Box<Self>) -> Result<(), MediaError> {
         let sink = &mut *self;
         let remaining_samples = sink.sound.pending_samples_per_channel() as usize;
+        let output = &mut sink.output;
         sink.sound
-            .encode_piece(remaining_samples, true, None, &mut sink.output)
-            .and_then(|()| {
-                sink.output
-                    .drain_to_the_end(None, &sink.sound.audio_encoder)
+            .encode_piece(remaining_samples, true, |audio_encoder| {
+                output.drain_both(None, audio_encoder, CODEC_POLL_TIMEOUT)
             })
+            .and_then(|()| sink.output.drain_to_the_end(None, sink.sound.encoder()))
             .map_err(|reason| encoding_failure(&sink.output_path, reason))?;
         let Self {
             output_path,
@@ -703,88 +583,16 @@ impl SoundExportSink for MediaCodecSoundSink {
     }
 }
 
-/// Writes the finished output of one encoder, each sample at the time
-/// `presentation_time_of` gives for the encoder's time (`None`: the sample is
-/// left out). Returns whether it reached the end of its stream.
-fn drain_encoder(
-    encoder: &MediaCodec,
-    role: TrackRole,
-    muxer_state: &mut MuxerState,
-    timeout: Duration,
-    mut presentation_time_of: impl FnMut(i64) -> Option<i64>,
-) -> Result<bool, String> {
-    loop {
-        let buffer = match next_output(encoder, timeout)? {
-            CodecOutput::Buffer(buffer) => buffer,
-            CodecOutput::FormatChanged => {
-                muxer_state.add_track(role, &encoder.output_format())?;
-                continue;
-            }
-            CodecOutput::NothingYet => return Ok(false),
-        };
-        let information = *buffer.info();
-        let is_set_up_data = information.flags() & BUFFER_FLAG_CODEC_CONFIG != 0;
-        if !is_set_up_data && information.size() > 0 {
-            let offset = usize::try_from(information.offset()).unwrap_or(0);
-            let size = usize::try_from(information.size()).unwrap_or(0);
-            let data = codec_memory(|| buffer.buffer())?
-                .get(offset..offset + size)
-                .unwrap_or_default();
-            if let Some(presentation_time) =
-                presentation_time_of(information.presentation_time_us())
-            {
-                muxer_state.write(
-                    role,
-                    data,
-                    presentation_time,
-                    information.flags() & !BUFFER_FLAG_END_OF_STREAM,
-                )?;
-            }
-        }
-        encoder
-            .release_output_buffer(buffer, false)
-            .map_err(|error| codec_failure("handing a buffer back to the encoder", error))?;
-        if information.flags() & BUFFER_FLAG_END_OF_STREAM != 0 {
-            return Ok(true);
-        }
-    }
-}
-
-/// Waits for a free input buffer of `encoder`, calling `while_waiting` (which
-/// writes the encoders' output, so they never block each other) in between.
-pub(super) fn wait_for_input_buffer<'codec>(
-    encoder: &'codec MediaCodec,
-    mut while_waiting: impl FnMut() -> Result<(), String>,
-) -> Result<InputBuffer<'codec>, String> {
-    let stall_watch = StallWatch::new();
-    loop {
-        match encoder
-            .dequeue_input_buffer(Duration::ZERO)
-            .map_err(|error| codec_failure("waiting for an encoder", error))?
-        {
-            DequeuedInputBufferResult::Buffer(buffer) => return Ok(buffer),
-            DequeuedInputBufferResult::TryAgainLater => {
-                while_waiting()?;
-                stall_watch.check("waiting for an encoder")?;
-            }
-        }
-    }
-}
-
-/// A presentation time as MediaCodec takes it (never negative).
-pub(super) fn unsigned_time(presentation_time_in_microseconds: i64) -> u64 {
-    u64::try_from(presentation_time_in_microseconds).unwrap_or(0)
-}
-
 /// Builds the "could not write" error for the output file.
-fn encoding_failure(output_path: &Path, reason: impl Into<String>) -> MediaError {
+pub(super) fn encoding_failure(output_path: &Path, reason: impl Into<String>) -> MediaError {
     MediaError::EncodingFailed {
         file_path: output_path.to_path_buf(),
         reason: reason.into(),
     }
 }
 
-fn validate_settings(settings: &ExportSinkSettings) -> Result<(), MediaError> {
+/// Checks the size and the sample rate of `settings`.
+pub(super) fn validate_settings(settings: &ExportSinkSettings) -> Result<(), MediaError> {
     let (width, height) = (settings.width_in_pixels, settings.height_in_pixels);
     if width == 0 || height == 0 || width % 2 != 0 || height % 2 != 0 {
         return Err(MediaError::InvalidRequest {
@@ -825,7 +633,7 @@ pub(super) fn name_of_working_video_encoder(
 
 /// Opens the first encoder of the settings' codec that starts and describes a
 /// usable input layout.
-fn open_video_encoder(
+pub(super) fn open_video_encoder(
     settings: &ExportSinkSettings,
 ) -> Result<(MediaCodec, String, PictureBufferLayout), MediaError> {
     let codec = settings.video_codec;
@@ -904,40 +712,6 @@ fn video_format(settings: &ExportSinkSettings, input_color_format: i32) -> Media
     format.set_i32(KEY_COLOR_RANGE, COLOR_RANGE_LIMITED);
     format.set_i32(KEY_COLOR_TRANSFER, COLOR_TRANSFER_SDR_VIDEO);
     format
-}
-
-/// Whether this phone has an AAC encoder (every Android phone should).
-pub(super) fn has_aac_encoder() -> bool {
-    KNOWN_DELAY_AAC_ENCODERS
-        .iter()
-        .any(|name| MediaCodec::from_codec_name(name).is_some())
-        || MediaCodec::from_encoder_type(AAC_MIME_TYPE).is_some()
-}
-
-/// Opens and starts the AAC encoder.
-fn open_audio_encoder(audio_sample_rate_in_hertz: u32) -> Result<MediaCodec, String> {
-    let mut format = MediaFormat::new();
-    format.set_str(KEY_MIME, AAC_MIME_TYPE);
-    format.set_i32(KEY_SAMPLE_RATE, audio_sample_rate_in_hertz as i32);
-    format.set_i32(KEY_CHANNEL_COUNT, STEREO_CHANNEL_COUNT as i32);
-    format.set_i32(KEY_AAC_PROFILE, AAC_LOW_COMPLEXITY_PROFILE);
-    format.set_i32(KEY_BIT_RATE, AUDIO_BIT_RATE);
-    format.set_i32(KEY_MAXIMUM_INPUT_SIZE, AUDIO_MAXIMUM_INPUT_SIZE);
-    receive_system_messages();
-    // Android's own encoder first, whose delay is known. A phone without it uses
-    // its usual one, whose delay may differ.
-    let encoder = KNOWN_DELAY_AAC_ENCODERS
-        .iter()
-        .find_map(|name| MediaCodec::from_codec_name(name))
-        .or_else(|| MediaCodec::from_encoder_type(AAC_MIME_TYPE))
-        .ok_or("this phone has no AAC encoder")?;
-    encoder
-        .configure(&format, None, MediaCodecDirection::Encoder)
-        .map_err(|error| codec_failure("setting up the AAC encoder", error))?;
-    encoder
-        .start()
-        .map_err(|error| codec_failure("starting the AAC encoder", error))?;
-    Ok(encoder)
 }
 
 #[cfg(test)]

@@ -18,6 +18,8 @@ export interface ExportProgressView {
   encodedFrameCount: number;
   totalFrameCount: number;
   elapsedSeconds: number;
+  /** `null` until there is a pace to go by. */
+  secondsLeft: number | null;
 }
 
 /** What plays nothing owes no credit. */
@@ -41,7 +43,7 @@ class ExportJob {
   filePath = $state("");
   /** What it is: a video, a GIF, the sound alone or a picture. */
   format = $state<ExportFileFormat>("mp4");
-  progress = $state<ExportProgressView>({ encodedFrameCount: 0, totalFrameCount: 0, elapsedSeconds: 0 });
+  progress = $state<ExportProgressView>({ encodedFrameCount: 0, totalFrameCount: 0, elapsedSeconds: 0, secondsLeft: null });
   finished = $state<FinishedExport | null>(null);
   /**
    * The authors to name for the sounds in the file, `null` when there are none:
@@ -58,15 +60,6 @@ class ExportJob {
       ? Math.min(100, Math.floor((100 * this.progress.encodedFrameCount) / this.progress.totalFrameCount))
       : 0,
   );
-
-  /** Seconds left, from the pace so far; `null` until there is a pace to go by. */
-  readonly secondsLeft = $derived.by(() => {
-    const { encodedFrameCount, totalFrameCount, elapsedSeconds } = this.progress;
-    if (encodedFrameCount < 10 || elapsedSeconds <= 0) {
-      return null;
-    }
-    return ((totalFrameCount - encodedFrameCount) * elapsedSeconds) / encodedFrameCount;
-  });
 
   openDialog(): void {
     this.isDialogOpen = true;
@@ -89,7 +82,7 @@ class ExportJob {
     this.lastSettings = settings;
     this.filePath = settings.filePath;
     this.format = settings.format;
-    this.progress = { encodedFrameCount: 0, totalFrameCount: 0, elapsedSeconds: 0 };
+    this.progress = { encodedFrameCount: 0, totalFrameCount: 0, elapsedSeconds: 0, secondsLeft: null };
     this.finished = null;
     this.failure = null;
     this.phase = "running";
@@ -152,6 +145,7 @@ class ExportJob {
           encodedFrameCount: event.encodedFrameCount,
           totalFrameCount: event.totalFrameCount,
           elapsedSeconds: event.elapsedSeconds,
+          secondsLeft: event.secondsLeft,
         };
         break;
       case "finished":

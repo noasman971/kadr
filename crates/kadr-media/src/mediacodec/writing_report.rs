@@ -15,8 +15,10 @@ use std::time::{Duration, Instant};
 /// What a writer is given.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Given {
-    /// The next picture.
+    /// The next picture, to encode.
     Picture,
+    /// The next picture, already compressed, to copy.
+    CopiedPicture,
     /// The next piece of sound.
     Sound,
 }
@@ -39,6 +41,8 @@ pub(crate) struct WritingClock {
     pictures: TimeSpent,
     sound: TimeSpent,
     picture_count: u64,
+    /// How many of them were copied.
+    copied_picture_count: u64,
 }
 
 impl WritingClock {
@@ -54,6 +58,7 @@ impl WritingClock {
             pictures: TimeSpent::default(),
             sound: TimeSpent::default(),
             picture_count: 0,
+            copied_picture_count: 0,
         }
     }
 
@@ -65,8 +70,11 @@ impl WritingClock {
     fn is_given_at(&mut self, given: Given, now: Instant) {
         let waited = self.time_since_last_change(now);
         self.time_spent_on(given).waiting += waited;
-        if given == Given::Picture {
+        if given != Given::Sound {
             self.picture_count += 1;
+        }
+        if given == Given::CopiedPicture {
+            self.copied_picture_count += 1;
         }
     }
 
@@ -82,7 +90,7 @@ impl WritingClock {
 
     fn time_spent_on(&mut self, given: Given) -> &mut TimeSpent {
         match given {
-            Given::Picture => &mut self.pictures,
+            Given::Picture | Given::CopiedPicture => &mut self.pictures,
             Given::Sound => &mut self.sound,
         }
     }
@@ -142,6 +150,7 @@ impl fmt::Display for WritingReport<'_> {
             pictures,
             sound,
             picture_count,
+            copied_picture_count,
             ..
         } = &self.clock;
         let seconds = self.whole.as_secs_f64();
@@ -167,6 +176,9 @@ impl fmt::Display for WritingReport<'_> {
                 sound.waiting.as_secs_f64(),
                 sound.encoding.as_secs_f64(),
             )?;
+        }
+        if *copied_picture_count > 0 {
+            write!(formatter, "; {copied_picture_count} pictures copied")?;
         }
         write!(
             formatter,
@@ -206,6 +218,21 @@ mod tests {
              second); until each picture came 0.30 s, encoding them 0.08 s; until the sound came \
              0.02 s, encoding it 0.01 s; finishing 0.09 s"
         );
+    }
+
+    #[test]
+    fn copied_pictures_are_counted_apart() {
+        let mut now = Instant::now();
+        let mut clock = WritingClock::start_at(now);
+        for given in [Given::CopiedPicture, Given::CopiedPicture, Given::Picture] {
+            clock.is_given_at(given, after(&mut now, 10));
+            clock.is_done_with_at(given, after(&mut now, 0));
+        }
+
+        let report = clock.report_at("export", "an encoder", (1920, 1080), now);
+
+        assert!(report.to_string().contains(" 3 pictures in 0.03 s"));
+        assert!(report.to_string().contains("; 2 pictures copied;"));
     }
 
     #[test]

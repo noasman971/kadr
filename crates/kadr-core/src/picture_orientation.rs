@@ -54,6 +54,21 @@ impl PictureOrientation {
         self == Self::UPRIGHT
     }
 
+    /// How to turn an upright picture back as it is stored: the same steps undone, the
+    /// last one first. Mirroring then exchanging rows and columns is exchanging them
+    /// first, then mirroring the other way.
+    pub fn undone(self) -> Self {
+        if self.is_transposed {
+            Self {
+                is_transposed: true,
+                is_flipped_horizontally: self.is_flipped_vertically,
+                is_flipped_vertically: self.is_flipped_horizontally,
+            }
+        } else {
+            self
+        }
+    }
+
     /// The size of a picture once turned: upright from stored, or stored from upright.
     pub fn turned_size(self, size: PictureSize) -> PictureSize {
         if self.is_transposed {
@@ -181,6 +196,38 @@ mod tests {
             width_in_pixels: width,
             height_in_pixels: height,
         }
+    }
+
+    #[test]
+    fn a_turn_undone_gives_the_stored_picture_back() {
+        let (stored_size, upright_size) = (
+            PictureSize {
+                width_in_pixels: 1920,
+                height_in_pixels: 1080,
+            },
+            UPRIGHT_SIZE,
+        );
+        let stored = region(100.0, 20.0, 30.0, 400.0);
+        for flags in 0..4 {
+            let orientation = PictureOrientation {
+                is_transposed: true,
+                is_flipped_horizontally: flags & 1 == 1,
+                is_flipped_vertically: flags & 2 == 2,
+            };
+            let upright = orientation.upright_region(stored, upright_size);
+            assert_eq!(
+                orientation.undone().upright_region(upright, stored_size),
+                stored
+            );
+        }
+        assert_eq!(
+            PictureOrientation::QUARTER_TURN_CLOCKWISE.undone(),
+            PictureOrientation::QUARTER_TURN_COUNTERCLOCKWISE
+        );
+        assert_eq!(
+            PictureOrientation::HALF_TURN.undone(),
+            PictureOrientation::HALF_TURN
+        );
     }
 
     #[test]

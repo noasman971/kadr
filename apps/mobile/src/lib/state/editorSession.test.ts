@@ -233,7 +233,7 @@ beforeEach(() => {
 });
 
 describe("a page that starts", () => {
-  const PROGRESS: ExportEvent = { type: "progress", encodedFrameCount: 30, totalFrameCount: 120, elapsedSeconds: 2 };
+  const PROGRESS: ExportEvent = { type: "progress", encodedFrameCount: 30, totalFrameCount: 120, elapsedSeconds: 2, secondsLeft: 6 };
   const FINISHED: ExportEvent = {
     type: "finished",
     filePath: "/sdcard/Exports/Interview.mp4",

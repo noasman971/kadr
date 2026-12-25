@@ -20,6 +20,7 @@
     ExportVideoCodec,
     ProjectView,
   } from "../../api/types";
+  import { copiedPercentOf, copiesIn, copySentenceOf, estimatedBytesWithCopies, type CopyAnswer } from "../../export/copying";
   import {
     CUSTOM_MEGABITS_PER_SECOND,
     DEFAULT_GIF_FRAME_RATE,
@@ -41,7 +42,7 @@
   import { t, translations } from "../../i18n/i18n.svelte";
   import type { MessageKey } from "../../i18n/messages.en";
   import { editor } from "../../state/editor.svelte";
-  import { exportJob, fileNameOf, folderOf } from "../../state/exportJob.svelte";
+  import { exportJob, fileNameOf, folderOf, type FinishedExport } from "../../state/exportJob.svelte";
   import { preferences } from "../../state/preferences.svelte";
   import { TICKS_PER_SECOND, formatShortDuration, formatTimecode, secondsToTicks } from "../../time/ticks";
   import Button from "../../ui/Button.svelte";
@@ -154,6 +155,8 @@
   let pictureFormat = $state<PictureFormat>("png");
   /** What this computer can write; `null` until the back end answered. */
   let formats = $state<ExportFormats | null>(null);
+  /** What copying the unchanged parts would copy. */
+  let copyAnswer = $state<CopyAnswer>("asking");
 
   const format: ExportFileFormat = $derived(
     kind === "video" ? "mp4" : kind === "gif" ? "gif" : kind === "sound" ? soundFormat : pictureFormat,
@@ -172,7 +175,16 @@
   const changesShape = $derived(isSized && !hasShapeOf(picture, canvas));
   const cleanFileName = $derived(fileName.replace(FORBIDDEN_FILE_NAME_CHARACTERS, "").trim());
 
-  const codecAvailability = $derived(formats?.videoCodecs.find((candidate) => candidate.codec === videoCodec) ?? null);
+  const copiesUnchangedParts = $derived(kind === "video" && preferences.copiesUnchangedParts);
+  /** What is copied, when something is. */
+  const copies = $derived(copiesUnchangedParts ? copiesIn(copyAnswer) : null);
+  const copyLine = $derived.by(() => {
+    const { key, lengths } = copySentenceOf(preferences.copiesUnchangedParts, copyAnswer, formatSeconds);
+    return t(key, lengths);
+  });
+  /** The file's codec: that of the videos copied, or the one chosen. */
+  const writtenCodec = $derived<ExportVideoCodec>(copies?.videoCodec ?? videoCodec);
+  const codecAvailability = $derived(formats?.videoCodecs.find((candidate) => candidate.codec === writtenCodec) ?? null);
   const codecProblem = $derived(codecAvailability && !codecAvailability.isAvailable ? codecAvailability.unavailableReason : null);
   const customBitRateIsValid = $derived(
     customMegabitsPerSecond >= CUSTOM_MEGABITS_PER_SECOND.minimum && customMegabitsPerSecond <= CUSTOM_MEGABITS_PER_SECOND.maximum,
@@ -223,12 +235,14 @@
 
   const estimatedBytes = $derived.by(() => {
     switch (kind) {
-      case "video":
-        return estimatedFileSizeInBytes(picture, framesPerSecond, durationSeconds, {
-          codec: videoCodec,
+      case "video": {
+        const encodedBytes = estimatedFileSizeInBytes(picture, framesPerSecond, durationSeconds, {
+          codec: writtenCodec,
           quality,
           customMegabitsPerSecond,
         });
+        return copies ? estimatedBytesWithCopies(copies, encodedBytes) : encodedBytes;
+      }
       case "gif":
         return estimatedGifSizeInBytes(gifPicture, gifFramesPerSecond, gifSeconds);
       case "sound":
@@ -241,7 +255,7 @@
   const formatSummary = $derived.by(() => {
     switch (kind) {
       case "video":
-        return `MP4 · ${videoCodec === "hevc" ? "HEVC" : "H.264"} · AAC`;
+        return `MP4 · ${writtenCodec === "hevc" ? "HEVC" : "H.264"} · AAC`;
       case "gif":
         return t("export.gif.summary");
       case "sound":
@@ -266,6 +280,34 @@
       // Without the list every format is offered; the back end refuses one it cannot write.
       formats = null;
     }
+  });
+
+  // What can be copied depends on the project, on the size, on the frame rate and on the
+  // format. Only the answer to the last question counts.
+  $effect(() => {
+    void view.revision;
+    // Another shape switches the project itself: it is then exported at its own size.
+    copyAnswer = changesShape ? "unknown" : "asking";
+    if (!copiesUnchangedParts || changesShape) {
+      return;
+    }
+    const asked = { size, frameRate: chosenFrameRate, videoCodec };
+    let isLastAsked = true;
+    backend.getCopyEstimate(asked).then(
+      (estimate) => {
+        if (isLastAsked) {
+          copyAnswer = estimate;
+        }
+      },
+      () => {
+        if (isLastAsked) {
+          copyAnswer = "unknown";
+        }
+      },
+    );
+    return () => {
+      isLastAsked = false;
+    };
   });
 
   function roundToTenths(seconds: number): number {
@@ -345,8 +387,17 @@
           },
       pictureTimeTicks: Math.min(editor.playheadTicks, view.durationTicks),
       usesHardwareEncoder,
+      copiesUnchangedParts,
       replacesExistingFile: false,
     });
+  }
+
+  /** What made the file: how much was copied, then the encoder and what drew the rest. */
+  function resultDetails(finished: FinishedExport): string {
+    const copiedPercent = copiedPercentOf(finished);
+    const copied = copiedPercent > 0 ? [t("export.copy.done", { percent: copiedPercent })] : [];
+    const encoded = copiedPercent < 100 ? [finished.encoderName, finished.rendererDescription] : [];
+    return [...copied, ...encoded].filter((detail) => detail !== "").join(" · ");
   }
 
   function copyDetails(): void {
@@ -491,28 +542,46 @@
                 <small class="muted">{t("export.frameRate.higherHint")}</small>
               {/if}
             </label>
+            <div class="field">
+              <label class="switch">
+                <input
+                  type="checkbox"
+                  role="switch"
+                  checked={preferences.copiesUnchangedParts}
+                  aria-describedby="copy-line"
+                  onchange={(event) => preferences.update({ copiesUnchangedParts: event.currentTarget.checked })}
+                />{t("export.copy")}
+              </label>
+              <small id="copy-line" class="muted" aria-live="polite">{copyLine}</small>
+            </div>
             <fieldset class="field">
               <legend>{t("export.codec")}</legend>
               <div class="choices">
                 {#each CODECS as entry (entry.codec)}
                   {@const availability = codecEntry(entry.codec)}
+                  {@const isUnavailable = availability !== null && !availability.isAvailable}
+                  <!-- A file with copies is compressed as the videos copied are. -->
                   <label
-                    class:disabled={availability !== null && !availability.isAvailable}
+                    class:disabled={isUnavailable || (copies !== null && writtenCodec !== entry.codec)}
                     title={availability?.unavailableReason ?? undefined}
                   >
                     <input
                       type="radio"
+                      name="codec"
                       value={entry.codec}
-                      bind:group={videoCodec}
-                      disabled={availability !== null && !availability.isAvailable}
+                      checked={writtenCodec === entry.codec}
+                      onchange={() => (videoCodec = entry.codec)}
+                      disabled={isUnavailable || copies !== null}
                     />{t(entry.label)}
-                    <small class="muted"
-                      >{availability !== null && !availability.isAvailable ? t("export.codec.unavailable") : t(entry.hint)}</small
-                    >
+                    <small class="muted">
+                      {isUnavailable
+                        ? t("export.codec.unavailable")
+                        : t(copies !== null && writtenCodec === entry.codec ? "export.copy.codec" : entry.hint)}
+                    </small>
                   </label>
                 {/each}
               </div>
-              {#if videoCodec === "hevc" && codecAvailability && codecAvailability.isAvailable && !codecAvailability.hasHardwareEncoder}
+              {#if writtenCodec === "hevc" && codecAvailability && codecAvailability.isAvailable && !codecAvailability.hasHardwareEncoder}
                 <small class="muted">{t("export.codec.softwareOnly")}</small>
               {/if}
             </fieldset>
@@ -652,8 +721,8 @@
           </span>
         {/if}
         <span>{t("export.elapsed", { time: formatSeconds(exportJob.progress.elapsedSeconds) })}</span>
-        {#if exportJob.secondsLeft !== null}
-          <span>{t("export.timeLeft", { time: formatSeconds(exportJob.secondsLeft) })}</span>
+        {#if exportJob.progress.secondsLeft !== null}
+          <span>{t("export.timeLeft", { time: formatSeconds(exportJob.progress.secondsLeft) })}</span>
         {/if}
       </div>
       <p class="muted">{t("export.keepEditingHint")}</p>
@@ -684,7 +753,7 @@
           {/if}
         </p>
         <p class="muted small">
-          {finished.encoderName}{finished.rendererDescription ? ` · ${finished.rendererDescription}` : ""}
+          {resultDetails(finished)}
         </p>
         {#if exportJob.creditsText !== null}
           <div class="credits">
@@ -786,6 +855,15 @@
   }
   .choices small {
     margin-left: 2px;
+  }
+  .switch {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    align-self: flex-start;
+  }
+  .switch input {
+    accent-color: var(--color-accent);
   }
   .bit-rate,
   .range {

@@ -117,6 +117,34 @@ pub(crate) fn frame_is_on_screen_at(
     has_started && next_has_not_started
 }
 
+/// The first moment at which [`frame_is_on_screen_at`] shows the frame that starts at
+/// `frame_start`, as Android gives it, in a video at `frame_rate`.
+///
+/// Next to a frame's place at that rate, it is that very place: Android's times are a
+/// little before it, or a little after when the file's own are rounded up (phone apps
+/// write frame 2 of a video at 30 fps at 66 667 µs), and what a frame is shown for is
+/// decided there. Elsewhere, as in a video whose rate varies, it is the tolerance before
+/// the frame's start.
+pub(crate) fn first_moment_on_screen(
+    frame_start: Timestamp,
+    frame_rate: Option<FrameRate>,
+) -> Timestamp {
+    let place = frame_rate.and_then(|frame_rate| {
+        let index = frame_rate.frame_index_at(frame_start);
+        [index, index.saturating_add(1)]
+            .map(|index| frame_rate.timestamp_of_frame(index))
+            .into_iter()
+            .find(|place| {
+                place.ticks().abs_diff(frame_start.ticks()) <= FRAME_START_TOLERANCE.ticks()
+            })
+    });
+    place.unwrap_or_else(|| {
+        frame_start
+            .checked_sub(FRAME_START_TOLERANCE)
+            .unwrap_or(Timestamp::ZERO)
+    })
+}
+
 /// Whether reaching `requested_time` from the frame at `current_frame_start`
 /// (`None`: nothing decoded yet) needs a jump to a keyframe rather than decoding
 /// forward, when decoding forward is worth it up to
@@ -164,6 +192,34 @@ mod tests {
             1_000_000
         );
         assert_eq!(frame_start_in_microseconds(1, FrameRate::FPS_29_97), 33_366);
+    }
+
+    #[test]
+    fn pictures_to_copy_start_where_their_frames_do() {
+        let first_moment = |microseconds: i64, frame_rate| {
+            first_moment_on_screen(timestamp_from_microseconds(microseconds), frame_rate)
+        };
+        for frame_rate in [FrameRate::FPS_30, FrameRate::FPS_29_97, FrameRate::FPS_60] {
+            for frame in [0, 1, 2, 3, 1_000, 100_001] {
+                let exact = frame_rate.timestamp_of_frame(frame);
+                let rounded_down = frame_start_in_microseconds(frame, frame_rate);
+                assert_eq!(first_moment(rounded_down, Some(frame_rate)), exact);
+                // As phone apps' files round it up, two times out of three.
+                let is_whole = timestamp_from_microseconds(rounded_down) == exact;
+                let rounded_up = rounded_down + i64::from(!is_whole);
+                assert_eq!(first_moment(rounded_up, Some(frame_rate)), exact);
+            }
+        }
+        // Away from any frame's place, and at an unknown rate: when it is first shown.
+        for frame_rate in [Some(FrameRate::FPS_30), None] {
+            let start = timestamp_from_microseconds(70_000);
+            let first = first_moment(70_000, frame_rate);
+            let one_tick = TimeSpan::from_ticks(1);
+            let is_on_screen = |time| frame_is_on_screen_at(start, None, true, time);
+            assert!(is_on_screen(first));
+            assert!(!is_on_screen(first.checked_sub(one_tick).unwrap()));
+        }
+        assert_eq!(first_moment(0, None), Timestamp::ZERO);
     }
 
     #[test]
