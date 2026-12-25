@@ -838,7 +838,7 @@ export const englishMessages = {
   "export.quality.megabitsPerSecond": "Mb/s",
   "export.quality.customRange": "From {minimum} to {maximum} Mb/s",
   "export.copy": "Copy what is not edited",
-  "export.copy.hint": "Much quicker, with no loss of quality, but the file is as heavy as your videos.",
+  "export.copy.hint": "Quicker, and with no loss of quality there, but the file is as heavy as your videos.",
   "export.copy.looking": "Looking for what can be copied…",
   "export.copy.unknown": "What can be copied will be; the rest is encoded.",
   "export.copy.all": "The whole video will be copied.",

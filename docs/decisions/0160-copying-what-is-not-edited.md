@@ -62,8 +62,16 @@ The second option for what is copied, the third for the track, then the second t
   read (decision 0072), so they are encoded.
 - **The file takes the compression format of the videos copied**, the one that copies the
   most when there are both. The format chosen serves when nothing can be copied.
-- **The encoder's bit rate** beside copies is at least that of the videos: the encoded
-  parts must not look worse than what surrounds them.
+- **The numbers of the settings** are chosen to keep the pictures' data in place: first
+  those written on as many bits as the picture's own, then those 8 bits longer or shorter.
+  Seventeen videos with different settings fit in one file; with more, the export is made
+  without copies.
+- **A copy keeps H.264's recovery points**, the only notes of the file that a player needs
+  to start in the middle, and the flag by which an HEVC keyframe tells the player to drop
+  the pictures not shown yet is cleared: the ones before it are now another video's. A
+  file made with copies can be copied again.
+- **The encoder's bit rate** beside copies is at least the average one of the videos
+  copied: the encoded parts must not look worse than what surrounds them.
 - **The sound** is mixed and encoded as before, whole: volumes, fades and music change it
   nearly everywhere, and it is a small part of the time.
 - **The interface** says before the export what will be copied, or the main reason why
@@ -75,8 +83,11 @@ The second option for what is copied, the third for the track, then the second t
 ## Consequences
 
 - What is copied is identical to the original, to the bit of each picture's data.
-- The export takes about as long as the parts that are encoded, plus the sound. See
-  [media-and-export.md](../media-and-export.md#copying-what-is-not-edited) for measures.
+- The export takes about as long as the parts that are encoded, plus the sound, which is
+  now most of the time when everything is copied. See
+  [media-and-export.md](../media-and-export.md#copying-what-is-not-edited) for measures:
+  the gain is far from what "nothing to encode" suggests, because the ordinary export
+  already encodes on the graphics card.
 - A video whose keyframes let pictures refer across them (HEVC's *CRA*, H.264's
   *recovery points*) can only be copied from a keyframe that does not. Some cameras never
   write one after the first: such a video is encoded, except from its beginning.
@@ -87,3 +98,7 @@ The second option for what is copied, the third for the track, then the second t
 - The files were read right by FFmpeg (in software, and with NVIDIA's and Windows'
   hardware decoders), Edge, with seeks, and Windows' own reader. They were not tried on an
   iPhone or in QuickTime.
+- H.264 has the same flag as HEVC to drop pictures not shown yet, and it is left as it is:
+  no encoder we know sets it, and most players ignore it.
+- A disk that fills up during a copy still leads to a second try without copies: that file
+  is usually smaller, and the warning gives the cause.

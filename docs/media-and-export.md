@@ -230,6 +230,57 @@ flowchart LR
 - A stabilised clip's frames are decoded at the time of its camera path's samples,
   not at the time the timeline maps to (decision 0053).
 
+### Copying what is not edited
+
+With `ExportRequest::copies_unchanged_parts`, the parts of the videos nothing changes are
+copied into the file, still compressed, and only the rest is encoded (decision record
+[0160](decisions/0160-copying-what-is-not-edited.md)).
+
+```mermaid
+flowchart LR
+    timeline[Each frame of the timeline] --> question{"A video's picture, as it is?<br/>unchanged_frames.rs"}
+    question -- no --> encoded[Encoded, as above]
+    question -- yes --> plan["What a copy can start and stop at<br/>plan.rs, copyable_stretch.rs"]
+    plan -- the pictures around a cut --> encoded
+    plan -- the others, a second at least --> copied["Copied, their settings renumbered<br/>joined_streams.rs"]
+    encoded --> file[One video track, one description]
+    copied --> file
+```
+
+- **A frame can be copied** when it shows one video and nothing else, at the size of the
+  export and its own speed, and the export has the video's frame rate within 1 %. The
+  question is put to the frame composer itself, with pictures that stand in for the videos:
+  what it would draw over or on the picture counts, whatever it is. A clip with a blur that
+  is on is never copied.
+- **A video can be copied** when it is H.264 or HEVC in an MP4 or MOV file, in 8 bits and
+  BT.709, progressive, with square pixels. The others are converted when they are read (HDR
+  among them), so they are encoded.
+- **A copy starts** at a picture that stands alone, up to a second or two after the cut,
+  and **stops** where every picture decoded so far is shown before those that follow. What
+  is left around the cuts is encoded, at the bit rate of the videos at least.
+- **The file** is H.264 or HEVC as the videos copied are; when a project has both, the
+  format that copies the most. Its track lists the settings of every stream, each under a
+  number of its own, and the headers of the copied pictures are given the new numbers.
+- **The sound** is mixed and encoded whole, as in any export.
+- **When a copy fails**, the whole export is made again without copies, and the report says
+  so in a warning.
+- `survey_copyable_parts` says without writing anything what would be copied and why the
+  rest would not: the apps show it before the export.
+
+Measured on the desktop PC (6 cores, RTX 4060, ordinary exports encoded by NVENC) while a
+build kept part of the processor busy, the two ways in turn; times are the engine's, from
+the start of the plan to the finished file:
+
+| Project | Encoded | Copied | Gain | File |
+|---|---|---|---|---|
+| A whole 1080p video, 60 s | 7.9 s | 1.7 s | 4.5 times | 49 MB → 157 MB |
+| A whole 4K video, 20 s | 9.3 s | 1.7 s | 5.5 times (one run) | 64 MB → 154 MB |
+| Five clips of it, a title, a colour change: 76 % copied | 7.1 s | 5.1 s | 1.4 times | 46 MB → 149 MB |
+
+What is left when everything is copied is nearly all the sound's encoding. In an edited
+project, the graphics card has to be opened all the same and the encoder starts again for
+each stretch. Planning takes 0.1 s for a minute, 1.5 s for half an hour cut into 300 clips.
+
 ## Export formats
 
 Every export goes through `kadr_engine::export_file` with a `FileExport`, checked

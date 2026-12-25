@@ -838,7 +838,7 @@ export const frenchMessages: Messages = {
   "export.quality.megabitsPerSecond": "Mb/s",
   "export.quality.customRange": "De {minimum} à {maximum} Mb/s",
   "export.copy": "Copier ce qui n'est pas modifié",
-  "export.copy.hint": "Bien plus rapide et sans perte de qualité, mais le fichier est aussi lourd que vos vidéos.",
+  "export.copy.hint": "Plus rapide, et sans perte de qualité à ces endroits, mais le fichier est aussi lourd que vos vidéos.",
   "export.copy.looking": "Recherche de ce qui peut être copié…",
   "export.copy.unknown": "Ce qui peut être copié le sera ; le reste est encodé.",
   "export.copy.all": "Toute la vidéo sera copiée.",

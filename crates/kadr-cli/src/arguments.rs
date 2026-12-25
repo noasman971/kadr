@@ -89,7 +89,7 @@ pub enum Command {
         #[arg(long)]
         cpu: bool,
         /// Copy the parts of the videos that nothing changes, without encoding them
-        /// again: much quicker, with files as heavy as the videos. The file is then
+        /// again: quicker, with files as heavy as the videos. The file is then
         /// compressed as they are (H.264 or HEVC).
         #[arg(long)]
         copy_unchanged: bool,
