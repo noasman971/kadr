@@ -206,7 +206,7 @@ fn duration_of_last(pictures: &[PicturePlace]) -> TimeSpan {
 }
 
 /// The most pictures decoded before one of `pictures` that is shown ahead of them.
-fn reorder_depth(pictures: &[PicturePlace]) -> usize {
+pub(crate) fn reorder_depth(pictures: &[PicturePlace]) -> usize {
     pictures
         .iter()
         .enumerate()

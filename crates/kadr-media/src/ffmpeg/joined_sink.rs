@@ -12,7 +12,6 @@ use std::path::{Path, PathBuf};
 
 use ffmpeg_next as ffmpeg;
 use ffmpeg_next::Rational;
-use kadr_core::media_asset::PictureSize;
 use kadr_core::picture_orientation::PictureOrientation;
 use kadr_core::time::Timestamp;
 
@@ -29,12 +28,9 @@ use crate::compressed_video::{
     SequenceSettings, TrackClock, length_prefixed_from_start_codes, nal_units,
 };
 use crate::error::MediaError;
-use crate::export_formats::{VideoCodec, VideoQuality};
+use crate::export_formats::VideoCodec;
 use crate::picture_turning::turned_upright;
 use crate::video_frame::{VideoFrame, YuvColorSpace};
-
-/// What the report says of a file without a single encoded picture.
-const NO_ENCODER_NAME: &str = "copy";
 
 /// An MP4 file being written, made of copied and encoded pictures.
 pub(super) struct JoinedMp4Sink {
@@ -84,7 +80,7 @@ impl JoinedMp4Sink {
         let output_path = settings.output_path.clone();
         let refusal = |reason: String| encoding_failure(&output_path, "copying pictures", reason);
 
-        let (stored_size, orientation) = shared_layout(settings, video).map_err(refusal)?;
+        let (stored_size, orientation) = video.shared_layout(settings).map_err(refusal)?;
         let mut streams = JoinedStreams::new(settings.video_codec);
         let copied_streams = video
             .copied_streams
@@ -92,17 +88,12 @@ impl JoinedMp4Sink {
             .map(|stream| streams.add_stream(&stream.parameter_sets))
             .collect::<Result<Vec<_>, _>>()
             .map_err(refusal)?;
-        let mut reorder_depth = video
-            .copied_streams
-            .iter()
-            .filter_map(|stream| stream.reorder_depth)
-            .max()
-            .unwrap_or(0);
+        let mut reorder_depth = video.reorder_depth_of_copies();
         let encoder = if video.encodes_pictures {
             let stored_settings = ExportSinkSettings {
                 width_in_pixels: stored_size.width_in_pixels,
                 height_in_pixels: stored_size.height_in_pixels,
-                video_quality: quality_beside_copies(settings, video),
+                video_quality: video.quality_beside_copies(settings),
                 ..settings.clone()
             };
             let (encoder, encoder_reorder_depth) =
@@ -192,51 +183,6 @@ impl JoinedMp4Sink {
             &mut self.output,
             &self.output_path,
         )
-    }
-}
-
-/// The size of the pictures as they are stored and how they are turned, the same for all
-/// the copied videos and for the encoded pictures.
-fn shared_layout(
-    settings: &ExportSinkSettings,
-    video: &JoinedVideo,
-) -> Result<(PictureSize, PictureOrientation), String> {
-    let upright_size = PictureSize {
-        width_in_pixels: settings.width_in_pixels,
-        height_in_pixels: settings.height_in_pixels,
-    };
-    let orientation = video
-        .copied_streams
-        .first()
-        .map_or(PictureOrientation::UPRIGHT, |stream| stream.orientation);
-    let stored_size = orientation.turned_size(upright_size);
-    let is_alike = video.copied_streams.iter().all(|stream| {
-        stream.codec == settings.video_codec
-            && stream.stored_size == stored_size
-            && stream.orientation == orientation
-    });
-    if !is_alike {
-        return Err("the videos to copy differ in codec, size or orientation".to_string());
-    }
-    Ok((stored_size, orientation))
-}
-
-/// The quality of the encoded pictures: as asked, but never fewer bits than the copied
-/// ones have, or the picture would visibly get worse where an encoded stretch starts.
-fn quality_beside_copies(settings: &ExportSinkSettings, video: &JoinedVideo) -> VideoQuality {
-    let copied = video
-        .copied_streams
-        .iter()
-        .filter_map(|stream| stream.bit_rate_in_bits_per_second)
-        .max()
-        .unwrap_or(0)
-        .min(VideoQuality::MAXIMUM_CUSTOM_BITS_PER_SECOND);
-    if copied > settings.video_bits_per_second() {
-        VideoQuality::CustomBitRate {
-            bits_per_second: copied,
-        }
-    } else {
-        settings.video_quality
     }
 }
 
@@ -391,7 +337,7 @@ impl ExportSink for JoinedMp4Sink {
     fn video_encoder_name(&self) -> &str {
         self.encoder
             .as_ref()
-            .map_or(NO_ENCODER_NAME, |encoder| encoder.name)
+            .map_or(JoinedVideo::NO_ENCODER_NAME, |encoder| encoder.name)
     }
 
     fn write_video_frame(&mut self, frame: &VideoFrame) -> Result<(), MediaError> {

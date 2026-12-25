@@ -17,11 +17,8 @@ use ffmpeg_next::ffi;
 use kadr_core::media_asset::PictureSize;
 use kadr_core::picture_orientation::PictureOrientation;
 
+use crate::compressed_video::display_matrix_of;
 use crate::export_formats::VideoCodec;
-
-/// One, and one for the last number, as a display matrix writes them.
-const MATRIX_ONE: i32 = 1 << 16;
-const MATRIX_LAST_ONE: i32 = 1 << 30;
 
 /// The settings that go with a stream: an `avcC` or `hvcC` record in an MP4 file, or
 /// settings after start codes.
@@ -134,19 +131,6 @@ pub(super) fn describe_joined_track(
         }
     }
     Ok(())
-}
-
-/// The matrix that asks a player to turn pictures by `orientation`: the reverse of what
-/// `display_matrix.rs` reads.
-fn display_matrix_of(orientation: PictureOrientation) -> [i32; 9] {
-    let direction = |is_flipped: bool| if is_flipped { -MATRIX_ONE } else { MATRIX_ONE };
-    let horizontal = direction(orientation.is_flipped_horizontally);
-    let vertical = direction(orientation.is_flipped_vertically);
-    if orientation.is_transposed {
-        [0, vertical, 0, horizontal, 0, 0, 0, 0, MATRIX_LAST_ONE]
-    } else {
-        [horizontal, 0, 0, 0, vertical, 0, 0, 0, MATRIX_LAST_ONE]
-    }
 }
 
 #[cfg(test)]

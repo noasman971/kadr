@@ -18,6 +18,7 @@
 mod bits;
 mod configuration_record;
 mod copyable_stretch;
+mod display_matrix;
 mod joined_streams;
 mod nal_units;
 mod parameter_sets;
@@ -28,7 +29,10 @@ use kadr_core::media_asset::PictureSize;
 use kadr_core::picture_orientation::PictureOrientation;
 use kadr_core::time::Timestamp;
 
+#[cfg(all(feature = "mediacodec", target_os = "android"))]
+pub(crate) use copyable_stretch::reorder_depth;
 pub use copyable_stretch::{CopyableStretch, PicturePlace, read_copyable_stretch};
+pub use display_matrix::display_matrix_of;
 pub use joined_streams::JoinedStreams;
 pub use nal_units::{
     length_prefixed_from_start_codes, nal_units, start_codes_from_length_prefixed,
@@ -37,9 +41,9 @@ pub use nal_units::{
 pub use sequence_settings::{ColourDescription, SequenceSettings};
 pub use track_times::{DecodingTimes, TrackClock};
 
-use crate::backend::ExportSink;
+use crate::backend::{ExportSink, ExportSinkSettings};
 use crate::error::MediaError;
-use crate::export_formats::VideoCodec;
+use crate::export_formats::{VideoCodec, VideoQuality};
 
 /// How a video's compressed pictures are described: what a track needs to hold them.
 #[derive(Debug, Clone, PartialEq)]
@@ -100,7 +104,7 @@ pub trait CompressedVideoSource {
 }
 
 /// What a file made of copied and encoded pictures holds, besides its
-/// [`ExportSinkSettings`](crate::ExportSinkSettings).
+/// [`ExportSinkSettings`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct JoinedVideo {
     /// The videos whose pictures are copied, all in the codec and at the size of the
@@ -108,6 +112,72 @@ pub struct JoinedVideo {
     pub copied_streams: Vec<CompressedVideoStream>,
     /// Whether some pictures are encoded too. Without any, no encoder is started.
     pub encodes_pictures: bool,
+}
+
+impl JoinedVideo {
+    /// What the report says instead of the name of an encoder, in a file without a single
+    /// encoded picture.
+    pub const NO_ENCODER_NAME: &'static str = "copy";
+
+    /// The size of the pictures as they are stored in a file of `settings` and how they are
+    /// turned to be upright: the same for all the copied videos and the encoded pictures.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the videos differ, or are not those of such a file.
+    pub fn shared_layout(
+        &self,
+        settings: &ExportSinkSettings,
+    ) -> Result<(PictureSize, PictureOrientation), String> {
+        let upright_size = PictureSize {
+            width_in_pixels: settings.width_in_pixels,
+            height_in_pixels: settings.height_in_pixels,
+        };
+        let orientation = self
+            .copied_streams
+            .first()
+            .map_or(PictureOrientation::UPRIGHT, |stream| stream.orientation);
+        let stored_size = orientation.turned_size(upright_size);
+        let is_alike = self.copied_streams.iter().all(|stream| {
+            stream.codec == settings.video_codec
+                && stream.stored_size == stored_size
+                && stream.orientation == orientation
+        });
+        if !is_alike {
+            return Err("the videos to copy differ in codec, size or orientation".to_string());
+        }
+        Ok((stored_size, orientation))
+    }
+
+    /// The quality of the encoded pictures: as `settings` asks, but never fewer bits than
+    /// the copied ones have, or the picture would visibly get worse where an encoded
+    /// stretch starts.
+    pub fn quality_beside_copies(&self, settings: &ExportSinkSettings) -> VideoQuality {
+        let copied = self
+            .copied_streams
+            .iter()
+            .filter_map(|stream| stream.bit_rate_in_bits_per_second)
+            .max()
+            .unwrap_or(0)
+            .min(VideoQuality::MAXIMUM_CUSTOM_BITS_PER_SECOND);
+        if copied > settings.video_bits_per_second() {
+            VideoQuality::CustomBitRate {
+                bits_per_second: copied,
+            }
+        } else {
+            settings.video_quality
+        }
+    }
+
+    /// The most pictures that may be decoded before one shown ahead of them, among the
+    /// copied ones.
+    pub fn reorder_depth_of_copies(&self) -> usize {
+        self.copied_streams
+            .iter()
+            .filter_map(|stream| stream.reorder_depth)
+            .max()
+            .unwrap_or(0)
+    }
 }
 
 /// An output file whose pictures are partly copied, partly encoded. They come in the
