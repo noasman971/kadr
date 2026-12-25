@@ -39,17 +39,23 @@ export function copySentenceOf(estimate: CopyEstimate): CopySentence {
 
 /**
  * About how many bytes the file weighs, when encoding everything would make one of
- * `encodedBytes`; `null` when the videos do not say how heavy they are.
+ * `encodedBytes`; `null` when the videos do not say how heavy they are. What is encoded
+ * beside copies is at least as heavy as they are, not to look worse
+ * (`quality_beside_copies`).
  */
 export function estimatedBytesWithCopies(estimate: CopyEstimate, encodedBytes: number): number | null {
   if (estimate.videoCodec === null || estimate.durationSeconds <= 0) {
     return encodedBytes;
   }
-  if (estimate.copiedSizeInBytes === null) {
+  if (estimate.copiedSizeInBytes === null || estimate.copiedSeconds <= 0) {
     return null;
   }
-  const encodedPart = Math.max(0, 1 - estimate.copiedSeconds / estimate.durationSeconds);
-  return estimate.copiedSizeInBytes + encodedBytes * encodedPart;
+  const encodedSeconds = Math.max(0, estimate.durationSeconds - estimate.copiedSeconds);
+  const bytesPerSecond = Math.max(
+    encodedBytes / estimate.durationSeconds,
+    estimate.copiedSizeInBytes / estimate.copiedSeconds,
+  );
+  return estimate.copiedSizeInBytes + encodedSeconds * bytesPerSecond;
 }
 
 /** How much of a finished export was copied, in whole percent: 100 only for all of it. */

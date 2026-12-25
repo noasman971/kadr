@@ -32,8 +32,12 @@ describe("what is said of the parts copied", () => {
 });
 
 describe("the size of a file with copies", () => {
-  it("adds the videos' own weight to that of the rest", () => {
-    expect(estimatedBytesWithCopies(PART, 20_000_000)).toBe(65_000_000);
+  it("adds the videos' own weight to that of the rest, encoded as heavy as they are", () => {
+    expect(estimatedBytesWithCopies(PART, 20_000_000)).toBe(80_000_000);
+  });
+
+  it("follows a quality chosen heavier than the videos", () => {
+    expect(estimatedBytesWithCopies(PART, 200_000_000)).toBe(110_000_000);
   });
 
   it("is the usual one when nothing is copied, and unknown when the videos do not say", () => {
