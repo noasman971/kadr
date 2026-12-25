@@ -76,6 +76,10 @@
               {translateDesktopText(credits.hasJustBeenCopied ? "sounds.creditsCopied" : "sounds.copyCredits")}
             </span>
           </button>
+          {#if credits.isToBeCopiedByHand}
+            <p class="detail" role="alert">{translate("export.copyCreditsByHand")}</p>
+            <p class="credit-text">{credits.text}</p>
+          {/if}
         </div>
       {/if}
       <div class="actions">
@@ -186,6 +190,16 @@
     padding: 14px 16px;
     border-radius: var(--control-radius);
     background: var(--color-bg-inset);
+  }
+
+  /* As it is to be pasted; one long press takes all of it. */
+  .credit-text {
+    -webkit-user-select: all;
+    user-select: all;
+    width: 100%;
+    text-align: start;
+    white-space: pre-line;
+    overflow-wrap: anywhere;
   }
 
   .credits button {

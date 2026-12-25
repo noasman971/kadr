@@ -44,6 +44,8 @@ export const mobileFrenchMessages: MobileMessages = {
   "export.title": "Exporter",
   "export.running": "Export en cours… {percent} %",
   "export.cancel": "Annuler",
+  "export.soundOnItsWay": "Un son est encore en téléchargement : il ne sera pas dans l'export.",
+  "export.copyCreditsByHand": "Le texte n'a pas pu être copié. Appuyez dessus longuement pour le copier.",
   "export.stayOpen": "Gardez Kadr ouvert jusqu'à la fin",
   "export.finished": "C'est prêt",
   "export.where": "Enregistré dans {path}",

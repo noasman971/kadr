@@ -122,8 +122,13 @@ function pendingAddition() {
       reject = onReject;
     });
   });
+  const landAtOnce = () => resolve({ view: viewAt(1), outcome: { createdClipIds: [NEW_CLIP], notices: [] } });
   return {
-    land: () => resolve({ view: viewAt(1), outcome: { createdClipIds: [NEW_CLIP], notices: [] } }),
+    land: () => {
+      waitABit();
+      landAtOnce();
+    },
+    landAtOnce,
     fail: (code: string) => reject({ code, details: "", fileName: null }),
     report: (receivedBytes: number, totalBytes: number | null) => report({ receivedBytes, totalBytes }),
   };
@@ -313,6 +318,7 @@ describe("adding a sound", () => {
 
   it("leaves the screen alone when the user turned to something else", async () => {
     const turns: Array<[string, (host: ReturnType<typeof editorAtRest>["host"], finder: InstanceType<typeof SoundFinder>) => void]> = [
+      ["the list scrolled", (_, finder) => finder.noteTouch()],
       ["another sound listened to", (_, finder) => finder.toggleListening(MUSIC)],
       ["other words", (_, finder) => finder.type("rain")],
       ["the sheet closed", (_, finder) => finder.close()],
@@ -354,6 +360,39 @@ describe("adding a sound", () => {
     expect(host.notice).toBeNull();
   });
 
+  it("stays open until a double tap is over, for a sound already on the phone", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout"] });
+    try {
+      const { host, finder } = editorAtRest();
+      const addition = pendingAddition();
+      finder.toggleAdding(EFFECT);
+      addition.landAtOnce();
+      await vi.advanceTimersByTimeAsync(499);
+      expect(host.view?.revision).toBe(1);
+      expect(finder.isOpen).toBe(true);
+      // The second tap: it neither stops the sound nor adds it again.
+      finder.toggleAdding(EFFECT);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(finder.isOpen).toBe(false);
+      expect(host.select).toHaveBeenCalledWith(NEW_CLIP);
+      expect(backend.addFoundSound).toHaveBeenCalledOnce();
+      expect(backend.stopSoundWork).not.toHaveBeenCalledWith({ type: "adding", soundId: "effect" });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("stops a download once for a double tap on its ring", () => {
+    const { finder } = editorAtRest();
+    pendingAddition();
+    finder.toggleAdding(EFFECT);
+    waitABit();
+    finder.toggleAdding(EFFECT);
+    finder.toggleAdding(EFFECT);
+    expect(finder.additions).toEqual({});
+    expect(backend.addFoundSound).toHaveBeenCalledOnce();
+  });
+
   it("adds a sound again only once the back end let go of it", async () => {
     const { finder } = editorAtRest();
     const stopped = pendingAddition();
@@ -361,6 +400,7 @@ describe("adding a sound", () => {
     waitABit();
     finder.toggleAdding(EFFECT);
     const second = pendingAddition();
+    waitABit();
     finder.toggleAdding(EFFECT);
     await settled();
     expect(backend.addFoundSound).toHaveBeenCalledOnce();
@@ -386,9 +426,36 @@ describe("adding a sound", () => {
     host.playheadTicks = 0;
     pendingAddition();
     finder.open();
+    waitABit();
     finder.toggleAdding(MUSIC);
     expect(backend.addFoundSound.mock.calls[1]?.[0].startTicks).toBe(2 * SECOND);
     expect(finder.additions["music"]).toMatchObject({ hasStopped: false });
+  });
+
+  it("says that a download stopped with the sheet open too: its row may be scrolled away", async () => {
+    const { host, finder } = editorAtRest();
+    const addition = pendingAddition();
+    finder.toggleAdding(MUSIC);
+    addition.fail("soundDownloadStopped");
+    await settled();
+    expect(finder.isOpen).toBe(true);
+    expect(host.notice).toBe(translateDesktopText("sounds.downloadStoppedNotice", { title: MUSIC.title }));
+  });
+
+  it("starts with the video when it was cut before the moment asked, once the download goes on", async () => {
+    for (const sound of [MUSIC, EFFECT]) {
+      const { host, finder } = editorAtRest();
+      const addition = pendingAddition();
+      finder.toggleAdding(sound);
+      addition.fail("soundDownloadStopped");
+      await settled();
+      host.view = { ...viewAt(1), durationTicks: SECOND };
+      waitABit();
+      pendingAddition();
+      finder.toggleAdding(sound);
+      expect(backend.addFoundSound.mock.lastCall?.[0].startTicks, sound.id).toBe(0);
+      finder.forget();
+    }
   });
 
   it("explains a sound refused, and forgets one that no longer has its project", async () => {
@@ -402,6 +469,7 @@ describe("adding a sound", () => {
 
     host.failure = null;
     const left = pendingAddition();
+    waitABit();
     finder.toggleAdding(MUSIC);
     finder.forget();
     left.fail("superseded");

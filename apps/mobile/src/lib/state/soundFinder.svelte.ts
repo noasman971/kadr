@@ -8,7 +8,8 @@
 //
 // A sound lands seconds after its tap. When nothing else was done meanwhile,
 // the sheet closes on it, selected on its lane; otherwise a notice says that it is
-// there, and nothing moves under the finger.
+// there, and nothing moves under the finger. Any touch of the sheet counts: a
+// finger that scrolls the list is looking for another sound.
 
 import {
   isCommandError,
@@ -27,7 +28,7 @@ import { lastFrameStartOf } from "../editing/mainTrack";
 import { hapticTick } from "../gestures/haptics";
 import { describeEditorFailure, translateDesktopText } from "../i18n/translate";
 
-/** A second tap this soon is the end of a double tap, not a wish to stop. */
+/** A second tap this soon is the end of a double tap: never a wish of its own. */
 const DOUBLE_TAP_IN_MILLISECONDS = 500;
 /** As loud as the phone's own volume: the preview has none of its own here. */
 const LISTENING_VOLUME = 1;
@@ -69,6 +70,15 @@ export function startOfAddedSound(view: ProjectView, playheadTicks: number, kind
   return kind === "music" && playheadTicks >= lastFrameStartOf(view) ? 0 : playheadTicks;
 }
 
+/**
+ * Where a sound asked for at `askedTicks` starts when its download goes on. The
+ * video may have been cut meanwhile: past its last picture, the sound starts with
+ * it, as one that lands does (`start_still_in_video`, in the back end).
+ */
+export function startOfContinuedSound(view: ProjectView, askedTicks: number, kind: SoundKind): number {
+  return askedTicks > lastFrameStartOf(view) ? 0 : startOfAddedSound(view, askedTicks, kind);
+}
+
 export class SoundFinder {
   /** Whether the sheet is open. */
   isOpen = $state(false);
@@ -87,8 +97,8 @@ export class SoundFinder {
   /** The last addition of each sound: what an earlier one still sends is dropped. */
   private readonly additionNumbers = new Map<string, number>();
   private lastAdditionNumber = 0;
-  /** When each addition running was asked for. */
-  private readonly additionStarts = new Map<string, number>();
+  /** When the button of each sound, its plus or its ring, was last tapped. */
+  private readonly lastTaps = new Map<string, number>();
   /**
    * The last call made for each sound. The back end refuses a sound that it is
    * still adding, even stopped: the next call waits for the end of this one.
@@ -110,6 +120,11 @@ export class SoundFinder {
 
   constructor(private readonly host: SoundFinderHost) {}
 
+  /** How many sounds are being downloaded. */
+  get downloadCount(): number {
+    return this.downloads.length;
+  }
+
   /** The downloads under way, those that stopped by themselves left out. */
   private get downloads(): SoundAddition[] {
     return Object.values(this.additions).filter((addition) => !addition.hasStopped);
@@ -117,7 +132,7 @@ export class SoundFinder {
 
   /** Whether a sound is being downloaded: the screen stays on. */
   get isDownloading(): boolean {
-    return this.downloads.length > 0;
+    return this.downloadCount > 0;
   }
 
   /** How far the downloads are together, 0 to 1; `null` when it cannot be told. */
@@ -148,6 +163,11 @@ export class SoundFinder {
     this.actionNumber += 1;
     this.listener.stop();
     this.isOpen = false;
+  }
+
+  /** A finger on the open sheet: the user is doing something, if only scrolling the list. */
+  noteTouch(): void {
+    this.actionNumber += 1;
   }
 
   /** Another project, or none: the back end stops the downloads itself. */
@@ -214,20 +234,24 @@ export class SoundFinder {
 
   /**
    * Adds `sound` where the playhead is, or stops its download. One that stopped
-   * by itself goes on, to where it was asked for.
+   * by itself goes on, to where it was asked for. The second tap of a double tap
+   * does nothing.
    */
   toggleAdding(sound: FoundSound): void {
     const view = this.host.view;
     const addition = this.additions[sound.id];
-    if (!view) {
+    if (!view || this.doubleTapLeft(sound.id) > 0) {
       return;
     }
-    if (!addition || addition.hasStopped) {
-      const startTicks = addition?.startTicks ?? startOfAddedSound(view, this.host.playheadTicks, sound.kind);
-      void this.add(sound, startTicks, view.openingIdentity);
-    } else if (performance.now() - (this.additionStarts.get(sound.id) ?? 0) >= DOUBLE_TAP_IN_MILLISECONDS) {
+    this.lastTaps.set(sound.id, performance.now());
+    if (addition && !addition.hasStopped) {
       this.giveUpAdding(sound.id);
+      return;
     }
+    const startTicks = addition
+      ? startOfContinuedSound(view, addition.startTicks, sound.kind)
+      : startOfAddedSound(view, this.host.playheadTicks, sound.kind);
+    void this.add(sound, startTicks, view.openingIdentity);
   }
 
   /** Stops adding a sound, or forgets that its download stopped. */
@@ -238,6 +262,12 @@ export class SoundFinder {
     if (isRunning) {
       void backend.stopSoundWork({ type: "adding", soundId }).catch(() => undefined);
     }
+  }
+
+  /** How long a tap on the sound's button can still be the end of a double tap, in milliseconds. */
+  private doubleTapLeft(soundId: string): number {
+    const lastTap = this.lastTaps.get(soundId) ?? Number.NEGATIVE_INFINITY;
+    return Math.max(0, lastTap + DOUBLE_TAP_IN_MILLISECONDS - performance.now());
   }
 
   private turnToAnotherSearch(): void {
@@ -252,7 +282,6 @@ export class SoundFinder {
     this.lastAdditionNumber += 1;
     const additionNumber = this.lastAdditionNumber;
     this.additionNumbers.set(sound.id, additionNumber);
-    this.additionStarts.set(sound.id, performance.now());
     const showProgress = (progress: number | null) =>
       this.setAddition(sound.id, { sound, startTicks, progress, hasStopped: false });
     showProgress(0);
@@ -263,9 +292,15 @@ export class SoundFinder {
       if (response === null) {
         return;
       }
-      const isFollowed = isSame(before, this.whatIsDone()) && !this.host.isWorkingOnClip && !this.host.isPlaying;
       this.host.acceptAnalysisView(response.view);
+      // A file already on the phone lands at once: closed between the two taps of
+      // a double tap, the sheet would leave the second one to what is under it.
+      const waitInMilliseconds = this.doubleTapLeft(sound.id);
+      if (waitInMilliseconds > 0) {
+        await new Promise((resolve) => setTimeout(resolve, waitInMilliseconds));
+      }
       if (isCurrent()) {
+        const isFollowed = isSame(before, this.whatIsDone()) && !this.host.isWorkingOnClip && !this.host.isPlaying;
         this.endAddition(sound.id, null);
         this.land(sound, response.outcome.createdClipIds[0] ?? null, isFollowed);
       }
@@ -293,9 +328,8 @@ export class SoundFinder {
   private endInFailure(sound: FoundSound, startTicks: number, error: unknown): void {
     if (isCommandError(error) && error.code === "soundDownloadStopped") {
       this.endAddition(sound.id, { sound, startTicks, progress: null, hasStopped: true });
-      if (!this.isOpen) {
-        this.host.notice = translateDesktopText("sounds.downloadStoppedNotice", { title: sound.title });
-      }
+      // Said with the sheet open too: the list may be scrolled away from its row.
+      this.host.notice = translateDesktopText("sounds.downloadStoppedNotice", { title: sound.title });
     } else {
       this.endAddition(sound.id, null);
       this.explain(error);

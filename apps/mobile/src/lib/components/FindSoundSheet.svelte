@@ -56,6 +56,9 @@
   }
 </script>
 
+<!-- Every touch, a scroll of the list too: a sound that lands must not close the sheet under it. -->
+<svelte:window onpointerdowncapture={() => finder.noteTouch()} />
+
 <BottomSheet
   title={translate("sounds.title")}
   onClose={() => finder.close()}

@@ -8,6 +8,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type {
+  AddFoundSoundRequest,
   NormalizeLoudnessResponse,
   BlurShapeChoice,
   ClipOverlay,
@@ -16,6 +17,7 @@ import type {
   ExportEvent,
   ExportFormats,
   ExportStarted,
+  FoundSound,
   ProjectSoundCredits,
   ProjectView,
   SilencePlan,
@@ -51,6 +53,7 @@ const backend = vi.hoisted(() => ({
   openProject: vi.fn<(fileName: string) => Promise<ProjectView>>(),
   closeProject: vi.fn<() => Promise<void>>(),
   applyEdit: vi.fn<(request: EditRequest, openingIdentity: number | null) => Promise<EditResponse>>(),
+  addFoundSound: vi.fn<(request: AddFoundSoundRequest) => Promise<EditResponse>>(),
   listSpeechModels: vi.fn<() => Promise<SpeechModelsView>>(),
   transcribeSpeech:
     vi.fn<
@@ -1743,9 +1746,6 @@ describe("adding media and music", () => {
     expect(backend.applyEdit).toHaveBeenLastCalledWith({ type: "setAllTracksMuted", isMuted: false }, 8);
   });
 
-  it("shows no speaker when the main track has no sound", async () => {
-    const session = await sessionWithMusic();
-    const view = projectWithMusic(1, 8);
   it("brings back a music silenced before, under photos or beside a sound added since", async () => {
     const session = await sessionWithMusic();
     const silenced = withMuted(projectWithMusic(1, 8), false, true);
@@ -1760,6 +1760,9 @@ describe("adding media and music", () => {
     }
   });
 
+  it("shows no speaker when the main track has no sound", async () => {
+    const session = await sessionWithMusic();
+    const view = projectWithMusic(1, 8);
     const silentMain = view.tracks.map((track) => ({ ...track, hasSound: track.kind === "audio" }));
     backend.openProject.mockResolvedValue({ ...view, tracks: silentMain });
     await session.openProject("Photos.kadr");
@@ -2070,6 +2073,21 @@ describe("a project left while something is on its way", () => {
     opened.resolve(projectView());
     expect(await renaming).toBe(true);
     expect(asked).toEqual(["close", "rename"]);
+  });
+
+  it("says that a sound still downloading was not added", async () => {
+    const session = await sessionWithMusic();
+    const download = pendingAnswer<EditResponse>();
+    backend.addFoundSound.mockReturnValueOnce(download.promise);
+    session.soundFinder.toggleAdding({ id: "music", title: "Epic Unease", kind: "music" } as FoundSound);
+    await settle();
+    await session.closeProject();
+    expect(session.view).toBeNull();
+    expect(session.notice).toBe(translate("home.oneFileNotAdded", { name: "Interview" }));
+    // What the back end answers, once it has stopped it.
+    download.reject({ code: "superseded", details: "", fileName: null });
+    await settle();
+    expect(session.failure).toBeNull();
   });
 
   it("says at once which added files are lost, and only once", async () => {

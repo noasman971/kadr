@@ -668,19 +668,19 @@ export class EditorSession {
   /**
    * Stops waiting for what is on its way: the screen can be used again at once.
    * The copies of the files chosen stop too, and those made are deleted, since
-   * nothing will use them: answers the words that say so, `null` when no file
-   * is lost.
+   * nothing will use them; so do the sounds being downloaded. Answers the words
+   * that say so, `null` when no file is lost.
    */
   private leaveLoad(): string | null {
-    const copyingCount = this.load?.copyingCount ?? 0;
+    const lostCount = (this.load?.copyingCount ?? 0) + this.soundFinder.downloadCount;
     // Also those a tool asked for (a video replacing a clip's). Copies that
     // could not be stopped only take storage.
     void backend.stopCopies().catch(() => undefined);
     this.endLoad();
-    if (copyingCount === 0) {
+    if (lostCount === 0) {
       return null;
     }
-    return this.view ? filesNotAdded(copyingCount, this.view.name) : translate("home.projectNotCreated");
+    return this.view ? filesNotAdded(lostCount, this.view.name) : translate("home.projectNotCreated");
   }
 
   /** Moves the playhead and shows its frame; stops playback. */

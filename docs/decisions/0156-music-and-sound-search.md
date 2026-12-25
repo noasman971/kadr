@@ -104,14 +104,19 @@ The search, the files and the credits are the same crate and the same five comma
   forgotten what the last one asked for.
 - **A sound that lands** closes the sheet and is selected on its lane, with a light
   vibration, when the user only waited for it. If anything else was done since the
-  tap, only a notice says that it is there. While a sound is downloaded, the screen
-  stays on, and a line under the top bar says how far it is, that sheet closed or not.
+  tap, a scroll of the list included, only a notice says that it is there. The sheet
+  never closes within half a second of the tap: a file already on the phone lands at
+  once, and the second tap of a double tap would fall on the timeline. While a sound is
+  downloaded, the screen stays on, and a line under the top bar says how far it is, that
+  sheet closed or not. The export's sheet says that the sound will not be in the file,
+  and leaving the project says that it was not added.
 - **Music asked for with the playhead on the last picture starts with the video.** The
   playhead stays there once everything has played, and cannot go further: three
   minutes of music would follow the last picture. An effect goes where it is asked.
 - **The credits** are offered in the export's sheet, for the sounds of that file.
   They are copied with the page's old *copy* command, which needs no permission: the
-  clipboard's own interface may ask for one, and a web view has nobody to ask.
+  clipboard's own interface may ask for one, and a web view has nobody to ask. When
+  neither way works, the text itself is shown, to copy with a long press.
 - **HTTPS.** The certificates trusted are compiled into Kadr (`rustls` with
   `webpki-roots`), so nothing of Android's own store is asked. The `INTERNET`
   permission is in the main manifest: release builds have it too.

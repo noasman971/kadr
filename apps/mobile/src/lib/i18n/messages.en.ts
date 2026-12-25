@@ -45,6 +45,8 @@ export const mobileEnglishMessages = {
   "export.title": "Export",
   "export.running": "Exporting… {percent} %",
   "export.cancel": "Cancel",
+  "export.soundOnItsWay": "A sound is still downloading: it will not be in the export.",
+  "export.copyCreditsByHand": "The text could not be copied. Press it and hold to copy it.",
   "export.stayOpen": "Keep Kadr open until it is done",
   "export.finished": "It is ready",
   "export.where": "Saved in {path}",

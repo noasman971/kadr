@@ -14,6 +14,8 @@ export class ExportCredits {
   /** What to paste under the video; `null` when nothing is owed. */
   text = $state<string | null>(null);
   hasJustBeenCopied = $state(false);
+  /** The page could not copy the text: it is shown, for a finger to copy it. */
+  isToBeCopiedByHand = $state(false);
 
   /** Numbers the questions: an older answer never replaces a newer one. */
   private questionNumber = 0;
@@ -36,11 +38,17 @@ export class ExportCredits {
     this.questionNumber += 1;
     this.text = null;
     this.hasJustBeenCopied = false;
+    this.isToBeCopiedByHand = false;
   }
 
   /** Copies the credits, to paste under the video. */
   async copy(): Promise<void> {
-    if (this.text !== null && (await copyText(this.text))) {
+    if (this.text === null) {
+      return;
+    }
+    const isCopied = await copyText(this.text);
+    this.isToBeCopiedByHand = !isCopied;
+    if (isCopied) {
       this.hasJustBeenCopied = true;
       setTimeout(() => (this.hasJustBeenCopied = false), COPIED_NOTICE_IN_MILLISECONDS);
     }
@@ -62,8 +70,13 @@ async function copyText(text: string): Promise<boolean> {
   field.select();
   const isCopied = document.execCommand("copy");
   field.remove();
-  return isCopied || navigator.clipboard.writeText(text).then(
-    () => true,
-    () => false,
-  );
+  if (isCopied) {
+    return true;
+  }
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    return false;
+  }
 }
