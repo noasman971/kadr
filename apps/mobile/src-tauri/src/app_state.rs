@@ -24,6 +24,7 @@ use kadr_app_backend::tracking_job::TrackingJobs;
 use kadr_app_backend::waveforms::Waveforms;
 use kadr_core::media_asset::MediaKind;
 use kadr_core::project::Project;
+use kadr_engine::overview_cache::OverviewCache;
 use kadr_engine::{MediaBackend, RendererPreference};
 
 use crate::app_folders::AppFolders;
@@ -37,6 +38,9 @@ use crate::trial_folder::TrialFolder;
 /// and far fewer than a finger sliding a long timeline goes past, which the phone
 /// would go on making once they are out of sight.
 const LONGEST_LINE_OF_THUMBNAILS: usize = 64;
+/// What the thumbnails and waveforms kept on the phone may take (decision record
+/// 0077): several thousand thumbnails, a fifth of the computer's.
+const OVERVIEW_CACHE_LIMIT_IN_BYTES: u64 = 100_000_000;
 
 /// The app's shared state, managed by Tauri.
 pub struct MobileState {
@@ -108,11 +112,16 @@ impl MobileState {
         free_space_in: impl Fn(&Path) -> Option<u64> + Send + 'static,
     ) -> std::io::Result<Self> {
         let proxies = ProxyMaker::start(folders.proxies_folder(), free_space_in)?;
+        let overviews = Arc::new(OverviewCache::start(
+            folders.overviews_folder(),
+            OVERVIEW_CACHE_LIMIT_IN_BYTES,
+        )?);
         Ok(Self {
             engine: PreviewEngine::start(renderer, proxies.ready_proxies(), proxies.preview_use())?,
             thumbnails: ThumbnailWorker::start_with_short_line(
                 Arc::clone(&backend),
                 proxies.ready_proxies(),
+                Arc::clone(&overviews),
                 LONGEST_LINE_OF_THUMBNAILS,
             )?,
             waiting_exports: Mutex::new(folders.finished_exports()),
@@ -124,7 +133,7 @@ impl MobileState {
             export_follower: ExportFollower::default(),
             gallery_moves: GalleryMoves::default(),
             sound: OpenProjectSound::default(),
-            waveforms: Arc::default(),
+            waveforms: Arc::new(Waveforms::keeping_in(overviews)),
             transcriptions: Transcriptions::default(),
             tracking: TrackingJobs::default(),
             stabilization: StabilizationJobs::default(),

@@ -13,6 +13,7 @@
 //! | `Media/` | The videos the projects show: copies of the videos picked on the phone (decision 0048), or videos put there by hand (the computer, tests); and the sounds found on the internet, each with its `<file>.credit.json` (decision 0156) |
 //! | `Exports/<name>.mp4`, `<name>.mp3` | The exported videos and sounds, until they are moved into the phone's gallery (decision 0049) |
 //! | `Proxies/` | The videos' proxies ([`crate::proxy_maker`], decision 0046) |
+//! | `Overviews/` | The timeline's thumbnails and waveforms, made once (decision 0077); the cache makes the folder itself |
 //! | `SpeechModels/` | The automatic subtitles' speech models, downloaded only once the user agreed (decision 0125) |
 //! | `title-style-presets.json` | The title looks saved from the text sheet, for every project (decisions 0091 and 0155) |
 //!
@@ -41,6 +42,8 @@ pub const MEDIA_FOLDER_NAME: &str = "Media";
 pub const EXPORTS_FOLDER_NAME: &str = "Exports";
 /// The proxies' folder.
 pub const PROXIES_FOLDER_NAME: &str = "Proxies";
+/// The folder of the thumbnails and waveforms kept for the next time.
+pub const OVERVIEWS_FOLDER_NAME: &str = "Overviews";
 /// The speech models' folder.
 pub const SPEECH_MODELS_FOLDER_NAME: &str = "SpeechModels";
 /// The folder of files read once and deleted: an `.srt` file being imported
@@ -175,6 +178,11 @@ impl AppFolders {
     /// Where the videos' proxies go.
     pub fn proxies_folder(&self) -> PathBuf {
         self.root.join(PROXIES_FOLDER_NAME)
+    }
+
+    /// Where the timeline's thumbnails and waveforms are kept.
+    pub fn overviews_folder(&self) -> PathBuf {
+        self.root.join(OVERVIEWS_FOLDER_NAME)
     }
 
     /// Where the speech models go once downloaded.

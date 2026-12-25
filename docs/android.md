@@ -1086,6 +1086,7 @@ the app's local data folder on a computer (or `KADR_MOBILE_APP_FOLDER`):
 | `Media/` | The videos they show: copies of the videos picked on the phone, or videos put there by hand (`adb push`) |
 | `Exports/<name>.mp4`, `<name>.mp3` | The exports (`<name> (2).mp4` when the name is taken), until they are moved into the gallery (Android 10 and later) |
 | `Proxies/` | The videos' proxies (decision 0046), at most 2 GB, the open project's aside |
+| `Overviews/` | The timeline's thumbnails and waveforms, made once (decision 0077), at most 100 MB |
 | `SpeechModels/` | The automatic subtitles' models, downloaded only once the user agreed (60 to 574 MB each) |
 | `Movies/` | The trial's videos, measurement requests and reports ("Tauri app (trial)" below) |
 

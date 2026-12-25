@@ -5,7 +5,7 @@
 -->
 <script lang="ts">
   import type { Waveform } from "../../api/binaryMessages";
-  import { waveformOf } from "../../media/mediaCaches";
+  import { filesLookedAt, waveformOf } from "../../media/mediaCaches.svelte";
   import { sourceTicksAt } from "../../time/clipSourceTime";
   import { TICKS_PER_SECOND } from "../../time/ticks";
 
@@ -40,6 +40,7 @@
   let waveform = $state<Waveform | null>(null);
 
   $effect(() => {
+    filesLookedAt();
     let isCurrent = true;
     waveformOf(mediaId, filePath)
       .then((loaded) => {
@@ -49,6 +50,9 @@
       })
       .catch(() => {
         // No waveform (no sound, unreadable file): the clip simply shows none.
+        if (isCurrent) {
+          waveform = null;
+        }
       });
     return () => {
       isCurrent = false;
@@ -56,7 +60,12 @@
   });
 
   $effect(() => {
-    if (!canvas || !waveform) {
+    if (!canvas) {
+      return;
+    }
+    if (!waveform) {
+      // Changing its size clears it: the file may have lost its sound.
+      canvas.width = 1;
       return;
     }
     const width = Math.max(1, Math.round(visibleWidthInPixels));

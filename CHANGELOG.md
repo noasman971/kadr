@@ -8,6 +8,21 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
 
 ## [Unreleased]
 
+### Changed (nothing is made twice)
+
+- Changing a setting in *Remove silences* now shows the new cuts at once: the clip's
+  sound is read once, not at every change (decision record 0077).
+- A project opened again shows its thumbnails and waveforms without reading its files
+  again, on the computer and on the phone. They are kept in the app's cache folder (500
+  MB at most, 100 MB on a phone), and made again when a file changes.
+- Zoomed in on the timeline, a clip's thumbnails come several times sooner the first
+  time.
+- Proxies made in an earlier session are used at once, even while another one is being
+  made, and the videos under the playhead get theirs first.
+- Play starts sooner: the sound under the playhead is made ready while it rests.
+- Dragging the playhead over a large video without a proxy shows a picture a little
+  before first, then the exact one.
+
 ### Added (music and sounds found on the internet)
 
 - The library has a *Sounds* tab: type a genre, a mood or a noise, in French or in
