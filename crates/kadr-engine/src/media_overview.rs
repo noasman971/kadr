@@ -26,6 +26,11 @@ use kadr_media::{AudioSegmentRequest, MediaBackend, MediaError, VideoFrame, Vide
 use crate::picture_scaling::shrink_frame_to_rgba;
 use crate::proxies::ReadyProxies;
 
+/// Whether a thumbnail read from an original shows its exact moment. On a phone, where
+/// a jump in a large video is slow, it shows the keyframe before it (decision record
+/// 0146).
+const THUMBNAILS_OF_ORIGINALS_ARE_EXACT: bool = !cfg!(target_os = "android");
+
 /// Files whose decoder a [`ThumbnailMaker`] keeps open at once.
 ///
 /// A timeline rarely shows more than a handful of different files at a time;
@@ -107,7 +112,7 @@ impl ThumbnailMaker {
             let frame = self
                 .source_for(backend, file_path, is_proxy)
                 .and_then(|source| {
-                    if is_proxy {
+                    if is_proxy || THUMBNAILS_OF_ORIGINALS_ARE_EXACT {
                         source.frame_at(source_time)
                     } else {
                         source.quick_frame_near(source_time)
