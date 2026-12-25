@@ -288,6 +288,32 @@ code is in `color_lookup_table.rs`, and `look_up_color` in `layers.wgsl`.
   LUTs. A clip's own source picture (`clip_pictures_at`) shows the picture before
   colour.
 
+### Kadr's own looks
+
+Twelve looks need no file (decision record 0158). They are ordinary LUTs, whose tables
+`kadr_engine::built_in_looks` computes from a few figures: a 33 × 33 × 33 cube each, a
+few milliseconds the first time, then kept.
+
+- **By their name.** The project names `kadr-look-<id>.cube`, in the looks folder of the
+  app that chose it. When that file is there it is read like any other; when it is
+  gone, `load_color_lookup_table` computes the table: neither skipped nor in the
+  export's warnings. File and table hold the same numbers (five decimals).
+- **What a look does,** in order: a tone curve on each channel; the colour split into
+  brightness and chroma; one range of hues treated apart (greens, or skin); the
+  saturation; a tint for the shadows, the mid tones and the highlights. A colour that
+  no longer exists goes back towards grey, never cut channel by channel.
+- **Rules held by tests:** a grey ramp never visibly goes down (a twentieth of a level
+  at most); the black and white looks have no colour, and greys nearly stay as they
+  are (0.02) in *golden skin* and *forest*; no step large enough to draw a band in a sky; skin stays red
+  above green above blue. Never change the figures or the id of a look already
+  released: projects made with it would change.
+- **Judge by eye:** `cargo run --release -p kadr-engine --example look_contact_sheet --
+  sheet.png face.jpg landscape.jpg …` draws every look on the pictures given, `--full`
+  at 100 %.
+- **The tiles** (`kadr_engine::look_tiles`): the frame the clip shows at a moment, read
+  small as the preview reads it, with its blurs, crop, mirroring and colour
+  adjustments, then with each look; 240 pixels on the longer side.
+
 ### Sharpening, chroma key and vignette
 
 One of each per clip (`EffectKind::Sharpen`, `ChromaKey`, `Vignette`), in

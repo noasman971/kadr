@@ -777,9 +777,17 @@ per group, which the tools *Colour*, *Look*, *Frame*, *Background*, *Key*, *Blen
 and *Steady* each open on their own tab. *Colour*: exposure, contrast, saturation
 and temperature, the rest under *Advanced*, each slider shown on the preview while
 it moves and one undo step when the finger leaves it (`setClipColor`), and *Reset
-the colour*. *Look*: the system's file picker (`pickFile`, any file) copies a
-`.cube` file into the app's `Looks` folder (`pick_look_file`, which refuses a file
-that is not one) and gives it to the clip (`choose_clip_lut_file`), with its strength and *Remove*. *Frame*: mirror
+the colour*. *Look* ([decision 0158](decisions/0158-ready-looks.md)):
+the clip's own frame with each of Kadr's twelve looks, four tiles a row
+(`LookTiles.svelte`, `get_look_tiles`), *None* first; a tap gives the look
+(`choose_ready_look`, which writes its file into the app's `Looks` folder), and its
+strength stays at the sheet's bottom while the tiles scroll. *Import a .cube file*
+opens the system's file picker (`pickFile`, any file), copies the file into `Looks`
+(`pick_look_file`, which refuses a file that is not a look) and gives it to the clip
+(`choose_clip_lut_file`). In *Colour*, *Look* and *Background*, *On every clip of the
+video* beside the title makes the other clips of the main video the same for that
+part (`copySettingsToClips`, one undo step); it is not there for a lone clip nor for
+one laid over the video. *Frame*: mirror
 either way, a quarter turn, reset, and *Crop on the picture*, where a handle
 in the middle of each edge of the picture on the preview crops that side
 (`setClipCrop`). *Background*: none, a blurred copy and its strength, or a
