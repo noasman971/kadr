@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 
+import { boundsOf } from "./alignmentGuides";
 import type { PlacedPicture } from "./canvasElements";
 import {
   elementHeldAt,
   movedPlacement,
+  reachesAcross,
   resizedPlacement,
   topElementAt,
   turnAround,
@@ -20,19 +22,15 @@ const SHIFT: PlacingKeys = { isFree: false, isSteady: true };
 function pictureAround(clipId: number, x: number, y: number, width: number, height: number, degrees = 0): PlacedPicture {
   const cosine = Math.cos((degrees * Math.PI) / 180);
   const sine = Math.sin((degrees * Math.PI) / 180);
-  return {
-    clipId,
-    matrix: [
-      cosine,
-      sine,
-      -sine,
-      cosine,
-      x - (cosine * width) / 2 + (sine * height) / 2,
-      y - (sine * width) / 2 - (cosine * height) / 2,
-    ],
-    width,
-    height,
-  };
+  const matrix: PlacedPicture["matrix"] = [
+    cosine,
+    sine,
+    -sine,
+    cosine,
+    x - (cosine * width) / 2 + (sine * height) / 2,
+    y - (sine * width) / 2 - (cosine * height) / 2,
+  ];
+  return { clipId, matrix, width, height, resting: boundsOf(matrix, width, height) };
 }
 
 /** A 400 × 100 title 200 pixels right of the middle of a 1920 × 1080 canvas shown at half its size. */
@@ -84,6 +82,16 @@ describe("moving with the mouse", () => {
     // 16 pixels of the screen, 32 of the canvas, stay in sight.
     const { values } = movedPlacement(startOf(), { x: 5000, y: -5000 }, CTRL);
     expect(values).toMatchObject({ positionX: 200 + (1920 - 32 - 960), positionY: -(590 - 32) });
+  });
+
+  it("lines up and keeps in sight the place it rests at, whatever moves it there", () => {
+    // Drawn 90 pixels right of its place, and half its size, by an animation.
+    const { resting } = pictureAround(1, 1160, 540, 400, 100);
+    const start = startOf({}, { ...pictureAround(1, 1250, 540, 200, 50), resting });
+    const { values, guides } = movedPlacement(start, { x: -190, y: 100 }, NO_KEY);
+    expect(values.positionX).toBe(0);
+    expect(guides.map((guide) => guide.at)).toEqual([960]);
+    expect(movedPlacement(start, { x: 5000, y: 0 }, CTRL).values.positionX).toBe(200 + (1920 - 32 - 960));
   });
 
   it("does not pull back one that was put out of sight with numbers", () => {
@@ -166,7 +174,8 @@ describe("what the mouse holds", () => {
   });
 
   it("finds a mirrored element where it is drawn", () => {
-    const mirrored: PlacedPicture = { clipId: 4, matrix: [-1, 0, 0, 1, 700, 200], width: 300, height: 100 };
+    const resting = { left: 400, top: 200, right: 700, bottom: 300 };
+    const mirrored: PlacedPicture = { clipId: 4, matrix: [-1, 0, 0, 1, 700, 200], width: 300, height: 100, resting };
     expect(topElementAt([mirrored, video], { x: 450, y: 250 }, 0)?.clipId).toBe(4);
     expect(topElementAt([mirrored, video], { x: 750, y: 250 }, 0)?.clipId).toBe(1);
   });
@@ -176,6 +185,16 @@ describe("what the mouse holds", () => {
     const frame = pictureAround(5, 960, 540, 1920, 1080);
     expect(elementHeldAt([frame, title, video], 3, middle, 0)?.clipId).toBe(3);
     expect(elementHeldAt([frame, title, video], null, middle, 0)?.clipId).toBe(5);
+  });
+
+  it("knows the video behind everything, black bands or not", () => {
+    const canvas = { width: 1920, height: 1080 };
+    expect(reachesAcross(video.resting, canvas)).toBe(true);
+    expect(reachesAcross(pictureAround(1, 960, 540, 607.5, 1080).resting, canvas)).toBe(true);
+    expect(reachesAcross(pictureAround(1, 960, 540, 1919.4, 500).resting, canvas)).toBe(true);
+    expect(reachesAcross(overlay.resting, canvas)).toBe(false);
+    // As wide as the canvas, but moved aside.
+    expect(reachesAcross(pictureAround(1, 1200, 540, 1920, 500).resting, canvas)).toBe(false);
   });
 
   it("is the chosen one while the pointer is on it, another beside it", () => {

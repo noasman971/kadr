@@ -45,6 +45,8 @@
         { action: "shortcuts.replaceMedia", keys: ["Ctrl"] },
         { action: "shortcuts.addTitle", keys: ["T"] },
         { action: "place.shortcut", keys: ["←", "↑", "↓", "→"] },
+        { action: "place.freely", keys: ["Alt"] },
+        { action: "place.steadily", keys: ["key.shift"] },
         { action: "shortcuts.blur", keys: ["B"] },
         { action: "shortcuts.nextMomentToCheck", keys: ["key.shift", "B"] },
         { action: "shortcuts.undo", keys: ["Ctrl", "Z"] },

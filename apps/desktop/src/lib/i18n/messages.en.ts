@@ -904,7 +904,9 @@ export const englishMessages = {
   "place.position": "{x} ; {y}",
   "place.size": "{percent} %",
   "place.angle": "{degrees}°",
-  "place.shortcut": "Move the selected item in the preview (10 pixels with Shift)",
+  "place.shortcut": "Move the selected item, after a click on the preview (10 pixels with Shift)",
+  "place.freely": "On the preview: place without guides (hold)",
+  "place.steadily": "On the preview: keep one direction, rotate by steps of 15° (hold)",
 
   "shortcuts.title": "Keyboard shortcuts",
   "shortcuts.playback": "Playback",

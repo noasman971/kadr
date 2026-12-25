@@ -120,7 +120,21 @@
   }
 
   function keysOf(event: MouseEvent | KeyboardEvent): PlacingKeys {
-    return { isFree: event.ctrlKey || event.metaKey, isSteady: event.shiftKey };
+    // Alt too: it frees what is dragged on the timeline.
+    return { isFree: event.ctrlKey || event.metaKey || event.altKey, isSteady: event.shiftKey };
+  }
+
+  /** Whether `event` is about a key that changes how the mouse places things. */
+  function isPlacingKey(event: KeyboardEvent): boolean {
+    return event.key === "Shift" || event.key === "Control" || event.key === "Alt" || event.key === "Meta";
+  }
+
+  function followKeys(event: KeyboardEvent): void {
+    if (event.key === "Alt" && placeTool.isHeld) {
+      // Alone, it would open the window's menu.
+      event.preventDefault();
+    }
+    placeTool.changeKeys(keysOf(event));
   }
 
   /** Where the pointer is over the picture, in the canvas's pixels. */
@@ -223,8 +237,8 @@
       placeTool.cancel();
       event.preventDefault();
       event.stopPropagation();
-    } else if (event.key === "Shift" || event.key === "Control") {
-      placeTool.changeKeys(keysOf(event));
+    } else if (isPlacingKey(event)) {
+      followKeys(event);
     } else if (!event.key.startsWith("Arrow")) {
       placeTool.finishNudges();
     }
@@ -236,8 +250,8 @@
   }
 
   function handleKeyLetGo(event: KeyboardEvent): void {
-    if (event.key === "Shift" || event.key === "Control") {
-      placeTool.changeKeys(keysOf(event));
+    if (isPlacingKey(event)) {
+      followKeys(event);
     }
   }
 </script>

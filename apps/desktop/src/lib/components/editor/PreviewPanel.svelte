@@ -181,6 +181,13 @@
     return blurTool.unavailableReason();
   });
 
+  /** The grey around the picture is beside everything it shows. */
+  function handleStagePress(event: PointerEvent): void {
+    if (event.button === 0 && event.target === event.currentTarget) {
+      placeTool.letGoOfChoice();
+    }
+  }
+
   function toggleBlurTool(): void {
     if (blurTool.isActive) {
       blurTool.cancel();
@@ -195,7 +202,13 @@
 </script>
 
 <section class="preview" class:full-screen={fullScreenPreview.isOn} aria-label={t("preview.quality")}>
-  <div class="stage" bind:clientWidth={stageWidth} bind:clientHeight={stageHeight}>
+  <div
+    class="stage"
+    role="presentation"
+    bind:clientWidth={stageWidth}
+    bind:clientHeight={stageHeight}
+    onpointerdown={handleStagePress}
+  >
     <div
       class="picture"
       class:hidden={!hasContent}

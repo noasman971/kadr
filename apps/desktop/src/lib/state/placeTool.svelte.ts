@@ -11,11 +11,13 @@
 import { backend } from "../api/backend";
 import type { ClipView, EditRequest, ProjectView } from "../api/types";
 import type { AffineMatrix, Point } from "../blur/sourceMapping";
-import { boundsOf, type AlignmentGuide } from "../preview/alignmentGuides";
+import type { AlignmentGuide } from "../preview/alignmentGuides";
 import { elementsShownAt, placeOf, type PlacedPicture } from "../preview/canvasElements";
 import {
   elementHeldAt,
+  movedBounds,
   movedPlacement,
+  reachesAcross,
   resizedPlacement,
   topElementAt,
   turnAround,
@@ -83,6 +85,8 @@ interface Placed {
 /** Arrow keys pressed one after the other. */
 interface NudgeSeries {
   gesture: Gesture;
+  /** Where the project had the clip: elsewhere than the series starts from while the edit before it is not answered. */
+  inProject: PictureValues;
   moved: Point;
   timer: ReturnType<typeof setTimeout>;
 }
@@ -140,7 +144,15 @@ class PlaceTool {
     }
     const placed = this.placed;
     if (placed && placed.gesture.picture.clipId === clip.id) {
-      return { ...placed.gesture.picture, matrix: placed.matrix, rotation: placed.values.rotation };
+      const { picture, values } = placed.gesture;
+      // A size or a turn not answered yet is left out: only what stays in sight is read there.
+      const moved = { x: placed.values.positionX - values.positionX, y: placed.values.positionY - values.positionY };
+      return {
+        ...picture,
+        matrix: placed.matrix,
+        resting: movedBounds(picture.resting, moved),
+        rotation: placed.values.rotation,
+      };
     }
     const picture = this.picture;
     return picture?.clipId === clip.id
@@ -154,6 +166,7 @@ class PlaceTool {
       if (moment && (moment.revision !== view.revision || moment.openingIdentity !== view.openingIdentity)) {
         this.cancel();
       }
+      this.dropOvertakenNudges();
     });
     editor.onProjectLeft(() => this.forget());
   }
@@ -183,8 +196,9 @@ class PlaceTool {
 
   /**
    * The button went down at canvas point `point`, on what is chosen, on something
-   * else (which gets chosen), or beside everything. `screenScale` is the preview's
-   * pixels per canvas pixel.
+   * else (which gets chosen), or beside everything. The video behind everything is
+   * only chosen: moving it takes another press. `screenScale` is the preview's pixels
+   * per canvas pixel.
    */
   press(kind: PressKind, point: Point, keys: PlacingKeys, screenScale: number): void {
     this.finishNudges();
@@ -273,13 +287,14 @@ class PlaceTool {
     }
     const series = this.nudges ?? {
       gesture: this.gestureFrom(view, box, this.valuesOf(clip), screenScale),
+      inProject: pictureValuesAt(clip, this.shownTicks),
       moved: { x: 0, y: 0 },
       timer: undefined,
     };
     clearTimeout(series.timer);
     const moved = { x: series.moved.x + by.x, y: series.moved.y + by.y };
     const timer = setTimeout(() => this.finishNudges(), NUDGE_PAUSE_IN_MILLISECONDS);
-    this.nudges = { gesture: series.gesture, moved, timer };
+    this.nudges = { ...series, moved, timer };
     this.show(series.gesture, movedPlacement(series.gesture, moved, { isFree: true, isSteady: false }));
     return true;
   }
@@ -291,6 +306,14 @@ class PlaceTool {
       clearTimeout(series.timer);
       this.nudges = null;
       void this.sendPlaced();
+    }
+  }
+
+  /** A press on the grey around the picture is one beside everything: the choice goes. */
+  letGoOfChoice(): void {
+    if (this.isOn) {
+      this.finishNudges();
+      this.choose(null);
     }
   }
 
@@ -307,6 +330,28 @@ class PlaceTool {
       this.choose(top.clipId);
       editor.clipToFocusForText = top.clipId;
     }
+  }
+
+  /**
+   * Another hand (Claude's) moved the clip the arrow keys are moving: sending what
+   * they did so far would undo it, so it is forgotten. A change of something else
+   * leaves them alone, and so does the answer to the edit they went on from.
+   */
+  private dropOvertakenNudges(): void {
+    const series = this.nudges;
+    if (!series) {
+      return;
+    }
+    const { moment, picture, values } = series.gesture;
+    const clip = editor.clipOfOpening(moment.openingIdentity, picture.clipId);
+    const now = clip && pictureValuesAt(clip, moment.ticks);
+    if (now && (isSamePlace(now, series.inProject) || isSamePlace(now, values))) {
+      return;
+    }
+    clearTimeout(series.timer);
+    this.nudges = null;
+    this.placed = null;
+    this.trial = null;
   }
 
   /** The project was left: nothing of it is held nor sent. */
@@ -369,16 +414,18 @@ class PlaceTool {
     if (!element || !clip || this.shownTicks !== ticks) {
       return;
     }
+    this.choose(clip.id);
+    const gesture = this.gestureFrom(view, element, pictureValuesAt(clip, ticks), press.screenScale);
+    if (clip.id !== chosenId && clip.kind !== "text" && reachesAcross(element.resting, gesture.canvas)) {
+      return;
+    }
     press.gesture = {
-      ...this.gestureFrom(view, element, pictureValuesAt(clip, ticks), press.screenScale),
-      neighbours: elements
-        .filter((other) => other !== element)
-        .map((other) => boundsOf(other.matrix, other.width, other.height)),
+      ...gesture,
+      neighbours: elements.filter((other) => other !== element).map((other) => other.resting),
     };
     if (press.kind === "turn") {
       press.turned = turnAround(press.gesture, press.from, press.latest);
     }
-    this.choose(clip.id);
     this.follow(press);
   }
 
@@ -390,10 +437,10 @@ class PlaceTool {
 
   /** A gesture at the moment shown, on `picture` drawn with `values`. */
   private gestureFrom(view: ProjectView, picture: PlacedPicture, values: PictureValues, screenScale: number): Gesture {
-    const { clipId, matrix, width, height } = picture;
+    const { clipId, matrix, width, height, resting } = picture;
     return {
       moment: { openingIdentity: view.openingIdentity, revision: view.revision, ticks: this.shownTicks },
-      picture: { clipId, matrix, width, height },
+      picture: { clipId, matrix, width, height, resting },
       values,
       canvas: { width: view.settings.canvasWidth, height: view.settings.canvasHeight },
       neighbours: [],
@@ -462,6 +509,14 @@ function isPlaceable(view: ProjectView, clip: ClipView, ticks: number): boolean 
     (clip.kind === "text" || clip.hasPicture) &&
     clip.startTicks <= ticks &&
     ticks < clip.startTicks + clip.durationTicks
+  );
+}
+
+/** Whether a clip at `now` is where `values` put it, but for the rounding of the values sent. */
+function isSamePlace(now: PictureValues, values: PictureValues): boolean {
+  const roundedAway = 1e-3;
+  return changedValues(now, values).every(
+    ({ value, amount }) => Math.abs(amount - now[value as keyof PictureValues]) <= roundedAway,
   );
 }
 

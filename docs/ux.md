@@ -254,17 +254,21 @@ A title, a video or a picture is also placed with the mouse, on the preview itse
 while nothing plays:
 
 - **Click** on it to choose it: the one drawn on top at that point. A click beside
-  everything lets the choice go. What is chosen has a thin outline, a square at each
-  corner and a round handle above it (inside the picture when there is no room above,
-  as for a video that fills it).
-- **Drag** it to move it. It need not be chosen first: a title lying on the chosen
-  video is taken, not the video.
+  everything lets the choice go, and so does one on the grey around the picture. What
+  is chosen has a thin outline, a square at each corner and a round handle above it
+  (inside the picture when there is no room above, as for a video that fills it).
+- **Drag** it to move it. A title or an overlay need not be chosen first, even lying on
+  the chosen video. A video or a picture that goes from one side of the canvas to the
+  other does: the first press only chooses it, so that missing a title by a little never
+  moves the video behind.
 - **Drag a corner** to resize it around its middle, proportions kept. It holds at its
   own size (100 %).
 - **Drag the round handle** to turn it. It holds on the quarter turns.
 - **Guides**: while it moves, a thin line shows when its middle or an edge lines up with
-  the canvas's, or with another title or clip shown then, and it holds there.
-- **Ctrl** held lets everything pass freely. **Shift** keeps a move to one direction, and
+  the canvas's, or with another title or clip shown then, and it holds there. What lines
+  up is its own place: a title that floats, or that slides in at that moment, is drawn a
+  little beside the guide, and is centred when it stands still.
+- **Ctrl** or **Alt** held lets everything pass freely. **Shift** keeps a move to one direction, and
   turns by steps of 15°.
 - Beside the pointer: the position (pixels from the middle of the canvas, as in the
   inspector), the size or the angle.
@@ -280,8 +284,9 @@ to be taken again.
 
 The outline is not there while the edit plays, in full screen, while the blur tool or the
 eyedropper is on, when several clips are selected, nor when the chosen clip does not show
-under the playhead. The boxes of a clip's blurs stay above it (a press on one corrects
-the blur) and are not drawn while the clip moves. Subtitles are placed by their track's
+under the playhead. One that is out of the canvas has no outline either: the arrow keys
+and the inspector's numbers bring it back. The boxes of a clip's blurs stay above it (a press on one corrects
+the blur) and are not drawn while the clip moves, until its new place is known. Subtitles are placed by their track's
 style, not here.
 
 With nothing selected, the inspector shows the **project** (phase 8j):
@@ -897,7 +902,7 @@ The full list is also in the app (`?`). Shortcuts do not fire while typing in a 
 | | Deselect | Esc |
 | | Add a title at the playhead | T |
 | | Move what is chosen on the preview, once the preview was clicked (Shift: 10 pixels) | ← ↑ ↓ → |
-| | Drag on the preview without guides / in one direction, or by steps of 15° | Ctrl / Shift (held) |
+| | Drag on the preview without guides / in one direction, or by steps of 15° | Alt or Ctrl / Shift (held) |
 | | Blur a region (draw a box on the preview); then Enter to follow it, Esc to leave, arrows to move the box | B |
 | | Next moment of a blur to check | Shift+B |
 | Timeline | Zoom in / out | + / − , Ctrl + wheel |

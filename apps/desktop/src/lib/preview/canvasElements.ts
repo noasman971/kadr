@@ -5,6 +5,7 @@
 
 import type { ClipOverlay, ClipView, ProjectView, TitleOverlay, TrackView } from "../api/types";
 import type { AffineMatrix, Point } from "../blur/sourceMapping";
+import type { Bounds } from "./alignmentGuides";
 import { isOnPicture } from "./pictureGestures";
 
 /** A title or a clip's visible picture on the canvas: `width` × `height` pixels drawn with `matrix`. */
@@ -13,6 +14,11 @@ export interface PlacedPicture {
   matrix: AffineMatrix;
   width: number;
   height: number;
+  /**
+   * The rectangle around its own place on the canvas. An animation, a transition or
+   * a stabilisation draws it elsewhere for a moment: this is what lines up.
+   */
+  resting: Bounds;
 }
 
 /** Where the back end says a title's box and a clip's picture are at a moment. */
@@ -23,7 +29,13 @@ export interface PlaceQuestions {
 
 /** A title's picture, as the preview's box holds it. */
 export function placedTitle(overlay: TitleOverlay): PlacedPicture {
-  return { clipId: overlay.clipId, matrix: overlay.pictureToCanvas, width: overlay.pictureWidth, height: overlay.pictureHeight };
+  return {
+    clipId: overlay.clipId,
+    matrix: overlay.pictureToCanvas,
+    width: overlay.pictureWidth,
+    height: overlay.pictureHeight,
+    resting: restingBoundsOf(overlay),
+  };
 }
 
 /** The visible part of a clip's picture, drawn from its corner: what fingers or the mouse hold. */
@@ -35,7 +47,12 @@ export function placedClip(overlay: ClipOverlay): PlacedPicture {
     matrix: [a, b, c, d, a * left + c * top + e, b * left + d * top + f],
     width: Math.max(right - left, 1),
     height: Math.max(bottom - top, 1),
+    resting: restingBoundsOf(overlay),
   };
+}
+
+function restingBoundsOf({ restingBounds: [left, top, right, bottom] }: TitleOverlay | ClipOverlay): Bounds {
+  return { left, top, right, bottom };
 }
 
 /** Where `clip` is at `ticks`; `null` when it is neither a title nor a picture, or cannot be placed then. */

@@ -101,6 +101,17 @@ function matrixOf(clipId: number, ticks: number): [number, number, number, numbe
   ];
 }
 
+/** How far an animation or a transition draws each clip from its own place. */
+let motions: Record<number, { x: number; y: number }> = {};
+
+/** Where the back end says a clip is: drawn with its motion, resting without it. */
+function placeOnCanvas(clipId: number, ticks: number): { drawn: ReturnType<typeof matrixOf>; restingBounds: [number, number, number, number] } {
+  const [a, b, c, d, left, top] = matrixOf(clipId, ticks);
+  const { width, height } = PICTURE_SIZES[clipId]!;
+  const { x, y } = motions[clipId] ?? { x: 0, y: 0 };
+  return { drawn: [a, b, c, d, left + x, top + y], restingBounds: [left, top, left + a * width, top + d * height] };
+}
+
 /** The project after `request`, as the back end makes it. */
 function editedView(request: EditRequest): ProjectView {
   const view = editor.view!;
@@ -129,14 +140,17 @@ async function choose(clipId: number): Promise<void> {
 }
 
 beforeEach(() => {
+  motions = {};
   backend.applyEdit.mockReset().mockImplementation(async (request) => answer(editedView(request)));
   backend.getTitleOverlay.mockReset().mockImplementation(async (clipId, ticks) => {
     const { width, height } = PICTURE_SIZES[clipId]!;
-    return { clipId, pictureWidth: width, pictureHeight: height, pictureToCanvas: matrixOf(clipId, ticks) };
+    const { drawn, restingBounds } = placeOnCanvas(clipId, ticks);
+    return { clipId, pictureWidth: width, pictureHeight: height, pictureToCanvas: drawn, restingBounds };
   });
   backend.getClipOverlay.mockReset().mockImplementation(async (clipId, ticks) => {
     const { width, height } = PICTURE_SIZES[clipId]!;
-    return { clipId, sourceToCanvas: matrixOf(clipId, ticks), visibleSource: [0, 0, width, height] } as unknown as ClipOverlay;
+    const { drawn, restingBounds } = placeOnCanvas(clipId, ticks);
+    return { clipId, sourceToCanvas: drawn, visibleSource: [0, 0, width, height], restingBounds } as unknown as ClipOverlay;
   });
   editor.showProject(project());
 });
@@ -163,6 +177,16 @@ describe("a click on the preview", () => {
     editor.showProject(projectOf([clip(TITLE, "text")]));
     await choose(TITLE);
     await clickAt(100, 100);
+    expect(editor.selectedClipIds).toEqual([]);
+  });
+
+  it("on the grey around the picture does too, but not while another tool is on", async () => {
+    await choose(TITLE);
+    blurTool.phase = "drawing";
+    placeTool.letGoOfChoice();
+    expect(editor.selectedClipIds).toEqual([TITLE]);
+    blurTool.phase = "off";
+    placeTool.letGoOfChoice();
     expect(editor.selectedClipIds).toEqual([]);
   });
 
@@ -239,6 +263,46 @@ describe("a press that moves", () => {
     expect(placeTool.trial).toMatchObject({ changes: [{ value: "positionY", amount: 8 }] });
     expect(placeTool.guides).toEqual([]);
     placeTool.cancel();
+  });
+
+  it("lines up the place of an animated title, not where its animation draws it then", async () => {
+    // It floats 25 pixels above its place; the overlay it could line up with slides in.
+    motions = { [TITLE]: { x: 0, y: -25 }, [OVERLAY]: { x: 300, y: 0 } };
+    await choose(TITLE);
+    placeTool.press("move", { x: 960, y: 815 }, NO_KEY, SCREEN_SCALE);
+    await settled();
+    // Drawn in the middle of the canvas, its place would be 25 pixels below.
+    placeTool.move({ x: 960, y: 540 }, NO_KEY);
+    expect(placeTool.trial).toMatchObject({ changes: [{ value: "positionY", amount: 25 }] });
+    expect(placeTool.guides.map(({ direction, at }) => [direction, at])).toEqual([["upright", 960]]);
+    placeTool.move({ x: 960, y: 520 }, NO_KEY);
+    expect(placeTool.trial).toMatchObject({ changes: [{ value: "positionY", amount: 0 }] });
+    expect(placeTool.guides.map(({ direction, at }) => [direction, at])).toContainEqual(["level", 540]);
+    // Its box is drawn where the preview shows the title.
+    expect(placeTool.box?.matrix.slice(4)).toEqual([760, 465]);
+    // The overlay's own right edge is at 740: the title's left edge lands there, not 300 pixels further.
+    placeTool.move({ x: 945, y: 700 }, NO_KEY);
+    expect(placeTool.guides.map(({ at }) => at)).not.toContain(1040);
+    placeTool.move({ x: 935, y: 700 }, NO_KEY);
+    expect(placeTool.guides.map(({ direction, at }) => [direction, at])).toEqual([["upright", 740]]);
+    placeTool.cancel();
+  });
+
+  it("that misses a title chooses the video behind and moves nothing: the next press moves it", async () => {
+    await choose(TITLE);
+    // Seven screen pixels under the title.
+    placeTool.press("move", { x: 960, y: 904 }, CTRL, SCREEN_SCALE);
+    await settled();
+    placeTool.move({ x: 960, y: 700 }, CTRL);
+    expect(placeTool.trial).toBeNull();
+    expect(editor.selectedClipIds).toEqual([VIDEO]);
+    await placeTool.release();
+    expect(backend.applyEdit).not.toHaveBeenCalled();
+
+    placeTool.press("move", { x: 960, y: 904 }, CTRL, SCREEN_SCALE);
+    placeTool.move({ x: 960, y: 804 }, CTRL);
+    await placeTool.release();
+    expect(sent()).toMatchObject([{ clipId: VIDEO, changes: [{ value: "positionY", amount: -100 }] }]);
   });
 
   it("waits for the value a field of the inspector sends as it loses the focus", async () => {
@@ -401,6 +465,45 @@ describe("the arrow keys", () => {
     ]);
     expect(clipShown(TITLE).positionX.value).toBe(20);
     expect(placeTool.trial).toBeNull();
+  });
+
+  /** The project as someone else's change of `clipId` leaves it. */
+  function changedByClaude(clipId: number, place: Partial<ClipView>): ProjectView {
+    const view = editor.view!;
+    return {
+      ...view,
+      revision: view.revision + 1,
+      tracks: view.tracks.map((track) => ({
+        ...track,
+        clips: track.clips.map((shown) => (shown.id === clipId ? { ...shown, ...place } : shown)),
+      })),
+    };
+  }
+
+  it("give way to a change of the same clip that comes meanwhile", async () => {
+    await choose(TITLE);
+    placeTool.nudge({ x: 1, y: 0 }, SCREEN_SCALE);
+    editor.acceptView(changedByClaude(TITLE, { positionX: still(300) }));
+    expect(placeTool.trial).toBeNull();
+    placeTool.finishNudges();
+    await settled();
+    expect(sent()).toEqual([]);
+    expect(clipShown(TITLE).positionX.value).toBe(300);
+  });
+
+  it("go on when something else changes, or when their own last step is answered", async () => {
+    await choose(TITLE);
+    placeTool.nudge({ x: 1, y: 0 }, SCREEN_SCALE);
+    editor.acceptView(changedByClaude(OVERLAY, { positionX: still(300) }));
+    placeTool.finishNudges();
+    // Pressed before the step above is answered.
+    placeTool.nudge({ x: 1, y: 0 }, SCREEN_SCALE);
+    await settled();
+    expect(clipShown(TITLE).positionX.value).toBe(1);
+    placeTool.finishNudges();
+    await settled();
+    expect(clipShown(TITLE).positionX.value).toBe(2);
+    expect(clipShown(OVERLAY).positionX.value).toBe(300);
   });
 
   it("are the editor's when nothing is chosen, or only something not shown", async () => {

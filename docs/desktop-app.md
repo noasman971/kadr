@@ -210,6 +210,14 @@ sequenceDiagram
   the project itself when it is refused. No undo step, nothing saved.
 - `placeTool.box` is where the element is drawn now: under the mouse, then where it was
   left until the project's own place is known, then the project's.
+- Two places come back for each element: `pictureToCanvas` / `sourceToCanvas`, where it
+  is drawn at that moment (what the mouse holds, the outline, the handles), and
+  `restingBounds`, its own place without the motion of an animation, a transition or a
+  stabilisation. Guides, neighbours and what stays in sight use the second: on the first,
+  a floating title dropped on the middle was saved up to 28 px beside it.
+- The arrow keys' step is dropped when the clip's own values change meanwhile (Claude's
+  edit), not when another clip's do (`dropOvertakenNudges`).
+- The blur boxes are fetched again when the trial ends, and drawn only then.
 - The guides, boxes and values are shared with the phone
   (`preview/alignmentGuides.ts`, `pictureGestures.ts`, `canvasElements.ts`): plain
   TypeScript, without packages nor the desktop's state.

@@ -5,9 +5,9 @@
 // it pass. Pure functions, tested without a screen.
 
 import type { Point } from "../blur/sourceMapping";
-import { alignmentOf, boundsOf, type AlignmentGuide, type Bounds } from "./alignmentGuides";
+import { alignmentOf, type AlignmentGuide, type Bounds } from "./alignmentGuides";
 import { elementUnder, type PlacedPicture } from "./canvasElements";
-import { matrixAfterChange, pictureCentre, type PictureValues } from "./pictureGestures";
+import { pictureCentre, type PictureValues } from "./pictureGestures";
 
 /** How small and how large the inspector's *Scale* field makes a picture. */
 export const SMALLEST_SCALE_IN_PERCENT = 1;
@@ -25,10 +25,12 @@ const QUARTER_TURN_REACH_IN_DEGREES = 3;
 const TURN_STEP_IN_DEGREES = 15;
 /** At least this much of a picture stays on the canvas (pixels of the screen), to be taken again. */
 const KEPT_IN_SIGHT_ON_SCREEN = 16;
+/** An edge this close to the canvas's (canvas pixels) is on it: a fitted picture is rounded. */
+const ON_EDGE = 1;
 
 /** The keys held during the gesture. */
 export interface PlacingKeys {
-  /** Ctrl: nothing holds what is moved. */
+  /** Ctrl, or Alt as on the timeline: nothing holds what is moved. */
   isFree: boolean;
   /** Shift: one direction only, or turns by steps. */
   isSteady: boolean;
@@ -39,7 +41,7 @@ export interface PlacingStart {
   picture: PlacedPicture;
   values: PictureValues;
   canvas: { width: number; height: number };
-  /** What else shows at this moment, to line up with. */
+  /** The places of what else shows at this moment, to line up with. */
   neighbours: Bounds[];
   /** Screen pixels per canvas pixel. */
   screenScale: number;
@@ -51,7 +53,10 @@ export interface Placement {
   guides: AlignmentGuide[];
 }
 
-/** The picture moved by `moved` canvas pixels, landing on the guides close to it. */
+/**
+ * The picture moved by `moved` canvas pixels, landing on the guides close to its
+ * own place: a title that floats, or slides in at that moment, is drawn beside it.
+ */
 export function movedPlacement(start: PlacingStart, moved: Point, keys: PlacingKeys): Placement {
   const { values, picture, canvas, neighbours, screenScale } = start;
   const by = keys.isSteady ? alongOneDirection(moved) : moved;
@@ -61,7 +66,7 @@ export function movedPlacement(start: PlacingStart, moved: Point, keys: PlacingK
   }
   const reach = GUIDE_REACH_ON_SCREEN / screenScale;
   const alignment = alignmentOf(
-    boundsOf(matrixOf(start, withPosition(values, wanted)), picture.width, picture.height),
+    movedBounds(picture.resting, wanted),
     canvas,
     neighbours,
     // The direction Shift holds back does not move, not even onto a guide.
@@ -127,8 +132,18 @@ export function topElementAt(elements: PlacedPicture[], point: Point, reach: num
   return elementUnder(elements, point, 0) ?? elementUnder(elements, point, reach);
 }
 
-function matrixOf(start: PlacingStart, values: PictureValues): PlacedPicture["matrix"] {
-  return matrixAfterChange(start.picture.matrix, centreOf(start), start.values, values);
+/**
+ * Whether a clip around `bounds` goes from one side of the canvas to the other, as
+ * the video behind everything does: a press on it is often one that missed a title.
+ */
+export function reachesAcross(bounds: Bounds, canvas: { width: number; height: number }): boolean {
+  const reaches = (start: number, end: number, length: number): boolean => start <= ON_EDGE && end >= length - ON_EDGE;
+  return reaches(bounds.left, bounds.right, canvas.width) || reaches(bounds.top, bounds.bottom, canvas.height);
+}
+
+/** `bounds` moved by `by`. */
+export function movedBounds(bounds: Bounds, by: Point): Bounds {
+  return { left: bounds.left + by.x, top: bounds.top + by.y, right: bounds.right + by.x, bottom: bounds.bottom + by.y };
 }
 
 function centreOf({ picture }: PlacingStart): Point {
@@ -146,7 +161,7 @@ function alongOneDirection(moved: Point): Point {
 
 /** `moved`, held back so that the picture cannot be lost off the canvas (one already there may stay). */
 function keptInSight({ picture, canvas, screenScale }: PlacingStart, moved: Point): Point {
-  const bounds = boundsOf(picture.matrix, picture.width, picture.height);
+  const bounds = picture.resting;
   const margin = KEPT_IN_SIGHT_ON_SCREEN / screenScale;
   const keptOnAxis = (by: number, start: number, end: number, length: number): number => {
     const shown = Math.min(margin, end - start);

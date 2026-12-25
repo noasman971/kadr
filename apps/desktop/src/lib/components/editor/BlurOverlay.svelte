@@ -68,15 +68,18 @@
     return clip && clip.trackedBlurs.length > 0 ? clip.id : null;
   });
 
+  /** The mouse is placing the clip (`placeTool`): its boxes come back once its new place is known. */
+  const isClipBeingPlaced = $derived(placeTool.trial !== null);
+
   // The overlay of that clip under the playhead, fetched when anything changes.
-  // Not while playing: the boxes would lag behind the picture. The tool gets it
+  // Not while playing or placing: the boxes would lag behind the picture. The tool gets it
   // too, whatever its phase: starting it on the clip shown here changes nothing
   // this effect reads, so it keeps the overlay it already has (`blurTool.start`).
   $effect(() => {
     const clipId = overlayClipId;
     const timeTicks = editor.playheadTicks;
     const revision = view.revision;
-    if (clipId === null || playback.isPlaying) {
+    if (clipId === null || playback.isPlaying || isClipBeingPlaced) {
       overlay = null;
       blurTool.overlay = null;
       return;
@@ -251,8 +254,7 @@
   onpointerup={handlePointerUp}
   onpointercancel={handlePointerUp}
 >
-  <!-- A clip the mouse moves leaves its boxes behind until it is let go (`placeTool`). -->
-  {#if overlay && displayMatrix && !placeTool.trial}
+  {#if overlay && displayMatrix}
     {#each overlay.blurBoxes.filter((box) => box.effectId !== blurTool.correctedEffectId) as box (box.effectId)}
       {@const isSure = box.confidence === "confident"}
       <g

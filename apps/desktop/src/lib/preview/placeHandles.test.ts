@@ -1,9 +1,17 @@
 import { describe, expect, it } from "vitest";
 
 import type { AffineMatrix } from "../blur/sourceMapping";
-import { placeHandlesOf } from "./placeHandles";
+import { placeHandlesOf as handlesOrNothing, type PlaceHandles } from "./placeHandles";
 
 const AREA = { width: 640, height: 360 };
+
+function placeHandlesOf(...place: Parameters<typeof handlesOrNothing>): PlaceHandles {
+  const handles = handlesOrNothing(...place);
+  if (!handles) {
+    throw new Error("no handles");
+  }
+  return handles;
+}
 
 describe("the handles around what is chosen", () => {
   it("stand at the corners, and above for turning", () => {
@@ -29,6 +37,13 @@ describe("the handles around what is chosen", () => {
       { x: 7, y: 353 },
     ]);
     expect(turn).toEqual({ x: 320, y: 31 });
+  });
+
+  it("are not there for an element out of the picture: alone on its edge, they would hold nothing seen", () => {
+    expect(handlesOrNothing([1, 0, 0, 1, 200, 500], 200, 60, 0, AREA)).toBeNull();
+    expect(handlesOrNothing([1, 0, 0, 1, -200, 100], 200, 60, 0, AREA)).toBeNull();
+    // A few pixels of it still show.
+    expect(placeHandlesOf([1, 0, 0, 1, 200, 355], 200, 60, 0, AREA).corners[0]?.point).toEqual({ x: 200, y: 353 });
   });
 
   it("leave room in the middle of a small title", () => {

@@ -41,9 +41,17 @@ as an edit would leave it.
    title under it from being moved, even chosen on the timeline.
 3. **The chosen one, unless something smaller lies on it there.**
 
+### What lines up with the guides
+
+1. **The element where it is drawn.** An animated title, or a clip inside a transition, is
+   drawn beside its place most of the time: dropped on the middle, a floating title was
+   saved up to 28 px off, and a title sliding in, 300.
+2. **Its own place**, without the movement: the guide is right for the whole clip, and the
+   element may be drawn a little beside it at that moment.
+
 ## Decision
 
-Option 2, then 3, then 3.
+Option 2, then 3, then 3, then 2.
 
 - **Shared files** are the desktop's (`lib/preview/`): `alignmentGuides.ts`,
   `pictureGestures.ts` and `canvasElements.ts`, plain TypeScript which the phone imports
@@ -60,6 +68,13 @@ Option 2, then 3, then 3.
   letting go will send. `render_preview_frame` draws `project_with_trial`: a copy of the
   project after that edit, or the project itself when the edit is refused. A trial frame
   is a still frame like another: one at a time, the newest wanted.
+- **Two places** are asked for each element: where it is drawn, for the mouse and the
+  outline, and its own (`resting_bounds`, computed by the engine from the same layer
+  without its motion), for the guides.
+- **The video behind everything**, one that goes from side to side of the canvas, is only
+  chosen by the first press on it. Any other element moves at once. Otherwise each press
+  that missed a title by a few pixels moved the whole video, a black band easily missed
+  before the export.
 - **Letting go** sends one edit, with the playhead's moment, so that animated values get a
   keyframe there. The element stays drawn where it was left until the project's own box
   is known.
@@ -75,9 +90,13 @@ Option 2, then 3, then 3.
   and the other shortcuts are unchanged.
 - The clip's menu does not open from the preview: its *Freeze frame* and *Replace media*
   dialogs belong to the timeline.
+- Ctrl frees what is moved, and Alt too, which already does on the timeline.
+- The phone lines up what its preview draws, as before (it moves the playhead past an
+  entry animation when a title is opened): its own floating titles have the same small
+  gap, and `restingBounds` is there for it.
 - Subtitles are not placed with the mouse: their place is their track's style.
 - **To remove it**: the `PlaceOverlay` line, its import and the two `placeTool` readings
-  of `PreviewPanel.svelte`, `PlaceOverlay.svelte`, `placeTool.svelte.ts`,
-  `placeHandles.ts`, the `place.*` messages, the line of the shortcuts' list and
-  `!placeTool.trial` in `BlurOverlay.svelte`. The
+  of `PreviewPanel.svelte`, its `handleStagePress`, `PlaceOverlay.svelte`, `placeTool.svelte.ts`,
+  `placeHandles.ts`, the `place.*` messages, the three lines of the shortcuts'
+  list and `isClipBeingPlaced` in `BlurOverlay.svelte`. The
   shared files stay, for the phone; `mousePlacing.ts` keeps the inspector's limits.

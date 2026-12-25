@@ -5,6 +5,7 @@
 // in the preview's own pixels, and pure, so it is tested without a screen.
 
 import { applyMatrix, type AffineMatrix, type Point } from "../blur/sourceMapping";
+import { boundsOf } from "./alignmentGuides";
 import { pictureCentre } from "./pictureGestures";
 
 /** The side of a corner's square. */
@@ -32,7 +33,9 @@ export interface PlaceHandles {
 
 /**
  * The handles of the `width` × `height` picture drawn with `matrix` (to the
- * preview's pixels), turned by `rotation` degrees, in a preview of size `area`.
+ * preview's pixels), turned by `rotation` degrees, in a preview of size `area`;
+ * `null` when nothing of it is there: handles alone on an edge would hold nothing
+ * one can see.
  */
 export function placeHandlesOf(
   matrix: AffineMatrix,
@@ -40,7 +43,11 @@ export function placeHandlesOf(
   height: number,
   rotation: number,
   area: { width: number; height: number },
-): PlaceHandles {
+): PlaceHandles | null {
+  const bounds = boundsOf(matrix, width, height);
+  if (bounds.right <= 0 || bounds.bottom <= 0 || bounds.left >= area.width || bounds.top >= area.height) {
+    return null;
+  }
   const outline = [
     { x: 0, y: 0 },
     { x: width, y: 0 },

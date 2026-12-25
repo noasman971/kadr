@@ -5,12 +5,23 @@ import { elementsShownAt, placedClip, placeOf, type PlaceQuestions } from "./can
 
 const ask: PlaceQuestions = {
   getTitleOverlay: async (clipId) =>
-    ({ clipId, pictureWidth: 400, pictureHeight: 100, pictureToCanvas: [1, 0, 0, 1, 10, 20] }) as TitleOverlay,
+    ({
+      clipId,
+      pictureWidth: 400,
+      pictureHeight: 100,
+      pictureToCanvas: [1, 0, 0, 1, 10, 20],
+      restingBounds: [10, 60, 410, 160],
+    }) as TitleOverlay,
   getClipOverlay: async (clipId) => {
     if (clipId === 99) {
       throw new Error("its file cannot be read");
     }
-    return { clipId, sourceToCanvas: [2, 0, 0, 2, 0, 0], visibleSource: [0, 0, 640, 360] } as unknown as ClipOverlay;
+    return {
+      clipId,
+      sourceToCanvas: [2, 0, 0, 2, 0, 0],
+      visibleSource: [0, 0, 640, 360],
+      restingBounds: [0, 0, 1280, 720],
+    } as unknown as ClipOverlay;
   },
 };
 
@@ -44,9 +55,17 @@ describe("what shows on the canvas", () => {
 });
 
 describe("where a clip is", () => {
-  it("is its visible part, after the crop", () => {
-    const cropped = { clipId: 8, sourceToCanvas: [2, 0, 0, 2, 100, 50], visibleSource: [10, 20, 110, 70] } as unknown as ClipOverlay;
-    expect(placedClip(cropped)).toEqual({ clipId: 8, matrix: [2, 0, 0, 2, 120, 90], width: 100, height: 50 });
+  it("is its visible part, after the crop, and the place it rests at", async () => {
+    const cropped = {
+      clipId: 8,
+      sourceToCanvas: [2, 0, 0, 2, 100, 50],
+      visibleSource: [10, 20, 110, 70],
+      restingBounds: [20, 90, 220, 190],
+    } as unknown as ClipOverlay;
+    const resting = { left: 20, top: 90, right: 220, bottom: 190 };
+    expect(placedClip(cropped)).toEqual({ clipId: 8, matrix: [2, 0, 0, 2, 120, 90], width: 100, height: 50, resting });
+    const title = await placeOf(clip(1, "text", 0, 100), 0, ask);
+    expect(title).toMatchObject({ matrix: [1, 0, 0, 1, 10, 20], resting: { left: 10, top: 60, right: 410, bottom: 160 } });
   });
 
   it("is nowhere for a sound", async () => {
