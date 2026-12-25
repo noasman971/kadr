@@ -74,6 +74,14 @@ export const englishMessages = {
   "library.proxy.stop": "Stop making the proxy",
   "library.proxy.makeAgain": "Make a proxy",
 
+  "tiles.allTransitions": "All",
+  "tiles.categories": "Categories",
+  "tiles.cutAt": "Cut at {time}",
+  "tiles.noCut": "Put two clips side by side to add a transition.",
+  "tiles.everyCut": "At every cut",
+  "tiles.short.cover": "Cover",
+  "tiles.short.shrink": "Shrink",
+
   "sounds.tab": "Sounds",
   "sounds.search": "Genre, mood or sound",
   "sounds.kinds": "What to search for",

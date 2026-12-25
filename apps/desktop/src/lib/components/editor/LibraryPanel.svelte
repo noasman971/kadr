@@ -1,7 +1,8 @@
 <!--
   The media library (docs/ux.md, "Import media"): imported files, files being
   read, files that could not be read, and the drop zone of an empty project.
-  Its other tabs hold the titles, and the sounds found on the internet.
+  Its other tabs hold the titles, the sounds found on the internet and the
+  transitions.
 -->
 <script lang="ts">
   import { open } from "@tauri-apps/plugin-dialog";
@@ -12,11 +13,13 @@
   import { editor } from "../../state/editor.svelte";
   import Button from "../../ui/Button.svelte";
   import Icon from "../../ui/Icon.svelte";
+  import type { IconName } from "../../ui/icons";
   import IconButton from "../../ui/IconButton.svelte";
   import KeyCap from "../../ui/KeyCap.svelte";
   import AutomaticSubtitlesDialog from "./AutomaticSubtitlesDialog.svelte";
   import MediaTile from "./MediaTile.svelte";
   import SoundsTab from "./SoundsTab.svelte";
+  import TransitionsTab from "./TransitionsTab.svelte";
   import { SUBTITLE_FILE_EXTENSIONS } from "../../subtitles/subtitleSettings";
 
   interface Props {
@@ -27,7 +30,16 @@
 
   let { view, onImport, onMediaPointerDown }: Props = $props();
 
-  let activeTab = $state<"media" | "text" | "sounds">("media");
+  type LibraryTab = "media" | "sounds" | "text" | "transitions";
+
+  const TABS: Array<{ tab: LibraryTab; label: MessageKey; icon: IconName }> = [
+    { tab: "media", label: "library.media", icon: "film" },
+    { tab: "sounds", label: "sounds.tab", icon: "music" },
+    { tab: "text", label: "library.text", icon: "type" },
+    { tab: "transitions", label: "transitions.title", icon: "arrowLeftRight" },
+  ];
+
+  let activeTab = $state<LibraryTab>("media");
   let isTranscriptionDialogOpen = $state(false);
 
   const TITLE_STYLES: Array<{ style: TitleStyle; label: MessageKey; sample: MessageKey }> = [
@@ -69,15 +81,11 @@
 <aside class="library" aria-label={t("library.media")}>
   <div class="header">
     <div class="tabs" role="tablist">
-      <button type="button" role="tab" aria-selected={activeTab === "media"} onclick={() => (activeTab = "media")}>
-        <Icon name="film" size={14} />{t("library.media")}
-      </button>
-      <button type="button" role="tab" aria-selected={activeTab === "text"} onclick={() => (activeTab = "text")}>
-        <Icon name="type" size={14} />{t("library.text")}
-      </button>
-      <button type="button" role="tab" aria-selected={activeTab === "sounds"} onclick={() => (activeTab = "sounds")}>
-        <Icon name="music" size={14} />{t("sounds.tab")}
-      </button>
+      {#each TABS as { tab, label, icon } (tab)}
+        <button type="button" role="tab" aria-selected={activeTab === tab} onclick={() => (activeTab = tab)}>
+          <Icon name={icon} size={14} />{t(label)}
+        </button>
+      {/each}
     </div>
     <span class="spacer"></span>
     {#if activeTab === "media" && !isEmpty}
@@ -85,8 +93,12 @@
     {/if}
   </div>
 
-  {#if activeTab === "sounds"}<SoundsTab {onImport} />{/if}
-  <div class="body" hidden={activeTab === "sounds"}>
+  {#if activeTab === "sounds"}
+    <SoundsTab {onImport} />
+  {:else if activeTab === "transitions"}
+    <TransitionsTab />
+  {/if}
+  <div class="body" hidden={activeTab === "sounds" || activeTab === "transitions"}>
     {#if activeTab === "text"}
       <p class="hint">{t("title.styles")}</p>
       <div class="title-styles">
@@ -187,25 +199,26 @@
   }
   .tabs button {
     display: flex;
+    flex-direction: column;
     align-items: center;
-    gap: 6px;
-    padding: 0 var(--space-2);
+    justify-content: center;
+    gap: 2px;
+    padding: 0 6px;
     border: 0;
     border-bottom: 2px solid transparent;
     background: transparent;
     color: var(--color-text-secondary);
+    font-size: var(--font-size-xs);
     font-weight: var(--font-weight-medium);
+    line-height: 1.2;
     cursor: pointer;
+  }
+  .tabs button:hover {
+    color: var(--color-text);
   }
   .tabs button[aria-selected="true"] {
     color: var(--color-text);
     border-bottom-color: var(--color-accent);
-  }
-  /* A narrow library: the three names and the import button, without the icons. */
-  @container (max-width: 240px) {
-    .tabs button :global(svg) {
-      display: none;
-    }
   }
   .spacer {
     flex: 1;

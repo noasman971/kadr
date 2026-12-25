@@ -37,6 +37,14 @@ export function previewGainOf(volume: number, isMuted: boolean): number {
   return Number.isFinite(volume) ? Math.min(1, Math.max(0, volume)) : 1;
 }
 
+/** A stretch of the timeline played once, in ticks. */
+export interface PlayedStretch {
+  startTicks: number;
+  endTicks: number;
+  /** Where the playhead stands afterwards. */
+  restTicks: number;
+}
+
 class Playback {
   isPlaying = $state(false);
   /** Positive forwards, negative backwards; 1 is normal speed. */
@@ -60,6 +68,8 @@ class Playback {
   private nextSoundSample = 0;
   private isFetchingSound = false;
   private scheduledSources = new Set<AudioBufferSourceNode>();
+  /** What is played once, instead of the whole edit (`playStretch`). */
+  private stretch: PlayedStretch | null = null;
   private animationFrameId = 0;
   /** Bumped on every start and stop: answers for an older run are dropped. */
   private run = 0;
@@ -67,7 +77,7 @@ class Playback {
   constructor() {
     editor.onViewChanged(() => {
       if (this.isPlaying) {
-        void this.play(this.speed);
+        void this.start(this.speed);
       }
     });
   }
@@ -106,6 +116,23 @@ class Playback {
   }
 
   async play(speed: number): Promise<void> {
+    this.stretch = null;
+    await this.start(speed);
+  }
+
+  /**
+   * Plays `stretch` once (a transition just chosen), then stands at its
+   * `restTicks`. A pause, a seek or another start of playback ends it.
+   */
+  async playStretch(stretch: PlayedStretch): Promise<void> {
+    this.pause();
+    editor.seek(stretch.startTicks);
+    this.stretch = stretch;
+    await this.start(1);
+  }
+
+  /** Plays on from the playhead at `speed`: again after an edit, with what was playing. */
+  private async start(speed: number): Promise<void> {
     const view = editor.view;
     if (!view || view.durationTicks === 0) {
       return;
@@ -138,6 +165,7 @@ class Playback {
 
   pause(): void {
     this.stopEverything();
+    this.stretch = null;
     this.isPlaying = false;
     this.isStarting = false;
     this.speed = 1;
@@ -213,9 +241,11 @@ class Playback {
     const durationTicks = editor.view?.durationTicks ?? 0;
     const elapsedInSeconds = Math.max(0, this.currentClockInSeconds() - this.clockStartInSeconds);
     const position = this.startTicks + elapsedInSeconds * this.speed * TICKS_PER_SECOND;
-    if (this.speed > 0 && position >= durationTicks) {
+    const endTicks = Math.min(this.stretch?.endTicks ?? durationTicks, durationTicks);
+    if (this.speed > 0 && position >= endTicks) {
+      const restTicks = this.stretch?.restTicks ?? durationTicks;
       this.pause();
-      editor.seek(durationTicks);
+      editor.seek(restTicks);
       return;
     }
     if (this.speed < 0 && position <= 0) {

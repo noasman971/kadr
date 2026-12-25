@@ -508,6 +508,20 @@ Phase 8i, decision records 0050, 0058 and 0154; the model is in
   `fittedEdgeTicks`). At a cut without a transition, the clip after it shows a
   **+** while the pointer is over it or it is selected: a click selects the clip
   and adds a 0.5 s fade at that cut (`setEdgeTransition` with empty `changes`).
+- **The library's Transitions tab** (`TransitionsTab.svelte`, decision record 0154,
+  "Addition of 2026-12-25"): a `TileGrid` of `TransitionTile`s and, under it,
+  `CutTransitionSettings`, made anew for each cut like the inspector's sections.
+  - `state/libraryTiles.svelte.ts` holds what a click does: the cut it goes to
+    (`cutToChange` in `transitions/cuts.ts`), the edit (`ClipTransitionEdits`, start of
+    the clip after the cut), then `playback.playStretch`, which plays a stretch once and
+    rests where it is told. Only the last of several quick clicks is played.
+  - The two pictures come from `CutPictures` (`transitions/cutPictures.svelte.ts`), as
+    thumbnails; one that comes for a cut left meanwhile is dropped.
+  - Every tile moves on one `TileClock` (24 pictures a second), only while it is on the
+    screen (`IntersectionObserver`). `libraryTiles.areAtRest` stops them all while the
+    project plays or the window is hidden.
+  - The drawings (`transitionDrawing.ts`, `pointContext.ts`, `tilePictures.ts`) are
+    shared: the phone's transition sheet imports the same files.
 
 ## Subtitles
 

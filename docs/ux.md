@@ -65,7 +65,7 @@ Shown when the app starts, and when the user clicks the Kadr logo in the editor.
 | Area | Content |
 |---|---|
 | **Top bar** | Logo (back to Home), project name (rename in place), save state, undo and redo (tooltip names the step: "Undo: split clip"), project format chip (opens the project in the inspector), shortcuts `?`, settings, **Export** |
-| **Library** (left) | *Media* tab: imported files as thumbnails with kind icon, length, a check when used in the timeline, and a **+** to add at the end. *Text* tab: title styles to add. *Sounds* tab: music and sound effects found on the internet |
+| **Library** (left) | *Media* tab: imported files as thumbnails with kind icon, length, a check when used in the timeline, and a **+** to add at the end. *Sounds* tab: music and sound effects found on the internet. *Text* tab: title styles to add. *Transitions* tab: every transition as a moving tile |
 | **Preview** (centre) | The project frame at the playhead, letterboxed to the project format. Transport: timecode, go to start, previous frame, play/pause, next frame, go to end, preview quality |
 | **Inspector** (right) | The selected clip's settings, in folding sections; the project's settings when nothing is selected |
 | **Timeline** (bottom) | Toolbar (split, delete, add a title, snapping, zoom, fit), ruler, track headers, tracks, playhead |
@@ -212,6 +212,32 @@ every clip; thumbnails along video clips; a waveform along anything with sound; 
 speed (*1.5×*, or *0.3–2.5×* for a speed curve), a clip played backwards (a rewind
 icon) and a changed volume (*60 %*) as badges; sound fades as ramps over the
 waveform (the shaded part is the fade).
+
+### Transitions as moving tiles
+
+What the person wants: to see what a transition does before choosing it, on their own
+pictures, without learning the names of thirty-three styles.
+
+The library's *Transitions* tab shows each style as a tile that plays between the two
+pictures of one cut, there and back (decision record 0154). The line on top says which
+cut: *"Cut at 00:06:00"*. It is the cut at the start of the selected clip, else the one
+at its end; without a selection, the cut nearest to the playhead. Chips keep one
+category.
+
+- **A click** puts the transition at that cut, plays it once on the preview from a
+  little before to a little after, and rests in its middle. One undo step. The length
+  the cut's transition had stays; a new one lasts half a second. A click on the style
+  already there, which is outlined, only plays it again.
+- **Under the tiles**: the *Duration*, *None*, and *At every cut*, which gives every cut
+  of that track the same transition, in one undo step too.
+- **Without two clips side by side**, the tiles show two plain landscapes and cannot be
+  clicked; the line says *"Put two clips side by side to add a transition."*
+- The tiles stop while the project plays, so that the preview keeps the computer to
+  itself, and when the window is hidden. With the system's *reduce motion*, each
+  stands partway through its transition and moves only under the pointer.
+
+The inspector's *Transitions* section stays, for a clip's other edges, the direction and
+the edges without a cut.
 
 ### 6. Adjust a clip (inspector)
 
