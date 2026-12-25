@@ -522,7 +522,13 @@ describe("the selected title", () => {
     editor.selectedClipId = 5;
     const tool = new TitleTool(editor);
     let answerFirst: (overlay: TitleOverlay | null) => void = () => undefined;
-    const box = (x: number): TitleOverlay => ({ clipId: 5, pictureWidth: 100, pictureHeight: 50, pictureToCanvas: [1, 0, 0, 1, x, 0] });
+    const box = (x: number): TitleOverlay => ({
+      clipId: 5,
+      pictureWidth: 100,
+      pictureHeight: 50,
+      pictureToCanvas: [1, 0, 0, 1, x, 0],
+      restingBounds: [x, 0, x + 100, 50],
+    });
     backend.getTitleOverlay
       .mockReturnValueOnce(new Promise((resolve) => (answerFirst = resolve)))
       .mockResolvedValueOnce(box(2));

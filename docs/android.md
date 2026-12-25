@@ -453,7 +453,8 @@ its middle with one finger. Around a small title they stand further apart
 (`gestures/cornerButtons.ts`), so that a finger on its middle still moves it. What moves lands on the middle of the picture, on its
 edges, or in line with the middle and the edges of the other titles and clips shown
 at that moment, when it comes less than 7 CSS pixels from them: a yellow line shows
-it and the phone clicks (`gestures/alignmentGuides.ts`); it then stays there until the
+it and the phone clicks (`$desktop/preview/alignmentGuides.ts`, which the
+computer's preview shares); it then stays there until the
 finger is 13 CSS pixels away (decision 0148). Its edges count only while
 it is upright, or a quarter turn, and one finger moves it. It also lands on quarter
 turns (within 5°) and, when resized, on its own size (within 3 %). A tap selects
@@ -704,7 +705,7 @@ moves it, between the clips around it (`trimClip`, `moveClip`; nothing else
 moves). *Split* cuts a selected title at the playhead and *Delete* leaves its
 place empty.
 The lanes and requests are pure functions (`editing/titleLanes.ts`), the
-gestures' geometry too (`gestures/pictureGestures.ts`), and the tool's state
+gestures' geometry too (`$desktop/preview/pictureGestures.ts`), and the tool's state
 (`state/titleTool.svelte.ts`) is tested with a stand-in editor.
 
 **Overlays** ([decision 0157](decisions/0157-overlays-on-the-phone.md)): *Overlay*

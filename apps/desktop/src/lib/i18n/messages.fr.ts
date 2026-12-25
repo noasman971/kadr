@@ -915,6 +915,16 @@ export const frenchMessages: Messages = {
   "export.picture.at": "L'image sous la tête de lecture",
   "export.picture.size": "Taille",
 
+  "place.move": "Déplacer l'élément choisi",
+  "place.resize": "Agrandir ou réduire",
+  "place.turn": "Tourner",
+  "place.position": "{x} ; {y}",
+  "place.size": "{percent} %",
+  "place.angle": "{degrees}°",
+  "place.shortcut": "Déplacer l'élément choisi, après un clic sur l'aperçu (10 pixels avec Maj)",
+  "place.freely": "Sur l'aperçu : placer sans repères (maintenu)",
+  "place.steadily": "Sur l'aperçu : garder une direction, tourner de 15° en 15° (maintenu)",
+
   "shortcuts.title": "Raccourcis clavier",
   "shortcuts.playback": "Lecture",
   "shortcuts.editing": "Montage",

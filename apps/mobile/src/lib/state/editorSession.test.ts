@@ -1367,6 +1367,7 @@ const OVERLAY: ClipOverlay = {
   sourceTimeTicks: 0,
   sourceToCanvas: [1, 0, 0, 1, 0, 0],
   visibleSource: [0, 0, 1920, 1080],
+  restingBounds: [0, 0, 1920, 1080],
   minimumRegionSide: 16,
   blurBoxes: [
     {

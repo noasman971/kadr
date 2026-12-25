@@ -83,6 +83,7 @@ rewritten: if a decision changes, a new record supersedes the old one.
 | [0155](0155-letter-animations-templates-and-fonts.md) | Titles animated letter by letter in a pose drawn into their picture, loops, text templates as plain data, and 34 bundled font families; format 15 | Accepted |
 | [0156](0156-music-and-sound-search.md) | Music and sound effects searched from the device on public sites that need no key or account, in a crate of its own; the effects' names ship with Kadr, and each sound keeps its credit in a file beside it, so the project format does not change | Accepted |
 | [0157](0157-overlays-on-the-phone.md) | Overlays on the phone: ordinary clips on tracks above the main one, with their own lanes | Accepted |
+| [0159](0159-placing-in-the-preview.md) | Moving, resizing and turning with the mouse in the computer's preview: the geometry shared with the phone, the gestures not, the picture drawn as the edit would leave it, what lines up is the clip's own place, one edit when the button is let go | Accepted |
 
 ## Template
 

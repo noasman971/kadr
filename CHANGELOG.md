@@ -8,6 +8,21 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
 
 ## [Unreleased]
 
+### Added (placing with the mouse on the computer's preview)
+
+- On the computer, titles, overlays and videos are placed with the mouse on the preview:
+  click to choose, drag to move, a corner to resize, a round handle to turn, with guides,
+  arrow keys, and one undo step per gesture. The picture follows the mouse (decision
+  record 0159).
+- A double-click on a title in the preview opens its words.
+
+### Fixed (the computer's preview and long dialogs)
+
+- The preview could stop following the playhead or an edit when a change came while a
+  picture was still being drawn.
+- At a large interface size, long dialogs went past the window and hid their title and
+  close button.
+
 ### Added (transitions and texts as moving tiles, on the computer)
 
 - The library has a *Transitions* tab. Every transition plays on the two pictures of your

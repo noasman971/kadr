@@ -1,13 +1,14 @@
-// Moving, pinching and turning a clip's picture with fingers on the preview
-// (phase 9l for titles, decision record 0150): one finger moves it, two pinch
+// Moving, resizing and turning a clip's picture on the preview, with fingers
+// (phase 9l for titles, decision record 0150) or the mouse (decision record 0159),
+// whose own rules are in `mousePlacing.ts`. One finger moves it, two pinch
 // it larger or smaller (and, where asked, turn it). Points are the canvas's
 // pixels; the values are the clip's own (`positionX`, `positionY` in pixels
 // from the canvas centre, `scale` a multiplier, `rotation` degrees clockwise),
 // as `setClipValues` takes them. Pure functions, tested without a screen.
 
-import type { ClipValueName, ClipView } from "$desktop/api/types";
-import { applyMatrix, type AffineMatrix, type Point } from "$desktop/blur/sourceMapping";
-import { valueAt } from "$desktop/keyframes/keyframes";
+import type { ClipValueName, ClipView } from "../api/types";
+import { applyMatrix, type AffineMatrix, type Point } from "../blur/sourceMapping";
+import { valueAt } from "../keyframes/keyframes";
 
 /** A picture's place on the canvas, in the clip's own values. */
 export interface PictureValues {

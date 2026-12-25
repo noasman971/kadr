@@ -189,6 +189,45 @@ the smallest still covering the panel (`kadr_engine::preview::composition_size_f
 a 4K project in a 1280-pixel panel is composed at 1920 × 1080, then shrunk. Positions
 and text sizes are scaled; videos fit the smaller canvas by themselves.
 
+### Placing with the mouse
+
+Decision record [0159](decisions/0159-placing-in-the-preview.md), what the user sees in
+[ux.md](ux.md#place-it-on-the-picture-decision-record-0159). `PlaceOverlay.svelte` lies
+over the picture, under the blur boxes, and turns pointer positions into canvas pixels;
+`state/placeTool.svelte.ts` holds the gesture; `preview/mousePlacing.ts` and
+`preview/placeHandles.ts` are its rules, pure and tested.
+
+```mermaid
+sequenceDiagram
+    participant Overlay as PlaceOverlay
+    participant Tool as placeTool
+    participant Back as Back end
+    Overlay->>Tool: press(kind, point)
+    Tool->>Tool: wait for the edits asked before
+    Tool->>Back: get_title_overlay, get_clip_overlay (what shows at the playhead)
+    Overlay->>Tool: move(point), as often as the mouse moves
+    Tool-->>Back: render_preview_frame(trial), one at a time, the newest
+    Overlay->>Tool: release()
+    Tool->>Back: apply_edit(setClipValues), once
+```
+
+- `trial` is the edit letting go will send. `render_preview_frame` draws
+  `kadr_app_backend::trial_edit::project_with_trial`: a copy of the project after it,
+  the project itself when it is refused. No undo step, nothing saved.
+- `placeTool.box` is where the element is drawn now: under the mouse, then where it was
+  left until the project's own place is known, then the project's.
+- Two places come back for each element: `pictureToCanvas` / `sourceToCanvas`, where it
+  is drawn at that moment (what the mouse holds, the outline, the handles), and
+  `restingBounds`, its own place without the motion of an animation, a transition or a
+  stabilisation. Guides, neighbours and what stays in sight use the second: on the first,
+  a floating title dropped on the middle was saved up to 28 px beside it.
+- The arrow keys' step is dropped when the clip's own values change meanwhile (Claude's
+  edit), not when another clip's do (`dropOvertakenNudges`).
+- The blur boxes are fetched again when the trial ends, and drawn only then.
+- The guides, boxes and values are shared with the phone
+  (`preview/alignmentGuides.ts`, `pictureGestures.ts`, `canvasElements.ts`): plain
+  TypeScript, without packages nor the desktop's state.
+
 ## Thumbnails and waveforms
 
 Each thumbnail and waveform is made once, then kept in `overviews`, beside the

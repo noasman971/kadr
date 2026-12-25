@@ -1317,3 +1317,21 @@ Details: [docs/architecture.md](docs/architecture.md).
   have `?t=` addresses. Import the address found in
   `performance.getEntriesByType("resource")`, or the script gets a second copy of the
   editor's state.
+- **Placing with the mouse on the desktop's preview** (decision 0159): `placeTool.trial`
+  is the edit letting go will send, and the preview draws it without making it. A new
+  overlay on the preview that shows a clip's own place hides or follows while it is set,
+  and asks for its place again afterwards, as the blur boxes do. `alignmentGuides.ts`,
+  `pictureGestures.ts` and `canvasElements.ts` (`apps/desktop/src/lib/preview/`) are
+  shared with the phone: keep them free of packages and of the desktop's state.
+- **Line up a clip's own place, not where it is drawn**: an animation, a transition or a
+  stabilisation draws it beside its place at that moment, and a title "centred" on what
+  is drawn is saved off centre. Guides take `restingBounds`
+  (`ClipSourcePlacement::resting_bounds`), handles and boxes the drawn matrix.
+- **A pointer's capture can be lost with the button still down** (`lostpointercapture`):
+  never end a drag on it. Listen for moves and the release on the window, and end on
+  `pointercancel` or a move whose `buttons` no longer hold the button.
+- `100vh` and `100vw` inside the desktop's `body` are multiplied by the interface size
+  (CSS `zoom`): divide them by `var(--interface-scale, 1)`, as `Dialog.svelte` does.
+- Driving the running desktop app on a loaded computer: a hidden window's page gets idle
+  priority and may not run at all. Start it with `--disable-renderer-backgrounding
+  --disable-backgrounding-occluded-windows` in `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`.
