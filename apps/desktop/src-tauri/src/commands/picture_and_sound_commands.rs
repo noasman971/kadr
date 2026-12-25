@@ -14,6 +14,8 @@ use tauri::ipc::Response;
 
 use crate::app_state::AppState;
 use crate::command_error::{CommandError, CommandResult, ErrorCode};
+use crate::commands::placing_commands::project_to_draw;
+use crate::editing::EditRequest;
 use crate::media_workers::{
     LARGEST_THUMBNAIL_SIDE_IN_PIXELS, PictureReply, PreviewFrameKind, bounded_size,
 };
@@ -24,16 +26,19 @@ const LARGEST_PREVIEW_SIDE_IN_PIXELS: u32 = 3840;
 /// The preview frame of the open project at `time_ticks`, fitting `max_width × max_height`.
 /// `for_playback` asks for one of the next frames of playback, rendered in the
 /// order asked; otherwise the frame replaces every frame still waiting
-/// (decision record 0131).
+/// (decision record 0131). With `trial`, the frame shows what that edit would make
+/// of the project, which it leaves as it is (decision record 0159).
 #[tauri::command]
 pub async fn render_preview_frame(
     state: State<'_, AppState>,
+    trial: Option<Box<EditRequest>>,
     time_ticks: u64,
     max_width: u32,
     max_height: u32,
     for_playback: bool,
 ) -> CommandResult<Response> {
     let project = state.with_open_project(|open_project| Ok(open_project.snapshot()))?;
+    let project = project_to_draw(project, trial).await?;
     let kind = if for_playback {
         PreviewFrameKind::Playback
     } else {

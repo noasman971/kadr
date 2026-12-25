@@ -22,6 +22,7 @@
   import { blurTool } from "../../state/blurTool.svelte";
   import { describeError, isSupersededError } from "../../state/errors";
   import { fullScreenPreview } from "../../state/fullScreenPreview.svelte";
+  import { placeTool } from "../../state/placeTool.svelte";
   import { playback } from "../../state/playback.svelte";
   import { preferences, type PreviewQuality } from "../../state/preferences.svelte";
   import { formatTimecode } from "../../time/ticks";
@@ -30,6 +31,7 @@
   import ToastStack from "../../ui/ToastStack.svelte";
   import BlurOverlay from "./BlurOverlay.svelte";
   import KeyColorPickerOverlay from "./KeyColorPickerOverlay.svelte";
+  import PlaceOverlay from "./PlaceOverlay.svelte";
 
   interface Props {
     view: ProjectView;
@@ -73,6 +75,7 @@
     timeTicks: Math.min(editor.playheadTicks, Math.max(0, view.durationTicks - 1)),
     width: Math.round(requestedSize.width),
     height: Math.round(requestedSize.height),
+    trial: placeTool.trial,
   });
 
   let isRendering = false;
@@ -147,7 +150,7 @@
       isNewerFrameWanted = false;
       const wanted = wantedFrame;
       try {
-        const frame = await backend.renderPreviewFrame(wanted.timeTicks, wanted.width, wanted.height);
+        const frame = await backend.renderPreviewFrame(wanted.timeTicks, wanted.width, wanted.height, false, wanted.trial);
         renderer?.draw(frame);
         hasFrame = true;
         failure = null;
@@ -200,6 +203,7 @@
     >
       <canvas bind:this={canvas} class:visible={hasFrame}></canvas>
       {#if hasContent}
+        <PlaceOverlay {view} displayWidth={displaySize.width} displayHeight={displaySize.height} />
         <BlurOverlay {view} displayWidth={displaySize.width} displayHeight={displaySize.height} />
         <KeyColorPickerOverlay {view} displayWidth={displaySize.width} displayHeight={displaySize.height} />
       {/if}

@@ -8,10 +8,17 @@
 // goes on from where the last one left the picture (`startFrom`).
 
 import type { AffineMatrix, Point } from "$desktop/blur/sourceMapping";
+import { alignmentOf, boundsOf, guideNames, type AlignmentGuide, type Bounds } from "$desktop/preview/alignmentGuides";
+import type { PlacedPicture } from "$desktop/preview/canvasElements";
+import {
+  matrixAfterChange,
+  pictureCentre,
+  valuesAfterMove,
+  valuesAfterPinch,
+  type PictureValues,
+} from "$desktop/preview/pictureGestures";
 
-import { alignmentOf, boundsOf, guideNames, type AlignmentGuide, type Bounds } from "./alignmentGuides";
 import { hapticLand } from "./haptics";
-import { matrixAfterChange, pictureCentre, valuesAfterMove, valuesAfterPinch, type PictureValues } from "./pictureGestures";
 
 /** A finger that moved less than this (CSS pixels) tapped. */
 export const TAP_DISTANCE_IN_CSS_PIXELS = 8;
@@ -21,14 +28,6 @@ const GUIDE_REACH_IN_CSS_PIXELS = 7;
 const GUIDE_HOLD_IN_CSS_PIXELS = 13;
 /** A size this close to 1 lands on it. */
 const OWN_SCALE_REACH = 0.03;
-
-/** A title or a clip's visible picture on the canvas: `width` × `height` pixels drawn with `matrix`. */
-export interface PlacedPicture {
-  clipId: number;
-  matrix: AffineMatrix;
-  width: number;
-  height: number;
-}
 
 /** What a gesture starts from. */
 export interface PlaceStart {

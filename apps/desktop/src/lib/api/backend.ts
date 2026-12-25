@@ -48,6 +48,7 @@ import type {
   StabilizationEvent,
   TextLibraryView,
   TextTileRequest,
+  TitleOverlay,
   TitleStylesView,
   TrackingEvent,
   TranscribedSubtitles,
@@ -126,19 +127,22 @@ export const backend = {
   /**
    * The preview frame at `timeTicks`. A playback frame (`forPlayback`) waits
    * behind the frames asked before it; any other replaces every frame still
-   * waiting, which is answered "superseded" (decision record 0131).
+   * waiting, which is answered "superseded" (decision record 0131). With `trial`,
+   * it shows what that edit would make of the project (decision record 0159).
    */
   async renderPreviewFrame(
     timeTicks: number,
     maxWidth: number,
     maxHeight: number,
     forPlayback = false,
+    trial: EditRequest | null = null,
   ): Promise<YuvFrame> {
     const buffer = await invoke<ArrayBuffer>("render_preview_frame", {
       timeTicks: Math.max(0, Math.round(timeTicks)),
       maxWidth: Math.round(maxWidth),
       maxHeight: Math.round(maxHeight),
       forPlayback,
+      trial,
     });
     return decodeYuvFrame(buffer);
   },
@@ -326,6 +330,10 @@ export const backend = {
   /** Where a clip's picture is on the canvas at `timeTicks`, and its blurs' boxes; `null` without a picture then. */
   getClipOverlay: (clipId: number, timeTicks: number) =>
     invoke<ClipOverlay | null>("get_clip_overlay", { clipId, timeTicks: Math.max(0, Math.round(timeTicks)) }),
+
+  /** Where a title's box is on the canvas at `timeTicks`; `null` when it does not show then. */
+  getTitleOverlay: (clipId: number, timeTicks: number) =>
+    invoke<TitleOverlay | null>("get_title_overlay", { clipId, timeTicks: Math.max(0, Math.round(timeTicks)) }),
 
   /**
    * Follows `region` (source pixels) through the clip, for a new blur, or to correct

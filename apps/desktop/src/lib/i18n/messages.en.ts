@@ -898,6 +898,14 @@ export const englishMessages = {
   "export.picture.at": "The picture at the playhead",
   "export.picture.size": "Size",
 
+  "place.move": "Move the selected item",
+  "place.resize": "Resize",
+  "place.turn": "Rotate",
+  "place.position": "{x} ; {y}",
+  "place.size": "{percent} %",
+  "place.angle": "{degrees}°",
+  "place.shortcut": "Move the selected item in the preview (10 pixels with Shift)",
+
   "shortcuts.title": "Keyboard shortcuts",
   "shortcuts.playback": "Playback",
   "shortcuts.editing": "Editing",
