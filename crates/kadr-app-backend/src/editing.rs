@@ -32,6 +32,7 @@ mod clip_operations;
 mod clip_settings;
 mod compositing;
 mod cut_transitions;
+mod found_sounds;
 mod keyframes;
 mod later_clips;
 mod project_settings;
@@ -59,6 +60,7 @@ pub use compositing::{
     BackgroundFillChanges, BackgroundFillKindChoice, BlendModeChoice, ChromaKeyChanges,
 };
 pub(crate) use cut_transitions::LongestTransitions;
+pub use found_sounds::{FoundSoundLength, add_found_sound};
 pub use keyframes::KeyframeCurve;
 pub use project_settings::{FrameRateChoice, ProjectSettingsChanges};
 pub use silences::TickRange;
@@ -835,6 +837,12 @@ pub enum EditRequest {
         /// The clip.
         clip_id: ClipId,
     },
+    /// Ends a sound with the last picture of the video, with a fade-out of one
+    /// second unless it has its own.
+    FitSoundToVideo {
+        /// The sound's clip.
+        clip_id: ClipId,
+    },
 }
 
 /// Where a media file goes on the timeline.
@@ -1400,6 +1408,9 @@ pub fn apply_edit_request(
             keeps_pitch,
         } => sound_effects::set_speed_keeps_pitch(session, *clip_id, *keeps_pitch),
         EditRequest::RemoveBeats { clip_id } => beats::remove_beats(session, *clip_id),
+        EditRequest::FitSoundToVideo { clip_id } => {
+            found_sounds::fit_sound_to_video(session, *clip_id)
+        }
     }
 }
 

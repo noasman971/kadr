@@ -986,6 +986,8 @@ export type EditRequest =
   | { type: "applyVoicePreset"; clipId: number; preset: VoicePresetChoice | null }
   | { type: "setSpeedKeepsPitch"; clipId: number; keepsPitch: boolean }
   | { type: "removeBeats"; clipId: number }
+  /** Ends a sound with the last picture, with a one-second fade; nothing when it ends before. */
+  | { type: "fitSoundToVideo"; clipId: number }
   /** Cuts the parts the silence dialog found and closes the gaps on the clip's track (and the subtitle tracks). */
   | { type: "removeSilences"; clipId: number; cuts: TickRange[] }
   /** Subtitle cues and styles name only what changes, like titles. */
@@ -1335,6 +1337,93 @@ export interface ImportResponse {
   failures: ImportFailure[];
 }
 
+/** What a search for sounds looks for: pieces of music, or noises. */
+export type SoundKind = "music" | "effects";
+
+/** What a found sound's licence asks of the video it is used in. */
+export type SoundUse = "free" | "credit" | "nonCommercial" | "shareAlike" | "nonCommercialShareAlike";
+
+/** The site a found sound comes from. */
+export type SoundSource = "incompetech" | "internetArchive" | "wikimediaCommons";
+
+/** A sound found on the internet (`kadr-sounds`, decision record 0156). */
+export interface FoundSound {
+  /** Names the sound in the calls to the back end, which only knows those it gave. */
+  id: string;
+  title: string;
+  author: string;
+  /** None when the site does not say. */
+  durationSeconds: number | null;
+  sizeBytes: number | null;
+  kind: SoundKind;
+  /** Genres, moods or a category, in English, as the site writes them. */
+  tags: string[];
+  use: SoundUse;
+  /** For example "CC BY 4.0". */
+  licenceName: string;
+  licenceUrl: string;
+  /** The sound's own page, for the credit. */
+  pageUrl: string;
+  source: SoundSource;
+}
+
+/** A search for sounds (`sound_search.rs`). */
+export interface SoundSearchRequest {
+  /** The words, in French or in English. */
+  query: string;
+  kind: SoundKind;
+  /** Also gives the sounds of limited use (non-commercial, share alike). */
+  showsRestricted: boolean;
+  /** From 1; the next one after a `done` with `hasMore`. */
+  page: number;
+}
+
+/**
+ * What a search for sounds sends while it runs. `results` are new rows to add
+ * after those there: none is ever sent twice nor meant to be put before.
+ * `done` means that nothing is waited for any more. For effects, one comes after
+ * those the app holds; the extra ones of a site that is often busy may follow
+ * later, with a second `done`.
+ */
+export type SoundSearchEvent =
+  | { type: "results"; sounds: FoundSound[] }
+  /** `details` is for a log, not for people. */
+  | { type: "sourceFailed"; source: SoundSource; reason: "offline" | "busy"; details: string }
+  | {
+      type: "done";
+      hasMore: boolean;
+      /** The words look like the name of a known song, which Kadr cannot provide. */
+      mayBeKnownSong: boolean;
+    };
+
+/** A found sound to put on the timeline. */
+export interface AddFoundSoundRequest {
+  soundId: string;
+  startTicks: number;
+  /** The view's: another project opened meanwhile refuses with `projectChanged`. */
+  openingIdentity: number;
+}
+
+/** How much of a sound being added is there. */
+export interface SoundAdditionProgress {
+  receivedBytes: number;
+  totalBytes: number | null;
+}
+
+/** Work about sounds that can be stopped. */
+export type SoundWork =
+  | { type: "search" }
+  | { type: "listening" }
+  | { type: "adding"; soundId: string }
+  | { type: "everything" };
+
+/** The credits owed for the sounds a project plays. */
+export interface ProjectSoundCredits {
+  /** In English whatever the app's language, as the licences ask; `null` when nothing is owed. */
+  text: string | null;
+  soundCount: number;
+}
+
 export type ErrorCode =
   | "noProjectOpen"
   | "projectFileUnreadable"
@@ -1382,6 +1471,10 @@ export type ErrorCode =
   | "loudnessClipChanged"
   | "beatDetectionFailed"
   | "beatClipChanged"
+  | "soundSearchOffline"
+  | "soundSourceBusy"
+  | "soundDownloadStopped"
+  | "soundRefused"
   | "claudeFolderUnusable"
   | "claudeSettingsNotSaved"
   | "kadrMcpMissing"

@@ -2685,6 +2685,7 @@ dependencies = [
  "kadr-core",
  "kadr-engine",
  "kadr-media",
+ "kadr-sounds",
  "kadr-tools",
  "rayon",
  "serde",

@@ -27,6 +27,7 @@ kadr-core = { path = "crates/kadr-core" }
 # FFmpeg is opt-in, so crates that only need the picture types stay portable.
 kadr-media = { path = "crates/kadr-media", default-features = false }
 kadr-render = { path = "crates/kadr-render" }
+kadr-sounds = { path = "crates/kadr-sounds" }
 kadr-speech = { path = "crates/kadr-speech" }
 # Its media backend and speech recognition are features (decisions 0040 and 0043):
 # each crate turns on what its platform needs.

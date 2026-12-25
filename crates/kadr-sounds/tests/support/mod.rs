@@ -167,6 +167,12 @@ impl LocalServer {
         self
     }
 
+    /// Answers `answers` at `path` in turn, in place of what was there.
+    pub fn replace<const COUNT: usize>(&self, path: &str, answers: [Answer; COUNT]) {
+        let mut all = self.shared.answers.lock().unwrap();
+        all.insert(path.to_string(), answers.to_vec());
+    }
+
     /// Every request so far, in order.
     pub fn received(&self) -> Vec<Received> {
         self.shared.received.lock().unwrap().clone()

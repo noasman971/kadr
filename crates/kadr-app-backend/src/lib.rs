@@ -41,13 +41,16 @@
 //! - [`waveforms`]: the waveforms drawn on sound clips, each made once;
 //! - [`command_error`]: failures, as the front ends receive them;
 //! - `speech_jobs` (with the `speech` feature): automatic subtitles in the
-//!   background, each app choosing where its speech models live.
+//!   background, each app choosing where its speech models live;
+//! - `sound_search` and `sound_files` (with the `sound-search` feature): music
+//!   and sound effects looked for on the internet, listened to, fetched and
+//!   added to the project with the credit they ask for (decision record 0156).
 //!
 //! It depends on the engine only, without a media backend of its own: each app
 //! picks its platform's (FFmpeg on a computer, MediaCodec on Android). The
 //! `speech` feature adds the automatic subtitles (both apps turn it on since
-//! decision 0125), the `claude` feature the undo history shared with Claude's
-//! tools (the desktop only).
+//! decision 0125), the `sound-search` feature the search for sounds, the `claude`
+//! feature the undo history shared with Claude's tools (the desktop only).
 //! Interface work (windows, dialogs, Tauri commands) stays in the apps.
 
 pub mod beat_jobs;
@@ -63,6 +66,10 @@ pub mod open_project;
 pub mod playback_sound;
 pub mod project_view;
 pub mod silence_search;
+#[cfg(feature = "sound-search")]
+pub mod sound_files;
+#[cfg(feature = "sound-search")]
+pub mod sound_search;
 pub mod sound_view;
 #[cfg(feature = "speech")]
 pub mod speech_jobs;
