@@ -574,9 +574,10 @@ fn picture_effect_of(
         .map(|effect| effect.id))
 }
 
-/// Removes the clip's colour adjustment, colour LUT, sharpening and vignette:
-/// back to the picture as it was ("off until first touched"). Its chroma key
-/// stays: it is not a colour setting.
+/// Removes the clip's colour adjustment, sharpening and vignette: each slider of
+/// the colour back to "off until first touched". Its look (a colour LUT) stays, as
+/// it is chosen and taken away beside them (decision record 0158), and so does its
+/// chroma key, which is not a colour setting.
 ///
 /// # Errors
 ///
@@ -586,7 +587,6 @@ pub fn reset_clip_color(
     clip_id: ClipId,
 ) -> Result<EditOutcome, EditError> {
     let adjustment = color_adjustment_of(session.project(), clip_id)?;
-    let lut = color_lut_of(session.project(), clip_id)?;
     let sharpen = picture_effect_of(session.project(), clip_id, |kind| {
         matches!(kind, EffectKind::Sharpen(_))
     })?;
@@ -597,7 +597,6 @@ pub fn reset_clip_color(
         let effect_ids = adjustment
             .map(|(effect_id, _)| effect_id)
             .into_iter()
-            .chain(lut.map(|(effect_id, _)| effect_id))
             .chain(sharpen)
             .chain(vignette);
         for effect_id in effect_ids {

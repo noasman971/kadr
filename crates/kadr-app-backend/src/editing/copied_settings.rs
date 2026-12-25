@@ -10,6 +10,7 @@
 use kadr_core::commands::{
     AddEffect, CreatedObjectsExt, RemoveEffect, SetClipBackgroundFill, SetEffectEnabled,
 };
+use kadr_core::compositing::BackgroundFill;
 use kadr_core::effect::{Effect, EffectKind};
 use kadr_core::error::EditError;
 use kadr_core::history::{EditSession, Transaction};
@@ -60,7 +61,9 @@ impl CopiedSetting {
 }
 
 /// Gives the other clips of `clip_id`'s track that show a video or a picture its
-/// `setting`, as one undo step. The notice says how many there are.
+/// `setting`, as one undo step. The notice says how many there are, and how many
+/// were not like it already: with none, nothing is recorded, and an Undo offered
+/// with the notice would undo the user's step before.
 ///
 /// # Errors
 ///
@@ -75,18 +78,21 @@ pub fn copy_settings_to_clips(
         let (_, source) = find_clip(transaction.project(), clip_id)?;
         let background_fill = source.background_fill;
         let effects = setting.effects_among(&source.effects);
+        let mut changed_clip_count = 0;
         for &other_clip in &other_clips {
-            if setting == CopiedSetting::Background {
-                transaction.execute(SetClipBackgroundFill::new(other_clip, background_fill))?;
+            let is_changed = if setting == CopiedSetting::Background {
+                give_background(transaction, other_clip, background_fill)?
             } else {
-                give_effects(transaction, other_clip, setting, &effects)?;
-            }
+                give_effects(transaction, other_clip, setting, &effects)?
+            };
+            changed_clip_count += usize::from(is_changed);
         }
         Ok(EditOutcome {
             created_clip_ids: Vec::new(),
             notices: vec![EditNotice::SettingsCopied {
                 setting,
                 clip_count: other_clips.len(),
+                changed_clip_count,
             }],
         })
     })
@@ -115,13 +121,28 @@ fn other_clips_with_a_picture(
         .collect())
 }
 
-/// Puts `wanted` in place of the clip's effects `setting` is made of.
+/// Fills the canvas behind the clip with `wanted`; answers whether that changed it.
+fn give_background(
+    transaction: &mut Transaction<'_>,
+    clip_id: ClipId,
+    wanted: Option<BackgroundFill>,
+) -> Result<bool, EditError> {
+    let (_, clip) = find_clip(transaction.project(), clip_id)?;
+    if clip.background_fill == wanted {
+        return Ok(false);
+    }
+    transaction.execute(SetClipBackgroundFill::new(clip_id, wanted))?;
+    Ok(true)
+}
+
+/// Puts `wanted` in place of the clip's effects `setting` is made of; answers
+/// whether that changed it.
 fn give_effects(
     transaction: &mut Transaction<'_>,
     clip_id: ClipId,
     setting: CopiedSetting,
     wanted: &[Effect],
-) -> Result<(), EditError> {
+) -> Result<bool, EditError> {
     let (_, clip) = find_clip(transaction.project(), clip_id)?;
     let current = setting.effects_among(&clip.effects);
     let is_same = current.len() == wanted.len()
@@ -130,7 +151,7 @@ fn give_effects(
             .zip(wanted)
             .all(|(own, given)| own.kind == given.kind && own.is_enabled == given.is_enabled);
     if is_same {
-        return Ok(());
+        return Ok(false);
     }
     for effect in &current {
         transaction.execute(RemoveEffect::new(clip_id, effect.id))?;
@@ -143,7 +164,7 @@ fn give_effects(
             transaction.execute(SetEffectEnabled::new(clip_id, added, false))?;
         }
     }
-    Ok(())
+    Ok(true)
 }
 
 #[cfg(test)]
@@ -151,7 +172,6 @@ mod tests {
     use std::path::PathBuf;
 
     use kadr_core::clip::Clip;
-    use kadr_core::compositing::BackgroundFill;
     use kadr_core::media_asset::{MediaAssetDescription, MediaKind, PictureSize};
     use kadr_core::project::ProjectSettings;
 
@@ -275,7 +295,8 @@ mod tests {
                 outcome.notices,
                 [EditNotice::SettingsCopied {
                     setting,
-                    clip_count: 2
+                    clip_count: 2,
+                    changed_clip_count: 2
                 }]
             );
             assert_eq!(session.next_undo_label(), Some("copySettingsToClips"));
@@ -324,22 +345,41 @@ mod tests {
         }
         assert!(kinds(&session, on_track[1]).is_empty());
         assert_eq!(clip(&session, on_track[1]).background_fill, None);
+    }
 
-        // Already the same: nothing to undo, and the answer still says how many.
-        let steps = session.undo_history_labels().len();
-        let request = EditRequest::CopySettingsToClips {
-            clip_id: on_track[0],
-            setting: CopiedSetting::Look,
-        };
-        let outcome = ask(&mut session, request);
-        assert_eq!(
-            outcome.notices,
-            [EditNotice::SettingsCopied {
-                setting: CopiedSetting::Look,
-                clip_count: 2
-            }]
-        );
-        assert_eq!(session.undo_history_labels().len(), steps);
+    #[test]
+    fn clips_already_like_this_one_are_said_and_leave_nothing_to_undo() {
+        let Arranged {
+            mut session,
+            on_track,
+            ..
+        } = project();
+        give_everything(&mut session, on_track[1]);
+        for setting in [
+            CopiedSetting::Color,
+            CopiedSetting::Look,
+            CopiedSetting::Background,
+        ] {
+            let clip_id = on_track[1];
+            ask(
+                &mut session,
+                EditRequest::CopySettingsToClips { clip_id, setting },
+            );
+            let steps = session.undo_history_labels().len();
+            let outcome = ask(
+                &mut session,
+                EditRequest::CopySettingsToClips { clip_id, setting },
+            );
+            assert_eq!(
+                outcome.notices,
+                [EditNotice::SettingsCopied {
+                    setting,
+                    clip_count: 2,
+                    changed_clip_count: 0
+                }]
+            );
+            assert_eq!(session.undo_history_labels().len(), steps, "{setting:?}");
+        }
     }
 
     #[test]
@@ -356,7 +396,8 @@ mod tests {
             outcome.notices,
             [EditNotice::SettingsCopied {
                 setting: CopiedSetting::Color,
-                clip_count: 0
+                clip_count: 0,
+                changed_clip_count: 0
             }]
         );
     }

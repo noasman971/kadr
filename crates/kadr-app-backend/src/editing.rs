@@ -448,7 +448,8 @@ pub enum EditRequest {
         /// The settings to change.
         changes: ColorChanges,
     },
-    /// Removes a clip's colour adjustment, colour LUT, sharpening and vignette.
+    /// Removes a clip's colour adjustment, sharpening and vignette. Its look (a
+    /// colour LUT) stays: `RemoveClipLut` takes it away.
     ResetClipColor {
         /// The clip.
         clip_id: ClipId,
@@ -997,6 +998,9 @@ pub enum EditNotice {
         setting: CopiedSetting,
         /// How many there are besides that clip.
         clip_count: usize,
+        /// How many of them were not like it already: with none, no step was
+        /// recorded, and there is nothing to undo.
+        changed_clip_count: usize,
     },
     /// Subtitles were made from the speech.
     SubtitlesTranscribed {
@@ -3355,7 +3359,7 @@ mod tests {
     }
 
     #[test]
-    fn resetting_the_colour_also_removes_the_lut() {
+    fn resetting_the_colour_leaves_the_look() {
         let (mut session, clip_ids) = arranged_session();
         let clip_id = clip_ids[0];
         apply(&mut session, choose_lut(clip_id, "C:/looks/film.cube")).unwrap();
@@ -3370,10 +3374,22 @@ mod tests {
             },
         )
         .unwrap();
+        apply(
+            &mut session,
+            EditRequest::SetClipColor {
+                clip_id,
+                changes: ColorChanges {
+                    vignette: Some(0.5),
+                    ..ColorChanges::default()
+                },
+            },
+        )
+        .unwrap();
         apply(&mut session, EditRequest::ResetClipColor { clip_id }).unwrap();
-        assert!(clip_of(&session, clip_id).effects.is_empty());
+        assert_eq!(clip_of(&session, clip_id).effects.len(), 1);
+        assert!(color_lut_of(&session, clip_id).is_some());
         session.undo().unwrap();
-        assert_eq!(clip_of(&session, clip_id).effects.len(), 2, "one undo step");
+        assert_eq!(clip_of(&session, clip_id).effects.len(), 3, "one undo step");
     }
 
     #[test]
