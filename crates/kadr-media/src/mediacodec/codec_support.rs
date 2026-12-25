@@ -28,9 +28,13 @@ use super::picture_layout::{
 use super::reading_report::DescribedOutput;
 use super::software_decoding::{DecoderChoice, software_decoder_names};
 use super::system_messages::receive_system_messages;
+use crate::compressed_video::{length_prefixed_from_start_codes, nal_units};
 
 /// Format entry: the codec type, for example `video/avc`.
 pub(crate) const KEY_MIME: &str = "mime";
+/// Format entries: the set-up data a decoder needs, in one or two parts (the settings of
+/// the sequence then those of the pictures in H.264, all of them together in HEVC).
+pub(crate) const KEY_SET_UP_DATA: [&str; 2] = ["csd-0", "csd-1"];
 /// Format entry: picture width.
 pub(crate) const KEY_WIDTH: &str = "width";
 /// Format entry: picture height.
@@ -85,6 +89,8 @@ pub(crate) const KEY_PROFILE: &str = "profile";
 /// Format entry: largest input buffer an encoder must accept.
 pub(crate) const KEY_MAXIMUM_INPUT_SIZE: &str = "max-input-size";
 
+/// `AMEDIACODEC_BUFFER_FLAG_KEY_FRAME`: a picture decoding may start at.
+pub(crate) const BUFFER_FLAG_KEY_FRAME: u32 = 1;
 /// `AMEDIACODEC_BUFFER_FLAG_CODEC_CONFIG`: set-up data, not a sample.
 pub(crate) const BUFFER_FLAG_CODEC_CONFIG: u32 = 2;
 /// `AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM`.
@@ -245,6 +251,34 @@ pub(crate) fn color_entries_of(format: &MediaFormat) -> ColorEntries {
         range: format.i32(KEY_COLOR_RANGE),
         transfer: format.i32(KEY_COLOR_TRANSFER),
     }
+}
+
+/// The settings H.264 or HEVC pictures are decoded with, from a track's or an encoder's
+/// format, each set apart. Empty when the format has none.
+///
+/// # Errors
+///
+/// Fails when they are damaged.
+pub(crate) fn parameter_sets_of(format: &MediaFormat) -> Result<Vec<Vec<u8>>, String> {
+    let mut sets = Vec::new();
+    for key in KEY_SET_UP_DATA {
+        if let Some(data) = format.buffer(key) {
+            sets.extend(parameter_sets_in(data)?);
+        }
+    }
+    Ok(sets)
+}
+
+/// The sets of settings in `data`, each after a start code, as Android gives them.
+///
+/// # Errors
+///
+/// Fails when they are damaged.
+pub(crate) fn parameter_sets_in(data: &[u8]) -> Result<Vec<Vec<u8>>, String> {
+    let sets = length_prefixed_from_start_codes(data)?;
+    nal_units(&sets)
+        .map(|set| set.map(<[u8]>::to_vec))
+        .collect()
 }
 
 /// The memory of a codec's buffer, as `buffer_memory` gives it.

@@ -12,6 +12,7 @@
 //! | Pictures | hardware decoder in byte-buffer mode, frames copied out in their codec layout (`picture_layout`), HDR ones decoded with 10 bits (`color_tags`) and converted to SDR (decision record 0072), turned upright (`rotation`), seeking as on desktop (`media_time`) |
 //! | Sound | decoder → stereo floats (`pcm`) → pitch-keeping speed change (WSOLA) → sample-rate conversion (windowed sinc); both shared with every platform in [`crate::sound_processing`] |
 //! | Export | H.264 or HEVC and AAC encoders, `MediaMuxer`; sound frames stamped with the encoder's delay (`aac_timing`); the sound alone as M4A (same AAC path) or WAV (Rust); which encoders work is measured once (`export_capabilities`) |
+//! | Export without re-encoding | the pictures of MP4 files copied as `MediaExtractor` reads them (`compressed_source`), those that change encoded beside them (`joined_sink`), written by Kadr's own MP4 writer (`crate::mp4_writer`, decision record 0160) |
 //! | Describing pictures | codec, upright size and frame rate as probing, bit depth and colour detail from the track's profile (`stream_details`) |
 //! | Proxies | decoded in order (`video_source`), shrunk by Kadr's box filter, written as all-keyframe H.264 with the phone's encoder and MP4 writer (`video_proxy`, decision record 0046); read back jumping to the frame asked for |
 //!
@@ -21,7 +22,7 @@
 //! step by step (`writing_report`).
 //!
 //! The modules that do arithmetic only (`aac_timing`, `codec_waiting`,
-//! `color_tags`, `frame_rate`, `media_time`, `pcm`, `picture_layout`,
+//! `color_tags`, `frame_rate`, `media_time`, `mp4_boxes`, `pcm`, `picture_layout`,
 //! `reading_report`, `rotation`, `software_decoding`, `still_image`,
 //! `stream_details`, `ten_bit_decoding`, `writing_report`) are compiled on the
 //! development machine too, so their tests run without a phone. The others call
@@ -44,6 +45,8 @@ mod color_tags;
 mod frame_rate;
 #[cfg(any(target_os = "android", test))]
 mod media_time;
+#[cfg(any(target_os = "android", test))]
+mod mp4_boxes;
 #[cfg(any(target_os = "android", test))]
 mod pcm;
 #[cfg(any(target_os = "android", test))]
@@ -68,17 +71,25 @@ mod audio_segment;
 #[cfg(target_os = "android")]
 mod codec_support;
 #[cfg(target_os = "android")]
+mod compressed_source;
+#[cfg(target_os = "android")]
+mod encoder_output;
+#[cfg(target_os = "android")]
 mod export_capabilities;
 #[cfg(target_os = "android")]
 mod extractor;
 #[cfg(target_os = "android")]
 mod gpu_reading;
 #[cfg(target_os = "android")]
+mod joined_sink;
+#[cfg(target_os = "android")]
 mod mp4_sink;
 #[cfg(target_os = "android")]
 mod muxer;
 #[cfg(target_os = "android")]
 mod probe;
+#[cfg(target_os = "android")]
+mod sound_encoding;
 #[cfg(target_os = "android")]
 mod system_messages;
 #[cfg(target_os = "android")]
@@ -107,14 +118,17 @@ mod android_backend {
     use kadr_core::time::Timestamp;
 
     use super::{
-        audio_segment, export_capabilities, gpu_reading, mp4_sink, probe, reading_report,
-        still_image, video_proxy, video_source,
+        audio_segment, compressed_source, export_capabilities, gpu_reading, joined_sink, mp4_sink,
+        probe, reading_report, still_image, video_proxy, video_source,
     };
     use crate::audio_buffer::AudioBuffer;
     use crate::backend::{
         AudioSegmentRequest, ExportSink, ExportSinkSettings, MediaBackend, SoundExportSink,
         SoundExportSinkSettings, VideoFrameSource, VideoProxyOutcome, VideoProxySettings,
         VideoStreamDetails,
+    };
+    use crate::compressed_video::{
+        CompressedVideoSource, CopyObstacle, JoinedVideo, JoiningExportSink,
     };
     use crate::error::MediaError;
     use crate::export_formats::{ExportCapabilities, SoundFileFormat};
@@ -218,6 +232,26 @@ mod android_backend {
             settings: &ExportSinkSettings,
         ) -> Result<Box<dyn ExportSink>, MediaError> {
             Ok(Box::new(mp4_sink::MediaCodecExportSink::create(settings)?))
+        }
+
+        fn open_compressed_video(
+            &self,
+            file_path: &Path,
+            described_size: Option<PictureSize>,
+        ) -> Result<Box<dyn CompressedVideoSource>, CopyObstacle> {
+            Ok(Box::new(
+                compressed_source::MediaCodecCompressedSource::open(file_path, described_size)?,
+            ))
+        }
+
+        fn create_joining_export_sink(
+            &self,
+            settings: &ExportSinkSettings,
+            video: &JoinedVideo,
+        ) -> Result<Box<dyn JoiningExportSink>, MediaError> {
+            Ok(Box::new(joined_sink::MediaCodecJoiningSink::create(
+                settings, video,
+            )?))
         }
 
         fn create_sound_export_sink(
