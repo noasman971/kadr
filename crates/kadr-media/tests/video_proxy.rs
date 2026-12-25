@@ -423,6 +423,33 @@ fn making_a_proxy_stops_when_asked() {
 }
 
 #[test]
+fn a_proxy_that_cannot_be_written_fails_without_waiting_for_the_video() {
+    let folder = tempfile::tempdir().unwrap();
+    let backend = FfmpegBackend::new().unwrap();
+    let source = folder.path().join("barcode.mp4");
+    // Many more pictures than wait between the threads: those that decode and shrink
+    // must stop although nobody takes the rest.
+    write_barcode_video(&backend, &source, size(640, 360), FrameRate::FPS_30, 90);
+    let mut frames_seen = 0;
+
+    let result = backend.make_video_proxy(
+        &VideoProxySettings {
+            source_path: source,
+            output_path: folder.path().join("no such folder").join("proxy.mp4"),
+            picture_size: size(320, 180),
+            frames_per_keyframe: FRAMES_PER_KEYFRAME,
+        },
+        &mut |_| {
+            frames_seen += 1;
+            ControlFlow::Continue(())
+        },
+    );
+
+    assert!(result.is_err());
+    assert_eq!(frames_seen, 0);
+}
+
+#[test]
 fn odd_or_empty_proxy_sizes_are_refused() {
     let folder = tempfile::tempdir().unwrap();
     let backend = FfmpegBackend::new().unwrap();
