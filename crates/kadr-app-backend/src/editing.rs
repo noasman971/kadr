@@ -2463,6 +2463,7 @@ mod tests {
                 adopts_first_video_format: false,
                 undo_label: None,
                 redo_label: None,
+                files: &crate::known_files::KnownFiles::default(),
             },
         );
         let still = view
@@ -3883,7 +3884,8 @@ mod tests {
                     RegionSampleOrigin::Tracker,
                 ),
                 sample(2, TrackingConfidence::Lost, RegionSampleOrigin::Tracker),
-            ],
+            ]
+            .into(),
             ..TrackedBlur::with_default_style()
         };
         session

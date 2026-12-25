@@ -37,7 +37,7 @@ use kadr_core::timeline::{Track, TrackKind};
 use kadr_engine::FramesNeverAnalysedByBlur;
 
 use super::clip_settings::{reset_picture_to_size, speed_from_multiplier};
-use super::cut_transitions::{clip_touching_end, is_main_track, remove_entry_if_any};
+use super::cut_transitions::{is_main_track, remove_entry_if_any};
 use super::time_settings::SpeedPresetChoice;
 use super::titles::TITLES_TRACK_NAME;
 use super::transitions::outcome_of_change;
@@ -358,7 +358,7 @@ fn remove_transitions_around(
 ) -> Result<(), EditError> {
     remove_entry_if_any(transaction, clip_id)?;
     let (track, clip) = transaction.project().require_clip(clip_id)?;
-    if let Some(next_id) = clip_touching_end(track, clip).map(|next| next.id) {
+    if let Some(next_id) = track.clip_touching_end_of(clip).map(|next| next.id) {
         remove_entry_if_any(transaction, next_id)?;
     }
     remove_own_transitions(transaction, clip_id)

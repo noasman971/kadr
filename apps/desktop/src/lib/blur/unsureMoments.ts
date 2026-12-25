@@ -2,6 +2,7 @@
 // blur's tracker was unsure, across the edit, and the next one to look at.
 
 import type { BlurOfClip, ClipView, ProjectView, UnsureRangeView } from "../api/types";
+import { findClip } from "../timeline/clipIndex";
 
 export interface UnsureMoment {
   clipId: number;
@@ -71,9 +72,8 @@ export interface BlurName {
 
 /** How to name `blurs` in `view`; a blur no longer there is left out. */
 export function namesOfBlurs(view: ProjectView, blurs: BlurOfClip[]): BlurName[] {
-  const clips = view.tracks.flatMap((track) => track.clips);
   return blurs.flatMap(({ clipId, effectId }) => {
-    const clip = clips.find((candidate) => candidate.id === clipId);
+    const clip = findClip(view, clipId);
     const index = clip ? clip.trackedBlurs.findIndex((blur) => blur.effectId === effectId) : -1;
     return clip && index >= 0 ? [{ clipName: clip.name, blurNumber: index + 1 }] : [];
   });

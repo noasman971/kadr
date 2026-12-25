@@ -794,6 +794,7 @@ export interface ProjectView {
   revision: number;
   name: string;
   filePath: string;
+  /** Why the last save that ended failed; the change this view shows may still be on its way (`SaveOutcome`). */
   saveFailure: string | null;
   settings: SettingsView;
   adoptsFirstVideoFormat: boolean;
@@ -803,6 +804,15 @@ export interface ProjectView {
   tracks: TrackView[];
   undoLabel: string | null;
   redoLabel: string | null;
+}
+
+/** How the saving of the changes made so far ended (`project_commands.rs`). */
+export interface SaveOutcome {
+  openingIdentity: number;
+  /** Why the project could not be saved, or `null`. */
+  saveFailure: string | null;
+  /** A file the last view shows was lost or found since: it is out of date. */
+  missingFilesChanged: boolean;
 }
 
 /** What Claude did to the project, sent by the back end (`claude_link.rs`). */

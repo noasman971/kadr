@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::clip::Clip;
 use crate::color::Color;
-use crate::effect::EffectKind;
+use crate::effect::{EffectKind, RegionSample};
 use crate::error::EditError;
 use crate::ids::{ClipId, IdAllocator, MediaAssetId, TrackId};
 use crate::media_asset::{MediaAsset, PictureSize};
@@ -229,9 +229,14 @@ impl Project {
             for effect in &mut clip.effects {
                 match &mut effect.kind {
                     EffectKind::TrackedBlur(blur) => {
-                        for sample in &mut blur.region_samples {
-                            sample.region = orientation.upright_region(sample.region, upright_size);
-                        }
+                        blur.region_samples = blur
+                            .region_samples
+                            .iter()
+                            .map(|sample| RegionSample {
+                                region: orientation.upright_region(sample.region, upright_size),
+                                ..*sample
+                            })
+                            .collect();
                     }
                     // The analysis read the pictures as the project described
                     // them: lying, like the file's size.

@@ -1,7 +1,15 @@
 import { describe, expect, it } from "vitest";
 
 import type { ClipView, TrackView } from "../api/types";
-import { collectSnapPoints, cutTimes, findOverlappingClip, snapEdges, trackAcceptsClip, trimLimits } from "./placement";
+import {
+  SnapPointsOfGesture,
+  collectSnapPoints,
+  cutTimes,
+  findOverlappingClip,
+  snapEdges,
+  trackAcceptsClip,
+  trimLimits,
+} from "./placement";
 
 const SECOND = 705_600_000;
 const FRAME = SECOND / 30;
@@ -95,6 +103,24 @@ describe("snapping", () => {
     expect(withBeats.map((point) => point.ticks / SECOND).sort((a, b) => a - b)).toEqual([0, 0, 0, 0.5, 1, 2]);
     const movingMusic = collectSnapPoints([track([music], "audio")], 0, new Set([3]));
     expect(movingMusic.map((point) => point.ticks)).toEqual([0, 0]);
+  });
+
+  it("collects the points of a gesture once, but for the playhead", () => {
+    const tracks = [track([clip(1, 0, 4), clip(2, 6, 2)])];
+    const gesturePoints = new SnapPointsOfGesture();
+    const first = gesturePoints.of(tracks, 5 * SECOND, 2);
+    expect(first).toEqual(points);
+    // A trim moves the playhead at every move of the pointer.
+    const second = gesturePoints.of(tracks, 3 * SECOND, 2);
+    expect(second).toBe(first);
+    expect(second).toEqual(collectSnapPoints(tracks, 3 * SECOND, new Set([2])));
+
+    // Another gesture, and tracks changed meanwhile (by Claude).
+    expect(gesturePoints.of(tracks, 0, null)).toEqual(collectSnapPoints(tracks, 0, new Set()));
+    const changedTracks = [track([clip(1, 1, 4)])];
+    expect(gesturePoints.of(changedTracks, 0, null)).toEqual(collectSnapPoints(changedTracks, 0, new Set()));
+    gesturePoints.forget();
+    expect(gesturePoints.of(changedTracks, 9, 1)).toEqual(collectSnapPoints(changedTracks, 9, new Set([1])));
   });
 });
 

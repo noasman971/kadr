@@ -30,6 +30,7 @@ export const englishMessages = {
   "topBar.projectName": "Project name",
   "topBar.saved": "Saved",
   "topBar.notSaved": "Not saved",
+  "topBar.saving": "Saving…",
   "topBar.undo": "Undo",
   "topBar.undoStep": "Undo: {step}",
   "topBar.redo": "Redo",
@@ -1210,6 +1211,7 @@ export const englishMessages = {
   "error.details": "Details",
 
   "dialog.openProject": "Open a project",
+  "dialog.saveProject": "Save the project elsewhere",
   "dialog.importMedia": "Import files",
   "dialog.kadrProjects": "Kadr projects",
   "dialog.mediaFiles": "Videos, pictures and sounds",
@@ -1235,6 +1237,13 @@ export const englishMessages = {
   "settings.proxies.cache": "Proxies on this computer: {size}",
   "settings.proxies.clear": "Delete the proxies",
   "settings.proxies.cleared": "Proxies deleted: {size} freed",
+
+  "unsaved.title": "The last changes are not saved",
+  "unsaved.consequence": "Save the project somewhere else, or its last changes will be lost.",
+  "unsaved.leave": "Leave without saving",
+  "unsaved.closeWindow": "Close without saving",
+  "unsaved.stay": "Keep editing",
+  "unsaved.saveElsewhere": "Save elsewhere…",
 
   "common.close": "Close",
   "common.cancel": "Cancel",

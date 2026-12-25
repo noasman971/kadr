@@ -1207,3 +1207,38 @@ Details: [docs/architecture.md](docs/architecture.md).
 - Emulators can vanish mid-session (both did on 2026-12-04, with nothing in
   Windows' logs): when adb says the device is not found, look for `qemu`
   processes, and restart only your own emulator on its own port.
+- **The project is written just after the answer to an edit** (decision 0076). Whoever
+  reads its file, tests included, first waits for `OpenProject::saving().finish()`,
+  without holding the project. The apps write project files with
+  `project_writer::write_project_file`, never `save_project_file` directly.
+- **Whoever closes or replaces the open project calls `OpenProject::save_before_leaving`
+  while holding its slot**, and refuses when it fails. Never `take()` it out first: an
+  app that exits meanwhile finds nothing to wait for, and the last edit is lost.
+- On Android, going to the background does not wait for the app: tao posts `onPause` to
+  another thread and returns. `WindowEvent::Suspended` can start work, never hold the
+  system back.
+- The desktop's view is replaced, never changed in place (`$state.raw`): a value changed
+  inside it draws nothing. Unchanged clips keep their objects from one view to the next
+  (`viewReuse.ts`), and only the clips on screen are in the page (`drawnClips.ts`): a
+  script looking for a clip's element scrolls to it first.
+- A view never asks the disk (`KnownFiles`), or a sleeping disk freezes every edit. Find
+  the clips touching another with `Track::clip_touching_start_of` / `clip_touching_end_of`,
+  never by a search per clip; `project_view_reference.rs` compares the view with the slow,
+  simple one.
+- The scratchpad is shared by every agent of a session: work in a folder of your own
+  there, and never clean it with a wildcard.
+- **Overlays on the phone** (decision 0157) are ordinary clips on a video track above the
+  main one. A track above it that holds a video, a photo or a freeze frame is an overlay
+  lane, any other a title lane (`isOverlayTrack`, `titleLanes.ts`). A tool that finds a
+  clip by lane asks `overlayOf` too, and `acceptView` must know it, or the selection is
+  lost at the next edit.
+- Put clips on overlay tracks with `editing/overlays.rs` only: it keeps them under the
+  titles, removes a track left empty, and never lets a tool put one past the end of the
+  main video (`brought_within`, `lay_over`), or the project goes on over black. An
+  overlay has its own requests for speed, speed curve, copy and reset
+  (`setOverlaySpeed`…): the main clips' ones are refused when the next overlay is in the
+  way, or bring it to full size, hiding the video. An edit that moves the subtitles is
+  not for an overlay.
+- The phone's page can be looked at without a phone: Vite with a script that answers
+  `window.__TAURI_INTERNALS__.invoke` and the `kadr-frame` address, in a headless Edge
+  driven through DevTools with touch events (360 px wide).

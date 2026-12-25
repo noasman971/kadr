@@ -30,6 +30,7 @@ export const frenchMessages: Messages = {
   "topBar.projectName": "Nom du projet",
   "topBar.saved": "Enregistré",
   "topBar.notSaved": "Non enregistré",
+  "topBar.saving": "Enregistrement…",
   "topBar.undo": "Annuler",
   "topBar.undoStep": "Annuler : {step}",
   "topBar.redo": "Rétablir",
@@ -1210,6 +1211,7 @@ export const frenchMessages: Messages = {
   "error.details": "Détails",
 
   "dialog.openProject": "Ouvrir un projet",
+  "dialog.saveProject": "Enregistrer le projet ailleurs",
   "dialog.importMedia": "Importer des fichiers",
   "dialog.kadrProjects": "Projets Kadr",
   "dialog.mediaFiles": "Vidéos, images et sons",
@@ -1235,6 +1237,13 @@ export const frenchMessages: Messages = {
   "settings.proxies.cache": "Proxys sur cet ordinateur : {size}",
   "settings.proxies.clear": "Supprimer les proxys",
   "settings.proxies.cleared": "Proxys supprimés : {size} libérés",
+
+  "unsaved.title": "Les dernières modifications ne sont pas enregistrées",
+  "unsaved.consequence": "Enregistrez le projet ailleurs, sinon ses dernières modifications seront perdues.",
+  "unsaved.leave": "Quitter sans enregistrer",
+  "unsaved.closeWindow": "Fermer sans enregistrer",
+  "unsaved.stay": "Continuer le montage",
+  "unsaved.saveElsewhere": "Enregistrer ailleurs…",
 
   "common.close": "Fermer",
   "common.cancel": "Annuler",

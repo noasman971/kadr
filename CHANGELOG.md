@@ -8,6 +8,34 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
 
 ## [Unreleased]
 
+### Added (videos and photos over the video, on the phone)
+
+- On the phone, *Overlay* lays videos and photos over the main video from the playhead,
+  at half its size. Fingers move, pinch and turn them on the preview; on the timeline
+  they have their own lanes, where they are moved and trimmed (decision record 0157).
+- *Move on top* takes a clip out of the main video and lays it over the others; *Move to
+  the video* puts an overlay back into it.
+- An overlay stops with the main video: added near its end, it comes back to end with it.
+  Made slower, it goes to a lane above when the next one is in the way.
+- Videos and photos that the computer placed above the main video can now be selected and
+  edited on the phone.
+
+### Changed (edits answered at once)
+
+- Edits are answered at once, whatever the project's length: the project is saved just
+  after the answer instead of before it, and its description is built in one pass
+  (decision record 0076). With 500 clips, the computer's part of an edit went from about
+  20 to 55 ms to under 3 ms; with 5,000 clips, from about half a second to 30 ms.
+- On the computer, only the clips an edit changed are drawn again, and only the clips on
+  screen are drawn.
+- Opening a project of many videos is several times quicker: its files are checked
+  several at a time.
+- A project whose files are on a sleeping or network disk no longer freezes at each
+  edit; a file that disappears may be marked missing a moment later than before.
+- On the computer, going home or closing the window waits for the last save. When the
+  project cannot be saved, Kadr asks what to do (save it elsewhere, keep editing, leave
+  without saving) instead of closing, and Claude cannot replace such a project.
+
 ### Added (edges that hold on the phone's timeline)
 
 - On the phone's timeline, the edge of a clip, a title, a subtitle or a sound lands on
