@@ -399,6 +399,124 @@ fn sound_with_slightly_irregular_times_gets_no_silence() {
     }
 }
 
+/// Writes `sound` in MP2, as DVDs and old cameras do, into the format `path` ends with.
+/// The packets whose number `is_damaged` picks hold nothing a decoder can read.
+fn write_mp2_sound(path: &Path, sound: &AudioBuffer, is_damaged: impl Fn(usize) -> bool) {
+    ffmpeg::init().unwrap();
+    let sample_rate = sound.sample_rate_in_hertz();
+    let codec = ffmpeg::encoder::find_by_name("mp2").unwrap();
+    let time_base = ffmpeg::Rational(1, sample_rate as i32);
+    let format = ffmpeg::format::Sample::I16(ffmpeg::format::sample::Type::Packed);
+    let mut output = ffmpeg::format::output(path).unwrap();
+    let mut encoder = ffmpeg::codec::Context::new_with_codec(codec)
+        .encoder()
+        .audio()
+        .unwrap();
+    encoder.set_rate(sample_rate as i32);
+    encoder.set_format(format);
+    encoder.set_channel_layout(ffmpeg::ChannelLayout::STEREO);
+    encoder.set_time_base(time_base);
+    encoder.set_bit_rate(256_000);
+    let mut encoder = encoder.open().unwrap();
+    let mut stream = output.add_stream(codec).unwrap();
+    stream.set_time_base(time_base);
+    stream.set_parameters(&encoder);
+    output.write_header().unwrap();
+    let mut packet_number = 0;
+    let mut write_ready_packets = |encoder: &mut ffmpeg::encoder::Audio| {
+        let mut packet = ffmpeg::Packet::empty();
+        while encoder.receive_packet(&mut packet).is_ok() {
+            if is_damaged(packet_number) {
+                packet.data_mut().unwrap().fill(0);
+            }
+            packet_number += 1;
+            packet.set_stream(0);
+            packet.rescale_ts(time_base, output.stream(0).unwrap().time_base());
+            packet.write_interleaved(&mut output).unwrap();
+        }
+    };
+    let samples_per_frame = encoder.frame_size() as usize;
+    let frames = sound
+        .interleaved_samples()
+        .chunks_exact(samples_per_frame * 2);
+    for (index, samples) in frames.enumerate() {
+        let layout = ffmpeg::ChannelLayout::STEREO;
+        let mut frame = ffmpeg::frame::Audio::new(format, samples_per_frame, layout);
+        frame.set_rate(sample_rate);
+        frame.set_pts(Some((index * samples_per_frame) as i64));
+        for (bytes, sample) in frame.data_mut(0).chunks_exact_mut(2).zip(samples) {
+            bytes.copy_from_slice(&((sample * 32_767.0) as i16).to_ne_bytes());
+        }
+        encoder.send_frame(&frame).unwrap();
+        write_ready_packets(&mut encoder);
+    }
+    encoder.send_eof().unwrap();
+    write_ready_packets(&mut encoder);
+    output.write_trailer().unwrap();
+}
+
+/// A jump in an MPEG-PS file lands in the middle of a compressed frame, whose end the
+/// decoder refuses: the export of any clip cut in a `.mpg` file with sound failed.
+#[test]
+fn a_range_of_an_mpeg_ps_file_is_that_range_of_the_whole_sound() {
+    let directory = tempfile::tempdir().unwrap();
+    let file = directory.path().join("camera.mpg");
+    let sample_rate = 48_000;
+    write_mp2_sound(&file, &rising_tone(sample_rate), |_| false);
+    let whole = read_whole_sound(&file, sample_rate);
+    for start in RANGE_STARTS_IN_MILLISECONDS {
+        let range = read_range(&file, start, PlaybackSpeed::NORMAL, sample_rate);
+        let first_sample = samples_in(start, sample_rate);
+        let difference = largest_difference(&range, &whole[first_sample * 2..][..range.len()]);
+        assert!(
+            difference <= LARGEST_DIFFERENCE,
+            "from {start} ms: {} samples early, {difference} apart",
+            samples_early(&range, &whole, first_sample)
+        );
+    }
+}
+
+#[test]
+fn silence_stands_for_a_damaged_packet_and_nothing_else_moves() {
+    let directory = tempfile::tempdir().unwrap();
+    let sample_rate = 48_000;
+    let [complete, damaged] = [("complete", usize::MAX), ("damaged", 60)].map(|(name, number)| {
+        // NUT, FFmpeg's own format, stores the packets as they are, with exact times.
+        let file = directory.path().join(format!("{name}.nut"));
+        write_mp2_sound(&file, &rising_tone(sample_rate), |packet| packet == number);
+        read_whole_sound(&file, sample_rate)
+    });
+    let from = |milliseconds: u64| samples_in(milliseconds, sample_rate) * 2;
+    // The 60th packet holds 24 ms from 1 440, 10 ms late as MP2 encoders are; the
+    // decoder mixes the start of each packet with the end of the one before.
+    assert!(damaged[from(1_455)..from(1_460)].iter().all(|s| *s == 0.0));
+    for unharmed in [from(0)..from(1_425), from(1_500)..from(4_800)] {
+        let difference =
+            largest_difference(&damaged[unharmed.clone()], &complete[unharmed.clone()]);
+        assert!(
+            difference <= LARGEST_DIFFERENCE,
+            "{unharmed:?}: {difference}"
+        );
+    }
+}
+
+#[test]
+fn a_sound_damaged_from_end_to_end_is_not_given_as_silence() {
+    let directory = tempfile::tempdir().unwrap();
+    let file = directory.path().join("unreadable.nut");
+    write_mp2_sound(&file, &rising_tone(48_000), |packet| packet > 0);
+    let answer = backend().decode_audio_segment(&AudioSegmentRequest {
+        file_path: file,
+        source_start: Timestamp::from_milliseconds(4_000),
+        source_end: Timestamp::from_milliseconds(4_500),
+        speed: PlaybackSpeed::NORMAL,
+        output_sample_rate_in_hertz: 48_000,
+        output_samples_per_channel: 24_000,
+    });
+    let error = answer.expect_err("nothing of that range can be decoded");
+    assert!(error.to_string().contains("audio packet"), "{error}");
+}
+
 #[test]
 fn a_range_played_faster_starts_on_time_too() {
     let directory = tempfile::tempdir().unwrap();
