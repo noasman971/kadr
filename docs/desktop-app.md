@@ -632,7 +632,8 @@ Phase 8p (decision records 0110 to 0112, [ux.md](ux.md#sound-effects-and-beats-p
 ## Music and sounds found on the internet
 
 Decision record 0156, [ux.md](ux.md#music-and-sounds-found-on-the-internet). The library's
-*Sounds* tab is `SoundsTab.svelte` and `SoundRow.svelte`, its state
+*Sounds* tab is `SoundsTab.svelte`, `SoundRow.svelte` and `SoundsBeingAdded.svelte` (the
+downloads whose row is gone), its state
 `state/soundSearch.svelte.ts`, on top of two classes without Svelte that the phone uses
 too: `sounds/soundSearch.ts` (when a search starts, which answers count, which sentences
 show) and `sounds/soundListener.ts` (one sound at a time). The back end is
@@ -641,8 +642,15 @@ show) and `sounds/soundListener.ts` (one sound at a time). The back end is
 - **Searching:** `search_sounds` sends events through a `Channel`: `results` (rows to add
   under those there), `sourceFailed` and `done`. A search starts 400 ms after the last
   letter, or at once with Enter or a suggestion; a newer one stops the one before, and
-  `SoundSearcher` numbers them, so an older answer is never shown. For effects a first
+  `SoundSearcher` numbers them, so an older answer is never shown. A search stopped by
+  the back end never says `done`. For effects a first
   `done` comes at once, from the names Kadr holds; Wikimedia's may follow with a second.
+- **Order of the calls:** Tauri runs commands on several threads, so two calls made one
+  after the other may arrive in the other order, and a stop would end what was asked
+  after it. `SoundListener` and `SoundSearcher` therefore wait for the answer of a stop
+  before asking anything, send none when a call replaces another (the back end does it),
+  and ask once more when the call before ended theirs. An addition waits for the end of
+  the last call for the same sound, which the back end refuses to add twice at once.
 - **Identifiers only:** the back end keeps the sounds it found (`SoundSearch`), and the
   page names one by its `id`. An unknown id is `soundRefused`: the page can never
   make the back end fetch an address.
@@ -656,12 +664,18 @@ show) and `sounds/soundListener.ts` (one sound at a time). The back end is
   closing the project (`AppState::stop_analyses_of_open_project`), stops it
   (`superseded`, ignored), and no file is left. A download cut in the middle is
   `soundDownloadStopped`: asking again goes on from there.
+- **Landing:** the new clip is selected only if the user did nothing else meanwhile
+  (`isStillFollowed` in `state/soundSearch.svelte.ts`: same selection, focus not
+  outside the tab, no blur or colour being picked). Anything that changes the selection
+  by itself needs the same care: it closes the inspector's fields, and the next letters
+  typed become shortcuts.
 - **Files:** `<project folder>/<project name> - Sounds/<title> - <author>.mp3`, with
   `<file>.credit.json` beside it. A sound already there, or already in the project, is not
   fetched again.
 - **Credits:** `project_sound_credits` reads the credit files of the sounds the clips
   really play. `soundCredits` (front end) asks again after each change of the project while
-  the tab is open, and when an export ends.
+  the tab is open. `exportJob` asks for its own when an export starts, since the file is
+  made from the project as it is then (`creditsText`).
 - **End with the video** (`fitSoundToVideo`) is an ordinary edit, offered by the menu of a
   sound that goes on after the last picture (`sounds/endWithVideo.ts`).
 - **Trying it without the sites** (debug builds only): with `KADR_SOUND_SITES_PORT` set to

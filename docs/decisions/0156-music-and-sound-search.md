@@ -43,6 +43,13 @@ with a sentence saying what they forbid. Licences without derivatives, and those
 does not know, are never shown: a video is a derivative. The licence is read again in
 the album's own description, never only in the search's answer.
 
+**Words.** The sites are in English and most users type in French: `vocabulary.rs`
+gives the English words of a few hundred genres, moods and noises, written by hand (no
+service translates). When nothing says every word typed, a second search keeps only
+those of the vocabulary: "chien qui grommelle" then finds dogs. Single words read aloud
+for dictionaries, thousands of files of Wikimedia Commons, are left out by their
+category.
+
 **Known songs.** The sites asked hold none, except by mistake: titles such as "type
 beat", "remix" or "cover" are dropped, because that is where unlicensed songs hide. The
 list says that Kadr cannot provide known songs, and what to do instead.
@@ -57,7 +64,7 @@ address.
 
 **A site that is busy** (429, 503, or an answer that says so) is left alone for the
 time it asks. The other sources go on, and the list says that some results may be
-missing. Rows are only added under those shown: none moves under the pointer.
+missing. A search left for another one asks nothing more. Rows are only added under those shown: none moves under the pointer.
 
 **The file.** A sound chosen is fetched to a temporary file, continued with a `Range`
 request when it was cut, and checked: size, first bytes, then a real reading by the
@@ -70,7 +77,7 @@ field of the project: the format stays at 15, and a project given to an older Ka
 loses nothing. The credits of a project are those of the sounds its clips really play,
 in English whatever the interface's language, as the licences write them. They are
 offered at the two moments they are useful: in the *Sounds* tab, and once an export is
-finished.
+finished, for the sounds that file holds.
 
 **Length.** Music usually lasts longer than the video, and an edit lasts as long as its
 longest track: three minutes of music under twenty seconds of pictures would export
