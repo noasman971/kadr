@@ -99,7 +99,7 @@ programs are the same wherever the size of the pictures is.
 | Quick picture, 4K original | 717 to 1 236 ms | 191 to 225 ms | 3.7 to 6.5 times |
 | A video opened again, up to its first picture, 1080p | 907 ms | 755 ms | 1.2 times |
 | the same, 4K HEVC and 4K H.264 | 2 865 and 6 312 ms | 1 483 and 1 375 ms | 1.9 and 4.6 times |
-| A 4K original's frames in order | 9.1 to 9.6 ms | 4.7 to 5.6 ms | 1.7 to 1.9 times |
+| A 4K original's frames in order, median | 9.1 to 9.6 ms | 4.7 to 5.6 ms | 1.7 to 1.9 times; no clear change on average, where decoding takes the time |
 | Jumps in a 4K original | 957 to 990 ms | 628 to 833 ms | 1.1 to 1.6 times |
 | Handing 1080p pictures to NVENC, 600 of them | 2.5 to 3.2 s | 2.1 to 2.5 s | 1 to 1.5 times |
 | Handing 4K pictures to NVENC, 200 of them | 3.9 to 4.0 s | 2.4 to 3.5 s | 1.1 to 1.7 times |
@@ -111,6 +111,12 @@ the byte as those of the old code. Seventy steps back in each video show the fra
 reading in order shows; the old code showed the keyframe after it for two of them in the
 HEVC one. Moves forwards in an original gained nothing clear: a keyframe every two
 seconds, as these videos have, is as far as the old limit.
+
+Making pictures smaller must stay on the preview's own thread, as its other loops do
+(decision record 0131). The example `proxy_speed` leaves it to every core, where it takes
+processors from the decoder: on this busy computer, reading 5 seconds of 4K in order took
+0.7 to 4.8 times as long as with the old code (14 pairs, 1.9 in the middle), and 0.6 to
+1.2 times as long with one thread (`RAYON_NUM_THREADS=1`, 6 pairs).
 
 What it costs in memory, for a program that does nothing else:
 
