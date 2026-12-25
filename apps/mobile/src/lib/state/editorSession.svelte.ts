@@ -191,7 +191,8 @@ export class EditorSession {
   facts = $state<AppFacts>({ canPickVideos: false, canShare: false, mediaFolder: "" });
   projects = $state<ProjectSummary[]>([]);
   mediaVideos = $state<MediaVideo[]>([]);
-  view = $state<ProjectView | null>(null);
+  /** The open project. Always replaced whole, never changed in place: its hundreds of clips are not watched one by one. */
+  view = $state.raw<ProjectView | null>(null);
   playheadTicks = $state(0);
   isPlaying = $state(false);
   hasFrame = $state(false);
