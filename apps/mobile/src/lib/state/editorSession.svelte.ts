@@ -340,10 +340,23 @@ export class EditorSession {
     return view && this.selectedClipId !== null ? audioClipOf(view, this.selectedClipId) : null;
   }
 
-  /** Whether every track that plays sound is muted (the timeline's speaker, `setAllTracksMuted`). */
-  get isAllMuted(): boolean {
+  /**
+   * What the timeline's speaker shows: whether the sound of the main track's
+   * videos plays or is silenced; `null` when they have none. A project whose
+   * every sound was silenced at once, as the speaker did before, is `silenced` too.
+   */
+  get videosSound(): "playing" | "silenced" | null {
+    const main = this.view ? mainTrackOf(this.view) : null;
+    if (this.isEverySoundMuted || (main?.hasSound && main.isMuted)) {
+      return "silenced";
+    }
+    return main?.hasSound ? "playing" : null;
+  }
+
+  /** Whether several tracks play sound, and all are muted. */
+  private get isEverySoundMuted(): boolean {
     const tracks = this.view?.tracks.filter((track) => track.hasSound) ?? [];
-    return tracks.length > 0 && tracks.every((track) => track.isMuted);
+    return tracks.length > 1 && tracks.every((track) => track.isMuted);
   }
 
   /** The selected subtitle cue and its track, when a cue is selected. */
@@ -902,9 +915,18 @@ export class EditorSession {
     }
   }
 
-  /** Mutes every track that plays sound, or lets them all play again. */
-  async setAllMuted(isMuted: boolean): Promise<void> {
-    await this.edit({ type: "setAllTracksMuted", isMuted });
+  /**
+   * The timeline's speaker: silences the main track's videos, the music and the
+   * sounds playing on, or turns their sound back on; every sound at once when all
+   * of them are silenced, for nothing else on the phone does it.
+   */
+  async toggleVideosSound(): Promise<void> {
+    const main = this.view ? mainTrackOf(this.view) : null;
+    if (this.isEverySoundMuted) {
+      await this.edit({ type: "setAllTracksMuted", isMuted: false });
+    } else if (main) {
+      await this.edit({ type: "setTrackMuted", trackId: main.id, isMuted: !main.isMuted });
+    }
   }
 
   /** Moves the main track's clip `clipId` to `place` in its order (a long press and a drag). */

@@ -1705,7 +1705,7 @@ describe("adding media and music", () => {
     expect(backend.applyEdit).toHaveBeenLastCalledWith({ type: "removeClips", clipIds: [30], closeGaps: false }, 7);
   });
 
-  it("reorders the main track in one step, and mutes every sound at once", async () => {
+  it("reorders the main track in one step", async () => {
     const session = await sessionWithMusic();
     await session.reorderClip(4, 0);
     expect(backend.applyEdit).toHaveBeenLastCalledWith({ type: "moveClipInTrackOrder", clipId: 4, newPlace: 0 }, 7);
@@ -1713,10 +1713,43 @@ describe("adding media and music", () => {
     backend.applyEdit.mockClear();
     await session.reorderClip(3, 0);
     expect(backend.applyEdit).not.toHaveBeenCalled();
+  });
 
-    expect(session.isAllMuted).toBe(false);
-    await session.setAllMuted(true);
-    expect(backend.applyEdit).toHaveBeenLastCalledWith({ type: "setAllTracksMuted", isMuted: true }, 7);
+  /** Has the project say which of its two tracks with sound are muted, as the back end answers. */
+  function withMuted(view: ProjectView, main: boolean, music: boolean): ProjectView {
+    return { ...view, tracks: view.tracks.map((track) => ({ ...track, isMuted: track.kind === "audio" ? music : main })) };
+  }
+
+  it("silences the videos and leaves the music playing, then turns their sound back on", async () => {
+    const session = await sessionWithMusic();
+    expect(session.videosSound).toBe("playing");
+    backend.applyEdit.mockResolvedValue({
+      view: withMuted(projectWithMusic(2), true, false),
+      outcome: { createdClipIds: [], notices: [] },
+    } as unknown as EditResponse);
+    await session.toggleVideosSound();
+    expect(backend.applyEdit).toHaveBeenLastCalledWith({ type: "setTrackMuted", trackId: 1, isMuted: true }, 7);
+    expect(session.videosSound).toBe("silenced");
+    await session.toggleVideosSound();
+    expect(backend.applyEdit).toHaveBeenLastCalledWith({ type: "setTrackMuted", trackId: 1, isMuted: false }, 7);
+  });
+
+  it("brings every sound back in a project whose every sound was silenced", async () => {
+    const session = await sessionWithMusic();
+    backend.openProject.mockResolvedValue(withMuted(projectWithMusic(1, 8), true, true));
+    await session.openProject("Older.kadr");
+    expect(session.videosSound).toBe("silenced");
+    await session.toggleVideosSound();
+    expect(backend.applyEdit).toHaveBeenLastCalledWith({ type: "setAllTracksMuted", isMuted: false }, 8);
+  });
+
+  it("shows no speaker when the main track has no sound", async () => {
+    const session = await sessionWithMusic();
+    const view = projectWithMusic(1, 8);
+    const silentMain = view.tracks.map((track) => ({ ...track, hasSound: track.kind === "audio" }));
+    backend.openProject.mockResolvedValue({ ...view, tracks: silentMain });
+    await session.openProject("Photos.kadr");
+    expect(session.videosSound).toBeNull();
   });
 });
 
