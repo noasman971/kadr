@@ -34,11 +34,37 @@ record says what it touches.
 | The phone waits less (Play, timeline, encoder) | [#97](https://github.com/noasman971/kadr/pull/97) | [0127](decisions/0127-the-phone-waits-less.md) |
 | Twelve ready-made looks, on both | [#98](https://github.com/noasman971/kadr/pull/98) | [0158](decisions/0158-ready-looks.md) |
 | Exports on several threads | [#99](https://github.com/noasman971/kadr/pull/99) | [0075](decisions/0075-exports-on-several-threads.md) |
-| Videos, sounds and proxies read and written faster | the last one | [0078](decisions/0078-reading-and-writing-files-faster.md) |
+| Videos, sounds and proxies read and written faster | [#100](https://github.com/noasman971/kadr/pull/100) | [0078](decisions/0078-reading-and-writing-files-faster.md) |
+| Clips cut in `.mpg` files export with their sound | [#101](https://github.com/noasman971/kadr/pull/101) | |
+
+All of it is in `main`. An installer for the computer and an APK for the phone were made
+from it on the desktop PC. The installer's Kadr was tried there (a project, playback, the
+new tabs, a sound search, an export), and the phone's own APK on an emulator (a project, a
+cut, a video on top, a look, a sound search, an export). **The APK carries the desktop
+PC's key**: sign it again on the laptop, whose key the owner's phone knows, and never
+uninstall Kadr from the phone.
+
+**Measured again with everything together**, the program of before and the new one in
+turn, on a PC that other programs kept busy (the better of two runs; one run for the
+analyses):
+
+| What | Before | After |
+|---|---|---|
+| Export of 100 cuts | 41.4 s | 6.9 s |
+| Export with a blur | 19.5 s | 5.5 s |
+| Stabilisation of 60 s of 1080p | 47.3 s | 10.7 s |
+| Tracking, 1080p benchmark | 6.0 s | 3.9 s |
+| Export of 20 s of 4K in 1080p | 12.0 s | 8.5 s |
+| Export with titles | 12.9 s | 10.6 s |
+| Export of one 1080p video, 60 s | 26.7 s | 25.9 s |
+
+Jumps to an exact frame of an original, and playback of a 4K original, are no quicker. The
+double speed measured earlier for one 1080p video alone did not come back in this sitting:
+measure it again on a quiet computer.
 
 **Not checked yet**, for want of a phone and of the owner's word on downloads:
 
-- nothing of this ran on a real phone. The first export there says in the log where its
+- nothing of this ran on a real phone, only on the emulator. The first export there says in the log where its
   time goes (`adb logcat -s Kadr`, docs/android.md);
 - no sound was downloaded from the real sites: the searches ran on them, the download and
   the *+* button on a server of our own;
