@@ -1011,6 +1011,11 @@ encoder; `kadr_engine::export_file` with MediaCodec). Sliders with named steps
 its frames per second, the project's or 24 to 60, and its bit rate, 5 to 100 Mbit/s or
 *Auto*, the recommended one, which stands at its rank; HEVC is offered when the phone has
 an encoder for it (`get_export_formats`, asked once when the sheet first opens). The
+switch *Copy what is not edited* ([decision
+0160](decisions/0160-copying-what-is-not-edited.md)), off at first and then remembered by
+the phone, says what this export would copy of the videos without encoding it again
+(`get_copy_estimate`), or why nothing; the compression is then that of the videos, and its
+choice is hidden. The
 sound is an MP3 (256 kbit/s, LAME compiled into Kadr, [decision
 0126](decisions/0126-mp3-with-lame-compiled-into-kadr-on-android.md)); a GIF
 240, 320 or 480 pixels on its shorter side at 10 to 25 frames per second, of

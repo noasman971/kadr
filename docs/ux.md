@@ -495,6 +495,15 @@ name's extension follow the choice.
   `.png`, `.jpg`) is shown after the name. An existing file is never replaced
   without a confirmation.
 - **Video**:
+  - **Copy what is not edited** (decision record
+    [0160](decisions/0160-copying-what-is-not-edited.md)), a switch, off until it is turned
+    on, then remembered. Off, a line says what it is for (*"Much quicker, with no loss of
+    quality, but the file is as heavy as your videos."*). On, the line says what this
+    export would copy: *"The whole video will be copied."*, *"0:42 of 1:00 will be copied;
+    the rest is encoded."*, or the main reason why nothing would (every part edited,
+    another size, another frame rate, parts too short between the cuts, a kind of video
+    Kadr cannot copy). When something is copied, the compression is that of the videos:
+    the choice shows it and cannot be changed. The estimated size follows.
   - **Compression**: *H.264* (default, *"plays everywhere"*) or *HEVC · H.265*
     (*"smaller file, recent devices"*). When nothing on this computer
     writes HEVC, it is greyed out, *"Not available on this computer"*, with the
@@ -533,7 +542,7 @@ Then **progress**: percentage, frame count (videos), elapsed and remaining time,
 top bar; the export uses the project as it was when it started).
 
 Then **done**: *Your video is ready* (or GIF, sound, picture), the
-file with its size and export time, the encoder used, *Show in folder*, *Play the
+file with its size and export time, how much was copied, the encoder used, *Show in folder*, *Play the
 video* (or *Open*). When a sound of the project must be credited, a line says so with
 *Copy the credits*. Or a **human error**: what happened, why, what to do (*"The disk is full…
 Free some space or pick another folder, then try again. Your previous file was not
