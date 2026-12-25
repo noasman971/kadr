@@ -33,15 +33,19 @@
   const HANDLE_REACH_IN_PIXELS = 10;
   /** Room the numbers beside the pointer take: near an edge, they go to its other side. */
   const READOUT_WIDTH_IN_PIXELS = 96;
-  const READOUT_HEIGHT_IN_PIXELS = 44;
+  const READOUT_HEIGHT_IN_PIXELS = 26;
   const READOUT_DISTANCE_IN_PIXELS = 16;
   const NUDGE_IN_PIXELS = 1;
   const LARGE_NUDGE_IN_PIXELS = 10;
+  /** The left button, in `PointerEvent.buttons`. */
+  const MAIN_BUTTON = 1;
 
   let surface: SVGSVGElement | undefined = $state();
   let heldPointerId: number | null = null;
   /** What the mouse holds: the pointer keeps its shape while it is away from the handle. */
   let heldCursor = $state<string | null>(null);
+  /** Clicked rather than reached with Tab: no focus ring, it would look like the outline of a choice. */
+  let isFocusedByMouse = $state(false);
   let pointer = $state.raw<Point>({ x: 0, y: 0 });
 
   const displayScale = $derived(view.settings.canvasWidth > 0 ? displayWidth / view.settings.canvasWidth : 0);
@@ -89,13 +93,20 @@
         return t("place.angle", { degrees: wholeNumber(rotation) });
     }
   });
-  const readoutPlace = $derived({
-    x:
-      pointer.x + READOUT_DISTANCE_IN_PIXELS + READOUT_WIDTH_IN_PIXELS > displayWidth
-        ? Math.max(0, pointer.x - READOUT_DISTANCE_IN_PIXELS - READOUT_WIDTH_IN_PIXELS)
-        : Math.max(0, pointer.x + READOUT_DISTANCE_IN_PIXELS),
-    y: Math.max(0, Math.min(pointer.y + READOUT_DISTANCE_IN_PIXELS, displayHeight - READOUT_HEIGHT_IN_PIXELS)),
-    isOnTheLeft: pointer.x + READOUT_DISTANCE_IN_PIXELS + READOUT_WIDTH_IN_PIXELS > displayWidth,
+  /** Beside the pointer: a corner or the round handle has the numbers on its outer side, not over the words. */
+  const readoutPlace = $derived.by(() => {
+    const middle = placeTool.readout?.kind === "move" ? undefined : handles?.middle;
+    const isOnTheLeft =
+      pointer.x + READOUT_DISTANCE_IN_PIXELS + READOUT_WIDTH_IN_PIXELS > displayWidth ||
+      (middle !== undefined && middle.x > pointer.x && pointer.x >= READOUT_DISTANCE_IN_PIXELS + READOUT_WIDTH_IN_PIXELS);
+    const isAbove = middle !== undefined && middle.y > pointer.y;
+    const x = isOnTheLeft
+      ? pointer.x - READOUT_DISTANCE_IN_PIXELS - READOUT_WIDTH_IN_PIXELS
+      : pointer.x + READOUT_DISTANCE_IN_PIXELS;
+    const y = isAbove
+      ? pointer.y - READOUT_DISTANCE_IN_PIXELS - READOUT_HEIGHT_IN_PIXELS
+      : pointer.y + READOUT_DISTANCE_IN_PIXELS;
+    return { x: Math.max(0, x), y: Math.max(0, Math.min(y, displayHeight - READOUT_HEIGHT_IN_PIXELS)), isOnTheLeft };
   });
 
   /** A line along the preview's very edge would be half hidden: one pixel inside, it is whole. */
@@ -130,6 +141,7 @@
     const kind = (target?.getAttribute("data-hold") ?? "move") as PressKind;
     event.preventDefault();
     // A field of the inspector sends its value as it loses the focus, before the press.
+    isFocusedByMouse = true;
     surface.focus({ preventScroll: true });
     surface.setPointerCapture(event.pointerId);
     heldPointerId = event.pointerId;
@@ -137,8 +149,20 @@
     placeTool.press(kind, point, keysOf(event), displayScale);
   }
 
+  /**
+   * Moves are heard on the window: the system may take the pointer's capture away
+   * (`lostpointercapture`) with the button still down, and the drag goes on.
+   */
   function handlePointerMove(event: PointerEvent): void {
-    const point = event.pointerId === heldPointerId ? canvasPointOf(event) : null;
+    if (event.pointerId !== heldPointerId) {
+      return;
+    }
+    if ((event.buttons & MAIN_BUTTON) === 0) {
+      // It came up where this window could not hear it.
+      handlePointerCancelled(event);
+      return;
+    }
+    const point = canvasPointOf(event);
     if (point) {
       placeTool.move(point, keysOf(event));
       heldCursor ??= placeTool.readout ? "move" : null;
@@ -160,8 +184,8 @@
     }
   }
 
-  /** The system took the pointer: nothing is placed (after a normal release, nothing is held any more). */
-  function handlePointerLost(event: PointerEvent): void {
+  /** The system took the pointer: nothing is placed. */
+  function handlePointerCancelled(event: PointerEvent): void {
     if (letGoOf(event)) {
       placeTool.cancel();
     }
@@ -206,6 +230,11 @@
     }
   }
 
+  function handleBlur(): void {
+    isFocusedByMouse = false;
+    placeTool.finishNudges();
+  }
+
   function handleKeyLetGo(event: KeyboardEvent): void {
     if (event.key === "Shift" || event.key === "Control") {
       placeTool.changeKeys(keysOf(event));
@@ -213,13 +242,20 @@
   }
 </script>
 
-<svelte:window onkeydowncapture={handleKeyFirst} onkeyup={handleKeyLetGo} />
+<svelte:window
+  onkeydowncapture={handleKeyFirst}
+  onkeyup={handleKeyLetGo}
+  onpointermove={handlePointerMove}
+  onpointerup={handlePointerUp}
+  onpointercancel={handlePointerCancelled}
+/>
 
 {#if placeTool.isOn}
   <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
   <svg
     bind:this={surface}
     class="surface"
+    class:by-mouse={isFocusedByMouse}
     width={displayWidth}
     height={displayHeight}
     viewBox="0 0 {displayWidth} {displayHeight}"
@@ -228,18 +264,14 @@
     tabindex="0"
     style:cursor={heldCursor}
     onpointerdown={handlePointerDown}
-    onpointermove={handlePointerMove}
-    onpointerup={handlePointerUp}
-    onpointercancel={handlePointerLost}
-    onlostpointercapture={handlePointerLost}
     ondblclick={handleDoubleClick}
     onkeydown={handleArrowKey}
-    onblur={() => placeTool.finishNudges()}
+    onblur={handleBlur}
   >
     {#if handles}
       <polygon class="body" points={outline} />
     {/if}
-    {#each placeTool.guides as guide (`${guide.direction} ${guide.at}`)}
+    {#each placeTool.guides as guide, index (index)}
       {@const at = insideEdge(guide.at * displayScale, guide.direction === "upright" ? displayWidth : displayHeight)}
       {#if guide.direction === "upright"}
         <line class="guide" x1={at} x2={at} y1={guide.from * displayScale} y2={guide.to * displayScale} />
@@ -307,6 +339,9 @@
   }
   .surface:focus-visible {
     outline-offset: -2px;
+  }
+  .surface.by-mouse {
+    outline: none;
   }
   .body {
     fill: transparent;

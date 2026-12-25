@@ -91,6 +91,8 @@
 
   $effect(() => {
     if (canShowFrames && !isPlaybackRunning) {
+      // The wanted frame is what this effect follows, even when one is on its way.
+      void wantedFrame;
       void renderWantedFrame();
     }
   });

@@ -22,6 +22,7 @@ const SMALLEST_SIDE = 32;
 export interface PlaceHandles {
   /** The box's corners, clockwise from the picture's own top left one (another way round when it is mirrored). */
   outline: Point[];
+  middle: Point;
   /** The corners' squares, with the pointer shown over each. */
   corners: Array<{ point: Point; cursor: string }>;
   /** The round handle, and where the line to it leaves the box. */
@@ -71,11 +72,11 @@ export function placeHandlesOf(
   const above = (from: Point, distance: number): Point => ({ x: from.x + up.x * distance, y: from.y + up.y * distance });
   const outside = above(top, TURN_DISTANCE + down.reach - down.half);
   if (isInside(outside, area)) {
-    return { outline, corners, turn: outside, turnFrom: top };
+    return { outline, middle: centre, corners, turn: outside, turnFrom: top };
   }
   // No room above it: inside the box, under its top edge or the preview's.
   const shownTop = keptInside(top, area);
-  return { outline, corners, turn: keptInside(above(shownTop, -TURN_DISTANCE), area), turnFrom: shownTop };
+  return { outline, middle: centre, corners, turn: keptInside(above(shownTop, -TURN_DISTANCE), area), turnFrom: shownTop };
 }
 
 /**
