@@ -184,13 +184,15 @@ Each thumbnail and waveform is made once, then kept in `overviews`, beside the
 proxies in the app's cache folder (`kadr_engine::overview_cache`, decision record
 0077), limited to 500 MB, the least recently used deleted first. A file's name there
 holds the media file's path, length and modification time: a media file that changes
-gets new ones. The thumbnail thread looks there as soon as it is asked, before making
-any other, and makes the thumbnails of one file asked together in the order of their
-times.
+gets new ones, and one that changes while it is read is read again. The thumbnail
+thread looks there as soon as it is asked, before making any other, and again when a
+thumbnail's turn comes, so one asked several times is made once. It makes the
+thumbnails of one file asked together in the order of their times. The last ones made
+are in memory too, so that they are not made again where nothing can be written.
 
 The page keeps what it drew in memory (`media/mediaCaches.svelte.ts`) and forgets it
 when the window gets the focus back: a file can only have changed while the user was
-in another program.
+in another program. What it still waits for is not asked again.
 
 ## Proxies
 
@@ -223,7 +225,9 @@ flowchart LR
   events (a video's state, at most four times a second), then lists the proxy in
   `ReadyProxies` and trims the cache to 10 GB (least recently used first, never the
   session's). A proxy made in an earlier session is thus used at once, even while
-  another one takes minutes to make.
+  another one takes minutes to make. A state is recorded with the change that causes
+  it, and told in that order (`ProxyShared::change_board`): a proxy stopped just as it
+  is queued is never made.
 - **In which order.** Both threads take the videos under the playhead first
   (`ProxyJobs::prefer_videos_shown_at`, called with every preview frame), then the
   open project's in the order of its timeline, then the others. The proxy being made
@@ -256,10 +260,13 @@ Web Audio is the clock. Pressing play:
    the next second whenever less than two are scheduled ahead.
 
 Two things make the first sound ready before it is asked (decision record 0077).
-Once the playhead has rested 200 ms, the preview panel asks for the second Play would
-ask first (`playback.prepareSoundAtPlayhead`), only for the back end to decode and
-keep it. And after each answer, the back end decodes the five seconds that follow
-(`PlaybackSound::prepare_after`, as on the phone).
+Once the playhead has rested 200 ms, the back end makes the second Play would ask
+first (`playback.prepareSoundAtPlayhead`, `prepare_timeline_sound`) and keeps it. Only
+a request for the very sound being made waits for it. After that sound, it stops if
+the playhead rests elsewhere or the edit plays. A clip made whole from more than a minute of its file (played faster, backwards
+or with effects) is left for Play. And after each answer, the back end decodes the five
+seconds that follow (`PlaybackSound::prepare_after`, as on the phone). Each project has
+its own sound (`OpenProjectSound`): nothing more is decoded for one that is left.
 
 A chunk that arrives late starts part-way through so it stays in sync. A clip
 played at normal speed without sound effects is decoded in parts of ten seconds,

@@ -56,9 +56,11 @@ the computer, in the app's own `Overviews` folder on a phone:
 
 - **A name says exactly what the file shows**: a hash of a format version, the media file's
   full path, length and modification time (`SourceFingerprint`, the proxies' own rule), and
-  the moment and size of a thumbnail or the precision of a waveform. The same words are in
-  the file and compared when it is read. A media file changed, replaced or moved is
-  another one: nothing of the old one is found.
+  the moment and size of a thumbnail, or the precision of a waveform and how much of the
+  file it reads (two projects may know a file by the lengths it had when each imported
+  it). The same words are in the file and compared when it is read. A media file changed,
+  replaced or moved is another one: nothing of the old one is found. One that changes
+  while it is read is read again, once.
 - **Nothing is lost**: pictures are PNG, exact to the pixel. Only exact pictures are kept:
   on a phone, a thumbnail read from an original is the keyframe before its moment, and is
   not.
@@ -68,15 +70,20 @@ the computer, in the app's own `Overviews` folder on a phone:
   used is marked so, at most once an hour).
 - **Nobody waits for a write**: a thread of its own compresses and writes. When more than
   256 overviews wait for it, the next ones are not kept.
+- **The last 16 MB made are in memory too**: found before they are written, and even where
+  they cannot be (a full disk).
 
 The thumbnail thread answers what it finds there as soon as it is asked, before making any
-other. It makes the thumbnails of one file asked within 100 ms of each other in the order
+other, and looks again when a thumbnail's turn comes: one asked several times is made
+once. It makes the thumbnails of one file asked within 100 ms of each other in the order
 of their times; the strip asked last still goes first. A decoder kept open on a file that
 changed is closed and opened again.
 
 The page kept its own copies by path alone. It now forgets them when the window gets the
 focus back, and asks again for what is on screen: a file can only change while the user is
-in another program, and the back end answers from what it kept.
+in another program, and the back end answers from what it kept. It leaves alone what it
+still waits for: a slow strip asked again at each return took a thread for each request,
+and the answer shows the file as it is when it comes anyway.
 
 ### Proxies
 
@@ -84,14 +91,24 @@ Two threads instead of one (`proxy_jobs.rs`): one looks for proxies in the cache
 video first, then reads the other videos' descriptions to know which need one; the other
 makes them. Both take the videos under the playhead first, then the open project's in the
 order of its timeline, then the others. The proxy being made is never stopped for another.
-Dropping `ProxyJobs` stops it, and waits for both threads.
+Dropping `ProxyJobs` stops it, and waits for both threads. What a change of the shared board
+records is told to the page in the same order, or a proxy stopped just as it is queued
+would be made all the same.
 
 ### Play
 
 - After each answer, the back end decodes the five seconds that follow
   (`PlaybackSound::prepare_after`), as it already did on the phone.
-- Once the playhead has rested 200 ms, the preview panel asks for the second Play would ask
-  first: the back end decodes it and keeps it.
+- Once the playhead has rested 200 ms, the back end makes the second Play would ask first and
+  keeps it (`PlaybackSound::prepare_where_playhead_rests`). A first version simply asked for
+  that second as Play does: a clip played faster is then decoded whole with the mixer held,
+  and Play elsewhere waited for it. After a rest on an hour of sound at 1.5 times its speed,
+  Play on another clip took 14 to 16 s, and takes 0.4 to 0.7 s now, as without any rest
+  (0.4 to 0.8 s; three runs). No request waits for a sound it does not need, a new rest or
+  Play stops what was being prepared after the sound being made, and one made from more
+  than a minute of its file is left for Play itself, which waits for it as it always did.
+- Each project has its own sound on the computer too (`OpenProjectSound`): what is still
+  being decoded for the one left neither fills the next one's memory nor takes its turn.
 - Play asks for the first sound while the audio output starts, instead of after.
 
 ### A quick picture while the playhead is dragged
@@ -115,11 +132,11 @@ every 2 s; "4K" is 21 s of H.264 at 60 Mbit/s.
 | What | Before | After | Times quicker (middle) |
 |---|---|---|---|
 | Each silence search after the first, 10 min of speech | 30 s | 0.7 ms | 43,000 (one run) |
-| The same, 60 s video and 4K | 1.7 to 5.2 s | 0.6 to 21 ms | 80 to 5,900 (2,000) |
+| The same, 60 s video and 4K | 1.7 to 5.2 s | 0.6 to 21 ms | 80 to 7,600 (2,000) |
 | Waveform at the second opening, 10 min of speech | 3.6 s | 1.1 ms | 3,400 (one run) |
 | The same, 60 s video and 4K | 1.2 to 11 s | 0.6 to 29 ms | 80 to 17,000 (1,800) |
-| Strip of 60 thumbnails at the second opening | 17 to 107 s | 47 to 650 ms | 26 to 1,200 (260) |
-| Play's first second of sound, once prepared | 0.7 to 4.7 s | 0.2 to 0.3 ms | 3,400 to 25,000 (7,300) |
+| Strip of 60 thumbnails at the second opening | 17 to 124 s | 47 to 650 ms | 26 to 1,200 (260) |
+| Play's first second of sound, once prepared | 0.7 to 4.7 s | 0.2 to 0.3 ms | 2,900 to 25,000 (7,000) |
 | A proxy in the cache, while the 4K video's is being made | 15 and 33 s | 2 and 33 ms | 1,000 and 7,000 |
 
 What does **not** get a thousand times quicker:
