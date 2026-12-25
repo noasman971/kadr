@@ -357,9 +357,10 @@ impl FfmpegVideoFrameSource {
 
     /// Jumps, then decodes forward to the frame on screen at `source_time`.
     ///
-    /// FFmpeg rounds the time of a jump to the stream's unit: asked for a moment just
-    /// before a keyframe, it lands on that keyframe, after the frame asked for. The jump
-    /// is then made again, earlier.
+    /// FFmpeg looks for keyframes by the time they are decoded at, a frame or two before
+    /// they are shown when frames are out of order, and rounds the time asked for to the
+    /// stream's unit. Asked for a moment just before a keyframe, it lands on that
+    /// keyframe, after the frame wanted: the jump is then made again, earlier.
     fn jump_to(&mut self, source_time: Timestamp) -> Result<(), MediaError> {
         for margin in JUMP_MARGINS {
             self.seek_to_keyframe_before(source_time, margin)?;

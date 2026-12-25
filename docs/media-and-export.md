@@ -11,6 +11,7 @@ The engine never calls FFmpeg directly. It uses a `MediaBackend`:
 |---|---|
 | `probe(path)` | A `MediaAssetDescription`: kind, duration, picture size, frame rate, sound format |
 | `open_video_source(path)` | A `VideoFrameSource`: `frame_at(source_time)` gives the exact picture on screen at that time |
+| `open_video_source_for_preview(path, …)` | The same frames, for the preview and thumbnails alone: pictures larger than Full HD made smaller, quick steps back |
 | `decode_audio_segment(request)` | An `AudioBuffer`: a range of sound, at a speed, stereo, at the exact requested length |
 | `create_export_sink(settings)` | An `ExportSink`: write video frames and sound in order, then `finish()` |
 | `create_sound_export_sink(settings)` | A `SoundExportSink`: the sound alone, in order, then `finish()` (M4A, WAV, MP3) |
@@ -30,8 +31,11 @@ interleaved stereo 32-bit float (`AudioBuffer`), whatever the source file uses.
 
 Compressed video can only be entered at keyframes. To show the frame at time *t*:
 
-1. If *t* is behind the current frame or more than 2 s ahead, jump to the keyframe
-   before *t* and flush the decoder.
+1. If *t* is behind the current frame or too far ahead, jump to the keyframe before *t*
+   and flush the decoder. Too far is more than 2 s for an export. For the preview it is
+   the longest distance seen between two keyframes of the file (at least half a second):
+   further, there is a keyframe on the way, and jumping to it decodes less. In a proxy,
+   whose keyframes are 5 frames apart, it is 200 ms.
 2. Decode forward. The source keeps **one frame ahead**: the current frame is right
    as long as the next one has not started.
 3. Convert only the frame actually shown (once, then shared through `Arc`): 8-bit
@@ -39,6 +43,25 @@ Compressed video can only be entered at keyframes. To show the frame at time *t*
    SDR (below).
 
 Requests in increasing order (export, playback) never jump. Still images decode once.
+
+A jump that lands after *t* is made again from earlier: FFmpeg goes by the time frames
+are decoded at, so just before a keyframe it lands on that keyframe, and MPEG-TS files do
+not jump to keyframes at all.
+
+What the FFmpeg backend does for speed, without changing any frame or sample (decision
+record [0078](decisions/0078-reading-and-writing-files-faster.md)):
+
+- **A file opened again is not examined again.** Opening a file decodes the first frames
+  of its streams; what was found about MP4 and MOV streams is kept (`known_files.rs`), and
+  the next opening only reads the header. No file is kept open.
+- **Stepping back** in the preview jumps once, then keeps the frames decoded on the way,
+  192 MB of them at most (`passed_frames.rs`): the next steps back need no jump. The next
+  jump gives them back.
+- **`quick_frame_near`** decodes the keyframe before *t* alone. Exports, analyses and the
+  computer's thumbnails never ask for it.
+- **Large pictures are made smaller first** for the preview: a 4K picture is averaged down
+  to its proxy's size, then converted. The preview of a 4K video without its proxy yet is
+  as sharp as with it.
 
 ## HDR videos
 
@@ -82,6 +105,10 @@ leaves that out: an AAC decoder gives nothing for the first frame after a jump a
 MP3 decoder a damaged one, and `asetpts` would close the gap, bringing the sound early.
 A gap of more than 10 ms in the file's own sound gets silence for the same reason; less
 is left alone, because containers round their times and phones' clocks are irregular.
+
+Once the first packet of sound has come, FFmpeg's demuxer passes over the packets of the
+other streams without reading them (`stream_choice.rs`), and the filters start no thread
+(`sound_filters.rs`): FFmpeg otherwise starts one per processor for each range read.
 
 Clip positions in samples are computed with the same rounding for every clip, so
 clips placed end to end leave no gap. Volumes (constant or keyframed) are applied
@@ -263,7 +290,9 @@ export never reads it.
     drifted from the export's (pure green showed as about (0, 216, 0));
   - HDR and BT.2020 sources are shrunk with 10 bits, converted to SDR (see "HDR
     videos"), then tagged BT.709;
-  - no sound: sound always comes from the original.
+  - no sound: sound always comes from the original;
+  - made by three threads, one decoding, one shrinking and converting, one encoding, with
+    short queues between them: the file is the same to the byte as with one.
 - **The cache** (`kadr_engine::proxies::ProxyCache`): `<key>.mp4` and `<key>.json` in
   a folder outside every project. The key hashes the proxy format's version and the
   source's canonical path, length and modification time; the `.json` repeats them and
@@ -279,6 +308,11 @@ export never reads it.
 - `kadr-media/tests/ffmpeg_round_trip.rs` writes synthetic videos whose frames show
   their **frame number as a barcode** and whose sound **beeps** every second, then
   checks probing, every frame read back in and out of order, sound ranges and speeds.
+- `kadr-media/tests/reading_paths.rs` asks for the same frames in order, by drags of
+  every length, by steps back and by jumps, from an original, for the preview and from a
+  proxy; `known_files.rs` opens files again (MP4, MOV, MKV, MPEG-TS, fragmented MP4) and
+  one replaced by another. The example `reading_speed` measures all of these and prints a
+  fingerprint of what it read, to compare two versions.
 - `kadr-media/tests/video_proxy.rs` writes a 4K barcode video with FFmpeg, makes its
   proxy and checks every frame time in and out of order, NTSC rates, colour tags,
   stopping, refused sizes, and transparent PNG videos (described so, no proxy). `kadr-engine/tests/proxies.rs` checks that the preview
