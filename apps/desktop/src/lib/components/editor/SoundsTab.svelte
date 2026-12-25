@@ -175,7 +175,7 @@
 
     <div class="actions">
       <Button onclick={onImport}><Icon name="filePlus" size={14} />{t("sounds.importFile")}</Button>
-      {#if soundCredits.text !== null}<CopyCreditsButton />{/if}
+      {#if soundCredits.text !== null}<CopyCreditsButton text={soundCredits.text} />{/if}
     </div>
   </div>
 </div>

@@ -8,6 +8,7 @@ import { backend } from "../api/backend";
 import { isCommandError, type ExportEvent, type ExportFileFormat, type ExportSettings } from "../api/types";
 import { quoted, t } from "../i18n/i18n.svelte";
 import { describeError } from "./errors";
+import { editor } from "./editor.svelte";
 import { toasts } from "./toasts.svelte";
 
 export type ExportPhase = "setup" | "running" | "finished" | "failed";
@@ -18,6 +19,9 @@ export interface ExportProgressView {
   totalFrameCount: number;
   elapsedSeconds: number;
 }
+
+/** What plays nothing owes no credit. */
+const FORMATS_WITHOUT_SOUND: readonly ExportFileFormat[] = ["gif", "png", "jpeg"];
 
 /** The file name of a path, for messages. */
 export function fileNameOf(filePath: string): string {
@@ -39,6 +43,11 @@ class ExportJob {
   format = $state<ExportFileFormat>("mp4");
   progress = $state<ExportProgressView>({ encodedFrameCount: 0, totalFrameCount: 0, elapsedSeconds: 0 });
   finished = $state<FinishedExport | null>(null);
+  /**
+   * The authors to name for the sounds in the file, `null` when there are none:
+   * those of the project when the export started, which goes on being edited.
+   */
+  creditsText = $state<string | null>(null);
   failure = $state<{ message: string; details: string } | null>(null);
 
   /** The settings of the last start, for *Try again*. */
@@ -84,6 +93,7 @@ class ExportJob {
     this.finished = null;
     this.failure = null;
     this.phase = "running";
+    void this.askForCredits(settings);
     try {
       await backend.startExport(settings, (event) => this.handleEvent(event));
     } catch (error) {
@@ -105,6 +115,19 @@ class ExportJob {
 
   cancel(): void {
     void backend.cancelExport();
+  }
+
+  /** Asks whom the file being written will owe a credit. */
+  private async askForCredits(settings: ExportSettings): Promise<void> {
+    this.creditsText = null;
+    const openingIdentity = editor.shownOpeningIdentity();
+    if (openingIdentity === null || FORMATS_WITHOUT_SOUND.includes(settings.format)) {
+      return;
+    }
+    const credits = await backend.projectSoundCredits(openingIdentity).catch(() => null);
+    if (credits && this.lastSettings === settings) {
+      this.creditsText = credits.text;
+    }
   }
 
   private async askToReplace(settings: ExportSettings): Promise<void> {
@@ -137,9 +160,10 @@ class ExportJob {
         if (!this.isDialogOpen) {
           // The notice tells the result: the next Export starts a new one.
           this.phase = "setup";
+          const finished = t("export.finishedToast", { name: quoted(fileNameOf(event.filePath)) });
           toasts.show({
             tone: "success",
-            message: t("export.finishedToast", { name: quoted(fileNameOf(event.filePath)) }),
+            message: this.creditsText === null ? finished : `${finished} ${t("sounds.creditNeeded")}`,
             action: { label: t("export.showInFolder"), run: () => void backend.revealExportedFile(event.filePath) },
           });
         }

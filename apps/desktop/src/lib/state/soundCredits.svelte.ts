@@ -41,12 +41,10 @@ class SoundCredits {
     }
   }
 
-  async copy(): Promise<void> {
-    if (this.text === null) {
-      return;
-    }
+  /** Copies `text`: these credits, or those of an exported file. */
+  async copy(text: string): Promise<void> {
     try {
-      await navigator.clipboard.writeText(this.text);
+      await navigator.clipboard.writeText(text);
       this.hasJustBeenCopied = true;
       setTimeout(() => (this.hasJustBeenCopied = false), COPIED_NOTICE_IN_MILLISECONDS);
     } catch (error) {

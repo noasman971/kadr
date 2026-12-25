@@ -43,7 +43,6 @@
   import { editor } from "../../state/editor.svelte";
   import { exportJob, fileNameOf, folderOf } from "../../state/exportJob.svelte";
   import { preferences } from "../../state/preferences.svelte";
-  import { soundCredits } from "../../state/soundCredits.svelte";
   import { TICKS_PER_SECOND, formatShortDuration, formatTimecode, secondsToTicks } from "../../time/ticks";
   import Button from "../../ui/Button.svelte";
   import Dialog from "../../ui/Dialog.svelte";
@@ -349,13 +348,6 @@
       replacesExistingFile: false,
     });
   }
-
-  // The file is ready: the authors to name are said while it is shared.
-  $effect(() => {
-    if (exportJob.phase === "finished") {
-      void soundCredits.refresh();
-    }
-  });
 
   function copyDetails(): void {
     void navigator.clipboard.writeText(exportJob.failure?.details ?? "");
@@ -669,7 +661,6 @@
     </div>
   {:else if exportJob.phase === "finished" && exportJob.finished}
     {@const finished = exportJob.finished}
-    {@const hasSound = exportJob.format !== "gif" && exportJob.format !== "png" && exportJob.format !== "jpeg"}
     {@const isPicture = exportJob.format === "png" || exportJob.format === "jpeg"}
     <div class="result">
       <span class="result-icon done"><Icon name="circleCheck" size={32} /></span>
@@ -695,10 +686,10 @@
         <p class="muted small">
           {finished.encoderName}{finished.rendererDescription ? ` · ${finished.rendererDescription}` : ""}
         </p>
-        {#if hasSound && soundCredits.text !== null}
+        {#if exportJob.creditsText !== null}
           <div class="credits">
             <p>{t("sounds.creditNeeded")}</p>
-            <CopyCreditsButton />
+            <CopyCreditsButton text={exportJob.creditsText} />
           </div>
         {/if}
         {#if finished.warnings.length > 0}
