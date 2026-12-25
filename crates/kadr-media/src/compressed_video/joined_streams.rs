@@ -1,14 +1,13 @@
 //! Several compressed streams in one track: their settings side by side, each stream's
 //! under numbers of its own.
 
-use std::ops::RangeInclusive;
-
 use super::CompressedVideoStream;
 use super::configuration_record::{read_configuration_record, write_configuration_record};
-use super::nal_units::{UnitKind, kind_of_unit, nal_units};
+use super::nal_units::{UnitKind, kind_of_unit, nal_units, push_unit};
+use super::notes::recovery_point_note;
 use super::parameter_sets::{
-    SetNumbers, farther_picture_numbers, largest_picture_number, largest_sequence_number,
-    numbers_of_set, push_renumbered_part, with_numbers,
+    SetNumbers, largest_sequence_number, numbers_of_set, picture_numbers_for, push_renumbered_part,
+    with_numbers,
 };
 use crate::export_formats::VideoCodec;
 
@@ -46,7 +45,7 @@ impl SharedSets {
     /// number.
     fn number_for(
         &mut self,
-        choices: RangeInclusive<u32>,
+        choices: impl IntoIterator<Item = u32>,
         renumbered: impl Fn(u32) -> Result<Vec<u8>, String>,
     ) -> Result<u32, String> {
         for number in choices {
@@ -131,11 +130,11 @@ impl JoinedStreams {
         for set in sets_of_kind(UnitKind::PictureSettings) {
             let (set, SetNumbers { number: old, named }) = set?;
             let named = new_name(&numbers.sequence, named)?;
-            let farther = farther_picture_numbers(old);
-            let choices = *farther.start()..=(*farther.end()).min(largest_picture_number(codec));
-            let new = joined.picture_sets.number_for(choices, |number| {
-                with_numbers(codec, set, SetNumbers { number, named })
-            })?;
+            let new = joined
+                .picture_sets
+                .number_for(picture_numbers_for(codec, old), |number| {
+                    with_numbers(codec, set, SetNumbers { number, named })
+                })?;
             numbers.picture.push(GivenNumber { old, new });
         }
         if numbers.sequence.is_empty() || numbers.picture.is_empty() {
@@ -166,8 +165,8 @@ impl JoinedStreams {
         write_configuration_record(self.codec, &sets)
     }
 
-    /// A picture of stream `stream_index`, as it goes in the shared track: only its
-    /// parts, naming the new numbers. `data` is as in
+    /// A picture of stream `stream_index`, as it goes in the shared track: its parts,
+    /// naming the new numbers, and what lets a player start there. `data` is as in
     /// [`CompressedPicture::data`](super::CompressedPicture::data), and so is the result.
     ///
     /// # Errors
@@ -180,10 +179,12 @@ impl JoinedStreams {
             .get(stream_index)
             .ok_or("a compressed picture of an unknown video")?;
         let mut renumbered = Vec::with_capacity(data.len() + 64);
+        let mut has_parts = false;
         for unit in nal_units(data) {
             let unit = unit?;
             match kind_of_unit(self.codec, unit) {
                 UnitKind::PicturePart { .. } => {
+                    has_parts = true;
                     push_renumbered_part(&mut renumbered, self.codec, unit, |number| {
                         new_number_in(&stream.picture, number)
                     })?;
@@ -195,14 +196,19 @@ impl JoinedStreams {
                         return Err("the video's settings change along the way".to_string());
                     }
                 }
-                // Notes name settings too, and no player needs them.
-                UnitKind::Notes | UnitKind::Other => {}
+                // The other notes name settings, and no player needs them.
+                UnitKind::Notes => {
+                    if let Some(note) = recovery_point_note(self.codec, unit) {
+                        push_unit(&mut renumbered, &note)?;
+                    }
+                }
+                UnitKind::Other => {}
                 UnitKind::Unsupported => {
                     return Err("the video's pictures are stored in an unusual way".to_string());
                 }
             }
         }
-        if renumbered.is_empty() {
+        if !has_parts {
             return Err("a compressed picture is empty".to_string());
         }
         Ok(renumbered)
@@ -277,15 +283,53 @@ mod tests {
                 (numbers.number, numbers.named)
             })
             .collect();
-        assert_eq!(
-            numbers,
-            [(0, None), (1, None), (15, Some(0)), (16, Some(1))]
-        );
+        assert_eq!(numbers, [(0, None), (1, None), (0, Some(0)), (15, Some(1))]);
         let renumbered = |stream| joined.renumbered_picture(stream, &PICTURE).unwrap();
         assert_eq!(renumbered(0), renumbered(2));
         assert_ne!(renumbered(0), renumbered(1));
-        // The parts alone, eight bits longer.
-        assert_eq!(renumbered(0).len(), 4 + 5 + 1);
+        // The parts alone: as they were, then eight bits longer.
+        assert_eq!(renumbered(0).len(), 4 + 5);
+        assert_eq!(renumbered(1).len(), 4 + 5 + 1);
+    }
+
+    #[test]
+    fn a_file_that_holds_copies_can_be_copied_again() {
+        let mut joined = JoinedStreams::new(VideoCodec::H264);
+        joined.add_stream(&first_sets()).unwrap();
+        joined.add_stream(&second_sets()).unwrap();
+        let sets_of = |joined: &JoinedStreams| -> Vec<Vec<u8>> {
+            joined.parameter_sets().map(<[u8]>::to_vec).collect()
+        };
+        let sets = sets_of(&joined);
+        let picture = joined.renumbered_picture(1, &PICTURE).unwrap();
+        // Once more, beside another video, whichever comes first.
+        let mut other_sets = first_sets();
+        other_sets[0][3] = 0x33;
+        for order in [[&sets, &other_sets], [&other_sets, &sets]] {
+            let mut again = JoinedStreams::new(VideoCodec::H264);
+            for sets in order {
+                again.add_stream(sets).unwrap();
+            }
+            assert_eq!(sets_of(&again).len(), 6);
+            let index = order.iter().position(|sets| sets.len() == 4).unwrap();
+            assert!(again.renumbered_picture(index, &picture).is_ok());
+            assert!(again.renumbered_picture(1 - index, &PICTURE).is_ok());
+        }
+    }
+
+    #[test]
+    fn only_the_notes_that_let_a_player_start_are_kept() {
+        let mut joined = JoinedStreams::new(VideoCodec::H264);
+        joined.add_stream(&first_sets()).unwrap();
+        // A buffering period, which names an SPS, then a recovery point.
+        let note = [6, 0, 2, 0x81, 0x10, 6, 1, 0xc4, 0x80];
+        let mut data = vec![0, 0, 0, 9];
+        data.extend_from_slice(&note);
+        data.extend_from_slice(&PICTURE);
+        let mut expected = vec![0, 0, 0, 5, 6, 6, 1, 0xc4, 0x80];
+        expected.extend(joined.renumbered_picture(0, &PICTURE).unwrap());
+        assert_eq!(joined.renumbered_picture(0, &data).unwrap(), expected);
+        assert!(joined.renumbered_picture(0, &data[..13]).is_err());
     }
 
     #[test]
@@ -296,13 +340,13 @@ mod tests {
             sets[0][3] = level;
             sets
         };
-        for level in 1..=16 {
+        for level in 1..=17 {
             joined.add_stream(&sets_of_level(level)).unwrap();
         }
         let count = joined.parameter_sets().count();
-        assert!(joined.add_stream(&sets_of_level(17)).is_err());
+        assert!(joined.add_stream(&sets_of_level(18)).is_err());
         assert_eq!(joined.parameter_sets().count(), count);
-        assert_eq!(joined.add_stream(&sets_of_level(3)), Ok(16));
+        assert_eq!(joined.add_stream(&sets_of_level(3)), Ok(17));
     }
 
     #[test]

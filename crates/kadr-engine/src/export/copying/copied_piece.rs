@@ -1,6 +1,6 @@
 //! Reading the pictures an export copies, with the time each one is shown at.
 
-use kadr_core::time::{FrameRate, Timestamp};
+use kadr_core::time::{FrameRate, TICKS_PER_SECOND, TimeSpan, Timestamp};
 use kadr_media::compressed_video::{CompressedPicture, CompressedVideoSource};
 use kadr_media::{MediaBackend, MediaError};
 
@@ -64,6 +64,10 @@ fn failure(video: &CopiedVideo, reason: &str) -> MediaError {
     }
 }
 
+/// The least time between the first two pictures of a piece: a file counts in units of
+/// 11 µs at most.
+const SHORTEST_TIME_ON_SCREEN: TimeSpan = TimeSpan::from_ticks(TICKS_PER_SECOND / 25_000);
+
 /// Where the reading is.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Place {
@@ -122,7 +126,15 @@ impl CopiedPictures<'_> {
             return None;
         }
         let start = anchor.time_in_export(moment, self.frame_rate);
-        Some(start.max(self.earliest_start(frames.start)))
+        let earliest = self.earliest_start(frames.start);
+        // The one on screen as the clip starts is shown then. Another may start so soon
+        // after that a file could not tell their times apart.
+        let earliest = if moment > anchor.moment {
+            earliest + SHORTEST_TIME_ON_SCREEN
+        } else {
+            earliest
+        };
+        Some(start.max(earliest))
     }
 
     /// The first picture may start between two frames: a little before the first one that

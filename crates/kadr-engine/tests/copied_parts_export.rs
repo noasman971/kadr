@@ -384,6 +384,39 @@ fn the_format_asked_for_decides_between_two_that_copy_as_much() {
     }
 }
 
+/// The file made has the settings of the video copied and those of the encoder.
+#[test]
+fn an_export_that_holds_copies_can_be_copied_again() {
+    let backend = test_media_backend();
+    let folder = tempfile::tempdir().unwrap();
+    for codec in VideoCodec::ALL {
+        let capabilities = backend.export_capabilities();
+        let encoders = VideoEncoderPreference::SoftwareOnly;
+        if capabilities
+            .video_unavailability_reason(codec, encoders)
+            .is_some()
+        {
+            continue;
+        }
+        let video = folder.path().join(format!("{codec:?}.mp4"));
+        write_video(&video, SIZE, codec, 0);
+        let mut editing = Editing::on_canvas(SIZE);
+        editing.add(&video, 10..240);
+        let joined = folder.path().join(format!("{codec:?}-joined.mp4"));
+        let report = export(editing.project(), &backend, &joined, codec, true);
+        assert!(
+            (150..230).contains(&report.copied_frame_count),
+            "{report:?}"
+        );
+
+        let mut editing = Editing::on_canvas(SIZE);
+        editing.add(&joined, 0..220);
+        let name = format!("{codec:?}-again.mp4");
+        let copied = copied_frames_of_the_same_export(&editing, folder.path(), codec, &name);
+        assert!(copied >= 180, "{codec:?}: {copied}");
+    }
+}
+
 /// When picture `number` of [`write_irregular_video`] is shown, in frames: those of the
 /// numbers 63, 128 and 159 stay on screen for a second or more, as when a screen filmed
 /// does not change. The computer's encoder starts again every 32 pictures, where the
@@ -410,6 +443,7 @@ fn write_irregular_video(path: &Path, regular: &Path) {
     };
     let video = JoinedVideo {
         copied_streams: vec![source.stream().clone()],
+        copied_bits_per_second: None,
         encodes_pictures: false,
     };
     let mut sink = backend
@@ -810,7 +844,8 @@ fn a_video_with_no_place_to_start_a_copy_is_said_to_have_none() {
         (survey, backend.read_picture_count.load(Ordering::Relaxed))
     };
 
-    let (one_clip, read_for_one) = read_for(&[30..240]);
+    let one_clip: Range<u64> = 30..240;
+    let (one_clip, read_for_one) = read_for(std::slice::from_ref(&one_clip));
     assert_eq!(one_clip.copied, TimeSpan::ZERO);
     let without_start = seconds_not_copied(&one_clip, NotCopiedReason::NoPlaceToStart);
     assert!((without_start - 7.0).abs() < 1e-6, "{one_clip:?}");

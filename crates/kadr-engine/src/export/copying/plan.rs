@@ -126,7 +126,15 @@ impl CopyPlan {
 
     /// What the output file has to be ready for.
     pub(in super::super) fn joined_video(&self) -> JoinedVideo {
+        let copies = self.pieces.iter().filter_map(|piece| match piece {
+            ExportPiece::Encoded(_) => None,
+            ExportPiece::Copied(piece) => Some((
+                &self.videos[piece.video].stream,
+                frame_count_of(&piece.frames),
+            )),
+        });
         JoinedVideo {
+            copied_bits_per_second: average_bit_rate(copies),
             copied_streams: self
                 .videos
                 .iter()
@@ -139,6 +147,21 @@ impl CopyPlan {
 
 fn frame_count_of(frames: &Range<u64>) -> u64 {
     frames.end.saturating_sub(frames.start)
+}
+
+/// How many bits a second of the pictures copied takes, on average: `copies` gives the
+/// video of each and how many frames show it. The encoded pictures beside them take as
+/// many, and the size announced goes by it. `None` when one is not known, or without
+/// copies.
+fn average_bit_rate<'copies>(
+    copies: impl IntoIterator<Item = (&'copies CompressedVideoStream, u64)>,
+) -> Option<u64> {
+    let (mut bits, mut frame_count) = (0_u128, 0_u64);
+    for (stream, frames) in copies {
+        bits += u128::from(stream.bit_rate_in_bits_per_second?) * u128::from(frames);
+        frame_count += frames;
+    }
+    u64::try_from(bits.checked_div(u128::from(frame_count))?).ok()
 }
 
 /// Why a part of the timeline cannot be copied.
@@ -340,8 +363,8 @@ pub(in super::super) fn plan_copies(
 }
 
 /// What an export of `project` copying its unchanged parts would copy, the rest encoded as
-/// `wanted`, for an interface to say before it is asked for. Reads a little of each video: not for the thread that draws
-/// a window.
+/// `wanted`, for an interface to say before it is asked for. Reads a little of each video:
+/// not for the thread that draws a window.
 ///
 /// # Errors
 ///
@@ -360,15 +383,17 @@ pub fn survey_copyable_parts(
     let best = found.best_copies(backend, wanted);
     let copied_frame_count = best.as_ref().map_or(0, |(_, _, frame_count)| *frame_count);
     let counts = found.frame_counts();
-    let copied_size_in_bytes = best
-        .iter()
-        .flat_map(|(_, videos, _)| videos)
-        .map(|video| {
-            let bit_rate = found.videos[*video].stream.bit_rate_in_bits_per_second?;
-            let seconds = duration_of(counts[*video]).as_seconds();
-            Some((bit_rate as f64 * seconds / f64::from(u8::BITS)) as u64)
-        })
-        .sum();
+    let copied_size_in_bytes = match &best {
+        None => Some(0),
+        Some((_, videos, _)) => {
+            let copies = videos
+                .iter()
+                .map(|video| (&found.videos[*video].stream, counts[*video]));
+            let seconds = duration_of(copied_frame_count).as_seconds();
+            average_bit_rate(copies)
+                .map(|bit_rate| (bit_rate as f64 * seconds / f64::from(u8::BITS)) as u64)
+        }
+    };
     let mut not_copied = found.not_copied_frames.clone();
     let of_another_kind = found.frame_counts().iter().sum::<u64>() - copied_frame_count;
     if of_another_kind > 0 {

@@ -11,6 +11,7 @@ use kadr_core::media_asset::PictureSize;
 use super::bits::{BitReader, unescaped};
 use super::nal_units::{UnitKind, kind_of_unit};
 use crate::export_formats::VideoCodec;
+use crate::video_frame::YuvMatrix;
 
 /// H.264 profiles whose settings say how colours are stored; the others are 8-bit 4:2:0.
 const H264_PROFILES_WITH_COLOUR_LAYOUT: [u32; 13] =
@@ -73,7 +74,8 @@ impl SequenceSettings {
     /// # Errors
     ///
     /// Fails when there are none, when they are damaged, or when the stream has several
-    /// that differ: its pictures are then not all alike.
+    /// whose pictures are not alike. Those of a file that already holds copies may differ in
+    /// how far out of order the pictures are, and in whether the colours are said.
     pub fn read_from(codec: VideoCodec, parameter_sets: &[Vec<u8>]) -> Result<Self, String> {
         let mut found: Option<Self> = None;
         for set in parameter_sets {
@@ -87,12 +89,52 @@ impl SequenceSettings {
                 VideoCodec::Hevc => read_hevc(&mut reader),
             }
             .ok_or("the video's settings cannot be read")?;
-            if found.is_some_and(|found| found != settings) {
-                return Err("the video's pictures are not all alike".to_string());
-            }
-            found = Some(settings);
+            found = Some(match found {
+                None => settings,
+                Some(found) => found
+                    .shared_with(settings)
+                    .ok_or("the video's pictures are not all alike")?,
+            });
         }
         found.ok_or_else(|| "the video's settings are not in its header".to_string())
+    }
+
+    /// What two settings of one stream say together, if their pictures are alike.
+    fn shared_with(self, other: Self) -> Option<Self> {
+        let reorder_depth = self
+            .reorder_depth
+            .zip(other.reorder_depth)
+            .map(|(depth, other)| depth.max(other));
+        let colour_description = if self.colours() == other.colours() {
+            self.colour_description.or(other.colour_description)
+        } else {
+            return None;
+        };
+        let shared = Self {
+            reorder_depth,
+            colour_description,
+            ..self
+        };
+        let other = Self {
+            reorder_depth,
+            colour_description,
+            ..other
+        };
+        (shared == other).then_some(shared)
+    }
+
+    /// The colours, said or not: every player takes those of a large picture for BT.709
+    /// when they are not said.
+    fn colours(&self) -> Option<ColourDescription> {
+        let size = self.picture_size;
+        let assumed = YuvMatrix::assumed_for_size(size.width_in_pixels, size.height_in_pixels);
+        self.colour_description.or_else(|| {
+            (assumed == YuvMatrix::Bt709).then_some(ColourDescription {
+                primaries: 1,
+                transfer: 1,
+                matrix: 1,
+            })
+        })
     }
 }
 
@@ -120,8 +162,8 @@ fn read_h264(reader: &mut BitReader<'_>) -> Option<SequenceSettings> {
     skip_h264_order(reader, order_type)?;
     reader.exponential_golomb()?;
     reader.skip(1)?;
-    let width = 16 * (reader.exponential_golomb()?.checked_add(1)?);
-    let height_in_units = 16 * (reader.exponential_golomb()?.checked_add(1)?);
+    let width = (reader.exponential_golomb()?.checked_add(1)?).checked_mul(16)?;
+    let height_in_units = (reader.exponential_golomb()?.checked_add(1)?).checked_mul(16)?;
     let is_progressive = reader.bit()?;
     if !is_progressive {
         reader.skip(1)?;
@@ -415,6 +457,7 @@ fn signed_exponential_golomb(reader: &mut BitReader<'_>) -> Option<i64> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::bits::{BitWriter, escaped};
     use super::*;
 
     fn full_hd() -> PictureSize {
@@ -446,12 +489,75 @@ mod tests {
     }
 
     #[test]
+    fn settings_that_differ_little_are_those_of_one_video() {
+        let settings = |reorder_depth, colour| SequenceSettings {
+            picture_size: full_hd(),
+            is_eight_bit_yuv420: true,
+            is_progressive: true,
+            has_square_pixels: true,
+            is_full_range: false,
+            colour_description: colour,
+            reorder_depth,
+        };
+        let colours_of = |number| {
+            Some(ColourDescription {
+                primaries: number,
+                transfer: number,
+                matrix: number,
+            })
+        };
+        let (none, said) = (settings(Some(2), None), settings(Some(1), colours_of(1)));
+        assert_eq!(
+            none.shared_with(said),
+            Some(settings(Some(2), colours_of(1)))
+        );
+        assert_eq!(
+            said.shared_with(none),
+            Some(settings(Some(2), colours_of(1)))
+        );
+        // One does not say how far out of order its pictures are: neither do both.
+        let unsaid = settings(None, None);
+        assert_eq!(unsaid.shared_with(none), Some(unsaid));
+
+        let wide_colours = settings(Some(2), colours_of(9));
+        assert_eq!(none.shared_with(wide_colours), None);
+        let full_range = SequenceSettings {
+            is_full_range: true,
+            ..none
+        };
+        assert_eq!(none.shared_with(full_range), None);
+        // A small picture whose colours are not said may be in BT.601.
+        let small = |settings: SequenceSettings| SequenceSettings {
+            picture_size: PictureSize {
+                width_in_pixels: 640,
+                height_in_pixels: 480,
+            },
+            ..settings
+        };
+        assert_eq!(small(none).shared_with(small(said)), None);
+        assert_eq!(none.shared_with(small(none)), None);
+    }
+
+    #[test]
     fn damaged_or_missing_settings_are_refused() {
         assert!(SequenceSettings::read_from(VideoCodec::H264, &[]).is_err());
         let cut_short = vec![0x67, 0x64, 0x00, 0x28, 0xac, 0xd9];
         assert!(SequenceSettings::read_from(VideoCodec::H264, &[cut_short]).is_err());
         let cut_short = vec![0x42, 1, 1, 1, 0x60, 0, 0];
         assert!(SequenceSettings::read_from(VideoCodec::Hevc, &[cut_short]).is_err());
+        // A width no number of pixels can say: 57 bits.
+        let mut endless = BitWriter::default();
+        endless.push_bits(0x6742_0028, 32);
+        for number in [0, 0, 2, 1] {
+            endless.push_exponential_golomb(number);
+        }
+        endless.push_bit(false);
+        endless.push_exponential_golomb((1 << 28) - 1);
+        endless.push_exponential_golomb(67);
+        endless.push_bits(0b1000, 4);
+        endless.push_end_of_unit();
+        let endless = escaped(&endless.into_whole_bytes().unwrap());
+        assert!(SequenceSettings::read_from(VideoCodec::H264, &[endless]).is_err());
     }
 
     #[test]

@@ -4,6 +4,7 @@
 //! bits to be converted to SDR (decision record 0072).
 
 use super::stream_details::{TEN_BITS, sample_layout_for};
+use crate::compressed_video::{ColourDescription, SequenceSettings};
 use crate::dynamic_range::{ColorTags, SourceColors, SourceMatrix, SourcePrimaries, TransferCurve};
 use crate::video_frame::{YuvColorSpace, YuvMatrix, YuvRange};
 
@@ -269,6 +270,73 @@ fn ordinary_color_space(tags: ColorTags, width: usize, height: usize) -> YuvColo
     }
 }
 
+/// Whether the pictures of a stream with these `settings`, in a track of these entries,
+/// have the colours of an export, once decoded and before: 8-bit YUV 4:2:0, BT.709,
+/// limited range, and not HDR.
+///
+/// A decoder follows what the stream says, else what the track says, else what Android
+/// supposes. Where that last one is not what Kadr supposes, the decoder's answer cannot
+/// be told without starting it: these pictures are not taken.
+pub(crate) fn has_export_colors(settings: &SequenceSettings, track: ColorEntries) -> bool {
+    let (width, height) = (
+        settings.picture_size.width_in_pixels as usize,
+        settings.picture_size.height_in_pixels as usize,
+    );
+    let stream = tags_of_description(settings.colour_description);
+    let track = track.tags();
+    let says_colors = stream.matrix.or(track.matrix).is_some();
+    let tags = ColorTags {
+        matrix: stream.matrix.or(track.matrix),
+        range: if settings.is_full_range {
+            Some(YuvRange::Full)
+        } else {
+            track.range
+        },
+        primaries: stream.primaries.or(track.primaries),
+        transfer: stream.transfer.or(track.transfer),
+    };
+    settings.is_eight_bit_yuv420
+        && tags.colors_to_convert().is_none()
+        && ordinary_color_space(tags, width, height) == YuvColorSpace::BT709_LIMITED
+        && (says_colors || !is_guessed_as_bt601(width, height))
+}
+
+/// What a stream's own description says, in Kadr's words (ITU-T H.273).
+fn tags_of_description(description: Option<ColourDescription>) -> ColorTags {
+    let Some(description) = description else {
+        return ColorTags::default();
+    };
+    ColorTags {
+        matrix: match description.matrix {
+            1 => Some(SourceMatrix::Bt709),
+            // SMPTE 170M and 240M, FCC and BT.470: none is BT.709's.
+            4..=7 => Some(SourceMatrix::Bt601),
+            9 | 10 => Some(SourceMatrix::Bt2020),
+            _ => None,
+        },
+        range: None,
+        primaries: match description.primaries {
+            1 => Some(SourcePrimaries::Bt709),
+            9 => Some(SourcePrimaries::Bt2020),
+            _ => None,
+        },
+        transfer: match description.transfer {
+            16 => Some(TransferCurve::Pq),
+            18 => Some(TransferCurve::Hlg),
+            1 | 4..=15 | 17 => Some(TransferCurve::Sdr),
+            _ => None,
+        },
+    }
+}
+
+/// Whether Android takes pictures of `width` × `height` to be BT.601 when nothing says
+/// their colours: those of a television before high definition, lying or upright (AOSP,
+/// `setDefaultCodecColorAspectsIfNeeded`).
+fn is_guessed_as_bt601(width: usize, height: usize) -> bool {
+    let (shorter, longer) = (width.min(height), width.max(height));
+    longer <= 720 && shorter <= 576
+}
+
 /// Whether a track's pictures are asked of the decoder with 10 bits: those to
 /// convert to SDR, when the track has them. Other videos are decoded as before.
 pub(crate) fn is_decoded_with_ten_bits(
@@ -314,6 +382,95 @@ mod tests {
                 entries
             ));
         }
+    }
+
+    /// Settings of a stream of ordinary pictures of `width` × `height`, whose colours are
+    /// described by `description` (primaries, curve, matrix).
+    fn stream_settings(
+        (width_in_pixels, height_in_pixels): (u32, u32),
+        description: Option<[u32; 3]>,
+    ) -> SequenceSettings {
+        SequenceSettings {
+            picture_size: kadr_core::media_asset::PictureSize {
+                width_in_pixels,
+                height_in_pixels,
+            },
+            is_eight_bit_yuv420: true,
+            is_progressive: true,
+            has_square_pixels: true,
+            is_full_range: false,
+            colour_description: description.map(|[primaries, transfer, matrix]| {
+                ColourDescription {
+                    primaries,
+                    transfer,
+                    matrix,
+                }
+            }),
+            reorder_depth: None,
+        }
+    }
+
+    #[test]
+    fn pictures_in_bt709_can_be_copied_whoever_says_it() {
+        let nothing = ColorEntries::default();
+        let bt709 = entries(
+            COLOR_STANDARD_BT709,
+            COLOR_RANGE_LIMITED,
+            COLOR_TRANSFER_SDR_VIDEO,
+        );
+        let small = (320, 192);
+        assert!(has_export_colors(
+            &stream_settings(small, Some([1, 1, 1])),
+            nothing
+        ));
+        assert!(has_export_colors(&stream_settings(small, None), bt709));
+        // Nobody says it: as every player supposes, at these sizes.
+        for size in [(1_280, 720), (1_080, 1_920), (3_840, 2_160)] {
+            assert!(has_export_colors(&stream_settings(size, None), nothing));
+            let not_said = stream_settings(size, Some([2, 2, 2]));
+            assert!(has_export_colors(&not_said, ColorEntries::default()));
+        }
+        // Small pictures are BT.601 for all, or for Android alone.
+        for size in [small, (720, 576), (480, 720)] {
+            assert!(!has_export_colors(&stream_settings(size, None), nothing));
+        }
+    }
+
+    #[test]
+    fn pictures_of_other_colors_are_not_copied() {
+        let size = (1_920, 1_080);
+        let nothing = ColorEntries::default();
+        // HLG and PQ, BT.2020 without them, and BT.601.
+        for description in [[9, 18, 9], [9, 16, 9], [9, 14, 9], [6, 6, 6], [1, 1, 5]] {
+            let settings = stream_settings(size, Some(description));
+            assert!(!has_export_colors(&settings, nothing), "{description:?}");
+        }
+        let track = |standard, range, transfer| {
+            has_export_colors(
+                &stream_settings(size, None),
+                entries(standard, range, transfer),
+            )
+        };
+        assert!(!track(
+            COLOR_STANDARD_BT2020,
+            COLOR_RANGE_LIMITED,
+            COLOR_TRANSFER_HLG
+        ));
+        assert!(!track(
+            COLOR_STANDARD_BT709,
+            COLOR_RANGE_FULL,
+            COLOR_TRANSFER_SDR_VIDEO
+        ));
+        let full_range = SequenceSettings {
+            is_full_range: true,
+            ..stream_settings(size, None)
+        };
+        let ten_bits = SequenceSettings {
+            is_eight_bit_yuv420: false,
+            ..stream_settings(size, None)
+        };
+        assert!(!has_export_colors(&full_range, nothing));
+        assert!(!has_export_colors(&ten_bits, nothing));
     }
 
     #[test]

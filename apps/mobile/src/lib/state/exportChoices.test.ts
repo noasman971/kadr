@@ -180,7 +180,11 @@ describe("copying what is not edited", () => {
     const encodedBytes = tool.estimatedBytes ?? 0;
     tool.choose({ copiesUnchangedParts: true, size: "resolution720p", frameRate: "60" });
     await tool.askForCopyEstimate();
-    expect(backend.getCopyEstimate).toHaveBeenCalledWith(7, { size: "resolution720p", frameRate: "60" });
+    expect(backend.getCopyEstimate).toHaveBeenCalledWith(7, {
+      size: "resolution720p",
+      frameRate: "60",
+      videoCodec: "h264",
+    });
     expect(tool.copies).toEqual(ESTIMATE);
     expect(tool.estimatedBytes).toBeGreaterThan(90_000_000);
     expect(encodedBytes).toBeGreaterThan(0);
@@ -201,7 +205,7 @@ describe("copying what is not edited", () => {
     await second;
     answers[0]?.(ESTIMATE);
     await first;
-    expect(tool.copyEstimate?.mainReason).toBe("pictureSize");
+    expect(tool.copyAnswer).toMatchObject({ mainReason: "pictureSize" });
     expect(tool.copies).toBeNull();
   });
 
@@ -210,7 +214,21 @@ describe("copying what is not edited", () => {
     const tool = new ExportChoicesTool(standInEditor());
     tool.choose({ copiesUnchangedParts: true });
     await tool.askForCopyEstimate();
-    expect(tool.copyEstimate).toBeNull();
+    expect(tool.copyAnswer).toBe("unknown");
     expect(tool.estimatedBytes).not.toBeNull();
+  });
+
+  it("never announces a bit rate lighter than the pictures copied", async () => {
+    backend.getCopyEstimate.mockResolvedValue(ESTIMATE);
+    const tool = new ExportChoicesTool(standInEditor());
+    const alone = tool.recommendedMegabits;
+    tool.choose({ copiesUnchangedParts: true });
+    await tool.askForCopyEstimate();
+    expect(alone).toBeLessThan(16);
+    expect(tool.recommendedMegabits).toBe(16);
+    tool.choose({ megabitsPerSecond: 5 });
+    expect(tool.writtenMegabits).toBe(16);
+    tool.choose({ megabitsPerSecond: 50 });
+    expect(tool.writtenMegabits).toBe(50);
   });
 });

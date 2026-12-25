@@ -9,6 +9,7 @@
 // one) goes back to the usual one.
 
 import type { CopyEstimate, ExportFormats, ProjectView } from "$desktop/api/types";
+import { copiedMegabitsPerSecond, copiesIn, type CopyAnswer } from "$desktop/export/copying";
 import type { ExportChoice } from "$desktop/export/exportSizes";
 
 import * as backend from "../api/editorBackend";
@@ -16,6 +17,7 @@ import type { MobileExportChoices, MobileExportFormat } from "../api/editorBacke
 import {
   DEFAULT_EXPORT_SHEET_CHOICES,
   canvasOf,
+  codecOf,
   estimatedExportBytes,
   frameRateStepsOf,
   recommendedMegabitsPerSecond,
@@ -59,8 +61,8 @@ function rememberCopying(copies: boolean): void {
 
 export class ExportChoicesTool {
   choices = $state<ExportSheetChoices>({ ...DEFAULT_EXPORT_SHEET_CHOICES, copiesUnchangedParts: remembersCopying() });
-  /** What copying the unchanged parts would copy; `null` when not asked for, or until it is known. */
-  copyEstimate = $state.raw<CopyEstimate | null>(null);
+  /** What copying the unchanged parts would copy, when it is asked for. */
+  copyAnswer = $state.raw<CopyAnswer>("asking");
   /** What the phone can write; `null` until it answers (HEVC is not offered then). */
   formats = $state<ExportFormats | null>(null);
 
@@ -87,9 +89,16 @@ export class ExportChoicesTool {
     return view ? frameRateStepsOf(view) : [];
   }
 
+  /** The bit rate Kadr recommends: what is encoded is never lighter than what is copied. */
   get recommendedMegabits(): number {
     const view = this.host.view;
-    return view ? recommendedMegabitsPerSecond(this.choices, view, this.formats) : 0;
+    return view ? recommendedMegabitsPerSecond(this.choices, view, this.formats, this.copies) : 0;
+  }
+
+  /** The bit rate of what is encoded: the one chosen, or that of the pictures copied. */
+  get writtenMegabits(): number {
+    const chosen = this.choices.megabitsPerSecond ?? this.recommendedMegabits;
+    return Math.max(chosen, this.copies ? (copiedMegabitsPerSecond(this.copies) ?? 0) : 0);
   }
 
   /** The chosen size as people name it ("1080p"): the editor's top bar shows it. */
@@ -105,9 +114,7 @@ export class ExportChoicesTool {
 
   /** What is copied, when something is: the file then takes the compression format of the videos. */
   get copies(): CopyEstimate | null {
-    return this.choices.kind === "video" && this.choices.copiesUnchangedParts && this.copyEstimate?.videoCodec
-      ? this.copyEstimate
-      : null;
+    return this.choices.kind === "video" && this.choices.copiesUnchangedParts ? copiesIn(this.copyAnswer) : null;
   }
 
   /** About how many bytes the export weighs; `null` for a picture or without a project. */
@@ -149,15 +156,18 @@ export class ExportChoicesTool {
   async askForCopyEstimate(): Promise<void> {
     this.copyQuestions += 1;
     const question = this.copyQuestions;
-    this.copyEstimate = null;
+    this.copyAnswer = "asking";
     const { kind, copiesUnchangedParts, size, frameRate } = this.choices;
     const view = this.host.view;
     if (!view || kind !== "video" || !copiesUnchangedParts) {
       return;
     }
-    const estimate = await backend.getCopyEstimate(view.openingIdentity, { size, frameRate }).catch(() => null);
+    const videoCodec = codecOf(this.choices, this.formats);
+    const answer = await backend
+      .getCopyEstimate(view.openingIdentity, { size, frameRate, videoCodec })
+      .catch(() => "unknown" as const);
     if (question === this.copyQuestions) {
-      this.copyEstimate = estimate;
+      this.copyAnswer = answer;
     }
   }
 

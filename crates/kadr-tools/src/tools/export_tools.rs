@@ -356,7 +356,7 @@ impl ExportStatusView {
                     // 100 only when every frame was.
                     view.copied_percent = Some((fraction * 1000.0).floor() / 10.0);
                 }
-                view.video_codec = report.video_codec.map(VideoCodec::display_name);
+                view.video_codec = report.video_codec.map(video_codec_name);
                 view.encoder = Some(report.encoder_name.clone());
                 if !report.renderer_description.is_empty() {
                     view.renderer = Some(report.renderer_description.clone());

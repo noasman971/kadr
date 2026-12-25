@@ -9,10 +9,9 @@
 //! The settings are written again with their new number, whatever its length. The parts
 //! of pictures are not: their header is long, its layout depends on the settings, and
 //! what follows must start at a whole byte. Their PPS is given a number whose code is
-//! **exactly eight bits longer** than the old one's ([`farther_picture_numbers`]): all
-//! that follows it keeps its place within its byte, and is copied as it is.
-
-use std::ops::RangeInclusive;
+//! **as long** as the old one's, or a whole byte longer or shorter
+//! ([`picture_numbers_for`]): all that follows it keeps its place within its byte, and is
+//! copied as it is.
 
 use super::bits::{
     BitReader, BitWriter, bit_count_before_end_of_unit, escaped, exponential_golomb_length,
@@ -20,9 +19,6 @@ use super::bits::{
 };
 use super::nal_units::{UnitKind, kind_of_unit, unit_header_size};
 use crate::export_formats::VideoCodec;
-
-/// How much longer the new number of a PPS is, once coded.
-const ADDED_BITS: usize = 8;
 
 /// Bytes read of a part of a picture to find the number of its PPS: it comes after two
 /// numbers at most, of eight bytes each at most.
@@ -35,6 +31,11 @@ const HEVC_GENERAL_PROFILE_BITS: usize = 96;
 /// Bits of a sub-layer's own profile, and of its own level, when it has them.
 const HEVC_SUB_LAYER_PROFILE_BITS: usize = 88;
 const HEVC_SUB_LAYER_LEVEL_BITS: usize = 8;
+
+/// The units of HEVC's keyframes, whose first bits say whether to throw away the pictures
+/// decoded before them and not shown yet. In the file they come from, there may be none;
+/// after another stretch, they are its last pictures: Kadr always keeps them.
+const HEVC_KEYFRAME_UNITS: std::ops::RangeInclusive<u8> = 16..=23;
 
 /// The largest number of a sequence's settings (and of an HEVC video's).
 pub(super) const fn largest_sequence_number(codec: VideoCodec) -> u32 {
@@ -52,12 +53,22 @@ pub(super) const fn largest_picture_number(codec: VideoCodec) -> u32 {
     }
 }
 
-/// The numbers whose code is eight bits longer than `number`'s: 15 to 30 for 0, 31 to 62
-/// for 1 and 2…
-pub(super) fn farther_picture_numbers(number: u32) -> RangeInclusive<u32> {
-    let length = exponential_golomb_length(number) + ADDED_BITS;
-    let first = (1_u32 << (length / 2)) - 1;
-    first..=2 * first
+/// The numbers that settings of pictures numbered `number` may take: those whose code is as
+/// long, then a byte longer, then a byte shorter. That is 0 then 15 to 30 for 0; 15 to 30,
+/// then 255 and 0 for 15, which a file that already holds copies has.
+pub(super) fn picture_numbers_for(
+    codec: VideoCodec,
+    number: u32,
+) -> impl Iterator<Item = u32> + Clone {
+    let length = exponential_golomb_length(number);
+    [Some(length), length.checked_add(8), length.checked_sub(8)]
+        .into_iter()
+        .flatten()
+        .flat_map(|length| {
+            let first = (1_u32 << (length / 2)) - 1;
+            first..=2 * first
+        })
+        .filter(move |number| *number <= largest_picture_number(codec))
 }
 
 /// The number of a set of settings, and the one it names, if any.
@@ -77,6 +88,7 @@ struct NumberedSet {
     rest_start: usize,
 }
 
+/// `None` for damaged settings: those with a number no standard allows are.
 fn read_set(codec: VideoCodec, unit: &[u8]) -> Option<NumberedSet> {
     let kind = kind_of_unit(codec, unit);
     let mut reader = BitReader::new(unit);
@@ -126,6 +138,13 @@ fn read_set(codec: VideoCodec, unit: &[u8]) -> Option<NumberedSet> {
         }
         _ => return None,
     };
+    let largest_number = match kind {
+        UnitKind::PictureSettings => largest_picture_number(codec),
+        _ => largest_sequence_number(codec),
+    };
+    if numbers.number > largest_number {
+        return None;
+    }
     Some(NumberedSet {
         numbers,
         kind,
@@ -214,7 +233,7 @@ fn damaged_settings() -> String {
 /// # Errors
 ///
 /// Fails when `part` is damaged, or when `new_number_of` gives nothing or a number that
-/// is not among its [`farther_picture_numbers`].
+/// is not among its [`picture_numbers_for`].
 pub(super) fn push_renumbered_part(
     output: &mut Vec<u8>,
     codec: VideoCodec,
@@ -239,8 +258,10 @@ fn renumbered_head(
     head: &[u8],
     new_number_of: impl Fn(u32) -> Option<u32>,
 ) -> Option<Vec<u8>> {
-    let mut reader = BitReader::new(head);
+    let mut head = head.to_vec();
+    let mut reader = BitReader::new(&head);
     reader.skip(8 * unit_header_size(codec))?;
+    let mut discards_earlier_pictures = false;
     match codec {
         VideoCodec::H264 => {
             // Where the part starts in the picture, and how it is predicted.
@@ -251,19 +272,27 @@ fn renumbered_head(
             // Whether it is the picture's first part and, for a picture that stands
             // alone, what becomes of those before it.
             let unit_type = head[0] >> 1 & 0x3f;
-            reader.skip(if (16..=23).contains(&unit_type) { 2 } else { 1 })?;
+            reader.skip(1)?;
+            if HEVC_KEYFRAME_UNITS.contains(&unit_type) {
+                discards_earlier_pictures = reader.bit()?;
+            }
         }
     }
     let number_start = reader.position();
     let number = reader.exponential_golomb()?;
+    let number_end = reader.position();
     let new_number = new_number_of(number)?;
-    if !farther_picture_numbers(number).contains(&new_number) {
+    if !picture_numbers_for(codec, number).any(|allowed| allowed == new_number) {
         return None;
     }
+    if discards_earlier_pictures {
+        // The bit just before the number.
+        head[(number_start - 1) / 8] &= !(1 << (7 - (number_start - 1) % 8));
+    }
     let mut writer = BitWriter::default();
-    writer.push_bits_of(head, 0, number_start)?;
+    writer.push_bits_of(&head, 0, number_start)?;
     writer.push_exponential_golomb(new_number);
-    writer.push_bits_of(head, reader.position(), 8 * head.len())?;
+    writer.push_bits_of(&head, number_end, 8 * head.len())?;
     writer.into_whole_bytes()
 }
 
@@ -294,19 +323,40 @@ mod tests {
     }
 
     #[test]
-    fn the_new_numbers_of_pictures_are_eight_bits_longer() {
-        assert_eq!(farther_picture_numbers(0), 15..=30);
-        assert_eq!(farther_picture_numbers(1), 31..=62);
-        assert_eq!(farther_picture_numbers(2), 31..=62);
-        assert_eq!(farther_picture_numbers(3), 63..=126);
-        for number in [0, 1, 2, 3, 6, 7, 14] {
-            for new_number in farther_picture_numbers(number) {
-                assert_eq!(
-                    exponential_golomb_length(new_number),
-                    exponential_golomb_length(number) + 8
-                );
+    fn the_new_numbers_of_pictures_keep_what_follows_in_its_place_in_a_byte() {
+        let numbers_for =
+            |codec, number| -> Vec<u32> { picture_numbers_for(codec, number).collect() };
+        let (h264, hevc) = (VideoCodec::H264, VideoCodec::Hevc);
+        let expected: Vec<u32> = [0].into_iter().chain(15..=30).collect();
+        assert_eq!(numbers_for(h264, 0), expected);
+        assert_eq!(numbers_for(hevc, 0), expected);
+        // Those of a file that already holds copies.
+        let mut expected: Vec<u32> = (15..=30).collect();
+        assert_eq!(numbers_for(hevc, 15), [&expected[..], &[0]].concat());
+        expected.extend([255, 0]);
+        assert_eq!(numbers_for(h264, 15), expected);
+        for codec in [h264, hevc] {
+            for number in 0..=largest_picture_number(codec) {
+                let numbers = numbers_for(codec, number);
+                assert!(numbers.contains(&number));
+                assert!(numbers.iter().all(|new_number| {
+                    let length = exponential_golomb_length(*new_number);
+                    length % 8 == exponential_golomb_length(number) % 8
+                        && *new_number <= largest_picture_number(codec)
+                }));
             }
         }
+    }
+
+    #[test]
+    fn numbers_no_standard_allows_are_refused() {
+        let codec = VideoCodec::H264;
+        for number in [256, (1 << 28) - 1] {
+            let pps = with_numbers(codec, &H264_PPS, naming(number, 0)).unwrap();
+            assert!(numbers_of_set(codec, &pps).is_err());
+        }
+        let sps = with_numbers(codec, &H264_SPS, only(32)).unwrap();
+        assert!(numbers_of_set(codec, &sps).is_err());
     }
 
     #[test]
@@ -357,6 +407,11 @@ mod tests {
 
     /// A part of a picture: its header, then bytes that need escaping.
     fn picture_part(codec: VideoCodec, number: u32) -> Vec<u8> {
+        part_after_other_pictures(codec, number, false)
+    }
+
+    /// As [`picture_part`], saying in HEVC whether the pictures before are thrown away.
+    fn part_after_other_pictures(codec: VideoCodec, number: u32, throws_away: bool) -> Vec<u8> {
         let mut writer = BitWriter::default();
         match codec {
             VideoCodec::H264 => {
@@ -366,7 +421,8 @@ mod tests {
             }
             VideoCodec::Hevc => {
                 writer.push_bits(19 << 9 | 1, 16);
-                writer.push_bits(0b10, 2);
+                writer.push_bit(true);
+                writer.push_bit(throws_away);
             }
         }
         writer.push_exponential_golomb(number);
@@ -381,9 +437,9 @@ mod tests {
     #[test]
     fn only_the_number_changes_in_a_part_of_a_picture() {
         for codec in [VideoCodec::H264, VideoCodec::Hevc] {
-            for number in [0, 1, 2] {
+            for number in [0, 1, 2, 15, 30] {
                 let part = picture_part(codec, number);
-                for new_number in farther_picture_numbers(number) {
+                for new_number in picture_numbers_for(codec, number) {
                     let mut output = Vec::new();
                     push_renumbered_part(&mut output, codec, &part, |asked| {
                         (asked == number).then_some(new_number)
@@ -397,10 +453,22 @@ mod tests {
     }
 
     #[test]
+    fn a_copied_keyframe_never_throws_away_the_pictures_before_it() {
+        let codec = VideoCodec::Hevc;
+        let part = part_after_other_pictures(codec, 0, true);
+        for new_number in [0, 15] {
+            let mut output = Vec::new();
+            push_renumbered_part(&mut output, codec, &part, |_| Some(new_number)).unwrap();
+            let renumbered = nal_units(&output).next().unwrap().unwrap();
+            assert_eq!(renumbered, picture_part(codec, new_number));
+        }
+    }
+
+    #[test]
     fn a_picture_naming_unknown_settings_is_refused() {
         let part = picture_part(VideoCodec::H264, 0);
         let mut output = Vec::new();
-        for answer in [None, Some(0), Some(31)] {
+        for answer in [None, Some(1), Some(31)] {
             assert!(
                 push_renumbered_part(&mut output, VideoCodec::H264, &part, |_| answer).is_err()
             );

@@ -6,7 +6,7 @@
 
 import type { CopyEstimate, ExportFormats, ExportSize, ExportVideoCodec, FrameRateChoice, ProjectView } from "$desktop/api/types";
 import { FRAME_RATE_CHOICES } from "$desktop/components/editor/projectShapes";
-import { estimatedBytesWithCopies } from "$desktop/export/copying";
+import { copiedMegabitsPerSecond, estimatedBytesWithCopies } from "$desktop/export/copying";
 import {
   DEFAULT_GIF_FRAME_RATE,
   DEFAULT_GIF_SHORTER_SIDE,
@@ -112,14 +112,19 @@ export function bitRateStepsAround(recommended: number): Array<number | null> {
 }
 
 /** The bit rate Kadr recommends for what is chosen, in megabits per second. */
-export function recommendedMegabitsPerSecond(choices: ExportSheetChoices, view: ProjectView, formats: ExportFormats | null): number {
-  return (
+export function recommendedMegabitsPerSecond(
+  choices: ExportSheetChoices,
+  view: ProjectView,
+  formats: ExportFormats | null,
+  copies: CopyEstimate | null = null,
+): number {
+  const recommended =
     videoBitsPerSecond(pictureSizeOf(choices.size, canvasOf(view)), framesPerSecondOf(choices.frameRate, view), {
-      codec: codecOf(choices, formats),
+      codec: copies?.videoCodec ?? codecOf(choices, formats),
       quality: "recommended",
       customMegabitsPerSecond: 0,
-    }) / 1_000_000
-  );
+    }) / 1_000_000;
+  return Math.max(recommended, copies ? (copiedMegabitsPerSecond(copies) ?? 0) : 0);
 }
 
 /** Whether the phone writes HEVC (an encoder answered when it was started). */
@@ -128,7 +133,7 @@ export function writesHevc(formats: ExportFormats | null): boolean {
 }
 
 /** The codec the export takes: one the phone does not write falls back to H.264. */
-function codecOf(choices: ExportSheetChoices, formats: ExportFormats | null): ExportVideoCodec {
+export function codecOf(choices: ExportSheetChoices, formats: ExportFormats | null): ExportVideoCodec {
   return choices.codec === "hevc" && writesHevc(formats) ? "hevc" : "h264";
 }
 

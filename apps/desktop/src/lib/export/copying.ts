@@ -11,6 +11,7 @@ const NOTHING_COPIED: Record<EncodedReason, MessageKey> = {
   pictureSize: "export.copy.none.pictureSize",
   frameRate: "export.copy.none.frameRate",
   nearCut: "export.copy.none.nearCut",
+  noPlaceToStart: "export.copy.none.noPlaceToStart",
   otherKind: "export.copy.none.video",
   video: "export.copy.none.video",
 };
@@ -18,23 +19,50 @@ const NOTHING_COPIED: Record<EncodedReason, MessageKey> = {
 /** Less than this is not worth telling apart from the whole: a few pictures at a cut. */
 const NEGLIGIBLE_SECONDS = 0.05;
 
+/**
+ * What is known of what would be copied: the back end's answer, `"asking"` until it comes,
+ * or `"unknown"` when it could not tell. The export copies what it can all the same.
+ */
+export type CopyAnswer = CopyEstimate | "asking" | "unknown";
+
+/** What is copied, when `answer` says that something is. */
+export function copiesIn(answer: CopyAnswer): CopyEstimate | null {
+  return typeof answer === "object" && answer.videoCodec !== null ? answer : null;
+}
+
+/** Whether everything is copied, but for a few pictures at most: nothing is encoded. */
+export function copiesEverything(estimate: CopyEstimate): boolean {
+  return estimate.videoCodec !== null && estimate.durationSeconds - estimate.copiedSeconds < NEGLIGIBLE_SECONDS;
+}
+
 /** A sentence of the messages, and the lengths it names. */
 export interface CopySentence {
   key: MessageKey;
-  copiedSeconds: number;
-  durationSeconds: number;
+  lengths: { copied: string; total: string };
 }
 
-/** What to say of `estimate`. */
-export function copySentenceOf(estimate: CopyEstimate): CopySentence {
-  const { copiedSeconds, durationSeconds } = estimate;
-  const key =
-    estimate.videoCodec === null
-      ? NOTHING_COPIED[estimate.mainReason ?? "edited"]
-      : durationSeconds - copiedSeconds < NEGLIGIBLE_SECONDS
-        ? "export.copy.all"
-        : "export.copy.part";
-  return { key, copiedSeconds, durationSeconds };
+/** What to say under the choice, on or off; `inWords` writes a length as the app does. */
+export function copySentenceOf(isOn: boolean, answer: CopyAnswer, inWords: (seconds: number) => string): CopySentence {
+  if (!isOn || typeof answer === "string") {
+    const key = !isOn ? "export.copy.hint" : answer === "asking" ? "export.copy.looking" : "export.copy.unknown";
+    return { key, lengths: { copied: "", total: "" } };
+  }
+  const lengths = { copied: inWords(answer.copiedSeconds), total: inWords(answer.durationSeconds) };
+  if (answer.videoCodec === null) {
+    return { key: NOTHING_COPIED[answer.mainReason ?? "edited"], lengths };
+  }
+  if (copiesEverything(answer)) {
+    return { key: "export.copy.all", lengths };
+  }
+  // "1:00 of 1:00 will be copied" would say nothing of the rest.
+  return { key: lengths.copied === lengths.total ? "export.copy.nearlyAll" : "export.copy.part", lengths };
+}
+
+/** How heavy the pictures copied are, in megabits per second; `null` when it is not known. */
+export function copiedMegabitsPerSecond(estimate: CopyEstimate): number | null {
+  return estimate.copiedSizeInBytes === null || estimate.copiedSeconds <= 0
+    ? null
+    : (8 * estimate.copiedSizeInBytes) / estimate.copiedSeconds / 1_000_000;
 }
 
 /**

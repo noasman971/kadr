@@ -12,7 +12,6 @@
 
   import { backend } from "../../api/backend";
   import type {
-    CopyEstimate,
     ExportFileFormat,
     ExportFormats,
     ExportQuality,
@@ -21,7 +20,7 @@
     ExportVideoCodec,
     ProjectView,
   } from "../../api/types";
-  import { copiedPercentOf, copySentenceOf, estimatedBytesWithCopies } from "../../export/copying";
+  import { copiedPercentOf, copiesIn, copySentenceOf, estimatedBytesWithCopies, type CopyAnswer } from "../../export/copying";
   import {
     CUSTOM_MEGABITS_PER_SECOND,
     DEFAULT_GIF_FRAME_RATE,
@@ -156,8 +155,8 @@
   let pictureFormat = $state<PictureFormat>("png");
   /** What this computer can write; `null` until the back end answered. */
   let formats = $state<ExportFormats | null>(null);
-  /** What copying the unchanged parts would copy; `null` until the back end answered. */
-  let copyEstimate = $state<CopyEstimate | null>(null);
+  /** What copying the unchanged parts would copy. */
+  let copyAnswer = $state<CopyAnswer>("asking");
 
   const format: ExportFileFormat = $derived(
     kind === "video" ? "mp4" : kind === "gif" ? "gif" : kind === "sound" ? soundFormat : pictureFormat,
@@ -178,16 +177,10 @@
 
   const copiesUnchangedParts = $derived(kind === "video" && preferences.copiesUnchangedParts);
   /** What is copied, when something is. */
-  const copies = $derived(copiesUnchangedParts && copyEstimate?.videoCodec ? copyEstimate : null);
+  const copies = $derived(copiesUnchangedParts ? copiesIn(copyAnswer) : null);
   const copyLine = $derived.by(() => {
-    if (!preferences.copiesUnchangedParts) {
-      return t("export.copy.hint");
-    }
-    if (!copyEstimate) {
-      return t("export.copy.looking");
-    }
-    const { key, copiedSeconds, durationSeconds: total } = copySentenceOf(copyEstimate);
-    return t(key, { copied: formatSeconds(copiedSeconds), total: formatSeconds(total) });
+    const { key, lengths } = copySentenceOf(preferences.copiesUnchangedParts, copyAnswer, formatSeconds);
+    return t(key, lengths);
   });
   /** The file's codec: that of the videos copied, or the one chosen. */
   const writtenCodec = $derived<ExportVideoCodec>(copies?.videoCodec ?? videoCodec);
@@ -289,25 +282,28 @@
     }
   });
 
-  // What can be copied depends on the project, on the size and on the frame rate. Only the
-  // answer to the last question counts.
+  // What can be copied depends on the project, on the size, on the frame rate and on the
+  // format. Only the answer to the last question counts.
   $effect(() => {
     void view.revision;
     // Another shape switches the project itself: it is then exported at its own size.
-    const asked = { size: changesShape ? ("project" as const) : size, frameRate: chosenFrameRate };
-    copyEstimate = null;
+    copyAnswer = changesShape ? "unknown" : "asking";
     if (!copiesUnchangedParts || changesShape) {
       return;
     }
+    const asked = { size, frameRate: chosenFrameRate, videoCodec };
     let isLastAsked = true;
     backend.getCopyEstimate(asked).then(
       (estimate) => {
         if (isLastAsked) {
-          copyEstimate = estimate;
+          copyAnswer = estimate;
         }
       },
-      // The export copies what it can all the same; only the line stays unsaid.
-      () => {},
+      () => {
+        if (isLastAsked) {
+          copyAnswer = "unknown";
+        }
+      },
     );
     return () => {
       isLastAsked = false;
@@ -725,8 +721,8 @@
           </span>
         {/if}
         <span>{t("export.elapsed", { time: formatSeconds(exportJob.progress.elapsedSeconds) })}</span>
-        {#if exportJob.secondsLeft !== null}
-          <span>{t("export.timeLeft", { time: formatSeconds(exportJob.secondsLeft) })}</span>
+        {#if exportJob.progress.secondsLeft !== null}
+          <span>{t("export.timeLeft", { time: formatSeconds(exportJob.progress.secondsLeft) })}</span>
         {/if}
       </div>
       <p class="muted">{t("export.keepEditingHint")}</p>

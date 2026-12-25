@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 
 import type { CopyEstimate } from "../api/types";
-import { copiedPercentOf, copySentenceOf, estimatedBytesWithCopies } from "./copying";
+import type { CopyAnswer } from "./copying";
+import { copiedMegabitsPerSecond, copiedPercentOf, copiesIn, copySentenceOf, estimatedBytesWithCopies } from "./copying";
 
 const PART: CopyEstimate = {
   videoCodec: "h264",
@@ -19,15 +20,39 @@ const NONE: CopyEstimate = {
 };
 
 describe("what is said of the parts copied", () => {
+  /** As the apps write lengths: in whole seconds. */
+  const inWords = (seconds: number) => `${Math.round(seconds)} s`;
+  const keyOf = (answer: CopyAnswer, isOn = true) => copySentenceOf(isOn, answer, inWords).key;
+
   it("tells how much, or that it is everything", () => {
-    expect(copySentenceOf(PART)).toEqual({ key: "export.copy.part", copiedSeconds: 30, durationSeconds: 40 });
-    expect(copySentenceOf({ ...PART, copiedSeconds: 39.98 }).key).toBe("export.copy.all");
+    expect(copySentenceOf(true, PART, inWords)).toEqual({ key: "export.copy.part", lengths: { copied: "30 s", total: "40 s" } });
+    expect(keyOf({ ...PART, copiedSeconds: 39.98 })).toBe("export.copy.all");
+  });
+
+  it("never says that a length of the same length is copied", () => {
+    expect(keyOf({ ...PART, copiedSeconds: 59.9, durationSeconds: 60 })).toBe("export.copy.nearlyAll");
+    expect(keyOf({ ...PART, copiedSeconds: 60.2, durationSeconds: 60.4 })).toBe("export.copy.nearlyAll");
+    expect(keyOf({ ...PART, copiedSeconds: 58, durationSeconds: 60 })).toBe("export.copy.part");
   });
 
   it("tells why nothing is copied", () => {
-    expect(copySentenceOf(NONE).key).toBe("export.copy.none.pictureSize");
-    expect(copySentenceOf({ ...NONE, mainReason: "otherKind" }).key).toBe("export.copy.none.video");
-    expect(copySentenceOf({ ...NONE, mainReason: null }).key).toBe("export.copy.none.edited");
+    expect(keyOf(NONE)).toBe("export.copy.none.pictureSize");
+    expect(keyOf({ ...NONE, mainReason: "otherKind" })).toBe("export.copy.none.video");
+    expect(keyOf({ ...NONE, mainReason: "noPlaceToStart" })).toBe("export.copy.none.noPlaceToStart");
+    expect(keyOf({ ...NONE, mainReason: null })).toBe("export.copy.none.edited");
+  });
+
+  it("explains the choice while it is off, and promises nothing without an answer", () => {
+    expect(keyOf(PART, false)).toBe("export.copy.hint");
+    expect(keyOf("asking")).toBe("export.copy.looking");
+    expect(keyOf("unknown")).toBe("export.copy.unknown");
+  });
+
+  it("knows what is copied only from an answer", () => {
+    expect(copiesIn(PART)).toBe(PART);
+    expect(copiesIn(NONE)).toBeNull();
+    expect(copiesIn("asking")).toBeNull();
+    expect(copiesIn("unknown")).toBeNull();
   });
 });
 
@@ -43,6 +68,14 @@ describe("the size of a file with copies", () => {
   it("is the usual one when nothing is copied, and unknown when the videos do not say", () => {
     expect(estimatedBytesWithCopies(NONE, 20_000_000)).toBe(20_000_000);
     expect(estimatedBytesWithCopies({ ...PART, copiedSizeInBytes: null }, 20_000_000)).toBeNull();
+  });
+});
+
+describe("how heavy the pictures copied are", () => {
+  it("goes by their size and their length", () => {
+    expect(copiedMegabitsPerSecond(PART)).toBe(16);
+    expect(copiedMegabitsPerSecond({ ...PART, copiedSizeInBytes: null })).toBeNull();
+    expect(copiedMegabitsPerSecond(NONE)).toBeNull();
   });
 });
 

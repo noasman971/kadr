@@ -1584,10 +1584,19 @@ export interface ExportSettings {
 export interface CopyChoices {
   size: ExportSize;
   frameRate: FrameRateChoice | null;
+  /** The format chosen, which decides between two that let as much be copied. */
+  videoCodec: ExportVideoCodec;
 }
 
 /** Why a part of the timeline is encoded again. */
-export type EncodedReason = "edited" | "pictureSize" | "frameRate" | "nearCut" | "otherKind" | "video";
+export type EncodedReason =
+  | "edited"
+  | "pictureSize"
+  | "frameRate"
+  | "nearCut"
+  | "noPlaceToStart"
+  | "otherKind"
+  | "video";
 
 /** What an export would copy without encoding it again (`get_copy_estimate`). */
 export interface CopyEstimate {
@@ -1617,7 +1626,14 @@ export interface ExportFormats {
 
 /** What a running export reports. */
 export type ExportEvent =
-  | { type: "progress"; encodedFrameCount: number; totalFrameCount: number; elapsedSeconds: number }
+  | {
+      type: "progress";
+      encodedFrameCount: number;
+      totalFrameCount: number;
+      elapsedSeconds: number;
+      /** From the pace of what is encoded; `null` until there is one to go by. */
+      secondsLeft: number | null;
+    }
   | {
       type: "finished";
       filePath: string;

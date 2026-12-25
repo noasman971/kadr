@@ -12,9 +12,9 @@ use std::sync::OnceLock;
 use kadr_core::time::FrameRate;
 
 use super::mp4_sink::{
-    has_aac_encoder, is_android_software_codec, name_of_working_video_encoder,
-    software_video_encoders,
+    is_android_software_codec, name_of_working_video_encoder, software_video_encoders,
 };
+use super::sound_encoding::has_aac_encoder;
 use crate::backend::{EncodingSpeed, ExportSinkSettings, VideoEncoderPreference};
 use crate::export_formats::{
     ExportCapabilities, SoundFileFormat, VideoCodec, VideoEncoderSupport, VideoQuality,

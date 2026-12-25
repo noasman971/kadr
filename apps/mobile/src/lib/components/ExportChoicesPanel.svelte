@@ -6,7 +6,7 @@
 -->
 <script lang="ts">
   import type { FrameRateChoice } from "$desktop/api/types";
-  import { copySentenceOf } from "$desktop/export/copying";
+  import { copiesEverything, copySentenceOf } from "$desktop/export/copying";
   import { GIF_FRAME_RATES, GIF_SHORTER_SIDES } from "$desktop/export/exportSizes";
 
   import { TICKS_PER_SECOND, formatShortDuration } from "$desktop/time/ticks";
@@ -46,25 +46,30 @@
       name: rate === null ? translate("export.quality.recommended") : String(rate),
     })),
   );
-  const megabits = $derived(choices.megabitsPerSecond ?? tool.recommendedMegabits);
-
   const copyLine = $derived.by(() => {
-    if (!choices.copiesUnchangedParts) {
-      return translateDesktopText("export.copy.hint");
-    }
-    if (!tool.copyEstimate) {
-      return translateDesktopText("export.copy.looking");
-    }
-    const { key, copiedSeconds, durationSeconds } = copySentenceOf(tool.copyEstimate);
-    const inWords = (seconds: number) => formatShortDuration(seconds * TICKS_PER_SECOND);
-    return translateDesktopText(key, { copied: inWords(copiedSeconds), total: inWords(durationSeconds) });
+    const { key, lengths } = copySentenceOf(choices.copiesUnchangedParts, tool.copyAnswer, (seconds) =>
+      formatShortDuration(seconds * TICKS_PER_SECOND),
+    );
+    return translateDesktopText(key, lengths);
   });
+  /** The file's compression, when the videos copied decide it. */
+  const codecOfCopies = $derived(
+    tool.copies ? `${tool.copies.videoCodec === "hevc" ? "HEVC" : "H.264"}, ${translateDesktopText("export.copy.codec")}` : null,
+  );
   /**
    * What the answer depends on, as one text: the choices are a new object at every change,
    * and the bit rate's slider would otherwise ask the question again at each step.
    */
   const copyQuestion = $derived(
-    [choices.kind, choices.copiesUnchangedParts, choices.size, choices.frameRate, editorSession.view?.revision].join(" "),
+    [
+      choices.kind,
+      choices.copiesUnchangedParts,
+      choices.size,
+      choices.frameRate,
+      choices.codec,
+      tool.offersHevc,
+      editorSession.view?.revision,
+    ].join(" "),
   );
   $effect(() => {
     void copyQuestion;
@@ -109,13 +114,16 @@
       chosen={choices.frameRate}
       onChoose={(frameRate: FrameRateChoice | null) => tool.choose({ frameRate })}
     />
-    <StepSlider
-      label={translate("export.bitRate")}
-      hint={translate("export.megabits", { megabits: roughly(megabits) })}
-      steps={bitRateSteps}
-      chosen={choices.megabitsPerSecond}
-      onChoose={(megabitsPerSecond) => tool.choose({ megabitsPerSecond })}
-    />
+    <!-- Nothing is encoded when everything is copied. -->
+    {#if !tool.copies || !copiesEverything(tool.copies)}
+      <StepSlider
+        label={translate("export.bitRate")}
+        hint={translate("export.megabits", { megabits: roughly(tool.writtenMegabits) })}
+        steps={bitRateSteps}
+        chosen={choices.megabitsPerSecond}
+        onChoose={(megabitsPerSecond) => tool.choose({ megabitsPerSecond })}
+      />
+    {/if}
     <div class="copying">
       <label class="switch">
         <span>{translateDesktopText("export.copy")}</span>
@@ -129,7 +137,12 @@
       </label>
       <p id="copy-line" class="hint" aria-live="polite">{copyLine}</p>
     </div>
-    {#if tool.offersHevc && !tool.copies}
+    {#if codecOfCopies}
+      <p class="written">
+        <span>{translate("export.codec")}</span>
+        <span class="hint">{codecOfCopies}</span>
+      </p>
+    {:else if tool.offersHevc}
       <ChoiceChips label={translate("export.codec")} options={codecOptions} chosen={choices.codec} onChoose={(codec) => tool.choose({ codec })} />
     {/if}
   {:else if choices.kind === "gif"}
@@ -184,6 +197,13 @@
     justify-content: space-between;
     gap: 16px;
     min-height: var(--touch-target);
+  }
+
+  .written {
+    display: flex;
+    justify-content: space-between;
+    gap: 16px;
+    margin: 0;
   }
 
   .hint {
