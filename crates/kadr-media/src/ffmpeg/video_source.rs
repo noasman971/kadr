@@ -4,7 +4,8 @@
 //! To show the exact frame at a given time, the source jumps to the keyframe
 //! before it and decodes forward until it reaches the frame that is on screen
 //! at that time. Requests in increasing order (playback, export) just keep
-//! decoding forward without jumping.
+//! decoding forward without jumping, up to a distance that depends on what the
+//! pictures are read for ([`ReadingPurpose`]).
 //!
 //! The source always keeps one decoded frame ahead (`upcoming_frame`): that is how
 //! it knows the current frame is still the one on screen.
@@ -36,8 +37,76 @@ use crate::error::MediaError;
 use crate::picture_turning::turned_upright;
 use crate::video_frame::VideoFrame;
 
-/// Beyond this distance ahead, jumping to a keyframe is faster than decoding forward.
+/// Beyond this distance ahead, a jump to a keyframe is taken rather than decoding
+/// forward, while nothing is known of where the keyframes are.
 const MAXIMUM_FORWARD_DECODING_DISTANCE: TimeSpan = TimeSpan::from_milliseconds(2_000);
+
+/// The same for a proxy, which has a keyframe every few frames: 6 frames at 30 per
+/// second. Longer than a step of the fastest playback (133 ms at 4 times the speed),
+/// which must go on without jumping.
+const MAXIMUM_FORWARD_DECODING_DISTANCE_IN_A_PROXY: TimeSpan = TimeSpan::from_milliseconds(200);
+
+/// The same for an original shown by the preview, however close its keyframes are. After
+/// a jump, the decoder first reads a frame per thread, up to 16, before it gives any.
+const SHORTEST_JUMP_AHEAD_IN_AN_ORIGINAL: TimeSpan = TimeSpan::from_milliseconds(500);
+
+/// What a file's pictures are read for. The frame given for a time is the same for all
+/// three; how it is reached is not (decision record 0078).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ReadingPurpose {
+    /// Exports, analyses and the pictures shown to Claude: mostly in order.
+    WholePictures,
+    /// The preview and the thumbnails, from the original: many jumps.
+    Preview,
+    /// The preview and the thumbnails, from a proxy.
+    Proxy,
+}
+
+impl ReadingPurpose {
+    fn decoder_threading(self) -> DecoderThreading {
+        match self {
+            Self::WholePictures | Self::Preview => DecoderThreading::Frames,
+            Self::Proxy => DecoderThreading::Slices,
+        }
+    }
+}
+
+/// How far apart a file's keyframes are, as far as the frames read so far tell.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct KeyframeSpacing {
+    last_keyframe: Option<Timestamp>,
+    longest_seen: Option<TimeSpan>,
+}
+
+impl KeyframeSpacing {
+    /// Counts a keyframe read while decoding forwards.
+    fn see_keyframe(&mut self, time: Timestamp) {
+        if let Some(distance) = self
+            .last_keyframe
+            .and_then(|last_keyframe| time.span_since(last_keyframe))
+        {
+            self.see_distance(distance);
+        }
+        self.last_keyframe = Some(time);
+    }
+
+    /// Counts a jump that landed on a keyframe at `keyframe` for a frame at `target`:
+    /// there is no keyframe in between.
+    fn see_jump(&mut self, keyframe: Timestamp, target: Timestamp) {
+        if let Some(distance) = target.span_since(keyframe) {
+            self.see_distance(distance);
+        }
+    }
+
+    fn see_distance(&mut self, distance: TimeSpan) {
+        self.longest_seen = self.longest_seen.max(Some(distance));
+    }
+
+    /// The reading goes on from elsewhere: the next keyframe does not follow the last.
+    fn forget_last_keyframe(&mut self) {
+        self.last_keyframe = None;
+    }
+}
 
 /// How much earlier a jump that landed after the time asked for is made again: more than
 /// a file's frames are out of order, 16 of them at most.
@@ -58,6 +127,8 @@ pub(crate) struct FfmpegVideoFrameSource {
     stream_index: usize,
     stream_time_base: Rational,
     stream_start_in_stream_units: i64,
+    purpose: ReadingPurpose,
+    keyframe_spacing: KeyframeSpacing,
     /// The stream's nominal frame rate, whose grid rounded frame times go back to.
     nominal_frame_rate: Option<FrameRate>,
     /// How far from its exact time a stored frame time may be, from rounding.
@@ -75,12 +146,12 @@ pub(crate) struct FfmpegVideoFrameSource {
 }
 
 impl FfmpegVideoFrameSource {
-    /// Opens the pictures of `file_path`, decoding with `threading`. They are turned
+    /// Opens the pictures of `file_path`, to read them for `purpose`. They are turned
     /// upright, unless `described_size` is their size lying on their side (see
     /// [`open_video_source_as_described`](crate::MediaBackend::open_video_source_as_described)).
     pub(crate) fn open(
         file_path: &Path,
-        threading: DecoderThreading,
+        purpose: ReadingPurpose,
         described_size: Option<PictureSize>,
     ) -> Result<Self, MediaError> {
         let input = open_input_file(file_path)?;
@@ -93,7 +164,7 @@ impl FfmpegVideoFrameSource {
             stored_size,
             orientation,
             decoder,
-        } = open_picture_decoder(&input, file_path, threading)?;
+        } = open_picture_decoder(&input, file_path, purpose.decoder_threading())?;
         let orientation = if described_size == Some(stored_size) {
             PictureOrientation::UPRIGHT
         } else {
@@ -106,6 +177,8 @@ impl FfmpegVideoFrameSource {
             stream_index,
             stream_time_base,
             stream_start_in_stream_units,
+            purpose,
+            keyframe_spacing: KeyframeSpacing::default(),
             nominal_frame_rate,
             frame_time_rounding: frame_time_rounding(stream_time_base),
             orientation,
@@ -134,6 +207,25 @@ impl FfmpegVideoFrameSource {
         starts_in_time && next_frame_not_started
     }
 
+    /// The distance ahead beyond which jumping is quicker than decoding forward.
+    fn maximum_forward_decoding_distance(&self) -> TimeSpan {
+        match self.purpose {
+            // An export reads in order: it only jumps where it always has.
+            ReadingPurpose::WholePictures => MAXIMUM_FORWARD_DECODING_DISTANCE,
+            ReadingPurpose::Proxy => MAXIMUM_FORWARD_DECODING_DISTANCE_IN_A_PROXY,
+            // Past the longest distance seen between keyframes, there is one on the way.
+            ReadingPurpose::Preview => self.keyframe_spacing.longest_seen.map_or(
+                MAXIMUM_FORWARD_DECODING_DISTANCE,
+                |spacing| {
+                    spacing.clamp(
+                        SHORTEST_JUMP_AHEAD_IN_AN_ORIGINAL,
+                        MAXIMUM_FORWARD_DECODING_DISTANCE,
+                    )
+                },
+            ),
+        }
+    }
+
     /// Whether reaching `source_time` requires jumping instead of decoding forward.
     fn needs_seek_to(&self, source_time: Timestamp) -> bool {
         if self.is_still_image {
@@ -145,7 +237,7 @@ impl FfmpegVideoFrameSource {
         let is_backwards = source_time < current_frame.source_time;
         let is_far_ahead = source_time
             .span_since(current_frame.source_time)
-            .is_some_and(|distance| distance > MAXIMUM_FORWARD_DECODING_DISTANCE);
+            .is_some_and(|distance| distance > self.maximum_forward_decoding_distance());
         is_backwards || is_far_ahead
     }
 
@@ -163,6 +255,7 @@ impl FfmpegVideoFrameSource {
         self.end_of_file_reached = false;
         self.current_frame = None;
         self.upcoming_frame = None;
+        self.keyframe_spacing.forget_last_keyframe();
         Ok(())
     }
 
@@ -184,6 +277,9 @@ impl FfmpegVideoFrameSource {
                 .unwrap_or(Timestamp::ZERO);
             self.seek_to_keyframe_before(earlier_time)?;
             self.decode_forward_to(source_time)?;
+        }
+        if let Some(keyframe) = self.keyframe_spacing.last_keyframe {
+            self.keyframe_spacing.see_jump(keyframe, source_time);
         }
         Ok(())
     }
@@ -223,6 +319,15 @@ impl FfmpegVideoFrameSource {
         for (stream, packet) in self.input.packets() {
             if stream.index() != self.stream_index {
                 continue;
+            }
+            if packet.is_key()
+                && let Some(presentation_time) = packet.pts()
+            {
+                self.keyframe_spacing
+                    .see_keyframe(timestamp_from_stream_units(
+                        presentation_time - self.stream_start_in_stream_units,
+                        self.stream_time_base,
+                    ));
             }
             return self.decoder.send_packet(&packet).map_err(|error| {
                 decoding_failure(&self.file_path, "decoding a video packet", error)
@@ -286,5 +391,40 @@ impl VideoFrameSource for FfmpegVideoFrameSource {
             }
         }
         self.current_frame_converted(source_time)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keyframe_spacing_is_the_longest_distance_seen() {
+        let at = Timestamp::from_milliseconds;
+        let mut spacing = KeyframeSpacing::default();
+        assert_eq!(spacing.longest_seen, None);
+        spacing.see_keyframe(at(0));
+        assert_eq!(spacing.longest_seen, None);
+        for time in [1_000, 1_400, 2_600] {
+            spacing.see_keyframe(at(time));
+        }
+        assert_eq!(
+            spacing.longest_seen,
+            Some(TimeSpan::from_milliseconds(1_200))
+        );
+        // A jump: what is between its landing and the frames before is not known.
+        spacing.forget_last_keyframe();
+        spacing.see_keyframe(at(30_000));
+        spacing.see_jump(at(30_000), at(31_500));
+        assert_eq!(
+            spacing.longest_seen,
+            Some(TimeSpan::from_milliseconds(1_500))
+        );
+        // A keyframe a little after the frame asked for says nothing.
+        spacing.see_jump(at(40_000), at(39_990));
+        assert_eq!(
+            spacing.longest_seen,
+            Some(TimeSpan::from_milliseconds(1_500))
+        );
     }
 }

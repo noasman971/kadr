@@ -29,6 +29,7 @@ use kadr_core::media_asset::{MediaAssetDescription, PictureSize};
 use kadr_core::picture_orientation::PictureOrientation;
 use kadr_core::time::Timestamp;
 
+use self::video_source::{FfmpegVideoFrameSource, ReadingPurpose};
 use crate::audio_buffer::AudioBuffer;
 use crate::backend::{
     AudioSegmentRequest, ExportSink, ExportSinkSettings, MediaBackend, SoundExportSink,
@@ -87,17 +88,30 @@ impl MediaBackend for FfmpegBackend {
         file_path: &Path,
         described_size: Option<PictureSize>,
     ) -> Result<Box<dyn VideoFrameSource>, MediaError> {
-        Ok(Box::new(video_source::FfmpegVideoFrameSource::open(
+        Ok(Box::new(FfmpegVideoFrameSource::open(
             file_path,
-            DecoderThreading::Frames,
+            ReadingPurpose::WholePictures,
+            described_size,
+        )?))
+    }
+
+    fn open_video_source_for_preview(
+        &self,
+        file_path: &Path,
+        described_size: Option<PictureSize>,
+        _sufficient_longer_side: u32,
+    ) -> Result<Box<dyn VideoFrameSource>, MediaError> {
+        Ok(Box::new(FfmpegVideoFrameSource::open(
+            file_path,
+            ReadingPurpose::Preview,
             described_size,
         )?))
     }
 
     fn open_video_proxy(&self, file_path: &Path) -> Result<Box<dyn VideoFrameSource>, MediaError> {
-        Ok(Box::new(video_source::FfmpegVideoFrameSource::open(
+        Ok(Box::new(FfmpegVideoFrameSource::open(
             file_path,
-            DecoderThreading::Slices,
+            ReadingPurpose::Proxy,
             None,
         )?))
     }
