@@ -220,8 +220,11 @@ fn start() -> Result<(), tauri::Error> {
 }
 
 /// Whether the system may end the app any time after `event`: the last changes
-/// must be on the disk by then (decision record 0076). A phone's app that goes
-/// to the background is often ended there without another word.
+/// must be on the disk as soon as possible (decision record 0076). A phone's app
+/// that goes to the background is often ended there without another word.
+/// Android does not wait for this answer (its `onPause` has returned already):
+/// what it adds to a save started with the last change is another try, should it
+/// have failed.
 fn may_be_stopped_after(event: &RunEvent) -> bool {
     match event {
         RunEvent::Exit => true,

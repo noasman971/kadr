@@ -119,6 +119,7 @@ its `speech` feature the transcribed subtitles: only the desktop turns them on.
 |---|---|
 | `open_project.rs` (shared) | The project being edited: `EditSession` (undo / redo), its `.kadr` file, the revision counter, the snapshot shared with the worker threads. **Every change goes through `OpenProject::edit`**, which has the file saved afterwards |
 | `project_writer.rs` (shared) | The thread that saves the open project just after each change (decision record 0076, "Projects on disk" below) |
+| `window_closing.rs` | The window that closes once the project is saved, or stays open and has the user asked |
 | `known_files.rs` (shared) | Which media files and LUTs are on the disk, for `isMissing`: asked on a thread of its own, so no view waits for a disk that sleeps ("Projects on disk" below) |
 | `editing.rs` (shared) | `EditRequest`: what the interface can ask, and the rules each request follows (for example *add at the end of the first track of the right kind*). One request is one undo step; undo labels are keys the front end translates |
 | `project_view.rs` (shared) | `ProjectView`: the description the front end draws, rebuilt after every change, with tracks in display order and computed clip lengths |
@@ -273,19 +274,27 @@ waiting; a new start, speed, revision or size asks its frames afresh.
   (`project_writer.rs`) hands the newest project to a thread that starts at once; one
   replaced before its turn is never written. A writer's lock is never held during the
   write, nor is the open project.
-- Whoever leaves the project waits until its newest state is on the disk: dropping an
-  `OpenProject` does (closing it, opening another), and so do *Save*, a rename, "save
-  as", Claude's changes before Claude is answered, opening the same file again
-  (`finish_writing_file`), the app's exit (`RunEvent::Exit`) and, on Android, the app
-  going to the background (`WindowEvent::Suspended`). **A new way of leaving the project
-  or of reading its file must wait too**: `OpenProject::saving().finish()`, without
-  holding the project.
+- Whoever leaves the project waits until its newest state is on the disk: closing it or
+  opening another (both hold the project until then, so that an exit meanwhile waits for
+  them), *Save*, a rename, "save as", Claude's changes before Claude is answered, opening
+  the same file again (`finish_writing_file`), the window closing (`window_closing.rs`)
+  and the app's exit (`RunEvent::Exit`). **Reading the file elsewhere must wait too**:
+  `OpenProject::saving().finish()`, without holding the project.
+- On Android, going to the background (`WindowEvent::Suspended`) tries a failed save
+  again, but does not hold the system back: `onPause` returns before the app hears of it.
+  What protects the last change is that its save started with it.
 - One project file is written at a time in the program, so two openings of one file
-  never write it together.
+  never write it together (`write_project_file` for a write of one's own).
 - A failed save shows *Not saved* in the top bar with the reason. The view of a change
   only knows about the saves before it: `state/saveState.svelte.ts` waits for the save
-  after each view (`wait_until_saved`) and says how it ended. The next change, Ctrl+S or
-  leaving the project tries again.
+  after each view (`wait_until_saved`) and says how it ended, and *Saving…* when it lasts
+  more than a second. The next change, Ctrl+S or leaving the project tries again.
+- **A project whose last changes cannot be saved is never left without asking**
+  (`OpenProject::save_before_leaving`). `close_project` refuses and the project stays open;
+  a window asked to close stays open and the front end hears it (`window-close-refused`).
+  `state/leaving.svelte.ts` then asks the user: save elsewhere, leave without the last
+  changes (`leavesUnsaved`), or go on. Claude's `open_project` and `create_project` are
+  refused with the reason. A window with nothing left to write closes at once.
 - **Missing files:** a view says what the disk last said of the media files and LUTs.
   The first view after two seconds has the disk asked again in the background. When a
   file was lost or found since the view, the answer to `wait_until_saved` says so

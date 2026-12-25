@@ -25,10 +25,19 @@ cues of a long video's subtitles, 240 to 310 ms.
    file is still replaced in one go.
    - Whoever leaves the project or reads its file waits until its newest state is on the
      disk: closing or replacing the project, *Save*, a rename, "save as", opening the file
-     again, Claude's answer, the app's exit, and the phone's app going to the background.
+     again, Claude's answer, the window closing and the app's exit. A project being closed is
+     held until it is written, so an exit in the middle waits for it.
    - A failed save is told as before. The front end asks how the save ended after each view
-     (`wait_until_saved`), so it is told without waiting for the next edit, which tries again.
+     (`wait_until_saved`), so it is told without waiting for the next edit, which tries again;
+     a save longer than a second shows *Saving…*.
+   - **A project whose last changes cannot be saved is not left without asking.** The answer to
+     an edit used to say that it was not saved; now the last one may not know yet. Going home
+     and closing the window are refused, and the user chooses: save the project elsewhere,
+     leave without its last changes, or go on. Claude cannot replace such a project.
    - One project file is written at a time in the program.
+   - On a phone, going to the background only has a failed save tried again: Android does not
+     wait for the app's answer (`tao` passes `onPause` on to another thread and returns). The
+     changes are on their way to the disk since the edit, 4 to 200 ms before.
 2. **The view is built in one pass.** Clips are sorted and never overlap, so the ones
    touching another are found by bisection; each cut's longest transition is worked out once.
    The search per clip stays as a test, which compares both on generated projects.
@@ -98,11 +107,14 @@ program wrote.
 
 ## Consequences
 
-- **A crash in the moments after an edit can lose it**: the file is written 4 to 200 ms
-  after the edit was asked, longer on a slow disk. The file itself is never half written.
-- **A new way of leaving the project, or of reading its file, must wait** for
-  `OpenProject::saving().finish()`, without holding the project. A test that reads the file
-  after an edit too.
+- **A crash in the moments after an edit can lose it**, and so can an Android that ends the
+  app then: the file is written 4 to 200 ms after the edit was asked, longer on a slow disk.
+  The file itself is never half written.
+- **A new way of leaving the project must ask** `OpenProject::save_before_leaving()`, and say
+  so when it refuses. It holds the project until it is gone: taken out of its place first, an
+  exit would not wait for it.
+- **A new way of reading its file must wait** for `OpenProject::saving().finish()`, without
+  holding the project. A test that reads the file after an edit too.
 - **A view is replaced, never changed in place**: the index of its clips is made once per
   view, and a value changed inside a view draws nothing.
 - A clip off the screen has no element in the page: code that looks for one must expect
