@@ -8,7 +8,7 @@
 // new project does not offer (a size, a frame rate, the sound alone of a silent
 // one) goes back to the usual one.
 
-import type { ExportFormats, ProjectView } from "$desktop/api/types";
+import type { CopyEstimate, ExportFormats, ProjectView } from "$desktop/api/types";
 import type { ExportChoice } from "$desktop/export/exportSizes";
 
 import * as backend from "../api/editorBackend";
@@ -37,12 +37,36 @@ export interface ExportChoicesHost {
   startExport(format: MobileExportFormat, choices: MobileExportChoices): Promise<void>;
 }
 
+/** Where the phone remembers that exports copy what is not edited. */
+const COPYING_KEY = "kadr.export.copiesUnchangedParts";
+
+/** Storage can fail (cleared data, no page): exports then encode everything, as at first. */
+function remembersCopying(): boolean {
+  try {
+    return localStorage.getItem(COPYING_KEY) === "true";
+  } catch {
+    return false;
+  }
+}
+
+function rememberCopying(copies: boolean): void {
+  try {
+    localStorage.setItem(COPYING_KEY, String(copies));
+  } catch {
+    // Asked again next time.
+  }
+}
+
 export class ExportChoicesTool {
-  choices = $state<ExportSheetChoices>({ ...DEFAULT_EXPORT_SHEET_CHOICES });
+  choices = $state<ExportSheetChoices>({ ...DEFAULT_EXPORT_SHEET_CHOICES, copiesUnchangedParts: remembersCopying() });
+  /** What copying the unchanged parts would copy; `null` when not asked for, or until it is known. */
+  copyEstimate = $state.raw<CopyEstimate | null>(null);
   /** What the phone can write; `null` until it answers (HEVC is not offered then). */
   formats = $state<ExportFormats | null>(null);
 
   private formatsAsked = false;
+  /** Only the answer to the last question about copies counts. */
+  private copyQuestions = 0;
 
   constructor(private readonly host: ExportChoicesHost) {}
 
@@ -79,10 +103,17 @@ export class ExportChoicesTool {
     return writesHevc(this.formats);
   }
 
+  /** What is copied, when something is: the file then takes the compression format of the videos. */
+  get copies(): CopyEstimate | null {
+    return this.choices.kind === "video" && this.choices.copiesUnchangedParts && this.copyEstimate?.videoCodec
+      ? this.copyEstimate
+      : null;
+  }
+
   /** About how many bytes the export weighs; `null` for a picture or without a project. */
   get estimatedBytes(): number | null {
     const view = this.host.view;
-    return view ? estimatedExportBytes(this.choices, view, this.formats) : null;
+    return view ? estimatedExportBytes(this.choices, view, this.formats, this.copies) : null;
   }
 
   /** Whether a GIF shows only the minute from the playhead (the timeline is longer). */
@@ -106,6 +137,28 @@ export class ExportChoicesTool {
 
   choose(changes: Partial<ExportSheetChoices>): void {
     this.choices = { ...this.choices, ...changes };
+    if (changes.copiesUnchangedParts !== undefined) {
+      rememberCopying(changes.copiesUnchangedParts);
+    }
+  }
+
+  /**
+   * Asks what would be copied of the project as it is, at the chosen size and frame rate.
+   * The export copies what it can even when the answer does not come.
+   */
+  async askForCopyEstimate(): Promise<void> {
+    this.copyQuestions += 1;
+    const question = this.copyQuestions;
+    this.copyEstimate = null;
+    const { kind, copiesUnchangedParts, size, frameRate } = this.choices;
+    const view = this.host.view;
+    if (!view || kind !== "video" || !copiesUnchangedParts) {
+      return;
+    }
+    const estimate = await backend.getCopyEstimate(view.openingIdentity, { size, frameRate }).catch(() => null);
+    if (question === this.copyQuestions) {
+      this.copyEstimate = estimate;
+    }
   }
 
   /** Starts the export the sheet describes. */

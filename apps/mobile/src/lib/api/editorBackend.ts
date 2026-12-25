@@ -17,6 +17,8 @@ import type {
   AddFoundSoundRequest,
   BlurShapeChoice,
   ClipOverlay,
+  CopyChoices,
+  CopyEstimate,
   EditRequest,
   EditResponse,
   ExportEvent,
@@ -66,6 +68,8 @@ export interface MobileExportChoices {
   quality?: ExportQuality;
   /** The bit rate of the quality `custom`. */
   customMegabitsPerSecond?: number;
+  /** Copy the parts of the videos that nothing changes (decision record 0160). */
+  copiesUnchangedParts?: boolean;
   gifShorterSideInPixels?: number;
   gifFramesPerSecond?: number;
   gifRange?: { startTicks: number; endTicks: number };
@@ -303,6 +307,11 @@ export function startExport(
 /** What the phone can export: H.264, HEVC (when it has an encoder), the sound formats. */
 export function getExportFormats(): Promise<ExportFormats> {
   return invoke("get_export_formats");
+}
+
+/** What an export with `choices` would copy without encoding it again, or why nothing. */
+export function getCopyEstimate(openingIdentity: number | null, choices: CopyChoices): Promise<CopyEstimate> {
+  return invoke("get_copy_estimate", { openingIdentity, choices });
 }
 
 /** The speech models, their sizes, which ones are on the phone, and the one offered first. */

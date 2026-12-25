@@ -161,6 +161,9 @@ pub struct CopySurvey {
     pub codec: Option<VideoCodec>,
     /// How long is copied.
     pub copied: TimeSpan,
+    /// About how many bytes that adds to the file; `None` when the videos do not say how
+    /// heavy they are.
+    pub copied_size_in_bytes: Option<u64>,
     /// What is not, the longest first.
     pub not_copied: Vec<NotCopiedPart>,
 }
@@ -331,6 +334,16 @@ pub fn survey_copyable_parts(
         |frame_count: u64| TimeSpan::from_ticks(frame_rate.timestamp_of_frame(frame_count).ticks());
     let best = found.best_copies(backend, VideoCodec::default());
     let copied_frame_count = best.as_ref().map_or(0, |(_, _, frame_count)| *frame_count);
+    let counts = found.frame_counts();
+    let copied_size_in_bytes = best
+        .iter()
+        .flat_map(|(_, videos, _)| videos)
+        .map(|video| {
+            let bit_rate = found.videos[*video].stream.bit_rate_in_bits_per_second?;
+            let seconds = duration_of(counts[*video]).as_seconds();
+            Some((bit_rate as f64 * seconds / f64::from(u8::BITS)) as u64)
+        })
+        .sum();
     let mut not_copied = found.not_copied_frames.clone();
     let of_another_kind = found.frame_counts().iter().sum::<u64>() - copied_frame_count;
     if of_another_kind > 0 {
@@ -344,6 +357,7 @@ pub fn survey_copyable_parts(
         duration: duration_of(frame_count),
         codec: best.map(|(codec, _, _)| codec),
         copied: duration_of(copied_frame_count),
+        copied_size_in_bytes,
         not_copied: not_copied
             .into_iter()
             .map(|(reason, frame_count)| NotCopiedPart {

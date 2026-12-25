@@ -4,8 +4,9 @@
 // GIF choices and estimates are the desktop's (`$desktop/export/exportSizes`):
 // the back end owns the real ones and checks the whole export before it starts.
 
-import type { ExportFormats, ExportSize, ExportVideoCodec, FrameRateChoice, ProjectView } from "$desktop/api/types";
+import type { CopyEstimate, ExportFormats, ExportSize, ExportVideoCodec, FrameRateChoice, ProjectView } from "$desktop/api/types";
 import { FRAME_RATE_CHOICES } from "$desktop/components/editor/projectShapes";
+import { estimatedBytesWithCopies } from "$desktop/export/copying";
 import {
   DEFAULT_GIF_FRAME_RATE,
   DEFAULT_GIF_SHORTER_SIDE,
@@ -46,6 +47,8 @@ export interface ExportSheetChoices {
   /** A video's bit rate; `null` for the recommended one. */
   megabitsPerSecond: number | null;
   codec: ExportVideoCodec;
+  /** Copy the parts of the videos that nothing changes (decision record 0160). */
+  copiesUnchangedParts: boolean;
   gifShorterSide: number;
   gifFramesPerSecond: number;
   pictureFormat: PictureFormat;
@@ -57,6 +60,7 @@ export const DEFAULT_EXPORT_SHEET_CHOICES: ExportSheetChoices = {
   frameRate: null,
   megabitsPerSecond: null,
   codec: "h264",
+  copiesUnchangedParts: false,
   gifShorterSide: DEFAULT_GIF_SHORTER_SIDE,
   gifFramesPerSecond: DEFAULT_GIF_FRAME_RATE,
   pictureFormat: "jpeg",
@@ -183,22 +187,38 @@ export function exportRequestOf(
             : { quality: "custom" as const, customMegabitsPerSecond: choices.megabitsPerSecond }),
           videoCodec: codecOf(choices, formats),
           ...(choices.frameRate ? { frameRate: choices.frameRate } : {}),
+          ...(choices.copiesUnchangedParts ? { copiesUnchangedParts: true } : {}),
         },
       };
   }
 }
 
-/** About how many bytes the export weighs: `null` for a picture, rough for a GIF. */
-export function estimatedExportBytes(choices: ExportSheetChoices, view: ProjectView, formats: ExportFormats | null): number | null {
+/**
+ * About how many bytes the export weighs, with what `copies` says is copied: `null` for a
+ * picture or when it cannot be told, rough for a GIF.
+ */
+export function estimatedExportBytes(
+  choices: ExportSheetChoices,
+  view: ProjectView,
+  formats: ExportFormats | null,
+  copies: CopyEstimate | null = null,
+): number | null {
   const seconds = view.durationTicks / TICKS_PER_SECOND;
   const canvas = canvasOf(view);
   switch (choices.kind) {
-    case "video":
-      return estimatedFileSizeInBytes(pictureSizeOf(choices.size, canvas), framesPerSecondOf(choices.frameRate, view), seconds, {
-        codec: codecOf(choices, formats),
-        quality: choices.megabitsPerSecond === null ? "recommended" : "custom",
-        customMegabitsPerSecond: choices.megabitsPerSecond ?? 0,
-      });
+    case "video": {
+      const encodedBytes = estimatedFileSizeInBytes(
+        pictureSizeOf(choices.size, canvas),
+        framesPerSecondOf(choices.frameRate, view),
+        seconds,
+        {
+          codec: copies?.videoCodec ?? codecOf(choices, formats),
+          quality: choices.megabitsPerSecond === null ? "recommended" : "custom",
+          customMegabitsPerSecond: choices.megabitsPerSecond ?? 0,
+        },
+      );
+      return copies ? estimatedBytesWithCopies(copies, encodedBytes) : encodedBytes;
+    }
     case "sound":
       return estimatedSoundFileSizeInBytes("mp3", seconds, view.settings.audioSampleRate);
     case "gif":

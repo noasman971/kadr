@@ -30,6 +30,8 @@
 //!   camera's motion through a clip in the background, to steady it, and
 //!   adding the result to the project it started on;
 //! - [`export_job`]: the export running in the background;
+//! - [`copy_estimate`]: what an export would copy without encoding it again, said
+//!   before it starts (decision record 0160);
 //! - [`loudness_jobs`]: measuring how loud clips sound in the background, and
 //!   bringing them to a loudness target (decision record 0086);
 //! - [`silence_search`]: looking for a clip's silences in the background,
@@ -64,6 +66,7 @@ pub mod binary_messages;
 pub mod blur_overlay;
 pub mod blur_results;
 pub mod command_error;
+pub mod copy_estimate;
 pub mod editing;
 pub mod export_job;
 #[cfg(test)]

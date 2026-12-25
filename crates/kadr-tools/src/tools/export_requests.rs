@@ -208,6 +208,11 @@ pub(super) struct ExportParameters {
     pub(super) quality: Option<ExportQuality>,
     /// mp4: the video's bit rate in megabits per second (0.1 to 200), instead of quality.
     pub(super) bit_rate_in_megabits_per_second: Option<f64>,
+    /// mp4: true to copy the parts of the videos that nothing changes (no title, effect, blur,
+    /// resize or other speed over them) instead of encoding them again: much quicker and
+    /// without any loss, but a file as heavy as the videos, in their own video codec whatever
+    /// video_codec says. The rest is encoded as usual. Default false.
+    pub(super) copy_unchanged_parts: Option<bool>,
     /// gif: the shorter side of its pictures in pixels, 64 to 480 (usually 240, 320 or 480;
     /// never larger than the project). Default 320.
     pub(super) gif_size: Option<u32>,
@@ -280,7 +285,7 @@ pub(super) fn refuse_parameters_not_for(
 ) -> Result<(), ToolError> {
     use ExportFormat::{Gif, Jpeg, Mp4, Png};
     const SIZED: &[ExportFormat] = &[Mp4, Png, Jpeg];
-    let given: [(&str, bool, &[ExportFormat]); 11] = [
+    let given: [(&str, bool, &[ExportFormat]); 12] = [
         ("preset", parameters.preset.is_some(), SIZED),
         (
             "width_in_pixels",
@@ -297,6 +302,11 @@ pub(super) fn refuse_parameters_not_for(
         (
             "bit_rate_in_megabits_per_second",
             parameters.bit_rate_in_megabits_per_second.is_some(),
+            &[Mp4],
+        ),
+        (
+            "copy_unchanged_parts",
+            parameters.copy_unchanged_parts.is_some(),
             &[Mp4],
         ),
         ("gif_size", parameters.gif_size.is_some(), &[Gif]),
@@ -406,7 +416,7 @@ fn plan_video(
             video_encoder_preference: VideoEncoderPreference::HardwareFirst,
             encoding_speed,
             renderer_preference: RendererPreference::GpuIfAvailable,
-            copies_unchanged_parts: false,
+            copies_unchanged_parts: parameters.copy_unchanged_parts.unwrap_or(false),
         }),
         description,
     })

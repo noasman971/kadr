@@ -110,6 +110,9 @@ export interface ExportedVideo {
   fileSizeInBytes: number;
   elapsedSeconds: number;
   encoderName: string;
+  frameCount: number;
+  /** How many of its frames were copied from the videos, not encoded again. */
+  copiedFrameCount: number;
 }
 
 /**
@@ -1371,6 +1374,8 @@ export class EditorSession {
           fileSizeInBytes: event.fileSizeInBytes,
           elapsedSeconds: event.elapsedSeconds,
           encoderName: event.encoderName,
+          frameCount: event.frameCount,
+          copiedFrameCount: event.copiedFrameCount,
         };
         this.exportState = { phase: "saving", format, video };
         void this.moveIntoGallery(video, format);

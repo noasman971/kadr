@@ -8,6 +8,7 @@
 //! long, is refused at once, never in the background.
 
 use kadr_app_backend::command_error::{CommandError, CommandResult};
+use kadr_app_backend::copy_estimate::{CopyChoices, CopyEstimate, copy_estimate_of};
 use kadr_app_backend::editing::FrameRateChoice;
 use kadr_app_backend::export_job::{
     ExportFormats, ExportQuality, ExportSettings, ExportSize, ExportVideoCodec, TickRange,
@@ -32,6 +33,9 @@ pub struct ExportChoices {
     pub quality: Option<ExportQuality>,
     /// The bit rate of the quality `custom`, in megabits per second.
     pub custom_megabits_per_second: Option<f64>,
+    /// Copy the parts of the videos that nothing changes, not encoding them again
+    /// (decision record 0160).
+    pub copies_unchanged_parts: Option<bool>,
     /// A GIF's shorter side, in pixels.
     pub gif_shorter_side_in_pixels: Option<u32>,
     /// A GIF's frames per second.
@@ -60,6 +64,9 @@ impl ExportChoices {
         if let Some(megabits) = self.custom_megabits_per_second {
             settings.custom_megabits_per_second = megabits;
         }
+        if let Some(copies) = self.copies_unchanged_parts {
+            settings.copies_unchanged_parts = copies;
+        }
         if let Some(side) = self.gif_shorter_side_in_pixels {
             settings.gif_shorter_side_in_pixels = side;
         }
@@ -86,6 +93,26 @@ pub async fn get_export_formats(state: State<'_, MobileState>) -> CommandResult<
         .map_err(CommandError::internal)
 }
 
+/// What an export of the project of `opening_identity` with these `choices` would copy
+/// without encoding it again, for the sheet to say before it starts.
+#[tauri::command]
+pub async fn get_copy_estimate(
+    state: State<'_, MobileState>,
+    opening_identity: Option<u64>,
+    choices: CopyChoices,
+) -> CommandResult<CopyEstimate> {
+    let project = state.editor.with_open_project(|open_project| {
+        open_project.check_shown_opening(opening_identity)?;
+        Ok(open_project.snapshot())
+    })?;
+    let backend = std::sync::Arc::clone(&state.backend);
+    tauri::async_runtime::spawn_blocking(move || {
+        copy_estimate_of(&project, backend.as_ref(), choices)
+    })
+    .await
+    .map_err(CommandError::internal)?
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
@@ -101,7 +128,7 @@ mod tests {
         assert_eq!(settings, unchanged);
 
         let choices: ExportChoices = serde_json::from_str(
-            r#"{"size":"resolution720p","frameRate":"25","videoCodec":"hevc","quality":"higher"}"#,
+            r#"{"size":"resolution720p","frameRate":"25","videoCodec":"hevc","quality":"higher","copiesUnchangedParts":true}"#,
         )
         .unwrap();
         choices.apply_to(&mut settings);
@@ -110,6 +137,7 @@ mod tests {
         assert_eq!(settings.video_codec, ExportVideoCodec::Hevc);
         assert_eq!(settings.quality, ExportQuality::Higher);
         assert!(settings.uses_hardware_encoder);
+        assert!(settings.copies_unchanged_parts);
     }
 
     #[test]

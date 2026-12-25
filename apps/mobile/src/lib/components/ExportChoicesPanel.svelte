@@ -6,12 +6,16 @@
 -->
 <script lang="ts">
   import type { FrameRateChoice } from "$desktop/api/types";
+  import { copySentenceOf } from "$desktop/export/copying";
   import { GIF_FRAME_RATES, GIF_SHORTER_SIDES } from "$desktop/export/exportSizes";
+
+  import { TICKS_PER_SECOND, formatShortDuration } from "$desktop/time/ticks";
+  import { untrack } from "svelte";
 
   import ChoiceChips from "./ChoiceChips.svelte";
   import StepSlider from "./StepSlider.svelte";
   import { bitRateStepsAround, resolutionNameOf, type ExportKind, type PictureFormat } from "../editing/exportChoices";
-  import { formatNumber, translate } from "../i18n/translate";
+  import { formatNumber, translate, translateDesktopText } from "../i18n/translate";
   import { editorSession } from "../state/editorSession.svelte";
 
   const tool = editorSession.exportChoices;
@@ -43,6 +47,23 @@
     })),
   );
   const megabits = $derived(choices.megabitsPerSecond ?? tool.recommendedMegabits);
+
+  const copyLine = $derived.by(() => {
+    if (!choices.copiesUnchangedParts) {
+      return translateDesktopText("export.copy.hint");
+    }
+    if (!tool.copyEstimate) {
+      return translateDesktopText("export.copy.looking");
+    }
+    const { key, copiedSeconds, durationSeconds } = copySentenceOf(tool.copyEstimate);
+    const inWords = (seconds: number) => formatShortDuration(seconds * TICKS_PER_SECOND);
+    return translateDesktopText(key, { copied: inWords(copiedSeconds), total: inWords(durationSeconds) });
+  });
+  $effect(() => {
+    // What can be copied depends on these.
+    void [choices.kind, choices.copiesUnchangedParts, choices.size, choices.frameRate, editorSession.view?.revision];
+    untrack(() => void tool.askForCopyEstimate());
+  });
 
   const codecOptions = [
     { value: "h264" as const, label: translate("export.codec.h264") },
@@ -89,7 +110,20 @@
       chosen={choices.megabitsPerSecond}
       onChoose={(megabitsPerSecond) => tool.choose({ megabitsPerSecond })}
     />
-    {#if tool.offersHevc}
+    <div class="copying">
+      <label>
+        <span>{translateDesktopText("export.copy")}</span>
+        <input
+          type="checkbox"
+          role="switch"
+          checked={choices.copiesUnchangedParts}
+          aria-describedby="copy-line"
+          onchange={(event) => tool.choose({ copiesUnchangedParts: event.currentTarget.checked })}
+        />
+      </label>
+      <p id="copy-line" class="hint" aria-live="polite">{copyLine}</p>
+    </div>
+    {#if tool.offersHevc && !tool.copies}
       <ChoiceChips label={translate("export.codec")} options={codecOptions} chosen={choices.codec} onChoose={(codec) => tool.choose({ codec })} />
     {/if}
   {:else if choices.kind === "gif"}
@@ -136,6 +170,14 @@
     display: flex;
     flex-direction: column;
     gap: 18px;
+  }
+
+  .copying label {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    min-height: var(--touch-target);
   }
 
   .hint {

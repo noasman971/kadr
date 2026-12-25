@@ -263,6 +263,7 @@ pub fn export_settings(format: MobileExportFormat, file_path: PathBuf) -> Export
         gif_range: None,
         picture_time_ticks: 0,
         uses_hardware_encoder: true,
+        copies_unchanged_parts: false,
         replaces_existing_file: false,
     }
 }

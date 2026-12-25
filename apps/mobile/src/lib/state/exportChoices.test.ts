@@ -4,13 +4,14 @@
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { ExportFormats, ProjectView } from "$desktop/api/types";
+import type { CopyChoices, CopyEstimate, ExportFormats, ProjectView } from "$desktop/api/types";
 import { TICKS_PER_SECOND } from "$desktop/time/ticks";
 
 import type { MobileExportChoices, MobileExportFormat } from "../api/editorBackend";
 
 const backend = vi.hoisted(() => ({
   getExportFormats: vi.fn<() => Promise<ExportFormats>>(),
+  getCopyEstimate: vi.fn<(openingIdentity: number | null, choices: CopyChoices) => Promise<CopyEstimate>>(),
 }));
 vi.mock("../api/editorBackend", () => backend);
 
@@ -157,5 +158,59 @@ describe("the export sheet's choices", () => {
     editor.hasSound = false;
     tool.viewChanged();
     expect(tool.choices.kind).toBe("video");
+  });
+});
+
+describe("copying what is not edited", () => {
+  const ESTIMATE: CopyEstimate = {
+    videoCodec: "hevc",
+    copiedSeconds: 45,
+    copiedSizeInBytes: 90_000_000,
+    durationSeconds: 90,
+    mainReason: "edited",
+  };
+
+  it("asks nothing until it is wanted, then what the chosen size and frame rate allow", async () => {
+    backend.getCopyEstimate.mockResolvedValue(ESTIMATE);
+    const editor = standInEditor();
+    const tool = new ExportChoicesTool(editor);
+    await tool.askForCopyEstimate();
+    expect(backend.getCopyEstimate).not.toHaveBeenCalled();
+
+    const encodedBytes = tool.estimatedBytes ?? 0;
+    tool.choose({ copiesUnchangedParts: true, size: "resolution720p", frameRate: "60" });
+    await tool.askForCopyEstimate();
+    expect(backend.getCopyEstimate).toHaveBeenCalledWith(7, { size: "resolution720p", frameRate: "60" });
+    expect(tool.copies).toEqual(ESTIMATE);
+    expect(tool.estimatedBytes).toBeGreaterThan(90_000_000);
+    expect(encodedBytes).toBeGreaterThan(0);
+
+    await tool.start();
+    expect(editor.started[0]?.choices.copiesUnchangedParts).toBe(true);
+  });
+
+  it("keeps the answer to the last question only", async () => {
+    const answers: Array<(estimate: CopyEstimate) => void> = [];
+    backend.getCopyEstimate.mockImplementation(() => new Promise((answer) => answers.push(answer)));
+    const tool = new ExportChoicesTool(standInEditor());
+    tool.choose({ copiesUnchangedParts: true });
+    const first = tool.askForCopyEstimate();
+    tool.choose({ size: "resolution480p" });
+    const second = tool.askForCopyEstimate();
+    answers[1]?.({ ...ESTIMATE, videoCodec: null, mainReason: "pictureSize" });
+    await second;
+    answers[0]?.(ESTIMATE);
+    await first;
+    expect(tool.copyEstimate?.mainReason).toBe("pictureSize");
+    expect(tool.copies).toBeNull();
+  });
+
+  it("exports all the same when the question fails", async () => {
+    backend.getCopyEstimate.mockRejectedValue(new Error("no answer"));
+    const tool = new ExportChoicesTool(standInEditor());
+    tool.choose({ copiesUnchangedParts: true });
+    await tool.askForCopyEstimate();
+    expect(tool.copyEstimate).toBeNull();
+    expect(tool.estimatedBytes).not.toBeNull();
   });
 });

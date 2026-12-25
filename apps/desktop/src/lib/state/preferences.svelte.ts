@@ -20,6 +20,8 @@ interface StoredPreferences {
   isSnappingOn: boolean;
   /** The folder of the last export, offered for the next one ("" before the first). */
   lastExportFolder: string;
+  /** Exports copy the parts of the videos that nothing changes (decision record 0160). */
+  copiesUnchangedParts: boolean;
   /**
    * How loud the preview plays, 0 to 1 (docs/ux.md, "Sound"): only what is
    * heard while editing, never the project or the export.
@@ -36,6 +38,7 @@ const DEFAULT_PREFERENCES: StoredPreferences = {
   previewQuality: "auto",
   isSnappingOn: true,
   lastExportFolder: "",
+  copiesUnchangedParts: false,
   previewVolume: 1,
   isPreviewMuted: false,
 };
@@ -56,6 +59,7 @@ class Preferences {
   previewQuality = $state<PreviewQuality>(DEFAULT_PREFERENCES.previewQuality);
   isSnappingOn = $state(DEFAULT_PREFERENCES.isSnappingOn);
   lastExportFolder = $state(DEFAULT_PREFERENCES.lastExportFolder);
+  copiesUnchangedParts = $state(DEFAULT_PREFERENCES.copiesUnchangedParts);
   previewVolume = $state(DEFAULT_PREFERENCES.previewVolume);
   isPreviewMuted = $state(DEFAULT_PREFERENCES.isPreviewMuted);
 
@@ -68,6 +72,7 @@ class Preferences {
     this.previewQuality = stored.previewQuality;
     this.isSnappingOn = stored.isSnappingOn;
     this.lastExportFolder = stored.lastExportFolder;
+    this.copiesUnchangedParts = stored.copiesUnchangedParts;
     this.previewVolume = stored.previewVolume;
     this.isPreviewMuted = stored.isPreviewMuted;
     this.apply();
@@ -102,6 +107,7 @@ class Preferences {
       previewQuality: this.previewQuality,
       isSnappingOn: this.isSnappingOn,
       lastExportFolder: this.lastExportFolder,
+      copiesUnchangedParts: this.copiesUnchangedParts,
       previewVolume: this.previewVolume,
       isPreviewMuted: this.isPreviewMuted,
     };
