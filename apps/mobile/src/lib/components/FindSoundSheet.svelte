@@ -210,6 +210,15 @@
     outline: none;
   }
 
+  /* Not typed in, it is part of what pulls the sheet, as the tabs are up and down. */
+  form input:not(:focus) {
+    touch-action: none;
+  }
+
+  .kinds :global(.choices) {
+    touch-action: pan-x;
+  }
+
   form input::placeholder {
     color: var(--color-text-secondary);
   }

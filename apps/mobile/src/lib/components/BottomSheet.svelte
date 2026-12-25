@@ -94,7 +94,7 @@
 
   function startPulling(event: PointerEvent): void {
     // A finger in the words being typed moves the cursor.
-    const isElsewhere = event.target instanceof Element && event.target.closest("input, textarea:focus");
+    const isElsewhere = event.target instanceof Element && event.target.closest("input:focus, textarea:focus");
     touched = isElsewhere ? null : { pointerId: event.pointerId, startY: event.clientY };
   }
 
