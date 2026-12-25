@@ -33,7 +33,7 @@ use super::known_files::{StreamKind, open_stream};
 use super::passed_frames::PassedFrames;
 use super::picture_conversion::PictureConverter;
 use super::time_conversion::{
-    frame_time_on_grid, frame_time_rounding, microseconds_from_timestamp,
+    FrameTimes, frame_time_on_grid, frame_time_rounding, microseconds_from_timestamp,
     timestamp_from_stream_units,
 };
 use super::{
@@ -148,17 +148,20 @@ impl KeyframeSpacing {
     }
 }
 
-/// How much before the time asked for a jump aims, in turn, until it lands before it.
-/// The second is more than frames are out of order in a file, 16 of them at most; the
-/// others are for formats that do not jump to keyframes (MPEG-TS), up to a very long
-/// distance between two.
-const JUMP_MARGINS: [TimeSpan; 5] = [
-    TimeSpan::ZERO,
-    TimeSpan::from_milliseconds(600),
-    TimeSpan::from_milliseconds(3_000),
-    TimeSpan::from_milliseconds(12_000),
-    TimeSpan::from_milliseconds(60_000),
+/// How much before the time asked for a jump aims, in turn, once it has landed after it.
+/// The first is [`LONGEST_REORDERING_IN_MICROSECONDS`]; the others are for formats that
+/// do not jump to keyframes (MPEG-TS), up to a very long distance between two.
+const LATE_JUMP_MARGINS_IN_MICROSECONDS: [i64; 4] = [
+    LONGEST_REORDERING_IN_MICROSECONDS,
+    3_000_000,
+    12_000_000,
+    60_000_000,
 ];
+
+/// More than a frame is decoded before it is shown, when frames are out of order in a
+/// file: by 16 frames at most. The first frame of a stream is decoded that much before
+/// the time the stream starts at.
+const LONGEST_REORDERING_IN_MICROSECONDS: i64 = 600_000;
 
 /// A frame decoded from the file, converted to an upright [`VideoFrame`] only
 /// when it is shown.
@@ -200,6 +203,7 @@ pub(crate) struct FfmpegVideoFrameSource {
     stream_index: usize,
     stream_time_base: Rational,
     stream_start_in_stream_units: i64,
+    frame_times: FrameTimes,
     purpose: ReadingPurpose,
     keyframe_spacing: KeyframeSpacing,
     /// The stream's nominal frame rate, whose grid rounded frame times go back to.
@@ -223,8 +227,13 @@ pub(crate) struct FfmpegVideoFrameSource {
     /// The frame after `current_frame`, already decoded.
     upcoming_frame: Option<DecodedFrame>,
     quick_picture: Option<QuickPicture>,
-    /// The file was left just after the keyframe of a quick picture, with an empty
-    /// decoder: any frame needs a jump first.
+    /// The time of the file's first frame, known once it has been read from its start.
+    /// In an AVI file whose frames are out of order, it comes after zero.
+    first_frame_time: Option<Timestamp>,
+    /// Nothing has been decoded yet: the next frame is the file's first.
+    is_at_first_frame: bool,
+    /// Where the file is left does not matter, the decoder is empty: any frame needs a
+    /// jump first. After a quick picture, or a jump that failed.
     must_jump: bool,
 }
 
@@ -260,6 +269,11 @@ impl FfmpegVideoFrameSource {
             stream_index,
             stream_time_base,
             stream_start_in_stream_units,
+            frame_times: FrameTimes::new(
+                stream_start_in_stream_units,
+                stream_time_base,
+                nominal_frame_rate,
+            ),
             purpose,
             keyframe_spacing: KeyframeSpacing::default(),
             nominal_frame_rate,
@@ -275,6 +289,8 @@ impl FfmpegVideoFrameSource {
             current_frame: None,
             upcoming_frame: None,
             quick_picture: None,
+            first_frame_time: None,
+            is_at_first_frame: true,
             must_jump: false,
         })
     }
@@ -287,12 +303,18 @@ impl FfmpegVideoFrameSource {
         if self.is_still_image {
             return true;
         }
-        let starts_in_time = current_frame.source_time <= source_time;
+        let starts_in_time = self.is_on_screen_from(current_frame.source_time, source_time);
         let next_frame_not_started = match &self.upcoming_frame {
             Some(upcoming_frame) => source_time < upcoming_frame.source_time,
             None => self.end_of_file_reached,
         };
         starts_in_time && next_frame_not_started
+    }
+
+    /// Whether a frame that starts at `frame_time` has started at `source_time`. The
+    /// file's first frame has from the beginning: there is none to show before it.
+    fn is_on_screen_from(&self, frame_time: Timestamp, source_time: Timestamp) -> bool {
+        frame_time <= source_time || self.first_frame_time == Some(frame_time)
     }
 
     /// The distance ahead beyond which jumping is quicker than decoding forward.
@@ -329,30 +351,36 @@ impl FfmpegVideoFrameSource {
         is_backwards || is_far_ahead
     }
 
-    /// Jumps to the keyframe at or before the moment `margin` before `source_time`, which
-    /// may be before the start of the file.
-    fn seek_to_keyframe_before(
-        &mut self,
-        source_time: Timestamp,
-        margin: TimeSpan,
-    ) -> Result<(), MediaError> {
-        // Container timestamps include the stream's start offset.
+    /// `source_time` as the file counts it, in microseconds: its times include the
+    /// stream's start offset.
+    fn microseconds_in_file(&self, source_time: Timestamp) -> i64 {
         let stream_start =
             timestamp_from_stream_units(self.stream_start_in_stream_units, self.stream_time_base);
-        let target_in_file = stream_start + TimeSpan::from_ticks(source_time.ticks());
-        let target_in_microseconds = microseconds_from_timestamp(target_in_file)
-            - microseconds_from_timestamp(Timestamp::ZERO + margin);
-        self.input
-            .seek(target_in_microseconds, ..target_in_microseconds)
-            .map_err(|error| decoding_failure(&self.file_path, "jumping to a keyframe", error))?;
-        self.decoder.flush();
+        microseconds_from_timestamp(stream_start + TimeSpan::from_ticks(source_time.ticks()))
+    }
+
+    /// Jumps to the keyframe at or before `target`, in microseconds as the file counts
+    /// them, maybe before its start. What was read is forgotten, even when the jump
+    /// fails: FFmpeg then no longer goes on from where it was.
+    fn seek_to_keyframe_before(&mut self, target: i64) -> Result<(), ffmpeg::Error> {
         self.end_of_file_reached = false;
         self.passed_frames.clear();
         self.current_frame = None;
         self.upcoming_frame = None;
-        self.must_jump = false;
         self.keyframe_spacing.forget_last_keyframe();
+        self.frame_times.forget_previous();
+        self.is_at_first_frame = false;
+        self.must_jump = true;
+        self.input.seek(target, ..target)?;
+        self.decoder.flush();
+        self.must_jump = false;
         Ok(())
+    }
+
+    /// Jumps to the keyframe at or before `source_time`, as FFmpeg finds it.
+    fn seek_to(&mut self, source_time: Timestamp) -> Result<(), MediaError> {
+        self.seek_to_keyframe_before(self.microseconds_in_file(source_time))
+            .map_err(|error| decoding_failure(&self.file_path, "jumping to a keyframe", error))
     }
 
     /// Jumps, then decodes forward to the frame on screen at `source_time`.
@@ -362,15 +390,21 @@ impl FfmpegVideoFrameSource {
     /// stream's unit. Asked for a moment just before a keyframe, it lands on that
     /// keyframe, after the frame wanted: the jump is then made again, earlier.
     fn jump_to(&mut self, source_time: Timestamp) -> Result<(), MediaError> {
-        for margin in JUMP_MARGINS {
-            self.seek_to_keyframe_before(source_time, margin)?;
+        self.seek_to(source_time)?;
+        self.decode_forward_to(source_time)?;
+        let earliest =
+            self.microseconds_in_file(Timestamp::ZERO) - LONGEST_REORDERING_IN_MICROSECONDS;
+        for margin in LATE_JUMP_MARGINS_IN_MICROSECONDS {
+            if self.has_landed_in_time(source_time) {
+                break;
+            }
+            let earlier = self.microseconds_in_file(source_time) - margin;
+            let is_accepted = self.seek_to_keyframe_before(earlier.max(earliest)).is_ok();
+            if !is_accepted {
+                self.seek_to_start_or(source_time)?;
+            }
             self.decode_forward_to(source_time)?;
-            let has_landed_in_time = self
-                .current_frame
-                .as_ref()
-                .is_some_and(|frame| frame.source_time <= source_time);
-            let was_from_the_start = source_time.checked_sub(margin).is_none();
-            if has_landed_in_time || was_from_the_start {
+            if !is_accepted || earlier <= earliest {
                 break;
             }
         }
@@ -378,6 +412,22 @@ impl FfmpegVideoFrameSource {
             self.keyframe_spacing.see_jump(keyframe, source_time);
         }
         Ok(())
+    }
+
+    /// Jumps where the file starts, once it has refused an earlier moment: AVI files
+    /// have none before their first keyframe. One that refuses this too has no keyframe
+    /// listed there: the first jump, made again, lands as near as can be.
+    fn seek_to_start_or(&mut self, source_time: Timestamp) -> Result<(), MediaError> {
+        self.seek_to_keyframe_before(self.microseconds_in_file(Timestamp::ZERO))
+            .or_else(|_| self.seek_to(source_time))
+    }
+
+    /// Whether the frame a jump led to is the one on screen at `source_time`, not a
+    /// later one.
+    fn has_landed_in_time(&self, source_time: Timestamp) -> bool {
+        self.current_frame
+            .as_ref()
+            .is_some_and(|frame| self.is_on_screen_from(frame.source_time, source_time))
     }
 
     /// Decodes the next frame of the file, or returns `None` at the end.
@@ -397,11 +447,8 @@ impl FfmpegVideoFrameSource {
     fn frame_ready(&mut self) -> Option<DecodedFrame> {
         let mut raw_picture = ffmpeg::frame::Video::empty();
         self.decoder.receive_frame(&mut raw_picture).ok()?;
-        let presentation_time = raw_picture
-            .timestamp()
-            .unwrap_or(self.stream_start_in_stream_units);
         let stored_time = timestamp_from_stream_units(
-            presentation_time - self.stream_start_in_stream_units,
+            self.frame_times.time_of_next(raw_picture.timestamp()),
             self.stream_time_base,
         );
         let source_time = frame_time_on_grid(
@@ -409,6 +456,9 @@ impl FfmpegVideoFrameSource {
             self.nominal_frame_rate,
             self.frame_time_rounding,
         );
+        if std::mem::take(&mut self.is_at_first_frame) {
+            self.first_frame_time = Some(source_time);
+        }
         Some(DecodedFrame {
             source_time,
             raw_picture,
@@ -478,7 +528,7 @@ impl FfmpegVideoFrameSource {
         &mut self,
         source_time: Timestamp,
     ) -> Result<Option<Arc<VideoFrame>>, MediaError> {
-        self.seek_to_keyframe_before(source_time, TimeSpan::ZERO)?;
+        self.seek_to(source_time)?;
         self.must_jump = true;
         let Some(packet) = self.next_picture_packet().filter(ffmpeg::Packet::is_key) else {
             return Ok(None);

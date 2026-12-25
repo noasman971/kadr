@@ -45,7 +45,10 @@ use super::picture_conversion::{
     converted_to_sdr, copy_rgba_plane, has_transparency, is_full_range_format, is_read_as_rgba,
 };
 use super::probe::read_frame_rate;
-use super::time_conversion::timestamp_from_stream_units;
+use super::time_conversion::{
+    FALLBACK_FRAMES_PER_SECOND, FrameTimes, frame_duration_in_units, rational_from_frame_rate,
+    timestamp_from_stream_units,
+};
 use super::{
     DecoderThreading, PictureDecoder, decoding_failure, find_picture_stream, open_input_file,
     open_picture_decoder,
@@ -72,8 +75,6 @@ const LIBX264_TUNING: &str = "fastdecode";
 const PROXY_SLICES_PER_FRAME: u32 = 4;
 /// Bits per pixel per frame given to OpenH264, which is driven by bit rate.
 const OPENH264_BITS_PER_PIXEL: f64 = 0.15;
-/// Frame rate assumed for the last frame's duration when the file gives none.
-const FALLBACK_FRAMES_PER_SECOND: i64 = 30;
 /// The colour space of proxies of pictures Kadr converts itself. For RGB ones, it
 /// is the export's, so that the same coefficients turn the source's RGB into YUV
 /// for the preview and the export; HDR ones are converted to it wherever they are
@@ -323,7 +324,7 @@ struct ProxySource {
     file_path: std::path::PathBuf,
     stream_index: usize,
     timing: SourceTiming,
-    stream_start_in_stream_units: i64,
+    frame_times: FrameTimes,
     /// How the decoded pictures must be turned to be upright.
     orientation: PictureOrientation,
     decoder: ffmpeg::decoder::Video,
@@ -342,8 +343,7 @@ impl ProxySource {
             decoder,
             ..
         } = open_picture_decoder(stream, file_path, DecoderThreading::Frames)?;
-        let frame_rate = nominal_frame_rate
-            .map(|rate| Rational::new(rate.numerator() as i32, rate.denominator() as i32));
+        let frame_rate = nominal_frame_rate.map(rational_from_frame_rate);
         Ok(Self {
             input,
             file_path: file_path.to_path_buf(),
@@ -352,7 +352,11 @@ impl ProxySource {
                 stream_time_base,
                 frame_rate,
             },
-            stream_start_in_stream_units,
+            frame_times: FrameTimes::new(
+                stream_start_in_stream_units,
+                stream_time_base,
+                nominal_frame_rate,
+            ),
             orientation,
             decoder,
             end_of_file_reached: false,
@@ -364,11 +368,8 @@ impl ProxySource {
         loop {
             let mut picture = ffmpeg::frame::Video::empty();
             if self.decoder.receive_frame(&mut picture).is_ok() {
-                let presentation_time = picture
-                    .timestamp()
-                    .unwrap_or(self.stream_start_in_stream_units);
                 let time_in_stream_units =
-                    (presentation_time - self.stream_start_in_stream_units).max(0);
+                    self.frame_times.time_of_next(picture.timestamp()).max(0);
                 return Ok(Some(TimedPicture {
                     time_in_stream_units,
                     picture,
@@ -827,21 +828,6 @@ fn color_tags_of(color_space: YuvColorSpace) -> (ffmpeg::color::Space, ffmpeg::c
     (matrix, range)
 }
 
-/// One frame period in `time_base` units (at least one unit).
-fn frame_duration_in_units(time_base: Rational, frame_rate: Option<Rational>) -> i64 {
-    let (frames, seconds) = frame_rate
-        .filter(|rate| rate.numerator() > 0 && rate.denominator() > 0)
-        .map_or((FALLBACK_FRAMES_PER_SECOND, 1), |rate| {
-            (i64::from(rate.numerator()), i64::from(rate.denominator()))
-        });
-    let (units_numerator, units_denominator) = (
-        i64::from(time_base.numerator()).max(1),
-        i64::from(time_base.denominator()).max(1),
-    );
-    // seconds per frame / seconds per unit = (seconds / frames) × (denominator / numerator).
-    ((seconds * units_denominator) / (frames * units_numerator)).max(1)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -942,25 +928,6 @@ mod tests {
             sample_layout_of(Pixel::None),
             (8, ChromaSubsampling::Yuv420)
         );
-    }
-
-    #[test]
-    fn frame_durations_follow_the_time_base() {
-        let thirty = Some(Rational::new(30, 1));
-        assert_eq!(
-            frame_duration_in_units(Rational::new(1, 15_360), thirty),
-            512
-        );
-        assert_eq!(
-            frame_duration_in_units(Rational::new(1, 90_000), thirty),
-            3_000
-        );
-        let ntsc = Some(Rational::new(30_000, 1_001));
-        assert_eq!(
-            frame_duration_in_units(Rational::new(1, 30_000), ntsc),
-            1_001
-        );
-        assert_eq!(frame_duration_in_units(Rational::new(1, 600), None), 20);
     }
 
     #[test]

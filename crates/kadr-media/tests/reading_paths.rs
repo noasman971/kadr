@@ -10,10 +10,12 @@ use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use ffmpeg_next as ffmpeg;
 use kadr_core::media_asset::PictureSize;
 use kadr_core::time::{FrameRate, TimeSpan, Timestamp};
 use kadr_media::test_patterns::{
-    BeepPattern, TestVideoDescription, read_frame_index_barcode, write_test_video,
+    BeepPattern, TestVideoDescription, frame_index_barcode_yuv, read_frame_index_barcode,
+    write_test_video,
 };
 use kadr_media::{FfmpegBackend, MediaBackend, VideoFrame, VideoFrameSource, VideoProxySettings};
 
@@ -232,4 +234,131 @@ fn a_quick_picture_of_an_original_is_the_keyframe_before_whole() {
         let exact = source.frame_at(video.moment_in(keyframe, 0)).unwrap();
         assert!(before == exact, "{opening}: frame {keyframe}");
     }
+}
+
+/// Writes a barcode video at 30 frames per second with `encoder_name`, with frames out of
+/// order in the file (B-frames), into the format `path` ends with. `None` when this build
+/// of FFmpeg does not have the encoder.
+fn write_with_frames_out_of_order(path: &Path, encoder_name: &str, frame_count: u32) -> Option<()> {
+    const SIZE: (u32, u32) = (320, 240);
+    ffmpeg::init().unwrap();
+    let codec = ffmpeg::encoder::find_by_name(encoder_name)?;
+    let time_base = ffmpeg::Rational(1, 30);
+    let mut output = ffmpeg::format::output(path).unwrap();
+    let mut encoder = ffmpeg::codec::Context::new_with_codec(codec)
+        .encoder()
+        .video()
+        .unwrap();
+    encoder.set_width(SIZE.0);
+    encoder.set_height(SIZE.1);
+    encoder.set_format(ffmpeg::format::Pixel::YUV420P);
+    encoder.set_time_base(time_base);
+    encoder.set_frame_rate(Some(ffmpeg::Rational(30, 1)));
+    encoder.set_gop(60);
+    encoder.set_max_b_frames(2);
+    encoder.set_bit_rate(1_000_000);
+    let mut encoder = encoder.open().unwrap();
+    let mut stream = output.add_stream(codec).unwrap();
+    stream.set_time_base(time_base);
+    stream.set_parameters(&encoder);
+    output.write_header().unwrap();
+    let mut write_ready_packets = |encoder: &mut ffmpeg::encoder::Video| {
+        let mut packet = ffmpeg::Packet::empty();
+        while encoder.receive_packet(&mut packet).is_ok() {
+            packet.set_stream(0);
+            packet.rescale_ts(time_base, output.stream(0).unwrap().time_base());
+            packet.write_interleaved(&mut output).unwrap();
+        }
+    };
+    for index in 0..frame_count {
+        let VideoFrame::Yuv420(barcode) = frame_index_barcode_yuv(SIZE.0, SIZE.1, index) else {
+            panic!("the barcode is drawn in YUV");
+        };
+        let mut picture = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::YUV420P, SIZE.0, SIZE.1);
+        for (plane, (pixels, width)) in [
+            (barcode.y_plane(), 320),
+            (barcode.u_plane(), 160),
+            (barcode.v_plane(), 160),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let stride = picture.stride(plane);
+            for (row, line) in pixels.chunks_exact(width).enumerate() {
+                picture.data_mut(plane)[row * stride..][..width].copy_from_slice(line);
+            }
+        }
+        picture.set_pts(Some(i64::from(index)));
+        encoder.send_frame(&picture).unwrap();
+        write_ready_packets(&mut encoder);
+    }
+    encoder.send_eof().unwrap();
+    write_ready_packets(&mut encoder);
+    output.write_trailer().unwrap();
+    Some(())
+}
+
+/// Formats older than MP4 each have a trap for jumps. AVI files give no time to show a
+/// frame at, only one to decode it at: the first frame comes a little after zero, and the
+/// last ones have no time at all, as in MPEG-PS. They refuse to jump before their start,
+/// where a jump that lands late aims. MPEG-TS files do not jump to keyframes.
+#[test]
+fn old_formats_give_the_same_frames_by_jumps_as_in_order() {
+    const FRAME_COUNT: u64 = 200;
+    let folder = tempfile::tempdir().unwrap();
+    let backend = FfmpegBackend::new().unwrap();
+    let start_of = |index: u64| FrameRate::FPS_30.timestamp_of_frame(index);
+    let mut tried = 0;
+    for (encoder, extension) in [
+        ("mpeg4", "avi"),
+        ("libx264", "avi"),
+        ("libx264", "ts"),
+        ("mpeg2video", "mpg"),
+    ] {
+        let path = folder.path().join(format!("{encoder}.{extension}"));
+        if write_with_frames_out_of_order(&path, encoder, FRAME_COUNT as u32).is_none() {
+            continue;
+        }
+        tried += 1;
+        let mut source = backend.open_video_source(&path).unwrap();
+        let in_order: Vec<u64> = (0..FRAME_COUNT)
+            .map(|index| number_of(&source.frame_at(start_of(index)).unwrap()))
+            .collect();
+        assert_eq!(in_order[0], 0);
+        for (index, pair) in in_order.windows(2).enumerate() {
+            assert!(
+                pair[1] == pair[0] + 1 || (index < 3 && pair[1] == pair[0]),
+                "{encoder} in {extension}: frame {} after {}",
+                pair[1],
+                pair[0]
+            );
+        }
+
+        let last = FRAME_COUNT - 1;
+        // Back from the end; each frame of the first two seconds from far away; then the
+        // same once the file has been read past its end.
+        let mut asked: Vec<u64> = (0..=last).rev().collect();
+        asked.extend((0..60).flat_map(|index| [last, index]));
+        asked.push(FRAME_COUNT + 60);
+        asked.extend((0..60).flat_map(|index| [last, index]));
+        for (opening, mut source) in [
+            ("whole", backend.open_video_source(&path).unwrap()),
+            (
+                "for the preview",
+                backend
+                    .open_video_source_for_preview(&path, None, PREVIEW_LONGER_SIDE)
+                    .unwrap(),
+            ),
+        ] {
+            for (turn, &index) in asked.iter().enumerate() {
+                let shown = number_of(&source.frame_at(start_of(index)).unwrap());
+                let expected = in_order.get(index as usize).copied().unwrap_or(last);
+                assert_eq!(
+                    shown, expected,
+                    "{encoder} in {extension}, {opening}, move {turn} to frame {index}"
+                );
+            }
+        }
+    }
+    assert!(tried >= 2, "FFmpeg always has its own MPEG encoders");
 }
