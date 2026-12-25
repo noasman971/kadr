@@ -26,8 +26,9 @@
   0141): the selected sound follows a finger along its lane and its handles
   trim it, without moving anything else. A long press on a main-track clip
   turns the track into a row of blocks, one per clip, and the pressed one
-  follows the finger to its new place. The speaker at the left mutes every
-  track that plays sound, and goes with the first clip as the timeline slides.
+  follows the finger to its new place. The speaker at the left silences the
+  main track's videos, the music playing on, and goes with the first clip as
+  the timeline slides.
   With no sound yet, the lane under the main track offers to add one; the plus
   over the main track's right end adds videos and photos.
 
@@ -147,7 +148,7 @@
   const BEAT_SCALE_TICKS = 705_600_000;
   /** Half a keyframe's diamond, in CSS pixels. */
   const KEYFRAME_MARK_RADIUS = 6;
-  /** The mute-all speaker's size, in CSS pixels (a thumb's target). */
+  /** The size of the videos' speaker, in CSS pixels (a thumb's target). */
   const SPEAKER_SIZE = 44;
 
   interface Props {
@@ -232,8 +233,8 @@
   const titleTracks = $derived(view ? titleTracksOf(view) : []);
   const overlayTracks = $derived(view ? overlayTracksOf(view) : []);
   const audioTracks = $derived(view ? audioTracksOf(view) : []);
-  /** Whether a track plays sound: the speaker that mutes them all is shown then. */
-  const hasSoundTracks = $derived(view?.tracks.some((track) => track.hasSound) ?? false);
+  /** What the videos' speaker shows; without a sound of theirs there is no speaker. */
+  const videosSound = $derived(editorSession.videosSound);
   /** Whether the lane under the main track offers a sound: none was added yet. */
   const offersSound = $derived(audioTracks.length === 0 && (view?.durationTicks ?? 0) > 0);
   /** The sound lanes, the one that offers a sound included. */
@@ -1555,8 +1556,8 @@
       return;
     }
     if (lane?.kind === "audio" && offersSound) {
-      if (ticks >= 0 && ticks < view.durationTicks && !editorSession.isBusy) {
-        void editorSession.addMusic();
+      if (ticks >= 0 && ticks < view.durationTicks) {
+        editorSession.soundFinder.open();
       } else {
         editorSession.select(null);
       }
@@ -1659,17 +1660,17 @@
     onpointerup={liftFinger}
     onpointercancel={liftFinger}
   ></canvas>
-  {#if hasSoundTracks && !reorder && speakerLeft > -SPEAKER_SIZE}
+  {#if videosSound !== null && !reorder && speakerLeft > -SPEAKER_SIZE}
     <button
       class="speaker"
       type="button"
       style:top={`${middleOfMainLane}px`}
       style:left={`${speakerLeft}px`}
-      aria-pressed={editorSession.isAllMuted}
-      aria-label={translate(editorSession.isAllMuted ? "editor.soundOn" : "editor.muteAll")}
-      onclick={() => editorSession.setAllMuted(!editorSession.isAllMuted)}
+      class:silenced={videosSound === "silenced"}
+      aria-label={translate(videosSound === "silenced" ? "editor.turnSoundBackOn" : "editor.silenceVideos")}
+      onclick={() => void editorSession.toggleVideosSound()}
     >
-      <Icon name={editorSession.isAllMuted ? "volumeOff" : "volume"} size={20} />
+      <Icon name={videosSound === "silenced" ? "volumeOff" : "volume"} size={20} />
     </button>
   {/if}
   {#if view && !reorder && !editorSession.isPlaying}
@@ -1721,7 +1722,7 @@
     color: var(--color-text);
   }
 
-  .speaker[aria-pressed="true"] {
+  .speaker.silenced {
     background: var(--color-chosen);
     color: var(--color-on-chosen);
   }

@@ -10,7 +10,7 @@
 //! | Folder | What |
 //! |---|---|
 //! | `Projects/<name>.kadr` | The projects, saved after every change |
-//! | `Media/` | The videos the projects show: copies of the videos picked on the phone (decision 0048), or videos put there by hand (the computer, tests) |
+//! | `Media/` | The videos the projects show: copies of the videos picked on the phone (decision 0048), or videos put there by hand (the computer, tests); and the sounds found on the internet, each with its `<file>.credit.json` (decision 0156) |
 //! | `Exports/<name>.mp4`, `<name>.mp3` | The exported videos and sounds, until they are moved into the phone's gallery (decision 0049) |
 //! | `Proxies/` | The videos' proxies ([`crate::proxy_maker`], decision 0046) |
 //! | `Overviews/` | The timeline's thumbnails and waveforms, made once (decision 0077); the cache makes the folder itself |

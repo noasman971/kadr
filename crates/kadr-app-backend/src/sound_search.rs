@@ -38,7 +38,7 @@ use serde::{Deserialize, Serialize};
 pub use kadr_sounds::{SoundProgress, SoundSearchEvent};
 
 use crate::command_error::{CommandError, CommandResult, ErrorCode};
-use crate::editing::{EditResponse, FoundSoundLength, add_found_sound};
+use crate::editing::{EditResponse, FoundSoundLength, add_found_sound, start_still_in_video};
 use crate::lock_shared;
 use crate::open_project::OpenProject;
 use crate::sound_files::{credit_beside, file_already_there, move_into, remove_sound_file};
@@ -413,7 +413,9 @@ pub struct FetchedSound {
 
 impl FetchedSound {
     /// Puts the sound on the timeline of `open_project`, as one undo step, and
-    /// answers as an edit does. Call it with the project held.
+    /// answers as an edit does. Call it with the project held. A video cut
+    /// meanwhile, before the moment the sound was asked for, has it start with
+    /// it ([`start_still_in_video`]).
     ///
     /// # Errors
     ///
@@ -437,7 +439,8 @@ impl FetchedSound {
             SoundKind::Effects => FoundSoundLength::Whole,
         };
         let outcome = open_project.edit(|session, _| {
-            add_found_sound(session, &self.description, length, addition.start)
+            let start = start_still_in_video(&addition.project, session.project(), addition.start);
+            add_found_sound(session, &self.description, length, start)
         })?;
         if let Some(file) = self.file_to_remove {
             file.keep();
@@ -676,6 +679,7 @@ mod local_server;
 mod tests {
     use std::fs;
 
+    use kadr_core::commands::{ClipEdge, TrimClip};
     use kadr_core::media_asset::{AudioFormat, PictureSize};
     use kadr_core::project::ProjectSettings;
     use kadr_media::{
@@ -686,7 +690,7 @@ mod tests {
 
     use super::local_server::{Answer, LocalServer, fake_mp3};
     use super::*;
-    use crate::editing::{MediaPlacement, import_and_place_media};
+    use crate::editing::{EditOutcome, MediaPlacement, import_and_place_media};
 
     const EPIC_UNEASE_ID: &str = "incompetech:USUAN1100406";
     const EPIC_UNEASE: &str =
@@ -897,6 +901,32 @@ mod tests {
 
         assert_eq!(scene.open_project.undo().unwrap(), "addFoundSound");
         assert_eq!(scene.sound_files().len(), 2, "a redo needs the file");
+    }
+
+    #[test]
+    fn a_sound_asked_for_where_the_video_was_cut_starts_with_the_video() {
+        let mut scene = Scene::new();
+        let addition = scene.start(EPIC_UNEASE_ID, 8).unwrap();
+        let fetched = scene.sounds.fetch_file(&addition, &A_SONG, |_| {}).unwrap();
+        // Meanwhile, the ten seconds of pictures become three.
+        let video = scene.open_project.project().timeline().tracks()[0].clips()[0].id;
+        let three_seconds = Timestamp::from_whole_seconds(3);
+        scene
+            .open_project
+            .edit(|session, _| {
+                session.transaction("test", |transaction| {
+                    transaction.execute(TrimClip::new(video, ClipEdge::End, three_seconds))
+                })?;
+                Ok(EditOutcome::default())
+            })
+            .unwrap();
+        let answer = fetched.add_to(&mut scene.open_project, &addition).unwrap();
+        let project = scene.open_project.project();
+        let (_, clip) = project
+            .require_clip(answer.outcome.created_clip_ids[0])
+            .unwrap();
+        assert_eq!(clip.timeline_start, Timestamp::ZERO);
+        assert_eq!(clip.timeline_end(), three_seconds);
     }
 
     #[test]
