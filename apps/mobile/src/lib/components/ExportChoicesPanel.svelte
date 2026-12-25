@@ -59,9 +59,15 @@
     const inWords = (seconds: number) => formatShortDuration(seconds * TICKS_PER_SECOND);
     return translateDesktopText(key, { copied: inWords(copiedSeconds), total: inWords(durationSeconds) });
   });
+  /**
+   * What the answer depends on, as one text: the choices are a new object at every change,
+   * and the bit rate's slider would otherwise ask the question again at each step.
+   */
+  const copyQuestion = $derived(
+    [choices.kind, choices.copiesUnchangedParts, choices.size, choices.frameRate, editorSession.view?.revision].join(" "),
+  );
   $effect(() => {
-    // What can be copied depends on these.
-    void [choices.kind, choices.copiesUnchangedParts, choices.size, choices.frameRate, editorSession.view?.revision];
+    void copyQuestion;
     untrack(() => void tool.askForCopyEstimate());
   });
 
@@ -111,7 +117,7 @@
       onChoose={(megabitsPerSecond) => tool.choose({ megabitsPerSecond })}
     />
     <div class="copying">
-      <label>
+      <label class="switch">
         <span>{translateDesktopText("export.copy")}</span>
         <input
           type="checkbox"

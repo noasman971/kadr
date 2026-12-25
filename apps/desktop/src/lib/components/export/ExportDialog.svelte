@@ -866,6 +866,9 @@
     gap: 6px;
     align-self: flex-start;
   }
+  .switch input {
+    accent-color: var(--color-accent);
+  }
   .bit-rate,
   .range {
     display: flex;
