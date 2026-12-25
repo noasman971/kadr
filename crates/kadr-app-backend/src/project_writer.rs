@@ -13,7 +13,8 @@
 //!   at the next change and at each of those waits;
 //! - the file is replaced in one go (`save_project_file`), and one project file
 //!   is written at a time in the whole program: two openings of the same file
-//!   never write it together.
+//!   never write it together. A project file written elsewhere in the app goes
+//!   through [`write_project_file`], which waits for its turn too.
 //!
 //! The thread is not needed for a project to be written: a thread that waits
 //! writes what is still waiting itself.
@@ -25,7 +26,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread::JoinHandle;
 
 use kadr_core::project::Project;
-use kadr_engine::project_files::save_project_file;
+use kadr_engine::project_files::{ProjectFileIoError, save_project_file};
 
 use crate::lock_shared;
 
@@ -53,6 +54,17 @@ pub fn finish_writing_file(file_path: &Path) {
             let _ = writer.finish();
         }
     }
+}
+
+/// Writes `project` to `file_path` now, on this thread, once no other project
+/// file is being written.
+///
+/// # Errors
+///
+/// When the file cannot be written.
+pub fn write_project_file(project: &Project, file_path: &Path) -> Result<(), ProjectFileIoError> {
+    let _turn = lock_shared(&ONE_FILE_AT_A_TIME);
+    save_project_file(project, file_path)
 }
 
 /// Whether two paths name one file, however they are spelled.
@@ -188,6 +200,13 @@ impl ProjectSaving {
         self.shared.finish()
     }
 
+    /// Whether the newest state of the project is not on the disk: it waits, is
+    /// being written, or could not be. Does not wait.
+    pub fn has_unsaved_changes(&self) -> bool {
+        let state = lock_shared(&self.shared.state);
+        state.waiting.is_some() || state.is_writing || state.failed.is_some()
+    }
+
     /// Waits until the writes asked so far have ended, well or not, and answers
     /// why the last one failed, if it did.
     pub fn outcome(&self) -> Option<String> {
@@ -272,7 +291,8 @@ impl ProjectWriter {
         lock_shared(&self.saving.shared.state).file_path = file_path;
     }
 
-    /// Forgets that the last write failed: the project was written elsewhere.
+    /// Forgets that the last write failed, which is not tried again: the project
+    /// was written elsewhere, or is left as it is on the disk.
     pub fn forget_failure(&mut self) {
         lock_shared(&self.saving.shared.state).failed = None;
     }
@@ -348,8 +368,10 @@ mod tests {
     #[test]
     fn only_the_newest_project_waits_while_another_is_written() {
         let mut held = held_writer();
+        assert!(!held.writer.saving().has_unsaved_changes());
         held.writer.write_soon(project_with_tracks(1));
         assert_eq!(held.started.recv().unwrap(), 1);
+        assert!(held.writer.saving().has_unsaved_changes(), "not there yet");
         // Neither of these waits for the write going on.
         held.writer.write_soon(project_with_tracks(2));
         held.writer.write_soon(project_with_tracks(3));
@@ -410,6 +432,7 @@ mod tests {
         let saving = writer.saving().clone();
         assert_eq!(saving.outcome().as_deref(), Some("the disk is full"));
         assert_eq!(saving.failure().as_deref(), Some("the disk is full"));
+        assert!(saving.has_unsaved_changes());
         assert_eq!(
             attempts.load(Ordering::SeqCst),
             1,
@@ -418,6 +441,7 @@ mod tests {
         assert_eq!(saving.finish(), Err("the disk is full".to_string()));
         assert_eq!(saving.finish(), Ok(()));
         assert_eq!(saving.failure(), None);
+        assert!(!saving.has_unsaved_changes());
         assert_eq!(attempts.load(Ordering::SeqCst), 3);
         assert_eq!(saving.finish(), Ok(()), "nothing left to write");
         assert_eq!(attempts.load(Ordering::SeqCst), 3);

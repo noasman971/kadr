@@ -8,7 +8,8 @@
 //! ([`ProjectWriter`], decision record 0076). Saving, renaming, "save as" and
 //! dropping the project (closing it, or opening another) wait until the newest
 //! state is on the disk; so must whatever ends the program
-//! ([`OpenProject::saving`]).
+//! ([`OpenProject::saving`]). Whoever can tell the user asks first whether the
+//! project left could be saved ([`OpenProject::save_before_leaving`]).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -19,7 +20,7 @@ use kadr_core::error::EditError;
 use kadr_core::history::EditSession;
 use kadr_core::ids::ClipId;
 use kadr_core::project::{Project, ProjectSettings};
-use kadr_engine::project_files::{PictureDescriber, open_project_file, save_project_file};
+use kadr_engine::project_files::{PictureDescriber, open_project_file};
 #[cfg(feature = "claude")]
 use kadr_tools::{CLAUDE_UNDO_LABEL_PREFIX, EditableProject, ToolError, ToolSteps, run_tool_steps};
 
@@ -27,7 +28,9 @@ use crate::command_error::{CommandError, CommandResult, ErrorCode};
 use crate::editing::ADD_FIRST_VIDEO_UNDO_LABEL;
 use crate::known_files::{KnownFiles, MissingFileMarks};
 use crate::project_view::{ProjectView, ViewContext, build_project_view, files_shown_in};
-use crate::project_writer::{ProjectSaving, ProjectWriter, finish_writing_file};
+use crate::project_writer::{
+    ProjectSaving, ProjectWriter, finish_writing_file, write_project_file,
+};
 
 /// Extension of Kadr project files.
 pub const PROJECT_FILE_EXTENSION: &str = "kadr";
@@ -93,7 +96,7 @@ impl OpenProject {
                 CommandError::new(ErrorCode::ProjectFileNotSaved, error).about_file(&file_path)
             })?;
         }
-        save_project_file(&project, &file_path).map_err(|error| {
+        write_project_file(&project, &file_path).map_err(|error| {
             CommandError::new(ErrorCode::ProjectFileNotSaved, error).about_file(&file_path)
         })?;
         Self::with_project(project, file_path, adopts_first_video_format)
@@ -347,9 +350,10 @@ impl OpenProject {
     ///
     /// When the file cannot be written.
     pub fn save_as(&mut self, new_path: PathBuf) -> CommandResult<()> {
-        // A file that cannot be written is often why another one is chosen.
-        let _ = self.writer.saving().finish();
-        save_project_file(self.session.project(), &new_path).map_err(|error| {
+        // A file that cannot be written is often why another one is chosen: it is
+        // not tried again, which a disk that does not answer makes slow.
+        let _ = self.writer.saving().outcome();
+        write_project_file(self.session.project(), &new_path).map_err(|error| {
             CommandError::new(ErrorCode::ProjectFileNotSaved, error).about_file(&new_path)
         })?;
         self.writer.follow_file(new_path.clone());
@@ -368,6 +372,33 @@ impl OpenProject {
     pub fn save(&mut self) -> Result<(), String> {
         self.writer.write_soon(self.snapshot());
         self.writer.saving().outcome().map_or(Ok(()), Err)
+    }
+
+    /// Saves the project, which is about to be left, and refuses when changes the
+    /// user made would be lost: their edits were answered before they were on the
+    /// disk. A project whose every change is there can be left, even if its disk
+    /// is gone since. Once this agrees, dropping the project writes nothing more.
+    ///
+    /// # Errors
+    ///
+    /// Why the last changes could not be saved. The project can go on being
+    /// edited, or be left as the disk has it ([`Self::give_up_saving`]).
+    pub fn save_before_leaving(&mut self) -> Result<(), String> {
+        let has_changes_to_save = self.writer.saving().has_unsaved_changes();
+        match self.save() {
+            Err(reason) if has_changes_to_save => Err(reason),
+            _ => {
+                self.writer.forget_failure();
+                Ok(())
+            }
+        }
+    }
+
+    /// Leaves the file as it is, when the last changes could not be saved and the
+    /// user chose to lose them: dropping the project does not try again.
+    pub fn give_up_saving(&mut self) {
+        let _ = self.writer.saving().outcome();
+        self.writer.forget_failure();
     }
 
     /// The saving of the project, to wait for once the project is let go:
@@ -668,6 +699,38 @@ mod tests {
         assert_eq!(open_project.saving().outcome(), None);
         assert_eq!(open_project.view().save_failure, None);
         assert_eq!(tracks_saved_in(folder.path(), "Copy.kadr"), 2);
+    }
+
+    #[test]
+    fn a_project_is_left_only_once_its_changes_are_on_the_disk() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut open_project = first_project(folder.path());
+        let obstacle = folder.path().join("First.kadr.saving");
+        fs::create_dir(&obstacle).unwrap();
+        // Nothing would be lost: the file already has everything.
+        assert_eq!(open_project.save_before_leaving(), Ok(()));
+        assert_eq!(open_project.view().save_failure, None);
+
+        add_track(&mut open_project);
+        assert!(open_project.save_before_leaving().is_err());
+        assert!(open_project.view().save_failure.is_some());
+        assert!(open_project.save_before_leaving().is_err(), "still not");
+        fs::remove_dir(&obstacle).unwrap();
+        assert_eq!(open_project.save_before_leaving(), Ok(()));
+        assert_eq!(tracks_saved_in(folder.path(), "First.kadr"), 1);
+    }
+
+    #[test]
+    fn changes_given_up_are_not_written_when_the_project_is_left() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut open_project = first_project(folder.path());
+        let obstacle = folder.path().join("First.kadr.saving");
+        fs::create_dir(&obstacle).unwrap();
+        add_track(&mut open_project);
+        open_project.give_up_saving();
+        fs::remove_dir(&obstacle).unwrap();
+        drop(open_project);
+        assert_eq!(tracks_saved_in(folder.path(), "First.kadr"), 0);
     }
 
     #[test]
