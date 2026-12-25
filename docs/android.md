@@ -692,19 +692,26 @@ opens the photo picker on videos and photos, and lays what is chosen over the ma
 video from the playhead, at half its size and in the middle, one file after the other
 (`MediaPlacement::Overlay`); the first one is selected. With nothing on the main track
 yet, it says to add a video first. An overlay is an ordinary clip on a video track above
-the main one: any such track holding a video, a photo or a freeze frame is a 36-pixel
+the main one: any such track holding a video, a photo or a freeze frame is an
 **overlay lane**, under the title lanes and above the subtitles', the computer's
-included.
+included. Lanes are 36 pixels high up to three, then share the same 120 pixels, for the
+preview to keep its own.
+None of these tools puts an overlay past the end of the main video, which would go on
+over black: a file added is cut there, or comes back to end with it when less than a
+second would be left, the next ones starting again on a lane above.
 On its lane, an overlay is a small filmstrip. A tap selects it and brings the playhead
 onto it; its handles move its edges, never past the ends of its file at its speed; a
 finger on it moves it between its neighbours, with the edges that hold (decision 0148).
 On the preview, it has the box of "Placing on the preview" above. *Split* cuts it alone and
 *Delete* leaves the rest where it is, its lane going with it when it was alone there.
+Made slower, it goes to a lane above rather than run into the next one; its copy goes
+after it, or with it, moved a little, where the main video ends; *Reset* gives it back
+half its size, and the picture sheet has no *Background* for it.
 *Move on top*, on a clip of the main track, lays it over the others, which close up with
-the subtitles as when it is deleted; *Move to the video* puts an overlay back at the cut
-nearest the playhead, filling the picture. Each is one undo step
-(`kadr_app_backend::editing::overlays`). The lanes and the requests are pure functions
-(`editing/overlayLanes.ts`).
+the subtitles as when it is deleted, and says so when subtitles went; *Move to the
+video* puts an overlay back at the cut nearest the playhead, filling the picture. Each is
+one undo step (`kadr_app_backend::editing::overlays`). The lanes and the requests are
+pure functions (`editing/overlayLanes.ts`).
 
 **The text sheet** (`TextSheet.svelte`) holds everything about a title: its words in a
 field that stays on top, above the keyboard too, then six tabs. *Templates*, *Effects*
