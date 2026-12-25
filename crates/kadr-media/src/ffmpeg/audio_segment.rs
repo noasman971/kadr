@@ -20,6 +20,9 @@
 //! would be two seconds early from there on. So silence is sent through them in
 //! the place of the missing sound ([`SoundPosition`]), as the Android backend does.
 //!
+//! In a video, the pictures are passed over without being read from the disk
+//! (`stream_choice`).
+//!
 //! The result is then padded or cut to the exact length requested, so a clip's
 //! sound always lasts exactly as long as the clip. It comes out as it is
 //! decoded ([`stream_audio_segment_while`]); [`decode_audio_segment`] gathers it.
@@ -35,10 +38,13 @@ use ffmpeg_next::{Rational, Rescale, Rounding};
 use kadr_core::clip::PlaybackSpeed;
 use kadr_core::time::{TimeSpan, Timestamp};
 
+use super::decoding_failure;
+use super::known_files::{ExaminedStream, StreamKind, open_stream};
+use super::sound_filters::new_sound_filter_graph;
+use super::stream_choice::read_only_stream;
 use super::time_conversion::{
     microseconds_from_timestamp, seconds_for_filter_argument, timestamp_from_stream_units,
 };
-use super::{decoding_failure, open_input_file};
 use crate::audio_buffer::{AudioBuffer, STEREO_CHANNEL_COUNT};
 use crate::backend::AudioSegmentRequest;
 use crate::error::MediaError;
@@ -102,17 +108,15 @@ pub(crate) fn stream_audio_segment_while(
 ) -> Result<(), MediaError> {
     validate_request(request)?;
     let file_path = request.file_path.as_path();
-    let mut input = open_input_file(file_path)?;
-    let stream = input
-        .streams()
-        .best(ffmpeg::media::Type::Audio)
-        .ok_or_else(|| MediaError::NoAudioStream {
-            file_path: file_path.to_path_buf(),
-        })?;
-    let stream_index = stream.index();
-    let stream_time_base = stream.time_base();
-    let stream_start_in_stream_units = stream.start_time().max(0);
-    let mut decoder = ffmpeg::codec::context::Context::from_parameters(stream.parameters())
+    let (mut input, stream) = open_stream(file_path, StreamKind::Sound)?;
+    let ExaminedStream {
+        index: stream_index,
+        time_base: stream_time_base,
+        start_in_stream_units: stream_start_in_stream_units,
+        parameters,
+        ..
+    } = stream;
+    let mut decoder = ffmpeg::codec::context::Context::from_parameters(parameters)
         .and_then(|context| context.decoder().audio())
         .map_err(|error| decoding_failure(file_path, "opening the audio decoder", error))?;
     decoder.set_packet_time_base(stream_time_base);
@@ -147,9 +151,11 @@ pub(crate) fn stream_audio_segment_while(
         filters_have_ended: false,
     };
 
-    for (stream, packet) in input.packets() {
-        if stream.index() != stream_index {
-            continue;
+    let mut reads_other_streams = true;
+    while let Some(packet) = next_packet_of(&mut input, stream_index) {
+        if reads_other_streams {
+            read_only_stream(&mut input, stream_index);
+            reads_other_streams = false;
         }
         segment_decoder
             .decoder
@@ -165,6 +171,17 @@ pub(crate) fn stream_audio_segment_while(
     segment_decoder.finish(&mut filter_graph)?;
     segment_decoder.output.finish();
     Ok(())
+}
+
+/// The next packet of the stream `stream_index`, or `None` at the end of the file.
+fn next_packet_of(
+    input: &mut ffmpeg::format::context::Input,
+    stream_index: usize,
+) -> Option<ffmpeg::Packet> {
+    input
+        .packets()
+        .find(|(stream, _)| stream.index() == stream_index)
+        .map(|(_, packet)| packet)
 }
 
 fn validate_request(request: &AudioSegmentRequest) -> Result<(), MediaError> {
@@ -422,7 +439,7 @@ fn build_filter_graph(
 ) -> Result<ffmpeg::filter::Graph, MediaError> {
     let filter_failure =
         |error: ffmpeg::Error| decoding_failure(file_path, "preparing the sound filters", error);
-    let mut filter_graph = ffmpeg::filter::Graph::new();
+    let mut filter_graph = new_sound_filter_graph();
 
     let channel_layout = decoder.channel_layout();
     let channel_layout_bits = if channel_layout.bits() == 0 {

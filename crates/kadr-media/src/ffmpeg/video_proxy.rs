@@ -29,6 +29,7 @@
 
 use std::ops::ControlFlow;
 use std::path::Path;
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 
 use ffmpeg_next as ffmpeg;
 use ffmpeg_next::Rational;
@@ -38,12 +39,16 @@ use kadr_core::picture_orientation::PictureOrientation;
 use kadr_core::time::Timestamp;
 
 use super::display_matrix::picture_orientation_of;
+use super::known_files::{StreamKind, open_stream};
 use super::picture_conversion::{
     FORMAT_CONVERTED_TO_SDR, color_space_of, colors_after_scaling, colors_to_convert_of,
     converted_to_sdr, copy_rgba_plane, has_transparency, is_full_range_format, is_read_as_rgba,
 };
 use super::probe::read_frame_rate;
-use super::time_conversion::timestamp_from_stream_units;
+use super::time_conversion::{
+    FALLBACK_FRAMES_PER_SECOND, FrameTimes, frame_duration_in_units, rational_from_frame_rate,
+    timestamp_from_stream_units,
+};
 use super::{
     DecoderThreading, PictureDecoder, decoding_failure, find_picture_stream, open_input_file,
     open_picture_decoder,
@@ -70,8 +75,6 @@ const LIBX264_TUNING: &str = "fastdecode";
 const PROXY_SLICES_PER_FRAME: u32 = 4;
 /// Bits per pixel per frame given to OpenH264, which is driven by bit rate.
 const OPENH264_BITS_PER_PIXEL: f64 = 0.15;
-/// Frame rate assumed for the last frame's duration when the file gives none.
-const FALLBACK_FRAMES_PER_SECOND: i64 = 30;
 /// The colour space of proxies of pictures Kadr converts itself. For RGB ones, it
 /// is the export's, so that the same coefficients turn the source's RGB into YUV
 /// for the preview and the export; HDR ones are converted to it wherever they are
@@ -147,36 +150,129 @@ fn sample_layout_of(format: Pixel) -> (u8, ChromaSubsampling) {
     )
 }
 
+/// Decoded pictures waiting to be shrunk: enough for a slow picture not to stop the
+/// decoder. Each is 12 MB in 4K, 25 MB with 10 bits.
+const DECODED_PICTURES_AHEAD: usize = 2;
+/// Shrunk pictures waiting to be encoded (3 MB each).
+const SHRUNK_PICTURES_AHEAD: usize = 4;
+
 /// Writes the proxy `settings` describes.
+///
+/// Three threads work at once, each on another picture: one decodes, one shrinks and
+/// converts, and the caller's own encodes, writes and says how far it is (decision
+/// record 0078). Pictures go from one to the next through short queues, in order: the
+/// file is the same as if one thread did everything. An error follows the pictures
+/// before it. Whichever stops first closes its queues, which stops the others, and
+/// both threads have ended when this returns.
 pub(crate) fn make_video_proxy(
     settings: &VideoProxySettings,
     on_progress: &mut dyn FnMut(Timestamp) -> ControlFlow<()>,
 ) -> Result<VideoProxyOutcome, MediaError> {
     settings.check()?;
-    let mut source = ProxySource::open(&settings.source_path)?;
+    let source = ProxySource::open(&settings.source_path)?;
+    let timing = source.timing;
+    let orientation = source.orientation;
+    std::thread::scope(|scope| {
+        let (decoded_sender, decoded_pictures) = sync_channel(DECODED_PICTURES_AHEAD);
+        let (shrunk_sender, shrunk_pictures) = sync_channel(SHRUNK_PICTURES_AHEAD);
+        start_step(scope, settings, "kadr-proxy-decoding", move || {
+            send_decoded_pictures(source, &decoded_sender);
+        })?;
+        start_step(scope, settings, "kadr-proxy-shrinking", move || {
+            // Made here: a swscale context stays on the thread that made it.
+            let shrinking = PictureShrinking::new(settings, orientation);
+            send_shrunk_pictures(shrinking, decoded_pictures, &shrunk_sender);
+        })?;
+        write_proxy(settings, timing, shrunk_pictures, on_progress)
+    })
+}
+
+/// Starts the thread of one step of the work.
+fn start_step<'scope>(
+    scope: &'scope std::thread::Scope<'scope, '_>,
+    settings: &VideoProxySettings,
+    name: &str,
+    work: impl FnOnce() + Send + 'scope,
+) -> Result<(), MediaError> {
+    std::thread::Builder::new()
+        .name(name.to_string())
+        .spawn_scoped(scope, work)
+        .map(drop)
+        .map_err(|error| encoding_failure(&settings.output_path, "starting a thread", error))
+}
+
+/// Decodes every picture of `source`. Ends early when nobody takes them any more.
+fn send_decoded_pictures(
+    mut source: ProxySource,
+    decoded_pictures: &SyncSender<Result<TimedPicture, MediaError>>,
+) {
+    while let Some(decoded) = source.next_frame().transpose() {
+        let is_last = decoded.is_err();
+        if decoded_pictures.send(decoded).is_err() || is_last {
+            return;
+        }
+    }
+}
+
+/// A picture ready to encode.
+struct ShrunkPicture {
+    timed_picture: TimedPicture,
+    /// The colour space the proxy is tagged with, when this is its first picture.
+    color_space: YuvColorSpace,
+}
+
+/// Shrinks every decoded picture. Ends early when nobody takes them any more.
+fn send_shrunk_pictures(
+    mut shrinking: PictureShrinking,
+    decoded_pictures: Receiver<Result<TimedPicture, MediaError>>,
+    shrunk_pictures: &SyncSender<Result<ShrunkPicture, MediaError>>,
+) {
+    for decoded in decoded_pictures {
+        let shrunk = decoded.and_then(|decoded| {
+            Ok(ShrunkPicture {
+                color_space: proxy_color_space_of(&decoded.picture),
+                timed_picture: TimedPicture {
+                    time_in_stream_units: decoded.time_in_stream_units,
+                    picture: shrinking.shrink(&decoded.picture)?,
+                },
+            })
+        });
+        let is_last = shrunk.is_err();
+        if shrunk_pictures.send(shrunk).is_err() || is_last {
+            return;
+        }
+    }
+}
+
+/// Encodes the pictures and writes the file, telling `on_progress` the time of each.
+fn write_proxy(
+    settings: &VideoProxySettings,
+    timing: SourceTiming,
+    shrunk_pictures: Receiver<Result<ShrunkPicture, MediaError>>,
+    on_progress: &mut dyn FnMut(Timestamp) -> ControlFlow<()>,
+) -> Result<VideoProxyOutcome, MediaError> {
     let mut writer: Option<ProxyWriter> = None;
     // Held back one frame: a later frame at the same time replaces it, as in
     // `video_source.rs`, where the last frame starting at a time is shown.
     let mut held_frame: Option<TimedPicture> = None;
-    while let Some(decoded) = source.next_frame()? {
-        if has_transparency(decoded.picture.format()) {
-            return Err(MediaError::InvalidRequest {
-                reason: format!(
-                    "\"{}\" may be transparent, which a proxy would lose: the preview shows it from the original",
-                    settings.source_path.display()
-                ),
-            });
-        }
+    for shrunk in shrunk_pictures {
+        let ShrunkPicture {
+            timed_picture:
+                TimedPicture {
+                    time_in_stream_units,
+                    picture,
+                },
+            color_space,
+        } = shrunk?;
         let writer = match &mut writer {
             Some(writer) => writer,
-            None => writer.insert(ProxyWriter::create(settings, &source, &decoded.picture)?),
+            None => writer.insert(ProxyWriter::create(settings, timing, color_space)?),
         };
-        let picture = writer.shrink(&decoded.picture)?;
         held_frame = match held_frame.take() {
-            Some(previous) if decoded.time_in_stream_units > previous.time_in_stream_units => {
+            Some(previous) if time_in_stream_units > previous.time_in_stream_units => {
                 writer.encode(previous)?;
                 Some(TimedPicture {
-                    time_in_stream_units: decoded.time_in_stream_units,
+                    time_in_stream_units,
                     picture,
                 })
             }
@@ -185,12 +281,12 @@ pub(crate) fn make_video_proxy(
                 picture,
             }),
             None => Some(TimedPicture {
-                time_in_stream_units: decoded.time_in_stream_units,
+                time_in_stream_units,
                 picture,
             }),
         };
         let source_time =
-            timestamp_from_stream_units(decoded.time_in_stream_units, source.stream_time_base);
+            timestamp_from_stream_units(time_in_stream_units, timing.stream_time_base);
         if on_progress(source_time).is_break() {
             return Ok(VideoProxyOutcome::Cancelled);
         }
@@ -215,14 +311,20 @@ struct TimedPicture {
     picture: ffmpeg::frame::Video,
 }
 
+/// The units of the source's frame times, and how many frames it has per second.
+#[derive(Debug, Clone, Copy)]
+struct SourceTiming {
+    stream_time_base: Rational,
+    frame_rate: Option<Rational>,
+}
+
 /// The source's pictures, in presentation order, with their times.
 struct ProxySource {
     input: ffmpeg::format::context::Input,
     file_path: std::path::PathBuf,
     stream_index: usize,
-    stream_time_base: Rational,
-    stream_start_in_stream_units: i64,
-    frame_rate: Option<Rational>,
+    timing: SourceTiming,
+    frame_times: FrameTimes,
     /// How the decoded pictures must be turned to be upright.
     orientation: PictureOrientation,
     decoder: ffmpeg::decoder::Video,
@@ -231,25 +333,30 @@ struct ProxySource {
 
 impl ProxySource {
     fn open(file_path: &Path) -> Result<Self, MediaError> {
-        let input = open_input_file(file_path)?;
-        let frame_rate = find_picture_stream(&input)
-            .and_then(|stream| read_frame_rate(&stream))
-            .map(|rate| Rational::new(rate.numerator() as i32, rate.denominator() as i32));
+        let (input, stream) = open_stream(file_path, StreamKind::Pictures)?;
         let PictureDecoder {
             stream_index,
             stream_time_base,
             stream_start_in_stream_units,
+            nominal_frame_rate,
             orientation,
             decoder,
             ..
-        } = open_picture_decoder(&input, file_path, DecoderThreading::Frames)?;
+        } = open_picture_decoder(stream, file_path, DecoderThreading::Frames)?;
+        let frame_rate = nominal_frame_rate.map(rational_from_frame_rate);
         Ok(Self {
             input,
             file_path: file_path.to_path_buf(),
             stream_index,
-            stream_time_base,
-            stream_start_in_stream_units,
-            frame_rate,
+            timing: SourceTiming {
+                stream_time_base,
+                frame_rate,
+            },
+            frame_times: FrameTimes::new(
+                stream_start_in_stream_units,
+                stream_time_base,
+                nominal_frame_rate,
+            ),
             orientation,
             decoder,
             end_of_file_reached: false,
@@ -261,11 +368,8 @@ impl ProxySource {
         loop {
             let mut picture = ffmpeg::frame::Video::empty();
             if self.decoder.receive_frame(&mut picture).is_ok() {
-                let presentation_time = picture
-                    .timestamp()
-                    .unwrap_or(self.stream_start_in_stream_units);
                 let time_in_stream_units =
-                    (presentation_time - self.stream_start_in_stream_units).max(0);
+                    self.frame_times.time_of_next(picture.timestamp()).max(0);
                 return Ok(Some(TimedPicture {
                     time_in_stream_units,
                     picture,
@@ -305,6 +409,13 @@ struct ProxyWriter {
     stream_time_base: Rational,
     /// One frame period in `encoder_time_base` units, for the last frame's duration.
     frame_duration_in_time_base_units: i64,
+}
+
+/// What turns the source's pictures into the proxy's.
+struct PictureShrinking {
+    /// The files' names, for errors.
+    source_path: std::path::PathBuf,
+    output_path: std::path::PathBuf,
     /// Size of the proxy's pictures, upright.
     picture_size: PictureSize,
     /// How the source's pictures are turned, once shrunk.
@@ -329,82 +440,28 @@ fn encoding_failure(output_path: &Path, step: &str, error: impl std::fmt::Displa
     }
 }
 
-impl ProxyWriter {
-    /// Creates the file and its encoder; `first_picture` gives the colour space.
-    fn create(
-        settings: &VideoProxySettings,
-        source: &ProxySource,
-        first_picture: &ffmpeg::frame::Video,
-    ) -> Result<Self, MediaError> {
-        let output_path = settings.output_path.clone();
-        let mut output = ffmpeg::format::output_as(&output_path, "mp4")
-            .map_err(|error| encoding_failure(&output_path, "creating the file", error))?;
-        let needs_global_header = output
-            .format()
-            .flags()
-            .contains(ffmpeg::format::Flags::GLOBAL_HEADER);
-        let color_space = proxy_color_space_of(first_picture);
-        let request = EncoderRequest {
-            settings,
-            time_base: source.stream_time_base,
-            frame_rate: source.frame_rate,
-            color_space,
-            needs_global_header,
-        };
-        let mut tried_encoder_names = Vec::new();
-        let mut opened = None;
-        for encoder_name in PROXY_VIDEO_ENCODERS {
-            let Some(codec) = ffmpeg::encoder::find_by_name(encoder_name) else {
-                continue;
-            };
-            tried_encoder_names.push(encoder_name.to_string());
-            if let Some(encoder) = open_proxy_encoder(codec, encoder_name, &request) {
-                opened = Some((codec, encoder));
-                break;
-            }
-        }
-        let Some((codec, encoder)) = opened else {
-            return Err(MediaError::NoUsableVideoEncoder {
-                codec_name: "H.264".to_string(),
-                tried_encoder_names,
-                hint: "check that FFmpeg was built with libx264".to_string(),
-            });
-        };
-        let mut stream = output
-            .add_stream(codec)
-            .map_err(|error| encoding_failure(&output_path, "adding the video stream", error))?;
-        stream.set_parameters(&encoder);
-        stream.set_time_base(source.stream_time_base);
-        let stream_index = stream.index();
-        output
-            .write_header()
-            .map_err(|error| encoding_failure(&output_path, "writing the file header", error))?;
-        // The muxer may change the stream time base while writing the header.
-        let stream_time_base = output
-            .stream(stream_index)
-            .map(|stream| stream.time_base())
-            .ok_or_else(|| {
-                encoding_failure(
-                    &output_path,
-                    "reading the stream time base",
-                    "missing stream",
-                )
-            })?;
-        Ok(Self {
-            output_path,
-            output,
-            encoder,
-            stream_index,
-            encoder_time_base: source.stream_time_base,
-            stream_time_base,
-            frame_duration_in_time_base_units: frame_duration_in_units(
-                source.stream_time_base,
-                source.frame_rate,
-            ),
+impl PictureShrinking {
+    fn new(settings: &VideoProxySettings, orientation: PictureOrientation) -> Self {
+        Self {
+            source_path: settings.source_path.clone(),
+            output_path: settings.output_path.clone(),
             picture_size: settings.picture_size,
-            orientation: source.orientation,
+            orientation,
             shrinker: None,
             sdr_converter: SdrConverter::default(),
+        }
+    }
+
+    /// Fails when `picture` may be transparent: a proxy's pictures are opaque.
+    fn refuse_transparency(&self, picture: &ffmpeg::frame::Video) -> Result<(), MediaError> {
+        if !has_transparency(picture.format()) {
+            return Ok(());
+        }
+        Err(MediaError::InvalidRequest {
+            reason: format!(
+                "\"{}\" may be transparent, which a proxy would lose: the preview shows it from the original",
+                self.source_path.display()
+            ),
         })
     }
 
@@ -416,6 +473,7 @@ impl ProxyWriter {
         &mut self,
         picture: &ffmpeg::frame::Video,
     ) -> Result<ffmpeg::frame::Video, MediaError> {
+        self.refuse_transparency(picture)?;
         let is_rgb = is_read_as_rgba(picture.format());
         let colors_to_convert = colors_to_convert_of(picture);
         let target_format = if is_rgb {
@@ -484,6 +542,81 @@ impl ProxyWriter {
                 self.picture_size,
             ))
         }
+    }
+}
+
+impl ProxyWriter {
+    /// Creates the file and its encoder, for pictures in `color_space`.
+    fn create(
+        settings: &VideoProxySettings,
+        timing: SourceTiming,
+        color_space: YuvColorSpace,
+    ) -> Result<Self, MediaError> {
+        let output_path = settings.output_path.clone();
+        let mut output = ffmpeg::format::output_as(&output_path, "mp4")
+            .map_err(|error| encoding_failure(&output_path, "creating the file", error))?;
+        let needs_global_header = output
+            .format()
+            .flags()
+            .contains(ffmpeg::format::Flags::GLOBAL_HEADER);
+        let request = EncoderRequest {
+            settings,
+            time_base: timing.stream_time_base,
+            frame_rate: timing.frame_rate,
+            color_space,
+            needs_global_header,
+        };
+        let mut tried_encoder_names = Vec::new();
+        let mut opened = None;
+        for encoder_name in PROXY_VIDEO_ENCODERS {
+            let Some(codec) = ffmpeg::encoder::find_by_name(encoder_name) else {
+                continue;
+            };
+            tried_encoder_names.push(encoder_name.to_string());
+            if let Some(encoder) = open_proxy_encoder(codec, encoder_name, &request) {
+                opened = Some((codec, encoder));
+                break;
+            }
+        }
+        let Some((codec, encoder)) = opened else {
+            return Err(MediaError::NoUsableVideoEncoder {
+                codec_name: "H.264".to_string(),
+                tried_encoder_names,
+                hint: "check that FFmpeg was built with libx264".to_string(),
+            });
+        };
+        let mut stream = output
+            .add_stream(codec)
+            .map_err(|error| encoding_failure(&output_path, "adding the video stream", error))?;
+        stream.set_parameters(&encoder);
+        stream.set_time_base(timing.stream_time_base);
+        let stream_index = stream.index();
+        output
+            .write_header()
+            .map_err(|error| encoding_failure(&output_path, "writing the file header", error))?;
+        // The muxer may change the stream time base while writing the header.
+        let stream_time_base = output
+            .stream(stream_index)
+            .map(|stream| stream.time_base())
+            .ok_or_else(|| {
+                encoding_failure(
+                    &output_path,
+                    "reading the stream time base",
+                    "missing stream",
+                )
+            })?;
+        Ok(Self {
+            output_path,
+            output,
+            encoder,
+            stream_index,
+            encoder_time_base: timing.stream_time_base,
+            stream_time_base,
+            frame_duration_in_time_base_units: frame_duration_in_units(
+                timing.stream_time_base,
+                timing.frame_rate,
+            ),
+        })
     }
 
     /// Encodes one picture at its time, then writes the packets that are ready.
@@ -695,24 +828,70 @@ fn color_tags_of(color_space: YuvColorSpace) -> (ffmpeg::color::Space, ffmpeg::c
     (matrix, range)
 }
 
-/// One frame period in `time_base` units (at least one unit).
-fn frame_duration_in_units(time_base: Rational, frame_rate: Option<Rational>) -> i64 {
-    let (frames, seconds) = frame_rate
-        .filter(|rate| rate.numerator() > 0 && rate.denominator() > 0)
-        .map_or((FALLBACK_FRAMES_PER_SECOND, 1), |rate| {
-            (i64::from(rate.numerator()), i64::from(rate.denominator()))
-        });
-    let (units_numerator, units_denominator) = (
-        i64::from(time_base.numerator()).max(1),
-        i64::from(time_base.denominator()).max(1),
-    );
-    // seconds per frame / seconds per unit = (seconds / frames) × (denominator / numerator).
-    ((seconds * units_denominator) / (frames * units_numerator)).max(1)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A shrinking step that makes pictures of 32 by 18 pixels.
+    fn small_shrinking() -> PictureShrinking {
+        let settings = VideoProxySettings {
+            source_path: "source.mp4".into(),
+            output_path: "proxy.mp4".into(),
+            picture_size: PictureSize {
+                width_in_pixels: 32,
+                height_in_pixels: 18,
+            },
+            frames_per_keyframe: 5,
+        };
+        PictureShrinking::new(&settings, PictureOrientation::UPRIGHT)
+    }
+
+    fn decoded_picture(time_in_stream_units: i64) -> TimedPicture {
+        TimedPicture {
+            time_in_stream_units,
+            picture: ffmpeg::frame::Video::new(Pixel::YUV420P, 64, 36),
+        }
+    }
+
+    #[test]
+    fn an_error_comes_after_the_pictures_before_it_and_ends_the_step() {
+        let (decoded_sender, decoded_pictures) = sync_channel(4);
+        for decoded in [
+            Ok(decoded_picture(0)),
+            Ok(decoded_picture(1)),
+            Err(decoding_failure(
+                Path::new("source.mp4"),
+                "decoding a video packet",
+                "damaged",
+            )),
+            Ok(decoded_picture(3)),
+        ] {
+            decoded_sender.send(decoded).ok();
+        }
+        // The sender stays open: only the error ends the step.
+        let (shrunk_sender, shrunk_pictures) = sync_channel(4);
+        send_shrunk_pictures(small_shrinking(), decoded_pictures, &shrunk_sender);
+        drop(shrunk_sender);
+        let given: Vec<Option<i64>> = shrunk_pictures
+            .iter()
+            .map(|shrunk| Some(shrunk.ok()?.timed_picture.time_in_stream_units))
+            .collect();
+        assert_eq!(given, [Some(0), Some(1), None]);
+        // The decoding step finds nobody to take its next picture, and stops.
+        assert!(decoded_sender.send(Ok(decoded_picture(4))).is_err());
+    }
+
+    #[test]
+    fn a_step_ends_when_nobody_takes_its_pictures() {
+        let (decoded_sender, decoded_pictures) = sync_channel(4);
+        for time in 0..4 {
+            decoded_sender.send(Ok(decoded_picture(time))).ok();
+        }
+        let (shrunk_sender, shrunk_pictures) = sync_channel(1);
+        drop(shrunk_pictures);
+        send_shrunk_pictures(small_shrinking(), decoded_pictures, &shrunk_sender);
+        assert!(decoded_sender.send(Ok(decoded_picture(4))).is_err());
+    }
 
     #[test]
     fn sample_layouts_are_read_from_pixel_formats() {
@@ -749,25 +928,6 @@ mod tests {
             sample_layout_of(Pixel::None),
             (8, ChromaSubsampling::Yuv420)
         );
-    }
-
-    #[test]
-    fn frame_durations_follow_the_time_base() {
-        let thirty = Some(Rational::new(30, 1));
-        assert_eq!(
-            frame_duration_in_units(Rational::new(1, 15_360), thirty),
-            512
-        );
-        assert_eq!(
-            frame_duration_in_units(Rational::new(1, 90_000), thirty),
-            3_000
-        );
-        let ntsc = Some(Rational::new(30_000, 1_001));
-        assert_eq!(
-            frame_duration_in_units(Rational::new(1, 30_000), ntsc),
-            1_001
-        );
-        assert_eq!(frame_duration_in_units(Rational::new(1, 600), None), 20);
     }
 
     #[test]

@@ -228,10 +228,8 @@ impl ThumbnailMaker {
         }
         let open_source = match position {
             Some(position) => self.open_sources.remove(position),
-            None => OpenSource {
-                file_path: file.file_path.to_path_buf(),
-                version: file.version.cloned(),
-                source: if file.is_proxy {
+            None => {
+                let mut source = if file.is_proxy {
                     backend.open_video_proxy(file.file_path)?
                 } else {
                     backend.open_video_source_for_preview(
@@ -239,8 +237,16 @@ impl ThumbnailMaker {
                         None,
                         SUFFICIENT_LONGER_SIDE_FOR_THUMBNAILS,
                     )?
-                },
-            },
+                };
+                // A timeline may be filled from its last thumbnail to its first: frames
+                // kept for steps back would fill the memory, for each file, and serve none.
+                source.expect_no_step_back();
+                OpenSource {
+                    file_path: file.file_path.to_path_buf(),
+                    version: file.version.cloned(),
+                    source,
+                }
+            }
         };
         self.open_sources.push(open_source);
         let open_source =
@@ -511,6 +517,24 @@ mod tests {
             thumbnail_of(&mut maker, &backend, &format!("{index}.mp4")).unwrap();
         }
         assert_eq!(backend.most_decoders_open(), MAXIMUM_OPEN_THUMBNAIL_SOURCES);
+    }
+
+    #[test]
+    fn no_decoder_keeps_frames_to_step_back_to_for_thumbnails() {
+        let backend = UnreliableVideos::default();
+        let mut maker = ThumbnailMaker::new();
+        for file in ["one.mp4", "two.mp4", "one.mp4"] {
+            thumbnail_of(&mut maker, &backend, file).unwrap();
+        }
+        // Told once for each decoder opened, a proxy's too.
+        assert_eq!(backend.decoders_without_steps_back(), 2);
+        let proxy = FileToRead {
+            file_path: Path::new("proxy.mp4"),
+            version: None,
+            is_proxy: true,
+        };
+        maker.source_for(&backend, proxy).unwrap();
+        assert_eq!(backend.decoders_without_steps_back(), 3);
     }
 
     /// A maker keeping its thumbnails in `folder`.

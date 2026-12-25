@@ -1,7 +1,8 @@
 # Status, and how to resume
 
-Last updated: **2026-12-24**, on the laptop: the owner accepted the redesigned editor on
-their phone ("the APK works very well"), once decisions 0073 and 0074 had ended the
+Last updated: **2026-12-25**, on the desktop PC: the speed work and the features of the
+night, below. Before that: 2026-12-24, on the laptop: the owner accepted the redesigned
+editor on their phone ("the APK works very well"), once decisions 0073 and 0074 had ended the
 decoder error, the wait and the grain they saw with 22 videos in 4K HDR. What they still
 missed is phase 9u: clicks that are felt and edges that hold on the timeline (decision
 0148), and the preview zoomed to place a blur (decision 0149).
@@ -13,7 +14,41 @@ This page says where every phase stands and how to pick the work up on another
 computer. Each open pull request starts with a **"Status for resuming"** section,
 which is more detailed and is the reference for its phase.
 
-## Resuming from 2026-12-24 (read this first)
+## Resuming from 2026-12-25 (read this first)
+
+The owner asked on 2026-12-24 for Kadr to be made as fast as possible, then, on the night
+of 2026-12-25, for improvements chosen and coded without asking them. **A feature the
+owner does not like is removed on their word**: each has its own pull request, whose
+record says what it touches.
+
+| Work | Pull request | Record |
+|---|---|---|
+| Edits answered at once, long timelines, opening a project | [#89](https://github.com/noasman971/kadr/pull/89) | [0076](decisions/0076-edits-answered-at-once.md) |
+| Overlays on the phone | [#90](https://github.com/noasman971/kadr/pull/90) | [0157](decisions/0157-overlays-on-the-phone.md) |
+| Sound search on the computer (*Sounds* tab) | [#91](https://github.com/noasman971/kadr/pull/91) | [0156](decisions/0156-music-and-sound-search.md) |
+| Nothing is made twice: silences, thumbnails, waveforms, the first sound of Play | [#92](https://github.com/noasman971/kadr/pull/92) | [0077](decisions/0077-nothing-is-made-twice.md) |
+| Sound search on the phone (*Music*) | [#93](https://github.com/noasman971/kadr/pull/93) | 0156 |
+| Transitions and texts as moving tiles on the computer | [#94](https://github.com/noasman971/kadr/pull/94) | 0154, 0155 |
+| Placing with the mouse in the computer's preview | [#95](https://github.com/noasman971/kadr/pull/95) | [0159](decisions/0159-placing-in-the-preview.md) |
+| Stabilisation and face tracking prepared ahead | [#96](https://github.com/noasman971/kadr/pull/96) | [0079](decisions/0079-analyses-made-ready-ahead-on-other-threads.md) |
+| The phone waits less (Play, timeline, encoder) | [#97](https://github.com/noasman971/kadr/pull/97) | [0127](decisions/0127-the-phone-waits-less.md) |
+| Twelve ready-made looks, on both | [#98](https://github.com/noasman971/kadr/pull/98) | [0158](decisions/0158-ready-looks.md) |
+| Exports on several threads | [#99](https://github.com/noasman971/kadr/pull/99) | [0075](decisions/0075-exports-on-several-threads.md) |
+| Videos, sounds and proxies read and written faster | the last one | [0078](decisions/0078-reading-and-writing-files-faster.md) |
+
+**Not checked yet**, for want of a phone and of the owner's word on downloads:
+
+- nothing of this ran on a real phone. The first export there says in the log where its
+  time goes (`adb logcat -s Kadr`, docs/android.md);
+- no sound was downloaded from the real sites: the searches ran on them, the download and
+  the *+* button on a server of our own;
+- the looks were judged on landscapes and drawn faces, never on a video of a person.
+
+**The owner's choices still open:** copying unchanged parts of a video without encoding
+them again (20 to 50 times faster there, larger files), speech recognition on the graphics
+card, exports through the phone's GPU.
+
+## Resuming from 2026-12-24
 
 Phase 9u's two pull requests (`feat/mobile-magnet-and-haptics`, then
 `feat/mobile-blur-zoom`) hold all the work that is not in `main`; once they are merged,

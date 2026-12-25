@@ -274,9 +274,9 @@ frames ready for its tracker, the optical flow reads its windows as grids, a los
 is compared with its two known appearances in one pass over the area, and the backward
 pass reads chunks of about 5 seconds (2 for a portrait video), each while the one before
 is tracked. **The tracks are the same to the bit**, except in videos with open groups of
-pictures: a jump may give the frame after the one asked for there, as it did before, but
-at other frames now (tracks up to 1.8 px apart on test videos; the decision record says
-why).
+pictures, where a jump could give the frame after the one asked for: it no longer does
+(decision record 0078), so their tracks may differ from an older Kadr's (by up to 1.8 px
+on test videos).
 
 The two decoders share the processor's threads, where each one used to start as many as
 the processor runs. The user goes on editing meanwhile, and a preview frame takes about

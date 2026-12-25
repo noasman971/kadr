@@ -62,6 +62,8 @@ struct DecoderCounts {
     open: AtomicUsize,
     most_open: AtomicUsize,
     quick_pictures: AtomicUsize,
+    /// The decoders told that nobody steps back in their pictures.
+    without_steps_back: AtomicUsize,
 }
 
 impl UnreliableVideos {
@@ -93,6 +95,11 @@ impl UnreliableVideos {
     /// How many pictures were asked to be quick rather than exact so far.
     pub(crate) fn quick_pictures_asked(&self) -> usize {
         self.decoders.quick_pictures.load(Ordering::SeqCst)
+    }
+
+    /// How many decoders were told that nobody steps back in their pictures so far.
+    pub(crate) fn decoders_without_steps_back(&self) -> usize {
+        self.decoders.without_steps_back.load(Ordering::SeqCst)
     }
 
     /// The description of a one-minute video of this backend.
@@ -138,6 +145,12 @@ impl VideoFrameSource for UnreliableDecoder {
     fn quick_frame_near(&mut self, source_time: Timestamp) -> Result<Arc<VideoFrame>, MediaError> {
         self.decoders.quick_pictures.fetch_add(1, Ordering::SeqCst);
         self.frame_at(source_time)
+    }
+
+    fn expect_no_step_back(&mut self) {
+        self.decoders
+            .without_steps_back
+            .fetch_add(1, Ordering::SeqCst);
     }
 }
 

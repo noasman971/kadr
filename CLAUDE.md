@@ -58,6 +58,11 @@ It is the source of truth for scope, phases and rules.
   on the owner's phone on 2026-12-23. 9u adds what they missed: clicks that are felt,
   edges that hold on the timeline (0148), the preview zoomed to place a blur (0149).
   Phase 10 (iOS) needs a Mac.
+- **Speed work and the night's features (the owner's requests of 2026-12-24 and 25)**:
+  exports, edits, reading, analyses and the phone made faster with the same results
+  (decisions 0075 to 0079 and 0127); sound search, overlays on the phone, moving tiles
+  and mouse placing on the computer, ready-made looks (0156 to 0159). The owner removes
+  what they do not like: docs/status.md, "Resuming from 2026-12-25", lists each one.
 - **[docs/status.md](docs/status.md) says where each phase stands, how to resume on
   another computer, and the prompt to start each session with: read it first.**
   Versions are tagged in phase order (`v0.8.0` = phase 7, `v0.9.0` = phase 8, …),
@@ -98,7 +103,9 @@ It is the source of truth for scope, phases and rules.
   catch-up (9j–9r, the owner's request of 2026-12-21) 0140–0159, the redesign of
   the phone's editor (9t) included: it took 0146, 0147, 0154 and 0155, and 0072 for
   the HDR colours. 0073 and 0074 are large videos on a phone. 0148 is the timeline's
-  magnet and the vibrations, 0149 the blur's zoom. Free in that block: 0156 to 0159.
+  magnet and the vibrations, 0149 the blur's zoom. The speed work of 2026-12-24 took
+  0075 to 0079 and 0127, the features of the night after 0156 to 0159: both blocks are
+  full, and the next record is 0160.
 
 ## Commands
 
@@ -1412,3 +1419,30 @@ Details: [docs/architecture.md](docs/architecture.md).
 - **Measuring on a busy computer:** the clock can say anything (a cancel took 1 to 64 s,
   the original's too). Compare processor time (`GetProcessTimes`) as well, alternate the
   programs, and run a renamed copy of each to see what is only noise.
+- FFmpeg gives each filter graph one thread per processor: build sound filters through
+  `ffmpeg/sound_filters.rs`, or 2 s of sound take over a second on a busy computer.
+- Opening a file with FFmpeg examines it (hundreds of ms in 4K): open streams through
+  `ffmpeg/known_files.rs`, which remembers what was found under the path, length and date.
+- **What a file is read for** is a `ReadingPurpose` (`ffmpeg/video_source.rs`): whole
+  pictures, an analysis with a limit of threads, the preview, a proxy. A new way of
+  reading adds a purpose; it never changes the frame given for a time.
+- An FFmpeg jump can land after the moment asked for (it goes by decoding times):
+  `jump_to` tries again from earlier (`LATE_JUMP_MARGINS_IN_MICROSECONDS`). Check any
+  change with `kadr-media/tests/reading_paths.rs`, which covers MP4, AVI, MPEG-TS and
+  MPEG-PS.
+- AVI gives no time to show frames at: with B-frames its first frame starts after zero,
+  and it refuses a jump before its first keyframe. The last frames of AVI and MPEG-PS
+  files have no time at all: take frame times from `FrameTimes` (`time_conversion.rs`),
+  never `timestamp().unwrap_or(start)`.
+- The preview's source keeps the frames it passes while someone steps back (192 MB shared
+  by all videos). Anything else that opens a preview or proxy source and asks for times
+  going back (thumbnails, reversed clips) calls `expect_no_step_back()`. Memory returns to
+  the system only when the video is closed.
+- `open_video_source_for_preview` gives pictures larger than Full HD smaller on the
+  computer too, and `quick_frame_near` gives the keyframe before: neither is for an
+  export, an analysis or Claude's pictures.
+- Making pictures smaller uses rayon: keep it on the reading thread, as the preview does,
+  or it takes processors from the decoder. Measure averages as well as medians: a median
+  hides the decoder's waits.
+- `TaskStop` on a Git Bash script can leave the script running on Windows: check with
+  `Get-CimInstance Win32_Process` before starting one that writes the same files.

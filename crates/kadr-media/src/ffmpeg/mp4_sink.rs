@@ -11,6 +11,7 @@ use ffmpeg_next as ffmpeg;
 use ffmpeg_next::Rational;
 
 use super::audio_track::{AudioTrackWriter, SoundEncoder, encoding_failure};
+use super::encoder_picture::EncoderPictures;
 use super::stream_tag::tag_hevc_stream_as_hvc1;
 use super::video_encoding::{
     frame_duration_time_base, missing_encoder_hint, open_video_encoder, video_encoder_candidates,
@@ -19,7 +20,7 @@ use crate::audio_buffer::AudioBuffer;
 use crate::backend::{ExportSink, ExportSinkSettings};
 use crate::error::MediaError;
 use crate::export_formats::VideoCodec;
-use crate::video_frame::{VideoFrame, YuvColorSpace, YuvPicture};
+use crate::video_frame::{VideoFrame, YuvColorSpace};
 
 /// An MP4 file being written.
 pub(crate) struct Mp4ExportSink {
@@ -36,7 +37,7 @@ struct VideoTrackWriter {
     stream_index: usize,
     encoder_time_base: Rational,
     stream_time_base: Rational,
-    pixel_format: ffmpeg::format::Pixel,
+    encoder_pictures: EncoderPictures,
     width: u32,
     height: u32,
     written_frame_count: i64,
@@ -178,7 +179,7 @@ impl VideoTrackWriter {
             stream_index,
             encoder_time_base,
             stream_time_base: encoder_time_base,
-            pixel_format,
+            encoder_pictures: EncoderPictures::new(pixel_format, width, height),
             width,
             height,
             written_frame_count: 0,
@@ -205,14 +206,12 @@ impl VideoTrackWriter {
             });
         }
         let yuv_picture = frame.to_yuv420(YuvColorSpace::BT709_LIMITED);
-        // A new picture each time: the encoder may still hold the previous one.
-        let mut encoder_picture =
-            ffmpeg::frame::Video::new(self.pixel_format, self.width, self.height);
-        fill_encoder_picture(&yuv_picture, &mut encoder_picture);
-        encoder_picture.set_pts(Some(self.written_frame_count));
+        let encoder_picture = self
+            .encoder_pictures
+            .filled_with(&yuv_picture, self.written_frame_count);
         self.written_frame_count += 1;
         self.encoder
-            .send_frame(&encoder_picture)
+            .send_frame(encoder_picture)
             .map_err(|error| encoding_failure(output_path, "encoding a video frame", error))?;
         self.write_ready_packets(output, output_path)
     }
@@ -248,57 +247,6 @@ impl VideoTrackWriter {
             .send_eof()
             .map_err(|error| encoding_failure(output_path, "finishing the video", error))?;
         self.write_ready_packets(output, output_path)
-    }
-}
-
-/// Copies `rows` rows of `row_length` bytes into a plane whose rows are `stride` apart.
-fn copy_rows_into_plane(source: &[u8], row_length: usize, plane: &mut [u8], stride: usize) {
-    for (row_index, source_row) in source.chunks_exact(row_length).enumerate() {
-        let row_start = row_index * stride;
-        plane[row_start..row_start + row_length].copy_from_slice(source_row);
-    }
-}
-
-/// Copies a YUV 4:2:0 picture into the encoder's picture: three planes for
-/// YUV420P, or Y plus interleaved U/V for NV12 (used by hardware encoders).
-fn fill_encoder_picture(yuv_picture: &YuvPicture, encoder_picture: &mut ffmpeg::frame::Video) {
-    let width = yuv_picture.width() as usize;
-    let chroma_width = YuvPicture::chroma_width(yuv_picture.width()) as usize;
-    let luma_stride = encoder_picture.stride(0);
-    copy_rows_into_plane(
-        yuv_picture.y_plane(),
-        width,
-        encoder_picture.data_mut(0),
-        luma_stride,
-    );
-    if encoder_picture.format() == ffmpeg::format::Pixel::NV12 {
-        let interleaved_chroma: Vec<u8> = yuv_picture
-            .u_plane()
-            .iter()
-            .zip(yuv_picture.v_plane())
-            .flat_map(|(u, v)| [*u, *v])
-            .collect();
-        let chroma_stride = encoder_picture.stride(1);
-        copy_rows_into_plane(
-            &interleaved_chroma,
-            chroma_width * 2,
-            encoder_picture.data_mut(1),
-            chroma_stride,
-        );
-    } else {
-        let (u_stride, v_stride) = (encoder_picture.stride(1), encoder_picture.stride(2));
-        copy_rows_into_plane(
-            yuv_picture.u_plane(),
-            chroma_width,
-            encoder_picture.data_mut(1),
-            u_stride,
-        );
-        copy_rows_into_plane(
-            yuv_picture.v_plane(),
-            chroma_width,
-            encoder_picture.data_mut(2),
-            v_stride,
-        );
     }
 }
 

@@ -8,6 +8,26 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
 
 ## [Unreleased]
 
+### Changed (videos read faster)
+
+- The sound of a video is read many times faster, for playback and waveforms (decision
+  record 0078).
+- Stepping back frame by frame in the preview no longer decodes from the last keyframe at
+  each step.
+- Dragging the playhead shows a picture sooner in a video without its proxy, and moving
+  forwards is quicker with one.
+- Proxies are decoded, made smaller and encoded at the same time; the files are the same.
+- Until its proxy is ready, a video larger than Full HD is previewed at the proxy's size.
+  With proxies turned off, it is shown with all its pixels.
+
+### Fixed (old and unusual videos)
+
+- Jumping to the moment just before a keyframe showed the keyframe instead of the frame
+  before it.
+- Jumps in MPEG-TS files could show a later frame.
+- AVI and MPEG-PS files whose frames are stored out of order stayed on their last picture
+  once read to the end, and an export skipped the frames just before it.
+
 ### Changed (faster exports)
 
 - Exports are faster, with the same pictures and sound: frames are prepared, drawn and

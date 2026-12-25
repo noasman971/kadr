@@ -145,8 +145,8 @@ The tracks and paths are compared with those of the program of before: `track_vi
 and `stabilize_video`'s tables byte for byte, and the exact bits of every number, on
 twelve cases (1080p and 4K, H.264 and 10-bit HEVC, regions that get lost).
 
-One kind of file is an exception, because of a fault that was there before, in the
-FFmpeg source. In a video with **open groups of pictures** (pictures shown before a
+One kind of file was an exception, because of a fault that was there before, in the
+FFmpeg source; it is corrected since (last lines of this section). In a video with **open groups of pictures** (pictures shown before a
 keyframe but stored after it: some cameras and x265's default settings), a jump to the
 frame shown just before a keyframe gives the keyframe itself. A stabilisation reads in
 order and never meets it. The backward pass of a tracking jumps at the start of each
@@ -155,9 +155,9 @@ HEVC, a keyframe every 60 frames), one frame of a backward pass was wrong with c
 145 frames, where none was with 30; with another selected frame, none was, where six were
 with 30. The tracker then sees the frame after the one it asked for: the tracks of before
 and of now were up to 0.3 px apart on those videos, and up to 1.8 px on another, where one
-frame became uncertain. The fault belongs to `kadr-media`'s jump and is corrected there,
-apart from this work: with that correction, no frame was wrong with chunks of 30, 64, 145
-or 300 frames.
+frame became uncertain. The fault belonged to `kadr-media`'s jump and is corrected there
+(decision record [0078](0078-reading-and-writing-files-faster.md)): with that correction,
+no frame was wrong with chunks of 30, 64, 145 or 300 frames.
 
 ## Consequences
 

@@ -15,17 +15,24 @@ const MATRIX_LENGTH_IN_BYTES: usize = 36;
 const LARGEST_OFF_AXIS_RATIO: f64 = 0.02;
 
 /// How the stream's pictures, of `stored_size`, must be turned to be upright.
+pub(crate) fn picture_orientation_of(
+    stream: &ffmpeg::format::stream::Stream<'_>,
+    stored_size: PictureSize,
+) -> PictureOrientation {
+    applied_orientation(asked_orientation_of(stream), stored_size)
+}
+
+/// How pictures of `stored_size` whose file asks for `asked` are turned.
 ///
 /// Only turns that show in the size are applied: quarter turns, mirrored or not,
 /// of pictures that are not square. They are how a project saved before
 /// rotations were applied is recognised and its blurs corrected. A half turn would
 /// silently move the old blurs of such a project off the faces they hide, so it is
 /// left as it is stored, as before (decision record 0070).
-pub(crate) fn picture_orientation_of(
-    stream: &ffmpeg::format::stream::Stream<'_>,
+pub(crate) fn applied_orientation(
+    asked: PictureOrientation,
     stored_size: PictureSize,
 ) -> PictureOrientation {
-    let asked = asked_orientation_of(stream);
     if asked.is_transposed && stored_size.width_in_pixels != stored_size.height_in_pixels {
         asked
     } else {
@@ -34,7 +41,9 @@ pub(crate) fn picture_orientation_of(
 }
 
 /// The orientation the stream's display matrix asks for.
-fn asked_orientation_of(stream: &ffmpeg::format::stream::Stream<'_>) -> PictureOrientation {
+pub(crate) fn asked_orientation_of(
+    stream: &ffmpeg::format::stream::Stream<'_>,
+) -> PictureOrientation {
     stream
         .side_data()
         .find(|side_data| side_data.kind() == ffmpeg::codec::packet::side_data::Type::DisplayMatrix)

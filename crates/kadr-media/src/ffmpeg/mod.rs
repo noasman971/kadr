@@ -3,17 +3,23 @@
 //! Built on the `ffmpeg-next` crate, which links to the FFmpeg libraries
 //! (version 7 or newer). See README.md for how to install them.
 //!
-//! Only `stream_tag` contains `unsafe` code: one field `ffmpeg-next` cannot set
-//! (decision record 0100).
+//! Only `stream_tag`, `stream_choice`, `sound_filters`, `known_files` and
+//! `encoder_picture` contain `unsafe` code: a field that `ffmpeg-next` cannot set, or a
+//! call it does not offer (decision records 0100 and 0078).
 
 mod audio_segment;
 mod audio_track;
 mod display_matrix;
+mod encoder_picture;
 mod export_capabilities;
+mod known_files;
 mod mp4_sink;
+mod passed_frames;
 mod picture_conversion;
 mod probe;
+mod sound_filters;
 mod sound_sink;
+mod stream_choice;
 mod stream_tag;
 mod time_conversion;
 mod video_encoding;
@@ -30,6 +36,8 @@ use kadr_core::media_asset::{MediaAssetDescription, PictureSize};
 use kadr_core::picture_orientation::PictureOrientation;
 use kadr_core::time::Timestamp;
 
+use self::known_files::ExaminedStream;
+use self::video_source::{FfmpegVideoFrameSource, ReadingPurpose};
 use crate::audio_buffer::AudioBuffer;
 use crate::backend::{
     AudioSegmentRequest, ExportSink, ExportSinkSettings, MediaBackend, SoundExportSink,
@@ -88,9 +96,24 @@ impl MediaBackend for FfmpegBackend {
         file_path: &Path,
         described_size: Option<PictureSize>,
     ) -> Result<Box<dyn VideoFrameSource>, MediaError> {
-        Ok(Box::new(video_source::FfmpegVideoFrameSource::open(
+        Ok(Box::new(FfmpegVideoFrameSource::open(
             file_path,
-            DecoderThreading::Frames,
+            ReadingPurpose::WholePictures,
+            described_size,
+        )?))
+    }
+
+    fn open_video_source_for_preview(
+        &self,
+        file_path: &Path,
+        described_size: Option<PictureSize>,
+        sufficient_longer_side: u32,
+    ) -> Result<Box<dyn VideoFrameSource>, MediaError> {
+        Ok(Box::new(FfmpegVideoFrameSource::open(
+            file_path,
+            ReadingPurpose::Preview {
+                sufficient_longer_side,
+            },
             described_size,
         )?))
     }
@@ -101,17 +124,17 @@ impl MediaBackend for FfmpegBackend {
         described_size: Option<PictureSize>,
         most_threads: NonZeroUsize,
     ) -> Result<Box<dyn VideoFrameSource>, MediaError> {
-        Ok(Box::new(video_source::FfmpegVideoFrameSource::open(
+        Ok(Box::new(FfmpegVideoFrameSource::open(
             file_path,
-            DecoderThreading::FramesOnAtMost(most_threads),
+            ReadingPurpose::Analysis { most_threads },
             described_size,
         )?))
     }
 
     fn open_video_proxy(&self, file_path: &Path) -> Result<Box<dyn VideoFrameSource>, MediaError> {
-        Ok(Box::new(video_source::FfmpegVideoFrameSource::open(
+        Ok(Box::new(FfmpegVideoFrameSource::open(
             file_path,
-            DecoderThreading::Slices,
+            ReadingPurpose::Proxy,
             None,
         )?))
     }
@@ -250,36 +273,31 @@ impl DecoderThreading {
     }
 }
 
-/// Opens the decoder of the best picture stream of `input`.
+/// Opens the decoder of a file's picture stream.
 fn open_picture_decoder(
-    input: &ffmpeg::format::context::Input,
+    stream: ExaminedStream,
     file_path: &Path,
     threading: DecoderThreading,
 ) -> Result<PictureDecoder, MediaError> {
-    let stream = find_picture_stream(input).ok_or_else(|| MediaError::NoVideoStream {
-        file_path: file_path.to_path_buf(),
-    })?;
-    let stream_time_base = stream.time_base();
-    let mut codec_context =
-        ffmpeg::codec::context::Context::from_parameters(stream.parameters())
-            .map_err(|error| decoding_failure(file_path, "reading the video parameters", error))?;
+    let mut codec_context = ffmpeg::codec::context::Context::from_parameters(stream.parameters)
+        .map_err(|error| decoding_failure(file_path, "reading the video parameters", error))?;
     codec_context.set_threading(threading.settings());
     let mut decoder = codec_context
         .decoder()
         .video()
         .map_err(|error| decoding_failure(file_path, "opening the video decoder", error))?;
-    decoder.set_packet_time_base(stream_time_base);
+    decoder.set_packet_time_base(stream.time_base);
     let stored_size = PictureSize {
         width_in_pixels: decoder.width(),
         height_in_pixels: decoder.height(),
     };
     Ok(PictureDecoder {
-        stream_index: stream.index(),
-        stream_time_base,
-        stream_start_in_stream_units: stream.start_time().max(0),
-        nominal_frame_rate: probe::read_frame_rate(&stream),
+        stream_index: stream.index,
+        stream_time_base: stream.time_base,
+        stream_start_in_stream_units: stream.start_in_stream_units,
+        nominal_frame_rate: stream.nominal_frame_rate,
         stored_size,
-        orientation: display_matrix::picture_orientation_of(&stream, stored_size),
+        orientation: display_matrix::applied_orientation(stream.asked_orientation, stored_size),
         decoder,
     })
 }
@@ -295,6 +313,7 @@ fn is_still_image_format(input: &ffmpeg::format::context::Input) -> bool {
 mod tests {
     use kadr_core::time::{FrameRate, TimeSpan};
 
+    use super::known_files::{StreamKind, open_stream};
     use super::*;
     use crate::test_patterns::{BeepPattern, TestVideoDescription, write_test_video};
 
@@ -316,11 +335,12 @@ mod tests {
             },
         )
         .unwrap();
-        let input = open_input_file(&output_path).unwrap();
         for most_threads in 1..=4 {
             let threading =
                 DecoderThreading::FramesOnAtMost(NonZeroUsize::new(most_threads).unwrap());
-            let opened = open_picture_decoder(&input, &output_path, threading).unwrap();
+            // The decoder ends before the file it reads.
+            let (_input, stream) = open_stream(&output_path, StreamKind::Pictures).unwrap();
+            let opened = open_picture_decoder(stream, &output_path, threading).unwrap();
             assert_eq!(opened.decoder.threading().count, most_threads);
         }
         // A large processor: no more than FFmpeg would start.

@@ -15,6 +15,9 @@ const FFMPEG_TICKS_PER_SECOND: i128 = 1_000_000;
 /// frame grid when it is within a millisecond of it.
 const MAXIMUM_FRAME_TIME_ROUNDING: TimeSpan = TimeSpan::from_milliseconds(1);
 
+/// The frame rate assumed when the file gives none.
+pub(super) const FALLBACK_FRAMES_PER_SECOND: i64 = 30;
+
 /// How far from its exact time a frame time stored in `time_base` units may
 /// be, from rounding alone: one unit (rounded up to whole ticks), at most
 /// [`MAXIMUM_FRAME_TIME_ROUNDING`].
@@ -99,9 +102,108 @@ pub(crate) fn seconds_for_filter_argument(time: Timestamp) -> String {
     )
 }
 
+/// A frame rate as FFmpeg writes it.
+pub(super) fn rational_from_frame_rate(frame_rate: FrameRate) -> Rational {
+    Rational::new(
+        frame_rate.numerator() as i32,
+        frame_rate.denominator() as i32,
+    )
+}
+
+/// One frame period in `time_base` units (at least one unit).
+pub(super) fn frame_duration_in_units(time_base: Rational, frame_rate: Option<Rational>) -> i64 {
+    let (frames, seconds) = frame_rate
+        .filter(|rate| rate.numerator() > 0 && rate.denominator() > 0)
+        .map_or((FALLBACK_FRAMES_PER_SECOND, 1), |rate| {
+            (i64::from(rate.numerator()), i64::from(rate.denominator()))
+        });
+    let (units_numerator, units_denominator) = (
+        i64::from(time_base.numerator()).max(1),
+        i64::from(time_base.denominator()).max(1),
+    );
+    // seconds per frame / seconds per unit = (seconds / frames) × (denominator / numerator).
+    ((seconds * units_denominator) / (frames * units_numerator)).max(1)
+}
+
+/// The times of a stream's decoded frames, counted from the stream's start in its units.
+///
+/// The last frames of an AVI or MPEG-PS file whose frames are out of order come out of
+/// the decoder with no time at all: each then follows the one before it.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct FrameTimes {
+    stream_start: i64,
+    frame_duration: i64,
+    /// The time of the frame decoded last, unless the reading went elsewhere since.
+    previous: Option<i64>,
+}
+
+impl FrameTimes {
+    /// The times of a stream that starts at `stream_start`, in `time_base` units, and has
+    /// `nominal_frame_rate` frames per second when the file says so.
+    pub(super) fn new(
+        stream_start: i64,
+        time_base: Rational,
+        nominal_frame_rate: Option<FrameRate>,
+    ) -> Self {
+        let frame_rate = nominal_frame_rate.map(rational_from_frame_rate);
+        Self {
+            stream_start,
+            frame_duration: frame_duration_in_units(time_base, frame_rate),
+            previous: None,
+        }
+    }
+
+    /// The time of the frame just decoded, which the decoder says starts at `timestamp`.
+    pub(super) fn time_of_next(&mut self, timestamp: Option<i64>) -> i64 {
+        let time = match (timestamp, self.previous) {
+            (Some(timestamp), _) => timestamp - self.stream_start,
+            (None, Some(previous)) => previous + self.frame_duration,
+            (None, None) => 0,
+        };
+        self.previous = Some(time);
+        time
+    }
+
+    /// The next frame decoded does not follow the last one.
+    pub(super) fn forget_previous(&mut self) {
+        self.previous = None;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn frame_durations_follow_the_time_base() {
+        let thirty = Some(Rational::new(30, 1));
+        assert_eq!(
+            frame_duration_in_units(Rational::new(1, 15_360), thirty),
+            512
+        );
+        assert_eq!(
+            frame_duration_in_units(Rational::new(1, 90_000), thirty),
+            3_000
+        );
+        let ntsc = Some(Rational::new(30_000, 1_001));
+        assert_eq!(
+            frame_duration_in_units(Rational::new(1, 30_000), ntsc),
+            1_001
+        );
+        assert_eq!(frame_duration_in_units(Rational::new(1, 600), None), 20);
+    }
+
+    #[test]
+    fn a_frame_without_a_time_follows_the_one_before() {
+        let time_base = Rational::new(1, 15_360);
+        let mut times = FrameTimes::new(1_024, time_base, Some(FrameRate::FPS_30));
+        assert_eq!(times.time_of_next(None), 0);
+        assert_eq!(times.time_of_next(Some(6_144)), 5_120);
+        assert_eq!(times.time_of_next(None), 5_632);
+        assert_eq!(times.time_of_next(None), 6_144);
+        times.forget_previous();
+        assert_eq!(times.time_of_next(None), 0);
+    }
 
     #[test]
     fn stream_units_convert_exactly() {
