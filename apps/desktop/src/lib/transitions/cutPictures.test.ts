@@ -11,7 +11,7 @@ const thumbnailOf = vi.hoisted(() =>
   ),
 );
 
-vi.mock("../media/mediaCaches", () => ({ thumbnailOf }));
+vi.mock("../media/mediaCaches.svelte", () => ({ thumbnailOf }));
 // No canvas here: a tile picture is named after what it was made of.
 vi.mock("./tilePictures", () => ({
   EXAMPLE_LEAVING: "example before",

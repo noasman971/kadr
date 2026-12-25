@@ -22,10 +22,13 @@
 //! the detection robust: a waveform crosses zero hundreds of times per second
 //! even in loud speech, but its RMS level does not.
 //!
-//! The detector is incremental ([`SilenceDetector`]): long files are analysed
-//! piece by piece without holding all their samples in memory. Positions are
-//! sample indices, so this module needs no time type and is tested alone on
-//! synthetic signals.
+//! The sound is given piece by piece, so long files are analysed without holding
+//! all their samples in memory. Measuring the windows ([`SoundLevelMeter`]) is the
+//! slow part, since the whole sound must be decoded for it, and depends on no
+//! setting: whoever tries several settings on the same sound keeps its
+//! [`WindowLevels`] and only looks at them again. [`SilenceDetector`] does both at
+//! once. Positions are sample indices, so this module needs no time type and is
+//! tested alone on synthetic signals.
 
 /// Length of one analysis window, in seconds. Short enough to locate the edges
 /// of a silence within 10 ms, long enough to contain a full period of any
@@ -74,7 +77,135 @@ impl SilentRange {
     }
 }
 
-/// Finds silences in sound given piece by piece.
+/// Measures how loud a sound given piece by piece is, window by window: the slow
+/// half of finding silences, the same whatever counts as one. Keep its
+/// [`WindowLevels`] to try other settings on the same sound.
+///
+/// ```
+/// use kadr_vision::silence_detection::{SilenceDetectionSettings, SoundLevelMeter};
+///
+/// let mut meter = SoundLevelMeter::new(16_000);
+/// meter.push_samples(&vec![0.01_f32; 16_000]); // −40 dBFS
+/// meter.push_samples(&vec![0.5_f32; 16_000]);
+/// let levels = meter.finish();
+///
+/// let quieter_than = |threshold_in_decibels| {
+///     levels.silent_ranges(SilenceDetectionSettings {
+///         threshold_in_decibels,
+///         ..SilenceDetectionSettings::default()
+///     })
+/// };
+/// assert!(quieter_than(-50.0).is_empty());
+/// assert_eq!(quieter_than(-30.0).len(), 1);
+/// ```
+#[derive(Debug, Clone)]
+pub struct SoundLevelMeter {
+    sample_rate_in_hertz: u32,
+    window_length_in_samples: usize,
+    /// Samples of the window being filled, and the sum of their squares.
+    samples_in_current_window: usize,
+    sum_of_squares_in_current_window: f64,
+    /// Samples received so far.
+    total_sample_count: usize,
+    /// The mean square of each window filled so far.
+    mean_squares: Vec<f64>,
+}
+
+impl SoundLevelMeter {
+    /// A meter for sound at `sample_rate_in_hertz`.
+    pub fn new(sample_rate_in_hertz: u32) -> Self {
+        let sample_rate = f64::from(sample_rate_in_hertz.max(1));
+        let window_length_in_samples = (sample_rate * ANALYSIS_WINDOW_IN_SECONDS).round().max(1.0);
+        Self {
+            sample_rate_in_hertz,
+            window_length_in_samples: window_length_in_samples as usize,
+            samples_in_current_window: 0,
+            sum_of_squares_in_current_window: 0.0,
+            total_sample_count: 0,
+            mean_squares: Vec::new(),
+        }
+    }
+
+    /// Adds the next mono samples (from −1 to 1).
+    pub fn push_samples(&mut self, mono_samples: &[f32]) {
+        for &sample in mono_samples {
+            self.sum_of_squares_in_current_window += f64::from(sample) * f64::from(sample);
+            self.samples_in_current_window += 1;
+            self.total_sample_count += 1;
+            if self.samples_in_current_window == self.window_length_in_samples {
+                self.close_current_window();
+            }
+        }
+    }
+
+    /// Ends the measure. A last partial window counts like a full one.
+    pub fn finish(mut self) -> WindowLevels {
+        if self.samples_in_current_window > 0 {
+            self.close_current_window();
+        }
+        WindowLevels {
+            sample_rate_in_hertz: self.sample_rate_in_hertz,
+            window_length_in_samples: self.window_length_in_samples,
+            total_sample_count: self.total_sample_count,
+            mean_squares: self.mean_squares,
+        }
+    }
+
+    fn close_current_window(&mut self) {
+        self.mean_squares
+            .push(self.sum_of_squares_in_current_window / self.samples_in_current_window as f64);
+        self.samples_in_current_window = 0;
+        self.sum_of_squares_in_current_window = 0.0;
+    }
+}
+
+/// How loud each analysis window of a sound is: eight bytes for every 10 ms, about
+/// 3 MB per hour of sound.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WindowLevels {
+    sample_rate_in_hertz: u32,
+    window_length_in_samples: usize,
+    total_sample_count: usize,
+    /// The mean square of each window's samples, not its level in decibels: it is
+    /// what the threshold is compared with, so no rounding comes between them.
+    mean_squares: Vec<f64>,
+}
+
+impl WindowLevels {
+    /// The silences `settings` describe, in order.
+    pub fn silent_ranges(&self, settings: SilenceDetectionSettings) -> Vec<SilentRange> {
+        let sample_rate = f64::from(self.sample_rate_in_hertz.max(1));
+        let minimum_silence_in_samples =
+            (sample_rate * settings.minimum_silence_in_seconds.max(0.0)).round() as usize;
+        let quiet_mean_square_limit = mean_square_for_decibels(settings.threshold_in_decibels);
+        let mut found_ranges = Vec::new();
+        let mut keep_if_long_enough = |start_sample: usize, end_sample: usize| {
+            let range = SilentRange {
+                start_sample,
+                end_sample,
+            };
+            if range.sample_count() > 0 && range.sample_count() >= minimum_silence_in_samples {
+                found_ranges.push(range);
+            }
+        };
+        let mut quiet_run_start_sample = None;
+        for (window, &mean_square) in self.mean_squares.iter().enumerate() {
+            let window_start_sample = window * self.window_length_in_samples;
+            if mean_square < quiet_mean_square_limit {
+                quiet_run_start_sample.get_or_insert(window_start_sample);
+            } else if let Some(start_sample) = quiet_run_start_sample.take() {
+                keep_if_long_enough(start_sample, window_start_sample);
+            }
+        }
+        if let Some(start_sample) = quiet_run_start_sample {
+            keep_if_long_enough(start_sample, self.total_sample_count);
+        }
+        found_ranges
+    }
+}
+
+/// Finds silences in sound given piece by piece: a [`SoundLevelMeter`] whose levels
+/// are looked at once.
 ///
 /// ```
 /// use kadr_vision::silence_detection::{SilenceDetectionSettings, SilenceDetector};
@@ -98,88 +229,28 @@ impl SilentRange {
 /// ```
 #[derive(Debug, Clone)]
 pub struct SilenceDetector {
-    window_length_in_samples: usize,
-    minimum_silence_in_samples: usize,
-    /// Mean square below which a window is quiet (the threshold, converted once).
-    quiet_mean_square_limit: f64,
-    /// Samples of the window being filled, and the sum of their squares.
-    samples_in_current_window: usize,
-    sum_of_squares_in_current_window: f64,
-    /// Samples received so far.
-    total_sample_count: usize,
-    /// Where the current quiet run started, if the last window was quiet.
-    quiet_run_start_sample: Option<usize>,
-    found_ranges: Vec<SilentRange>,
+    settings: SilenceDetectionSettings,
+    meter: SoundLevelMeter,
 }
 
 impl SilenceDetector {
     /// A detector for sound at `sample_rate_in_hertz`.
     pub fn new(sample_rate_in_hertz: u32, settings: SilenceDetectionSettings) -> Self {
-        let sample_rate = f64::from(sample_rate_in_hertz.max(1));
-        let window_length_in_samples = (sample_rate * ANALYSIS_WINDOW_IN_SECONDS).round().max(1.0);
-        let minimum_silence_in_samples =
-            (sample_rate * settings.minimum_silence_in_seconds.max(0.0)).round();
         Self {
-            window_length_in_samples: window_length_in_samples as usize,
-            minimum_silence_in_samples: minimum_silence_in_samples as usize,
-            quiet_mean_square_limit: mean_square_for_decibels(settings.threshold_in_decibels),
-            samples_in_current_window: 0,
-            sum_of_squares_in_current_window: 0.0,
-            total_sample_count: 0,
-            quiet_run_start_sample: None,
-            found_ranges: Vec::new(),
+            settings,
+            meter: SoundLevelMeter::new(sample_rate_in_hertz),
         }
     }
 
     /// Adds the next mono samples (from −1 to 1).
     pub fn push_samples(&mut self, mono_samples: &[f32]) {
-        for &sample in mono_samples {
-            self.sum_of_squares_in_current_window += f64::from(sample) * f64::from(sample);
-            self.samples_in_current_window += 1;
-            self.total_sample_count += 1;
-            if self.samples_in_current_window == self.window_length_in_samples {
-                self.close_current_window();
-            }
-        }
+        self.meter.push_samples(mono_samples);
     }
 
     /// Ends the analysis and returns the silences found, in order. A last
     /// partial window counts like a full one.
-    pub fn finish(mut self) -> Vec<SilentRange> {
-        if self.samples_in_current_window > 0 {
-            self.close_current_window();
-        }
-        self.end_quiet_run(self.total_sample_count);
-        self.found_ranges
-    }
-
-    /// Classifies the window just filled as quiet or not.
-    fn close_current_window(&mut self) {
-        let window_start_sample = self.total_sample_count - self.samples_in_current_window;
-        let mean_square =
-            self.sum_of_squares_in_current_window / self.samples_in_current_window as f64;
-        let is_quiet = mean_square < self.quiet_mean_square_limit;
-        match (is_quiet, self.quiet_run_start_sample) {
-            (true, None) => self.quiet_run_start_sample = Some(window_start_sample),
-            (false, Some(_)) => self.end_quiet_run(window_start_sample),
-            _ => {}
-        }
-        self.samples_in_current_window = 0;
-        self.sum_of_squares_in_current_window = 0.0;
-    }
-
-    /// Ends the current quiet run at `end_sample`, keeping it if it is long enough.
-    fn end_quiet_run(&mut self, end_sample: usize) {
-        let Some(start_sample) = self.quiet_run_start_sample.take() else {
-            return;
-        };
-        let range = SilentRange {
-            start_sample,
-            end_sample,
-        };
-        if range.sample_count() > 0 && range.sample_count() >= self.minimum_silence_in_samples {
-            self.found_ranges.push(range);
-        }
+    pub fn finish(self) -> Vec<SilentRange> {
+        self.meter.finish().silent_ranges(self.settings)
     }
 }
 
@@ -282,6 +353,83 @@ mod tests {
         }
         assert_eq!(detector.finish(), at_once);
         assert_eq!(at_once.len(), 2);
+    }
+
+    /// The silences found window by window, as the detector did when it held no
+    /// level: the reference of [`WindowLevels::silent_ranges`].
+    fn silences_found_without_keeping_levels(
+        sound: &[f32],
+        settings: SilenceDetectionSettings,
+    ) -> Vec<SilentRange> {
+        let window_length = 160;
+        let minimum_length =
+            (f64::from(SAMPLE_RATE) * settings.minimum_silence_in_seconds.max(0.0)).round();
+        let limit = 10_f64.powf(f64::from(settings.threshold_in_decibels) / 10.0);
+        let mut ranges = Vec::new();
+        let mut quiet_since = None;
+        let mut position = 0;
+        for window in sound.chunks(window_length) {
+            let mut sum = 0.0;
+            for &sample in window {
+                sum += f64::from(sample) * f64::from(sample);
+            }
+            let is_quiet = sum / (window.len() as f64) < limit;
+            match (is_quiet, quiet_since) {
+                (true, None) => quiet_since = Some(position),
+                (false, Some(start_sample)) => {
+                    ranges.push((start_sample, position));
+                    quiet_since = None;
+                }
+                _ => {}
+            }
+            position += window.len();
+        }
+        ranges.extend(quiet_since.map(|start_sample| (start_sample, sound.len())));
+        ranges
+            .into_iter()
+            .filter(|(start, end)| end > start && (end - start) as f64 >= minimum_length)
+            .map(|(start_sample, end_sample)| SilentRange {
+                start_sample,
+                end_sample,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn levels_kept_give_the_same_silences_for_every_setting() {
+        // Stretches of many levels and lengths, a partial last window included.
+        let sound: Vec<f32> = (0..60)
+            .flat_map(|index: u32| {
+                let amplitude = 0.7_f32 * 0.8_f32.powi((index * 7 % 40) as i32);
+                tone(0.05 + f64::from(index * 13 % 17) * 0.0611, amplitude)
+            })
+            .collect();
+        assert_ne!(sound.len() % 160, 0);
+        let mut meter = SoundLevelMeter::new(SAMPLE_RATE);
+        meter.push_samples(&sound);
+        let levels = meter.finish();
+        let mut different_answers = std::collections::HashSet::new();
+        for threshold in -90..=-1 {
+            for minimum_silence_in_seconds in [0.0, 0.05, 0.1, 0.333, 0.5, 1.0, 2.5] {
+                let settings = SilenceDetectionSettings {
+                    threshold_in_decibels: threshold as f32 + 0.3,
+                    minimum_silence_in_seconds,
+                };
+                let ranges = levels.silent_ranges(settings);
+                assert_eq!(
+                    ranges,
+                    silences_found_without_keeping_levels(&sound, settings),
+                    "{settings:?}"
+                );
+                different_answers.insert(
+                    ranges
+                        .iter()
+                        .map(|range| (range.start_sample, range.end_sample))
+                        .collect::<Vec<_>>(),
+                );
+            }
+        }
+        assert!(different_answers.len() > 50, "the settings change nothing");
     }
 
     #[test]

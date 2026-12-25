@@ -32,8 +32,13 @@
 
   let { clip, onClose }: Props = $props();
 
-  /** Settings are searched again this long after the last change. */
-  const SEARCH_DELAY_IN_MILLISECONDS = 250;
+  /**
+   * Settings are searched again this long after the last change: short, since only
+   * the clip's first search reads its sound (decision record 0077).
+   */
+  const SEARCH_DELAY_IN_MILLISECONDS = 30;
+  /** An answer that comes sooner replaces the last one at once, with no progress bar in between. */
+  const PROGRESS_DELAY_IN_MILLISECONDS = 150;
 
   const clipId = untrack(() => clip.id);
   // Its project too: Claude may open another one, where the same id names
@@ -80,8 +85,14 @@
   async function search(): Promise<void> {
     const thisSearch = ++searchNumber;
     const keySearched = searchKey;
-    phase = "searching";
     fractionSearched = 0;
+    const showProgress = () => {
+      if (thisSearch === searchNumber) {
+        phase = "searching";
+      }
+    };
+    // Meanwhile the cuts shown cannot be made: they are for another key (`canRemove`).
+    const progressTimer = window.setTimeout(showProgress, phase === "found" ? PROGRESS_DELAY_IN_MILLISECONDS : 0);
     try {
       const found = await backend.findClipSilences(clipId, $state.snapshot(settings), (fraction) => {
         if (thisSearch === searchNumber) {
@@ -98,6 +109,8 @@
         failure = describeError(error).message;
         phase = "failed";
       }
+    } finally {
+      window.clearTimeout(progressTimer);
     }
   }
 

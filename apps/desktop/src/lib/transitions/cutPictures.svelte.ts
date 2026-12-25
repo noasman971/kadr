@@ -2,7 +2,7 @@
 // would change, asked as the timeline's thumbnails are, never through the
 // preview, which must not wait for tiles. Without a cut, two plain drawings.
 
-import { thumbnailOf } from "../media/mediaCaches";
+import { thumbnailOf } from "../media/mediaCaches.svelte";
 import type { FrameOfFile, FramesAtEdge } from "./cutFrames";
 import { EXAMPLE_ARRIVING, EXAMPLE_LEAVING, exampleTilePicture, tilePictureOfPixels } from "./tilePictures";
 import type { TilePair, TilePicture } from "./transitionDrawing";
