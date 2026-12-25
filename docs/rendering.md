@@ -25,8 +25,8 @@ flowchart LR
   only ever get SDR pictures.
 - RGB and transparent pictures become RGBA.
 - **Pass-through**: a single opaque video already at the canvas size and in BT.709 is
-  handed to the encoder untouched — nothing is drawn at all. A colour effect or a
-  stabilisation's correction turns this off.
+  handed to the encoder untouched — nothing is drawn at all, nor copied. A colour effect
+  or a stabilisation's correction turns this off.
 
 ## Colours
 
@@ -55,7 +55,8 @@ Runs on Vulkan, DirectX 12, Metal or OpenGL ES, chosen by `wgpu`.
 
 1. Each layer's picture is uploaded as is: three single-channel textures for YUV (the
    colour conversion happens in the fragment shader), one RGBA texture otherwise.
-   Textures are reused from frame to frame.
+   Textures are reused from frame to frame, and a picture that is the same as on the
+   frame before (a title, a still image) is not uploaded again.
 2. Each layer is drawn onto an RGBA canvas as a quad. Its four corners come from the
    same `LayerGeometry` as the CPU renderer (fit, scale, rotation, position), the crop
    moved through the inverse of the source correction gives the texture coordinates,
@@ -65,7 +66,16 @@ Runs on Vulkan, DirectX 12, Metal or OpenGL ES, chosen by `wgpu`.
    hardware blending by a shader that reads the backdrop at its own pixel.
 3. Two passes turn the canvas into the Y plane and, with two render targets at once,
    the U and V planes (each from the average colour of its 2×2 block).
-4. The three planes are copied back to the CPU for the encoder.
+4. The three planes are copied back to the CPU for the encoder, through buffers of the
+   frame's own: an export sends the next frame while the GPU draws this one
+   (`FrameRenderer::start_frame`, `gpu/read_back.rs`).
+
+The renderers alive at one time (the preview, an export) share one device and its
+programs (`gpu/device.rs`), except on OpenGL; a device the system takes away is
+replaced and the frame drawn again. The device closes with the last renderer, on its
+thread; only the driver stays loaded until the program ends. The graphics card is
+searched through Vulkan first, then Metal, then DirectX 12, and through all of them with
+OpenGL only when none has one: searching them all took most of a renderer's start.
 
 Shaders: `crates/kadr-render/src/gpu/layers.wgsl` and `yuv_output.wgsl`.
 
@@ -346,6 +356,11 @@ renderers draw the same result.
   average), **solid fill** (the colour converted into the picture's own colour space).
 - YUV pictures are processed plane by plane (the colour planes at half size), RGBA
   pictures channel by channel with alpha untouched.
+- The box blurs take eight lines at a time (`region_effects/box_blur.rs`), which the
+  processor computes together, with the arithmetic of a plain loop: the bytes are the
+  same, checked against that loop (`region_effects/plain_reference.rs`). One picture
+  stays on one core; an export hides the regions of several frames at once (decision
+  record [0075](decisions/0075-exports-on-several-threads.md)).
 - A tracked blur without any region yet is reported by the export (tracking itself
   arrives in phase 4).
 
@@ -523,6 +538,10 @@ Real exports from the command line (release build, Intel Quick Sync encoder):
 The laptop's power state changes these numbers by up to 2–3× between runs; compare
 within one table.
 
+Exports since decision record [0075](decisions/0075-exports-on-several-threads.md)
+(December 2026) go through several threads: its tables compare them with the ones
+before.
+
 Preview frames of a 4K video (20 s, on a 4K canvas, shown 1280 × 720; release build,
 medians, measured while other builds ran), from the original and from its proxy
 (decision record [0055](decisions/0055-automatic-proxies-for-heavy-videos.md), full
@@ -548,5 +567,6 @@ a 4K canvas, composing and shrinking the full canvas had become the slowest step
   decoding becomes interesting with zero-copy GPU interop (see decision record 0006).
 - Tracked blurs run on the CPU (on the hidden area only, plus one copy of the source
   picture per frame); moving them to the GPU is possible if they ever cost too much.
-- Frames are rendered and read back one at a time; overlapping the next frame's upload
-  with the current read-back is future work.
+- A picture is copied to the GPU, and a frame back from it, by the processor (about
+  5 ms for a 4K picture). Decoding, drawing and compressing on the GPU without leaving
+  it is future work (decision record 0075, option 4).
