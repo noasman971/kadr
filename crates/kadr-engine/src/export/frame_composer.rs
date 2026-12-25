@@ -359,6 +359,16 @@ impl FramePreparer {
         self.open_sources.close_all();
     }
 
+    /// Whether decoders wait for a clip that is not shown yet.
+    pub(crate) fn has_idle_sources(&self) -> bool {
+        self.open_sources.has_idle()
+    }
+
+    /// Closes the decoders that wait for a clip that is not shown yet.
+    pub(crate) fn close_idle_sources(&mut self) {
+        self.open_sources.close_idle();
+    }
+
     /// The LUT files read so far, for a report on the ones that cannot be.
     pub(crate) fn color_tables(&mut self) -> &mut ColorTableLibrary {
         &mut self.color_tables
@@ -412,7 +422,8 @@ impl FramePreparer {
             .flat_map(|picture| &picture.layers)
             .map(|layer| layer.clip.id)
             .collect();
-        self.open_sources.show_only(project, &clips_shown);
+        self.open_sources
+            .show_only(project, &clips_shown, timeline_time);
         for (track, track_picture) in visible_tracks {
             let Some(track_picture) = track_picture else {
                 if let Some(layer) =
@@ -695,6 +706,7 @@ impl FramePreparer {
                 ..reading
             });
             let reading = SourceReading {
+                media_path: original_path,
                 file_path: &proxy.proxy_path,
                 described_size: None,
                 picture_size: Some(proxy.picture_size),
@@ -714,6 +726,7 @@ impl FramePreparer {
             }
         }
         let reading = SourceReading {
+            media_path: original_path,
             file_path: original_path,
             described_size: description.picture_size,
             picture_size: description.picture_size,
@@ -1379,7 +1392,7 @@ mod tests {
             .map(|index| PathBuf::from(format!("{index}.mp4")))
             .collect();
         let files: Vec<&Path> = names.iter().map(PathBuf::as_path).collect();
-        let project = project_showing(&files);
+        let project = project_showing(&files.repeat(2));
         let backend = UnreliableVideos::default();
         let mut composer = composer_with(IdleSourceLimits::COMPUTER);
         compose_every_second(&mut composer, &project, &backend, 9);
@@ -1398,7 +1411,7 @@ mod tests {
             }),
             ..UnreliableVideos::description_of(file)
         });
-        let project = project_showing_described(&descriptions);
+        let project = project_showing_described(&[descriptions.clone(), descriptions].concat());
         let backend = UnreliableVideos::default();
         let mut composer = composer_with(IdleSourceLimits::COMPUTER);
         compose_every_second(&mut composer, &project, &backend, 3);
@@ -1423,7 +1436,7 @@ mod tests {
         let video = folder.path().join("video.mp4");
         std::fs::write(&video, b"pictures").unwrap();
         let other = Path::new("other.mp4");
-        let project = project_showing(&[&video, other, &video]);
+        let project = project_showing(&[&video, other, &video, other]);
         let backend = UnreliableVideos::default();
         let mut composer = composer_with(IdleSourceLimits::COMPUTER);
         compose_every_second(&mut composer, &project, &backend, 2);
@@ -1539,8 +1552,8 @@ mod tests {
     fn decoders_handed_over_give_the_pictures_of_new_ones() {
         let folder = tempfile::tempdir().unwrap();
         // Short jumps ahead, jumps back, the same piece twice, a piece going on
-        // from the one before.
-        let starts = [0, 12, 20, 70, 61, 40, 40, 5, 11, 33];
+        // from the one before, the start of the file again.
+        let starts = [0, 12, 20, 70, 61, 40, 40, 5, 11, 33, 0, 0];
         let project = project_of_pieces(folder.path(), &starts, 6);
         let backend = test_media_backend();
         for limits in [IdleSourceLimits::PHONE, IdleSourceLimits::COMPUTER] {

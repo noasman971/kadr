@@ -5,16 +5,21 @@
 //! read again, the decoder's threads start, and it decodes from the keyframe
 //! before the clip's first frame), and an edit is often one long recording cut
 //! into many pieces. So when a clip is over, its decoder is **handed over** to
-//! the next clip of the same file, which goes on from there; when no clip wants
-//! it at once, a computer keeps a few of them idle, for a file shown again a
-//! little later ([`IdleSourceLimits`]). A phone has few decoders and little
-//! memory: it only hands them over, and one nobody wants is closed before
-//! another one opens (decision record 0075).
+//! the next clip of the same file, which goes on from there; when that clip comes
+//! only later, a computer keeps a few of them idle until then
+//! ([`IdleSourceLimits`]). A phone has few decoders and little memory: it only
+//! hands them over, and one nobody wants is closed before another one opens
+//! (decision record 0075).
 //!
-//! A decoder is idle only while its clip is in the project and its file is the
-//! one it opened: a file written again is opened again. The decoder of a clip
-//! played backwards keeps hundreds of megabytes of pictures
-//! (`reversed_frames.rs`): it is handed over, never kept idle.
+//! A decoder is idle only while its clip is in the project and shows the file it
+//! reads, and a clip still to come shows that file too: a file shown once takes no
+//! memory after that. A file written again is opened again. The decoder of a clip
+//! played backwards closes with it: it keeps hundreds of megabytes of pictures
+//! (`reversed_frames.rs`).
+//!
+//! A clip shown from the very start of its file gets a new decoder, which reads
+//! from there without a jump. One handed over would have to jump back, and in some
+//! files (MPEG transport streams) a jump lands on a later picture.
 
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
@@ -23,10 +28,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 
+use kadr_core::clip::Clip;
 use kadr_core::ids::ClipId;
 use kadr_core::media_asset::PictureSize;
 use kadr_core::project::Project;
 use kadr_core::time::{FrameRate, TimeSpan, Timestamp};
+use kadr_core::timeline::TrackKind;
 use kadr_media::{MediaBackend, MediaError, VideoFrame, VideoFrameSource};
 
 use crate::reversed_frames::ReversedFrameSource;
@@ -38,6 +45,9 @@ const MOST_PIXELS_OF_A_SMALL_PICTURE: u64 = 1920 * 1080;
 /// Which file a clip's pictures are read from, and how.
 #[derive(Clone, Copy)]
 pub(super) struct SourceReading<'path> {
+    /// The file the project shows.
+    pub(super) media_path: &'path Path,
+    /// The file read: that one, or its proxy.
     pub(super) file_path: &'path Path,
     /// The size the project describes the file's pictures with.
     pub(super) described_size: Option<PictureSize>,
@@ -136,6 +146,8 @@ fn state_of(file_path: &Path) -> FileState {
 
 /// A decoder, with what it reads.
 struct OpenVideoSource {
+    /// The file the project shows, of which `file_path` may be the proxy.
+    media_path: PathBuf,
     /// Checked on reuse: after an undo, a clip number can come back for another file.
     file_path: PathBuf,
     /// Checked when it is handed over.
@@ -152,6 +164,8 @@ struct OpenVideoSource {
     has_large_pictures: bool,
     /// The moment of the file asked for last: where the decoder is.
     last_time_asked: Timestamp,
+    /// Whether a clip still to be shown shows the file, when it is idle.
+    is_wanted_later: bool,
     source: Box<dyn VideoFrameSource>,
 }
 
@@ -162,6 +176,12 @@ impl OpenVideoSource {
             && self.is_proxy == reading.is_proxy
             && self.sufficient_longer_side == reading.sufficient_longer_side
             && self.reads_backwards == reading.backwards.is_some()
+    }
+
+    /// Whether the decoder may go on for another clip from `source_time`: not where
+    /// it would have to jump back to the start of the file, as a new one is there.
+    fn may_go_on_at(&self, source_time: Timestamp) -> bool {
+        source_time > Timestamp::ZERO || self.last_time_asked == Timestamp::ZERO
     }
 
     /// How far ahead of the decoder `source_time` is; the farthest there is
@@ -196,20 +216,47 @@ impl OpenVideoSources {
         self.idle.clear();
     }
 
-    /// Makes the decoders of the clips that are not among `clips_shown` idle,
-    /// ready to be handed over, and closes those of clips `project` no longer has.
-    pub(super) fn show_only(&mut self, project: &Project, clips_shown: &HashSet<ClipId>) {
-        self.idle.extend(
-            self.of_clips
-                .extract_if(|clip_id, _| !clips_shown.contains(clip_id)),
-        );
-        if !self.idle.is_empty() {
-            self.idle
-                .retain(|(clip_id, _)| project.timeline().find_clip(*clip_id).is_some());
-        }
+    /// Whether decoders wait for a clip to come.
+    pub(super) fn has_idle(&self) -> bool {
+        !self.idle.is_empty()
     }
 
-    /// Closes the idle decoders beyond the limits, those shown longest ago first.
+    /// Closes the decoders that wait for a clip to come.
+    pub(super) fn close_idle(&mut self) {
+        self.idle.clear();
+    }
+
+    /// Makes the decoders of the clips that are not among `clips_shown` at
+    /// `timeline_time` idle, ready to be handed over. Closes those of clips played
+    /// backwards, and those whose clip is no longer in `project` or shows another
+    /// file: another project may have a clip of the same number.
+    pub(super) fn show_only(
+        &mut self,
+        project: &Project,
+        clips_shown: &HashSet<ClipId>,
+        timeline_time: Timestamp,
+    ) {
+        self.idle.extend(
+            self.of_clips
+                .extract_if(|clip_id, _| !clips_shown.contains(clip_id))
+                .filter(|(_, source)| !source.reads_backwards),
+        );
+        let of_clips = &self.of_clips;
+        self.idle.retain_mut(|(clip_id, idle)| {
+            idle.is_wanted_later = visible_clips(project).any(|clip| {
+                let is_to_come = clip.timeline_start > timeline_time
+                    || (clips_shown.contains(&clip.id) && !of_clips.contains_key(&clip.id));
+                is_to_come && file_shown_by(project, clip) == Some(&idle.media_path)
+            });
+            project
+                .timeline()
+                .find_clip(*clip_id)
+                .is_some_and(|(_, clip)| file_shown_by(project, clip) == Some(&idle.media_path))
+        });
+    }
+
+    /// Closes the idle decoders no clip will want, and those beyond the limits,
+    /// the ones shown longest ago first.
     pub(super) fn close_superfluous(&mut self) {
         let IdleSourceLimits {
             mut large_pictures,
@@ -224,7 +271,7 @@ impl OpenVideoSources {
                 } else {
                     &mut small_pictures
                 };
-                let is_kept = !idle.reads_backwards && *room > 0;
+                let is_kept = idle.is_wanted_later && *room > 0;
                 *room -= usize::from(is_kept);
                 is_kept
             })
@@ -314,11 +361,28 @@ impl OpenVideoSources {
     }
 }
 
+/// The clips that show something at some moment of the timeline.
+fn visible_clips(project: &Project) -> impl Iterator<Item = &Clip> {
+    project
+        .timeline()
+        .tracks()
+        .iter()
+        .filter(|track| track.kind != TrackKind::Audio && !track.is_hidden)
+        .flat_map(|track| track.clips())
+}
+
+/// The file whose pictures a clip shows.
+fn file_shown_by<'project>(project: &'project Project, clip: &Clip) -> Option<&'project PathBuf> {
+    let media_asset = project.media_asset(clip.media_asset_id()?)?;
+    Some(&media_asset.description.file_path)
+}
+
 fn open_source_reading(
     backend: &dyn MediaBackend,
     reading: &SourceReading<'_>,
 ) -> Result<OpenVideoSource, MediaError> {
     Ok(OpenVideoSource {
+        media_path: reading.media_path.to_path_buf(),
         file_path: reading.file_path.to_path_buf(),
         // Looked at before it is opened: written again in between, it is only
         // opened once more than needed.
@@ -329,13 +393,15 @@ fn open_source_reading(
         reads_backwards: reading.backwards.is_some(),
         has_large_pictures: reading.has_large_pictures(),
         last_time_asked: Timestamp::ZERO,
+        is_wanted_later: false,
         source: reading.open(backend)?,
     })
 }
 
 /// Takes the idle decoder reading a file as `reading` says that reaches
-/// `source_time` soonest: the one a little before it, or else any. One whose
-/// file changed since it was opened is closed instead.
+/// `source_time` soonest: the one a little before it, or else any. `None` where
+/// a new one would do better. One whose file changed since it was opened is closed
+/// instead.
 fn take_nearest_reading_as(
     idle: &mut Vec<(ClipId, OpenVideoSource)>,
     reading: &SourceReading<'_>,
@@ -349,8 +415,215 @@ fn take_nearest_reading_as(
     let nearest = idle
         .iter()
         .enumerate()
-        .filter(|(_, (_, source))| source.reads_as(reading))
+        .filter(|(_, (_, source))| source.reads_as(reading) && source.may_go_on_at(source_time))
         .min_by_key(|(_, (_, source))| source.distance_to(source_time))
         .map(|(index, _)| index)?;
     Some(idle.remove(nearest).1)
+}
+
+#[cfg(test)]
+mod tests {
+    use image::{Rgba, RgbaImage};
+    use kadr_core::commands::{AddClip, AddTrack, CreatedObjectsExt, ImportMedia, TrackPosition};
+    use kadr_core::history::EditSession;
+    use kadr_core::media_asset::MediaAssetDescription;
+    use kadr_core::project::ProjectSettings;
+    use kadr_media::{AudioBuffer, AudioSegmentRequest, ExportSink, ExportSinkSettings};
+
+    use super::*;
+    use crate::test_media::UnreliableVideos;
+
+    /// Videos whose picture `n` has the grey level `n`, with a keyframe every ten
+    /// pictures, in a file where a jump lands on the keyframe **after** the moment
+    /// asked for, even at the start, as in an MPEG transport stream.
+    struct LateJumps;
+
+    struct LateJumpingDecoder {
+        /// The picture read last, if any.
+        current: Option<u64>,
+    }
+
+    impl VideoFrameSource for LateJumpingDecoder {
+        fn frame_at(&mut self, source_time: Timestamp) -> Result<Arc<VideoFrame>, MediaError> {
+            let asked = FrameRate::FPS_30.frame_index_at(source_time);
+            let must_jump = match self.current {
+                Some(current) => asked < current || asked > current + 45,
+                None => source_time > Timestamp::ZERO,
+            };
+            let shown = if must_jump {
+                (asked / 10 + 1) * 10
+            } else {
+                asked.max(self.current.unwrap_or(0))
+            };
+            self.current = Some(shown);
+            let grey = u8::try_from(shown).unwrap();
+            let picture = RgbaImage::from_pixel(2, 2, Rgba([grey, grey, grey, 255]));
+            Ok(Arc::new(VideoFrame::Rgba(picture)))
+        }
+    }
+
+    impl MediaBackend for LateJumps {
+        fn probe(&self, file_path: &Path) -> Result<MediaAssetDescription, MediaError> {
+            Ok(UnreliableVideos::description_of(file_path))
+        }
+
+        fn open_video_source(&self, _: &Path) -> Result<Box<dyn VideoFrameSource>, MediaError> {
+            Ok(Box::new(LateJumpingDecoder { current: None }))
+        }
+
+        fn decode_audio_segment(&self, _: &AudioSegmentRequest) -> Result<AudioBuffer, MediaError> {
+            unreachable!("pictures only")
+        }
+
+        fn create_export_sink(
+            &self,
+            _: &ExportSinkSettings,
+        ) -> Result<Box<dyn ExportSink>, MediaError> {
+            unreachable!("nothing is exported")
+        }
+    }
+
+    fn time_of(frame: u64) -> Timestamp {
+        FrameRate::FPS_30.timestamp_of_frame(frame)
+    }
+
+    /// Pieces of files, each its first and last frame, end to end on one track.
+    fn project_of(pieces: &[(&Path, u64, u64)]) -> Project {
+        let mut session =
+            EditSession::new(Project::new(ProjectSettings::landscape_1080p())).unwrap();
+        let track_id = session
+            .execute(AddTrack::new(TrackKind::Video, TrackPosition::Top))
+            .unwrap()
+            .first_track_id()
+            .unwrap();
+        let mut length = 0;
+        for &(file, first, last) in pieces {
+            let media_id = session
+                .execute(ImportMedia::new(UnreliableVideos::description_of(file)))
+                .unwrap()
+                .first_media_asset_id()
+                .unwrap();
+            session
+                .execute(AddClip::media(
+                    track_id,
+                    media_id,
+                    time_of(first),
+                    time_of(last + 1),
+                    time_of(length),
+                ))
+                .unwrap();
+            length += last + 1 - first;
+        }
+        session.into_project()
+    }
+
+    /// What a decoder reads for the clips of a file.
+    fn reading(file: &Path) -> SourceReading<'_> {
+        SourceReading {
+            media_path: file,
+            file_path: file,
+            described_size: None,
+            picture_size: Some(PictureSize {
+                width_in_pixels: 16,
+                height_in_pixels: 8,
+            }),
+            is_proxy: false,
+            sufficient_longer_side: None,
+            backwards: None,
+            is_quick: false,
+        }
+    }
+
+    /// Reads the picture of frame `frame` of the timeline as the composer does.
+    fn read_frame(
+        sources: &mut OpenVideoSources,
+        backend: &dyn MediaBackend,
+        project: &Project,
+        frame: u64,
+    ) -> Arc<VideoFrame> {
+        let time = time_of(frame);
+        let (_, clip) = project
+            .timeline()
+            .all_clips()
+            .find(|(_, clip)| clip.timeline_start <= time && time < clip.timeline_end())
+            .unwrap();
+        sources.show_only(project, &HashSet::from([clip.id]), time);
+        let file = file_shown_by(project, clip).unwrap();
+        let source_time = clip.source_time_at(time).unwrap();
+        let picture = sources
+            .picture_read(backend, clip.id, reading(file), source_time)
+            .unwrap();
+        sources.close_superfluous();
+        picture
+    }
+
+    #[test]
+    fn a_clip_from_the_start_of_a_file_shows_its_first_pictures_whatever_was_read_before() {
+        let video = Path::new("recording.ts");
+        let project = project_of(&[
+            (video, 0, 24),
+            (video, 0, 24),
+            (video, 25, 29),
+            (video, 0, 9),
+        ]);
+        let expected = (0..=24).chain(0..=24).chain(25..=29).chain(0..=9);
+        for limits in [IdleSourceLimits::PHONE, IdleSourceLimits::COMPUTER] {
+            let mut sources = OpenVideoSources::new(limits);
+            for (frame, level) in (0..).zip(expected.clone()) {
+                let picture = read_frame(&mut sources, &LateJumps, &project, frame);
+                assert_eq!(
+                    picture.to_rgba().get_pixel(0, 0).0[0],
+                    level,
+                    "frame {frame} with {limits:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_decoder_no_clip_will_want_is_closed_when_its_clip_is_over() {
+        let (first, second) = (Path::new("a.mp4"), Path::new("b.mp4"));
+        let project = project_of(&[
+            (first, 0, 9),
+            (second, 0, 9),
+            (first, 20, 29),
+            (second, 5, 9),
+        ]);
+        let mut sources = OpenVideoSources::new(IdleSourceLimits::COMPUTER);
+        let backend = UnreliableVideos::default();
+        let open_counts: Vec<_> = [0, 10, 20, 30]
+            .into_iter()
+            .map(|frame| {
+                read_frame(&mut sources, &backend, &project, frame);
+                sources.count()
+            })
+            .collect();
+        // The third clip is the last of its file.
+        assert_eq!(open_counts, [1, 2, 2, 1]);
+        assert_eq!(backend.files_opened(), [first, second]);
+
+        // Back to the start: each decoder is wanted again, by its own clip.
+        read_frame(&mut sources, &backend, &project, 0);
+        assert_eq!(sources.count(), 2);
+        assert!(sources.has_idle());
+        sources.close_idle();
+        assert_eq!(sources.count(), 1);
+    }
+
+    #[test]
+    fn no_file_of_another_project_stays_open() {
+        let (first, second) = (Path::new("a.mp4"), Path::new("b.mp4"));
+        let backend = UnreliableVideos::default();
+        let mut sources = OpenVideoSources::new(IdleSourceLimits::COMPUTER);
+        let project = project_of(&[(first, 0, 9), (second, 0, 9), (first, 0, 9), (second, 0, 9)]);
+        read_frame(&mut sources, &backend, &project, 0);
+        read_frame(&mut sources, &backend, &project, 10);
+        assert_eq!(sources.count(), 2);
+
+        // Its clips have the same numbers, and show other files.
+        let other = Path::new("other.mp4");
+        let project = project_of(&[(other, 0, 9), (other, 0, 9), (other, 0, 9), (other, 0, 9)]);
+        read_frame(&mut sources, &backend, &project, 25);
+        assert_eq!(sources.count(), 1);
+    }
 }

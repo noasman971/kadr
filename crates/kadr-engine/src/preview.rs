@@ -71,6 +71,17 @@ impl PreviewRenderer {
         self.composer.preparer().close_open_sources();
     }
 
+    /// Whether files stay open for clips that are not shown now, but later.
+    pub fn has_idle_files(&mut self) -> bool {
+        self.composer.preparer().has_idle_sources()
+    }
+
+    /// Closes the files that stay open for clips shown later. Call it when no frame
+    /// was asked for a while: nobody plays the edit.
+    pub fn close_idle_files(&mut self) {
+        self.composer.preparer().close_idle_sources();
+    }
+
     /// What renders the frames, for example `"GPU: Intel(R) Arc(TM) Graphics (Vulkan)"`.
     pub fn renderer_description(&self) -> String {
         self.composer.renderer_description()
