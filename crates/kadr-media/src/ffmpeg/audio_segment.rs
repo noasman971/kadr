@@ -22,8 +22,9 @@
 //!
 //! The result is then padded or cut to the exact length requested, so a clip's
 //! sound always lasts exactly as long as the clip. It comes out as it is
-//! decoded ([`stream_audio_segment`]); [`decode_audio_segment`] gathers it.
+//! decoded ([`stream_audio_segment_while`]); [`decode_audio_segment`] gathers it.
 
+use std::ops::ControlFlow;
 use std::path::Path;
 
 use ffmpeg_next as ffmpeg;
@@ -82,8 +83,9 @@ pub(crate) fn decode_audio_segment(
 ) -> Result<AudioBuffer, MediaError> {
     let mut interleaved_samples =
         Vec::with_capacity(request.output_samples_per_channel * STEREO_CHANNEL_COUNT);
-    stream_audio_segment(request, &mut |samples| {
+    stream_audio_segment_while(request, &mut |samples| {
         interleaved_samples.extend_from_slice(samples);
+        ControlFlow::Continue(())
     })?;
     Ok(AudioBuffer::from_interleaved_stereo(
         request.output_sample_rate_in_hertz,
@@ -92,10 +94,11 @@ pub(crate) fn decode_audio_segment(
 }
 
 /// Decodes the requested range of a file's sound and hands it to `on_samples`
-/// as the filters give it: about one compressed frame of sound at a time.
-pub(crate) fn stream_audio_segment(
+/// as the filters give it, about one compressed frame of sound at a time, until it
+/// stops.
+pub(crate) fn stream_audio_segment_while(
     request: &AudioSegmentRequest,
-    on_samples: &mut dyn FnMut(&[f32]),
+    on_samples: &mut dyn FnMut(&[f32]) -> ControlFlow<()>,
 ) -> Result<(), MediaError> {
     validate_request(request)?;
     let file_path = request.file_path.as_path();
@@ -155,6 +158,9 @@ pub(crate) fn stream_audio_segment(
         if segment_decoder.move_decoded_frames_through(&mut filter_graph)? {
             break;
         }
+    }
+    if segment_decoder.output.is_stopped() {
+        return Ok(());
     }
     segment_decoder.finish(&mut filter_graph)?;
     segment_decoder.output.finish();
@@ -242,7 +248,8 @@ struct SegmentDecoder<'segment> {
 
 impl SegmentDecoder<'_> {
     /// Sends every decoded frame through the filters. Returns `true` once the
-    /// decoding has gone past the end of the range or the filters have ended.
+    /// decoding has gone past the end of the range, the filters have ended or
+    /// nobody wants more sound.
     fn move_decoded_frames_through(
         &mut self,
         filter_graph: &mut ffmpeg::filter::Graph,
@@ -262,7 +269,7 @@ impl SegmentDecoder<'_> {
             self.fill_gap_before(&decoded_frame, relative_time, filter_graph)?;
             self.filter_sound(&decoded_frame, relative_time, filter_graph)?;
         }
-        Ok(is_past_the_range || self.filters_have_ended)
+        Ok(is_past_the_range || self.filters_have_ended || self.output.is_stopped())
     }
 
     /// Sends silence through the filters for the sound the file does not have
@@ -284,7 +291,7 @@ impl SegmentDecoder<'_> {
         let Some(mut silence) = silence_like(next_frame) else {
             return Ok(());
         };
-        while missing_samples > 0 && !self.filters_have_ended {
+        while missing_samples > 0 && !self.filters_have_ended && !self.output.is_stopped() {
             let piece_samples = missing_samples.min(next_frame.samples() as i64);
             // Rounded up: a time before the range would have the piece trimmed.
             let piece_time = self.position.reached.rescale_with(

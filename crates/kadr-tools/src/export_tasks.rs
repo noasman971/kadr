@@ -143,8 +143,9 @@ impl ExportTasks {
             .collect()
     }
 
-    /// Asks a running export to stop. Stopping takes at most one frame (or
-    /// one second of sound).
+    /// Asks a running export to stop. Its threads each end what they are doing: a
+    /// frame, a piece of decoded sound, one step of a sound effect. That takes
+    /// well under a second, except for the effects of a very long clip.
     ///
     /// # Errors
     ///

@@ -83,7 +83,8 @@ pub use layers::{
 pub use picture_effects::{PictureEffects, apply_chroma_key};
 pub use region_effects::{HiddenRegion, hide_regions};
 pub use renderer::{
-    FrameRenderer, RenderError, RendererPreference, create_renderer, is_drawn_as_it_is,
+    FrameRenderer, RenderError, RendererPreference, StartedFrame, create_renderer,
+    is_drawn_as_it_is,
 };
 pub use subtitles::SubtitlePicture;
 pub use text::TextRasterizer;

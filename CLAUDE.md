@@ -1388,3 +1388,27 @@ Details: [docs/architecture.md](docs/architecture.md).
   answered: compared at the click, the second of two quick clicks was dropped.
 - On the phone, a button in a notice must be above an open sheet's backdrop
   (`EditorNotice.svelte`, `.over-sheets`), or the touch closes the sheet instead.
+- **Exports run on several threads** (decision 0075, `export/video_pipeline.rs`): put work
+  in the thread of its step. A new thread stops when its channel closes and ends before
+  `write_video` returns. Never share one picture's loop among the cores (rayon) there: on
+  a busy computer it is two to four times slower than one core.
+- **A decoder is handed over from clip to clip, never shared** (`export/open_sources.rs`),
+  and kept idle only while a clip still to come shows its file (never on a phone). A clip
+  that starts at the beginning of its file gets a new one: in `.ts` and `.mpg` files a
+  jump could land after the moment asked for. Test such changes with the mock `LateJumps`,
+  and by hand on a real `.ts`.
+- **A long clip's decoding waits for the mix on a thread of its own**, never in one of the
+  pool's threads (the export would block for good), and never on Android, where a waiting
+  decoder is taken for one that stopped answering.
+- Long work on a sound goes through `MediaBackend::stream_audio_segment_while` or
+  `ClipSoundRecipe::render_while`, so that a cancellation stops it at the next piece.
+- The preview's thread closes the files kept for later clips two seconds after the last
+  frame asked (`wait_for_preview_request`): a new way of keeping files open there must
+  close them too, or the user cannot move or delete them.
+- Renderers alive together share one GPU device, except on OpenGL. Never keep it in a
+  static (closing it as the program ends crashed); only the driver's instance is kept.
+- Frames given to `FrameRenderer::start_frame` are finished in order; one that fails is
+  drawn again with `render_frame_with_transitions`.
+- **Measuring on a busy computer:** the clock can say anything (a cancel took 1 to 64 s,
+  the original's too). Compare processor time (`GetProcessTimes`) as well, alternate the
+  programs, and run a renamed copy of each to see what is only noise.

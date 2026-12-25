@@ -353,7 +353,7 @@ fn write_gif(
         duration: times.range.duration(),
         encoder_name: GIF_ENCODER_NAME.to_string(),
         renderer_description,
-        warnings: describe_unrendered_parts(project, &mut composer),
+        warnings: describe_unrendered_parts(project, composer.preparer().color_tables()),
     })
 }
 

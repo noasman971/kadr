@@ -62,13 +62,24 @@ impl PreviewRenderer {
 
     /// Shows videos listed in `proxies` from their proxies from the next frame on.
     pub fn use_proxies(&mut self, proxies: Arc<ReadyProxies>) {
-        self.composer.use_proxies(proxies);
+        self.composer.preparer().use_proxies(proxies);
     }
 
     /// Closes every open decoder; the next frame reopens what it needs. Call it
     /// before deleting proxy files, which cannot be deleted while open.
     pub fn close_open_files(&mut self) {
-        self.composer.close_open_sources();
+        self.composer.preparer().close_open_sources();
+    }
+
+    /// Whether files stay open for clips that are not shown now, but later.
+    pub fn has_idle_files(&mut self) -> bool {
+        self.composer.preparer().has_idle_sources()
+    }
+
+    /// Closes the files that stay open for clips shown later. Call it when no frame
+    /// was asked for a while: nobody plays the edit.
+    pub fn close_idle_files(&mut self) {
+        self.composer.preparer().close_idle_sources();
     }
 
     /// What renders the frames, for example `"GPU: Intel(R) Arc(TM) Graphics (Vulkan)"`.
@@ -89,7 +100,7 @@ impl PreviewRenderer {
         timeline_time: Timestamp,
         maximum_size: PictureSize,
     ) -> Result<YuvPicture, PreviewError> {
-        self.composer.take_quick_pictures(false);
+        self.composer.preparer().take_quick_pictures(false);
         self.render(project, backend, timeline_time, maximum_size)
     }
 
@@ -108,7 +119,7 @@ impl PreviewRenderer {
         timeline_time: Timestamp,
         maximum_size: PictureSize,
     ) -> Result<YuvPicture, PreviewError> {
-        self.composer.take_quick_pictures(true);
+        self.composer.preparer().take_quick_pictures(true);
         self.render(project, backend, timeline_time, maximum_size)
     }
 

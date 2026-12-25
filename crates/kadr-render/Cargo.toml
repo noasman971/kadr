@@ -26,6 +26,10 @@ criterion.workspace = true
 image = { workspace = true, features = ["png"] }
 
 [[bench]]
+name = "hide_regions"
+harness = false
+
+[[bench]]
 name = "render_frame"
 harness = false
 

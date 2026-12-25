@@ -355,17 +355,17 @@ mod tests {
 
     /// The canvas with the fill drawn on a black background.
     fn drawn(layer: &BackgroundFillLayer, clip_picture: &VideoFrame) -> RgbaImage {
-        let picture = match &layer.picture {
-            BackgroundFillPicture::ClipPicture => clip_picture,
-            BackgroundFillPicture::Made(picture) => picture,
-        };
+        let picture = std::sync::Arc::new(match &layer.picture {
+            BackgroundFillPicture::ClipPicture => clip_picture.clone(),
+            BackgroundFillPicture::Made(picture) => picture.clone(),
+        });
         composite_layers_to_rgba(
             &CanvasDescription {
                 size: vertical_canvas(),
                 background: Color::BLACK,
             },
             &[VisualLayer {
-                picture,
+                picture: &picture,
                 placement: layer.placement,
                 color_adjustments: &[],
                 color_lut: None,

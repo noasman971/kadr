@@ -129,8 +129,6 @@ pub trait MediaBackend: Send + Sync {
     /// receives the interleaved stereo samples in order, a few thousand at a
     /// time, `request.output_samples_per_channel` pairs in all.
     ///
-    /// By default, the whole segment at once.
-    ///
     /// # Errors
     ///
     /// Fails when the file cannot be opened or has no sound; part of the sound
@@ -140,7 +138,30 @@ pub trait MediaBackend: Send + Sync {
         request: &AudioSegmentRequest,
         on_samples: &mut dyn FnMut(&[f32]),
     ) -> Result<(), MediaError> {
-        on_samples(self.decode_audio_segment(request)?.interleaved_samples());
+        self.stream_audio_segment_while(request, &mut |samples| {
+            on_samples(samples);
+            ControlFlow::Continue(())
+        })
+    }
+
+    /// Like [`Self::stream_audio_segment`], until `on_samples` returns
+    /// [`ControlFlow::Break`]: the rest is then not decoded, and nothing more is
+    /// handed over. An hour of sound takes many seconds to decode, which whoever
+    /// stops an export does not wait for. `on_samples` may receive no samples at
+    /// all: nothing new is ready, but it can stop the work.
+    ///
+    /// By default, the whole segment at once.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::stream_audio_segment`]. Stopping is not an error.
+    fn stream_audio_segment_while(
+        &self,
+        request: &AudioSegmentRequest,
+        on_samples: &mut dyn FnMut(&[f32]) -> ControlFlow<()>,
+    ) -> Result<(), MediaError> {
+        // Whether it stops or not, nothing is left to hand over.
+        let _ = on_samples(self.decode_audio_segment(request)?.interleaved_samples());
         Ok(())
     }
 

@@ -8,6 +8,27 @@ project uses [Semantic Versioning](https://semver.org/). Each validated phase is
 
 ## [Unreleased]
 
+### Changed (faster exports)
+
+- Exports are faster, with the same pictures and sound: frames are prepared, drawn and
+  compressed at the same time, and the clips' sounds are made ahead (decision record
+  0075).
+- Edits cut into many pieces of one video export much faster: the video is no longer
+  opened again at each cut.
+- Blurring a region takes about a third of the time, in the preview and in exports, with
+  the same picture.
+- Exports and still pictures start sooner: the graphics card is found faster, and shared
+  with the preview when it is open.
+- Cancelling an export, or stopping a loudness measure, no longer waits for a long sound
+  to be decoded to its end.
+
+### Fixed (exports)
+
+- In edits of MPEG-TS and MPEG-PS videos (`.ts`, `.mpg`), fewer cuts show a wrong or
+  frozen picture.
+- On some NVIDIA drivers, a program could crash when a renderer opened as another one
+  closed.
+
 ### Added (ready-made looks)
 
 - Twelve ready-made looks (Soft film, Warm evening, Cold morning, Faded, Clear, Deep,

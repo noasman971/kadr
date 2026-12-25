@@ -8,6 +8,7 @@
 //! The textures are shared by every transition of a frame: the commands draw
 //! and combine one transition after the other. Each has its own uniforms.
 
+use super::device::SharedGpu;
 use super::pipelines::{
     CANVAS_FORMAT, create_pipeline, sampler_entry, texture_entry, uniform_entry,
 };
@@ -46,16 +47,16 @@ struct SideTextures {
     arriving: SideTexture,
 }
 
-/// The programs and textures of transitions, made the first time one is drawn.
+/// The textures of a renderer's transitions, made the first time one is drawn.
 pub(crate) struct TransitionDrawing {
     side_sampler: wgpu::Sampler,
-    programs: Option<TransitionPrograms>,
     side_textures: Option<SideTextures>,
     /// One uniform buffer per transition of a frame.
     uniform_buffers: Vec<wgpu::Buffer>,
 }
 
-struct TransitionPrograms {
+/// The programs drawing transitions.
+pub(crate) struct TransitionPrograms {
     combine_layout: wgpu::BindGroupLayout,
     combined: wgpu::RenderPipeline,
     /// The same, for blend modes other than normal: it writes the finished
@@ -66,7 +67,7 @@ struct TransitionPrograms {
 }
 
 impl TransitionPrograms {
-    fn create(device: &wgpu::Device) -> Self {
+    pub(crate) fn create(device: &wgpu::Device) -> Self {
         let combine_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Kadr transitions"),
             source: wgpu::ShaderSource::Wgsl(
@@ -224,7 +225,6 @@ impl TransitionDrawing {
                 mipmap_filter: wgpu::MipmapFilterMode::Linear,
                 ..Default::default()
             }),
-            programs: None,
             side_textures: None,
             uniform_buffers: Vec::new(),
         }
@@ -234,16 +234,13 @@ impl TransitionDrawing {
     /// its two sides.
     pub(crate) fn prepare(
         &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        gpu: &SharedGpu,
         canvas: &CanvasDescription,
         targets: &OutputTargets,
         (index, transition): (usize, &LayerTransition),
         (leaving_layers, arriving_layers): (Vec<PreparedLayer>, Vec<PreparedLayer>),
     ) -> PreparedTransition {
-        let programs = self
-            .programs
-            .get_or_insert_with(|| TransitionPrograms::create(device));
+        let (device, programs) = (&gpu.device, gpu.transition_programs());
         if self
             .side_textures
             .as_ref()
@@ -271,7 +268,7 @@ impl TransitionDrawing {
         }
         let uniform_buffer = &self.uniform_buffers[index];
         let settings = transition.moment.settings(canvas.size);
-        queue.write_buffer(
+        gpu.queue.write_buffer(
             uniform_buffer,
             0,
             &floats_as_bytes(&combine_uniforms(&settings, transition.blend_mode)),
@@ -310,11 +307,12 @@ impl TransitionDrawing {
     /// `draw_layers` draws a side's layers in an open pass.
     pub(crate) fn record_sides(
         &self,
+        programs: &TransitionPrograms,
         encoder: &mut wgpu::CommandEncoder,
         transition: &PreparedTransition,
         draw_layers: impl Fn(&mut wgpu::RenderPass<'_>, &[PreparedLayer]),
     ) {
-        let (Some(programs), Some(textures)) = (&self.programs, &self.side_textures) else {
+        let Some(textures) = &self.side_textures else {
             return;
         };
         for (side, side_layers) in [
@@ -350,20 +348,19 @@ impl TransitionDrawing {
             }
         }
     }
+}
 
+impl TransitionPrograms {
     /// Combines the two sides over the canvas, in its open pass.
     pub(crate) fn draw_combined(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
         transition: &PreparedTransition,
     ) {
-        let Some(programs) = &self.programs else {
-            return;
-        };
         pass.set_pipeline(if transition.reads_backdrop {
-            &programs.combined_blended
+            &self.combined_blended
         } else {
-            &programs.combined
+            &self.combined
         });
         pass.set_bind_group(0, &transition.bind_group, &[]);
         pass.draw(0..3, 0..1);
